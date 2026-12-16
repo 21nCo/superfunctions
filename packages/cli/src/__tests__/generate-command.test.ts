@@ -356,7 +356,7 @@ describe('generate-migration AuthFn v4 preflight', () => {
     const sqliteToken = sqliteTable(tokenTable, { id: sqliteText('id').primaryKey() });
     const sqliteTracker = sqliteTable(trackerName, { namespace: sqliteText('namespace').primaryKey(), version: sqliteInteger('version') });
 
-    function sqliteFixture({ version = 3, adapterSeesTracker = true } = {}) {
+    function sqliteFixture({ version = 3, adapterSeesTracker = true, withAll = true } = {}) {
       const db = new sqlite!.DatabaseSync(':memory:');
       if (version > 0) {
         db.exec(`CREATE TABLE ${trackerName} (namespace TEXT PRIMARY KEY, version INTEGER, updated_at TEXT);
@@ -374,14 +374,16 @@ describe('generate-migration AuthFn v4 preflight', () => {
       connect.mockResolvedValue({
         dialect: 'sqlite',
         adapter: { initialize, getSchemaVersion: async (namespace: string) => namespace === authNamespace && adapterSeesTracker ? read() : 0 },
-        rawConnection: { prepare: (sql: string) => db.prepare(sql), all: (sql: string, params: unknown[] = []) => db.prepare(sql).all(...params as []) },
+        // better-sqlite3's Database has prepare() but no all().
+        rawConnection: withAll
+          ? { prepare: (sql: string) => db.prepare(sql), all: (sql: string, params: unknown[] = []) => db.prepare(sql).all(...params as []) }
+          : { prepare: (sql: string) => db.prepare(sql) },
         close,
       });
       return { db, read, catalog: () => JSON.stringify(db.prepare('SELECT * FROM sqlite_schema ORDER BY name').all()) };
     }
 
     it.each([
-      { scenario: 'a cleanly resolved v3 database', diagnostic: /verified SQLite AuthFn upgrade of tenant_auth from v3 to v4 is not yet available/ },
       { scenario: 'a v3 tracker row hidden from the adapter', adapterSeesTracker: false, diagnostic: /records v3, but the adapter reads v0/ },
       { scenario: 'a TEMP shadow of the token table', setup: `CREATE TEMP TABLE ${tokenTable} (id TEXT)`, diagnostic: /TEMP table temp\.\S+ shadows the token table/ },
       { scenario: 'a Drizzle registry without the token key', registry: {}, diagnostic: /missing physical mapping for oauth_provider_tokens/ },
@@ -396,6 +398,70 @@ describe('generate-migration AuthFn v4 preflight', () => {
           expect(process.exitCode).toBe(1);
           expect(stderr).toMatch(diagnostic);
           expect(stdout).not.toMatch(/Generated:|File:|From version|Writing migration|Introspecting/);
+          expect(fs.existsSync(migrationsDir)).toBe(false);
+          expect(read()).toBe(3);
+          expect(catalog()).toBe(before);
+          process.exitCode = undefined;
+        }
+      } finally {
+        db.close();
+      }
+    });
+
+    it('generates the verified v3-to-v4 upgrade, previews it in a dry run, and the file applies once', async () => {
+      const { db, read } = sqliteFixture({ withAll: false });
+      try {
+        // Generic introspection reads every table, including one whose name needs quoting.
+        db.exec('CREATE TABLE "test order-items" (id TEXT)');
+        const preview = await runCli({ mixed: false, args: ['--dry-run'] });
+        expect(preview.stderr).toBe('');
+        expect(process.exitCode).toBeUndefined();
+        expect(preview.stdout).toContain('File: ');
+        expect(preview.stdout).toContain('SAVEPOINT superfunctions_authfn_v4;');
+        expect(fs.existsSync(migrationsDir)).toBe(false);
+        expect(read()).toBe(3);
+
+        const { stdout, stderr } = await runCli({ mixed: false });
+        expect(stderr).toBe('');
+        expect(stdout).toContain('migration runner, which stops on the first error');
+        const files = fs.readdirSync(migrationsDir);
+        expect(files).toHaveLength(1);
+        const content = fs.readFileSync(path.join(migrationsDir, files[0]), 'utf8');
+        expect(content).toContain('--> statement-breakpoint');
+        db.exec(content);
+        expect(read()).toBe(4);
+        expect(db.prepare('SELECT 1 FROM pragma_table_xinfo(?) WHERE name = ?').get(tokenTable, 'placement_retired_index_id')).toBeTruthy();
+        expect(() => db.exec(content)).toThrow(/AuthFn SQLite migration verification failed/);
+        expect(read()).toBe(4);
+      } finally {
+        db.close();
+      }
+    });
+
+    it.each([
+      { scenario: 'a trigger on the token table', setup: `CREATE TRIGGER test_trigger AFTER UPDATE ON ${tokenTable} BEGIN SELECT 1; END`,
+        diagnostic: /trigger main\.test_trigger is on the affected table/ },
+      { scenario: 'a sibling library that changes the token table', plugNamespace: 'tenant_auth_oauth',
+        diagnostic: /pending migration of tenant_auth_oauth also changes tenant_auth_oauth_provider_tokens/ },
+      { scenario: 'a sibling library that writes the same tracker row', plugNamespace: 'TENANT_AUTH',
+        diagnostic: /pending migration of TENANT_AUTH writes the same tracker row/ },
+      { scenario: 'unresolved AuthFn plugins beside another library', plugNamespace: 'test_other',
+        extraAuthConfig: ['plugins: authFnPlugins(authFnPasswordPlugin())'], diagnostic: /plugin declarations \(authFnPasswordPlugin\).*AUTH-68/ },
+      { scenario: 'a plugin list the schema generator cannot read beside another library', plugNamespace: 'test_other',
+        setup: 'const plugins = []; export { plugins };', extraAuthConfig: ['plugins'], diagnostic: /plugin declarations \(plugins\).*AUTH-68/ },
+    ])('refuses the verified upgrade with $scenario before any file or dry-run content', async ({ setup, plugNamespace, extraAuthConfig, diagnostic }) => {
+      const { db, read, catalog } = sqliteFixture();
+      try {
+        const librarySetup = setup?.startsWith('CREATE') ? undefined : setup;
+        if (setup && !librarySetup) db.exec(setup);
+        // On the token table's name, this sibling adds a column: executable DDL on an affected table.
+        if (plugNamespace) plugFnCliTables = [{ modelName: 'provider_tokens', fields: { id: { type: 'string', required: true }, test_extra: { type: 'string' } } }];
+        const before = catalog();
+        for (const args of [[], ['--dry-run']]) {
+          const { stdout, stderr } = await runCli({ mixed: Boolean(plugNamespace), plugNamespace, args, extraAuthConfig, setup: librarySetup });
+          expect(process.exitCode).toBe(1);
+          expect(stderr).toMatch(diagnostic);
+          expect(stdout).not.toMatch(/Generated:|File:|From version|Writing migration|SAVEPOINT/);
           expect(fs.existsSync(migrationsDir)).toBe(false);
           expect(read()).toBe(3);
           expect(catalog()).toBe(before);
@@ -429,16 +495,17 @@ describe('generate-migration AuthFn v4 preflight', () => {
       const { db, read } = sqliteFixture({ version: 0 });
       try {
         const connection = await connect.getMockImplementation()!();
-        const all = connection.rawConnection.all;
+        const prepare = connection.rawConnection.prepare;
         let installed = false;
-        connection.rawConnection.all = (sql: string, params?: unknown[]) => {
-          if (!installed) {
+        // Commit the install when introspection lists the tables, after the first version read.
+        connection.rawConnection.prepare = (sql: string) => {
+          if (!installed && /SELECT name as table_name/.test(sql)) {
             installed = true;
             db.exec(`CREATE TABLE ${trackerName} (namespace TEXT PRIMARY KEY, version INTEGER, updated_at TEXT);
               INSERT INTO ${trackerName} (namespace, version) VALUES ('${authNamespace}', 3);
               CREATE TABLE ${tokenTable} (id TEXT NOT NULL PRIMARY KEY);`);
           }
-          return all(sql, params);
+          return prepare(sql);
         };
         connect.mockResolvedValue(connection);
         const { stdout, stderr } = await runCli({ mixed: false, args: ['--dry-run'] });
@@ -451,7 +518,7 @@ describe('generate-migration AuthFn v4 preflight', () => {
       }
     });
 
-    it.each(['target', 'planner'])('passes the SQLite %s regressions on the platform SQLite runtime', async (name) => {
+    it.each(['target', 'planner', 'marker'])('passes the SQLite %s regressions on the platform SQLite runtime', async (name) => {
       const suite = fileURLToPath(new URL(`../../test/authfn-v4-sqlite-${name}.test.mjs`, import.meta.url));
       try {
         await promisify(execFile)(process.execPath, ['--experimental-strip-types', '--test', '--test-timeout=10000', suite], { timeout: 30_000 });

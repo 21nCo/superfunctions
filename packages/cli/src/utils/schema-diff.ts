@@ -203,6 +203,24 @@ export interface MigrationPlan {
   changes: TableDiff[];
   postgresTracker?: PostgresVersionTracker;
   postgresBatch?: PostgresMigrationBatch;
+  sqliteVerification?: SQLiteApplyVerification;
+}
+
+/** The proven SQLite AuthFn v4 DDL and the catalog checks its migration evaluates inside the apply transaction. */
+export interface SQLiteApplyVerification {
+  forward: string[];
+  inverse: string[];
+  /** SQL predicates that hold only when the catalog matches its state before forward, after forward, and after inverse. */
+  before: string;
+  after: string;
+  reverted: string;
+  tracker: { schema: string; table: string; namespace: string; version: string; timestamp?: string };
+  /** Folded names of the tables the upgrade changes or writes: the token table, the tracker and every planned table. */
+  affectedTables: string[];
+  /** Folded names of the indexes the upgrade creates or replaces. */
+  indexes: string[];
+  /** Folded names of the tables with a foreign key to an affected table. */
+  children: string[];
 }
 
 /**

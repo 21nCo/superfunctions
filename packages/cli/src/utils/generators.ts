@@ -794,6 +794,75 @@ function versionStatements(plan: MigrationPlan, updateTimestamp = true) {
   };
 }
 
+/** Prefix of the TEMP table a verified SQLite migration records its passed checks in; never part of a compared catalog. */
+export const SQLITE_GUARD_PREFIX = '_superfunctions_authfn_v4_guard_';
+const SQLITE_SAVEPOINT = 'superfunctions_authfn_v4';
+
+/** A new timestamp stored the way the tracker already stores it: integer seconds or milliseconds, or SQLite or ISO text. */
+function sqliteTimestamp(column: string): string {
+  return `CASE typeof(${column}) WHEN 'integer' THEN CASE WHEN ${column} >= 100000000000 ` +
+    `THEN CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) ELSE CAST(strftime('%s', 'now') AS INTEGER) END ` +
+    `WHEN 'text' THEN CASE WHEN ${column} LIKE '%T%' THEN strftime('%Y-%m-%dT%H:%M:%fZ', 'now') ELSE CURRENT_TIMESTAMP END ELSE ${column} END`;
+}
+
+/**
+ * The verified SQLite AuthFn v4 migration body: check the catalog and tracker, run the proven DDL, check the
+ * catalog again, and advance the tracker only when every check passed. The tracker update carries the checks
+ * in its own WHERE clause, so a runner that continues after an error still cannot record the new version.
+ * A failed check aborts its statement, which stops a runner that stops on errors with its transaction intact
+ * for it to roll back. For a runner that continues, the last check (ROLLBACK in a script) finds no record of
+ * the earlier ones and rolls the whole transaction back, DDL included.
+ */
+function sqliteVerifiedStatements(
+  plan: MigrationPlan, { down = false, script, updateTimestamp }: { down?: boolean; script: boolean; updateTimestamp: boolean },
+): { statements: string[]; applied: string } {
+  const check = plan.sqliteVerification!;
+  const { tracker } = check;
+  const quote = quotePostgresIdentifier;
+  const table = `${quote(tracker.schema)}.${quote(tracker.table)}`;
+  const [key, version] = [quote(tracker.namespace), quote(tracker.version)];
+  const namespace = escapeSqlString(plan.namespace, 'sqlite');
+  const [from, to] = down ? [plan.toVersion, plan.fromVersion] : [plan.fromVersion, plan.toVersion];
+  const [start, end] = down ? [check.after, check.reverted] : [check.before, check.after];
+  // Comparing with the column applies its affinity, so the check reads the version as the tracker stores it.
+  const tracked = (value: number) => `(SELECT count(*) = 1 AND min(${version} = ${value}) = 1 FROM ${table} WHERE ${key} = ${namespace})`;
+  const fingerprint = createHash('sha256').update(JSON.stringify([plan.namespace, from, to, start, end])).digest('hex').slice(0, 16);
+  const guard = `temp.${quote(SQLITE_GUARD_PREFIX + fingerprint)}`;
+  const failure = quote('AuthFn SQLite migration verification failed. Roll back, correct the schema and regenerate');
+  const passed = (phase: number) => `EXISTS (SELECT 1 FROM ${guard} WHERE phase = ${phase})`;
+  const verify = (phase: number, predicate: string, conflict = 'ABORT') =>
+    `INSERT OR ${conflict} INTO ${guard} VALUES (${phase}, CASE WHEN ${predicate} THEN 1 END);`;
+  const ready = `(${end}) AND ${tracked(from)} AND ${passed(1)}`;
+  const timestamp = tracker.timestamp && updateTimestamp
+    ? `, ${quote(tracker.timestamp)} = ${sqliteTimestamp(quote(tracker.timestamp))}` : '';
+  return {
+    statements: [
+      `CREATE TABLE ${guard} (phase INTEGER PRIMARY KEY, ${failure} INTEGER NOT NULL);`,
+      verify(1, `(${start}) AND ${tracked(from)}`),
+      ...down ? check.inverse : check.forward,
+      verify(2, ready),
+      `UPDATE ${table} SET ${version} = ${to}${timestamp} WHERE ${key} = ${namespace} AND ${ready} AND ${passed(2)};`,
+      verify(3, `changes() = 1 AND (${end}) AND ${tracked(to)} AND ${passed(2)}`),
+      // Reached after a failed or unpreparable check only by a runner that continues; nothing of the script survives it.
+      verify(4, passed(3), script ? 'ROLLBACK' : 'ABORT'),
+      `DROP TABLE ${guard};`,
+    ],
+    // The migration has already applied: the catalog and tracker are at its destination.
+    applied: `(${end}) AND ${tracked(to)}`,
+  };
+}
+
+/** The verified SQLite migration as one SQL script, in a savepoint that also opens a transaction when none is open. */
+function sqliteVerifiedScript(plan: MigrationPlan, updateTimestamp: boolean): string[] {
+  return [`SAVEPOINT ${SQLITE_SAVEPOINT};`, ...sqliteVerifiedStatements(plan, { script: true, updateTimestamp }).statements,
+    `RELEASE ${SQLITE_SAVEPOINT};`];
+}
+
+function migrationHeader(plan: MigrationPlan): string[] {
+  const comment = (text: string) => `-- ${text.replace(/[\r\n\u2028\u2029]/g, ' ')}`;
+  return [comment(`Migration for ${plan.namespace}`), comment(`From version ${plan.fromVersion} to ${plan.toVersion}`)];
+}
+
 function kyselyPostgresHistoryReceipt(
   plan: MigrationPlan, statements: string[], down: boolean,
   target: { table: string; key: string; schema: string; record: string; comment: string; error: string; pending: string; atDestination: string },
@@ -921,6 +990,15 @@ export function generateDrizzleMigration(
   const timestamp = Date.now();
   const filename = `${timestamp}_${plan.namespace}_v${plan.toVersion}.sql`;
 
+  if (plan.sqliteVerification) {
+    // Drizzle's migrator runs one statement per breakpoint, inside its own transaction, and stops on the first error.
+    const breakpoint = '--> statement-breakpoint';
+    const statements = sqliteVerifiedScript(plan, false);
+    if (statements.some((statement) => statement.includes(breakpoint))) {
+      throw new Error(`Cannot render the SQLite AuthFn migration for ${plan.namespace} for Drizzle: a statement contains "${breakpoint}".`);
+    }
+    return { filename, content: [...migrationHeader(plan), statements.join(`\n${breakpoint}\n`)].join('\n') };
+  }
   const statements = [
     `-- Migration for ${plan.namespace}`, `-- From version ${plan.fromVersion} to ${plan.toVersion}`, '',
     ...postgresBatchStatement(plan, [...generateMigrationStatements(plan, schemas, dialect),
@@ -953,11 +1031,14 @@ export function generatePrismaMigration(
   const timestamp = Date.now();
   const filename = `${timestamp}_${plan.namespace}_v${plan.toVersion}`;
 
-  const statements = [
-    `-- Migration for ${plan.namespace}`, `-- From version ${plan.fromVersion} to ${plan.toVersion}`, '',
-    ...postgresBatchStatement(plan, [...generateMigrationStatements(plan, schemas, dialect),
-      '-- Update schema version', ...versionStatements(plan).up]),
-  ];
+  const statements = plan.sqliteVerification
+    // prisma migrate deploy runs the script without a transaction of its own; the script's savepoint opens one.
+    ? [...migrationHeader(plan), ...sqliteVerifiedScript(plan, true)]
+    : [
+      `-- Migration for ${plan.namespace}`, `-- From version ${plan.fromVersion} to ${plan.toVersion}`, '',
+      ...postgresBatchStatement(plan, [...generateMigrationStatements(plan, schemas, dialect),
+        '-- Update schema version', ...versionStatements(plan).up]),
+    ];
 
   return {
     filename: `${filename}/migration.sql`,
@@ -1009,6 +1090,30 @@ export function generateKyselyMigration(
   const downStatements: string[] = [];
   const batchDown: string[] = [];
   let usesRawSql = dialect === 'mysql';
+
+  if (plan.sqliteVerification) {
+    // A failed check throws; the savepoint undoes this migration even when the migrator runs it outside a transaction.
+    // Kysely's SQLite Migrator records its history after the migration commits: a retry after a failed history write
+    // finds the migration already applied and returns, so the history can be completed.
+    const render = ({ statements, applied }: { statements: string[]; applied: string }) => [
+      `  const applied = await sql<{ done: number }>\`SELECT CASE WHEN ${escapeJavaScriptTemplateLiteral(applied)} THEN 1 ELSE 0 END AS done\`.execute(db);`,
+      '  if (Number(applied.rows[0]?.done) === 1) return;',
+      `  await sql\`SAVEPOINT ${SQLITE_SAVEPOINT}\`.execute(db);`,
+      '  try {',
+      ...statements.map((statement) => `    await sql\`${escapeJavaScriptTemplateLiteral(statement)}\`.execute(db);`),
+      `    await sql\`RELEASE ${SQLITE_SAVEPOINT}\`.execute(db);`,
+      '  } catch (error) {',
+      `    await sql\`ROLLBACK TO ${SQLITE_SAVEPOINT}\`.execute(db);`,
+      `    await sql\`RELEASE ${SQLITE_SAVEPOINT}\`.execute(db);`,
+      '    throw error;',
+      '  }',
+    ];
+    usesRawSql = true;
+    upStatements.push(...migrationHeader(plan).map((line) => `  //${line.slice(2)}`),
+      ...render(sqliteVerifiedStatements(plan, { script: false, updateTimestamp: true })));
+    downStatements.push(...render(sqliteVerifiedStatements(plan, { down: true, script: false, updateTimestamp: true })));
+    return migrationFile();
+  }
 
   for (const diff of plan.changes) {
     if (dialect === 'postgres' && diff.tableSchema && diff.action !== 'drop') {

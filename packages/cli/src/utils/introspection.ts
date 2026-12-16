@@ -1064,7 +1064,7 @@ export async function introspectSQLite(
     // Query columns using PRAGMA
     const columns = scoped
       ? await db.all(pragma('table_xinfo', '*'), params(table_name))
-      : await db.all(`PRAGMA table_info(${table_name})`);
+      : await db.all(pragma('table_info', '*'), params(table_name));
 
     // Query indexes
     const indexesQuery = await db.all(
