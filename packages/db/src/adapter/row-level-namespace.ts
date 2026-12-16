@@ -276,12 +276,13 @@ function createNamespaceWrappedBase(
     ...(deleteManyReturning && {
       async deleteManyReturning<T = any>(params: DeleteManyParams): Promise<T[]> {
         const namespace = resolveNamespace(params.namespace, mandatory);
-        const scope = { columnName: col, hasPredicate: !!namespace, outputHandled: false };
+        const scope = { columnName: col, hasPredicate: !!namespace };
         const rows = await deleteManyReturning<T>(carryDeleteReturningScopes(params, {
           ...params,
           where: buildScopedWhere(params.where, col, namespace),
         }, scope));
-        return scope.outputHandled ? rows : stripColumnFromArray(rows, col);
+        // Drivers may also remove physical names; the logical field is never returned.
+        return stripColumnFromArray(rows, col);
       },
     }),
 

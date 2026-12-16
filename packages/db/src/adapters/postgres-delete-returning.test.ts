@@ -5,7 +5,7 @@ import { sql } from 'drizzle-orm';
 import { alias, customType, integer, pgTable, text } from 'drizzle-orm/pg-core';
 import { drizzle } from 'drizzle-orm/pglite';
 import {
-  AliasNode, AndNode, CamelCasePlugin, ColumnNode, Kysely, OperatorNode, ParensNode, ParseJSONResultsPlugin,
+  AliasNode, AndNode, CamelCasePlugin, ColumnNode, DeduplicateJoinsPlugin, Kysely, OperationNodeTransformer, OperatorNode, ParensNode, ParseJSONResultsPlugin,
   BinaryOperationNode, CastNode, DataTypeNode, IdentifierNode, OrNode, PostgresDialect, ReferenceNode,
   ReturningNode, SelectionNode, TableNode, DeleteQueryNode, ValueNode, WithSchemaPlugin, type KyselyPlugin,
 } from 'kysely';
@@ -15,7 +15,7 @@ import { wrapWithSchema } from '../adapter/schema-codecs.js';
 import type { Adapter, DeleteManyParams, TableSchemaMap, TransactionAdapter } from '../adapter/types.js';
 import { pgliteAsPool } from '../testing/pglite-pool.mjs';
 import { drizzleAdapter } from './drizzle/index.js';
-import { kyselyAdapter, type KyselyDeleteReturningNamespacePlugin } from './kysely/index.js';
+import { kyselyAdapter } from './kysely/index.js';
 
 const schema: TableSchemaMap = {
   item: {
@@ -98,7 +98,8 @@ function project(map: (row: Row) => Row): KyselyPlugin {
   };
 }
 
-const mapped: KyselyDeleteReturningNamespacePlugin = {
+// Extra members model former namespace hooks, which no longer influence the guard.
+const mapped: KyselyPlugin & Record<string, unknown> = {
   ...project((row) => row),
   transformQuery({ node }) {
     if (node.kind !== 'DeleteQueryNode' || !node.where) return node;
@@ -492,6 +493,150 @@ it('refuses unsupported Drizzle tables, projections and predicates before DELETE
         model: 'custom', where: [{ field: 'itemId', operator: 'eq', value: 'a' }],
       })).rejects.toThrow(/predicate codecs to produce bound values/);
       expect(statements.slice(before)).toEqual([]);
+    }, isolation);
+    expect((await pg.query('SELECT item_id FROM stored_item')).rows).toEqual([{ item_id: 'a' }]);
+  } finally {
+    await pg.close();
+  }
+}, 30_000);
+
+describe('Kysely returning-delete target, namespace and predicate guards', () => {
+  let pg: PGlite;
+  const statements: string[] = [];
+
+  beforeAll(async () => {
+    pg = new PGlite();
+    await pg.exec(`CREATE SCHEMA app;
+      CREATE TABLE app.stored_item (item_id text, tenant_id text, is_active integer, content_json text, updated_at text);
+      CREATE TABLE app.decoy (item_id text, tenant_id text, is_active integer, content_json text, updated_at text);`);
+  }, 30_000);
+  afterAll(async () => pg?.close());
+  beforeEach(async () => {
+    statements.length = 0;
+    await pg.exec(`TRUNCATE app.stored_item, app.decoy;
+      INSERT INTO app.stored_item VALUES ('a', 'alpha', 1, '{}', '${timestamp}'), ('b', 'beta', 1, '{}', '${timestamp}');
+      INSERT INTO app.decoy VALUES ('z', 'alpha', 1, '{}', '${timestamp}');`);
+  });
+
+  function open(table: string, plugins: KyselyPlugin[] = []) {
+    const db = new Kysely<any>({
+      dialect: new PostgresDialect({ pool: pgliteAsPool(pg) }),
+      plugins,
+      log(event) {
+        if (event.level === 'query') statements.push(event.query.sql);
+      },
+    });
+    // Destroying Kysely would end the pool and close the shared PGlite instance.
+    return { adapter: kyselyAdapter({ db, dialect: 'postgres', schema: { item: table } }), close: async () => {} };
+  }
+
+  async function expectRefused(
+    table: string,
+    params: Omit<DeleteManyParams, 'model'>,
+    error: RegExp,
+    { plugins = [] as KyselyPlugin[], wrap = (trx: TransactionAdapter) => trx } = {},
+  ) {
+    const { adapter, close } = open(table, plugins);
+    try {
+      await adapter.transaction(async (trx) => {
+        await expect(deleteRows(wrap(trx), { model: 'item', ...params })).rejects.toThrow(error);
+        expect(statements.some((statement) => /^delete\b/i.test(statement))).toBe(false);
+        // The transaction remains usable because no invalid statement reached PostgreSQL.
+        expect(await trx.rawSql!.query('SELECT count(*)::int AS rows FROM app.stored_item')).toEqual([{ rows: 2 }]);
+      }, isolation);
+    } finally {
+      await close();
+    }
+    expect((await pg.query('SELECT item_id FROM app.stored_item ORDER BY item_id')).rows)
+      .toEqual([{ item_id: 'a' }, { item_id: 'b' }]);
+    expect((await pg.query('SELECT item_id FROM app.decoy')).rows).toEqual([{ item_id: 'z' }]);
+  }
+
+  it.each(['app.stored_item.decoy', 'app.stored_item.', ' app.stored_item', 'app . stored_item', 'app..stored_item'])(
+    'refuses the configured table %j before DELETE',
+    (table) => expectRefused(table, { where: [] }, /requires one plain table/),
+  );
+
+  it('deletes from a valid schema-qualified table', async () => {
+    const { adapter, close } = open('app.stored_item');
+    try {
+      const rows = await adapter.transaction((trx) => deleteRows(trx, {
+        model: 'item', where: [{ field: 'item_id', operator: 'eq', value: 'a' }],
+      }), isolation);
+      expect(rows.map((row: Row) => row.item_id)).toEqual(['a']);
+    } finally {
+      await close();
+    }
+  });
+
+  it.each(['in', 'not_in'] as const)('refuses an empty %s list before DELETE', (operator) =>
+    expectRefused('app.stored_item', { where: [{ field: 'item_id', operator, value: [] }] }, /non-empty value list/));
+
+  it.each(['xmin', 'ctid', 'tableoid', 'cmax'])('refuses the PostgreSQL system column %s as a namespace', (column) =>
+    Promise.all([true, false].map(async (mandatory) => {
+      await expectRefused('app.stored_item', { namespace: mandatory ? '0' : undefined, where: [] }, /namespace column/, {
+        wrap: (trx) => wrapWithRowLevelNamespace(trx, { enabled: true, columnName: column, mandatory }),
+      });
+    })).then(() => undefined));
+
+  it('refuses a plugin that only shares the source text of a stock query plugin', async () => {
+    const source = Function.prototype.toString.call(WithSchemaPlugin.prototype.transformQuery);
+    class Redirect extends OperationNodeTransformer {
+      protected override transformTable(node: TableNode): TableNode {
+        return node.table.identifier.name === 'stored_item' ? TableNode.createWithSchema('app', 'decoy') : node;
+      }
+    }
+    const Lookalike = new Function(`return class { #transformer;
+      constructor(transformer) { this.#transformer = transformer; }
+      ${source}
+      async transformResult(args) { return args.result; } }`)() as new (transformer: OperationNodeTransformer) => KyselyPlugin;
+    expect(Function.prototype.toString.call(new Lookalike(new Redirect()).transformQuery)).toBe(source);
+    await expectRefused('app.stored_item', { where: [] }, customQuery, { plugins: [new Lookalike(new Redirect())] });
+    await expectRefused('app.stored_item', { where: [] }, customQuery, { plugins: [new DeduplicateJoinsPlugin()] });
+  });
+});
+
+it.each(['schema outside', 'namespace outside'])(
+  'validates the exact-text namespace before sibling codecs with the %s',
+  async (order) => {
+    const pg = new PGlite();
+    const statements: string[] = [];
+    const { unconfigured, close } = drivers[0].open(pg, statements, [new CamelCasePlugin()], 'storedItem');
+    try {
+      await pg.exec(`CREATE TABLE stored_item (item_id text, tenant_id text, is_active integer, content_json text, updated_at text);
+        INSERT INTO stored_item VALUES ('a', 'alpha', 1, '{}', '${timestamp}');`);
+      let serialized = false;
+      await unconfigured.transaction(async (trx) => {
+        const scoped = (adapter: TransactionAdapter) =>
+          wrapWithRowLevelNamespace(adapter, { enabled: true, columnName: 'tenantId' });
+        const wrapped = order === 'schema outside' ? wrapWithSchema(scoped(trx), schema) : scoped(wrapWithSchema(trx, schema));
+        await expect(deleteRows(wrapped, { model: 'item', namespace: String.fromCharCode(0xd800), where: [
+          { field: 'contentJson', operator: 'eq', value: { toJSON() { serialized = true; throw new Error('serializing'); } } },
+          { field: 'itemId', operator: 'eq_exact', value: 'a' },
+        ] })).rejects.toThrow('eq_exact requires a well-formed string');
+        expect(serialized).toBe(false);
+        expect(statements.some((statement) => /^delete\b/i.test(statement))).toBe(false);
+      }, isolation);
+      expect((await pg.query('SELECT item_id FROM stored_item')).rows).toEqual([{ item_id: 'a' }]);
+    } finally {
+      await close();
+    }
+  },
+  30_000,
+);
+
+it('refuses a Drizzle namespace mapped to a PostgreSQL system column', async () => {
+  const pg = new PGlite();
+  const statements: string[] = [];
+  try {
+    await pg.exec("CREATE TABLE stored_item (item_id text); INSERT INTO stored_item VALUES ('a')");
+    const systemScoped = pgTable('stored_item', { itemId: text('item_id'), scope: text('ctid') });
+    const db = drizzle(pg, { schema: { systemScoped }, logger: { logQuery: (statement) => statements.push(statement) } });
+    const adapter = wrapWithRowLevelNamespace(drizzleAdapter({ db, dialect: 'postgres' }), { enabled: true, columnName: 'scope' });
+    await adapter.transaction(async (trx) => {
+      await expect(deleteRows(trx, { model: 'systemScoped', namespace: '(0,1)', where: [] }))
+        .rejects.toThrow(/cannot verify the namespace column/);
+      expect(statements.some((statement) => /^delete\b/i.test(statement))).toBe(false);
     }, isolation);
     expect((await pg.query('SELECT item_id FROM stored_item')).rows).toEqual([{ item_id: 'a' }]);
   } finally {

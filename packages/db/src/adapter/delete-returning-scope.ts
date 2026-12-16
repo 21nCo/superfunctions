@@ -3,7 +3,6 @@ import type { DeleteManyParams } from './types.js';
 export interface DeleteReturningScope {
   columnName: string;
   hasPredicate: boolean;
-  outputHandled: boolean;
 }
 
 // Carry namespace ownership through the codecs without adding public parameters.

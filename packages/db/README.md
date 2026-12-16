@@ -108,9 +108,13 @@ statement, in unspecified order, or `[]` when nothing matched. The deletion
 becomes durable only when the transaction commits.
 
 Returning deletes use one plain PostgreSQL table with ordinary identifiers.
-Kysely verifies the table, predicates and unchanged `RETURNING *` projection
-before running SQL. Stock CamelCase and schema mapping are supported. Custom
-query plugins, casts, aliases and extra relations are refused. On a
+With Kysely, the configured table must be `table` or `schema.table`. Kysely
+verifies the table, predicates and unchanged `RETURNING *` projection before
+running SQL. Stock `CamelCasePlugin` and `WithSchemaPlugin` instances are
+supported, as are result-only plugins whose `transformQuery` is
+`ParseJSONResultsPlugin.prototype.transformQuery`. Other query plugins, casts, aliases, extra
+relations and empty `in` or `not_in` lists are refused. A namespace column
+cannot be a PostgreSQL system column such as `ctid` or `xmin`. On a
 namespace-wrapped delete, the returned rows omit namespace fields. Kysely
 removes these fields before result plugins read the rows.
 

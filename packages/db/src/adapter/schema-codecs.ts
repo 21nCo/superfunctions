@@ -269,6 +269,10 @@ function wrapAdapterBaseWithSchema(
     ...(executeDelete && {
       async deleteManyReturning<T = any>(params: DeleteManyParams): Promise<T[]> {
         validateExactTextWhere(params.where);
+        // An inner namespace wrapper turns the namespace into an exact-text predicate after these codecs run.
+        if (params.namespace && params.where?.some(({ operator }) => operator === 'eq_exact')) {
+          validateExactText(params.namespace);
+        }
         const rows = await executeDelete<T>(carryDeleteReturningScopes(params, {
           ...params,
           where: transformWhereForStorage(schema, params.model, params.where) ?? params.where,

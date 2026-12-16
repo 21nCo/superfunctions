@@ -1,34 +1,63 @@
 import type { DeleteQueryBuilder, DeleteQueryNode, Kysely, KyselyPlugin, OperationNode } from 'kysely';
 import type { DeleteReturningScope } from '../../adapter/delete-returning-scope.js';
 import { exactTextSql } from '../exact-text-sql.js';
-import { isOrdinaryPostgresIdentifier } from '../postgres-identifiers.js';
+import { isOrdinaryPostgresIdentifier, isPostgresSystemColumn } from '../postgres-identifiers.js';
 
 const exactTextFragments = exactTextSql((strings) => strings, 'postgres', undefined, '');
 const comparisons = new Set(['=', '!=', '>', '>=', '<', '<=', 'is', 'is not', 'in', 'not in', 'like']);
 const deleteKeys = new Set(['kind', 'from', 'where', 'returning']);
 
 type Row = Record<string, unknown>;
-type ResultArgs = Parameters<KyselyPlugin['transformResult']>[0];
+type KyselyModule = typeof import('kysely');
+type Target = { table: string; schema?: string };
 
-export interface KyselyDeleteReturningNamespacePlugin extends KyselyPlugin {
-  /** @deprecated Returned rows are stripped of namespace fields before result transforms. */
-  mapDeleteReturningNamespaceColumn?(name: string): string;
-  /** @deprecated Custom query rewrites are unsupported for returning deletes. */
-  resolveDeleteReturningNamespaceColumn?(name: string, query: DeleteQueryNode): string | undefined;
-  transformDeleteReturningResult?(
-    args: ResultArgs,
-    associate: (projected: Row, source: Row) => Row,
-  ): ReturnType<KyselyPlugin['transformResult']>;
+let stockModules: Promise<KyselyModule[]> | undefined;
+
+// Applications can load Kysely's CommonJS build while this package imports its ESM build.
+function loadStockModules(): Promise<KyselyModule[]> {
+  stockModules ??= (async () => {
+    const modules = [await import('kysely')];
+    try {
+      const { createRequire } = await import('node:module');
+      const commonJs = createRequire(import.meta.url)('kysely') as KyselyModule;
+      if (!modules.includes(commonJs)) modules.push(commonJs);
+    } catch {
+      // Runtimes without CommonJS loading only use the ESM build.
+    }
+    return modules;
+  })();
+  return stockModules;
 }
 
-// The Kysely ESM and CommonJS builds share method bodies.
-function sameMethod(method: Function | undefined, stock: Function | undefined): boolean {
-  return !!method && !!stock && (method === stock
-    || Function.prototype.toString.call(method) === Function.prototype.toString.call(stock));
+/** Parse a configured table the way Kysely does, accepting only `table` or `schema.table`. */
+function parseTarget(table: unknown): Target {
+  const parts = typeof table === 'string' ? table.split('.') : [];
+  if (parts.length < 1 || parts.length > 2 || !parts.every(isOrdinaryPostgresIdentifier)) {
+    throw new Error('Kysely DELETE RETURNING requires one plain table without aliases or extra clauses');
+  }
+  return parts.length === 2 ? { schema: parts[0], table: parts[1] } : { table: parts[0] };
+}
+
+// Classify plugins by the exact stock method objects. Private-field brand checks in those
+// methods reject foreign receivers, so a lookalike with copied source cannot pass.
+function classifyPlugin(plugin: KyselyPlugin, modules: readonly KyselyModule[]) {
+  const naming = plugin as KyselyPlugin & { snakeCase?: unknown };
+  for (const { CamelCasePlugin, WithSchemaPlugin, ParseJSONResultsPlugin } of modules) {
+    const camel = CamelCasePlugin.prototype as unknown as { transformQuery: unknown; snakeCase: unknown };
+    if (plugin instanceof CamelCasePlugin && plugin.transformQuery === camel.transformQuery
+      && naming.snakeCase === camel.snakeCase) return 'naming';
+    if (plugin instanceof WithSchemaPlugin && plugin.transformQuery === WithSchemaPlugin.prototype.transformQuery) {
+      return 'schema';
+    }
+    // The stock no-op ignores its receiver, so result-only plugins may reuse it.
+    if (plugin.transformQuery === ParseJSONResultsPlugin.prototype.transformQuery) return 'result';
+  }
+  throw new Error('Kysely DELETE RETURNING cannot verify a custom query plugin');
 }
 
 function validateDelete(
   query: DeleteQueryNode,
+  target: Target | undefined,
   { AndNode, OrNode, ParensNode, BinaryOperationNode, OperatorNode, ReferenceNode, ColumnNode, ValueNode,
     TableNode, RawNode, PrimitiveValueListNode, ValueListNode, SelectAllNode }: typeof import('kysely'),
 ) {
@@ -40,6 +69,9 @@ function validateDelete(
   const { identifier, schema } = table.table;
   if (!isOrdinaryPostgresIdentifier(identifier.name) || (schema && !isOrdinaryPostgresIdentifier(schema.name))) {
     throw new Error('Kysely DELETE RETURNING requires ordinary PostgreSQL identifiers');
+  }
+  if (target && (identifier.name !== target.table || schema?.name !== target.schema)) {
+    throw new Error('Kysely DELETE RETURNING requires one plain table without aliases or extra clauses');
   }
   const selections = query.returning?.selections;
   if (selections?.length !== 1 || !SelectAllNode.is(selections[0].selection)) {
@@ -84,6 +116,10 @@ function validateDelete(
       return ValueNode.is(right) && right.immediate === true && right.value === null;
     }
     if (operator === 'in' || operator === 'not in') {
+      // PostgreSQL rejects an empty list, which would abort the caller's transaction.
+      if ((PrimitiveValueListNode.is(right) || ValueListNode.is(right)) && right.values.length === 0) {
+        throw new Error('Kysely DELETE RETURNING requires a non-empty value list for IN and NOT IN');
+      }
       return PrimitiveValueListNode.is(right) || (ValueListNode.is(right) && right.values.every(isBound));
     }
     if (!isBound(right)) return false;
@@ -97,43 +133,43 @@ function validateDelete(
   return required;
 }
 
+const verifiableNamespace = (name: string) => isOrdinaryPostgresIdentifier(name) && !isPostgresSystemColumn(name);
+
 export async function executeDeleteReturning(
   db: Kysely<any>,
+  table: unknown,
   returning: DeleteQueryBuilder<any, any, Row>,
   scopes: readonly DeleteReturningScope[],
 ): Promise<Row[]> {
+  const target = parseTarget(table);
   const nodes = await import('kysely');
-  const plugins: readonly KyselyDeleteReturningNamespacePlugin[] = db.getExecutor().plugins;
+  const modules = await loadStockModules();
+  const plugins = db.getExecutor().plugins;
+  const kinds = plugins.map((plugin) => classifyPlugin(plugin, modules));
   let columns: string[];
   return returning.withPlugin({
     transformQuery({ node, queryId }) {
       if (!nodes.DeleteQueryNode.is(node)) throw new Error('Expected a Kysely DELETE query');
-      const originalRequired = validateDelete(node, nodes);
-      if (scopes.some(({ columnName, hasPredicate }) => !isOrdinaryPostgresIdentifier(columnName)
+      const originalRequired = validateDelete(node, target, nodes);
+      if (scopes.some(({ columnName, hasPredicate }) => !verifiableNamespace(columnName)
         || (hasPredicate && !originalRequired.has(columnName)))) {
         throw new Error('Kysely DELETE RETURNING cannot verify the namespace column or predicate');
       }
 
       let query = node;
       columns = scopes.map(({ columnName }) => columnName);
-      for (const plugin of plugins) {
-        const naming = plugin as KyselyPlugin & { snakeCase?: (name: string) => string };
-        const camel = nodes.CamelCasePlugin.prototype as unknown as typeof naming;
-        const stockNaming = sameMethod(plugin.transformQuery, camel.transformQuery)
-          && sameMethod(naming.snakeCase, camel.snakeCase);
-        const stockSchema = sameMethod(plugin.transformQuery, nodes.WithSchemaPlugin.prototype.transformQuery);
-        const resultOnly = sameMethod(plugin.transformQuery, nodes.ParseJSONResultsPlugin.prototype.transformQuery);
-        if (!stockNaming && !stockSchema && !resultOnly) {
-          throw new Error('Kysely DELETE RETURNING cannot verify a custom query plugin');
-        }
+      plugins.forEach((plugin, index) => {
         const transformed = plugin.transformQuery({ node: query, queryId });
         if (!nodes.DeleteQueryNode.is(transformed)) throw new Error('Expected a Kysely DELETE query');
-        if (stockNaming) columns = columns.map((name) => naming.snakeCase!(name));
+        if (kinds[index] === 'naming') {
+          const naming = plugin as unknown as { snakeCase(name: string): string };
+          columns = columns.map((name) => naming.snakeCase(name));
+        }
         query = transformed;
-      }
+      });
 
-      const required = validateDelete(query, nodes);
-      if (columns.some((name, index) => !isOrdinaryPostgresIdentifier(name)
+      const required = validateDelete(query, undefined, nodes);
+      if (columns.some((name, index) => !verifiableNamespace(name)
         || (scopes[index].hasPredicate && !required.has(name)))) {
         throw new Error('Kysely DELETE RETURNING cannot verify the namespace column or predicate');
       }
@@ -148,17 +184,7 @@ export async function executeDeleteReturning(
           return visible;
         }) };
       }
-      for (const plugin of plugins) {
-        const inputs = result.rows;
-        const current = { ...args, result };
-        const transform = scopes.length && plugin.transformDeleteReturningResult;
-        result = transform
-          ? await transform.call(plugin, current, (projected, source) => {
-            if (!inputs.includes(source)) throw new Error('Kysely DELETE result projection must associate a current input row');
-            return projected;
-          })
-          : await plugin.transformResult(current);
-      }
+      for (const plugin of plugins) result = await plugin.transformResult({ ...args, result });
       return result;
     },
   }).execute();

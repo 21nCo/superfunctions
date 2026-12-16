@@ -30,7 +30,7 @@ import type {
   OrderBy,
 } from '../../adapter/types.js';
 import { getDeleteReturningScopes } from '../../adapter/delete-returning-scope.js';
-import { isOrdinaryPostgresIdentifier } from '../postgres-identifiers.js';
+import { isOrdinaryPostgresIdentifier, isPostgresSystemColumn } from '../postgres-identifiers.js';
 import { exactTextSql } from '../exact-text-sql.js';
 import { createAdapterFactory, wrapDeleteManyReturning } from '../../adapter/factory.js';
 import { NotFoundError, OperationNotSupportedError } from '../../adapter/errors.js';
@@ -460,7 +460,8 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
                     || !isOrdinaryPostgresIdentifier(name)) || new Set(names.map(([, name]) => name)).size !== names.length) {
                   throw new Error('Drizzle DELETE RETURNING requires ordinary identifiers and distinct returned columns');
                 }
-                if (getDeleteReturningScopes(params).some(({ columnName }) => !Object.hasOwn(columns, columnName))) {
+                if (getDeleteReturningScopes(params).some(({ columnName }) => !Object.hasOwn(columns, columnName)
+                  || isPostgresSystemColumn(trx.dialect.casing.getColumnCasing(columns[columnName])))) {
                   throw new Error('Drizzle DELETE RETURNING cannot verify the namespace column');
                 }
                 for (const { field, value } of params.where ?? []) {
