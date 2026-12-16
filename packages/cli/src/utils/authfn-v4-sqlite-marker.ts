@@ -241,6 +241,24 @@ export async function planSQLiteAuthFnUpgrade(
       if (!diff) continue;
       diff.tableSchema = schema;
       diffs.push(diff);
+      // SQLite renders only additive column changes; anything else would be left behind as a comment.
+      // The marker is checked from the catalog below.
+      const change = diff.columnChanges?.find(({ column }) => table !== tokenTable || foldSQLite(column) !== foldSQLite(marker));
+      if (change) refuse(`column ${schema}.${name}.${change.column} differs from the library schema (${change.change})`);
+      // The copy holds no rows, so refuse what only fails against existing data, or check the live rows.
+      for (const column of diff.action === 'alter' ? diff.missingColumns ?? [] : []) {
+        const field = Object.values(table.fields).find(({ fieldName }) => fieldName === column);
+        if (field?.required || field?.defaultValue !== undefined) {
+          refuse(`planned column ${schema}.${name}.${column} is required or has a default, which SQLite cannot add to existing rows here`);
+        }
+      }
+      for (const index of diff.action === 'alter' ? [...diff.missingIndexes ?? [], ...(diff.changedIndexes ?? []).map(({ name, required }) => ({ name, ...required }))] : []) {
+        if (!index.unique || index.columns.some((column) => !existing!.columns.some(({ columnName }) => foldSQLite(columnName) === foldSQLite(column)))) continue;
+        const keys = index.columns.map(quote);
+        const duplicate = await query(`SELECT 1 FROM ${qualified({ schema, name })} WHERE ${keys.map((key) => `${key} IS NOT NULL`).join(' AND ')} ` + // NOSONAR S9382: Read the shared connection in order.
+          `GROUP BY ${keys.join(', ')} HAVING count(*) > 1 LIMIT 1`);
+        if (duplicate.length) refuse(`existing rows of ${schema}.${name} hold duplicate keys for the planned unique index ${index.name}`);
+      }
       const planned = diff.action === 'create'
         ? (table.indexes ?? []).map((index) => ({ name: index.name, columns: index.fields.map((field) => table.fields[field]?.fieldName ?? field) }))
         : [...diff.missingIndexes ?? [], ...(diff.changedIndexes ?? []).map(({ name, required }) => ({ name, ...required }))];
@@ -263,6 +281,7 @@ export async function planSQLiteAuthFnUpgrade(
     }
     const plan = createMigrationPlan(library.namespace, target.version, library.version, diffs);
     const changedNames = diffs.map(({ tableName }) => tableName);
+    const widened = diffs.filter(({ action, missingColumns }) => action === 'alter' && missingColumns?.length).map(({ tableName }) => tableName);
     const affected = [token.name, target.tracker.name, ...changedNames].map(foldSQLite);
     const identifiers = [...changedNames, ...claims.keys(), ...diffs.flatMap(({ missingColumns }) => missingColumns ?? [])];
     if (identifiers.some((identifier) => identifier.includes('\0'))) refuse('a planned identifier contains U+0000');
@@ -271,22 +290,37 @@ export async function planSQLiteAuthFnUpgrade(
     const trigger = live.find(({ type, tbl_name }) => type === 'trigger' && affected.includes(foldSQLite(tbl_name)));
     if (trigger) refuse(`${describe(trigger)} is on the affected table ${trigger.tbl_name}`);
     // A virtual table names its source tables only in module arguments, which SQLite does not rewrite.
+    // Module arguments may quote a name with doubled quotes; compare against the unescaped text, conservatively.
+    const moduleArguments = (sql: string) => foldSQLite(sql.slice(sql.search(/\busing\b/i)).replaceAll("''", "'").replaceAll('""', '"'));
     const virtual = live.find((object) => isVirtual(object) && changedNames.concat(token.name)
-      .some((name) => foldSQLite(object.sql!.slice(object.sql!.search(/\busing\b/i))).includes(foldSQLite(name))));
+      .some((name) => moduleArguments(object.sql!).includes(foldSQLite(name))));
     if (virtual) refuse(`virtual table ${virtual.schema}.${virtual.name} depends on an affected table`);
 
     const viewColumns = () => new Map(catalogOf(scratch, schemas).filter(({ type }) => type === 'view').map((view) => {
       try {
         // The column pragma reports a declared column list even when the view no longer compiles.
         scratch.prepare(`SELECT * FROM ${qualified(view)}`);
-        return [`${view.schema}.${view.name}`, JSON.stringify(scratch.prepare('SELECT name FROM pragma_table_xinfo(?, ?)')
+        return [JSON.stringify([view.schema, view.name]), JSON.stringify(scratch.prepare('SELECT name FROM pragma_table_xinfo(?, ?)')
           .all(view.name, view.schema).map(({ name }) => name))];
       } catch (error) {
-        return [`${view.schema}.${view.name}`, `error: ${(error as Error).message}`];
+        return [JSON.stringify([view.schema, view.name]), `error: ${(error as Error).message}`];
       }
     }));
     const original = snapshot(scratch, schemas);
     const views = viewColumns();
+    const children = () => catalogOf(scratch, [token.schema]).filter(({ type }) => type === 'table').filter((child) => scratch
+      .prepare('SELECT 1 FROM pragma_foreign_key_list(?, ?) WHERE "table" COLLATE NOCASE IN (SELECT value FROM json_each(?))')
+      .get(child.name, child.schema, JSON.stringify(changedNames)));
+    const foreignKeyValid = (child: CatalogObject) => {
+      try {
+        scratch.prepare(`PRAGMA ${quote(child.schema)}.foreign_key_check(${quote(child.name)})`).all();
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    const invalidChild = children().find((child) => !foreignKeyValid(child));
+    if (invalidChild) refuse(`the incoming foreign key on ${invalidChild.schema}.${invalidChild.name} already has no unique parent key`);
     const existed = assertMarker(scratch, schemas, token, marker, indexId, refuse);
     if (!existed && !plannedMarker) refuse('the library token schema declares no retirement marker field');
 
@@ -301,25 +335,22 @@ export async function planSQLiteAuthFnUpgrade(
     }
     if (!assertMarker(scratch, schemas, token, marker, indexId, refuse)) refuse('the planned DDL does not add the marker');
     // A view over an affected table must keep its columns: SELECT * gains the marker, and an explicit column list breaks.
-    for (const [view, before] of viewColumns()) {
-      if (views.get(view) !== before) refuse(`view ${view} depends on an affected table`);
+    for (const [key, before] of viewColumns()) {
+      const [schema, view] = JSON.parse(key);
+      if (views.get(key) !== before) refuse(`view ${schema}.${view} depends on an affected table`);
     }
-    for (const name of changedNames) {
-      for (const object of dependents(scratch, schemas, 'RENAME', { schema: token.schema, name })) {
-        if (object.type === 'trigger') refuse(`${describe(object)} depends on the affected table ${token.schema}.${name}`);
+    // Triggers that read or write the token table, the tracker or a changed table; views that NATURAL JOIN a table gaining columns.
+    const probed = [token, { schema: target.tracker.schema, name: target.tracker.name },
+      ...changedNames.filter((name) => foldSQLite(name) !== foldSQLite(token.name)).map((name) => ({ schema: token.schema, name }))];
+    for (const location of probed) {
+      for (const object of dependents(scratch, schemas, 'RENAME', location)) {
+        const natural = object.type === 'view' && widened.includes(location.name) && /\bNATURAL\b/i.test(object.sql ?? '');
+        if (object.type === 'trigger' || natural) refuse(`${describe(object)} depends on the affected table ${location.schema}.${location.name}`);
       }
     }
     // An index replacement must leave every incoming foreign key a unique parent key.
-    for (const child of catalogOf(scratch, [token.schema]).filter(({ type }) => type === 'table')) {
-      const references = scratch.prepare('SELECT 1 FROM pragma_foreign_key_list(?, ?) WHERE "table" COLLATE NOCASE IN (SELECT value FROM json_each(?))')
-        .get(child.name, child.schema, JSON.stringify(changedNames));
-      if (!references) continue;
-      try {
-        scratch.prepare(`PRAGMA ${quote(child.schema)}.foreign_key_check(${quote(child.name)})`).all();
-      } catch {
-        refuse(`the planned DDL would leave the incoming foreign key on ${child.schema}.${child.name} without a unique parent key`);
-      }
-    }
+    const orphaned = children().find((child) => !foreignKeyValid(child));
+    if (orphaned) refuse(`the planned DDL would leave the incoming foreign key on ${orphaned.schema}.${orphaned.name} without a unique parent key`);
 
     const inverse = inverseStatements(plan);
     for (const statement of inverse) scratch.exec(statement);

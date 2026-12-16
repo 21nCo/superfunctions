@@ -74,8 +74,9 @@ export function plannerFixture(t, { attachment, marker = '', strict = 'STRICT' }
 }
 
 /** Unrelated CHECK, generated column and foreign keys still hold, and valid writes are still accepted. */
+let rows = 0;
 export function assertConstraintsHold(f) {
-  const row = `test-${f.db.prepare(`SELECT count(*) AS n FROM ${f.target}`).get().n}`;
+  const row = `test-row-${++rows}`;
   assert.throws(() => f.db.exec(`INSERT INTO ${f.target} (id) VALUES ('')`), /CHECK constraint/);
   assert.throws(() => f.db.exec(`INSERT INTO ${f.target} (id, grant_id) VALUES ('test-orphan', 'test-missing')`), /FOREIGN KEY constraint/);
   assert.throws(() => f.db.exec(`INSERT INTO "${f.schema}".test_child VALUES ('test-missing')`), /FOREIGN KEY constraint/);

@@ -5,7 +5,10 @@ import {
   addVirtualTable, assertForwardAndInverse, assertRefused, auth, indexId, plannerFixture, removeVirtualTable, tracker,
 } from './helpers/sqlite-planner-fixture.mjs';
 
-const uniqueMarkerIndex = { ...auth, tables: [{ ...tokenSchema, indexes: [{ name: tokenIndex, fields: [markerColumn], unique: true }] }] };
+/** The library with a changed token schema. */
+const withToken = ({ fields = {}, indexes = tokenSchema.indexes }) =>
+  ({ ...auth, tables: [{ ...tokenSchema, fields: { ...tokenSchema.fields, ...fields }, indexes }] });
+const uniqueMarkerIndex = withToken({ indexes: [{ name: tokenIndex, fields: [markerColumn], unique: true }] });
 
 for (const attachment of [undefined, 'test attachment']) {
   test(`proves the marker addition and its inverse in ${attachment ?? 'main'}`, async (t) => {
@@ -69,7 +72,7 @@ const refusals = [
     'DROP INDEX test_partial'],
   ['an incoming foreign key to the marker', { marker: `, ${markerColumn} TEXT` },
     `CREATE TABLE test_marker_child (ref TEXT REFERENCES ${tokenTable}(${markerColumn}))`,
-    /table main\.test_marker_child depends on the marker/, 'DROP TABLE test_marker_child'],
+    /foreign key on main\.test_marker_child already has no unique parent key/, 'DROP TABLE test_marker_child'],
   ['a TEMP view of the marker', { marker: `, ${markerColumn} TEXT` },
     `CREATE TEMP VIEW test_temp_marker AS SELECT ${markerColumn} FROM main.${tokenTable}`, /view temp\.test_temp_marker depends on the marker/,
     'DROP VIEW temp.test_temp_marker'],
@@ -89,6 +92,28 @@ const refusals = [
     /trigger main\.test_token_trigger is on the affected table/, 'DROP TRIGGER test_token_trigger'],
   ['a TEMP trigger on the tracker', {}, `CREATE TEMP TRIGGER test_tracker_trigger AFTER UPDATE ON main.${tracker} BEGIN SELECT 1; END`,
     /trigger temp\.test_tracker_trigger is on the affected table/, 'DROP TRIGGER temp.test_tracker_trigger'],
+  ['a NATURAL JOIN view over a table gaining columns', {},
+    `CREATE TABLE test_other (id TEXT, ${markerColumn} TEXT); CREATE VIEW test_natural AS SELECT t.id FROM ${tokenTable} AS t NATURAL JOIN test_other`,
+    /view main\.test_natural depends on the affected table/, 'DROP VIEW test_natural'],
+  ['a TEMP NATURAL JOIN view', {},
+    `CREATE TABLE test_other (id TEXT, ${markerColumn} TEXT); CREATE TEMP VIEW test_natural AS SELECT t.id FROM main.${tokenTable} AS t NATURAL JOIN main.test_other`,
+    /view temp\.test_natural depends on the affected table/, 'DROP VIEW temp.test_natural'],
+  ['a trigger on another table that writes the tracker', {},
+    `CREATE TRIGGER test_tracker_writer AFTER INSERT ON parent BEGIN UPDATE ${tracker} SET version = 9; END`,
+    /trigger main\.test_tracker_writer depends on the affected table main\._superfunctions_schema_versions/, 'DROP TRIGGER test_tracker_writer'],
+  ['an incoming foreign key that already lacks a unique parent key', {},
+    `CREATE TABLE test_bad_child (ref TEXT REFERENCES ${tokenTable}(legacy_id))`,
+    /foreign key on main\.test_bad_child already has no unique parent key/, 'DROP TABLE test_bad_child'],
+  // Changes the empty copy cannot prove against existing rows.
+  ['a required new column', {}, '', /planned column main\.\S+\.test_required is required or has a default/, '',
+    withToken({ fields: { test_required: { type: 'string', required: true } } })],
+  ['a new column with a default', {}, '', /planned column main\.\S+\.test_status is required or has a default/, '',
+    withToken({ fields: { test_status: { type: 'string', defaultValue: 'test-active' } } })],
+  ['a unique index over duplicate rows', {}, `INSERT INTO ${tokenTable} (id, legacy_id) VALUES ('test-duplicate', 'test-legacy')`,
+    /duplicate keys for the planned unique index test_token_lookup/, `DELETE FROM ${tokenTable} WHERE id = 'test-duplicate'`,
+    withToken({ indexes: [{ name: tokenIndex, fields: ['legacy_id'], unique: true }] })],
+  ['an unsupported column change', {}, '', /column main\.\S+\.legacy_id differs from the library schema/, '',
+    withToken({ fields: { legacy_id: { type: 'string', required: true } } })],
   // AUTH-71 amendment case 3 (item 5); the corrected library plans.
   ['a planned unique index on the marker', {}, '', /planned index main\.test_token_lookup would depend on the marker/, '', uniqueMarkerIndex],
 ];
