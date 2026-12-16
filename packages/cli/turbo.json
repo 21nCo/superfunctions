@@ -45,7 +45,8 @@
         "$TURBO_ROOT$/authfn/social-oauth/src/**",
         "$TURBO_ROOT$/authfn/two-factor/src/**",
         "$TURBO_ROOT$/authfn/core/package.json",
-        "$TURBO_ROOT$/plugfn/core/src/**"
+        "$TURBO_ROOT$/plugfn/core/src/**",
+        "$TURBO_ROOT$/filefn/server/src/schema.ts"
       ]
     },
     "lint": {

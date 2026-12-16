@@ -9,11 +9,6 @@ import { createNotFoundError } from '@superfunctions/storage/internal/errors';
 import type { Authorizer } from '@superfunctions/files';
 import { createDefaultAuthorizer, createFileFn, type FileFnConfig, type QuotaProvider } from '../index.js';
 import { getSchema, getSchemaMap } from '../schema.js';
-// The schema and migration generators the superfunctions CLI runs for this schema.
-import { generateKyselyMigration } from '../../../../packages/cli/src/utils/generators.js';
-import { generatePrismaSchemaFile } from '../../../../packages/cli/src/utils/schema-generators.js';
-import { createMigrationPlan } from '../../../../packages/cli/src/utils/schema-diff.js';
-import { createPendingMigration } from '../../../../packages/cli/src/commands/generate.js';
 import { generateFileFnId } from '../ids.js';
 import {
   createKeyedSerializer,
@@ -3773,56 +3768,12 @@ describe('idempotency key admission of overlapping inits', () => {
     }
   });
 
-  it('declares the session key unique in the forms Prisma, Kysely and migrations of existing tables read', () => {
+  it('declares a unique session key and advertises the current schema version', () => {
     const sessions = getSchemaMap().uploadSessions;
     expect(sessions.fields.idempotencyKey).toMatchObject({ unique: true });
-    expect(generatePrismaSchemaFile({ schemas: [sessions] } as never, 'filefn', 'filefn')).toMatch(/\n\s+idempotencyKey String\? @unique\n/);
-    const tableName = 'filefn_upload_sessions';
-    // Kysely's builder, or the SQL it runs on MySQL.
-    const keyIndex = /createIndex\('filefn_sessions_idem_idx'\)\.on\('filefn_upload_sessions'\)\.columns\(\["idempotencyKey"\]\)\.unique\(\)|CREATE UNIQUE INDEX filefn_sessions_idem_idx ON filefn_upload_sessions \(idempotencyKey\)/g;
-    for (const dialect of ['postgres', 'sqlite', 'mysql'] as const) {
-      // A fresh Kysely schema: the index once (Kysely's createTable reads no field flag).
-      const fresh = generateKyselyMigration(createMigrationPlan('filefn', 0, 1, [{ tableName, action: 'create' }]), [sessions], dialect);
-      expect(fresh.content.match(keyIndex)).toHaveLength(1);
-      // An install recorded at schema version 1 (this release's columns but
-      // the admission one, no key index) is migrated through the CLI's path.
-      const columns = Object.entries(sessions.fields).filter(([name]) => name !== 'admission').map(([name, field]) => ({
-        dialect,
-        tableName,
-        columnName: field.fieldName ?? name,
-        dataType: dialect === 'mysql' ? 'varchar' : 'text',
-        columnType: dialect === 'mysql' ? 'varchar(255)' : undefined,
-        maxLength: dialect === 'mysql' ? 255 : null,
-        isNullable: !field.required,
-        defaultValue: null,
-        isPrimaryKey: false,
-        isUnique: false,
-      }));
-      const existing = {
-        name: tableName,
-        columns,
-        indexes: [{ name: 'filefn_sessions_expires_idx', tableName, columns: ['expiresAt'], isUnique: false }],
-        constraints: [],
-        ...(dialect === 'mysql' ? { engine: 'InnoDB', rowFormat: 'Dynamic', innodbPageSize: 16_384, serverVersion: '8.4.3', characterSetMaxBytes: 4 } : {}),
-      };
-      const { version, schemas } = getSchema();
-      // The version the CLI discovers from the package manifest is the schema's.
-      const manifest = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
-      expect(manifest.superfunctions.schemaVersion).toBe(version);
-      const migrated = createPendingMigration({
-        adapterType: 'kysely',
-        dialect,
-        library: { libraryName: 'filefn', namespace: 'filefn', version, tables: schemas.filter((table) => table.modelName === 'uploadSessions') },
-        currentVersion: 1,
-        currentTables: [existing as never],
-      });
-      expect(migrated?.migrationFile.content.match(keyIndex)).toHaveLength(1);
-      expect(migrated?.migrationFile.content).toContain('admission');
-      // Added unquoted, so a name PostgreSQL would fold must not be used.
-      for (const [name] of Object.entries(sessions.fields).filter(([field]) => !columns.some((column) => column.columnName === field))) {
-        expect(name).toBe(name.toLowerCase());
-      }
-    }
+    // The version the CLI discovers from the package manifest is the schema's.
+    const manifest = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
+    expect(manifest.superfunctions.schemaVersion).toBe(getSchema().version);
   });
 
   it('gives a 0.7 server\u2019s identical retry the session pending admission, never a conflict or a second session', async () => {
