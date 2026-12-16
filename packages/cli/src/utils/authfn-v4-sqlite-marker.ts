@@ -52,7 +52,9 @@ const sqliteString = (text: string) => "'" + text.replaceAll("'", "''") + "'";
  * removed and ASCII case folded as the planner does. The planner refuses one; this keeps one added later out.
  */
 function noVirtualDependent(schema: string, tables: string[]): string {
-  const unquoted = `lower(replace(replace(replace(replace(replace(substr(sql, instr(upper(sql), 'USING')), '"', ''), '''', ''), '\`', ''), '[', ''), ']', ''))`;
+  // The USING keyword stands between whitespace; a name such as using_tokens does not start the module arguments.
+  const spaced = `replace(replace(replace(sql, char(10), ' '), char(13), ' '), char(9), ' ')`;
+  const unquoted = `lower(replace(replace(replace(replace(replace(substr(${spaced}, instr(upper(${spaced}), ' USING ')), '"', ''), '''', ''), '\`', ''), '[', ''), ']', ''))`;
   const names = tables.map((name) => `instr(${unquoted}, ${sqliteString(foldSQLite(name.replace(/['"`\[\]]/g, '')))}) > 0`).join(' OR ');
   return `NOT EXISTS (SELECT 1 FROM ${sqliteCatalog(schema)} WHERE type = 'table' AND sql LIKE 'CREATE VIRTUAL TABLE%' AND (${names}))`;
 }
@@ -425,6 +427,9 @@ export async function planSQLiteAuthFnUpgrade(
     // Unqualified names resolve in TEMP, then main, then attachments in order: an object of the same name created in an
     // earlier database, or an attachment reordered or detached, would make the runtime read another table.
     const affectedNames = [token.name, tracker.name, ...changedNames];
+    // The TEMP comparison leaves out tables named like the migration's guard, so no affected table may be named so.
+    const guarded = affectedNames.find((name) => foldSQLite(name).startsWith(SQLITE_GUARD_PREFIX));
+    if (guarded) refuse(`table name ${guarded} is reserved for the migration's own check table`);
     const lookups = [...scoped.map(({ schema }) => schema), 'temp'].map((schema) => noVirtualDependent(schema, affectedNames));
     for (const { schema } of scoped.filter(({ schema }) => schema !== 'main')) {
       const seq = Number(databases.find(({ name }) => name === schema)?.seq);
@@ -437,7 +442,8 @@ export async function planSQLiteAuthFnUpgrade(
       for (const database of earlier) {
         for (const name of names) {
           // A qualified reference, such as a Kysely tracker, already reads past an object of the same name.
-          if (live.some((object) => object.schema === database && foldSQLite(object.name) === foldSQLite(name))) continue;
+          if (live.some((object) => object.schema === database && (object.type === 'table' || object.type === 'view') &&
+            foldSQLite(object.name) === foldSQLite(name))) continue;
           lookups.push(`NOT EXISTS (SELECT 1 FROM ${sqliteCatalog(database)} WHERE type IN ('table', 'view') AND name = ${sqliteString(name)} COLLATE NOCASE)`);
         }
       }
@@ -489,8 +495,12 @@ function plannedIndexes({ plan, tables }: { plan: MigrationPlan; tables: TableSc
  * upgrade creates (SQLite index names are unique per database). DDL left as comments changes nothing.
  */
 export function assertSQLiteVerifiedSiblings(migrations: Array<{ plan: MigrationPlan; tables: TableSchema[] }>): void {
-  // SQLite's NOCASE folds ASCII letters and RTRIM ignores trailing spaces; refuse whatever either would match.
-  const key = (namespace: string) => foldSQLite(namespace).trimEnd();
+  // SQLite's NOCASE folds ASCII letters, RTRIM ignores trailing spaces and numeric affinity compares numbers;
+  // refuse whatever any of them would match.
+  const key = (namespace: string) => {
+    const number = Number(namespace.trim());
+    return namespace.trim() !== '' && Number.isFinite(number) ? `number:${number}` : foldSQLite(namespace).trimEnd();
+  };
   for (const { plan } of migrations) {
     const verification = plan.sqliteVerification;
     if (!verification) continue;
@@ -505,8 +515,11 @@ export function assertSQLiteVerifiedSiblings(migrations: Array<{ plan: Migration
       const tables = new Set([...verification.affectedTables, ...verification.children]);
       const overlap = sibling.changes.find((diff) => executable(diff) && tables.has(foldSQLite(diff.tableName)));
       if (overlap) refuse(sibling, `also changes ${overlap.tableName}`);
-      const index = plannedIndexes(migration).find((name) => verification.indexes.includes(name));
+      // Tables and indexes share one name space in a SQLite database.
+      const index = plannedIndexes(migration).find((name) => verification.indexes.includes(name) || tables.has(name));
       if (index) refuse(sibling, `also creates index ${index}`);
+      const table = sibling.changes.find(({ action, tableName }) => action === 'create' && verification.indexes.includes(foldSQLite(tableName)));
+      if (table) refuse(sibling, `creates table ${table.tableName}, which has the name of a planned index`);
     }
   }
 }

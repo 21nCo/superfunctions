@@ -411,6 +411,8 @@ describe('generate-migration AuthFn v4 preflight', () => {
     it('generates the verified v3-to-v4 upgrade, previews it in a dry run, and the file applies once', async () => {
       const { db, read } = sqliteFixture({ withAll: false });
       try {
+        // Generic introspection reads every table, including one whose name needs quoting.
+        db.exec('CREATE TABLE "test order-items" (id TEXT)');
         const preview = await runCli({ mixed: false, args: ['--dry-run'] });
         expect(preview.stderr).toBe('');
         expect(process.exitCode).toBeUndefined();

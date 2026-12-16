@@ -272,12 +272,21 @@ test('4. sibling mutations of the token table or tracker row are refused; disjoi
   const sharedIndex = sibling('test_indexed', diffTables([indexed], [], 'test_indexed'));
   assert.throws(() => assertSQLiteVerifiedSiblings([{ plan, tables: auth.tables }, { plan: sharedIndex, tables: [indexed] }]),
     new RegExp(`also creates index ${tokenIndex}`));
+  // An index named like an affected table, and numeric namespaces SQLite would compare as numbers.
+  const tableNamed = { ...indexed, indexes: [{ name: tokenTable, fields: ['id'] }] };
+  assert.throws(() => assertSQLiteVerifiedSiblings([{ plan, tables: auth.tables },
+    { plan: sibling('test_indexed', diffTables([tableNamed], [], 'test_indexed')), tables: [tableNamed] }]), new RegExp(`also creates index ${tokenTable}`));
+  const numeric = { ...plan, namespace: '01' };
+  assert.throws(() => assertSQLiteVerifiedSiblings([{ plan: numeric, tables: auth.tables }, { plan: sibling('1', []), tables: [] }]),
+    /writes the same tracker row/);
   for (const [overlap, diagnostic] of [
     [sibling('test_alter', [{ tableName: tokenTable.toUpperCase(), action: 'alter', missingColumns: ['test_extra'] }]), /also changes/],
     [sibling('test_tracker', [{ tableName: tracker, action: 'create' }]), /also changes/],
     [sibling('test_child', [{ tableName: 'TEST_CHILD', action: 'alter', missingColumns: ['test_extra'] }]), /also changes TEST_CHILD/],
     [sibling(namespace.toUpperCase(), []), /writes the same tracker row/],
     [sibling(`${namespace}  `, []), /writes the same tracker row/],
+    [sibling(tokenIndex, diffTables([{ ...other, modelName: tokenIndex }], [], tokenIndex).map((diff) => ({ ...diff, tableName: tokenIndex }))),
+      /creates table test_token_lookup, which has the name of a planned index/],
   ]) {
     assert.throws(() => assertSQLiteVerifiedSiblings(batch(disjoint, plan, overlap)), diagnostic);
   }
@@ -335,6 +344,14 @@ for (const [label, attachment, drift, repair] of [
     });
   }
 }
+
+test('5. an unrelated virtual table whose name contains "using" and an affected name does not block the upgrade', async (t) => {
+  const f = plannerFixture(t);
+  addVirtualTable(f, `using_${tokenTable}_search`, 'fts5(body)');
+  const { migration } = await generate(f, 'prisma');
+  runScript(f, migration.content);
+  assert.equal(f.version(), 4);
+});
 
 test('5. an attachment that is detached or reordered after generation rolls back with v3 intact', async (t) => {
   const f = plannerFixture(t, { attachment: 'data' });
