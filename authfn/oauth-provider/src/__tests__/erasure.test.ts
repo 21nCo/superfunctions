@@ -27,7 +27,8 @@ const MODELS = [
   'oauth_provider_tokens',
   'oauth_provider_consents',
   'oauth_provider_disconnects',
-  'oauth_provider_device_codes'
+  'oauth_provider_device_codes',
+  'oauth_provider_events'
 ];
 
 /** Rows of every user-scoped model that name `userId`. */
