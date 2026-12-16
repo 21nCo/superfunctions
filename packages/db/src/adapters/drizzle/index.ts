@@ -29,10 +29,12 @@ import type {
   WhereClause,
   OrderBy,
 } from '../../adapter/types.js';
+import { getDeleteReturningScopes } from '../../adapter/delete-returning-scope.js';
+import { isOrdinaryPostgresIdentifier, isPostgresSystemColumn } from '../postgres-identifiers.js';
 import { createPostgresRelatedPage } from '../related-page-sql.js';
 import { hasRelatedPageIndexes, unsupportedRelatedPage } from '../../adapter/related-page.js';
 import { exactTextSql } from '../exact-text-sql.js';
-import { createAdapterFactory } from '../../adapter/factory.js';
+import { createAdapterFactory, wrapDeleteManyReturning } from '../../adapter/factory.js';
 import { NotFoundError, OperationNotSupportedError } from '../../adapter/errors.js';
 import { createDrizzleInternalCrud, createDrizzlePostgresTupleReader, createDrizzleRawSql } from './internal.js';
 import { inheritAdapterCodecs, normalizeAdapterSchema } from '../../adapter/schema-codecs.js';
@@ -97,6 +99,7 @@ function buildWhere(
   tbl: any,
   where: WhereClause[] | undefined,
   dialect: DrizzleDialect,
+  requireBoundValues = false,
 ) {
   if (!where || where.length === 0) return undefined;
   const { and, or, not, eq, ne, gt, gte, lt, lte, inArray, isNull, isNotNull, sql } = drizzleOps;
@@ -104,6 +107,19 @@ function buildWhere(
     const col = tbl[clause.field];
     const op = clause.operator;
     const val = clause.value as any;
+    // Inherit from the column so Drizzle keeps its parameter type hints.
+    const encoder = requireBoundValues ? Object.create(col, {
+      mapToDriverValue: {
+        value(input: unknown) {
+          const mapped = col.mapToDriverValue(input);
+          if (drizzleOps.isSQLWrapper(mapped)) {
+            throw new Error('Drizzle DELETE RETURNING requires predicate codecs to produce bound values');
+          }
+          return mapped;
+        },
+      },
+    }) : undefined;
+    const bind = (value: unknown) => encoder ? sql.param(value, encoder) : value;
 
     switch (op) {
       case 'eq_exact':
@@ -112,24 +128,24 @@ function buildWhere(
         if (val === null) {
           return isNull(col);
         }
-        return eq(col, val);
+        return eq(col, bind(val));
       case 'ne':
         if (val === null) {
           return isNotNull(col);
         }
-        return ne(col, val);
+        return ne(col, bind(val));
       case 'gt':
-        return gt(col, val);
+        return gt(col, bind(val));
       case 'gte':
-        return gte(col, val);
+        return gte(col, bind(val));
       case 'lt':
-        return lt(col, val);
+        return lt(col, bind(val));
       case 'lte':
-        return lte(col, val);
+        return lte(col, bind(val));
       case 'in':
-        return inArray(col, Array.isArray(val) ? val : [val]);
+        return inArray(col, (Array.isArray(val) ? val : [val]).map(bind));
       case 'not_in':
-        return not(inArray(col, Array.isArray(val) ? val : [val]));
+        return not(inArray(col, (Array.isArray(val) ? val : [val]).map(bind)));
       case 'contains':
         return sql`${col} LIKE ${'%' + escapeLikeWildcards(String(val)) + '%'} ESCAPE '!'`;
       case 'starts_with':
@@ -176,9 +192,9 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
     const canInspectSqlite = dialect === 'sqlite' && !db.$primary;
     const sqlitePlatform = drizzleOps.is(db, DrizzleD1Database) ? 'd1' : 'sqlite';
 
-    const resolveTable = (model: string) => {
+    const resolveTable = (model: string, connection = db) => {
       // Read schema from Drizzle's internal registry
-      const schema = db._.fullSchema;
+      const schema = connection._.fullSchema;
 
       if (!schema) {
         throw new Error(
@@ -200,6 +216,12 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
       }
 
       return tbl;
+    };
+
+    const buildDeleteMany = (connection: typeof db, { model, where }: DeleteManyParams) => {
+      const table = resolveTable(model, connection);
+      const condition = buildWhere(drizzleOps, table, where, dialect);
+      return connection.delete(table).where(condition);
     };
 
     const pageDialect = config.relatedPageDialect ?? dialect;
@@ -357,10 +379,8 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
         await db.delete(tbl).where(cond).execute();
       },
 
-      async deleteMany({ model, where }: DeleteManyParams): Promise<number> {
-        const tbl = resolveTable(model);
-        const cond = buildWhere(drizzleOps, tbl, where, dialect);
-        const res = await db.delete(tbl).where(cond).execute();
+      async deleteMany(params: DeleteManyParams): Promise<number> {
+        const res = await buildDeleteMany(db, params).execute();
         return normalizeInternalResultCount(res);
       },
 
@@ -465,6 +485,43 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
           const child = drizzleAdapter({ ...config, db: trx });
           const txAdapter: any = {
             ...child,
+            ...(dialect === 'postgres' && {
+              deleteManyReturning: wrapDeleteManyReturning(ctx, (params) => {
+                const table = resolveTable(params.model, trx);
+                if (!drizzleOps.is(table, PgTable) || Reflect.get(table, Symbol.for('drizzle:IsAlias'))) {
+                  throw new Error('Drizzle DELETE RETURNING requires one plain PostgreSQL table without aliases');
+                }
+                const columns = drizzleOps.getTableColumns(table);
+                const names = Object.entries(columns).map(([key, column]) =>
+                  [key, trx.dialect.casing.getColumnCasing(column)] as const);
+                const schema = Reflect.get(table, Symbol.for('drizzle:Schema'));
+                if (!isOrdinaryPostgresIdentifier(drizzleOps.getTableName(table))
+                  || (schema !== undefined && !isOrdinaryPostgresIdentifier(schema))
+                  || !names.length || names.some(([key, name]) => !isOrdinaryPostgresIdentifier(key)
+                    || !isOrdinaryPostgresIdentifier(name)) || new Set(names.map(([, name]) => name)).size !== names.length) {
+                  throw new Error('Drizzle DELETE RETURNING requires ordinary identifiers and distinct returned columns');
+                }
+                const scopes = getDeleteReturningScopes(params);
+                if (scopes.some(({ columnName }) => !Object.hasOwn(columns, columnName)
+                  || isPostgresSystemColumn(trx.dialect.casing.getColumnCasing(columns[columnName])))) {
+                  throw new Error('Drizzle DELETE RETURNING cannot verify the namespace column');
+                }
+                // Namespace values are never returned, so they are not selected or decoded.
+                const returned = Object.fromEntries(Object.entries(columns)
+                  .filter(([key]) => !scopes.some(({ columnName }) => columnName === key)));
+                if (!Object.keys(returned).length) {
+                  throw new Error('Drizzle DELETE RETURNING requires a returned column besides the namespace');
+                }
+                for (const { field, value } of params.where ?? []) {
+                  const values = Array.isArray(value) ? value : [value];
+                  if (!Object.hasOwn(columns, field) || values.some(drizzleOps.isSQLWrapper)) {
+                    throw new Error('Drizzle DELETE RETURNING cannot verify the predicate uses plain columns and bound values');
+                  }
+                }
+                const condition = buildWhere(drizzleOps, table, params.where, dialect, true);
+                return trx.delete(table).where(condition).returning(returned).execute();
+              }),
+            }),
             transaction: async () => {
               throw new OperationNotSupportedError('transaction', 'DrizzleAdapter (nested transaction)');
             },
