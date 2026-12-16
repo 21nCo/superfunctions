@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.4
 
 Add the `json_array_contains_any` where-operator for reads, counts, updates and
 deletes. Memory and Drizzle and Kysely on PostgreSQL support it, reported by
