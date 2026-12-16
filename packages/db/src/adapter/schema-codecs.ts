@@ -21,9 +21,27 @@ import type {
   WhereClause,
 } from "./types.js";
 import { mergeCapabilities } from "./capabilities.js";
+import { carryDeleteReturningScopes } from "./delete-returning-scope.js";
 import { OperationNotSupportedError } from "./errors.js";
-import { assertJsonArrayMembershipValue, JSON_ARRAY_CONTAINS_ANY } from "./json-array-membership.js";
+import {
+  assertJsonArrayMembershipValue,
+  JSON_ARRAY_CONTAINS_ANY,
+  rejectJsonArrayMembershipInDeleteReturning,
+} from "./json-array-membership.js";
 import type { FindRelatedPageParams, RelatedPageFilter } from "./related-page.js";
+
+export function validateExactText(value: unknown): void {
+  // UTF-8 drivers can replace an unpaired surrogate with U+FFFD.
+  if (typeof value !== 'string' || /[\uD800-\uDFFF]/u.test(value)) {
+    throw new TypeError('eq_exact requires a well-formed string');
+  }
+}
+
+export function validateExactTextWhere(where: WhereClause[] | undefined): void {
+  for (const clause of where ?? []) {
+    if (clause.operator === 'eq_exact') validateExactText(clause.value);
+  }
+}
 
 // Tracks codec ownership so wrapping an already-configured adapter never encodes JSON twice.
 const codecSchemas = new WeakMap<object, TableSchemaMap>();
@@ -203,7 +221,14 @@ function relatedPageCodec(adapter: RelatedPageMethods, schema: TableSchemaMap): 
   };
 }
 
-function schemaCrud(adapter: Adapter | TransactionAdapter, schema: TableSchemaMap) {
+function wrapAdapterBaseWithSchema(
+  adapter: (Adapter | TransactionAdapter) & Pick<TransactionAdapter, "deleteManyReturning">,
+  schema: TableSchemaMap,
+) {
+  const { deleteManyReturning, ...source } = adapter;
+  const executeDelete = typeof deleteManyReturning === "function"
+    ? deleteManyReturning.bind(adapter)
+    : undefined;
   // Report an unsupported membership filter as the adapter would, before the schema checks its fields.
   const storageWhere = (model: string, where: WhereClause[] | undefined, upsert = false) => {
     for (const clause of where ?? []) {
@@ -219,6 +244,12 @@ function schemaCrud(adapter: Adapter | TransactionAdapter, schema: TableSchemaMa
     return transformWhereForStorage(schema, model, where);
   };
   return {
+    ...source,
+    id: adapter.id,
+    name: adapter.name,
+    version: adapter.version,
+    capabilities: adapter.capabilities,
+    internal: adapter.internal,
     create: async <T = any>(params: CreateParams): Promise<T> =>
       transformRecordForRuntime(
         schema,
@@ -296,6 +327,21 @@ function schemaCrud(adapter: Adapter | TransactionAdapter, schema: TableSchemaMa
           storageWhere(params.model, params.where) ??
           params.where,
       }),
+    ...(executeDelete && {
+      async deleteManyReturning<T = any>(params: DeleteManyParams): Promise<T[]> {
+        rejectJsonArrayMembershipInDeleteReturning(params.where);
+        validateExactTextWhere(params.where);
+        // An inner namespace wrapper turns the namespace into an exact-text predicate after these codecs run.
+        if (params.namespace && params.where?.some(({ operator }) => operator === 'eq_exact')) {
+          validateExactText(params.namespace);
+        }
+        const rows = await executeDelete<T>(carryDeleteReturningScopes(params, {
+          ...params,
+          where: storageWhere(params.model, params.where) ?? params.where,
+        }));
+        return rows.map((row) => transformRecordForRuntime(schema, params.model, row));
+      },
+    }),
     upsert: async <T = any>(params: UpsertParams): Promise<T> =>
       transformRecordForRuntime(
         schema,
@@ -322,35 +368,8 @@ function schemaCrud(adapter: Adapter | TransactionAdapter, schema: TableSchemaMa
         ...params,
         where: storageWhere(params.model, params.where),
       }),
-  };
-}
-
-export function wrapWithSchema(
-  adapter: Adapter,
-  schemaInput: AdapterSchemaInput,
-): Adapter {
-  const requestedSchema = resolveBooleanStorage(normalizeAdapterSchema(schemaInput), mergeCapabilities(adapter.capabilities ?? {}).types.booleans);
-  const schema = unhandledCodecSchema(adapter, requestedSchema);
-
-  return registerAdapterCodecs({
-    ...adapter,
-    id: adapter.id,
-    name: adapter.name,
-    version: adapter.version,
-    capabilities: adapter.capabilities,
-    internal: adapter.internal,
-    ...schemaCrud(adapter, schema),
-    transaction: <R>(
-      callback: (trx: TransactionAdapter) => Promise<R>,
-      options?: Parameters<Adapter["transaction"]>[1],
-    ): Promise<R> =>
-      adapter.transaction((trx) =>
-        callback(wrapTransactionWithSchema(trx, schema)),
-        options,
-      ),
     initialize: (): Promise<void> => adapter.initialize(),
     isHealthy: () => adapter.isHealthy(),
-    close: (): Promise<void> => adapter.close(),
     getSchemaVersion: (namespace: string): Promise<number> =>
       adapter.getSchemaVersion(namespace),
     setSchemaVersion: (namespace: string, version: number): Promise<void> =>
@@ -360,6 +379,41 @@ export function wrapWithSchema(
     createSchema: adapter.createSchema
       ? (params: CreateSchemaParams) => adapter.createSchema!(params)
       : undefined,
+  };
+}
+
+export function wrapWithSchema(
+  adapter: Adapter,
+  schemaInput: AdapterSchemaInput,
+): Adapter;
+export function wrapWithSchema(
+  adapter: TransactionAdapter,
+  schemaInput: AdapterSchemaInput,
+): TransactionAdapter;
+export function wrapWithSchema(
+  adapter: Adapter | TransactionAdapter,
+  schemaInput: AdapterSchemaInput,
+): Adapter | TransactionAdapter {
+  const requestedSchema = resolveBooleanStorage(normalizeAdapterSchema(schemaInput), mergeCapabilities(adapter.capabilities ?? {}).types.booleans);
+  if (!("transaction" in adapter)) {
+    return wrapTransactionWithSchema(adapter, requestedSchema);
+  }
+  const schema = unhandledCodecSchema(adapter, requestedSchema);
+
+  return registerAdapterCodecs({
+    ...wrapAdapterBaseWithSchema(adapter, schema),
+    // Driver transactions can also expose the root-style transaction method.
+    ...("commit" in adapter && typeof adapter.commit === "function" && { commit: adapter.commit.bind(adapter) }),
+    ...("rollback" in adapter && typeof adapter.rollback === "function" && { rollback: adapter.rollback.bind(adapter) }),
+    transaction: <R>(
+      callback: (trx: TransactionAdapter) => Promise<R>,
+      options?: Parameters<Adapter["transaction"]>[1],
+    ): Promise<R> =>
+      adapter.transaction((trx) =>
+        callback(wrapTransactionWithSchema(trx, schema)),
+        options,
+      ),
+    close: (): Promise<void> => adapter.close(),
   }, combinedCodecSchema(adapter, requestedSchema));
 }
 
@@ -386,8 +440,9 @@ function wrapTransactionWithSchema(
 ): TransactionAdapter {
   const schema = unhandledCodecSchema(adapter, requestedSchema);
   return registerAdapterCodecs({
-    ...adapter,
-    ...schemaCrud(adapter, schema),
+    ...wrapAdapterBaseWithSchema(adapter, schema),
+    commit: () => adapter.commit(),
+    rollback: () => adapter.rollback(),
   }, combinedCodecSchema(adapter, requestedSchema));
 }
 

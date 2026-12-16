@@ -8,6 +8,7 @@ import { sqliteTable, text as sqliteText } from 'drizzle-orm/sqlite-core';
 import { Kysely, PostgresDialect, SqliteDialect } from 'kysely';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { OperationNotSupportedError, SchemaValidationError } from '../adapter/errors.js';
+import { wrapDeleteManyReturning } from '../adapter/factory.js';
 import { wrapWithRowLevelNamespace } from '../adapter/row-level-namespace.js';
 import { wrapWithSchema } from '../adapter/schema-codecs.js';
 import type { Adapter, TableSchemaMap, WhereClause } from '../adapter/types.js';
@@ -210,6 +211,20 @@ const jsonTextSchema: TableSchemaMap = {
   },
 };
 
+describe('json_array_contains_any in deleteManyReturning', () => {
+  it('is rejected before the delete runs', async () => {
+    let executed = false;
+    const context = { log: { debug() {} }, schema: {}, transformOutput: async (row: unknown) => row } as any;
+    const deleteReturning = wrapDeleteManyReturning(context, async () => { executed = true; return []; });
+    const result = deleteReturning({ model, where: [membership(['tag-a'])] });
+    await expect(result).rejects.toBeInstanceOf(OperationNotSupportedError);
+    await expect(result).rejects.toMatchObject({
+      options: { context: { operation: 'json_array_contains_any', adapterName: 'deleteManyReturning' } },
+    });
+    expect(executed).toBe(false);
+  });
+});
+
 describe('json_array_contains_any through wrapWithRowLevelNamespace', () => {
   it('rejects the operator on the managed namespace column instead of dropping it', async () => {
     const adapter = wrapWithRowLevelNamespace(memoryAdapter(), { enabled: true });
@@ -404,6 +419,15 @@ describe.skipIf(!connectionString)('json_array_contains_any on Postgres', () => 
     } finally {
       await client.end({ timeout: 1 });
     }
+  });
+
+  it.each(['Kysely', 'Drizzle'] as const)('%s rejects the operator in deleteManyReturning', async (orm) => {
+    const { adapter } = fixtures[orm];
+    for (const wrapped of [adapter, wrapWithSchema(adapter, { [model]: { modelName: model, fields: { tags: { type: 'json' } } } })]) {
+      await expect(wrapped.transaction((trx) => trx.deleteManyReturning!({ model, where: [membership(['tag-c'])] })))
+        .rejects.toBeInstanceOf(OperationNotSupportedError);
+    }
+    expect(await adapter.count({ model, where: [membership(['tag-c'])] })).toBe(1);
   });
 
   it.each(['Kysely', 'Drizzle'] as const)('%s emits SQL a GIN jsonb_ops index serves', async (orm) => {

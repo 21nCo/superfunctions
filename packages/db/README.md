@@ -99,6 +99,36 @@ count. PostgreSQL transactions reject unique violations with
 diagnostics, follow the standard `Error.cause` chain to the driver error. The
 chain includes any ORM query wrapper.
 
+Inside a PostgreSQL transaction, Kysely and Drizzle expose the optional
+`trx.deleteManyReturning<T>(params)` operation. Check for the method before
+writing if your application needs the deleted rows. It uses the same predicate
+and namespace rules as `deleteMany`, including an empty `where` to delete all
+rows in scope. It returns the decoded images from one `DELETE … RETURNING`
+statement, in unspecified order, or `[]` when nothing matched. The deletion
+becomes durable only when the transaction commits.
+
+Returning deletes use one plain PostgreSQL table with ordinary identifiers.
+With Kysely, the configured table must be `table` or `schema.table`. Kysely
+verifies the table, predicates and unchanged `RETURNING *` projection before
+running SQL. Stock `CamelCasePlugin` and `WithSchemaPlugin` instances are
+supported, as are result-only plugins whose `transformQuery` is
+`ParseJSONResultsPlugin.prototype.transformQuery`. Other query plugins,
+casts, aliases and extra relations are refused. Both adapters refuse empty or
+sparse `in` and `not_in` lists. A namespace column cannot be a PostgreSQL
+system column such as `ctid` or `xmin`. On a namespace-wrapped delete, the
+returned rows omit namespace fields. Kysely removes these fields before result
+plugins read the rows, and Drizzle does not select them.
+
+```typescript
+const deleted = await adapter.transaction(async (trx) => {
+  if (!trx.deleteManyReturning) throw new Error('Deleted rows are unavailable');
+  return trx.deleteManyReturning<{ id: string }>({
+    model: 'users',
+    where: [{ field: 'id', operator: 'in', value: ['former-user'] }],
+  });
+}, { isolationLevel: 'read_committed' });
+```
+
 Release gates are package-local: `npm run typecheck`, `npm run build`,
 `npm run lint`, and `npm test`. Tests require the declared native SQLite development
 dependency. Consumers of `@superfunctions/db/testing` must also install Vitest.
@@ -182,7 +212,8 @@ const links = await adapter.findMany({
   string with a NUL character or an unpaired surrogate (neither can be stored
   in `jsonb`), is rejected with `SchemaValidationError` before any query runs.
 - `upsert` rejects the operator with `OperationNotSupportedError`, because SQL
-  conflict updates would not apply it. Fields stored as JSON text
+  conflict updates would not apply it, and so does the transaction-only
+  `deleteManyReturning`. Fields stored as JSON text
   (`jsonStorageType: 'json-text'`) are rejected too.
 
 Check `adapter.capabilities.operations.jsonArrayMembership === true` before

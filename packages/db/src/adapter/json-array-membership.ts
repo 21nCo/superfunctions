@@ -1,4 +1,4 @@
-import { SchemaValidationError } from './errors.js';
+import { OperationNotSupportedError, SchemaValidationError } from './errors.js';
 
 /** Operator name for JSON-array membership filters. */
 export const JSON_ARRAY_CONTAINS_ANY = 'json_array_contains_any';
@@ -23,6 +23,13 @@ export function assertJsonArrayMembershipValue(field: string, value: unknown): a
   if (!valid) {
     const problem = `${JSON_ARRAY_CONTAINS_ANY} on ${field} requires an array of well-formed strings without NUL characters`;
     throw new SchemaValidationError(problem, [problem]);
+  }
+}
+
+/** `deleteManyReturning` checks its predicate's shape and does not accept this operator. */
+export function rejectJsonArrayMembershipInDeleteReturning(where: ReadonlyArray<{ operator: string }> | undefined): void {
+  if (where?.some((clause) => clause.operator === JSON_ARRAY_CONTAINS_ANY)) {
+    throw new OperationNotSupportedError(JSON_ARRAY_CONTAINS_ANY, 'deleteManyReturning');
   }
 }
 

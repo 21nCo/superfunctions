@@ -9,6 +9,10 @@ deletes. Memory and Drizzle and Kysely on PostgreSQL support it, reported by
 index serves. Other adapters and `upsert` throw `OperationNotSupportedError`, and invalid
 values throw `SchemaValidationError` before any query runs.
 
+Add optional `TransactionAdapter.deleteManyReturning` for Kysely and Drizzle
+PostgreSQL. It returns the decoded rows deleted by a single statement and
+supports row-level namespace isolation.
+
 ## 0.4.3
 
 Add `findRelatedPage` to Memory and Drizzle on PostgreSQL for indexed,
