@@ -500,9 +500,10 @@ function plannedIndexes({ plan, tables }: { plan: MigrationPlan; tables: TableSc
 export function assertSQLiteVerifiedSiblings(migrations: Array<{ plan: MigrationPlan; tables: TableSchema[] }>): void {
   // SQLite's NOCASE folds ASCII letters, RTRIM ignores trailing spaces and numeric affinity compares numbers;
   // refuse whatever any of them would match.
+  // Only decimal literals convert under numeric affinity; words such as Infinity, hex and binary stay text.
   const key = (namespace: string) => {
-    const number = Number(namespace.trim());
-    return namespace.trim() !== '' && !Number.isNaN(number) ? `number:${number}` : foldSQLite(namespace).trimEnd();
+    const text = namespace.trim();
+    return /^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/.test(text) ? `number:${Number(text)}` : foldSQLite(namespace).trimEnd();
   };
   for (const { plan } of migrations) {
     const verification = plan.sqliteVerification;

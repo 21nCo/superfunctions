@@ -1,3 +1,4 @@
+import { DatabaseSync } from 'node:sqlite';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
@@ -281,6 +282,16 @@ test('4. sibling mutations of the token table or tracker row are refused; disjoi
     /writes the same tracker row/);
   assert.throws(() => assertSQLiteVerifiedSiblings([{ plan: { ...plan, namespace: '1e999' }, tables: auth.tables }, { plan: sibling('2e999', []), tables: [] }]),
     /writes the same tracker row/);
+  // A spelled-out Infinity is text to SQLite: one row with Infinity under NOCASE, a different row from 1e999 under NUMERIC.
+  const keys = new DatabaseSync(':memory:');
+  keys.exec('CREATE TABLE test_nocase (k TEXT COLLATE NOCASE PRIMARY KEY); CREATE TABLE test_numeric (k NUMERIC PRIMARY KEY)');
+  keys.exec(`INSERT INTO test_nocase VALUES ('Infinity')`);
+  assert.throws(() => keys.exec(`INSERT INTO test_nocase VALUES ('infinity')`), /UNIQUE/);
+  keys.exec(`INSERT INTO test_numeric VALUES ('Infinity'), ('1e999')`);
+  keys.close();
+  assert.throws(() => assertSQLiteVerifiedSiblings([{ plan: { ...plan, namespace: 'Infinity' }, tables: auth.tables }, { plan: sibling('infinity', []), tables: [] }]),
+    /writes the same tracker row/);
+  assertSQLiteVerifiedSiblings([{ plan: { ...plan, namespace: 'Infinity' }, tables: auth.tables }, { plan: sibling('1e999', []), tables: [] }]);
   for (const [overlap, diagnostic] of [
     [sibling('test_alter', [{ tableName: tokenTable.toUpperCase(), action: 'alter', missingColumns: ['test_extra'] }]), /also changes/],
     [sibling('test_tracker', [{ tableName: tracker, action: 'create' }]), /also changes/],
