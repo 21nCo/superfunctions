@@ -21,6 +21,7 @@ import {
 } from "@devfn/core";
 import { FilePortRegistry, renderPortInventory } from "@devfn/ports";
 import { defaultStateDir } from "@devfn/config";
+import { forwardCommand } from "./forward-443.js";
 
 interface ParsedArgs {
   command: string;
@@ -39,6 +40,10 @@ interface ParsedArgs {
   certificateFile?: string;
   keyFile?: string;
   host?: string;
+  httpsPort?: string;
+  checkHost?: string;
+  ipv6?: boolean;
+  dryRun: boolean;
   tunnel: Partial<Record<"provider" | "domain" | "accountId" | "zoneId" | "tunnelId" | "credentialsFile" | "apiTokenEnv" | "authtokenEnv" | "apiKeyEnv", string>>;
   nonproduction: boolean;
   ephemeral: boolean;
@@ -64,6 +69,8 @@ Commands:
   url [name]           Print resolved local URLs
   domains [list|register|unregister]  Manage machine-owned development domains
   oauth-relay [status|start <domain>|stop]  Manage the machine's OAuth callback relay
+  forward-443 [install|check|undo|print]
+                       macOS: forward loopback port 443 to the DevFn HTTPS port (one sudo step)
   tunnel [list|register <name>|unregister <name>|urls|status <name>|recover <name>]
                        Manage machine public tunnel bindings and preview public URLs
 
@@ -89,6 +96,10 @@ Options:
                        Cloudflare binding fields; the token is read from the named variable, never stored
   --authtoken-env, --api-key-env
                        ngrok binding credential variable names; values are never stored
+  --https-port <port>  forward-443: the DevFn HTTPS listener port (default DEVFN_PROXY_HTTPS_PORT or 8443)
+  --ipv6, --no-ipv6    forward-443: include or omit the ::1 rule (default: when ::1 is available)
+  --check-host <name>  forward-443 check: the .localhost name to request (default rhombus.localhost)
+  --dry-run            forward-443: print the privileged script instead of running it
   --ephemeral          Register an ngrok binding whose URLs are assigned only after start
   --nonproduction      Confirm a tunnel binding uses a nonproduction account and domain
 `;
@@ -100,7 +111,7 @@ function parse(argv: readonly string[]): ParsedArgs {
   const positionals: string[] = [];
   const values: Record<string, string | boolean> = {};
   const rerunTasks: string[] = [];
-  const takesValue = new Set(["--profile", "--runtime", "--config", "--state-dir", "--output", "--tail", "--tls", "--cert", "--key", "--host", ...Object.keys(TUNNEL_OPTIONS)]);
+  const takesValue = new Set(["--profile", "--runtime", "--config", "--state-dir", "--output", "--tail", "--tls", "--cert", "--key", "--host", "--https-port", "--check-host", ...Object.keys(TUNNEL_OPTIONS)]);
   for (let index = 0; index < argv.length; index += 1) {
     const token = argv[index];
     if (!token.startsWith("--")) { positionals.push(token); continue; }
@@ -115,7 +126,7 @@ function parse(argv: readonly string[]): ParsedArgs {
       const value = argv[index + 1];
       if (!value || value.startsWith("--")) throw new DevFnError("DEVFN_RUNTIME_INVALID", `${token} requires a value.`);
       values[token] = value; index += 1;
-    } else if (["--json", "--yes", "--trust", "--allow-public", "--nonproduction", "--ephemeral", "--help"].includes(token)) values[token] = true;
+    } else if (["--json", "--yes", "--trust", "--allow-public", "--nonproduction", "--ephemeral", "--help", "--ipv6", "--no-ipv6", "--dry-run"].includes(token)) values[token] = true;
     else throw new DevFnError("DEVFN_RUNTIME_INVALID", `Unknown option ${token}.`);
   }
   const tailValue = values["--tail"];
@@ -138,6 +149,10 @@ function parse(argv: readonly string[]): ParsedArgs {
     ...(typeof values["--cert"] === "string" ? { certificateFile: values["--cert"] } : {}),
     ...(typeof values["--key"] === "string" ? { keyFile: values["--key"] } : {}),
     ...(typeof values["--host"] === "string" ? { host: values["--host"] } : {}),
+    ...(typeof values["--https-port"] === "string" ? { httpsPort: values["--https-port"] } : {}),
+    ...(typeof values["--check-host"] === "string" ? { checkHost: values["--check-host"] } : {}),
+    ...(values["--ipv6"] === true || values["--no-ipv6"] === true ? { ipv6: values["--ipv6"] === true && values["--no-ipv6"] !== true } : {}),
+    dryRun: values["--dry-run"] === true,
     tunnel: Object.fromEntries(Object.entries(TUNNEL_OPTIONS).flatMap(([flag, key]) => typeof values[flag] === "string" ? [[key, values[flag]]] : [])),
     nonproduction: values["--nonproduction"] === true,
     ephemeral: values["--ephemeral"] === true,
@@ -586,6 +601,20 @@ export async function runCli(argv: readonly string[], options: CliOptions = {}):
     if (args.command === "help") { if (args.json) output.json({ ok: true, help: HELP }); else options.stdout ? options.stdout(HELP) : process.stdout.write(HELP); return 0; }
     if (args.command === "init") {
       const result = await initCommand(args, cwd); if (args.json) output.json(result); else { if (!result.written) output.info(String(result.preview)); output.success(result.written ? `Created ${result.manifest}` : String(result.confirmationRequired)); } return 0;
+    }
+    if (args.command === "forward-443") {
+      if (args.positionals.length > 1) throw new DevFnError("DEVFN_RUNTIME_INVALID", "forward-443 takes one action: install, check, undo or print.");
+      const { result, exitCode } = await forwardCommand({ action: args.positionals[0], httpsPort: args.httpsPort, ipv6: args.ipv6, checkHost: args.checkHost, dryRun: args.dryRun, env: options.env ?? process.env });
+      if (args.json) output.json(result);
+      else if (typeof result.script === "string" || typeof result.rules === "string") (options.stdout ?? ((text: string) => { process.stdout.write(text); }))(`${String(result.script ?? result.rules).trimEnd()}\n`);
+      else if (args.positionals[0] === "check") {
+        const check = result as unknown as import("./forward-443.js").ForwardCheckResult;
+        for (const probe of check.probes) output.info(`${probe.address}:443 -> https://${check.host}: ${probe.ok ? `HTTP ${probe.status}${probe.trusted === false ? " (certificate not trusted by Node; curl uses the system keychain)" : ""}` : `failed (${probe.error})`}`);
+        output.info(check.listeners.length ? `Listeners on 443: ${check.listeners.map((listener) => `${listener.command} ${listener.address}`).join(", ")}` : "Listeners on 443: none (the redirect is a packet-filter rule, not a listener). Run sudo lsof -nP -iTCP:443 -sTCP:LISTEN for other users' processes.");
+        for (const problem of check.problems) output.error(problem);
+        if (check.ok) output.success(`Forward works; try: ${check.curl}`);
+      } else output.success(`forward-443 ${args.positionals[0]} ${(result as { ok?: boolean }).ok ? "completed" : "failed"}.`);
+      return exitCode;
     }
     const load = () => trustedConfig(args, cwd, stateDir);
     const result = args.command === "oauth-relay" ? await oauthRelayCommand(args, stateDir, load) : await executeCommand(args, cwd, stateDir, await load());
