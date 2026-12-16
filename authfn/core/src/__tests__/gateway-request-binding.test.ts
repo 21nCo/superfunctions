@@ -58,7 +58,9 @@ describe('AuthFn gateway request binding', () => {
       return `${parsed.pathname}${parsed.search}`;
     };
     for (const { url, requestTarget, pythonRequestTarget } of fixture.requestTargets) {
-      expect(keyedTarget(url), url).toBe(requestTarget);
+      // Runtimes differ on encoding ^ in a raw path that also holds non-ASCII characters; either
+      // form is accepted for raw input, and the forwarded forms below must bind unchanged.
+      expect([requestTarget, pythonRequestTarget ?? requestTarget], url).toContain(keyedTarget(url));
       // Forwarding either gateway's bound form changes nothing, so a cell binds what the gateway bound.
       for (const forwarded of [requestTarget, pythonRequestTarget ?? requestTarget]) {
         expect(keyedTarget(`${AUTHORITY}${forwarded}`), url).toBe(forwarded);

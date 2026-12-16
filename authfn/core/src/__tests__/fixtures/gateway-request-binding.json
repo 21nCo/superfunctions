@@ -1,5 +1,5 @@
 {
-  "description": "Synthetic AuthFn gateway request-binding fixture shared by the TypeScript and Python tests. Every key, password, and request here is a made-up test value. Each assertion's payload is the exact JSON a gateway of that origin signed; the tests sign it with the fixture key at run time. requestTargets give the path and query a WHATWG URL parser (Node) serializes for each URL, which the keyed binding covers; pythonRequestTarget, where present, is the Python form, which Node leaves unchanged.",
+  "description": "Synthetic AuthFn gateway request-binding fixture shared by the TypeScript and Python tests. Every key, password, and request here is a made-up test value. Each assertion's payload is the exact JSON a gateway of that origin signed; the tests sign it with the fixture key at run time. requestTargets give the path and query a WHATWG URL parser serializes for each URL, which the keyed binding covers. Where pythonRequestTarget is present, parsers differ on encoding ^ in a path that also holds non-ASCII characters: requestTarget encodes it (Node 23) and pythonRequestTarget keeps it (Python, Node 20 and 22). Each form is a fixed point in both languages, so a forwarded target binds the same way.",
   "keyring": {
     "keyId": "routing-binding-fixture",
     "secret": "test-routing-secret-with-enough-entropy"
