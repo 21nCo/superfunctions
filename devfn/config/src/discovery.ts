@@ -17,7 +17,7 @@ async function readPackage(root: string): Promise<Record<string, unknown> | null
 
 /** Shell syntax, quoting, expansion and globbing: a script containing any of it is not a plain command line, so init does not rewrite it. */
 const SHELL_SYNTAX = /[&|;$`<>(){}[\]"'\\*?!~#\n\r]/;
-const PORT_FLAG = /^(?:-p|--port)(?:=|$)|^-p\d/;
+const PORT_FLAG = /^(?:--port(?:=|$)|-p)/;
 const HOST_FLAG = /^(?:-H|--hostname|--host)(?:=|$)/;
 const LOOPBACK = "127.0.0.1";
 
@@ -30,7 +30,7 @@ type DevServer = { kind: "vite"; args: string[] } | { kind: "next"; args: string
  * Anything else returns undefined.
  */
 function recognizeDevServer(script: string): DevServer | undefined {
-  const text = script.trim();
+  const text = script.replace(/^[ \t]+|[ \t]+$/g, "");
   if (SHELL_SYNTAX.test(text)) return undefined;
   const tokens = text.split(/[ \t]+/);
   const args = tokens.slice(1);
@@ -41,11 +41,13 @@ function recognizeDevServer(script: string): DevServer | undefined {
   }
   if (tokens[0] !== "vite" || args.includes("--strictPort")) return undefined;
   const subcommand = args[0] === "dev" || args[0] === "serve" ? args.shift()! : undefined;
-  if (args.length && !args[0].startsWith("-")) return undefined;
   const kept: string[] = [];
   for (let index = 0; index < args.length; index += 1) {
-    if (!/^--host(?:=|$)/.test(args[index])) { kept.push(args[index]); continue; }
-    if (args[index] === "--host" && args[index + 1] !== undefined && !args[index + 1].startsWith("-")) index += 1;
+    const arg = args[index];
+    // Only flags: a bare word may be a flag's value, a root directory or another subcommand, which cannot be told apart here.
+    if (!arg.startsWith("-") || arg === "--host=") return undefined;
+    if (!/^--host(?:=|$)/.test(arg)) { kept.push(arg); continue; }
+    if (arg === "--host" && args[index + 1] !== undefined && !args[index + 1].startsWith("-")) index += 1;
   }
   return { kind: "vite", args: [...(subcommand ? [subcommand] : []), ...kept, "--host", LOOPBACK] };
 }
@@ -84,7 +86,7 @@ export async function discoverProject(root = process.cwd()): Promise<DiscoveryRe
       if (server?.kind === "vite") {
         // The same launch forms the npm and pnpm adapters use: no registry download, pnpm through Corepack.
         const exec = packageManager === "pnpm" ? ["corepack", "pnpm", "exec"] : ["npm", "exec", "--offline", "--"];
-        processes.app = { adapter: "command", command: [...exec, "vite", ...server.args, "--port", "{{env.PORT}}", "--strictPort"], ports: ["app"], health };
+        processes.app = { adapter: "command", command: [...exec, "vite", ...server.args, "--port", "{{env.PORT}}", "--strictPort"], ports: ["app"], health, ...(packageManager === "pnpm" ? { env: { COREPACK_ENABLE_NETWORK: "0" } } : {}) };
       } else if (server?.kind === "next") {
         processes.app = { adapter: packageManager, script: candidate, command: server.args, ports: ["app"], health };
       } else {
