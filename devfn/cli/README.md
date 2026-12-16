@@ -22,7 +22,7 @@ npx @devfn/cli tunnel urls --profile share
 npx @devfn/cli up --profile share --allow-public
 ```
 
-`forward-443` (macOS only) redirects loopback port 443 to DevFn's HTTPS port so previews use plain `https://<name>.localhost`: `install` and `undo` each make one `sudo` call, `check` needs no privileges, `--dry-run` prints the privileged script, and `--https-port`, `--ipv6`/`--no-ipv6` and `--check-host` adjust them. It uses its own pf anchor and a boot-time LaunchDaemon, never edits `/etc/pf.conf` and flushes only its anchor; see [ports and localhost routes](../docs/content/docs/ports-and-proxy.md).
+`forward-443` (macOS only) redirects loopback port 443 to DevFn's HTTPS port so previews use plain `https://<name>.localhost`: `install` and `undo` each make one `sudo` call, `check` needs no privileges, `--dry-run` prints the privileged script, and `--https-port`, `--ipv6`/`--no-ipv6` and `--check-host` adjust them. It uses its own pf anchor and a boot-time LaunchDaemon, never edits `/etc/pf.conf` and flushes only its anchor; while it is installed, DevFn's HTTPS listener port is not usable directly (a direct connection hangs), so DevFn prints and checks the 443 address; see [ports and localhost routes](../docs/content/docs/ports-and-proxy.md).
 
 Registering a domain requires it to resolve already, and only to loopback addresses (`127.0.0.1`, or `::1` where available). A reserved name such as `dev.example.test` does not resolve until you configure local DNS for it yourself; DevFn never edits resolver, hosts or trust-store configuration.
 
