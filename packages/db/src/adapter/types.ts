@@ -206,7 +206,13 @@ export interface WhereClause {
     | 'not_in'
     | 'contains'
     | 'starts_with'
-    | 'ends_with';
+    | 'ends_with'
+    /**
+     * Matches when the field holds a JSON array with at least one string element
+     * equal to one of `value` (a `string[]`). Exact and case-sensitive. Subject to
+     * the adapter's jsonArrayMembership capability.
+     */
+    | 'json_array_contains_any';
   value: any;
   connector?: 'AND' | 'OR';
 }
