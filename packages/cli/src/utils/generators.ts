@@ -308,6 +308,7 @@ function mysqlCurrentColumnDefinition(
  * PostgreSQL would fold or cannot parse as bare identifiers.
  */
 function sqlIdentifier(name: string, dialect: Dialect, scoped = false): string {
+  if (dialect === 'sqlite' && scoped) return quotePostgresIdentifier(name);
   if (dialect !== 'postgres' || (!scoped && /^[a-z_][a-z0-9_$]*$/.test(name))) return name;
   return quotePostgresIdentifier(name);
 }
@@ -394,8 +395,8 @@ export function postgresConstraintIndexName(table: string, column?: string, limi
   return column === undefined ? tablePrefix + suffix : `${tablePrefix}_${prefix(column, columnBytes)}${suffix}`;
 }
 
-function postgresConstraintPrefix(diff: TableDiff, column?: string): string {
-  return diff.tableSchema === undefined ? '' :
+function postgresConstraintPrefix(diff: TableDiff, dialect: Dialect, column?: string): string {
+  return diff.tableSchema === undefined || dialect !== 'postgres' ? '' :
     `CONSTRAINT ${quotePostgresIdentifier(postgresConstraintIndexName(diff.tableName, column, diff.postgresIdentifierLimit))} `;
 }
 
@@ -421,7 +422,7 @@ function generateCreateTableSQL(
     }
 
     if (field.unique) {
-      parts.push(`${postgresConstraintPrefix(diff, colName)}UNIQUE`);
+      parts.push(`${postgresConstraintPrefix(diff, dialect, colName)}UNIQUE`);
     }
 
     if (field.defaultValue !== undefined) {
@@ -438,7 +439,7 @@ function generateCreateTableSQL(
   // Add primary key (assume 'id' field is primary)
   const idField = Object.keys(schema.fields).find((f) => f === 'id');
   if (idField) {
-    columns.push(`  ${postgresConstraintPrefix(diff)}PRIMARY KEY (${sqlIdentifier(schema.fields[idField].fieldName ?? 'id', dialect, scoped)})`);
+    columns.push(`  ${postgresConstraintPrefix(diff, dialect)}PRIMARY KEY (${sqlIdentifier(schema.fields[idField].fieldName ?? 'id', dialect, scoped)})`);
   }
 
   const ifNotExistsClause = scoped ? '' : 'IF NOT EXISTS ';
@@ -493,7 +494,7 @@ function generateAlterTableSQL(
       const sqlType = fieldTypeToSQL(field, dialect, scoped);
       const parts = [sqlType];
       if (field.required) parts.push('NOT NULL');
-      if (field.unique) parts.push(`${postgresConstraintPrefix(diff, colName)}UNIQUE`);
+      if (field.unique) parts.push(`${postgresConstraintPrefix(diff, dialect, colName)}UNIQUE`);
 
       statements.push(`ALTER TABLE ${table} ADD COLUMN ${sqlIdentifier(colName, dialect, scoped)} ${parts.join(' ')};`);
     }
@@ -687,8 +688,12 @@ function generateCreateIndexSQL(
     return mysqlTextColumns.has(column) ? `${column}(191)` : column;
   });
   const mysqlUsing = mysqlIndexType ? ` USING ${mysqlIndexType}` : '';
-  const name = scoped ? quotePostgresIdentifier(index.name) : sqlIdentifier(index.name, dialect);
-  return `CREATE ${index.unique ? 'UNIQUE ' : ''}INDEX ${ifNotExists}${name}${mysqlUsing} ON ${sqlTableName(table)} (${columns.join(', ')});`;
+  // SQLite qualifies the index name with its database and names the table unqualified.
+  const sqliteSchema = scoped && dialect === 'sqlite' ? (table as TableDiff).tableSchema : undefined;
+  const name = sqliteSchema !== undefined ? `${quotePostgresIdentifier(sqliteSchema)}.${quotePostgresIdentifier(index.name)}`
+    : scoped ? quotePostgresIdentifier(index.name) : sqlIdentifier(index.name, dialect);
+  const target = sqliteSchema !== undefined ? quotePostgresIdentifier((table as TableDiff).tableName) : sqlTableName(table);
+  return `CREATE ${index.unique ? 'UNIQUE ' : ''}INDEX ${ifNotExists}${name}${mysqlUsing} ON ${target} (${columns.join(', ')});`;
 }
 
 function generateDropIndexSQL(
@@ -736,7 +741,7 @@ function generateDropTableSQL(tableName: string, ifExists: boolean = true): stri
   return `-- DROP TABLE ${ifExistsClause}${tableName}; -- Commented out for safety`;
 }
 
-function generateMigrationStatements(plan: MigrationPlan, schemas: TableSchema[], dialect: Dialect): string[] {
+export function generateMigrationStatements(plan: MigrationPlan, schemas: TableSchema[], dialect: Dialect): string[] {
   const statements: string[] = [];
   for (const diff of plan.changes) {
     if (diff.action === 'create') {

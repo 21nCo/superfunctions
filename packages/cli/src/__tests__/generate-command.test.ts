@@ -451,8 +451,8 @@ describe('generate-migration AuthFn v4 preflight', () => {
       }
     });
 
-    it('passes the SQLite target regressions on the platform SQLite runtime', async () => {
-      const suite = fileURLToPath(new URL('../../test/authfn-v4-sqlite-target.test.mjs', import.meta.url));
+    it.each(['target', 'planner'])('passes the SQLite %s regressions on the platform SQLite runtime', async (name) => {
+      const suite = fileURLToPath(new URL(`../../test/authfn-v4-sqlite-${name}.test.mjs`, import.meta.url));
       try {
         await promisify(execFile)(process.execPath, ['--experimental-strip-types', '--test', '--test-timeout=10000', suite], { timeout: 30_000 });
       } catch (error) {
