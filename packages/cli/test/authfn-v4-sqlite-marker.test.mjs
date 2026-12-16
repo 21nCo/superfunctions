@@ -279,6 +279,8 @@ test('4. sibling mutations of the token table or tracker row are refused; disjoi
   const numeric = { ...plan, namespace: '01' };
   assert.throws(() => assertSQLiteVerifiedSiblings([{ plan: numeric, tables: auth.tables }, { plan: sibling('1', []), tables: [] }]),
     /writes the same tracker row/);
+  assert.throws(() => assertSQLiteVerifiedSiblings([{ plan: { ...plan, namespace: '1e999' }, tables: auth.tables }, { plan: sibling('2e999', []), tables: [] }]),
+    /writes the same tracker row/);
   for (const [overlap, diagnostic] of [
     [sibling('test_alter', [{ tableName: tokenTable.toUpperCase(), action: 'alter', missingColumns: ['test_extra'] }]), /also changes/],
     [sibling('test_tracker', [{ tableName: tracker, action: 'create' }]), /also changes/],
@@ -446,6 +448,15 @@ for (const [label, drift] of [
     }
   });
 }
+
+test('7. a token table whose name holds a control character is refused before rendering', async (t) => {
+  const f = plannerFixture(t);
+  f.db.exec(`ALTER TABLE ${tokenTable} RENAME TO "test\ttokens"`);
+  const adapter = drizzleAdapter();
+  adapter.drizzle.schema.oauth_provider_tokens[Symbol.for('drizzle:Name')] = 'test\ttokens';
+  await assert.rejects(generate(f, 'prisma', { adapter }), /contains a control character/);
+  assert.equal(f.version(), 3);
+});
 
 // Acceptance 7: every refusal happens while planning, before any migration is rendered.
 for (const [label, setup, diagnostic] of [

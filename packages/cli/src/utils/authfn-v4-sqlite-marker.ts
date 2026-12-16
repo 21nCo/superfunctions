@@ -430,6 +430,9 @@ export async function planSQLiteAuthFnUpgrade(
     // The TEMP comparison leaves out tables named like the migration's guard, so no affected table may be named so.
     const guarded = affectedNames.find((name) => foldSQLite(name).startsWith(SQLITE_GUARD_PREFIX));
     if (guarded) refuse(`table name ${guarded} is reserved for the migration's own check table`);
+    // The apply-time checks read catalog text with line breaks and tabs folded to spaces.
+    const controlled = affectedNames.find((name) => /[\u0000-\u001f\u007f]/.test(name));
+    if (controlled) refuse(`table name ${JSON.stringify(controlled)} contains a control character`);
     const lookups = [...scoped.map(({ schema }) => schema), 'temp'].map((schema) => noVirtualDependent(schema, affectedNames));
     for (const { schema } of scoped.filter(({ schema }) => schema !== 'main')) {
       const seq = Number(databases.find(({ name }) => name === schema)?.seq);
@@ -499,7 +502,7 @@ export function assertSQLiteVerifiedSiblings(migrations: Array<{ plan: Migration
   // refuse whatever any of them would match.
   const key = (namespace: string) => {
     const number = Number(namespace.trim());
-    return namespace.trim() !== '' && Number.isFinite(number) ? `number:${number}` : foldSQLite(namespace).trimEnd();
+    return namespace.trim() !== '' && !Number.isNaN(number) ? `number:${number}` : foldSQLite(namespace).trimEnd();
   };
   for (const { plan } of migrations) {
     const verification = plan.sqliteVerification;
