@@ -4,7 +4,7 @@ import { realpath, rm } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { FilePortRegistry, withFileLock } from "@devfn/ports";
+import { clientListenerPorts, FilePortRegistry, withFileLock } from "@devfn/ports";
 import { ProcessError, processBirthSignature, processGroupStatus, stopProcessGroup } from "@devfn/processes";
 
 import { CaddyProxyController, DomainError, normalizeDomain, proxyListenerPortsFor, resolveProxySettings, readRegisteredDomains, type ProxyRoute } from "../index.js";
@@ -253,7 +253,7 @@ export async function startOAuthRelay(input: StartOAuthRelayInput): Promise<OAut
     item.projectId === input.projectId && item.repositoryIdentity === repositoryIdentity);
   if (!registration) throw new DomainError("DEVFN_DOMAIN_UNREGISTERED", `Domain ${input.domain} is not registered to this repository and project.`);
   const hostname = `${host}.${registration.domain}`;
-  const httpsPort = (await resolveProxySettings(input.stateDir)).httpsPort;
+  const httpsPort = clientListenerPorts(await resolveProxySettings(input.stateDir)).httpsPort;
   const origin = `https://${hostname}${httpsPort === 443 ? "" : `:${httpsPort}`}`;
   // The record this start writes must pass the reader's own validator before any claim, process or route exists.
   try { parseRelayService({ version: 1, pid: 1, birthSignature: "pending", port: 1, startedAt: new Date(0).toISOString(), origin, hostname, domain: registration.domain,
@@ -268,7 +268,7 @@ export async function startOAuthRelay(input: StartOAuthRelayInput): Promise<OAut
     await reconcileRelayRoute(input.stateDir, proxy, current);
     if (current.status === "running") {
       const service = current.service!;
-      if (service.hostname !== hostname || service.domain !== registration.domain || service.projectId !== registration.projectId || service.repositoryIdentity !== registration.repositoryIdentity) {
+      if (service.hostname !== hostname || service.domain !== registration.domain || service.projectId !== registration.projectId || service.repositoryIdentity !== registration.repositoryIdentity || service.origin !== origin) {
         throw new OAuthRelayError("DEVFN_OAUTH_RELAY_UNAVAILABLE", `A relay already serves ${service.origin}; stop it before serving another origin.`);
       }
       // Only a relay that still holds its claim and backend lease is reused;

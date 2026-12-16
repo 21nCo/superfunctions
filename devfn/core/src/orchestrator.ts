@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 
 import { ComposeController, composeProjectName, createComposeEnvironment, createComposeReadinessEnvironment, effectiveComposeServiceNetworks, fingerprintComposeSource, selectedComposeEndpointReferences, type ComposeServiceDnsNames, type ManagedComposeService } from "@devfn/compose";
 import { CHECKOUT_STATE_ADAPTERS, defaultStateDir, isCredentialKey, loadDevFnPolicy, validateDevFnConfig, type DevFnConfig, type HealthCheck } from "@devfn/config";
-import { FilePortRegistry, inspectContainerRunning, isPortAvailable, PortRegistryError, resolvePolicy, scanListenerState, withFileLock, withRoutingLock, type ListenerInfo, type ListenerScanResult, type PortAllocation, type RegistryInvocation } from "@devfn/ports";
+import { clientListenerPorts, FilePortRegistry, installedForwardTarget, inspectContainerRunning, isPortAvailable, PortRegistryError, resolvePolicy, scanListenerState, withFileLock, withRoutingLock, type ListenerInfo, type ListenerScanResult, type PortAllocation, type RegistryInvocation } from "@devfn/ports";
 import { checkReadinessNow, createProcessEnvironment, resolveAdapterCommand, ProcessSupervisor, processExists, type ManagedProcess } from "@devfn/processes";
 import { CaddyProxyController, inspectRouteCertificate, inspectRouteDns, proxyHttpsListenerState, PUBLIC_ORIGIN_PORT, proxyListenerPorts, proxyPreflight, readRegisteredDomains, resolveProxySettings, renderCaddyfile, verifyCertificate, verifyLocalDns, type ProxyRoute, type ProxyRouteSnapshot } from "@devfn/proxy";
 import { OAUTH_RELAY_OWNER_ID, recoverOAuthRelayRoute, relayPaths, STATE_DIR_ENV } from "@devfn/proxy/oauth-relay";
@@ -300,7 +300,7 @@ export function resolveAllocationUrls(allocations: readonly PortAllocation[], ro
         return rootA - rootB || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
       })[0] : undefined;
     if (route) {
-      const resolvedPorts = listenerPorts ?? proxyListenerPorts();
+      const resolvedPorts = clientListenerPorts(listenerPorts ?? proxyListenerPorts());
       const port = route.tls === "off" ? resolvedPorts.httpPort : resolvedPorts.httpsPort;
       urls[allocation.service] = `${route.tls === "off" ? "http" : "https"}://${route.hostname}${port === (route.tls === "off" ? 80 : 443) ? "" : `:${port}`}${route.path && route.path !== "/" ? route.path : ""}`;
     }
@@ -518,6 +518,10 @@ async function routeDiagnostics(config: DevFnConfig, root: string, plan: Lifecyc
   else if (listener?.state === "free") diagnostics.push({ code: "DEVFN_PROXY_HTTPS_LISTENER", severity: "info", message: `The HTTPS listener port ${listener.port} is free; DevFn's Caddy binds it when a route needs it.`, details: listener });
   else if (listener?.state === "foreign") diagnostics.push({ code: "DEVFN_PROXY_HTTPS_LISTENER", severity: "info", message: `The HTTPS listener port ${listener.port} is held by another process; DevFn never takes it over.`, details: listener });
   else diagnostics.push({ code: "DEVFN_PROXY_HTTPS_LISTENER", severity: "warning", message: `Who holds the HTTPS listener port ${listener?.port ?? settings.httpsPort} could not be verified.`, ...(listener ? { details: listener } : {}) });
+  const forwardTarget = installedForwardTarget();
+  if (forwardTarget !== undefined && forwardTarget === settings.httpsPort) {
+    diagnostics.push({ code: "DEVFN_PROXY_FORWARD_TARGET_UNUSABLE", severity: "info", message: `The port 443 forward is installed. While it is, port ${forwardTarget} is not usable directly (a direct connection to it hangs on macOS); use the 443 address. DevFn's own checks and URLs already do.`, details: { port: forwardTarget } });
+  }
   let routes: Array<Omit<ProxyRoute, "updatedAt">>;
   try {
     const suffix = (await loadDevFnPolicy(root, config.policy))?.policy.hostnameSuffix ?? ".localhost";
@@ -533,7 +537,7 @@ async function routeDiagnostics(config: DevFnConfig, root: string, plan: Lifecyc
     diagnostics.push({ code: dns.state === "loopback" ? "DEVFN_ROUTE_DNS_OK" : "DEVFN_ROUTE_DNS_INVALID",
       severity: dns.state === "loopback" ? "info" : lenient || dns.state === "unavailable" ? "warning" : "error", message: dns.message, details: { hostname: route.hostname, state: dns.state, addresses: dns.addresses } });
     if (route.tls === "off") continue;
-    const certificate = await inspectRouteCertificate(route.hostname, settings.httpsPort);
+    const certificate = await inspectRouteCertificate(route.hostname, clientListenerPorts(settings).httpsPort);
     diagnostics.push({ code: certificate.state === "valid" ? "DEVFN_ROUTE_CERTIFICATE_OK" : certificate.state === "unavailable" ? "DEVFN_ROUTE_CERTIFICATE_UNAVAILABLE" : "DEVFN_ROUTE_CERTIFICATE_INVALID",
       severity: certificate.state === "valid" ? "info" : certificate.state === "unavailable" || certificate.state === "untrusted" ? "warning" : "error", message: certificate.message, details: { hostname: route.hostname, state: certificate.state } });
   }

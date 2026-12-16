@@ -13,7 +13,9 @@ DevFn returns HTTP URLs only for explicit hostname routes or ports named by HTTP
 
 ## Plain `https://<name>.localhost` on macOS
 
-macOS lets an unprivileged program bind port 443 only on all addresses, not on `127.0.0.1` alone, so DevFn's Caddy stays on its unprivileged HTTPS port (8443 unless `DEVFN_PROXY_HTTPS_PORT` says otherwise) and listens on loopback only. `devfn forward-443` adds a packet-filter redirect so `https://<name>.localhost` with no port reaches it. DevFn still prints URLs with the listener port; the plain URL reaches the same route.
+macOS lets an unprivileged program bind port 443 only on all addresses, not on `127.0.0.1` alone, so DevFn's Caddy stays on its unprivileged HTTPS port (8443 unless `DEVFN_PROXY_HTTPS_PORT` says otherwise) and listens on loopback only. `devfn forward-443` adds a packet-filter redirect so `https://<name>.localhost` with no port reaches it. While the forward is installed, DevFn prints plain URLs without the port, and its own route checks, certificate inspection and OAuth relay origins use port 443.
+
+**Limitation: while the forward is installed, the HTTPS listener port (8443 by default) is not usable directly.** On macOS a direct connection to it hangs (it times out instead of being refused or answered), while 443 and other ports work. Use the 443 address. DevFn's own checks and URLs already do, `devfn doctor` says so, and the cause is still being investigated; `devfn/cli/scripts/diagnose-forward-443.sh` is a read-only script someone with root can run to capture it. DevFn only reads the world-readable anchor file `/etc/pf.anchors/com.superfunctions.devfn` to know the forward is installed (override the path with `DEVFN_FORWARD_ANCHOR_FILE`); it cannot see whether pf currently enforces it, and anything else that connects to the listener port directly still hangs.
 
 ```bash
 npx devfn forward-443 install    # one sudo step: type your administrator password once

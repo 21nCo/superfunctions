@@ -1,4 +1,5 @@
 import { ROUTE_HEALTH_DEFAULT_TIMEOUT_MS, type DevFnConfig } from "@devfn/config";
+import { clientListenerPorts } from "@devfn/ports";
 import { probeRoute, waitForRouteHealth, type ProxyRoute, type RouteProbeInput, type RouteProbeResult } from "@devfn/proxy";
 
 /** One configured route check and the proxy route it is made through. */
@@ -28,7 +29,7 @@ function routesOf(name: string, domain: string | undefined, instanceId: string, 
   return routes.filter((route) => route.exposure !== "public" && (domain ? route.id.startsWith(`${id}:`) && /^\d+$/.test(route.id.slice(id.length + 1)) : route.id === id));
 }
 
-/** Every checked route of the selected profile, probed through the proxy at the listener ports in force. */
+/** Every checked route of the selected profile, probed through the proxy at the ports clients use: with the 443 forward installed that is 443, never the listener port. */
 export function routeCheckTargets(config: DevFnConfig, profile: string, instanceId: string, routes: readonly Omit<ProxyRoute, "updatedAt">[],
   ports: { httpPort: number; httpsPort: number }): RouteCheckTarget[] {
   const targets: RouteCheckTarget[] = [];
@@ -36,7 +37,7 @@ export function routeCheckTargets(config: DevFnConfig, profile: string, instance
     if (!spec.health || (spec.profiles && !spec.profiles.includes(profile))) continue;
     for (const route of routesOf(name, spec.domain, instanceId, routes)) {
       targets.push({ name, routeId: route.id, probe: { hostname: route.hostname, tls: route.tls, path: checkPath(route, spec.health.path), expectedStatus: spec.health.expectedStatus ?? 200,
-        timeoutMs: spec.health.timeoutMs ?? ROUTE_HEALTH_DEFAULT_TIMEOUT_MS, ...ports } });
+        timeoutMs: spec.health.timeoutMs ?? ROUTE_HEALTH_DEFAULT_TIMEOUT_MS, ...clientListenerPorts(ports) } });
     }
   }
   return targets;

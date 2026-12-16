@@ -8,7 +8,7 @@ import net from "node:net";
 import { lookup } from "node:dns/promises";
 import { promisify } from "node:util";
 
-import { bindProbe, connectionRefused, defaultProxySettings, effectiveProxySettings, isPortAvailable, parsePersistedProxyRoutes, parseProxyOwner, proxyOwnerStatus, proxySettingsConflict, requestedProxySettings, sameProxySettings, scanListenerState, withFileLock, withRoutingLock, ADMIN_PORT_ENV, HTTP_PORT_ENV, HTTPS_PORT_ENV, type ListenerInfo, type ProxyOwner, type ProxySettings } from "@devfn/ports";
+import { bindProbe, clientHttpsPort, connectionRefused, defaultProxySettings, effectiveProxySettings, isPortAvailable, parsePersistedProxyRoutes, parseProxyOwner, proxyOwnerStatus, proxySettingsConflict, requestedProxySettings, sameProxySettings, scanListenerState, withFileLock, withRoutingLock, ADMIN_PORT_ENV, HTTP_PORT_ENV, HTTPS_PORT_ENV, type ListenerInfo, type ProxyOwner, type ProxySettings } from "@devfn/ports";
 import { matchesProcessIdentity, processBirthSignature, processGroupStatus } from "@devfn/processes";
 import { domainContains, DomainError, ipv6LoopbackAvailable, readRegisteredDomains, verifyCertificate, verifyLocalDns } from "./domains.js";
 export { DomainError, domainContains, normalizeDomain, readRegisteredDomains, registerDomain, unregisterDomain, verifyCertificate, verifyLocalDns, type RegisteredDomain } from "./domains.js";
@@ -213,7 +213,9 @@ export function renderCaddyfile(routes: readonly ProxyRoute[], ipv6Loopback = fa
     hostRoutes.push(route);
     group.set(hostname, hostRoutes);
   }
-  const httpsPortSuffix = ports.httpsPort === 443 ? "" : `:${ports.httpsPort}`;
+  // Browsers follow this redirect, so it names the port they can reach: 443 while the forward is installed, never the hanging listener port.
+  const clientPort = clientHttpsPort(ports.httpsPort);
+  const httpsPortSuffix = clientPort === 443 ? "" : `:${clientPort}`;
   const redirect = (hostname: string) => [`${plainHttpSite(hostname)} {`, `  redir https://{host}${httpsPortSuffix}{uri} 308`, "}", ""];
   const tlsLines = (route: ProxyRoute): string[] => {
     if (route.tls === "internal") return ["  tls internal"];
@@ -276,7 +278,18 @@ export function proxyListenerPortsFor(routes: readonly Pick<ProxyRoute, "tls" | 
   return routes.some(isPublic) ? [...listeners, PUBLIC_ORIGIN_PORT] : listeners;
 }
 
+/**
+ * Whether something accepts connections on a loopback listener port. While the 443 forward targets that port a direct
+ * connection hangs, so the forwarded port 443 is tried first; the direct connection stays as the fallback for a forward
+ * that is installed but not enforced.
+ */
 async function listenerAccepts(port: number, host: string): Promise<boolean> {
+  const via = clientHttpsPort(port);
+  if (via !== port && await connects(via, host)) return true;
+  return await connects(port, host);
+}
+
+async function connects(port: number, host: string): Promise<boolean> {
   return await new Promise<boolean>((resolve) => {
     const socket = net.connect({ port, host });
     socket.setTimeout(500);

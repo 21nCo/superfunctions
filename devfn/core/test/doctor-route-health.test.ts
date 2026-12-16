@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -8,10 +8,13 @@ import { validateDevFnConfig } from "@devfn/config";
 import { allocateEphemeralPort } from "@devfn/ports";
 import { DevFnOrchestrator } from "../src/index.js";
 
+const ANCHOR_ENV = "DEVFN_FORWARD_ANCHOR_FILE";
+const originalAnchor = process.env[ANCHOR_ENV];
 const SETTINGS = ["DEVFN_PROXY_ADMIN_PORT", "DEVFN_PROXY_HTTP_PORT", "DEVFN_PROXY_HTTPS_PORT"] as const;
 const original = Object.fromEntries(SETTINGS.map((key) => [key, process.env[key]]));
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
+  if (originalAnchor === undefined) delete process.env[ANCHOR_ENV]; else process.env[ANCHOR_ENV] = originalAnchor;
   for (const key of SETTINGS) if (original[key] === undefined) delete process.env[key]; else process.env[key] = original[key];
   while (cleanups.length) await cleanups.pop()!();
 });
@@ -56,4 +59,16 @@ it("skips certificate inspection for plain-HTTP routes and reports a route that 
   const unregistered = await new DevFnOrchestrator().doctor({ config: profile({ app: { target: "app", domain: "example.test" } }), root, stateDir });
   expect(unregistered.ok).toBe(false);
   expect(unregistered.diagnostics).toContainEqual(expect.objectContaining({ code: "DEVFN_ROUTE_UNRESOLVED", severity: "error", message: expect.stringContaining("not registered") }));
+}, 60_000);
+
+it("says the forward target port is not usable directly while the 443 forward is installed", async () => {
+  const { root, stateDir, https } = await environment(false);
+  const config = profile({ app: { target: "app", tls: "internal" } });
+  const before = await new DevFnOrchestrator().doctor({ config, root, stateDir });
+  expect(before.diagnostics.some((item) => item.code === "DEVFN_PROXY_FORWARD_TARGET_UNUSABLE")).toBe(false);
+  const anchor = path.join(root, "anchor");
+  await writeFile(anchor, `rdr on lo0 inet proto tcp from any to 127.0.0.1 port 443 -> 127.0.0.1 port ${https}\n`);
+  process.env[ANCHOR_ENV] = anchor;
+  const after = await new DevFnOrchestrator().doctor({ config, root, stateDir });
+  expect(after.diagnostics).toContainEqual(expect.objectContaining({ code: "DEVFN_PROXY_FORWARD_TARGET_UNUSABLE", severity: "info", message: expect.stringContaining("use the 443 address") }));
 }, 60_000);
