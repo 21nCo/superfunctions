@@ -146,8 +146,8 @@ async function proxyClaimHasNoBoundListener(stateDir: string, ports: readonly nu
   // For an absent/dead/reused owner, an occupied admin port is ambiguous.
   let adminPort: number;
   try { adminPort = requestedProxySettings().adminPort; } catch { return false; }
-  // The old Caddy's recorded admin port still counts after a settings change.
-  const recordedAdmin = owner ? owner.ports?.adminPort ?? defaultProxySettings().adminPort : undefined;
+  // A reused PID proves nothing about the old Caddy, so its recorded admin port still counts after a settings change; a verified-dead owner holds nothing.
+  const recordedAdmin = owner && status === "identity-mismatch" ? owner.ports?.adminPort ?? defaultProxySettings().adminPort : undefined;
   return await isPortAvailable(adminPort, "tcp", "127.0.0.1") && (recordedAdmin === undefined || await isPortAvailable(recordedAdmin, "tcp", "127.0.0.1"));
 }
 
