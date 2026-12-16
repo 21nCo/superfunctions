@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.13.2
+
+- `createScaffold().apply()` and `createProjectConfig()` no longer write through a symlink at the target itself (CLI-24). A dangling link was previously treated as missing, and the write created its target outside the project. A config `write` or `set` truncated the target of an existing link. A new file is now created only when no entry of any kind is at the path. An existing regular file is still updated in place, so its owner, mode, hard links, ACLs and extended attributes are kept and its directory need not be writable. The writer uses a no-follow open on POSIX and a native no-follow handle on Windows. It truncates only after it confirms that both the open file and the entry at the path are still the file it checked. A link swapped in during the write is never used as the write destination. When the writer detects the substitution before its descriptor check or exclusive create completes, it inspects the entry again without repeating the containment check, so scaffold `error` reports it with `CLIFN_SCAFFOLD_EXISTS`, `skip` skips it and `overwrite` rejects it, wherever it points, and config `write` and `set` throw `InvalidConfigError`. A replacement after that point does not receive the write but need not change the reported outcome.
+- On Windows, scaffold and project config writes and `devfn init --yes` use a native addon for the no-follow handle. With the Node.js permission model enabled, allow native addons (`--allow-addons`) and grant filesystem access to the paths the writer needs. If native addons are disabled, these writes fail before modifying the file.
+- Scaffold: the containment check runs first, so a final link that resolves outside the working directory is rejected with `CLIFN_SCAFFOLD_INVALID_PATH` in every mode. For any other final link, dangling or inside the root, `error` reports `CLIFN_SCAFFOLD_EXISTS` and `skip` skips it. `overwrite` rejects a link, or any other entry that is not a regular file, with `CLIFN_SCAFFOLD_INVALID_PATH`. A dry run reports the same outcome. Regular files keep their `error`, `skip` and `overwrite` behaviour.
+- Config: `write` and `set` throw `InvalidConfigError` for a link or any other entry that is not a regular file, and leave the link and its target untouched. `set` reads the current file through a descriptor that does not follow a link either, so a link to a directory or FIFO, even one swapped in after the check, raises `InvalidConfigError` instead of failing with `EISDIR` or blocking. `read` and `get` are unchanged.
+- No export changed. Directories along the path are still checked only once, before the write; concurrent replacement of ancestor directories is tracked in CLI-3.
+
+## 0.13.1
+
+- `@clifn/core/auth` keeps an OAuth session in the system keychain when its JSON is larger than one Windows credential value (CLI-58). A session longer than 1,200 UTF-16 code units is split into shards of at most 1,200 units. Each shard is stored as its own keychain entry. The first entry also holds a header with the shard count and a SHA-256 of the session, and still fits in one Windows credential value. A session that fits in one shard is stored as 0.13.0 stored it. A refresh writes new entries before switching to them. A session that would need more than 16 shards is stored in the private credential file, and the CLI prints a warning on stderr. A session or staged grant that is in the file only because the keychain was unavailable, or because 0.13.0 could not fit it in one credential value, moves back to the keychain on its next write.
+
+## 0.13.0
+
+- Added `@clifn/core/auth` for device-code and loopback PKCE login (CLI-18). The client stores one session per app in the OS keychain or the private CLI credential file, refreshes access tokens, and revokes grants on logout and re-login.
+
+## 0.12.2
+
+- Rewrote the npm README around the cliFn starter and added guides with tested examples for JSON output, terminal behavior, app directories, update checks, shell completion and OpenAPI commands (CLI-17).
+
+## 0.12.1
+
+- Added opt-in cursor paging to generated OpenAPI commands (CLI-52). Use `--cursor` to start at a specific page and `--all` to collect items across pages, with `--max-pages` defaulting to 10. JSON mode prints the collected items in one result document.
+- Generated commands render object lists as tables and records as key-value lines in text mode. HTTP problems still use the existing exit codes and print a single line on stderr in text mode.
+
+## 0.12.0
+
+- Added `@clifn/core/openapi` (CLI-51) to generate Commander commands from selected OpenAPI 3.1 operations. The generator maps path parameters to positionals and query parameters to typed flags with defaults and enum choices. JSON bodies can come from `--data`, a file, or stdin. Hosts provide the transport callback.
+- Generated commands emit one result or problem document in JSON mode, map problems to stable CLI codes, and reject unsupported parameter and body forms during generation.
+- A generated mount protects an active invocation's options, including when a listener or hook attaches the mount during that invocation. Busy output uses the attempted mount's writers. `parse()` throws and `parseAsync()` rejects with `OpenApiCommandError` (`CLIFN_OPENAPI_BUSY`, exit code 2). The host retains control of `process.exitCode`.
+
 ## 0.11.0
 
 - `renderCompletion(spec, "zsh")` returns a zsh script for `compinit` (CLI-42; `CompletionShell` is now `"bash" | "zsh" | "fish"`, an additive change), built on `_arguments` and `_describe`: subcommands to three levels, their aliases, each level's own and inherited flags (one definition per flag name and level, an `inherited: false` flag staying at its own level), the choices after a flag that takes a value (`--flag value` and `--flag=value`; files when it has none; a value that may be left out is declared with `::`), and only files after a standalone `--` at every level, while a `--` read as the value of the flag before it (`demo --format --`) ends nothing; words typed with quotes or backslashes are read by their value, and nothing is evaluated. Descriptions are shown: the first line, at most 80 characters, control characters as spaces, escaped for POSIX single quotes and for `_arguments` and `_describe` fields. Each `_arguments` call ends its own switches with a standalone `:`, so a first flag such as `-n` or `-Mode` is never read as one of them, and a flag name ending in `-` (`-x-`) keeps its `-`. Every function the script defines is `__clifn_<name>` or a subcommand's `__clifn_<name>_1_2`, never one of zsh's own completion functions; the file on `fpath` is `_<name>`, or `__clifn_<name>` when `_<name>` is one of zsh 5.9's completion-system functions, compared without case as on macOS file systems (such as `_files` for `files` or `Files`); autoloaded from that file the script runs itself, and sourced it registers itself with `compdef`. Interactive zsh checks are part of CLI-8.

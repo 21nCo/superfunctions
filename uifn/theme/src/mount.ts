@@ -1,4 +1,5 @@
-import { cssVariableName, flattenTokens, type DesignTokenTheme } from '@uifn/tokens';
+import { cssVariableName, flattenTokens, resolveTokenReferences, type DesignTokenTheme } from '@uifn/tokens';
+import { COARSE_POINTER_QUERY, controlSizeOverrides, mountInlineThemeVars } from './control-sizes';
 import { getTheme, type FirstPartyThemeName } from './provider';
 
 export type ThemeErrorCode = 'UIFN_THEME_SCOPE_INVALID';
@@ -17,13 +18,15 @@ export class UIFnThemeError extends Error {
 }
 
 export interface StyleTarget {
-  setProperty: (name: string, value: string) => void;
+  setProperty: (name: string, value: string, priority?: string) => void;
   getPropertyValue?: (name: string) => string;
+  getPropertyPriority?: (name: string) => string;
   removeProperty?: (name: string) => void;
 }
 
 export interface ThemeMountRoot {
   style: StyleTarget;
+  ownerDocument?: { defaultView: Pick<Window, 'matchMedia'> | null };
   setAttribute?: (name: string, value: string) => void;
   getAttribute?: (name: string) => string | null;
   hasAttribute?: (name: string) => boolean;
@@ -63,22 +66,37 @@ export function assertSafeThemeScope(scope: string): void {
 }
 
 export function themeToVars(theme: DesignTokenTheme): Record<`--uifn-${string}`, string> {
+  const tokens = flattenTokens(theme.tokens);
+  const resolved = tokens.some(({ token }) => typeof token.$value === 'string' && /^\{[^}]+\}$/.test(token.$value))
+    ? flattenTokens(resolveTokenReferences(theme).theme.tokens)
+    : tokens;
   return Object.fromEntries(
-    flattenTokens(theme.tokens).map(({ path, token }) => [
+    resolved.map(({ path, token }) => [
       cssVariableName(path),
       String(token.$value),
     ])
   ) as Record<`--uifn-${string}`, string>;
 }
 
-export function themeToCSS(theme: FirstPartyThemeName | DesignTokenTheme, scope = ':root'): string {
-  assertSafeThemeScope(scope);
-  const resolvedTheme = getTheme(theme);
-  const declarations = Object.entries(themeToVars(resolvedTheme))
+function scopedCss(vars: ReturnType<typeof themeToVars>, scope: string): string {
+  const declarations = Object.entries(vars)
     .map(([name, value]) => `${name}:${value};`)
     .join('');
 
   return `${scope}{${declarations}}`;
+}
+
+function themeCss(vars: ReturnType<typeof themeToVars>, scope: string): string {
+  const css = scopedCss(vars, scope);
+  const overrides = controlSizeOverrides(vars);
+  return Object.keys(overrides).length
+    ? `${css}@media ${COARSE_POINTER_QUERY}{${scopedCss(overrides, scope)}}`
+    : css;
+}
+
+export function themeToCSS(theme: FirstPartyThemeName | DesignTokenTheme, scope = ':root'): string {
+  assertSafeThemeScope(scope);
+  return themeCss(themeToVars(getTheme(theme)), scope);
 }
 
 export function createThemeStyleSheet(css: string): ThemeStyleSheet {
@@ -106,40 +124,51 @@ export function mountTheme(
 ): MountedTheme {
   const resolvedTheme = getTheme(theme);
   const scope = options.scope ?? ':root';
-  const vars = themeToVars(resolvedTheme);
-  const css = themeToCSS(resolvedTheme, scope);
-  const previousSheets = options.shadowRoot?.adoptedStyleSheets;
-  const mountedSheet = options.shadowRoot ? createThemeStyleSheet(css) : undefined;
-  const previousThemeName = options.root?.getAttribute?.('data-uifn-theme') ?? null;
-  const hadThemeName = options.root?.hasAttribute?.('data-uifn-theme') ?? previousThemeName !== null;
-  const previousVars = new Map(Object.keys(vars).map((name) => [
-    name,
-    options.root?.style.getPropertyValue?.(name) ?? null,
-  ]));
-
   assertSafeThemeScope(scope);
-  options.root?.setAttribute?.('data-uifn-theme', resolvedTheme.name);
-  Object.entries(vars).forEach(([name, value]) => options.root?.style.setProperty(name, value));
-  if (mountedSheet && previousSheets) {
-    options.shadowRoot!.adoptedStyleSheets = [...previousSheets, mountedSheet];
+  const vars = themeToVars(resolvedTheme);
+  const css = themeCss(vars, scope);
+  const shadowRoot = options.shadowRoot;
+  const previousSheets = shadowRoot?.adoptedStyleSheets;
+  const mountedSheet = previousSheets ? createThemeStyleSheet(css) : undefined;
+  const root = options.root;
+  const previousThemeName = root?.getAttribute?.('data-uifn-theme') ?? null;
+  const hadThemeName = root?.hasAttribute?.('data-uifn-theme') ?? previousThemeName !== null;
+  const restoreVars = root && mountInlineThemeVars(
+    root.style,
+    vars,
+    root.ownerDocument?.defaultView ?? globalThis,
+    () => root.setAttribute?.('data-uifn-theme', resolvedTheme.name),
+  );
+  function unmount() {
+    try {
+      restoreVars?.();
+    } finally {
+      if (hadThemeName) root?.setAttribute?.('data-uifn-theme', previousThemeName ?? '');
+      else root?.removeAttribute?.('data-uifn-theme');
+      const currentSheets = shadowRoot?.adoptedStyleSheets;
+      if (shadowRoot && mountedSheet && currentSheets?.includes(mountedSheet)) {
+        shadowRoot.adoptedStyleSheets = currentSheets.filter(sheet => sheet !== mountedSheet);
+      }
+    }
+  }
+
+  try {
+    if (shadowRoot && mountedSheet && previousSheets) {
+      shadowRoot.adoptedStyleSheets = [...previousSheets, mountedSheet];
+    }
+  } catch (error) {
+    try {
+      unmount();
+    } catch (cleanupError) {
+      throw new AggregateError([error, cleanupError], 'UIfn theme mount failed');
+    }
+    throw error;
   }
 
   return {
     theme: resolvedTheme,
     vars,
     css,
-    unmount() {
-      for (const [name, previousValue] of previousVars) {
-        if (previousValue) options.root?.style.setProperty(name, previousValue);
-        else options.root?.style.removeProperty?.(name);
-      }
-      if (hadThemeName) options.root?.setAttribute?.('data-uifn-theme', previousThemeName ?? '');
-      else options.root?.removeAttribute?.('data-uifn-theme');
-      if (mountedSheet && previousSheets) {
-        options.shadowRoot!.adoptedStyleSheets = options.shadowRoot!.adoptedStyleSheets.filter(
-          (sheet) => sheet !== mountedSheet
-        );
-      }
-    },
+    unmount,
   };
 }

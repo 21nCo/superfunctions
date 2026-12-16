@@ -246,8 +246,9 @@ export const { GET, POST } = toSvelteKitHandlers(router);
 
 ## Compatibility
 
-- SvelteKit 1.x ✅
-- SvelteKit 2.x ✅
+- SvelteKit 1.x, 2.x, and 3.x are supported. CI checks the packed adapter against SvelteKit 2 and 3.
+- Requires `@superfunctions/http` 0.3.1 or a later 0.3.x release.
+- Works with Node.js ESM imports, including when the adapter is externalized during SvelteKit SSR.
 
 ## License
 

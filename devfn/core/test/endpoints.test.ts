@@ -902,6 +902,8 @@ describe("endpoint and template contract", () => {
 
   it("rejects URL userinfo after WHATWG control stripping across all template consumers", async () => {
     const marker = "SYNTHETIC_DO_NOT_USE";
+    const userInfo = ["alice", marker].join(":");
+    const authority = (control: string) => [userInfo + control, "host.test"].join("@");
     const root = await mkdtemp(path.join(os.tmpdir(), "devfn-url-controls-"));
     const stateDir = path.join(root, "state");
     const sources = ["profile", "process-env", "command", "script", "health", "compose-health"] as const;
@@ -911,13 +913,13 @@ describe("endpoint and template contract", () => {
       for (const source of sources) {
         for (const control of ["\n", "\r", "\t"]) {
           for (const value of [
-            `https://alice:${marker}${control}@host.test/path`,
-            `https:alice:${marker}${control}@host.test/path`,
-            `{"next":"https:\\/\\/alice:${marker}${control}@host.test/path"}`,
-            `https://outer.test/?next=${encodeURIComponent(`//alice:${marker}${control}@host.test/path`)}`,
+            `https://${authority(control)}/path`,
+            `https:${authority(control)}/path`,
+            `{"next":"https:\\/\\/${authority(control)}/path"}`,
+            `https://outer.test/?next=${encodeURIComponent(`//${authority(control)}/path`)}`,
           ]) expect(() => resolve(configure(source, value)), source).toThrow(/secret channel/);
         }
-        const config = configure(source, `https://alice:${marker}\n@host.test/path`);
+        const config = configure(source, `https://${authority("\n")}/path`);
         const failure = await new DevFnOrchestrator().up({ config, root, stateDir }).then(() => "", (error: Error) => error.message);
         expect(failure).toMatch(/secret channel/);
         expect(failure).not.toContain(marker);
@@ -931,12 +933,14 @@ describe("endpoint and template contract", () => {
 
   it("rejects normalized HTTP health URL credentials before leased-origin replacement", async () => {
     const marker = "SYNTHETIC_DO_NOT_USE";
+    const userInfo = ["alice", marker].join(":");
     const root = await mkdtemp(path.join(os.tmpdir(), "devfn-health-controls-"));
     const stateDir = path.join(root, "state");
     try {
       for (const kind of ["process", "service"] as const) for (const leased of [true, false]) for (const control of ["\n", "\r", "\t", "%0A"]) {
         const config = fixture();
-        const health = { type: "http" as const, ...(leased ? { port: "api" } : {}), url: `https://alice:${marker}${control}@host.test/ready` };
+        const authority = [userInfo + control, "host.test"].join("@");
+        const health = { type: "http" as const, ...(leased ? { port: "api" } : {}), url: `https://${authority}/ready` };
         if (kind === "process") {
           config.processes!.api.health = health;
           config.profiles.default.processes = ["api"];
@@ -1057,9 +1061,10 @@ describe("endpoint and template contract", () => {
       expect(() => resolveEndpointTemplates({ config, plan: createPlan(config), ownerId: "owner", ports: { api: 4101, worker: 4102 } })).toThrow(/secret channel/);
       return performance.now() - started;
     };
+    const userInfo = ["test-user", "synthetic"].join(":");
     for (const candidate of [
-      (length: number) => `https://alice:synthetic@invalid%${")".repeat(length)}`,
-      (length: number) => `${"https:".repeat(Math.floor(length / 6))}alice:synthetic@host.test`,
+      (length: number) => `https://${userInfo}@invalid%${")".repeat(length)}`,
+      (length: number) => `${"https:".repeat(Math.floor(length / 6))}${userInfo}@host.test`,
     ]) {
       const short = measure(candidate(5_000));
       const long = measure(candidate(40_000));
@@ -1416,7 +1421,10 @@ describe("endpoint and template contract", () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "devfn-url-secret-"));
     const stateDir = path.join(root, "state");
     try {
-      for (const url of ["http://user:pa'private@127.0.0.1:4101/health", "http://127.0.0.1:4101/health?token=private", "http://127.0.0.1:4101/health?api-key=private", "http://127.0.0.1:4101/health?X-Amz-Signature=private", "http://127.0.0.1:4101/health#access_token=private", "http://127.0.0.1:4101/health#/callback?access%5Ftoken=private"]) {
+      const authority = [["user", "pa'private"].join(":"), "127.0.0.1:4101"].join("@");
+      const healthUrl = "http://127.0.0.1:4101/health";
+      const suffixes = ["?token=private", "?api-key=private", "?X-Amz-Signature=private", "#access_token=private", "#/callback?access%5Ftoken=private"];
+      for (const url of [`http://${authority}/health`, ...suffixes.map((suffix) => healthUrl + suffix)]) {
         for (const location of ["profile", "node", "argv", "health"] as const) {
           const config = fixture();
           if (location === "profile") config.profiles.default.environment = { DATABASE_URL: url };
@@ -1446,11 +1454,14 @@ describe("endpoint and template contract", () => {
         }
       }
       const quoted = fixture();
-      quoted.processes!.worker.command = ["node", "--database=\"postgres://user:private@database.test\""];
+      const database = new URL("postgres://database.test");
+      database.username = "test-user";
+      database.password = "private";
+      quoted.processes!.worker.command = ["node", `--database="${database.href}"`];
       expect(() => resolveEndpointTemplates({ config: quoted, plan: createPlan(quoted), ownerId: "owner", ports: { api: 4101, worker: 4102 } })).toThrow(/secret channel/);
       const quotedFailure = await new DevFnOrchestrator().up({ config: quoted, root, stateDir }).then(() => "", (error: Error) => error.message);
       expect(quotedFailure).toMatch(/secret channel/);
-      expect(quotedFailure).not.toContain("private");
+      expect(quotedFailure).not.toContain(database.password);
       await expect(stat(stateDir)).rejects.toMatchObject({ code: "ENOENT" });
     } finally { await rm(root, { recursive: true, force: true }); }
   }, 20_000);

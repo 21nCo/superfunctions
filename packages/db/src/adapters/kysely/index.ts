@@ -6,7 +6,11 @@
  */
 
 import type {
+  DeleteQueryNode, InsertQueryNode, OperationNode, SelectionNode, SelectQueryNode, TableNode, UpdateQueryNode,
+} from 'kysely';
+import type {
   Adapter,
+  AdapterContext,
   AdapterSchemaInput,
   AdapterImplementation,
   CreateParams,
@@ -22,11 +26,17 @@ import type {
   WhereClause,
   OrderBy,
 } from '../../adapter/types.js';
-import { createAdapterFactory } from '../../adapter/factory.js';
+import { exactTextSql } from '../exact-text-sql.js';
+import { createAdapterFactory, wrapDeleteManyReturning } from '../../adapter/factory.js';
+import { getDeleteReturningScopes } from '../../adapter/delete-returning-scope.js';
 import { NotFoundError, OperationNotSupportedError } from '../../adapter/errors.js';
-import { createKyselyInternalCrud, createKyselyRawSql } from './internal.js';
+import { unsupportedRelatedPage } from '../../adapter/related-page.js';
+import { createKyselyInternalCrud, createKyselyRawSql, getKyselySql } from './internal.js';
 import { normalizeAdapterSchema } from '../../adapter/schema-codecs.js';
 import { postgresIsolationLevels, runPostgresTransaction } from '../postgres-transaction.js';
+import { createSqliteModelInspector } from '../sqlite-inspection.js';
+import { foldIdentifier as foldSqliteIdentifier } from '../sqlite-metadata.js';
+import { executeDeleteReturning } from './delete-returning.js';
 
 export type KyselyDialect = 'postgres' | 'mysql' | 'sqlite';
 
@@ -59,10 +69,22 @@ function escapeLikeWildcards(value: string): string {
 /**
  * Build a single Kysely expression for one WHERE clause.
  */
-function buildClauseExpression(eb: any, clause: WhereClause): any {
+function buildClauseExpression(eb: any, clause: WhereClause, dialect: KyselyDialect, table: string): any {
   const { field, operator, value } = clause;
 
   switch (operator) {
+    case 'eq_exact': {
+      const sql = getKyselySql();
+      let column = eb.ref(field);
+      if (dialect === 'sqlite' && !field.includes('.')) {
+        // An unknown unqualified identifier can be interpreted as a string literal.
+        const [tableName, alias] = table.split(' as ');
+        const qualifier = alias === undefined ? sql.table(tableName) : sql.id(alias.trim());
+        // Kysely's dotted reference parser trims its parts. Preserve the bare field's spelling.
+        column = sql`${qualifier}.${sql.id(field)}`;
+      }
+      return exactTextSql(sql, dialect, column, value);
+    }
     case 'eq':
       return value === null ? eb(field, 'is', null) : eb(field, '=', value);
     case 'ne':
@@ -90,7 +112,7 @@ function buildClauseExpression(eb: any, clause: WhereClause): any {
   }
 }
 
-function applyWhere(qb: any, where: WhereClause[]): any {
+function applyWhere(qb: any, where: WhereClause[], dialect: KyselyDialect, table: string): any {
   if (!where || where.length === 0) return qb;
 
   // Build a single grouped expression so connector precedence is explicit.
@@ -100,10 +122,10 @@ function applyWhere(qb: any, where: WhereClause[]): any {
   // precedence, so an intended `(a OR b) AND __ns=...` became
   // `a OR (b AND __ns=...)`, which could leak rows across namespaces.
   return qb.where((eb: any) => {
-    let combined = buildClauseExpression(eb, where[0]);
+    let combined = buildClauseExpression(eb, where[0], dialect, table);
     for (let i = 1; i < where.length; i++) {
       const clause = where[i];
-      const expr = buildClauseExpression(eb, clause);
+      const expr = buildClauseExpression(eb, clause, dialect, table);
       combined = clause.connector === 'OR' ? eb.or([combined, expr]) : eb.and([combined, expr]);
     }
     return combined;
@@ -130,6 +152,43 @@ function applySelect(qb: any, select?: string[]): any {
   return qb.select(select);
 }
 
+function inspectProjectionColumn({ selection }: SelectionNode): string {
+  if (selection.kind !== 'ReferenceNode' || selection.table || selection.column.kind !== 'ColumnNode') {
+    throw new Error('SQLite inspection requires simple unqualified Kysely columns');
+  }
+  return selection.column.column.name;
+}
+
+function compareIdentifiers(left: string, right: string): number {
+  if (left === right) return 0;
+  return left < right ? -1 : 1;
+}
+
+function validateSqliteMutationTargets(
+  db: KyselyAdapterConfig['db'],
+  modelTable: string,
+  table: string,
+  schema: string | undefined,
+): void {
+  // toOperationNode applies the same identifier plugins without running SQL.
+  const insert: InsertQueryNode = db.insertInto(modelTable).toOperationNode();
+  const update: UpdateQueryNode = db.updateTable(modelTable).toOperationNode();
+  const remove: DeleteQueryNode = db.deleteFrom(modelTable).toOperationNode();
+  const matches = (node: OperationNode | undefined) => {
+    const target = node as TableNode | undefined;
+    if (target?.kind !== 'TableNode' || foldSqliteIdentifier(target.table.identifier.name) !== foldSqliteIdentifier(table)) {
+      return false;
+    }
+    const targetSchema = target.table.schema?.name;
+    return schema === undefined ? targetSchema === undefined :
+      targetSchema !== undefined && foldSqliteIdentifier(targetSchema) === foldSqliteIdentifier(schema);
+  };
+  if (insert.with || update.with || remove.with || remove.from.froms.length !== 1 ||
+    ![insert.into, update.table, remove.from.froms[0]].every(matches)) {
+    throw new Error('Kysely plugin changed the SQLite table across CRUD operations');
+  }
+}
+
 /**
  * Apply RETURNING to an insert/update builder (Postgres and SQLite).
  * No select or an empty select returns every column; otherwise only the
@@ -143,8 +202,9 @@ function applyReturning(qb: any, select?: string[]): any {
 export function kyselyAdapter(config: KyselyAdapterConfig): Adapter {
   if (!config?.db) throw new Error('kyselyAdapter: config.db is required');
   if (!config?.schema) throw new Error('kyselyAdapter: config.schema is required');
+  const rawSql = createKyselyRawSql(config.db, config.dialect);
 
-  const createImpl = (_ctx: any): AdapterImplementation => {
+  const createImpl = (ctx: AdapterContext): AdapterImplementation => {
     const { db, schema, dialect, schemaVersionsTable } = config;
 
     const resolveTable = (model: string): string => {
@@ -153,7 +213,51 @@ export function kyselyAdapter(config: KyselyAdapterConfig): Adapter {
       return tableName;
     };
 
+    const buildDeleteMany = (connection: typeof db, { model, where }: DeleteManyParams) => {
+      const table = resolveTable(model);
+      return applyWhere(connection.deleteFrom(table), where ?? [], dialect, table);
+    };
+
     return {
+      ...unsupportedRelatedPage('kysely'),
+      inspectSqliteModel: dialect === 'sqlite' ? createSqliteModelInspector(rawSql, ({ model, fields }) => {
+        const modelTable = resolveTable(model);
+        const query = db.selectFrom(modelTable);
+        const readProjection = (select: string[]) => {
+          const node: SelectQueryNode = applySelect(query, select).toOperationNode();
+          const from = node.from?.froms;
+          const table = from?.[0] as TableNode | undefined;
+          if (
+            from?.length !== 1 || table?.kind !== 'TableNode' || node.with || node.joins?.length ||
+            node.setOperations?.length || node.frontModifiers?.some((modifier) => modifier.rawModifier) ||
+            node.endModifiers?.some((modifier) => modifier.rawModifier)
+          ) {
+            throw new Error('SQLite inspection requires a single plain Kysely table');
+          }
+          return { table: table.table.identifier.name, schema: table.table.schema?.name, selections: node.selections };
+        };
+        const { table, schema, selections } = readProjection([...fields]);
+        validateSqliteMutationTargets(db, modelTable, table, schema);
+        const projectedColumns = fields.length > 0
+          ? (selections ?? []).map(inspectProjectionColumn).sort(compareIdentifiers)
+          : [];
+        // Resolve fields individually to tolerate reordering, then check that
+        // the combined projection still uses the same columns and counts.
+        const columnEntries = fields.map((field) => {
+          const projection = readProjection([field]);
+          if (projection.table !== table || projection.schema !== schema || projection.selections?.length !== 1) {
+            throw new Error(`No simple Kysely column for field "${field}"`);
+          }
+          return [field, inspectProjectionColumn(projection.selections[0])] as const;
+        });
+        const mappedColumns = columnEntries.map(([, column]) => column).sort(compareIdentifiers);
+        if (projectedColumns.length !== mappedColumns.length ||
+          projectedColumns.some((column, index) => column !== mappedColumns[index])) {
+          throw new Error('Kysely plugin changed the columns in the combined projection');
+        }
+        return { table, schema, columns: Object.fromEntries(columnEntries) };
+      }) : undefined,
+
       async create<T = any>({ model, data, select }: CreateParams): Promise<T> {
         const table = resolveTable(model);
         let qb = db.insertInto(table).values(data);
@@ -183,7 +287,7 @@ export function kyselyAdapter(config: KyselyAdapterConfig): Adapter {
       async findOne<T = any>({ model, where, select }: FindOneParams): Promise<T | null> {
         const table = resolveTable(model);
         let qb = db.selectFrom(table);
-        qb = applyWhere(qb, where);
+        qb = applyWhere(qb, where, dialect, table);
         qb = applySelect(qb, select);
         const result = await qb.executeTakeFirst();
         return (result as T) ?? null;
@@ -192,7 +296,7 @@ export function kyselyAdapter(config: KyselyAdapterConfig): Adapter {
       async findMany<T = any>({ model, where, select, orderBy, limit, offset }: FindManyParams): Promise<T[]> {
         const table = resolveTable(model);
         let qb = db.selectFrom(table);
-        qb = applyWhere(qb, where ?? []);
+        qb = applyWhere(qb, where ?? [], dialect, table);
         qb = applySelect(qb, select);
         qb = applyOrderBy(qb, orderBy);
         if (typeof limit === 'number') qb = qb.limit(limit);
@@ -207,13 +311,13 @@ export function kyselyAdapter(config: KyselyAdapterConfig): Adapter {
           throw new Error('update requires a non-empty where clause; use updateMany to update all rows');
         }
         let qb = db.updateTable(table).set(data);
-        qb = applyWhere(qb, where);
+        qb = applyWhere(qb, where, dialect, table);
 
         if (dialect === 'mysql') {
           await qb.execute();
           // Re-select for MySQL
           let selectQb = db.selectFrom(table);
-          selectQb = applyWhere(selectQb, where);
+          selectQb = applyWhere(selectQb, where, dialect, table);
           selectQb = applySelect(selectQb, select);
           const row = await selectQb.executeTakeFirst();
           if (!row) throw new NotFoundError(model, where);
@@ -232,7 +336,7 @@ export function kyselyAdapter(config: KyselyAdapterConfig): Adapter {
           throw new Error('delete requires a non-empty where clause; use deleteMany to delete all rows');
         }
         let qb = db.deleteFrom(table);
-        qb = applyWhere(qb, where);
+        qb = applyWhere(qb, where, dialect, table);
         await qb.execute();
       },
 
@@ -253,18 +357,15 @@ export function kyselyAdapter(config: KyselyAdapterConfig): Adapter {
       async updateMany({ model, where, data }: UpdateManyParams): Promise<number> {
         const table = resolveTable(model);
         let qb = db.updateTable(table).set(data);
-        qb = applyWhere(qb, where ?? []);
+        qb = applyWhere(qb, where ?? [], dialect, table);
         // execute() resolves to an array of results; the UpdateResult carrying
         // numUpdatedRows (a bigint) is the single result of executeTakeFirst().
         const result = await qb.executeTakeFirst();
         return Number(result?.numUpdatedRows ?? 0);
       },
 
-      async deleteMany({ model, where }: DeleteManyParams): Promise<number> {
-        const table = resolveTable(model);
-        let qb = db.deleteFrom(table);
-        qb = applyWhere(qb, where ?? []);
-        const result = await qb.executeTakeFirst();
+      async deleteMany(params: DeleteManyParams): Promise<number> {
+        const result = await buildDeleteMany(db, params).executeTakeFirst();
         return Number(result?.numDeletedRows ?? 0);
       },
 
@@ -367,7 +468,7 @@ export function kyselyAdapter(config: KyselyAdapterConfig): Adapter {
       async count({ model, where }: CountParams): Promise<number> {
         const table = resolveTable(model);
         let qb = db.selectFrom(table).select(db.fn.countAll().as('count'));
-        qb = applyWhere(qb, where ?? []);
+        qb = applyWhere(qb, where ?? [], dialect, table);
         const result = await qb.executeTakeFirst();
         return Number((result as any)?.count ?? 0);
       },
@@ -377,9 +478,18 @@ export function kyselyAdapter(config: KyselyAdapterConfig): Adapter {
         const builder = options
           ? transaction.setIsolationLevel(options.isolationLevel.replaceAll('_', ' '))
           : transaction;
-        const execute = (): Promise<R> => builder.execute((trx: any) =>
-          fn(kyselyAdapter({ ...config, db: trx })),
-        );
+        const execute = (): Promise<R> => builder.execute((trx: any) => {
+          const child = kyselyAdapter({ ...config, db: trx });
+          if (dialect === 'postgres') {
+            Object.assign(child, {
+              deleteManyReturning: wrapDeleteManyReturning(ctx, async (params) => {
+                const returning = buildDeleteMany(trx.withoutPlugins(), params).returningAll();
+                return executeDeleteReturning(trx, schema[params.model], returning, getDeleteReturningScopes(params));
+              }),
+            });
+          }
+          return fn(child);
+        });
         return dialect === 'postgres' ? runPostgresTransaction(execute) : execute();
       },
 
@@ -447,7 +557,7 @@ export function kyselyAdapter(config: KyselyAdapterConfig): Adapter {
       namespace: config.namespace,
       capabilities: {
         types: { json: true, dates: true, booleans: config.dialect !== 'sqlite', bigint: true, uuid: true, enum: true },
-        operations: { batch: true, upsert: true, streaming: false, fulltext: false, returning: config.dialect !== 'mysql', strictUpdateNotFound: true },
+        operations: { batch: true, upsert: true, streaming: false, fulltext: false, returning: config.dialect !== 'mysql', strictUpdateNotFound: true, exactStringEquality: config.dialect !== 'mysql' },
         transactions: {
           supported: true,
           nested: false,
@@ -466,6 +576,5 @@ export function kyselyAdapter(config: KyselyAdapterConfig): Adapter {
     schema: normalizeAdapterSchema(config.adapterSchema),
   });
   const internalCrud = createKyselyInternalCrud(config.db, config.dialect);
-  const rawSql = createKyselyRawSql(config.db, config.dialect);
   return Object.assign(adapter, { internal: internalCrud, rawSql });
 }

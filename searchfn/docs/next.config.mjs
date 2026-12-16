@@ -1,21 +1,11 @@
 import { createMDX } from "fumadocs-mdx/next";
+import { withCloudflareDocsExport } from "../../scripts/fumadocs-next-config.mjs";
 
 const withMDX = createMDX();
-const isCloudflareDocsDeploy = process.env.CLOUDFLARE_DOCS_DEPLOY === "1";
 
 /** @type {import('next').NextConfig} */
-const config = {
+const config = withCloudflareDocsExport({
   reactStrictMode: true,
-  ...(isCloudflareDocsDeploy
-    ? {
-        output: "export",
-        trailingSlash: true,
-        assetPrefix: "/docs",
-        images: {
-          unoptimized: true,
-        },
-      }
-    : {}),
-};
+});
 
 export default withMDX(config);

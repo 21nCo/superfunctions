@@ -1,7 +1,7 @@
 import "./global.css";
 import "@21n/fonts/styles.css";
-import { RootProvider } from "fumadocs-ui/provider";
-import { DocsRootLayout } from "@superfunctions/docs-theme";
+import { docsRootMetadata } from "@superfunctions/docs-theme";
+import { DocsSiteRoot, type DocsSiteRootProps } from "@superfunctions/docs-theme/root";
 import type { Metadata } from "next";
 
 const defaultSiteUrl =
@@ -19,46 +19,16 @@ const siteUrl = rawSiteUrl.match(/^https?:\/\//i)
   ? rawSiteUrl
   : `https://${rawSiteUrl}`;
 
-export const metadata: Metadata = {
-  metadataBase: new URL(siteUrl),
-  title: {
-    default: "HostFn Docs",
-    template: "%s | HostFn Docs",
-  },
-  description:
-    "Documentation for HostFn, deployment and server management tooling in Superfunctions.",
-  openGraph: {
-    type: "website",
-    url: siteUrl,
-    siteName: "HostFn Docs",
-    title: "HostFn Docs",
+export const metadata: Metadata = docsRootMetadata(
+  {
+    name: "HostFn Docs",
     description:
       "Documentation for HostFn, deployment and server management tooling in Superfunctions.",
-    images: [
-      {
-        url: "/opengraph-image",
-        width: 1200,
-        height: 630,
-        alt: "HostFn Docs",
-      },
-    ],
+    siteUrl,
   },
-  twitter: {
-    card: "summary_large_image",
-    title: "HostFn Docs",
-    description:
-      "Documentation for HostFn, deployment and server management tooling in Superfunctions.",
-    images: ["/opengraph-image"],
-  },
-};
+  process.env,
+);
 
-type DocsRootLayoutProps = Parameters<typeof DocsRootLayout>[0];
-type RootProviderProps = Parameters<typeof RootProvider>[0];
-
-export default function Layout({ children }: { children: DocsRootLayoutProps["children"] }) {
-  return (
-    <DocsRootLayout>
-      <RootProvider>{children as RootProviderProps["children"]}</RootProvider>
-    </DocsRootLayout>
-  );
+export default function Layout({ children }: { children: DocsSiteRootProps["children"] }) {
+  return <DocsSiteRoot env={process.env}>{children}</DocsSiteRoot>;
 }

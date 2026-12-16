@@ -26,6 +26,9 @@ function mergeProps(slotProps: AnyProps, childProps: AnyProps): AnyProps {
     const slotValue = slotProps[propName];
     const childValue = childProps[propName];
     const isHandler = /^on[A-Z]/.test(propName);
+    // A prop the part leaves unset keeps the child's own value (for example
+    // the role of a custom element rendered through asChild).
+    if (slotValue === undefined) return;
 
     if (isHandler && typeof slotValue === 'function' && typeof childValue === 'function') {
       merged[propName] = (...args: unknown[]) => {
@@ -77,10 +80,24 @@ function supportsNativeDisabled(type: string): boolean {
   return ['button', 'fieldset', 'input', 'optgroup', 'option', 'select', 'textarea'].includes(type);
 }
 
+const TYPED_ELEMENTS = new Set(['button', 'input']);
+
 function preserveIntrinsicSemantics(child: React.ReactElement<AnyProps>, props: AnyProps): AnyProps {
   if (typeof child.type !== 'string') return props;
   const merged = { ...props };
   if (child.props.role === undefined && intrinsicRole(child.type, child.props)) delete merged.role;
+  // A button-like part composed onto an element with no `type` attribute (a
+  // `<span>`) gives it the button role instead of a dead `type="button"`.
+  // Buttons and inputs take the part's type, so a trigger never submits. A
+  // custom element (a tag with a hyphen, or a customized built-in with `is`)
+  // may forward `type` to a button it renders, so it keeps the part's type too.
+  // Both checks read the merged props, so an `is` or `href` given to the part
+  // counts like one on the child.
+  const customElement = child.type.includes('-') || typeof merged.is === 'string';
+  if (merged.type === 'button' && !TYPED_ELEMENTS.has(child.type) && !customElement) {
+    delete merged.type;
+    if (merged.role === undefined && !intrinsicRole(child.type, merged)) merged.role = 'button';
+  }
   if (merged.disabled === true && !supportsNativeDisabled(child.type)) {
     delete merged.disabled;
     merged['aria-disabled'] = true;

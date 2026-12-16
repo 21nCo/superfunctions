@@ -11,10 +11,10 @@ filefn ships an opt-in processing pipeline backed by `@filefn/processing`. Proce
 
 ```ts
 import { createFileFn } from "@filefn/server";
-import { createThumbnailProcessor, createPdfPreviewProcessor } from "@filefn/processing";
+import { createThumbnailProcessor, createSvgRasterProcessor, createPdfPreviewProcessor } from "@filefn/processing";
 
 const fileFn = createFileFn({
-  db, storage,
+  database: db, storage,
   processing: {
     enabled: true,
     processors: [
@@ -26,6 +26,7 @@ const fileFn = createFileFn({
         format: "jpeg",
         quality: 80,
       }),
+      createSvgRasterProcessor(),
       createPdfPreviewProcessor({
         sizes: [{ name: "preview", width: 1024, height: 1024 }],
       }),
@@ -36,11 +37,14 @@ const fileFn = createFileFn({
 
 `enabled: false` (default) means the routes and events still exist, but uploads don't trigger processors.
 
+`createSvgRasterProcessor` requires `@filefn/processing` 0.4.3 or later.
+
 ## Bundled processors
 
 | Function | What it produces | Notes |
 | --- | --- | --- |
 | `createThumbnailProcessor` | One artifact per size in `sizes` (`thumbnail-<name>`) | Uses the runtime's image library; `sharp` on Node, native primitives on Bun. |
+| `createSvgRasterProcessor` | `thumbnail-small`, `thumbnail-medium`, `thumbnail-large`, and `render-full` | Accepts `image/svg+xml` and emits transparent PNGs. |
 | `createPdfPreviewProcessor` | One raster artifact per size (`pdf-preview-<name>`) | Renders the first page. |
 | `createCompressionProcessor` | A `gzip` or `deflate` artifact (`compressed-<algorithm>`) | For text-heavy files. |
 | `createOCRProcessor` | `ocr-text` (and optionally `ocr-hocr`, `ocr-json`) | Pluggable provider via `OCRProcessorProvider`. Bundled `createTesseractJsOCRProvider` works in Node. |
@@ -49,6 +53,10 @@ const fileFn = createFileFn({
 | `createAudioProcessor` | `audio-waveform`, `audio-transcoded-<codec>`, `audio-metadata` | Pluggable provider via `AudioProcessorProvider`. Bundled `createCommandAudioProvider` shells out to `ffmpeg`. |
 
 Each processor declares `supportedMimeTypes` — the kernel only invokes processors that match the upload's MIME.
+
+The processing container also enables `svg-raster` whenever `FILEFN_PROCESSORS` includes `thumbnail`. SVG rendering fits the image inside each output size, preserving aspect ratio. It lowers the render density when needed to keep the decoded canvas within 4096 × 4096 pixels and fails if the canvas still exceeds that limit.
+
+The SVG renderer uses in-memory input, ignores script and event handlers, and has no base URL for loading resources outside the file. In an image-specific upload policy, add `image/svg+xml` explicitly because `image/*` excludes SVG. A policy that includes `*/*` or omits `contentTypes` allows SVG. The original SVG remains an attachment download.
 
 ## Anatomy of a processor
 
@@ -65,6 +73,8 @@ interface ProcessorResult {
   error?: string;
 }
 ```
+
+`supportedMimeTypes` entries match a version's declared type exactly, except the `*/*` wildcard, which matches every type, and `image/svg+xml`, which also matches it ignoring case and parameters, so an upload declared `IMAGE/SVG+XML` reaches an SVG processor. A processor matched that way receives the lowercase type without parameters; `createSvgRasterProcessor` ignores case and parameters itself.
 
 `getData()` lazily loads the file bytes. Processors that only need metadata can skip the call.
 
@@ -106,7 +116,7 @@ import { createFlowFnProvider } from "@flowfn/server";
 const flowFn = createFlowFnProvider({ /* ... */ });
 
 const fileFn = createFileFn({
-  db, storage,
+  database: db, storage,
   processing: {
     enabled: true,
     processors: [/* ... */],

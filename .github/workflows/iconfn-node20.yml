@@ -1,0 +1,34 @@
+name: IconFn Node 20 compatibility
+
+on:
+  pull_request:
+    paths: ["iconfn/**", "package.json", "package-lock.json", ".github/workflows/iconfn-node20.yml"]
+  push:
+    branches: [dev]
+    paths: ["iconfn/**", "package.json", "package-lock.json", ".github/workflows/iconfn-node20.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  node20:
+    name: IconFn Node 20
+    if: github.repository == '21nCo/superfunctions'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "20"
+          cache: npm
+      - name: Install the IconFn workspaces
+        run: npm ci --ignore-scripts --workspace @iconfn/core --workspace @iconfn/cli --include-workspace-root=false
+      - name: Build the esbuild native binding
+        run: npm rebuild esbuild
+      - name: Build, typecheck and test IconFn
+        run: |
+          npm run build --workspace @iconfn/core --workspace @iconfn/cli
+          npm run typecheck --workspace @iconfn/core --workspace @iconfn/cli
+          npm run test --workspace @iconfn/core --workspace @iconfn/cli

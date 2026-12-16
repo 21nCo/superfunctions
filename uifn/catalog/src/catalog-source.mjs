@@ -387,7 +387,7 @@ const primitiveDefinitions = [
   }),
   define('Select', {
     family: 'selection-collection', requirements: ['PRIM-004'],
-    anatomy: ['root:div', 'label:label', 'control:div', 'trigger:button', 'valueText:span', 'clear:button', 'positioner:div', 'content:div', 'item:div:many', 'itemText:span:many', 'itemIndicator:span:many', 'group:div:many', 'groupLabel:div:many', 'hiddenInput:input:many'], inputs: ['value:unknown', 'defaultValue:unknown', 'items!:unknown[]', 'multiple:boolean', 'name:string', 'disabled:boolean', 'readOnly:boolean', 'required:boolean'], events: ['OPEN', 'CLOSE', 'NAVIGATE', 'TYPEAHEAD', 'SELECT', 'DESELECT', 'CLEAR', 'FORM_RESET'], states: ['closed', 'open', 'selecting'],
+    anatomy: ['root:div', 'label:label', 'control:div', 'trigger:button', 'valueText:span', 'clear:button', 'positioner:div', 'content:div', 'item:div:many', 'itemText:span:many', 'itemIndicator:span:many', 'group:div:many', 'groupLabel:div:many', 'hiddenInput:input:many', 'native:select'], inputs: ['value:unknown', 'defaultValue:unknown', 'items!:unknown[]', 'multiple:boolean', 'name:string', 'disabled:boolean', 'readOnly:boolean', 'required:boolean'], events: ['OPEN', 'CLOSE', 'NAVIGATE', 'TYPEAHEAD', 'SELECT', 'DESELECT', 'CLEAR', 'FORM_RESET'], states: ['closed', 'open', 'selecting'],
     controlledModel: controlled('value', 'defaultValue', 'VALUE_CHANGE', 'single-or-multiple'), form: 'multiple', domServices: [D.root, D.layer, D.focus, D.position, D.portal, D.formLive],
   }),
   define('Separator', {

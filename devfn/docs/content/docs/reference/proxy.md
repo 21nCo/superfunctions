@@ -1,6 +1,6 @@
 ---
 title: "@devfn/proxy"
-description: Source package guide for @devfn/proxy.
+description: "The shared Caddy route registry for .localhost and development-domain names."
 ---
 
 Maintains one lock-protected, DevFn-owned Caddy route registry.

@@ -26,7 +26,7 @@
   "keywords": ["middleware", "rate-limit", "superfunctions"],
   "author": "21n",
   "license": "MIT",
-  "bugs": { "url": "https://github.com/21nCo/super-functions/issues" },
+  "bugs": { "url": "https://github.com/21nCo/superfunctions/issues" },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/21nCo/superfunctions.git",

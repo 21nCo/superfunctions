@@ -1,7 +1,7 @@
 import { EVIDENCE_SCHEMA_VERSION, freezeEvent, takeSeq, type WebSocketEvidenceEvent } from "../events.js";
 import { apply, attribute, capture, globalValue, intrinsic, listen, nonnegativeInteger, now, platform, platformRead, prototypeOf, trapFree, unlisten, UNREADABLE, type Intrinsic } from "../utils/platform.js";
 import { redactUrl } from "../utils/redaction.js";
-import { RingBuffer, assertCapacity, type CollectWindow } from "../utils/ring-buffer.js";
+import { RingBuffer, assertCapacity, type CollectResult, type CollectWindow } from "../utils/ring-buffer.js";
 import { MAX_ENTRY_BYTES, truncateToBytes } from "../utils/serialization.js";
 import { UNREAD_URL } from "./network.js";
 
@@ -498,7 +498,7 @@ export class WebSocketCollector {
 
   constructor(maxSize = 100) {
     assertCapacity(maxSize);
-    this.events = new RingBuffer(maxSize);
+    this.events = new RingBuffer(maxSize, { trackEvictions: true });
   }
 
   start(): void {
@@ -535,6 +535,10 @@ export class WebSocketCollector {
   /** Captured events, oldest first, optionally limited to a time window. */
   collect(window?: CollectWindow): WebSocketEvidenceEvent[] {
     return this.events.query(window);
+  }
+
+  collectWithStats(window?: CollectWindow): CollectResult<WebSocketEvidenceEvent> {
+    return this.events.queryWithStats(window);
   }
 
   clear(): void {

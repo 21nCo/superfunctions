@@ -67,7 +67,7 @@ Application code keeps using resource `"articles"`; the underlying tables are sw
 
 ### Meilisearch
 
-Meilisearch has a native [index swap API](https://www.meilisearch.com/docs/reference/api/indexes#swap-indexes):
+Meilisearch has a native [index swap API](https://www.meilisearch.com/docs/reference/api/indexes/swap-indexes):
 
 ```typescript
 await meili.swapIndexes([{ indexes: ["articles", "articles_v2"] }]);

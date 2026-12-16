@@ -28,6 +28,7 @@ Select is the stable styled selection-collection primitive. Behavior is owned by
 | `group` | `SelectGroup` | `div` | many | `string` | `value: string`, `native element props`, `className?: string`, `children?: ReactNode`, `asChild?: boolean`, `render?`, `forceMount?: boolean`, `container?: HTMLElement | null`, `ref` | `value: string`, `native element props`, `class?: string`, `children snippet`, `render snippet`, `forceMount?: boolean`, `container?: HTMLElement | null`, `bind:ref` | `value: string`, `native element props`, `class?: string`, `children?: JSX.Element`, `render?`, `forceMount?: boolean`, `container?: HTMLElement | null`, `ref` |
 | `groupLabel` | `SelectGroupLabel` | `div` | many | `string` | `value: string`, `native element props`, `className?: string`, `children?: ReactNode`, `asChild?: boolean`, `render?`, `forceMount?: boolean`, `container?: HTMLElement | null`, `ref` | `value: string`, `native element props`, `class?: string`, `children snippet`, `render snippet`, `forceMount?: boolean`, `container?: HTMLElement | null`, `bind:ref` | `value: string`, `native element props`, `class?: string`, `children?: JSX.Element`, `render?`, `forceMount?: boolean`, `container?: HTMLElement | null`, `ref` |
 | `hiddenInput` | `SelectHiddenInput` | `input` | many | `string` | `value: string`, `native element props`, `className?: string`, `children?: ReactNode`, `asChild?: boolean`, `render?`, `forceMount?: boolean`, `container?: HTMLElement | null`, `ref` | `value: string`, `native element props`, `class?: string`, `children snippet`, `render snippet`, `forceMount?: boolean`, `container?: HTMLElement | null`, `bind:ref` | `value: string`, `native element props`, `class?: string`, `children?: JSX.Element`, `render?`, `forceMount?: boolean`, `container?: HTMLElement | null`, `ref` |
+| `native` | `SelectNative` | `select` | one | — | `native element props`, `className?: string`, `children?: ReactNode`, `asChild?: boolean`, `render?`, `forceMount?: boolean`, `container?: HTMLElement | null`, `ref` | `native element props`, `class?: string`, `children snippet`, `render snippet`, `forceMount?: boolean`, `container?: HTMLElement | null`, `bind:ref` | `native element props`, `class?: string`, `children?: JSX.Element`, `render?`, `forceMount?: boolean`, `container?: HTMLElement | null`, `ref` |
 
 ## State, actions, and parts
 
@@ -122,31 +123,87 @@ The controller is deterministic and DOM access is adapter-owned. Render the same
 
 Use the compound root `Select` or named parts shown above. Import `@uifn/components/styles.css` once, then override tokens or low-specificity part selectors in a later CSS layer.
 
+The styled `SelectItemIndicator` is a 1rem icon slot that draws its own check. Text children, including the default glyph, are hidden; `svg` or `img` children replace the drawn check, and an `unstyled` indicator keeps whatever you render.
+
 Stable data attributes:
 
 - `data-uifn-component="select"` on all styled parts; stable.
-- `data-uifn-part="root | label | control | trigger | valueText | clear | positioner | content | item | itemText | itemIndicator | group | groupLabel | hiddenInput"` on all styled parts; stable.
+- `data-uifn-part="root | label | control | trigger | valueText | clear | positioner | content | item | itemText | itemIndicator | group | groupLabel | hiddenInput | native"` on all styled parts; stable.
 - `data-state="closed | open | selecting"` on stateful parts; stable semantic state.
 - `data-disabled="true | false"` on parts whose semantics depend on this input; stable semantic state.
 - `data-readonly="true | false"` on parts whose semantics depend on this input; stable semantic state.
 
 CSS variables:
 
+- `--uifn-border-width-default` (shared)
+- `--uifn-border-width-strong` (shared)
+- `--uifn-color-accent-subtle` (shared)
+- `--uifn-color-accent-text` (shared)
+- `--uifn-color-focus-ring` (shared)
+- `--uifn-color-surface-overlay` (shared)
+- `--uifn-color-surface-raised` (shared)
+- `--uifn-color-text-disabled` (shared)
 - `--uifn-component-accent` (shared)
 - `--uifn-component-accent-contrast` (shared)
 - `--uifn-component-bg` (shared)
 - `--uifn-component-bg-muted` (shared)
 - `--uifn-component-border` (shared)
 - `--uifn-component-border-strong` (shared)
+- `--uifn-component-border-width` (shared)
 - `--uifn-component-danger` (shared)
 - `--uifn-component-fg` (shared)
 - `--uifn-component-fg-muted` (shared)
+- `--uifn-component-panel-radius` (shared)
 - `--uifn-component-radius-lg` (shared)
 - `--uifn-component-radius-md` (shared)
 - `--uifn-component-radius-sm` (shared)
 - `--uifn-component-shadow` (shared)
 - `--uifn-control-block-size` (shared)
 - `--uifn-control-gap` (shared)
+- `--uifn-control-gap-lg` (shared)
+- `--uifn-control-gap-md` (shared)
+- `--uifn-control-gap-sm` (shared)
+- `--uifn-control-padding-block` (shared)
+- `--uifn-control-padding-inline` (shared)
+- `--uifn-control-size-lg` (shared)
+- `--uifn-control-size-md` (shared)
+- `--uifn-control-size-sm` (shared)
+- `--uifn-elevation-shadow-lg` (shared)
+- `--uifn-elevation-shadow-md` (shared)
+- `--uifn-elevation-shadow-sm` (shared)
+- `--uifn-icon-size-md` (shared)
+- `--uifn-motion-duration-fast` (shared)
+- `--uifn-motion-easing-standard` (shared)
+- `--uifn-position-anchor-width` (shared)
+- `--uifn-position-available-height` (shared)
+- `--uifn-selection-box` (component)
+- `--uifn-selection-gap` (component)
+- `--uifn-selection-gap-override` (component)
+- `--uifn-selection-inset` (component)
+- `--uifn-selection-padding-block` (component)
+- `--uifn-selection-padding-block-override` (component)
+- `--uifn-selection-padding-inline` (component)
+- `--uifn-selection-padding-inline-override` (component)
+- `--uifn-selection-raised-bg` (component)
+- `--uifn-selection-raised-shadow` (component)
+- `--uifn-selection-selected-bg` (component)
+- `--uifn-selection-selected-fg` (component)
+- `--uifn-selection-size` (component)
+- `--uifn-selection-size-override` (component)
+- `--uifn-selection-transition` (component)
+- `--uifn-shape-control-radius` (shared)
+- `--uifn-space-1` (shared)
+- `--uifn-space-2` (shared)
+- `--uifn-space-3` (shared)
+- `--uifn-space-4` (shared)
+- `--uifn-space-5` (shared)
+- `--uifn-styled-controls-gap` (shared)
+- `--uifn-styled-controls-padding-block` (shared)
+- `--uifn-styled-controls-padding-inline` (shared)
+- `--uifn-styled-controls-size` (shared)
+- `--uifn-typography-size-xs` (shared)
+- `--uifn-typography-weight-medium` (shared)
+- `--uifn-typography-weight-semibold` (shared)
 
 ## Package install
 

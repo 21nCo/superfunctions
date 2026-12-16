@@ -2,7 +2,7 @@ import { resolveTokenReferences, type DesignTokenTheme } from '@uifn/tokens';
 import { themeToVars } from './mount';
 import { createPreferenceMedia } from './preference-media';
 import type { ThemeDensity, ThemeDirection, ThemePreference, ThemePreferenceEnvironment } from './preferences';
-import { FIRST_PARTY_THEMES } from './provider';
+import { appearanceDefaults, createAppearanceRegistry } from './appearance-registry';
 
 export interface AppearanceScheme {
   mode: ThemePreference;
@@ -86,39 +86,6 @@ export interface AppearanceController {
   destroy(): void;
 }
 
-const FIRST_PARTY_SCHEME = { light: 'uifn-light', dark: 'uifn-dark' };
-const FIRST_PARTY_APPEARANCE_THEMES: Record<string, AppearanceTheme> = {
-  'uifn-light': { theme: FIRST_PARTY_THEMES['uifn-light'], highContrast: FIRST_PARTY_THEMES['uifn-high-contrast-light'] },
-  'uifn-dark': { theme: FIRST_PARTY_THEMES['uifn-dark'], highContrast: FIRST_PARTY_THEMES['uifn-high-contrast-dark'] },
-  'uifn-high-contrast-light': { theme: FIRST_PARTY_THEMES['uifn-high-contrast-light'] },
-  'uifn-high-contrast-dark': { theme: FIRST_PARTY_THEMES['uifn-high-contrast-dark'] },
-};
-
-const SHAPES: Record<string, AppearanceShape> = {
-  square: {
-    '--uifn-shape-control-radius': '0',
-    '--uifn-shape-panel-radius': '0',
-    '--uifn-shape-tab-radius': '0',
-    '--uifn-shape-shell-gap': 'var(--uifn-space-2, .5rem)',
-  },
-  soft: {
-    '--uifn-shape-control-radius': 'var(--uifn-radius-md)',
-    '--uifn-shape-panel-radius': 'var(--uifn-radius-lg)',
-    '--uifn-shape-tab-radius': 'var(--uifn-radius-sm)',
-    '--uifn-shape-shell-gap': 'var(--uifn-space-3, .75rem)',
-  },
-  round: {
-    '--uifn-shape-control-radius': 'var(--uifn-radius-full)',
-    '--uifn-shape-panel-radius': 'var(--uifn-radius-xl)',
-    '--uifn-shape-tab-radius': 'var(--uifn-radius-full)',
-    '--uifn-shape-shell-gap': 'var(--uifn-space-4, 1rem)',
-  },
-};
-
-function defaultId<T>(registry: Map<string, T>, fallback: string | undefined, builtin?: string) {
-  return fallback !== undefined && registry.has(fallback) ? fallback : builtin;
-}
-
 function choiceLabel(value: unknown): string {
   return value !== null && typeof value === 'object' ? Object.prototype.toString.call(value) : String(value);
 }
@@ -140,9 +107,9 @@ function prepareTheme(input: DesignTokenTheme) {
 }
 
 export function createAppearance(options: CreateAppearanceOptions = {}): AppearanceController {
-  const themes = new Map(Object.entries({ ...FIRST_PARTY_APPEARANCE_THEMES, ...options.themes }));
-  const shapes = new Map(Object.entries({ ...SHAPES, ...options.shapes }));
-  const typefaces = new Map(options.typefaces?.map((typeface) => [typeface.id, typeface]));
+  const registry = createAppearanceRegistry(options);
+  const { themes, shapes, typefaces } = registry;
+  const defaults = appearanceDefaults(registry, options.defaults);
   const fallbacks: AppearanceFallback[] = [];
   function choice<T extends string | number>(axis: AppearanceFallback['axis'], requested: T | undefined, allowed: readonly T[], fallback: T) {
     if (requested === undefined) return fallback;
@@ -150,30 +117,24 @@ export function createAppearance(options: CreateAppearanceOptions = {}): Appeara
     fallbacks.push(Object.freeze({ axis, requested: choiceLabel(requested), resolved: String(fallback) }));
     return fallback;
   }
-  const defaults = {
-    light: defaultId(themes, options.defaults?.scheme?.light, FIRST_PARTY_SCHEME.light)!,
-    dark: defaultId(themes, options.defaults?.scheme?.dark, FIRST_PARTY_SCHEME.dark)!,
-    shape: defaultId(shapes, options.defaults?.shape, 'soft')!,
-    typeface: defaultId(typefaces, options.defaults?.typeface),
-  };
   const requested = {
-    light: configuredId(options.scheme?.light, defaults.light),
-    dark: configuredId(options.scheme?.dark, defaults.dark),
+    light: configuredId(options.scheme?.light, defaults.scheme.light),
+    dark: configuredId(options.scheme?.dark, defaults.scheme.dark),
     shape: configuredId(options.shape, defaults.shape),
     typeface: configuredId(options.typeface, defaults.typeface),
   };
   const value: AppearanceValue = Object.freeze({
     scheme: Object.freeze({
-      mode: choice('scheme.mode', options.scheme?.mode, ['light', 'dark', 'system'], 'system'),
+      mode: choice('scheme.mode', options.scheme?.mode, ['light', 'dark', 'system'], defaults.scheme.mode),
       light: choiceLabel(requested.light),
       dark: choiceLabel(requested.dark),
     }),
     shape: choiceLabel(requested.shape),
     typeface: requested.typeface === undefined ? undefined : choiceLabel(requested.typeface),
-    size: choice('size', options.size, APPEARANCE_SIZES, 1),
-    density: choice('density', options.density, ['compact', 'comfortable', 'spacious'], 'comfortable'),
-    direction: choice('direction', options.direction, ['ltr', 'rtl'], 'ltr'),
-    contrast: choice('contrast', options.contrast, ['standard', 'more'], 'standard'),
+    size: choice('size', options.size, APPEARANCE_SIZES, defaults.size),
+    density: choice('density', options.density, ['compact', 'comfortable', 'spacious'], defaults.density),
+    direction: choice('direction', options.direction, ['ltr', 'rtl'], defaults.direction),
+    contrast: choice('contrast', options.contrast, ['standard', 'more'], defaults.contrast),
   });
   function resolveId<T>(registry: Map<string, T>, axis: AppearanceFallback['axis'], input: unknown, fallback: string | undefined) {
     if (typeof input === 'string' && registry.has(input)) return input;
@@ -182,8 +143,8 @@ export function createAppearance(options: CreateAppearanceOptions = {}): Appeara
   }
   const scheme = Object.freeze({
     mode: value.scheme.mode,
-    light: resolveId(themes, 'scheme.light', requested.light, defaults.light)!,
-    dark: resolveId(themes, 'scheme.dark', requested.dark, defaults.dark)!,
+    light: resolveId(themes, 'scheme.light', requested.light, defaults.scheme.light)!,
+    dark: resolveId(themes, 'scheme.dark', requested.dark, defaults.scheme.dark)!,
   });
   const shape = resolveId(shapes, 'shape', requested.shape, defaults.shape)!;
   const typeface = requested.typeface === undefined

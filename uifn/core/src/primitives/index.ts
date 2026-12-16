@@ -67,7 +67,6 @@ export type { CollapsibleProps, CollapsibleState, CollapsibleActions } from './c
 export {
   createComboboxController,
   type ComboboxItem,
-  type ComboboxVirtualizationOptions,
   type ComboboxProps,
   type ComboboxIds,
   type ComboboxState,
@@ -209,7 +208,17 @@ export {
   type SelectControllerParts,
   type SelectController,
 } from './select';
-export { FieldContract, type FieldProps, type FieldState, type FieldContractParts } from './field';
+export {
+  FieldContract,
+  getFieldControlBinding,
+  resolveFieldControlInputs,
+  type FieldProps,
+  type FieldState,
+  type FieldContractParts,
+  type FieldControlBinding,
+  type FieldControlInputs,
+  type ResolvedFieldControlInputs,
+} from './field';
 export { FieldsetContract, type FieldsetProps, type FieldsetState, type FieldsetContractParts } from './fieldset';
 export { FormContract, type FormProps, type FormState, type FormContractParts } from './form';
 export { createImageCropperController, type CropRect, type CropPoint, type CropHandle, type ImageCropperProps, type ImageCropperState, type ImageCropperActions, type ImageCropperControllerParts, type ImageCropperController } from './image-cropper';

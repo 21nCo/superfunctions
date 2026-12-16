@@ -23,8 +23,8 @@ This repo uses DataFn for sync, queries, and mutations.
 ## Layout
 - `shared/schema.ts` — source-of-truth DataFn schema, used by client and server.
 - `server/` — TypeScript server using `@datafn/server` + Hono.
-- `client/` — React app using `@datafn/client` + `@datafn/react` (if present).
-- `mobile/` — Swift package using `@datafn/apple`.
+- `client/` — React app using `@datafn/client`.
+- `mobile/` — Swift app using the `DatafnAppleRuntime` product.
 
 ## Tooling
 - `npm test` runs the full test suite (server + client).

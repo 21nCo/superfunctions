@@ -1,25 +1,12 @@
 ---
-title: MDFN framework examples
-description: Run, build, and verify the React, Svelte, and Solid MDFN example apps.
+title: Example apps
+description: "Runnable React, Svelte and Solid apps that use the full editor shell."
 ---
 
-These apps mount the same Markdown authoring workflow through each supported
-framework adapter. Every example includes the complete authoring shell, a live
-Markdown readout, file insertion, review controls, and document reset behavior.
+There are three small example apps, one per framework. Each mounts the styled editor shell with a live Markdown readout, file insertion, review controls and a reset button. They're a good starting point to copy from.
 
-```bash
-npm run dev --workspace=mdfn-example-react
-npm run dev --workspace=mdfn-example-svelte
-npm run dev --workspace=mdfn-example-solid
-```
+- [React example](https://github.com/21nCo/superfunctions/tree/dev/mdfn/examples/react)
+- [Svelte example](https://github.com/21nCo/superfunctions/tree/dev/mdfn/examples/svelte)
+- [Solid example](https://github.com/21nCo/superfunctions/tree/dev/mdfn/examples/solid)
 
-Build and exercise all three apps in Chromium, Firefox, WebKit, and a mobile
-Chromium viewport with:
-
-```bash
-npm run verify:mdfn-examples
-```
-
-The browser probe writes per-step screenshots, captured runtime events, failure
-HTML, and a machine-readable result into the ignored
-`mdfn/examples/test-results/` directory.
+The [examples README](https://github.com/21nCo/superfunctions/tree/dev/mdfn/examples) explains how to run them locally.

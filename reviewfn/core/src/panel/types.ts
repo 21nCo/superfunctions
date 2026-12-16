@@ -57,6 +57,22 @@ export interface ContextPair {
   include: string[];
 }
 
+export type PanelGateFormat = "sarif" | "exit-code";
+export type PanelGateScope = "changed-lines" | "changed-files" | "all";
+
+/** A gate declaration for isolated execution at the reviewed head. Gate execution is deferred. */
+export interface PanelGate {
+  /** Lowercase letters, digits and hyphens. Unique within the policy. */
+  id: string;
+  /** Command and literal arguments, with no shell interpretation or substitution by ReviewFn. */
+  argv: string[];
+  format: PanelGateFormat;
+  category: string;
+  severity: PanelFindingSeverity;
+  /** Exit-code declarations use `all` because results have no locations. */
+  scope: PanelGateScope;
+}
+
 /** Panel policy v1 (`.reviewfn/panel.json`). Loading and repository tightening belong to the panel orchestrator. */
 export interface PanelPolicy {
   version: 1;
@@ -74,6 +90,8 @@ export interface PanelPolicy {
   contextPairs?: ContextPair[];
   /** Globs the code-references context never reads or reports; `DEFAULT_CONTEXT_EXCLUDE_GLOBS` when absent. Only the trusted copy sets them. */
   contextExcludeGlobs?: string[];
+  /** Gates in policy order. A repository copy may append gates after the trusted ones. */
+  gates?: PanelGate[];
 }
 
 export const PANEL_DEFAULT_MAX_CONCURRENT_SLOTS = 2;
@@ -233,6 +251,7 @@ export interface LensOutput {
 
 export type PanelValidationCode =
   | "REVIEWFN_PANEL_SCHEMA"
+  | "REVIEWFN_PANEL_GATE_DUPLICATE"
   | "REVIEWFN_PANEL_SLOT_DUPLICATE"
   | "REVIEWFN_PANEL_SLOT_UNKNOWN"
   | "REVIEWFN_PANEL_FINDING_INVALID"

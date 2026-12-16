@@ -1,0 +1,81 @@
+---
+title: hostfn routes sync
+description: Point Cloudflare Workers routes in one zone at the Workers you name.
+---
+
+Added in `hostfn` 0.3.0.
+
+## Usage
+
+```bash
+hostfn routes sync --config <file> [options]
+```
+
+## Options
+
+| Option | Description | Default |
+|---|---|---|
+| `--config <file>` | JSON route config (required) | |
+| `--zone <name>` | Zone name, overriding `zone` in the config | From config |
+| `--token-env <name>` | Environment variable that holds the Cloudflare API token | `CLOUDFLARE_API_TOKEN` |
+| `--dry-run` | Show what would change without writing anything | `false` |
+| `--json` | Print the summary as JSON | `false` |
+
+## Description
+
+`routes sync` makes the Workers routes in one Cloudflare zone match a config file. Each route in the file maps a URL pattern to a Worker script:
+
+```json title="routes.json"
+{
+  "zone": "example.com",
+  "routes": [
+    { "pattern": "example.com/docs/*", "script": "docs-worker" },
+    { "pattern": "example.com/api/*", "script": "api-worker" }
+  ]
+}
+```
+
+For each route in the file:
+
+- no route with that pattern exists: it's **created**;
+- a route with that pattern already points at the same script: it's **ok** and left alone;
+- a route with that pattern points at another script: it's **updated** to the new script.
+
+Routes in the zone that aren't in the file are never changed or deleted. Patterns must be unique in the file. A new pattern that differs only in the case of its hostname from an existing route, or from another new pattern in the file, is refused: keep one spelling.
+
+## Credentials
+
+The command reads the API token from `CLOUDFLARE_API_TOKEN`, or from the variable named by `--token-env`. The token needs permission to read zones and edit Workers routes in that zone.
+
+Set `CLOUDFLARE_ACCOUNT_ID` to look the zone up in one account only. Leave it unset to look the zone up across every account the token can see. If it's set but blank, the command stops before calling Cloudflare. A zone name that matches more than one zone is an error: set `CLOUDFLARE_ACCOUNT_ID` to pick one.
+
+## Examples
+
+Preview, then apply:
+
+```bash
+read -rs CLOUDFLARE_API_TOKEN  # paste the token: it is not shown or saved in shell history
+export CLOUDFLARE_API_TOKEN
+hostfn routes sync --config routes.json --dry-run
+hostfn routes sync --config routes.json
+```
+
+Output lists each route with its outcome, then a count:
+
+```
+created example.com/docs/* -> docs-worker
+ok example.com/api/* -> api-worker
+1 created, 1 ok, 0 updated
+```
+
+Use a different token variable and zone, and print JSON for a script. Cloudflare only accepts patterns on the zone's own hostnames, so `--zone` goes with a config whose patterns use that zone, here a `staging-routes.json` with patterns such as `example-staging.com/docs/*`:
+
+```bash
+read -rs CF_STAGING_TOKEN  # paste the token: it is not shown or saved in shell history
+export CF_STAGING_TOKEN
+hostfn routes sync --config staging-routes.json --zone example-staging.com --token-env CF_STAGING_TOKEN --json
+```
+
+## Errors
+
+If a route fails partway through a sync, the command prints the routes it had already created or updated (on stderr, marked `applied before failure`) and exits with a non-zero code. Fix the cause and run it again: routes that are already correct come back as `ok`.

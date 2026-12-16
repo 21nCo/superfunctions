@@ -79,9 +79,9 @@ export function requiredPhase14CompatibilityCells() {
 }
 
 export function attachPhase14GitHubAttestation(document, {
-  repository = '21nCo/super-functions',
-  signerWorkflow = '21nCo/super-functions/.github/workflows/uifn-phase-14-compat.yml',
-  provenanceUri = 'https://github.com/21nCo/super-functions/actions/runs/1/attempts/1',
+  repository = '21nCo/superfunctions',
+  signerWorkflow = '21nCo/superfunctions/.github/workflows/uifn-phase-14-compat.yml',
+  provenanceUri = 'https://github.com/21nCo/superfunctions/actions/runs/1/attempts/1',
   bundle = 'compatibility.sigstore.json',
 } = {}) {
   return {

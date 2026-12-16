@@ -1,5 +1,114 @@
 # Changelog
 
+## 0.0.32
+
+- Align exact UIfn dependencies with the @uifn/core editable selection fixes and the @uifn/adapter-kit shared event translation.
+
+## 0.0.31
+
+- Align exact UIfn dependencies with the @uifn/core 0.0.32 and @uifn/components 0.0.23 Command and Combobox keyboard fixes.
+
+## 0.0.30
+
+- Align exact UIfn dependencies with the @uifn/core 0.0.31 locale matcher fix.
+
+## 0.0.29
+
+- Add `@uifn/components-svelte/composed`: `Select`, `Combobox`, `Menu`, `Dialog`, `Tabs` and `Tooltip` assembled from the styled parts, with items as props, bindable `value` and `open`, and snippets for custom item rendering.
+- A composed `Combobox` input shows the chosen item's label for an initial or app-set value and for the non-nullable default; composed `Tabs` triggers are `type="button"` so switching tabs inside a form never submits it.
+
+## 0.0.28
+
+- Align exact UIfn dependencies with the popup fixes.
+
+## 0.0.27
+
+- Depend on @uifn/components 0.0.21 for the styled data display components.
+
+## 0.0.26
+
+- Use @uifn/svelte with the Combobox `filter` fix.
+
+## 0.0.25
+
+- Align exact UIfn dependencies with the styled selection follow-ups.
+
+## 0.0.24
+
+- Align exact UIfn dependencies with the styled selection and navigation update.
+
+## 0.0.23
+
+- Align exact UIfn dependencies with the styled overlay update.
+
+## 0.0.22
+
+- Update exact UIfn package versions for the styled controls.
+
+## 0.0.21
+
+- Update exact UIfn package versions for the new theme color roles.
+
+## 0.0.20
+
+- Update exact UIfn package versions for the Toast button fix.
+
+## 0.0.19
+
+- Add `Select.Native`, a native `<select>` part for system pickers.
+
+## 0.0.18
+
+- Update exact UIfn package versions for the coarse-pointer control size tokens.
+
+## 0.0.17
+
+- Update exact UIfn package versions for the profile storage conflict protection.
+
+## 0.0.16
+
+- Update exact UIfn package versions for the profile persistence change.
+
+## 0.0.15
+
+- Update exact UIfn package versions for shape-aware styled components.
+
+## 0.0.14
+
+- Update exact UIfn package versions for the appearance boot and apply APIs.
+
+## 0.0.13
+
+- Update exact UIfn package versions for saved appearance profiles.
+
+## 0.0.12
+
+- Update exact UIfn package versions for token and registry hardening.
+
+## 0.0.11
+
+- Update exact UIfn package versions for the Field control change (UIF-117).
+
+## 0.0.10
+
+- Update exact UIfn package versions for the `@uifn/svelte` ARIA reference fix.
+
+## 0.0.9
+
+- Update exact UIfn package versions for brand palette support.
+
+## 0.0.8
+
+- Update `@uifn/recipes` to 0.0.6, `@uifn/components` to 0.0.6 and `@uifn/svelte` to 0.0.10.
+
+## 0.0.7
+
+- Update exact UIfn package versions for the public color roles.
+
+## 0.0.6
+
+- Update exact UIfn package versions for the token import.
+
 ## 0.0.5
 
 - Update the exact workspace dependencies to @uifn/components 0.0.3, @uifn/recipes 0.0.3, @uifn/svelte 0.0.7.

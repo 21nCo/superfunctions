@@ -3,7 +3,7 @@ title: Consumer host abstraction
 description: Move SvelteKit runtime dependencies behind consumer-owned adapters.
 ---
 
-This guide exists for consumers such as `nucleus` that already have shared UI packages tied to SvelteKit runtime imports like `$app/navigation`, `$app/stores`, or `$app/environment`.
+This guide is for apps that already have shared UI packages tied to SvelteKit runtime imports like `$app/navigation`, `$app/stores`, or `$app/environment`.
 
 ## The problem
 
@@ -140,9 +140,9 @@ Do not put these in `extfn`:
 - `$app/*` compatibility layers
 - consumer-specific router/session abstractions
 
-## Why this works for `nucleus`
+## Why this works
 
-`nucleus` can keep a single shared component package as long as the package stops importing `$app/*` directly and accepts a consumer-owned host adapter instead.
+An app can keep a single shared component package as long as the package stops importing `$app/*` directly and accepts a consumer-owned host adapter instead.
 
 That lets the same shared component tree run in:
 
@@ -155,4 +155,4 @@ without requiring changes in `extfn` itself.
 
 - `extfn` runtime APIs are documented in [Runtime](/docs/runtime)
 - CLI workflow is documented in [CLI reference](/docs/reference/cli)
-- DataFn integration is documented in [DataFn ExtFn source](https://github.com/21nCo/super-functions/blob/dev/datafn/extfn/README.md)
+- DataFn integration is documented in [DataFn ExtFn source](https://github.com/21nCo/superfunctions/blob/dev/datafn/extfn/README.md)

@@ -113,18 +113,29 @@ export const uifnNavigationMenuAdapterBinding: UIFnAdapterDomBinding = ({ bridge
 export interface UIFnAdapterPopupParts {
   /** The part that opens and closes the popup. */
   readonly trigger: string;
+  /** The focus owner to use when a compound's trigger is omitted. */
+  readonly fallbackTrigger?: string;
   /** The parts the popup is positioned against; the first registered one wins. */
   readonly reference: readonly string[];
+  /** Additional parts that count as inside for dismissal even when rendered as siblings. */
+  readonly insideParts?: readonly string[];
   /** Size the popup to the reference element's width. */
   readonly matchReferenceWidth?: boolean;
+  /**
+   * The state key holding the highlighted option's value and the value-scoped part that renders
+   * it, so the popup keeps that option in view while the keyboard moves the highlight.
+   */
+  readonly highlight?: { readonly stateKey: string; readonly part: string };
 }
 
 export function createUIFnPopupAdapterBinding(parts: UIFnAdapterPopupParts): UIFnAdapterDomBinding {
   return ({ bridge, controller, platform, root, add, portalManagedExternally }) => {
     if (!controller) return;
     const setOpen = controller.actions.setOpen;
-    const trigger = () => bridge.getElement(parts.trigger);
+    const trigger = () => bridge.getElement(parts.trigger)
+      ?? (parts.fallbackTrigger ? bridge.getElement(parts.fallbackTrigger) : null);
     const reference = () => firstElement(bridge, parts.reference);
+    const insideParts = parts.insideParts;
     if (!bridge.getElement('content') || !trigger() || !reference() || typeof setOpen !== 'function') return;
     add(createUIFnPopupDomBinding({
       platform,
@@ -132,12 +143,21 @@ export function createUIFnPopupAdapterBinding(parts: UIFnAdapterPopupParts): UIF
       id: root.id || `${bridge.definition.name.toLowerCase()}-popup`,
       trigger,
       reference,
+      insideElements: insideParts && (() => insideParts.map((part) => bridge.getElement(part))),
       content: () => bridge.getElement('content'),
       positioner: () => bridge.getElement('positioner'),
       portalNode: bridge.getElement('portal') ?? bridge.getElement('positioner'),
+      // Input-only compositions keep their popup in place, including inside native dialogs.
+      portalDisabled: bridge.getElement(parts.trigger) === null,
       portalManagedExternally,
       placement: 'bottom-start',
       matchReferenceWidth: parts.matchReferenceWidth === true,
+      getHighlightedElement: parts.highlight
+        ? () => {
+          const key = controller.getState()[parts.highlight!.stateKey];
+          return key === null || key === undefined ? null : bridge.getElement(parts.highlight!.part, String(key));
+        }
+        : undefined,
       getOpen: (state: AnyRecord) => state.open === true,
       setOpen: (next: boolean) => (setOpen as (value: boolean) => void)(next),
     }));

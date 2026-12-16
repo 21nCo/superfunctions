@@ -45,4 +45,16 @@ describe('theme preferences', () => {
     expect(controller.getSnapshot().resolvedMode).toBe('light');
     controller.destroy();
   });
+
+  it('passes the resolved mode to an optional product theme name resolver', () => {
+    const controller = createThemePreferenceController({ preference: 'dark' });
+    const snapshot = controller.getSnapshot();
+    const resolveThemeName = vi.fn((mode: 'light' | 'dark') => `test-product-${mode}`);
+    expect(preferenceAttributes(snapshot, resolveThemeName)).toEqual({
+      ...preferenceAttributes(snapshot), 'data-uifn-theme': 'test-product-dark',
+    });
+    expect(resolveThemeName).toHaveBeenCalledWith('dark');
+    expect(preferenceAttributes(snapshot)['data-uifn-theme']).toBe('uifn-dark');
+    controller.destroy();
+  });
 });

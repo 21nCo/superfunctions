@@ -21,7 +21,7 @@ import { memoryAdapter } from "@superfunctions/db/adapters/memory";
 import { createLocalStorageAdapter } from "@superfunctions/storage-local";
 
 const fileFn = createFileFn({
-  db: memoryAdapter({ debug: false }),
+  database: memoryAdapter({ debug: false }),
   storage: createLocalStorageAdapter({ rootDir: "./.filefn-storage" }),
   policies: [
     { name: "public-image", contentTypes: ["image/*"], maxSizeBytes: 10 * 1024 * 1024, visibility: "public" },

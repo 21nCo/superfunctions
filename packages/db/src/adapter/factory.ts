@@ -2,15 +2,21 @@
  * Adapter factory for creating and wrapping adapters
  */
 
+import type { FindRelatedPageParams, RelatedPageScope } from './related-page.js';
 import { mergeCapabilities } from './capabilities.js';
+import { carryDeleteReturningScopes } from './delete-returning-scope.js';
+import { OperationNotSupportedError } from './errors.js';
 import type {
   Adapter,
   AdapterFactoryConfig,
   AdapterFactoryOptions,
   AdapterContext,
   AdapterImplementation,
+  DeleteManyParams,
   LibraryOptions,
   Logger,
+  TransactionAdapter,
+  WhereClause,
 } from './types.js';
 import {  NamespaceManager } from '../utils/namespace.js';
 import {
@@ -19,6 +25,8 @@ import {
   transformRecordForRuntime,
   transformRecordForStorage,
   transformWhereForStorage,
+  validateExactText,
+  validateExactTextWhere,
 } from './schema-codecs.js';
 
 /**
@@ -39,6 +47,29 @@ export function createAdapterFactory(
 
     // Wrap with factory enhancements
     return registerAdapterCodecs(wrapAdapter(implementation, context, config), context.schema);
+  };
+}
+
+/** Apply the factory's predicate and output transformations to a transaction-bound delete. */
+export function wrapDeleteManyReturning(
+  context: AdapterContext,
+  execute: (params: DeleteManyParams) => Promise<unknown[]>,
+): NonNullable<TransactionAdapter['deleteManyReturning']> {
+  return async (params) => {
+    context.log.debug('deleteManyReturning', params);
+    validateExactTextWhere(params.where);
+    for (const { operator, value } of params.where ?? []) {
+      // An empty list would be invalid SQL or match every row, and a gap would bind no value.
+      if ((operator === 'in' || operator === 'not_in') && Array.isArray(value)
+        && (value.length === 0 || Array.from(value.keys()).some((index) => !Object.prototype.hasOwnProperty.call(value, index)))) {
+        throw new TypeError(`deleteManyReturning ${operator} requires a non-empty list without gaps`);
+      }
+    }
+    const rows = await execute(carryDeleteReturningScopes(params, {
+      ...params,
+      where: transformWhereForStorage(context.schema, params.model, params.where) ?? params.where,
+    }));
+    return Promise.all(rows.map((row) => context.transformOutput(row, params.model)));
   };
 }
 
@@ -148,6 +179,17 @@ function wrapAdapter(
 ): Adapter {
   const capabilities = mergeCapabilities(config.capabilities ?? {});
 
+  function prepareWhere<T extends WhereClause[] | undefined>(model: string, where: T, upsert = false): T {
+    for (const clause of where ?? []) {
+      if (clause.operator !== 'eq_exact') continue;
+      if (upsert || !capabilities.operations.exactStringEquality) {
+        throw new OperationNotSupportedError(upsert ? 'upsert with eq_exact' : 'eq_exact', config.adapterId);
+      }
+      validateExactText(clause.value);
+    }
+    return (transformWhereForStorage(context.schema, model, where) ?? where) as T;
+  }
+
   return {
     // Metadata
     id: config.adapterId,
@@ -167,7 +209,7 @@ function wrapAdapter(
       context.log.debug('findOne', params);
       const result = await implementation.findOne({
         ...params,
-        where: transformWhereForStorage(context.schema, params.model, params.where) ?? params.where,
+        where: prepareWhere(params.model, params.where),
       });
       return result ? context.transformOutput(result, params.model) : null;
     },
@@ -176,17 +218,30 @@ function wrapAdapter(
       context.log.debug('findMany', params);
       const results = await implementation.findMany({
         ...params,
-        where: transformWhereForStorage(context.schema, params.model, params.where) ?? params.where,
+        where: prepareWhere(params.model, params.where),
       });
       return Promise.all(results.map((r) => context.transformOutput(r, params.model)));
     },
+
+    ...(implementation.findRelatedPage && {
+      async findRelatedPage<T>(params: FindRelatedPageParams) {
+        const result = await implementation.findRelatedPage!<T>(params);
+        return { ...result, rows: await Promise.all(result.rows.map(row => context.transformOutput(row, params.model))) };
+      },
+    }),
+    ...(implementation.findRelatedPageInNamespace && {
+      async findRelatedPageInNamespace<T>(params: FindRelatedPageParams, scope: RelatedPageScope) {
+        const result = await implementation.findRelatedPageInNamespace!<T>(params, scope);
+        return { ...result, rows: await Promise.all(result.rows.map(row => context.transformOutput(row, params.model))) };
+      },
+    }),
 
     async update(params) {
       context.log.debug('update', params);
       const transformed = await context.transformInput(params.data, params.model, 'update');
       const result = await implementation.update({
         ...params,
-        where: transformWhereForStorage(context.schema, params.model, params.where) ?? params.where,
+        where: prepareWhere(params.model, params.where),
         data: transformed,
       });
       return context.transformOutput(result, params.model);
@@ -196,7 +251,7 @@ function wrapAdapter(
       context.log.debug('delete', params);
       return implementation.delete({
         ...params,
-        where: transformWhereForStorage(context.schema, params.model, params.where) ?? params.where,
+        where: prepareWhere(params.model, params.where),
       });
     },
 
@@ -215,7 +270,7 @@ function wrapAdapter(
       const transformed = await context.transformInput(params.data, params.model, 'update');
       return implementation.updateMany({
         ...params,
-        where: transformWhereForStorage(context.schema, params.model, params.where) ?? params.where,
+        where: prepareWhere(params.model, params.where),
         data: transformed,
       });
     },
@@ -224,7 +279,7 @@ function wrapAdapter(
       context.log.debug('deleteMany', params);
       return implementation.deleteMany({
         ...params,
-        where: transformWhereForStorage(context.schema, params.model, params.where) ?? params.where,
+        where: prepareWhere(params.model, params.where),
       });
     },
 
@@ -243,7 +298,7 @@ function wrapAdapter(
       );
       const result = await implementation.upsert({
         ...params,
-        where: transformWhereForStorage(context.schema, params.model, params.where) ?? params.where,
+        where: prepareWhere(params.model, params.where, true),
         create: transformedCreate,
         update: transformedUpdate,
       });
@@ -254,7 +309,7 @@ function wrapAdapter(
       context.log.debug('count', params);
       return implementation.count({
         ...params,
-        where: transformWhereForStorage(context.schema, params.model, params.where) ?? params.where,
+        where: prepareWhere(params.model, params.where),
       });
     },
 
@@ -299,6 +354,9 @@ function wrapAdapter(
     createSchema: implementation.createSchema
       ? async (params) => implementation.createSchema!(params)
       : undefined,
+    ...(implementation.inspectSqliteModel && {
+      inspectSqliteModel: implementation.inspectSqliteModel.bind(implementation),
+    }),
 
     // Internal CRUD placeholder — overridden by each adapter via Object.assign
     internal: {

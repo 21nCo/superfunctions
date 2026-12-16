@@ -23,7 +23,7 @@ import { memoryAdapter } from "@superfunctions/db/adapters/memory";
 import { createLocalStorageAdapter } from "@superfunctions/storage-local";
 
 export const fileFn = createFileFn({
-  db: memoryAdapter({ debug: false }),
+  database: memoryAdapter({ debug: false }),
   storage: createLocalStorageAdapter({ rootDir: "./.filefn-storage" }),
   policies: [
     {
@@ -68,7 +68,7 @@ Use `event.locals.session` to wire `auth.resolveSession`:
 ```ts
 // src/lib/server/filefn.ts
 export const fileFn = createFileFn({
-  db,
+  database: db,
   storage,
   policies,
   auth: {

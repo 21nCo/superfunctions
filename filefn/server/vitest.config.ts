@@ -5,6 +5,7 @@ export default defineConfig({
   test: {
     globals: true,
     environment: 'node',
-    exclude: [...configDefaults.exclude, 'tests/workers/**'],
+    // The standalone completion contract runs with Node's built-in test runner.
+    exclude: [...configDefaults.exclude, 'tests/workers/**', 'tests/completion-replay-contract.test.mjs'],
   },
 });

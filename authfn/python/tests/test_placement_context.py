@@ -9,6 +9,7 @@ import sys
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
+from unittest.mock import Mock
 
 import pytest
 
@@ -400,13 +401,7 @@ async def test_uses_stored_authentication_time_for_cookie_and_bearer() -> None:
         namespace="authfn",
     )
     cookie_context = await setup.issuer.derive(setup.request)
-    bearer_context = await setup.issuer.derive(
-        TestRequest(
-            "GET",
-            "https://account.example.com/auth/session",
-            headers={"authorization": f"Bearer {setup.issued['sessionToken']}"},
-        )
-    )
+    bearer_context = await setup.issuer.derive(_bearer_session_request(setup))
     again = await setup.issuer.derive(setup.request)
     expected = "2026-09-01T00:00:00.000Z"
     assert cookie_context.authenticated_at == expected
@@ -604,6 +599,14 @@ async def _add_api_key(
     )
 
 
+def _bearer_session_request(setup: _Setup) -> TestRequest:
+    return TestRequest(
+        "GET",
+        "https://account.example.com/auth/session",
+        headers={"authorization": f"Bearer {setup.issued['sessionToken']}"},
+    )
+
+
 async def _set_owner_metadata(setup: _Setup, metadata: Dict[str, Any]) -> None:
     await setup.config.database.update(
         model="users",
@@ -611,6 +614,46 @@ async def _set_owner_metadata(setup: _Setup, metadata: Dict[str, Any]) -> None:
         data={"metadata": metadata},
         namespace="authfn",
     )
+
+
+async def _assert_derive_revoked_while_disabled(setup: _Setup, request: TestRequest) -> None:
+    await _set_owner_metadata(setup, {"disabled": True})
+    with pytest.raises(SessionRevokedError, match="^Session revoked$") as failure:
+        await setup.issuer.derive(request)
+    assert failure.value.code == "AUTHFN_SESSION_REVOKED"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("credential", ["cookie", "bearer"])
+async def test_refuses_sessions_while_user_is_disabled(credential: str) -> None:
+    setup = await _setup()
+    request = setup.request
+    if credential == "bearer":
+        request = _bearer_session_request(setup)
+
+    original = await setup.issuer.derive(request)
+    await _assert_derive_revoked_while_disabled(setup, request)
+    with pytest.raises(SessionRevokedError, match="^Session revoked$"):
+        await setup.issuer.issue_signed(request)
+
+    await _set_owner_metadata(setup, {"disabled": False})
+    assert (await setup.issuer.derive(request)).session_binding == original.session_binding
+    signed = await setup.issuer.issue_signed(request)
+    assert setup.issuer.verify_signed(signed["assertion"]).session_binding == original.session_binding
+
+
+@pytest.mark.asyncio
+async def test_falls_back_to_authorization_when_cookie_user_is_disabled() -> None:
+    setup = await _setup(identity_key="person:test-identity")
+    other_user = {**setup.user, "id": "user_other", "primaryEmail": "other@example.com"}
+    await setup.config.database.create(model="users", data=other_user, namespace="authfn")
+    authorized = await _add_api_key(setup, "key_other", user_id=other_user["id"])
+    expected = await setup.issuer.derive(authorized)
+    authorized.headers["cookie"] = setup.request.headers["cookie"]
+
+    await _set_owner_metadata(setup, {"disabled": True})
+    context = await setup.issuer.derive(authorized)
+    assert context.session_binding == expected.session_binding
 
 
 def _api_key_row(setup: _Setup, key_id: str) -> Dict[str, Any]:
@@ -976,15 +1019,20 @@ async def test_evaluates_cookie_and_bearer_expiry_against_issuer_clock() -> None
         namespace="authfn",
     )
     cookie_context = await setup.issuer.derive(setup.request)
-    bearer_context = await setup.issuer.derive(
-        TestRequest(
-            "GET",
-            "https://account.example.com/auth/session",
-            headers={"authorization": f"Bearer {setup.issued['sessionToken']}"},
-        )
-    )
+    bearer_context = await setup.issuer.derive(_bearer_session_request(setup))
     assert cookie_context.home_region == "us-east-1"
     assert bearer_context.session_binding == cookie_context.session_binding
+
+    await _assert_derive_revoked_while_disabled(setup, setup.request)
+
+
+@pytest.mark.asyncio
+async def test_refuses_disabled_cookie_after_issuer_clock_moves_backward() -> None:
+    clock = Mock()
+    setup = await _setup(clock=clock)
+    expires_at = setup.issued["record"]["expiresAt"].timestamp()
+    clock.side_effect = [expires_at, expires_at - 1, expires_at - 1]
+    await _assert_derive_revoked_while_disabled(setup, setup.request)
 
 
 @pytest.mark.asyncio

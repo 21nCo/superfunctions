@@ -1,6 +1,6 @@
 ---
 title: "@mailfn/client"
-description: Source package guide for MailFn client.
+description: The typed HTTP client for the MailFn API.
 ---
 
 Typed TypeScript client for a remote MailFn `/v1` API.

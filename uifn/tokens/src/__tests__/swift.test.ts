@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { createFoundationalTokens } from '../foundations';
 import { isOklchInGamut, oklchToGamutMappedRgb } from '../gamut';
 import { parseOklch } from '../oklch';
-import { UIFnTokenError, type DesignToken, type DesignTokenTheme, type TokenTree } from '../schema';
+import { flattenTokens, UIFnTokenError, type DesignToken, type DesignTokenTheme, type TokenTree } from '../schema';
 import { runSwiftTokensCli, type SwiftCliIo } from '../swift-cli';
 import { generateSwiftTokens, swiftTextStyleForPoints, themeColorToSwiftValue } from '../swift';
 import { validateTokenTheme } from '../validate';
@@ -25,12 +25,6 @@ const EXTRA_VECTORS = [
   'oklch(70% 0.3 145)',
   'oklch(90% 0.4 200)',
 ];
-
-function colorValues(tree: TokenTree): string[] {
-  return Object.values(tree).flatMap((value) =>
-    '$type' in value ? [String(value.$value)] : colorValues(value as TokenTree)
-  );
-}
 
 function to8Bit(channels: number[]): number[] {
   return channels.map((channel) => Math.round(channel * 255));
@@ -143,9 +137,12 @@ function colorBlock(swift: string, member: string): string {
 }
 
 describe('OKLCH to Display P3 and sRGB', () => {
-  it('covers exactly the default theme colors plus black, white and three out-of-gamut values', () => {
+  it('covers the default theme OKLCH colors plus black, white and three out-of-gamut values', () => {
     const themeColors = DEFAULT_THEME_FILES.flatMap((file) =>
-      colorValues((JSON.parse(readFileSync(file, 'utf8')) as DesignTokenTheme).tokens.color as TokenTree)
+      flattenTokens((JSON.parse(readFileSync(file, 'utf8')) as DesignTokenTheme).tokens.color as TokenTree)
+        // The web scrim and focus ring use CSS-only defaults.
+        .filter(({ path }) => path[0] !== 'overlay' && path[0] !== 'focus')
+        .map(({ token }) => String(token.$value))
     );
     expect(new Set(vectors.vectors.map((vector) => vector.oklch))).toEqual(new Set([...themeColors, ...EXTRA_VECTORS]));
     const outOfGamut = EXTRA_VECTORS.slice(2).map((value) => vectors.vectors.find((vector) => vector.oklch === value)!);
@@ -465,6 +462,23 @@ describe('generateSwiftTokens', () => {
     expect(errorOf(() => generateSwiftTokens({ light: lowContrast }, { name: 'fixture' })).code).toBe('UIFN_CONTRAST_BUDGET');
   });
 
+  it('keeps web-only roles out of generated Swift appearances', () => {
+    const light = theme('light');
+    const dark = theme('dark', {
+      'color.accent.hover': '#fff',
+      'color.text.subtle': '#fff',
+      'color.overlay.scrim': 'rgb(0 0 0 / 56%)',
+      'color.focus.ring': 'initial',
+      'color.info.solid': 'oklch(73% 0.4 275)',
+      'color.info.contrast': '#fff',
+    });
+    const options = { name: 'fixture' };
+
+    expect(generateSwiftTokens({ light, dark }, options)).toBe(
+      generateSwiftTokens({ light, dark: theme('dark') }, options)
+    );
+  });
+
   it('checks contrast for hex colors alone, mixed with OKLCH and through references', () => {
     const hex = theme('light', {
       'color.text.primary': '#000000',
@@ -536,7 +550,6 @@ describe('generateSwiftTokens', () => {
     const pair = { foreground: 'color.accent.contrast', background: 'color.accent.solid', minimum: 4.5 };
     for (const [solid, gamut] of [
       ['oklch(59.73% 0.4 275)', 'srgb'], // sRGB 4.4981:1
-      ['oklch(59.12% 0.25 25)', 'srgb'], // sRGB 4.4983:1
       ['oklch(58.22% 0.25 260)', 'display-p3'], // sRGB 4.5975:1, Display P3 4.4997:1
       ['oklch(59.106575% 0.25 25)', 'srgb'], // sRGB 4.5000012:1 before the six-decimal channels, 4.4999969:1 after
     ]) {

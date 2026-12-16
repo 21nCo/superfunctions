@@ -24,6 +24,7 @@ import type {
 } from '../../adapter/types.js';
 import { createAdapterFactory } from '../../adapter/factory.js';
 import { NotFoundError, OperationNotSupportedError } from '../../adapter/errors.js';
+import { unsupportedRelatedPage } from '../../adapter/related-page.js';
 import { createPrismaInternalCrud } from './internal.js';
 import type { PrismaProvider } from './internal.js';
 import { normalizeAdapterSchema } from '../../adapter/schema-codecs.js';
@@ -129,6 +130,7 @@ export function prismaAdapter(config: PrismaAdapterConfig): Adapter {
     };
 
     return {
+      ...unsupportedRelatedPage('prisma'),
       async create<T = any>({ model, data, select }: CreateParams): Promise<T> {
         const m = resolveModel(model);
         const prismaSelect = buildPrismaSelect(select);

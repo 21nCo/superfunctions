@@ -1,4 +1,5 @@
 import { resendAdapter } from './email/resend-adapter';
+import { cloudflareEmailAdapter } from './email/cloudflare-email-adapter';
 import { isBareEmail } from './email/address';
 import { assertCustomEmailHeaders } from './email/headers';
 import type { EmailProvider } from './email/provider';
@@ -10,7 +11,13 @@ import type {
   WhatsAppTransaction,
 } from './types';
 
-export { resendAdapter };
+export { resendAdapter, cloudflareEmailAdapter };
+export type {
+  CloudflareEmailAddress,
+  CloudflareEmailConfig,
+  CloudflareEmailMessage,
+  CloudflareSendEmailBinding,
+} from './email/cloudflare-email-adapter';
 export {
   createSendFnDeliveryProvider,
   type SendFnDeliveryProviderOptions,

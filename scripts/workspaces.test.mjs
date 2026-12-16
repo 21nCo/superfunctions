@@ -21,7 +21,7 @@ const EXPLICIT_WORKSPACES = [
   "datafn/swift-bridge", "mcpfn/*", "reviewfn/*", "mailfn/*", "mdfn/*", "mdfn/examples/*", "billfn/*", "filefn/*",
   "clifn/*", "devfn/*", "superconsole", "packages/*", "filefn/examples/full-demo/*", "filefn/examples/production/*",
   "plugfn/*", "sendfn/*", "langfn/typescript", "logfn/typescript", "catchfn/typescript", "watchfn/typescript",
-  "langfn/docs", "memoryfn/typescript", "memoryfn/docs", "secfn/core", "secfn/server", "secfn/runtime", "secfn/docs",
+  "langfn/docs", "memoryfn/typescript", "memoryfn/docs", "secfn/core", "secfn/server", "secfn/runtime", "secfn/docs", "catchfn/docs", "iconfn/docs", "logfn/docs", "uifn/docs", "watchfn/docs",
 ];
 // Shapes used by public and next today; a function laid out in one of them is a workspace in either repository.
 const SHAPES = [

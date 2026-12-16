@@ -4,6 +4,15 @@
     "//"
   ],
   "tasks": {
+    "build": {
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/clifn/docs/content/docs/**"]
+    },
+    "typecheck": {
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/clifn/docs/content/docs/**"]
+    },
+    "lint": {
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/clifn/docs/content/docs/**"]
+    },
     "test": {
       "dependsOn": [
         "^build",
@@ -11,6 +20,11 @@
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/clifn/docs/content/docs/**",
+        "$TURBO_ROOT$/clifn/create/template/src/**",
+        "$TURBO_ROOT$/apifn/cli/src/**",
+        "$TURBO_ROOT$/hostfn/cli/src/**",
+        "$TURBO_ROOT$/packages/cli/src/**",
         "$TURBO_ROOT$/extfn/cli/**/*.{ts,tsx,mts,cts,js,mjs,cjs}",
         "$TURBO_ROOT$/plugfn/cli/**/*.{ts,tsx,mts,cts,js,mjs,cjs}",
         "$TURBO_ROOT$/mailfn/cli/**/*.{ts,tsx,mts,cts,js,mjs,cjs}",

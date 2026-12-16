@@ -1,5 +1,115 @@
 # Changelog
 
+## 0.0.34
+
+- Align exact UIfn dependencies with the @uifn/core editable selection fixes and the @uifn/adapter-kit shared event translation.
+
+## 0.0.33
+
+- Align exact UIfn dependencies with the @uifn/core 0.0.32 and @uifn/components 0.0.23 Command and Combobox keyboard fixes.
+- Part events pass the key's `keyCode` on to core, so the Enter that confirms a WebKit IME composition (key code 229) is left to the IME.
+
+## 0.0.32
+
+- Align exact UIfn dependencies with the @uifn/core 0.0.31 locale matcher fix.
+
+## 0.0.31
+
+- Align exact UIfn dependencies with the composed Svelte components release.
+
+## 0.0.30
+
+- Keep React-portalled popup size and density in sync with committed ancestor attributes.
+
+## 0.0.29
+
+- Use @uifn/core 0.0.28 with the matching adapter kit and DOM bindings.
+
+## 0.0.28
+
+- Combobox honours its `filter` prop through @uifn/core 0.0.27, and re-filters when only `filter` changes (an inline filter that gives the same result re-renders nothing); the unimplemented `virtualization` prop is removed.
+
+## 0.0.27
+
+- Keep the keyboard-highlighted Select, Combobox and Autocomplete option in view through @uifn/dom, and carry the root size and nearest density onto the Select, Menu and ContextMenu popups React portals itself.
+
+## 0.0.26
+
+- Use the current UIfn core, DOM and adapter-kit packages.
+
+## 0.0.25
+
+- Align exact UIfn dependencies with the styled overlay update.
+
+## 0.0.24
+
+- Update exact UIfn package versions for the styled controls.
+
+## 0.0.23
+
+- Update exact UIfn package versions for the new theme color roles.
+
+## 0.0.22
+
+- Update exact UIfn package versions for the Toast button fix.
+- `asChild` children keep their own props, such as `role` and `tabIndex`, wherever a part leaves that prop unset. A part that asks for `type="button"` on an element without a `type` attribute (a `<span>`) gives it `role="button"` instead. A custom element (a tag with a hyphen, or a customized built-in with `is`) keeps `type="button"`, since it may forward it to a button it renders.
+
+## 0.0.21
+
+- Add `Select.Native`, a native `<select>` part for system pickers.
+
+## 0.0.20
+
+- Update exact UIfn package versions for the coarse-pointer control size tokens.
+
+## 0.0.19
+
+- Update exact UIfn package versions for the profile storage conflict protection.
+
+## 0.0.18
+
+- Update exact UIfn package versions for the profile persistence change.
+
+## 0.0.17
+
+- Update exact UIfn package versions for shape-aware styled components.
+
+## 0.0.16
+
+- Update exact UIfn package versions for the appearance boot and apply APIs.
+
+## 0.0.15
+
+- Update exact UIfn package versions for saved appearance profiles.
+
+## 0.0.14
+
+- Update exact UIfn package versions for token and registry hardening.
+
+## 0.0.13
+
+- Update exact UIfn package versions for the Field control change (UIF-117).
+
+## 0.0.12
+
+- Update exact UIfn package versions for the `@uifn/svelte` ARIA reference fix.
+
+## 0.0.11
+
+- Update exact UIfn package versions for brand palette support.
+
+## 0.0.10
+
+- Update `@uifn/core` to 0.0.9, `@uifn/dom` to 0.0.8, `@uifn/adapter-kit` to 0.0.8.
+
+## 0.0.9
+
+- Update exact UIfn package versions for the public color roles.
+
+## 0.0.8
+
+- Update exact UIfn package versions for the token import.
+
 ## 0.0.7
 
 - Update the exact workspace dependencies to @uifn/adapter-kit 0.0.5, @uifn/core 0.0.6, @uifn/dom 0.0.5.

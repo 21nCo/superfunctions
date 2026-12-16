@@ -21,22 +21,29 @@ export interface MutationResult {
    */
   rev?: number;
   /**
-   * DATA-41: the record `rev` belongs to, stored with it for deduplication
-   * and never returned. A replay reports `rev` only to a retry of the same
-   * resource and id.
+   * The receipt's resource and record ID, retained even without revisions.
+   * Kept internal. A scoped retry must target the same record.
    */
-  revTarget?: { resource: string; id: string };
+  revTarget?: { resource: string; id: string | null };
 }
 
-/** DATA-41: the result to store, with the record its revision belongs to. */
+/** Bind a stored receipt to the record that produced it. */
 export function withRevisionTarget(
   result: MutationResult,
   target: { resource?: unknown; id?: unknown },
 ): MutationResult {
-  if (typeof result.rev !== "number" || typeof target.resource !== "string" || typeof target.id !== "string") {
-    return result;
-  }
-  return { ...result, revTarget: { resource: target.resource, id: target.id } };
+  if (typeof target.resource !== "string") return result;
+  const id = typeof target.id === "string" ? target.id : null;
+  return { ...result, revTarget: { resource: target.resource, id } };
+}
+
+export function receiptMatchesTarget(
+  cached: MutationResult,
+  target: { resource?: unknown; id?: unknown },
+): boolean {
+  const stored = cached.revTarget;
+  const id = typeof target.id === "string" ? target.id : null;
+  return !!stored && stored.resource === target.resource && stored.id === id;
 }
 
 /**
@@ -47,9 +54,9 @@ export function replayedRevision(
   cached: MutationResult,
   target: { resource?: unknown; id?: unknown },
 ): number | undefined {
-  const stored = cached.revTarget;
-  if (typeof cached.rev !== "number" || !stored) return undefined;
-  return stored.resource === target.resource && stored.id === target.id ? cached.rev : undefined;
+  return typeof target.id === "string" && typeof cached.rev === "number" && receiptMatchesTarget(cached, target)
+    ? cached.rev
+    : undefined;
 }
 
 export interface IdempotencyStore {

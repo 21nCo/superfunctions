@@ -17,6 +17,8 @@ const roots = [
   'uifn/recipes/README.md',
   'uifn/registry/README.md',
   'uifn/sf/README.md',
+  'uifn/shell',
+  'uifn/shell-svelte',
   'uifn/solid/README.md',
   'uifn/storybook/README.md',
   'uifn/svelte/README.md',

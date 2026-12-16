@@ -1,11 +1,8 @@
 ---
 title: Reference
-description: TypeScript package exports, provider matrix, and source release contract.
+description: Package exports, the TypeScript package overview and the provider matrix.
 ---
 
-- [Package exports](/docs/reference/package-exports)
-- [TypeScript package README](/docs/reference/typescript)
-- [Provider compatibility](/docs/reference/compatibility)
-- [Release gate](/docs/reference/release-gate)
-
-The source pages mirror the repository's Markdown documents for the `langfn` TypeScript package. The root README also mentions packages that aren't part of it; the [operations page](/docs/operations-and-limits) explains the boundary.
+- [Package exports](/docs/reference/package-exports): every `langfn` subpath and what it exports.
+- [TypeScript package](/docs/reference/typescript): install and the most used imports.
+- [Provider compatibility](/docs/reference/compatibility): completion, chat, streaming, tools, embeddings and evaluation per provider.

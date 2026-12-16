@@ -13,7 +13,7 @@ authfn ships a first-party SDK for every supported runtime. Pick the right one f
 | TypeScript client | [`@authfn/client`](./client) | Browser, Node, Bun, Deno HTTP client. |
 | Svelte bindings | [`@authfn/svelte`](./svelte) | Stores, context, SvelteKit helpers. |
 | Python kernel | [`authfn`](./python) (PyPI) | Compose the auth runtime, mount on FastAPI / Flask / Starlette. |
-| Swift client | [`AuthFnSwift`](./swift) (SPM) | iOS / macOS bearer client with native Apple flow and handoff. |
+| Swift client | [`AuthFnClient`](./swift) (SwiftPM) | iOS / macOS bearer client with native Apple flow and handoff. |
 
 A `@authfn/admin` package mounts admin-only HTTP routes on top of any kernel — see [Admin](../admin).
 

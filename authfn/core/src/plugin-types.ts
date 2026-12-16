@@ -5,6 +5,7 @@ import type {
   AuthFnCookieConfig,
   AuthFnDeliveryMessageResolver,
   AuthFnPasswordCompromiseChecker,
+  AuthFnPasswordHashCost,
   AuthFnEnvironment,
   AuthFnDeliveryProvider,
   AuthFnEvent
@@ -17,6 +18,13 @@ export interface AuthFnBundledPluginConfig {
 export interface PasswordPluginConfig extends AuthFnBundledPluginConfig {
   compromisedPasswordChecker?: AuthFnPasswordCompromiseChecker;
   requireEmailVerifiedForSignIn?: boolean;
+  /** Allow sign-in with existing passwords over 1024 UTF-8 bytes. Defaults to false. */
+  allowLegacyLongPasswords?: boolean;
+  /**
+   * Defaults to 'current'. During a rolling deployment, use 'legacy' to keep
+   * writing hashes previous versions can verify and disable sign-in upgrades.
+   */
+  passwordHashCost?: AuthFnPasswordHashCost;
   /** @deprecated Configure password OTP delivery through pluginRuntime.password.otp. */
   otp?: Partial<EmailOtpPluginRuntimeConfig>;
 }
@@ -262,6 +270,12 @@ export interface AuthFnGatewayRoutingConfig extends AuthFnCanonicalRoutingBase {
     keyring: AuthFnRoutingKeyring;
     replayStore: AuthFnRoutingReplayStore;
     clockSkewSeconds?: number;
+    /**
+     * Accepts assertions from gateways that still send the legacy request binding (clear path
+     * and query plus an unkeyed body digest). Defaults to true; set false once every gateway
+     * sends the keyed binding.
+     */
+    acceptLegacyRequestBinding?: boolean;
   };
 }
 

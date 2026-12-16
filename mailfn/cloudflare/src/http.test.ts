@@ -1,7 +1,16 @@
 import { describe, expect, it } from 'vitest';
 
 import { MailFn, MemoryMailFnObjectStore, MemoryMailFnStore, noOpSecretProtector, type ParsedMessage } from '@mailfn/core';
+import { BadRequestError, ForbiddenError, ServiceUnavailableError, TooManyRequestsError, UnauthorizedError } from '@superfunctions/http';
 import { createMailFnHttpHandler, createMailFnRouter } from './http.js';
+
+function createTestMailFn(): MailFn {
+  return new MailFn({
+    store: new MemoryMailFnStore(),
+    objects: new MemoryMailFnObjectStore(),
+    defaultDomain: 'inbound.example.com',
+  });
+}
 
 describe('MailFn Cloudflare HTTP API', () => {
   it('serves lifecycle APIs with envelopes, scoped authorization, binary evidence, and CORS', async () => {
@@ -84,7 +93,7 @@ describe('MailFn Cloudflare HTTP API', () => {
   });
 
   it('returns typed errors and never reflects credentials', async () => {
-    const mailfn = new MailFn({ store: new MemoryMailFnStore(), objects: new MemoryMailFnObjectStore(), defaultDomain: 'inbound.example.com' });
+    const mailfn = createTestMailFn();
     const router = createMailFnRouter({ mailfn });
     expect(router.getRoutes()).toEqual(expect.arrayContaining([
       expect.objectContaining({ method: 'GET', path: '/health', meta: { auth: { mode: 'none' } } }),
@@ -97,15 +106,122 @@ describe('MailFn Cloudflare HTTP API', () => {
     expect(response.status).toBe(401);
     expect(body).toContain('MAILFN_UNAUTHORIZED');
     expect(body).not.toContain(secret);
-    const missing = await handler(new Request('https://mailfn.test/v1/not-a-route', { headers: { Authorization: `Bearer ${secret}` } }));
-    expect(missing.status).toBe(404);
-    await expect(missing.json()).resolves.toMatchObject({ error: { code: 'MAILFN_NOT_FOUND' } });
+  });
+
+  it.each([
+    {
+      name: 'unknown route', path: '/v1/not-a-route', status: 404,
+      code: 'MAILFN_NOT_FOUND', message: 'Route not found',
+    },
+    {
+      name: 'unsupported method', method: 'PUT', path: '/v1/inboxes/abc', status: 405,
+      code: 'MAILFN_VALIDATION_FAILED', message: 'Method not allowed', headerValue: 'GET, PATCH, DELETE',
+    },
+    {
+      name: 'malformed path', method: 'PUT', path: '/v1/inboxes/%', status: 400,
+      code: 'MAILFN_VALIDATION_FAILED', message: 'Invalid URL path encoding',
+    },
+    {
+      name: 'bad request', raised: new BadRequestError('private middleware details'), status: 400,
+      code: 'MAILFN_VALIDATION_FAILED', message: 'Request rejected',
+    },
+    {
+      name: 'unauthorized', raised: new UnauthorizedError(), status: 401,
+      code: 'MAILFN_UNAUTHORIZED', message: 'Authentication required', header: 'WWW-Authenticate',
+      headerValue: 'Bearer realm="mailfn"',
+    },
+    {
+      name: 'forbidden', raised: new ForbiddenError(), status: 403,
+      code: 'MAILFN_FORBIDDEN', message: 'Forbidden',
+    },
+    {
+      name: 'rate limited', raised: new TooManyRequestsError(), status: 429,
+      code: 'MAILFN_RATE_LIMITED', message: 'Too many requests', header: 'Retry-After', headerValue: '1',
+    },
+    {
+      name: 'explicit server error', raised: new ServiceUnavailableError(), status: 503,
+      code: 'MAILFN_STORAGE_FAILED', message: 'MailFn request failed',
+    },
+    {
+      name: 'unauthorized from a legacy router copy', status: 401,
+      raised: Object.assign(new Error('private middleware details'), { name: 'UnauthorizedError', statusCode: 401 }),
+      code: 'MAILFN_UNAUTHORIZED', message: 'Authentication required', header: 'WWW-Authenticate',
+      headerValue: 'Bearer realm="mailfn"',
+    },
+    {
+      name: 'forbidden from marked HTTP middleware', status: 403,
+      raised: Object.assign(new Error('private middleware details'), { isHttpError: true, statusCode: 403 }),
+      code: 'MAILFN_FORBIDDEN', message: 'Forbidden',
+    },
+    {
+      name: 'not found from another router copy', status: 404,
+      raised: Object.assign(new Error('private middleware details'), { name: 'NotFoundError', statusCode: 404 }),
+      code: 'MAILFN_NOT_FOUND', message: 'Route not found',
+    },
+    {
+      name: 'method not allowed from another router copy', status: 405,
+      raised: Object.assign(new Error('private middleware details'), {
+        name: 'MethodNotAllowedError', statusCode: 405, allowedMethods: ['GET', 'PATCH'],
+      }),
+      code: 'MAILFN_VALIDATION_FAILED', message: 'Method not allowed', headerValue: 'GET, PATCH',
+    },
+    {
+      name: 'invalid method metadata from another router copy', status: 405,
+      raised: Object.assign(new Error('private middleware details'), {
+        name: 'MethodNotAllowedError', statusCode: 405, allowedMethods: ['invalid method'],
+      }),
+      code: 'MAILFN_VALIDATION_FAILED', message: 'Method not allowed',
+    },
+    {
+      name: 'unreadable method metadata from another router copy', status: 405,
+      raised: Object.defineProperty(
+        Object.assign(new Error('private middleware details'), { name: 'MethodNotAllowedError', statusCode: 405 }),
+        'allowedMethods', { get() { throw new Error('allowed methods unavailable'); } },
+      ),
+      code: 'MAILFN_VALIDATION_FAILED', message: 'Method not allowed',
+    },
+    {
+      name: 'rate limited from another router copy', status: 429,
+      raised: Object.assign(new Error('private middleware details'), { name: 'TooManyRequestsError', statusCode: 429 }),
+      code: 'MAILFN_RATE_LIMITED', message: 'Too many requests', header: 'Retry-After', headerValue: '1',
+    },
+    {
+      name: 'unexpected failure', raised: new Error('private middleware details'), status: 500,
+      code: 'MAILFN_STORAGE_FAILED', message: 'MailFn request failed', retryable: true,
+    },
+    {
+      name: 'unrecognized error with an HTTP status', status: 500,
+      raised: Object.assign(new Error('private middleware details'), { statusCode: 401 }),
+      code: 'MAILFN_STORAGE_FAILED', message: 'MailFn request failed', header: 'WWW-Authenticate', retryable: true,
+    },
+    {
+      name: 'marked error with a fractional status', status: 500,
+      raised: Object.assign(new Error('private middleware details'), { isHttpError: true, statusCode: 403.5 }),
+      code: 'MAILFN_STORAGE_FAILED', message: 'MailFn request failed', retryable: true,
+    },
+    {
+      name: 'unreadable HTTP error metadata', status: 500,
+      raised: Object.defineProperty(new Error('private middleware details'), 'isHttpError', {
+        get() { throw new Error('metadata unavailable'); },
+      }),
+      code: 'MAILFN_STORAGE_FAILED', message: 'MailFn request failed', retryable: true,
+    },
+  ])('returns a MailFn error envelope for $name', async ({
+    path = '/health', method = 'GET', raised, status, code, message, header = 'Allow', headerValue = null, retryable = false,
+  }) => {
+    const router = createMailFnRouter({ mailfn: createTestMailFn() });
+    if (raised) router.use(() => { throw raised; });
+    const response = await router.handle(new Request(`https://mailfn.test${path}`, { method }));
+
+    expect(response.status).toBe(status);
+    expect(response.headers.get(header)).toBe(headerValue);
+    await expect(response.json()).resolves.toMatchObject({
+      ok: false, data: null, error: { code, message, retryable }, meta: { requestId: expect.any(String) },
+    });
   });
 
   it('lets token-manage-only credentials revoke inbox tokens without inbox-read scope', async () => {
-    const mailfn = new MailFn({
-      store: new MemoryMailFnStore(), objects: new MemoryMailFnObjectStore(), defaultDomain: 'inbound.example.com',
-    });
+    const mailfn = createTestMailFn();
     const bootstrap = await mailfn.bootstrapProject({ slug: 'token-manager', displayName: 'Token Manager' });
     const admin = await mailfn.authenticate(bootstrap.credential.token);
     const first = await mailfn.createInbox(admin, {

@@ -42,7 +42,7 @@
     "directory": "reviewfn/harness-codex"
   },
   "bugs": {
-    "url": "https://github.com/21nCo/super-functions/issues"
+    "url": "https://github.com/21nCo/superfunctions/issues"
   },
   "sideEffects": false,
   "publishConfig": {

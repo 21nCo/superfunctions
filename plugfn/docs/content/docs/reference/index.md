@@ -1,6 +1,7 @@
 ---
-title: Source reference
-description: Authoritative readiness, browser, and release contracts.
+title: Reference
+description: The browser client's boundary and the full specification.
 ---
 
-The [provider readiness matrix](/docs/reference/readiness), [client boundary](/docs/reference/client-boundary), and [release gates](/docs/reference/release-gates) are mirrored here from the existing PlugFn Markdown guides. The complete [specification](https://github.com/21nCo/super-functions/blob/dev/plugfn/SPEC.md), [runtime guide](https://github.com/21nCo/super-functions/blob/dev/plugfn/core/README.md), and [provider guides](https://github.com/21nCo/super-functions/tree/dev/plugfn/docs/providers) remain in the source tree.
+- [Client SDK boundary](/docs/reference/client-boundary): what `@plugfn/client` does in the browser and what stays on the server.
+- [Specification](https://github.com/21nCo/superfunctions/blob/dev/plugfn/SPEC.md), the [runtime guide](https://github.com/21nCo/superfunctions/blob/dev/plugfn/core/README.md) and the [provider guides](https://github.com/21nCo/superfunctions/tree/dev/plugfn/docs/providers) on GitHub.

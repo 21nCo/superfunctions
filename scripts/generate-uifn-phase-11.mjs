@@ -51,7 +51,7 @@ function primitiveModule(primitive) {
     const props = `${component}Props`;
     return `export type ${props} = ReactPrimitivePartProps<${partType}, '${element}', ${many}>;
 export const ${component} = React.forwardRef<React.ElementRef<'${element}'>, ${props}>((props, ref) => (
-  <ReactPrimitivePart definition={${name}Definition as never} part="${part.id}" element="${element}" many={${many}} forwardedRef={ref as React.ForwardedRef<HTMLElement>} props={props as never} />
+  <ReactPrimitivePart definition={${name}Definition as never} part="${part.id}" element="${element}" many={${many}} forwardedRef={ref as React.ForwardedRef<HTMLElement>} props={props as never}${element === 'select' ? ' behavior={reactNativeSelectBehavior}' : ''} />
 ));
 ${component}.displayName = '${component}';`;
   });
@@ -66,6 +66,11 @@ ${component}.displayName = '${component}';`;
     ...(primitive.name === 'AngleSlider' ? ['name'] : []),
   ];
   const domBindings = adapterDomBindingsSource(primitive);
+  // A part rendered as a native <select> syncs its options through a module
+  // only that part imports, so other primitives don't bundle it.
+  const nativeSelectImport = primitive.anatomy.some((part) => intrinsic(part.element) === 'select')
+    ? "import { reactNativeSelectBehavior } from '../internal/native-select';\n"
+    : '';
   return `'use client';
 
 import * as React from 'react';
@@ -80,7 +85,7 @@ ${domBindings.importLine}import {
   type ReactPrimitivePartProps,
   type ReactPrimitiveRootProps,
 } from '../internal/compound';
-
+${nativeSelectImport}
 const ${name}Context = React.createContext<ReactPrimitiveBridge<${input}> | null>(null);
 const ${name}Definition: ReactPrimitiveDefinition<${input}> = {
   name: '${name}',
