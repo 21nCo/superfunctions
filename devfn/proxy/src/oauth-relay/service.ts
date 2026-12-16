@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { FilePortRegistry, withFileLock } from "@devfn/ports";
 import { ProcessError, processBirthSignature, processGroupStatus, stopProcessGroup } from "@devfn/processes";
 
-import { CaddyProxyController, DomainError, normalizeDomain, proxyListenerPorts, proxyListenerPortsFor, readRegisteredDomains, type ProxyRoute } from "../index.js";
+import { CaddyProxyController, DomainError, normalizeDomain, proxyListenerPortsFor, resolveProxySettings, readRegisteredDomains, type ProxyRoute } from "../index.js";
 import {
   OAUTH_RELAY_OWNER_ID, OAUTH_RELAY_ROUTE_ID, OAuthRelayError, RELAY_LOCK_STALE_MS, parseRelayService, readRelayService, relayDirectory, relayPaths, relayTicketSummary,
   writePrivateJson, type OAuthRelayService,
@@ -208,7 +208,7 @@ function relayRoute(service: OAuthRelayService, tls: ProxyRoute["tls"], certific
 async function claimListeners(stateDir: string, projectId: string, tls: ProxyRoute["tls"]): Promise<{ invocationId: string; port: number }> {
   const invocationId = randomUUID();
   const [backend] = await registryOf(stateDir).reserve({ projectId, instanceId: OAUTH_RELAY_OWNER_ID, invocationId, profile: "oauth-relay",
-    requests: [{ name: BACKEND_SERVICE, spec: { ephemeral: true } }], proxyListenerPorts: proxyListenerPortsFor([{ tls }]) });
+    requests: [{ name: BACKEND_SERVICE, spec: { ephemeral: true } }], proxyListenerPorts: proxyListenerPortsFor([{ tls }], await resolveProxySettings(stateDir)) });
   return { invocationId, port: backend.port };
 }
 
@@ -253,7 +253,7 @@ export async function startOAuthRelay(input: StartOAuthRelayInput): Promise<OAut
     item.projectId === input.projectId && item.repositoryIdentity === repositoryIdentity);
   if (!registration) throw new DomainError("DEVFN_DOMAIN_UNREGISTERED", `Domain ${input.domain} is not registered to this repository and project.`);
   const hostname = `${host}.${registration.domain}`;
-  const httpsPort = proxyListenerPorts().httpsPort;
+  const httpsPort = (await resolveProxySettings(input.stateDir)).httpsPort;
   const origin = `https://${hostname}${httpsPort === 443 ? "" : `:${httpsPort}`}`;
   // The record this start writes must pass the reader's own validator before any claim, process or route exists.
   try { parseRelayService({ version: 1, pid: 1, birthSignature: "pending", port: 1, startedAt: new Date(0).toISOString(), origin, hostname, domain: registration.domain,
