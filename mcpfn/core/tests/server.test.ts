@@ -11,6 +11,7 @@ import {
   type McpFnSchemaValidator,
   type McpFnServer,
 } from "../src/index.js";
+import { connectWebStandardClient } from "./web-standard-client.js";
 
 describe("McpFnServer", () => {
   const closeables: Array<{ close(): Promise<void> }> = [];
@@ -1154,9 +1155,7 @@ describe("McpFnServer", () => {
         updates.push(notification.params.uri);
       });
       closeables.push(client);
-      await client.connect(new StreamableHTTPClientTransport(new URL("https://example.com/mcp"), {
-        fetch: (input, init) => handler(new Request(input, init)),
-      }));
+      await connectWebStandardClient(client, handler);
       return { client, updates };
     };
     closeables.push(server);
@@ -1208,9 +1207,7 @@ describe("McpFnServer", () => {
       updates.push(notification.params.uri);
     });
     closeables.push(client, server);
-    await client.connect(new StreamableHTTPClientTransport(new URL("https://example.com/mcp"), {
-      fetch: (input, init) => handler(new Request(input, init)),
-    }));
+    await connectWebStandardClient(client, handler);
 
     const slowSubscribe = client.subscribeResource({ uri: "memory://status" });
     await entered;

@@ -5,6 +5,18 @@ export const FORWARD_ANCHOR_FILE = "/etc/pf.anchors/com.superfunctions.devfn";
 /** Overrides the anchor file location, on any platform, for tests and unusual installs. */
 export const FORWARD_ANCHOR_FILE_ENV = "DEVFN_FORWARD_ANCHOR_FILE";
 
+/**
+ * The dedicated loopback HTTPS listener that only the port 443 forward targets (macOS). DevFn's Caddy serves the
+ * same local sites on it as on its own HTTPS port, so nothing ever needs to connect to it directly, and a direct
+ * connection to the HTTPS port stays untouched by any packet-filter rule.
+ */
+export const FORWARD_TARGET_PORT = 8445;
+
+/** The forward target listener DevFn's Caddy binds on this platform: the dedicated port on macOS, none elsewhere. */
+export function forwardTargetPortFor(platform: NodeJS.Platform = process.platform): number | undefined {
+  return platform === "darwin" ? FORWARD_TARGET_PORT : undefined;
+}
+
 export interface ForwardDetection {
   platform?: NodeJS.Platform;
   env?: NodeJS.ProcessEnv;
@@ -32,11 +44,13 @@ export function installedForwardTarget(options: ForwardDetection = {}): number |
 }
 
 /**
- * The HTTPS port a client must use to reach DevFn's HTTPS listener. While the forward is installed, the
- * listener's own port hangs when connected to directly on macOS, so clients use 443 instead.
+ * The HTTPS port a client must use to reach DevFn's HTTPS listener. While a forward is installed, clients use 443.
+ * A forward that targets the dedicated forward port reaches the same sites as the HTTPS port. An older forward that
+ * targets the HTTPS listener itself makes a direct connection to that port hang on macOS, so 443 is the only way in.
  */
 export function clientHttpsPort(listenerPort: number, options: ForwardDetection = {}): number {
-  return installedForwardTarget(options) === listenerPort ? 443 : listenerPort;
+  const target = installedForwardTarget(options);
+  return target === listenerPort || target === FORWARD_TARGET_PORT ? 443 : listenerPort;
 }
 
 /** The listener ports with the HTTPS one replaced by the port clients must use. */

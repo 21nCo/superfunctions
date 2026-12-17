@@ -1,10 +1,11 @@
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { FORWARD_TARGET_PORT } from "@devfn/ports";
 import { describe, expect, it } from "vitest";
 import {
   ANCHOR, ANCHOR_FILE, checkForward, forwardCommand, parseListeners443, parseNetstat443, privilegedPlan, renderAnchorRules, renderInstallScript,
-  renderLaunchDaemonPlist, renderLoaderScript, renderUndoScript, resolveForwardPort, validateForwardPort,
+  renderLaunchDaemonPlist, renderLoaderScript, renderUndoScript, validateForwardPort,
 } from "../src/forward-443.js";
 import { runCli } from "../src/index.js";
 
@@ -12,34 +13,31 @@ const shellSyntaxOk = (script: string) => spawnSync("/bin/sh", ["-n"], { input: 
 const pfctlLines = (script: string) => script.split("\n").filter((line) => /\bpfctl\b/.test(line) && !line.trim().startsWith("#"));
 
 describe("forward-443 anchor rules", () => {
-  it("redirects only loopback port 443 on lo0 to the DevFn HTTPS port", () => {
-    expect(renderAnchorRules({ httpsPort: 8443, ipv6: false }).split("\n").filter((line) => line && !line.startsWith("#"))).toEqual([
-      "rdr on lo0 inet proto tcp from any to 127.0.0.1 port 443 -> 127.0.0.1 port 8443",
+  it("redirects only loopback port 443 on lo0 to the dedicated forward target port", () => {
+    expect(renderAnchorRules({ targetPort: 8445, ipv6: false }).split("\n").filter((line) => line && !line.startsWith("#"))).toEqual([
+      "rdr on lo0 inet proto tcp from any to 127.0.0.1 port 443 -> 127.0.0.1 port 8445",
     ]);
-    expect(renderAnchorRules({ httpsPort: 9443, ipv6: true }).split("\n").filter((line) => line && !line.startsWith("#"))).toEqual([
+    expect(renderAnchorRules({ targetPort: 9443, ipv6: true }).split("\n").filter((line) => line && !line.startsWith("#"))).toEqual([
       "rdr on lo0 inet proto tcp from any to 127.0.0.1 port 443 -> 127.0.0.1 port 9443",
       "rdr on lo0 inet6 proto tcp from any to ::1 port 443 -> ::1 port 9443",
     ]);
   });
 
   it.each(["443", 80, "1023", "65536", "8443x", "", "-1", "8443; rm -rf /", "0x2000"])("rejects port %j", (value) => {
-    expect(() => validateForwardPort(value)).toThrow(/HTTPS port/);
+    expect(() => validateForwardPort(value)).toThrow(/forward target port/);
   });
 
-  it("takes the port from --https-port, then DEVFN_PROXY_HTTPS_PORT, then the macOS default", async () => {
-    const stateDir = path.join(tmpdir(), "devfn-forward-443-no-such-state");
-    await expect(resolveForwardPort({ httpsPort: "9000", env: { DEVFN_PROXY_HTTPS_PORT: "9100" }, stateDir })).resolves.toBe(9000);
-    await expect(resolveForwardPort({ env: { DEVFN_PROXY_HTTPS_PORT: "9100" }, stateDir })).resolves.toBe(9100);
-    await expect(resolveForwardPort({ env: {}, stateDir })).resolves.toBe(8443);
-  });
-
-  it("rejects DevFn's public origin port", async () => {
-    await expect(resolveForwardPort({ httpsPort: "8444", env: {}, stateDir: path.join(tmpdir(), "devfn-forward-443-no-such-state") })).rejects.toThrow(/public origin/);
+  it("targets port 8445, never DevFn's own HTTPS port", async () => {
+    expect(FORWARD_TARGET_PORT).toBe(8445);
+    const printed = await forwardCommand({ action: "print", ipv6: false, dryRun: false, stateDir: path.join(tmpdir(), "devfn-forward-443-no-such-state"), env: { DEVFN_PROXY_HTTPS_PORT: "9100" } });
+    expect(printed.result).toMatchObject({ ok: true, targetPort: 8445 });
+    expect(printed.result.rules).toContain("-> 127.0.0.1 port 8445");
+    expect(printed.result.rules).not.toContain("9100");
   });
 });
 
 describe("forward-443 privileged scripts", () => {
-  const options = { httpsPort: 8443, ipv6: true };
+  const options = { targetPort: 8445, ipv6: true };
   const install = renderInstallScript(options);
   const undo = renderUndoScript();
 
@@ -80,7 +78,7 @@ describe("forward-443 privileged scripts", () => {
 
   it("embeds the generated files verbatim and nothing else from the caller", () => {
     expect(install).toContain(renderAnchorRules(options));
-    expect(install).toContain("-> 127.0.0.1 port 8443");
+    expect(install).toContain("-> 127.0.0.1 port 8445");
     expect(install).not.toContain("@@");
     expect(undo).not.toContain("@@");
   });
@@ -98,18 +96,18 @@ describe("forward-443 privileged scripts", () => {
     expect(plan.argv.filter((part) => part.endsWith("sudo"))).toHaveLength(1);
     expect(plan.argv.slice(0, 5)).toEqual(["/usr/bin/sudo", "--", "/bin/sh", "-c", install]);
     expect(install).not.toMatch(/\bsudo\b/);
-    const dry = await forwardCommand({ action: "install", httpsPort: "8443", ipv6: false, dryRun: true, stateDir: path.join(tmpdir(), "devfn-forward-443-no-such-state"), env: {} });
+    const dry = await forwardCommand({ action: "install", ipv6: false, dryRun: true, stateDir: path.join(tmpdir(), "devfn-forward-443-no-such-state"), env: {} });
     expect(dry.exitCode).toBe(0);
-    expect(dry.result.script).toContain("-> 127.0.0.1 port 8443");
+    expect(dry.result.script).toContain("-> 127.0.0.1 port 8445");
     expect(dry.result.script).not.toContain("::1 port");
   });
 });
 
 describe("forward-443 install safety", () => {
-  const install = renderInstallScript({ httpsPort: 8443, ipv6: false });
+  const install = renderInstallScript({ targetPort: 8445, ipv6: false });
 
   it("uses translation-only redirects so existing filter rules still apply", () => {
-    expect(renderAnchorRules({ httpsPort: 8443, ipv6: true })).not.toMatch(/\bpass\b/);
+    expect(renderAnchorRules({ targetPort: 8445, ipv6: true })).not.toMatch(/\bpass\b/);
   });
 
   it("keeps the root-run loader out of user-controllable directories and does not re-own shared ones", () => {
@@ -144,7 +142,7 @@ describe("forward-443 install safety", () => {
 });
 
 describe("forward-443 serialization and signals", () => {
-  it.each([["install", renderInstallScript({ httpsPort: 8443, ipv6: false })], ["undo", renderUndoScript()]])("%s takes a lock and rolls back on signals", (_name, script) => {
+  it.each([["install", renderInstallScript({ targetPort: 8445, ipv6: false })], ["undo", renderUndoScript()]])("%s takes a lock and rolls back on signals", (_name, script) => {
     expect(script).toContain('mkdir "$lock"');
     expect(script).toContain("trap 'exit 1' INT TERM HUP");
   });
@@ -153,17 +151,15 @@ describe("forward-443 serialization and signals", () => {
 describe("forward-443 command", () => {
   it("prints the rules without privileges", async () => {
     const lines: string[] = [];
-    const code = await runCli(["forward-443", "print", "--https-port", "9443", "--no-ipv6", "--json"], { stdout: (text) => lines.push(text) });
+    const code = await runCli(["forward-443", "print", "--no-ipv6", "--json"], { stdout: (text) => lines.push(text) });
     expect(code).toBe(0);
-    expect(JSON.parse(lines.join(""))).toMatchObject({ ok: true, httpsPort: 9443, ipv6: false, anchor: ANCHOR });
+    expect(JSON.parse(lines.join(""))).toMatchObject({ ok: true, targetPort: 8445, ipv6: false, anchor: ANCHOR });
   });
 
-  it("rejects an unknown action and a bad port", async () => {
+  it("rejects an unknown action", async () => {
     const errors: string[] = [];
     expect(await runCli(["forward-443", "wipe"], { stderr: (text) => errors.push(text) })).toBe(1);
-    expect(await runCli(["forward-443", "install", "--https-port", "443", "--dry-run"], { stderr: (text) => errors.push(text) })).toBe(1);
     expect(errors.join("")).toMatch(/install\|check\|undo/);
-    expect(errors.join("")).toMatch(/cannot be redirected/);
   });
 });
 
