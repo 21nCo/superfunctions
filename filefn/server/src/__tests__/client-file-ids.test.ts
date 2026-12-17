@@ -4449,6 +4449,32 @@ describe('expiry cleanup keeps its record until storage confirms removal', () =>
     expect(await rawSession(database, replacement.uploadSessionId)).toMatchObject({ status: 'aborted', storageUploadId, fileId: null });
   });
 
+  it('keeps the upload ID of a session without its policy when its file is deleted, aborting nothing', async () => {
+    const database = memoryAdapter();
+    const storageFixture = createStorage('multipart');
+    const app = createApp({ mode: 'multipart', database, storageFixture });
+    expect((await (await app.stage('user_a', CLIENT_ID, 'published')).complete()).status).toBe(200);
+    const replacement = await app.init('user_a', CLIENT_ID, Buffer.from('replacement'));
+    const uploadSessionId = replacement.json.data.uploadSessionId as string;
+    const { storageUploadId } = (await database.findOne<{ storageUploadId: string }>({
+      model: 'uploadSessions', where: [{ field: 'uploadSessionId', operator: 'eq', value: uploadSessionId }], namespace: 'filefn',
+    }))!;
+    await database.update({
+      model: 'uploadSessions',
+      where: [{ field: 'uploadSessionId', operator: 'eq', value: uploadSessionId }],
+      data: { policy: 'test-removed-policy' },
+      namespace: 'filefn',
+    });
+    // An abort on the default target would succeed and prove nothing.
+    let aborts = 0;
+    const abort = storageFixture.storage.abortMultipartUpload!;
+    storageFixture.storage.abortMultipartUpload = async (input) => { aborts++; return abort(input); };
+    await app.fileFn.services.files.deleteFile(CLIENT_ID, { principalId: 'user_a' });
+    expect(aborts).toBe(0);
+    expect(await rawSession(database, uploadSessionId)).toMatchObject({ status: 'aborted', storageUploadId, fileId: null });
+    expect(storageFixture.uploads.has(storageUploadId)).toBe(true);
+  });
+
   it('keeps a replacement whose failed completion finalized its object when its file is deleted, for the sweep to delete', async () => {
     const { database, storageFixture, app, session, key } = await releasedFinalizedSession();
     await database.update({

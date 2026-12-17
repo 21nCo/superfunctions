@@ -1516,7 +1516,12 @@ export function createFileService(config: FileServiceConfig) {
         const knownPolicy = policies?.get(session.policy);
         const sessionStorageTarget = resolveStorageTarget(knownPolicy ?? {});
         let released = true;
-        if (session.storageUploadId && storage.abortMultipartUpload) {
+        // Without its policy the upload's target is unknown: no abort is
+        // tried, and the row keeps the upload ID for the sweep. (A service
+        // built without a policy registry uses the default target throughout.)
+        if (session.storageUploadId && storage.abortMultipartUpload && policies && !knownPolicy) {
+          released = false;
+        } else if (session.storageUploadId && storage.abortMultipartUpload) {
           try {
             await storage.abortMultipartUpload({
               key: session.storageKey,
@@ -1524,7 +1529,7 @@ export function createFileService(config: FileServiceConfig) {
               uploadId: session.storageUploadId,
             });
           } catch (error) {
-            released = !!knownPolicy && isUploadAbsent(error, session.storageUploadId);
+            released = isUploadAbsent(error, session.storageUploadId);
           }
         }
         if (!released || (session.uploadMode !== 'proxy' && session.completionVersionId)) {
