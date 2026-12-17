@@ -1435,6 +1435,7 @@ export async function executeMutation(
       ? idempotencyStore
       : null;
   let txReplay: MutationResult | null = null;
+  let txReceiptConflict = false;
   let txIdempotencyStored = false;
   /** Returns true when a stored result settles this write inside the transaction. */
   const replayInsideTransaction = async (txAdapter: Adapter): Promise<boolean> => {
@@ -1446,6 +1447,8 @@ export async function executeMutation(
       throw commitEventsUnavailable(error);
     }
     if (!stored || isRetryableMutationResult(stored)) return false;
+    // A concurrent request may have settled the same receipt key for another record.
+    txReceiptConflict = scopedKv && !receiptMatchesTarget(stored, mutation);
     txReplay = stored;
     return true;
   };
@@ -1470,6 +1473,15 @@ export async function executeMutation(
   const settleTxReplay = async (): Promise<MutationResult> => {
     await releasePermissionDirectoryTask();
     if (permissionDirectoryTaskId) await reconcilePermissionDirectoryAfterCommit();
+    if (txReceiptConflict) {
+      return {
+        ok: false,
+        mutationId: effectiveMutationId,
+        affectedIds: [],
+        errors: [{ code: "CONFLICT", message: "Mutation receipt does not match the requested record", path: "mutationId", retryable: false }],
+        deduped: false,
+      };
+    }
     return dedupedReplay(txReplay!);
   };
 

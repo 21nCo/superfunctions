@@ -1172,9 +1172,8 @@ export async function applyRelationDeletePolicies(
             const toId = String(row[toCol] ?? "");
             const fromResource = resolveStoredJoinEndpoint(schema, relation.from, fromId, row.fromResource);
             const toResource = resolveStoredJoinEndpoint(schema, relation.to, toId, row.toResource);
-            if (!fromResource || !toResource) {
-              if (watched) invalidCommitEvents(`Cannot delete: a ${tableName} row has an invalid relation endpoint`);
-              continue;
+            if ((!fromResource || !toResource) && watched) {
+              invalidCommitEvents(`Cannot delete: a ${tableName} row has an invalid relation endpoint`);
             }
             const rowId = durableId ?? String(row.id ?? `${fromId}:${toId}`);
             await adapter.delete({
@@ -1182,6 +1181,8 @@ export async function applyRelationDeletePolicies(
               where: [{ field: "id", operator: "eq", value: rowId }],
               namespace,
             });
+            // An unwatched edge with an unusable discriminator is still removed, but has no change key.
+            if (!fromResource || !toResource) continue;
             changes.push({
               resource: getJoinStoreKey(fromResource, relationNameFor(relation), toResource),
               id: `${fromId}:${toId}`,

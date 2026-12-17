@@ -371,6 +371,17 @@ function verifyCommitEventDeleteTransaction(db: Adapter, tx: Adapter): void {
   }
 }
 
+/** Deadlocks, serialization failures, lock or statement timeouts and lost connections. */
+function isTransientDatabaseFailure(error: unknown): boolean {
+  let cause = error;
+  for (let depth = 0; depth < 4 && typeof cause === "object" && cause !== null; depth++) {
+    const code = "code" in cause ? String(cause.code) : "";
+    if (["40001", "40P01", "55P03", "57014"].includes(code) || code.startsWith("08")) return true;
+    cause = "cause" in cause ? cause.cause : undefined;
+  }
+  return false;
+}
+
 const OUTBOX_COLUMNS_READY = new WeakMap<object, Promise<void>>();
 const FENCE_ROWS_READY = new WeakMap<object, Set<string>>();
 
@@ -653,7 +664,7 @@ export function withCommitEvents(
     if (failed) throw failed.reason;
   };
 
-  const deleteWatched = async (p: DeleteParams): Promise<number> => {
+  const deleteWatched = async (p: DeleteParams, firstMatchOnly = false): Promise<number> => {
     if (!inTransaction) {
       throw new DatafnCommitEventsError(
         "DATAFN_COMMIT_EVENTS_REQUIRE_TRANSACTIONS",
@@ -666,7 +677,8 @@ export function withCommitEvents(
       if (typeof returning !== "function") throw unsupportedDeleteImage();
       // One statement removes the rows and returns the images it removed.
       const deleted = await returning.call(db, p).catch((error: unknown) => {
-        throw commitEventsUnavailable(error);
+        // Constraint violations and adapter refusals are not retryable storage failures.
+        throw isTransientDatabaseFailure(error) ? commitEventsUnavailable(error) : error;
       });
       const images = deleted.map((row) => {
         const id = commitEventRowId(row as Record<string, unknown>);
@@ -679,7 +691,8 @@ export function withCommitEvents(
     const rows = await db.findMany<Record<string, unknown>>(p).catch((error) => {
       throw commitEventsUnavailable(error);
     });
-    const matched = rows.map((row) => {
+    // The memory adapter's `delete` removes the first match only.
+    const matched = (firstMatchOnly ? rows.slice(0, 1) : rows).map((row) => {
       const id = commitEventRowId(row);
       if (id === undefined) throw commitEventsWatchedRowUnidentified(p.model);
       return { id, row };
@@ -708,7 +721,7 @@ export function withCommitEvents(
     async delete(p: DeleteParams) {
       if (!watched.has(p.model)) return db.delete(p);
       if (!p.where?.length) throw new Error("delete requires a non-empty where clause; use deleteMany to delete all rows");
-      await deleteWatched(p);
+      await deleteWatched(p, true);
     },
     async deleteMany(p: DeleteParams) {
       if (!watched.has(p.model)) return db.deleteMany(p);

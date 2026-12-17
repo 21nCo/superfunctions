@@ -1455,6 +1455,7 @@ export async function executePush(
       const useCommitEventFence = canTakeCommitEventFence && (mut.operation !== "unrelate" || captureDeletes);
       const txIdempotency = useCommitEventFence && idempotencyStore.withDb ? idempotencyStore : null;
       let txReplay: MutationResult | null = null;
+      let txReceiptConflict = false;
       let storedWithWrite = false;
       try {
         if (useCommitEventFence) {
@@ -1477,6 +1478,8 @@ export async function executePush(
               throw commitEventsUnavailable(error);
             }
             if (settlesReplay(stored)) {
+              // A concurrent push may have settled this receipt key for another record.
+              txReceiptConflict = kvReadIds !== undefined && !receiptMatchesTarget(stored, mut);
               txReplay = stored;
               return;
             }
@@ -1591,7 +1594,10 @@ export async function executePush(
         }
       }
 
-      if (mutationSucceeded && txReplay) {
+      if (mutationSucceeded && txReplay && txReceiptConflict) {
+        await reconcilePermissionDirectoryAfterSettlement(true);
+        errors.push({ mutationId: mut.mutationId, code: "CONFLICT", message: "Mutation receipt does not match the requested record", path: "mutationId", retryable: false });
+      } else if (mutationSucceeded && txReplay) {
         // The transaction wrote nothing but the fence.
         await reconcilePermissionDirectoryAfterSettlement(true);
         replayStoredResult(mut, txReplay);
