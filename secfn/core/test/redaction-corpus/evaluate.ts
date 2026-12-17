@@ -16,7 +16,8 @@ export interface Driver {
   product: Product;
   /**
    * `redact`: hidden means absent from the output. `detect`: hidden means a finding's match covers it.
-   * `report`: hidden means the input was reported and no report prints the span.
+   * `report`: hidden means the input was reported and no report prints the span; spans no single finding
+   * covers are also listed as `unflagged`, so one finding never stands in for detecting another span.
    */
   mode: "redact" | "detect" | "report";
   entries: readonly CaseEntry[];
@@ -33,6 +34,8 @@ export interface CaseFloor {
   missed: string[];
   kept: string[];
   lost: string[];
+  /** `report` mode only: hidden spans no single finding's match covers. */
+  unflagged?: string[];
 }
 
 const SEPARATOR = "\n\u0000\n";
@@ -177,13 +180,15 @@ export function evaluate(driver: Driver, spans: ResolvedCase, run: DriverRun): C
   const floor: CaseFloor = { hidden: [], missed: [], kept: [], lost: [] };
   const findings = run.findings ?? [];
   const visible = (text: string) => run.output.includes(text) || fragments(text).some((part) => run.output.includes(part));
+  if (driver.mode === "report") floor.unflagged = [];
   for (const span of spans.hidden) {
-    // Detectors and scanners must flag each hidden span itself; one finding never covers another span.
-    const flagged = findings.some((match) => match.includes(span.text) || (span.text.includes(match) && match.length > 0));
+    // A span is flagged only when one finding's match covers all of it.
+    const flagged = findings.some((match) => match.includes(span.text));
     const hidden = driver.mode === "redact" ? !visible(span.text)
-      : driver.mode === "report" ? flagged && !visible(span.text)
-        : findings.some((match) => match.includes(span.text));
+      : driver.mode === "report" ? findings.length > 0 && !visible(span.text)
+        : flagged;
     (hidden ? floor.hidden : floor.missed).push(span.label);
+    if (driver.mode === "report" && !flagged) floor.unflagged!.push(span.label);
   }
   for (const span of spans.safe) {
     let kept: boolean;

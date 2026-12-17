@@ -117,6 +117,8 @@ for (const driver of drivers) {
         const declared = declaredLabels(testCase, buildInput(testCase));
         expect([...entry.hidden, ...entry.missed].sort(), `${testCase.id} hidden spans`).toEqual([...declared.hidden].sort());
         expect([...entry.kept, ...entry.lost].sort(), `${testCase.id} safe spans`).toEqual([...declared.safe].sort());
+        expect((entry.unflagged ?? []).filter((label) => !declared.hidden.includes(label)), `${testCase.id} unflagged spans`).toEqual([]);
+        expect(entry.unflagged !== undefined, `${testCase.id} unflagged list`).toBe(driver.mode === "report");
       }
     });
 
@@ -125,7 +127,7 @@ for (const driver of drivers) {
       const floor = readFloor(driver.product)!;
       for (const testCase of cases.filter((entry) => entry.status === "shipped")) {
         const entry = floor.cases[testCase.id];
-        expect({ missed: entry?.missed, lost: entry?.lost }, testCase.id).toEqual({ missed: [], lost: [] });
+        expect({ missed: entry?.missed, lost: entry?.lost, unflagged: entry?.unflagged ?? [] }, testCase.id).toEqual({ missed: [], lost: [], unflagged: [] });
       }
     });
 
@@ -145,7 +147,7 @@ for (const driver of drivers) {
       }
       for (const testCase of cases.filter((entry) => entry.status === "shipped")) {
         const entry = recorded[testCase.id];
-        expect({ missed: entry?.missed, lost: entry?.lost }, `${testCase.id} (shipped)`).toEqual({ missed: [], lost: [] });
+        expect({ missed: entry?.missed, lost: entry?.lost, unflagged: entry?.unflagged ?? [] }, `${testCase.id} (shipped)`).toEqual({ missed: [], lost: [], unflagged: [] });
       }
       if (RECORD) writeFloor({ product: driver.product, implementation: driver.implementation, cases: recorded });
       expect(slow).toEqual([]);

@@ -2,18 +2,18 @@
   "product": "secfn",
   "implementation": "@secfn/core 0.0.5 (secfn/core/src/scanner on dev)",
   "cases": {
-    "secfn/openai-key": {"hidden":["13-56"],"missed":[],"kept":["0-9"],"lost":[]},
-    "secfn/aws-key-sarif": {"hidden":["0-20"],"missed":[],"kept":[],"lost":[]},
-    "secfn/aws-key-json-omission": {"hidden":["20-40"],"missed":[],"kept":["0-17"],"lost":[]},
-    "secfn/size-exact-limit": {"hidden":["0-20"],"missed":[],"kept":[],"lost":[]},
-    "secfn/next-json-never-raw": {"hidden":["20-63"],"missed":[],"kept":[],"lost":[]},
-    "secfn/next-neighboring-snippets": {"hidden":["11-54","68-111"],"missed":[],"kept":["0-7","57-64"],"lost":[]},
-    "secfn/next-pem-block": {"hidden":[],"missed":["41-71","72-102"],"kept":["129-145"],"lost":[]},
-    "secfn/next-pem-escaped-line": {"hidden":[],"missed":["38-68","70-100"],"kept":[],"lost":[]},
-    "secfn/next-overlap-key-longer": {"hidden":["8-38"],"missed":["49-64"],"kept":[],"lost":[]},
-    "secfn/next-overlap-url-longer": {"hidden":["8-38","49-74","55-89"],"missed":[],"kept":[],"lost":[]},
-    "secfn/next-pgp-armored-body": {"hidden":["6-26","170-190"],"missed":["65-95","96-126"],"kept":[],"lost":[]},
-    "secfn/next-cli-json-findings": {"hidden":["15-58"],"missed":[],"kept":["0-11"],"lost":[]},
-    "secfn/next-cli-private-key": {"hidden":[],"missed":["32-49"],"kept":[],"lost":[]}
+    "secfn/openai-key": {"hidden":["13-56"],"missed":[],"kept":["0-9"],"lost":[],"unflagged":[]},
+    "secfn/aws-key-sarif": {"hidden":["0-20"],"missed":[],"kept":[],"lost":[],"unflagged":[]},
+    "secfn/aws-key-json-omission": {"hidden":["20-40"],"missed":[],"kept":["0-17"],"lost":[],"unflagged":[]},
+    "secfn/size-exact-limit": {"hidden":["0-20"],"missed":[],"kept":[],"lost":[],"unflagged":[]},
+    "secfn/next-json-never-raw": {"hidden":["20-63"],"missed":[],"kept":[],"lost":[],"unflagged":[]},
+    "secfn/next-neighboring-snippets": {"hidden":["11-54","68-111"],"missed":[],"kept":["0-7","57-64"],"lost":[],"unflagged":[]},
+    "secfn/next-pem-block": {"hidden":["41-71","72-102"],"missed":[],"kept":["129-145"],"lost":[],"unflagged":["41-71","72-102"]},
+    "secfn/next-pem-escaped-line": {"hidden":["38-68","70-100"],"missed":[],"kept":[],"lost":[],"unflagged":["38-68","70-100"]},
+    "secfn/next-overlap-key-longer": {"hidden":["8-38"],"missed":["49-64"],"kept":[],"lost":[],"unflagged":[]},
+    "secfn/next-overlap-url-longer": {"hidden":["8-38","49-74","55-89"],"missed":[],"kept":[],"lost":[],"unflagged":[]},
+    "secfn/next-pgp-armored-body": {"hidden":["6-26","170-190","65-95","96-126"],"missed":[],"kept":[],"lost":[],"unflagged":["65-95","96-126"]},
+    "secfn/next-cli-json-findings": {"hidden":["15-58"],"missed":[],"kept":["0-11"],"lost":[],"unflagged":[]},
+    "secfn/next-cli-private-key": {"hidden":["32-49"],"missed":[],"kept":[],"lost":[],"unflagged":["32-49"]}
   }
 }

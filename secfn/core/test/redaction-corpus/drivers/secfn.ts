@@ -3,8 +3,8 @@ import { createSecurityScanner } from "../../../src/scanner/scanner.js";
 import type { Driver } from "../evaluate.js";
 
 /**
- * `@secfn/core` 0.0.5 scanner on `dev`. A span is hidden when the input is reported
- * and no report format (table, JSON, SARIF) prints it.
+ * `@secfn/core` 0.0.5 scanner on `dev`. A span is hidden when the input is reported and no report
+ * format (table, JSON, SARIF) prints it; a span no single finding covers is also recorded as unflagged.
  */
 export const secfnDriver: Driver = {
   product: "secfn",
