@@ -715,6 +715,17 @@ export class DevFnOrchestrator {
   public constructor(private readonly tunnelOverrides: TunnelOverrides = {}) {}
 
   public async up(options: UpOptions): Promise<LifecycleReceipt> {
+    try { return await this.startUp(options); }
+    catch (error) {
+      // Before the start closure nothing was started, so whatever an abort surfaced as there (a cancelled task wait, a lock wait, a killed child) is the interrupt or deadline.
+      // An error that already reports a rollback (details.cleanup) or carries a start-abort code is kept.
+      const reported = error instanceof DevFnError && (startAbortCode(error) || error.details?.cleanup !== undefined);
+      if (options.signal?.aborted && startAbortCode(options.signal.reason) && !reported) throw cancelledStart(options.signal, "DevFn startup was cancelled.");
+      throw error;
+    }
+  }
+
+  private async startUp(options: UpOptions): Promise<LifecycleReceipt> {
     const checkpoint = (message: string) => { if (options.signal?.aborted) throw cancelledStart(options.signal, message); };
     checkpoint("DevFn startup was cancelled before it began.");
     validateDevFnConfig(options.config);
@@ -1031,6 +1042,7 @@ export class DevFnOrchestrator {
         // public origin routes are active; a profile without a tunnel
         // withdraws any this owner still publishes.
         if (publicSelection) {
+          if (options.signal?.aborted) throw cancelledStart(options.signal, "DevFn startup was cancelled before public exposure.");
           await save();
           const { hostnames, urls, outstanding } = await publishLifecycleTunnel(stateDir, identity.instanceId, publicSelection, options.config, this.tunnelOverrides);
           receipt.tunnel = { binding: publicSelection.binding.name, hostnames, urlTiming: publicSelection.timing, ...(outstanding.length ? { outstanding } : {}) };
@@ -1050,7 +1062,11 @@ export class DevFnOrchestrator {
         return receipt;
       } catch (thrown) {
         // An interrupt or deadline decides the outcome whatever error the abort surfaced as in the phase it hit.
-        const error: unknown = options.signal?.aborted && !startAbortCode(thrown) ? cancelledStart(options.signal, "DevFn startup was cancelled.") : thrown;
+        // A cancelled task keeps its own account (its name and what it left unknown) after the reason.
+        const reason = options.signal?.aborted && !startAbortCode(thrown) ? cancelledStart(options.signal, "DevFn startup was cancelled.") : undefined;
+        const error: unknown = reason && startAbortCode(reason)
+          ? new DevFnError(reason.code, thrown instanceof DevFnError && thrown.code === "DEVFN_CANCELLED" ? `${reason.message} ${thrown.message}` : reason.message, reason.details)
+          : reason ?? thrown;
         const cleanup = await this.cleanup(receipt, registry, supervisor, compose, proxy, true);
         const causeCode = error && typeof error === "object" && "code" in error ? String(error.code) : "DEVFN_START_FAILED";
         const message = error instanceof Error ? error.message : String(error);
@@ -1062,7 +1078,7 @@ export class DevFnOrchestrator {
         };
         const abortFailure = startAbortCode(error) ? error as DevFnError : undefined;
         const fail = (code: DevFnError["code"], text: string, extra: Record<string, unknown>) => new DevFnError(abortFailure?.code ?? code,
-          abortFailure ? `${abortFailure.message}${oldReady ? " The prior runtime was already stopped and was not restarted." : ""}` : text, { ...(abortFailure?.details ?? {}), ...extra });
+          abortFailure ? `${abortFailure.message} ${cleanup.errors.length ? `Rollback was incomplete (${cleanup.errors.join("; ")}); run devfn down.` : "What it started was rolled back."}${oldReady ? " The prior runtime was already stopped and was not restarted." : ""}` : text, { ...(abortFailure?.details ?? {}), ...extra });
         if (!receiptWritten && !oldReady && !cleanup.errors.length) {
           // Nothing started and no receipt recorded this start; its leases
           // and routes are released, and earlier state stays as it was.

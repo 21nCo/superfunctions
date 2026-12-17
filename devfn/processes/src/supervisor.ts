@@ -168,6 +168,8 @@ export class ProcessSupervisor {
     try {
       try {
         await input.onStarted?.(managed);
+        // An abort while its identity was being recorded ends the start before the command runs.
+        if (input.signal?.aborted) throw new ProcessError("DEVFN_PROCESS_NOT_READY", "Process start was aborted before its command ran.");
         await openLaunchGate(child);
       } finally {
         if (child.connected) child.disconnect();

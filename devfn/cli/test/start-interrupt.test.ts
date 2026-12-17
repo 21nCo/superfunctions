@@ -1,15 +1,13 @@
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { promisify } from "node:util";
 import { afterEach, expect, it } from "vitest";
 
 import { temporaryDirectories } from "../../test-support/temp-directories.mjs";
 
 const tempDir = temporaryDirectories(afterEach);
 const cli = path.join(path.resolve(import.meta.dirname, ".."), "dist", "index.js");
-const execute = promisify(execFile);
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** A process that records its PID and never serves its port, so readiness waits out its (long) deadline. */
@@ -147,5 +145,13 @@ it("rejects --timeout for commands other than up and restart and non-positive va
   const { cwd, stateDir } = await project(ready);
   expect((await run(cwd, stateDir, "status", "--timeout", "5")).value).toMatchObject({ ok: false, error: { code: "DEVFN_RUNTIME_INVALID" } });
   for (const value of ["0", "-1", "abc", "1e3"]) expect((await run(cwd, stateDir, "up", "--timeout", value)).value, value).toMatchObject({ ok: false, error: { code: "DEVFN_RUNTIME_INVALID" } });
-  await execute("true");
 });
+
+it.skipIf(process.platform === "win32")("exits promptly after --timeout although a command health probe hangs", async () => {
+  const { cwd, stateDir } = await project({ adapter: "command", command: [process.execPath, "-e", "setInterval(() => undefined, 1000)"], ports: ["web"], shutdownTimeoutMs: 1_000,
+    health: { type: "command", command: ["sleep", "30"], timeoutMs: 120_000 } });
+  const result = await run(cwd, stateDir, "up", "--timeout", "2");
+  expect(result.value).toMatchObject({ ok: false, error: { code: "DEVFN_START_TIMEOUT" } });
+  expect(result.value.error.message).toContain("What it started was rolled back.");
+  expect(result.elapsed).toBeLessThan(10_000);
+}, 60_000);

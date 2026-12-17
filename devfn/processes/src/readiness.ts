@@ -117,8 +117,11 @@ async function httpReady(health: Extract<HealthCheck, { type: "http" }>, input: 
   const url = resolveHttpReadinessUrl(health, input.ports);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const cancel = () => controller.abort();
+  input.signal?.addEventListener("abort", cancel, { once: true });
+  if (input.signal?.aborted) cancel();
   try { return (await fetch(url, { signal: controller.signal })).status === (health.expectedStatus ?? 200); }
-  finally { clearTimeout(timer); }
+  finally { clearTimeout(timer); input.signal?.removeEventListener("abort", cancel); }
 }
 
 export async function checkReadinessNow(input: ReadinessInput): Promise<boolean> {
@@ -150,7 +153,7 @@ async function checkReadiness(health: Exclude<HealthCheck, { type: "log" }>, inp
     case "http": return await httpReady(health, input, Math.max(1, Math.min(health.timeoutMs ?? 1000, remainingMs)));
     case "command": {
       const [file, ...args] = health.command;
-      await execFileAsync(file, args, { cwd: input.cwd, env: input.environment, timeout: Math.max(1, Math.min(health.timeoutMs ?? 2000, remainingMs)) });
+      await execFileAsync(file, args, { cwd: input.cwd, env: input.environment, timeout: Math.max(1, Math.min(health.timeoutMs ?? 2000, remainingMs)), ...(input.signal ? { signal: input.signal } : {}) });
       return true;
     }
   }

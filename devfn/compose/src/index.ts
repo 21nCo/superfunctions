@@ -1724,6 +1724,7 @@ export class ComposeController {
     const startedAt = new Date().toISOString();
     const launch: ComposeLaunch = { name: input.name, projectName, composeService: input.spec.service, preExisting: preservePreExisting,
       existingContainerIds: before, runningContainerIds: beforeRunning, dockerEnvironment };
+    if (input.signal?.aborted) throw new ComposeError("DEVFN_COMPOSE_START_FAILED", `Compose service ${input.name} was not started: the start was aborted.`);
     await input.onLaunch?.(launch);
     try {
       // Only this command creates or starts containers. It outlives DevFn, so

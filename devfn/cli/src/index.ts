@@ -491,13 +491,15 @@ function startCancellation(args: ParsedArgs): { signal: AbortSignal; dispose: ()
     const handler = () => {
       // Any one signal releases all three, so the next one of any kind has its default behavior.
       release();
-      controller.abort(new DevFnError("DEVFN_START_INTERRUPTED", `DevFn start was interrupted by ${name}; what it started was rolled back.`, { signal: name }));
+      controller.abort(new DevFnError("DEVFN_START_INTERRUPTED", `DevFn start was interrupted by ${name}.`, { signal: name }));
     };
     handlers.set(name, handler);
     process.on(name, handler);
   }
   const timer = args.timeoutSeconds === undefined ? undefined : setTimeout(() => {
-    controller.abort(new DevFnError("DEVFN_START_TIMEOUT", `DevFn start did not finish within ${args.timeoutSeconds} s; what it started was rolled back.`, { timeoutSeconds: args.timeoutSeconds }));
+    // The deadline counts as the first signal: a signal during the rollback that follows ends DevFn at once.
+    release();
+    controller.abort(new DevFnError("DEVFN_START_TIMEOUT", `DevFn start did not finish within ${args.timeoutSeconds} s.`, { timeoutSeconds: args.timeoutSeconds }));
   }, args.timeoutSeconds * 1000);
   return { signal: controller.signal, dispose: () => { release(); if (timer) clearTimeout(timer); } };
 }
