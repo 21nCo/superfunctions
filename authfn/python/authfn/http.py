@@ -1226,6 +1226,12 @@ async def _sign_up_with_password(
 ) -> Dict[str, Any]:
     normalized_email = _normalize_email(email)
     _assert_valid_password(password)
+    # The profile is caller-controlled. Keys AuthFn itself reads (``disabled``)
+    # are dropped, as TypeScript does, so a sign-up cannot create an account
+    # that password sign-in refuses; a ``before_user_create`` hook can still
+    # set them.
+    if isinstance(profile, dict):
+        profile = {key: value for key, value in profile.items() if key != "disabled"}
     runtime = resolve_runtime(config, request)
     payload = {"primaryEmail": normalized_email, "metadata": profile or {}}
     payload = await _run_before_user_create_hook(config, request, runtime, payload)
@@ -1282,7 +1288,8 @@ async def _sign_in_with_password(
     )
     if user is None:
         raise InvalidCredentialsError("Invalid email or password")
-    # Same refusal as TypeScript sign-in gives a disabled user. Checked before
+    # Same refusal as TypeScript email-code sign-in gives a disabled user
+    # (TypeScript password sign-in refuses the session when it is used). Checked before
     # the password, so the response does not reveal whether it was right, and
     # before any session or two-factor challenge exists, so revoking a
     # disabled user's sessions cannot be undone by signing in again. No
