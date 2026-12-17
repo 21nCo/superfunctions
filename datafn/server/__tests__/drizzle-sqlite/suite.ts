@@ -260,6 +260,30 @@ export function describeDrizzleSqliteConformance(
         .toEqual({ status: "quarantined" });
     });
 
+    it("quarantines a grant whose stored text is not valid UTF-8 without asking the verifier", async () => {
+      const { db } = await createLegacyGrantStore([["bad"], ["accented"]]);
+      const model = GLOBAL_PERMISSIONS_TABLE;
+      // The driver decodes the stored bytes 6E 2D 80 as "n-\uFFFD", which names another record.
+      await harness.exec([
+        `UPDATE ${model} SET resource_id = CAST(X'6E2D80' AS TEXT) WHERE id = 'bad'`,
+        `UPDATE ${model} SET resource_id = 'note-\u00e9' WHERE id = 'accented'`,
+      ]);
+      expect((await loadGrant(db, "bad")).resourceId).toBe("n-\uFFFD");
+      const policy = { rowLevelNamespace: false, ...regionPolicy } as const;
+      expect(await classifyLegacyGrantIdentities(db, {
+        namespace: grantNamespace,
+        ...policy,
+        verifyRecipients: proveGrantRecipient((row) => expect(row.id).toBe("accented")),
+      })).toEqual([
+        { id: "accented", storagePartition: null, status: "qualified", outcome: "written" },
+        { id: "bad", storagePartition: null, status: "quarantined", outcome: "written" },
+      ]);
+      expect(readLegacyGrantClassification(await loadGrant(db, "bad"), grantNamespace, policy))
+        .toEqual({ status: "quarantined" });
+      expect(readLegacyGrantClassification(await loadGrant(db, "accented"), grantNamespace, policy))
+        .toMatchObject({ status: "qualified", identity: { scope: { resourceId: "note-\u00e9" } } });
+    });
+
     it("quarantines grants with a missing or malformed partition through the raw adapter", async () => {
       const namespace = grantNamespace;
       const malformedIds = ["b", "c", "d", "e"];

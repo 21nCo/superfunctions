@@ -209,8 +209,26 @@ type GrantWrite = { grantIncarnation: string; grantIdentity: string };
 type GrantCandidate = {
   row: GrantRow;
   storagePartition: unknown;
+  /** False when a stored text value did not decode to the same bytes. */
+  lossless?: boolean;
   compareAndSet(data: GrantWrite | null, unique: boolean): Promise<boolean>;
 };
+
+const utf8 = new TextEncoder();
+
+/** The SQLite fingerprint lists each field's storage type and exact bytes. A
+ * driver can replace invalid UTF-8 with U+FFFD, which would name another value. */
+function decodesLosslessly(fingerprint: string, fields: string[], row: GrantRow): boolean {
+  const stored: unknown = JSON.parse(fingerprint);
+  if (!Array.isArray(stored) || stored.length !== fields.length * 2) return false;
+  return fields.every((field, index) => {
+    if (stored[index * 2] !== "text") return true;
+    const value = row[field];
+    if (typeof value !== "string") return false;
+    const hex = Array.from(utf8.encode(value), (byte) => byte.toString(16).padStart(2, "0")).join("");
+    return hex.toUpperCase() === stored[index * 2 + 1];
+  });
+}
 
 type GrantStore = Pick<Adapter, "findMany" | "updateMany"> &
   Partial<Pick<Adapter, "id" | "rawSql">>;
@@ -302,12 +320,14 @@ async function selectSqlGrants(
       throw new TypeError("Grant classification requires a physical row and exact storage values");
     }
     if (!isSweepCandidate(row, namespace, column)) return [];
+    const lossless = !sqlite || decodesLosslessly(__snapshot, Object.keys(fields), row);
     for (const field of ["grantedAt", "revokedAt"] as const) {
       if (typeof timestampIdentity(row[field]) === "string") row[field] = Number(row[field]);
     }
     return [{
       row,
       storagePartition: column ? row[column] : null,
+      lossless,
       async compareAndSet(data: GrantWrite | null, unique: boolean) {
         const params: RawSqlValue[] = data ? [data.grantIncarnation, data.grantIdentity] : [];
         if (!sqlite) params.push(String(row.id));
@@ -397,7 +417,7 @@ export async function classifyLegacyGrantIdentities(
       continue;
     }
     const unique = byId.get(id)!.filter((entry) => samePartition(entry.storagePartition, storagePartition)).length === 1;
-    const eligible = unique && (!column || storagePartition === namespace) &&
+    const eligible = candidate.lossless !== false && unique && (!column || storagePartition === namespace) &&
       snapshot.resourceNs === namespace && recordScope(snapshot);
     const recipients = eligible && verifyRecipients ? await verifyRecipients(Object.freeze(snapshot)) : [];
     const recipientNs = recipients[0]?.namespace;
