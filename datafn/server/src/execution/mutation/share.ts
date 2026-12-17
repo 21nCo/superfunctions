@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type {
   Adapter,
   TransactionAdapter,
@@ -693,7 +694,7 @@ export async function executeShare(
   );
   const permissionsTable = getPermissionsTableName();
   const now = Date.now();
-  const grantIncarnation = crypto.randomUUID();
+  const grantIncarnation = randomUUID();
   const existingPermission = await db.findOne({
     model: permissionsTable,
     where: [{ field: "id", operator: "eq", value: permissionEntryId }],

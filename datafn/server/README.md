@@ -844,6 +844,11 @@ server. Share issuance, reissuance, and V1 backfill write the new incarnation
 column. Run the classifier after upgrading the grant writers and mapping.
 V1-only installations first need canonical SPV2 rows.
 
+The classifier supports three grant stores: the in-memory adapter, SQLite and
+PostgreSQL. It rejects any other store, including MySQL, before reading a grant
+and writes nothing. Grants in those stores keep no classification and stay on
+the legacy lookup. MySQL classification is not supported.
+
 Use `classifyLegacyGrantIdentities(adapter, { namespace, rowLevelNamespace, regionField, verifyRecipients, dryRun })`
 from server-side migration code. Pass the effective row-level namespace policy.
 The default scans the `__ns` partition. Supply the adapter's discriminator field

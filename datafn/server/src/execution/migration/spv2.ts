@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { Adapter } from "@superfunctions/db";
 import type { DatafnLogger } from "../../logger.js";
 import { DatafnExecutionError } from "../errors.js";
@@ -341,7 +342,7 @@ export async function backfillLegacyPermissionsToSpv2(
         continue;
       }
 
-      const grantIncarnation = crypto.randomUUID();
+      const grantIncarnation = randomUUID();
       await options.db.upsert({
         model: GLOBAL_PERMISSIONS_TABLE,
         where: [{ field: "id", operator: "eq", value: row.id }],

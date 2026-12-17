@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { wrapWithRowLevelNamespace } from "@superfunctions/db";
 import { memoryAdapter } from "@superfunctions/db/adapters";
 import { createDatafnServer } from "../../../server.js";
@@ -10,6 +10,7 @@ import {
   setSpv2MigrationRuntimeConfig,
 } from "../spv2.js";
 import { DatafnExecutionError } from "../../errors.js";
+import { executeShare } from "../../mutation/share.js";
 import {
   classifyLegacyGrantIdentities,
   readLegacyGrantClassification,
@@ -209,6 +210,76 @@ describe("SPV2 migration compatibility (PHASE_10)", () => {
         expect(await harness.db.findOne(target)).toMatchObject({ grantIdentity: persisted.grantIdentity, grantedAt });
       }
     }
+  });
+
+  it("issues, backfills and classifies grant incarnations without the global crypto object", async () => {
+    await callEndpoint(harness.server, "mutation", {
+      resource: "notes", version: 1, operation: "insert", clientId: "c-crypto",
+      mutationId: "m-crypto-seed", id: "n-crypto", record: { title: "No global crypto" },
+    });
+    await harness.db.create({
+      model: getLegacyPermissionsTable("notes"),
+      data: {
+        id: "legacy:n-crypto:carol", __ns: NAMESPACE, resourceId: "n-crypto", userId: "carol",
+        level: "viewer", grantedBy: "alice", grantedAt: 1, revokedAt: null,
+      },
+      namespace: NAMESPACE,
+    });
+    await harness.db.create({
+      model: GLOBAL_PERMISSIONS_TABLE,
+      data: {
+        id: "historical", resourceType: "notes", resourceNs: NAMESPACE, resourceId: "n-crypto",
+        principalId: "user:dana", grantKind: "record", level: "viewer", grantedBy: "user:alice",
+        sourceRef: null, grantedAt: 1, revokedAt: null, grantIdentity: null, grantIncarnation: null,
+      },
+      namespace: NAMESPACE,
+    });
+
+    vi.stubGlobal("crypto", undefined);
+    try {
+      expect(globalThis.crypto).toBeUndefined();
+      // The HTTP layer has its own randomness; call the share executor directly.
+      const shared = await executeShare(harness.db, {
+        resource: "notes", id: "n-crypto", shareWith: { principalId: "user:bob", level: "viewer" },
+      }, schema.resources[0].capabilities, NAMESPACE, "alice");
+      expect(shared).toMatchObject({ ok: true });
+      const backfill = await backfillLegacyPermissionsToSpv2({
+        db: harness.db, namespace: NAMESPACE, resources: ["notes"],
+      });
+      expect(backfill.migrated).toBe(1);
+      const classified = await classifyLegacyGrantIdentities(harness.db, {
+        namespace: NAMESPACE, rowLevelNamespace: false, regionField: false,
+      });
+      expect(classified).toContainEqual(expect.objectContaining({ id: "historical", outcome: "written" }));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    const rows = await harness.db.findMany({ model: GLOBAL_PERMISSIONS_TABLE, where: [], namespace: NAMESPACE });
+    const incarnations = Object.fromEntries(rows.map((row: any) => [row.principalId, row.grantIncarnation]));
+    expect(incarnations).toEqual({
+      "user:bob": expect.any(String),
+      "user:carol": expect.any(String),
+      "user:dana": expect.stringMatching(/^legacy-classification:[0-9a-f-]{36}$/),
+    });
+    expect(incarnations["user:bob"]).not.toBe(incarnations["user:carol"]);
+  });
+
+  it.each([
+    { label: "MySQL raw storage", db: { id: "drizzle", rawSql: { dialect: "mysql" } }, error: "requires SQLite or PostgreSQL" },
+    { label: "a store without raw SQL", db: { id: "drizzle" }, error: "requires access to raw storage" },
+  ])("rejects classification on $label before reading or writing a grant", async ({ db, error }) => {
+    const touched = vi.fn(async () => { throw new Error("the classifier reached the store"); });
+    const store = {
+      ...db,
+      findMany: touched, updateMany: touched,
+      ...(db.rawSql && { rawSql: { ...db.rawSql, query: touched, execute: touched } }),
+    };
+    await expect(classifyLegacyGrantIdentities(store as any, {
+      namespace: NAMESPACE, rowLevelNamespace: false, regionField: false,
+      verifyRecipients: touched,
+    })).rejects.toThrow(error);
+    expect(touched).not.toHaveBeenCalled();
   });
 
   it("TV-COMP-001-P: idempotent backfill canonicalizes active legacy grants and preserves decisions across read modes", async () => {

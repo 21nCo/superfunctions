@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { Adapter, RawSqlValue, RowLevelNamespaceConfig, WhereClause } from "@superfunctions/db";
 import {
   isGrantIdentityPart,
@@ -277,7 +278,9 @@ async function selectSqlGrants(
   const id = stored("id");
   const key = fingerprint(partition ? [id, partition] : [id]);
   const locator = sqlite ? "CAST(g._rowid_ AS text)" : "g.tableoid::text || ':' || g.ctid::text";
-  const locate = sqlite ? "g._rowid_ = CAST(? AS integer)" : `${locator} = ?`;
+  // PostgreSQL cannot use an index for the ctid locator, so the primary key
+  // predicate keeps each guarded write to an index lookup.
+  const locate = sqlite ? "g._rowid_ = CAST(? AS integer)" : `${id} = ? AND ${locator} = ?`;
   const equalText = (field: string) => sqlite
     ? `+${field} COLLATE BINARY = ?` : `CAST(${field} AS text) COLLATE "C" = ?`;
   const scope = [equalText(stored("resource_ns")), ...(partition ? [equalText(partition)] : [])].join(" OR ");
@@ -307,6 +310,7 @@ async function selectSqlGrants(
       storagePartition: column ? row[column] : null,
       async compareAndSet(data: GrantWrite | null, unique: boolean) {
         const params: RawSqlValue[] = data ? [data.grantIncarnation, data.grantIdentity] : [];
+        if (!sqlite) params.push(String(row.id));
         params.push(__locator, __snapshot);
         if (unique) params.push(String(row.id), __key);
         const guard = `WHERE ${locate} AND ${snapshot} = ?
@@ -401,7 +405,7 @@ export async function classifyLegacyGrantIdentities(
       recipient?.namespace === recipientNs && recipient.principalId === snapshot.principalId,
     ) ? recipientNs : null;
     const grantIncarnation = isGrantIdentityPart(snapshot.grantIncarnation)
-      ? snapshot.grantIncarnation : LEGACY_CLASSIFICATION_PREFIX + crypto.randomUUID();
+      ? snapshot.grantIncarnation : LEGACY_CLASSIFICATION_PREFIX + randomUUID();
     const grantIdentity = serializeClassification({ ...snapshot, grantIncarnation }, provenNs);
     const status = provenNs === null ? "quarantined" : "qualified";
     const unchanged = row.grantIdentity === grantIdentity;
