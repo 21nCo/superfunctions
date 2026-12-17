@@ -4566,6 +4566,8 @@ describe("form-body-media-type-parameter-match: a text-pass edit over a form bod
     ["an unquoted parameter value that is not a token", "application/x-www-form-urlencoded; p=a(b)"],
     ["a raw CR after a quoted parameter", `application/x-www-form-urlencoded; p="a"\r`],
     ["a raw LF not after a field's comma", "application/x-www-form-urlencoded; p=a\nb"],
+    ["an unquoted slash value that is not a media type", "application/x-www-form-urlencoded; p=///"],
+    ["an unquoted value with a second slash", "application/x-www-form-urlencoded; p=a/b/c"],
   ])("%s leaves a form Content-Type ambiguous: withheld, collection incomplete", (_case, type) => {
     const body = `note=<password>${value}</password>`;
     expect(isFormBody(body, type)).toBeUndefined();
@@ -4574,6 +4576,16 @@ describe("form-body-media-type-parameter-match: a text-pass edit over a form bod
       const registry = createCredentialRegistry();
       expect(() => registry[collect]({ url: "https://h.example.test/", status: 200, headers: { "content-type": type }, body } as never)).toThrow(/could not be read completely/);
     }
+  });
+
+  it("a safe field the URL serializer percent-encodes (a query apostrophe) keeps its written spelling", () => {
+    const body = `next=https://example.test/cb?x=1&access_token=${value}&ok=don't`;
+    expect(redactBody(body, { contentType })).toBe(`next=https://example.test/cb?x=1&access_token=${REDACTED}&ok=don't`);
+    collected(body, true);
+  });
+
+  it("an unquoted media type as a parameter value is still a token pair: text/plain with a form profile stays text", () => {
+    expect(isFormBody("a=1", "text/plain; profile=application/x-www-form-urlencoded")).toBe(false);
   });
 
   it("the field separator headerValue writes (a comma, then a line break) still lists two form fields", () => {
