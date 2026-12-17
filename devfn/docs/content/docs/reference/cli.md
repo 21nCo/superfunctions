@@ -28,7 +28,7 @@ npx devfn forward-443 undo
 
 `init` writes the `app` process with an HTTP readiness check (`/`, 60 s) and a `DEVFN_URL_APP` URL for `devfn url app`. It runs Vite scripts (`vite [dev|serve] [flags]`) on the leased port and loopback, and adds `--hostname 127.0.0.1` to `next dev|start`; scripts with a port flag, shell syntax, a `pre`/`post` hook, a Vite flag with a space-separated value or a Next host flag, and every other script, stay on `PORT` with a `// REVIEW:` line to check.
 
-`forward-443` (macOS only) redirects loopback port 443 to DevFn's HTTPS port so previews use plain `https://<name>.localhost`: `install` and `undo` each make one `sudo` call, `check` needs no privileges, `--dry-run` prints the privileged script, and `--https-port`, `--ipv6`/`--no-ipv6` and `--check-host` adjust them. It uses its own pf anchor and a boot-time LaunchDaemon, never edits `/etc/pf.conf` and flushes only its anchor; see [ports and localhost routes](/docs/ports-and-proxy).
+`forward-443` (macOS only) redirects loopback port 443 to a dedicated loopback forward target port (8445) so previews use plain `https://<name>.localhost`: `install` and `undo` each make one `sudo` call, `check` needs no privileges, `--dry-run` prints the privileged script, and `--ipv6`/`--no-ipv6` and `--check-host` adjust them. It uses its own pf anchor and a boot-time LaunchDaemon, never edits `/etc/pf.conf` and flushes only its anchor; see [ports and localhost routes](/docs/ports-and-proxy).
 
 Registering a domain requires it to resolve already, and only to loopback addresses (`127.0.0.1`, or `::1` where available). A reserved name such as `dev.example.test` does not resolve until you configure local DNS for it yourself; DevFn never edits resolver, hosts or trust-store configuration.
 
