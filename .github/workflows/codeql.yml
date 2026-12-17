@@ -85,48 +85,54 @@ jobs:
             [ -n "$f" ] || continue
             # File names are not logged: a crafted name could carry text the
             # runner reads as a workflow command. In case patterns `*` also
-            # matches `/`, so these match at any depth. Each list is what that
-            # language's CodeQL extractor reads (a superset where unsure).
-            # Edits to this workflow alone start only the analyses that read
-            # workflow files (actions, and JavaScript, which reads YAML): the
-            # push to dev after merge always analyzes every language.
+            # matches `/`, so these match at any depth.
+            # Folders whose files feed a build whatever their type. The two
+            # example app folders are Xcode synchronized folders: any file
+            # added there (an asset catalog, a plist) joins the build.
+            # searchfn/swift-package is a symlink a Swift manifest resolves.
             case "$f" in
-              .github/workflows/* | .github/actions/* | action.yml | */action.yml | \
-              action.yaml | */action.yaml)
-                actions=true ;;
-            esac
-            # A file name without an extension (a leading dot doesn't count)
-            # also counts for JavaScript: the extractor reads extensionless
-            # scripts with a Node shebang.
-            case "${f##*/}" in
-              *.js | *.mjs | *.cjs | *.jsx | *.jsm | *.es | *.es6 | *.ts | *.mts | \
-              *.cts | *.tsx | *.vue | *.svelte | *.astro | *.html | *.htm | \
-              *.xhtml | *.xht | *.json | *.yml | *.yaml | *.raml | *.hbs | *.ejs | \
-              *.njk)
-                js=true ;;
-              ?*.*) ;;
-              *)
-                js=true ;;
+              */swift/* | */swift-package | *.xcodeproj/* | *.xcworkspace/* | \
+              *.xcassets/* | uifn/examples/swiftui-workbench/* | \
+              datafn/examples/apple-webview-host/*)
+                swift=true ;;
             esac
             case "$f" in
-              *.py | *.pyi | *.pyw | *.thrift)
-                python=true ;;
-            esac
-            case "$f" in
-              *.rs | *Cargo.toml | *Cargo.lock | *rust-toolchain | *rust-toolchain.toml | \
               .cargo/* | */.cargo/*)
                 rust=true ;;
             esac
-            # The two example app folders are Xcode synchronized folders: any
-            # file added there (an asset catalog, a plist) joins the build.
-            # searchfn/swift-package is a symlink a Swift manifest resolves.
+            # By file type. Only types this list knows narrow the analysis: a
+            # file of any other type (including a file name without an
+            # extension, such as a shebang script) analyzes every language.
+            # Edits to this workflow alone start the analyses that read
+            # workflow YAML: the push to dev after merge always analyzes every
+            # language.
             case "$f" in
-              *.swift | *Package.resolved | */swift/* | */swift-package | \
-              *.xcodeproj/* | *.xcworkspace/* | *.xcassets/* | *.xcconfig | \
-              *.xcprivacy | *.entitlements | *.modulemap | *.plist | *.storekit | \
-              uifn/examples/swiftui-workbench/* | datafn/examples/apple-webview-host/* | \
-              .swift-version)
+              # Read by no extractor.
+              *.md | *.mdx | *.txt | *.png | *.jpg | *.jpeg | *.gif | *.webp | \
+              *.ico | *.css | *.scss | *.woff | *.woff2 | *.ttf)
+                ;;
+              # GitHub Actions workflows and actions (YAML is also read by the
+              # JavaScript and Python extractors).
+              .github/workflows/* | .github/actions/* | action.yml | */action.yml | \
+              action.yaml | */action.yaml)
+                actions=true js=true python=true ;;
+              *.yml | *.yaml)
+                js=true python=true ;;
+              *.swift | *Package.resolved | *.xcconfig | *.xcprivacy | *.entitlements | \
+              *.modulemap | *.plist | *.storekit | .swift-version | */.swift-version)
                 swift=true ;;
+              *.rs | *Cargo.toml | *Cargo.lock | *rust-toolchain | *rust-toolchain.toml)
+                rust=true ;;
+              *.py | *.pyi | *.pyw | *.thrift)
+                python=true ;;
+              *.js | *.mjs | *.cjs | *.jsx | *.jsm | *.es | *.es6 | *.ts | *.mts | \
+              *.cts | *.tsx | *.vue | *.svelte | *.astro | *.html | *.htm | \
+              *.xhtml | *.xhtm | *.xht | *.xsjs | *.xsjslib | *.json | *.raml | \
+              *.hbs | *.ejs | *.njk)
+                js=true ;;
+              *)
+                actions=true js=true python=true rust=true swift=true
+                break ;;
             esac
           done < "$RUNNER_TEMP/pr-files"
           langs=''
