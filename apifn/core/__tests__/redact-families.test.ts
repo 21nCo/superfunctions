@@ -4556,6 +4556,40 @@ describe("form-body-media-type-parameter-match: a text-pass edit over a form bod
     }
   });
 
+  it("a URL field whose serialization only drops a default port is kept: the same href is not a mask", () => {
+    const body = `next=https://example.test:443/cb?x=1&access_token=${value}&ok=2`;
+    expect(redactBody(body, { contentType })).toBe(`next=https://example.test:443/cb?x=1&access_token=${REDACTED}&ok=2`);
+    collected(body, true);
+  });
+
+  it.each([
+    ["an unquoted parameter value that is not a token", "application/x-www-form-urlencoded; p=a(b)"],
+    ["a raw CR after a quoted parameter", `application/x-www-form-urlencoded; p="a"\r`],
+    ["a raw LF not after a field's comma", "application/x-www-form-urlencoded; p=a\nb"],
+  ])("%s leaves a form Content-Type ambiguous: withheld, collection incomplete", (_case, type) => {
+    const body = `note=<password>${value}</password>`;
+    expect(isFormBody(body, type)).toBeUndefined();
+    expect(redactBody(body, { contentType: type })).toBe(REDACTED);
+    for (const collect of collects) {
+      const registry = createCredentialRegistry();
+      expect(() => registry[collect]({ url: "https://h.example.test/", status: 200, headers: { "content-type": type }, body } as never)).toThrow(/could not be read completely/);
+    }
+  });
+
+  it("the field separator headerValue writes (a comma, then a line break) still lists two form fields", () => {
+    expect(isFormBody("a=1", "application/x-www-form-urlencoded,\napplication/x-www-form-urlencoded; charset=utf-8")).toBe(true);
+  });
+
+  it.each([true, false])("a value the supplied registry knows, produced by cutting userinfo, is masked in the emitted form body (both readings: %s)", (both) => {
+    const registry = createCredentialRegistry();
+    registry.add("https://example.test/path");
+    const body = `a=1&next=${encodeURIComponent(["https://user:", value, "@example.test/path"].join(""))}&ok=2`;
+    const out = redactBody(body, { contentType: both ? contentType : "application/x-www-form-urlencoded", registry })!;
+    expect(out).not.toContain(value);
+    expect(out).not.toContain(encodeURIComponent("https://example.test/path"));
+    expect(out).toMatch(/^a=1&next=.*&ok=2$/);
+  });
+
   it("a tab inside a quoted parameter is quoted-string text: the form pass runs", () => {
     expect(isFormBody("a=1", `application/x-www-form-urlencoded; p="a\tb"`)).toBe(true);
   });
