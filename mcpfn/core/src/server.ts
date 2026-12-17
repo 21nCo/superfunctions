@@ -38,9 +38,11 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 
 import {
-  buildMcpFnEffectiveCatalog,
-  enrichMcpFnClientProfileCall,
+  buildMcpFnEffectiveCatalogWithPolicy,
+  compileMcpFnServerOwnedArgumentPolicy,
+  enrichMcpFnClientProfileCallWithPolicy,
   resolveMcpFnClientProfile,
+  snapshotMcpFnClientProfiles,
   validateMcpFnClientProfiles,
   type McpFnClientProfileEvidence,
   type McpFnClientProfileLifecycleStage,
@@ -53,6 +55,7 @@ import { errorResult, isMcpFnClientSafeError, jsonSafe, McpFnError, McpFnClientP
 import { assertMcpAppContracts } from "./apps.js";
 import { createManifest, type CreateManifestOptions } from "./manifest.js";
 import type { McpFnRegistry } from "./registry.js";
+import { readMcpFnServerOptions } from "./server-options.js";
 import type {
   McpFnClientRequestOptions,
   McpFnElicitationParams,
@@ -514,6 +517,16 @@ async function releaseAfterResponse(
   });
 }
 
+type ServerOwnedArgumentPolicy = ReturnType<typeof compileMcpFnServerOwnedArgumentPolicy>;
+
+// Only the private snapshots used to construct HTTP request/session servers
+// are registered here. Host options always go through registration.
+interface ClientProfilesRegistration {
+  policy: ServerOwnedArgumentPolicy;
+  assertUnchanged(): void;
+}
+const registeredPolicies = new WeakMap<object, ClientProfilesRegistration>();
+
 export class McpFnServer<TContext = undefined> {
   readonly registry: McpFnRegistry<TContext>;
   readonly info: McpFnServerInfo;
@@ -527,7 +540,9 @@ export class McpFnServer<TContext = undefined> {
   private readonly manifestOptions: CreateManifestOptions;
   private readonly pageSize: number;
   private readonly maxResourceSubscriptions: number;
-  private readonly serverOptions: McpFnServerOptions<TContext>;
+  readonly #serverOptions: McpFnServerOptions<TContext>;
+  readonly #serverOwnedArguments?: ServerOwnedArgumentPolicy;
+  readonly #assertClientProfilesUnchanged?: () => void;
   private readonly requestServers = new Set<McpFnServer<TContext>>();
   private readonly httpTransportClosers = new Map<McpFnServer<TContext>, () => Promise<void>>();
   // Resource URIs this server's client subscribed to through a successful
@@ -545,15 +560,39 @@ export class McpFnServer<TContext = undefined> {
   // cannot create a session after it.
   private closeGeneration = 0;
 
-  constructor(options: McpFnServerOptions<TContext>) {
-    this.serverOptions = { ...options };
+  constructor(input: McpFnServerOptions<TContext>) {
+    const options: McpFnServerOptions<TContext> = {
+      info: input.info,
+      registry: input.registry,
+      ...readMcpFnServerOptions(input),
+    };
     this.info = options.info;
     this.registry = options.registry;
     assertMcpAppContracts(this.registry);
     this.contextFactory = options.context ?? (() => undefined as TContext);
     this.toolVisibility = options.toolVisibility;
+    let registration = registeredPolicies.get(input);
+    if (options.clientProfiles && registration === undefined) {
+      validateMcpFnClientProfiles(options.clientProfiles);
+      // Ownership is compiled once, so the profiles it was compiled from are
+      // fixed here too. A later host change is refused, never half-applied.
+      const snapshot = snapshotMcpFnClientProfiles(options.clientProfiles);
+      options.clientProfiles = snapshot.options;
+      registration = {
+        policy: compileMcpFnServerOwnedArgumentPolicy({
+          canonicalTools: this.registry.listTools(),
+          profiles: snapshot.options.profiles,
+          exposures: [], // Request-dependent projections are checked at runtime.
+          schemaResources: this.registry.schemaDefinitions(),
+        }),
+        assertUnchanged: snapshot.assertUnchanged,
+      };
+    }
+    this.#serverOptions = options;
     this.clientProfiles = options.clientProfiles;
-    if (this.clientProfiles) validateMcpFnClientProfiles(this.clientProfiles);
+    this.#serverOwnedArguments = registration?.policy;
+    this.#assertClientProfilesUnchanged = registration?.assertUnchanged;
+    if (registration !== undefined) registeredPolicies.set(options, registration);
     this.pageSize = options.pageSize ?? 100;
     if (!Number.isInteger(this.pageSize) || this.pageSize < 1) {
       throw new Error("McpFn pageSize must be a positive integer");
@@ -627,6 +666,7 @@ export class McpFnServer<TContext = undefined> {
             resolved,
             tools,
           );
+          this.assertClientProfilesUnchanged();
           const result = page(effective, request.params?.cursor, this.pageSize);
           return {
             tools: result.values,
@@ -673,6 +713,9 @@ export class McpFnServer<TContext = undefined> {
               resolved,
               canonicalTools,
             );
+            // Visibility and projection hooks may await; check before routing
+            // reveals anything from this catalog.
+            this.assertClientProfilesUnchanged();
             const listedTool = effectiveTools.find(
               (tool) => tool.name === request.params.name,
             );
@@ -702,18 +745,23 @@ export class McpFnServer<TContext = undefined> {
               profile: this.profileReference(resolved),
               tool: request.params.name,
             });
-            const enrichedArguments = await enrichMcpFnClientProfileCall({
+            const enrichedArguments = await enrichMcpFnClientProfileCallWithPolicy({
               resolved,
               tool: listedTool,
               arguments: request.params.arguments,
               clientProfiles: this.clientProfiles,
-            });
+            }, this.#serverOwnedArguments);
+            // Catalog and enrichment hooks may await; check again before dispatch.
+            this.assertClientProfilesUnchanged();
             await this.emitProfileEvidence({
               stage: currentStage,
               outcome: "succeeded",
               profile: this.profileReference(resolved),
               tool: request.params.name,
             });
+            // The evidence callback may await too; nothing awaits after this
+            // check before the call is dispatched.
+            this.assertClientProfilesUnchanged();
 
             const observer = {
               onTaskStorageFailure: async (error: unknown) => {
@@ -806,8 +854,7 @@ export class McpFnServer<TContext = undefined> {
               outcome: "failed",
               profile,
               tool: request.params.name,
-              code:
-                error instanceof McpFnError ? error.code : "MCPFN_TOOL_ERROR",
+              code: profileErrorCode(error) ?? "MCPFN_TOOL_ERROR",
               ...(issues ? { issues } : {}),
             });
             if (error instanceof McpError && (error === routingError ||
@@ -1084,13 +1131,13 @@ export class McpFnServer<TContext = undefined> {
   ): Promise<string | undefined> {
     let safe = false;
     try {
-      safe = this.serverOptions.exposeErrors === true || isMcpFnClientSafeError(error, options);
+      safe = this.#serverOptions.exposeErrors === true || isMcpFnClientSafeError(error, options);
     } catch {
       // An error the classifier cannot inspect is withheld.
     }
     if (safe) return undefined;
     const errorId = randomUUID();
-    const sink = this.serverOptions.onError;
+    const sink = this.#serverOptions.onError;
     // Observational: not awaited, so a slow sink cannot hold up the response,
     // and its failure cannot change it.
     if (sink) {
@@ -1135,6 +1182,23 @@ export class McpFnServer<TContext = undefined> {
       : undefined;
   }
 
+  /**
+   * Fail closed when the host changed its client profiles after creation.
+   * Answers with a JSON-RPC error that keeps the McpFn code in its data, on
+   * normal, task-augmented and discovery requests alike.
+   */
+  private assertClientProfilesUnchanged(): void {
+    try {
+      this.#assertClientProfilesUnchanged?.();
+    } catch (error) {
+      throw new McpError(
+        ErrorCode.InternalError,
+        error instanceof Error ? error.message : "Client profiles changed",
+        { code: CLIENT_PROFILES_CHANGED },
+      );
+    }
+  }
+
   private async resolveProfile(
     context: TContext,
     extra: McpFnRequestExtra,
@@ -1149,11 +1213,14 @@ export class McpFnServer<TContext = undefined> {
       outcome: "started",
     });
     try {
+      this.assertClientProfilesUnchanged();
       const resolved = await resolveMcpFnClientProfile(this.clientProfiles, {
         context,
         extra,
         reportedClient,
       });
+      // Identity and matcher hooks may await; check again before using them.
+      this.assertClientProfilesUnchanged();
       await this.emitProfileEvidence({
         stage: "profile-resolution",
         outcome: "succeeded",
@@ -1164,10 +1231,7 @@ export class McpFnServer<TContext = undefined> {
       await this.emitProfileEvidence({
         stage: "profile-resolution",
         outcome: "failed",
-        code:
-          error instanceof McpFnError
-            ? error.code
-            : "MCPFN_PROFILE_RESOLUTION_FAILED",
+        code: profileErrorCode(error) ?? "MCPFN_PROFILE_RESOLUTION_FAILED",
       });
       throw error;
     }
@@ -1184,13 +1248,13 @@ export class McpFnServer<TContext = undefined> {
       profile: this.profileReference(resolved),
     });
     try {
-      const result = await buildMcpFnEffectiveCatalog({
+      const result = await buildMcpFnEffectiveCatalogWithPolicy({
         canonicalTools: tools,
         knownTools,
         schemaResources: this.registry.schemaDefinitions(),
         resolved,
         clientProfiles: this.clientProfiles,
-      });
+      }, this.#serverOwnedArguments);
       await this.emitProfileEvidence({
         stage: "catalog-projection",
         outcome: "succeeded",
@@ -1300,7 +1364,7 @@ export class McpFnServer<TContext = undefined> {
         : {}),
     };
     if (!transportOptions.sessionIdGenerator) {
-      if (this.serverOptions.taskStore) {
+      if (this.#serverOptions.taskStore) {
         throw new McpFnError("MCPFN_INVALID_OPTIONS", "HTTP task storage requires sessionIdGenerator");
       }
       if (this.clientProfiles?.profiles.some((profile) => profile.requiresReportedClient !== false)) {
@@ -1309,7 +1373,7 @@ export class McpFnServer<TContext = undefined> {
       return async (request: Request, handleOptions?: HandleRequestOptions) => {
         const refused = rejectOrigin(request);
         if (refused) return refused;
-        const requestServer = new McpFnServer(this.serverOptions);
+        const requestServer = new McpFnServer(this.#serverOptions);
         const transport = new WebStandardStreamableHTTPServerTransport(
           statelessTransportOptions,
         );
@@ -1421,7 +1485,7 @@ export class McpFnServer<TContext = undefined> {
       }
 
       // Reserve before any initialization work can yield.
-      const requestServer = new McpFnServer(this.serverOptions);
+      const requestServer = new McpFnServer(this.#serverOptions);
       const stopResponses = new Set<() => void>();
       const stopBody = new AbortController();
       let claimedId: string | undefined;
@@ -1794,7 +1858,15 @@ export function createMcpFnServer<TContext = undefined>(
   return new McpFnServer(options);
 }
 
-const PROFILE_EVIDENCE_CODES = new Set(["MCPFN_PROFILE_RESOLUTION_FAILED", "MCPFN_CATALOG_PROJECTION_FAILED", "MCPFN_AMBIGUOUS_CLIENT_PROFILE", "MCPFN_DUPLICATE_CLIENT_PROFILE", "MCPFN_FORGED_SERVER_ARGUMENT", "MCPFN_INVALID_ARGUMENTS", "MCPFN_INVALID_CLIENT_PROFILE", "MCPFN_INVALID_OUTPUT", "MCPFN_INVALID_PROFILE_ARGUMENTS", "MCPFN_INVALID_PROJECTED_CATALOG", "MCPFN_INVALID_VERIFIED_IDENTITY", "MCPFN_MISSING_TRUSTED_CONTEXT", "MCPFN_PROFILE_ARGUMENT_MUTATION", "MCPFN_PROFILE_ASYMMETRIC", "MCPFN_PROFILE_ENRICHER_REQUIRED", "MCPFN_PROJECTED_TOOL_DUPLICATE", "MCPFN_PROJECTED_TOOL_UNKNOWN", "MCPFN_SERVER_ARGUMENT_NOT_REQUIRED", "MCPFN_SERVER_ARGUMENT_TOOL_UNKNOWN", "MCPFN_TOOL_ERROR"]);
+const CLIENT_PROFILES_CHANGED = "MCPFN_CLIENT_PROFILES_CHANGED";
+function profileErrorCode(error: unknown): string | undefined {
+  if (error instanceof McpFnError) return error.code;
+  if (error instanceof McpError && (error.data as { code?: unknown } | undefined)?.code === CLIENT_PROFILES_CHANGED) {
+    return CLIENT_PROFILES_CHANGED;
+  }
+  return undefined;
+}
+const PROFILE_EVIDENCE_CODES = new Set(["MCPFN_PROFILE_RESOLUTION_FAILED", "MCPFN_CATALOG_PROJECTION_FAILED", "MCPFN_AMBIGUOUS_CLIENT_PROFILE", "MCPFN_CLIENT_PROFILES_CHANGED", "MCPFN_DUPLICATE_CLIENT_PROFILE", "MCPFN_FORGED_SERVER_ARGUMENT", "MCPFN_INVALID_ARGUMENTS", "MCPFN_INVALID_CLIENT_PROFILE", "MCPFN_INVALID_OUTPUT", "MCPFN_INVALID_PROFILE_ARGUMENTS", "MCPFN_INVALID_PROJECTED_CATALOG", "MCPFN_INVALID_VERIFIED_IDENTITY", "MCPFN_MISSING_TRUSTED_CONTEXT", "MCPFN_PROFILE_ARGUMENT_MUTATION", "MCPFN_PROFILE_ASYMMETRIC", "MCPFN_PROFILE_ENRICHER_REQUIRED", "MCPFN_PROJECTED_TOOL_DUPLICATE", "MCPFN_PROJECTED_TOOL_UNKNOWN", "MCPFN_SERVER_ARGUMENT_NOT_REQUIRED", "MCPFN_SERVER_ARGUMENT_TOOL_UNKNOWN", "MCPFN_TOOL_ERROR"]);
 function profileEvidenceCode(code: string): string {
   return PROFILE_EVIDENCE_CODES.has(code) ? code : "MCPFN_TOOL_ERROR";
 }
