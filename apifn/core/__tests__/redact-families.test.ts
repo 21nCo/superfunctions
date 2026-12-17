@@ -4022,6 +4022,7 @@ describe("PR #553 review round 4: stable-read provenance (no accessor, width rec
       };
       expect(readHeaderMap(make())).toEqual({ headers: [["x-a", "1"], ["authorization", `Bearer ${hidden}`]], complete: false });
       expect(JSON.stringify(redactHeaders(make() as never))).not.toContain(hidden);
+      expect(JSON.stringify(redactHeaders(make() as never))).not.toContain(replacement);
       for (const collect of collects) {
         const registry = createCredentialRegistry();
         expect(() => registry[collect]({ url: "https://h.example.test/", status: 200, headers: make(), body: `echo ${replacement}` } as never)).toThrow(/could not be read completely/);
@@ -4530,6 +4531,33 @@ describe("form-body-media-type-parameter-match: a text-pass edit over a form bod
     expect(out).toMatch(/^a=1&next=(?:\[REDACTED\])+&ok=2&tail=3$/);
     expect(out).not.toContain(value);
     collected(body, true);
+  });
+
+  it("a URL field whose serialization only changes its host's letter case is kept: case alone is not a mask", () => {
+    const body = `next=https://EXAMPLE.test/cb?x=1&access_token=${value}&ok=2`;
+    expect(redactBody(body, { contentType })).toBe(`next=https://EXAMPLE.test/cb?x=1&access_token=${REDACTED}&ok=2`);
+    collected(body, true);
+  });
+
+  it("a value captured inside a masked element is masked where a later field echoes it, and captured by both collectors", () => {
+    const body = `note=<password>prefix ${value} suffix</password>&echo=${value}`;
+    expect(redactBody(body, { contentType })).toBe(`note=<password>${REDACTED}</password>&echo=${REDACTED}`);
+    collected(body, true);
+  });
+
+  it.each(["\r", "\u0000", "\u007f"])("a control character %j inside a quoted parameter leaves the Content-Type ambiguous: withheld, collection incomplete", (control) => {
+    const type = `application/x-www-form-urlencoded; p="a${control},b"`;
+    const body = `note=<password>${value}</password>`;
+    expect(isFormBody(body, type)).toBeUndefined();
+    expect(redactBody(body, { contentType: type })).toBe(REDACTED);
+    for (const collect of collects) {
+      const registry = createCredentialRegistry();
+      expect(() => registry[collect]({ url: "https://h.example.test/", status: 200, headers: { "content-type": type }, body } as never)).toThrow(/could not be read completely/);
+    }
+  });
+
+  it("a tab inside a quoted parameter is quoted-string text: the form pass runs", () => {
+    expect(isFormBody("a=1", `application/x-www-form-urlencoded; p="a\tb"`)).toBe(true);
   });
 
   it("an element whose start tag is a form value's whole text is masked to its close tag: the text pass reads the input, so no form edit hides the tag", () => {
