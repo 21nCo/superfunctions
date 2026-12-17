@@ -106,6 +106,34 @@ describe("credential query parameters", () => {
   });
 });
 
+describe("whole-string URLs", () => {
+  it("masks a URL string the same way as the URL object", () => {
+    for (const [input, expected] of [
+      [`https://a.test/it's?authCode=${CODE}&view=ok`, "https://a.test/it's?authCode=%5BREDACTED%5D&view=ok"],
+      [`https://a.test/cb?authorization=${LINK}&view=ok`, "https://a.test/cb?authorization=%5BREDACTED%5D&view=ok"],
+      [`https://a.test/cb?proxy_authorization=${LINK}&statusCode=500`, "https://a.test/cb?proxy_authorization=%5BREDACTED%5D&statusCode=500"],
+    ]) {
+      expect(redactOAuthValue(input)).toBe(expected);
+      expect(redactOAuthValue(new URL(input))).toBe(expected);
+    }
+  });
+});
+
+describe("caller-owned markers on added keys", () => {
+  it("masks added keys with an empty marker", () => {
+    expect(redactOAuthValue(`oauthCode=x${CODE}`, { redactionMarker: "" })).toBe("oauthCode=");
+    expect(redactOAuthValue(`auth_code: x${CODE} ok=1`, { redactionMarker: "" })).toBe("auth_code:  ok=1");
+    expect(redactOAuthValue(`see https://app.test/cb?oauthCode=${CODE}&view=ok`, { redactionMarker: "" })).toBe(
+      "see https://app.test/cb?oauthCode=&view=ok",
+    );
+  });
+
+  it("masks a value that only starts with the marker", () => {
+    expect(redactOAuthValue(`oauthCode=x${CODE}`, { redactionMarker: "x" })).toBe("oauthCode=x");
+    expect(redactOAuthValue(`oauthCode=[REDACTED]-${CODE}`)).toBe("oauthCode=[REDACTED]");
+  });
+});
+
 describe("escaped authorization keys", () => {
   it("masks the payload of an escaped authorization key to the line end", () => {
     for (const key of ["%61uthorization", "%41uthorization", "proxy%2Dauthorization", "proxy%2dauthorization", "PROXY%5FAUTHORIZATION", "%50roxy-%41uthorization"]) {
@@ -118,6 +146,13 @@ describe("escaped authorization keys", () => {
     );
     expect(redactOAuthValue(`"%61uthorization": "Bearer ${LINK}"`)).toBe('"%61uthorization": [REDACTED]');
     expect(redactOAuthValue(`x%2eauthorization: Bearer ${LINK}`)).toBe("x%2eauthorization: [REDACTED]");
+  });
+
+  it("masks an escaped authorization key inside an added key's value to the line end", () => {
+    expect(redactOAuthValue(`oauthCode=%61uthorization: Digest response="${LINK}"\nnext=ok`)).toBe(
+      "oauthCode=[REDACTED]\nnext=ok",
+    );
+    expect(redactOAuthValue(`see https://h.test/?oauthCode=%61uthorization:x response=${LINK}`)).not.toContain(LINK);
   });
 
   it("masks raw authorization keys after a percent sign as before", () => {

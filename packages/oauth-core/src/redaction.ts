@@ -295,6 +295,10 @@ function redactString(
   maxLength: number,
   redactionMarker: string,
 ): string {
+  const redactedUrl = maybeRedactUrl(value, maxLength, redactionMarker);
+  if (redactedUrl !== undefined) {
+    return truncate(maskAddedUrlKeys(redactedUrl, redactionMarker), maxLength);
+  }
   return truncate(
     maskAddedCredentials(redactBaseString(value, maxLength, redactionMarker), redactionMarker),
     maxLength,
@@ -329,27 +333,40 @@ function redactBaseString(
 }
 
 /**
- * The added passes, over the base output: the added credential keys in URL
- * queries and key=value text, then escaped authorization keys. Each only
- * replaces text with the marker, so nothing the base masked becomes visible.
+ * The added passes, over the base output of a string that is not itself a
+ * URL: escaped authorization keys first (so no later pass removes their key
+ * before it is read), then the added credential keys in embedded URL queries
+ * and in key=value text. Each only replaces text with the marker, so nothing
+ * the base masked becomes visible.
  */
 function maskAddedCredentials(value: string, redactionMarker: string): string {
   const encodedMarker = encodeQueryValue(redactionMarker);
   return value
+    .replace(
+      ESCAPED_AUTHORIZATION_LINE,
+      (_match, lead: string, prefix: string) => `${lead}${prefix}${redactionMarker}`,
+    )
     .replace(EMBEDDED_URL, (candidate) => maskAddedUrlKeys(candidate, redactionMarker))
     .replace(
       KEY_VALUE_ASSIGNMENT,
       (match, prefix: string, key: string) => {
         if (!isAddedKey(key)) return match;
-        const rest = match.slice(prefix.length);
-        if (rest.startsWith(redactionMarker) || rest.startsWith(encodedMarker)) return match;
+        if (redactionMarker && isMaskedValue(match.slice(prefix.length), redactionMarker, encodedMarker)) {
+          return match;
+        }
         return maskAssignment(match, prefix, redactionMarker);
       },
-    )
-    .replace(
-      ESCAPED_AUTHORIZATION_LINE,
-      (_match, lead: string, prefix: string) => `${lead}${prefix}${redactionMarker}`,
     );
+}
+
+/**
+ * Whether a key=value value is already just the marker, as the URL pass
+ * leaves it (`%5BREDACTED%5D`, maybe followed by the next `&` parameters).
+ */
+function isMaskedValue(value: string, redactionMarker: string, encodedMarker: string): boolean {
+  return value === redactionMarker ||
+    value === encodedMarker ||
+    value.startsWith(`${encodedMarker}&`);
 }
 
 /**
