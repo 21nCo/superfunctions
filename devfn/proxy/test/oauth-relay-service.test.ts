@@ -7,7 +7,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
 
-import { allocateEphemeralPort, FilePortRegistry, withFileLock } from "@devfn/ports";
+import { allocateEphemeralPort, FilePortRegistry, forwardTargetPortFor, withFileLock } from "@devfn/ports";
 import { processBirthSignature, processExists, processGroupStatus, processIdentityStatus, type ProcessGroupStatus, type ProcessIdentityStatus } from "@devfn/processes";
 import { CaddyProxyController, proxyListenerPorts, registerDomain, type ProxyRoute } from "../src/index.js";
 import {
@@ -75,7 +75,7 @@ it.skipIf(process.platform === "win32")("starts one relay, survives its crash wi
   expect(proxy.routes.find((route) => route.instanceId === OAUTH_RELAY_OWNER_ID)?.serviceProcess).toEqual({ pid: first.pid, birthSignature: first.birthSignature });
   const registry = new FilePortRegistry(path.join(stateDir, "registry.json"));
   const claims = async () => (await registry.read()).invocations.filter((item) => item.instanceId === OAUTH_RELAY_OWNER_ID).map((item) => [item.state, item.proxyListenerPorts]);
-  const listeners = [proxyListenerPorts().httpPort, httpsPort];
+  const listeners = [proxyListenerPorts().httpPort, httpsPort, ...(forwardTargetPortFor() === undefined ? [] : [forwardTargetPortFor()])];
   expect(await claims()).toEqual([["ready", listeners]]);
   expect(await registry.instanceMayRun(OAUTH_RELAY_OWNER_ID)).toBe(true);
   // A live relay keeps its route through orphan recovery and status.

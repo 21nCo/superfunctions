@@ -200,6 +200,40 @@ server-owned fields must be canonical required properties, must be absent from
 the projected schema, and must be supplied by the enricher. A profile cannot
 invent or duplicate tools or mutate model-owned arguments.
 
+Ownership is tool-wide. When any profile declares a canonical argument
+server-owned, every configured profile must declare that argument for the
+same tool and provide an enricher. Server creation rejects conflicting
+registrations before running profile hooks. Request-dependent projections
+are checked when the server builds the catalog for discovery or invocation.
+
+If you call `buildMcpFnEffectiveCatalog` and `enrichMcpFnClientProfileCall`
+directly, resolve the profile with `resolveMcpFnClientProfile` or pass the same
+profile options to both helpers. If you supply only a resolved profile,
+both helpers validate it as the sole configured profile. Discovery checks
+the complete tool inventory (pass `knownTools` if the catalog is already
+filtered). Invocation checks ownership against the requested tool's
+canonical schema and validates bindings for every configured owned tool.
+When the called tool comes from the effective catalog, pass it as `tool` and
+the registered tool as `canonicalTool`: the projection hides the owned
+fields, so ownership is read from the canonical schema, and the projected
+tool must hide every owned field.
+Pass `schemaResources` in registration order when ownership checks depend on
+schemas outside the supplied tools. Invocation defaults to the requested
+tool's input and output schemas. Validate the enriched arguments against
+the canonical schema before dispatch.
+
+Register every tool named in `serverOwnedArguments` before creating the
+server. The server compiles its ownership policy once at creation and keeps
+the profile list and `unmatchedServerOwnedArguments` it was created with.
+If the host later replaces, adds or removes profiles, changes a profile's
+`serverOwnedArguments`, or changes `unmatchedServerOwnedArguments`, every
+later request fails with `MCPFN_CLIENT_PROFILES_CHANGED`; create a new
+server to apply the change.
+To migrate conflicting profiles, align their ownership declarations, hide
+each owned field in every projection that returns the tool, and have each
+enricher supply those fields from trusted context. If profiles need different
+ownership for the same operation, register separate canonical tools.
+
 A client that matches no profile (no verified identity, or one no profile
 accepts) sees the canonical catalog without the tools that any profile gives
 server-owned arguments: it could never call them, since it may not supply
