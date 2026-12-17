@@ -19,6 +19,23 @@ function sessionFileId(uploadSessionId: string): string {
   return `file_${uploadSessionId}`;
 }
 
+/** The `name` of a thrown error or `DOMException`, or undefined. */
+function errorName(error: unknown): string | undefined {
+  return typeof error === 'object' && error !== null && typeof (error as { name?: unknown }).name === 'string'
+    ? (error as { name: string }).name
+    : undefined;
+}
+
+/**
+ * The handle lookup proved the record (or one of its files) does not exist:
+ * nothing of that kind is at the path (`NotFoundError`), or an entry of the
+ * other kind is (`TypeMismatchError`). Retrying either read cannot find it.
+ */
+function isConfirmedAbsence(error: unknown): boolean {
+  const name = errorName(error);
+  return name === 'NotFoundError' || name === 'TypeMismatchError';
+}
+
 /**
  * The file ID a stored record replays with. A legacy record whose fileId is
  * missing or equals its session ID maps to `file_<uploadSessionId>` without a
@@ -110,11 +127,14 @@ function deriveFallbackLocalSource(upload: Pick<PendingUpload, 'fileName' | 'mim
 
 export interface OPFSStoreConfig {
   rootDir?: string;
+  /** Storage root. Defaults to `navigator.storage.getDirectory()`. */
+  getRoot?: () => Promise<FileSystemDirectoryHandle | { getDirectoryHandle(name: string, options?: { create?: boolean }): Promise<unknown> }>;
 }
 
 export class OPFSStore {
   private static readonly LOCAL_OBJECT_URL_REVOKE_DELAY_MS = 5 * 60 * 1000;
   private rootDirName: string;
+  private getRoot?: OPFSStoreConfig['getRoot'];
   private rootDir: FileSystemDirectoryHandle | null = null;
   private isInitialized = false;
   private localObjectUrls = new Map<string, string>();
@@ -122,6 +142,7 @@ export class OPFSStore {
 
   constructor(config: OPFSStoreConfig = {}) {
     this.rootDirName = config.rootDir || 'filefn-pending-uploads';
+    this.getRoot = config.getRoot;
   }
 
   /**
@@ -141,15 +162,17 @@ export class OPFSStore {
   async init(): Promise<void> {
     if (this.isInitialized) return;
 
-    if (!OPFSStore.isSupported()) {
+    if (!this.getRoot && !OPFSStore.isSupported()) {
       throw new Error('OPFS is not supported in this environment');
     }
 
     try {
-      const opfsRoot = await (navigator.storage as any).getDirectory();
+      const opfsRoot: any = this.getRoot ? await this.getRoot() : await (navigator.storage as any).getDirectory();
       this.rootDir = await opfsRoot.getDirectoryHandle(this.rootDirName, { create: true });
       this.isInitialized = true;
     } catch (error) {
+      // Out of storage is kept as it is, so callers can tell it apart (a typed capacity refusal).
+      if (errorName(error) === 'QuotaExceededError') throw error;
       throw new Error(
         `Failed to initialize OPFS: ${error instanceof Error ? error.message : 'Unknown error'}`
       );
@@ -362,23 +385,68 @@ export class OPFSStore {
     }
   }
 
+  /** A pending upload's metadata without its data, or null. */
+  async getPendingUploadMetadata(uploadSessionId: string): Promise<Omit<PendingUpload, 'fileData'> | null> {
+    await this.ensureInitialized();
+    return this.readPendingMetadata(uploadSessionId);
+  }
+
   private async readPendingMetadata(uploadSessionId: string): Promise<Omit<PendingUpload, 'fileData'> | null> {
     try {
-      const uploadDir = await this.rootDir!.getDirectoryHandle(uploadSessionId);
-      const metaFileHandle = await uploadDir.getFileHandle('metadata.json');
-      const metaFile = await metaFileHandle.getFile();
-      const metaText = await metaFile.text();
-      const { metadataVersion, ...metadata } = JSON.parse(metaText);
-      const stored = { fileId: metadata.fileId, metadataVersion };
-      return {
-        ...metadata,
-        fileId: resolveStoredFileId(stored, uploadSessionId),
-        retryCount: isMigratedLegacyRecord(stored, uploadSessionId) ? 0 : metadata.retryCount,
-        localSource: metadata.localSource || deriveFallbackLocalSource(metadata),
-      };
+      return await this.readPendingMetadataStrict(uploadSessionId);
     } catch {
       return null;
     }
+  }
+
+  /**
+   * A pending upload with its data, or null when a handle lookup confirms that
+   * the directory, metadata or data file is absent. Opening a resolved file,
+   * reading its contents and parsing metadata can all throw. The legacy queue
+   * migration reads through this.
+   */
+  async readPendingUploadConfirmed(uploadSessionId: string): Promise<PendingUpload | null> {
+    const metadata = await this.readPendingMetadataConfirmed(uploadSessionId);
+    if (!metadata) return null;
+
+    const dataHandle = await this.findPendingFileHandle(uploadSessionId, 'data.bin');
+    if (!dataHandle) return null;
+    const dataFile = await dataHandle.getFile();
+    return { ...metadata, fileData: await dataFile.arrayBuffer() };
+  }
+
+  /** Like `readPendingUploadConfirmed`, without the data. */
+  async readPendingMetadataConfirmed(uploadSessionId: string): Promise<Omit<PendingUpload, 'fileData'> | null> {
+    await this.ensureInitialized();
+    return this.readPendingMetadataStrict(uploadSessionId);
+  }
+
+  private async findPendingFileHandle(uploadSessionId: string, name: string): Promise<FileSystemFileHandle | null> {
+    try {
+      const uploadDir = await this.rootDir!.getDirectoryHandle(uploadSessionId);
+      return await uploadDir.getFileHandle(name);
+    } catch (error) {
+      if (isConfirmedAbsence(error)) return null;
+      throw error;
+    }
+  }
+
+  private async readPendingMetadataStrict(uploadSessionId: string): Promise<Omit<PendingUpload, 'fileData'> | null> {
+    const metaFileHandle = await this.findPendingFileHandle(uploadSessionId, 'metadata.json');
+    if (!metaFileHandle) return null;
+    const metaFile = await metaFileHandle.getFile();
+    const parsed = JSON.parse(await metaFile.text());
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      throw new TypeError(`Pending upload metadata for ${uploadSessionId} is not a JSON object`);
+    }
+    const { metadataVersion, ...metadata } = parsed;
+    const stored = { fileId: metadata.fileId, metadataVersion };
+    return {
+      ...metadata,
+      fileId: resolveStoredFileId(stored, uploadSessionId),
+      retryCount: isMigratedLegacyRecord(stored, uploadSessionId) ? 0 : metadata.retryCount,
+      localSource: metadata.localSource || deriveFallbackLocalSource(metadata),
+    };
   }
 
   private async writePendingMetadata(

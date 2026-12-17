@@ -518,7 +518,7 @@ export function catalogTopbarHtml(
           </div>
         </details>
         ${markdown ? `<button type="button" class="catalog-topbar-button catalog-copy-markdown" data-copy-text="${escapeHtml(markdown)}">Copy page</button>` : ''}
-        <a class="catalog-topbar-button catalog-github-link" href="https://github.com/21nCo/super-functions/tree/main/uifn" rel="noreferrer">GitHub</a>
+        <a class="catalog-topbar-button catalog-github-link" href="https://github.com/21nCo/superfunctions/tree/main/uifn" rel="noreferrer">GitHub</a>
         <button type="button" class="catalog-icon-button" data-catalog-theme-toggle aria-label="Switch color theme" title="Switch color theme">
           <span data-catalog-theme-icon aria-hidden="true">◐</span>
         </button>
@@ -1487,6 +1487,7 @@ export interface CatalogNavigationOptions {
   basePath: string;
   currentPath: string;
   navigate: (internalPath: string) => void;
+  onThemeChange?: (theme: string) => void;
 }
 
 interface CatalogNavigationBinding {
@@ -1591,14 +1592,15 @@ export function activateCatalogUi(
   const themeButton = scope.querySelector<HTMLButtonElement>('[data-catalog-theme-toggle]');
   if (shell && themeButton && themeButton.dataset.catalogThemeActive !== 'true') {
     themeButton.dataset.catalogThemeActive = 'true';
-    const requested = new URLSearchParams(window.location.search).get('theme');
-    const stored = safeLocalStorageGet('uifn-catalog-theme');
-    const preferred = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
-    applyCatalogTheme(shell, requested || stored || preferred);
+    const applyTheme = (theme: string) => {
+      applyCatalogTheme(shell, theme);
+      navigation?.onThemeChange?.(shell.dataset.uifnTheme ?? 'light');
+    };
+    applyTheme(resolveCatalogTheme(window.location.search));
     themeButton.addEventListener('click', () => {
       const next = shell.dataset.uifnTheme === 'dark' ? 'light' : 'dark';
       safeLocalStorageSet('uifn-catalog-theme', next);
-      applyCatalogTheme(shell, next);
+      applyTheme(next);
     });
   }
 
@@ -1810,9 +1812,19 @@ function safeLocalStorageSet(key: string, value: string): void {
   }
 }
 
-function applyCatalogTheme(shell: HTMLElement, theme: string): void {
-  const accepted = ['light', 'dark', 'high-contrast-light', 'high-contrast-dark'];
-  const next = accepted.includes(theme) ? theme : 'light';
+function normalizeCatalogTheme(theme: string): string {
+  return ['light', 'dark', 'high-contrast-light', 'high-contrast-dark'].includes(theme) ? theme : 'light';
+}
+
+export function resolveCatalogTheme(search: string): string {
+  const requested = new URLSearchParams(search).get('theme');
+  const stored = safeLocalStorageGet('uifn-catalog-theme');
+  const preferred = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  return normalizeCatalogTheme(requested || stored || preferred);
+}
+
+export function applyCatalogTheme(shell: HTMLElement, theme: string): void {
+  const next = normalizeCatalogTheme(theme);
   shell.dataset.uifnTheme = next;
   for (const [name, value] of Object.entries(catalogThemeStyle(next))) {
     shell.style.setProperty(name, value);

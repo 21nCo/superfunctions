@@ -1,5 +1,132 @@
 # Changelog
 
+## 0.0.33
+
+- Enter in an editable Command, Combobox or Autocomplete with `multiple` and `nullable: false` is no longer cancelled when it would toggle off the last selected option, which the control rejects, so a form submits and an enclosing shortcut runs.
+- A selection primitive that a subscriber, its own `filter` or one of its callbacks destroys while an `update()`, a selection or a typed query is in flight stops there: the remaining steps of that `update()` (such as a value sync after new items) are skipped, its `filter` is not called again, and it publishes and reports nothing more, where it used to throw `UIFN_CONTROLLER_DESTROYED`. Calls made after `destroy()` are still refused.
+
+## 0.0.32
+
+- In an editable Command, Combobox, Autocomplete or TagsInput, Space types a space in the input instead of choosing the highlighted item.
+- An editable Command, Combobox or Autocomplete created with items and no `nullable` selects nothing until an item is chosen, matching its `nullable` default; pass `nullable: false` to start on the first item. Other selection primitives still start on the first enabled item. The first enabled option the initial query shows is highlighted from the start, as it is when items arrive later.
+- Editable primitives keep their options out of the Tab order (`tabIndex` -1) and mark the highlighted option with `data-highlighted`, so focus stays in the input and Tab never lands on an option.
+- Enter that chooses a visible, enabled option from a shown list in a writable editable input cancels the key, so a form does not submit and a keyboard shortcut bound to the same keys does not run as well. Enter in a closed, read-only or composing input is left alone.
+- A controlled input (`inputValue`) keeps the typed text until its owner syncs it, so typing in the middle of the text no longer moves the caret to the end. An owner that keeps its value (rejecting the edit) gets it back in the field at the end of the task.
+- An editable Command, Combobox or Autocomplete keeps its focus and highlight on an option its query shows when the query changes, items arrive, the filter or locale changes, `reset()` restores the default query, or choosing an option makes its label the query; removing the focused option moves focus to the next shown one. Enter chooses nothing while a controlled edit waits for its owner, or when it confirms an IME composition (keyCode 229 in WebKit).
+- `UIFnPartEvent` has an optional `keyCode`, which the adapters fill in; 229 marks a key the IME is handling.
+- A selection primitive's own state updates made while its subscribers are being notified merge onto the queued state, so a value synced from a subscriber is no longer undone by an update queued before it.
+
+## 0.0.31
+
+- `createLocaleMatcher().startsWith` and `.includes` compare whole characters with their accents, so an unaccented query matches an accented label (`reg` matches `Réglages`, `cafei` matches `Caféine`). Every match the code-point comparison found before still matches, including a prefix typed partway through a syllable.
+
+## 0.0.30
+
+- Release alongside @uifn/registry 0.0.30 so the uifn front door matches both; no behaviour change.
+
+## 0.0.29
+
+- Align the core version with the source installer and the UIfn front-door package.
+- A Select or Combobox with a controlled open state asks its owner to close once when several handlers of one event close it, such as a dismissing popup layer and the input both handling one Escape.
+
+## 0.0.28
+
+- Release alongside @uifn/registry 0.0.28 so the uifn front door matches both; no behaviour change.
+
+## 0.0.27
+
+- `createComboboxController({ filter })` now decides which items stay visible for a non-empty query (`filter(item, query)` replaces the default locale-aware `includes` matcher; an empty query still shows every item). Breaking: the unimplemented `virtualization` prop and the `ComboboxVirtualizationOptions` type are removed from `ComboboxProps`.
+- `controller.update()` with a function or `undefined` input (a new `filter`, a removed prop) now notifies subscribers: its change metadata names functions instead of failing to serialize them.
+
+## 0.0.26
+
+- Keep the scoped and bare UIfn front doors aligned with the styled selection follow-ups release.
+
+## 0.0.25
+
+- Keep the scoped and bare UIfn front doors aligned with the selection styles release.
+
+## 0.0.24
+
+- Keep the scoped and bare UIfn front doors aligned.
+
+## 0.0.23
+
+- Align the core version with the registry and the UIfn front-door package.
+
+## 0.0.22
+
+- Align the core version with the updated registry and UIfn front-door package.
+
+## 0.0.21
+
+- `Toast.Action` and `Toast.Close` render as `type="button"` without a redundant `role`, so a toast inside a form no longer submits it.
+
+## 0.0.20
+
+- Add `Select.Native`, a native `<select>` part for system pickers.
+
+## 0.0.19
+
+- Align the core version with the updated registry and UIfn front-door package.
+
+## 0.0.18
+
+- Align the core version with the updated registry and UIfn front-door package.
+
+## 0.0.17
+
+- Align the core version with the updated registry and UIfn front-door package.
+
+## 0.0.16
+
+- Align the core version with the registry and the UIfn front-door package.
+
+## 0.0.15
+
+- Align the core version with the registry and the UIfn front-door package.
+
+## 0.0.14
+
+- Align the core version with the registry and the UIfn front-door package.
+
+## 0.0.13
+
+- Align the core version with the registry and the UIfn front-door package.
+
+## 0.0.12
+
+- `Input` and `Textarea` accept a `field` input, a `FieldControlBinding` read from a field's control part with `getFieldControlBinding`. The control then takes the field's control id, its name unless it has its own, its disabled, read-only, required and invalid state, and its `aria-describedby` and `aria-errormessage`. `@uifn/core/primitives/field` exports `getFieldControlBinding` and `resolveFieldControlInputs`.
+- Keep the version aligned with the `uifn` front door and `@uifn/registry`.
+
+## 0.0.11
+
+- Keep the version aligned with the `uifn` front door and `@uifn/registry`.
+
+## 0.0.10
+
+- Align the core version with the registry and the UIfn front-door package.
+
+## 0.0.9
+
+- Keep the version aligned with the `uifn` front door and `@uifn/registry` 0.0.9.
+
+## 0.0.8
+
+- Align the core version with `@uifn/registry` and the `uifn` front-door package.
+
+## 0.0.7
+
+- Update exact UIfn package versions for the token import.
+
+## 0.0.6
+
+- Keep the core version aligned with the UIfn CLI and front-door package.
+
+## 0.0.5
+
+- Align the core version with the bare package and registry CLI.
+
 ## 0.0.4 - 2026-11-30
 
 - Version-only release, in step with `@uifn/registry` 0.0.4 and the new `uifn` front-door package. No code changes.

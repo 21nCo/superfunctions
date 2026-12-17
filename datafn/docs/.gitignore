@@ -1,1 +1,8 @@
 .vercel
+
+# Written by scripts/fumadocs-static-seo.mjs at build time
+/public/docs/
+/public/docs.md
+
+# Static export for a Cloudflare docs deploy (scripts/fumadocs-next-config.mjs)
+/out/

@@ -28,4 +28,4 @@ export default defineExtension({
 });
 ```
 
-Side-panel support is target-gated; do not assume Firefox supports the Chromium side-panel surface. Resolver and manifest behavior live in the [config source](https://github.com/21nCo/super-functions/blob/dev/extfn/core/src/config.ts) and [manifest builder](https://github.com/21nCo/super-functions/blob/dev/extfn/vite/src/manifest/buildManifest.ts). Review generated manifests before requesting browser permissions.
+Side-panel support is target-gated; do not assume Firefox supports the Chromium side-panel surface. Resolver and manifest behavior live in the [config source](https://github.com/21nCo/superfunctions/blob/dev/extfn/core/src/config.ts) and [manifest builder](https://github.com/21nCo/superfunctions/blob/dev/extfn/vite/src/manifest/buildManifest.ts). Review generated manifests before requesting browser permissions.

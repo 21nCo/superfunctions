@@ -75,7 +75,7 @@ app.get("/api/data/:provider", async (c) => {
     if (provider === "github") {
       data = await plug.action(provider, "issues.list", {
         userId,
-        params: { owner: "21nCo", repo: "super-functions" },
+        params: { owner: "21nCo", repo: "superfunctions" },
       });
     } else if (provider === "linear") {
       const teamId =

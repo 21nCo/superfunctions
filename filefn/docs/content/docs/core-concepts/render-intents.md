@@ -20,8 +20,10 @@ filefn collapses all of these into a single API: `GET /:fileId/render?intent=…
 | --- | --- |
 | `thumbnail` | Smallest viable raster (typically a 256-px image artifact). Falls back to a placeholder. |
 | `preview` | Mid-size raster — typically 1024-px. PDFs return a first-page raster. |
-| `full` | Original bytes (for images, audio, video that the browser can render natively). |
+| `full` | Original bytes (for images, audio, video that the browser can render natively). An SVG uses its `render-full` (else `thumbnail-large`) raster artifact instead, and the original only when it has none. |
 | `download` | Original bytes with `Content-Disposition: attachment`. |
+
+An SVG never renders from its original, which is served only as an attachment: `thumbnail` and `preview` use its raster artifacts, as [Artifacts › Render-intent integration](./artifacts#render-intent-integration) describes.
 
 ## The `RenderDescriptor` shape
 

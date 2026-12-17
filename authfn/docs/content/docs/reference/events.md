@@ -32,6 +32,8 @@ type AuthFnEvent = {
 | `authfn.account_linking.conflict` | The kernel refused to link two records and returned `AUTHFN_CONFLICT`. | failure | `existingUserId`, `attemptedVia` |
 | `authfn.account.deleted` | A user was cascade-deleted (self or admin). | success | `userId`, `actorId`, `counts.{table}` |
 | `authfn.password.signup.rollback_failed` | After a password sign-up cascade failed and the rollback also failed. Operator alarm. | failure | `userId`, `tableErrors` |
+| `authfn.password.hash_invalid` | A password sign-in found a stored hash AuthFn cannot read (corrupt, truncated or an unknown format). The caller gets `AUTHFN_INVALID_CREDENTIALS`. | error | `userId` |
+| `authfn.password.hash_upgrade_failed` | Writing the upgraded hash after a legacy-cost sign-in failed: the write threw (`reason` is the error name) left the legacy hash in place without an error (`reason` is `NotApplied`, for example a trigger that ignores the update), was cut short by a column that is too narrow (`reason` is `Truncated`; AuthFn restores the legacy hash), or could not be confirmed because the read after the write failed (`reason` is `Unconfirmed`; the sign-in fails, and AuthFn tries to put the legacy hash back if the stored value is a truncated upgrade). The sign-in continues and a later one retries; a persistent failure usually means the hash column is too short. | error | `userId`, `reason` |
 | `authfn.session.issued` | A new session was created. | success | `methods`, `regionId` |
 | `authfn.session.revoked` | A session was revoked (sign-out, manual revoke, expiry sweep). | success | `cause` |
 | `authfn.otp.sent` | An OTP was sent. | success / failure | `purpose`, `provider` |

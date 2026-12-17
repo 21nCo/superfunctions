@@ -1399,7 +1399,7 @@ it("recovers either lifecycle lock of a killed start or stop within the lock tim
   }
 }, 180_000);
 
-it("recovers a killed lifecycle's orphaned proxy routes once its lock is past the lifecycle stale window, and skips an instance whose live command holds it", async () => {
+it("skips a live lifecycle lock holder and recovers orphaned proxy routes when the holder was just killed", async () => {
   const stateDir = await realpath(await mkdtemp(path.join(os.tmpdir(), "devfn-gc-lock-")));
   const lock = path.join(stateDir, "lifecycle-gone-owner.lock");
   const children = new Set<ChildProcess>();
@@ -1407,18 +1407,18 @@ it("recovers a killed lifecycle's orphaned proxy routes once its lock is past th
   const removed = vi.spyOn(CaddyProxyController.prototype, "removeInstance").mockResolvedValue();
   try {
     await writeFile(path.join(stateDir, "proxy-routes.json"), JSON.stringify({ version: 1, routes: [{ id: "gone-owner:web", instanceId: "gone-owner", hostname: "gone.localhost", targetHost: "127.0.0.1", targetPort: 41003, tls: "off", updatedAt: new Date().toISOString() }] }));
-    // A live command holds the lock past the stale window: gc skips its instance.
+    // A live command owns its routes and still excludes gc after the short probe.
     await withFileLock(lock, async () => {
-      await new Promise((resolve) => setTimeout(resolve, 6_000));
+      const started = performance.now();
       expect(await recoverOrphanedProxyRoutes(stateDir)).toEqual([]);
+      expect(performance.now() - started).toBeLessThan(4_500);
     });
     expect(removed).not.toHaveBeenCalled();
-    // A command killed holding it: gc takes it over once past the same stale window up and down use, not five minutes later.
+    // Start gc while the killed holder's record is still fresh.
     await killLockHolder(children, lock);
-    const createdAt = Date.parse((JSON.parse(await readFile(path.join(lock, "owner.json"), "utf8")) as { createdAt: string }).createdAt);
-    await new Promise((resolve) => setTimeout(resolve, Math.max(0, createdAt + 5_500 - Date.now())));
     expect(await recoverOrphanedProxyRoutes(stateDir)).toEqual(["gone-owner"]);
     expect(removed).toHaveBeenCalledWith("gone-owner");
+    await expect(access(lock)).rejects.toMatchObject({ code: "ENOENT" });
   } finally {
     removed.mockRestore();
     killRunning(children);

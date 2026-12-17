@@ -16,9 +16,13 @@ import {
   createGrantWithCode,
   deleteConsent,
   findConsentScopes,
+  OAuthUserDeletedError,
   readGeneration,
   recordConsent,
-  revokeGrant
+  revokeGrantWithBoundedRetirement,
+  commitApprovalEvent,
+  deleteMergedConsents,
+  dropApprovalEvent
 } from '../store.js';
 import type { OAuthAuthorizationRequestParams, OAuthProviderClient, OAuthProviderUser } from '../types.js';
 
@@ -157,7 +161,7 @@ function consentCovers(consented: string[] | null, scopes: string[]): boolean {
  * disconnect never authorizes anything after it. On a new generation this
  * authorization revokes its grant and removes the consent it recorded.
  */
-async function issueCode(
+async function issueCodeFenced(
   runtime: OAuthProviderRuntime,
   user: OAuthProviderUser,
   request: AuthorizationRequest & { ok: true },
@@ -166,28 +170,63 @@ async function issueCode(
   const { store } = runtime;
   const triple = { clientId: request.client.clientId, userId: user.id, resource: request.params.resource };
   const generation = await readGeneration(store, triple);
-  const consentId = approved
+  const consent = approved
     ? await recordConsent(store, { ...triple, scopes: request.scopes, generation, now: runtime.now() })
     : undefined;
   if (!consentCovers(await findConsentScopes(store, triple, generation), request.scopes)) {
+    if (consent) await dropApprovalEvent(store, consent.event);
     return null;
   }
-  const { grantId, code } = await createGrantWithCode(store, {
-    ...triple,
-    scopes: request.scopes,
-    redirectUri: request.params.redirect_uri,
-    codeChallenge: request.params.code_challenge,
-    now: runtime.now()
-  });
-  if (await readGeneration(store, triple) === generation &&
-    consentCovers(await findConsentScopes(store, triple, generation), request.scopes)) {
-    return { code, state: request.params.state };
+  const withdraw = async (grantId?: string) => {
+    if (consent) await dropApprovalEvent(store, consent.event);
+    if (grantId) await revokeGrantWithBoundedRetirement(store, grantId, 'consent_withdrawn', runtime.now());
+    if (consent) await deleteConsent(store, consent.id);
+  };
+  let issued: { grantId: string; code: string };
+  try {
+    issued = await createGrantWithCode(store, {
+      ...triple,
+      scopes: request.scopes,
+      redirectUri: request.params.redirect_uri,
+      codeChallenge: request.params.code_challenge,
+      now: runtime.now()
+    });
+  } catch (error) {
+    // An approval that issues no code records no grant of consent.
+    if (consent && !(error instanceof OAuthUserDeletedError)) await withdraw().catch(() => undefined);
+    throw error;
   }
-  await revokeGrant(store, grantId, 'consent_withdrawn', runtime.now());
-  if (consentId) {
-    await deleteConsent(store, consentId);
+  // The approval stands only once its `oauth.consent.granted` event commits;
+  // otherwise it is withdrawn and records no grant of consent.
+  let stands = await readGeneration(store, triple) === generation &&
+    consentCovers(await findConsentScopes(store, triple, generation), request.scopes);
+  // An error here leaves the outcome unknown (the write may have committed),
+  // so nothing is rolled back: the request fails without its code.
+  if (stands && consent) stands = await commitApprovalEvent(store, consent.event, runtime.now());
+  if (stands) {
+    // The approvals this one merged go once it stands; leftovers only repeat scopes.
+    if (consent) await deleteMergedConsents(store, consent.merged).catch(() => undefined);
+    return { code: issued.code, state: request.params.state };
   }
+  await withdraw(issued.grantId);
   return null;
+}
+
+/** A user deleted while the authorization ran is treated as a withdrawn authorization. */
+async function issueCode(
+  runtime: OAuthProviderRuntime,
+  user: OAuthProviderUser,
+  request: AuthorizationRequest & { ok: true },
+  approved: boolean
+): Promise<Record<string, string | undefined> | null> {
+  try {
+    return await issueCodeFenced(runtime, user, request, approved);
+  } catch (error) {
+    if (error instanceof OAuthUserDeletedError) {
+      return null;
+    }
+    throw error;
+  }
 }
 
 export function createAuthorizeRoutes(runtime: OAuthProviderRuntime): Route[] {

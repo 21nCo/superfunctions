@@ -11,7 +11,7 @@ Every filefn SDK is generated from the same canonical contract — you can mix t
 | --- | --- | --- | --- |
 | Server kernel | `@filefn/server` | Node 18+, Bun, Cloudflare Workers (with Workers-safe adapters) | The runtime itself. |
 | Browser client | `@filefn/client` | Browser, Node, Bun, Deno | Multipart uploads, OPFS offline, HEIC preprocessing. |
-| Python kernel | `filefn` (PyPI) | Python 3.10+ | One-to-one with the Node kernel. Same routes, same errors. |
+| Python kernel | `filefn` (PyPI) | Python 3.11+ | One-to-one with the Node kernel. Same routes, same errors. |
 | Swift client | `FileFnClient` (SPM) | iOS 16+, macOS 13+ | Foreground / background uploaders, HEIC preprocessing, secret-store-backed token recovery. |
 | SwiftUI helpers | `FileFnSwiftUI` (SPM) | iOS, macOS | `PhotosPicker` / `fileImporter` loaders, `FileFnUploadObservable`. |
 | WKWebView host | `FileFnWebViewBridgeHost` (SPM) | iOS, macOS | The native side of the asset-handle bridge. |

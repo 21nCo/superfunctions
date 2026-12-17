@@ -16,7 +16,7 @@ The Google provider uses standard OAuth 2.0 + OIDC. authfn fetches the user prof
 
 ## Configuration
 
-Start with the [full two-stage Social OAuth skeleton](/docs/plugins/social-oauth/); the fragment
+Start with the [full two-stage Social OAuth skeleton](/docs/plugins/social-oauth); the fragment
 below assumes that page's `authApp` declaration and `database` adapter.
 
 ```ts
@@ -71,7 +71,7 @@ google: {
 
 ## One-tap (Google Identity Services)
 
-If you want the Google **One Tap** UI on your sign-in page, generate the credential client-side and hand it to authfn through a custom plugin route — see [Recipes → Google One-tap](../recipes/google-one-tap).
+If you want the Google **One Tap** UI on your sign-in page, generate the credential client-side and hand it to authfn through a custom plugin route — see [Recipes → Google One-tap](/docs/recipes/google-one-tap).
 
 ## Scopes
 

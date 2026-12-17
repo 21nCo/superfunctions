@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from "vitest";
+import { runConformanceSuite } from "@searchfn/adapter-contracts/testing";
 import { OpenSearchAdapter } from "../src/index";
 
 const OPENSEARCH_URL = process.env.SEARCHFN_OS_URL ?? "http://localhost:9201";
@@ -86,6 +87,50 @@ describe("OpenSearchAdapter integration", () => {
     expect(searchAll.map((r) => String(r.id))).toContain("t1");
   });
 
+  it("does not match the stored write version in wildcard-field searches", async () => {
+    if (!available) return;
+
+    await adapter.index({
+      resource: "docs",
+      documents: [{ id: "d1", fields: { title: "incident" }, version: 4242 }],
+    });
+
+    // A resource with no configured fields searches every field.
+    expect(await adapter.search({ resource: "docs", query: "4242", fields: ["*"], limit: 5 })).toEqual([]);
+    expect(await adapter.search({ resource: "docs", query: "incident", fields: ["*"], limit: 5 })).toEqual(["d1"]);
+  });
+
+  it("hides tombstones after an adapter switches versioned writes off", async () => {
+    if (!available) return;
+
+    await adapter.index({ resource: "docs", documents: [{ id: "d1", fields: { title: "incident" }, version: 1 }] });
+    await adapter.remove({ resource: "docs", ids: ["d1"], versions: { d1: 2 } });
+    const plain = new OpenSearchAdapter({
+      node: OPENSEARCH_URL,
+      indexPrefix: `searchfn_os_test_${testCounter}`,
+      versionedWrites: false,
+    });
+    expect(await plain.search({ resource: "docs", query: "true", fields: ["*"], limit: 5 })).toEqual([]);
+  });
+
+  it("initializes a resource whose index a versioned write created first", async () => {
+    if (!available) return;
+
+    const early = new OpenSearchAdapter({ node: OPENSEARCH_URL, indexPrefix: `searchfn_os_early_${++testCounter}` });
+    await early.remove({ resource: "docs", ids: ["d1"], versions: { d1: 2 } });
+    await expect(early.initialize({ resources: [{ name: "docs", searchFields: ["title"] }] })).resolves.toBeUndefined();
+    await fetch(`${OPENSEARCH_URL}/searchfn_os_early_${testCounter}_docs`, { method: "DELETE" });
+  });
+
+  it("removes a document indexed without fields", async () => {
+    if (!available) return;
+
+    await adapter.index({ resource: "docs", documents: [{ id: "d1", fields: {} }] });
+    await adapter.remove({ resource: "docs", ids: ["d1"] });
+    const response = await fetch(`${OPENSEARCH_URL}/searchfn_os_test_${testCounter}_docs/_doc/d1`);
+    expect(response.status).toBe(404);
+  });
+
   it("remove and clear are idempotent", async () => {
     if (!available) return;
 
@@ -99,6 +144,33 @@ describe("OpenSearchAdapter integration", () => {
 
     await adapter.clear("docs");
     await expect(adapter.clear("docs")).resolves.toBeUndefined();
+  });
+});
+
+describe("OpenSearchAdapter integration conformance", () => {
+  let available = false;
+  let prefixCounter = 0;
+
+  beforeAll(async () => {
+    available = await canConnect(OPENSEARCH_URL);
+  });
+
+  // Includes the versioned-write cases, which run the adapter's Painless scripts on the cluster.
+  runConformanceSuite({
+    name: "opensearch-live",
+    persistent: true,
+    shouldSkip: () => !available,
+    create: () =>
+      new OpenSearchAdapter({
+        node: OPENSEARCH_URL,
+        indexPrefix: `searchfn_os_conformance_${process.pid}_${++prefixCounter}`,
+        requestTimeoutMs: 10_000,
+        retry: { maxRetries: 1, baseDelayMs: 25, maxDelayMs: 100 },
+      }),
+    cleanup: async () => {
+      const prefix = `searchfn_os_conformance_${process.pid}_${prefixCounter}`;
+      await fetch(`${OPENSEARCH_URL}/${prefix}_items,${prefix}_notes?ignore_unavailable=true`, { method: "DELETE" });
+    },
   });
 });
 

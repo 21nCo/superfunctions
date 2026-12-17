@@ -4,6 +4,7 @@ export default defineConfig({
   entry: {
     index: "src/index.ts",
     placement: "src/placement-policy.ts",
+    testing: "src/testing.ts",
   },
   format: ["esm", "cjs"],
   dts: { resolve: false },

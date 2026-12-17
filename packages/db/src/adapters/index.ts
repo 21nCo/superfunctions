@@ -41,6 +41,13 @@ export {
 } from './redis/index.js';
 export type { RedisCommandClient, RedisStoreOptions } from './redis/index.js';
 
+export {
+  createSqlAtomicKVStore,
+  SQL_ATOMIC_KV_DDL,
+  SqlAtomicKVIncrementError,
+} from './sql-kv/index.js';
+export type { SqlAtomicKVQuery, SqlAtomicKVStore, SqlAtomicKVStoreOptions } from './sql-kv/index.js';
+
 // DynamoDB stores
 export {
   dynamoDbAtomicKVStore,

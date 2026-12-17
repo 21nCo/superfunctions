@@ -17,7 +17,7 @@
     "@authfn/email-otp": "*",
     "@authfn/examples-shared": "*",
     "@authfn/password": "*",
-    "@superfunctions/db": "*",
+    "@superfunctions/db": "0.3.4",
     "@superfunctions/http-express": "*",
     "dotenv": "^17.2.2",
     "drizzle-orm": "^0.45.1",

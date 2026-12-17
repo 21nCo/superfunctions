@@ -243,6 +243,10 @@ test("the DataFn recipe's CORS wrapper answers preflights for allowed origins on
   assert.equal(preflight.status, 204);
   assert.equal(preflight.headers.get("access-control-allow-origin"), "https://app.example.com");
   assert.match(preflight.headers.get("access-control-allow-headers"), /authorization/);
+  // Keyed uploads and offline replays send it: without it the browser blocks them at preflight.
+  assert.match(preflight.headers.get("access-control-allow-headers"), /x-idempotency-key/);
+  // Every offline replay sends it on upload/init.
+  assert.match(preflight.headers.get("access-control-allow-headers"), /x-filefn-replay-scope/);
   assert.match(preflight.headers.get("access-control-allow-methods"), /PUT/);
   assert.equal((await handle(request("https://evil.example", "OPTIONS", { "access-control-request-method": "PUT" }))).status, 403);
   const response = await handle(request("https://app.example.com"));
@@ -251,4 +255,134 @@ test("the DataFn recipe's CORS wrapper answers preflights for allowed origins on
   assert.equal(response.headers.get("access-control-allow-origin"), "https://app.example.com");
   assert.equal((await handle(request("https://evil.example"))).headers.get("access-control-allow-origin"), null);
   assert.deepEqual(handled, ["GET", "GET"], "preflights never reach FileFn");
+});
+
+/** Free names the offline guides' fragments use, typed from the public client API. */
+const offlineGuideAmbient = `
+type Client = typeof import("@filefn/client");
+type Principal = import("@filefn/client").OfflineQueuePrincipal;
+type Hooks = import("@filefn/client").OfflineQueueHooks;
+declare const createFileFnClient: Client["createFileFnClient"];
+declare const client: ReturnType<Client["createFileFnClient"]>;
+declare const session: { userId: string };
+declare const file: File;
+declare const fileId: string;
+declare const id: string;
+declare const imgElement: HTMLImageElement;
+declare const partition: import("@filefn/client").OfflineQueuePartition;
+declare const verify: Hooks["verify"];
+declare const publish: Hooks["publish"];
+declare const inMemoryDirectory: import("@filefn/client").OfflineQueueDirectoryHandle;
+declare const inMemoryLocks: NonNullable<ConstructorParameters<Client["OfflineQueue"]>[0]["coordinator"]>;
+declare const myBackend: {
+  check(fileId: string, versionId: string): Promise<boolean>;
+  link(operationId: string, fileId: string, versionId: string): Promise<string>;
+  linked(operationId: string): Promise<boolean>;
+};
+declare function currentPrincipal(): Principal | null;
+declare function getAuthHeaders(): Promise<Record<string, string>>;
+declare function headersIssuedFor(principal: Principal): Record<string, string> | null;
+declare function readHeadersFor(principal: Principal): Record<string, string> | null;
+declare function readLocalSessionPrincipal(): Principal | null;
+declare function readStoredAccessToken(principalId: string): string | null;
+declare function report(error: unknown, entryId?: string): void;
+`;
+
+/** Each block as its own module, so fragments may use top-level await and repeat a name. */
+function asModules(markdown) {
+  return markdown.replace(/^(```(?:ts|typescript)[ \t]*\r?\n[\s\S]*?)^```/gm, (_, body) => `${body}export {};\n\`\`\``);
+}
+
+for (const file of [
+  "filefn/docs/content/docs/core-concepts/offline.md",
+  "filefn/docs/content/docs/features/offline.md",
+  "filefn/docs/content/docs/recipes/opfs-offline.md",
+]) {
+  test(`${file}: the offline examples typecheck against the public client types`, () => {
+    const recipe = { file, environment: { lib: ["lib.es2022.d.ts", "lib.dom.d.ts", "lib.dom.iterable.d.ts"], types: [] }, stubs: { "ambient.d.ts": offlineGuideAmbient } };
+    const { blocks, diagnostics } = checkRecipe(recipe, asModules(read(recipe)));
+    assert.ok(blocks.length > 0);
+    assert.deepEqual(diagnostics, []);
+  });
+}
+
+const sveltekitQuickstart = { file: "filefn/docs/content/docs/quickstart/sveltekit.md", environment: { lib: ["lib.es2022.d.ts", "lib.dom.d.ts", "lib.dom.iterable.d.ts"], types: [] }, stubs: {} };
+
+test("the SvelteKit quickstart's offline client typechecks against the public client types", () => {
+  const block = extractBlocks(read(sveltekitQuickstart)).find((b) => b.path === "src/lib/filefn.ts");
+  assert.ok(block, "no src/lib/filefn.ts block");
+  const { diagnostics } = checkRecipe(sveltekitQuickstart, `\`\`\`ts\n${block.code}\`\`\`\n`);
+  assert.deepEqual(diagnostics, []);
+});
+
+test("the SvelteKit quickstart's offline client follows the live session, sends only that user's token and starts replay", async () => {
+  const { createFilefnClient } = await importBlock(read(sveltekitQuickstart), "src/lib/filefn.ts", { "@filefn/client": fakeFileFnClient });
+  let started = 0;
+  const signedIn = { userId: "user-a", tenantId: "tenant-1", accessToken: "test-token-a" };
+  let session = signedIn;
+  const { options } = await withGlobals(
+    { fakeFiles: { createOfflineSync: () => ({ start: () => { started += 1; } }) } },
+    () => createFilefnClient(signedIn, () => session),
+  );
+  assert.equal(started, 1, "replays work queued before a reload");
+  const { offline } = options;
+  const userA = { kind: "user", principalId: "user-a", tenantId: "tenant-1" };
+  assert.equal(offline.enabled, true);
+  // The tenant the server resolves is part of the replay scope.
+  assert.deepEqual(offline.partition, { serviceId: "app", principal: userA });
+  assert.deepEqual(offline.currentPrincipal(), userA);
+  assert.deepEqual(offline.getAuthHeaders(userA), { Authorization: "Bearer test-token-a" });
+  // Online requests send this user's bearer token and no cookies.
+  assert.equal(options.credentials, "omit");
+  assert.deepEqual(options.getAuthHeaders(), { Authorization: "Bearer test-token-a" });
+
+  // Same user in another tenant: not this partition's principal, so no token.
+  session = { userId: "user-a", tenantId: "tenant-2", accessToken: "test-token-a2" };
+  assert.deepEqual(offline.currentPrincipal(), { kind: "user", principalId: "user-a", tenantId: "tenant-2" });
+  assert.equal(offline.getAuthHeaders(userA), null);
+  assert.throws(() => options.getAuthHeaders(), /account changed/);
+
+  // Another tab switched accounts: the queue sees the switch and user A's work gets no token.
+  session = { userId: "user-b", tenantId: "tenant-1", accessToken: "test-token-b" };
+  assert.deepEqual(offline.currentPrincipal(), { kind: "user", principalId: "user-b", tenantId: "tenant-1" });
+  assert.equal(offline.getAuthHeaders(userA), null);
+  assert.equal(offline.getAuthHeaders({ kind: "guest", namespace: "guest-test" }), null);
+
+  assert.throws(() => options.getAuthHeaders(), /account changed/);
+
+  // An app that updates its session object in place: still not this client's account.
+  session = signedIn;
+  Object.assign(signedIn, { userId: "user-c", tenantId: "tenant-3", accessToken: "test-token-c" });
+  assert.throws(() => options.getAuthHeaders(), /account changed/);
+  assert.deepEqual(offline.partition, { serviceId: "app", principal: userA });
+  assert.equal(offline.getAuthHeaders(userA), null);
+
+  session = null;
+  assert.equal(offline.currentPrincipal(), null);
+  assert.throws(() => options.getAuthHeaders(), /account changed/);
+  assert.equal(offline.getAuthHeaders(userA), null);
+});
+
+test("the SvelteKit quickstart's server accepts the bearer token offline replays send", () => {
+  const server = extractBlocks(read(sveltekitQuickstart)).find((b) => b.code.includes("resolveSession"));
+  assert.ok(server, "no resolveSession block");
+  assert.match(server.code, /authorization/i);
+  assert.match(server.code, /Bearer/);
+  assert.match(server.code, /tenantId/);
+});
+
+test("the documented and example CORS allowlists carry every header an upload or offline replay sends", () => {
+  for (const file of [
+    "filefn/docs/content/docs/quickstart/hono.md",
+    "filefn/docs/content/docs/frameworks/hono.md",
+    "filefn/docs/content/docs/frameworks/fastapi.md",
+    "filefn/examples/production/server/src/index.ts",
+  ]) {
+    const source = readFileSync(resolve(repoRoot, file), "utf8");
+    const list = /allow_?headers\s*[:=]\s*\[([^\]]*)\]/i.exec(source);
+    assert.ok(list, `${file}: no allowed-headers list`);
+    for (const header of ["authorization", "content-type", "x-idempotency-key", "x-filefn-replay-scope", "x-upload-session-token"]) {
+      assert.match(list[1].toLowerCase(), new RegExp(`"${header}"`), `${file}: ${header}`);
+    }
+  }
 });

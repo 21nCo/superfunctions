@@ -20,6 +20,7 @@ import {
   webhookRetryUpdates,
 } from '../../webhooks/webhook-handler.js';
 import type { WebhookRecord } from '../webhook-storage.js';
+import { isAdapterNotFoundError } from './errors.js';
 
 const WEBHOOK_DELIVERY_LEASE_MS = 5 * 60 * 1000;
 const SYNC_JOB_LEASE_MS = 5 * 60 * 1000;
@@ -599,7 +600,7 @@ class DbBackedPlugFnDatabaseAdapter implements PlugFnDatabaseStorageAdapter {
         data: cloneRecord(data),
       }).then(normalizeWebhookStorageRow);
     } catch (error) {
-      if (error instanceof NotFoundError) {
+      if (isAdapterNotFoundError(error)) {
         return null;
       }
       throw error;
@@ -828,7 +829,7 @@ class DbBackedPlugFnDatabaseAdapter implements PlugFnDatabaseStorageAdapter {
         data: cloneRecord(updates),
       });
     } catch (error) {
-      if (error instanceof NotFoundError) return null;
+      if (isAdapterNotFoundError(error)) return null;
       throw error;
     }
   }

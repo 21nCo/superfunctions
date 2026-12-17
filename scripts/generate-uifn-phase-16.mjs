@@ -14,6 +14,14 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const mode = process.argv.includes('--write') ? 'write' : 'check';
 const sha256 = (value) => createHash('sha256').update(value).digest('hex');
 const stable = (value) => `${JSON.stringify(value, null, 2)}\n`;
+const number = '(?:0|[1-9][0-9]*)';
+const prerelease = '(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)';
+const exactVersion = new RegExp(`^${number}\\.${number}\\.${number}(?:-${prerelease}(?:\\.${prerelease})*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$`);
+
+// Preserve provenance only for the exact catalog already signed at the time
+// manifest-derived pins were introduced. All new catalogs record today's generator.
+const previouslySignedCatalogSha256 = '2d2c471207f78bf44fc7475561522c76d56bd3e66975a65b84f510d18701ab10';
+const previousGeneratorSha256 = 'd932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14';
 
 function frameworkFiles(delivery, primitive, framework) {
   if (framework === 'react' || framework === 'solid') {
@@ -42,13 +50,25 @@ function frameworkFiles(delivery, primitive, framework) {
     });
 }
 
-function dependencies(framework) {
-  const adapterVersion = JSON.parse(readFileSync(path.join(root, `uifn/${framework}/package.json`), 'utf8')).version;
-  const values = [
-    { name: '@uifn/components', version: '0.0.1', relationship: 'runtime' },
-    { name: '@uifn/recipes', version: '0.0.1', relationship: 'runtime' },
-    { name: `@uifn/${framework}`, version: adapterVersion, relationship: 'runtime' },
-  ];
+function isExactNpmVersion(version) {
+  // npm treats a pin beyond node-semver's length or numeric limits as a tag.
+  return typeof version === 'string'
+    && version.length <= 256
+    && exactVersion.test(version)
+    && version.split(/[.+-]/, 3).every((part) => Number.isSafeInteger(Number(part)));
+}
+
+function runtimeDependency(packageDir) {
+  const relative = `uifn/${packageDir}/package.json`;
+  const { name, version } = JSON.parse(readFileSync(path.join(root, relative), 'utf8'));
+  if (name !== `@uifn/${packageDir}` || !isExactNpmVersion(version)) {
+    throw new Error(`Expected @uifn/${packageDir} and an exact SemVer version in ${relative}`);
+  }
+  return { name, version, relationship: 'runtime' };
+}
+
+function dependencies(framework, sharedDependencies) {
+  const values = [...sharedDependencies, runtimeDependency(framework)];
   if (framework === 'react') values.push(
     { name: 'react', version: '>=18.2.0 <20', relationship: 'peer' },
     { name: 'react-dom', version: '>=18.2.0 <20', relationship: 'peer' },
@@ -65,8 +85,9 @@ const generatorSources = [
   readFileSync(fileURLToPath(import.meta.url), 'utf8'),
 ].join('\n');
 const definitionSha256 = sha256(definitionSource);
-const generatorSha256 = sha256(generatorSources);
 const frameworks = ['react', 'svelte', 'solid'];
+const sharedDependencies = ['components', 'recipes'].map(runtimeDependency);
+const dependenciesByFramework = Object.fromEntries(frameworks.map((framework) => [framework, dependencies(framework, sharedDependencies)]));
 const outputs = { ...delivery.outputs };
 
 const artifacts = delivery.primitives.map((primitive) => {
@@ -92,7 +113,7 @@ const artifacts = delivery.primitives.map((primitive) => {
       packageSubpath: primitive.id,
       packageImport: `@uifn/components-${framework}/${primitive.id}`,
       files,
-      dependencies: dependencies(framework),
+      dependencies: dependenciesByFramework[framework],
       templateSha256,
     };
   }
@@ -112,14 +133,14 @@ const artifacts = delivery.primitives.map((primitive) => {
     lockKey: `component:${primitive.id}`,
     artifactDependencies: [],
     definitionSha256,
-    generatorSha256,
+    generatorSha256: previousGeneratorSha256,
     frameworks: frameworkEntries,
     provenance: {
       source: 'uifn/catalog/generated/anatomy-types.json',
       sourcePolicy: 'clean-room',
       generatedBy: `uifn-delivery-generator@${DELIVERY_GENERATOR_VERSION}`,
       definitionSha256,
-      generatorSha256,
+      generatorSha256: previousGeneratorSha256,
     },
   };
 });
@@ -132,13 +153,34 @@ const payloadBase = {
   frameworks,
   artifactCount: artifacts.length,
   definitionSha256,
-  generatorSha256,
+  generatorSha256: previousGeneratorSha256,
   sourcePolicy: 'clean-room',
   licensePolicy: ['MIT'],
   artifacts,
 };
-const catalogSha256 = sha256(stable(payloadBase));
-const payload = { ...payloadBase, catalogSha256 };
+function withCatalogDigest(base) {
+  return { ...base, catalogSha256: sha256(stable(base)) };
+}
+
+const previousPayload = withCatalogDigest(payloadBase);
+const payload = sha256(stable(previousPayload)) === previouslySignedCatalogSha256
+  ? previousPayload
+  : withCurrentProvenance();
+
+function withCurrentProvenance() {
+  const generatorSha256 = sha256(generatorSources);
+  return withCatalogDigest({
+    ...payloadBase,
+    generatorSha256,
+    artifacts: artifacts.map((artifact) => ({
+      ...artifact,
+      generatorSha256,
+      provenance: { ...artifact.provenance, generatorSha256 },
+    })),
+  });
+}
+
+const { catalogSha256, generatorSha256 } = payload;
 const payloadJson = stable(payload);
 outputs['uifn/registry/generated/catalog.json'] = payloadJson;
 outputs['uifn/registry/src/generated/catalog.ts'] = `/* Generated by uifn delivery generator ${DELIVERY_GENERATOR_VERSION}. Do not edit. */\nimport type { RegistryCatalogPayload } from '../schema';\nexport const REGISTRY_CATALOG_PAYLOAD: RegistryCatalogPayload = ${JSON.stringify(payload, null, 2)};\nexport const REGISTRY_CATALOG_PAYLOAD_JSON: string = ${JSON.stringify(payloadJson)};\n`;

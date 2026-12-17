@@ -2,10 +2,10 @@ import { createHash, randomUUID } from "node:crypto";
 import { chmod, lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import { FilePortRegistry, parsePersistedProxyRoutes, withFileLock, withRoutingLock, type PersistedProxyRoute } from "@devfn/ports";
+import { clientListenerPorts, FilePortRegistry, parsePersistedProxyRoutes, withFileLock, withRoutingLock, type PersistedProxyRoute } from "@devfn/ports";
 import { processIdentityStatus } from "@devfn/processes";
 
-import { proxyListenerPorts } from "../index.js";
+import { resolveProxySettings } from "../index.js";
 
 /** Reserved route owner of the relay service; never a worktree or runtime owner. */
 export const OAUTH_RELAY_OWNER_ID = "devfn-oauth-relay";
@@ -184,8 +184,7 @@ function canonicalHttpUrl(value: string, originOnly = false): URL | undefined {
 const targetUrl = (value: unknown): URL | undefined => text(value) ? canonicalHttpUrl(value) : undefined;
 
 /** The scheme and port Caddy serves this route on. */
-function routeOrigin(route: PersistedProxyRoute): string {
-  const ports = proxyListenerPorts();
+function routeOrigin(route: PersistedProxyRoute, ports: { httpPort: number; httpsPort: number }): string {
   const secure = route.tls !== "off";
   const port = secure ? ports.httpsPort : ports.httpPort;
   const host = route.hostname.toLowerCase();
@@ -193,10 +192,10 @@ function routeOrigin(route: PersistedProxyRoute): string {
 }
 
 /** Caddy's own precedence: exact before prefix, then the longest path. */
-function routeFor(routes: readonly PersistedProxyRoute[], url: URL): PersistedProxyRoute | undefined {
+function routeFor(routes: readonly PersistedProxyRoute[], url: URL, ports: { httpPort: number; httpsPort: number }): PersistedProxyRoute | undefined {
   const matches = routes.filter((route) => {
     // A public tunnel origin route is not served on the local listeners.
-    if (route.exposure === "public" || routeOrigin(route) !== url.origin) return false;
+    if (route.exposure === "public" || routeOrigin(route, ports) !== url.origin) return false;
     const routePath = (route.path ?? "/").toLowerCase();
     const requestPath = url.pathname.toLowerCase();
     if ((route.match ?? "prefix") === "exact") return requestPath === routePath;
@@ -246,7 +245,7 @@ async function liveOwnerRoute(stateDir: string, ownerId: string, url: URL, owner
       const { committed, pending } = await readRoutes(stateDir);
       // Under the routing lock a pending journal is an interrupted transition.
       if (pending) throw reject(bound ? "route-stopped" : "target-invalid", "A route transition was interrupted; the next DevFn routing command recovers it.");
-      const route = routeFor(committed, url);
+      const route = routeFor(committed, url, clientListenerPorts(await resolveProxySettings(stateDir)));
       if (bound) {
         const current = committed.find((item) => item.id === bound.id);
         if (!current) throw reject("route-stopped", "The target route is no longer served.");

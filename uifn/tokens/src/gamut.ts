@@ -5,6 +5,11 @@ export type RgbTriple = [number, number, number];
 
 export type RgbGamut = 'srgb' | 'display-p3';
 
+/** Precision used when writing numeric tokens to Swift. */
+export function roundSwiftNumber(value: number): number {
+  return Number(value.toFixed(6));
+}
+
 type Matrix = readonly [
   readonly [number, number, number],
   readonly [number, number, number],
@@ -110,6 +115,11 @@ function isInGamut(rgb: RgbTriple): boolean {
 
 function clip(rgb: RgbTriple): RgbTriple {
   return rgb.map((channel) => Math.min(Math.max(channel, 0), 1)) as RgbTriple;
+}
+
+/** Converts to an RGB gamut by clipping encoded channels. */
+export function oklchToClippedRgb(color: OklchColor, gamut: RgbGamut): RgbTriple {
+  return clip(toEncodedRgb(color, gamut));
 }
 
 function deltaEOK(rgb: RgbTriple, gamut: RgbGamut, reference: OklchColor): number {

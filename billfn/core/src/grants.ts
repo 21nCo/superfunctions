@@ -485,13 +485,16 @@ async function recordCommittedEvent(deps: GrantDeps, event: BillFnBillingEvent, 
 }
 
 /** The account's grants, newest first, with their derived status. */
-export async function listGrants(deps: GrantDeps, billingAccountId: string): Promise<BillFnEntitlementGrant[]> {
+export async function listGrants(
+  deps: Pick<GrantDeps, 'db' | 'namespace' | 'now'>,
+  billingAccountId: string
+): Promise<BillFnEntitlementGrant[]> {
   const now = deps.now();
   return (await listGrantRecords(deps, billingAccountId)).map((record) => withStatus(record, now));
 }
 
 /** The account's grants as stored, newest first. */
-async function listGrantRecords(deps: GrantDeps, billingAccountId: string) {
+async function listGrantRecords(deps: Pick<GrantDeps, 'db' | 'namespace'>, billingAccountId: string) {
   const records = await deps.db.findMany<GrantRecord>({
     model: GRANTS_TABLE,
     where: [{ field: 'billingAccountId', operator: 'eq', value: billingAccountId }],
@@ -523,7 +526,7 @@ export function toGrantSummary(grant: BillFnEntitlementGrant): BillFnEntitlement
  * the paid snapshot does not decide, unless the caller passes them.
  */
 export async function applyGrants(
-  deps: GrantDeps,
+  deps: Pick<GrantDeps, 'catalog' | 'db' | 'namespace' | 'now'>,
   billingAccountId: string,
   paid: BillFnEntitlementSnapshot | null,
   grants?: BillFnEntitlementGrant[]

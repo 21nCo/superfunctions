@@ -18,7 +18,7 @@ const authApp = authfn({
   cookie: { /* ... */ },
   accountLinking: { /* ... */ },
   openApi: { title: "AuthFn API", version: "1.0.0" },
-  scopes: { memotron: ["read", "write"] }, // scopes API keys may be granted
+  scopes: { notes: ["read", "write"] }, // scopes API keys may be granted
   plugins: authFnPlugins(
     authFnPasswordPlugin(),
     authFnEmailOtpPlugin(),
@@ -28,7 +28,7 @@ const authApp = authfn({
 const auth = authApp.createServer({
   database,                     // @superfunctions/db Adapter
   stores: { kv, atomicKv },     // optional shared stores
-  rateLimit: { enabled: true },
+  rateLimit: { enabled: true, resolveClientIp }, // off by default; see below
   environment: { resolve(request) { /* ... */ } },
   hooks: { /* ... */ },
   pluginRuntime: {
@@ -84,12 +84,12 @@ When enabled, the server exposes `auth.openApi()`. The kernel composes the spec 
 
 ```ts
 scopes: defineAuthFnScopes({
-  memotron: ['read', 'write'],
-  pointron: ['read', 'write'],
+  notes: ['read', 'write'],
+  analytics: ['read', 'write'],
 })
 ```
 
-The scope registry (TypeScript `authfn` 0.6.0 and later). Each owner maps to its actions, registering `memotron:read`, `memotron:write`, and so on. API-key creation rejects any scope outside the registry except `<owner>:*` for a registered owner and `*`; without a registry only `*` is accepted. `createServer` throws `AUTHFN_CONFIG_INVALID` for a malformed registry. Check scopes on your routes with `requireScopes`; see [Plugins → API keys → Scopes](../plugins/api-keys#scopes).
+The scope registry (TypeScript `authfn` 0.6.0 and later). Each owner maps to its actions, registering `notes:read`, `notes:write`, and so on. API-key creation rejects any scope outside the registry except `<owner>:*` for a registered owner and `*`; without a registry only `*` is accepted. `createServer` throws `AUTHFN_CONFIG_INVALID` for a malformed registry. Check scopes on your routes with `requireScopes`; see [Plugins → API keys → Scopes](../plugins/api-keys#scopes).
 
 ## `app.createServer(config)` — runtime
 
@@ -129,7 +129,7 @@ Optional KV / atomic KV stores used for caching, coordination, and rate limiting
 
 ### `rateLimit`
 
-Optional request rate limiting for AuthFn HTTP routes. See [concepts → rate limiting](../core-concepts/rate-limiting).
+Optional request rate limiting for AuthFn HTTP routes. **Off by default**: AuthFn logs a warning at startup until it is enabled (an edge limiter does not silence it), and another one when it is enabled without `resolveClientIp` (every client then counts as the one IP `unknown`). See [concepts → rate limiting](../core-concepts/rate-limiting).
 
 ```ts
 rateLimit: {

@@ -1,6 +1,6 @@
 {
   "name": "@filefn/server",
-  "version": "0.7.4",
+  "version": "0.8.2",
   "description": "FileFn server SDK for file upload/download handling",
   "type": "module",
   "main": "./dist/index.js",
@@ -24,7 +24,7 @@
   "keywords": ["file", "upload", "server", "filefn"],
   "author": "21n",
   "license": "MIT",
-  "bugs": { "url": "https://github.com/21nCo/super-functions/issues" },
+  "bugs": { "url": "https://github.com/21nCo/superfunctions/issues" },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/21nCo/superfunctions.git",
@@ -33,7 +33,7 @@
   "publishConfig": { "access": "public" },
   "superfunctions": {
     "initFunction": "createFileFn",
-    "schemaVersion": 1,
+    "schemaVersion": 2,
     "libraryNames": [
       "filefn"
     ]
@@ -41,14 +41,14 @@
   "dependencies": {
     "@superfunctions/storage": "0.2.1",
     "@superfunctions/files": "0.1.1",
-    "@superfunctions/db": "0.3.4",
+    "@superfunctions/db": "0.4.4",
     "@superfunctions/http": "0.2.0",
-    "@superfunctions/middleware": "0.3.1",
+    "@superfunctions/middleware": "0.4.0",
     "@superfunctions/observability": "0.0.4"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "4.20251120.0",
-    "@filefn/processing": "0.4.2",
+    "@filefn/processing": "0.4.3",
     "@superfunctions/storage-local": "0.3.0",
     "sharp": "^0.33.5",
     "@types/node": "^22.0.0",

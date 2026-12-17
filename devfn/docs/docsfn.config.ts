@@ -11,7 +11,7 @@ const config: DocsConfig = {
     description: "Trusted local profiles, process and Compose lifecycle, port leases, readiness, and localhost routes.",
     basePath: "/docs",
     canonicalUrl: deploymentOrigin,
-    editLink: { pattern: "https://github.com/21nCo/super-functions/edit/dev/devfn/docs/{path}" },
+    editLink: { pattern: "https://github.com/21nCo/superfunctions/edit/dev/devfn/docs/{path}" },
   },
   compat: { preset: "none" },
   content: {
@@ -26,14 +26,14 @@ const config: DocsConfig = {
   navigation: {
     topNav: [
       { label: "Docs", href: "/docs" },
-      { label: "Packages", href: "/docs/reference" },
-      { label: "GitHub", href: "https://github.com/21nCo/super-functions/tree/dev/devfn", external: true },
+      { label: "Packages", href: "/docs/packages" },
+      { label: "GitHub", href: "https://github.com/21nCo/superfunctions/tree/dev/devfn", external: true },
     ],
     sidebars: {
       docs: { title: "Documentation", root: true, include: ["docs/**"] },
     },
   },
-  search: { enabled: true, scopes: ["docs"], bodyIndexing: "summary" },
+  search: { enabled: true, scopes: ["docs"], bodyIndexing: "full" },
   auth: { enabled: false, mode: "public" },
   analytics: { enabled: false, provider: "watchfn", respectDnt: true },
 };

@@ -1,8 +1,9 @@
-import { existsSync } from 'node:fs';
-import { buildRegistry } from './build-registry';
-import { checksumFile, readLockFile } from './lockfile';
+import { buildRegistry, type BuiltRegistry } from './build-registry';
+import { checksumFile, readLockFile, type UifnLockFile } from './lockfile';
+import { inferFrameworkDependencies } from './plan';
+import { assertContainedPath } from './transaction';
 
-export type DiffStatus = 'unchanged' | 'locally-modified' | 'registry-update-available' | 'checksum-mismatch' | 'missing-file' | 'catalog-mismatch';
+export type DiffStatus = 'unchanged' | 'locally-modified' | 'registry-update-available' | 'checksum-mismatch' | 'missing-file' | 'catalog-mismatch' | 'unsafe-path';
 
 export interface DiffEntry {
   lockKey: string;
@@ -28,24 +29,48 @@ export interface DiffResult {
 export function diffInstalled(rootDir: string): DiffResult {
   const registry = buildRegistry();
   const lockfile = readLockFile(rootDir, { catalogSha256: registry.trust.catalogSha256, signatureKeyId: registry.trust.keyId });
+  return diffLockSnapshot(rootDir, lockfile, registry);
+}
+
+export function diffLockSnapshot(rootDir: string, lockfile: UifnLockFile, registry: BuiltRegistry, keys?: ReadonlySet<string>): DiffResult {
   const catalogMatches = lockfile.catalogSha256 === registry.trust.catalogSha256 && lockfile.signatureKeyId === registry.trust.keyId;
   const entries = Object.entries(lockfile.items).flatMap(([lockKey, entry]) => {
+    if (keys && !keys.has(lockKey)) return [];
     const manifest = registry.byLockKey[lockKey];
-    const incomingFiles = new Map(manifest?.frameworks?.[entry.framework]?.files.map((file) => [file.destination, file.outputSha256]) ?? []);
-    return entry.files.map((file) => {
+    const incomingFramework = manifest?.frameworks?.[entry.framework];
+    const incomingFiles = new Map(incomingFramework?.files.map((file) => [file.destination, file.outputSha256]) ?? []);
+    const incomingDependencies = catalogMatches && manifest && incomingFramework
+      ? inferFrameworkDependencies(manifest, entry.framework)
+      : undefined;
+    const dependenciesChanged = incomingDependencies !== undefined && (
+      !Array.isArray(entry.dependencies) || entry.dependencies.length !== incomingDependencies.length ||
+      incomingDependencies.some(incoming => !entry.dependencies.some(installed =>
+        installed?.name === incoming.name && installed.version === incoming.version && installed.relationship === incoming.relationship,
+      ))
+    );
+    return entry.files.map((file): DiffEntry => {
       const incomingSha256 = incomingFiles.get(file.path);
+      const baseSha256 = file.installedSha256;
+      const identity = { lockKey, path: file.path, installedVersion: entry.version, registryVersion: manifest?.version };
       let localSha256: string | undefined;
       let status: DiffStatus;
-      if (!catalogMatches) status = 'catalog-mismatch';
-      else if (file.installedSha256 !== file.outputSha256 || file.sourceSha256 !== file.outputSha256) status = 'checksum-mismatch';
-      else if (!existsSync(`${rootDir}/${file.path}`)) status = 'missing-file';
-      else {
-        localSha256 = checksumFile(rootDir, file.path);
-        if (localSha256 !== file.installedSha256) status = 'locally-modified';
-        else if (!manifest || incomingSha256 !== file.outputSha256 || manifest.version !== entry.version) status = 'registry-update-available';
-        else status = 'unchanged';
+      try {
+        assertContainedPath(rootDir, file.path);
+        if (file.installedSha256 !== file.outputSha256 || file.sourceSha256 !== file.outputSha256) status = 'checksum-mismatch';
+        else {
+          localSha256 = checksumFile(rootDir, file.path);
+          if (localSha256 !== file.installedSha256) status = 'locally-modified';
+          else if (!catalogMatches) status = 'catalog-mismatch';
+          else if (!manifest || incomingSha256 !== file.outputSha256 || manifest.version !== entry.version || dependenciesChanged) status = 'registry-update-available';
+          else status = 'unchanged';
+        }
+      } catch (cause) {
+        const code = cause instanceof Error && 'code' in cause ? cause.code : undefined;
+        if (code === 'ENOENT' || code === 'ENOTDIR') status = 'missing-file';
+        else if (code === 'UIFN_REGISTRY_PATH_ESCAPE' || code === 'UIFN_REGISTRY_SYMLINK_ESCAPE' || code === 'EISDIR') status = 'unsafe-path';
+        else throw cause;
       }
-      return { lockKey, path: file.path, status, installedVersion: entry.version, registryVersion: manifest?.version, threeWay: { baseSha256: file.installedSha256, localSha256, incomingSha256 } };
+      return { ...identity, status, threeWay: { baseSha256, localSha256, incomingSha256 } };
     });
   });
   const changed = entries.filter((entry) => entry.status !== 'unchanged');

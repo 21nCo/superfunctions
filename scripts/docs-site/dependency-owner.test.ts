@@ -12,6 +12,9 @@ it("uses actual consumer-owned provider-fs and Vitest subpath exports through re
     ? resolve(process.env.DOCS_SITE_DIR, "package.json")
     : resolve(process.env.npm_package_json ?? resolve(process.cwd(), "package.json"));
   const consumerRequire = createRequire(consumerPackage);
+  const { dependencies, devDependencies } = JSON.parse(readFileSync(consumerPackage, "utf8"));
+  const providerFsVersion = devDependencies?.["@docsfn/provider-fs"] ?? dependencies?.["@docsfn/provider-fs"];
+  expect(providerFsVersion).toBeTypeOf("string");
   // Native public-subpath resolution is independent of the Vite plugin under test.
   // ^3.2.4 legitimately selects newer3.x patches in a genuine standalone install.
   const nativeVitest = JSON.parse(readFileSync(consumerRequire.resolve("vitest/package.json"), "utf8"));
@@ -20,7 +23,7 @@ it("uses actual consumer-owned provider-fs and Vitest subpath exports through re
   const plugin = docsSiteCorePlugin(pathToFileURL(consumerPackage).href);
   const server = await createServer({ configFile: false, plugins: [plugin], server: { middlewareMode: true }, logLevel: "silent" });
   try {
-    for (const [source, name, version] of [["@docsfn/provider-fs", "@docsfn/provider-fs", "0.0.2"], ["vitest/config", "vitest", nativeVitest.version]]) {
+    for (const [source, name, version] of [["@docsfn/provider-fs", "@docsfn/provider-fs", providerFsVersion], ["vitest/config", "vitest", nativeVitest.version]]) {
       const entry = await server.pluginContainer.resolveId(source, resolve(process.cwd(), "../../scripts/docs-site/runtime.ts"), { ssr: true });
       expect(entry).toBeTruthy();
       if (!entry) throw new Error("Actual Vite resolver must find the declared consumer package");

@@ -9,4 +9,5 @@ export const FieldDefinition: SveltePrimitiveDefinition<FieldProps> = {
   inputNames: ["name","disabled","readOnly","required","invalid"],
   contextKey: Symbol('uifn.Field'),
   contract: FieldContract as never,
+  fieldRole: 'field',
 };

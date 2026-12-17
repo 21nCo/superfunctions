@@ -24,6 +24,8 @@ import type {
 } from '../../adapter/types.js';
 import { createAdapterFactory } from '../../adapter/factory.js';
 import { NotFoundError, OperationNotSupportedError } from '../../adapter/errors.js';
+import { JSON_ARRAY_CONTAINS_ANY } from '../../adapter/json-array-membership.js';
+import { unsupportedRelatedPage } from '../../adapter/related-page.js';
 import { createPrismaInternalCrud } from './internal.js';
 import type { PrismaProvider } from './internal.js';
 import { normalizeAdapterSchema } from '../../adapter/schema-codecs.js';
@@ -75,6 +77,8 @@ function buildPrismaWhere(where: WhereClause[]): any {
         return { [field]: { startsWith: value } };
       case 'ends_with':
         return { [field]: { endsWith: value } };
+      case 'json_array_contains_any':
+        throw new OperationNotSupportedError(JSON_ARRAY_CONTAINS_ANY, 'prisma');
       default:
         throw new Error(`Unsupported operator: ${operator}`);
     }
@@ -129,6 +133,7 @@ export function prismaAdapter(config: PrismaAdapterConfig): Adapter {
     };
 
     return {
+      ...unsupportedRelatedPage('prisma'),
       async create<T = any>({ model, data, select }: CreateParams): Promise<T> {
         const m = resolveModel(model);
         const prismaSelect = buildPrismaSelect(select);

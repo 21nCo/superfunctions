@@ -40,7 +40,7 @@ import { createRateLimiter } from "@superfunctions/middleware";
 const limiter = createRateLimiter({ /* ... */ });
 
 const fileFn = createFileFn({
-  db, storage,
+  database: db, storage,
   rateLimiter: limiter,
 });
 ```

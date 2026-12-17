@@ -3,11 +3,11 @@ import {
   formatOklch,
   parseColorToOklch,
   validateContrastPair,
-  type DesignToken,
   type DesignTokenTheme,
   type OklchColor,
 } from '@uifn/tokens';
 import { createFoundationalTokens } from './foundations';
+import { colorToken, createBrandFoundationDefaults, cssColorToken, decorativeToneSteps, DEFAULT_SCRIM } from './theme-values';
 
 export interface CreateBrandThemeOptions {
   name: string;
@@ -17,38 +17,13 @@ export interface CreateBrandThemeOptions {
   danger?: string;
   warning?: string;
   success?: string;
+  info?: string;
+  focusRing?: string;
+  scrim?: string;
   minimumContrast?: number;
 }
 
-type ToneName = 'accent' | 'danger' | 'warning' | 'success';
-
-function colorToken(value: string, contrastAgainst?: string): DesignToken {
-  return {
-    $type: 'color',
-    $value: value,
-    ...(contrastAgainst
-      ? {
-          $extensions: {
-            uifn: {
-              contrastAgainst,
-            },
-          },
-        }
-      : {}),
-  };
-}
-
-function dimensionToken(value: string): DesignToken {
-  return { $type: 'dimension', $value: value };
-}
-
-function durationToken(value: string): DesignToken {
-  return { $type: 'duration', $value: value, $extensions: { uifn: { reducedMotionValue: '0ms' } } };
-}
-
-function numberToken(value: number): DesignToken {
-  return { $type: 'number', $value: value };
-}
+type ToneName = 'accent' | 'danger' | 'warning' | 'success' | 'info';
 
 function shift(color: OklchColor, next: Partial<OklchColor>): string {
   return formatOklch({
@@ -74,7 +49,7 @@ function createToneTokens(
   input: string,
   mode: 'light' | 'dark',
   minimumContrast: number
-): Record<'solid' | 'subtle' | 'contrast', DesignToken> {
+) {
   const color = parseColorToOklch(input);
   const solid = shift(color, {
     l: mode === 'light'
@@ -92,6 +67,7 @@ function createToneTokens(
     solid: colorToken(solid),
     subtle: colorToken(subtle),
     contrast: colorToken(contrast, `color.${tone}.solid`),
+    ...decorativeToneSteps(solid, subtle),
   };
 }
 
@@ -129,6 +105,7 @@ function createTextTokens(neutral: OklchColor, mode: 'light' | 'dark') {
       primary: colorToken(shift(neutral, { l: 0.95, c: Math.min(neutral.c, 0.012) }), 'color.surface.canvas'),
       secondary: colorToken(shift(neutral, { l: 0.82, c: Math.min(neutral.c, 0.014) }), 'color.surface.canvas'),
       muted: colorToken(shift(neutral, { l: 0.7, c: Math.min(neutral.c, 0.014) })),
+      subtle: colorToken(shift(neutral, { l: 0.64, c: Math.min(neutral.c, 0.012) })),
       disabled: colorToken(shift(neutral, { l: 0.54, c: Math.min(neutral.c, 0.012) })),
     };
   }
@@ -137,6 +114,7 @@ function createTextTokens(neutral: OklchColor, mode: 'light' | 'dark') {
     primary: colorToken(shift(neutral, { l: 0.2, c: Math.min(neutral.c, 0.024) }), 'color.surface.canvas'),
     secondary: colorToken(shift(neutral, { l: 0.35, c: Math.min(neutral.c, 0.024) }), 'color.surface.canvas'),
     muted: colorToken(shift(neutral, { l: 0.5, c: Math.min(neutral.c, 0.018) })),
+    subtle: colorToken(shift(neutral, { l: 0.54, c: Math.min(neutral.c, 0.012) })),
     disabled: colorToken(shift(neutral, { l: 0.55, c: Math.min(neutral.c, 0.012) })),
   };
 }
@@ -160,6 +138,7 @@ function createBorderTokens(neutral: OklchColor, mode: 'light' | 'dark') {
 export function createBrandTheme(options: CreateBrandThemeOptions): DesignTokenTheme {
   const minimumContrast = options.minimumContrast ?? 4.5;
   const neutral = parseColorToOklch(options.neutral ?? 'oklch(70% 0.02 250)');
+  const accent = createToneTokens('accent', options.accent, options.mode, minimumContrast);
   const theme: DesignTokenTheme = {
     $schema: 'https://uifn.dev/schemas/tokens.schema.json',
     schemaVersion: 1,
@@ -171,35 +150,16 @@ export function createBrandTheme(options: CreateBrandThemeOptions): DesignTokenT
         surface: createSurfaceTokens(neutral, options.mode),
         text: createTextTokens(neutral, options.mode),
         border: createBorderTokens(neutral, options.mode),
-        accent: createToneTokens('accent', options.accent, options.mode, minimumContrast),
+        accent,
         danger: createToneTokens('danger', options.danger ?? 'oklch(56% 0.19 25)', options.mode, minimumContrast),
         warning: createToneTokens('warning', options.warning ?? 'oklch(66% 0.16 80)', options.mode, minimumContrast),
         success: createToneTokens('success', options.success ?? 'oklch(54% 0.14 145)', options.mode, minimumContrast),
+        info: createToneTokens('info', options.info ?? options.accent, options.mode, minimumContrast),
+        custom: decorativeToneSteps(accent.solid.$value, accent.subtle.$value),
+        overlay: { scrim: cssColorToken('color.overlay.scrim', options.scrim ?? DEFAULT_SCRIM) },
+        focus: { ring: cssColorToken('color.focus.ring', options.focusRing ?? 'initial') },
       },
-      radius: {
-        sm: dimensionToken('4px'),
-        md: dimensionToken('6px'),
-        lg: dimensionToken('8px'),
-        xl: dimensionToken('12px'),
-        full: dimensionToken('9999px'),
-      },
-      density: {
-        compact: numberToken(0.875),
-        comfortable: numberToken(1),
-        spacious: numberToken(1.125),
-      },
-      motion: {
-        duration: {
-          fast: durationToken('120ms'),
-          normal: durationToken('180ms'),
-          slow: durationToken('260ms'),
-        },
-        easing: {
-          standard: { $type: 'cubicBezier', $value: 'cubic-bezier(0.2, 0, 0, 1)' } as DesignToken,
-          entrance: { $type: 'cubicBezier', $value: 'cubic-bezier(0, 0, 0.2, 1)' } as DesignToken,
-          exit: { $type: 'cubicBezier', $value: 'cubic-bezier(0.4, 0, 1, 1)' } as DesignToken,
-        },
-      },
+      ...createBrandFoundationDefaults(),
     },
   };
 

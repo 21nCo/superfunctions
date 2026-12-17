@@ -9,4 +9,4 @@ To migrate the runtime, preserve the existing public tool names and descriptions
 
 For protected HTTP, add a resource-server wrapper and keep the current identity and token authority. Hosted authorization composition does not move outbound provider OAuth or account-linking into McpFn. Declare host requirements for roots, sampling, elicitation, and MCP Apps before release.
 
-The [migration source guide](https://github.com/21nCo/super-functions/blob/dev/mcpfn/MIGRATION.md) gives the full sequence, including edge deployment and current Superfunctions migration boundaries. The [testing guide](/docs/testing) explains the evidence to retain at each step.
+The [migration source guide](https://github.com/21nCo/superfunctions/blob/dev/mcpfn/MIGRATION.md) gives the full sequence, including edge deployment and current Superfunctions migration boundaries. The [testing guide](/docs/testing) explains the evidence to retain at each step.

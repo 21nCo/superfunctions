@@ -806,6 +806,10 @@ export {
 }
 ```
 
+### Subpath exports
+
+`@datafn/server/testing` exports `createMemorySearchProvider()`, an in-memory search provider for testing revision ordering and delete tombstones.
+
 ## License
 
 MIT

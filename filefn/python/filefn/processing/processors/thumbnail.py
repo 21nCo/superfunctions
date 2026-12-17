@@ -3,6 +3,7 @@ import struct
 import zlib
 from typing import Any, Dict, Optional, Tuple
 
+from ..limits import INPUT_TOO_LARGE_ERROR, ProcessingLimitError, open_image_within_limits
 from ..types import (
     Processor,
     ProcessorInput,
@@ -76,6 +77,8 @@ class ThumbnailProcessor:
 
             return ProcessorResult(success=True, artifacts=artifacts)
 
+        except ProcessingLimitError:
+            return ProcessorResult(success=False, artifacts=[], error=INPUT_TOO_LARGE_ERROR)
         except Exception:
             return ProcessorResult(success=False, artifacts=[], error=THUMBNAIL_FAILED_ERROR)
 
@@ -84,7 +87,8 @@ class ThumbnailProcessor:
             from PIL import Image
 
             with io.BytesIO(image_data) as f:
-                with Image.open(f) as opened_image:
+                # The header's dimensions are checked before copy() decodes the image.
+                with open_image_within_limits(f) as opened_image:
                     img = opened_image.copy()
 
                     if self.format == 'jpeg' and img.mode in ('RGBA', 'P'):
@@ -104,6 +108,9 @@ class ThumbnailProcessor:
 
                     img.save(out_buffer, **save_args)
                     return out_buffer.getvalue(), 'image-rasterized'
+        except ProcessingLimitError:
+            # An oversized image is refused, never replaced by a placeholder.
+            raise
         except Exception:
             return self._generate_placeholder_thumbnail(image_data, size), 'placeholder'
 

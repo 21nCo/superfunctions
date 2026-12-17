@@ -17,7 +17,12 @@ import type {
   SearchAllResult,
   InitializeParams
 } from "@searchfn/adapter-contracts";
-import { SearchAdapterError, SEARCH_ADAPTER_DISPOSED } from "@searchfn/adapter-contracts";
+import {
+  SearchAdapterError,
+  SEARCH_ADAPTER_DISPOSED,
+  normalizeWriteVersion,
+  removeVersionFor
+} from "@searchfn/adapter-contracts";
 
 type DocId = string | number;
 
@@ -38,6 +43,8 @@ interface ResourceEngine {
   vocabulary: Set<string>;
   vocabularyRefs: Map<string, number>;
   fuzzyCache: Map<string, string[]>;
+  /** Highest applied write version per doc key; kept after a versioned remove as a tombstone. */
+  versions: Map<string, number>;
 }
 
 export class MemoryAdapter implements SearchAdapter {
@@ -49,6 +56,7 @@ export class MemoryAdapter implements SearchAdapter {
     fieldBoosts: true,
     prefix: true,
     metadataFilters: true,
+    versionedWrites: true,
   };
   private static readonly MAX_INDEX_BATCH_SIZE = 10_000;
 
@@ -81,7 +89,8 @@ export class MemoryAdapter implements SearchAdapter {
       fieldNames: new Set(),
       vocabulary: new Set(),
       vocabularyRefs: new Map(),
-      fuzzyCache: new Map()
+      fuzzyCache: new Map(),
+      versions: new Map()
     };
   }
 
@@ -97,10 +106,9 @@ export class MemoryAdapter implements SearchAdapter {
   private addDocToEngine(
     engine: ResourceEngine,
     docId: DocId,
-    fields: Record<string, string>,
+    ingest: ReturnType<Indexer["ingest"]>,
     metadata?: Record<string, string | number | boolean | null>
   ): void {
-    const ingest = engine.indexer.ingest({ docId, fields });
     if (ingest.totalLength === 0) return;
 
     const docKey = this.toKey(docId);
@@ -186,6 +194,13 @@ export class MemoryAdapter implements SearchAdapter {
     const entry = engine.postings.get(key) ?? new Map<string, PostingInfo>();
     entry.set(docKey, { docId, frequency, metadata });
     engine.postings.set(key, entry);
+  }
+
+  /** True when a write with `version` should apply: unversioned, or higher than the version held. */
+  private isNewer(engine: ResourceEngine, docId: DocId, version: number | undefined): boolean {
+    if (version === undefined) return true;
+    const held = engine.versions.get(this.toKey(docId));
+    return held === undefined || version > held;
   }
 
   private postingKey(field: string, term: string): string {
@@ -389,8 +404,14 @@ export class MemoryAdapter implements SearchAdapter {
         );
         for (const doc of chunk) {
           this.assertNotAborted(signal, "Index operation");
+          const version = normalizeWriteVersion(doc.version);
+          if (!this.isNewer(engine, doc.id, version)) continue;
+          // Analyze first: a failing pipeline leaves the stored document and version untouched.
+          const ingest = engine.indexer.ingest({ docId: doc.id, fields: doc.fields });
           this.removeDocFromEngine(engine, doc.id);
-          this.addDocToEngine(engine, doc.id, doc.fields, doc.metadata);
+          this.addDocToEngine(engine, doc.id, ingest, doc.metadata);
+          // Recorded only once the write applied, so a failed write can be retried at its version.
+          if (version !== undefined) engine.versions.set(this.toKey(doc.id), version);
         }
       }
       return Promise.resolve();
@@ -417,15 +438,23 @@ export class MemoryAdapter implements SearchAdapter {
     }
   }
 
-  remove({ resource, ids, signal }: RemoveParams): Promise<void> {
+  remove({ resource, ids, signal, versions }: RemoveParams): Promise<void> {
     try {
       this.assertNotDisposed();
       this.assertNotAborted(signal, "Remove operation");
-      const engine = this.resources.get(resource);
+      // A versioned remove of an unseen id still records its tombstone.
+      const tombstones = ids.some((id) => removeVersionFor(versions, id) !== undefined);
+      const engine = tombstones
+        ? this.getOrCreateResource(resource)
+        : this.resources.get(resource);
       if (!engine) return Promise.resolve();
       for (const id of ids) {
         this.assertNotAborted(signal, "Remove operation");
+        const version = removeVersionFor(versions, id);
+        if (!this.isNewer(engine, id, version)) continue;
         this.removeDocFromEngine(engine, id);
+        // A remove without a version keeps the version held, as a tombstone.
+        if (version !== undefined) engine.versions.set(this.toKey(id), version);
       }
       return Promise.resolve();
     } catch (e) {

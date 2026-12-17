@@ -8,6 +8,7 @@ import { isValidClientFileId } from '../upload-sessions/file-id.js';
 import { createFileCommitLock, runFileFnSerialized } from './file-commit-lock.js';
 import { storageRef } from '../storage-references.js';
 import * as errors from '../errors.js';
+import { isGeneratedArtifactKey } from '../processing/artifact-keys.js';
 import type { FileRecord, FileVersionRecord } from './service.js';
 
 /** Policy recorded on an imported file when the caller names none. */
@@ -392,6 +393,10 @@ export function createImportObject(deps: ImportObjectDeps) {
 
     const imported = await findVersion(versionId);
     if (imported) return existingImport(request, fileId, imported);
+    // A new import never binds an object in the generated-artifact namespace; a retry of an earlier import still resolves above.
+    if (isGeneratedArtifactKey(request.storageKey)) {
+      throw errors.invalidRequest('storageKey is in the namespace FileFn keeps for generated artifacts', { field: 'storageKey' });
+    }
 
     let stat: StorageObjectStat;
     try {

@@ -257,6 +257,181 @@ describe('router refunds', () => {
     expect(env.refundCharge.mock.calls[0][0].currency).toBe('USD');
   });
 
+  it('refuses a repeated full refund naming only a charge whose first refund ended its subscription, after authorizing that target', async () => {
+    const authorize = vi.fn<RefundAuthorizer>(() => true);
+    const env = await setup({ auth: { resolveSubject: () => CALLER }, refunds: { authorize } });
+    const entitlements = await env.billfn.getEntitlements(CALLER);
+    const subscription = entitlements.ok ? entitlements.data.subscription : null;
+    env.refundCharge.mockResolvedValueOnce({
+      operationStatus: 'applied',
+      providerRefundId: 'refund_lifetime',
+      billingState: { subscriptionStatus: 'canceled', checkoutStatus: 'succeeded', autoRenew: false }
+    });
+    const charge = { providerChargeId: subscription?.providerChargeId };
+    expect((await env.call('POST', '/subscriptions/refund', charge)).status).toBe(200);
+
+    const { status, payload } = await env.call('POST', '/subscriptions/refund', charge);
+
+    expect(status).toBe(409);
+    expect(payload.error).toMatchObject({ code: 'BILLFN_CONFLICT', details: { reason: 'charge_fully_refunded' } });
+    expect(authorize).toHaveBeenCalledTimes(2);
+    expect(authorize.mock.calls[1][0]).toMatchObject({ subscriptionId: subscription?.id, providerChargeId: subscription?.providerChargeId });
+    expect(env.refundCharge).toHaveBeenCalledTimes(1);
+  });
+
+  it('passes the idempotency key through and authorizes a retry with it before answering the stored refund', async () => {
+    const authorize = vi.fn<RefundAuthorizer>(() => true);
+    const env = await setup({ auth: { resolveSubject: () => CALLER }, refunds: { authorize } });
+
+    const first = await env.call('POST', '/subscriptions/refund', { idempotencyKey: 'router-key' });
+    const retried = await env.call('POST', '/subscriptions/refund', { idempotencyKey: 'router-key' });
+
+    expect(first.status).toBe(200);
+    expect(retried.status).toBe(200);
+    expect(retried.payload.data.refund.id).toBe(first.payload.data.refund.id);
+    expect(first.payload.data.refund.idempotencyKey).toBe('router-key');
+    expect(env.refundCharge).toHaveBeenCalledTimes(1);
+    expect(authorize).toHaveBeenCalledTimes(2);
+    expect(authorize.mock.calls[0][0]).toMatchObject({ idempotencyKey: 'router-key' });
+    expect(authorize.mock.calls[1][0]).toMatchObject({
+      billingAccountId: 'ba_user_caller',
+      providerChargeId: first.payload.data.refund.providerChargeId,
+      mode: 'full',
+      idempotencyKey: 'router-key'
+    });
+
+    // A host that refuses the retry gets no stored refund back.
+    authorize.mockReturnValueOnce(false);
+    const refused = await env.call('POST', '/subscriptions/refund', { idempotencyKey: 'router-key' });
+    expect(refused.status).toBe(403);
+    expect(refused.payload.data).toBeUndefined();
+    // Nor does it learn that the key holds another refund: the host decides before the request is compared.
+    authorize.mockReturnValueOnce(false);
+    const probed = await env.call('POST', '/subscriptions/refund', { idempotencyKey: 'router-key', mode: 'custom', amount: 100 });
+    expect(probed.status).toBe(403);
+    const mismatched = await env.call('POST', '/subscriptions/refund', { idempotencyKey: 'router-key', mode: 'custom', amount: 100 });
+    expect(mismatched.status).toBe(409);
+    expect(env.refundCharge).toHaveBeenCalledTimes(1);
+  });
+
+  it('authorizes the stored refund for a call with the same key that lost the race to reserve it', async () => {
+    let releaseLoser!: () => void;
+    const loserGate = new Promise<void>((resolve) => {
+      releaseLoser = resolve;
+    });
+    const loserChecks: BillFnRefundAuthorizationInput[] = [];
+    const authorize = vi.fn(async (input: BillFnRefundAuthorizationInput) => {
+      if (input.request.headers.get('x-tab') !== 'loser') {
+        return true;
+      }
+      loserChecks.push(input);
+      if (loserChecks.length === 1) {
+        await loserGate;
+      }
+      // This host lets the loser's tab refund only for its own reason.
+      return input.reason === 'loser reason';
+    });
+    const env = await setup({ auth: { resolveSubject: () => CALLER }, refunds: { authorize } });
+    const send = (tab: string, reason: string) =>
+      env.billfn.router.handle(
+        new Request('https://billfn.example.test/billfn/subscriptions/refund', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-tab': tab },
+          body: JSON.stringify({ idempotencyKey: 'race-key', reason })
+        })
+      );
+
+    // The loser misses the key, then waits in its host check while the winner reserves and sends the refund.
+    const loser = send('loser', 'loser reason');
+    await vi.waitFor(() => expect(loserChecks).toHaveLength(1));
+    const winner = await send('winner', 'winner reason');
+    expect(winner.status).toBe(200);
+    releaseLoser();
+    const lost = await loser;
+
+    expect(lost.status).toBe(403);
+    expect(((await lost.json()) as { data?: unknown }).data).toBeUndefined();
+    expect(env.refundCharge).toHaveBeenCalledTimes(1);
+    expect(loserChecks.map((input) => [input.reason, input.idempotencyKey])).toEqual([
+      ['loser reason', 'race-key'],
+      ['winner reason', 'race-key']
+    ]);
+  });
+
+  it('refuses a same-key call the host denies while the refund it names is still being sent, without its id', async () => {
+    const authorize = vi.fn<RefundAuthorizer>(() => true);
+    const env = await setup({ auth: { resolveSubject: () => CALLER }, refunds: { authorize } });
+    let answer!: (result: { operationStatus: 'applied'; providerRefundId: string }) => void;
+    env.refundCharge.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        })
+    );
+    const winner = env.call('POST', '/subscriptions/refund', { idempotencyKey: 'in-flight-key' });
+    await vi.waitFor(() => expect(env.refundCharge).toHaveBeenCalledTimes(1));
+
+    authorize.mockReturnValueOnce(false);
+    const denied = await env.call('POST', '/subscriptions/refund', { idempotencyKey: 'in-flight-key' });
+    expect(denied.status).toBe(403);
+    expect(denied.payload.data).toBeUndefined();
+    expect(JSON.stringify(denied.payload)).not.toContain('rfd_');
+
+    const allowed = await env.call('POST', '/subscriptions/refund', { idempotencyKey: 'in-flight-key' });
+    expect(allowed.status).toBe(200);
+    expect(allowed.payload.data.refund.status).toBe('pending');
+    answer({ operationStatus: 'applied', providerRefundId: 'refund_in_flight' });
+    expect((await winner).status).toBe(200);
+    expect(env.refundCharge).toHaveBeenCalledTimes(1);
+  });
+
+  it("answers a same-key call whose subscription the winner's refund canceled with the winner's refund", async () => {
+    let releaseLoser!: () => void;
+    const loserGate = new Promise<void>((resolve) => {
+      releaseLoser = resolve;
+    });
+    let loserWaited = false;
+    const authorize = vi.fn(async (input: BillFnRefundAuthorizationInput) => {
+      if (input.request.headers.get('x-tab') === 'loser' && !loserWaited) {
+        loserWaited = true;
+        await loserGate;
+      }
+      return true;
+    });
+    const env = await setup({ auth: { resolveSubject: () => CALLER }, refunds: { authorize } });
+    env.refundCharge.mockImplementationOnce(async (input) => ({
+      operationStatus: 'applied',
+      providerRefundId: 'refund_cancels',
+      billingState: {
+        subscriptionStatus: 'canceled',
+        checkoutStatus: 'succeeded',
+        providerSubscriptionId: input.subscription?.providerSubscriptionId,
+        providerChargeId: input.providerChargeId,
+        autoRenew: false
+      }
+    }));
+    const send = (tab: string) =>
+      env.billfn.router.handle(
+        new Request('https://billfn.example.test/billfn/subscriptions/refund', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-tab': tab },
+          body: JSON.stringify({ idempotencyKey: 'cancel-key' })
+        })
+      );
+
+    const loser = send('loser');
+    await vi.waitFor(() => expect(loserWaited).toBe(true));
+    const winner = await send('winner');
+    releaseLoser();
+    const lost = await loser;
+
+    const winnerBody = (await winner.json()) as { data: { refund: { id: string } } };
+    const lostBody = (await lost.json()) as { data?: { refund: { id: string } } };
+    expect(lost.status).toBe(200);
+    expect(lostBody.data?.refund.id).toBe(winnerBody.data.refund.id);
+    expect(env.refundCharge).toHaveBeenCalledTimes(1);
+  });
+
   it('refuses a named charge of another subscription before asking the host', async () => {
     const authorize = vi.fn<RefundAuthorizer>(() => true);
     const env = await setup({ auth: { resolveSubject: () => CALLER }, refunds: { authorize } });

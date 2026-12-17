@@ -14,7 +14,7 @@
   "dependencies": {
     "@hono/node-server": "^1.14.6",
     "@plugfn/providers": "file:../../../providers",
-    "@superfunctions/db": "file:../../../../packages/db",
+    "@superfunctions/db": "0.3.4",
     "@superfunctions/http-hono": "file:../../../../packages/http-hono",
     "dotenv": "^17.2.3",
     "drizzle-orm": "^0.45.1",

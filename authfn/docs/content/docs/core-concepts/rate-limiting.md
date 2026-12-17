@@ -5,6 +5,31 @@ description: What authfn does and doesn't enforce, and how to add the limits you
 
 # Rate limiting
 
+**The AuthFn HTTP rate limiter is off by default.** AuthFn logs this startup warning once per JavaScript realm. The built-in OTP and other route protections described below still apply.
+
+```text
+[authfn] WARNING: rate limiting is OFF. ...
+```
+
+Enable it with a `resolveClientIp` that reads the client's IP from your platform or a proxy you trust. Without `resolveClientIp`, every request is counted as the one IP `unknown`: the per-IP limits then apply to all your traffic together, so a handful of clients can lock everyone out. AuthFn warns about that too. A limiter at the edge (below) also helps, but the startup warning stays until `rateLimit` is enabled.
+
+Pick the source that matches where AuthFn runs:
+
+```ts
+// Direct internet traffic to Cloudflare Workers with the visitor IP header preserved.
+resolveClientIp: (request) => request.headers.get('cf-connecting-ip') ?? undefined,
+
+// Behind one reverse proxy you control that appends the client IP to x-forwarded-for:
+resolveClientIp: (request) => request.headers.get('x-forwarded-for')?.split(',').at(-1)?.trim(),
+```
+
+Each example holds only under its condition:
+
+- **Cloudflare:** use this example for direct internet ingress where Cloudflare's `CF-Connecting-IP` header reaches the Worker. If a request transform removes the header, those clients share the `unknown` bucket. On same-zone Worker subrequests, `CF-Connecting-IP` reflects the calling Worker's `x-real-ip`. On cross-zone Worker subrequests, Cloudflare supplies a shared address. For Worker callers, read a verified client IP only from an authenticated caller. See [Cloudflare's request header documentation](https://developers.cloudflare.com/fundamentals/reference/http-headers/#cf-connecting-ip).
+- **Reverse proxy:** AuthFn's origin must accept traffic only from that proxy (a private network, firewall rules or mutual TLS). If the origin is also reachable directly, a client can send its own `x-forwarded-for`.
+
+Never read a header a client can set directly (such as the first `x-forwarded-for` entry, or `x-real-ip` without a proxy that overwrites it): a client could then choose its own key and escape the limits.
+
 authfn can enforce per-route limits through `createServer({ rateLimit })`. You should still put a limiter at the edge of your platform — a CDN, a WAF, a gateway — where it can deny traffic before any application code runs.
 
 ```ts
@@ -13,7 +38,7 @@ authApp.createServer({
   rateLimit: {
     enabled: true,
     mode: 'local', // 'strict' | 'best-effort' | 'local'
-    // Safe only when Cloudflare removes client-supplied copies of this header.
+    // Direct Cloudflare ingress with the visitor IP header preserved.
     resolveClientIp: (request) => request.headers.get('cf-connecting-ip') ?? undefined,
     policies: {
       password: { ipLimit: 10, windowSeconds: 60 },
@@ -72,7 +97,10 @@ import { rateLimiter } from 'hono-rate-limiter';
 app.use('/auth/sign-in/*', rateLimiter({
   windowMs: 60 * 1000,
   limit: 10,
-  keyGenerator: (c) => `${c.req.header('x-forwarded-for')}:${c.req.path}`,
+  // Use the same trusted source as your resolveClientIp (see above). This
+  // example assumes direct Cloudflare ingress with the visitor IP header preserved.
+  // Behind your own proxy, read the last x-forwarded-for entry it appended.
+  keyGenerator: (c) => `${c.req.header('cf-connecting-ip') ?? 'unknown'}:${c.req.path}`,
 }));
 
 app.route('/auth', toHono(auth.router));
@@ -106,11 +134,15 @@ The kernel will translate the throw into a `429 AUTHFN_RATE_LIMITED` envelope wi
 
 ## How clients should behave
 
-`@authfn/client`, the Python SDK, and `AuthFnSwift` all handle `AUTHFN_RATE_LIMITED` by:
+The client SDKs don't compute a delay for you; the caller decides whether to back off and retry:
 
-1. Reading `details.retryAfterMs` if present.
-2. Surfacing a typed `AuthFnError` (or its language equivalent) with `code === 'AUTHFN_RATE_LIMITED'`.
-3. Letting the caller decide whether to back off and retry.
+- `@authfn/client` doesn't throw on a 429. It returns an error envelope: check `!result.ok`, then read `result.error.code` (`'AUTHFN_RATE_LIMITED'`) and `result.error.details`.
+- Any other HTTP caller, Python included, reads the same `{ ok: false, error: { code, details } }` body from the 429 response. The Python `authfn` package is the server port: its `RateLimitedError` becomes that response; it doesn't call an AuthFn server.
+- The built-in limiter sends `details.resetAt`, the ISO time its window ends. Wait until then before retrying.
+- `details.retryAfterMs` is present only when your own hook throws it, as in the example above.
+- On the social handoff exchange, `@authfn/client` keeps only `resetAt` from the details.
+
+The Swift client throws `AuthFnError.server(code: "AUTHFN_RATE_LIMITED", message:)` and doesn't read `details`, so pick a backoff of your own there.
 
 Show the user a "wait a minute and try again" message; don't auto-retry on the user's behalf without a backoff strategy.
 

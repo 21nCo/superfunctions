@@ -1,41 +1,12 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { createTestServer } from './test-server.js';
+import { cookieHeaderFromSetCookies, createGoogleFetcher } from './social-test-fixtures.js';
 import { memoryAdapter } from '../../../../packages/db/src/testing/index.js';
 import { authFnSocialOAuthPlugin } from '@authfn/social-oauth';
 import type { AuthFnEvent, AuthFnRuntimeConfig } from '../index.js';
 import { createUser, markUserEmailVerified } from '../core/users.js';
 import { upsertOAuthAccount } from '../core/oauth-accounts.js';
-
-function createIdToken(claims: Record<string, unknown>): string {
-  const header = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url');
-  const payload = Buffer.from(JSON.stringify(claims)).toString('base64url');
-  return `${header}.${payload}.signature`;
-}
-
-function createFetcher(providerAccountId = 'google-user-01') {
-  return async (url: string) => {
-    if (url === 'https://oauth2.googleapis.com/token') {
-      return createResponse({
-        status: 200,
-        body: JSON.stringify({
-          access_token: 'google-access-token',
-          refresh_token: 'google-refresh-token',
-          token_type: 'Bearer',
-          scope: 'openid email profile',
-          id_token: createIdToken({
-            sub: providerAccountId,
-            email: 'ada@example.com',
-            email_verified: true,
-            name: 'Ada Lovelace'
-          })
-        })
-      });
-    }
-
-    throw new Error(`unexpected fetch: ${url}`);
-  };
-}
 
 function createConfig(overrides: Partial<AuthFnRuntimeConfig> = {}): AuthFnRuntimeConfig {
   return {
@@ -46,7 +17,7 @@ function createConfig(overrides: Partial<AuthFnRuntimeConfig> = {}): AuthFnRunti
     ],
     pluginRuntime: {
       socialOAuth: {
-        fetcher: createFetcher(),
+        fetcher: createGoogleFetcher(),
         providers: {
           google: {
             clientId: 'google-client-id',
@@ -62,6 +33,14 @@ function createConfig(overrides: Partial<AuthFnRuntimeConfig> = {}): AuthFnRunti
     },
     ...overrides
   };
+}
+
+async function completeGoogleSignIn(auth: ReturnType<typeof createTestServer>, start: Response) {
+  const { data: { stateId } } = await start.clone().json();
+  return auth.router.handle(new Request(
+    `https://account.example.com/auth/social/callback/google?code=abc123&state=${encodeURIComponent(stateId)}`,
+    { headers: { cookie: cookieHeaderFromSetCookies(start.headers.getSetCookie()) } }
+  ));
 }
 
 describe('social OAuth persistence bounds', () => {
@@ -164,7 +143,7 @@ describe('social OAuth persistence bounds', () => {
     const config = createConfig({
       pluginRuntime: {
         socialOAuth: {
-          fetcher: createFetcher(providerAccountId),
+          fetcher: createGoogleFetcher(providerAccountId),
           providers: {
             google: {
               clientId: 'google-client-id',
@@ -200,12 +179,7 @@ describe('social OAuth persistence bounds', () => {
         body: JSON.stringify({ provider: 'google', callbackMode: 'json' })
       }
     ));
-    const startBody = await start.json();
-
-    const callback = await auth.router.handle(new Request(
-      `https://account.example.com/auth/social/callback/google?code=abc123&state=${encodeURIComponent(startBody.data.stateId)}`,
-      { method: 'GET' }
-    ));
+    const callback = await completeGoogleSignIn(auth, start);
 
     expect(callback.status).toBe(200);
     const preserved = await config.database.findOne({
@@ -241,7 +215,7 @@ describe('authfn google social oauth', () => {
       })
     );
     expect(start.status).toBe(200);
-    const startBody = await start.json();
+    const startBody = await start.clone().json();
     expect(startBody).toEqual({
       ok: true,
       data: {
@@ -253,15 +227,10 @@ describe('authfn google social oauth', () => {
       requestId: expect.any(String)
     });
 
-    const callback = await auth.router.handle(
-      new Request(
-        `https://account.example.com/auth/social/callback/google?code=abc123&state=${encodeURIComponent(startBody.data.stateId)}`,
-        { method: 'GET' }
-      )
-    );
+    const callback = await completeGoogleSignIn(auth, start);
     expect(callback.status).toBe(303);
     expect(callback.headers.get('location')).toBe('https://app.example.com/post-auth');
-    expect(callback.headers.getSetCookie()).toHaveLength(2);
+    expect(callback.headers.getSetCookie()).toHaveLength(3);
 
     const linkedAccount = await config.database.findOne?.({
       model: 'oauth_accounts',
@@ -274,12 +243,7 @@ describe('authfn google social oauth', () => {
     expect(linkedAccount?.email).toBe('ada@example.com');
     expect(linkedAccount?.connectionId).toMatch(/^soc_google_[a-f0-9]{64}$/);
 
-    const replay = await auth.router.handle(
-      new Request(
-        `https://account.example.com/auth/social/callback/google?code=abc123&state=${encodeURIComponent(startBody.data.stateId)}`,
-        { method: 'GET' }
-      )
-    );
+    const replay = await completeGoogleSignIn(auth, start);
     expect(replay.status).toBe(303);
     const replayRedirect = new URL(replay.headers.get('location')!);
     expect(replayRedirect.origin + replayRedirect.pathname).toBe('https://app.example.com/post-auth');
@@ -306,7 +270,7 @@ describe('authfn google social oauth', () => {
     const auth = createTestServer(createConfig({
       pluginRuntime: {
         socialOAuth: {
-          fetcher: createFetcher('g'.repeat(256)),
+          fetcher: createGoogleFetcher('g'.repeat(256)),
           providers: {
             google: {
               clientId: 'google-client-id',
@@ -329,11 +293,7 @@ describe('authfn google social oauth', () => {
         })
       }
     ));
-    const startBody = await start.json();
-    const callback = await auth.router.handle(new Request(
-      `https://account.example.com/auth/social/callback/google?code=abc123&state=${encodeURIComponent(startBody.data.stateId)}`,
-      { method: 'GET' }
-    ));
+    const callback = await completeGoogleSignIn(auth, start);
 
     expect(callback.status).toBe(303);
     const redirect = new URL(callback.headers.get('location')!);
@@ -359,14 +319,7 @@ describe('authfn google social oauth', () => {
         })
       })
     );
-    const startBody = await start.json();
-
-    const callback = await auth.router.handle(
-      new Request(
-        `https://account.example.com/auth/social/callback/google?code=abc123&state=${encodeURIComponent(startBody.data.stateId)}`,
-        { method: 'GET' }
-      )
-    );
+    const callback = await completeGoogleSignIn(auth, start);
     expect(callback.status).toBe(303);
     expect(callback.headers.get('location')).toBe('https://app.example.com/alternate-post-auth');
   });
@@ -377,7 +330,6 @@ describe('authfn google social oauth', () => {
    */
   async function callbackWithHookTarget(input: {
     hookTarget: string;
-    allowWebSessionTokenHandoff?: boolean;
     handoffChallenge?: boolean;
   }) {
     let hookRuns = 0;
@@ -389,9 +341,6 @@ describe('authfn google social oauth', () => {
         }
       }
     });
-    if (input.allowWebSessionTokenHandoff !== undefined) {
-      config.plugins = [authFnSocialOAuthPlugin({ allowWebSessionTokenHandoff: input.allowWebSessionTokenHandoff })];
-    }
     (config.pluginRuntime!.socialOAuth as { providers: { google: { allowlistedReturnTo: string[] } } })
       .providers.google.allowlistedReturnTo.push('exampleapp://oauthsignin');
     const auth = createTestServer(config);
@@ -409,17 +358,13 @@ describe('authfn google social oauth', () => {
       })
     }));
     expect(start.status).toBe(200);
-    const stateId = (await start.json()).data.stateId as string;
-    const callback = await auth.router.handle(new Request(
-      `https://account.example.com/auth/social/callback/google?code=abc123&state=${encodeURIComponent(stateId)}`
-    ));
+    const callback = await completeGoogleSignIn(auth, start);
     return { callback, hookRuns };
   }
 
   it('checks the handoff policy again when afterOAuthCallback moves a session-token flow to a web target', async () => {
     const { callback, hookRuns } = await callbackWithHookTarget({
-      hookTarget: 'https://app.example.com/post-auth',
-      allowWebSessionTokenHandoff: false
+      hookTarget: 'https://app.example.com/post-auth'
     });
     expectRefusedAfterHook(callback, hookRuns, 'AUTHFN_VALIDATION_ERROR');
     expect(callback.headers.get('location')).not.toContain('token=');
@@ -434,14 +379,15 @@ describe('authfn google social oauth', () => {
     expect(callback.headers.get('location')).not.toContain('unlisted.example');
   });
 
-  it('applies allowWebSessionTokenHandoff again when afterOAuthCallback moves a handoff-code flow to a web target', async () => {
+  it('preserves code-only handoff when afterOAuthCallback moves a native flow to a web target', async () => {
     const { callback, hookRuns } = await callbackWithHookTarget({
       hookTarget: 'https://app.example.com/post-auth',
-      allowWebSessionTokenHandoff: false,
       handoffChallenge: true
     });
-    expectRefusedAfterHook(callback, hookRuns, 'AUTHFN_VALIDATION_ERROR');
-    expect(callback.headers.get('location')).not.toContain('handoff=code');
+    expect(hookRuns).toBe(1);
+    expect(callback.status).toBe(303);
+    expect(callback.headers.get('location')).toMatch(/^https:\/\/app\.example\.com\/post-auth#token=shc_.*&handoff=code/);
+    expect(callback.headers.getSetCookie()).toEqual([]);
   });
 
   it('links verified Google OAuth to an existing verified same-email user through account linking policy', async () => {
@@ -474,14 +420,7 @@ describe('authfn google social oauth', () => {
         })
       })
     );
-    const startBody = await start.json();
-
-    const callback = await auth.router.handle(
-      new Request(
-        `https://account.example.com/auth/social/callback/google?code=abc123&state=${encodeURIComponent(startBody.data.stateId)}`,
-        { method: 'GET' }
-      )
-    );
+    const callback = await completeGoogleSignIn(auth, start);
 
     expect(callback.status).toBe(200);
     const body = await callback.json();
@@ -528,14 +467,7 @@ describe('authfn google social oauth', () => {
         })
       })
     );
-    const startBody = await start.json();
-
-    const callback = await auth.router.handle(
-      new Request(
-        `https://account.example.com/auth/social/callback/google?code=abc123&state=${encodeURIComponent(startBody.data.stateId)}`,
-        { method: 'GET' }
-      )
-    );
+    const callback = await completeGoogleSignIn(auth, start);
 
     const body = await callback.json();
     expect(body.error.code).toBe('AUTHFN_CONFLICT');
@@ -543,7 +475,7 @@ describe('authfn google social oauth', () => {
     expect(events.some((event) => event.type === 'authfn.account_linking.conflict')).toBe(true);
   });
 
-  it('preserves existing fragment params when appending session handoff details', async () => {
+  it('preserves existing fragment params when appending a web handoff code', async () => {
     const auth = createTestServer(createConfig());
 
     const start = await auth.router.handle(
@@ -553,18 +485,12 @@ describe('authfn google social oauth', () => {
         body: JSON.stringify({
           provider: 'google',
           returnTo: 'https://app.example.com/post-auth#tab=settings',
-          handoffMode: 'session-token'
+          handoffMode: 'session-token',
+          handoffChallenge: createHash('sha256').update('test-verifier-'.padEnd(64, 'v')).digest('base64url')
         })
       })
     );
-    const startBody = await start.json();
-
-    const callback = await auth.router.handle(
-      new Request(
-        `https://account.example.com/auth/social/callback/google?code=abc123&state=${encodeURIComponent(startBody.data.stateId)}`,
-        { method: 'GET' }
-      )
-    );
+    const callback = await completeGoogleSignIn(auth, start);
 
     expect(callback.status).toBe(303);
     const location = callback.headers.get('location');
@@ -572,28 +498,10 @@ describe('authfn google social oauth', () => {
     const redirectTarget = new URL(location!);
     const fragment = new URLSearchParams(redirectTarget.hash.slice(1));
     expect(fragment.get('tab')).toBe('settings');
-    expect(fragment.get('token')).toBeTruthy();
-    expect(fragment.get('sessionId')).toBeTruthy();
+    expect(fragment.get('token')).toMatch(/^shc_/);
+    expect(fragment.get('sessionId')).toBeNull();
   });
 });
-
-function createResponse(input: { status: number; body: string; contentType?: string }) {
-  return {
-    ok: input.status >= 200 && input.status < 300,
-    status: input.status,
-    headers: {
-      get(name: string) {
-        if (name.toLowerCase() === 'content-type') {
-          return input.contentType ?? 'application/json';
-        }
-        return null;
-      }
-    },
-    async text() {
-      return input.body;
-    }
-  };
-}
 
 /**
  * The callback reached afterOAuthCallback, then refused the hook's target:

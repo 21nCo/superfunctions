@@ -1,0 +1,89 @@
+# Changelog
+
+## 0.0.23
+
+- The Command input draws its focus ring inside the input, with corners matching the root, so the root no longer clips it to a sliver on its left edge.
+
+## 0.0.22
+
+- Use inherited portal size and density as styling defaults for selection and menu popups.
+
+## 0.0.21
+
+- Style data display components (table, pagination, progress, meter, card, separator and scroll area) with UIfn tokens and density: sticky table headers, sort direction, hovered and selected rows, numeric alignment, empty and error placeholder cells, the current page, progress and meter states, and themed scroll areas.
+
+## 0.0.20
+
+- Keep a select or combobox size on its portalled popup rows, let select item text follow its row colour, show checked checkbox-group and radio-group labels in the accent foreground, draw one field border and focus ring when a wrapper sits between a select or combobox control and its trigger or input, and keep disabled checkbox and radio roots off the hover accent.
+
+## 0.0.19
+
+- Style selection and navigation controls (select, combobox, listbox, command, tabs, segment group, toggle group, switch, checkbox, checkbox group and radio group) with UIfn tokens, density and shape.
+
+## 0.0.18
+
+- Unify overlay surfaces, menu rows, and reduced-motion styles using UIfn tokens.
+
+## 0.0.17
+
+- Refine styled controls with tokenized surfaces, sizes, and interaction states.
+
+## 0.0.16
+
+- Update exact UIfn package versions for the new theme color roles.
+
+## 0.0.15
+
+- Add `Select.Native`, a native `<select>` part for system pickers.
+
+## 0.0.14
+
+- Update exact UIfn package versions for the coarse-pointer control size tokens.
+
+## 0.0.13
+
+- Update exact UIfn package versions for the profile storage conflict protection.
+
+## 0.0.12
+
+- Update exact UIfn package versions for the profile persistence change.
+
+## 0.0.11
+
+- Apply the square, soft, and round appearance shapes to styled components.
+
+## 0.0.10
+
+- Update exact UIfn package versions for the appearance boot and apply APIs.
+
+## 0.0.9
+
+- Update exact UIfn package versions for saved appearance profiles.
+
+## 0.0.8
+
+- Update exact UIfn package versions for token and registry hardening.
+
+## 0.0.7
+
+- Update exact UIfn package versions for brand palette support.
+
+## 0.0.6
+
+- Update `@uifn/theme` to 0.0.6, `@uifn/recipes` to 0.0.6.
+
+## 0.0.5
+
+- Read the modal scrim and focus ring from public theme tokens.
+
+## 0.0.4
+
+- Update exact UIfn package versions for the token import.
+
+## 0.0.3
+
+- Update the exact workspace dependencies to @uifn/recipes 0.0.3, @uifn/theme 0.0.3.
+
+## 0.0.2
+
+- Update runtime dependencies to `@uifn/tokens` 0.0.2, `@uifn/recipes` 0.0.2, `@uifn/theme` 0.0.2.

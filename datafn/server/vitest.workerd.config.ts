@@ -12,7 +12,10 @@ disableLoopbackKeepAliveTimeout();
 export default defineWorkersConfig({
   root: fileURLToPath(new URL(".", import.meta.url)),
   test: {
-    include: ["__tests__/workerd/**/*.test.ts"],
+    include: [
+      "__tests__/workerd/**/*.test.ts",
+      "src/execution/search/__tests__/search-policy.test.ts",
+    ],
     testTimeout: 60_000,
     poolOptions: {
       workers: {

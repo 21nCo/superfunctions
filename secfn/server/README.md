@@ -2,12 +2,10 @@
 
 Adapter-backed SecFn server package.
 
-Package-local builds require the DB version declared in this package's peer
-dependencies, including its per-call transaction isolation API used by audit
-metrics. Published DB `0.2.0` and `0.2.1` do not provide that API. Publish the
-prepared DB version before releasing dependent SecFn packages; a successful
-workspace build is not registry release readiness. Metrics still reject adapters
-without repeatable-read support.
+The server supports DB `^0.3.4` and `0.4.x`. Audit metrics require an adapter
+with per-call `repeatable_read` transaction support. Release the matching
+`@secfn/core` version before releasing `@secfn/server` so the server's
+package-local build can install it from npm.
 
 `@secfn/server` hosts the control plane and runtime API for secrets, service tokens, RBAC, rate limiting, scanning, and durable security audit events. It uses `@superfunctions/db` for persistence and `@superfunctions/http` for routing.
 

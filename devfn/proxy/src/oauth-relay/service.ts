@@ -4,10 +4,10 @@ import { realpath, rm } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { FilePortRegistry, withFileLock } from "@devfn/ports";
+import { clientListenerPorts, FilePortRegistry, withFileLock } from "@devfn/ports";
 import { ProcessError, processBirthSignature, processGroupStatus, stopProcessGroup } from "@devfn/processes";
 
-import { CaddyProxyController, DomainError, normalizeDomain, proxyListenerPorts, proxyListenerPortsFor, readRegisteredDomains, type ProxyRoute } from "../index.js";
+import { CaddyProxyController, DomainError, normalizeDomain, proxyListenerPortsFor, resolveProxySettings, readRegisteredDomains, type ProxyRoute } from "../index.js";
 import {
   OAUTH_RELAY_OWNER_ID, OAUTH_RELAY_ROUTE_ID, OAuthRelayError, RELAY_LOCK_STALE_MS, parseRelayService, readRelayService, relayDirectory, relayPaths, relayTicketSummary,
   writePrivateJson, type OAuthRelayService,
@@ -208,7 +208,7 @@ function relayRoute(service: OAuthRelayService, tls: ProxyRoute["tls"], certific
 async function claimListeners(stateDir: string, projectId: string, tls: ProxyRoute["tls"]): Promise<{ invocationId: string; port: number }> {
   const invocationId = randomUUID();
   const [backend] = await registryOf(stateDir).reserve({ projectId, instanceId: OAUTH_RELAY_OWNER_ID, invocationId, profile: "oauth-relay",
-    requests: [{ name: BACKEND_SERVICE, spec: { ephemeral: true } }], proxyListenerPorts: proxyListenerPortsFor([{ tls }]) });
+    requests: [{ name: BACKEND_SERVICE, spec: { ephemeral: true } }], proxyListenerPorts: proxyListenerPortsFor([{ tls }], await resolveProxySettings(stateDir)) });
   return { invocationId, port: backend.port };
 }
 
@@ -253,7 +253,7 @@ export async function startOAuthRelay(input: StartOAuthRelayInput): Promise<OAut
     item.projectId === input.projectId && item.repositoryIdentity === repositoryIdentity);
   if (!registration) throw new DomainError("DEVFN_DOMAIN_UNREGISTERED", `Domain ${input.domain} is not registered to this repository and project.`);
   const hostname = `${host}.${registration.domain}`;
-  const httpsPort = proxyListenerPorts().httpsPort;
+  const httpsPort = clientListenerPorts(await resolveProxySettings(input.stateDir)).httpsPort;
   const origin = `https://${hostname}${httpsPort === 443 ? "" : `:${httpsPort}`}`;
   // The record this start writes must pass the reader's own validator before any claim, process or route exists.
   try { parseRelayService({ version: 1, pid: 1, birthSignature: "pending", port: 1, startedAt: new Date(0).toISOString(), origin, hostname, domain: registration.domain,
@@ -268,7 +268,7 @@ export async function startOAuthRelay(input: StartOAuthRelayInput): Promise<OAut
     await reconcileRelayRoute(input.stateDir, proxy, current);
     if (current.status === "running") {
       const service = current.service!;
-      if (service.hostname !== hostname || service.domain !== registration.domain || service.projectId !== registration.projectId || service.repositoryIdentity !== registration.repositoryIdentity) {
+      if (service.hostname !== hostname || service.domain !== registration.domain || service.projectId !== registration.projectId || service.repositoryIdentity !== registration.repositoryIdentity || service.origin !== origin) {
         throw new OAuthRelayError("DEVFN_OAUTH_RELAY_UNAVAILABLE", `A relay already serves ${service.origin}; stop it before serving another origin.`);
       }
       // Only a relay that still holds its claim and backend lease is reused;
@@ -403,11 +403,12 @@ export async function oauthRelayStatus(stateDir: string, proxy: Pick<OAuthRelayP
  * relay's record and listener claims end once every recorded relay process
  * is verifiably gone. Returns whether a route was removed. A relay command
  * holding the service lock past lockTimeoutMs fails with
- * DEVFN_REGISTRY_LOCK_TIMEOUT.
+ * DEVFN_REGISTRY_LOCK_TIMEOUT. busyTimeoutMs can shorten the wait when
+ * the holder is live or its identity cannot be verified.
  * onLocked runs once the service lock is held.
  */
-export async function recoverOAuthRelayRoute(stateDir: string, proxy: Pick<OAuthRelayProxy, "instanceRouteState" | "removeInstance">, options: { lockTimeoutMs?: number; onLocked?: () => void } = {}): Promise<boolean> {
+export async function recoverOAuthRelayRoute(stateDir: string, proxy: Pick<OAuthRelayProxy, "instanceRouteState" | "removeInstance">, options: { lockTimeoutMs?: number; busyTimeoutMs?: number; onLocked?: () => void } = {}): Promise<boolean> {
   await relayDirectory(stateDir);
   return await withFileLock(relayPaths(stateDir).serviceLock, async () => { options.onLocked?.(); return await reconcileRelayRoute(stateDir, proxy, await serviceStatus(stateDir, proxy)); },
-    { timeoutMs: options.lockTimeoutMs ?? SERVICE_LOCK_TIMEOUT_MS, staleMs: RELAY_LOCK_STALE_MS });
+    { timeoutMs: options.lockTimeoutMs ?? SERVICE_LOCK_TIMEOUT_MS, staleMs: RELAY_LOCK_STALE_MS, busyTimeoutMs: options.busyTimeoutMs });
 }

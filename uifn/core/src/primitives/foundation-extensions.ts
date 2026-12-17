@@ -1,6 +1,7 @@
 import { createUIFnPartId } from '../algorithms/id';
 import type { UIFnPartProps } from '../parts';
 import { defineUIFnStaticContract, freezeUIFnParts } from './static-contract';
+import { resolveFieldControlInputs, type FieldControlBinding } from './field-control';
 
 type IdleState = Readonly<{ status: 'idle' }>;
 
@@ -296,6 +297,8 @@ export interface TextareaProps {
   readonly required?: boolean;
   readonly invalid?: boolean;
   readonly resize?: 'none' | 'vertical' | 'horizontal' | 'both';
+  /** The surrounding field's control binding; the textarea becomes that field's control. */
+  readonly field?: FieldControlBinding;
 }
 export interface TextareaState {
   readonly status: 'valid' | 'invalid' | 'disabled';
@@ -310,7 +313,8 @@ export const TextareaContract = defineUIFnStaticContract<TextareaProps, Textarea
   kind: 'typed-static-contract',
   name: 'Textarea',
   anatomy: [{ name: 'root', element: 'textarea', cardinality: 'one' }],
-  getState(inputs) {
+  getState(own) {
+    const inputs = resolveFieldControlInputs(own);
     const disabled = Boolean(inputs.disabled);
     const invalid = Boolean(inputs.invalid);
     return Object.freeze({
@@ -322,11 +326,12 @@ export const TextareaContract = defineUIFnStaticContract<TextareaProps, Textarea
       status: disabled ? 'disabled' : invalid ? 'invalid' : 'valid',
     });
   },
-  getParts(inputs, context) {
-    const state = this.getState(inputs);
+  getParts(own, context) {
+    const inputs = resolveFieldControlInputs(own);
+    const state = this.getState(own);
     return freezeUIFnParts({
       root: {
-        id: createUIFnPartId(context.scopeId, 'textarea', 'root'),
+        id: own.field?.id ?? createUIFnPartId(context.scopeId, 'textarea', 'root'),
         disabled: state.disabled,
         attributes: {
           value: inputs.value,
@@ -337,7 +342,7 @@ export const TextareaContract = defineUIFnStaticContract<TextareaProps, Textarea
           readonly: state.readOnly,
           required: state.required,
         },
-        aria: { invalid: state.invalid },
+        aria: { invalid: state.invalid, describedby: own.field?.describedBy, errormessage: own.field?.errorMessage },
         data: { state: state.status, resize: state.resize },
         style: { resize: state.resize },
       },

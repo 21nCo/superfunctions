@@ -1,7 +1,7 @@
 # PR #204 remediation ledger
 
 This is the persistent convergence ledger for
-`21nCo/super-functions#204`. Review thread state is authoritative only for the
+`21nCo/superfunctions#204`. Review thread state is authoritative only for the
 snapshot SHA recorded by a round; open-thread counts are not convergence proof.
 
 ## Hosted workflow pin
@@ -14,7 +14,7 @@ snapshot SHA recorded by a round; open-thread counts are not convergence proof.
 
 ## Pull request identity
 
-- URL: https://github.com/21nCo/super-functions/pull/204
+- URL: https://github.com/21nCo/superfunctions/pull/204
 - Base: `dev`
 - Head branch: `aravink/mcp-4-make-mcpfn-cloudflare-worker-bundles-resilient-to-mixed-zod`
 - Current assessed head: `a48674cd06ea12de3f3a0efd738ec3a6b179fc5f`

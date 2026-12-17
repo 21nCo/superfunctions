@@ -9,9 +9,16 @@ export * from './add';
 export * from './build-registry';
 export * from './cli';
 export * from './diagnostics';
-export * from './diff';
-export * from './lockfile';
-export * from './plan';
+export { diffInstalled, type DiffEntry, type DiffResult, type DiffStatus } from './diff';
+export {
+  checksumContent, checksumFile, emptyLockFile, lockfilePath, readLockFile, readSelectedComponentsFile,
+  selectedComponentsPath, selectedFromLock, serializeLockFile, serializeSelectedComponents,
+  type UifnLockFile, type UifnLockFileEntry, type UifnSelectedComponentsFile,
+} from './lockfile';
+export {
+  inferFrameworkDependencies, planInstall, type PlanInstallOptions, type RegistryInstallPlan,
+  type RegistryPlanDependency, type RegistryPlanFile, type RegistryPlanResult,
+} from './plan';
 export * from './remove';
 export * from './schema';
 export * from './transaction';

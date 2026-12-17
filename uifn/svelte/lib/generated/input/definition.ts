@@ -9,4 +9,5 @@ export const InputDefinition: SveltePrimitiveDefinition<InputProps> = {
   inputNames: ["type","value","defaultValue","name","disabled","readOnly","required","invalid"],
   contextKey: Symbol('uifn.Input'),
   contract: InputContract as never,
+  fieldRole: 'control',
 };

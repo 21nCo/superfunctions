@@ -1,5 +1,125 @@
 # Changelog
 
+## 0.0.34
+
+- DOM events are translated with the shared `toUIFnPartEvent` from @uifn/adapter-kit; the events handlers receive are unchanged.
+
+## 0.0.33
+
+- Align exact UIfn dependencies with the @uifn/core 0.0.32 and @uifn/components 0.0.23 Command and Combobox keyboard fixes.
+- Part events pass the key's `keyCode` on to core, so the Enter that confirms a WebKit IME composition (key code 229) is left to the IME.
+
+## 0.0.32
+
+- Align exact UIfn dependencies with the @uifn/core 0.0.31 locale matcher fix.
+
+## 0.0.31
+
+- Align exact UIfn dependencies with the composed Svelte components release.
+
+## 0.0.30
+
+- Bind the Combobox popup to its input when the trigger is omitted.
+
+## 0.0.29
+
+- Use @uifn/core 0.0.28 with the matching adapter kit and DOM bindings.
+
+## 0.0.28
+
+- Combobox honours its `filter` prop through @uifn/core 0.0.27; the unimplemented `virtualization` prop is removed.
+
+## 0.0.27
+
+- Keep the keyboard-highlighted Select, Combobox and Autocomplete option in view through @uifn/dom.
+
+## 0.0.26
+
+- Use the current UIfn core, DOM and adapter-kit packages.
+
+## 0.0.25
+
+- Align exact UIfn dependencies with the styled overlay update.
+
+## 0.0.24
+
+- Update exact UIfn package versions for the styled controls.
+
+## 0.0.23
+
+- Update exact UIfn package versions for the new theme color roles.
+
+## 0.0.22
+
+- Update exact UIfn package versions for the Toast button fix.
+
+## 0.0.21
+
+- Add `Select.Native`, a native `<select>` part for system pickers.
+
+## 0.0.20
+
+- Update exact UIfn package versions for the coarse-pointer control size tokens.
+
+## 0.0.19
+
+- Update exact UIfn package versions for the profile storage conflict protection.
+
+## 0.0.18
+
+- Update exact UIfn package versions for the profile persistence change.
+
+## 0.0.17
+
+- Update exact UIfn package versions for shape-aware styled components.
+
+## 0.0.16
+
+- Update exact UIfn package versions for the appearance boot and apply APIs.
+
+## 0.0.15
+
+- Update exact UIfn package versions for saved appearance profiles.
+
+## 0.0.14
+
+- Update exact UIfn package versions for token and registry hardening.
+
+## 0.0.13
+
+- `Input.Root` and `Textarea.Root` rendered inside `Field.Root` become the field's control: `Field.Label` names them, and the field's state, rendered description and rendered error reach them, with no ids written by the app. An explicit `id` on the control is kept and the label follows it. When a field holds both `Field.Control` and an input, the first one rendered is the control and the second is reported with an `UIFN_FIELD_CONTROL_DUPLICATE` warning.
+- Update exact UIfn package versions.
+
+## 0.0.12
+
+- Generated `aria-labelledby`, `aria-describedby`, `aria-errormessage` and `aria-controls` references point only at rendered parts after mount. A part that mounts later is referenced again, and SSR output keeps the references until hydration. Parts portalled into a container that is not attached yet count as rendered.
+- An app's own non-blank `aria-label` removes the generated `aria-labelledby` unless the part requires it, an app's own reference the part accepts is never removed, and ids the app passes through `descriptionId` or `errorId` are kept.
+- Update exact UIfn package versions.
+
+## 0.0.11
+
+- Update exact UIfn package versions for brand palette support.
+
+## 0.0.10
+
+- Update `@uifn/core` to 0.0.9, `@uifn/dom` to 0.0.8, `@uifn/adapter-kit` to 0.0.8.
+
+## 0.0.9
+
+- Update exact UIfn package versions for the public color roles.
+
+## 0.0.8
+
+- Update exact UIfn package versions for the token import.
+
+## 0.0.7
+
+- Update the exact workspace dependencies to @uifn/adapter-kit 0.0.5, @uifn/core 0.0.6, @uifn/dom 0.0.5.
+
+## 0.0.6
+
+- Update @uifn/core to 0.0.5 and @uifn/adapter-kit and @uifn/dom to 0.0.4.
+
 ## 0.0.5 - 2026-11-30
 
 - Depends on `@uifn/adapter-kit` 0.0.3, `@uifn/core` 0.0.4 and `@uifn/dom` 0.0.3. No other changes.

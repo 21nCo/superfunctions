@@ -2,6 +2,10 @@ import type { AuthFnPluginRuntimeContext, AuthFnRuntimeConfig } from 'authfn';
 import { AuthFnConfigError } from 'authfn/core/errors';
 import { readPluginRuntimeConfig } from 'authfn/core/plugin-runtime';
 import { resolveEnvironment } from 'authfn/core/environment';
+import {
+  resolveAuthFnCredentialPlacement,
+  type AuthFnResolvedCredentialPlacement
+} from 'authfn/core/credential-placement-lifecycle';
 import { assertRegisteredScopes } from 'authfn/core/scopes';
 import { isBearerCredential, OAuthError } from './http.js';
 import type {
@@ -16,7 +20,12 @@ export const OAUTH_PROVIDER_PLUGIN_NAME = 'oauthProvider';
 export interface OAuthProviderRuntime {
   ctx: AuthFnPluginRuntimeContext;
   config: OAuthProviderPluginRuntimeConfig;
-  store: { database: AuthFnRuntimeConfig['database']; namespace: string };
+  store: {
+    database: AuthFnRuntimeConfig['database'];
+    namespace: string;
+    /** Set on an opted-in multi-region cell; see `OAuthStore.credentialPlacement`. */
+    credentialPlacement: AuthFnResolvedCredentialPlacement | null;
+  };
   now(): Date;
   findClient(clientId: string): OAuthProviderClient | undefined;
   /**
@@ -35,7 +44,11 @@ export function createOAuthProviderRuntime(ctx: AuthFnPluginRuntimeContext): OAu
   return {
     ctx,
     config,
-    store: { database: ctx.config.database, namespace: ctx.namespace },
+    store: {
+      database: ctx.config.database,
+      namespace: ctx.namespace,
+      credentialPlacement: resolveAuthFnCredentialPlacement(ctx.config)
+    },
     now: () => config.now?.() ?? new Date(),
     findClient: (clientId) => clients.get(clientId),
     resolveClient: async (clientId) => clients.get(clientId),
@@ -151,13 +164,10 @@ const PRIVATE_USE_SCHEME = /^[a-z][a-z0-9+-]*(?:\.[a-z0-9+-]+)+:$/;
  * duplicate.
  */
 export function isAllowedRedirectUri(value: unknown): value is string {
-  if (!isAbsoluteUriWithoutFragment(value) || !isVisibleAscii(value)) {
+  if (!hasRedirectUriShape(value)) {
     return false;
   }
   const url = new URL(value);
-  if (RESPONSE_PARAMETERS.some((name) => url.searchParams.has(name))) {
-    return false;
-  }
   if (url.protocol === 'https:') {
     return isWrittenAsOrigin(value, url);
   }
@@ -165,6 +175,18 @@ export function isAllowedRedirectUri(value: unknown): value is string {
     return LOOPBACK_HOSTS.has(url.hostname) && isWrittenAsOrigin(value, url);
   }
   return PRIVATE_USE_SCHEME.test(url.protocol);
+}
+
+/**
+ * What every redirect URI needs, whatever its scheme: absolute, without a
+ * fragment, in visible ASCII, and with no response parameter in its query.
+ */
+export function hasRedirectUriShape(value: unknown): value is string {
+  if (!isAbsoluteUriWithoutFragment(value) || !isVisibleAscii(value)) {
+    return false;
+  }
+  const url = new URL(value);
+  return !RESPONSE_PARAMETERS.some((name) => url.searchParams.has(name));
 }
 
 /**

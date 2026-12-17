@@ -4,6 +4,7 @@ export * from './foundations';
 export * from './oklch';
 export * from './gamut';
 export * from './swift';
+export * from './dtcg';
 
 export const tokensPackage = {
   name: '@uifn/tokens',

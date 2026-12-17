@@ -113,6 +113,18 @@ async remove(params: RemoveParams): Promise<void> {
 
 If a backend rejects unknown IDs, swallow that — `remove` should be idempotent.
 
+### Optional: write versions
+
+A document may carry a `version` (for example a record's committed server revision from DataFn), and `remove` may get `versions`, keyed by `String(id)`. Versions are non-negative safe integers. An adapter that honors them declares `capabilities.versionedWrites: true` and:
+
+- applies an index or remove only when its version is higher than the version it holds for that id, comparing and writing atomically;
+- treats an older or equal write as a successful no-op, not an error;
+- keeps the version of a remove as a tombstone, so a late upsert with a lower version cannot recreate the document;
+- applies a write or remove without a version as before, keeping the version it holds;
+- drops held versions and tombstones on `clear`, so a rebuild at the same versions applies.
+
+An adapter that does not declare `versionedWrites` indexes and removes versioned writes as if they had no version. The memory adapter keeps versions in memory until `clear` or `dispose`. The OpenSearch adapter stores the version on each document (`__searchfn_revision`), writes through Painless scripted upserts, and leaves a tombstone document for a remove that has a version, or that finds a version held, which searches exclude; it does not use the engine's own `_version`, which unversioned writes and `_delete_by_query` also advance. Its `clear` refreshes the index before deleting, so the role it runs as needs `indices:admin/refresh` as well as delete-by-query; a remove without versions first checks that the index exists (`indices:admin/get`), so it never creates a missing index. Ingest pipelines see the scripted update's empty upsert body rather than the document; `new OpenSearchAdapter({ ..., versionedWrites: false })` keeps the plain bulk writes of earlier releases (for pipelines, or while older adapter instances still write to the same indexes).
+
 ## Step 6 — implement clear
 
 ```typescript
@@ -194,7 +206,7 @@ describe("MyAdapter contract", () => {
 });
 ```
 
-The `/testing` export is ESM-only and requires `vitest`. The conformance suite exercises contract shape, index/search, upsert, limits, remove, clear, optional `searchAll`, and dispose/reinitialize. If your adapter passes, the server can use it.
+The `/testing` export is ESM-only and requires `vitest`. The conformance suite exercises contract shape, index/search, upsert, limits, remove, versioned writes (ordering checks run only when `capabilities.versionedWrites` is true), clear, optional `searchAll`, and dispose/reinitialize. If your adapter passes, the server can use it.
 
 ## Skeleton
 

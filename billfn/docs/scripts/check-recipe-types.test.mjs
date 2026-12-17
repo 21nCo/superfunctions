@@ -85,7 +85,7 @@ test("a call the BillFn packages do not have, or a wrong Worker handler, is a ty
   const verifierDiagnostics = checkRecipe(recipe, wrongVerifier).diagnostics;
   assert.ok(verifierDiagnostics.some((d) => d.includes("TS2339") && d.includes("'verify'")), verifierDiagnostics.join("\n"));
 
-  const grantWithoutPlan = markdown.replace('      planKey: "nucleus",\n      kind: "trial",', '      kind: "trial",');
+  const grantWithoutPlan = markdown.replace('      planKey: "pro",\n      kind: "trial",', '      kind: "trial",');
   assert.notEqual(grantWithoutPlan, markdown);
   assert.ok(checkRecipe(recipe, grantWithoutPlan).diagnostics.some((d) => d.includes("planKey")));
 
@@ -98,7 +98,7 @@ test("a call the BillFn packages do not have, or a wrong Worker handler, is a ty
   assert.ok(checkRecipe(recipe, wrongBridgeCall).diagnostics.some((d) => d.includes("'purchase'")));
 });
 
-test("grantSignupTrial grants one 14-day Nucleus trial, and a rerun finds it granted", async () => {
+test("grantSignupTrial grants one 14-day Pro trial, and a rerun finds it granted", async () => {
   const { grantSignupTrial } = await importBlock("src/trial.ts");
   const { catalog } = await importBlock("src/catalog.ts");
   const { billingAccountResolver } = await importBlock("src/accounts.ts");
@@ -111,10 +111,10 @@ test("grantSignupTrial grants one 14-day Nucleus trial, and a rerun finds it gra
   const { data } = await billfn.getEntitlements({ principalId: "user-1" });
   assert.equal(data.billingAccount.id, "ba_user_user-1");
   assert.equal(data.entitlements?.status, "trialing");
-  assert.deepEqual(data.entitlements?.features, { memotron: true, pointron: true });
+  assert.deepEqual(data.entitlements?.features, { notes: true, analytics: true });
   assert.equal(data.grants.length, 1);
   assert.equal(data.grants[0].kind, "trial");
-  assert.equal(data.grants[0].planKey, "nucleus");
+  assert.equal(data.grants[0].planKey, "pro");
   assert.equal(data.grants[0].expiresAt, new Date(signedUpAt.getTime() + 14 * DAY_MS).toISOString());
 });
 
@@ -153,12 +153,12 @@ test("plan emails go out for checkout, renewal, cancellation and trials, keyed b
   await withGlobals({ sentEmails: sent }, async () => {
     const handler = planEmails({});
     const event = (id, type, data) => handler({ id, type, billingAccountId: "ba_user_user-1", occurredAt: "2026-11-18T00:00:00.000Z", attempt: 1, data });
-    await event("evt-1", "checkout.completed", { planKey: "nucleus" });
-    await event("evt-2", "grant.started", { kind: "trial", planKey: "nucleus", expiresAt: "2026-12-02T00:00:00.000Z" });
-    await event("evt-3", "grant.started", { kind: "comp", planKey: "nucleus", expiresAt: "2026-12-02T00:00:00.000Z" });
-    await event("evt-4", "grant.expiring", { kind: "trial", planKey: "nucleus", expiresAt: "2026-12-02T00:00:00.000Z" });
-    await event("evt-5", "subscription.canceled", { planKey: "nucleus", autoRenew: false, currentPeriodEnd: "2026-12-18T00:00:00.000Z" });
-    await event("evt-6", "entitlement.changed", { planKey: "nucleus" });
+    await event("evt-1", "checkout.completed", { planKey: "pro" });
+    await event("evt-2", "grant.started", { kind: "trial", planKey: "pro", expiresAt: "2026-12-02T00:00:00.000Z" });
+    await event("evt-3", "grant.started", { kind: "comp", planKey: "pro", expiresAt: "2026-12-02T00:00:00.000Z" });
+    await event("evt-4", "grant.expiring", { kind: "trial", planKey: "pro", expiresAt: "2026-12-02T00:00:00.000Z" });
+    await event("evt-5", "subscription.canceled", { planKey: "pro", autoRenew: false, currentPeriodEnd: "2026-12-18T00:00:00.000Z" });
+    await event("evt-6", "entitlement.changed", { planKey: "pro" });
   });
   assert.deepEqual(sent.map(({ template, idempotencyKey }) => [template, idempotencyKey]), [
     ["plan-started", "evt-1"],
@@ -166,7 +166,7 @@ test("plan emails go out for checkout, renewal, cancellation and trials, keyed b
     ["trial-ending", "evt-4"],
     ["plan-canceled", "evt-5"],
   ]);
-  assert.deepEqual(sent[3].data, { planKey: "nucleus", endsAt: "2026-12-18T00:00:00.000Z" });
+  assert.deepEqual(sent[3].data, { planKey: "pro", endsAt: "2026-12-18T00:00:00.000Z" });
 });
 
 test("the cron schedules lifecycle-events only on the five-minute trigger and drains the queue past a failed run", async () => {
@@ -356,7 +356,7 @@ test("billing's resolveSubject makes BillFn answer 401 without an AuthFn session
     const json = await response.json();
     return [response.status, json.error?.code ?? null];
   };
-  const checkout = { planKey: "nucleus", provider: "dodo", interval: "month", subject: { principalId: "someone-else" } };
+  const checkout = { planKey: "pro", provider: "dodo", interval: "month", subject: { principalId: "someone-else" } };
 
   assert.deepEqual(await call("GET", "/entitlements"), [401, "BILLFN_UNAUTHENTICATED"]);
   assert.deepEqual(await call("GET", "/entitlements", "expired"), [401, "BILLFN_UNAUTHENTICATED"]);
@@ -385,15 +385,15 @@ function fakeNativeHost(answer) {
   return { window, received };
 }
 
-test("buyNucleusYearly handshakes with the native host before the StoreKit checkout, and retries a failed handshake", async () => {
+test("buyProYearly handshakes with the native host before the StoreKit checkout, and retries a failed handshake", async () => {
   const handshake = { ok: true, result: { bridgeVersion: 1, billingOwner: "native", capabilities: ["storekit.checkout"] } };
-  const cancelled = { ok: true, result: { status: "cancelled", checkoutSessionId: "cs_test_1", productId: "com.example.nucleus.year" } };
+  const cancelled = { ok: true, result: { status: "cancelled", checkoutSessionId: "cs_test_1", productId: "com.example.app.year" } };
 
   const host = fakeNativeHost((message) => (message.method === "handshake" ? handshake : cancelled));
   await withGlobals({ window: host.window }, async () => {
-    const { buyNucleusYearly } = await importBlock("src/web-billing.ts");
-    assert.equal(await buyNucleusYearly(), "cancelled");
-    assert.equal(await buyNucleusYearly(), "cancelled");
+    const { buyProYearly } = await importBlock("src/web-billing.ts");
+    assert.equal(await buyProYearly(), "cancelled");
+    assert.equal(await buyProYearly(), "cancelled");
   });
   assert.deepEqual(host.received, ["handshake", "storekit.checkout", "storekit.checkout"]);
 
@@ -404,28 +404,28 @@ test("buyNucleusYearly handshakes with the native host before the StoreKit check
     return handshakes === 1 ? { ok: false, error: { code: "BRIDGE_UNAVAILABLE", message: "native host not ready" } } : handshake;
   });
   await withGlobals({ window: flaky.window }, async () => {
-    const { buyNucleusYearly } = await importBlock("src/web-billing.ts");
-    await assert.rejects(buyNucleusYearly(), { code: "BRIDGE_UNAVAILABLE" });
-    assert.equal(await buyNucleusYearly(), "cancelled");
+    const { buyProYearly } = await importBlock("src/web-billing.ts");
+    await assert.rejects(buyProYearly(), { code: "BRIDGE_UNAVAILABLE" });
+    assert.equal(await buyProYearly(), "cancelled");
   });
   assert.deepEqual(flaky.received, ["handshake", "handshake", "storekit.checkout"]);
 });
 
 test("a pending checkout's later transaction.updated outcome reaches onTransactionUpdated until stopBilling", async () => {
   const handshake = { ok: true, result: { bridgeVersion: 1, billingOwner: "native", capabilities: ["storekit.checkout"] } };
-  const pending = { ok: true, result: { status: "pending", checkoutSessionId: "cs_test_1", productId: "com.example.nucleus.year" } };
-  const transaction = { transactionId: "2000000000000002", originalTransactionId: "2000000000000001", productId: "com.example.nucleus.year", appAccountToken: null, revoked: false };
+  const pending = { ok: true, result: { status: "pending", checkoutSessionId: "cs_test_1", productId: "com.example.app.year" } };
+  const transaction = { transactionId: "2000000000000002", originalTransactionId: "2000000000000001", productId: "com.example.app.year", appAccountToken: null, revoked: false };
   const outcome = { transaction, status: "confirmed", finished: true, billing: {} };
   const host = fakeNativeHost((message) => (message.method === "handshake" ? handshake : pending));
   // The native app posts dispatcher.transactionEvent(outcome) once the Ask to Buy purchase is approved.
   const approve = () => host.window.__billfnBridgeReceive__({ protocol: "billfn-bridge/v1", event: "transaction.updated", payload: { outcome } });
 
   await withGlobals({ window: host.window }, async () => {
-    const { buyNucleusYearly, onTransactionUpdated, stopBilling } = await importBlock("src/web-billing.ts");
+    const { buyProYearly, onTransactionUpdated, stopBilling } = await importBlock("src/web-billing.ts");
     const seen = [];
     onTransactionUpdated((update) => seen.push(update));
     try {
-      assert.equal(await buyNucleusYearly(), "pending");
+      assert.equal(await buyProYearly(), "pending");
       approve();
       assert.deepEqual(seen, [outcome]);
     } finally {
@@ -438,7 +438,7 @@ test("a pending checkout's later transaction.updated outcome reaches onTransacti
 });
 
 test("onTransactionUpdated receives transaction.updated outcomes without a checkout, and again after stopBilling", async () => {
-  const transaction = { transactionId: "2000000000000004", originalTransactionId: "2000000000000003", productId: "com.example.nucleus.month", appAccountToken: null, revoked: false };
+  const transaction = { transactionId: "2000000000000004", originalTransactionId: "2000000000000003", productId: "com.example.app.month", appAccountToken: null, revoked: false };
   const renewal = { transaction, status: "confirmed", finished: true, billing: {} };
   const host = fakeNativeHost(() => {
     throw new Error("no bridge request expected");
@@ -476,7 +476,7 @@ test("onTransactionUpdated receives transaction.updated outcomes without a check
 });
 
 test("a transaction.updated listener that throws does not keep the outcome from the other listeners", async () => {
-  const transaction = { transactionId: "2000000000000006", originalTransactionId: "2000000000000005", productId: "com.example.nucleus.month", appAccountToken: null, revoked: false };
+  const transaction = { transactionId: "2000000000000006", originalTransactionId: "2000000000000005", productId: "com.example.app.month", appAccountToken: null, revoked: false };
   const renewal = { transaction, status: "confirmed", finished: true, billing: {} };
   const host = fakeNativeHost(() => {
     throw new Error("no bridge request expected");

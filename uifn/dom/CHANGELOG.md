@@ -1,5 +1,123 @@
 # Changelog
 
+## 0.0.32
+
+- Align exact UIfn dependencies with the @uifn/core editable selection fixes and the @uifn/adapter-kit shared event translation.
+
+## 0.0.31
+
+- Align exact UIfn dependencies with the @uifn/core 0.0.32 and @uifn/components 0.0.23 Command and Combobox keyboard fixes.
+
+## 0.0.30
+
+- Align exact UIfn dependencies with the @uifn/core 0.0.31 locale matcher fix.
+
+## 0.0.29
+
+- Align exact UIfn dependencies with the composed Svelte components release.
+
+## 0.0.28
+
+- Keep portal styling defaults separate from caller attributes and let an input anchor a popup when the trigger is omitted.
+- An Escape that dismisses a layer no longer also closes a surrounding native modal `<dialog>`, even when a handler stops the keydown; the next Escape still does. A layer without a dismissal handler leaves Escape alone. A handler's own `requestClose()` on that dialog still closes it.
+
+## 0.0.27
+
+- Use @uifn/core 0.0.28.
+
+## 0.0.26
+
+- Use @uifn/core 0.0.27.
+
+## 0.0.25
+
+- Keep the keyboard-highlighted option of a Select, Combobox or Autocomplete popup in view inside the popup, and carry a component root's size and the nearest density onto portalled popups, menus and overlays.
+
+## 0.0.24
+
+- Use the current UIfn core.
+
+## 0.0.23
+
+- Align exact UIfn dependencies with the styled overlay update.
+- Keep styled context menus within the viewport when the binding owns their complete flyout list.
+
+## 0.0.22
+
+- Update exact UIfn package versions for the styled controls.
+
+## 0.0.21
+
+- Update exact UIfn package versions for the new theme color roles.
+
+## 0.0.20
+
+- Update exact UIfn package versions for the Toast button fix.
+
+## 0.0.19
+
+- Update exact UIfn package versions for `Select.Native`.
+
+## 0.0.18
+
+- Update exact UIfn package versions for the coarse-pointer control size tokens.
+
+## 0.0.17
+
+- Update exact UIfn package versions for the profile storage conflict protection.
+
+## 0.0.16
+
+- Update exact UIfn package versions for the profile persistence change.
+
+## 0.0.15
+
+- Update exact UIfn package versions for shape-aware styled components.
+
+## 0.0.14
+
+- Update exact UIfn package versions for the appearance boot and apply APIs.
+
+## 0.0.13
+
+- Update exact UIfn package versions for saved appearance profiles.
+
+## 0.0.12
+
+- Update exact UIfn package versions for token and registry hardening.
+
+## 0.0.11
+
+- Update exact UIfn package versions for the Field control change (UIF-117).
+
+## 0.0.10
+
+- Update exact UIfn package versions for the `@uifn/svelte` ARIA reference fix.
+
+## 0.0.9
+
+- Update exact UIfn package versions for brand palette support.
+
+## 0.0.8
+
+- Update `@uifn/core` to 0.0.9.
+
+## 0.0.7
+
+- Update exact UIfn package versions for the public color roles.
+
+## 0.0.6
+
+- Update exact UIfn package versions for the token import.
+
+## 0.0.5
+
+- Update the exact workspace dependencies to @uifn/core 0.0.6.
+
+## 0.0.4
+
+- Use @uifn/core 0.0.5.
+
 ## 0.0.3 - 2026-11-30
 
 - Depends on `@uifn/core` 0.0.4. No other changes.

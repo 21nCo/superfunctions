@@ -16,6 +16,7 @@ import {
   ensurePlugFnDatabaseAdapter,
   type PlugFnDatabaseStorageAdapter,
 } from './adapters/database.js';
+import { isAdapterNotFoundError } from './adapters/errors.js';
 import {
   assertWebhookReceiptProvider,
   assertWebhookUpdateFields,
@@ -511,7 +512,7 @@ export class AdapterRuntimeStorage {
             data: { ...updates, updatedAt: new Date() },
           });
         } catch (error) {
-          if (error instanceof NotFoundError) return null;
+          if (isAdapterNotFoundError(error)) return null;
           throw error;
         }
         if (checkpointInput) {

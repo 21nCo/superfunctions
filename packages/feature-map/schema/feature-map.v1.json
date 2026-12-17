@@ -1,0 +1,175 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:superfunctions:feature-map:v1",
+  "title": "Feature map v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "id",
+    "title",
+    "ownedPaths",
+    "entryPoints",
+    "subFeatures"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "integer",
+      "const": 1
+    },
+    "id": {
+      "$ref": "#/$defs/slug"
+    },
+    "title": {
+      "type": "string",
+      "pattern": "\\S",
+      "maxLength": 120
+    },
+    "ownedPaths": {
+      "$ref": "#/$defs/globs"
+    },
+    "entryPoints": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/nonempty"
+      }
+    },
+    "invariants": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/nonempty"
+      }
+    },
+    "subFeatures": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/subFeature"
+      }
+    }
+  },
+  "$defs": {
+    "slug": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+    },
+    "nonempty": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "repoPath": {
+      "type": "string",
+      "pattern": "^(?![A-Za-z]:)(?![\\s\\S]*(?:^|/)\\.{1,2}(?:/|$))[^/\\\\\\u0000]+(?:/[^/\\\\\\u0000]+)*$"
+    },
+    "globs": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "pattern": "^(?![\\s\\S]*[{}!\\[\\]])(?![A-Za-z]:)(?![\\s\\S]*(?:^|/)\\.{1,2}(?:/|$))[^/\\\\\\u0000]+(?:/[^/\\\\\\u0000]+)*$"
+      }
+    },
+    "subFeature": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "title",
+        "reach",
+        "paths"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/slug"
+        },
+        "title": {
+          "$ref": "#/$defs/nonempty"
+        },
+        "reach": {
+          "$ref": "#/$defs/nonempty"
+        },
+        "ownedPaths": {
+          "$ref": "#/$defs/globs"
+        },
+        "paths": {
+          "$ref": "#/$defs/paths"
+        }
+      }
+    },
+    "paths": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "success",
+        "cancel",
+        "error",
+        "empty",
+        "persistence"
+      ],
+      "properties": {
+        "success": {
+          "$ref": "#/$defs/proof"
+        },
+        "cancel": {
+          "$ref": "#/$defs/proof"
+        },
+        "error": {
+          "$ref": "#/$defs/proof"
+        },
+        "empty": {
+          "$ref": "#/$defs/proof"
+        },
+        "persistence": {
+          "$ref": "#/$defs/proof"
+        }
+      },
+      "patternProperties": {
+        "^custom:[a-z0-9][a-z0-9-]{0,62}$": {
+          "$ref": "#/$defs/proof"
+        }
+      }
+    },
+    "proof": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "flow"
+          ],
+          "properties": {
+            "flow": {
+              "$ref": "#/$defs/repoPath"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "manual"
+          ],
+          "properties": {
+            "manual": {
+              "$ref": "#/$defs/nonempty"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "notApplicable"
+          ],
+          "properties": {
+            "notApplicable": {
+              "$ref": "#/$defs/nonempty"
+            }
+          }
+        }
+      ]
+    }
+  }
+}

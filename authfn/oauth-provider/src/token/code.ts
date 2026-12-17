@@ -1,11 +1,14 @@
 import { OAuthError, requireParam } from '../http.js';
 import { verifyS256 } from '../pkce.js';
+import { allowsStoredRedirectUri } from '../registration/metadata.js';
+import { REGISTERED_CLIENT_ID_PREFIX } from '../registration/store.js';
 import type { OAuthProviderRuntime } from '../runtime.js';
 import {
   claimCode,
   findCode,
   findLiveGrant,
-  revokeGrant,
+  retireTokenPlacementsAfterCommit,
+  revokeGrantWithBoundedRetirement,
   stageTokens,
   type IssuedTokens
 } from '../store.js';
@@ -47,8 +50,17 @@ export async function exchangeAuthorizationCode(
     throw invalidGrant('code_verifier does not match the code_challenge');
   }
   if (record.consumedAt) {
-    await revokeGrant(runtime.store, record.grantId, 'code_replay', now);
+    await revokeGrantWithBoundedRetirement(runtime.store, record.grantId, 'code_replay', now);
     throw invalidGrant('Authorization code has already been used');
+  }
+  // A dynamically registered client keeps an opt-in redirect form only while
+  // the redirect policy allows it, also for a code issued before the change.
+  // Checked after replay revocation, which a spent code still triggers.
+  // A configured client wins over a registered one of the same ID (see
+  // `withClientRegistration`), so the prefix alone does not make it dynamic.
+  if (client.clientId.startsWith(`${REGISTERED_CLIENT_ID_PREFIX}_`) && !runtime.findClient(client.clientId) &&
+    !allowsStoredRedirectUri(record.redirectUri, runtime.config.registration?.redirectPolicy)) {
+    throw invalidGrant('redirect_uri is no longer allowed for this client');
   }
   if (record.expiresAt.getTime() <= now.getTime()) {
     throw invalidGrant('Authorization code has expired');
@@ -66,14 +78,16 @@ export async function exchangeAuthorizationCode(
   // The tokens are staged first; the conditional claim on the code commits
   // them and is the single-use guarantee: a concurrent redemption that loses
   // the race is a replay, and its staged tokens never become valid.
-  const { tokens, claimId } = await stageTokens(runtime.store, grant, grant.scopes, now, record.id);
+  const { tokens, claimId, records } = await stageTokens(runtime.store, grant, grant.scopes, now, record.id);
   if (!(await claimCode(runtime.store, record.id, now, claimId))) {
-    await revokeGrant(runtime.store, record.grantId, 'code_replay', now);
+    await revokeGrantWithBoundedRetirement(runtime.store, record.grantId, 'code_replay', now);
     throw invalidGrant('Authorization code has already been used');
   }
   // A disconnect, revocation or user removal that completed before the claim
   // committed wins: the code stays spent and its tokens are inert.
   if (!(await findLiveGrant(runtime.store, record.grantId))) {
+    // The tokens are already inert; retiring their entries is best effort.
+    await retireTokenPlacementsAfterCommit(runtime.store, records, now);
     throw invalidGrant('Authorization grant is no longer valid');
   }
   return tokens;
