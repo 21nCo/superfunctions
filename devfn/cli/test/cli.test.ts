@@ -428,6 +428,49 @@ describe("devfn CLI", () => {
     ["read-only mount", "dist\n", 1, { code: "DEVFN_FAILED", message: expect.stringContaining("EROFS") }],
   ])("handles a read-only runtime ignore (%s, seeded %j)", expectReadOnlyIgnore);
 
+  it("prints bare URLs and a readable status in text mode, with a top-level ok in every JSON result", async () => {
+    const cwd = tempDir("devfn-scriptable-");
+    const stateDir = tempDir("devfn-scriptable-state-");
+    await writeFile(path.join(cwd, "server.mjs"), "import http from 'node:http'; http.createServer((_q, r) => r.end('ok')).listen(Number(process.env.PORT), '127.0.0.1', () => console.log('ready'));\n", "utf8");
+    await writeFile(path.join(cwd, "devfn.config.json"), JSON.stringify({
+      version: 1,
+      project: { id: "scriptable" },
+      ports: { app: { range: [44301, 44400], env: "PORT" } },
+      processes: { app: { adapter: "command", command: [process.execPath, "server.mjs"], ports: ["app"], health: { type: "http", port: "app", timeoutMs: 5000 } } },
+      profiles: { default: { processes: ["app"] } },
+    }), "utf8");
+    const invoke = async (args: string[], json = false) => {
+      let stdout = ""; let stderr = "";
+      const code = await runCli([...args, ...(json ? ["--json"] : []), "--state-dir", stateDir], { cwd, stdout: (text) => { stdout += text; }, stderr: (text) => { stderr += text; } });
+      return { code, stdout, stderr };
+    };
+    try {
+      for (const runtime of [[], ["--runtime", "review"]]) {
+        const up = await invoke(["up", "--trust", ...runtime], true);
+        expect(JSON.parse(up.stdout)).toMatchObject({ ok: true, state: "ready" });
+        const url = await invoke(["url", "app", ...runtime]);
+        expect(url.stdout).toMatch(/^http:\/\/127\.0\.0\.1:\d+\n$/);
+        const all = await invoke(["url", ...runtime]);
+        expect(all.stdout.split("\n").filter(Boolean)).toEqual(url.stdout.trim().split("\n"));
+        expect(all.stderr).toBe("");
+        const status = await invoke(["status", ...runtime]);
+        expect(status.stdout).not.toContain("{");
+        expect(status.stdout.split("\n")).toEqual([`runtime ${runtime[1] ?? "default"}: ready (profile default)`, "process app: running", `url app: ${url.stdout.trim()}`, ""]);
+        for (const command of ["status", "url", "ports", "runtimes", "doctor"]) {
+          expect(JSON.parse((await invoke([command, ...(command === "ports" || command === "runtimes" ? [] : runtime)], true)).stdout)).toMatchObject({ ok: expect.any(Boolean) });
+        }
+        expect(JSON.parse((await invoke(["logs", ...runtime], true)).stdout)).toMatchObject({ ok: true, runtime: runtime[1] ?? null, logs: { app: expect.stringContaining("ready") } });
+        expect(JSON.parse((await invoke(["restart", ...runtime], true)).stdout)).toMatchObject({ ok: true, state: "ready" });
+        expect(JSON.parse((await invoke(["down", ...runtime], true)).stdout)).toMatchObject({ ok: true, state: "stopped" });
+        expect((await invoke(["status", ...runtime])).stdout).toMatch(new RegExp(`^runtime ${runtime[1] ?? "default"}: stopped`));
+      }
+      for (const command of [["domains", "list"], ["tunnel", "list"]]) expect(JSON.parse((await invoke(command, true)).stdout)).toMatchObject({ ok: true });
+    } finally {
+      await invoke(["down"]).catch(() => undefined);
+      await invoke(["down", "--runtime", "review"]).catch(() => undefined);
+    }
+  }, 40_000);
+
   it("runs the local up, status, url, and down lifecycle with JSON receipts", async () => {
     const cwd = tempDir("devfn-lifecycle-");
     const stateDir = tempDir("devfn-state-");
@@ -449,19 +492,21 @@ describe("devfn CLI", () => {
     try {
       const up = await invoke(["up", "--trust"]);
       expect(up.code, JSON.stringify(up.value)).toBe(0);
-      expect(up.value.state).toBe("ready");
+      expect(up.value).toMatchObject({ ok: true, state: "ready" });
       const status = await invoke(["status"]);
-      expect(status.value.state).toBe("ready");
+      expect(status.value).toMatchObject({ ok: true, state: "ready" });
+      expect((status.value.allocations as Array<{ state: string }>).map((item) => item.state)).toEqual(["active"]);
       const url = await invoke(["url"]);
       expect((url.value.urls as Record<string, string>).app).toMatch(/^http:\/\/127\.0\.0\.1:/);
-      expect((await invoke(["logs"])).value.app).toContain("ready");
-      expect((await invoke(["logs", "--tail", "0"])).value.app).toBe("");
+      expect(((await invoke(["logs"])).value.logs as Record<string, string>).app).toContain("ready");
+      expect(((await invoke(["logs", "--tail", "0"])).value.logs as Record<string, string>).app).toBe("");
+      expect((await invoke(["logs"])).value).toMatchObject({ ok: true, runtime: null });
       const wrongStateDir = tempDir("devfn-wrong-state-");
       let wrongOutput = "";
       expect(await runCli(["down", "--trust", "--json", "--state-dir", wrongStateDir], { cwd, stdout: (text) => { wrongOutput += text; }, stderr: () => undefined })).toBe(1);
       expect(JSON.parse(wrongOutput).error.message).toContain("same --state-dir");
       const down = await invoke(["down"]);
-      expect(down.value.state).toBe("stopped");
+      expect(down.value).toMatchObject({ ok: true, state: "stopped" });
       expect((await invoke(["url"])).value.urls).toEqual({});
     } finally {
       await invoke(["down"]).catch(() => undefined);

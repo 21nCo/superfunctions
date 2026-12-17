@@ -1012,6 +1012,9 @@ export class DevFnOrchestrator {
         if (options.signal?.aborted) throw new DevFnError("DEVFN_CANCELLED", "DevFn startup was cancelled.");
         clearInterval(heartbeat);
         await registry.markActive(invocationId, startupOwners(options.config, receipt));
+        // The receipt records the leases as activated, so status reports them as active, not as the planned snapshot taken before.
+        const activated = new Map((await registry.read()).allocations.filter((item) => item.invocationId === invocationId).map((item) => [item.id, item]));
+        receipt.allocations = receipt.allocations.map((item) => activated.get(item.id) ?? item);
         receipt.state = "ready";
         receipt.updatedAt = new Date().toISOString();
         await save();
