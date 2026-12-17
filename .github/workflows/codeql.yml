@@ -87,21 +87,29 @@ jobs:
             # runner reads as a workflow command. In case patterns `*` also
             # matches `/`, so these match at any depth. Each list is what that
             # language's CodeQL extractor reads (a superset where unsure).
-            # Edits to this workflow alone only start the actions analysis:
-            # the push to dev after merge always analyzes every language.
+            # Edits to this workflow alone start only the analyses that read
+            # workflow files (actions, and JavaScript, which reads YAML): the
+            # push to dev after merge always analyzes every language.
             case "$f" in
               .github/workflows/* | .github/actions/* | action.yml | */action.yml | \
               action.yaml | */action.yaml)
                 actions=true ;;
             esac
-            case "$f" in
-              *.js | *.mjs | *.cjs | *.jsx | *.ts | *.mts | *.cts | *.tsx | \
-              *.vue | *.svelte | *.astro | *.html | *.htm | *.xhtml | *.xht | \
-              *.json | *.yml | *.yaml | *.raml | *.hbs | *.ejs | *.njk)
+            # A file name without an extension (a leading dot doesn't count)
+            # also counts for JavaScript: the extractor reads extensionless
+            # scripts with a Node shebang.
+            case "${f##*/}" in
+              *.js | *.mjs | *.cjs | *.jsx | *.jsm | *.es | *.es6 | *.ts | *.mts | \
+              *.cts | *.tsx | *.vue | *.svelte | *.astro | *.html | *.htm | \
+              *.xhtml | *.xht | *.json | *.yml | *.yaml | *.raml | *.hbs | *.ejs | \
+              *.njk)
+                js=true ;;
+              ?*.*) ;;
+              *)
                 js=true ;;
             esac
             case "$f" in
-              *.py | *.pyi | *.pyw)
+              *.py | *.pyi | *.pyw | *.thrift)
                 python=true ;;
             esac
             case "$f" in

@@ -1,14 +1,8 @@
 name: Architecture report
 
 on:
-  # Report-only and not a required check. A pull request that changes only
-  # Markdown can't change imports or packed exports, so it skips the report;
-  # the push to dev after merge always runs it.
   pull_request:
     branches: [dev]
-    paths-ignore:
-      - "**/*.md"
-      - "**/*.mdx"
   push:
     branches: [dev]
   workflow_dispatch:
@@ -16,16 +10,66 @@ on:
 permissions:
   contents: read
 
-# A newer push to a pull request cancels its older run. Every other run gets a
-# group of its own and always finishes.
+# A newer push to a pull request cancels its older run. Every other run (pushes,
+# manual runs, and re-runs, so re-running an older commit never cancels the
+# current one) gets a group of its own and always finishes.
 concurrency:
-  group: architecture-report-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  group: architecture-report-${{ github.event_name == 'pull_request' && github.run_attempt == '1' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Report-only and not a required check. A pull request that changes only
+  # Markdown can't change imports or packed exports, so it skips the report;
+  # pushes to dev and manual runs always run it. The check runs in a job, not
+  # as a trigger path filter, so every PR push still starts a run that cancels
+  # the superseded one.
+  changes:
+    name: Architecture report / Detect changes
+    if: github.repository == '21nCo/superfunctions'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      run: ${{ steps.detect.outputs.run }}
+    steps:
+      - name: Checkout the pull request merge commit and its base
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Check whether the pull request changes more than Markdown
+        id: detect
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -uo pipefail
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # The merge commit's first parent is the base branch. File names are
+          # not logged: a crafted name could carry a workflow command.
+          if ! git diff -z --no-renames --name-only HEAD^1 HEAD > "$RUNNER_TEMP/pr-files"; then
+            echo "Could not diff the merge commit; running the report."
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          run=false
+          while IFS= read -r -d '' f; do
+            case "$f" in
+              '' | *.md | *.mdx) ;;
+              *) run=true; break ;;
+            esac
+          done < "$RUNNER_TEMP/pr-files"
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "Run the architecture report: $run"
+
   import-boundaries:
     name: Architecture report / Import boundaries
-    if: github.repository == '21nCo/superfunctions'
+    needs: changes
+    # Only an explicit "false" skips: a failed detection still runs the report.
+    if: github.repository == '21nCo/superfunctions' && !cancelled() && needs.changes.outputs.run != 'false'
     runs-on: ubuntu-latest
     continue-on-error: true
     timeout-minutes: 15
@@ -55,7 +99,8 @@ jobs:
 
   public-api:
     name: Architecture report / Public API (${{ matrix.shard }})
-    if: github.repository == '21nCo/superfunctions'
+    needs: changes
+    if: github.repository == '21nCo/superfunctions' && !cancelled() && needs.changes.outputs.run != 'false'
     runs-on: ubuntu-latest
     continue-on-error: true
     timeout-minutes: 50
