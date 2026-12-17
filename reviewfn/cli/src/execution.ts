@@ -315,7 +315,12 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
   private async removeContainer(root: string, name: string, kind: "gate" | "test"): Promise<boolean> {
     const missing = `Error response from daemon: No such container: ${name}`;
     for (let attempt = 0; attempt < 3; attempt++) {
-      const removed = await this.host.runProcess("docker", ["rm", "--force", name], root, 10_000, 64_000).catch(() => undefined);
+      let removed: ProcessResult | undefined;
+      try {
+        removed = await this.host.runProcess("docker", ["rm", "--force", name], root, 10_000, 64_000);
+      } catch {
+        // A synchronous throw or rejection counts as a failed removal attempt.
+      }
       if (!removed || interruption(removed)) continue;
       if (removed.exitCode === 0 || (removed.stdout === "" && removed.stderr.replace(/\r?\n$/, "") === missing)) return true;
     }
