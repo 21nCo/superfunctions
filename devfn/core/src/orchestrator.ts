@@ -1015,6 +1015,9 @@ export class DevFnOrchestrator {
         if (options.signal?.aborted) throw new DevFnError("DEVFN_CANCELLED", "DevFn startup was cancelled.");
         clearInterval(heartbeat);
         await registry.markActive(invocationId, startupOwners(options.config, receipt));
+        // The receipt records the leases as activated, so status reports them as active, not as the planned snapshot taken before.
+        const activated = new Map((await registry.read()).allocations.filter((item) => item.invocationId === invocationId).map((item) => [item.id, item]));
+        receipt.allocations = receipt.allocations.map((item) => activated.get(item.id) ?? item);
         receipt.state = "ready";
         receipt.updatedAt = new Date().toISOString();
         await save();
@@ -1242,7 +1245,9 @@ export class DevFnOrchestrator {
       try { await proxy.removeInstance(receipt.instanceId); result.removedProxy = true; } catch (error) { result.errors.push(error instanceof Error ? error.message : String(error)); }
     }
     if (result.errors.length === 0 && !preserveLeases) {
-      try { await registry.release({ invocationId: receipt.invocationId, ...(failed ? { errorCode: receipt.error?.code ?? "DEVFN_START_FAILED" } : {}) }); result.releasedPorts = true; } catch (error) { result.errors.push(error instanceof Error ? error.message : String(error)); }
+      try { await registry.release({ invocationId: receipt.invocationId, ...(failed ? { errorCode: receipt.error?.code ?? "DEVFN_START_FAILED" } : {}) }); result.releasedPorts = true; // Each lease as the registry now holds it: released, or still stale; one already collected is gone, so released.
+        const current = new Map((await registry.read()).allocations.filter((item) => item.invocationId === receipt.invocationId).map((item) => [item.id, item]));
+        receipt.allocations = receipt.allocations.map((item) => current.get(item.id) ?? { ...item, state: "released" }); } catch (error) { result.errors.push(error instanceof Error ? error.message : String(error)); }
     }
     return result;
   }
