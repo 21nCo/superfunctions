@@ -711,6 +711,13 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       await scheduleSubscriptionSync(subscription, event.selection, event.eventChargeId);
       return;
     }
+    if (asRecord(read.state.raw)?.[ROW_STATE_STANDS_RAW_KEY] === true && event.revocation) {
+      // The provider settled the notice while the row's state stands: nothing is written and the provider-state time
+      // stays, so a later event is not ordered behind this read. A window the read covered is closed.
+      deps.metrics.track('reconciliation.event.skipped', { provider: subscription.provider, providerEventId: event.providerEventId, reason: 'row_state_stands' });
+      await closeMutationWindow(deps, read.subscription, read, true);
+      return;
+    }
     try {
       // An event no window covered is ordered by its signed time. Once a window covered it, the read is ordered by when
       // it was observed, even if a concurrent write closed the window and moved the provider-state time past the event.
@@ -8564,6 +8571,9 @@ function readMutationStartedAt(subscription: BillFnSubscription) {
 
 const windowReadFailures = new WeakSet<object>();
 
+/** The raw key a provider sets on a revocation read that settles the notice while the row's state stands. */
+const ROW_STATE_STANDS_RAW_KEY = 'billfnRowStateStands';
+
 /** No provider read succeeded for an event inside a committed mutation's window and no sync could be queued. */
 function windowReadFailed(cause: unknown) {
   const error = createBillFnError({
@@ -8641,7 +8651,8 @@ async function closeMutationWindow(
   deps: ServiceDeps,
   window: BillFnSubscription,
   read: { subscription: BillFnSubscription; requiredReference?: ProviderStateReference; state?: { providerChargeId?: string } },
-  applied: ProjectionResult | null
+  /** The read's write, or true when the read settled the event without one. */
+  applied: ProjectionResult | true | null
 ) {
   const startedAt = readMutationStartedAt(window);
   if (!startedAt) return;

@@ -612,7 +612,8 @@ export interface BillFnVerifyCheckoutInput {
 /**
  * The signed notice that triggered a read, when it takes access away (a refund or revocation) and names a charge. A
  * provider whose reads can lag behind its signed notices may refuse a read older than the recorded state with a
- * retryable provider error, so the delivery or job is retried once the provider catches up.
+ * retryable provider error, so the delivery or job is retried once the provider catches up. A read whose
+ * `raw.billfnRowStateStands` is true settles the notice without writing any state: the row's own state stands.
  */
 export interface BillFnRevocationNotice {
   /** The charge the notice names. */
