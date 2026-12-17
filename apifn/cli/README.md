@@ -26,6 +26,7 @@ npx @apifn/cli --help
 | `mock <specPath>` | Start a mock server from a spec |
 | `snippet <specPath> [apiPath]` | Generate a code snippet for an endpoint |
 | `sdk generate` | Generate an SDK package from an operation catalog |
+| `mcp [router]` | Serve the router's (or a spec's) operations as an MCP server |
 
 ### Global options
 
@@ -290,6 +291,47 @@ apifn sdk generate --sdk-config sdk.config.json --catalog catalog.json --out pac
 
 Writes the package and `apifn.sdk-manifest.json` (catalog, config, generator and target provenance, generated and excluded operations, owned file digests, warnings). Exit codes: `0` written or up to date · `1` generation errors, output conflicts (including another run holding the output directory's `.apifn-sdk.lock`), filesystem errors reading or writing it (`SDK_OUTPUT_FAILED`) or `--check` drift (nothing written; with `--format json`, each of these prints one JSON result) · `2` missing or unreadable inputs (a usage message on stderr, with no JSON result in either format).
 
+## mcp
+
+Serve the router's operations, or a spec's, as an MCP server (via [`@mcpfn/core`](../../mcpfn/core)) whose tools call your deployed API. Claude, Codex or any MCP client can then use the API.
+
+```bash
+API_TOKEN=... apifn mcp --base-url https://api.example.com --header-env Authorization=API_TOKEN
+apifn mcp --spec openapi.yml --include tag:users --allow-mutations --http 8787
+apifn mcp --list
+```
+
+- `[router]` or `--spec <path>` — the router (default `config.router`) or an OpenAPI document (YAML or JSON); pass one, not both
+- `--base-url <url>` — where calls go; default: the spec's single `servers` entry (its variables' defaults filled in). Without `--base-url`, a spec with no servers or several exits `2`
+- `--include <selector>`, `--exclude <selector>` — repeatable; an operationId, `tag:<name>` or `"METHOD /path"`. `--exclude` wins
+- `--allow-mutations` — also expose methods other than `GET` and `HEAD` (by default only those are tools, unless `--include` names a mutation's operationId)
+- `--include-deprecated` — also expose deprecated operations
+- `--prefix <prefix>` — prepended to tool names
+- `--header-env <Header>=<ENV_VAR>` — repeatable; sends `Header` on every call with the value of the environment variable. Values never appear in tool results or errors; a variable that is not set exits `2` naming it
+- `--timeout <ms>` — per-call upstream timeout (default `30000`); `--max-response-bytes <n>` — largest upstream body (default 1 MiB)
+- `--http <port>` — serve Streamable HTTP at `http://127.0.0.1:<port>/mcp` instead of stdio. It binds the loopback address only, accepts only the `Host` names `127.0.0.1:<port>` and `localhost:<port>` (not the trailing-dot spelling) and has no authentication; hosted serving is not supported
+- `--list` — print the tools and the skipped operations to stdout, then exit `0` (the config's `mcp.list: true` does the same)
+
+The server's name and version are the spec's `info.title` and `info.version`. On start, skipped operations (and why) are printed to stderr; over stdio, stdout carries only MCP messages. The config and router modules are loaded in a separate short-lived Node process whose stdout and stderr are forwarded to stderr, so anything they print at import (`console`, `process.stdout.write`, or a logger writing to file descriptor 1, such as pino's default destination) never reaches stdout. That process exits once the spec is built: route handlers are not run and timers the modules start do not keep running; tools call the API at the base URL. The server stops when stdin closes or stdout fails or closes (stdio), or on Ctrl-C. Exit codes: `0` stdin closed or listed · `2` usage or setup errors (unreadable router or spec, base URL, missing variable, invalid options), or stdin closed while the router was still loading 5 seconds later.
+
+Defaults can live in the config's `mcp` block, with the same fields (`spec`, `baseUrl`, `include`, `exclude`, `allowMutations`, `includeDeprecated`, `prefix`, `headers`, `timeout`, `maxResponseBytes`, `http`, `list`; the block, `headers` (which maps a header to an environment variable name) and `include`/`exclude` must be plain object literals and arrays, and an unknown, inherited, non-enumerable or accessor field is a config error); flags win, and `--header-env` overrides the config's entry for the same header. For a router, the block's `securitySchemes` declares the schemes its routes' `security` names, each sent as a header the operator supplies: `{ type: "apiKey", in: "header", name }` or `{ type: "http", scheme, bearerFormat? }` (an optional `description` too; any other type or field is a config error). They are added to the router's document only by `apifn mcp`, never by `apifn generate`; a route naming a scheme the block does not declare is skipped. With a spec, declare `components.securitySchemes` in the spec instead (the field exits `2`):
+
+```typescript
+export default defineConfig({
+  router: "./src/router.ts",
+  mcp: {
+    baseUrl: "https://api.example.com",
+    headers: { Authorization: "API_TOKEN" },
+    exclude: ["deleteUser"],
+    securitySchemes: { bearer: { type: "http", scheme: "bearer" } },
+  },
+});
+```
+
+Run in process with `runCli(["mcp", ...], options)`, stdio serving reads `options.protocolInput` and writes newline-delimited JSON-RPC to `options.protocolOutput`. Without them it reads `process.stdin` and writes to the `options.stdout` callback when one is given, else to `process.stdout`; `options.signal` stops the server. A stdio stream that fails, or an input that ends or closes, stops it too, also while the router or spec is still loading once the config has loaded and leaves stdio as the mode (the loader is stopped; a config that selects `list` or `http` still runs that mode). Until then the mode is unknown, so a config module that never finishes loading is stopped only by `options.signal` or a signal (Ctrl-C), as in every mode. The input is not read, resumed or paused until the config confirms stdio. From then on the run owns it, as the MCP SDK's stdio transport owns its stdin: it reads the input ahead (resuming it whoever paused it, since Node's `unpipe()` pauses too), so a client that closes its end of a pipe is seen while the router loads, and when serving ends it pauses the input unless another `data` listener still reads it. Stdio serving reads the input alone: another `data` or `readable` listener (a pipe included) when stdio is confirmed, or one added before serving starts, exits `2` saying so; the run never pauses that reader's stream and puts nothing back. A caller that wants to keep queued bytes does not hand the input to a stdio run; no state about the input carries over from one run to the next. After the input ended, a load that finishes is still checked, so a setup error exits `2` (stdin from `/dev/null` included) and otherwise the command returns `0` without serving; a load still running 5 seconds after the input ended (and stdio was confirmed) is stopped and the command exits `2` saying so. Messages a client sends while loading are answered once serving starts, as long as its input stays open; once 10 MiB are read ahead, reading stops (backpressure, never an error): the input is paused and the rest waits in it, framed by the same per-line rule after serving starts. Its end can then be seen only once serving reads it, so a router load that never finishes after that is stopped only by `options.signal` or a signal, as a config that never finishes is. When setup fails after the input was read, it is paused again with what was read put back (unless it ended), so the process exits without waiting for stdin to end. The `apifn` binary uses the process streams.
+
+The config, the router and the spec are loaded in a child process, so nothing they print reaches stdout. The document it hands back must be plain data: objects with `Object.prototype` or a null prototype, plain arrays without holes, strings, finite numbers, booleans, `null` and `undefined`. A `Map` or `Set` (YAML `!!omap` or `!!set`), a `Date`, a class instance, an accessor or a symbol key anywhere in the document fails with exit `2`, naming its path. When serving a router, each route's `security` metadata must be absent or a list of requirement objects whose values are lists of scope strings, on an object `meta` that is not an array or function; anything else (`{ keyAuth: [] }`, a `Map` requirement whatever its prototype, `undefined` scopes, `security` on an array or function `meta`) fails with exit `2` naming the route, because the generated document would otherwise show the operation as needing no credential. `getRoutes()` must return an array, and each route's `method`, `path` and `meta` and each field the generator reads from `meta` (`body`, `query`, `params`, `responses`, `summary`, `operationId`, `tags`, `description`, `deprecated`, `headers`, `security`) must be the object's own data property: a getter or setter, a field only inherited from a prototype, or a Proxy on the route, its `meta` or their prototypes fails with exit `2`. The routes are read once, with no router code running while they are read; the document is built from that checked, frozen copy, and each operation's `security` must equal what was checked. The config's `openapi.security` is not applied to router documents, so `apifn mcp` refuses a router config that sets it (exit `2`); declare security on each route instead. The binary turns SIGINT, SIGTERM and SIGHUP during `apifn mcp` into a stop. The loader's IPC channel is closed, it gets SIGTERM, and then SIGKILL after a one-second grace; the server closes, and the process then ends by the same signal. On Windows only Ctrl-C (SIGINT) reaches this path. A SIGKILL to `apifn` itself cannot be handled. A loader still busy in a user module that ignores both its closed IPC channel and SIGTERM can then outlive it, because Node has no parent-death signal.
+
 ---
 
 ## Configuration
@@ -310,6 +352,7 @@ export default defineConfig({
   },
   diff: { failOnBreaking: true },
   snippets: ["curl", "python-requests"],
+  mcp: { headers: { Authorization: "API_TOKEN" } }, // see `apifn mcp`
 });
 ```
 

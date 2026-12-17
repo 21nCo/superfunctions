@@ -6,30 +6,37 @@
 
 const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 
-/** What the binary passes to the run: the abort signal and the publication report. */
+/** What the binary passes to the run: the abort signal and the reports that hand it the signals. */
 export interface SignalOwner {
   signal: AbortSignal;
+  /** `apifn check`: true while it writes files it must roll back. */
   onPublishing: (publishing: boolean) => void;
+  /**
+   * `apifn mcp`: true from before it starts its loader until it has stopped, so a signal stops the
+   * loader (disconnect, SIGTERM, SIGKILL after a grace) and the server instead of orphaning them.
+   */
+  onMcpRunning: (running: boolean) => void;
 }
 
 /**
- * Runs `run`, owning SIGINT, SIGTERM and SIGHUP from the moment it starts writing files (it says
- * so through `onPublishing`): before that no listener is installed, so a signal during loading or
- * generation keeps its default action even if a router never settles. While files are being
- * written, a signal aborts the run; once it has settled (the abort rolled back what it wrote), the
- * listeners are removed and the first signal is raised again, so it keeps its default action.
- * After the commit a signal keeps its default action at once.
+ * Runs `run`, owning SIGINT, SIGTERM and SIGHUP while it says it needs them: `apifn check` from the
+ * moment it starts writing files (`onPublishing`), `apifn mcp` for its whole run (`onMcpRunning`).
+ * Before that no listener is installed, so a signal keeps its default action (for check, even if a
+ * router never settles; every other command never asks). While owned, a signal aborts the run;
+ * once it has settled (the abort rolled back what check wrote, or stopped mcp's loader and
+ * server), the listeners are removed and the first signal is raised again, so the process still
+ * ends by that signal. After ownership ends (check's commit) a signal keeps its default action at once.
  */
 export async function withSignalAbort(run: (owner: SignalOwner) => Promise<number>): Promise<number> {
   const controller = new AbortController();
-  let publishing = false;
+  let owned = false;
   let received: NodeJS.Signals | undefined;
   const release = () => {
     for (const signal of SIGNALS) process.removeListener(signal, onSignal);
   };
   function onSignal(signal: NodeJS.Signals): void {
     received ??= signal;
-    if (publishing) {
+    if (owned) {
       controller.abort(signal);
       return;
     }
@@ -37,16 +44,14 @@ export async function withSignalAbort(run: (owner: SignalOwner) => Promise<numbe
     process.kill(process.pid, signal);
   }
   let installed = false;
+  const own = (value: boolean) => {
+    owned = value;
+    if (!value || installed) return;
+    installed = true;
+    for (const signal of SIGNALS) process.on(signal, onSignal);
+  };
   try {
-    return await run({
-      signal: controller.signal,
-      onPublishing: (value) => {
-        publishing = value;
-        if (!value || installed) return;
-        installed = true;
-        for (const signal of SIGNALS) process.on(signal, onSignal);
-      },
-    });
+    return await run({ signal: controller.signal, onPublishing: own, onMcpRunning: own });
   } finally {
     // A signal raised during the run's last synchronous steps reaches the listener first.
     await new Promise((resolve) => setImmediate(() => setImmediate(resolve)));
