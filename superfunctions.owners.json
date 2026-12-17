@@ -106,7 +106,6 @@
     "datafn-server": "public",
     "datafn-svelte": "public",
     "datafn-swift-bridge": "public",
-    "devfn": "public",
     "devfn-cli": "public",
     "devfn-compose": "public",
     "devfn-config": "public",

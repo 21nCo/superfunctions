@@ -11,7 +11,6 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "bin": { "devfn": "./dist/index.js" },
-  "frontDoorCli": { "checksExpectedVersion": true },
   "exports": { ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" } },
   "imports": { "#windows-file": "./dist/windows-file.mjs" },
   "files": ["dist", "README.md", "SECURITY.md", "MIGRATION.md"],
