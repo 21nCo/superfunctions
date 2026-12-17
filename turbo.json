@@ -106,10 +106,6 @@
     "@devfn/testing#typecheck": { "dependsOn": ["^build"], "cache": false },
     "@devfn/testing#test": { "dependsOn": ["^build"], "cache": false },
     "@devfn/testing#lint": { "dependsOn": ["^build"], "cache": false },
-    "devfn#build": { "dependsOn": ["^build"], "cache": false },
-    "devfn#typecheck": { "dependsOn": ["^build"], "cache": false },
-    "devfn#test": { "dependsOn": ["^build"], "cache": false },
-    "devfn#lint": { "dependsOn": ["^build"], "cache": false },
     "@uifn/core#build": {
       "dependsOn": ["^build"],
       "outputs": ["dist/**", ".next/**", "!.next/cache/**", "out/**", ".svelte-kit/output/**", ".svelte-kit/cloudflare/**", ".svelte-kit/cloudflare-tmp/**"],
