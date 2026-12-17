@@ -43,7 +43,7 @@ export const secfnCases: RedactionCase[] = [
   secfn("next-pem-escaped-line", nextScanner("never emits private-key material from a PEM block in any output"), "intended",
     { build: () => `KEY="${[BEGIN("RSA PRIVATE KEY"), ...PEM_BODY, END("RSA PRIVATE KEY")].join("\\n")}"\n` }, PEM_BODY),
   secfn("next-overlap-key-longer", nextScanner("redacts partly overlapping matches whole, whichever match is longer"), "intended",
-    { build: () => `api_key=${GENERIC}${fake("postgres:", "//a:test-pw@h")}\nconst x = 1;\n` }, [GENERIC, "a:test-pw@h"]),
+    { build: () => `api_key=${GENERIC}${fake("postgres:", "//usr:test-pw@hst")}\nconst x = 1;\n` }, [GENERIC, "usr:test-pw@hst"]),
   secfn("next-overlap-url-longer", nextScanner("redacts partly overlapping matches whole, whichever match is longer"), "intended",
     { build: () => `api_key=${GENERIC}${fake("postgres:", "//admin:TestLongPassword123@db.example.com/app")}\nconst x = 1;\n` },
     [GENERIC, "admin:TestLongPassword123", "TestLongPassword123@db.example.com"]),

@@ -8,12 +8,12 @@
     "secfn/size-exact-limit": {"hidden":["0-20"],"missed":[],"kept":[],"lost":[]},
     "secfn/next-json-never-raw": {"hidden":["20-63"],"missed":[],"kept":[],"lost":[]},
     "secfn/next-neighboring-snippets": {"hidden":["11-54","68-111"],"missed":[],"kept":["0-7","57-64"],"lost":[]},
-    "secfn/next-pem-block": {"hidden":["41-71","72-102"],"missed":[],"kept":["129-145"],"lost":[]},
-    "secfn/next-pem-escaped-line": {"hidden":["38-68","70-100"],"missed":[],"kept":[],"lost":[]},
-    "secfn/next-overlap-key-longer": {"hidden":["8-38","49-60"],"missed":[],"kept":[],"lost":[]},
+    "secfn/next-pem-block": {"hidden":[],"missed":["41-71","72-102"],"kept":["129-145"],"lost":[]},
+    "secfn/next-pem-escaped-line": {"hidden":[],"missed":["38-68","70-100"],"kept":[],"lost":[]},
+    "secfn/next-overlap-key-longer": {"hidden":["8-38"],"missed":["49-64"],"kept":[],"lost":[]},
     "secfn/next-overlap-url-longer": {"hidden":["8-38","49-74","55-89"],"missed":[],"kept":[],"lost":[]},
-    "secfn/next-pgp-armored-body": {"hidden":["6-26","170-190","65-95","96-126"],"missed":[],"kept":[],"lost":[]},
+    "secfn/next-pgp-armored-body": {"hidden":["6-26","170-190"],"missed":["65-95","96-126"],"kept":[],"lost":[]},
     "secfn/next-cli-json-findings": {"hidden":["15-58"],"missed":[],"kept":["0-11"],"lost":[]},
-    "secfn/next-cli-private-key": {"hidden":["32-49"],"missed":[],"kept":[],"lost":[]}
+    "secfn/next-cli-private-key": {"hidden":[],"missed":["32-49"],"kept":[],"lost":[]}
   }
 }

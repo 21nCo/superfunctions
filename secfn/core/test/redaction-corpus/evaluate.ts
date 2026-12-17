@@ -1,4 +1,4 @@
-import { types } from "node:util";
+import { isDeepStrictEqual, types } from "node:util";
 
 import { buildInput, type CaseEntry, type HiddenSpec, type Product, type RedactionCase, type SafeSpec } from "./schema.js";
 
@@ -36,6 +36,7 @@ export interface CaseFloor {
 }
 
 const SEPARATOR = "\n\u0000\n";
+const URL_HREF = Object.getOwnPropertyDescriptor(URL.prototype, "href")!.get as (this: URL) => string;
 
 /** Reads a data property through the prototype chain without invoking a getter. */
 function dataProperty(value: object, key: string): unknown {
@@ -63,15 +64,18 @@ export function flatten(value: unknown, { stacks = true }: { stacks?: boolean } 
     if (!current || typeof current !== "object") return;
     if (seen.has(current)) return;
     seen.add(current);
-    if (current instanceof URL) return void parts.push(current.href);
-    if (current instanceof URLSearchParams) return void parts.push(current.toString());
-    if (current instanceof Date) return void parts.push(Number.isNaN(current.getTime()) ? "Invalid Date" : current.toISOString());
+    // Built-in accessors and iterators are called directly, so instance overrides never run.
+    if (current instanceof URL) return void parts.push(URL_HREF.call(current));
+    if (current instanceof URLSearchParams) return void parts.push(URLSearchParams.prototype.toString.call(current));
+    if (current instanceof Date) {
+      return void parts.push(Number.isNaN(Date.prototype.getTime.call(current)) ? "Invalid Date" : Date.prototype.toISOString.call(current));
+    }
     if (current instanceof Map) {
-      for (const [key, entry] of current) { walk(key); walk(entry); }
+      for (const [key, entry] of Map.prototype.entries.call(current)) { walk(key); walk(entry); }
       return;
     }
     if (current instanceof Set) {
-      for (const entry of current) walk(entry);
+      for (const entry of Set.prototype.values.call(current)) walk(entry);
       return;
     }
     const isError = types.isNativeError(current);
@@ -98,7 +102,7 @@ export function readPath(value: unknown, path: string): unknown {
   for (const segment of path.split(".")) {
     if (!current || typeof current !== "object") return undefined;
     if (current instanceof Map) {
-      current = current.get(segment);
+      current = Map.prototype.get.call(current, segment);
       continue;
     }
     const descriptor = Object.getOwnPropertyDescriptor(current, segment);
@@ -144,7 +148,7 @@ export function resolveSpan(input: unknown, spec: HiddenSpec | SafeSpec): Resolv
  * Fragments of a hidden span between delimiters. A redactor that masks only part of a
  * credential (`token=[REDACTED],tail`) leaves a fragment behind, which counts as a miss.
  */
-function fragments(text: string): string[] {
+export function fragments(text: string): string[] {
   return text.split(/[\s,;&#"'=:/@?]+/).filter((part) => part.length >= 3 && part !== text);
 }
 
@@ -156,26 +160,42 @@ export function declaredLabels(testCase: RedactionCase, input: unknown): { hidde
   };
 }
 
-export function evaluate(driver: Driver, testCase: RedactionCase, input: unknown, run: DriverRun): CaseFloor {
+interface ResolvedCase {
+  hidden: ResolvedSpan[];
+  safe: ResolvedSpan[];
+}
+
+/** Resolves every declared span of a case once, from the exact input the driver will receive. */
+export function resolveCase(testCase: RedactionCase, input: unknown): ResolvedCase {
+  return {
+    hidden: testCase.hidden.map((spec) => resolveSpan(input, spec)),
+    safe: (testCase.safe ?? []).map((spec) => resolveSpan(input, spec)),
+  };
+}
+
+export function evaluate(driver: Driver, spans: ResolvedCase, run: DriverRun): CaseFloor {
   const floor: CaseFloor = { hidden: [], missed: [], kept: [], lost: [] };
   const findings = run.findings ?? [];
   const visible = (text: string) => run.output.includes(text) || fragments(text).some((part) => run.output.includes(part));
-  for (const spec of testCase.hidden) {
-    const span = resolveSpan(input, spec);
+  for (const span of spans.hidden) {
+    // Detectors and scanners must flag each hidden span itself; one finding never covers another span.
+    const flagged = findings.some((match) => match.includes(span.text) || (span.text.includes(match) && match.length > 0));
     const hidden = driver.mode === "redact" ? !visible(span.text)
-      : driver.mode === "report" ? findings.length > 0 && !visible(span.text)
+      : driver.mode === "report" ? flagged && !visible(span.text)
         : findings.some((match) => match.includes(span.text));
     (hidden ? floor.hidden : floor.missed).push(span.label);
   }
-  for (const spec of testCase.safe ?? []) {
-    const span = resolveSpan(input, spec);
+  for (const span of spans.safe) {
     let kept: boolean;
     if (driver.mode !== "redact") {
       // Scanners never print the scanned text, so safe means no finding flags it.
       kept = !findings.some((match) => match.includes(span.text) || span.text.includes(match));
     } else if (span.path !== undefined && "value" in span) {
-      // A named field must survive at its own path with its own type.
-      kept = Object.is(readPath(run.value, span.path), span.value);
+      // A named field must survive at its own path with an equal value of the same type.
+      kept = isDeepStrictEqual(readPath(run.value, span.path), span.value);
+    } else if (span.path !== undefined) {
+      const scoped = readPath(run.value, span.path);
+      kept = (typeof scoped === "string" ? scoped : flatten(scoped)).includes(span.text);
     } else {
       kept = run.output.includes(span.text);
     }
@@ -190,11 +210,11 @@ export interface CaseResult {
 }
 
 export async function runCase(driver: Driver, testCase: RedactionCase): Promise<CaseResult> {
-  // One input per run: spans are resolved from the exact value the driver receives, before it runs.
+  // One input per run; spans are resolved from it before the driver runs and are not re-read afterwards.
   const input = buildInput(testCase);
-  declaredLabels(testCase, input);
+  const spans = resolveCase(testCase, input);
   const started = performance.now();
   const run = await driver.run(testCase, input);
   const elapsedMs = performance.now() - started;
-  return { floor: evaluate(driver, testCase, input, run), elapsedMs };
+  return { floor: evaluate(driver, spans, run), elapsedMs };
 }

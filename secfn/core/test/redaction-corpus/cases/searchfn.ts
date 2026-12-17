@@ -59,12 +59,12 @@ const unitCases: RedactionCase[] = [
     ["access-token-query", "accessToken=test-top-secret&next=1", ["test-top-secret"], []],
     ["json-pair", `{"${PW}":"test-hunter","user":"ada"}`, ["test-hunter"], ['"user":"ada"']],
     ["quoted-with-spaces", `db_${PW}='two words; and more' tail`, ["two words; and more"], ["tail"]],
-    ["quoted-delimiters", 'secret: "a, b; c"', ["a, b; c"], []],
+    ["quoted-delimiters", 'secret: "test-qa, test-qb; test-qc"', ["test-qa, test-qb; test-qc"], []],
     ["plain-assignment", `${PW}=test-plain-secret`, ["test-plain-secret"], []],
     ["unterminated-double", `${PW}="unterminated secret`, ["unterminated secret"], []],
     ["unterminated-single", "secret: 'test-open-quote", ["test-open-quote"], []],
-    ["at-and-quote", `${PW}=p@ss'word`, ["p@ss'word"], []],
-    ["ampersand-brace", `${PW}=ab&cd}ef`, ["ab&cd}ef"], []],
+    ["at-and-quote", `${PW}=pqr@test-aq'test-bq`, ["pqr@test-aq'test-bq"], []],
+    ["ampersand-brace", `${PW}=abc&test-cd}ef`, ["abc&test-cd}ef"], []],
     ["interior-apostrophe", `${PW}=can'tguess next`, ["can'tguess"], ["next"]],
     ["glued-close", `${PW}="abc"supersecret next`, ["supersecret"], []],
     ["json-only-pair", `{"${PW}":"test-json-only"}`, ["test-json-only"], []],
@@ -144,7 +144,7 @@ const familyCases: RedactionCase[] = ([
   ["searchfn-url-fragment-redaction-copies-secret-prefix", "string", "https://search.test/#token='test-prefix-copy'", ["test-prefix-copy"], [], "intended"],
   ["searchfn-url-prepass-strips-embedded-userinfo-scheme", "string", { build: () => fake("see https://test-user:", "test-prepass-secret@search.test/?q=1") },
     ["test-prepass-secret"], ["q=1"], "shipped"],
-  ["searchfn-url-query-key-route-truncation", "string", "https://search.test/?q=1&token=test-route-token#/route", ["test-route-token"], ["q=1"], "shipped"],
+  ["searchfn-url-query-key-route-truncation", "string", "https://search.test/?q=1&token=test-route-token#/route", ["test-route-token"], ["q=1", "#/route"], "shipped"],
   ["searchfn-url-redaction-rewrites-fragment-routes", "string", "https://search.test/#/callback?state=ok&view=1", [], ["#/callback?state=ok&view=1"], "intended"],
   ["searchfn-userinfo-span-quadratic-rescan", "string", { build: () => `https://${"a:".repeat(32_768)}test-rescan-secret@search.test/` },
     ["test-rescan-secret"], [], "shipped"],
@@ -160,11 +160,12 @@ const familyCases: RedactionCase[] = ([
  */
 const UNRELEASED = new Set([
   "nested-credentials", "string-authorization-bearer", "string-access-token-query", "string-json-pair", "string-quoted-with-spaces",
-  "string-unterminated-double", "string-at-and-quote", "string-json-only-pair", "containers", "sfns-319-scheme-header",
+  "string-unterminated-double", "string-quoted-delimiters", "string-json-only-pair", "containers", "sfns-319-scheme-header",
   "sfns-319-scheme-assignment", "sfns-319-folded-continuation", "sfns-319-bracket-empty-bracket", "sfns-319-bracket-index-bracket",
   "sfns-319-bracket-encoded-index", "sfns-319-bracket-encoded-word", "sfns-319-bracket-lower-encoded", "sfns-319-bracket-nested",
   "sfns-319-bracket-scheme", "sfns-319-bracket-json", "sfns-319-bracket-four-segments", "sfns-319-quoted-query",
   "sfns-133-searchfn-query-container-redaction-skips-encoded-keys", "sfns-133-searchfn-redaction-fold-scan-quadratic",
+  "sfns-133-searchfn-url-query-key-route-truncation",
 ].map((id) => `searchfn/${id}`));
 
 export const searchfnCases: RedactionCase[] = [...unitCases, ...adapterCases, ...formCases, ...familyCases].map((testCase) =>

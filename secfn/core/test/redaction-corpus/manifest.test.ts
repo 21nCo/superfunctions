@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 
 import { allCases, casesByProduct } from "./cases/index.js";
 import { drivers } from "./drivers/index.js";
-import { declaredLabels, resolveSpan, runCase, type CaseFloor } from "./evaluate.js";
+import { declaredLabels, flatten, fragments, resolveSpan, runCase, type CaseFloor } from "./evaluate.js";
 import { buildInput, validateCase, validateManifest, type RedactionCase } from "./schema.js";
 
 const here = (path: string) => fileURLToPath(new URL(path, import.meta.url));
@@ -73,6 +73,19 @@ describe("redaction corpus manifest", () => {
         const { text } = resolveSpan(input, spec);
         expect(safe.filter((kept) => kept.includes(text)), `${testCase.id}: ${text}`).toEqual([]);
       }
+      // Fragment checks need distinctive parts: each part of a delimited secret is checkable and occurs only inside it.
+      if (testCase.product !== "nos") {
+        const text = typeof input === "string" ? input : flatten(input, { stacks: false });
+        for (const spec of testCase.hidden) {
+          const { text: secret } = resolveSpan(input, spec);
+          const parts = secret.split(/[\s,;&#"'=:/@?]+/).filter(Boolean);
+          if (parts.length > 1) expect(parts.filter((part) => part.length < 3), `${testCase.id}: short fragments of ${secret}`).toEqual([]);
+          for (const part of fragments(secret)) {
+            const outside = text.split(secret).join("\u0001");
+            expect(outside.includes(part), `${testCase.id}: fragment ${part} of ${secret} occurs outside it`).toBe(false);
+          }
+        }
+      }
       if (testCase.bounds?.inputLength) expect(String(input).length, testCase.id).toBeGreaterThanOrEqual(testCase.bounds.inputLength);
     }
   });
@@ -129,6 +142,10 @@ for (const driver of drivers) {
         recorded[testCase.id] = floor;
         // Bounds hold for shipped cases; an intended bound is what the shipped implementation does not meet yet.
         if (testCase.status === "shipped" && testCase.bounds?.maxMs !== undefined && elapsedMs > testCase.bounds.maxMs) slow.push(`${testCase.id}: ${Math.round(elapsedMs)} ms`);
+      }
+      for (const testCase of cases.filter((entry) => entry.status === "shipped")) {
+        const entry = recorded[testCase.id];
+        expect({ missed: entry?.missed, lost: entry?.lost }, `${testCase.id} (shipped)`).toEqual({ missed: [], lost: [] });
       }
       if (RECORD) writeFloor({ product: driver.product, implementation: driver.implementation, cases: recorded });
       expect(slow).toEqual([]);

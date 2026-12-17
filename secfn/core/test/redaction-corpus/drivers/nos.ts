@@ -1,4 +1,5 @@
-import { existsSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -12,6 +13,14 @@ const nosDirectory = (): string | undefined => {
   return directory && existsSync(join(directory, "secret-detectors.mjs")) ? directory : undefined;
 };
 
+/** Git blob of `secret-detectors.mjs` at the recorded nos revision; a different file is refused, so floors stay attributable. */
+const PINNED_BLOB = "2c952c4232c790fede92ff5ba5a91962ebbe1df8";
+
+function gitBlob(path: string): string {
+  const content = readFileSync(path);
+  return createHash("sha1").update(`blob ${content.length}\0`).update(content).digest("hex");
+}
+
 let detect: DetectSecrets | undefined;
 
 export const nosDriver: Driver = {
@@ -24,6 +33,8 @@ export const nosDriver: Driver = {
     if (!detect) {
       const directory = nosDirectory();
       if (!directory) throw new Error("NOS_AUTOMATIONS_DIR does not name a nos checkout");
+      const blob = gitBlob(join(directory, "secret-detectors.mjs"));
+      if (blob !== PINNED_BLOB) throw new Error(`secret-detectors.mjs is blob ${blob}, not the recorded ${PINNED_BLOB} (0cdbb19e)`);
       const loaded = await import(pathToFileURL(join(directory, "secret-detectors.mjs")).href) as { detectSecrets: DetectSecrets };
       detect = loaded.detectSecrets;
     }
