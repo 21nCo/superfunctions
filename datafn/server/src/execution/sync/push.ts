@@ -1477,9 +1477,9 @@ export async function executePush(
             } catch (error) {
               throw commitEventsUnavailable(error);
             }
-            if (settlesReplay(stored)) {
-              // A concurrent push may have settled this receipt key for another record.
-              txReceiptConflict = kvReadIds !== undefined && !receiptMatchesTarget(stored, mut);
+            // A concurrent push may have recorded this receipt key for another record.
+            txReceiptConflict = !!stored && kvReadIds !== undefined && !receiptMatchesTarget(stored, mut);
+            if (txReceiptConflict || settlesReplay(stored)) {
               txReplay = stored;
               return;
             }

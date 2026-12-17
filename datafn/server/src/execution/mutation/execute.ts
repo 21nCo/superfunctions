@@ -1446,9 +1446,10 @@ export async function executeMutation(
     } catch (error) {
       throw commitEventsUnavailable(error);
     }
-    if (!stored || isRetryableMutationResult(stored)) return false;
-    // A concurrent request may have settled the same receipt key for another record.
+    if (!stored) return false;
+    // A concurrent request may have recorded the same receipt key for another record.
     txReceiptConflict = scopedKv && !receiptMatchesTarget(stored, mutation);
+    if (!txReceiptConflict && isRetryableMutationResult(stored)) return false;
     txReplay = stored;
     return true;
   };

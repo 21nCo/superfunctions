@@ -1170,8 +1170,11 @@ export async function applyRelationDeletePolicies(
             }
             const fromId = String(row[fromCol] ?? "");
             const toId = String(row[toCol] ?? "");
-            const fromResource = resolveStoredJoinEndpoint(schema, relation.from, fromId, row.fromResource);
-            const toResource = resolveStoredJoinEndpoint(schema, relation.to, toId, row.toResource);
+            // Unwatched edges keep resolving by id when the stored discriminator is unusable.
+            const fromResource = resolveStoredJoinEndpoint(schema, relation.from, fromId, row.fromResource) ??
+              (watched ? undefined : resolveEndpointResource(relation.from, fromId, schema));
+            const toResource = resolveStoredJoinEndpoint(schema, relation.to, toId, row.toResource) ??
+              (watched ? undefined : resolveEndpointResource(relation.to, toId, schema));
             if ((!fromResource || !toResource) && watched) {
               invalidCommitEvents(`Cannot delete: a ${tableName} row has an invalid relation endpoint`);
             }
