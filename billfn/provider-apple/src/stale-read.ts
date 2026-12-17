@@ -11,7 +11,7 @@
  *     also the subscription reference) while the row holds another.
  *
  * A read that shows a later period start of another charge is a real renewal and is accepted, so the notice applies once
- * StoreKit catches up. A partial refund never revokes, so it triggers no such check.
+ * StoreKit catches up. A partial refund keeps the charge it names, so `refunded-charge` does not apply to it.
  */
 
 export type StaleReadReason = 'refunded-charge' | 'no-access' | 'earlier-charge';
@@ -37,6 +37,8 @@ export interface StaleReadNotice {
   chargeId: string;
   /** The charges the row replaced (recorded or pending). */
   replacedChargeIds?: readonly string[];
+  /** A partial refund, which keeps the charge it names. */
+  partial?: boolean;
 }
 
 export function grantsAccess(status: string): boolean {
@@ -49,7 +51,7 @@ export function staleRevocationReadReason(row: StaleReadRow, read: StaleReadStat
     return null;
   }
   const charge = read.providerChargeId;
-  if (charge && charge === notice.chargeId) {
+  if (charge && charge === notice.chargeId && !notice.partial) {
     return 'refunded-charge';
   }
   if (laterThan(read.currentPeriodStart, row.currentPeriodStart)) {

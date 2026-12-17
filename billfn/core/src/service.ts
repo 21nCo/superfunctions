@@ -266,8 +266,10 @@ type WindowEvent = {
   occurredAt?: string;
   /** The window that covered the event when it was classified; a read for such an event is ordered by when it was observed. */
   windowStartedAt?: string;
-  /** Set when the signed event takes access away, unless it is a partial refund: its read may at most confirm that (`BillFnRevocationNotice`). */
+  /** Set when the signed event takes access away: its read may at most confirm that (`BillFnRevocationNotice`). */
   revocation?: boolean;
+  /** With `revocation`: an Apple REFUND that does not cover the whole transaction. */
+  partialRevocation?: boolean;
   /** With `revocation`: the charge the row held when the event was classified (null for none). */
   chargeBinding?: string | null;
 };
@@ -312,7 +314,7 @@ type ApplyVerificationStateInput = {
    * access back to a row that lost it after the read started, unless the read shows a later period start.
    */
   revocationRead?: boolean;
-  /** An Apple REFUND that does not cover the whole transaction: it never revokes, so its read is not a revocation read. */
+  /** An Apple REFUND that does not cover the whole transaction: the charge it names keeps access. */
   partialRevocation?: boolean;
   /** Metadata keys written only when the subscription lacks them (the provider record's keys still win). */
   metadataDefaults?: Record<string, unknown>;
@@ -627,7 +629,9 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
   };
 
   /** Reads the subscription from the provider (see `fetchLiveSubscription`). */
-  async function readProviderSubscription(subscriptionId: string, candidate?: CatalogSelection, eventChargeId?: string, revocation = false) {
+  async function readProviderSubscription(
+    subscriptionId: string, candidate?: CatalogSelection, eventChargeId?: string, revocation: false | 'whole' | 'partial' = false
+  ) {
     const subscription = await getSubscriptionById(deps, subscriptionId);
     if (!subscription) {
       throw createBillFnError({
@@ -643,7 +647,11 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       });
     }
     const revocationNotice = revocation && eventChargeId
-      ? { providerChargeId: eventChargeId, replacedChargeIds: await replacedReferencesOf(deps, subscription) }
+      ? {
+          providerChargeId: eventChargeId,
+          replacedChargeIds: await replacedReferencesOf(deps, subscription),
+          ...(revocation === 'partial' ? { partial: true } : {})
+        }
       : undefined;
     const live = await fetchLiveSubscription(deps, subscription, candidate, eventChargeId, revocationNotice);
     if (!live) {
@@ -674,7 +682,10 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
   async function reconcileWindowEvent(subscription: BillFnSubscription, event: WindowEvent) {
     let read: Awaited<ReturnType<typeof readProviderSubscription>>;
     try {
-      read = await readProviderSubscription(subscription.id, event.selection, event.eventChargeId, event.revocation);
+      read = await readProviderSubscription(
+        subscription.id, event.selection, event.eventChargeId,
+        event.revocation ? (event.partialRevocation ? 'partial' : 'whole') : false
+      );
       if (!read.price && read.chargeUnconfirmed) {
         // A mutation may have committed while the provider was being read.
         const latest = await getSubscriptionById(deps, subscription.id);
@@ -4297,8 +4308,12 @@ async function applyVerificationState(
       (baseSubscription.providerChargeId ?? null) !== input.chargeBinding &&
       baseSubscription.providerChargeId !== input.state.providerChargeId
     ) {
-      // Another charge bound since the notice was classified is newer than what the read returned.
-      return null;
+      // Another charge bound since the notice was classified: retry, so the notice is classified against it again.
+      throw createBillFnError({
+        code: 'BILLFN_PROVIDER_ERROR',
+        message: 'Another charge was bound while the provider was read; the notice is retried against it',
+        retryable: true
+      });
     }
     if (input.revocationRead && baseSubscription && input.subscription && lostAccessSinceRead(input.subscription, baseSubscription, input.state)) {
       // A concurrent write took access away after the read started; the read's older access does not restore it.
@@ -8612,8 +8627,8 @@ async function reconcileMutationWindowEvent(
       ...(readMutationStartedAt(subscription) && input.occurredAt && orderProviderEvent(subscription, input.occurredAt) === 'reconcile'
         ? { windowStartedAt: readMutationStartedAt(subscription)! }
         : {}),
-      ...(reducesAccess(input.state) && !input.partialRevocation
-        ? { revocation: true, chargeBinding: linked.providerChargeId ?? null }
+      ...(reducesAccess(input.state)
+        ? { revocation: true, chargeBinding: linked.providerChargeId ?? null, ...(input.partialRevocation ? { partialRevocation: true } : {}) }
         : {})
     });
   } else if (!input.price) {

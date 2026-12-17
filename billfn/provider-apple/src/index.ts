@@ -232,14 +232,24 @@ export function createAppleProvider(providerConfig: AppleProviderConfig): BillFn
     }
     const notice = input.revocationNotice;
     const stale = notice && staleRevocationReadReason(input.subscription, state, {
-      chargeId: notice.providerChargeId, replacedChargeIds: notice.replacedChargeIds
+      chargeId: notice.providerChargeId, replacedChargeIds: notice.replacedChargeIds, partial: notice.partial
     });
-    // A canceled row whose stored charge the read shows is restored only when that charge's own transaction confirms
-    // it was never wholly revoked (a partial refund cancels the row but keeps access); otherwise StoreKit lags.
-    const storedChargeKept = stale === 'no-access' && input.subscription.status === 'canceled' &&
+    // A canceled row whose stored charge the read shows: when that charge's own transaction shows it wholly revoked,
+    // StoreKit's subscription status lags and the read is retried. Otherwise (a partial refund cancels the row but keeps
+    // the charge, or both reads lag) the notice is settled without giving access back: the row keeps its canceled state.
+    if (stale === 'no-access' && input.subscription.status === 'canceled' &&
       Boolean(providerChargeId) && state.providerChargeId === providerChargeId &&
-      await readChargeKept(providerChargeId!, expectation);
-    if (stale && !storedChargeKept) {
+      await readChargeKept(providerChargeId!, expectation)) {
+      return {
+        ...state,
+        subscriptionStatus: 'canceled',
+        checkoutStatus: 'succeeded',
+        currentPeriodStart: input.subscription.currentPeriodStart ?? state.currentPeriodStart,
+        currentPeriodEnd: input.subscription.currentPeriodEnd ?? state.currentPeriodEnd,
+        autoRenew: false
+      };
+    }
+    if (stale) {
       // StoreKit still answers older state than the signed refund: retry once it catches up, never restore access.
       throw createBillFnError({
         code: 'BILLFN_PROVIDER_ERROR',

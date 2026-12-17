@@ -619,6 +619,8 @@ export interface BillFnRevocationNotice {
   providerChargeId: string;
   /** The charges the subscription replaced (recorded or pending), which a read triggered by the notice must not restore. */
   replacedChargeIds: readonly string[];
+  /** A partial refund: the charge it names keeps access, so a read showing that charge active is not stale for that reason. */
+  partial?: boolean;
 }
 
 export interface BillFnSyncSubscriptionInput {

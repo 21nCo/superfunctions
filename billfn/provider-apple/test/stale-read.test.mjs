@@ -51,6 +51,13 @@ test('refuses a read that shows the revoked charge itself active, even with a la
   assert.equal(staleRevocationReadReason(refundedRow, read('txn_c', PERIOD_LATER, 'canceled'), notice), null);
 });
 
+test('a partial refund keeps the charge it names but still never restores a row without access', () => {
+  const partial = { chargeId: 'txn_b', replacedChargeIds: [], partial: true };
+  assert.equal(staleRevocationReadReason(activeRow, read('txn_b', PERIOD_B), partial), null);
+  assert.equal(staleRevocationReadReason(refundedRow, read('txn_b', PERIOD_B), { ...partial, chargeId: 'txn_a' }), 'no-access');
+  assert.equal(staleRevocationReadReason(activeRow, read('txn_a', PERIOD_A), { ...partial, chargeId: 'txn_x', replacedChargeIds: ['txn_a'] }), 'earlier-charge');
+});
+
 test('names why a read is refused', () => {
   assert.equal(staleRevocationReadReason(refundedRow, read('txn_b', PERIOD_B), { chargeId: 'txn_a' }), 'no-access');
   assert.equal(staleRevocationReadReason(activeRow, read('txn_a', PERIOD_A), { chargeId: 'txn_x', replacedChargeIds: ['txn_a'] }), 'earlier-charge');

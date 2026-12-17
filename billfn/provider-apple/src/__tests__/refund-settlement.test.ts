@@ -621,7 +621,16 @@ describe('Apple refund settlement', () => {
       await expectRefusedThenApplied(setup);
     });
 
-    it('applies a full refund of an older charge when a partial refund canceled the row but kept the stored charge', async () => {
+    it('refuses a stale read triggered by a partial refund of an older charge on a fully refunded row', async () => {
+      const setup = await refundedRenewal();
+      setup.storeKit('txn_b', PERIOD_B, 1);
+      setup.env.live.chargeRecords = { txn_b: { revoked: true, purchaseDate: PERIOD_B } };
+      await expect(setup.env.deliver('notif_partial_a', 'REFUND', 'txn_refund', 40_000, { status: 1, signedDate: Date.parse('2026-11-10T00:00:10.000Z'), fields: period(PERIOD_A) }))
+        .rejects.toMatchObject({ code: 'BILLFN_PROVIDER_ERROR' });
+      expect(await setup.row()).toMatchObject({ status: 'canceled', providerChargeId: 'txn_b' });
+    });
+
+    it('settles a full refund of an older charge without restoring access when a partial refund canceled the row but kept the stored charge', async () => {
       const clock = { current: Date.parse('2026-11-10T00:00:00.000Z') };
       const env = await subscribed({ clock, purchasedAt: PERIOD_A });
       const where = [{ field: 'id', operator: 'eq' as const, value: env.verified.subscription.id }];
@@ -639,7 +648,7 @@ describe('Apple refund settlement', () => {
       clock.current += 1000;
 
       expect((await env.deliver('notif_refund_a', 'REFUND', 'txn_refund', undefined, { status: 5, signedDate: clock.current, fields: period(PERIOD_A) })).ok).toBe(true);
-      expect(await row()).toMatchObject({ status: 'active', providerChargeId: 'txn_b' });
+      expect(await row()).toMatchObject({ status: 'canceled', providerChargeId: 'txn_b' });
     });
 
     it('refuses a read that still shows an unlinked refunded renewal active with its own later period', async () => {
