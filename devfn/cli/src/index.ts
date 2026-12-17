@@ -21,7 +21,6 @@ import {
 } from "@devfn/core";
 import { FilePortRegistry, renderPortInventory } from "@devfn/ports";
 import { defaultStateDir } from "@devfn/config";
-import { expectedCliMismatch } from "./expected-cli.js";
 import { forwardCommand } from "./forward-443.js";
 
 interface ParsedArgs {
@@ -655,9 +654,4 @@ async function isEntryPoint(): Promise<boolean> {
   }
 }
 
-if (await isEntryPoint()) {
-  // The bare devfn package runs this CLI at the exact version it pins and refuses another one (see expected-cli.ts).
-  const mismatch = expectedCliMismatch(packageManifest());
-  if (mismatch) { console.error(mismatch); process.exitCode = 1; }
-  else process.exitCode = await runCli(process.argv.slice(2));
-}
+if (await isEntryPoint()) process.exitCode = await runCli(process.argv.slice(2));
