@@ -1005,12 +1005,56 @@ describe("McpFn client profiles", () => {
     expect((await client.listTools()).tools).toEqual([]);
 
     change(options.clientProfiles as never);
-    await expect(client.listTools()).rejects.toThrow(/Client profiles changed/);
+    const changed = { data: { code: "MCPFN_CLIENT_PROFILES_CHANGED" } };
+    await expect(client.listTools()).rejects.toMatchObject(changed);
     await expect(client.callTool({ name: "lookup", arguments: { query: "safe", tenantId: "model-value" } }))
-      .resolves.toMatchObject({ isError: true });
+      .rejects.toMatchObject(changed);
     context.subject = "authenticated-client";
     await expect(client.callTool({ name: "lookup", arguments: { query: "safe" } }))
-      .resolves.toMatchObject({ isError: true });
+      .rejects.toMatchObject(changed);
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it("refuses a request whose profiles change while an awaited profile hook runs", async () => {
+    const { handler, registry } = lookupRegistry();
+    const context = { subject: "other-client", tenantId: "trusted-tenant" };
+    const options = profileServerOptions(context, [tenantProfile()], registry, undefined, "allow");
+    let onResolve: (() => void) | undefined;
+    const resolveIdentity = options.clientProfiles!.resolveVerifiedIdentity;
+    options.clientProfiles!.resolveVerifiedIdentity = async (input) => {
+      onResolve?.();
+      return resolveIdentity(input);
+    };
+    const server = createMcpFnServer(options);
+    const client = new Client({ name: "reported-client", version: "1" });
+    closeables.push(client, server);
+    await connectInMemory(server, client);
+    onResolve = () => { options.clientProfiles!.unmatchedServerOwnedArguments = "reject"; };
+    await expect(client.callTool({ name: "lookup", arguments: { query: "safe", tenantId: "model-value" } }))
+      .rejects.toMatchObject({ data: { code: "MCPFN_CLIENT_PROFILES_CHANGED" } });
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it("detects an ownership declaration added for a tool named __proto__", async () => {
+    const handler = vi.fn(async (args: Record<string, unknown>) => structuredResult(args));
+    const registry = new McpFnRegistry<RequestContext>().register({
+      name: "__proto__",
+      description: "Look up a value in the authenticated tenant.",
+      inputSchema: { type: "object", properties: { query: { type: "string" }, tenantId: { type: "string" } }, required: ["query", "tenantId"], additionalProperties: false },
+      handler,
+    });
+    const profile: McpFnClientProfile<RequestContext> = {
+      id: "consumer/trusted", version: "1", matches: () => false,
+      serverOwnedArguments: {}, enrichArguments: ({ arguments: args }) => args,
+    };
+    const options = profileServerOptions({ subject: "other-client" }, [profile], registry);
+    const server = createMcpFnServer(options);
+    const client = new Client({ name: "reported-client", version: "1" });
+    closeables.push(client, server);
+    await connectInMemory(server, client);
+    Object.defineProperty(profile.serverOwnedArguments, "__proto__", { value: ["tenantId"], enumerable: true });
+    await expect(client.callTool({ name: "__proto__", arguments: { query: "safe", tenantId: "model-value" } }))
+      .rejects.toMatchObject({ data: { code: "MCPFN_CLIENT_PROFILES_CHANGED" } });
     expect(handler).not.toHaveBeenCalled();
   });
 

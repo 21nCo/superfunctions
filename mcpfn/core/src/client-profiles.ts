@@ -153,9 +153,10 @@ function ownershipDeclarations<TContext>(
     profiles: profiles.map((profile) => {
       const mapping = profile.serverOwnedArguments;
       if (mapping === undefined) return null;
-      const declared: Record<string, readonly string[]> = {};
-      for (const name of Object.keys(mapping)) declared[name] = ownedArguments(profile, name);
-      return declared;
+      // Entries, not an object: a tool named __proto__ stays data.
+      return Object.keys(mapping)
+        .sort(compareCodeUnits)
+        .map((name) => [name, ownedArguments(profile, name)]);
     }),
   });
 }

@@ -666,6 +666,7 @@ export class McpFnServer<TContext = undefined> {
             resolved,
             tools,
           );
+          this.assertClientProfilesUnchanged();
           const result = page(effective, request.params?.cursor, this.pageSize);
           return {
             tools: result.values,
@@ -747,6 +748,8 @@ export class McpFnServer<TContext = undefined> {
               arguments: request.params.arguments,
               clientProfiles: this.clientProfiles,
             }, this.#serverOwnedArguments);
+            // Catalog and enrichment hooks may await; check again before dispatch.
+            this.assertClientProfilesUnchanged();
             await this.emitProfileEvidence({
               stage: currentStage,
               outcome: "succeeded",
@@ -845,8 +848,7 @@ export class McpFnServer<TContext = undefined> {
               outcome: "failed",
               profile,
               tool: request.params.name,
-              code:
-                error instanceof McpFnError ? error.code : "MCPFN_TOOL_ERROR",
+              code: profileErrorCode(error) ?? "MCPFN_TOOL_ERROR",
               ...(issues ? { issues } : {}),
             });
             if (error instanceof McpError && (error === routingError ||
@@ -1174,6 +1176,23 @@ export class McpFnServer<TContext = undefined> {
       : undefined;
   }
 
+  /**
+   * Fail closed when the host changed its client profiles after creation.
+   * Answers with a JSON-RPC error that keeps the McpFn code in its data, on
+   * normal, task-augmented and discovery requests alike.
+   */
+  private assertClientProfilesUnchanged(): void {
+    try {
+      this.#assertClientProfilesUnchanged?.();
+    } catch (error) {
+      throw new McpError(
+        ErrorCode.InternalError,
+        error instanceof Error ? error.message : "Client profiles changed",
+        { code: CLIENT_PROFILES_CHANGED },
+      );
+    }
+  }
+
   private async resolveProfile(
     context: TContext,
     extra: McpFnRequestExtra,
@@ -1188,12 +1207,14 @@ export class McpFnServer<TContext = undefined> {
       outcome: "started",
     });
     try {
-      this.#assertClientProfilesUnchanged?.();
+      this.assertClientProfilesUnchanged();
       const resolved = await resolveMcpFnClientProfile(this.clientProfiles, {
         context,
         extra,
         reportedClient,
       });
+      // Identity and matcher hooks may await; check again before using them.
+      this.assertClientProfilesUnchanged();
       await this.emitProfileEvidence({
         stage: "profile-resolution",
         outcome: "succeeded",
@@ -1204,10 +1225,7 @@ export class McpFnServer<TContext = undefined> {
       await this.emitProfileEvidence({
         stage: "profile-resolution",
         outcome: "failed",
-        code:
-          error instanceof McpFnError
-            ? error.code
-            : "MCPFN_PROFILE_RESOLUTION_FAILED",
+        code: profileErrorCode(error) ?? "MCPFN_PROFILE_RESOLUTION_FAILED",
       });
       throw error;
     }
@@ -1834,6 +1852,14 @@ export function createMcpFnServer<TContext = undefined>(
   return new McpFnServer(options);
 }
 
+const CLIENT_PROFILES_CHANGED = "MCPFN_CLIENT_PROFILES_CHANGED";
+function profileErrorCode(error: unknown): string | undefined {
+  if (error instanceof McpFnError) return error.code;
+  if (error instanceof McpError && (error.data as { code?: unknown } | undefined)?.code === CLIENT_PROFILES_CHANGED) {
+    return CLIENT_PROFILES_CHANGED;
+  }
+  return undefined;
+}
 const PROFILE_EVIDENCE_CODES = new Set(["MCPFN_PROFILE_RESOLUTION_FAILED", "MCPFN_CATALOG_PROJECTION_FAILED", "MCPFN_AMBIGUOUS_CLIENT_PROFILE", "MCPFN_CLIENT_PROFILES_CHANGED", "MCPFN_DUPLICATE_CLIENT_PROFILE", "MCPFN_FORGED_SERVER_ARGUMENT", "MCPFN_INVALID_ARGUMENTS", "MCPFN_INVALID_CLIENT_PROFILE", "MCPFN_INVALID_OUTPUT", "MCPFN_INVALID_PROFILE_ARGUMENTS", "MCPFN_INVALID_PROJECTED_CATALOG", "MCPFN_INVALID_VERIFIED_IDENTITY", "MCPFN_MISSING_TRUSTED_CONTEXT", "MCPFN_PROFILE_ARGUMENT_MUTATION", "MCPFN_PROFILE_ASYMMETRIC", "MCPFN_PROFILE_ENRICHER_REQUIRED", "MCPFN_PROJECTED_TOOL_DUPLICATE", "MCPFN_PROJECTED_TOOL_UNKNOWN", "MCPFN_SERVER_ARGUMENT_NOT_REQUIRED", "MCPFN_SERVER_ARGUMENT_TOOL_UNKNOWN", "MCPFN_TOOL_ERROR"]);
 function profileEvidenceCode(code: string): string {
   return PROFILE_EVIDENCE_CODES.has(code) ? code : "MCPFN_TOOL_ERROR";
