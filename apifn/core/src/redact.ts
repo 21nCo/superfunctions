@@ -1033,23 +1033,11 @@ export function redactJsonValue(value: unknown, options: RedactionOptions = {}):
   return walkJson(value, contextOf(options));
 }
 
-/**
- * A text-pass edit over a form body (redactBodyIn's both readings) as the input it masks, one form field at a time: the
- * edit and its replacement split at & (a form's only separator); a field the replacement writes as the input has it stays,
- * so a URL edit reaching across fields never takes a safe field with it; a changed one is masked after its "name=" when the
- * replacement writes that name the same, else whole; a replacement split differently is masked whole. Nothing is copied
- * from the replacement: what stays is input the text pass itself wrote back unchanged, and the form pass and every masked
- * or known value still mask in it.
- */
+/** A text-pass edit over a form body as the input it masks, field by field (split at &, its replacement too): a field written back unchanged stays (so a URL edit never takes a safe field with it), a changed one is masked after a "name=" written the same, else whole; a different split is masked whole. Nothing is copied from the replacement. */
 function fieldSpans(body: string, [start, end, text]: [number, number, string]): Array<[number, number]> {
-  const [input, output] = [body.slice(start, end).split("&"), text.split("&")];
+  const [input, output, spans] = [body.slice(start, end).split("&"), text.split("&"), [] as Array<[number, number]>];
   if (input.length !== output.length) return [[start, end]];
-  const spans: Array<[number, number]> = [];
-  for (let k = 0, at = start; k < input.length; at += input[k].length + 1, k += 1) {
-    if (input[k] === output[k]) continue;
-    const name = input[k].indexOf("=") + 1;
-    spans.push([name > 0 && output[k].startsWith(input[k].slice(0, name)) ? at + name : at, at + input[k].length]);
-  }
+  for (let k = 0, at = start, name = 0; k < input.length; at += input[k].length + 1, k += 1) if (input[k] !== output[k]) spans.push([(name = input[k].indexOf("=") + 1) > 0 && output[k].startsWith(input[k].slice(0, name)) ? at + name : at, at + input[k].length]);
   return spans;
 }
 
