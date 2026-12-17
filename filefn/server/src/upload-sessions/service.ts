@@ -2934,38 +2934,41 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
             // A refused publication's storage was finalized before its move to
             // 'publishing': no multipart upload is left to abort. The row is the
             // only record of the upload, so it stays for the next sweep until
-            // the abort succeeds or the policy's target answers that this
-            // upload is gone (a finalized one is gone too). Without its policy,
-            // the target the upload was made on is unknown, and so is the answer.
+            // an abort on the policy's target succeeds or that target answers
+            // that this upload is gone (a finalized one is gone too). Without
+            // its policy the target the upload was made on is unknown, so no
+            // answer counts and nothing is aborted. A kept session is still
+            // ended as aborted (while it has the status and claim this sweep
+            // read), so a stale claim no longer holds up deleting its file.
             if (session.storageUploadId && storage.abortMultipartUpload && !(session.status === 'refused' && session.completionPublication)) {
-                try {
-                    await storage.abortMultipartUpload({
-                        key: session.storageKey,
-                        target: storageTarget,
-                        uploadId: session.storageUploadId
+                let released = false;
+                if (policy) {
+                    try {
+                        await storage.abortMultipartUpload({
+                            key: session.storageKey,
+                            target: storageTarget,
+                            uploadId: session.storageUploadId
+                        });
+                        abortedMultipart++;
+                        released = true;
+                    } catch (error) {
+                        released = isUploadAbsent(error, session.storageUploadId);
+                    }
+                }
+                if (!released) {
+                    logger?.warn('Expired upload session kept: storage has not confirmed its multipart upload aborted; the next sweep retries it', {
+                        uploadSessionId: session.uploadSessionId,
+                        policyKnown: !!policy,
                     });
-                    abortedMultipart++;
-                    // Without its policy no later answer could confirm this
-                    // abort again, so the row stops recording the upload.
-                    if (!policy) {
-                        await db.updateMany({
-                            model: 'uploadSessions',
-                            where: [
-                                { field: 'uploadSessionId', operator: 'eq', value: session.uploadSessionId },
-                                { field: 'status', operator: 'eq', value: session.status },
-                            ],
-                            data: { storageUploadId: null },
-                            namespace
-                        });
+                    if (session.status !== 'refused' && session.status !== 'aborted') {
+                        await updateSessionIf(
+                            session.uploadSessionId,
+                            { status: session.status, completionClaim: session.completionClaim ?? null },
+                            { status: 'aborted' },
+                            (row) => row.status === 'aborted',
+                        ).catch(() => undefined);
                     }
-                } catch (error) {
-                    if (!policy || !isUploadAbsent(error, session.storageUploadId)) {
-                        logger?.warn('Expired upload session kept: storage has not confirmed its multipart upload aborted; the next sweep retries it', {
-                            uploadSessionId: session.uploadSessionId,
-                            policyKnown: !!policy,
-                        });
-                        continue;
-                    }
+                    continue;
                 }
             }
 

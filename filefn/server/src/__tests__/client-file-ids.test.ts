@@ -4409,16 +4409,44 @@ describe('expiry cleanup keeps its record until storage confirms removal', () =>
     expect(storageFixture.uploads.has(storageUploadId)).toBe(true);
 
     storageFixture.storage.abortMultipartUpload = abort;
-    const removedPolicy = policy !== 'doc';
-    expect(await app.fileFn.services.uploads.cleanupExpiredSessions()).toMatchObject({ deletedSessions: removedPolicy ? 0 : 1, abortedMultipart: 1 });
-    expect(storageFixture.uploads.has(storageUploadId)).toBe(false);
-    if (removedPolicy) {
-      // The abort succeeded, so the row stops recording the upload; it stays
-      // for the session's own object, whose target is unknown without the policy.
-      expect(await rawSession(database, uploadSessionId)).toMatchObject({ storageUploadId: null, status: 'aborted' });
-    } else {
-      expect(await rawSession(database, uploadSessionId)).toBeNull();
+    if (policy !== 'doc') {
+      // Without the policy no abort counts: the row keeps the upload ID until the policy is back.
+      expect(await app.fileFn.services.uploads.cleanupExpiredSessions()).toMatchObject({ deletedSessions: 0, abortedMultipart: 0 });
+      expect(await rawSession(database, uploadSessionId)).toMatchObject({ storageUploadId, status: 'aborted' });
+      await database.update({
+        model: 'uploadSessions',
+        where: [{ field: 'uploadSessionId', operator: 'eq', value: uploadSessionId }],
+        data: { policy: 'doc' },
+        namespace: 'filefn',
+      });
     }
+    expect(await app.fileFn.services.uploads.cleanupExpiredSessions()).toMatchObject({ deletedSessions: 1, abortedMultipart: 1 });
+    expect(await rawSession(database, uploadSessionId)).toBeNull();
+    expect(storageFixture.uploads.has(storageUploadId)).toBe(false);
+  });
+
+  it('ends a stale completion whose abort storage has not confirmed, so deleting its file is not held up', async () => {
+    const database = memoryAdapter();
+    const storageFixture = createStorage('multipart');
+    const app = createApp({ mode: 'multipart', database, storageFixture, completionTimeoutSeconds: 0.05 });
+    expect((await (await app.stage('user_a', CLIENT_ID, 'published')).complete()).status).toBe(200);
+    const replacement = await app.stage('user_a', CLIENT_ID, 'replacement');
+    const { storageUploadId } = (await database.findOne<{ storageUploadId: string }>({
+      model: 'uploadSessions', where: [{ field: 'uploadSessionId', operator: 'eq', value: replacement.uploadSessionId }], namespace: 'filefn',
+    }))!;
+    // A completion claimed it and crashed: the claim goes stale.
+    await database.update({
+      model: 'uploadSessions',
+      where: [{ field: 'uploadSessionId', operator: 'eq', value: replacement.uploadSessionId }],
+      data: { status: 'completing', completionClaim: `${new Date(Date.now() - 60_000).toISOString()} 000000000002`, expiresAt: new Date(Date.now() - 1000).toISOString() },
+      namespace: 'filefn',
+    });
+    storageFixture.storage.abortMultipartUpload = async () => { throw Object.assign(new Error('test-access-denied'), { name: 'AccessDenied', statusCode: 403 }); };
+    expect(await app.fileFn.services.uploads.cleanupExpiredSessions()).toMatchObject({ deletedSessions: 0 });
+    expect(await rawSession(database, replacement.uploadSessionId)).toMatchObject({ status: 'aborted', storageUploadId });
+    await app.fileFn.services.files.deleteFile(CLIENT_ID, { principalId: 'user_a' });
+    expect(await fileRows(database, CLIENT_ID)).toHaveLength(0);
+    expect(await rawSession(database, replacement.uploadSessionId)).toMatchObject({ status: 'aborted', storageUploadId, fileId: null });
   });
 
   it('keeps a replacement whose failed completion finalized its object when its file is deleted, for the sweep to delete', async () => {
