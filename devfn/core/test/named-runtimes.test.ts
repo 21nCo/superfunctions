@@ -2616,3 +2616,27 @@ it("treats every path below a filesystem root as inside it", () => {
   expect(within(path.join(root, "checkout-other"), path.join(root, "checkout"))).toBe(false);
   expect(within(path.join(root, "checkout", "state"), path.join(root, "checkout"))).toBe(true);
 });
+
+it("records every allocation of a ready start as active, so status does not report the planned snapshot", async () => {
+  const { parent, primary } = await repository();
+  const stateDir = path.join(parent, "state");
+  const config = validateDevFnConfig({ version: 1, project: { id: "activation-fixture" }, ports: { web: { env: "PORT" } },
+    processes: { web: { adapter: "command", command: [process.execPath, "server.mjs"], ports: ["web"], health: { type: "http", port: "web", timeoutMs: 10_000 } } },
+    profiles: { default: { processes: ["web"] } } });
+  const orchestrator = new DevFnOrchestrator();
+  try {
+    await writeFile(path.join(primary, "server.mjs"), SERVER);
+    const receipt = await orchestrator.up({ config, root: primary, stateDir });
+    expect(receipt.state).toBe("ready");
+    expect(receipt.allocations.length).toBeGreaterThan(0);
+    const status = await orchestrator.status({ config, root: primary }) as { allocations: Array<{ state: string }> };
+    expect(status.allocations.map((item) => item.state)).toEqual(receipt.allocations.map(() => "active"));
+    await orchestrator.down({ config, root: primary, stateDir });
+    const stopped = await orchestrator.status({ config, root: primary }) as { state: string; allocations: Array<{ state: string }> };
+    expect(stopped.state).toBe("stopped");
+    expect(stopped.allocations.map((item) => item.state)).toEqual(receipt.allocations.map(() => "released"));
+  } finally {
+    await orchestrator.down({ config, root: primary, stateDir }).catch(() => undefined);
+    await rm(parent, { recursive: true, force: true });
+  }
+}, 60_000);
