@@ -355,6 +355,19 @@ describe('a pre-0.5 client (body key only) replaying a decided completion', () =
     expect(await server.rows('uploadSessions')).toHaveLength(1);
   });
 
+  it('refuses a completed row that recorded no version, instead of resolving to the current version of its file', async () => {
+    const server = await createServer();
+    const key = 'test-ordering-key-0404';
+    const done = await completed(server, key);
+    await server.updateSession(done.uploadSessionId, { completionVersionId: null });
+    await server.upload('test-ordering-key-0405');
+
+    const answer = await server.init({}, { idempotencyKey: key });
+    expect(answer.status).toBe(409);
+    expect(answer.error.code).toBe('FILEFN_UPLOAD_ALREADY_COMPLETED');
+    expect(await server.rows('uploadSessions')).toHaveLength(2);
+  });
+
   it.each(['completing', 'publishing', 'in_progress with completionStarted'] as const)(
     'returns a session in %s with no part to sign, and still publishes once',
     async (state) => {
