@@ -52,7 +52,7 @@ explicit `filterFields`.
 
 ## Install
 
-`@datafn/server` is a peer dependency: install a version in `>=0.1.1 <0.3.0`
+`@datafn/server` is a peer dependency: install a version in `>=0.7.0 <0.8.0`
 beside `@mcpfn/datafn`.
 
 ## Scope-aware tools
