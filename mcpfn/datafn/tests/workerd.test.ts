@@ -6,7 +6,7 @@
 // built-ins left to the runtime as with `nodejs_compat`), then runs under
 // Miniflare. Requests carry the session's scopes the way a host's
 // authentication would hand them over (as validated `authInfo`).
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { builtinModules } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -155,19 +155,28 @@ describe("a DataFn McpFn server on Cloudflare Workers (workerd)", () => {
   }
 
   it("bundles against a @datafn/server inside the peer range", () => {
-    const serverEntries = Object.keys(metafile.inputs)
-      .map((input) => path.resolve(packageRoot, input))
-      .filter((input) => /[\\/]@datafn[\\/]server[\\/]dist[\\/]/.test(input));
-    expect(serverEntries.length).toBeGreaterThan(0);
-    const serverRoots = new Set(serverEntries.map((input) => input.replace(/[\\/]dist[\\/].*$/, "")));
+    // The server resolves either from node_modules (a published install) or, in
+    // this monorepo, through the workspace link; find its package root by name.
+    const serverRoots = new Set<string>();
+    for (const input of Object.keys(metafile.inputs)) {
+      let dir = path.dirname(path.resolve(packageRoot, input));
+      while (dir !== path.dirname(dir)) {
+        const manifest = path.join(dir, "package.json");
+        if (existsSync(manifest)) {
+          const { name } = JSON.parse(readFileSync(manifest, "utf8")) as { name?: string };
+          if (name === "@datafn/server") serverRoots.add(dir);
+          break;
+        }
+        dir = path.dirname(dir);
+      }
+    }
     expect(serverRoots.size).toBe(1);
     const [serverRoot] = serverRoots;
     const { version } = JSON.parse(readFileSync(path.join(serverRoot!, "package.json"), "utf8")) as {
       version: string;
     };
-    expect(packageJson.peerDependencies["@datafn/server"]).toBe(">=0.1.1 <0.3.0");
-    const [major, minor, patch] = version.split(".").map(Number);
-    expect(major === 0 && ((minor === 1 && patch! >= 1) || minor === 2), version).toBe(true);
+    expect(packageJson.peerDependencies["@datafn/server"]).toBe(">=0.7.0 <0.8.0");
+    expect(/^0\.7\.\d+(?:\+.*)?$/.test(version), version).toBe(true);
   });
 
   it("lists only the tools a session's scopes allow", async () => {
