@@ -14,7 +14,9 @@ describe("code and camelCase credential keys", () => {
       oauthCode: CODE,
       oauth_code: CODE,
       authCode: CODE,
+      oAuthCode: CODE,
       oauthState: STATE,
+      oAuthState: STATE,
       authToken: LINK,
       accessToken: LINK,
       refreshToken: LINK,
@@ -25,7 +27,9 @@ describe("code and camelCase credential keys", () => {
       oauthCode: "[REDACTED]",
       oauth_code: "[REDACTED]",
       authCode: "[REDACTED]",
+      oAuthCode: "[REDACTED]",
       oauthState: "[REDACTED]",
+      oAuthState: "[REDACTED]",
       authToken: "[REDACTED]",
       accessToken: "[REDACTED]",
       refreshToken: "[REDACTED]",
@@ -56,6 +60,48 @@ describe("code and camelCase credential keys", () => {
     expect(redactOAuthValue(`OAUTH-CODE: ${CODE}`)).toBe("OAUTH-CODE: [REDACTED]");
     expect(redactOAuthValue(`code=${CODE} errorCode=E_TEST postcode=00000 encode=utf8`)).toBe(
       "code=[REDACTED] errorCode=E_TEST postcode=00000 encode=utf8",
+    );
+  });
+});
+
+describe("credential query parameters", () => {
+  it("keeps the spelling of the other parameters so text assignments in them stay masked", () => {
+    for (const [input, expected] of [
+      [
+        `note https://app.test/cb?oauthCode=${CODE}&data=x;token=${LINK}`,
+        "note https://app.test/cb?oauthCode=%5BREDACTED%5D&data=x;token=[REDACTED]",
+      ],
+      [
+        `GET https://app.test/cb?authCode=${CODE}&q=authorization:${LINK}`,
+        "GET https://app.test/cb?authCode=%5BREDACTED%5D&q=authorization:[REDACTED]",
+      ],
+      [
+        `callback https://app.test/cb?auth_code=${CODE}&redirect=/next,token=${LINK}`,
+        "callback https://app.test/cb?auth_code=%5BREDACTED%5D&redirect=/next,token=[REDACTED]",
+      ],
+    ]) {
+      expect(redactOAuthValue(input)).toBe(expected);
+    }
+  });
+
+  it("keeps the text pass's masking when a credential value held an authorization key", () => {
+    expect(redactOAuthValue(`see https://u.test/?a=1&auth_code=x%authorization=y&view=ok test-tail\nnext=ok`)).toBe(
+      "see https://u.test/?a=1&auth_code=%5BREDACTED%5D\nnext=ok",
+    );
+  });
+
+  it("masks every repeated added credential parameter and keeps empty segments", () => {
+    expect(redactOAuthValue(`https://app.test/cb?oauthCode=${CODE}&oauthCode=${CODE}&&view=ok`)).toBe(
+      "https://app.test/cb?oauthCode=%5BREDACTED%5D&oauthCode=%5BREDACTED%5D&&view=ok",
+    );
+    expect(redactOAuthValue("https://app.test/cb?authCode&view=ok")).toBe(
+      "https://app.test/cb?authCode=%5BREDACTED%5D&view=ok",
+    );
+  });
+
+  it("encodes a caller-owned marker as a query value", () => {
+    expect(redactOAuthValue(`https://app.test/cb?oauthCode=${CODE}`, { redactionMarker: "${MCPFN SECRET}" })).toBe(
+      "https://app.test/cb?oauthCode=%24%7BMCPFN+SECRET%7D",
     );
   });
 });

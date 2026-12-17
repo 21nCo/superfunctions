@@ -72,8 +72,9 @@ default root-token and HTTP-status behavior.
 `token`, `state`, `code`, `oauthCode`, `…Token`, `…Secret` and credential URL
 parameters) in values before they reach logs, reports or analytics. Look-alike
 keys such as `statusCode`, `errorCode`, `postcode` and `encode` stay visible.
-An `Authorization` or `Proxy-Authorization` payload is masked to the end of its
-line, including under percent-escaped key spellings such as `%61uthorization`.
+In text, an `Authorization` or `Proxy-Authorization` payload is masked to the
+end of its line, including under percent-escaped key spellings such as
+`%61uthorization`.
 Browser
 code imports it from the
 `@superfunctions/oauth-core/redaction` subpath, whose import graph contains no
