@@ -28,6 +28,7 @@ import {
   createAppleSignedDataVerifier,
   type AppleSignedDataVerifier
 } from './signed-data-verifier.js';
+import { isStaleRevocationRead } from './stale-read.js';
 
 export {
   createAppStoreServerApiTokenSigner,
@@ -217,8 +218,18 @@ export function createAppleProvider(providerConfig: AppleProviderConfig): BillFn
         ? { ...state, autoRenew: false }
         : { ...state, subscriptionStatus: 'expired', checkoutStatus: 'failed', autoRenew: false };
     }
+    const notice = input.revocationNotice;
+    if (notice && isStaleRevocationRead(input.subscription, state, {
+      chargeId: notice.providerChargeId, replacedChargeIds: notice.replacedChargeIds
+    })) {
+      // StoreKit still answers older state than the signed refund: retry once it catches up, never restore access.
+      throw createBillFnError({
+        code: 'BILLFN_PROVIDER_ERROR',
+        message: 'Apple returned state older than the signed revocation notice; the read can be retried',
+        retryable: true
+      });
+    }
     return state;
-
   };
 
   return {

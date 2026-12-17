@@ -91,6 +91,7 @@ import type {
   BillFnSyncSubscriptionResponse,
   BillFnSyncSubscriptionResponseData,
   BillFnReplacedProviderReference,
+  BillFnRevocationNotice,
   BillFnUnlinkedWebhookEvent,
   BillFnUnlinkedWebhookEventReason,
   BillFnUsageLedgerEntry,
@@ -261,8 +262,12 @@ type WindowEvent = {
   requiredReference?: ProviderStateReference;
   /** The charge the signed event names; a read that confirms it as the current charge is a verified renewal. */
   eventChargeId?: string;
-  /** When the signed event occurred; an out-of-window read is ordered by it, like the event itself. */
+  /** When the signed event occurred; a read for an event no window covered is ordered by it, like the event itself. */
   occurredAt?: string;
+  /** The window that covered the event when it was classified; a read for such an event is ordered by when it was observed. */
+  windowStartedAt?: string;
+  /** Set when the signed event takes access away: its read may at most confirm that (`BillFnRevocationNotice`). */
+  revocation?: boolean;
 };
 
 type VerifiedBillingState = NonNullable<Awaited<ReturnType<NonNullable<BillFnProviderAdapter['verifyCheckout']>>>>;
@@ -295,6 +300,11 @@ type ApplyVerificationStateInput = {
   providerEventId?: string;
   /** Keeps an open mutation window; the caller closes it once this write's effects are recorded. */
   keepMutationWindow?: boolean;
+  /**
+   * The charge the row held when the read started (null for none). A write, including a retry after a lost write,
+   * lands only on a row that still holds it, so a renewal bound during the read is never overwritten.
+   */
+  chargeBinding?: string | null;
   /** Metadata keys written only when the subscription lacks them (the provider record's keys still win). */
   metadataDefaults?: Record<string, unknown>;
   /**
@@ -608,7 +618,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
   };
 
   /** Reads the subscription from the provider (see `fetchLiveSubscription`). */
-  async function readProviderSubscription(subscriptionId: string, candidate?: CatalogSelection, eventChargeId?: string) {
+  async function readProviderSubscription(subscriptionId: string, candidate?: CatalogSelection, eventChargeId?: string, revocation = false) {
     const subscription = await getSubscriptionById(deps, subscriptionId);
     if (!subscription) {
       throw createBillFnError({
@@ -623,7 +633,10 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
         message: 'Billing account not found'
       });
     }
-    const live = await fetchLiveSubscription(deps, subscription, candidate, eventChargeId);
+    const revocationNotice = revocation && eventChargeId
+      ? { providerChargeId: eventChargeId, replacedChargeIds: await replacedReferencesOf(deps, subscription) }
+      : undefined;
+    const live = await fetchLiveSubscription(deps, subscription, candidate, eventChargeId, revocationNotice);
     if (!live) {
       throw createBillFnError({
         code: 'BILLFN_NOT_FOUND',
@@ -652,7 +665,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
   async function reconcileWindowEvent(subscription: BillFnSubscription, event: WindowEvent) {
     let read: Awaited<ReturnType<typeof readProviderSubscription>>;
     try {
-      read = await readProviderSubscription(subscription.id, event.selection, event.eventChargeId);
+      read = await readProviderSubscription(subscription.id, event.selection, event.eventChargeId, event.revocation);
       if (!read.price && read.chargeUnconfirmed) {
         // A mutation may have committed while the provider was being read.
         const latest = await getSubscriptionById(deps, subscription.id);
@@ -678,10 +691,17 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       return;
     }
     try {
+      // An event no window covered is ordered by its signed time. Once a window covered it, the read is ordered by when
+      // it was observed, even if a concurrent write closed the window and moved the provider-state time past the event.
+      const windowed = Boolean(event.windowStartedAt || readMutationStartedAt(read.subscription));
       const applied = await applyVerificationState(deps, {
         ...read,
-        // The read's own copy of the row shows whether a window is still open; the one passed in may predate its closing.
-        ...(readMutationStartedAt(read.subscription) || read.state.providerChargeId !== event.eventChargeId ? {} : { occurredAt: event.occurredAt }),
+        ...(windowed || read.state.providerChargeId !== event.eventChargeId ? {} : { occurredAt: event.occurredAt }),
+        // An Apple revocation read that is not tied to the stored charge lands only while the row holds the charge it held
+        // when the read started, so a renewal bound meanwhile survives a retry of the write.
+        ...(event.revocation && read.subscription.provider === 'apple' && read.requiredReference !== 'providerChargeId'
+          ? { chargeBinding: read.subscription.providerChargeId ?? null }
+          : {}),
         keepMutationWindow: true,
         providerEventId: event.providerEventId ? `${event.providerEventId}#window-read` : undefined
       });
@@ -2518,7 +2538,9 @@ export function createBillFnReconciliationWorker(config: BillFnConfig) {
             // backlog never uses up the lease-conflict budget; one that finished none counts against it.
             await queue.enqueue(RECONCILIATION_QUEUE, claimed.payload);
             await queue.ack(claimed.id, fence);
-          } else if (webhookRetry && claimed.payload.type === 'webhook-replay' && !claimed.payload.jobId && jobId) {
+          } else if (
+            (webhookRetry || isWindowReadFailure(error)) && claimed.payload.type === 'webhook-replay' && !claimed.payload.jobId && jobId
+          ) {
             // The enqueued replay with a job ID owns the retries. Redelivering the original would create another job.
             await queue.ack(claimed.id, fence);
           } else if (webhookJobId && (webhookRetry || (atWebhookDeliveryCap && isTerminalWebhookJobFailure(error)))) {
@@ -2909,7 +2931,8 @@ async function fetchLiveSubscription(
   deps: ServiceDeps,
   subscription: BillFnSubscription,
   candidate?: CatalogSelection,
-  eventChargeId?: string
+  eventChargeId?: string,
+  revocationNotice?: BillFnRevocationNotice
 ) {
   const plan = deps.catalog.plans.find((entry) => entry.planKey === subscription.planKey);
   const price = plan?.prices.find((entry) => entry.priceId === subscription.priceId && entry.provider === subscription.provider);
@@ -2920,7 +2943,9 @@ async function fetchLiveSubscription(
       throw catalogPriceNotFound(subscription.priceId);
     }
     const liveStateObservedAt = toIsoString(deps.now());
-    const state = await provider.fetchLinkedSubscription({ subscription, priceKind: storedPriceKind(subscription) });
+    const state = await provider.fetchLinkedSubscription({
+      subscription, priceKind: storedPriceKind(subscription), ...(revocationNotice ? { revocationNotice } : {})
+    });
     const lookupReference = subscription.providerSubscriptionId ? 'providerSubscriptionId' : 'providerChargeId';
     if (!state || !matchesProviderStateReference(subscription, state, lookupReference)) {
       throw createBillFnError({ code: 'BILLFN_PROVIDER_ERROR', message: 'Provider did not confirm the linked subscription reference' });
@@ -2941,7 +2966,9 @@ async function fetchLiveSubscription(
   for (const selection of selections) {
     const liveStateObservedAt = toIsoString(deps.now());
     try {
-      const state = await provider.fetchSubscription({ subscription, plan: selection.plan, price: selection.price });
+      const state = await provider.fetchSubscription({
+        subscription, plan: selection.plan, price: selection.price, ...(revocationNotice ? { revocationNotice } : {})
+      });
       const live = state
         ? await resolveProviderEventPriceReference(deps, subscription.provider, { type: 'subscription.read', billingState: state }, subscription)
         : null;
@@ -4249,6 +4276,10 @@ async function applyVerificationState(
       // Retry only while this row still holds the reference that authorized revocation.
       return null;
     }
+    if (input.chargeBinding !== undefined && baseSubscription && (baseSubscription.providerChargeId ?? null) !== input.chargeBinding) {
+      // A charge bound since the read started is newer than what the read returned.
+      return null;
+    }
     if (!input.importReference && isImportPending(baseSubscription)) {
       // Only the import settles its pending row; anything else applies once it is accepted (or deleted).
       throw importPendingConflict();
@@ -4271,9 +4302,8 @@ async function applyVerificationState(
       // The older event's state is skipped, but a reference it adds still belongs to this subscription.
       if (input.price) {
         await linkSkippedEventReferences(deps, baseSubscription, input.state);
-      } else if (baseSubscription.provider !== 'apple' && readMutationStartedAt(baseSubscription) && matchesProviderStateReference(baseSubscription, input.state, 'providerSubscriptionId')) {
-        // A signed notice on this subscription can link a missing charge for retained replay; an Apple charge stays unpinned until StoreKit confirms it.
-        await linkSkippedEventReferences(deps, baseSubscription, { providerChargeId: input.state.providerChargeId }, true);
+      } else {
+        await linkRetiredPriceCharge(deps, baseSubscription, input.state);
       }
       return null;
     }
@@ -4559,6 +4589,23 @@ function linkLiveReadReferences(
  * the write, or the current row when nothing was added; the caller replays the
  * events retained for an added reference.
  */
+/**
+ * Links the charge a signed retired-price notice names to its subscription for retained replay, when the provider is
+ * not Apple, a committed mutation's window is open and the notice names the subscription's reference. An Apple charge
+ * stays unpinned until StoreKit confirms it. Returns the subscription, linked or as it was.
+ */
+async function linkRetiredPriceCharge(
+  deps: ServiceDeps,
+  subscription: BillFnSubscription,
+  state: Pick<VerifiedBillingState, 'providerSubscriptionId' | 'providerChargeId'>
+): Promise<BillFnSubscription> {
+  if (subscription.provider === 'apple' || !readMutationStartedAt(subscription) ||
+    !matchesProviderStateReference(subscription, state, 'providerSubscriptionId')) {
+    return subscription;
+  }
+  return linkSkippedEventReferences(deps, subscription, { providerChargeId: state.providerChargeId }, true);
+}
+
 async function linkSkippedEventReferences(
   deps: ServiceDeps,
   subscription: BillFnSubscription,
@@ -6954,9 +7001,8 @@ async function applyParsedWebhookEvent(
     if (accessReduced && providerName === 'apple') await projectSubscriptionEntitlements(deps, subscription.billingAccountId);
     if (projection.price) {
       await linkSkippedEventReferences(deps, subscription, state);
-    } else if (retired && providerName !== 'apple' && readMutationStartedAt(subscription) && matchesProviderStateReference(subscription, state, 'providerSubscriptionId')) {
-      // A signed notice on this subscription can link a missing charge for retained replay; an Apple charge stays unpinned until StoreKit confirms it.
-      await linkSkippedEventReferences(deps, subscription, { providerChargeId: state.providerChargeId }, true);
+    } else if (retired) {
+      await linkRetiredPriceCharge(deps, subscription, state);
     }
     deps.metrics.track('reconciliation.event.skipped', {
       provider: providerName,
@@ -7007,7 +7053,7 @@ function appleReadRequiresCharge(subscription: BillFnSubscription, state: Verifi
 
 function matchesProviderStateReference(
   subscription: BillFnSubscription,
-  state: VerifiedBillingState,
+  state: Pick<VerifiedBillingState, ProviderStateReference>,
   field: ProviderStateReference,
   allowChargeLink = false
 ) {
@@ -7523,6 +7569,21 @@ async function recordReplacedProviderReferences(
       }
     })
   );
+}
+
+/** The references a subscription replaced: the ones its writes recorded and the ones it saved pending, without any it holds. */
+async function replacedReferencesOf(deps: ServiceDeps, subscription: BillFnSubscription) {
+  const recorded = await deps.db.findMany<BillFnReplacedProviderReference>({
+    model: TABLES.replacedProviderReferences,
+    where: [
+      { field: 'provider', operator: 'eq', value: subscription.provider },
+      { field: 'subscriptionId', operator: 'eq', value: subscription.id }
+    ],
+    namespace: deps.namespace
+  });
+  const held = new Set(providerReferencesOf(subscription));
+  return [...new Set([...recorded.map((row) => row.providerReference), ...pendingReplacedReferencesOf(subscription)])]
+    .filter((reference) => !held.has(reference));
 }
 
 /** The references a subscription's write saved pending, without any it holds again. */
@@ -8498,10 +8559,7 @@ async function reconcileMutationWindowEvent(
     ? (subscription.provider === 'apple' && input.requiredReference === 'providerChargeId'
       ? subscription
       : await linkSkippedEventReferences(deps, subscription, input.state))
-    : subscription.provider !== 'apple' && readMutationStartedAt(subscription) &&
-        matchesProviderStateReference(subscription, input.state, 'providerSubscriptionId')
-      ? await linkSkippedEventReferences(deps, subscription, { providerChargeId: input.state.providerChargeId }, true)
-      : subscription;
+    : await linkRetiredPriceCharge(deps, subscription, input.state);
   const provider = deps.providers[linked.provider];
   const readable = Boolean(deps.reconcileProviderState) && (input.price
     ? typeof provider?.fetchSubscription === 'function'
@@ -8516,7 +8574,9 @@ async function reconcileMutationWindowEvent(
       requiredReference: input.requiredReference,
       selection: input.price ? { plan: input.plan, price: input.price } : undefined,
       eventChargeId: input.state.providerChargeId,
-      occurredAt: input.occurredAt
+      occurredAt: input.occurredAt,
+      ...(readMutationStartedAt(subscription) ? { windowStartedAt: readMutationStartedAt(subscription)! } : {}),
+      ...(reducesAccess(input.state) ? { revocation: true } : {})
     });
   } else if (!input.price) {
     throw windowReadFailed('Provider cannot read a retired price binding');
