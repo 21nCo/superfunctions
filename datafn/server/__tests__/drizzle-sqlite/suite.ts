@@ -284,6 +284,22 @@ export function describeDrizzleSqliteConformance(
         .toMatchObject({ status: "qualified", identity: { scope: { resourceId: "note-\u00e9" } } });
     });
 
+    it.for(["UTF-16le", "UTF-16be"])("qualifies valid grants in a %s database", async (encoding, { skip }) => {
+      // D1 refuses the pragma and always stores UTF-8.
+      const refused = await harness.exec([`PRAGMA encoding = '${encoding}'`]).then(() => false, () => true);
+      if (refused) skip();
+      expect(await harness.all("PRAGMA encoding")).toEqual([{ encoding }]);
+      const { db } = await createLegacyGrantStore([["accented"], ["plain"]]);
+      await harness.exec([`UPDATE ${GLOBAL_PERMISSIONS_TABLE} SET resource_id = 'note-\u00e9' WHERE id = 'accented'`]);
+      const policy = { rowLevelNamespace: false, ...regionPolicy } as const;
+      expect(await classifyLegacyGrantIdentities(db, {
+        namespace: grantNamespace, ...policy, verifyRecipients: proveGrantRecipient(),
+      })).toEqual([
+        { id: "accented", storagePartition: null, status: "qualified", outcome: "written" },
+        { id: "plain", storagePartition: null, status: "qualified", outcome: "written" },
+      ]);
+    });
+
     it("quarantines grants with a missing or malformed partition through the raw adapter", async () => {
       const namespace = grantNamespace;
       const malformedIds = ["b", "c", "d", "e"];

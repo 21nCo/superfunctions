@@ -215,18 +215,40 @@ type GrantCandidate = {
 };
 
 const utf8 = new TextEncoder();
+type SqliteTextEncoding = "UTF-8" | "UTF-16le" | "UTF-16be";
+
+/** Hex of a string in the SQLite database text encoding, as `hex(CAST(x AS blob))` shows it. */
+function sqliteTextHex(value: string, encoding: SqliteTextEncoding): string {
+  const hex = (byte: number) => byte.toString(16).padStart(2, "0");
+  if (encoding === "UTF-8") return Array.from(utf8.encode(value), hex).join("").toUpperCase();
+  let out = "";
+  for (let index = 0; index < value.length; index++) {
+    const unit = value.charCodeAt(index);
+    const [first, second] = encoding === "UTF-16le" ? [unit & 0xff, unit >> 8] : [unit >> 8, unit & 0xff];
+    out += hex(first) + hex(second);
+  }
+  return out.toUpperCase();
+}
+
+/** Hosts that refuse the pragma (such as D1) store UTF-8. Assuming UTF-8 for an
+ * unknown encoding can only quarantine a grant, never qualify a different value. */
+async function sqliteTextEncoding(sql: NonNullable<Adapter["rawSql"]>): Promise<SqliteTextEncoding> {
+  const encoding = await sql.query("PRAGMA encoding").then(([row]) => row && Object.values(row)[0], () => null);
+  return encoding === "UTF-16le" || encoding === "UTF-16be" ? encoding : "UTF-8";
+}
 
 /** The SQLite fingerprint lists each field's storage type and exact bytes. A
  * driver can replace invalid UTF-8 with U+FFFD, which would name another value. */
-function decodesLosslessly(fingerprint: string, fields: string[], row: GrantRow): boolean {
+function decodesLosslessly(
+  fingerprint: string, fields: string[], row: GrantRow, encoding: SqliteTextEncoding,
+): boolean {
   const stored: unknown = JSON.parse(fingerprint);
   if (!Array.isArray(stored) || stored.length !== fields.length * 2) return false;
   return fields.every((field, index) => {
     if (stored[index * 2] !== "text") return true;
     const value = row[field];
     if (typeof value !== "string") return false;
-    const hex = Array.from(utf8.encode(value), (byte) => byte.toString(16).padStart(2, "0")).join("");
-    return hex.toUpperCase() === stored[index * 2 + 1];
+    return sqliteTextHex(value, encoding) === stored[index * 2 + 1];
   });
 }
 
@@ -310,6 +332,7 @@ async function selectSqlGrants(
       : `CAST(${field} AS text)`;
     return `${projection} AS ${quoteIdentifier(logical)}`;
   });
+  const encoding = sqlite ? await sqliteTextEncoding(sql) : null;
   const rows = await sql.query(
     `SELECT ${projections.join(", ")}, ${locator} AS "__locator", ${snapshot} AS "__snapshot", ${key} AS "__key"
      FROM ${table} AS g WHERE g."revoked_at" IS NULL AND (${scope}) ORDER BY g."id", "__locator"`,
@@ -320,7 +343,7 @@ async function selectSqlGrants(
       throw new TypeError("Grant classification requires a physical row and exact storage values");
     }
     if (!isSweepCandidate(row, namespace, column)) return [];
-    const lossless = !sqlite || decodesLosslessly(__snapshot, Object.keys(fields), row);
+    const lossless = !encoding || decodesLosslessly(__snapshot, Object.keys(fields), row, encoding);
     for (const field of ["grantedAt", "revokedAt"] as const) {
       if (typeof timestampIdentity(row[field]) === "string") row[field] = Number(row[field]);
     }
