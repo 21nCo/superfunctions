@@ -115,6 +115,8 @@ The controller is deterministic and DOM access is adapter-owned. Render the same
 
 Use the compound root `Listbox` or named parts shown above. Import `@uifn/components/styles.css` once, then override tokens or low-specificity part selectors in a later CSS layer.
 
+The styled `ListboxItemIndicator` is a 1rem icon slot that draws its own check. Text children, including the default glyph, are hidden; `svg` or `img` children replace the drawn check, and an `unstyled` indicator keeps whatever you render.
+
 Stable data attributes:
 
 - `data-uifn-component="listbox"` on all styled parts; stable.
@@ -126,12 +128,18 @@ Stable data attributes:
 
 CSS variables:
 
+- `--uifn-border-width-strong` (shared)
+- `--uifn-color-accent-subtle` (shared)
+- `--uifn-color-accent-text` (shared)
+- `--uifn-color-surface-raised` (shared)
+- `--uifn-color-text-disabled` (shared)
 - `--uifn-component-accent` (shared)
 - `--uifn-component-accent-contrast` (shared)
 - `--uifn-component-bg` (shared)
 - `--uifn-component-bg-muted` (shared)
 - `--uifn-component-border` (shared)
 - `--uifn-component-border-strong` (shared)
+- `--uifn-component-border-width` (shared)
 - `--uifn-component-danger` (shared)
 - `--uifn-component-fg` (shared)
 - `--uifn-component-fg-muted` (shared)
@@ -142,7 +150,46 @@ CSS variables:
 - `--uifn-component-shadow` (shared)
 - `--uifn-control-block-size` (shared)
 - `--uifn-control-gap` (shared)
+- `--uifn-control-gap-lg` (shared)
+- `--uifn-control-gap-md` (shared)
+- `--uifn-control-gap-sm` (shared)
+- `--uifn-control-padding-block` (shared)
+- `--uifn-control-padding-inline` (shared)
+- `--uifn-control-size-lg` (shared)
+- `--uifn-control-size-md` (shared)
+- `--uifn-control-size-sm` (shared)
+- `--uifn-elevation-shadow-sm` (shared)
+- `--uifn-icon-size-md` (shared)
+- `--uifn-motion-duration-fast` (shared)
+- `--uifn-motion-easing-standard` (shared)
+- `--uifn-selection-box` (shared)
+- `--uifn-selection-gap` (shared)
+- `--uifn-selection-gap-override` (shared)
+- `--uifn-selection-inset` (shared)
+- `--uifn-selection-padding-block` (shared)
+- `--uifn-selection-padding-block-override` (shared)
+- `--uifn-selection-padding-inline` (shared)
+- `--uifn-selection-padding-inline-override` (shared)
+- `--uifn-selection-raised-bg` (shared)
+- `--uifn-selection-raised-shadow` (shared)
+- `--uifn-selection-selected-bg` (shared)
+- `--uifn-selection-selected-fg` (shared)
+- `--uifn-selection-size` (shared)
+- `--uifn-selection-size-override` (shared)
+- `--uifn-selection-transition` (shared)
 - `--uifn-shape-control-radius` (shared)
+- `--uifn-space-1` (shared)
+- `--uifn-space-2` (shared)
+- `--uifn-space-3` (shared)
+- `--uifn-space-4` (shared)
+- `--uifn-space-5` (shared)
+- `--uifn-styled-controls-gap` (shared)
+- `--uifn-styled-controls-padding-block` (shared)
+- `--uifn-styled-controls-padding-inline` (shared)
+- `--uifn-styled-controls-size` (shared)
+- `--uifn-typography-size-xs` (shared)
+- `--uifn-typography-weight-medium` (shared)
+- `--uifn-typography-weight-semibold` (shared)
 
 ## Package install
 

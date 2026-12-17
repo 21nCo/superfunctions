@@ -1,6 +1,7 @@
 import { execFile, spawn } from "node:child_process";
 import { renameSync, symlinkSync } from "node:fs";
-import { cp, mkdtemp, mkdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
+import fs, { cp, mkdtemp, mkdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -24,6 +25,46 @@ vi.mock("../src/runtime.js", async (importOriginal) => {
 const exists = async (file: string) => await stat(file).then(() => true, () => false);
 // An exited child its parent has not reaped yet (a zombie) runs nothing, so it is not alive.
 const alive = (pid: number) => processExists(pid);
+
+/** Model a group that answers probe 0 after stop while another PID vanishes mid-scan. */
+function injectPostStopProcError(code: string) {
+  const { readFile, readdir } = fs;
+  const kill = process.kill;
+  const stop = ProcessSupervisor.prototype.stop;
+  const unrelatedPid = "2147483647"; // Outside Linux's allocatable PID range.
+  let stoppedPid: number | undefined;
+  let reads = 0;
+  const stopSpy = vi.spyOn(ProcessSupervisor.prototype, "stop").mockImplementation(async function (this: ProcessSupervisor, managed, timeout) {
+    await stop.call(this, managed, timeout);
+    if (managed.name === "web") stoppedPid = managed.pid;
+  });
+  const killSpy = vi.spyOn(process, "kill").mockImplementation((pid, signal) =>
+    stoppedPid !== undefined && pid === -stoppedPid && signal === 0 ? true : kill(pid, signal));
+  const listSpy = vi.spyOn(fs, "readdir").mockImplementation((async (file, options) => {
+    if (stoppedPid !== undefined && file === "/proc") return [unrelatedPid];
+    return await readdir(file, options);
+  }) as typeof fs.readdir);
+  const readSpy = vi.spyOn(fs, "readFile").mockImplementation((async (file, options) => {
+    if (stoppedPid !== undefined && file === "/proc/self/mountinfo") return "22 1 0:5 / /proc rw - proc proc rw";
+    if (stoppedPid !== undefined && file === `/proc/${unrelatedPid}/stat`) {
+      reads += 1;
+      throw Object.assign(new Error("stat unavailable"), { code });
+    }
+    return await readFile(file, options);
+  }) as typeof fs.readFile);
+  syncBuiltinESMExports();
+
+  return {
+    get reads() { return reads; },
+    restore() {
+      stopSpy.mockRestore();
+      killSpy.mockRestore();
+      listSpy.mockRestore();
+      readSpy.mockRestore();
+      syncBuiltinESMExports();
+    },
+  };
+}
 
 // An application-neutral setup task: it records each run, then follows
 // behavior.json, which is deliberately not one of its inputs.
@@ -531,36 +572,53 @@ describe("finite setup tasks gate dependents (real local processes)", () => {
     } finally { await env.cleanup(); }
   }, 60_000);
 
-  it("rolls back a startup cancelled while it marks itself active or writes its ready receipt, and keeps an uncancelled one ready", async () => {
+  it.each([
+    { name: "activation cancellation releases its lease", during: "activation" },
+    { name: "ready-receipt cancellation releases its lease", during: "ready-receipt" },
+    { name: "uncancelled startup reaches ready", during: "none" },
+    ...(process.platform === "linux" ? [
+      { name: "ESRCH during activation releases the lease", during: "activation", scanError: "ESRCH" },
+      { name: "ESRCH during the ready write releases the lease", during: "ready-receipt", scanError: "ESRCH" },
+      { name: "EACCES during activation retains the lease", during: "activation", scanError: "EACCES" },
+    ] : []),
+  ])("settles startup: $name", async ({ during, scanError }) => {
+    const env = await fixture(`commit-${during}`);
+    const controller = new AbortController();
     const markActive = FilePortRegistry.prototype.markActive;
-    for (const during of ["activation", "ready-receipt", "none"] as const) {
-      const env = await fixture(`commit-${during}`);
-      const controller = new AbortController();
-      try {
-        if (during === "activation") FilePortRegistry.prototype.markActive = async function (...args) { controller.abort(); return await markActive.apply(this, args); };
-        if (during === "ready-receipt") receiptWrites.after = (receipt) => { if (receipt.state === "ready") controller.abort(); };
-        const outcome = await env.orchestrator.up({ config: env.config, root: env.root, stateDir: env.stateDir, signal: controller.signal }).catch((error: unknown) => error);
-        FilePortRegistry.prototype.markActive = markActive;
-        receiptWrites.after = undefined;
-        const receipt = await readReceipt(env.config, env.root, env.identity.instanceId);
-        const invocations = (await new FilePortRegistry(path.join(env.stateDir, "registry.json")).read()).invocations.filter((item) => item.id === receipt?.invocationId);
-        expect(receipt?.processes.map((item) => item.name)).toEqual(["web"]);
-        if (during === "none") {
-          expect(outcome).toMatchObject({ state: "ready" });
-          expect(receipt?.state).toBe("ready");
-          expect(invocations).toMatchObject([{ state: "ready" }]);
-          expect(alive(receipt!.processes[0].pid)).toBe(true);
-          continue;
-        }
-        expect(outcome).toMatchObject({ code: "DEVFN_START_FAILED", details: { causeCode: "DEVFN_CANCELLED", cleanup: { releasedPorts: true, errors: [] } } });
-        expect(receipt).toMatchObject({ state: "failed", error: { code: "DEVFN_CANCELLED" } });
-        expect(invocations.map((item) => item.state)).not.toContainEqual(expect.stringMatching(/^(planning|starting|ready|stopping)$/));
-        expect(alive(receipt!.processes[0].pid)).toBe(false);
-      } finally {
-        FilePortRegistry.prototype.markActive = markActive;
-        receiptWrites.after = undefined;
-        await env.cleanup();
+    const fault = scanError ? injectPostStopProcError(scanError) : undefined;
+    try {
+      if (during === "activation") FilePortRegistry.prototype.markActive = async function (...args) { controller.abort(); return await markActive.apply(this, args); };
+      if (during === "ready-receipt") receiptWrites.after = (receipt) => { if (receipt.state === "ready") controller.abort(); };
+      const outcome = await env.orchestrator.up({ config: env.config, root: env.root, stateDir: env.stateDir, signal: controller.signal }).catch((error: unknown) => error);
+      const receipt = await readReceipt(env.config, env.root, env.identity.instanceId);
+      const registry = await new FilePortRegistry(path.join(env.stateDir, "registry.json")).read();
+      const { invocations, allocations } = registry;
+      const invocation = invocations.find((item) => item.id === receipt?.invocationId);
+      const lease = allocations.find((item) => item.invocationId === receipt?.invocationId && item.service === "web");
+      expect(receipt?.processes.map((item) => item.name)).toEqual(["web"]);
+      if (during === "none") {
+        expect(outcome).toMatchObject({ state: "ready" });
+        expect(receipt?.state).toBe("ready");
+        expect(invocation?.state).toBe("ready");
+        expect(lease?.state).toBe("active");
+        expect(alive(receipt!.processes[0].pid)).toBe(true);
+        return;
       }
+
+      if (fault) expect(fault.reads).toBeGreaterThan(0);
+      const releasedPorts = scanError !== "EACCES";
+      expect(outcome).toMatchObject({ code: "DEVFN_START_FAILED", details: { causeCode: "DEVFN_CANCELLED", cleanup: {
+        releasedPorts, errors: releasedPorts ? [] : [expect.stringMatching(/did not exit when stopped/)],
+      } } });
+      expect(receipt).toMatchObject({ state: "failed", error: { code: "DEVFN_CANCELLED" } });
+      expect(invocation?.state).toBe(releasedPorts ? "failed" : "ready");
+      expect(lease?.state).toBe(releasedPorts ? "released" : "active");
+      expect(alive(receipt!.processes[0].pid)).toBe(false);
+    } finally {
+      FilePortRegistry.prototype.markActive = markActive;
+      receiptWrites.after = undefined;
+      fault?.restore();
+      await env.cleanup();
     }
   }, 90_000);
 

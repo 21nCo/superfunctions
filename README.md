@@ -128,7 +128,7 @@ channels fail rather than overwriting stable installations. The workflow removes
 existing stable `latest`. For an already-published prerelease, dispatch its
 immutable release tag with `channel_only=true`: this verifies registry identity
 and reconciles tags without installing, packing or republishing the artifact.
-`@uifn/patterns`, `@uifn/sf`, and `@uifn/shell` use the experimental lane. Packages publish through
+`@uifn/patterns`, `@uifn/sf`, `@uifn/shell`, and `@uifn/shell-svelte` use the experimental lane. Packages publish through
 npm trusted publishing (OIDC). The `build` job installs, builds, tests and packs
 the artifact without `id-token` permission; a separate `publish` job downloads
 that exact tarball and runs `npm publish` with npm 11.21.0 and `id-token: write`.
@@ -397,6 +397,12 @@ GitHub repository/environment policy must permit source-release creation.
 There was no root semantic version tag in the inventory; choosing/pushing one
 and creating a Swift release are separate authorization steps, not part of the
 current workflow repair.
+
+<p>
+  Powered by
+  <a href="https://e2b.dev#gh-light-mode-only"><img alt="E2B" src="https://e2b.dev/brand/e2b-logotype-black-s.svg#gh-light-mode-only" height="30" align="absmiddle"></a>
+  <a href="https://e2b.dev#gh-dark-mode-only"><img alt="E2B" src="https://e2b.dev/brand/e2b-logotype-white-s.svg#gh-dark-mode-only" height="30" align="absmiddle"></a>
+</p>
 
 ## Repositories
 

@@ -1,10 +1,12 @@
 import type { ConditionalKVStoreAdapter, TableSchema } from '@superfunctions/db';
 import type { ObservabilityInput } from '@superfunctions/observability';
 import type { AuthFnPlugin } from './types.js';
+import type { AuthFnCredentialPlacementIndex } from './core/credential-placement.js';
 import type {
   AuthFnCookieConfig,
   AuthFnDeliveryMessageResolver,
   AuthFnPasswordCompromiseChecker,
+  AuthFnPasswordHashCost,
   AuthFnEnvironment,
   AuthFnDeliveryProvider,
   AuthFnEvent
@@ -17,6 +19,13 @@ export interface AuthFnBundledPluginConfig {
 export interface PasswordPluginConfig extends AuthFnBundledPluginConfig {
   compromisedPasswordChecker?: AuthFnPasswordCompromiseChecker;
   requireEmailVerifiedForSignIn?: boolean;
+  /** Allow sign-in with existing passwords over 1024 UTF-8 bytes. Defaults to false. */
+  allowLegacyLongPasswords?: boolean;
+  /**
+   * Defaults to 'current'. During a rolling deployment, use 'legacy' to keep
+   * writing hashes previous versions can verify and disable sign-in upgrades.
+   */
+  passwordHashCost?: AuthFnPasswordHashCost;
   /** @deprecated Configure password OTP delivery through pluginRuntime.password.otp. */
   otp?: Partial<EmailOtpPluginRuntimeConfig>;
 }
@@ -262,12 +271,46 @@ export interface AuthFnGatewayRoutingConfig extends AuthFnCanonicalRoutingBase {
     keyring: AuthFnRoutingKeyring;
     replayStore: AuthFnRoutingReplayStore;
     clockSkewSeconds?: number;
+    /**
+     * Accepts assertions from gateways that still send the legacy request binding (clear path
+     * and query plus an unkeyed body digest). Defaults to true; set false once every gateway
+     * sends the keyed binding.
+     */
+    acceptLegacyRequestBinding?: boolean;
   };
 }
 
 export type AuthFnCanonicalRoutingConfig =
   | AuthFnDirectRoutingConfig
   | AuthFnGatewayRoutingConfig;
+
+/**
+ * Opts a regional cell in to maintaining bearer credential placements: API
+ * keys and OAuth access and refresh tokens it issues are indexed before they
+ * are returned, and their entries are retired when they are revoked or
+ * rotated. Run `backfillAuthFnCredentialPlacements` for credentials issued
+ * before opting in. Without it, issuance and revocation are unchanged.
+ */
+export interface AuthFnCredentialPlacementConfig {
+  /** The credential placement index the canonical gateway resolves bearer credentials through. */
+  index: AuthFnCredentialPlacementIndex;
+  /**
+   * Resolves a persisted user ID to its stable placement key. Defaults to
+   * `routing.identityKeyForUserId` in gateway mode; it must return the key
+   * the gateway's placement directory uses for that user.
+   */
+  identityKeyForUserId?: (userId: string) => string | Promise<string>;
+  /**
+   * A stable identity of `index`, at most 255 characters; give each index
+   * its own and change it whenever `index` changes. Stored rows record which
+   * index confirmed a rotated refresh token's retirement, and revocations
+   * trust that record only when it names this identity, so records from an
+   * old index are never trusted after a switch. Required when the OAuth
+   * provider is installed (an `AuthFnConfigError` otherwise), so revoking a
+   * grant records the rotations it retired and a retry skips them.
+   */
+  indexId?: string;
+}
 
 export interface MultiRegionPluginConfig extends AuthFnBundledPluginConfig {
 }
@@ -283,6 +326,8 @@ export interface MultiRegionPluginRuntimeConfig {
   observability?: ObservabilityInput<AuthFnEvent>;
   /** Canonical-gateway routing. Omit (or use direct) for legacy regional clients. */
   routing?: AuthFnCanonicalRoutingConfig;
+  /** Maintains the gateway's bearer credential placement index from this cell. Off by default. */
+  credentialPlacement?: AuthFnCredentialPlacementConfig;
 }
 
 export type AuthFnPluginFactory<TConfig extends AuthFnBundledPluginConfig> = (

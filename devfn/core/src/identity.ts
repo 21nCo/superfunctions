@@ -96,6 +96,16 @@ export async function resolveInstanceIdentity(projectId: string, root: string, r
   };
 }
 
+/**
+ * Route hostnames of a registered-domain route. An exact route is the
+ * registered FQDN itself, owned only by the default runtime of the primary
+ * worktree; any other worktree or runtime falls back to generated aliases.
+ */
+export function registeredRouteHostnames(spec: { domain: string; host?: string; exact?: boolean }, name: string, identity: RoutingIdentity): string[] {
+  if (spec.exact && identity.isPrimaryWorktree && !isNamedRuntime(identity.runtime)) return [spec.domain];
+  return domainAliases(spec.host ?? name, spec.domain, identity);
+}
+
 export function domainAliases(label: string, domain: string, identity: RoutingIdentity): string[] {
   if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)) throw new Error("Registered route needs a DNS-safe host label.");
   const available = 63 - label.length - 1;

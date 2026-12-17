@@ -40,6 +40,12 @@ const PLACEMENT_KEY_PREFIX = 'authfn:placement:';
 /** The gateway buffers routed bodies to sign their digest, so resource limits stay bounded. */
 const MAX_RESOURCE_BODY_BYTES = 64 * 1024 * 1024;
 const MAX_RESOURCE_LABEL_LENGTH = 64;
+/**
+ * Domain label of the keyed request binding. It derives the binding key from a routing key
+ * and prefixes every binding message, so a binding can never be read as a signed payload.
+ */
+const KEYED_REQUEST_BINDING_LABEL = 'authfn-routing-request-binding-v2';
+const KEYED_REQUEST_BINDING_VERSION = 2;
 const verifiedRoutingIdentityKeys = new WeakMap<Request, string>();
 
 export type AuthFnRouteScope = 'global' | 'identity';
@@ -106,6 +112,14 @@ export interface AuthFnCanonicalGatewayOptions<TTarget> {
   /** OAuth provider operations served by the regional cells, for ingress error formatting. */
   oauthBodyErrorOperations?: readonly ('oauthRegister' | 'oauthDeviceAuthorization')[];
   assertionTtlSeconds?: number;
+  /**
+   * How the routing assertion binds the forwarded method, path, query, and body.
+   * - `'keyed'` (default): a keyed MAC, so the assertion carries no path, query, or body digest.
+   * - `'legacy'`: the earlier clear path and query plus an unkeyed body digest. Only for a
+   *   mixed-version deployment whose cells cannot yet verify the keyed binding; it exposes a
+   *   digest of password-bearing bodies to anything that sees the assertion header.
+   */
+  requestBinding?: AuthFnRoutingRequestBinding;
   placementCacheTtlMs?: number;
   /** Maximum identities retained by the in-process placement cache. */
   placementCacheMaxEntries?: number;
@@ -151,7 +165,9 @@ export interface AuthFnCanonicalGateway {
   invalidate(identityKey: string): void;
 }
 
-interface RoutingAssertion {
+export type AuthFnRoutingRequestBinding = 'keyed' | 'legacy';
+
+interface RoutingAssertionBase {
   kind: 'request';
   keyId: string;
   identityKey: string;
@@ -159,13 +175,25 @@ interface RoutingAssertion {
   epoch: number;
   requestId: string;
   method: string;
-  path: string;
   audience: string;
   issuedAt: number;
   expiresAt: number;
   nonce: string;
+}
+
+/** Binds the request with a keyed MAC; carries no path, query, or body digest. */
+interface KeyedRoutingAssertion extends RoutingAssertionBase {
+  bindingVersion: typeof KEYED_REQUEST_BINDING_VERSION;
+  requestMac: string;
+}
+
+/** The earlier binding: the clear path and query plus an unkeyed body digest. */
+interface LegacyRoutingAssertion extends RoutingAssertionBase {
+  path: string;
   bodySha256: string;
 }
+
+type RoutingAssertion = KeyedRoutingAssertion | LegacyRoutingAssertion;
 
 interface RoutingMismatchAssertion {
   kind: 'mismatch';
@@ -358,6 +386,10 @@ export function createAuthFnCanonicalGateway<TTarget>(
   const placementCacheTtlMs = options.placementCacheTtlMs ?? 5_000;
   const placementCacheMaxEntries = options.placementCacheMaxEntries ?? 10_000;
   const clockSkewSeconds = options.clockSkewSeconds ?? 5;
+  const requestBinding = options.requestBinding ?? 'keyed';
+  if (requestBinding !== 'keyed' && requestBinding !== 'legacy') {
+    throw new AuthFnConfigError("AuthFn requestBinding must be 'keyed' or 'legacy'");
+  }
   if (!Number.isSafeInteger(assertionTtlSeconds) || assertionTtlSeconds < 1 || assertionTtlSeconds > 300) {
     throw new AuthFnConfigError('AuthFn assertionTtlSeconds must be between 1 and 300');
   }
@@ -633,8 +665,7 @@ export function createAuthFnCanonicalGateway<TTarget>(
     }
     const issuedAt = Math.floor(now().getTime() / 1000);
     const requestId = resolveRequestId(request);
-    const requestUrl = new URL(request.url);
-    const assertion: RoutingAssertion = {
+    const assertion = await createRequestAssertion({
       kind: 'request',
       keyId: options.keyring.active.keyId,
       identityKey: identity.identityKey,
@@ -642,13 +673,11 @@ export function createAuthFnCanonicalGateway<TTarget>(
       epoch: placement.epoch,
       requestId,
       method: request.method,
-      path: `${requestUrl.pathname}${requestUrl.search}`,
       audience: cell.audience,
       issuedAt,
       expiresAt: issuedAt + assertionTtlSeconds,
-      nonce: randomBytes(16).toString('base64url'),
-      bodySha256: await requestBodyDigest(request)
-    };
+      nonce: randomBytes(16).toString('base64url')
+    }, request, options.keyring.active.secret, requestBinding);
     const routedRequest = withRoutingAssertion(
       request,
       signPayload(assertion, options.keyring),
@@ -670,6 +699,7 @@ export function createAuthFnCanonicalGateway<TTarget>(
       outcome: 'success',
       regionId: placement.regionId,
       epoch: placement.epoch,
+      requestBinding,
       family: classification.family,
       ...(classification.resource ? { resource: classification.resource } : {}),
       attempt
@@ -956,6 +986,13 @@ export function createAuthFnCellPlacementMiddleware(
   if (!Number.isSafeInteger(skew) || skew < 0 || skew > 60) {
     throw new AuthFnConfigError('AuthFn cell clockSkewSeconds must be between 0 and 60');
   }
+  // Only an omitted setting defaults to accepting; null or any other non-boolean is refused.
+  const acceptLegacyRequestBinding = cell.acceptLegacyRequestBinding === undefined
+    ? true
+    : cell.acceptLegacyRequestBinding;
+  if (typeof acceptLegacyRequestBinding !== 'boolean') {
+    throw new AuthFnConfigError('AuthFn cell acceptLegacyRequestBinding must be a boolean');
+  }
   return async (request, _context, next) => {
     if (isUnroutedGlobalRequest(request)) return next();
     // Set once the assertion is verified and its nonce claimed; every later refusal is marked
@@ -970,14 +1007,15 @@ export function createAuthFnCellPlacementMiddleware(
       const token = request.headers.get(ASSERTION_HEADER);
       if (!token) throw new AuthFnRoutingAssertionInvalidError('Gateway routing assertion is required');
       let assertion: SignedRoutingPayload;
+      let signingKey: AuthFnRoutingKeyring['active'];
       try {
-        assertion = verifyPayload(token, cell.keyring, () => new Date(), skew);
+        ({ payload: assertion, key: signingKey } = verifyPayloadAndKey(token, cell.keyring, () => new Date(), skew));
       } catch (error) {
         unclaimed = error instanceof RoutingAssertionOutsideWindowError && error.kind === 'request';
         throw error;
       }
       if (assertion.kind !== 'request') throw new AuthFnRoutingAssertionInvalidError();
-      await validateRequestAssertion(assertion, request, cell.audience);
+      await validateRequestAssertion(assertion, request, cell.audience, signingKey, acceptLegacyRequestBinding);
       unclaimed = true;
       // Retain the claim one second past the last second the cell accepts this assertion, so a
       // store that expires a claim at its expiry second still fences every accepted redelivery.
@@ -1033,7 +1071,7 @@ export function createAuthFnCellPlacementMiddleware(
         requestId: eventRequestId(request),
         regionId: cell.regionId,
         outcome: 'validated',
-        metadata: { epoch: placement.epoch }
+        metadata: { epoch: placement.epoch, requestBinding: requestBindingOf(assertion) }
       });
       verifiedRoutingIdentityKeys.set(request, assertion.identityKey);
       handlerStarted = true;
@@ -1350,20 +1388,102 @@ function createMismatchAssertion(
   };
 }
 
+async function createRequestAssertion(
+  base: RoutingAssertionBase,
+  request: Request,
+  secret: string | Uint8Array,
+  binding: AuthFnRoutingRequestBinding
+): Promise<RoutingAssertion> {
+  const bodyDigest = await requestBodyDigest(request);
+  if (binding === 'legacy') {
+    return {
+      ...base,
+      path: requestPathAndQuery(request),
+      bodySha256: Buffer.from(bodyDigest).toString('base64url')
+    };
+  }
+  return {
+    ...base,
+    bindingVersion: KEYED_REQUEST_BINDING_VERSION,
+    requestMac: keyedRequestBinding(secret, {
+      nonce: base.nonce,
+      method: base.method,
+      pathAndQuery: keyedRequestTarget(request),
+      bodyDigest
+    }).toString('base64url')
+  };
+}
+
+function requestBindingOf(assertion: RoutingAssertion): AuthFnRoutingRequestBinding {
+  return 'bindingVersion' in assertion ? 'keyed' : 'legacy';
+}
+
+/**
+ * Verifies the audience, request ID, method, and the binding of path, query, and body. A legacy
+ * assertion is accepted only while the cell still allows legacy gateways.
+ */
 async function validateRequestAssertion(
   assertion: RoutingAssertion,
   request: Request,
-  audience: string
+  audience: string,
+  signingKey: AuthFnRoutingKeyring['active'],
+  acceptLegacyRequestBinding: boolean
 ): Promise<void> {
+  if (!('bindingVersion' in assertion) && !acceptLegacyRequestBinding) {
+    throw new AuthFnRoutingAssertionInvalidError('Gateway routing assertion uses a retired request binding');
+  }
   if (
     assertion.audience !== audience
     || assertion.requestId !== resolveRequestId(request)
     || assertion.method !== request.method
-    || assertion.path !== requestPathAndQuery(request)
-    || assertion.bodySha256 !== await requestBodyDigest(request)
   ) {
     throw new AuthFnRoutingAssertionInvalidError('Gateway routing assertion does not match the request');
   }
+  // The secret that verified the signature, copied before the body is read, so a keyring
+  // changed or rotated in place meanwhile cannot drop or replace it.
+  const secret = typeof signingKey.secret === 'string' ? signingKey.secret : Uint8Array.from(signingKey.secret);
+  const bodyDigest = await requestBodyDigest(request);
+  let matches: boolean;
+  if ('bindingVersion' in assertion) {
+    const expected = keyedRequestBinding(secret, {
+      nonce: assertion.nonce,
+      method: request.method,
+      pathAndQuery: keyedRequestTarget(request),
+      bodyDigest
+    });
+    const actual = Buffer.from(assertion.requestMac, 'base64url');
+    matches = actual.length === expected.length && timingSafeEqual(actual, expected);
+  } else {
+    matches = assertion.path === requestPathAndQuery(request)
+      && assertion.bodySha256 === Buffer.from(bodyDigest).toString('base64url');
+  }
+  if (!matches) {
+    throw new AuthFnRoutingAssertionInvalidError('Gateway routing assertion does not match the request');
+  }
+}
+
+/**
+ * The keyed request binding: HMAC-SHA256 under a key derived from the routing key, over the
+ * assertion nonce, method, path and query, and body digest. Without the routing key it reveals
+ * nothing about the path, query, or body, and the nonce makes every binding distinct, so equal
+ * requests cannot be linked. The TypeScript and Python packages compute it identically.
+ */
+function keyedRequestBinding(
+  secret: string | Uint8Array,
+  input: { nonce: string; method: string; pathAndQuery: string; bodyDigest: Uint8Array }
+): Buffer {
+  const bindingKey = createHmac('sha256', secret).update(KEYED_REQUEST_BINDING_LABEL).digest();
+  const mac = createHmac('sha256', bindingKey).update(KEYED_REQUEST_BINDING_LABEL).update(Buffer.from([0]));
+  for (const field of [input.nonce, input.method, input.pathAndQuery]) {
+    mac.update(lengthPrefixed(Buffer.from(field, 'utf8')));
+  }
+  return mac.update(lengthPrefixed(Buffer.from(input.bodyDigest))).digest();
+}
+
+function lengthPrefixed(value: Buffer): Buffer {
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(value.length);
+  return Buffer.concat([length, value]);
 }
 
 function signPayload(payload: SignedRoutingPayload, keyring: AuthFnRoutingKeyring): string {
@@ -1378,6 +1498,16 @@ function verifyPayload(
   now: () => Date,
   clockSkewSeconds = 0
 ): SignedRoutingPayload {
+  return verifyPayloadAndKey(token, keyring, now, clockSkewSeconds).payload;
+}
+
+/** Verifies a signed routing payload and returns it with the keyring entry that signed it. */
+function verifyPayloadAndKey(
+  token: string,
+  keyring: AuthFnRoutingKeyring,
+  now: () => Date,
+  clockSkewSeconds = 0
+): { payload: SignedRoutingPayload; key: AuthFnRoutingKeyring['active'] } {
   const [encoded, signature, extra] = token.split('.');
   if (!encoded || !signature || extra) throw new AuthFnRoutingAssertionInvalidError();
   let payload: SignedRoutingPayload;
@@ -1398,7 +1528,7 @@ function verifyPayload(
   if (payload.issuedAt > current + clockSkewSeconds || payload.expiresAt < current - clockSkewSeconds) {
     throw new RoutingAssertionOutsideWindowError(payload.kind);
   }
-  return payload;
+  return { payload, key };
 }
 
 /** An authentic routing payload used outside its validity window. */
@@ -1449,11 +1579,20 @@ function stripInternalResponseHeaders(response: Response): Response {
   });
 }
 
-async function requestBodyDigest(request: Request): Promise<string> {
+/** The raw SHA-256 of the request body; GET and HEAD bind an empty body. Never sent unkeyed by default. */
+async function requestBodyDigest(request: Request): Promise<Buffer> {
   const body = request.method === 'GET' || request.method === 'HEAD'
     ? new Uint8Array()
     : new Uint8Array(await request.clone().arrayBuffer());
-  return createHash('sha256').update(body).digest('base64url');
+  return createHash('sha256').update(body).digest();
+}
+
+/**
+ * The path and query the keyed binding covers: exactly the WHATWG serialization a Fetch request
+ * holds and the router matches. A Python gateway forwards the same form.
+ */
+function keyedRequestTarget(request: Request): string {
+  return requestPathAndQuery(request);
 }
 
 function requestPathAndQuery(request: Request): string {
@@ -1532,15 +1671,25 @@ function isSignedRoutingPayload(value: unknown): value is SignedRoutingPayload {
     || (payload.expiresAt as number) - (payload.issuedAt as number) > 300
   ) return false;
   if (payload.kind === 'request') {
-    return typeof payload.identityKey === 'string'
+    const common = typeof payload.identityKey === 'string'
       && typeof payload.regionId === 'string'
       && typeof payload.epoch === 'number'
       && Number.isSafeInteger(payload.epoch)
       && (payload.epoch as number) >= 1
       && typeof payload.requestId === 'string'
       && typeof payload.method === 'string'
+      && typeof payload.audience === 'string';
+    if (!common) return false;
+    // Exactly one binding: a keyed assertion carries no clear path or body digest, and a
+    // legacy one carries no binding version.
+    if ('bindingVersion' in payload) {
+      return payload.bindingVersion === KEYED_REQUEST_BINDING_VERSION
+        && typeof payload.requestMac === 'string'
+        && !('path' in payload)
+        && !('bodySha256' in payload);
+    }
+    return !('requestMac' in payload)
       && typeof payload.path === 'string'
-      && typeof payload.audience === 'string'
       && typeof payload.bodySha256 === 'string';
   }
   if (payload.kind === 'mismatch') {

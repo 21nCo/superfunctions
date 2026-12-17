@@ -833,14 +833,17 @@ for (const key of ["DEVFN_PORT_WEB", "DEVFN_PORT_EXTRA"]) {
       expect(await orchestrator.status({ config, root })).toMatchObject({ ok: true, state: "ready" });
       expect(JSON.stringify(await readReceipt(config, root, owner))).not.toContain("synthetic-sentinel");
       expect(await readFile(observed, "utf8")).not.toContain("synthetic-sentinel");
+      const nestedUrl = new URL("https://inner.example.test/path");
+      nestedUrl.username = "test-user";
+      nestedUrl.password = "synthetic-sentinel";
       for (const vector of [["-Hauthorization: Bearer synthetic-sentinel"], ["-HAuthor%69zation: Bearer synthetic-sentinel"], ["--proxy-header", "Authorization: Bearer synthetic-sentinel"],
         ["--user", "alice:synthetic-sentinel"], ["--user=alice:synthetic-sentinel"], ["-u", "alice:synthetic-sentinel"],
         ["--data-urlencode", "password=synthetic-sentinel"], ["--data-urlencode=password%3Dsynthetic-sentinel"], ["-F", "api_token=synthetic-sentinel"],
         ["--data-raw", '{"pass\\u0077ord":"synthetic-sentinel"}'], ["--data-raw", '{"payload":[{"api_token":"synthetic-sentinel"}]}'],
         ["--data-raw", '<request xmlns:x="urn:x" note=">" x:password="synthetic-sentinel"/>'],
         ["--data-raw", '{"note":"<!--"}<request><password>synthetic-sentinel</password></request>'],
-        ["https://outer.example.test/?next=https://alice:synthetic-sentinel@inner.example.test/path"],
-        ["https://outer.example.test/?next=https%3A%2F%2Falice%3Asynthetic-sentinel%40inner.example.test%2Fpath"],
+        [`https://outer.example.test/?next=${nestedUrl.href}`],
+        [`https://outer.example.test/?next=${encodeURIComponent(nestedUrl.href)}`],
         ["X-Config:password=synthetic-sentinel"], ["{password=synthetic-sentinel}"], ["FOO=PGPASSWORD=synthetic-sentinel"],
         ["--env", "PHPSESSID=synthetic-sentinel"], ["--env", "GITHUB_PAT"], ["--build-arg", "DB_PASSWORD"]]) {
         config.processes!.native.command!.push(...vector);

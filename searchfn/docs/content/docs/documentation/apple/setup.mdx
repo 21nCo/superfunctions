@@ -5,8 +5,10 @@ description: Add SearchFn to a Swift project.
 
 ## Package.swift
 
+The Swift products are not published as a versioned Swift package, so pin a commit of the repository. Find one with `git ls-remote https://github.com/21nCo/superfunctions.git dev` (or a release tag's commit: for an annotated tag, the SHA on its `^{}` line).
+
 ```swift
-.package(url: "https://github.com/21nCo/superfunctions", from: "0.2.0"),
+.package(url: "https://github.com/21nCo/superfunctions.git", revision: "<commit SHA>"),
 .product(name: "SearchFnConvenience", package: "superfunctions"),
 ```
 
@@ -20,7 +22,7 @@ description: Add SearchFn to a Swift project.
 
 ## In Xcode
 
-File → Add Package Dependencies → enter `https://github.com/21nCo/superfunctions`. Pick the products you need.
+File → Add Package Dependencies → enter `https://github.com/21nCo/superfunctions.git`, set the dependency rule to **Commit** with that SHA, and pick the products you need.
 
 ## Min platform
 

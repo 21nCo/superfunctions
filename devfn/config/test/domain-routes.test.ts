@@ -21,6 +21,23 @@ it("keeps arbitrary domains out of manifest hostnames and restricts domain refer
   expect(() => validateDevFnConfig(config({ domain: oversized }))).toThrow(/concrete registered domain/);
 });
 
+it("accepts an exact registered hostname only for a domain route without a host label", () => {
+  const exact = validateDevFnConfig(config({ domain: "local.example.test", exact: true }));
+  expect(exact.hostnames?.app).toMatchObject({ domain: "local.example.test", exact: true });
+  expect(() => validateDevFnConfig(exact)).not.toThrow();
+  expect(() => validateDevFnConfig(config({ exact: true }))).toThrow(/requires a registered domain/);
+  expect(() => validateDevFnConfig(config({ hostname: "app.localhost", exact: true }))).toThrow(/requires a registered domain/);
+  expect(() => validateDevFnConfig(config({ domain: "local.example.test", host: "app", exact: true }))).toThrow(/excludes host/);
+  expect(() => validateDevFnConfig(config({ domain: "*.example.test", exact: true }))).toThrow(/concrete registered domain/);
+  expect(() => validateDevFnConfig(config({ domain: "Local.Example.test", exact: true }))).toThrow(/concrete registered domain/);
+  expect(() => validateDevFnConfig(config({ domain: "local.example.test", exact: "yes" }))).toThrow(/exact/);
+  // Other worktrees fall back to the route key as the alias label, so it must be DNS-safe.
+  const keyed = (key: string) => ({ ...config({}), hostnames: { [key]: { target: "app", domain: "local.example.test", exact: true } } });
+  expect(() => validateDevFnConfig(keyed("my_app"))).toThrow(/host label/);
+  expect(() => validateDevFnConfig(keyed("a".repeat(41)))).toThrow(/host label/);
+  expect(() => validateDevFnConfig(keyed("my-app"))).not.toThrow();
+});
+
 it("rejects ambiguous URL paths and deceptive localhost policy suffixes", () => {
   expect(() => validateDevFnConfig(config({ path: "/api%2fadmin" }))).toThrow(/unambiguous/);
   expect(() => validateDevFnConfig(config({ path: "/api", match: "exact", stripPrefix: true }))).toThrow(/prefix/);
@@ -44,4 +61,18 @@ it("validates inferred registered-domain labels while loading the manifest", () 
   expect(() => validateDevFnConfig(withKey("a".repeat(41)))).toThrow(/host label/);
   expect(() => validateDevFnConfig(withKey("api_v2"))).toThrow(expect.objectContaining({ path: "hostnames.api_v2" }));
   expect(() => validateDevFnConfig(withKey("api_v2", "api"))).not.toThrow();
+});
+
+it("validates route health checks: a path below the route, a non-redirect status and a finite wait within the startup deadline", () => {
+  const health = (value: unknown, route: Record<string, unknown> = {}) => validateDevFnConfig(config({ health: value, ...route }));
+  expect(health({}).hostnames?.app.health).toEqual({});
+  expect(health({ path: "/ready", expectedStatus: 204, timeoutMs: 120_000 }, { path: "/api" }).hostnames?.app.health).toEqual({ path: "/ready", expectedStatus: 204, timeoutMs: 120_000 });
+  expect(validateDevFnConfig(config({})).hostnames?.app.health).toBeUndefined();
+  for (const path of ["ready", "/a/../b", "/a/./b", "//host", "/a%2fb", "http://other.test/"]) expect(() => health({ path })).toThrow(/path below the route/);
+  expect(() => health({ path: "/ready" }, { path: "/api", match: "exact" })).toThrow(/exact route/);
+  expect(health({ path: "/" }, { path: "/api", match: "exact" }).hostnames?.app.health).toEqual({ path: "/" });
+  for (const expectedStatus of [99, 103, 600, 302, 1.5, "200"]) expect(() => health({ expectedStatus })).toThrow();
+  for (const timeoutMs of [0, -1, 120_001, Infinity, "5"]) expect(() => health({ timeoutMs })).toThrow();
+  expect(() => health({ url: "http://127.0.0.1:1/" })).toThrow(/not a route health field/);
+  expect(() => health("/ready")).toThrow();
 });

@@ -5,6 +5,7 @@ import type { Route, Router } from '@superfunctions/http';
 import type { ObservationEvent, ObservabilityInput, SuperfunctionObservability } from '@superfunctions/observability';
 import type { AuthFnErrorCode } from './core/errors.js';
 import type { AuthFnScopeRegistry } from './core/scopes.js';
+import type { AuthFnCredentialPlacementSource } from './core/credential-placement-lifecycle.js';
 export {
   AuthFnAdminAmbiguousUserError,
   AuthFnAdminConfigError,
@@ -205,6 +206,8 @@ export interface AuthFnTwoFactorChallengeRecord {
   updatedAt: Date;
 }
 
+export type AuthFnPasswordHashCost = 'current' | 'legacy';
+
 export interface AuthFnPasswordCredentialRecord {
   id: string;
   userId: string;
@@ -281,6 +284,8 @@ export type AuthFnEventType =
   | 'authfn.account_linking.conflict'
   | 'authfn.account.deleted'
   | 'authfn.password.signup.rollback_failed'
+  | 'authfn.password.hash_invalid'
+  | 'authfn.password.hash_upgrade_failed'
   | 'authfn.session.issued'
   | 'authfn.session.revoked'
   | 'authfn.otp.sent'
@@ -458,6 +463,14 @@ export interface AuthFnRegionLookup {
 export interface AuthFnRegionLookupResult extends AuthFnRegionLookup {
   identifier: string;
   continueLocally: boolean;
+  /**
+   * True when the identifier belongs to an account owned by another region
+   * than the one answering. On a server with a configured region, an account
+   * it serves gets the same answer as an unknown identifier, so this is not
+   * set for one (the Python SDK also sets it for an account of its own region
+   * stored under another authority, which it cannot sign in).
+   */
+  ownedElsewhere?: boolean;
   redirectTo?: string;
 }
 
@@ -546,6 +559,16 @@ export interface AuthFnPlugin<
   hooks?: Partial<AuthFnHooks>;
   hookFailurePolicy?: Partial<Record<keyof AuthFnHooks, AuthFnHookFailurePolicy>>;
   validateConfig?: (config: AuthFnRuntimeConfig) => void;
+  /** The bearer credentials this plugin stores, read by `backfillAuthFnCredentialPlacements`. */
+  credentialPlacementSource?: (config: AuthFnRuntimeConfig) => AuthFnCredentialPlacementSource;
+  /**
+   * Deletes up to `input.limit` of this plugin's expired records that were
+   * created before `input.createdBefore`, for `pruneExpiredAuthRecords`.
+   */
+  pruneExpired?: (
+    ctx: AuthFnPluginRuntimeContext,
+    input: AuthFnPruneExpiredInput
+  ) => Promise<AuthFnPruneExpiredResult>;
 }
 
 export type AuthFnAnyPlugin = AuthFnPlugin<string, object, boolean>;
@@ -694,6 +717,49 @@ export interface AuthFnRuntimeConfig extends Omit<AuthFnConfig<AuthFnPluginList>
 
 export type AuthFnPluginRuntimeConfigMap = Record<string, unknown>;
 
+/** Input of `server.pruneExpiredAuthRecords`. */
+export interface AuthFnPruneExpiredAuthRecordsInput {
+  /**
+   * Retention cutoff: only records created strictly before this time are
+   * deleted, and only once they have also expired.
+   */
+  createdBefore: Date;
+  /** Time used for the expiry check; defaults to the current time and is never later than it. */
+  now?: Date;
+  /** Most records deleted per kind of record in one call, 1 to 1000; defaults to 100. */
+  limit?: number;
+}
+
+/** Normalized input handed to a plugin's `pruneExpired`. */
+export interface AuthFnPruneExpiredInput {
+  createdBefore: Date;
+  now: Date;
+  limit: number;
+}
+
+export interface AuthFnPruneExpiredResult {
+  /**
+   * Records the adapter confirmed deleted by this call. Zero can also mean the
+   * adapter did not report a count.
+   */
+  deleted: number;
+  /** True when more eligible records were found than `limit`; call again. */
+  hasMore: boolean;
+}
+
+export interface AuthFnPruneExpiredAuthRecordsResult {
+  /**
+   * Records the adapter confirmed deleted across all kinds. Zero can also mean
+   * the adapter did not report a count.
+   */
+  deleted: number;
+  /** True when any kind may have more eligible records. */
+  hasMore: boolean;
+  sessions: AuthFnPruneExpiredResult;
+  /** One entry per enabled plugin that stores expiring records, keyed by plugin name. */
+  plugins: Partial<Record<string, AuthFnPruneExpiredResult>>;
+}
+
 export interface AuthFnServer {
   router: Router;
   provider: AuthProvider<AuthFnSession>;
@@ -710,6 +776,14 @@ export interface AuthFnServer {
     sessionCookieName: string;
     csrfCookieName: string;
   }>;
+  /**
+   * Deletes one bounded batch of expired browser sessions and expired records
+   * of enabled plugins (Email OTP challenges), for an app-run cleanup job.
+   * See `AuthFnPruneExpiredAuthRecordsInput` for the retention contract.
+   */
+  pruneExpiredAuthRecords(
+    input: AuthFnPruneExpiredAuthRecordsInput
+  ): Promise<AuthFnPruneExpiredAuthRecordsResult>;
   getSchema(): AuthFnSchemaDefinition;
   openApi?(): Record<string, unknown>;
 }

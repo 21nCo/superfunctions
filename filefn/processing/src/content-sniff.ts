@@ -120,6 +120,32 @@ export function assertRasterImage(bytes: Uint8Array): void {
   if (!isRasterImage(bytes)) throw new Error(CONTENT_TYPE_MISMATCH_ERROR);
 }
 
+const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
+
+/** Byte offset after a UTF-8 XML prolog. The renderer receives only the element, without any DTD. */
+export function svgPrologEnd(bytes: Buffer): number {
+  // Latin-1 preserves byte offsets, including those of the optional UTF-8 BOM.
+  const xml = bytes.toString('latin1');
+  const prolog = /^(?:\xef\xbb\xbf)?(?:[ \t\r\n]+|<\?[A-Za-z_][\w.-]*(?:[ \t\r\n][\s\S]*?)?\?>|<!--[\s\S]*?-->|<!DOCTYPE[ \t\r\n](?:[^"'[>]|"[^"]*"|'[^']*')*(?:\[(?:[^\]"']|"[^"]*"|'[^']*')*\][ \t\r\n]*)?>)*/;
+  return prolog.exec(xml)![0].length;
+}
+
+/** Checks for an SVG root and its namespace binding, without parsing the child markup. */
+export function isSvgDocumentBytes(bytes: Buffer, offset = svgPrologEnd(bytes)): boolean {
+  const xml = bytes.toString('latin1', offset);
+  const root = /^<(?:(?<prefix>[A-Za-z_][\w.-]*):)?svg(?=[ \t\r\n/>])/.exec(xml);
+  if (!root) return false;
+
+  const namespaceAttribute = root.groups?.prefix ? `xmlns:${root.groups.prefix}` : 'xmlns';
+  const attributes = /[ \t\r\n]+([^ \t\r\n=/"'<>]+)[ \t\r\n]*=[ \t\r\n]*(?:"([^"<]*)"|'([^'<]*)')/y;
+  attributes.lastIndex = root[0].length;
+  let attribute: RegExpExecArray | null;
+  while ((attribute = attributes.exec(xml)) !== null) {
+    if (attribute[1] === namespaceAttribute) return (attribute[2] ?? attribute[3]) === SVG_NAMESPACE;
+  }
+  return false;
+}
+
 export const CONTENT_TYPE_MISMATCH_ERROR = 'File content does not match its declared type';
 
 /** Throws CONTENT_TYPE_MISMATCH_ERROR when the bytes don't match the declared type's family. */

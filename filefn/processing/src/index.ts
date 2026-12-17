@@ -42,6 +42,8 @@ export {
   THUMBNAIL_SUPPORTED_MIME_TYPES,
 } from './processors/thumbnail.js';
 
+export { createSvgRasterProcessor } from './processors/svg-raster.js';
+
 export {
   createPdfPreviewProcessor,
   PDF_PREVIEW_SUPPORTED_MIME_TYPES,
@@ -127,5 +129,7 @@ export function supportsProcessor(processor: { supportedMimeTypes: string[] }, m
   if (processor.supportedMimeTypes.includes('*/*')) {
     return true;
   }
-  return processor.supportedMimeTypes.includes(mimeType);
+  if (processor.supportedMimeTypes.includes(mimeType)) return true;
+  // SVG alone also matches by essence (case and parameters aside); every other type is exact.
+  return processor.supportedMimeTypes.includes('image/svg+xml') && mimeType.split(';')[0].trim().toLowerCase() === 'image/svg+xml';
 }

@@ -66,6 +66,35 @@ parsing; and `revocationResponse: "json-ok"` requires an explicit JSON `ok: true
 even when the provider returns HTTP 200. Omitting these fields preserves the
 default root-token and HTTP-status behavior.
 
+## Browser-safe redaction
+
+`redactOAuthValue` masks recognized credential fields and patterns (such as
+`token`, `state`, `…Token`, `…Secret` and credential URL parameters) in values
+before they reach logs, reports or analytics. It does not mask a bare `code`
+field, so omit an OAuth callback's `code` before logging the object. Browser
+code imports it from the
+`@superfunctions/oauth-core/redaction` subpath, whose import graph contains no
+Node built-in (the root entry also loads the `node:crypto` PKCE and state
+helpers):
+
+```ts
+import {
+  redactOAuthValue,
+  type OAuthRedactionOptions,
+  type OAuthRedactedValue,
+} from "@superfunctions/oauth-core/redaction";
+
+redactOAuthValue("https://app.test/cb?token=test-link-token");
+// "https://app.test/cb?token=%5BREDACTED%5D"
+redactOAuthValue({ accessToken: "test-access-token", statusCode: 500 });
+// { accessToken: "[REDACTED]", statusCode: 500 }
+```
+
+The subpath exports only `redactOAuthValue`, `OAuthRedactionOptions` and
+`OAuthRedactedValue`, with `import`, `require` and type conditions. It is the
+same redaction the root entry exports for Node consumers. Strings longer than
+`maxStringLength` (default 2,048) are truncated after redaction.
+
 Package-local `npm test` resolves installed dependency exports, not sibling
 sources. Install the declared registry prerequisites before running release gates.
 

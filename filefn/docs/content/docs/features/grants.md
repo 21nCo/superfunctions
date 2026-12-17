@@ -9,7 +9,9 @@ See [Core Concepts › Grants](../core-concepts/grants) for the conceptual overv
 
 ## Enabling
 
-Grants are wired through the `Authorizer`. The default authorizer (`createDefaultAuthorizer`) reads from `filePermissions` automatically when grants exist on a file. To explicitly opt in, configure:
+Grants are available by default. With `authorizer` omitted, the TypeScript server uses the built-in rules for ownership, tenant-shared files, public files and read grants that name the caller's user or tenant, with bounded file listing. Role grants are not matched by the built-in rules; use `createDefaultAuthorizer` (below) for them. Passing any `authorizer`, including `createDefaultAuthorizer`, selects the custom list path. See [Listing](/docs/core-concepts/visibility#listing).
+
+To use the grants-aware default authorizer explicitly (for example, for role grants or to compose it with your own rules), pass it in:
 
 ```ts
 import { createDefaultAuthorizer } from "@filefn/server";
