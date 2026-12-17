@@ -124,13 +124,27 @@ describe("caller-owned markers on added keys", () => {
     expect(redactOAuthValue(`oauthCode=x${CODE}`, { redactionMarker: "" })).toBe("oauthCode=");
     expect(redactOAuthValue(`auth_code: x${CODE} ok=1`, { redactionMarker: "" })).toBe("auth_code:  ok=1");
     expect(redactOAuthValue(`see https://app.test/cb?oauthCode=${CODE}&view=ok`, { redactionMarker: "" })).toBe(
-      "see https://app.test/cb?oauthCode=",
+      "see https://app.test/cb?oauthCode=&view=ok",
     );
   });
 
   it("masks an added key after a base credential the marker emptied", () => {
     expect(redactOAuthValue(`token=${LINK} oauthCode=${CODE}`, { redactionMarker: "" })).toBe("token= oauthCode=");
     expect(redactOAuthValue(`token=${LINK}\noauthCode=${CODE}`, { redactionMarker: "" })).toBe("token=\noauthCode=");
+  });
+
+  it("masks an added key after a quoted value that holds a key look-alike", () => {
+    for (const [input, expected] of [
+      [`msg="missing code=" oauthCode="${CODE}" ok=1`, 'msg="missing code=" oauthCode="[REDACTED]" ok=1'],
+      [`error: "empty code:" oauthCode: "${CODE}"`, 'error: "empty code:" oauthCode: "[REDACTED]"'],
+      [`note: missing "code=" oauthCode="${CODE}"`, 'note: missing "code=" oauthCode="[REDACTED]"'],
+    ]) {
+      expect(redactOAuthValue(input)).toBe(expected);
+    }
+  });
+
+  it("masks a text value that only looks like the URL pass's encoded marker", () => {
+    expect(redactOAuthValue(`authCode=%5BREDACTED%5D&${CODE}`)).toBe("authCode=[REDACTED]");
   });
 
   it("masks a value that only starts with the marker", () => {
@@ -157,6 +171,9 @@ describe("escaped authorization keys", () => {
   it("masks an escaped authorization key inside an added key's value to the line end", () => {
     expect(redactOAuthValue(`oauthCode=%61uthorization: Digest response="${LINK}"\nnext=ok`)).toBe(
       "oauthCode=[REDACTED] %61uthorization: [REDACTED]\nnext=ok",
+    );
+    expect(redactOAuthValue(`oauthCode="%61uthorization: Bearer ${LINK}\n${CODE}"\nnext=ok`)).toBe(
+      'oauthCode="[REDACTED]" %61uthorization: [REDACTED]\nnext=ok',
     );
     expect(redactOAuthValue(`oauthCode=${CODE} %61uthorization: Bearer ${LINK}\nnext=ok`)).toBe(
       "oauthCode=[REDACTED] %61uthorization: [REDACTED]\nnext=ok",
@@ -192,6 +209,16 @@ describe("escaped authorization keys", () => {
     ]) {
       expect(redactOAuthValue(value)).toBe(value);
     }
+  });
+
+  it.each([
+    ["query parameters", `GET https://a.test/p?${"a=b&".repeat(50_000)}`],
+    ["colon chains", "a:".repeat(100_000)],
+    ["base credentials with an empty marker", `${"token=a ".repeat(25_000)}oauthCode=${CODE}`],
+  ])("scans long %s in linear time", (_name, value) => {
+    const started = performance.now();
+    redactOAuthValue(value, { maxStringLength: value.length * 2, redactionMarker: value.startsWith("token") ? "" : "[REDACTED]" });
+    expect(performance.now() - started).toBeLessThan(1_000);
   });
 
   it("scans a long escaped-key input in linear time", () => {

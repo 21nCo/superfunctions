@@ -342,55 +342,73 @@ function redactBaseString(
  * masks the rest of its line.
  */
 function maskAddedCredentials(value: string, redactionMarker: string): string {
-  return maskAddedAssignments(
-    value.replace(EMBEDDED_URL, (candidate) => maskAddedUrlKeys(candidate, redactionMarker, true)),
-    redactionMarker,
-  ).replace(
+  const withUrls = value.replace(
+    EMBEDDED_URL,
+    (candidate) => maskAddedUrlKeys(candidate, redactionMarker, true),
+  );
+  return maskAddedAssignments(withUrls, redactionMarker, urlSpans(withUrls)).replace(
     ESCAPED_AUTHORIZATION_LINE,
     (_match, lead: string, prefix: string) => `${lead}${prefix}${redactionMarker}`,
   );
 }
 
+/** Start and end offsets of the embedded URLs in `value`, in order. */
+function urlSpans(value: string): Array<[number, number]> {
+  return Array.from(value.matchAll(EMBEDDED_URL), (match) => [match.index, match.index + match[0].length]);
+}
+
 /**
- * Masks key=value assignments of the added keys. Scanning resumes right
- * after any other key's `key=` prefix, so a value the base pass already
- * masked (or emptied, with an empty marker) cannot absorb a later assignment.
+ * Masks key=value assignments of the added keys. With an empty marker, the
+ * base pass leaves a base credential's value empty, so the scan resumes right
+ * after that key's prefix instead of letting it absorb the next assignment.
  */
-function maskAddedAssignments(value: string, redactionMarker: string): string {
+function maskAddedAssignments(
+  value: string,
+  redactionMarker: string,
+  urls: Array<[number, number]>,
+): string {
   const encodedMarker = encodeQueryValue(redactionMarker);
   const pattern = new RegExp(KEY_VALUE_ASSIGNMENT.source, "gi");
   let output = "";
   let copied = 0;
+  let url = 0;
   for (let match = pattern.exec(value); match; match = pattern.exec(value)) {
     const [text, prefix, key] = match;
     if (!isAddedKey(key)) {
-      pattern.lastIndex = match.index + prefix.length;
+      if (!redactionMarker && isSensitiveUrlKey(key)) pattern.lastIndex = match.index + prefix.length;
       continue;
     }
-    if (isMaskedValue(text.slice(prefix.length), redactionMarker, encodedMarker)) continue;
+    while (url < urls.length && urls[url][1] <= match.index) url += 1;
+    const inUrl = url < urls.length && urls[url][0] <= match.index;
+    if (isMaskedValue(text.slice(prefix.length), redactionMarker, encodedMarker, inUrl)) continue;
     const escapedKey = escapedAuthorizationKeyIn(text.slice(prefix.length));
     output += value.slice(copied, match.index) + maskAssignment(text, prefix, redactionMarker) +
-      (escapedKey === undefined ? "" : ` ${escapedKey}`);
+      (escapedKey === undefined ? "" : ` ${escapedKey}${redactionMarker}`);
     copied = match.index + text.length;
   }
   return output + value.slice(copied);
 }
 
-/** The text from the first escaped authorization key in `value`, if any. */
+/** The first escaped authorization key in `value` with its separator, if any. */
 function escapedAuthorizationKeyIn(value: string): string | undefined {
-  const match = ESCAPED_AUTHORIZATION_KEY.exec(value);
-  return match ? value.slice(match.index + match[1].length) : undefined;
+  return ESCAPED_AUTHORIZATION_KEY.exec(value)?.[2];
 }
 
 /**
- * Whether a key=value value is already just the marker, as the URL pass
- * leaves it (`%5BREDACTED%5D`, maybe followed by the next `&` parameters).
- * An encoded marker that reads the same as the raw one proves nothing.
+ * Whether a key=value value is already just the marker. Inside an embedded
+ * URL, the URL pass leaves `%5BREDACTED%5D` followed by the next `&`
+ * parameters. An encoded marker that reads the same as the raw one proves
+ * nothing.
  */
-function isMaskedValue(value: string, redactionMarker: string, encodedMarker: string): boolean {
+function isMaskedValue(
+  value: string,
+  redactionMarker: string,
+  encodedMarker: string,
+  inUrl: boolean,
+): boolean {
   if (!redactionMarker) return false;
   if (value === redactionMarker) return true;
-  return encodedMarker !== redactionMarker &&
+  return inUrl && encodedMarker !== redactionMarker &&
     (value === encodedMarker || value.startsWith(`${encodedMarker}&`));
 }
 
@@ -416,7 +434,7 @@ function maskAddedUrlKeys(url: string, redactionMarker: string, inText = false):
       ? escapedAuthorizationKeyIn(segment.slice(separator + 1))
       : undefined;
     const masked = `${separator === -1 ? segment : segment.slice(0, separator)}=${encodedMarker}` +
-      (escapedKey === undefined ? "" : `&${escapedKey}`);
+      (escapedKey === undefined ? "" : `&${escapedKey}${encodedMarker}`);
     if (masked !== segment) changed = true;
     return masked;
   });
