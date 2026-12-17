@@ -20,9 +20,11 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request cancels its older run. Every other run gets a
+# group of its own and always finishes.
 concurrency:
-  group: probefn-macos-helper-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: probefn-macos-helper-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   package:

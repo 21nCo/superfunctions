@@ -1,8 +1,14 @@
 name: Architecture report
 
 on:
+  # Report-only and not a required check. A pull request that changes only
+  # Markdown can't change imports or packed exports, so it skips the report;
+  # the push to dev after merge always runs it.
   pull_request:
     branches: [dev]
+    paths-ignore:
+      - "**/*.md"
+      - "**/*.mdx"
   push:
     branches: [dev]
   workflow_dispatch:
@@ -10,9 +16,11 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request cancels its older run. Every other run gets a
+# group of its own and always finishes.
 concurrency:
-  group: architecture-report-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: architecture-report-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   import-boundaries:
