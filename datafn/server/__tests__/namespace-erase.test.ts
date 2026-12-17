@@ -1480,6 +1480,38 @@ describe("DATA-98 eraseNamespace on SQLite with the foreign keys drizzle-codegen
       }
     });
 
+    it("erases a NO ACTION unique cycle whose RESTRICT second key points each row at itself", async () => {
+      const selfSchema = {
+        resources: [{ name: "step", version: 1, idPrefix: "step", fields: [
+          { name: "prevId", type: "string", required: true, unique: true },
+          { name: "ownerId", type: "string", required: true },
+        ] }],
+        relations: [
+          { from: "step", to: "step", type: "many-one", relation: "prev", fkField: "prevId" },
+          { from: "step", to: "step", type: "many-one", relation: "owner", fkField: "ownerId", onDelete: "restrict" },
+        ],
+        relationIntegrity: "database",
+      } as unknown as DatafnSchema;
+      const { sqlite, kysely, database } = sqliteDatabase(["step"]);
+      sqlite.exec(`CREATE TABLE step (id text, "__ns" text, "prevId" text NOT NULL, "ownerId" text NOT NULL, PRIMARY KEY ("__ns", id), ` +
+        `UNIQUE ("__ns", "prevId"), FOREIGN KEY ("__ns", "prevId") REFERENCES step ("__ns", id) ON DELETE NO ACTION, ` +
+        `FOREIGN KEY ("__ns", "ownerId") REFERENCES step ("__ns", id) ON DELETE RESTRICT)`);
+      for (const ns of [ALICE, BOB]) {
+        sqlite.exec(`INSERT INTO step VALUES ('step:a', '${ns}', 'step:b', 'step:a'), ('step:b', '${ns}', 'step:a', 'step:b')`);
+      }
+      const rows = (ns: string) => sqlite.prepare(`SELECT * FROM step WHERE "__ns" = ? ORDER BY id`).all(ns);
+      const bob = rows(BOB);
+      const server = await serverFor(selfSchema, database);
+      try {
+        await server.eraseNamespace(ALICE);
+        expect(rows(ALICE)).toEqual([]);
+        expect(rows(BOB)).toEqual(bob);
+      } finally {
+        await server.close();
+        await kysely.destroy();
+      }
+    });
+
     it("refuses a retry in as many statements whatever the number of other tables, and renames nothing", async () => {
       const retryStatements = async (otherTables: number) => {
         const { sqlite, kysely, database } = sqliteDatabase(["step"]);

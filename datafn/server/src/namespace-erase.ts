@@ -1795,13 +1795,21 @@ async function refuseUndeletableCycles(input: NamespaceEraseInput, plan: Resourc
   for (const model of plan.order) {
     const { selfReferences, pointable } = leavesFirstOf(input, plan, model);
     if (pointable.length === selfReferences.length) continue;
-    const parents = await selfReferenceGraph(input, model, selfReferences, fence, { rows: 0 });
+    const values = new Map<string, Record<string, unknown>>();
+    await forEachFencedChunk(input, model, fence, selfReferences, { rows: 0 }, async (rows) => {
+      for (const row of rows) values.set(row.id, row);
+    });
+    const parents = new Map([...values].map(([id, row]) => [id, selfReferences.map((field) => row[field])
+      .filter((parent): parent is string => typeof parent === "string" && parent !== id)]));
     await peelLeaves(parents, async () => {});
     if (parents.size === 0) continue;
+    // Only a column that points a cycle row at another one can hold the delete.
+    const holding = selfReferences.filter((field) =>
+      [...parents.keys()].some((id) => values.get(id)?.[field] !== id && parents.has(values.get(id)?.[field] as string)));
     let restrict = true;
     try {
       const report = await inspector.inspectSqliteModel({ model, fields: selfReferences });
-      const columns = new Set(selfReferences.map((field) => report.columns[field]?.toLowerCase()));
+      const columns = new Set(holding.map((field) => report.columns[field]?.toLowerCase()));
       restrict = report.foreignKeys.some((key) => key.onDelete === "RESTRICT" &&
         key.targetTable.toLowerCase() === report.table.toLowerCase() &&
         key.sourceColumns.some((column) => columns.has(column.toLowerCase())));
