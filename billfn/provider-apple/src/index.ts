@@ -30,9 +30,6 @@ import {
 } from './signed-data-verifier.js';
 import { staleRevocationReadReason } from './stale-read.js';
 
-/** Marks a read that settles a revocation notice while the row's own state stands (see `BillFnRevocationNotice`). */
-const ROW_STATE_STANDS_RAW_KEY = 'billfnRowStateStands';
-
 export {
   createAppStoreServerApiTokenSigner,
   type AppStoreServerApiKey,
@@ -239,8 +236,7 @@ export function createAppleProvider(providerConfig: AppleProviderConfig): BillFn
     });
     // A canceled row whose stored charge the read shows: when that charge's own transaction shows it wholly revoked,
     // StoreKit's subscription status lags and the read is retried. Otherwise (a partial refund cancels the row but keeps
-    // the charge, or both reads lag) the notice is settled without giving access back: the row's state stands, and
-    // `raw.billfnRowStateStands` tells BillFn to write nothing, so no later event is ordered behind this read.
+    // the charge, or both reads lag) the notice is settled without giving access back: the row keeps its canceled state.
     if (stale === 'no-access' && input.subscription.status === 'canceled' &&
       Boolean(providerChargeId) && state.providerChargeId === providerChargeId &&
       await readChargeKept(providerChargeId!, expectation)) {
@@ -250,8 +246,7 @@ export function createAppleProvider(providerConfig: AppleProviderConfig): BillFn
         checkoutStatus: 'succeeded',
         currentPeriodStart: input.subscription.currentPeriodStart ?? state.currentPeriodStart,
         currentPeriodEnd: input.subscription.currentPeriodEnd ?? state.currentPeriodEnd,
-        autoRenew: false,
-        raw: { ...state.raw, [ROW_STATE_STANDS_RAW_KEY]: true }
+        autoRenew: false
       };
     }
     if (stale) {

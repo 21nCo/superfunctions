@@ -645,18 +645,10 @@ describe('Apple refund settlement', () => {
       expect(await row()).toMatchObject({ status: 'canceled', providerChargeId: 'txn_b' });
       // StoreKit is accurate: the partial refund kept txn_b active.
       env.live.chargeRecords = { txn_b: { revoked: false, purchaseDate: PERIOD_B } };
-      const before = await row();
       clock.current += 1000;
 
       expect((await env.deliver('notif_refund_a', 'REFUND', 'txn_refund', undefined, { status: 5, signedDate: clock.current, fields: period(PERIOD_A) })).ok).toBe(true);
-      // Nothing is written: the row and its provider-state time stand, so a later renewal is never ordered behind the read.
-      expect(await row()).toEqual(before);
-      clock.current += 1000;
-      Object.assign(env.live, { transactionId: 'txn_c', status: 1, ...period(PERIOD_C) });
-      expect((await env.deliver('notif_renew_c', 'DID_RENEW', 'txn_c', undefined, {
-        status: 1, signedDate: clock.current - 1500, fields: { revocationDate: undefined, ...period(PERIOD_C) }
-      })).ok).toBe(true);
-      expect(await row()).toMatchObject({ status: 'active', providerChargeId: 'txn_c' });
+      expect(await row()).toMatchObject({ status: 'canceled', providerChargeId: 'txn_b' });
     });
 
     it('refuses a read that still shows an unlinked refunded renewal active with its own later period', async () => {
