@@ -16,7 +16,7 @@ import {
   recordFileDeletionObject,
   recordedStorageTarget,
 } from '../processing/service.js';
-import { findReferencedStorageRefs, isObjectAlreadyDeleted, parseStorageRef, storageRef } from '../storage-references.js';
+import { findReferencedStorageRefs, isObjectAlreadyDeleted, isUploadAbsent, parseStorageRef, storageRef } from '../storage-references.js';
 import { createImportObject } from './import.js';
 import { createListCursorSealer, isSealedListCursor, type ListCursorKey } from './list-cursor.js';
 import { isGrantExpired } from '../authz/grant-expiry.js';
@@ -70,6 +70,7 @@ interface UploadSessionRecord {
   uploadMode: string;
   storageKey: string;
   storageUploadId: string | null;
+  completionVersionId?: string | null;
 }
 
 interface UploadPartRecord {
@@ -1505,19 +1506,42 @@ export function createFileService(config: FileServiceConfig) {
         namespace,
       });
 
+      // The expiry sweep finishes the storage cleanup of a session whose
+      // multipart upload storage has not confirmed aborted (see the sweep), or
+      // that has its own key, where a failed completion may have finalized an
+      // object no version names. Such a session keeps its row, ended as aborted
+      // and detached from the file (so the delete below and a retried delete
+      // leave it), as the sweep's record.
       for (const session of pendingSessions) {
-        const sessionPolicy = policies?.get(session.policy) ?? {};
-        const sessionStorageTarget = resolveStorageTarget(sessionPolicy);
-        if (session.storageUploadId && storage.abortMultipartUpload) {
+        const knownPolicy = policies?.get(session.policy);
+        const sessionStorageTarget = resolveStorageTarget(knownPolicy ?? {});
+        let released = true;
+        // Without its policy the upload's target is unknown: no abort is
+        // tried, and the row keeps the upload ID for the sweep. (A service
+        // built without a policy registry uses the default target throughout.)
+        if (session.storageUploadId && storage.abortMultipartUpload && policies && !knownPolicy) {
+          released = false;
+        } else if (session.storageUploadId && storage.abortMultipartUpload) {
           try {
             await storage.abortMultipartUpload({
               key: session.storageKey,
               target: sessionStorageTarget,
               uploadId: session.storageUploadId,
             });
-          } catch {
-            // Best-effort abort for stale multipart uploads.
+          } catch (error) {
+            released = isUploadAbsent(error, session.storageUploadId);
           }
+        }
+        if (!released || (session.uploadMode !== 'proxy' && session.completionVersionId)) {
+          await db.updateMany({
+            model: 'uploadSessions',
+            where: [
+              { field: 'uploadSessionId', operator: 'eq', value: session.uploadSessionId },
+              { field: 'status', operator: 'eq', value: 'aborted' },
+            ],
+            data: { fileId: null, ...(released ? { storageUploadId: null } : {}) },
+            namespace,
+          });
         }
 
         const parts = await db.findMany<UploadPartRecord>({
