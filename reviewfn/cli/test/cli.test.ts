@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, stat, symlink, truncate, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readFile, rm, stat, symlink, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -66,24 +66,25 @@ it.each([
   const { root, head, store } = await fixture();
   const argv = ["node", "-e", "process.exit(125)"];
   const commands = failAt === -1 ? [argv] : [...outcomes.map(() => argv), argv];
-  const runWithMissingResource: typeof runProcess = (...parameters) => {
+  const runWithMissingDocker: typeof runProcess = async (...parameters) => {
     const [, args, cwd, timeout, budget, signal, capture] = parameters;
     if (args[0] !== "start" || attached++ !== failAt) return host.runProcess(...parameters);
-    if (missing === "docker") {
-      return runProcess(path.join(root, "missing-docker"), args, cwd, timeout, budget, signal, {
-        ...capture, stdinFile: path.join(root, "README.md"),
-      });
+    const descriptor = await open(path.join(root, "README.md"), "r");
+    try {
+      return await runProcess(path.join(root, "missing-docker"), args, cwd, timeout, budget, signal, { ...capture, stdin: descriptor.fd });
+    } finally {
+      await descriptor.close();
     }
-    // A real open failure must stop the attach before this command can run.
-    const unexpectedLaunch = "process.stderr.write('reviewfn:archive:ready\\n'); process.exitCode = 125;";
-    return runProcess(process.execPath, ["-e", unexpectedLaunch], cwd, timeout, budget, signal, {
-      ...capture, stdinFile: path.join(root, "missing.tar"),
-    });
   };
-  const adapter = new LocalIsolatedExecutionAdapter(store, missing ? { ...host, runProcess: runWithMissingResource } : host);
+  // A real open failure must stop the attach before this command can run.
+  let opened = 0;
+  const openWithMissingArchive = (file: string, flags: "r") => opened++ === failAt ? open(path.join(root, "missing.tar"), flags) : host.open(file, flags);
+  const adapter = new LocalIsolatedExecutionAdapter(store, missing === "docker" ? { ...host, runProcess: runWithMissingDocker }
+    : missing === "archive" ? { ...host, open: openWithMissingArchive } : host);
   const receipts = await adapter.run(root, head, commands, request.policy);
   expect(receipts.map(receipt => receipt.exitCode)).toEqual(outcomes.map(reproduced => reproduced ? 125 : null));
   expect(calls.filter(call => call.step === "rm")).toHaveLength(outcomes.length);
+  if (missing === "archive") expect(calls.filter(call => call.step === "start")).toHaveLength(failAt);
   for (const [index, receipt] of receipts.entries()) {
     if (!outcomes[index]) {
       expect(receipt).toMatchObject({ stdoutArtifact: undefined, stderrArtifact: undefined });
@@ -92,6 +93,60 @@ it.each([
     const evidence: Evidence = { id: "fixture-test", kind: "test", description: "Fixture command", receiptId: receipt.id };
     expect(await reproductionVerified([evidence.id], new Map([[evidence.id, evidence]]), receipts, head, store)).toBe(outcomes[index]);
   }
+});
+it.each(["create", "open", "start", "close"] as const)("keeps earlier legacy receipts when command 2 rejects at %s", async step => {
+  const { request, host, store, calls, descriptors } = isolatedFixture();
+  const rejection = new Error(`fixture ${step} rejection`);
+  const seen = { create: 0, open: 0, start: 0, close: 0 };
+  const adapter = new LocalIsolatedExecutionAdapter(store, {
+    ...host,
+    runProcess: (...parameters: Parameters<typeof runProcess>) => {
+      const action = parameters[1][0];
+      if ((action === "create" || action === "start") && action === step && seen[action]++ === 1) return Promise.reject(rejection);
+      return host.runProcess(...parameters);
+    },
+    open: async (file: string, flags: "r") => {
+      if (step === "open" && seen.open++ === 1) throw rejection;
+      const handle = await host.open(file, flags);
+      if (step !== "close" || seen.close++ !== 1) return handle;
+      return { fd: handle.fd, close: async () => { await handle.close(); throw rejection; } };
+    },
+  });
+  const argv = ["node", "-e", "process.exit(0)"];
+  const receipts = await adapter.run(request.root, request.commit, [argv, argv, argv], request.policy);
+  expect(receipts).toHaveLength(2);
+  const [first, second] = receipts;
+  expect(first.exitCode).toBe(0);
+  expect(first.stdoutArtifact).toBeDefined();
+  expect(first.stderrArtifact).toBeDefined();
+  expect(second).toMatchObject({ exitCode: null, canceled: false });
+  if (step === "close") {
+    // The resolved capture is kept, but a descriptor cleanup failure cannot support an exit code.
+    expect(second.stdoutArtifact).toBeDefined();
+    expect(second.limitations).toContain("Isolated test archive descriptor could not be closed.");
+    expect(second.limitations).not.toContain("Isolated test setup failed before archive delivery was confirmed.");
+  } else {
+    expect(second).toMatchObject({ stdoutArtifact: undefined, stderrArtifact: undefined });
+    expect(second.limitations).toContain("Isolated test setup failed before archive delivery was confirmed.");
+  }
+  // Each created container is removed, including the one whose step rejected.
+  expect(calls.filter(call => call.step === "rm")).toHaveLength(2);
+  expect(descriptors.every(descriptor => descriptor.closed)).toBe(true);
+});
+it("reports a gate archive descriptor close rejection as cleanup without proof", async () => {
+  const { request, host, store, retained } = isolatedFixture({ execution: { exitCode: 7 } });
+  const adapter = new LocalIsolatedExecutionAdapter(store, {
+    ...host,
+    open: async (file: string, flags: "r") => {
+      const handle = await host.open(file, flags);
+      return { fd: handle.fd, close: async () => { await handle.close(); throw new Error("fixture close rejection"); } };
+    },
+  });
+  const receipt = await adapter.runGate(request);
+  expect(receipt.terminal).toEqual({ status: "crashed", reason: "cleanup", exitCode: 7 });
+  expect(receipt.cleanup).toEqual({ archive: "failed" });
+  expect("stdout" in receipt).toBe(false);
+  expect(retained.size).toBe(0);
 });
 it("archives non-UTF-8 paths and tolerates undecodable setup diagnostics in both paths", async () => {
   const { root, head, store } = await fixture();
@@ -105,7 +160,7 @@ it("archives non-UTF-8 paths and tolerates undecodable setup diagnostics in both
 
   const { request, host, image } = isolatedFixture();
   const adapter = new LocalIsolatedExecutionAdapter(store, {
-    mkdtemp, mkdir, writeFile, stat, rm,
+    mkdtemp, mkdir, writeFile, stat, rm, open: host.open,
     runProcess: (tool, args, cwd, timeout, budget, signal) => {
       if (tool === "git") return runProcess(tool, args, cwd, timeout, budget, signal);
       if (args[0] === "image") {

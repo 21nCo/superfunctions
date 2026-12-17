@@ -4,13 +4,13 @@ import path from "node:path";
 import { test } from "node:test";
 
 import { verifyLiveGateReceipt } from "../../core/src/panel/gate-proof.ts";
-import { createWarning, gateOutput, isolatedFixture, overlappingCredentialOutput, stdoutEnd } from "./fixtures/rev37-isolated.mjs";
+import { archiveDescriptor, createWarning, gateOutput, isolatedFixture, overlappingCredentialOutput, stdoutEnd } from "./fixtures/rev37-isolated.mjs";
 
 register("./fixtures/rev37-isolated-source-loader.mjs", import.meta.url);
 const { LocalIsolatedExecutionAdapter, TEST_IMAGE } = await import("../src/execution.ts");
 
 test("binds the committed archive and literal argv despite Docker creation warnings", async () => {
-  const { host, store, retained, request, calls, fileWrites, cleaned, owned, archive, image } = isolatedFixture({ maxOutputBytes: 48, setup: { image: { stderr: "\uFFFD", invalidStderr: true } } });
+  const { host, store, retained, request, calls, descriptors, fileWrites, cleaned, owned, archive, image } = isolatedFixture({ maxOutputBytes: 48, setup: { image: { stderr: "\uFFFD", invalidStderr: true } } });
   const { policy } = request;
   const receipt = await new LocalIsolatedExecutionAdapter(store, host).runGate(request);
   assert.deepEqual(await verifyLiveGateReceipt({ ...request, attemptId: "fixture-retry" }, receipt, store), { status: "failed", reason: "binding-mismatch" });
@@ -33,8 +33,9 @@ test("binds the committed archive and literal argv despite Docker creation warni
   const name = create.args[create.args.indexOf("--name") + 1];
   assert.ok(create.budget > Buffer.byteLength(createWarning));
   assert.deepEqual(attach.args, ["start", "--attach", "--interactive", name]);
-  assert.deepEqual(calls.filter(call => call.stdinFile), [attach]);
-  assert.equal(attach.stdinFile, archive);
+  assert.deepEqual(calls.filter(call => call.stdin !== undefined), [attach]);
+  assert.equal(attach.stdin, archiveDescriptor);
+  assert.deepEqual(descriptors, [{ file: archive, flags: "r", closed: true }]);
   assert.equal(attach.timeout, policy.limits.testTimeoutMs);
   assert.ok(attach.budget >= policy.limits.maxOutputBytes + Buffer.byteLength("reviewfn:exec:1\nreviewfn:exit:255\n" + stdoutEnd));
   assert.ok(attach.budget <= policy.limits.maxOutputBytes + 128);
@@ -50,7 +51,7 @@ test("binds the committed archive and literal argv despite Docker creation warni
 for (const setupFailed of [false, true]) {
   test(`legacy archive cleanup preserves the ${setupFailed ? "setup error" : "test receipt"}`, async (t) => {
     const primaryError = new Error("fixture archive creation failed");
-    const { request, host, calls, archive, cleaned, owned, image } = isolatedFixture({
+    const { request, host, calls, descriptors, archive, cleaned, owned, image } = isolatedFixture({
       setup: { image: { stderr: "\uFFFD", invalidStderr: true }, ...(setupFailed && { "--git-dir": primaryError }) },
       archiveCleanupError: new Error("fixture archive cleanup failed"),
     });
@@ -59,15 +60,17 @@ for (const setupFailed of [false, true]) {
     const run = new LocalIsolatedExecutionAdapter(undefined, host).run(request.root, request.commit, [argv], request.policy);
     if (setupFailed) {
       await assert.rejects(run, error => error === primaryError);
-      assert.ok(!calls.some(call => call.stdinFile));
+      assert.ok(!calls.some(call => call.stdin !== undefined));
+      assert.deepEqual(descriptors, []);
     } else {
       const [receipt] = await run;
       assert.equal(receipt.exitCode, 0);
       assert.deepEqual(receipt.command, argv);
       const create = calls.find(call => call.step === "create");
       const attach = calls.find(call => call.step === "start");
-      assert.deepEqual(calls.filter(call => call.stdinFile), [attach]);
-      assert.equal(attach.stdinFile, archive);
+      assert.deepEqual(calls.filter(call => call.stdin !== undefined), [attach]);
+      assert.equal(attach.stdin, archiveDescriptor);
+      assert.deepEqual(descriptors, [{ file: archive, flags: "r", closed: true }]);
       assert.ok(create.args.includes("--interactive") && create.args.includes("--rm") && !create.args.includes("--mount"));
       const [, , , , , archiveSize, ...command] = create.args.slice(create.args.indexOf(image) + 1);
       assert.equal(archiveSize, "1024");

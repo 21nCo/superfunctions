@@ -1,6 +1,6 @@
 import { isUtf8 } from "node:buffer";
 import { spawn, type ChildProcessByStdio } from "node:child_process";
-import { mkdtemp, rm, mkdir, writeFile, stat, open } from "node:fs/promises";
+import { mkdtemp, rm, mkdir, writeFile, stat, open, type FileHandle } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -104,7 +104,7 @@ interface ProcessResult {
   daemonEvidence?: GateDaemonEvidence;
 }
 
-const executionHost = { runProcess, mkdtemp, mkdir, writeFile, stat, rm };
+const executionHost: { runProcess: typeof runProcess; mkdtemp: typeof mkdtemp; mkdir: typeof mkdir; writeFile: typeof writeFile; stat: typeof stat; rm: typeof rm; open: (file: string, flags: "r") => Promise<Pick<FileHandle, "fd" | "close">> } = { runProcess, mkdtemp, mkdir, writeFile, stat, rm, open };
 
 interface GateExecutionRequest {
   root: string;
@@ -265,29 +265,38 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
       "--workdir=/workspace", image, "sh", "-c", script, "reviewfn-test", ARCHIVE_EXTRACTOR, String(archive.size),
       ...(kind === "gate" ? [GATE_SUPERVISOR] : []), ...command,
     ];
+    let runtimeMs = 0;
+    let input: Pick<FileHandle, "fd" | "close"> | undefined;
     try {
       // Keep Docker creation warnings ahead of attach, where they cannot obscure the first protocol record.
       const createOptions = kind === "gate" ? ["--log-driver=local", "--log-opt=mode=blocking"] : ["--rm"];
       const createTimeout = kind === "gate" ? 30_000 : timeout;
       const created = await this.host.runProcess("docker", ["create", ...createOptions, ...options], root, createTimeout, 64_000, signal);
+      runtimeMs = created.runtimeMs;
       if (kind === "test" && (created.exitCode !== 0 || interruption(created, signal))) return { ...created, stdout: "", stderr: "" };
       requireSetup(created, `Unable to create isolated ${kind} container.`, signal);
       const prefixBytes = kind === "gate" ? STARTED.length : TEST_READY.length;
       const captureBudget = budget + prefixBytes + (kind === "gate" ? MAX_TERMINAL_RECORD_BYTES + STDOUT_END.length : 0);
       const attachTimeout = kind === "gate" ? timeout : Math.max(1, timeout - created.runtimeMs);
-      // Preserve earlier legacy receipts when this attach fails before returning a capture.
-      const result = await this.host.runProcess("docker", ["start", "--attach", "--interactive", name], root, attachTimeout, captureBudget, signal, { stderrPrefixBytes: prefixBytes, stdinFile: archive.file }).catch((error: unknown) => {
-        if (kind === "gate") throw error;
-        return undefined;
-      });
-      if (!result) return { ...created, exitCode: null, stdout: "", stderr: "", outputBytes: 0, stdoutBytes: 0 };
+      // Docker reads the bounded archive directly from this descriptor, without a host-side pipe or buffer.
+      input = signal?.aborted ? undefined : await this.host.open(archive.file, "r");
+      const result = await this.host.runProcess("docker", ["start", "--attach", "--interactive", name], root, attachTimeout, captureBudget, signal, { stderrPrefixBytes: prefixBytes, stdin: input?.fd });
+      // A failed descriptor close is a cleanup failure. It must not replace the capture that already resolved.
+      const closing = input;
+      input = undefined;
+      if (closing) await closing.close().catch(() => { cleanup.archive = "failed"; });
       if (kind === "test") return { ...result, runtimeMs: created.runtimeMs + result.runtimeMs };
       const exitCode = result.exitCode;
       if (!interruption(result, signal, true) && exitCode !== null && Number.isInteger(exitCode) && exitCode >= 0 && exitCode <= 255) {
         result.daemonEvidence = await this.confirmGateEvidence(root, name, result, captureBudget, signal);
       }
       return result;
+    } catch (error) {
+      if (kind === "gate") throw error;
+      // A rejected legacy step yields a setup result for this command only, so earlier receipts survive.
+      return { exitCode: null, signal: null, stdout: "", stderr: "", outputBytes: 0, stdoutBytes: 0, timedOut: false, canceled: signal?.aborted === true, outputLimited: false, runtimeMs };
     } finally {
+      if (input) await input.close().catch(() => { cleanup.archive = "failed"; });
       // Container teardown kills all descendants even after their parent exits or detaches.
       const removed = await this.removeContainer(root, name, kind);
       if (!removed) cleanup.container = "unconfirmed";
@@ -397,7 +406,7 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
         const interrupted = interruption(result, signal);
         const canceled = interrupted?.status === "canceled";
         const setupFailed = !archiveReady && (!interrupted || interrupted.status === "crashed");
-        const exitCode = archiveReady && !interrupted && !cleanup.container ? result.exitCode : null;
+        const exitCode = archiveReady && !interrupted && !cleanup.container && !cleanup.archive ? result.exitCode : null;
         const stdout = archiveReady ? redactText(result.stdout, []) : "";
         const stderr = archiveReady ? redactText(result.stderr.slice(TEST_READY.length), []) : "";
         const stdoutArtifact = archiveReady ? await this.artifacts?.put("test-stdout", stdout, policy.retention.testLogDays) : undefined;
@@ -407,18 +416,16 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
         if (result.outputLimited) limitations.push("Command exceeded output budget.");
         if (result.timedOut) limitations.push("Test batch deadline exhausted.");
         if (cleanup.container) limitations.push("Isolated test container cleanup could not be confirmed.");
+        if (cleanup.archive) limitations.push("Isolated test archive descriptor could not be closed.");
         receipts.push({ stdoutArtifact: stdoutArtifact?.id, stderrArtifact: stderrArtifact?.id, id: `test-${index}-${sha256(JSON.stringify(command)).slice(0, 12)}`, command, cwd: ".", commit: headCommit, startedAt: startedAt.toISOString(), finishedAt: new Date().toISOString(), runtimeMs: result.runtimeMs, exitCode, signal: result.signal, timedOut: result.timedOut, canceled, stdoutDigest: sha256(stdout), stderrDigest: sha256(stderr), limitations });
-        if (setupFailed || result.timedOut || canceled || result.outputLimited || cleanup.container) break;
+        if (setupFailed || result.timedOut || canceled || result.outputLimited || cleanup.container || cleanup.archive) break;
       }
       return receipts;
     });
   }
 }
 
-export async function runProcess(command: string, args: string[], cwd: string, timeoutMs: number, maxOutputBytes: number, signal?: AbortSignal, { stderrPrefixBytes = 0, stdinFile }: { stderrPrefixBytes?: number; stdinFile?: string } = {}): Promise<ProcessResult> {
-  const input = stdinFile && !signal?.aborted
-    ? await open(stdinFile, "r").catch(() => { throw new Error("Unable to open the isolated execution archive."); })
-    : undefined;
+export async function runProcess(command: string, args: string[], cwd: string, timeoutMs: number, maxOutputBytes: number, signal?: AbortSignal, { stderrPrefixBytes = 0, stdin }: { stderrPrefixBytes?: number; stdin?: number } = {}): Promise<ProcessResult> {
   return new Promise<ProcessResult>((resolve, reject) => {
     if (signal?.aborted) {
       resolve({ exitCode: null, signal: null, stdout: "", stderr: "", outputBytes: 0, stdoutBytes: 0, timedOut: false, canceled: true, runtimeMs: 0, outputLimited: false });
@@ -426,9 +433,8 @@ export async function runProcess(command: string, args: string[], cwd: string, t
     }
     const started = Date.now();
     const env = command === "git" ? { ...isolatedGitEnvironment(), GIT_NO_REPLACE_OBJECTS: "1" } : Object.fromEntries(["PATH", "HOME", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "TMPDIR"].flatMap(key => process.env[key] ? [[key, process.env[key]]] : []));
-    // Docker reads the bounded archive directly from this descriptor, without a host-side pipe or buffer.
     // Node's spawn types do not infer the fixed stdout and stderr pipes when stdin is a descriptor.
-    const child = spawn(command, args, { cwd, env, detached: process.platform !== "win32", stdio: [input?.fd ?? "ignore", "pipe", "pipe"] }) as ChildProcessByStdio<null, Readable, Readable>;
+    const child = spawn(command, args, { cwd, env, detached: process.platform !== "win32", stdio: [stdin ?? "ignore", "pipe", "pipe"] }) as ChildProcessByStdio<null, Readable, Readable>;
     const output = { stdout: [] as Buffer[], stderr: [] as Buffer[] };
     let bytes = 0;
     let stdoutBytes = 0;
@@ -466,5 +472,5 @@ export async function runProcess(command: string, args: string[], cwd: string, t
       const stderr = Buffer.concat(output.stderr);
       resolve({ exitCode: outputLimited ? null : exitCode, signal: exitSignal, stdout: stdout.toString(), stderr: stderr.toString(), outputBytes: bytes, stdoutBytes, incompleteCapture: streamFailed || !child.stdout.readableEnded || !child.stderr.readableEnded, invalidStdout: !isUtf8(stdout), invalidStderr: !isUtf8(stderr), timedOut, canceled, outputLimited, runtimeMs: Date.now() - started });
     });
-  }).finally(() => input?.close());
+  });
 }

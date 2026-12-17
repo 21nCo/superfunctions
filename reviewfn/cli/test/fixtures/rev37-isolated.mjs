@@ -11,6 +11,8 @@ export const gateOutput = { stdout: "gate diagnostics\n", stderr: "gate detail\n
 export const createWarning = "WARNING: Your kernel does not support swap limit capabilities.\n";
 export const overlappingCredentialOutput = ["token", "fixture-first-token", "fixture-second"].join(" ");
 
+export const archiveDescriptor = 42;
+
 export function isolatedFixture({ execution, setup, beforeExecution, containerState, abortDuring, archiveCleanupError, beforeArchiveCleanup, stdoutEnded = true, maxOutputBytes = DEFAULT_POLICY.limits.maxOutputBytes } = {}) {
   const policy = { ...DEFAULT_POLICY, limits: { ...DEFAULT_POLICY.limits, maxOutputBytes } };
   const root = path.resolve("fixture-worktree");
@@ -23,6 +25,7 @@ export function isolatedFixture({ execution, setup, beforeExecution, containerSt
   const calls = [];
   const fileWrites = [];
   const cleaned = [];
+  const descriptors = [];
   let legacyContainer = false;
   const attached = {
     stderr: launch + gateOutput.stderr + `reviewfn:exit:${execution?.exitCode ?? 0}\n`,
@@ -39,9 +42,14 @@ export function isolatedFixture({ execution, setup, beforeExecution, containerSt
       beforeArchiveCleanup?.();
       if (archiveCleanupError) throw archiveCleanupError;
     },
-    runProcess: async (tool, args, cwd, timeout, budget, signal, { stdinFile } = {}) => {
+    open: async (file, flags) => {
+      const descriptor = { file, flags, closed: false };
+      descriptors.push(descriptor);
+      return { fd: archiveDescriptor, close: async () => { descriptor.closed = true; } };
+    },
+    runProcess: async (tool, args, cwd, timeout, budget, signal, { stdin } = {}) => {
       const step = tool === "git" && args[0] === "-c" ? args[2] : args[0];
-      calls.push({ tool, args, step, cwd, timeout, budget, signal, stdinFile });
+      calls.push({ tool, args, step, cwd, timeout, budget, signal, stdin });
       if (step === abortDuring) controller?.abort();
       let result = { exitCode: 0, signal: null, stdout: "", stderr: "", timedOut: false, canceled: false, outputLimited: false, runtimeMs: 1 };
       if (tool === "git" && args[0] === "rev-parse") result.stdout = `${args.at(-1).replace(/\^\{commit\}$/, "")}\n`;
@@ -74,5 +82,5 @@ export function isolatedFixture({ execution, setup, beforeExecution, containerSt
     },
   };
   const { store, retained } = memoryArtifactStore();
-  return { request, host, store, retained, calls, fileWrites, cleaned, owned, archive, image };
+  return { request, host, store, retained, calls, descriptors, fileWrites, cleaned, owned, archive, image };
 }
