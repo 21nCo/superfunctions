@@ -6,6 +6,9 @@ on:
       - dev
       - next
       - main
+      # Patch release branch cut from the authfn 0.12.0 release commit: the release CI gate needs a push run on the
+      # exact commit it tags.
+      - release/authfn-0.12.1
   pull_request:
     branches:
       - dev
