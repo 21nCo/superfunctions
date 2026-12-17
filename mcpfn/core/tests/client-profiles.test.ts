@@ -667,7 +667,8 @@ describe("McpFn client profiles", () => {
       Array(2).fill({ query: "safe", tenantId: "trusted-tenant" }),
     );
     expect(enrichArguments).toHaveBeenCalledOnce();
-    expect(readOwnership).not.toHaveBeenCalled();
+    // Ownership is compiled at creation; later reads only confirm it is unchanged.
+    expect(readOwnership.mock.results.every(({ value }) => value === declaration)).toBe(true);
   });
 
   it.each(["declared", "allowed as an extra property", "unprojected"] as const)(
@@ -975,6 +976,68 @@ describe("McpFn client profiles", () => {
       tool: { name: "lookup", description: "Lookup", inputSchema: { type: "object" } },
       arguments: { query: "safe" },
     })).rejects.toMatchObject({ code: "MCPFN_PROFILE_ARGUMENT_MUTATION" });
+  });
+
+  it.each([
+    ["a replaced profile list", (options: { profiles: McpFnClientProfile<RequestContext>[] }) => {
+      options.profiles = [{ ...options.profiles[0]!, serverOwnedArguments: { lookup: ["tenantId", "query"] } }];
+    }],
+    ["an added profile", (options: { profiles: McpFnClientProfile<RequestContext>[] }) => {
+      options.profiles.push({ id: "consumer/other", version: "1", matches: () => false });
+    }],
+    ["changed serverOwnedArguments", (options: { profiles: McpFnClientProfile<RequestContext>[] }) => {
+      (options.profiles[0] as { serverOwnedArguments?: Record<string, string[]> }).serverOwnedArguments = {};
+    }],
+    ["a mutated ownership list", (options: { profiles: McpFnClientProfile<RequestContext>[] }) => {
+      (options.profiles[0]!.serverOwnedArguments!.lookup as string[]).push("query");
+    }],
+    ["a changed unmatched-client setting", (options: { unmatchedServerOwnedArguments?: "reject" | "allow" }) => {
+      options.unmatchedServerOwnedArguments = "allow";
+    }],
+  ])("refuses requests after %s once the server exists", async (_label, change) => {
+    const { handler, registry } = lookupRegistry();
+    const context = { subject: "other-client", tenantId: "trusted-tenant" };
+    const options = profileServerOptions(context, [{ ...tenantProfile(), serverOwnedArguments: { lookup: ["tenantId"] } }], registry);
+    const server = createMcpFnServer(options);
+    const client = new Client({ name: "reported-client", version: "1" });
+    closeables.push(client, server);
+    await connectInMemory(server, client);
+    expect((await client.listTools()).tools).toEqual([]);
+
+    change(options.clientProfiles as never);
+    await expect(client.listTools()).rejects.toThrow(/Client profiles changed/);
+    await expect(client.callTool({ name: "lookup", arguments: { query: "safe", tenantId: "model-value" } }))
+      .resolves.toMatchObject({ isError: true });
+    context.subject = "authenticated-client";
+    await expect(client.callTool({ name: "lookup", arguments: { query: "safe" } }))
+      .resolves.toMatchObject({ isError: true });
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it("enriches a projected catalog tool against its canonical tool", async () => {
+    const { buildMcpFnEffectiveCatalog, resolveMcpFnClientProfile } = await import("../src/client-profiles.js");
+    const profile = tenantProfile() as unknown as McpFnClientProfile<undefined>;
+    const clientProfiles = { profiles: [profile], resolveVerifiedIdentity: () => ({ subject: "authenticated-client" }) };
+    const enrich = vi.fn(({ arguments: args }: { arguments: Record<string, unknown> }) => ({ ...args, tenantId: "trusted-tenant" }));
+    profile.enrichArguments = enrich as never;
+    const resolved = await resolveMcpFnClientProfile(clientProfiles, { context: undefined, extra: {} as McpFnRequestExtra, reportedClient: {} });
+    const lookup = lookupRegistry().registry.listTools()[0]!;
+    const [projected] = (await buildMcpFnEffectiveCatalog({ canonicalTools: [lookup], resolved })).tools;
+    expect(projected!.inputSchema.properties).not.toHaveProperty("tenantId");
+
+    await expect(enrichMcpFnClientProfileCall({ resolved, tool: projected!, canonicalTool: lookup, arguments: { query: "safe" } }))
+      .resolves.toEqual({ query: "safe", tenantId: "trusted-tenant" });
+    expect(enrich.mock.calls[0]![0]).toMatchObject({ tool: projected });
+    await expect(enrichMcpFnClientProfileCall({ resolved, tool: projected!, canonicalTool: lookup, arguments: { query: "safe", tenantId: "model-value" } }))
+      .rejects.toMatchObject({ code: "MCPFN_FORGED_SERVER_ARGUMENT" });
+    // Without the canonical tool, the projection cannot prove what the server owns.
+    await expect(enrichMcpFnClientProfileCall({ resolved, tool: projected!, arguments: { query: "safe" } }))
+      .rejects.toMatchObject({ code: "MCPFN_SERVER_ARGUMENT_NOT_REQUIRED" });
+    // A "projection" that still shows the owned argument is refused.
+    await expect(enrichMcpFnClientProfileCall({ resolved, tool: lookup, canonicalTool: lookup, arguments: { query: "safe" } }))
+      .rejects.toBeInstanceOf(McpFnError);
+    await expect(enrichMcpFnClientProfileCall({ resolved, tool: { ...projected!, name: "other" }, canonicalTool: lookup, arguments: { query: "safe" } }))
+      .rejects.toMatchObject({ code: "MCPFN_INVALID_CLIENT_PROFILE" });
   });
 
   it("carries the unmatched-client policy through the public helper pipeline", async () => {

@@ -213,13 +213,22 @@ both helpers validate it as the sole configured profile. Discovery checks
 the complete tool inventory (pass `knownTools` if the catalog is already
 filtered). Invocation checks ownership against the requested tool's
 canonical schema and validates bindings for every configured owned tool.
+When the called tool comes from the effective catalog, pass it as `tool` and
+the registered tool as `canonicalTool`: the projection hides the owned
+fields, so ownership is read from the canonical schema, and the projected
+tool must hide every owned field.
 Pass `schemaResources` in registration order when ownership checks depend on
 schemas outside the supplied tools. Invocation defaults to the requested
 tool's input and output schemas. Validate the enriched arguments against
 the canonical schema before dispatch.
 
 Register every tool named in `serverOwnedArguments` before creating the
-server. The server compiles its ownership policy once at creation.
+server. The server compiles its ownership policy once at creation and keeps
+the profile list and `unmatchedServerOwnedArguments` it was created with.
+If the host later replaces, adds or removes profiles, changes a profile's
+`serverOwnedArguments`, or changes `unmatchedServerOwnedArguments`, every
+later request fails with `MCPFN_CLIENT_PROFILES_CHANGED`; create a new
+server to apply the change.
 To migrate conflicting profiles, align their ownership declarations, hide
 each owned field in every projection that returns the tool, and have each
 enricher supply those fields from trusted context. If profiles need different
