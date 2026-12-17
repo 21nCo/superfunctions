@@ -177,18 +177,6 @@ export function createAppleProvider(providerConfig: AppleProviderConfig): BillFn
       `${exactCharge ? '/inApps/v1/transactions' : '/inApps/v1/subscriptions'}/${encodeStoreKitPathSegment(reference)}`,
       {}, { sandboxForRevocation: true }
     );
-    /** Whether the charge's own transaction shows it not wholly revoked; an unreadable one is not known to be kept. */
-    const readChargeKept = async (charge: string, expectation: AppleTransactionExpectation) => {
-      try {
-        const response = await read(charge, true);
-        return mapApplePurchaseResponse(response.payload, {
-          ...expectation, reference: charge, matchCharge: true, bundleId: response.bundleId ?? null
-        }, config.catalogPriceIdFor).subscriptionStatus !== 'canceled';
-      } catch (error) {
-        if (isStoreKitNotFound(error)) return false;
-        throw error;
-      }
-    };
     let response;
     try {
       response = await read(transactionId, exactCharge);
@@ -234,21 +222,6 @@ export function createAppleProvider(providerConfig: AppleProviderConfig): BillFn
     const stale = notice && staleRevocationReadReason(input.subscription, state, {
       chargeId: notice.providerChargeId, replacedChargeIds: notice.replacedChargeIds, partial: notice.partial
     });
-    // A canceled row whose stored charge the read shows: when that charge's own transaction shows it wholly revoked,
-    // StoreKit's subscription status lags and the read is retried. Otherwise (a partial refund cancels the row but keeps
-    // the charge, or both reads lag) the notice is settled without giving access back: the row keeps its canceled state.
-    if (stale === 'no-access' && input.subscription.status === 'canceled' &&
-      Boolean(providerChargeId) && state.providerChargeId === providerChargeId &&
-      await readChargeKept(providerChargeId!, expectation)) {
-      return {
-        ...state,
-        subscriptionStatus: 'canceled',
-        checkoutStatus: 'succeeded',
-        currentPeriodStart: input.subscription.currentPeriodStart ?? state.currentPeriodStart,
-        currentPeriodEnd: input.subscription.currentPeriodEnd ?? state.currentPeriodEnd,
-        autoRenew: false
-      };
-    }
     if (stale) {
       // StoreKit still answers older state than the signed refund: retry once it catches up, never restore access.
       throw createBillFnError({

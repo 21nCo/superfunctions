@@ -630,27 +630,6 @@ describe('Apple refund settlement', () => {
       expect(await setup.row()).toMatchObject({ status: 'canceled', providerChargeId: 'txn_b' });
     });
 
-    it('settles a full refund of an older charge without restoring access when a partial refund canceled the row but kept the stored charge', async () => {
-      const clock = { current: Date.parse('2026-11-10T00:00:00.000Z') };
-      const env = await subscribed({ clock, purchasedAt: PERIOD_A });
-      const where = [{ field: 'id', operator: 'eq' as const, value: env.verified.subscription.id }];
-      const row = () => env.db.findOne<Record<string, unknown>>({ model: 'subscriptions', namespace: 'billfn', where });
-      Object.assign(env.live, { transactionId: 'txn_b', status: 1, ...period(PERIOD_B) });
-      clock.current += 1000;
-      await env.deliver('notif_renew_b', 'DID_RENEW', 'txn_b', undefined, {
-        status: 1, signedDate: clock.current, fields: { revocationDate: undefined, ...period(PERIOD_B) }
-      });
-      clock.current += 1000;
-      await env.deliver('notif_partial_b', 'REFUND', 'txn_b', 40_000, { status: 1, signedDate: clock.current, fields: period(PERIOD_B) });
-      expect(await row()).toMatchObject({ status: 'canceled', providerChargeId: 'txn_b' });
-      // StoreKit is accurate: the partial refund kept txn_b active.
-      env.live.chargeRecords = { txn_b: { revoked: false, purchaseDate: PERIOD_B } };
-      clock.current += 1000;
-
-      expect((await env.deliver('notif_refund_a', 'REFUND', 'txn_refund', undefined, { status: 5, signedDate: clock.current, fields: period(PERIOD_A) })).ok).toBe(true);
-      expect(await row()).toMatchObject({ status: 'canceled', providerChargeId: 'txn_b' });
-    });
-
     it('refuses a read that still shows an unlinked refunded renewal active with its own later period', async () => {
       const clock = { current: Date.parse('2026-11-10T00:00:00.000Z') };
       const env = await subscribed({ clock, purchasedAt: PERIOD_A });
