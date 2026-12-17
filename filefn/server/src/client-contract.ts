@@ -796,7 +796,7 @@ export const fileFnClientContract = {
           versionConfirmed: {
             type: 'boolean',
             description:
-              'On a completed replay: true when the recorded version is still stored under its file, so the session owner settles on it without read permission on the file; false when a file delete marked the session (the delete won: do not read the version back; the HTTP route answers such a replay with 409 FILEFN_UPLOAD_ALREADY_COMPLETED instead). Left out, the answer is unknown: read the version back.',
+              'On a completed replay: true when the recorded version is still stored under its file, so the session owner settles on it without read permission on the file; false when a file delete marked the session (the delete won: do not read the version back; the HTTP route answers such a replay with 409 FILEFN_UPLOAD_ALREADY_COMPLETED instead, except a body-only key without x-filefn-replay-scope, which gets the session back with totalParts 0). Left out, the answer is unknown: read the version back.',
           },
           completionStarted: {
             type: 'boolean',

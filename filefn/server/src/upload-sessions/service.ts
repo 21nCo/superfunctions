@@ -232,10 +232,6 @@ function isIdempotencyConflict(error: unknown): boolean {
   return error instanceof errors.FileFnError && error.code === errors.ErrorCodes.IDEMPOTENCY_CONFLICT;
 }
 
-function isAlreadyCompleted(error: unknown): boolean {
-  return error instanceof errors.FileFnError && error.code === errors.ErrorCodes.UPLOAD_ALREADY_COMPLETED;
-}
-
 // What adoptLegacyPublication throws when an earlier publication cannot be
 // confirmed yet (its object is not confirmed in storage). Any other error (a
 // failed read) says nothing about the session and is passed on.
@@ -2055,6 +2051,11 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         }
         await insertSession(null);
       };
+      // Whether the key is held, and none of its rows is this init's own.
+      const insertLostTo = async (key: string) => {
+        const holders = await holdersOf(key).catch(() => null);
+        return !!holders && holders.length > 0 && holders.every((row) => row.uploadSessionId !== uploadSessionId);
+      };
       // An adapter's unique-constraint claim does not prove the store enforces
       // the key (a generated schema may lack the index), so a keyed session is
       // inserted pending admission and admitted by the arbitration recoverKey
@@ -2063,11 +2064,6 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
       // see each other both give way), unless a recovering init admitted it
       // meanwhile: then it is the key's session, given back as a replay (a
       // retry may have used it since), never as a fresh session.
-      // Whether the key is held, and none of its rows is this init's own.
-      const insertLostTo = async (key: string) => {
-        const holders = await holdersOf(key).catch(() => null);
-        return !!holders && holders.length > 0 && holders.every((row) => row.uploadSessionId !== uploadSessionId);
-      };
       const admitOwnKey = async (key: string) => {
         const holders = await holdersOf(key);
         const asReplay = async () => {
@@ -2118,10 +2114,12 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
                 after = await replayOfKey(key, uploadSessionId);
               } catch (rereadError) {
                 // Its insert failed: the allocation is unused when the key is
-                // another's, admitted, in flight, or completed and its file deleted.
-                // Any other failure releases it once the key is confirmed to
-                // be held by another session only (this insert did not commit).
-                if (isIdempotencyConflict(rereadError) || isKeyInFlight(rereadError) || isAlreadyCompleted(rereadError) || (await insertLostTo(key))) {
+                // another's, admitted or in flight. Any other failure (a
+                // completed session whose file was deleted, a failed read)
+                // releases it only once the key is confirmed to be held by
+                // other sessions alone: an insert that reported an error may
+                // have committed, and its session completed since.
+                if (isIdempotencyConflict(rereadError) || isKeyInFlight(rereadError) || (await insertLostTo(key))) {
                   await releaseUnusedStorage();
                 }
                 throw rereadError;
