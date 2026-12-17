@@ -5,192 +5,35 @@ import { MemoryQueueAdapter } from '@superfunctions/queue';
 import { createBillFn, createBillFnError, createBillFnReconciliationWorker } from '../index.js';
 import { getSchema } from '../schema.js';
 import type {
-  BillFnCatalog,
-  BillFnConfig,
   BillFnParsedWebhookEvent,
   BillFnProviderAdapter,
   BillFnProviderRefundResult,
   BillFnQueuedJob,
   BillFnReconciliationJob,
   BillFnRefund,
-  BillFnRefundChargeInput,
-  BillFnSubscription
+  BillFnSubscription,
+  BillFnWebhookReceipt
 } from '../types.js';
+import {
+  ADMITTED_AT,
+  HISTORY_END,
+  REFUND_RECEIPT_LEASE,
+  SUBJECT,
+  acknowledgeNextDelivery,
+  expectRefundReceiptSettled,
+  failsRunRecord,
+  pauseStoreCall,
+  refundEvent,
+  rejectJobWrite,
+  rejectsMarkerWrite,
+  settleRefundReceiptAfterLease,
+  setupPartialRefundReceipt,
+  setupRefundTest as setup,
+  type DbArgs,
+  type RefundImpl
+} from './refund-fixture.js';
 
 // BF-06: refund idempotency keys, the repeated full refund guard and settlement by provider refund events.
-
-const catalog: BillFnCatalog = {
-  plans: [
-    {
-      productKey: 'nucleus',
-      planKey: 'pro',
-      displayName: 'Pro',
-      features: { sync: true },
-      limits: {},
-      prices: [
-        {
-          priceId: 'price_pro_dodo_month',
-          provider: 'dodo',
-          providerProductId: 'pdt_pro_month',
-          currency: 'USD',
-          amount: 1200,
-          kind: 'subscription',
-          interval: 'month'
-        }
-      ]
-    }
-  ]
-};
-
-const SUBJECT = { principalId: 'refund_user' };
-const ADMITTED_AT = '2026-11-30T09:00:00.000Z';
-
-type RefundImpl = (input: BillFnRefundChargeInput) => Promise<BillFnProviderRefundResult>;
-
-type DbArgs = {
-  model: string;
-  data?: Record<string, any>;
-  where?: Array<{ field: string; value: unknown }>;
-  limit?: number;
-  orderBy?: unknown;
-};
-
-/** Pauses or interrupts the store's refund writes and reads, to place concurrent calls between them. */
-interface StoreHooks {
-  beforeCreate?: (args: DbArgs) => Promise<void> | void;
-  afterCreate?: (args: DbArgs) => Promise<void> | void;
-  afterFindOne?: (args: DbArgs, found: unknown) => Promise<void> | void;
-  afterFindMany?: (args: DbArgs) => Promise<void> | void;
-  beforeUpdateMany?: (args: DbArgs) => Promise<void> | void;
-  /** Returns the count the store reports instead of the one it wrote. */
-  afterUpdateMany?: (args: DbArgs, written: number) => number | void;
-}
-
-function hookedStore(hooks: StoreHooks) {
-  const store = memoryAdapter({ debug: false });
-  return new Proxy(store, {
-    get(target, property, receiver) {
-      const value = Reflect.get(target, property, receiver);
-      if (typeof value !== 'function') {
-        return value;
-      }
-      const method = value.bind(target) as (args: DbArgs) => Promise<unknown>;
-      if (property === 'create') {
-        return async (args: DbArgs) => {
-          await hooks.beforeCreate?.(args);
-          const created = await method(args);
-          await hooks.afterCreate?.(args);
-          return created;
-        };
-      }
-      if (property === 'findOne') {
-        return async (args: DbArgs) => {
-          const found = await method(args);
-          await hooks.afterFindOne?.(args, found);
-          return found;
-        };
-      }
-      if (property === 'findMany') {
-        return async (args: DbArgs) => {
-          const found = await method(args);
-          await hooks.afterFindMany?.(args);
-          return found;
-        };
-      }
-      if (property === 'updateMany') {
-        return async (args: DbArgs) => {
-          await hooks.beforeUpdateMany?.(args);
-          const written = (await method(args)) as number;
-          return hooks.afterUpdateMany?.(args, written) ?? written;
-        };
-      }
-      return method;
-    }
-  });
-}
-
-const HISTORY_END = 'history-end';
-
-async function setup(subjects = [SUBJECT], config: Partial<BillFnConfig> = {}) {
-  const hooks: StoreHooks = {};
-  const db = hookedStore(hooks);
-  let refundCount = 0;
-  const defaultRefund: RefundImpl = async () => ({
-    operationStatus: 'applied',
-    providerRefundId: `ref_${(refundCount += 1)}`
-  });
-  const refundCharge = vi.fn<RefundImpl>(defaultRefund);
-  let webhookEvents: BillFnParsedWebhookEvent[] = [];
-  const history: BillFnParsedWebhookEvent[] = [];
-  const provider: BillFnProviderAdapter = {
-    provider: 'dodo',
-    capabilities: {
-      createCheckout: true,
-      verifyCheckout: true,
-      cancelSubscription: false,
-      syncSubscription: false,
-      restorePurchases: false,
-      webhookIngestion: true,
-      refundCharge: true
-    },
-    async createCheckout(input) {
-      return {
-        status: 'requires_action',
-        checkoutUrl: 'https://billing.example.test/checkout',
-        providerCheckoutId: `checkout_${input.checkoutSessionId}`
-      };
-    },
-    async verifyCheckout(input) {
-      return {
-        subscriptionStatus: 'active',
-        checkoutStatus: 'succeeded',
-        providerSubscriptionId: `sub_${input.billingAccount.id}`,
-        providerChargeId: `pay_${input.billingAccount.id}`,
-        currentPeriodStart: '2026-11-01T00:00:00.000Z',
-        currentPeriodEnd: '2026-12-01T00:00:00.000Z',
-        autoRenew: true
-      };
-    },
-    refundCharge,
-    async parseWebhook() {
-      return webhookEvents;
-    },
-    async fetchNotificationHistory(input) {
-      // One page: a backfill that read it moves its cursor past it.
-      return input.cursor === HISTORY_END ? { events: [], nextCursor: HISTORY_END } : { events: history, nextCursor: HISTORY_END };
-    }
-  };
-  // Refunds are admitted at 09:00 unless a test moves the clock; provider events are dated 10:00 by default.
-  const billfnConfig: BillFnConfig = { db, catalog, providers: { dodo: provider }, now: () => new Date(ADMITTED_AT), ...config };
-  const billfn = createBillFn(billfnConfig);
-  const charges: string[] = [];
-  for (const subject of subjects) {
-    const created = await billfn.createCheckout({ subject, planKey: 'pro', provider: 'dodo', interval: 'month' });
-    if (!created.ok) {
-      throw new Error('expected a checkout');
-    }
-    const verified = await billfn.verifyCheckout({ subject, checkoutSessionId: created.data.checkoutSession.checkoutSessionId });
-    if (!verified.ok || !verified.data.subscription.providerChargeId) {
-      throw new Error('expected a verified checkout');
-    }
-    charges.push(verified.data.subscription.providerChargeId);
-  }
-  const refunds = () => db.findMany<BillFnRefund>({ model: 'refunds', where: [], namespace: 'billfn' });
-  const deliver = async (events: BillFnParsedWebhookEvent[]) => {
-    webhookEvents = events;
-    const handled = await billfn.handleWebhook({ provider: 'dodo', headers: new Headers(), rawBody: '{}' });
-    expect(handled.ok).toBe(true);
-  };
-  /** Delivers events the service cannot apply yet; resolves with the error that has the provider deliver them again. */
-  const deliverRetried = async (events: BillFnParsedWebhookEvent[]) => {
-    webhookEvents = events;
-    const handled = await billfn.handleWebhook({ provider: 'dodo', headers: new Headers(), rawBody: '{}' }).catch((error: unknown) => error);
-    expect(handled).not.toMatchObject({ ok: true });
-    return handled;
-  };
-  const rows = <T,>(model: string) => db.findMany<T>({ model, where: [], namespace: 'billfn' });
-  return { billfn, billfnConfig, db, rows, history, refundCharge, refunds, deliver, deliverRetried, hooks, charge: charges[0]!, charges };
-}
 
 function unknownOutcome() {
   return createBillFnError({
@@ -228,23 +71,6 @@ function refusedAfterCreate() {
     message: 'refused',
     details: { refundDispatch: 'refused', providerRefundCreated: true }
   });
-}
-
-function refundEvent(
-  providerEventId: string,
-  providerChargeId: string | undefined,
-  refund: NonNullable<BillFnParsedWebhookEvent['refund']>,
-  occurredAt = '2026-11-30T10:00:00.000Z'
-): BillFnParsedWebhookEvent {
-  return {
-    providerEventId,
-    type: `refund.${refund.outcome}`,
-    signatureVerified: true,
-    occurredAt,
-    providerChargeId,
-    refund: { occurredAt, ...refund },
-    raw: { type: `refund.${refund.outcome}` }
-  };
 }
 
 /** The id of the charge's full refund. */
@@ -451,6 +277,54 @@ describe('refund idempotency keys', () => {
     expect(theirs.data.refund.id).not.toBe(mine.data.refund.id);
     expect(theirs.data.refund.providerChargeId).toBe(env.charges[1]);
     expect(env.refundCharge).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['authorization', 'ledger admission'] as const)('can switch the paid source during refund %s without changing the keyed target', async (phase) => {
+    let repair: (() => Promise<void>) | undefined;
+    const authorize = vi.fn(async () => {
+      if (phase === 'authorization') await repair?.();
+      return true;
+    });
+    const env = await setup([SUBJECT], { auth: { resolveSubject: () => SUBJECT }, refunds: { authorize } });
+    const [target] = await env.rows<BillFnSubscription>('subscriptions');
+    if (!target) throw new Error('expected subscription');
+    const lifetimeId = 'test-lifetime-subscription';
+    const subscription = {
+      ...target,
+      id: lifetimeId,
+      priceId: 'test-retired-lifetime-price',
+      providerSubscriptionId: 'test-lifetime-provider-subscription',
+      providerChargeId: 'test-lifetime-charge',
+      currentPeriodEnd: undefined,
+      metadata: undefined
+    };
+    await env.db.create({ model: 'subscriptions', data: subscription, namespace: 'billfn' });
+    const repairSnapshot = vi.fn(async () => {
+      repair = undefined;
+      const paid = await env.billfn.recomputeEntitlements(target.billingAccountId);
+      expect(paid?.sourceEventId).toContain(lifetimeId);
+    });
+    repair = repairSnapshot;
+    env.hooks.beforeCreate = async ({ model }) => {
+      if (phase === 'ledger admission' && model === 'refundLedgers') await repair?.();
+    };
+
+    const input = { subscriptionId: target.id, providerChargeId: env.charge, idempotencyKey: 'test-repair-refund' };
+    const request = () => env.billfn.router.handle(new Request('https://billfn.example.test/billfn/subscriptions/refund', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input)
+    }));
+    const response = await request();
+    expect(response.status).toBe(200);
+    const expectedTarget = { subscriptionId: target.id, providerChargeId: env.charge };
+    expect(authorize).toHaveBeenCalledWith(expect.objectContaining(expectedTarget));
+    expect(env.refundCharge).toHaveBeenCalledWith(expect.objectContaining({
+      subscription: expect.objectContaining({ id: target.id }), providerChargeId: env.charge
+    }));
+    const [refund] = await env.refunds();
+    expect(refund).toMatchObject(expectedTarget);
+    expect(await (await request()).json()).toMatchObject({ ok: true, data: { refund: { id: refund?.id, ...expectedTarget } } });
+    expect(env.refundCharge).toHaveBeenCalledTimes(1);
+    expect(repairSnapshot).toHaveBeenCalledTimes(1);
   });
 
   it('requires a subscription for a fresh refund of a charge shared by two providers', async () => {
@@ -3479,7 +3353,11 @@ describe('deferred history retries across a queue cutover', () => {
     });
     expect(await env.rows('reconciliationJobs')).toContainEqual(expect.objectContaining({ deferredHistoryRetry: 'queued' }));
     // Read by the retry marker's own index, oldest first and bounded, never the whole webhook job backlog.
-    expect(reads).toEqual([expect.objectContaining({ limit: 20, orderBy: [{ field: 'updatedAt', direction: 'asc' }] })]);
+    expect(reads).toHaveLength(2);
+    expect(reads.map(({ limit }) => limit)).toEqual([20, 10]);
+    for (const { orderBy } of reads) {
+      expect(orderBy).toEqual([{ field: 'updatedAt', direction: 'asc' }]);
+    }
   });
 
   it('keeps a retry moved onto the queue while an interrupted runner holds its receipt, and settles the refund once the claim expires', async () => {
@@ -3577,8 +3455,28 @@ async function backfill(env: Awaited<ReturnType<typeof setup>>) {
   await env.billfn.runReconciliationJob({ jobId: enqueued.data.job.id });
 }
 
+/** Simulates deliveries without a run, leaving the message ready for the next attempt. */
+async function spendDeliveriesBeforeCap(queue: MemoryQueueAdapter<BillFnQueuedJob>, through = 39) {
+  for (;;) {
+    const message = (await queue.claim('billfn-reconciliation', { leaseMs: 1_000 }))!;
+    await queue.fail(message.id, { retryAt: 0, reason: 'spent by the test', attempt: message.attempt });
+    if (message.attempt >= through) {
+      return;
+    }
+  }
+}
+
 async function deferredRetries(env: Awaited<ReturnType<typeof setup>>) {
   return (await env.rows<BillFnReconciliationJob>('reconciliationJobs')).filter((job) => job.deferredHistoryRetry);
+}
+
+function expectRetryCleanupFailure(track: ReturnType<typeof vi.fn>, jobId: string) {
+  expect(track).toHaveBeenCalledWith('billfn.reconciliation.job.cleanup_failed', { step: 'retry-record', jobId });
+}
+
+async function expectCappedRetryPending(queue: MemoryQueueAdapter<BillFnQueuedJob>, track: ReturnType<typeof vi.fn>, jobId: string) {
+  expectRetryCleanupFailure(track, jobId);
+  expect(await queue.peek('billfn-reconciliation', 1)).toMatchObject([{ state: 'pending', attempt: 40 }]);
 }
 
 /**
@@ -4022,16 +3920,14 @@ describe("deferred settlement retries end by their event's settleBy, which later
     let now = at(0);
     let bumpOnDeferral = 0;
     // Fires between the settlement decision (its clock reading) and the failure record (a later reading).
-    const metrics = {
-      track: (event: string) => {
-        if (event.endsWith('refund.settlement.deferred') && bumpOnDeferral) {
-          now += bumpOnDeferral;
-          bumpOnDeferral = 0;
-        }
+    const track = vi.fn((event: string) => {
+      if (event.endsWith('refund.settlement.deferred') && bumpOnDeferral) {
+        now += bumpOnDeferral;
+        bumpOnDeferral = 0;
       }
-    };
+    });
     const queue = queued ? new MemoryQueueAdapter<BillFnQueuedJob>({ now: () => now }) : undefined;
-    const env = await setup([SUBJECT], { now: () => new Date(now), metrics: metrics as never, ...(queue ? { queue } : {}) });
+    const env = await setup([SUBJECT], { now: () => new Date(now), metrics: { track }, ...(queue ? { queue } : {}) });
     const worker = queue ? createBillFnReconciliationWorker(env.billfnConfig) : undefined;
     heldAnswer(env);
     void env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 300 });
@@ -4055,6 +3951,7 @@ describe("deferred settlement retries end by their event's settleBy, which later
     return {
       env,
       queue,
+      track,
       run,
       dispatch,
       set: (seconds: number) => (now = at(seconds)),
@@ -4354,7 +4251,7 @@ describe("deferred settlement retries end by their event's settleBy, which later
     expect(env.refundCharge).toHaveBeenCalledTimes(3);
   });
 
-  it('does not mark a retry spent by a run whose own failure record was lost, and retries its message until it is decided', async () => {
+  it('releases the receipt when the failure record is lost and leaves exhaustion to the next run', async () => {
     const { env, queue, run, dispatch, set } = await lostAnswerWithEvent(true, null);
     await unreadableReceiptTimes(env);
     set(15); await run(); // first deferral: settleBy t+210
@@ -4371,12 +4268,12 @@ describe("deferred settlement retries end by their event's settleBy, which later
     set(210); await run();
     env.hooks.afterUpdateMany = undefined;
     expect((await deferredRetries(env))[0]).toMatchObject({ deferredHistoryRetry: 'queued' });
-    // The lost run left its receipt claimed: the retry meets it held, then runs once the claim may have expired.
+    expect(await env.rows('webhookReceipts')).toContainEqual(expect.objectContaining({
+      providerEventId: 'evt_a_failed', processedAt: null, processingJobId: null
+    }));
+    // The next run can take the released receipt and record its own deferral past the deadline.
     set(225); await run();
-    expect((await deferredRetries(env))[0]).toMatchObject({ deferredHistoryRetry: 'queued' });
-    // By then no refund the event may be can answer, so the retry decides it rather than being spent.
-    set(225 + 16 * 60); await run();
-    expect((await deferredRetries(env))[0]).toMatchObject({ status: 'succeeded', deferredHistoryRetry: 'queued' });
+    expect((await deferredRetries(env))[0]).toMatchObject({ status: 'failed', deferredHistoryRetry: 'exhausted' });
     set(225 + 60 * 60);
     expect(await queue!.claim('billfn-reconciliation', { leaseMs: 1_000 })).toBeNull();
     expect(env.refundCharge).toHaveBeenCalledTimes(3);
@@ -4521,27 +4418,17 @@ describe("deferred settlement retries end by their event's settleBy, which later
         retryExhaustedAt: '2000-01-01T00:00:00.000Z',
         firstDeferredAt: '2000-01-01T00:00:00.000Z',
         receiptConflicts: 5,
-        receiptConflictAt: '2000-01-01T00:00:00.000Z'
+        receiptConflictAt: '2000-01-01T00:00:00.000Z',
+        webhookDeliveryHandedOff: true
       },
       deferredHistoryRetry: 'exhausted'
     } as never);
-    // Only the retry budget's keys are dropped; any other key is the caller's and decides nothing.
+    // The retry budget and handoff are internal; other payload keys remain the caller's.
     expect(enqueued.ok && enqueued.data.job.payload).toEqual({ note: 'kept', retryExhaustedAt: '2000-01-01T00:00:00.000Z' });
     expect(enqueued.ok && enqueued.data.job.deferredHistoryRetry).toBeUndefined();
     await expect(worker.runNext()).resolves.toMatchObject({ kind: 'webhook-replay', status: 'succeeded' });
     expect(env.refundCharge).toHaveBeenCalledTimes(1);
   });
-
-  /** Spends the retry message's deliveries up to one before the cap (40), each put back at once without a run. */
-  async function spendDeliveriesBeforeCap(queue: MemoryQueueAdapter<BillFnQueuedJob>) {
-    for (;;) {
-      const message = (await queue.claim('billfn-reconciliation', { leaseMs: 1_000 }))!;
-      await queue.fail(message.id, { retryAt: 0, reason: 'spent by the test', attempt: message.attempt });
-      if (message.attempt >= 39) {
-        return;
-      }
-    }
-  }
 
   // Pullfrog PRRT_kwDOP-e7KM6-KR3S: the delivery cap ends the message even when the job cannot be marked spent.
   it('dead-letters a retry message at its delivery cap while a concurrent worker.run holds its job, leaving that run and its record unmarked, and a backfill settles the event', async () => {
@@ -4628,12 +4515,11 @@ describe("deferred settlement retries end by their event's settleBy, which later
     expect(env.refundCharge).toHaveBeenCalledTimes(1);
   });
 
-  // Delta review (gpt-6.2-sol): no job-store write the cap attempts can keep its message alive.
   it.each([
     ['its run lost its claim and the return to backfills', 'unqueued'],
     ['its run recorded the failure and the spent mark', 'exhausted']
-  ])('dead-letters a retry message at its delivery cap when %s cannot be written, leaving the event to an operator', async (_case, failingWrite) => {
-    const { env, queue, run, set } = await lostAnswerWithEvent(true);
+  ])('keeps a capped retry message recoverable when %s cannot be written', async (_case, failingWrite) => {
+    const { env, queue, run, set, track } = await lostAnswerWithEvent(true);
     set(15); await run();
     set(30);
     await spendDeliveriesBeforeCap(queue!);
@@ -4655,20 +4541,17 @@ describe("deferred settlement retries end by their event's settleBy, which later
     await expect(createBillFnReconciliationWorker(env.billfnConfig).runNext()).rejects.toMatchObject({ code: 'BILLFN_CONFLICT' });
     env.hooks.beforeUpdateMany = undefined;
     expect(failed).toBe(true);
-    set(30 + 60 * 60);
-    expect(await queue!.claim('billfn-reconciliation', { leaseMs: 1_000 })).toBeNull();
-    const [after] = await deferredRetries(env);
-    expect(after).toMatchObject({ status: 'failed', deferredHistoryRetry: 'queued' });
+    await expectCappedRetryPending(queue!, track, retry!.id);
+    expect((await deferredRetries(env))[0]).toMatchObject({ status: 'failed', deferredHistoryRetry: 'queued' });
 
-    // An operator's by-ID run settles A from its event once A's answer window has passed.
-    await expect(createBillFn(env.billfnConfig).runReconciliationJob({ jobId: retry!.id })).resolves.toMatchObject({ ok: true });
+    set(30 + 60 * 60);
+    await expect(run()).resolves.toMatchObject({ id: retry!.id, status: 'succeeded' });
     await expectEventApplied(env);
     expect(env.refundCharge).toHaveBeenCalledTimes(1);
   });
 
-  // Delta review (gpt-6.2-sol): the spent-state lookup before the run is inside the cap too.
-  it('dead-letters a retry message at its delivery cap when the spent-state lookup before its run fails, leaving the job to an operator', async () => {
-    const { env, queue, run, set } = await lostAnswerWithEvent(true);
+  it('keeps a capped retry message recoverable when the spent-state lookup fails before the run', async () => {
+    const { env, queue, run, set, track } = await lostAnswerWithEvent(true);
     set(15); await run();
     set(30);
     await spendDeliveriesBeforeCap(queue!);
@@ -4682,10 +4565,10 @@ describe("deferred settlement retries end by their event's settleBy, which later
     };
     await expect(createBillFnReconciliationWorker(env.billfnConfig).runNext()).rejects.toThrow('job store unavailable');
     env.hooks.afterFindOne = undefined;
-    set(30 + 60 * 60);
-    expect(await queue!.claim('billfn-reconciliation', { leaseMs: 1_000 })).toBeNull();
+    await expectCappedRetryPending(queue!, track, retry!.id);
     expect((await deferredRetries(env))[0]).toMatchObject({ status: 'failed', deferredHistoryRetry: 'queued', attempts: retry!.attempts });
-    await expect(createBillFn(env.billfnConfig).runReconciliationJob({ jobId: retry!.id })).resolves.toMatchObject({ ok: true });
+    set(30 + 60 * 60);
+    await expect(run()).resolves.toMatchObject({ id: retry!.id, status: 'succeeded' });
     await expectEventApplied(env);
     expect(env.refundCharge).toHaveBeenCalledTimes(1);
   });
@@ -5002,13 +4885,29 @@ describe('terminal refund event decisions confirmed on what the ledgers read, le
 });
 
 describe('queued refund events that meet a conflict', () => {
-  async function queuedSettledPartial() {
-    let now = Date.parse(ADMITTED_AT);
-    const queue = new MemoryQueueAdapter<BillFnQueuedJob>({ now: () => now });
-    const env = await setup([SUBJECT], { queue, now: () => new Date(now) });
-    await env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 300 });
-    const worker = createBillFnReconciliationWorker(env.billfnConfig);
-    await env.deliver([refundEvent('evt_contended', env.charge, { providerRefundId: 'ref_1', outcome: 'succeeded', amount: 300 })]);
+  const queueName = 'billfn-reconciliation';
+  const settlementDelay = 15_000;
+  const jobLease = REFUND_RECEIPT_LEASE;
+
+  function expectLedgerContended(run: Promise<unknown>) {
+    return expect(run).rejects.toMatchObject({ details: { reason: 'refund_ledger_contended' } });
+  }
+
+  async function queuedSettledPartial(kind: 'webhook-event' | 'webhook-replay' | 'history' = 'webhook-event', idless = false) {
+    const fixture = await setupPartialRefundReceipt('evt_contended');
+    const { env, queue, advance, event } = fixture;
+    if (kind !== 'history') await env.deliver([event]);
+    if (kind === 'webhook-replay') {
+      // The earlier delivery ended before applying the event. Replay its receipt once the claim expires.
+      await acknowledgeNextDelivery(queue, queueName, jobLease);
+      advance(jobLease);
+      const target = { provider: 'dodo' as const, providerEventId: event.providerEventId };
+      if (idless) {
+        await queue.enqueue(queueName, { type: kind, ...target });
+      } else {
+        await env.billfn.enqueueReconciliationJob({ kind, ...target });
+      }
+    }
     /** Every read of the charge's ledger is followed by another writer's revision. */
     const contend = () => {
       env.hooks.afterFindOne = async (args, found) => {
@@ -5023,17 +4922,20 @@ describe('queued refund events that meet a conflict', () => {
         }
       };
     };
-    return { env, queue, worker, contend, advance: (ms: number) => (now += ms) };
+    return { ...fixture, contend };
   }
 
-  // Split (BILL-50 owns the webhook receipt claim/release lifecycle): a refund ledger or row that stays contended fails
-  // the run like any other conflict, as on dev, and is dead-lettered unsettled with no extra refund.
   it.each([
-    ['refund_ledger_contended', 'ledger'],
-    ['refund_row_contended', 'row']
-  ] as const)('dead-letters a webhook event run that meets %s, like any other conflict', async (reason, kind) => {
-    const { env, queue, worker, contend, advance } = await queuedSettledPartial();
-    if (kind === 'ledger') {
+    ['webhook-event', 'refund_ledger_contended'],
+    ['webhook-event', 'refund_row_contended'],
+    ['webhook-replay', 'refund_ledger_contended'],
+    ['webhook-replay without a job ID', 'refund_ledger_contended']
+  ] as const)('retries a %s run that meets %s on the settlement schedule', async (delivery, reason) => {
+    const idless = delivery === 'webhook-replay without a job ID';
+    const kind = idless ? 'webhook-replay' : delivery;
+    const fixture = await queuedSettledPartial(kind, idless);
+    const { env, queue, worker, contend, advance } = fixture;
+    if (reason === 'refund_ledger_contended') {
       contend();
     } else {
       env.hooks.beforeUpdateMany = (args) => {
@@ -5042,31 +4944,660 @@ describe('queued refund events that meet a conflict', () => {
         }
       };
     }
-    await expect(worker.runNext()).rejects.toMatchObject({ code: 'BILLFN_CONFLICT', details: { reason } });
+    await expect(worker.runNext()).rejects.toMatchObject({ code: 'BILLFN_CONFLICT', retryable: true, details: { reason } });
     env.hooks.afterFindOne = undefined;
     env.hooks.beforeUpdateMany = undefined;
-    advance(60 * 60_000);
-    expect(await queue.claim('billfn-reconciliation', { leaseMs: 1_000 })).toBeNull();
+    if (idless) {
+      const jobs = (await env.rows<BillFnReconciliationJob>('reconciliationJobs')).filter((job) => job.kind === kind);
+      expect(jobs).toMatchObject([{ status: 'failed', attempts: 1 }]);
+      expect(await queue.peek(queueName, 2)).toMatchObject([
+        { state: 'pending', attempt: 0, payload: { jobId: jobs[0]!.id } }
+      ]);
+    } else {
+      expect(await queue.peek(queueName, 1)).toMatchObject([{ state: 'pending', attempt: 1 }]);
+      expect(await deferredRetries(env)).toMatchObject([{ kind, deferredHistoryRetry: 'queued' }]);
+    }
+    advance(settlementDelay - 1);
     expect(await worker.runNext()).toBeNull();
-    expect((await env.refunds())[0]!.metadata?.billfnSettlement).toBeUndefined();
+    advance(1);
+    await expect(worker.runNext()).resolves.toMatchObject({ kind, status: 'succeeded', attempts: 2 });
+    await expectRefundReceiptSettled(fixture);
+  });
+
+  it('releases a receipt claim whose write landed before the store failed to answer', async () => {
+    const fixture = await queuedSettledPartial();
+    const { env, worker } = fixture;
+    const [job] = await env.rows<BillFnReconciliationJob>('reconciliationJobs');
+    const lostAnswer = new Error('test store answer lost');
+    let armed = true;
+    env.hooks.afterUpdateMany = (args) => {
+      const claimId = args.data?.processingJobId;
+      if (armed && args.model === 'webhookReceipts' && typeof claimId === 'string' && claimId !== job!.id) {
+        armed = false;
+        throw lostAnswer;
+      }
+    };
+    await expect(worker.runNext()).rejects.toBe(lostAnswer);
+    env.hooks.afterUpdateMany = undefined;
+    expect(armed).toBe(false);
+    expect((await env.rows<BillFnWebhookReceipt>('webhookReceipts'))[0]).toMatchObject({ processedAt: null, processingJobId: null });
+    expect((await env.rows<BillFnReconciliationJob>('reconciliationJobs'))[0]).toMatchObject({ status: 'failed', deferredHistoryRetry: 'stopped' });
+    await expect(env.billfn.runReconciliationJob({ jobId: job!.id })).resolves.toMatchObject({
+      ok: true, data: { job: { id: job!.id, status: 'succeeded' } }
+    });
+    await expectRefundReceiptSettled(fixture);
+  });
+
+  it('stops the job a legacy replay without a job ID created when its run is dead-lettered', async () => {
+    const fixture = await queuedSettledPartial('webhook-replay', true);
+    const { env, queue, worker, advance } = fixture;
+    const runError = createBillFnError({ code: 'BILLFN_CONFLICT', message: 'test domain conflict' });
+    env.hooks.beforeUpdateMany = (args) => {
+      if (args.model === 'refunds') throw runError;
+    };
+    await expect(worker.runNext()).rejects.toBe(runError);
+    const [job] = (await env.rows<BillFnReconciliationJob>('reconciliationJobs')).filter(({ kind }) => kind === 'webhook-replay');
+    expect(job).toMatchObject({ status: 'failed', attempts: 1, deferredHistoryRetry: 'stopped' });
+    expect(await queue.peek(queueName, 2)).toMatchObject([{ state: 'pending', attempt: 0, payload: { jobId: job!.id } }]);
+
+    // The follow-up the replay queued for its job does not run it again; run-by-ID still does.
+    env.hooks.beforeUpdateMany = undefined;
+    advance(settlementDelay);
+    await expect(worker.runNext()).rejects.toMatchObject({ message: 'Webhook event retry is stopped' });
+    expect(await queue.peek(queueName, 2)).toEqual([]);
+    expect(env.refundCharge).toHaveBeenCalledTimes(1);
+    await expect(env.billfn.runReconciliationJob({ jobId: job!.id })).resolves.toMatchObject({
+      ok: true, data: { job: { id: job!.id, status: 'succeeded' } }
+    });
+    await expectRefundReceiptSettled(fixture);
+  });
+
+  it.each([false, true])('exhausts a contended webhook delivery only if it recorded its own failure (write lost: %s)', async (loseFailure) => {
+    const fixture = await queuedSettledPartial();
+    const { env, queue, worker, contend } = fixture;
+    await spendDeliveriesBeforeCap(queue);
+    contend();
+    if (loseFailure) {
+      rejectJobWrite(env, failsRunRecord);
+    }
+
+    await expectLedgerContended(worker.runNext());
+    const [job] = await deferredRetries(env);
+    expect(job).toMatchObject(loseFailure
+      ? { status: 'running', deferredHistoryRetry: 'unqueued' }
+      : { status: 'failed', deferredHistoryRetry: 'exhausted' });
+    expect(await queue.claim(queueName, { leaseMs: 1_000 })).toBeNull();
+    if (loseFailure) {
+      await settleRefundReceiptAfterLease(fixture, { backfill: true, jobId: job!.id });
+    } else {
+      expect(env.refundCharge).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it.each([
+    { scenario: 'concurrent run', activeRun: true },
+    { scenario: 'lost failed-run write' },
+    { scenario: 'concurrent run after a lost retain write', activeRun: true, loseRetain: true },
+    { scenario: 'direct run with a lost failed-run write', directRun: true },
+    { scenario: 'concurrent run with a lost handback write', activeRun: true, loseHandback: true }
+  ])(
+    'keeps a contended event recoverable at the cap ($scenario)',
+    async ({ activeRun, directRun, loseRetain, loseHandback }) => {
+      const fixture = await queuedSettledPartial();
+      const { env, queue, worker, contend, advance, event, track } = fixture;
+      const [retry] = await env.rows<BillFnReconciliationJob>('reconciliationJobs');
+      const payload = { type: 'webhook-event' as const, jobId: retry!.id, provider: 'dodo' as const, providerEventId: event.providerEventId };
+      if (!activeRun) {
+        rejectJobWrite(env, failsRunRecord);
+      }
+      if (loseRetain) {
+        rejectJobWrite(env, rejectsMarkerWrite('queued'));
+      }
+      await spendDeliveriesBeforeCap(queue, directRun ? 39 : 38);
+      contend();
+      const firstRun = directRun ? worker.run(payload) : worker.runNext();
+      await expectLedgerContended(firstRun);
+      if (loseRetain) expectRetryCleanupFailure(track, retry!.id);
+      if (loseRetain || directRun) expect(await deferredRetries(env)).toEqual([]);
+      if (!directRun) advance(settlementDelay);
+
+      const checkCap = async () => {
+        if (loseHandback) {
+          rejectJobWrite(env, rejectsMarkerWrite('unqueued'));
+        }
+        const [running] = await env.rows<BillFnReconciliationJob>('reconciliationJobs');
+        expect(running).toMatchObject({ status: 'running' });
+        await expect(worker.runNext()).rejects.toMatchObject({ message: 'Reconciliation job is already running' });
+        expect((await env.rows<BillFnReconciliationJob>('reconciliationJobs'))[0]).toEqual(
+          loseHandback ? running : { ...running, deferredHistoryRetry: 'unqueued' }
+        );
+        if (loseHandback) {
+          await expectCappedRetryPending(queue, track, retry!.id);
+        } else {
+          expect(await queue.peek(queueName, 1)).toEqual([]);
+        }
+      };
+      if (activeRun) {
+        const interrupted = new Error('test concurrent run interrupted');
+        const isReceiptRead = ({ model }: DbArgs) => model === 'webhookReceipts';
+        const receiptRead = pauseStoreCall(isReceiptRead, (args) => {
+          if (isReceiptRead(args)) throw interrupted;
+        });
+        env.hooks.afterFindOne = receiptRead.hook;
+        const other = createBillFnReconciliationWorker(env.billfnConfig);
+        await expect(receiptRead.around(() => other.run(payload), checkCap)).rejects.toBe(interrupted);
+      } else {
+        await checkCap();
+      }
+      await settleRefundReceiptAfterLease(fixture, { backfill: !loseHandback, jobId: retry!.id });
+    }
+  );
+
+  it('keeps a retry visible to backfill after an expired delivery resumes', async () => {
+    const fixture = await queuedSettledPartial();
+    const { env, queue, worker, contend, advance } = fixture;
+    await spendDeliveriesBeforeCap(queue, 38);
+    contend();
+    const [retry] = await env.rows<BillFnReconciliationJob>('reconciliationJobs');
+    const jobId = retry!.id;
+    const failureWrite = pauseStoreCall(failsRunRecord);
+    env.hooks.beforeUpdateMany = failureWrite.hook;
+
+    const staleRun = failureWrite.around(() => worker.runNext(), async () => {
+      expect(await queue.peek(queueName, 1)).toMatchObject([{ state: 'leased', attempt: 39 }]);
+      advance(jobLease);
+      rejectJobWrite(env, failsRunRecord);
+      await expectLedgerContended(worker.runNext());
+      const [job] = await deferredRetries(env);
+      expect(job).toMatchObject({ id: jobId, status: 'running', attempts: 2, deferredHistoryRetry: 'unqueued' });
+      expect(await queue.peek(queueName, 1)).toEqual([]);
+    });
+    await expectLedgerContended(staleRun);
+
+    expect((await deferredRetries(env))[0]).toMatchObject({ id: jobId, deferredHistoryRetry: 'unqueued' });
+    await settleRefundReceiptAfterLease(fixture, { backfill: true, jobId });
+  });
+
+  type QueuedRefundFixture = Awaited<ReturnType<typeof queuedSettledPartial>>;
+
+  function enqueueBackfill({ env }: QueuedRefundFixture, cursor?: string) {
+    return env.billfn.enqueueReconciliationJob({
+      kind: 'notification-history-backfill', provider: 'dodo', cursor
+    });
+  }
+
+  async function startContendedHistory(trailingEventId?: string) {
+    const fixture = await queuedSettledPartial('history');
+    const { env, event } = fixture;
+    env.history.push(event);
+    if (trailingEventId) env.history.push({ ...event, providerEventId: trailingEventId, refund: undefined });
+    fixture.contend();
+    await enqueueBackfill(fixture);
+    return fixture;
+  }
+
+  async function runBackfillById(fixture: QueuedRefundFixture) {
+    const enqueued = await enqueueBackfill(fixture, HISTORY_END);
+    if (!enqueued.ok) throw new Error('test backfill not enqueued');
+    return fixture.worker.run({ type: 'notification-history-backfill', provider: 'dodo', jobId: enqueued.data.job.id });
+  }
+
+  async function loseInitialHistoryMessage({ queue, worker, advance }: QueuedRefundFixture) {
+    await expect(worker.runNext()).resolves.toMatchObject({ status: 'succeeded' });
+    advance(settlementDelay);
+    const message = await acknowledgeNextDelivery(queue, queueName, jobLease);
+    return message.payload;
+  }
+
+  async function queuedHistoryRetryIds(queue: MemoryQueueAdapter<BillFnQueuedJob>) {
+    return (await queue.peek(queueName, 40))
+      .filter(({ payload }) => payload.type === 'webhook-event').map(({ payload }) => payload.jobId);
+  }
+
+  async function expectBackfillQueues(fixture: QueuedRefundFixture, ids: Array<string | undefined>) {
+    await expect(runBackfillById(fixture)).resolves.toMatchObject({ status: 'succeeded' });
+    expect(await queuedHistoryRetryIds(fixture.queue)).toEqual(ids);
+  }
+
+  async function leaveHistoryRetryUnqueued({ queue, worker }: QueuedRefundFixture) {
+    const enqueue = vi.spyOn(queue, 'enqueue').mockRejectedValueOnce(new Error('test queue unavailable'));
+    try {
+      await expect(worker.runNext()).rejects.toThrow('test queue unavailable');
+    } finally {
+      enqueue.mockRestore();
+    }
+  }
+
+  async function duringBackfillQueueMark({ env, worker }: QueuedRefundFixture, check: () => Promise<void>) {
+    const mark = pauseStoreCall(({ model, data }) =>
+      model === 'reconciliationJobs' && data?.deferredHistoryRetry === 'queued'
+    );
+    env.hooks.beforeUpdateMany = mark.hook;
+    const backfillRun = mark.around(() => worker.runNext(), async () => {
+      env.hooks.beforeUpdateMany = undefined;
+      await check();
+    });
+    await expect(backfillRun).resolves.toMatchObject({ kind: 'notification-history-backfill', status: 'succeeded' });
+  }
+
+  it.each(['new', 'redispatched'] as const)('keeps a %s history retry visible after a delayed queue mark', async (source) => {
+    const fixture = await startContendedHistory();
+    const { env, worker, queue, advance } = fixture;
+    if (source === 'redispatched') {
+      await leaveHistoryRetryUnqueued(fixture);
+      await enqueueBackfill(fixture, HISTORY_END);
+    }
+    await duringBackfillQueueMark(fixture, async () => {
+      const [retry] = await deferredRetries(env);
+      expect(retry).toMatchObject({ deferredHistoryRetry: 'unqueued', attempts: 0 });
+      advance(settlementDelay);
+      if (source === 'redispatched') {
+        await expectLedgerContended(worker.runNext());
+        expect((await deferredRetries(env))[0]).toMatchObject({ deferredHistoryRetry: 'unqueued', attempts: 1 });
+        advance(settlementDelay);
+      }
+      await spendDeliveriesBeforeCap(queue);
+      rejectJobWrite(env, failsRunRecord);
+      await expectLedgerContended(worker.runNext());
+      expect(await queue.peek(queueName, 2)).toMatchObject([
+        { state: 'leased', payload: { type: 'notification-history-backfill' } }
+      ]);
+    });
+    const [job] = await deferredRetries(env);
+    expect(job).toMatchObject({ status: 'running', deferredHistoryRetry: 'unqueued' });
+    await settleRefundReceiptAfterLease(fixture, { backfill: true, jobId: job!.id });
+  });
+
+  it('redispatches an inactive queued retry after its only message hit the cap under another run', async () => {
+    const fixture = await startContendedHistory();
+    const { env, event, worker, queue, advance } = fixture;
+    await leaveHistoryRetryUnqueued(fixture);
+    const [retry] = await deferredRetries(env);
+    const jobId = retry!.id;
+
+    const ledgerRead = pauseStoreCall(({ model }) => model === 'refundLedgers', env.hooks.afterFindOne);
+    env.hooks.afterFindOne = ledgerRead.hook;
+    const runRetry = () => worker.run({ type: 'webhook-event', jobId, provider: 'dodo', providerEventId: event.providerEventId });
+    const directRun = ledgerRead.around(runRetry, async () => {
+      await enqueueBackfill(fixture, HISTORY_END);
+      await duringBackfillQueueMark(fixture, async () => {
+        await spendDeliveriesBeforeCap(queue);
+        await expect(worker.runNext()).rejects.toMatchObject({ message: 'Reconciliation job is already running' });
+      });
+      expect((await deferredRetries(env))[0]).toMatchObject({ status: 'running', attempts: 1, deferredHistoryRetry: 'queued' });
+      rejectJobWrite(env, failsRunRecord);
+    });
+    await expectLedgerContended(directRun);
+
+    // The cap discarded the only message. A backfill just inside the inactivity bound still leaves the job alone.
+    advance(2 * jobLease - 1);
+    await enqueueBackfill(fixture, HISTORY_END);
+    await expect(worker.runNext()).resolves.toMatchObject({ kind: 'notification-history-backfill', status: 'succeeded' });
+    expect(await queue.peek(queueName, 1)).toEqual([]);
+
+    await settleRefundReceiptAfterLease(fixture, { backfill: true, jobId, waitMs: 1 });
+  });
+
+  it('redispatches a stale retry once per window and gives the next batch a turn', async () => {
+    const fixture = await startContendedHistory();
+    const { env, queue, advance } = fixture;
+    const original = await loseInitialHistoryMessage(fixture);
+    const [retry] = await deferredRetries(env);
+
+    // These older-format records have no redispatch time and no remaining queue message.
+    const jobIds = [retry!.id];
+    for (let index = 1; index <= 10; index++) {
+      const id = `stale-retry-${index}`;
+      await env.db.create({
+        model: 'reconciliationJobs',
+        namespace: 'billfn',
+        data: {
+          ...retry,
+          id,
+          providerEventId: `evt_stale_retry_${index}`,
+          historyRetryDispatchAt: null,
+          updatedAt: new Date(Date.parse(retry!.updatedAt) + index).toISOString()
+        }
+      });
+      jobIds.push(id);
+    }
+    advance(2 * jobLease);
+    const staleScan = pauseStoreCall(({ model, where }) => model === 'reconciliationJobs' &&
+      Boolean(where?.some(({ field, value }) => field === 'deferredHistoryRetry' && value === 'queued')));
+    env.hooks.afterFindMany = staleScan.hook;
+    const first = staleScan.around(() => runBackfillById(fixture), async () => {
+      await expect(runBackfillById(fixture)).resolves.toMatchObject({ status: 'succeeded' });
+    });
+    await expect(first).resolves.toMatchObject({ status: 'succeeded' });
+    expect(await queuedHistoryRetryIds(queue)).toEqual(jobIds.slice(0, 10));
+
+    await expectBackfillQueues(fixture, jobIds);
+
+    await settleRefundReceiptAfterLease(fixture, { queuedJob: original, waitMs: 0 });
+  });
+
+  it('can redispatch again after an interrupted redispatch reservation expires', async () => {
+    const fixture = await startContendedHistory();
+    const { queue, advance } = fixture;
+    const original = await loseInitialHistoryMessage(fixture);
+    advance(2 * jobLease);
+
+    const enqueue = queue.enqueue.bind(queue);
+    const unavailable = vi.spyOn(queue, 'enqueue').mockImplementation(async (name, payload, options) => {
+      if (payload.type === 'webhook-event') throw new Error('test queue unavailable');
+      return enqueue(name, payload, options);
+    });
+    try {
+      await expect(runBackfillById(fixture)).rejects.toThrow('test queue unavailable');
+    } finally {
+      unavailable.mockRestore();
+    }
+    advance(2 * jobLease - 1);
+    await expectBackfillQueues(fixture, []);
+
+    advance(1);
+    await expectBackfillQueues(fixture, [original.jobId]);
+    await settleRefundReceiptAfterLease(fixture, { queuedJob: original, waitMs: 0 });
+  });
+
+  it('keeps a contended history event in its own retry and advances the page', async () => {
+    const { env, worker, event, advance } = await startContendedHistory('evt_next_on_page');
+    await expect(worker.runNext()).resolves.toMatchObject({ status: 'succeeded' });
+    const [retry] = await deferredRetries(env);
+    expect(retry).toMatchObject({ providerEventId: event.providerEventId, deferredHistoryRetry: 'queued' });
+    expect(await env.rows('webhookReceipts')).toEqual(expect.arrayContaining([
+      expect.objectContaining({ providerEventId: event.providerEventId, processedAt: null, processingJobId: null }),
+      expect.objectContaining({ providerEventId: 'evt_next_on_page', processedAt: expect.any(String) })
+    ]));
+    expect(await env.rows('reconciliationCursors')).toEqual([expect.objectContaining({ cursor: HISTORY_END })]);
+
+    env.hooks.afterFindOne = undefined;
+    advance(15_000);
+    await expect(worker.runNext()).resolves.toMatchObject({ id: retry!.id, status: 'succeeded' });
     expect(env.refundCharge).toHaveBeenCalledTimes(1);
   });
 
-  it('still dead-letters a webhook event run that meets another conflict', async () => {
-    const { env, queue, worker, advance } = await queuedSettledPartial();
-    // The receipt's processing lease is lost before its finalization.
-    env.hooks.beforeUpdateMany = (args) => {
-      if (args.model === 'webhookReceipts' && args.data && 'processedAt' in args.data) {
-        args.where = args.where?.map((clause) => (clause.field === 'id' ? { ...clause, value: 'no-such-receipt' } : clause));
-      }
+  it('keeps a failed history retry on its message until its dead-letter stop lands', async () => {
+    const fixture = await startContendedHistory();
+    const { env, queue, worker, advance, track } = fixture;
+    await expect(worker.runNext()).resolves.toMatchObject({ kind: 'notification-history-backfill', status: 'succeeded' });
+    env.hooks.afterFindOne = undefined;
+    advance(settlementDelay);
+    const [job] = await deferredRetries(env);
+    const jobId = job!.id;
+    const runError = createBillFnError({ code: 'BILLFN_CONFLICT', message: 'test domain conflict' });
+    const failRefundWrite = (args: Parameters<NonNullable<typeof env.hooks.beforeUpdateMany>>[0]) => {
+      if (args.model === 'refunds') throw runError;
     };
-    await expect(worker.runNext()).rejects.toMatchObject({
-      code: 'BILLFN_CONFLICT',
-      message: 'Webhook receipt processing lease was lost before finalization'
-    });
+    rejectJobWrite(env, rejectsMarkerWrite('stopped'));
+    const rejectClear = env.hooks.beforeUpdateMany;
+    env.hooks.beforeUpdateMany = (args) => {
+      failRefundWrite(args);
+      return rejectClear?.(args);
+    };
+    const fail = vi.spyOn(queue, 'fail');
+    const deadLettered = () => fail.mock.calls.filter(([, options]) => 'deadLetter' in options);
+
+    await expect(worker.runNext()).rejects.toBe(runError);
+    expectRetryCleanupFailure(track, jobId);
+    expect(deadLettered()).toEqual([]);
+    const [held] = await queue.peek(queueName, 40);
+    expect(held).toMatchObject({ state: 'pending', payload: { jobId } });
+
+    // The store recovers before the held message comes back. The rerun fails the same way and its stop lands.
+    env.hooks.beforeUpdateMany = failRefundWrite;
+    advance(jobLease);
+    await expect(worker.runNext()).rejects.toBe(runError);
+    expect(deadLettered()).toEqual([[held!.id, expect.objectContaining({ deadLetter: true })]]);
+    const failed = (await env.rows<BillFnReconciliationJob>('reconciliationJobs')).find(({ id }) => id === jobId);
+    expect(failed).toMatchObject({ status: 'failed', deferredHistoryRetry: 'stopped' });
+
     env.hooks.beforeUpdateMany = undefined;
-    advance(60 * 60_000);
-    expect(await queue.claim('billfn-reconciliation', { leaseMs: 1_000 })).toBeNull();
+    advance(2 * jobLease + 1);
+    await expectBackfillQueues(fixture, []);
     expect(env.refundCharge).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { scenario: 'another message for it dead-lettered', manual: false },
+    { scenario: 'a manual run left failed', manual: true }
+  ])('settles a capped delivery after $scenario', async ({ manual }) => {
+    const fixture = await queuedSettledPartial();
+    const { env, queue, worker, contend, event, advance } = fixture;
+    const [retry] = await env.rows<BillFnReconciliationJob>('reconciliationJobs');
+    const jobId = retry!.id;
+    await spendDeliveriesBeforeCap(queue);
+    contend();
+    const contendLedger = env.hooks.afterFindOne;
+    let contending = true;
+    const reached = Promise.withResolvers<void>();
+    const released = Promise.withResolvers<void>();
+    let paused = false;
+    env.hooks.afterFindOne = async (args, found) => {
+      // Pause the capped delivery at its first read of its failed job. It resumes reading the job as it stands then.
+      const job = found as BillFnReconciliationJob | null;
+      if (!paused && args.model === 'reconciliationJobs' && job?.status === 'failed') {
+        paused = true;
+        reached.resolve();
+        await released.promise;
+        Object.assign(job, (await env.rows<BillFnReconciliationJob>('reconciliationJobs'))[0]);
+      }
+      if (contending) await contendLedger?.(args, found);
+    };
+    const capped = worker.runNext();
+    const cappedSettled = capped.catch(() => undefined);
+    await Promise.race([reached.promise, cappedSettled]);
+    expect(paused).toBe(true);
+
+    if (manual) {
+      // An operator runs the job by ID meanwhile, and it meets contention again: nothing else carries the job.
+      await expectLedgerContended(env.billfn.runReconciliationJob({ jobId }));
+      contending = false;
+    } else {
+      // A second message for the job, such as a replay continuation, meets a domain conflict and dead-letters it.
+      contending = false;
+      await queue.enqueue(queueName, { type: 'webhook-event', jobId, provider: 'dodo', providerEventId: event.providerEventId });
+      const runError = createBillFnError({ code: 'BILLFN_CONFLICT', message: 'test domain conflict' });
+      env.hooks.beforeUpdateMany = (args) => {
+        if (args.model === 'refunds') throw runError;
+      };
+      await expect(worker.runNext()).rejects.toBe(runError);
+      env.hooks.beforeUpdateMany = undefined;
+    }
+    released.resolve();
+    await expectLedgerContended(capped);
+
+    // A dead-lettered job is stopped and the capped message leaves without running it again. A job the manual run
+    // left failed goes back to backfills.
+    expect((await env.rows<BillFnReconciliationJob>('reconciliationJobs'))[0]).toMatchObject({
+      id: jobId, status: 'failed', deferredHistoryRetry: manual ? 'unqueued' : 'stopped'
+    });
+    expect(await queue.peek(queueName, 40)).toEqual([]);
+    advance(2 * jobLease + 1);
+    await expectBackfillQueues(fixture, manual ? [jobId] : []);
+    expect(env.refundCharge).toHaveBeenCalledTimes(1);
+  });
+
+  async function failHistoryRetryWithConflict(fixture: QueuedRefundFixture) {
+    const { env, worker, advance } = fixture;
+    await expect(worker.runNext()).resolves.toMatchObject({ kind: 'notification-history-backfill', status: 'succeeded' });
+    env.hooks.afterFindOne = undefined;
+    advance(settlementDelay);
+    const [job] = await deferredRetries(env);
+    const runError = createBillFnError({ code: 'BILLFN_CONFLICT', message: 'test domain conflict' });
+    env.hooks.beforeUpdateMany = (args) => {
+      if (args.model === 'refunds') throw runError;
+    };
+    return { jobId: job!.id, runError };
+  }
+
+  it('stops an unqueued history retry that a delivery dead-letters', async () => {
+    const fixture = await startContendedHistory();
+    const { env, worker, advance } = fixture;
+    const { jobId, runError } = await failHistoryRetryWithConflict(fixture);
+    // The worker claimed the job before the backfill's queued mark landed.
+    await env.db.updateMany({
+      model: 'reconciliationJobs',
+      where: [{ field: 'id', operator: 'eq', value: jobId }],
+      data: { deferredHistoryRetry: 'unqueued' },
+      namespace: 'billfn'
+    });
+    await expect(worker.runNext()).rejects.toBe(runError);
+    expect((await deferredRetries(env)).find(({ id }) => id === jobId)).toMatchObject({ status: 'failed', deferredHistoryRetry: 'stopped' });
+    env.hooks.beforeUpdateMany = undefined;
+    advance(2 * jobLease + 1);
+    await expectBackfillQueues(fixture, []);
+    expect(env.refundCharge).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not run a stopped history retry from a message dispatched before it stopped', async () => {
+    const fixture = await startContendedHistory();
+    const { env, queue, worker } = fixture;
+    const { jobId, runError } = await failHistoryRetryWithConflict(fixture);
+    const [original] = await queue.peek(queueName, 40);
+    // A stale redispatch put a second message for the job on the queue.
+    await queue.enqueue(queueName, original!.payload);
+    await expect(worker.runNext()).rejects.toBe(runError);
+    const stopped = (await deferredRetries(env)).find(({ id }) => id === jobId);
+    expect(stopped).toMatchObject({ status: 'failed', deferredHistoryRetry: 'stopped' });
+    await expect(worker.runNext()).rejects.toMatchObject({ code: 'BILLFN_CONFLICT', message: 'Webhook event retry is stopped' });
+    expect((await deferredRetries(env)).find(({ id }) => id === jobId)).toEqual(stopped);
+    expect(await queue.peek(queueName, 40)).toEqual([]);
+    expect(env.refundCharge).toHaveBeenCalledTimes(1);
+
+    env.hooks.beforeUpdateMany = undefined;
+    await expect(env.billfn.runReconciliationJob({ jobId })).resolves.toMatchObject({
+      ok: true, data: { job: { id: jobId, status: 'succeeded' } }
+    });
+    await expectRefundReceiptSettled(fixture);
+  });
+
+  it.each([
+    { scenario: 'contended delivery keeping its retry visible', atCap: false },
+    { scenario: 'capped delivery handing back a run it left unrecorded', atCap: true }
+  ])('does not let an expired $scenario requeue a job a later delivery dead-lettered', async ({ atCap }) => {
+    const fixture = await queuedSettledPartial();
+    const { env, queue, worker, contend, advance } = fixture;
+    const [retry] = await env.rows<BillFnReconciliationJob>('reconciliationJobs');
+    const jobId = retry!.id;
+    if (atCap) await spendDeliveriesBeforeCap(queue);
+    contend();
+    const contendLedger = env.hooks.afterFindOne;
+    let contending = true;
+    // The capped delivery's failed-run write is rejected, so it reads a job it left running.
+    let failureDone = !atCap;
+    if (atCap) {
+      env.hooks.beforeUpdateMany = (args) => {
+        if (args.model === 'reconciliationJobs' && failsRunRecord(args)) {
+          failureDone = true;
+          throw new Error('test job write unavailable');
+        }
+      };
+    }
+    const reached = Promise.withResolvers<void>();
+    const released = Promise.withResolvers<void>();
+    let paused = false;
+    env.hooks.afterFindOne = async (args, found) => {
+      // Pause the stale delivery at its read of the job after its run ended. The paused read returns the job as it
+      // stands when the delivery resumes.
+      const job = found as BillFnReconciliationJob | null;
+      const ended = atCap ? failureDone : job?.status === 'failed';
+      if (!paused && ended && args.model === 'reconciliationJobs') {
+        paused = true;
+        reached.resolve();
+        await released.promise;
+        Object.assign(job!, (await env.rows<BillFnReconciliationJob>('reconciliationJobs'))[0]);
+      }
+      if (contending) await contendLedger?.(args, found);
+    };
+    const staleRun = worker.runNext();
+    const staleSettled = staleRun.catch(() => undefined);
+    await Promise.race([reached.promise, staleSettled]);
+    expect(paused).toBe(true);
+
+    // Its message lease expires. The next delivery meets a domain conflict and dead-letters the job.
+    contending = false;
+    advance(jobLease + 1);
+    const runError = createBillFnError({ code: 'BILLFN_CONFLICT', message: 'test domain conflict' });
+    env.hooks.beforeUpdateMany = (args) => {
+      if (args.model === 'refunds') throw runError;
+    };
+    await expect(worker.runNext()).rejects.toBe(runError);
+    env.hooks.beforeUpdateMany = undefined;
+    released.resolve();
+    await expectLedgerContended(staleRun);
+
+    expect((await env.rows<BillFnReconciliationJob>('reconciliationJobs'))[0]).toMatchObject({
+      id: jobId, status: 'failed', deferredHistoryRetry: 'stopped'
+    });
+    advance(2 * jobLease + 1);
+    await expectBackfillQueues(fixture, []);
+  });
+
+  it.each([
+    { source: 'history', failure: 'domain conflict', atCap: false },
+    { source: 'contended delivery', failure: 'domain conflict', atCap: false },
+    { source: 'ordinary delivery', failure: 'lease extension rejected', atCap: false },
+    { source: 'history', failure: 'missing receipt', atCap: false },
+    { source: 'ordinary delivery', failure: 'lease extension rejected', atCap: true },
+    { source: 'history', failure: 'domain conflict', atCap: true },
+    { source: 'history', failure: 'missing receipt', atCap: true }
+  ] as const)('dead-letters a webhook job from $source after $failure (at cap: $atCap)', async ({ source, failure, atCap }) => {
+    const fixture = await (source === 'history' ? startContendedHistory() : queuedSettledPartial());
+    const { env, event, queue, worker, advance } = fixture;
+    if (source === 'history') {
+      await expect(worker.runNext()).resolves.toMatchObject({ kind: 'notification-history-backfill', status: 'succeeded' });
+    } else if (source === 'contended delivery') {
+      fixture.contend();
+      await expectLedgerContended(worker.runNext());
+    }
+    env.hooks.afterFindOne = undefined;
+    advance(settlementDelay);
+    if (atCap) await spendDeliveriesBeforeCap(queue);
+    const [job] = (await env.rows<BillFnReconciliationJob>('reconciliationJobs')).filter(({ kind }) => kind === 'webhook-event');
+    const jobId = job!.id;
+    expect(job!.deferredHistoryRetry ?? null).toBe(source === 'ordinary delivery' ? null : 'queued');
+
+    const missingReceipt = failure === 'missing receipt';
+    if (missingReceipt) {
+      await env.db.deleteMany({
+        model: 'webhookReceipts',
+        where: [{ field: 'providerEventId', operator: 'eq', value: event.providerEventId }],
+        namespace: 'billfn'
+      });
+    }
+    const leaseFailure = failure === 'lease extension rejected';
+    const runError = leaseFailure
+      ? new Error('test lease extension unavailable')
+      : createBillFnError({ code: 'BILLFN_CONFLICT', message: 'test domain conflict' });
+    if (leaseFailure) vi.spyOn(queue, 'extendLease').mockRejectedValueOnce(runError);
+    const beforeUpdate = env.hooks.beforeUpdateMany;
+    env.hooks.beforeUpdateMany = (args) => {
+      if (args.model === 'refunds') throw runError;
+      return beforeUpdate?.(args);
+    };
+    const fail = vi.spyOn(queue, 'fail');
+    const run = worker.runNext();
+    if (missingReceipt) {
+      await expect(run).rejects.toMatchObject({ code: 'BILLFN_NOT_FOUND', message: 'Webhook receipt not found' });
+    } else {
+      await expect(run).rejects.toBe(runError);
+    }
+    const deadLetter = atCap ? { deadLetter: true, attempt: 40 } : { deadLetter: true };
+    expect(fail).toHaveBeenCalledWith(expect.any(String), expect.objectContaining(deadLetter));
+    const failed = (await env.rows<BillFnReconciliationJob>('reconciliationJobs')).find(({ id }) => id === jobId);
+    expect(failed).toMatchObject({ status: 'failed' });
+    expect(failed?.deferredHistoryRetry).toBe(missingReceipt ? 'exhausted' : 'stopped');
+    advance(2 * jobLease + 1);
+    await expectBackfillQueues(fixture, []);
+    if (missingReceipt) {
+      expect(env.refundCharge).toHaveBeenCalledTimes(1);
+      return;
+    }
+    env.hooks.beforeUpdateMany = undefined;
+    await expect(env.billfn.runReconciliationJob({ jobId })).resolves.toMatchObject({
+      ok: true, data: { job: { id: jobId, status: 'succeeded' } }
+    });
+    await expectRefundReceiptSettled(fixture);
   });
 });

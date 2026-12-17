@@ -63,7 +63,7 @@ function inspect(target: OutputTarget, check: boolean) {
       const destination = lookup(join(target.directory, match));
       same = destination !== undefined && sameEntry(destination, lookup(path));
     }
-    if (!same && !/\.(?:svg|ts|tsx|svelte|json|txt)$/.test(entry.name)) continue;
+    if (!same && !/\.(?:svg|ts|tsx|svelte|json|txt|css)$/.test(entry.name)) continue;
     const contents = entry.isFile() ? readFileSync(path, "utf8") : undefined;
     const owned = contents !== undefined && isGenerated(contents);
     if (match && same) {

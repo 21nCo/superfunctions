@@ -86,6 +86,10 @@ export type {
   InternalColumnDef,
   RawSqlExecutor,
   RawSqlValue,
+  InspectSqliteModelParams,
+  SqliteModelInspection,
+  SqliteForeignKey,
+  SqliteForeignKeyAction,
 } from './adapter/types.js';
 
 // Capabilities
@@ -127,3 +131,5 @@ export {
   transformWhereForStorage,
   wrapWithSchema,
 } from './adapter/schema-codecs.js';
+
+export type { FindRelatedPageParams, RelatedPage, RelatedPageFilter, RelatedPageIndex, RelatedPagePredicate, RelatedPageScope } from './adapter/related-page.js';

@@ -50,10 +50,12 @@ app.add_middleware(
     allow_origins=[os.environ["APP_ORIGIN"]],
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-    allow_headers=["content-type", "authorization", "x-request-id", "x-idempotency-key", "x-upload-session-token"],
+    allow_headers=["content-type", "authorization", "x-request-id", "x-idempotency-key", "x-filefn-replay-scope", "x-upload-session-token"],
     expose_headers=["x-request-id", "etag"],
 )
 ```
+
+`x-filefn-replay-scope` is allowed so a browser can send it, but the Python server does not yet bind offline replays to it: replays from the `@filefn/client` offline queue need `@filefn/server` 0.8 or later.
 
 ## Session resolution
 

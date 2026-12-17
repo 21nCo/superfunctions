@@ -16,7 +16,7 @@ The gateway:
 1. Classifies the route and derives a stable identity key from trusted request material. Email/password and OTP flows may use a normalized, keyed email digest; session, refresh, revoke, API-key, OAuth-callback, handoff, deletion, and email-change flows should use a verified opaque routing handle.
 2. Reads or atomically claims `{ identityKey, regionId, epoch, state }` in the placement directory.
 3. Resolves the region through a private cell registry. The registry owns the destination handle; placement never contains a URL or service binding.
-4. Removes every incoming `x-authfn-routing-*` header and creates a short-lived HMAC assertion bound to identity, region, epoch, request id, method, path and query, audience, nonce, and request-body digest.
+4. Removes every incoming `x-authfn-routing-*` header and creates a short-lived HMAC assertion bound to identity, region, epoch, request id, method, audience, and nonce. The path, query, and body are bound by a keyed request MAC instead of appearing in the assertion (see [Request binding](#request-binding)).
 5. Dispatches internally. A cell verifies the assertion, atomically claims its nonce, and rereads placement before rate limiting, authentication hooks, database reads/writes, OTP delivery, token issuance, or any other auth side effect.
 
 The cell returns a signed mismatch only when it can prove `executionStarted: false`. The gateway refreshes placement and retries exactly once. Other failures, an unsigned mismatch, a second mismatch, or any response after execution began are returned without retry.
@@ -99,6 +99,27 @@ Python exposes the equivalent `CanonicalGateway`, `CanonicalRoutingConfig`, `InM
 
 After a request is authenticated at the canonical authority, trusted application code can derive placement-bound context for a downstream data plane. See [Placement-bound auth context](./placement-bound-auth-context). AuthFn still does not mint DataFn tickets or expose regional AuthFn URLs to clients.
 
+## Request binding
+
+The gateway binds each forwarded request to its assertion with a keyed MAC (`bindingVersion: 2`, `requestMac`). It is HMAC-SHA256 under a key derived from the routing key that signs the assertion, over the assertion nonce, method, path and query, and the SHA-256 of the body. The path and query are the form a WHATWG URL parser serializes (the `pathname` and `search` of a Fetch `Request`), so `;` parameters, dot segments, and characters such as `'` in a query bind the same way in both languages. A Python gateway sending the keyed binding converts the request target to that form once, before it classifies the route, resolves the identity, binds and forwards the request. A Python cell refuses a keyed request whose received target denotes different characters from that form (dot segments, backslashes, or added whitespace, for example), so a handler never runs a target other than the one bound. The assertion therefore carries no path, query string, or body digest: a password, a reset token in a query string, or a digest that could be used to test password guesses never appears in the `x-authfn-routing-assertion` header, in cell logs that record it, or in routing events and errors. The nonce makes every binding distinct, so two equal requests cannot be linked by their assertions. The cell recomputes the MAC from the request it received and refuses a changed method, path, query, or body, a changed request id, or another cell's audience with `AUTHFN_ROUTING_ASSERTION_INVALID` before claiming the nonce or running any handler. The TypeScript and Python packages compute the same binding, so a gateway in one language can route to a cell in the other.
+
+Earlier releases bound the request with the clear path and query plus an unkeyed body digest (the legacy binding). Two settings cover a mixed-version deployment:
+
+| Setting | TypeScript | Python | Default |
+| --- | --- | --- | --- |
+| Gateway: binding to send | `requestBinding: 'keyed' \| 'legacy'` | `CanonicalGatewayOptions(request_binding="keyed" \| "legacy")` | `keyed` |
+| Cell: accept the legacy binding | `routing.cell.acceptLegacyRequestBinding` | `CanonicalRoutingConfig(accept_legacy_request_binding=...)` | `true` |
+
+A cell from an earlier release accepts only the legacy binding and refuses a keyed assertion before any handler runs, so a gateway that sends the keyed binding to it fails closed with `AUTHFN_ROUTING_ASSERTION_INVALID`; nothing executes. A cell with `acceptLegacyRequestBinding: false` refuses a legacy assertion the same way. The binding never changes routing, placement, retry, or mismatch behavior.
+
+Change bindings in this order, finishing each step everywhere before the next:
+
+1. Upgrade every cell. Cells keep accepting the legacy binding, so gateways not yet upgraded keep working. Until every cell is upgraded, run upgraded gateways with `requestBinding: 'legacy'`.
+2. Switch every gateway to the keyed binding (the default). In TypeScript, the cell's `authfn.routing.placement_lookup` event (`outcome: 'validated'`) and the gateway's `authfn.routing.forwarded` event carry `requestBinding`, so you can confirm that no legacy assertions remain. The Python gateway and cell emit no routing events: confirm that every Python gateway instance runs a release with the keyed binding and does not set `request_binding="legacy"` (an earlier release sends the legacy binding whatever its configuration), and for TypeScript cells that receive Python gateway traffic, check the cell events as well.
+3. Set `acceptLegacyRequestBinding: false` on every cell.
+
+Roll back in the reverse order: set `acceptLegacyRequestBinding` back to `true` on every cell before any gateway sends the legacy binding again, and switch gateways to `requestBinding: 'legacy'` before rolling back a cell to an earlier release. A step taken out of order refuses requests before execution; it never runs a request that does not match its assertion.
+
 ## Route ownership matrix
 
 | Route family | Gateway action | Identity source | Cell behavior |
@@ -157,10 +178,12 @@ Run these drills before rollout and quarterly afterward:
 - deny directory reads and confirm no regional handler or delivery provider runs;
 - remove a cell binding and confirm the error contains no internal target;
 - replay and body-modify a captured assertion and confirm rejection;
+- confirm that a captured assertion contains no path, query string, password, or body digest;
 - move an identity during OTP, session refresh, OAuth callback, and handoff flows;
 - fail each migration callback before activation and verify placement stays fenced unless source recovery succeeds;
 - fail target resume and source resume independently, and verify neither region is published active before it is ready;
 - rotate the signing key with mixed-version gateway/cell deployments;
+- step through the request-binding sequence and its rollback with mixed-version gateway/cell deployments;
 - verify discovery issuer, OAuth redirect URI, cookie names/domain, browser origins, and native return paths remain canonical before and after a move.
 
 ## Rollout

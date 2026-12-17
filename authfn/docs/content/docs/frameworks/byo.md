@@ -97,4 +97,4 @@ Whatever your framework looks like, the integration always reduces to:
 2. Call `auth.router.handle(request)`.
 3. Translate the resulting `Response` to your framework's outgoing representation.
 
-If you find yourself wishing for a bundled adapter for your framework, the [authoring guide](https://github.com/21nCo/super-functions/tree/dev/packages/http) is short — most adapters are < 100 lines.
+If you find yourself wishing for a bundled adapter for your framework, the [authoring guide](https://github.com/21nCo/superfunctions/tree/dev/packages/http) is short — most adapters are < 100 lines.

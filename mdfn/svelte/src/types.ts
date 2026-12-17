@@ -21,4 +21,6 @@ export interface MdfnEditorProps {
   onLoadError?: (error: Error) => void;
   editorRef?: (value: MdfnEditorHandle | null) => void;
   onFiles?: (files: readonly File[]) => void | Promise<void>;
+  /** Turn typed Markdown (`*a*`, `# `, `- `, `> `) into formatting in the visual editor. Default: true. */
+  markdownInputRules?: boolean;
 }

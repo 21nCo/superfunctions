@@ -1,6 +1,6 @@
 import { CONSOLE_EVIDENCE_SCHEMA_VERSION, CONSOLE_LEVELS, freezeEvent, takeSeq, type ConsoleEvidenceEvent, type ConsoleLevel } from "../events.js";
 import { nonnegativeInteger, now } from "../utils/platform.js";
-import { RingBuffer, assertCapacity, type CollectWindow } from "../utils/ring-buffer.js";
+import { RingBuffer, assertCapacity, type CollectResult, type CollectWindow } from "../utils/ring-buffer.js";
 
 type ConsoleFunction = (...args: unknown[]) => void;
 type Listener = (level: ConsoleLevel, argumentCount: number) => void;
@@ -73,7 +73,7 @@ export class ConsoleCollector {
 
   constructor(maxSize = 100) {
     assertCapacity(maxSize);
-    this.events = new RingBuffer(maxSize);
+    this.events = new RingBuffer(maxSize, { trackEvictions: true });
   }
 
   start(): void {
@@ -112,6 +112,10 @@ export class ConsoleCollector {
   /** Captured events, oldest first, optionally limited to a time window. */
   collect(window?: CollectWindow): ConsoleEvidenceEvent[] {
     return this.events.query(window);
+  }
+
+  collectWithStats(window?: CollectWindow): CollectResult<ConsoleEvidenceEvent> {
+    return this.events.queryWithStats(window);
   }
 
   clear(): void {

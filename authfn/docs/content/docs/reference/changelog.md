@@ -5,7 +5,7 @@ description: Release history of authfn and @authfn/* packages.
 
 # Changelog
 
-The canonical source for changes is the [GitHub Releases page](https://github.com/21nCo/super-functions/releases?q=authfn).
+The canonical source for changes is the [GitHub Releases page](https://github.com/21nCo/superfunctions/releases?q=authfn).
 
 The Node kernel package is **`authfn`**. Plugin packages (`@authfn/password`, `@authfn/email-otp`, `@authfn/social-oauth`, `@authfn/api-keys`, `@authfn/two-factor`, `@authfn/multi-region`, `@authfn/native-handoff`) and client packages (`@authfn/client`, `@authfn/svelte`, `@authfn/admin`) release independently.
 
@@ -14,10 +14,20 @@ The Python kernel keeps a package changelog at `authfn/python/CHANGELOG.md`.
 ## Unreleased
 
 - AuthFn's TypeScript router and canonical gateway reject bodies over 64 KiB with HTTP 413, including streams without `Content-Length`. Bodies that take more than five seconds to arrive return HTTP 408. Gateways serving OAuth client registration or device authorization can list those operations in `oauthBodyErrorOperations` to return OAuth errors for bodies rejected at ingress. The configured OAuth endpoints apply their own body limits.
-- Passwords longer than 1024 UTF-8 bytes are rejected before scrypt. Node.js runs scrypt off the event loop at the existing cost. Password hashing and verification share a limit of four active and sixteen queued operations. Requests above that limit receive a retryable HTTP 429.
-- Existing passwords above the byte limit need to be reset before the user can sign in again.
-- Password sign-in returns `AUTHFN_EMAIL_NOT_VERIFIED` only after the password matches. An unknown account, an account with no password set, and a wrong password all perform one scrypt derivation and return `AUTHFN_INVALID_CREDENTIALS` with no account id.
+- New passwords and default sign-in enforce a 1,024 UTF-8 byte limit before scrypt. Password hashing and verification share a limit of four active and sixteen queued operations. Requests above that limit receive a retryable HTTP 429.
+- Set `allowLegacyLongPasswords: true` on the TypeScript password plugin to verify existing supported hashes when the sign-in password exceeds 1,024 UTF-8 bytes. Core sign-in caps these passwords at 65,536 UTF-8 bytes. The router’s 64 KiB limit includes the surrounding JSON, so HTTP sign-in accepts fewer password bytes. Verification leaves the stored hash intact.
+- Password sign-in returns `AUTHFN_EMAIL_NOT_VERIFIED` only after the password matches. An unknown account, an account with no password set, and a wrong password all perform one scrypt derivation at each supported cost and return `AUTHFN_INVALID_CREDENTIALS` with no account id.
 - An inbound `X-Request-Id` is reused only when it is 1–128 printable ASCII characters with no spaces. Any other value is replaced with a generated id in both success and error envelopes. The id is cached on the request.
+- `@authfn/oauth-provider` cells that opt in to credential placement must set `credentialPlacement.indexId`. Grant revocations and disconnects record the rotated refresh tokens they retire, so a retry after a timeout skips them.
+- On a cell with credential placement, `@authfn/oauth-provider` account deletion retires each of the user's OAuth token entries before it deletes the token row. A row whose retirement is not confirmed within a second stays, though the cell refuses its token, until a repeated `eraseOAuthUserData` or `backfillAuthFnCredentialPlacements` retires the entry and removes the row (also once the token has expired).
+- `@authfn/oauth-provider` records durable, redacted lifecycle events (`oauth.consent.granted`, `oauth.consent.revoked`, `oauth.refresh.rotated`, `oauth.refresh.reuse_detected`, `oauth.token.revoked`) with their transitions in the new table `oauth_provider_events`. Hosts read them with `readOAuthLifecycleEvents` and acknowledge delivered ones with `acknowledgeOAuthLifecycleEvents`.
+- On a cell with credential placement, issuing an API key or OAuth tokens fails with the retryable placement error when the index does not answer within three seconds, instead of waiting on it.
+
+### Migration
+
+1. Every host of `@authfn/oauth-provider`, opted in to credential placement or not, adds the nullable column `placement_retired_index_id` (at most 255 characters) to `oauth_provider_tokens` before deploying the release; generated ORM models select every declared column, so token reads fail without it. Regenerate the schema with `@superfunctions/cli generate-schema`, generate the migration with your migration tool (for Drizzle, `drizzle-kit generate`) and apply it, or run `ALTER TABLE authfn_oauth_provider_tokens ADD COLUMN placement_retired_index_id VARCHAR(255) NULL;` on Postgres and MySQL, or `ALTER TABLE authfn_oauth_provider_tokens ADD COLUMN placement_retired_index_id TEXT;` on SQLite and D1 (also for `STRICT` tables) (`authfn_` is the default namespace prefix). The AuthFn schema version is now 4. Do not rely on `superfunctions generate-migration` for this column: it refuses the v3-to-v4 AuthFn upgrade on MySQL, and on PostgreSQL while the config declares a plugin it cannot resolve, such as `oauthProvider(...)` (see [AuthFn v4 token-table upgrades](../adapters/database/drizzle#authfn-v4-token-table-upgrades-on-mysql)); elsewhere it does not load plugins from the config, so a version 4 it records leaves the column out. Add the column with your migration tool (Wrangler for D1) or the SQL above. Existing rows need no backfill. See [Database schema](./schema#oauth-provider-plugin).
+2. Every host of `@authfn/oauth-provider` creates the table `oauth_provider_events` before deploying the release that declares it: regenerate the schema with `@superfunctions/cli generate-schema` and generate and apply the migration with your migration tool. See the [package README](https://github.com/21nCo/superfunctions/blob/dev/authfn/oauth-provider/README.md).
+3. On a cell with the OAuth provider and `credentialPlacement`, set `credentialPlacement.indexId` to a stable identity of the placement index (1 to 255 characters, without U+0000), and change it whenever the index changes. Startup fails with `AuthFnConfigError` without it.
 
 ## Release cadence
 
@@ -37,4 +47,4 @@ When a release requires action, you'll find a numbered "Migration" section in th
 
 ## Subscribing
 
-Watch the `21nCo/super-functions` repo on GitHub with **Releases only** to be notified.
+Watch the `21nCo/superfunctions` repo on GitHub with **Releases only** to be notified.

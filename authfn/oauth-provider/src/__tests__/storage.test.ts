@@ -211,6 +211,12 @@ describe.each([['memory', false], ['SQL', true]])('token issuance commit point (
       expect(response.status).toBe(400);
       expect(await response.json()).toMatchObject({ error: 'invalid_grant' });
       expect(await activeRows(provider)).toEqual([]);
+      if (ending === 'delete') {
+        // The staging write found its user gone and erased the user's rows
+        // with it: nothing identifying the user is left, spent or not.
+        expect(await tokenRecords(provider)).toEqual([]);
+        return;
+      }
       // The credential stays spent: its claim committed before the grant
       // check refused the exchange, whatever the ended grant answers later.
       const spent = await provider.database.findOne<{ id: string; claimId: string | null; rotatedAt?: Date | null }>({

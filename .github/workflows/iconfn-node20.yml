@@ -24,11 +24,11 @@ jobs:
           node-version: "20"
           cache: npm
       - name: Install the IconFn workspaces
-        run: npm ci --ignore-scripts --workspace @iconfn/core --workspace @iconfn/cli --workspace ./iconfn/bare --include-workspace-root=false
+        run: npm ci --ignore-scripts --workspace @iconfn/core --workspace @iconfn/cli --include-workspace-root=false
       - name: Build the esbuild native binding
         run: npm rebuild esbuild
       - name: Build, typecheck and test IconFn
         run: |
-          npm run build --workspace @iconfn/core --workspace @iconfn/cli --workspace ./iconfn/bare
+          npm run build --workspace @iconfn/core --workspace @iconfn/cli
           npm run typecheck --workspace @iconfn/core --workspace @iconfn/cli
-          npm run test --workspace @iconfn/core --workspace @iconfn/cli --workspace ./iconfn/bare
+          npm run test --workspace @iconfn/core --workspace @iconfn/cli

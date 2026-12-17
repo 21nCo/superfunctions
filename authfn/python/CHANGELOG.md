@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- The canonical gateway binds a forwarded request's path, query, and body to its routing assertion with a keyed MAC (`request_binding="keyed"`, the default), so the assertion no longer carries the path, query string, or an unkeyed digest of a password-bearing body. Cells accept both bindings while `accept_legacy_request_binding` is true (the default). Upgrade every cell before sending the keyed binding: a cell from an earlier release refuses it before execution. Set `accept_legacy_request_binding=False` once every gateway sends the keyed binding. The binding matches the TypeScript package, so gateways and cells of either language interoperate: the keyed binding covers the path and query in the form a WHATWG URL parser serializes. A gateway sending the keyed binding converts the request target to that form before classifying, binding and forwarding the request, and a cell refuses a keyed request whose received target denotes different characters from it ([AUTH-109](https://linear.app/21n/issue/AUTH-109)).
+- A Python cell verifies a global-route request that carries a routing assertion, as the TypeScript cell does, instead of passing it to the global handler unchecked. Unsigned global requests are unchanged.
+
+## [0.3.1]
+
+### Security
+- The placement-context issuer rejects cookie and bearer sessions for disabled users with `AUTHFN_SESSION_REVOKED`. Python sign-in still accepts disabled users ([AUTH-84](https://linear.app/21n/issue/AUTH-84)).
+
 ## [0.3.0]
 
 ### Security
@@ -100,7 +109,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Python 3.11
 - Python 3.12
 
-[Unreleased]: https://github.com/21nCo/superfunctions/compare/python-authfn-v0.3.0...HEAD
+[Unreleased]: https://github.com/21nCo/superfunctions/compare/python-authfn-v0.3.1...HEAD
+[0.3.1]: https://github.com/21nCo/superfunctions/compare/python-authfn-v0.3.0...python-authfn-v0.3.1
 [0.3.0]: https://github.com/21nCo/superfunctions/releases/tag/python-authfn-v0.3.0
 [0.2.0]: https://github.com/21nCo/superfunctions/releases/tag/python-authfn-v0.2.0
-[0.1.0]: https://github.com/21nCo/super-functions/releases/tag/v0.1.0
+[0.1.0]: https://github.com/21nCo/superfunctions/releases/tag/v0.1.0

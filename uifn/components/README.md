@@ -12,4 +12,6 @@ The neutral layer consumes semantic tokens from `@uifn/tokens`, runtime theme co
 
 Import `@uifn/components/styles.css` once to install the framework-neutral CSS layers. The stylesheet targets anatomy parts and headless state attributes, supports density and RTL, and includes forced-colors and reduced-motion fallbacks. Consumer CSS can override it through normal cascade layers and custom properties.
 
+Set `data-uifn-shape` to `square`, `soft`, or `round` on a themed ancestor to apply the control, panel, and tab radii. Use the same themed scope for portaled overlays. Nested panels inside card, dialog, and fieldset content use the parent radius minus its padding, floored at zero.
+
 Status: `ga-candidate`.

@@ -4,6 +4,7 @@ from datetime import datetime
 from uuid import UUID
 
 import pytest
+from pydantic import ValidationError
 from superfunctions.db import (
     CreateManyParams,
     CreateParams,
@@ -96,13 +97,8 @@ async def test_memory_adapter_create_many_rejects_duplicate_ids_without_partial_
 
     with pytest.raises(DatabaseError) as exc_info:
         await adapter.create_many(
-            CreateManyParams(
-                model="email_transactions",
-                data=[
-                    {"id": "tx-1"},
-                    {"id": "tx-1"},
-                ],
-            )
+            model="email_transactions",
+            data=[{"id": "tx-1"}, {"id": "tx-1"}],
         )
 
     assert exc_info.value.code == "SENDFN_UNIQUE_CONSTRAINT"
@@ -126,3 +122,43 @@ async def test_memory_adapter_create_many_preserves_explicit_id_types() -> None:
 
     assert created["id"] == single_id
     assert created_many[0]["id"] == batch_id
+
+
+@pytest.mark.asyncio
+async def test_memory_adapter_keyword_operations_share_storage_with_params_objects() -> None:
+    adapter = MemoryAdapter()
+    model = "email_transactions"
+    where = [WhereClause(field="id", operator="eq", value="tx-1")]
+
+    created = await adapter.create(model=model, data={"id": "tx-1", "status": "pending"})
+    updated = await adapter.upsert(
+        model=model,
+        where=where,
+        create={"id": "tx-unused"},
+        update={"status": "sent"},
+    )
+
+    assert updated == {"id": created["id"], "status": "sent"}
+    assert await adapter.find_one(model=model, where=where) == updated
+    assert await adapter.find_many(FindManyParams(model=model)) == [updated]
+    assert await adapter.count(model=model) == 1
+
+    await adapter.delete(model=model, where=where)
+
+    assert await adapter.count(model=model) == 0
+
+
+@pytest.mark.asyncio
+async def test_memory_adapter_rejects_invalid_argument_forms_before_writing() -> None:
+    adapter = MemoryAdapter()
+    model = "email_transactions"
+    params = CreateParams(model=model, data={"id": "tx-1"})
+
+    with pytest.raises(TypeError, match="Pass either a params object or keyword arguments"):
+        await adapter.create(params, model=model)
+    with pytest.raises(TypeError, match="CreateParams params are required"):
+        await adapter.create()
+    with pytest.raises(ValidationError, match="data"):
+        await adapter.create(model=model)
+
+    assert await adapter.find_many(FindManyParams(model=model)) == []

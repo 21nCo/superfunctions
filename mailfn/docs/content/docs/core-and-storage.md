@@ -21,4 +21,4 @@ const mailfn = new MailFn({
 });
 ```
 
-The memory stores and no-op secret protector are for tests and local examples. A production host supplies durable `MailFnStore` and `MailFnObjectStore` implementations and an encrypted `MailFnSecretProtector`, plus appropriate Queue, MIME, webhook, domain, and SendFn adapters. The [core source guide](/docs/reference/core) and [specification](/docs/reference/spec) describe the domain contract.
+The memory stores and no-op secret protector are for tests and local examples. A production host supplies durable `MailFnStore` and `MailFnObjectStore` implementations and an encrypted `MailFnSecretProtector`, plus appropriate Queue, MIME, webhook, domain, and SendFn adapters. The [core source guide](/docs/reference/core) and [specification](https://github.com/21nCo/superfunctions/blob/dev/mailfn/SPEC.md) describe the domain contract.

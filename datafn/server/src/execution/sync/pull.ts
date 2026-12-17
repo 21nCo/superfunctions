@@ -3,7 +3,7 @@
  */
 
 import type { DatafnErrorCode, DatafnSchema } from "../../core-types.js";
-import type { Adapter } from "@superfunctions/db";
+import type { Adapter, WhereClause } from "@superfunctions/db";
 import type { SequenceStore } from "./sequence-store.js";
 import { ChangeTrackingService, type ChangeEntry } from "./change-tracking.js";
 import {
@@ -15,7 +15,8 @@ import {
   wireChange,
   withoutUncertifiedRevision,
 } from "../revisions.js";
-import { readRowRevision, withoutRowRevision } from "@datafn/core";
+import { canReadKv, isKvModel } from "../../kv-key-access.js";
+import { KV_RESOURCE_NAME, readRowRevision, withoutRowRevision } from "@datafn/core";
 import { isPrivateShareableResource, resolveAccessLevel } from "../../validation/authz.js";
 import {
   adapterPrincipalStore,
@@ -155,6 +156,18 @@ function normalizeNonEmptyString(value: unknown): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
+function syncRecordId(resource: string, value: unknown): string | null {
+  // KV keys can differ only in whitespace. Keep that distinction when coalescing changes.
+  return resource === KV_RESOURCE_NAME
+    ? (typeof value === "string" && value.length > 0 ? value : null)
+    : normalizeNonEmptyString(value);
+}
+
+function canReadChange(kvReadIds: ReadonlySet<string> | undefined, change: ChangeEntry): boolean {
+  return canReadKv(kvReadIds, change.resource, change.id) &&
+    (change.record?.id === undefined || canReadKv(kvReadIds, change.resource, change.record.id));
+}
+
 function isGlobalCursorPull(request: PullRequest): request is PullRequestGlobalCursor {
   return "cursor" in request && typeof (request as PullRequestGlobalCursor).cursor === "string";
 }
@@ -191,7 +204,7 @@ function parsePermissionGrantRecord(value: unknown): PermissionGrantRecord | nul
   }
   const resourceId = row.resourceId === null
     ? null
-    : normalizeNonEmptyString(row.resourceId);
+    : syncRecordId(resourceType, row.resourceId);
   if (row.resourceId !== null && !resourceId) {
     return null;
   }
@@ -268,6 +281,7 @@ async function materializeGrantBackfill(
   grant: PermissionGrantRecord,
   requestedResources: Set<string> | null,
   serverSeq: number,
+  kvReadIds?: ReadonlySet<string>,
 ): Promise<VisibilityChange[]> {
   if (requestedResources && !requestedResources.has(grant.resourceType)) {
     return [];
@@ -277,12 +291,22 @@ async function materializeGrantBackfill(
   const grantNamespace = grant.resourceNs;
 
   if (grant.resourceId) {
+    if (!canReadKv(kvReadIds, grant.resourceType, grant.resourceId)) return [];
+    const scopedKv = kvReadIds !== undefined && isKvModel(grant.resourceType);
+    const where: WhereClause[] = [{ field: "id", operator: "eq", value: grant.resourceId }];
+    if (scopedKv && db.capabilities.operations.exactStringEquality) {
+      where.push({ field: "id", operator: "eq_exact", value: grant.resourceId });
+    }
     const record = await db.findOne({
       model: grant.resourceType,
-      where: [{ field: "id", operator: "eq", value: grant.resourceId }],
+      where,
       namespace: grantNamespace,
     });
-    if (record && await hasActorRecordAccess(db, schema, grant.resourceType, grant.resourceId, actorId, grantNamespace)) {
+    if (
+      record &&
+      (!scopedKv || record.id === grant.resourceId) &&
+      await hasActorRecordAccess(db, schema, grant.resourceType, grant.resourceId, actorId, grantNamespace)
+    ) {
       out.push({
         serverSeq,
         resource: grant.resourceType,
@@ -303,8 +327,8 @@ async function materializeGrantBackfill(
   });
 
   for (const row of rows) {
-    const recordId = normalizeNonEmptyString(row.id);
-    if (!recordId) {
+    const recordId = syncRecordId(grant.resourceType, row.id);
+    if (!recordId || !canReadKv(kvReadIds, grant.resourceType, recordId)) {
       continue;
     }
     if (!await hasActorRecordAccess(db, schema, grant.resourceType, recordId, actorId, grantNamespace)) {
@@ -330,6 +354,7 @@ async function materializeRevokeTombstones(
   grant: PermissionGrantRecord,
   requestedResources: Set<string> | null,
   serverSeq: number,
+  kvReadIds?: ReadonlySet<string>,
 ): Promise<VisibilityChange[]> {
   if (requestedResources && !requestedResources.has(grant.resourceType)) {
     return [];
@@ -339,6 +364,7 @@ async function materializeRevokeTombstones(
   const grantNamespace = grant.resourceNs;
 
   if (grant.resourceId) {
+    if (!canReadKv(kvReadIds, grant.resourceType, grant.resourceId)) return [];
     const stillVisible = await hasActorRecordAccess(
       db,
       schema,
@@ -368,8 +394,8 @@ async function materializeRevokeTombstones(
   });
 
   for (const row of rows) {
-    const recordId = normalizeNonEmptyString(row.id);
-    if (!recordId) {
+    const recordId = syncRecordId(grant.resourceType, row.id);
+    if (!recordId || !canReadKv(kvReadIds, grant.resourceType, recordId)) {
       continue;
     }
     const stillVisible = await hasActorRecordAccess(
@@ -486,6 +512,7 @@ async function buildActorFeedEffects(params: {
   changeTracking: ChangeTrackingService;
   feedChanges: ChangeEntry[];
   requestedResources: Set<string> | null;
+  kvReadIds?: ReadonlySet<string>;
 }): Promise<{
   actorFeed: ActorFeedEntry[];
   visibilityChanges: VisibilityChange[];
@@ -573,6 +600,7 @@ async function buildActorFeedEffects(params: {
             permission,
             params.requestedResources,
             change.serverSeq,
+            params.kvReadIds,
           )),
         );
       } else {
@@ -584,6 +612,7 @@ async function buildActorFeedEffects(params: {
             permission,
             params.requestedResources,
             change.serverSeq,
+            params.kvReadIds,
           )),
         );
       }
@@ -621,6 +650,7 @@ async function buildActorFeedEffects(params: {
               grant,
               params.requestedResources,
               change.serverSeq,
+              params.kvReadIds,
             )),
           );
         } else {
@@ -632,6 +662,7 @@ async function buildActorFeedEffects(params: {
               grant,
               params.requestedResources,
               change.serverSeq,
+              params.kvReadIds,
             )),
           );
         }
@@ -747,6 +778,7 @@ export async function executePull(
   namespace: string,
   sequenceStore?: SequenceStore,
   maxPullLimit?: number,
+  kvReadIds?: ReadonlySet<string>,
 ): Promise<PullResult> {
   // Validate clientId (common to both protocols)
   if (!request.clientId || typeof request.clientId !== "string") {
@@ -763,7 +795,7 @@ export async function executePull(
   }
 
   if (isGlobalCursorPull(request)) {
-    return executePullGlobalCursor(request, schema, db, namespace, sequenceStore);
+    return executePullGlobalCursor(request, schema, db, namespace, sequenceStore, kvReadIds);
   }
   return executePullCanonical(
     request as PullRequestCanonical,
@@ -772,6 +804,7 @@ export async function executePull(
     namespace,
     sequenceStore,
     maxPullLimit,
+    kvReadIds,
   );
 }
 
@@ -781,6 +814,7 @@ async function executePullGlobalCursor(
   db: Adapter,
   namespace: string,
   sequenceStore?: SequenceStore,
+  kvReadIds?: ReadonlySet<string>,
 ): Promise<PullResultGlobalCursor> {
   if (typeof request.cursor !== "string" || !validateCursor(request.cursor)) {
     return {
@@ -833,6 +867,7 @@ async function executePullGlobalCursor(
 
   const feedChanges: ChangeEntry[] = [];
   for (const change of rawChanges) {
+    if (!canReadChange(kvReadIds, change)) continue;
     if (isFeedResource(change.resource)) {
       feedChanges.push(change);
       continue;
@@ -897,11 +932,12 @@ async function executePullGlobalCursor(
       changeTracking,
       feedChanges,
       requestedResources: null,
+      kvReadIds,
     });
-    if (feedEffects.actorFeed.length > 0) {
-      actorFeed = feedEffects.actorFeed;
-    }
+    const visibleFeed = feedEffects.actorFeed.filter((event) => canReadKv(kvReadIds, event.resourceType, event.resourceId));
+    if (visibleFeed.length > 0) actorFeed = visibleFeed;
     for (const synthetic of feedEffects.visibilityChanges) {
+      if (!canReadKv(kvReadIds, synthetic.resource, synthetic.id)) continue;
       visibleChanges.push({
         serverSeq: synthetic.serverSeq,
         resource: synthetic.resource,
@@ -982,6 +1018,7 @@ async function executePullCanonical(
   namespace: string,
   sequenceStore?: SequenceStore,
   maxPullLimit?: number,
+  kvReadIds?: ReadonlySet<string>,
 ): Promise<PullResultCanonical> {
   if (!request.cursors || typeof request.cursors !== "object") {
     return {
@@ -1091,6 +1128,9 @@ async function executePullCanonical(
   } = mergeCanonicalChangeStreamsBounded(allResourceChanges, limit);
 
   for (const { resource, change } of limitedChanges) {
+    // Internal CRUD uses ordinary equality. A cursor can select a collating
+    // alias, but only the stored resource identifies the change for policy.
+    if (kvReadIds !== undefined && (resource !== change.resource || !canReadChange(kvReadIds, change))) continue;
     if (resource.startsWith("join_") && !isDataResourceKey(resource, schema)) {
       if (!joins[resource]) {
         joins[resource] = { upsert: [], delete: [] };
@@ -1200,13 +1240,15 @@ async function executePullCanonical(
       changeTracking,
       feedChanges: feedChanges.slice(0, limit),
       requestedResources,
+      kvReadIds,
     });
 
     if (feedEffects.actorFeed.length > 0) {
-      actorFeed = feedEffects.actorFeed;
+      actorFeed = feedEffects.actorFeed.filter((event) => canReadKv(kvReadIds, event.resourceType, event.resourceId));
     }
 
     for (const synthetic of feedEffects.visibilityChanges) {
+      if (!canReadKv(kvReadIds, synthetic.resource, synthetic.id)) continue;
       if (!records[synthetic.resource]) {
         records[synthetic.resource] = [];
       }
@@ -1241,8 +1283,8 @@ async function executePullCanonical(
     const byId = new Map<string, Record<string, unknown>>();
     const coalesced = new Map<string, Array<Record<string, unknown>>>();
     for (const record of records[resource]) {
-      const id = normalizeNonEmptyString(record.id);
-      if (!id) {
+      const id = syncRecordId(resource, record.id);
+      if (!id || !canReadKv(kvReadIds, resource, id)) {
         continue;
       }
       byId.set(id, { ...record, id });
@@ -1261,8 +1303,8 @@ async function executePullCanonical(
     const byId = new Map<string, Record<string, unknown>>();
     const coalesced = new Map<string, Array<Record<string, unknown>>>();
     for (const record of merged[resource]) {
-      const id = normalizeNonEmptyString(record.id);
-      if (!id) {
+      const id = syncRecordId(resource, record.id);
+      if (!id || !canReadKv(kvReadIds, resource, id)) {
         continue;
       }
       const existing = byId.get(id) ?? { id };

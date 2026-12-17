@@ -15,6 +15,7 @@ export function svgAttribution(entry: LicenseManifestEntry): string {
 export function isGenerated(contents: string): boolean {
   const header = contents.slice(0, generatedBy.length + 30).replaceAll("\r\n", "\n");
   return header.startsWith(`// ${generatedBy}\n`) ||
+    header.startsWith(`/* ${generatedBy} */\n`) ||
     header.startsWith(`<!-- ${generatedBy}\n`) ||
     header.startsWith(`# ${generatedBy}\n`) ||
     header.startsWith(`{\n  "generatedBy": "${generatedBy}",\n`);

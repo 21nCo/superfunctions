@@ -1,6 +1,6 @@
 import type { UIFnController, UIFnSnapshot } from '@uifn/core/controller';
 import type { UIFnEnvironment } from '@uifn/core/environment';
-import { mergePartProps, type UIFnPartProps } from '@uifn/core/parts';
+import { mergePartProps, type UIFnDefaultPartContent, type UIFnPartProps } from '@uifn/core/parts';
 import type { UIFnStaticPrimitiveContract } from '@uifn/core/primitives';
 import {
   acquireUIFnDomPlatform,
@@ -12,7 +12,7 @@ import {
   type UIFnPortalHandle,
   type UIFnPortalTarget,
 } from '@uifn/dom';
-import type { Snippet } from 'svelte';
+import type { Component, Snippet } from 'svelte';
 import type { SvelteHTMLElements } from 'svelte/elements';
 
 export type AnyRecord = Record<string, unknown>;
@@ -94,6 +94,20 @@ type PartArgument<TPart> = TPart extends { getProps(value: infer TValue, ...rest
   : TPart extends (value: infer TValue, ...rest: unknown[]) => unknown
     ? TValue
     : unknown;
+
+/**
+ * Extra element behaviour for one part (the native select's option sync),
+ * kept in its own module so other parts don't bundle it.
+ */
+export interface SveltePartBehavior {
+  /** Called with each node the part mounts; returns its cleanup. */
+  attach(node: HTMLElement | SVGElement, bridge: SveltePrimitiveBridge<any>): (() => void) | undefined;
+  /** Called after every state or default-content change while mounted. */
+  update(node: HTMLElement | SVGElement, bridge: SveltePrimitiveBridge<any>): void;
+  /** The default-content kind `Content` renders. */
+  readonly contentKind: string;
+  readonly Content: Component<{ content: any }>;
+}
 
 export type SveltePrimitivePartProps<
   TPart,

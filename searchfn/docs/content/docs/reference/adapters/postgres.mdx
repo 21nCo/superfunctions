@@ -3,7 +3,7 @@ title: Postgres Adapter
 description: Production-grade full-text search using Postgres tsvector, on Node or Cloudflare Workers.
 ---
 
-The Postgres Adapter uses native Postgres full-text search (`tsvector`/`tsquery`) for production-grade search with no additional infrastructure beyond your existing database. Give it a connection string and it manages a `pg` Pool, or inject a driver: `fromPg(pool)` for a `pg` Pool you own, or `fromPostgresJs(sql)` for postgres.js, which is how it runs on Cloudflare Workers through Hyperdrive.
+The Postgres Adapter uses native Postgres full-text search (`tsvector`/`tsquery`), so search needs no additional infrastructure beyond your existing database. Give it a connection string and it manages a `pg` Pool, or inject a driver: `fromPg(pool)` for a `pg` Pool you own, or `fromPostgresJs(sql)` for postgres.js, which is how it runs on Cloudflare Workers through Hyperdrive.
 
 ## When to Use
 

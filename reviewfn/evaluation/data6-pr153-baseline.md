@@ -4,7 +4,7 @@ This is the first frozen historical smoke case for ReviewFn's normalized evaluat
 
 ## Snapshot
 
-- PR: `https://github.com/21nCo/super-functions/pull/153`
+- PR: `https://github.com/21nCo/superfunctions/pull/153`
 - base and merge base: `e1b6a55209191fdc909c4e633982657b21096e9a`
 - head: `4efa97a895556b745ea679250c0f77a9d432b04e`
 - full-index binary diff SHA-256: `dda4484c5e49e162e651d142ad7e9b9ba6c4f5c7a56feec36fb7a8fdb84b4765`

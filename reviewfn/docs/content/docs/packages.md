@@ -11,5 +11,8 @@ description: Choose the ReviewFn package for each integration layer.
 | `@superfunctions/reviewfn-context-composio` | Explicit-account Linear issue, comment, and document context snapshots. |
 | `@superfunctions/reviewfn-github` | Exact Git source snapshots and idempotent advisory GitHub publication. |
 | `@superfunctions/reviewfn-testing` | Fakes, fixtures, replay metrics, and evaluation comparison checks. |
+| `@superfunctions/reviewfn-harness-claude-code` | Claude Code harness for panel slots. Install it next to the CLI to use `claude-code` slots. |
+| `@superfunctions/reviewfn-harness-cli` | Generic harness for panel slots: any CLI that reads a prompt and writes JSON. Install it next to the CLI to use `cli` slots. |
+| `reviewfn` | The unscoped package: `npx reviewfn` runs the CLI and `import ... from "reviewfn"` gives the core. |
 
-Each package is independently installable and has a separate `README.md`. The CLI depends on the other five packages. Import the lower-level packages when embedding ReviewFn in a trusted host, and preserve their identity, policy, and artifact boundaries. The [source package list](https://github.com/21nCo/super-functions/tree/dev/reviewfn) is the current implementation map.
+Each package installs on its own, and all are at 0.1.3 on npm. The CLI depends on core, the Codex harness, the Composio context adapter, the GitHub package and the testing package. Import the lower-level packages when embedding ReviewFn in a trusted host, and preserve their identity, policy, and artifact boundaries. The [source package list](https://github.com/21nCo/superfunctions/tree/dev/reviewfn) is the current implementation map.

@@ -2,7 +2,7 @@
 
 The **FileFn Python SDK** is a powerful library for implementing robust file management capabilities in your Python applications. It provides a complete "backend-in-a-box" for handling file uploads, storage abstraction, metadata management, processing pipelines (like image thumbnails), and secure sharing.
 
-Designed to integrate seamlessly with the [Superfunctions](https://github.com/21nCo/super-functions) ecosystem, it delegates persistence and storage to pluggable adapters.
+Designed to integrate seamlessly with the [Superfunctions](https://github.com/21nCo/superfunctions) ecosystem, it delegates persistence and storage to pluggable adapters.
 
 ## Features
 

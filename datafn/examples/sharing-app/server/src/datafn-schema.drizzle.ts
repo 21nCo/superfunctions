@@ -42,6 +42,8 @@ export const __datafn_permissions_global = sqliteTable("__datafn_permissions_glo
   grantedBy: text("granted_by").notNull(),
   grantedAt: integer("granted_at").notNull(),
   revokedAt: integer("revoked_at"),
+  grantIdentity: text("grant_identity"),
+  grantIncarnation: text("grant_incarnation"),
 }, (table) => [
   primaryKey({ columns: [table.id] }),
   uniqueIndex("__datafn_permissions_global_resource_record_idx").on(table.resourceType, table.resourceNs, table.resourceId, table.principalId),

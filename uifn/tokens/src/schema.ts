@@ -76,21 +76,22 @@ export class UIFnTokenError extends Error {
 }
 
 const REQUIRED_TEXT_COLORS = ['primary', 'secondary', 'muted', 'disabled'] as const;
-const REQUIRED_ACCENT_COLORS = ['solid', 'subtle', 'contrast'] as const;
+const REQUIRED_TONE_COLORS = ['solid', 'subtle', 'contrast'] as const;
+const TONE_COLORS = [...REQUIRED_TONE_COLORS, 'emphasis', 'border'] as const;
 
 export const PUBLIC_TOKEN_GROUPS = {
   color: {
     surface: ['canvas', 'raised', 'sunken', 'overlay', 'depth-0', 'depth-1', 'depth-2', 'depth-3', 'depth-4'],
     text: [...REQUIRED_TEXT_COLORS, 'subtle'],
     border: ['subtle', 'default', 'strong'],
-    accent: [...REQUIRED_ACCENT_COLORS, 'hover', 'hover-contrast', 'text'],
-    danger: ['solid', 'subtle', 'contrast'],
-    warning: ['solid', 'subtle', 'contrast'],
-    success: ['solid', 'subtle', 'contrast'],
-    info: ['solid', 'subtle', 'contrast'],
+    accent: [...TONE_COLORS, 'hover', 'hover-contrast', 'text'],
+    danger: [...TONE_COLORS],
+    warning: [...TONE_COLORS],
+    success: [...TONE_COLORS],
+    info: [...TONE_COLORS],
     overlay: ['scrim'],
     focus: ['ring'],
-    custom: ['solid', 'subtle', 'contrast'],
+    custom: [...TONE_COLORS],
   },
   radius: {
     value: ['sm', 'md', 'lg', 'xl', 'full'],
@@ -106,6 +107,7 @@ export const PUBLIC_TOKEN_GROUPS = {
   },
   control: {
     size: ['sm', 'md', 'lg'],
+    coarseSize: ['sm', 'md', 'lg'],
     gap: ['sm', 'md', 'lg'],
   },
   border: {
@@ -133,10 +135,9 @@ export const REQUIRED_PUBLIC_TOKEN_PATHS = [
   ...PUBLIC_TOKEN_GROUPS.color.surface.map((name) => ['color', 'surface', name]),
   ...REQUIRED_TEXT_COLORS.map((name) => ['color', 'text', name]),
   ...PUBLIC_TOKEN_GROUPS.color.border.map((name) => ['color', 'border', name]),
-  ...REQUIRED_ACCENT_COLORS.map((name) => ['color', 'accent', name]),
-  ...PUBLIC_TOKEN_GROUPS.color.danger.map((name) => ['color', 'danger', name]),
-  ...PUBLIC_TOKEN_GROUPS.color.warning.map((name) => ['color', 'warning', name]),
-  ...PUBLIC_TOKEN_GROUPS.color.success.map((name) => ['color', 'success', name]),
+  ...['accent', 'danger', 'warning', 'success'].flatMap((tone) =>
+    REQUIRED_TONE_COLORS.map((name) => ['color', tone, name])
+  ),
   ...PUBLIC_TOKEN_GROUPS.radius.value.map((name) => ['radius', name]),
   ...PUBLIC_TOKEN_GROUPS.density.value.map((name) => ['density', name]),
   ...PUBLIC_TOKEN_GROUPS.motion.duration.map((name) => ['motion', 'duration', name]),

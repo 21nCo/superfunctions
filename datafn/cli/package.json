@@ -1,6 +1,6 @@
 {
   "name": "@datafn/cli",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "CLI and Codegen for DataFn",
   "license": "MIT",
   "type": "module",
@@ -41,7 +41,7 @@
   },
   "author": "21n",
   "bugs": {
-    "url": "https://github.com/21nCo/super-functions/issues"
+    "url": "https://github.com/21nCo/superfunctions/issues"
   },
   "repository": {
     "type": "git",

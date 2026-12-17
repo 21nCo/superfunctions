@@ -1,0 +1,41 @@
+{
+  "name": "@probefn/mcp-server",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@probefn/analyzers": "0.0.0",
+    "@probefn/browser-runner": "0.0.0",
+    "@probefn/contracts": "0.0.0",
+    "@probefn/core": "0.0.0",
+    "@probefn/dev-server": "0.0.0",
+    "@probefn/storage": "0.0.0",
+    "@probefn/visual-baselines": "0.0.0",
+    "yaml": "^2.8.1",
+    "zod": "^4.6.6",
+    "@mcpfn/core": "^0.3.1"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "build": "npm run clean && tsc -p tsconfig.build.json",
+    "clean": "node -e \"require('node:fs').rmSync('dist', {recursive:true, force:true})\""
+  },
+  "devDependencies": {
+    "typescript": "^5.8.0",
+    "@types/node": "^22.14.0"
+  }
+}

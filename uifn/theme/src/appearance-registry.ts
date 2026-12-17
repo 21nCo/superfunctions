@@ -1,5 +1,5 @@
 // Internal: not exported from the package entry, so the built-in registries cannot be changed by consumers.
-import type { AppearanceShape, AppearanceTheme, CreateAppearanceOptions } from './appearance';
+import type { AppearanceShape, AppearanceTheme, AppearanceValue, CreateAppearanceOptions } from './appearance';
 import { FIRST_PARTY_THEMES } from './provider';
 
 const FIRST_PARTY_APPEARANCE_THEMES: Readonly<Record<string, Readonly<AppearanceTheme>>> = Object.freeze({
@@ -38,5 +38,28 @@ export function createAppearanceRegistry(options: AppearanceRegistryOptions = {}
     themes: new Map(Object.entries({ ...FIRST_PARTY_APPEARANCE_THEMES, ...options.themes })),
     shapes: new Map(Object.entries({ ...SHAPES, ...options.shapes })),
     typefaces: new Map(options.typefaces?.map((typeface) => [typeface.id, typeface])),
+  };
+}
+
+function registeredId(registry: ReadonlyMap<string, unknown>, id: string | undefined): string | undefined {
+  return id !== undefined && registry.has(id) ? id : undefined;
+}
+
+export function appearanceDefaults(
+  { themes, shapes, typefaces }: ReturnType<typeof createAppearanceRegistry>,
+  configured?: CreateAppearanceOptions['defaults'],
+): AppearanceValue {
+  return {
+    scheme: {
+      mode: 'system',
+      light: registeredId(themes, configured?.scheme?.light) ?? 'uifn-light',
+      dark: registeredId(themes, configured?.scheme?.dark) ?? 'uifn-dark',
+    },
+    shape: registeredId(shapes, configured?.shape) ?? 'soft',
+    typeface: registeredId(typefaces, configured?.typeface),
+    size: 1,
+    density: 'comfortable',
+    direction: 'ltr',
+    contrast: 'standard',
   };
 }

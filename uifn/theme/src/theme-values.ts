@@ -1,4 +1,4 @@
-import { UIFnTokenError, type DesignToken } from '@uifn/tokens';
+import { formatOklch, parseColorToOklch, UIFnTokenError, type DesignToken, type OklchColor } from '@uifn/tokens';
 type ColorToken = DesignToken & { $type: 'color'; $value: string };
 
 export const DEFAULT_SCRIM = 'color-mix(in srgb, #0f172a 56%, transparent)';
@@ -17,6 +17,32 @@ export function colorToken(value: string, contrastAgainst?: string): ColorToken 
         }
       : {}),
   };
+}
+
+export function tint(
+  background: OklchColor,
+  ink: OklchColor,
+  strength: number,
+  hue = ink.c > 0.001 ? ink.h : background.h,
+): string {
+  return formatOklch({
+    l: background.l + (ink.l - background.l) * strength,
+    c: background.c * (1 - strength) + ink.c * strength,
+    h: hue,
+  });
+}
+
+export function decorativeToneSteps(solid: string, subtle: string) {
+  const ink = parseColorToOklch(solid);
+  const background = parseColorToOklch(subtle);
+  const startHue = background.c > 0.001 ? background.h : ink.h;
+  const endHue = ink.c > 0.001 ? ink.h : startHue;
+  const hueDifference = (endHue - startHue + 540) % 360 - 180;
+  const decorate = (strength: number): ColorToken => ({
+    ...colorToken(tint(background, ink, strength, startHue + hueDifference * strength)),
+    $extensions: { uifn: { decorativeOnly: true } },
+  });
+  return { emphasis: decorate(0.6), border: decorate(0.25) };
 }
 
 export function assertSingleCssValue(path: string, value: unknown, allowQuotes = false): asserts value is string {

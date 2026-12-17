@@ -961,3 +961,65 @@ Run repair with ancestor/link mutations quiesced. The compare-and-set protects
 each derived field from a concurrent propagation write; it does not provide an
 atomic snapshot across all ancestor records. Resume and verify after concurrent
 activity settles before relying on repaired values for a consumer migration.
+
+## Classifying legacy record grants
+
+Existing PostgreSQL and SQLite SPV2 installations add nullable
+`grant_identity` and `grant_incarnation` fields with `ADD_GRANT_IDENTITY_SQL` and
+`ADD_GRANT_INCARNATION_SQL` or the equivalent generated Drizzle migration. Apply
+both columns before updating the Drizzle mapping or deploying the updated
+server. Share issuance, reissuance, and V1 backfill write the new incarnation
+column. Run the classifier after upgrading the grant writers and mapping.
+V1-only installations first need canonical SPV2 rows.
+
+The classifier supports three grant stores: the in-memory adapter, SQLite and
+PostgreSQL. It rejects any other store, including MySQL, before reading a grant
+and writes nothing. Grants in those stores keep no classification and stay on
+the legacy lookup. MySQL classification is not supported.
+
+Use `classifyLegacyGrantIdentities(adapter, { namespace, rowLevelNamespace, regionField, verifyRecipients, dryRun })`
+from server-side migration code. Pass the effective row-level namespace policy.
+The default scans the `__ns` partition. Supply the adapter's discriminator field
+as `{ enabled: true, columnName }` for a custom column. Set `storagePartitionColumn`
+when the adapter maps that field to a differently named SQL column. Use `false` for a store
+without row-level partitioning, which scans by `resourceNs` instead.
+With partitioning enabled, use the raw adapter to also quarantine active grants
+with a NULL or malformed discriminator in the requested resource namespace.
+SQL classification uses the adapter's raw SQL connection, even when called through
+a namespace wrapper. For partitioned in-memory storage, pass the unwrapped
+adapter so the sweep can see the discriminator. A grant in another valid
+partition is handled by that partition's sweep.
+
+Both the classifier and the reader require `regionField`. For a multi-region
+deployment, name the stored adapter field (`"resourceRegion"` or
+`"resource_region"`) and use a mapping that includes it. Pass `false` for a
+store without a region field. A stored NULL is part of the guarded snapshot.
+If a row omits the declared field, the sweep reports `changed` without writing
+and the reader returns `unclassified`.
+
+The verifier supplies recipient identities
+from authoritative evidence about the exact historical grant passed to it.
+The grant's resource namespace and a matching directory name alone are
+insufficient evidence. Qualification requires a direct grant for one record and
+a `viewer`, `editor`, or `owner` level. Missing evidence, conflicting recipients,
+a missing or mismatched partition when partitioning is enabled, wildcard or
+inherited scope, unsupported levels, and malformed timestamps are classified for
+quarantine. Qualification requires timestamps within the JavaScript safe integer range.
+The sweep reads SQL integers losslessly. A reader that receives an unsafe
+number projection treats the row as unclassified.
+
+Each result includes the grant `id` and its `storagePartition`, which is the
+stored discriminator or `null` for an unpartitioned store. The pair distinguishes
+grants with the same ID in different partitions. If multiple active candidates
+share the pair, the sweep reports and quarantines each physical row.
+
+Dry runs return proposed changes. A write sweep binds the classification to
+the current grant incarnation and assigns one to a historical row that lacks it.
+The sweep reports `changed` when the physical row or its raw snapshot changed
+since it was read. After an interruption or concurrent edit, rerun the sweep
+and verify the evidence against the current row snapshot.
+Pass the complete stored row, the server-selected read namespace and the same
+`rowLevelNamespace` policy to `readLegacyGrantClassification(row, namespace, options)`.
+Supply the actual stored discriminator for partitioned rows. Namespace-wrapped
+projections, partial rows, and markers for another incarnation read as unclassified. Existing authorization continues to use the
+legacy lookup until the qualified cutover.

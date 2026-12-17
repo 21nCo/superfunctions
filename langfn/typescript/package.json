@@ -90,7 +90,7 @@
   "author": "21n",
   "license": "MIT",
   "bugs": {
-    "url": "https://github.com/21nCo/super-functions/issues"
+    "url": "https://github.com/21nCo/superfunctions/issues"
   },
   "repository": {
     "type": "git",
@@ -101,7 +101,7 @@
     "access": "public"
   },
   "dependencies": {
-    "@mcpfn/core": "0.3.0",
+    "@mcpfn/core": "0.3.1",
     "@modelcontextprotocol/sdk": "1.29.0",
     "@superfunctions/auth": "0.2.1",
     "@superfunctions/db": "0.2.0",

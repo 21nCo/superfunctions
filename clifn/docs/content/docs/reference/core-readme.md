@@ -1,6 +1,6 @@
 ---
 title: Package README
-description: The npm package guide for cliFn.
+description: The npm package guide for CliFn.
 ---
 
 cliFn is a toolkit for building Node.js command-line tools. Your parser handles commands, arguments, help and version flags. Call cliFn from your actions for text and JSON results, terminal behavior, per-app settings, update notices and shell completion. Keep Commander, cac, Node's `parseArgs` or whichever parser you already use.

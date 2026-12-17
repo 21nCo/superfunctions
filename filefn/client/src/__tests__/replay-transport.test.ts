@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createFileFnClient, generateFileId } from '../index.js';
-import { createHttpClient, FileFnHttpError, isWellFormedId, UPLOAD_RESULT_INVALID_ERROR } from '../client.js';
+import { createHttpClient, createReplayHttpClientFactory, FileFnHttpError, isWellFormedId, UPLOAD_RESULT_INVALID_ERROR } from '../client.js';
 import {
   REPLAY_OUTCOME_UNCONFIRMED_ERROR,
   REPLAY_SCOPE_MISMATCH_ERROR,
@@ -11,8 +11,6 @@ import {
   prepareUploadInput,
   replayScopeOf,
 } from '../upload-manager.js';
-import { OPFSStore } from '../offline/opfs-store.js';
-import { OfflineSync } from '../offline/sync.js';
 
 const mockFetch = vi.fn();
 
@@ -252,7 +250,7 @@ describe('client-replay-response-validation-lax: a contradictory answer moves no
     expect(requestUrls()).toEqual(['https://api.test/files/upload/init', 'https://api.test/files/upload/ups_1/complete']);
   });
 
-  it('keeps the successful empty-body FileFn proxy-part answer (its ETag header) for this release', async () => {
+  it('refuses an empty FileFn proxy-part response even if it carries an ETag header', async () => {
     const http = createHttpClient({ baseUrl: 'https://api.test/files' });
     mockFetch.mockResolvedValueOnce({
       ok: true,
@@ -263,12 +261,10 @@ describe('client-replay-response-validation-lax: a contradictory answer moves no
       text: () => Promise.resolve(''),
     });
 
-    const part = await http.uploadPartToSignedUrl('/upload/ups_1/parts/1', {}, blob(10), 'test-upload-session-token', undefined, {
+    await expect(http.uploadPartToSignedUrl('/upload/ups_1/parts/1', {}, blob(10), 'test-upload-session-token', undefined, {
       uploadSessionId: 'ups_1',
       partNumber: 1,
-    });
-
-    expect(part).toEqual({ etag: '"etag-1"' });
+    })).rejects.toMatchObject({ code: UPLOAD_RESULT_INVALID_ERROR });
     expect((mockFetch.mock.calls[0][1] as RequestInit).redirect).toBe('error');
   });
 });
@@ -754,6 +750,102 @@ describe('replay-transport hooks', () => {
   });
 });
 
+describe('bound offline replay transport', () => {
+  it.each([
+    { runtime: 'document', baseUrl: 'https://absolute.test/files/', service: 'https://absolute.test/files' },
+    { runtime: 'document', baseUrl: '../files', service: 'https://original.test/files' },
+    { runtime: 'worker', baseUrl: 'files', service: 'https://original.test/app/files' },
+  ])('pins $baseUrl in a $runtime across replay attempts', async ({ runtime, baseUrl, service }) => {
+    const setBase = (href: string) => {
+      if (runtime === 'document') vi.stubGlobal('document', { baseURI: href });
+      else vi.stubGlobal('location', { href });
+    };
+    setBase('https://original.test/app/index.html');
+    const order: string[] = [];
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockImplementationOnce(async () => {
+        order.push('send');
+        setBase('https://after-retry.test/');
+        return new Response(null, { status: 503 });
+      })
+      .mockImplementationOnce(async () => {
+        order.push('send');
+        return Response.json({ status: 'pending', recordedParts: [] });
+      });
+    const replay = createReplayHttpClientFactory({
+      baseUrl, fetch, retryOptions: { maxRetries: 1, baseDelayMs: 0, maxDelayMs: 0 },
+    });
+    setBase('https://before-replay.test/');
+    await replay({
+      authHeaders: async () => {
+        order.push('auth');
+        return { Authorization: 'Bearer test-replay-token' };
+      },
+      beforeSend: async () => { order.push('guard'); },
+    }).getUploadStatus('ups_1');
+
+    expect(order).toEqual(['auth', 'guard', 'send', 'auth', 'guard', 'send']);
+    for (const [url, init] of fetch.mock.calls) {
+      expect(url).toBe(`${service}/upload/ups_1/status`);
+      expect(init).toMatchObject({ redirect: 'error', headers: { Authorization: 'Bearer test-replay-token' } });
+    }
+  });
+
+  it('refuses unresolved relative replay while the ordinary transport accepts a relative base', async () => {
+    vi.stubGlobal('document', undefined);
+    vi.stubGlobal('location', undefined);
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json({ status: 'pending', recordedParts: [] }));
+    const config = { baseUrl: '/files', fetch };
+    const replay = createReplayHttpClientFactory(config);
+    vi.stubGlobal('location', { href: 'https://later.test/' });
+
+    expect(() => replay({})).toThrow('Offline replay requires a resolvable HTTP(S) service base URL');
+    expect(fetch).not.toHaveBeenCalled();
+    await createHttpClient(config).getUploadStatus('ups_1');
+    const [[url, init]] = fetch.mock.calls;
+    expect(url).toBe('/files/upload/ups_1/status');
+    expect(init).not.toHaveProperty('redirect');
+  });
+
+  it('honors transport configuration supplied by prototype getters', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json({ status: 'pending', recordedParts: [] }));
+    class Config {
+      readonly baseUrl = 'https://api.test/files';
+      get credentials() { return 'omit' as const; }
+      get fetch() { return fetch; }
+    }
+
+    await createReplayHttpClientFactory(new Config())({}).getUploadStatus('ups_1');
+
+    expect(fetch).toHaveBeenCalledWith('https://api.test/files/upload/ups_1/status', expect.objectContaining({
+      credentials: 'omit', redirect: 'error',
+    }));
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('pins proxy part PUTs and leaves presigned storage PUTs on their existing credential path', async () => {
+    vi.stubGlobal('document', { baseURI: 'https://original.test/app/index.html' });
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(Response.json({ etag: 'test-etag', recorded: true }))
+      .mockResolvedValueOnce(new Response(null, { headers: { ETag: '"test-etag"' } }));
+    const replay = createReplayHttpClientFactory({ baseUrl: './files', fetch, credentials: 'include' });
+    const http = replay({ authHeaders: async () => ({ Authorization: 'Bearer test-replay-token' }) });
+    vi.stubGlobal('document', { baseURI: 'https://later.test/' });
+    await http.uploadPartToSignedUrl('/upload/ups_1/parts/1', {}, blob(1), 'test-session-token');
+    await http.uploadPartToSignedUrl('https://storage.test/part', { 'x-test-signed': 'test-value' }, blob(1));
+    expect(fetch.mock.calls).toEqual([
+      ['https://original.test/app/files/upload/ups_1/parts/1', expect.objectContaining({
+        redirect: 'error', credentials: 'include',
+        headers: { Authorization: 'Bearer test-replay-token', 'x-upload-session-token': 'test-session-token' },
+      })],
+      ['https://storage.test/part', expect.objectContaining({
+        credentials: 'omit', headers: { 'x-test-signed': 'test-value' },
+      })],
+    ]);
+    expect(fetch.mock.calls[1][1]).not.toHaveProperty('redirect');
+  });
+});
+
 describe('client-replay-response-validation-lax: an init or completion naming another file moves nothing', () => {
   const OTHER_FILE_ID = 'file_00000000000000000000000000000002';
 
@@ -935,131 +1027,6 @@ describe('client-legacy-expiry-wire-contract: a timed-out session on server 0.7.
     const error = await manager().startUpload(unkeyedInput).catch((e: unknown) => e);
 
     expect((error as { code?: string }).code).toBe('FILEFN_UPLOAD_EXPIRED');
-  });
-});
-
-describe('legacy-staged-idempotency-key-revalidated: a key 0.4.0 staged that the header cannot carry', () => {
-  // An in-memory OPFS root holding one record staged by 0.4.0.
-  function memoryRoot(idempotencyKey: unknown) {
-    const files = new Map<string, string | ArrayBuffer>([
-      ['metadata.json', JSON.stringify({ uploadSessionId: 'offline_1', fileId: FILE_ID, policy: 'p', idempotencyKey, fileName: 'a.bin', size: 10, mimeType: 'application/octet-stream', createdAt: '2026-01-01T00:00:00.000Z', retryCount: 0, metadataVersion: 2 })],
-      ['data.bin', new Uint8Array(10).fill(1).buffer],
-    ]);
-    const file = (name: string) => ({
-      createWritable: async () => ({ write: async (data: string | ArrayBuffer) => void files.set(name, data), close: async () => {} }),
-      getFile: async () => {
-        const content = files.get(name);
-        if (content === undefined) throw new DOMException(`${name} not found`, 'NotFoundError');
-        return {
-          text: async () => (typeof content === 'string' ? content : new TextDecoder().decode(content)),
-          arrayBuffer: async () => (typeof content === 'string' ? new TextEncoder().encode(content).buffer : content),
-        };
-      },
-    });
-    const uploadDir = { getFileHandle: async (name: string) => file(name) };
-    const recordsDir = {
-      getDirectoryHandle: async () => uploadDir,
-      removeEntry: async () => void files.clear(),
-      async *values() {
-        if (files.size > 0) yield { name: 'offline_1', kind: 'directory' };
-      },
-    };
-    return { root: { getDirectoryHandle: async () => recordsDir }, files };
-  }
-
-  it.each([' k ', 'schl\u00fcssel'])('the built-in replay of %j sends no key, as 0.4.0 did (the server ignored its body key)', async (key) => {
-    const { root, files } = memoryRoot(key);
-    vi.stubGlobal('navigator', { onLine: true, storage: { getDirectory: async () => root } });
-    mockFetch
-      .mockResolvedValueOnce(jsonResponse({ ok: true, data: { uploadSessionId: 'ups_1', totalParts: 1, chunkSizeBytes: 100 } }))
-      .mockResolvedValueOnce(jsonResponse({ url: 'https://storage.test/part1' }))
-      .mockResolvedValueOnce(jsonResponse({}, 200, { ETag: '"etag-1"' }))
-      .mockResolvedValueOnce(jsonResponse({ recorded: true }))
-      .mockResolvedValueOnce(jsonResponse({ fileId: FILE_ID, versionId: 'ver_1' }));
-    const client = createFileFnClient({ baseUrl: 'https://api.test/files', offline: { enabled: true } });
-
-    await client.getPendingLocalDescriptor(FILE_ID);
-
-    await vi.waitFor(() => expect(files.size).toBe(0));
-    expect(requestUrls()[0]).toBe('https://api.test/files/upload/init');
-    expect(requestHeaders(0).has('x-idempotency-key')).toBe(false);
-  });
-
-  it('refuses a stored key that is not a string before any request and keeps the record', async () => {
-    const { root, files } = memoryRoot({ key: 'not-a-string' });
-    vi.stubGlobal('navigator', { onLine: true, storage: { getDirectory: async () => root } });
-    const client = createFileFnClient({ baseUrl: 'https://api.test/files', offline: { enabled: true } });
-
-    await client.getPendingLocalDescriptor(FILE_ID);
-
-    await vi.waitFor(() => expect(JSON.parse(files.get('metadata.json') as string).retryCount).toBe(1));
-    expect(files.has('data.bin')).toBe(true);
-    expect(mockFetch).not.toHaveBeenCalled();
-  });
-
-  it('keeps the stored key exactly for the store and a custom UploadClient', async () => {
-    const { root } = memoryRoot(' k ');
-    vi.stubGlobal('navigator', { onLine: true, storage: { getDirectory: async () => root } });
-    const store = new OPFSStore();
-    const uploadFile = vi.fn().mockResolvedValue({ fileId: FILE_ID, versionId: 'ver_1' });
-
-    expect((await store.getPendingUpload('offline_1'))?.idempotencyKey).toBe(' k ');
-    await new OfflineSync({ store, client: { uploadFile } }).syncOne('offline_1');
-    expect(uploadFile.mock.calls[0][0].idempotencyKey).toBe(' k ');
-  });
-
-  // legacy-keyed-completed-replay-unconfirmed: a statusless keyed replay on a session-binding server
-  // (its completion names the session; stock 0.7.3 /complete does not, and is refused below).
-  it('settles a keyed record whose statusless replay reads completed when a session-binding server\'s completion names the session, with its read-back recorded result, uploading nothing again', async () => {
-    const { root, files } = memoryRoot(KEY);
-    vi.stubGlobal('navigator', { onLine: true, storage: { getDirectory: async () => root } });
-    mockFetch
-      .mockResolvedValueOnce(jsonResponse({ ok: true, data: { uploadSessionId: 'ups_1', uploadMode: 'multipart', chunkSizeBytes: 100, totalParts: 1, expiresAt: '2030-01-01T00:00:00.000Z', warnings: [] } }))
-      .mockResolvedValueOnce(jsonResponse({ ok: true, data: { uploadSessionId: 'ups_1', fileId: FILE_ID, status: 'completed', totalParts: 1, chunkSizeBytes: 100, fileSize: 10, recordedParts: [1] } }))
-      .mockResolvedValueOnce(jsonResponse({ ok: true, data: { uploadSessionId: 'ups_1', fileId: FILE_ID, versionId: 'ver_1' } }))
-      .mockResolvedValueOnce(jsonResponse({ ok: true, data: { fileId: FILE_ID, versionId: 'ver_1' } }));
-    const client = createFileFnClient({ baseUrl: 'https://api.test/files', offline: { enabled: true } });
-
-    await client.getPendingLocalDescriptor(FILE_ID);
-
-    await vi.waitFor(() => expect(files.size).toBe(0));
-    expect(requestUrls()).toEqual(['https://api.test/files/upload/init', 'https://api.test/files/upload/ups_1/status', 'https://api.test/files/upload/ups_1/complete', 'https://api.test/files/' + FILE_ID + '/versions/ver_1']);
-    expect(requestHeaders(0).get('x-idempotency-key')).toBe(KEY);
-  });
-
-  it('keeps the record, its key and its bytes when a 0.7.3 completed replay does not bind its version to the session', async () => {
-    const { root, files } = memoryRoot(KEY);
-    vi.stubGlobal('navigator', { onLine: true, storage: { getDirectory: async () => root } });
-    mockFetch
-      .mockResolvedValueOnce(jsonResponse({ ok: true, data: { uploadSessionId: 'ups_1', uploadMode: 'multipart', chunkSizeBytes: 100, totalParts: 1, expiresAt: '2030-01-01T00:00:00.000Z', warnings: [] } }))
-      .mockResolvedValueOnce(jsonResponse({ ok: true, data: { uploadSessionId: 'ups_1', fileId: FILE_ID, status: 'completed', totalParts: 1, chunkSizeBytes: 100, fileSize: 10, recordedParts: [1] } }))
-      .mockResolvedValueOnce(jsonResponse({ ok: true, data: { fileId: FILE_ID, versionId: 'ver_2' } }))
-      .mockResolvedValueOnce(jsonResponse({ ok: true, data: { fileId: FILE_ID, versionId: 'ver_2' } }));
-    const client = createFileFnClient({ baseUrl: 'https://api.test/files', offline: { enabled: true } });
-
-    await client.getPendingLocalDescriptor(FILE_ID);
-
-    await vi.waitFor(() => expect(JSON.parse(files.get('metadata.json') as string).retryCount).toBe(1));
-    expect(JSON.parse(files.get('metadata.json') as string).idempotencyKey).toBe(KEY);
-    expect(files.has('data.bin')).toBe(true);
-    expect(requestUrls()).toEqual(['https://api.test/files/upload/init', 'https://api.test/files/upload/ups_1/status', 'https://api.test/files/upload/ups_1/complete']);
-  });
-
-  it('keeps a keyed record whose 0.7.3 completed replay names a version that no longer exists', async () => {
-    const { root, files } = memoryRoot(KEY);
-    vi.stubGlobal('navigator', { onLine: true, storage: { getDirectory: async () => root } });
-    mockFetch
-      .mockResolvedValueOnce(jsonResponse({ ok: true, data: { uploadSessionId: 'ups_1', uploadMode: 'multipart', chunkSizeBytes: 100, totalParts: 1, expiresAt: '2030-01-01T00:00:00.000Z', warnings: [] } }))
-      .mockResolvedValueOnce(jsonResponse({ ok: true, data: { uploadSessionId: 'ups_1', fileId: FILE_ID, status: 'completed', totalParts: 1, chunkSizeBytes: 100, fileSize: 10, recordedParts: [1] } }))
-      .mockResolvedValueOnce(jsonResponse({ ok: true, data: { uploadSessionId: 'ups_1', fileId: FILE_ID, versionId: 'ver_1' } }))
-      .mockResolvedValueOnce(jsonResponse({ ok: false, error: { code: 'FILEFN_FILE_NOT_FOUND', message: 'File not found' } }, 404));
-    const client = createFileFnClient({ baseUrl: 'https://api.test/files', offline: { enabled: true } });
-
-    await client.getPendingLocalDescriptor(FILE_ID);
-
-    await vi.waitFor(() => expect(JSON.parse(files.get('metadata.json') as string).retryCount).toBe(1));
-    expect(files.has('data.bin')).toBe(true);
-    expect(requestUrls()).toHaveLength(4);
   });
 });
 

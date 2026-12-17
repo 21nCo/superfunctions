@@ -7,11 +7,11 @@
  * the self-hosting guide does, and inspects the tables through the raw driver.
  */
 
-import { createHash } from 'node:crypto';
+import { createHash, scryptSync } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { authFnApiKeyPlugin } from '@authfn/api-keys';
 import { authFnEmailOtpPlugin } from '@authfn/email-otp';
-import { authFnPasswordPlugin } from '@authfn/password';
+import { authFnPasswordPlugin, type PasswordPluginConfig } from '@authfn/password';
 import { drizzleAdapter } from '../../../../../packages/db/src/adapters/drizzle/index.js';
 import { authfn, authFnPlugins, type AuthFnServer } from '../../index.js';
 import { migrationStatements } from './fixture.js';
@@ -77,16 +77,20 @@ export function describeAuthFnSqliteConformance(
     beforeEach(async () => {
       harness = await createHarness();
       await harness.exec(migrationStatements);
+      auth = createServer();
+    });
+
+    function createServer(pluginOptions?: PasswordPluginConfig): AuthFnServer {
       // Wired the way docs/recipes/self-hosting-sqlite-d1 shows, plus the scope
       // registry the API-key tests request scopes from.
       const authApp = authfn({
         scopes: { bookmarks: ['read', 'write'] },
-        plugins: authFnPlugins(authFnPasswordPlugin(), authFnApiKeyPlugin())
+        plugins: authFnPlugins(authFnPasswordPlugin(pluginOptions), authFnApiKeyPlugin())
       });
-      auth = authApp.createServer({
+      return authApp.createServer({
         database: drizzleAdapter({ db: harness.db, dialect: 'sqlite' })
       });
-    });
+    }
 
     afterEach(async () => {
       await harness.close();
@@ -116,6 +120,15 @@ export function describeAuthFnSqliteConformance(
       const rows = await harness.all(`SELECT * FROM "${table}" WHERE "id" = ?`, id);
       expect(rows).toHaveLength(1);
       return rows[0]!;
+    }
+
+    async function passwordCredential(userId: string): Promise<Record<string, unknown>> {
+      const credentials = await harness.all(
+        'SELECT * FROM "authfn_password_credentials" WHERE "user_id" = ?',
+        userId
+      );
+      expect(credentials).toHaveLength(1);
+      return credentials[0]!;
     }
 
     async function signUp(email: string): Promise<SignedIn> {
@@ -161,13 +174,53 @@ export function describeAuthFnSqliteConformance(
       expect(user.created_at).toBeGreaterThanOrEqual(before);
       expect(user.created_at).toBeLessThanOrEqual(after);
 
-      const credentials = await harness.all(
-        'SELECT * FROM "authfn_password_credentials" WHERE "user_id" = ?',
-        signedIn.userId
-      );
-      expect(credentials).toHaveLength(1);
-      expect(String(credentials[0]!.password_hash)).toMatch(/^scrypt\$/);
-      expect(JSON.stringify(credentials)).not.toContain(PASSWORD);
+      const credential = await passwordCredential(signedIn.userId);
+      expect(String(credential.password_hash)).toMatch(/^scrypt\$16384\$8\$5\$/);
+      expect(JSON.stringify(credential)).not.toContain(PASSWORD);
+    });
+
+    it('upgrades an existing legacy password when it signs in on the updated server', async () => {
+      const updatedServer = auth;
+      auth = createServer({ passwordHashCost: 'legacy' });
+      const email = 'legacy@example.com';
+      const { userId } = await signUp(email);
+      const previous = await passwordCredential(userId);
+      expect(String(previous.password_hash)).toMatch(/^scrypt\$16384\$8\$1\$/);
+
+      auth = updatedServer;
+      const response = await call('POST', '/sign-in/password', { body: { email, password: PASSWORD } });
+      expect(response.status).toBe(200);
+      expect(readSignedIn(response).userId).toBe(userId);
+      const upgraded = await passwordCredential(userId);
+      expect(upgraded.id).toBe(previous.id);
+      expect(String(upgraded.password_hash)).toMatch(/^scrypt\$16384\$8\$5\$/);
+    });
+
+    it.each([
+      ['1,025 ASCII bytes', 'a'.repeat(1025)],
+      ['a multibyte password over 1,024 bytes', 'é'.repeat(513)]
+    ])('verifies %s only with compatibility enabled and leaves the hash intact', async (_label, password) => {
+      const email = 'legacy@example.com';
+      const { userId } = await signUp(email);
+      const salt = Buffer.from('test-password!!!').toString('base64url');
+      const digest = scryptSync(password, salt, 64).toString('base64url');
+      await harness.all('UPDATE authfn_password_credentials SET password_hash = ? WHERE user_id = ? RETURNING id',
+        `scrypt$16384$8$1$${salt}$${digest}`, userId);
+      const previous = await passwordCredential(userId);
+      const path = '/sign-in/password';
+      const body = { email, password };
+
+      expect((await call('POST', path, { body })).status).toBe(400);
+      auth = createServer({ allowLegacyLongPasswords: true });
+      const wrong = await call('POST', path, { body: { email, password: password + 'x' } });
+      expect(wrong.status).toBe(401);
+      expect(wrong.body.error.code).toBe('AUTHFN_INVALID_CREDENTIALS');
+      expect(await passwordCredential(userId)).toEqual(previous);
+
+      const response = await call('POST', path, { body });
+      expect(response.status).toBe(200);
+      expect(readSignedIn(response).userId).toBe(userId);
+      expect(await passwordCredential(userId)).toEqual(previous);
     });
 
     it('rejects a second sign-up for the same email and keeps a single user row', async () => {
@@ -509,6 +562,49 @@ export function describeAuthFnSqliteConformance(
       expect(correct.body.error.code).toBe('AUTHFN_OTP_INVALID');
       expect(codeComparisons.count).toBe(0);
       expect((await row('authfn_otp_challenges', sent.body.data.challengeId)).consumed_at).toBeNull();
+    });
+
+    it('prunes expired sessions and OTP challenges in bounded batches without product tables', async () => {
+      const otpAuth = authfn({ plugins: authFnPlugins(authFnEmailOtpPlugin()) }).createServer({
+        database: drizzleAdapter({ db: harness.db, dialect: 'sqlite' })
+      });
+      const now = Date.now();
+      const day = 86_400_000;
+      const rows = (table: string, id: string, createdAt: number, expiresAt: number) =>
+        table === 'authfn_sessions'
+          ? `INSERT INTO "authfn_sessions" ("id", "user_id", "token_hash", "methods", "expires_at", "created_at", "updated_at") VALUES ('${id}', 'test-user', 'test-token-hash-${id}', '["password"]', ${expiresAt}, ${createdAt}, ${createdAt})`
+          : `INSERT INTO "authfn_otp_challenges" ("id", "purpose", "email", "code_hash", "attempt_count", "expires_at", "created_at", "updated_at") VALUES ('${id}', 'sign-in', '${id}@example.com', 'test-code-hash', 0, ${expiresAt}, ${createdAt}, ${createdAt})`;
+      const statements: string[] = [
+        `INSERT INTO "authfn_users" ("id", "created_at", "updated_at") VALUES ('test-user', ${now}, ${now})`
+      ];
+      for (const table of ['authfn_sessions', 'authfn_otp_challenges']) {
+        for (let index = 0; index < 3; index += 1) {
+          statements.push(rows(table, `old-expired-${index}`, now - 90 * day, now - 80 * day + index));
+        }
+        statements.push(rows(table, 'old-active', now - 89 * day, now + day));
+        statements.push(rows(table, 'recent-expired', now - 5 * day, now - 4 * day));
+      }
+      await harness.exec(statements);
+      const createdBefore = new Date(now - 30 * day);
+
+      const first = await otpAuth.pruneExpiredAuthRecords({ createdBefore, limit: 2 });
+      expect(first).toMatchObject({
+        deleted: 4,
+        hasMore: true,
+        sessions: { deleted: 2, hasMore: true },
+        plugins: { emailOtp: { deleted: 2, hasMore: true } }
+      });
+      const second = await otpAuth.pruneExpiredAuthRecords({ createdBefore, limit: 2 });
+      expect(second).toMatchObject({ deleted: 2, hasMore: false });
+
+      for (const table of ['authfn_sessions', 'authfn_otp_challenges']) {
+        const left = await harness.all(`SELECT "id" FROM "${table}" ORDER BY "id"`);
+        expect(left.map((entry) => entry.id)).toEqual(['old-active', 'recent-expired']);
+      }
+      expect(await otpAuth.pruneExpiredAuthRecords({ createdBefore, limit: 2 })).toMatchObject({
+        deleted: 0,
+        hasMore: false
+      });
     });
 
     async function createKey(

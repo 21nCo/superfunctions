@@ -1,35 +1,56 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { PNG } from "pngjs";
 
-const baselinePath = path.resolve(
-  process.cwd(),
-  process.env.UIFN_VISUAL_BASELINE_PATH ?? "uifn/examples/browser-qa/baselines/visual-hashes.json"
+const defaultBaselinePath = path.resolve("uifn/examples/browser-qa/baselines/visual-hashes.json");
+const configuredBaselinePath = path.resolve(process.env.UIFN_VISUAL_BASELINE_PATH ?? defaultBaselinePath);
+const configuredDirectory = path.dirname(configuredBaselinePath);
+const baselineDirectory = existsSync(configuredDirectory) ? realpathSync(configuredDirectory) : configuredDirectory;
+const baselinePath = path.join(baselineDirectory, path.basename(configuredBaselinePath));
+const defaultDirectory = path.dirname(defaultBaselinePath);
+const defaultBaseline = existsSync(defaultDirectory)
+  ? path.join(realpathSync(defaultDirectory), path.basename(defaultBaselinePath))
+  : defaultBaselinePath;
+const shapeReferenceDirectory = path.join(
+  baselineDirectory,
+  baselinePath === defaultBaseline ? "svelte-shapes" : `${path.basename(baselinePath)}.svelte-shapes`
 );
 const robustHashQuantizationStep = 8;
 const robustHashOffsets = [0, 2, 4, 6];
 let baselineManifest;
 
-function loadBaselineManifest() {
-  if (baselineManifest) return baselineManifest;
+function readBaselineManifest() {
   if (!existsSync(baselinePath)) {
-    baselineManifest = { schemaVersion: 2, hashes: {}, robustHashes: {} };
-    return baselineManifest;
+    return { schemaVersion: 2, hashes: {}, robustHashes: {} };
   }
-  baselineManifest = JSON.parse(readFileSync(baselinePath, "utf8"));
-  baselineManifest.hashes ??= {};
-  baselineManifest.robustHashes ??= {};
-  return baselineManifest;
+  const manifest = JSON.parse(readFileSync(baselinePath, "utf8"));
+  manifest.hashes ??= {};
+  manifest.robustHashes ??= {};
+  return manifest;
 }
 
-function writeBaselineManifest(manifest) {
-  mkdirSync(path.dirname(baselinePath), { recursive: true });
-  writeFileSync(baselinePath, `${JSON.stringify(manifest, null, 2)}\n`);
+function replaceBaselineFile(filePath, contents) {
+  const directory = path.dirname(filePath);
+  mkdirSync(directory, { recursive: true });
+  const temporary = mkdtempSync(path.join(directory, ".visual-baseline-"));
+  try {
+    const staged = path.join(temporary, path.basename(filePath));
+    writeFileSync(staged, contents);
+    renameSync(staged, filePath);
+  } finally {
+    rmSync(temporary, { recursive: true, force: true });
+  }
 }
 
 function reportedBaselinePath() {
   return path.relative(process.cwd(), baselinePath);
+}
+
+// The full-viewport shape run owns the plain tabs keys and `<theme>-<shape>.png` references,
+// so a fixture-grid capture of tabs is keyed and stored separately.
+function isFixtureCaptureOfShapeReference(key) {
+  return key.slug === "tabs" && Boolean(key.captureSelector);
 }
 
 function visualBaselineKey(key = {}) {
@@ -41,11 +62,14 @@ function visualBaselineKey(key = {}) {
     key.state,
     key.theme,
     key.viewport ? `${key.viewport.width}x${key.viewport.height}` : undefined,
+    key.shape,
+    isFixtureCaptureOfShapeReference(key) ? "fixture-grid" : undefined,
+    // A capture of the same route in another state, such as a selection popup held open.
+    key.variant,
   ].filter(Boolean).join("|");
 }
 
-function createRobustHashes(buffer) {
-  const image = PNG.sync.read(buffer);
+function createRobustHashes(image) {
   return robustHashOffsets.map((offset) => {
     const normalized = Buffer.allocUnsafe(image.width * image.height * 3);
     for (let source = 0, target = 0; source < image.data.length; source += 4) {
@@ -57,20 +81,245 @@ function createRobustHashes(buffer) {
   });
 }
 
-function resolveBaseline(key, hash, robustHashes, requireBaseline) {
-  const manifest = loadBaselineManifest();
+export function shapeReferencePath(key) {
+  if (!/^(light|dark)$/.test(key.theme) || !/^(square|soft|round)$/.test(key.shape)) return;
+  // The app shell page is captured whole in the square and soft shapes, also with its command palette open.
+  if (key.framework === "svelte" && key.family === "shell") {
+    const size = `${key.viewport?.width}x${key.viewport?.height}`;
+    if (!/^[a-z][a-z-]*$/.test(key.slug) || key.shape === "round" || key.captureSelector) return;
+    if (key.variant !== undefined && key.variant !== "palette-open") return;
+    if (size !== "1280x900" && size !== "390x844") return;
+    const name = key.variant ? `${key.slug}-${key.variant}` : key.slug;
+    return path.join(shapeReferenceDirectory, `${name}-${key.theme}-${size}-${key.shape}.png`);
+  }
+  if (key.framework !== "svelte" || key.family !== "component" || key.state !== "themes") return;
+  if (key.slug !== "tabs" || isFixtureCaptureOfShapeReference(key)) {
+    if (!/^[a-z][a-z-]*$/.test(key.slug) || key.shape !== "soft") return;
+    const size = `${key.viewport?.width}x${key.viewport?.height}`;
+    if (size !== "1280x900" && size !== "390x844") return;
+    if (key.variant !== undefined && !/^[a-z][a-z-]*$/.test(key.variant)) return;
+    const name = key.variant ? `${key.slug}-${key.variant}` : key.slug;
+    return path.join(shapeReferenceDirectory, `${name}-${key.theme}-${size}-soft.png`);
+  }
+  return path.join(shapeReferenceDirectory, `${key.theme}-${key.shape}.png`);
+}
+
+function readShapeReference(key, actual, expectedHash) {
+  const imagePath = shapeReferencePath(key);
+  if (!imagePath) return;
+  if (!existsSync(imagePath)) return;
+  const buffer = readFileSync(imagePath);
+  if (createHash("sha256").update(buffer).digest("hex") !== expectedHash) return;
+  const expected = PNG.sync.read(buffer);
+  if (!key.captureSelector && (expected.width !== key.viewport?.width || expected.height !== key.viewport?.height)) return;
+  if (actual.width !== expected.width || actual.height !== expected.height) return;
+  return expected;
+}
+
+function maxChannelDelta(first, firstOffset, second, secondOffset) {
+  let delta = 0;
+  for (let channel = 0; channel < 4; channel += 1) {
+    delta = Math.max(delta, Math.abs(first[firstOffset + channel] - second[secondOffset + channel]));
+  }
+  return delta;
+}
+
+function hasReferenceEdge(image, offset) {
+  const stride = image.width * 4;
+  const column = offset % stride;
+  const adjacent = [
+    column > 0 ? offset - 4 : offset,
+    column < stride - 4 ? offset + 4 : offset,
+    offset >= stride ? offset - stride : offset,
+    offset + stride < image.data.length ? offset + stride : offset,
+  ];
+  return adjacent.some((neighbor) => maxChannelDelta(image.data, offset, image.data, neighbor) > 20);
+}
+
+// Overlay captures show the whole workbench, but only the open overlay is under
+// test. The static catalog chrome around it (topbar, sidebar, page header) can
+// re-rasterize its text with different anti-aliasing when unrelated stylesheet
+// bytes change: up to about 220 pixels with channel deltas up to 181 in the
+// topbar search hint, which a small per-channel limit cannot absorb. Those
+// pixels are left out of the shape comparison, except inside the overlay
+// surface and its shadow margin. Glyph noise sits on text edges, so only
+// changes next to an edge in the reference are left out, up to a bounded
+// total that keeps a broken chrome (wrong theme, missing styles) failing.
+// A change on a flat chrome pixel (a scrim gap, a moved border) still counts:
+// small deltas take the ordinary budget, larger ones a small allowance for
+// glyph halos.
+const chromeMaskSelectors = [
+  "[data-uifn-workbench] [data-catalog-topbar]",
+  "[data-uifn-workbench] [data-catalog-sidebar]",
+  "[data-uifn-workbench] .catalog-page-header",
+];
+const chromeMaskSurfaceMargin = 48;
+const maxMaskedChromePixels = 1024;
+const maxFlatChromePixels = 32;
+
+// An element capture (captureSelector) starts at that element's box, so the
+// regions are moved into its coordinates. On phones the sticky topbar overlaps
+// the top of a fixture capture and its backdrop re-rasterizes the same way.
+export async function readChromeMask(page, surfaceSelector, captureSelector) {
+  return await page.evaluate(({ selectors, surface, margin, capture }) => {
+    const origin = capture ? document.querySelector(capture)?.getBoundingClientRect() : undefined;
+    const dx = origin ? origin.left : 0;
+    const dy = origin ? origin.top : 0;
+    const toRect = (box, grow = 0) => ({
+      x: Math.floor(box.left - dx - grow),
+      y: Math.floor(box.top - dy - grow),
+      right: Math.ceil(box.right - dx + grow),
+      bottom: Math.ceil(box.bottom - dy + grow),
+    });
+    const regions = selectors
+      .flatMap((selector) => Array.from(document.querySelectorAll(selector)))
+      .map((node) => node.getBoundingClientRect())
+      .filter((box) => box.width > 0 && box.height > 0)
+      .map((box) => toRect(box));
+    const exclusions = (surface ? Array.from(document.querySelectorAll(surface)) : [])
+      .map((node) => node.getBoundingClientRect())
+      .filter((box) => box.width > 0 && box.height > 0)
+      .map((box) => toRect(box, margin));
+    return { regions, exclusions };
+  }, { selectors: chromeMaskSelectors, surface: surfaceSelector, margin: chromeMaskSurfaceMargin, capture: captureSelector });
+}
+
+function fillMask(mask, width, height, rects, value) {
+  for (const rect of rects ?? []) {
+    const left = Math.max(0, rect.x);
+    const right = Math.min(width, rect.right);
+    for (let y = Math.max(0, rect.y); y < Math.min(height, rect.bottom); y += 1) {
+      if (right > left) mask.fill(value, y * width + left, y * width + right);
+    }
+  }
+}
+
+export function createPixelMask(width, height, chromeMask) {
+  if (!chromeMask?.regions?.length) return;
+  const mask = new Uint8Array(width * height);
+  fillMask(mask, width, height, chromeMask.regions, 1);
+  // The overlay surface may sit on top of the chrome; it always counts.
+  fillMask(mask, width, height, chromeMask.exclusions, 0);
+  return mask;
+}
+
+function isNearReferenceEdge(image, offset) {
+  const stride = image.width * 4;
+  const column = offset % stride;
+  for (const dy of [-stride, 0, stride]) {
+    for (const dx of [-4, 0, 4]) {
+      if ((dx < 0 && column === 0) || (dx > 0 && column === stride - 4)) continue;
+      const neighbor = offset + dy + dx;
+      if (neighbor >= 0 && neighbor < image.data.length && hasReferenceEdge(image, neighbor)) return true;
+    }
+  }
+  return false;
+}
+
+// Fixture captures re-rasterize anti-aliased curves (pill badges, status
+// dots) by one channel step between runs: up to about 95 such pixels in the
+// data display table. One-step differences on a reference edge are left out
+// up to this bound; flat pixels and larger changes keep the ordinary budgets.
+const maxFixtureEdgeRoundingPixels = 256;
+
+export function matchesShapePixels(actual, expected, isFixtureCapture, mask) {
+  // The full-viewport Chromium captures showed up to 70 changed pixels, all
+  // within four channel values. Allow eight extra one-step differences there.
+  let changedPixels = 0;
+  let roundingPixels = 0;
+  let edgeRoundingPixels = 0;
+  let edgePixels = 0;
+  let maskedPixels = 0;
+  let flatMaskedPixels = 0;
+  for (let offset = 0; offset < expected.data.length; offset += 4) {
+    const maxDelta = maxChannelDelta(actual.data, offset, expected.data, offset);
+    if (maxDelta && mask?.[offset / 4]) {
+      if (isNearReferenceEdge(expected, offset)) {
+        if (++maskedPixels > maxMaskedChromePixels) return false;
+        continue;
+      }
+      // Flat chrome: small deltas take the ordinary budget below.
+      if (maxDelta > 4) {
+        if (++flatMaskedPixels > maxFlatChromePixels) return false;
+        continue;
+      }
+    }
+    // Cropped fixtures can rasterize a handful of edge pixels differently.
+    if (maxDelta > 4) {
+      edgePixels += 1;
+      if (!isFixtureCapture || maxDelta > 20 || edgePixels > 5 || !hasReferenceEdge(expected, offset)) return false;
+    }
+    if (isFixtureCapture && maxDelta === 1 && edgeRoundingPixels < maxFixtureEdgeRoundingPixels && hasReferenceEdge(expected, offset)) {
+      edgeRoundingPixels += 1;
+      continue;
+    }
+    if (!isFixtureCapture && maxDelta === 1 && roundingPixels < 8) roundingPixels += 1;
+    else if (maxDelta) changedPixels += 1;
+    if (changedPixels > 64) return false;
+  }
+  return true;
+}
+
+function recordBaseline(key, baselineKey, hash, robustHashes, buffer) {
+  mkdirSync(baselineDirectory, { recursive: true });
+  const lockPath = `${baselinePath}.lock`;
+  try {
+    mkdirSync(lockPath);
+  } catch (error) {
+    if (error.code === "EEXIST") {
+      throw new Error(`Visual baseline recording is locked at ${path.relative(process.cwd(), lockPath)}`, { cause: error });
+    }
+    throw error;
+  }
+
+  try {
+    if (baselinePath !== defaultBaseline) {
+      const target = statSync(baselinePath, { throwIfNoEntry: false });
+      const canonical = statSync(defaultBaseline, { throwIfNoEntry: false });
+      if (target && canonical && target.dev === canonical.dev && target.ino === canonical.ino) {
+        throw new Error("Custom visual baseline manifests must not alias the canonical manifest");
+      }
+    }
+    const manifest = readBaselineManifest();
+    const next = {
+      ...manifest,
+      schemaVersion: 2,
+      hashes: { ...manifest.hashes, [baselineKey]: hash },
+      robustHashes: { ...manifest.robustHashes, [baselineKey]: robustHashes },
+    };
+    const referencePath = shapeReferencePath(key);
+    if (key.shape && !referencePath) throw new Error(`Unsupported shape baseline ${baselineKey}`);
+    if (referencePath && lstatSync(shapeReferenceDirectory, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      throw new Error("Shape reference recording requires a directory without a symbolic link");
+    }
+    const previous = referencePath && existsSync(referencePath) ? readFileSync(referencePath) : undefined;
+    if (referencePath) replaceBaselineFile(referencePath, buffer);
+    try {
+      replaceBaselineFile(baselinePath, `${JSON.stringify(next, null, 2)}\n`);
+    } catch (error) {
+      if (previous) replaceBaselineFile(referencePath, previous);
+      else if (referencePath) rmSync(referencePath);
+      throw error;
+    }
+    baselineManifest = next;
+    return manifest;
+  } finally {
+    rmdirSync(lockPath);
+  }
+}
+
+function resolveBaseline(key, hash, robustHashes, screenshot, buffer, requireBaseline) {
   const baselineKey = visualBaselineKey(key);
-  const updateAllowed = process.env.UIFN_UPDATE_VISUAL_BASELINES === "1";
+  const updateAllowed = key.allowBaselineUpdate !== false && process.env.UIFN_UPDATE_VISUAL_BASELINES === "1";
+  const manifest = updateAllowed
+    ? recordBaseline(key, baselineKey, hash, robustHashes, buffer)
+    : (baselineManifest ??= readBaselineManifest());
   const expectedHash = manifest.hashes[baselineKey];
   const expectedRobustHashes = manifest.robustHashes[baselineKey];
-  const robustMatch = Array.isArray(expectedRobustHashes) &&
+  const robustMatch = !key.shape && Array.isArray(expectedRobustHashes) &&
     expectedRobustHashes.some((expected, index) => expected === robustHashes[index]);
 
   if (updateAllowed) {
-    manifest.schemaVersion = 2;
-    manifest.hashes[baselineKey] = hash;
-    manifest.robustHashes[baselineKey] = robustHashes;
-    writeBaselineManifest(manifest);
     return {
       ok: true,
       mode: "threshold-hash-manifest",
@@ -102,15 +351,20 @@ function resolveBaseline(key, hash, robustHashes, requireBaseline) {
     };
   }
 
-  const exactMatch = expectedHash === hash;
+  const reference = key.shape ? readShapeReference(key, screenshot, expectedHash) : undefined;
+  const validReference = !key.shape || Boolean(reference);
+  const exactMatch = validReference && expectedHash === hash;
+  const mask = reference ? createPixelMask(reference.width, reference.height, key.chromeMask) : undefined;
+  const pixelMatch = Boolean(reference) && !exactMatch && matchesShapePixels(screenshot, reference, Boolean(key.captureSelector), mask);
   return {
-    ok: !requireBaseline || exactMatch || robustMatch,
+    ok: !requireBaseline || exactMatch || robustMatch || pixelMatch,
     mode: "threshold-hash-manifest",
     key: baselineKey,
     path: reportedBaselinePath(),
     updateAllowed,
     updateEnv: "UIFN_UPDATE_VISUAL_BASELINES",
-    status: exactMatch ? "matched" : robustMatch ? "matched-within-threshold" : "mismatched",
+    status: !validReference ? "invalid-reference" : exactMatch ? "matched" : robustMatch ? "matched-within-threshold" :
+      pixelMatch ? "matched-with-pixel-tolerance" : "mismatched",
     expectedHash,
     actualHash: hash,
     robustMatch,
@@ -118,8 +372,8 @@ function resolveBaseline(key, hash, robustHashes, requireBaseline) {
   };
 }
 
-async function inspectVisualDom(page) {
-  return await page.evaluate(() => {
+export async function inspectVisualDom(page, foregroundSelector) {
+  return await page.evaluate((foreground) => {
     const viewport = { width: window.innerWidth, height: window.innerHeight };
     const pageCanScrollVertically =
       document.documentElement.scrollHeight > viewport.height + 8 ||
@@ -164,8 +418,8 @@ async function inspectVisualDom(page) {
       .map((node, index) => {
         const element = node;
         const rect = element.getBoundingClientRect();
-        const ownTextNodes = Array.from(element.childNodes)
-          .filter((child) => child.nodeType === Node.TEXT_NODE && (child.textContent ?? "").trim().length > 0);
+        const textChildren = foreground && !element.closest(foreground) ? [] : Array.from(element.childNodes);
+        const ownTextNodes = textChildren.filter((child) => child.nodeType === Node.TEXT_NODE && (child.textContent ?? "").trim().length > 0);
         const ownText = ownTextNodes.map((child) => child.textContent ?? "").join("").trim();
         const ownTextBoxes = ownTextNodes.flatMap((child) => {
           const range = document.createRange();
@@ -183,6 +437,84 @@ async function inspectVisualDom(page) {
           range.detach();
           return boxes;
         });
+        // A component part that scrolls its own content (a table root, a scroll-area viewport) clips that
+        // content by design, so clipping is judged on the part of the box its scroller shows.
+        let scroller = element.parentElement?.closest("[data-uifn-part]") ?? null;
+        while (scroller) {
+          const scrollStyle = window.getComputedStyle(scroller);
+          if (/^(auto|scroll)$/.test(scrollStyle.overflowX) || /^(auto|scroll)$/.test(scrollStyle.overflowY)) break;
+          scroller = scroller.parentElement?.closest("[data-uifn-part]") ?? null;
+        }
+        // A fixed box, or an absolute one whose containing block sits outside the scroller, escapes its clip
+        // (a popup rendered inside a table cell, say), so it is judged on its whole box.
+        const escapesClip = (node, clip) => {
+          for (let current = node; current && current !== clip;) {
+            const position = window.getComputedStyle(current).position;
+            if (position === "fixed") return true;
+            if (position !== "absolute") {
+              current = current.parentElement;
+              continue;
+            }
+            let block = current.parentElement;
+            while (block && block !== clip && window.getComputedStyle(block).position === "static") block = block.parentElement;
+            if (block === clip) return window.getComputedStyle(clip).position === "static";
+            current = block;
+          }
+          return false;
+        };
+        if (scroller && escapesClip(element, scroller)) scroller = null;
+        const scrollerRect = scroller?.getBoundingClientRect();
+        // Only an axis the user can scroll reveals the rest of the box; a hidden axis still clips for good. Scrolling
+        // can't reveal what an outer hidden or clipped ancestor cuts off either (at its padding box), so an axis counts
+        // only while the scroller is shown whole along it there. Outer scrollers can still bring it into view.
+        const scrollerStyle = scroller ? window.getComputedStyle(scroller) : undefined;
+        // The axis must also have a real scroll range, and nothing between the box and the scroller may clip it first.
+        let scrollsX = /^(auto|scroll)$/.test(scrollerStyle?.overflowX ?? "") && scroller.scrollWidth > scroller.clientWidth + 1;
+        let scrollsY = /^(auto|scroll)$/.test(scrollerStyle?.overflowY ?? "") && scroller.scrollHeight > scroller.clientHeight + 1;
+        // A clipping box's clip bounds: its padding box, with client* layout pixels scaled into the same viewport
+        // space as getBoundingClientRect.
+        const clipBounds = (node) => {
+          const box = node.getBoundingClientRect();
+          const scaleX = node.offsetWidth ? box.width / node.offsetWidth : 1;
+          const scaleY = node.offsetHeight ? box.height / node.offsetHeight : 1;
+          const left = box.left + node.clientLeft * scaleX;
+          const top = box.top + node.clientTop * scaleY;
+          return { left, top, right: left + node.clientWidth * scaleX, bottom: top + node.clientHeight * scaleY };
+        };
+        const cutsX = (inner, outer) => inner.left < outer.left - 0.5 || inner.right > outer.right + 0.5;
+        const cutsY = (inner, outer) => inner.top < outer.top - 0.5 || inner.bottom > outer.bottom + 0.5;
+        // A wrapper between the box and the scroller that actually cuts the box clips it for good.
+        for (let inner = element.parentElement; scroller && inner && inner !== scroller; inner = inner.parentElement) {
+          const innerStyle = window.getComputedStyle(inner);
+          if (innerStyle.overflowX === "visible" && innerStyle.overflowY === "visible") continue;
+          const bounds = clipBounds(inner);
+          if (innerStyle.overflowX !== "visible" && cutsX(rect, bounds)) scrollsX = false;
+          if (innerStyle.overflowY !== "visible" && cutsY(rect, bounds)) scrollsY = false;
+        }
+        // Scrolling only reveals the scroll range, which starts at the scroll origin (the inline end in RTL).
+        if (scroller && (scrollsX || scrollsY)) {
+          const range = clipBounds(scroller);
+          const sx = (range.right - range.left) / (scroller.clientWidth || 1), sy = (range.bottom - range.top) / (scroller.clientHeight || 1);
+          const startX = range.left - (scroller.scrollLeft - (scrollerStyle.direction === "rtl" ? scroller.clientWidth - scroller.scrollWidth : 0)) * sx;
+          const startY = range.top - scroller.scrollTop * sy;
+          if (cutsX(rect, { left: startX, right: startX + scroller.scrollWidth * sx })) scrollsX = false;
+          if (cutsY(rect, { top: startY, bottom: startY + scroller.scrollHeight * sy })) scrollsY = false;
+        }
+        if (scroller && (scrollsX || scrollsY)) {
+          for (let outer = scroller.parentElement; outer && outer !== document.documentElement; outer = outer.parentElement) {
+            const outerStyle = window.getComputedStyle(outer);
+            if (!/^(hidden|clip)$/.test(outerStyle.overflowX) && !/^(hidden|clip)$/.test(outerStyle.overflowY)) continue;
+            const bounds = clipBounds(outer);
+            if (/^(hidden|clip)$/.test(outerStyle.overflowX) && cutsX(scrollerRect, bounds)) scrollsX = false;
+            if (/^(hidden|clip)$/.test(outerStyle.overflowY) && cutsY(scrollerRect, bounds)) scrollsY = false;
+          }
+        }
+        const shownRect = scrollerRect ? {
+          x: scrollsX ? Math.max(rect.x, scrollerRect.x) : rect.x,
+          y: scrollsY ? Math.max(rect.y, scrollerRect.y) : rect.y,
+          right: scrollsX ? Math.min(rect.right, scrollerRect.right) : rect.right,
+          bottom: scrollsY ? Math.min(rect.bottom, scrollerRect.bottom) : rect.bottom,
+        } : rect;
         return {
           index,
           selector: element.getAttribute("data-uifn-component") || element.getAttribute("data-uifn-part") || element.getAttribute("data-uifn-pattern") || element.getAttribute("data-uifn-sf") || element.getAttribute("data-uifn-scenario") || element.tagName.toLowerCase(),
@@ -197,6 +529,12 @@ async function inspectVisualDom(page) {
             right: Math.round(rect.right),
             bottom: Math.round(rect.bottom),
           },
+          shownBox: {
+            x: Math.round(shownRect.x),
+            y: Math.round(shownRect.y),
+            right: Math.round(shownRect.right),
+            bottom: Math.round(shownRect.bottom),
+          },
           themeVars: readThemeVars(element),
         };
       });
@@ -209,10 +547,10 @@ async function inspectVisualDom(page) {
     const visibleViewportElements = elements.filter(intersectsViewport);
     const offscreenCount = elements.length - visibleViewportElements.length;
     const clipped = visibleViewportElements.filter((entry) =>
-      entry.box.x < -8 ||
-      (!pageCanScrollVertically && entry.box.y < -8) ||
-      entry.box.right > viewport.width + 8 ||
-      (!pageCanScrollVertically && entry.box.bottom > viewport.height + 8) ||
+      entry.shownBox.x < -8 ||
+      (!pageCanScrollVertically && entry.shownBox.y < -8) ||
+      entry.shownBox.right > viewport.width + 8 ||
+      (!pageCanScrollVertically && entry.shownBox.bottom > viewport.height + 8) ||
       entry.box.width <= 0 ||
       entry.box.height <= 0
     );
@@ -264,15 +602,26 @@ async function inspectVisualDom(page) {
           .map((entry) => ({ selector: entry.selector, vars: Object.keys(entry.themeVars) })),
       },
     };
-  });
+  }, foregroundSelector);
 }
 
 export async function assertVisual(page, key = {}) {
-  const buffer = await page.screenshot({ animations: "disabled" });
-  const dom = await inspectVisualDom(page);
+  const target = key.captureSelector ? page.locator(key.captureSelector) : page;
+  const buffer = await target.screenshot({ animations: "disabled" });
+  const dom = await inspectVisualDom(page, key.foregroundSelector);
   const hash = createHash("sha256").update(buffer).digest("hex");
-  const robustHashes = createRobustHashes(buffer);
-  const baseline = resolveBaseline(key, hash, robustHashes, key.requireBaseline === true);
+  const screenshot = PNG.sync.read(buffer);
+  const robustHashes = createRobustHashes(screenshot);
+  const nonblank = buffer.length > 1200;
+  const allowBaselineUpdate = key.allowBaselineUpdate === undefined ||
+    (key.allowBaselineUpdate && nonblank && dom.clipping.ok && dom.textOverlap.ok && dom.themeTokens.ok);
+  const baseline = resolveBaseline({ ...key, allowBaselineUpdate }, hash, robustHashes, screenshot, buffer, key.requireBaseline === true);
+  const referencePath = key.shape && shapeReferencePath(key);
+  if (referencePath && (!baseline.ok || !allowBaselineUpdate) && process.env.UIFN_CAPTURE_FAILURE_ARTIFACTS !== "0") {
+    const directory = path.resolve("uifn/.conduct/evidence/browser-qa/svelte-shape-failures");
+    mkdirSync(directory, { recursive: true });
+    writeFileSync(path.join(directory, path.basename(referencePath)), buffer);
+  }
   return {
     key: {
       framework: key.framework,
@@ -282,11 +631,13 @@ export async function assertVisual(page, key = {}) {
       state: key.state,
       theme: key.theme,
       viewport: key.viewport ? `${key.viewport.width}x${key.viewport.height}` : undefined,
+      shape: key.shape,
+      ...(key.variant ? { variant: key.variant } : {}),
     },
     screenshotBytes: buffer.length,
     screenshotHash: hash,
-    dimensions: key.viewport ? { width: key.viewport.width, height: key.viewport.height } : undefined,
-    nonblank: buffer.length > 1200,
+    dimensions: { width: screenshot.width, height: screenshot.height },
+    nonblank,
     clipping: dom.clipping,
     textOverlap: dom.textOverlap,
     themeTokens: dom.themeTokens,

@@ -33,19 +33,15 @@ function runNpm(args, cwd, env = process.env) {
   return run("npm", args, cwd, env);
 }
 
-function pack(workspace, files, build, fixtureVersion) {
+function pack(workspace, files) {
   const packageDir = join(repo, workspace);
-  const staging = join(temp, fixtureVersion ? `${basename(workspace)}-${fixtureVersion}` : basename(workspace));
+  const staging = join(temp, basename(workspace));
   const manifest = JSON.parse(readFileSync(join(packageDir, "package.json"), "utf8"));
   mkdirSync(staging);
   for (const path of ["package.json", ...files]) {
     cpSync(join(packageDir, path), join(staging, path), { recursive: true });
   }
-  if (fixtureVersion) {
-    manifest.version = fixtureVersion;
-    writeFileSync(join(staging, "package.json"), JSON.stringify(manifest));
-  }
-  if (build) runNpm(["run", "build", "--", "--out-dir", join(staging, "dist")], packageDir);
+  runNpm(["run", "build", "--", "--out-dir", join(staging, "dist")], packageDir);
   const [archive] = JSON.parse(runNpm(["pack", "--json", "--ignore-scripts", "--pack-destination", temp], staging));
   return { workspace, manifest, archive, installed: `node_modules/${manifest.name}` };
 }
@@ -107,15 +103,17 @@ function install(packs) {
 }
 
 try {
-  const core = pack("iconfn/typescript", ["README.md", "schema"], true);
+  const core = pack("iconfn/typescript", ["README.md", "schema"]);
   const files = core.archive.files.map(({ path }) => path);
   assert.ok(files.includes("schema/iconfn.config.schema.json"));
   assert.ok(files.includes("schema/cli-output.schema.json"));
   assert.ok(files.includes("dist/index.d.ts"));
   assert.ok(files.includes("dist/index.d.cts"));
   assert.ok(!files.includes("dist/cli.js"));
-  const bare = sdkOnly ? undefined : pack("iconfn/bare", ["README.md", "bin", "index.js", "index.d.ts"], false);
-  install(bare ? [core, bare] : [core]);
+  install([core]);
+  for (const dependency of ["@iconfn/cli", "@iconify/tools", "@babel/parser", "tinyglobby"]) {
+    assert.ok(!existsSync(join(temp, "node_modules", dependency)), `${dependency} must stay out of the SDK install`);
+  }
   for (const [mode, source] of [
     ["module", 'import { loadConfig, resolveIcon } from "@iconfn/core";'],
     ["commonjs", 'const { loadConfig, resolveIcon } = require("@iconfn/core");'],
@@ -129,26 +127,12 @@ try {
   const source = 'import { loadConfig, resolveIcon } from "@iconfn/core"; export { loadConfig, resolveIcon };';
   writeFileSync(join(temp, "consumer.mts"), source);
   writeFileSync(join(temp, "consumer.cts"), source);
-  const declarations = ["consumer.mts", "consumer.cts"];
-  if (bare) {
-    writeFileSync(join(temp, "bare.mts"), source.replace("@iconfn/core", "iconfn"));
-    declarations.push("bare.mts");
-  }
   run(process.execPath, [
-    require.resolve("typescript/bin/tsc"), "--noEmit", "--strict", "--module", "node16", ...declarations,
+    require.resolve("typescript/bin/tsc"), "--noEmit", "--strict", "--module", "node16", "consumer.mts", "consumer.cts",
   ], temp);
   console.log(`Checked ${core.archive.filename}: ESM, CommonJS, declarations and schema`);
-  if (bare) {
-    run(process.execPath, ["--input-type=module", "-e", `
-      import assert from "node:assert/strict";
-      import { loadConfig } from "iconfn";
-      import { loadConfig as coreLoadConfig } from "@iconfn/core";
-      assert.equal(loadConfig, coreLoadConfig);
-    `], temp);
-    for (const dependency of ["@iconfn/cli", "@iconify/tools", "@babel/parser", "tinyglobby"]) {
-      assert.ok(!existsSync(join(temp, "node_modules", dependency)), `${dependency} must stay out of the SDK install`);
-    }
-    const cli = pack("iconfn/cli", ["README.md"], true);
+  if (!sdkOnly) {
+    const cli = pack("iconfn/cli", ["README.md"]);
     const lucideName = "@iconify-json/lucide";
     const lucideWorkspace = dependencyPath(lockPackages, core.workspace, lucideName);
     const lucide = {
@@ -156,19 +140,13 @@ try {
       installed: `node_modules/${lucideName}`,
       manifest: { name: lucideName, version: lockPackages[lucideWorkspace].version },
     };
-    install([core, bare, cli, lucide]);
-    const version = core.manifest.version;
-    const env = { ...process.env, BARE_CLI_NO_NPM: "1" };
-    const bareBin = join(temp, bare.installed, bare.manifest.bin.iconfn);
-    const invoke = (...args) => run(process.execPath, [bareBin, ...args], temp, env);
-    assert.equal(runNpm(["exec", "--offline", "--", "iconfn", "--version"], temp, env), version);
-    assert.equal(invoke("--version"), version);
-    const expected = "@iconfn/cli@0.0.0-test-only";
-    const mismatch = spawnSync(process.execPath, [join(temp, cli.installed, cli.manifest.bin.iconfn), "--version"], {
-      cwd: temp, encoding: "utf8", timeout: 20_000, env: { ...env, BARE_EXPECTED_CLI: expected },
-    });
-    assert.equal(mismatch.status, 1, mismatch.stderr);
-    assert.ok(mismatch.stderr.includes(`Run npx ${expected}`), mismatch.stderr);
+    install([cli, lucide]);
+    const cliBin = join(temp, cli.installed, cli.manifest.bin.iconfn);
+    const invokeFrom = (directory, ...args) => run(process.execPath, [cliBin, ...args], directory);
+    const invoke = (...args) => invokeFrom(temp, ...args);
+    const scopedCli = `${cli.manifest.name}@${cli.manifest.version}`;
+    assert.equal(runNpm(["exec", "--offline", "--", scopedCli, "--version"], temp), cli.manifest.version);
+    assert.equal(invoke("--version"), cli.manifest.version);
     const frameworks = ["svg", "react", "svelte", "sprite"];
     writeFileSync(join(temp, "iconfn.config.json"), JSON.stringify({
       icons: ["lucide:house", "lucide:arrow-right"],
@@ -177,7 +155,7 @@ try {
       })),
     }));
     for (const flags of [[], ["--check"]]) {
-      runNpm(["exec", "--offline", "--", "iconfn", "generate", ...flags], temp, env);
+      runNpm(["exec", "--offline", "--", scopedCli, "generate", ...flags], temp);
     }
     const { icons } = JSON.parse(readFileSync(join(temp, lucide.installed, "icons.json"), "utf8"));
     verifySvgAssets(join(temp, "generated/svg"), icons);
@@ -190,27 +168,16 @@ try {
     }
     mkdirSync(join(temp, "src"));
     writeFileSync(join(temp, "src", "app.tsx"), 'import { MissingIcon } from "./icons";');
-    const check = spawnSync(process.execPath, [bareBin, "check", "--json"], {
-      cwd: temp, encoding: "utf8", timeout: 20_000, env,
+    const check = spawnSync(process.execPath, [cliBin, "check", "--json"], {
+      cwd: temp, encoding: "utf8", timeout: 20_000,
     });
     assert.equal(check.status, 1, check.stderr);
     assert.deepEqual(JSON.parse(check.stdout).missing, [
       { file: "src/app.tsx", line: 1, kind: "import", name: "MissingIcon" },
     ]);
     await verifyTreeShaking(temp, icons, invoke);
-    verifyExamples(temp, invoke, icons);
-    const oldCli = pack("iconfn/cli", ["README.md"], true, "0.0.0-test-only");
-    install([core, bare, oldCli]);
-    const command = `npx @iconfn/cli@${version}`;
-    const installedMismatch = spawnSync(process.execPath, [join(temp, oldCli.installed, oldCli.manifest.bin.iconfn), "--version"], {
-      cwd: temp, encoding: "utf8", timeout: 20_000, env,
-    });
-    assert.equal(installedMismatch.status, 1, installedMismatch.stderr);
-    assert.ok(installedMismatch.stderr.includes(`Run ${command}`), installedMismatch.stderr);
-    assert.throws(() => runNpm(["exec", "--offline", "--", "iconfn", "--version"], temp, env), { status: 1 });
-    install([cli]);
-    assert.equal(runNpm(["exec", "--offline", "--", `@iconfn/cli@${version}`, "--version"], temp, env), version);
-    console.log(`Checked ${bare.archive.filename}: SDK-only install and version-matched ${cli.archive.filename}`);
+    verifyExamples(temp, invokeFrom, icons);
+    console.log(`Checked ${cli.archive.filename}: scoped CLI invocation, generated examples and source checks`);
   }
 } finally {
   rmSync(temp, { recursive: true, force: true });

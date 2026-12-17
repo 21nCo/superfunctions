@@ -379,8 +379,8 @@ describe("iconfn generate", () => {
     expect(realRead(unrelated, "utf8")).toBe("hand-written file");
   });
 
-  it("keeps a hidden stroke from changing the generated framework components", async () => {
-    const shape = '<path display="none" stroke="currentColor"/><path stroke="red"/>';
+  it("scopes the stroke token to a hidden currentColor path in both framework components", async () => {
+    const shape = '<path display="none" stroke="currentColor"/><path stroke="red" stroke-width="6"/>';
     fixtureSet(project, "plain", "MIT", { icons: { mark: { body: shape } } });
     writeFileSync(configPath, JSON.stringify({
       icons: ["plain:mark"],
@@ -391,8 +391,9 @@ describe("iconfn generate", () => {
       ["react", "PlainMark.tsx", "strokeWidth={strokeToken"],
       ["svelte", "PlainMark.svelte", "stroke-width={strokeToken"],
     ]) {
-      const component = readFileSync(join(project, target, name), "utf8");
-      expect(component).not.toContain("--iconfn-stroke-width");
+      const component = readFileSync(join(project, target, name), "utf8").replaceAll(String.fromCharCode(92, 34), '"');
+      expect(component).toContain('<path display="none" stroke="currentColor" stroke-width="var(--iconfn-inherited-stroke-width, inherit)"/>');
+      expect(component).toContain('<path stroke="red" stroke-width="6"/>');
       expect(component).not.toContain(rootAttribute);
     }
   });

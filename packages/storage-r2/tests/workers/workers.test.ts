@@ -62,6 +62,7 @@ beforeAll(async () => {
   mf = new Miniflare({
     modules: [{ type: 'ESModule', path: 'worker.js', contents: script }],
     compatibilityDate: COMPATIBILITY_DATE,
+    r2Buckets: ['BUCKET'],
     bindings: {
       S3_ENDPOINT: endpoint ?? '',
       S3_BUCKET: process.env.STORAGE_R2_S3_BUCKET ?? '',
@@ -90,6 +91,38 @@ describe('storage-r2 on workerd', () => {
     expect(await response.text()).toMatch(
       /&X-Amz-Signature=aeeed9bbccd4d02ee5c0109b86d86835f995330da4c265957d157751f604d404$/
     );
+  });
+
+  it('passes conformance and performs object operations through the workerd R2 binding', async () => {
+    const response = await mf.dispatchFetch('https://storage-r2.test/binding', { method: 'POST' });
+    const text = await response.text();
+    expect(response.status, text).toBe(200);
+    expect(JSON.parse(text)).toEqual({
+      conformance: {
+        ok: true,
+        failed: [],
+        passed: [
+          'statObject-exists', 'deleteObject-exists',
+          'proxyStreamingUpload-openUploadStream', 'proxyStreamingDownload-openDownloadStream',
+        ],
+      },
+      stat: {
+        key: 'binding/hello world + %.txt',
+        size: 13,
+        contentType: 'text/plain',
+        etag: expect.stringMatching(/^"[0-9a-f]+"$/),
+        lastModifiedAt: expect.stringMatching(/T.*Z$/),
+      },
+      full: 'hello binding',
+      range: 'bi',
+      afterAbort: 'hello binding',
+      large: expect.objectContaining({ size: 5 * 1024 * 1024 + 3, contentType: 'text/plain' }),
+      acrossParts: 'aaxy',
+      empty: '',
+      emptySize: 0,
+      missingStat: 'STORAGE_NOT_FOUND',
+      missingDownload: 'STORAGE_NOT_FOUND',
+    });
   });
 
   it.skipIf(!endpoint)('drives uploads, downloads and multipart against an S3-compatible server', async () => {

@@ -119,12 +119,17 @@ CSS variables:
 - `--uifn-component-danger` (shared)
 - `--uifn-component-fg` (shared)
 - `--uifn-component-fg-muted` (shared)
+- `--uifn-component-panel-radius` (shared)
 - `--uifn-component-radius-lg` (shared)
 - `--uifn-component-radius-md` (shared)
 - `--uifn-component-radius-sm` (shared)
 - `--uifn-component-shadow` (shared)
 - `--uifn-control-block-size` (shared)
 - `--uifn-control-gap` (shared)
+- `--uifn-fieldset-padding` (component)
+- `--uifn-nested-panel-radius` (shared)
+- `--uifn-panel-effective-radius` (shared)
+- `--uifn-shape-control-radius` (shared)
 
 ## Package install
 

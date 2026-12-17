@@ -2176,7 +2176,8 @@ export const COMPONENT_RECIPES = {
       "itemIndicator": "[data-uifn-component=\"select\"][data-uifn-part=\"itemIndicator\"]",
       "group": "[data-uifn-component=\"select\"][data-uifn-part=\"group\"]",
       "groupLabel": "[data-uifn-component=\"select\"][data-uifn-part=\"groupLabel\"]",
-      "hiddenInput": "[data-uifn-component=\"select\"][data-uifn-part=\"hiddenInput\"]"
+      "hiddenInput": "[data-uifn-component=\"select\"][data-uifn-part=\"hiddenInput\"]",
+      "native": "[data-uifn-component=\"select\"][data-uifn-part=\"native\"]"
     },
     "variants": [
       "default",

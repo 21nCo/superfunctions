@@ -14,15 +14,13 @@ function schemaKeys(schema: unknown): string[] {
   ]);
 }
 
-it("documents every configuration key and CLI flag in the SDK and bare READMEs", () => {
+it("documents every configuration key and CLI flag in the SDK README", () => {
   const schema = JSON.parse(read("../schema/iconfn.config.schema.json"));
   const flags = Array.from(read("../src/command.ts").matchAll(/--[a-z][a-z-]*/g), ([flag]) => flag);
   const keys = [...new Set(schemaKeys(schema))];
   expect(keys).toContain("targets");
   expect(flags).toContain("--version");
-  for (const file of ["../README.md", "../../bare/README.md"]) {
-    const readme = read(file);
-    expect(keys.filter((key) => !readme.includes(`\`${key}\``)), file).toEqual([]);
-    expect([...new Set(flags)].filter((flag) => !readme.includes(flag)), file).toEqual([]);
-  }
+  const readme = read("../README.md");
+  expect(keys.filter((key) => !readme.includes(`\`${key}\``))).toEqual([]);
+  expect([...new Set(flags)].filter((flag) => !readme.includes(flag))).toEqual([]);
 });
