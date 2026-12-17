@@ -44,3 +44,8 @@ it("lists the forward target port among the listeners of local TLS routes", () =
   expect(proxyListenerPortsFor([route], ports, 8445)).toEqual([8080, 8443, 8445]);
   expect(proxyListenerPortsFor([{ ...route, tls: "off" }], ports, 8445)).toEqual([8080]);
 });
+
+it.skipIf(process.platform !== "darwin")("leaves the forward target listener out when a recorded setting already uses its port, so an older Caddy can be torn down", () => {
+  expect(proxyListenerPortsFor([route], { httpPort: 8080, httpsPort: 8445 })).toEqual([8080, 8445]);
+  expect(proxyListenerPortsFor([route], { httpPort: 8445, httpsPort: 8443 })).toEqual([8445, 8443]);
+});
