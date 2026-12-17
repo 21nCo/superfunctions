@@ -1035,6 +1035,26 @@ describe("McpFn client profiles", () => {
     expect(handler).not.toHaveBeenCalled();
   });
 
+  it.each(["enrichArguments", "evidence"] as const)("refuses dispatch when profiles change while %s awaits", async (hook) => {
+    const { handler, registry } = lookupRegistry();
+    const context = { subject: "authenticated-client", tenantId: "trusted-tenant" };
+    let options: ReturnType<typeof profileServerOptions>;
+    const flip = () => { options.clientProfiles!.unmatchedServerOwnedArguments = "allow"; };
+    const profile = tenantProfile();
+    const enrich = profile.enrichArguments!;
+    if (hook === "enrichArguments") profile.enrichArguments = async (input) => { flip(); return enrich(input); };
+    options = profileServerOptions(context, [profile], registry, hook === "evidence"
+      ? (event) => { if (event.stage === "argument-enrichment" && event.outcome === "succeeded") flip(); }
+      : undefined);
+    const server = createMcpFnServer(options);
+    const client = new Client({ name: "reported-client", version: "1" });
+    closeables.push(client, server);
+    await connectInMemory(server, client);
+    await expect(client.callTool({ name: "lookup", arguments: { query: "safe" } }))
+      .rejects.toMatchObject({ data: { code: "MCPFN_CLIENT_PROFILES_CHANGED" } });
+    expect(handler).not.toHaveBeenCalled();
+  });
+
   it("detects an ownership declaration added for a tool named __proto__", async () => {
     const handler = vi.fn(async (args: Record<string, unknown>) => structuredResult(args));
     const registry = new McpFnRegistry<RequestContext>().register({

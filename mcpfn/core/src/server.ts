@@ -756,6 +756,9 @@ export class McpFnServer<TContext = undefined> {
               profile: this.profileReference(resolved),
               tool: request.params.name,
             });
+            // The evidence callback may await too; nothing awaits after this
+            // check before the call is dispatched.
+            this.assertClientProfilesUnchanged();
 
             const observer = {
               onTaskStorageFailure: async (error: unknown) => {
