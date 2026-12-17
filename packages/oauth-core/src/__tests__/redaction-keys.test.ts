@@ -1,0 +1,107 @@
+import { describe, expect, it } from "vitest";
+
+import { redactOAuthValue } from "../redaction.js";
+
+// All credential inputs are obviously fake fixture values.
+const LINK = "test-link-token";
+const CODE = "test-oauth-code";
+const STATE = "test-state";
+
+describe("code and camelCase credential keys", () => {
+  it("redacts code and camelCase credential fields", () => {
+    expect(redactOAuthValue({
+      code: CODE,
+      oauthCode: CODE,
+      oauth_code: CODE,
+      authCode: CODE,
+      oauthState: STATE,
+      authToken: LINK,
+      accessToken: LINK,
+      refreshToken: LINK,
+      idToken: LINK,
+      linkToken: LINK,
+    })).toEqual({
+      code: "[REDACTED]",
+      oauthCode: "[REDACTED]",
+      oauth_code: "[REDACTED]",
+      authCode: "[REDACTED]",
+      oauthState: "[REDACTED]",
+      authToken: "[REDACTED]",
+      accessToken: "[REDACTED]",
+      refreshToken: "[REDACTED]",
+      idToken: "[REDACTED]",
+      linkToken: "[REDACTED]",
+    });
+  });
+
+  it("keeps non-credential look-alike fields", () => {
+    const value = { statusCode: 500, errorCode: "E_TEST", postcode: "00000", encode: "utf8" };
+    expect(redactOAuthValue(value)).toEqual(value);
+  });
+
+  it("redacts code keys in Map entries and URL parameters", () => {
+    expect(redactOAuthValue(new Map([["oauthCode", CODE], ["statusCode", 500]]))).toEqual({
+      type: "Map",
+      entries: [["oauthCode", "[REDACTED]"], ["statusCode", 500]],
+    });
+    expect(redactOAuthValue(new URL(`https://app.test/cb?oauthCode=${CODE}&statusCode=500`))).toBe(
+      "https://app.test/cb?oauthCode=%5BREDACTED%5D&statusCode=500",
+    );
+  });
+
+  it("redacts code and camelCase credential keys in key=value text", () => {
+    expect(redactOAuthValue(`oauthCode=${CODE} statusCode=500`)).toBe(
+      "oauthCode=[REDACTED] statusCode=500",
+    );
+    expect(redactOAuthValue(`OAUTH-CODE: ${CODE}`)).toBe("OAUTH-CODE: [REDACTED]");
+    expect(redactOAuthValue(`code=${CODE} errorCode=E_TEST postcode=00000 encode=utf8`)).toBe(
+      "code=[REDACTED] errorCode=E_TEST postcode=00000 encode=utf8",
+    );
+  });
+});
+
+describe("escaped authorization keys", () => {
+  it("masks the payload of an escaped authorization key to the line end", () => {
+    for (const key of ["%61uthorization", "%41uthorization", "proxy%2Dauthorization", "proxy%2dauthorization", "PROXY%5FAUTHORIZATION", "%50roxy-%41uthorization"]) {
+      expect(redactOAuthValue(`${key}: Bearer ${LINK} trailing\nnext=ok`)).toBe(
+        `${key}: [REDACTED]\nnext=ok`,
+      );
+    }
+    expect(redactOAuthValue(`note %61uthorization=Digest username="test-user", response="${LINK}"`)).toBe(
+      "note %61uthorization=[REDACTED]",
+    );
+    expect(redactOAuthValue(`"%61uthorization": "Bearer ${LINK}"`)).toBe('"%61uthorization": [REDACTED]');
+    expect(redactOAuthValue(`x%2eauthorization: Bearer ${LINK}`)).toBe("x%2eauthorization: [REDACTED]");
+  });
+
+  it("masks raw authorization keys after a percent sign as before", () => {
+    for (const key of ["100%authorization", "50%authorization", "%Authorization"]) {
+      expect(redactOAuthValue(`${key}=Bearer ${LINK}`)).toBe(`${key}=[REDACTED]`);
+    }
+  });
+
+  it("masks every line that holds an escaped authorization key", () => {
+    expect(redactOAuthValue(`start\n%61uthorization: Bearer ${LINK}\n%61uthorization: Basic ${LINK}\nend`)).toBe(
+      "start\n%61uthorization: [REDACTED]\n%61uthorization: [REDACTED]\nend",
+    );
+  });
+
+  it("keeps keys that only contain an escaped authorization spelling", () => {
+    for (const value of [
+      "x%41authorization: visible",
+      "x%61uthorization: visible",
+      "_%61uthorization: visible",
+      "%61uthorizationMode=visible",
+      "%2561uthorization: visible",
+    ]) {
+      expect(redactOAuthValue(value)).toBe(value);
+    }
+  });
+
+  it("scans a long escaped-key input in linear time", () => {
+    const value = `%61uthorizatio${" %61uthorizatio".repeat(70_000)}`;
+    const started = performance.now();
+    expect(redactOAuthValue(value, { maxStringLength: value.length })).toBe(value);
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
+});

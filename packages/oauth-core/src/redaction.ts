@@ -2,15 +2,18 @@ const REDACTED = "[REDACTED]";
 
 const SECRET_KEYS = new Set([
   "api_key",
+  "auth_code",
   "authorization",
   "authorization_code",
   "bearer",
   "client_secret",
+  "code",
   "code_verifier",
   "cookie",
   "credential",
   "credentials",
   "nonce",
+  "oauth_code",
   "oauth_state",
   "password",
   "pkce",
@@ -24,6 +27,18 @@ const SECRET_KEYS = new Set([
 const EMBEDDED_URL = /\b[a-z][a-z0-9+.-]*:\/{1,2}[^\s<>"']+/gi;
 const AUTHORIZATION_CREDENTIAL_LINE =
   /(\b(?:proxy[-_])?authorization\b["']?\s*[=:]\s*)[^\r\n]*/gi;
+// Percent-escaped spellings of the authorization keys (`%61uthorization`,
+// `proxy%2Dauthorization`). This pass runs over the output of the passes
+// above, so it only masks more. A key starts after a non-word character or an
+// escape of one, so `x%41authorization` stays a different key. The leading
+// character is captured rather than looked behind, since Safari 16.0-16.3
+// lacks lookbehind.
+const ESCAPED_AUTHORIZATION_LINE = new RegExp(
+  "(^|%(?:[01][0-9a-f]|2[0-9a-f]|3[a-f]|40|5[b-e]|60|7[b-f])|[^a-z0-9_])" +
+    `((?:${escapable("proxy")}(?:[-_]|%2d|%5f))?${escapable("authorization")}` +
+    "[\"']?\\s*[=:]\\s*)[^\\r\\n]*",
+  "gi",
+);
 const KEY_VALUE_ASSIGNMENT =
   /(\b([a-z][a-z0-9_-]*)\b["']?\s*[=:]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*(?=\r?\n|$)|'(?:\\.|[^'\\])*(?=\r?\n|$)|[^\r\n]+?(?=(?:[ \t,;]+[a-z][a-z0-9_-]*\b["']?\s*[=:])|\r?\n|$))/gi;
 
@@ -252,7 +267,7 @@ function maybeRedactUrl(
 function redactUrl(url: URL, maxLength: number, redactionMarker: string): string {
   const copy = new URL(url.toString());
   for (const key of copy.searchParams.keys()) {
-    if (isSensitiveUrlKey(key)) copy.searchParams.set(key, redactionMarker);
+    if (isSecretKey(key)) copy.searchParams.set(key, redactionMarker);
   }
   copy.hash = "";
   copy.username = "";
@@ -282,19 +297,19 @@ function redactString(
     .replace(
       KEY_VALUE_ASSIGNMENT,
       (match, prefix: string, key: string) => {
-        if (!isSensitiveUrlKey(key)) return match;
+        if (!isSecretKey(key)) return match;
         const valueStart = match.slice(prefix.length, prefix.length + 1);
         const quote = valueStart === '"' || valueStart === "'" ? valueStart : "";
         return `${prefix}${quote}${redactionMarker}${quote}`;
       },
+    )
+    .replace(
+      ESCAPED_AUTHORIZATION_LINE,
+      (_match, lead: string, prefix: string) => `${lead}${prefix}${redactionMarker}`,
     );
   return redacted.length > maxLength
     ? `${redacted.slice(0, maxLength)}…`
     : redacted;
-}
-
-function isSensitiveUrlKey(key: string): boolean {
-  return normalizeKey(key) === "code" || isSecretKey(key);
 }
 
 function isSecretKey(key: string): boolean {
@@ -323,4 +338,13 @@ function trimUnderscores(value: string): string {
   while (start < end && value[start] === "_") start += 1;
   while (end > start && value[end - 1] === "_") end -= 1;
   return value.slice(start, end);
+}
+
+/** Matches `word` with any of its characters percent-escaped. */
+function escapable(word: string): string {
+  return [...word].map((char) => {
+    const lower = char.toLowerCase().charCodeAt(0).toString(16);
+    const upper = char.toUpperCase().charCodeAt(0).toString(16);
+    return lower === upper ? `(?:${char}|%${lower})` : `(?:${char}|%${lower}|%${upper})`;
+  }).join("");
 }
