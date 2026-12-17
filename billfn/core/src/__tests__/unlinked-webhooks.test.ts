@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { memoryAdapter } from '@superfunctions/db/testing';
 import { MemoryQueueAdapter } from '@superfunctions/queue';
@@ -2589,7 +2590,7 @@ describe('mutation windows, replaced references and regained references (PR #308
     const watermark = async () => (await stored())?.metadata?.billfnProviderEventOccurredAt;
     const processed = async (eventId: string) =>
       Boolean((await db.findOne<BillFnWebhookReceipt>({ model: 'webhookReceipts', where: [{ field: 'providerEventId', operator: 'eq', value: eventId }], namespace: 'billfn' }))?.processedAt);
-    return { db, clock, billfn, worker, stored, watermark, processed, retirePrice };
+    return { db, clock, billfn, worker, stored, watermark, processed, retirePrice, config };
   }
 
   function at(name: string, label: string, status: SubscriptionStatus, second: string, extra: { chargeId?: string; productId?: string; withSubscription?: boolean } = {}) {
@@ -2726,6 +2727,13 @@ describe('mutation windows, replaced references and regained references (PR #308
     expect(await env.processed(`evt_${name}_inside`)).toBe(true);
   });
 
+  it('keeps the retired-price charge link rule in one helper', () => {
+    const source = readFileSync(new URL('../service.ts', import.meta.url), 'utf8');
+    // Only linkRetiredPriceCharge links a charge alone, inside a window, for a retired-price notice.
+    expect(source.match(/linkSkippedEventReferences\([^;]*\{ providerChargeId: [^}]*\}, true\)/g)).toHaveLength(1);
+    expect(source.match(/provider !== 'apple' && readMutationStartedAt\(/g)).toBeNull();
+  });
+
   it('links the charge a signed window notice names on a retired chargeless subscription, so a retained revocation is replayed', async () => {
     const name = 'retired_link';
     const chargeId = `pay_${name}`;
@@ -2740,6 +2748,60 @@ describe('mutation windows, replaced references and regained references (PR #308
     expect(await env.stored()).toMatchObject({ providerChargeId: chargeId });
     const retained = await env.db.findMany<BillFnUnlinkedWebhookEvent>({ model: 'unlinkedWebhookEvents', where: [], namespace: 'billfn' });
     expect(retained.map((row) => [row.providerEventId, row.status !== 'unlinked'])).toEqual([[`evt_${name}_revoked`, true]]);
+  });
+
+  it('applies a window read that returns a revocation after a concurrent write closed the window past the notice time', async () => {
+    const name = 'window_closed_concurrently';
+    const db = memoryAdapter({ debug: false });
+    const armed = { value: false };
+    const armedOnce = { value: false };
+    const findOne = db.findOne.bind(db);
+    // A concurrent write closes the window and moves the provider-state time past the notice before the read starts.
+    db.findOne = (async (params: Parameters<Db['findOne']>[0]) => {
+      if (armed.value && params.model === 'subscriptions') {
+        armed.value = false;
+        const [row] = await db.findMany<BillFnSubscription>({ model: 'subscriptions', where: [], namespace: 'billfn' });
+        const { billfnProviderMutationStartedAt: _closed, ...metadata } = row.metadata ?? {};
+        await db.updateMany({
+          model: 'subscriptions', namespace: 'billfn', where: [{ field: 'id', operator: 'eq', value: row.id }],
+          data: { metadata: { ...metadata, billfnProviderEventOccurredAt: '2026-11-01T00:00:03.500Z' }, updatedAt: '2026-11-01T00:00:03.500Z' }
+        });
+      }
+      return findOne(params);
+    }) as Db['findOne'];
+    const metrics = { push: ([event]: [string, unknown]) => { if (event.endsWith('subscription.mutation.window_event')) { armed.value = true; armedOnce.value = true; } return 0; } };
+    const env = await committedMutation(name, {
+      db, metrics: metrics as unknown as Array<[string, unknown]>, read: recoveringRead({ value: false }, 'throws', 'canceled')
+    });
+
+    expect((await deliver(env.billfn, [at(name, 'inside', 'canceled', '02.000')])).ok).toBe(true);
+    expect([armedOnce.value, armed.value]).toEqual([true, false]);
+    expect(await env.stored()).toMatchObject({ status: 'canceled' });
+    expect((await env.stored()).metadata).not.toHaveProperty('billfnProviderMutationStartedAt');
+    expect(await entitlementStatus(env.billfn, `${name}_user`)).toBe('inactive');
+  });
+
+  it('hands a legacy replay without a job ID whose window read fails to one persisted replay job', async () => {
+    const name = 'legacy_window_replay';
+    const env = await committedMutation(name, { retirePrice: true });
+    const providerEventId = `evt_${name}_inside`;
+    await expect(deliver(env.billfn, [at(name, 'inside', 'canceled', '02.000')])).rejects.toMatchObject({ code: 'BILLFN_PROVIDER_ERROR' });
+    const queue = new MemoryQueueAdapter<BillFnQueuedJob>({ now: () => env.clock.current.getTime() });
+    const worker = createBillFnReconciliationWorker({ ...env.config, queue });
+    await queue.enqueue('billfn-reconciliation', { type: 'webhook-replay', provider: 'dodo', providerEventId });
+
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      await expect(worker.runNext()).rejects.toMatchObject({ code: 'BILLFN_PROVIDER_ERROR' });
+      const pending = await queue.peek('billfn-reconciliation', 5);
+      expect(pending).toHaveLength(1);
+      expect(pending[0]?.payload).toMatchObject({ jobId: expect.any(String) });
+      env.clock.current = new Date(env.clock.current.getTime() + 60 * 60 * 1000);
+    }
+    const jobs = await env.db.findMany({
+      model: 'reconciliationJobs', where: [{ field: 'kind', operator: 'eq', value: 'webhook-replay' }], namespace: 'billfn'
+    });
+    expect(jobs).toHaveLength(1);
+    expect(await env.processed(providerEventId)).toBe(false);
   });
 
   it('keeps the committed state over events inside its window when the provider cannot be read', async () => {

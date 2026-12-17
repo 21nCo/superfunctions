@@ -1,0 +1,84 @@
+/**
+ * Which StoreKit reads triggered by a signed revocation notice (a refund or revoke naming a charge) are older than the
+ * state BillFn recorded. Dependency-free, so its Node test runs against this module without a build or install.
+ *
+ * A signed refund takes access away; a read it triggers may at most confirm that. StoreKit can lag behind the notice and
+ * still answer an earlier charge, or the refunded one, as active. A read that shows access is refused:
+ * - `refunded-charge`: when it names the charge the notice revokes, whatever its period;
+ * - otherwise, only when it does not show a later period start than the one recorded, and either
+ *   - `no-access`: the row grants no access (it was refunded, canceled, expired or paused), so the read would restore it; or
+ *   - `earlier-charge`: it names a charge the row replaced, or the first charge (Apple's original transaction ID, which is
+ *     also the subscription reference) while the row holds another.
+ *
+ * A read that shows a later period start of another charge is a real renewal and is accepted, so the notice applies once
+ * StoreKit catches up. A partial refund keeps the charge it names, so `refunded-charge` does not apply to it.
+ */
+
+export type StaleReadReason = 'refunded-charge' | 'no-access' | 'earlier-charge';
+
+/** The subscription statuses that grant access; every other status grants none. */
+const ACCESS_STATUSES: ReadonlySet<string> = new Set(['active', 'trialing', 'grace', 'past_due']);
+
+export interface StaleReadRow {
+  status: string;
+  providerSubscriptionId?: string | null;
+  providerChargeId?: string | null;
+  currentPeriodStart?: string | null;
+}
+
+export interface StaleReadState {
+  subscriptionStatus: string;
+  providerChargeId?: string | null;
+  currentPeriodStart?: string | null;
+}
+
+export interface StaleReadNotice {
+  /** The charge the signed notice revokes. */
+  chargeId: string;
+  /** The charges the row replaced (recorded or pending). */
+  replacedChargeIds?: readonly string[];
+  /** A partial refund, which keeps the charge it names. */
+  partial?: boolean;
+}
+
+export function grantsAccess(status: string): boolean {
+  return ACCESS_STATUSES.has(status);
+}
+
+/** Why a read triggered by `notice` must be refused as older than the recorded `row`, or null when it may apply. */
+export function staleRevocationReadReason(row: StaleReadRow, read: StaleReadState, notice: StaleReadNotice): StaleReadReason | null {
+  if (!grantsAccess(read.subscriptionStatus)) {
+    return null;
+  }
+  const charge = read.providerChargeId;
+  if (charge && charge === notice.chargeId && !notice.partial) {
+    return 'refunded-charge';
+  }
+  if (laterThan(read.currentPeriodStart, row.currentPeriodStart)) {
+    return null;
+  }
+  if (!grantsAccess(row.status)) {
+    return 'no-access';
+  }
+  if (!charge || charge === row.providerChargeId) {
+    return null;
+  }
+  return (notice.replacedChargeIds ?? []).includes(charge) || (Boolean(row.providerChargeId) && charge === row.providerSubscriptionId)
+    ? 'earlier-charge'
+    : null;
+}
+
+/** True when a read triggered by `notice` must be refused as older than the recorded `row`. */
+export function isStaleRevocationRead(row: StaleReadRow, read: StaleReadState, notice: StaleReadNotice): boolean {
+  return staleRevocationReadReason(row, read, notice) !== null;
+}
+
+/** Whether `value` is a later instant than `than`; an unreadable or missing time is never later. */
+function laterThan(value: string | null | undefined, than: string | null | undefined): boolean {
+  const time = value ? Date.parse(value) : Number.NaN;
+  if (!Number.isFinite(time)) {
+    return false;
+  }
+  const reference = than ? Date.parse(than) : Number.NaN;
+  return Number.isFinite(reference) && time > reference;
+}
