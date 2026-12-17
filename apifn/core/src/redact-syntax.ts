@@ -655,8 +655,8 @@ export function slotBudget(limit: number, lost: () => void): ((value: object) =>
   }, { stable: (): boolean => admitted.every(([value, slots]) => sameWidth(value, slots)) });
 }
 
-/** The admitted slots' values, each from its snapshot and read on its own: a hole keeps its position, undefined, and so does a slot whose getter throws (an accessor, already reported lost at admission). Each container's slot runs its getter at most once per walk: one that threw is remembered in failed, by its container and key, with its error and never run again, so the caller reads every other slot and then throws. */
-export const entriesOf = (value: object, shape: Shape, failed: Map<object, Map<string | number, unknown>>): Array<[string | number, unknown]> => shape.map(([key, slot]) => { if (failed.get(value)?.has(key)) return [key, undefined]; try { return [key, slotValue(value, slot)]; } catch (error) { failed.set(value, (failed.get(value) ?? new Map<string | number, unknown>()).set(key, error)); return [key, undefined]; } });
+/** The admitted slots' values, each from its snapshot (a getter run once; a throwing getter still ends the walk): a hole keeps its position, undefined. */
+export const entriesOf = (value: object, shape: Shape): Array<[string | number, unknown]> => shape.map(([key, slot]) => [key, slotValue(value, slot)]);
 
 /** A member's output name: a key the registry leaves as written keeps it; a masked key its masked text or, when a written key or an earlier name holds that, "<masked> (n)" scrubbed again, n from one rising count per walk (each tried once). */
 export function memberName(key: string, scrub: (text: string) => string, keys: ReadonlySet<string>, used: { names: Set<string>; n: number }): string {

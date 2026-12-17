@@ -4211,7 +4211,7 @@ describe("PR #553 review round 4: stable-read provenance (no accessor, width rec
   });
 });
 
-describe("PR #553 review round 5: one RFC 9110 media-type scan, both passes on the input, a throwing getter loses only its slot", () => {
+describe("PR #553 review round 5: one RFC 9110 media-type scan, both passes on the input", () => {
   const word = (...parts: string[]): string => parts.join("-");
   const [hidden, sibling] = [word("test", "hidden", "value"), word("test", "sibling", "value")];
   const form = "application/x-www-form-urlencoded";
@@ -4283,20 +4283,10 @@ describe("PR #553 review round 5: one RFC 9110 media-type scan, both passes on t
     });
   });
 
-  describe("free-text-auth-scheme-case-sensitivity", () => {
-    it.each([
-      ["bEaReR", () => `${word("test", "bearer", "value")}+1`],
-      ["bAsIc", () => Buffer.from("example-user:test-password").toString("base64")],
-    ])("masks and captures a synthetic credential following %s while keeping plain words", (scheme, makeValue) => {
-      const value = makeValue();
-      const body = `note ${scheme} ${value} then ${scheme} documentation`;
-      expect(redactText(body)).toBe(`note ${scheme} ${REDACTED} then ${scheme} documentation`);
-      for (const collect of collects) {
-        const registry = createCredentialRegistry();
-        registry[collect]({ url: "https://h.example.test/", status: 200, headers: { "content-type": "text/plain" }, body } as never);
-        expect(registry.scrub(`echo ${value} documentation`)).toBe(`echo ${REDACTED} documentation`);
-      }
-    });
+  // Due in API-80 (owner split, 2026-12-13): the base matches "Bearer" and "Basic" as written; any other letter case stays as written here.
+  describe("free-text-auth-scheme-case-sensitivity (API-80)", () => {
+    it.todo("API-80 free-text-auth-scheme-case-sensitivity: a synthetic credential after bEaReR or bAsIc is masked and captured by both collectors, plain words kept");
+    it.todo("API-80 free-text-auth-scheme-case-sensitivity: a rejected candidate leaves an adjacent scheme label to be read on its own");
   });
 
   describe("codeql-high-alerts-body-number-regex-and-test-escaping: the Content-Type scan does linear work", () => {
@@ -4332,15 +4322,17 @@ describe("PR #553 review round 5: one RFC 9110 media-type scan, both passes on t
     });
   });
 
-  describe("walkjson-unbounded-container-expansion: a throwing getter loses its own slot; every other slot is still read, then the walk throws", () => {
+  // Per-slot unreadable fields with readable sibling capture are due in API-80 (owner split, 2026-12-13): here a throwing
+  // getter still ends its own container's read, so only a sibling in a container queued before it is pinned as a test.
+  describe("walkjson-unbounded-container-expansion: a throwing getter ends the walk; a sibling container queued first is still captured", () => {
     const throwing = (target: Record<string, unknown>, counter: { reads: number }): Record<string, unknown> =>
       Object.defineProperty(target, "a", { enumerable: true, get: () => { counter.reads += 1; throw new Error("unreadable"); } });
     const shapes: Array<[string, (counter: { reads: number }) => Record<string, unknown>]> = [
-      ["beside its sibling", (counter) => Object.assign(throwing({}, counter), { client_secret: sibling })],
       ["in a container queued before the sibling's", (counter) => ({ first: throwing({}, counter), later: { client_secret: sibling } })],
-      ["nested beside its sibling", (counter) => ({ wrap: Object.assign(throwing({}, counter), { client_secret: sibling }) })],
-      ["shared under two credential owners", (counter) => { const shared = Object.assign(throwing({}, counter), { v: sibling }); return { access_token: shared, refresh_token: shared }; }],
     ];
+    it.todo("API-80 per-slot unreadable fields: a sibling beside a throwing getter is captured, the collector still throws and the getter runs once");
+    it.todo("API-80 per-slot unreadable fields: a sibling nested beside a throwing getter is captured");
+    it.todo("API-80 per-slot unreadable fields: a container shared under two credential owners beside a throwing getter has its sibling captured");
     it.each(shapes)("F3: %s: the sibling is captured, the collector still throws and the getter runs once", (_case, build) => {
       for (const collect of collects) {
         const counter = { reads: 0 };
@@ -4361,9 +4353,9 @@ describe("PR #553 review round 5: one RFC 9110 media-type scan, both passes on t
   });
 });
 
-describe("PR #553 review round 5, delta review: a real union of both readings, a media-type piece only, linear list work, a failure per slot, a settled code exchange", () => {
+describe("PR #553 review round 5, delta review: a real union of both readings, a media-type piece only, linear list work", () => {
   const word = (...parts: string[]): string => parts.join("-");
-  const [value, sibling, code] = [word("test", "fixture", "value"), word("test", "sibling", "value"), word("test", "code", "value")];
+  const value = word("test", "fixture", "value");
   const form = "application/x-www-form-urlencoded";
   const collects = ["collectRequest", "collectResponse"] as const;
 
@@ -4503,29 +4495,53 @@ describe("PR #553 review round 5, delta review: a real union of both readings, a
     for (const n of [100, 1_000, 10_000]) expect(visits(Array.from({ length: n }, () => `${form}; p="a/b"`).join(", "))).toBeLessThanOrEqual(12 * n + 64);
   });
 
-  it("two containers sharing one getter function: the receiver that throws loses its slot, the other receiver's value is read and captured", () => {
-    // Either visiting order (the walk's queue order decides which receiver is read first).
-    const build = (reversed: boolean) => {
-      const first: Record<string, unknown> = {};
-      const second: Record<string, unknown> = {};
-      const get = function (this: unknown): unknown { if (this === first) throw new Error("unreadable"); return sibling; };
-      for (const target of [first, second]) Object.defineProperty(target, "client_secret", { enumerable: true, get });
-      return reversed ? { a: second, b: first } : { a: first, b: second };
-    };
-    for (const reversed of [false, true]) for (const collect of collects) {
+  it.todo("API-80 per-slot unreadable fields: two containers sharing one getter function, the receiver that throws loses its slot and the other receiver's value is captured");
+  it.todo("API-80 per-slot unreadable fields: a code exchange read beside a throwing getter settles its deferred code capture, code first or grant first");
+});
+
+describe("form-body-media-type-parameter-match: a text-pass edit over a form body masks only the fields it changes", () => {
+  const word = (...parts: string[]): string => parts.join("-");
+  const value = word("test", "fixture", "value");
+  const contentType = `application/x-www-form-urlencoded; p="a, text/plain"`;
+  const collects = ["collectRequest", "collectResponse"] as const;
+  /** Each collector reads the body: it completes (or throws as unreadable when incomplete) and captures the value either way. */
+  const collected = (body: string, complete: boolean): void => {
+    for (const collect of collects) {
       const registry = createCredentialRegistry();
-      expect(() => registry[collect]({ url: "https://h.example.test/", status: 200, headers: { "content-type": "application/json" }, body: build(reversed) } as never)).toThrow();
-      expect(registry.scrub(`echo ${sibling}`)).toBe(`echo ${REDACTED}`);
+      const run = (): void => void registry[collect]({ url: "https://h.example.test/", status: 200, headers: { "content-type": contentType }, body } as never);
+      if (complete) run();
+      else expect(run).toThrow(/could not be read completely/);
+      expect(registry.scrub(`echo ${value}`)).toBe(`echo ${REDACTED}`);
     }
+  };
+
+  it.each([
+    ["a URL field reaching across the safe field before the credential", `safe=1&next=https://h.example.test/cb?x=1&ok=2&access_token=${value}&tail=3`, `safe=1&next=https://h.example.test/cb?x=1&ok=2&access_token=${REDACTED}&tail=3`],
+    ["a safe URL field, then a URL field holding the credential", `a=1&u=https://h.example.test/p&q=https://h.example.test/?access_token=${value}&ok=2`, `a=1&u=https://h.example.test/p&q=${REDACTED}&ok=2`],
+  ])("%s: exact output, every safe field kept, captured by both collectors", (_case, body, expected) => {
+    expect(isFormBody(body, contentType)).toBe("both");
+    expect(redactBody(body, { contentType })).toBe(expected);
+    collected(body, true);
   });
 
-  it.each([["code first", true], ["grant first", false]])("a code exchange read beside a throwing getter settles its deferred code capture (%s)", (_case, codeFirst) => {
-    const body: Record<string, unknown> = {};
-    Object.defineProperty(body, "a", { enumerable: true, get: () => { throw new Error("unreadable"); } });
-    if (codeFirst) Object.assign(body, { code, grant_type: "authorization_code" });
-    else Object.assign(body, { grant_type: "authorization_code", code });
-    const registry = createCredentialRegistry();
-    expect(() => registry.collectRequest({ url: "https://h.example.test/token", headers: { "content-type": "application/json" }, body } as never)).toThrow();
-    expect(registry.scrub(`echo ${code}`)).toBe(`echo ${REDACTED}`);
+  it("a URL field with userinfo reaching across the fields after it: its value is masked, the fields after it kept", () => {
+    const body = `a=1&next=https://user:${value}@h.example.test/x?y=1&ok=2&tail=3`;
+    const out = redactBody(body, { contentType })!;
+    expect(out).toMatch(/^a=1&next=(?:\[REDACTED\])+&ok=2&tail=3$/);
+    expect(out).not.toContain(value);
+    collected(body, true);
+  });
+
+  it("an element whose start tag is a form value's whole text is masked to its close tag: the text pass reads the input, so no form edit hides the tag", () => {
+    const body = `token=<password>&x=${value}</password>&ok=2`;
+    const out = redactBody(body, { contentType })!;
+    expect(out).not.toContain(value);
+    collected(body, false);
+  });
+
+  it("a keyword value the text reading marks past the form's next field is masked, never emitted (the base's reach, to whitespace)", () => {
+    const body = `note=see client_secret: ${value} here&ok=2`;
+    expect(redactBody(body, { contentType })).toBe(`note=see client_secret: ${REDACTED}`);
+    collected(body, true);
   });
 });

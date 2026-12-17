@@ -317,7 +317,7 @@ class Registry implements CredentialRegistry {
     // A code is recorded whatever it looks like only from a code exchange: a request body any value of which is a code grant.
     const oauth: ExchangeScope | undefined = request ? { grant: false, deferred: [] } : undefined;
     if (typeof body === "function" || typeof body === "symbol") this.incompleteSeen = true;
-    else if (body !== null && typeof body === "object") try { walkJson(body, this.collecting(oauth)); } finally { for (const settle of oauth?.deferred.splice(0) ?? []) settle(); } // a code read beside a throwing getter still settles
+    else if (body !== null && typeof body === "object") walkJson(body, this.collecting(oauth));
     const parsed = typeof body === "string" ? safe(() => ({ value: JSON.parse(body) as unknown }), undefined) : undefined;
     if (typeof body === "string" && parsed) {
       walkJson(parsed.value, this.collecting(oauth));
@@ -958,7 +958,9 @@ export function walkJson(root: unknown, ctx: Context): unknown {
     return typeof value === "bigint" ? String(value) : value;
   };
   if (root === null || typeof root !== "object") return leaf(root);
-  const [budget, used, thrown] = [slotBudget(MAX_JSON_MEMBERS, () => ctx.capture?.unparsed()), { names: new Set<string>(), n: 1 }, new Map<object, Map<string | number, unknown>>()]; const admit = (value: object, shape = budget(value)): Shape | undefined => ((shape === undefined || shape.drift) && ctx.capture?.unparsed(), shape); const rootShape = admit(root); if (rootShape === undefined || (rootShape.drift && !ctx.capture)) return TOO_LARGE;
+  const [budget, used] = [slotBudget(MAX_JSON_MEMBERS, () => ctx.capture?.unparsed()), { names: new Set<string>(), n: 1 }];
+  const admit = (value: object, shape = budget(value)): Shape | undefined => ((shape === undefined || shape.drift) && ctx.capture?.unparsed(), shape);
+  const rootShape = admit(root); if (rootShape === undefined || (rootShape.drift && !ctx.capture)) return TOO_LARGE;
   const output: unknown = Array.isArray(root) ? [] : {};
   const seen = new Set<object>([root]);
   // The owners each object was walked under (capture only), apart from seen, which de-duplicates the output: a weak owner
@@ -978,7 +980,8 @@ export function walkJson(root: unknown, ctx: Context): unknown {
     const [{ source, target, depth, shape, key: inherited }] = [pending.pop()!, (used.names = new Set<string>())];
     const isArray = Array.isArray(source);
     const aliases: string[] = [];
-    const [entries, keys] = [entriesOf(source, shape, thrown), new Set(isArray ? [] : shape.map(([key]) => key as string))];
+    // One snapshot per container (its own slots, taken at admission; a getter run once) classifies, names, captures and emits it.
+    const [entries, keys] = [entriesOf(source, shape), new Set(isArray ? [] : shape.map(([key]) => key as string))];
     const slots: unknown[] = isArray ? entries.map(([, value]) => value) : [];
     const named = isArray ? undefined : credentialNameOf(entries as Array<[string, unknown]>, ctx.names, aliases);
     const container = isArray ? isCredentialPair(slots, ctx.names) : named !== undefined;
@@ -1022,12 +1025,32 @@ export function walkJson(root: unknown, ctx: Context): unknown {
       else if (next !== undefined) setMember(target as Record<string, unknown>, memberName(key as string, (text) => ctx.registry.scrub(text), keys, used), next);
     }
   }
-  if (ctx.capture && !budget.stable()) ctx.capture.unparsed(); if (thrown.size > 0) throw [...[...thrown.values()][0].values()][0]; if (rootShape.drift) return TOO_LARGE; // every admitted width read again once the walk's getters and traps have run; a drifted root read only for capture
+  if (ctx.capture && !budget.stable()) ctx.capture.unparsed(); if (rootShape.drift) return TOO_LARGE; // every admitted width read again once the walk's getters and traps have run; a drifted root read only for capture
   return output;
 }
 
 export function redactJsonValue(value: unknown, options: RedactionOptions = {}): unknown {
   return walkJson(value, contextOf(options));
+}
+
+/**
+ * A text-pass edit over a form body (redactBodyIn's both readings) as the input it masks, one form field at a time: the
+ * edit and its replacement split at & (a form's only separator); a field the replacement writes as the input has it stays,
+ * so a URL edit reaching across fields never takes a safe field with it; a changed one is masked after its "name=" when the
+ * replacement writes that name the same, else whole; a replacement split differently is masked whole. Nothing is copied
+ * from the replacement: what stays is input the text pass itself wrote back unchanged, and the form pass and every masked
+ * or known value still mask in it.
+ */
+function fieldSpans(body: string, [start, end, text]: [number, number, string]): Array<[number, number]> {
+  const [input, output] = [body.slice(start, end).split("&"), text.split("&")];
+  if (input.length !== output.length) return [[start, end]];
+  const spans: Array<[number, number]> = [];
+  for (let k = 0, at = start; k < input.length; at += input[k].length + 1, k += 1) {
+    if (input[k] === output[k]) continue;
+    const name = input[k].indexOf("=") + 1;
+    spans.push([name > 0 && output[k].startsWith(input[k].slice(0, name)) ? at + name : at, at + input[k].length]);
+  }
+  return spans;
 }
 
 /** @internal Shared with report-redaction.ts. */
@@ -1050,7 +1073,7 @@ export function redactBodyIn(body: string, ctx: Context, contentType: string | u
     return out ?? mask(ctx, undefined, [body]);
   }
   const form = isFormBody(body, contentType);
-  const [local, own] = [new Registry(), { text: body, out: [] as Array<[number, number, string]> }]; let refused = false; const spans = form === "both" ? (redactTextIn(body, { ...ctx, edits: own, capture: { found: (key, values, kind) => void (ctx.capture?.found(key, values, kind === "text" ? "param" : kind), values.forEach((value) => typeof value === "string" && value !== "" && (local.add(value), (refused ||= !local.has(value))))), unparsed: () => void ((refused = true), ctx.capture?.unparsed()), leaf: (value) => ctx.capture?.leaf?.(value) } }), [...local.spans(body), ...knownSpans(ctx.registry, body)]) : []; if (form !== false) return ((out?: string) => (out !== undefined && !refused ? out : (ctx.capture?.unparsed(), mask(ctx, undefined, [body]))))(form ? local.scrub(emit(body, readTop(body, ctx, (view, l) => redactParams(view, l)), mergeSpans([...own.out.map(([start, end]): [number, number] => [start, end]), ...spans]).map(([start, end]): Edit => [start, end, quiet(ctx), true]))) : undefined);
+  const [local, own] = [new Registry(), { text: body, out: [] as Array<[number, number, string]> }]; let refused = false; const spans = form === "both" ? (redactTextIn(body, { ...ctx, edits: own, capture: { found: (key, values, kind) => void (ctx.capture?.found(key, values, kind === "text" ? "param" : kind), values.forEach((value) => typeof value === "string" && value !== "" && (local.add(value), (refused ||= !local.has(value))))), unparsed: () => void ((refused = true), ctx.capture?.unparsed()), leaf: (value) => ctx.capture?.leaf?.(value) } }), [...local.spans(body), ...knownSpans(ctx.registry, body)]) : []; if (form !== false) return ((out?: string) => (out !== undefined && !refused ? out : (ctx.capture?.unparsed(), mask(ctx, undefined, [body]))))(form ? local.scrub(emit(body, readTop(body, ctx, (view, l) => redactParams(view, l)), mergeSpans([...own.out.flatMap((edit) => fieldSpans(body, edit)), ...spans]).map(([start, end]): Edit => [start, end, quiet(ctx), true]))) : undefined);
   return redactTextIn(body, ctx);
 }
 
