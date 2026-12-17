@@ -106,13 +106,13 @@ export interface CreateSessionOptions {
    */
   legacyBodyKey?: boolean;
   /**
-   * An HTTP `upload/init` without the offline replay marker
-   * (`x-filefn-replay-scope`). Its keyed replay of a completed session whose
-   * file a delete marked is refused (uploadAlreadyCompleted) instead of
-   * answering `versionConfirmed: false`, which published clients read as
-   * "read the version back" and could settle on while its rows still exist.
+   * An HTTP `upload/init`. Its keyed replay of a completed session whose file
+   * a delete marked is refused (uploadAlreadyCompleted, which clients replay
+   * later under the same key) instead of answering `versionConfirmed: false`:
+   * published clients, the offline queue included, read the version back on
+   * anything but true and could settle on it while its rows still exist.
    */
-  unmarkedHttpReplay?: boolean;
+  httpReplay?: boolean;
 }
 
 /** Whether a replayed session is one a pre-0.5 client (which signs parts) can still finish. */
@@ -230,6 +230,17 @@ const runSerialized = runFileFnSerialized;
 
 function isIdempotencyConflict(error: unknown): boolean {
   return error instanceof errors.FileFnError && error.code === errors.ErrorCodes.IDEMPOTENCY_CONFLICT;
+}
+
+function isAlreadyCompleted(error: unknown): boolean {
+  return error instanceof errors.FileFnError && error.code === errors.ErrorCodes.UPLOAD_ALREADY_COMPLETED;
+}
+
+// What adoptLegacyPublication throws when an earlier publication cannot be
+// confirmed yet (its object is not confirmed in storage). Any other error (a
+// failed read) says nothing about the session and is passed on.
+function isInconclusiveAdoption(error: unknown): boolean {
+  return error instanceof errors.FileFnError && error.code === errors.ErrorCodes.UPLOAD_COMPLETION_IN_PROGRESS;
 }
 
 function isAbortedStatus(status: string): boolean {
@@ -849,12 +860,14 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
       }
       // A session an earlier FileFn left partly published has its completion
       // decided before and after its expiry alike. An inconclusive adoption
-      // (its object not confirmed, or a failed read) sends no part either:
-      // the completion call, which stays retryable, decides it.
+      // (its object not confirmed in storage) sends no part either: the
+      // completion call, which stays retryable, decides it. A failed read is
+      // passed on, so the client retries the init.
       let adopted: UploadSession | null | undefined;
       try {
         adopted = await adoptLegacyPublication(session);
-      } catch {
+      } catch (error) {
+        if (!isInconclusiveAdoption(error)) throw error;
         return { status: 'in_progress', completionStarted: true };
       }
       if (adopted !== undefined) {
@@ -1824,7 +1837,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
           ...state,
         });
         if (!options.legacyBodyKey) {
-          if (state.versionConfirmed === false && options.unmarkedHttpReplay) throw errors.uploadAlreadyCompleted();
+          if (state.versionConfirmed === false && options.httpReplay) throw errors.uploadAlreadyCompleted();
           return replayed(found.totalParts);
         }
         // A pre-0.5 client (key in the body only) reads none of the replay
@@ -2095,8 +2108,9 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
               try {
                 after = await replayOfKey(key, uploadSessionId);
               } catch (rereadError) {
-                // Its insert failed: the allocation is unused when the key is another's, admitted or in flight.
-                if (isIdempotencyConflict(rereadError) || isKeyInFlight(rereadError)) await releaseUnusedStorage();
+                // Its insert failed: the allocation is unused when the key is
+                // another's, admitted, in flight, or completed and its file deleted.
+                if (isIdempotencyConflict(rereadError) || isKeyInFlight(rereadError) || isAlreadyCompleted(rereadError)) await releaseUnusedStorage();
                 throw rereadError;
               }
               if (after === 'absent') throw error;
@@ -2172,14 +2186,16 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
 
       // A session an earlier FileFn left partly published has its completion
       // decided, before its expiry as well as after it: it takes no part. An
-      // inconclusive adoption reports the same, so no part work reopens; the
-      // completion call (still retryable) decides it.
+      // inconclusive adoption (its object not confirmed in storage) reports
+      // the same, so no part work reopens; the completion call (still
+      // retryable) decides it. A failed read is passed on.
       let adoptionInconclusive = false;
       if (!isRecordedExpiry(session) && (session.status === 'pending' || session.status === 'in_progress' || (session.status === 'completing' && isStaleClaim(session)))) {
         let adopted: UploadSession | null | undefined;
         try {
           adopted = await adoptLegacyPublication(session);
-        } catch {
+        } catch (error) {
+          if (!isInconclusiveAdoption(error)) throw error;
           adoptionInconclusive = true;
         }
         if (adopted === null) throw errors.sessionNotFound();
@@ -2199,7 +2215,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         uploadSessionId,
         fileId: session.fileId ?? undefined,
         status: isRecordedExpiry(session) ? 'expired' : session.status === 'refused' ? 'aborted'
-          : session.status === 'completing' || session.status === 'publishing' ? 'in_progress' : session.status,
+          : session.status === 'completing' || session.status === 'publishing' || adoptionInconclusive ? 'in_progress' : session.status,
         totalParts: session.totalParts,
         recordedParts,
         uploadedParts: recordedParts,
@@ -2224,14 +2240,20 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
 
       if (!session) throw errors.sessionNotFound();
       this.assertSessionAccess(session, ctx, uploadSessionToken);
-      assertSessionTakesParts(session);
       // A session an earlier FileFn left partly published has its completion
       // decided (before its expiry as well as after it): no part is signed for
       // it, nor while that is inconclusive (adoption throws
-      // uploadCompletionInProgress or a read error).
-      const adopted = await adoptLegacyPublication(session);
-      if (adopted === null) throw errors.sessionNotFound();
-      if (adopted) throw errors.uploadCompletionInProgress();
+      // uploadCompletionInProgress). The row adoption hands back (adopted, or
+      // moved on by another call) answers as on entry.
+      if (!isRecordedExpiry(session) && (session.status === 'pending' || session.status === 'in_progress')) {
+        const adopted = await adoptLegacyPublication(session);
+        if (adopted === null) throw errors.sessionNotFound();
+        if (adopted) {
+          assertSessionTakesParts(adopted);
+          throw errors.uploadCompletionInProgress();
+        }
+      }
+      assertSessionTakesParts(session);
       // Init refuses more than 10,000 parts; a session created before that
       // keeps its declared part range (cleanup of its unrecorded parts stops
       // at the cap).

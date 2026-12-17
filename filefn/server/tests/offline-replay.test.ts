@@ -175,14 +175,15 @@ describe('offline replay against the FileFn server', () => {
     expect(await init()).toMatchObject({ status: 'completed', fileId: 'file_00000000replay04', versionId: version.versionId, versionConfirmed: true });
 
     expect((await app.fetch(`${BASE}/file_00000000replay04`, { method: 'DELETE' })).status).toBe(200);
-    // A marked replay learns that the delete won; an unmarked one (published
-    // clients read the version back on false) is refused instead.
+    // Published clients read the version back on anything but true, so every
+    // HTTP replay of a session a delete marked is refused (replayed later).
     const marked = await app.fetch(`${BASE}/upload/init`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-idempotency-key': 'test-replay-key-0010', 'x-filefn-replay-scope': replayScopeOf({ principalId: 'user-owner' }) },
       body: JSON.stringify({ policy: 'doc', fileName: 'a.txt', size: 5, mimeType: 'text/plain', fileId: 'file_00000000replay04' }),
     });
-    expect((await marked.json()).data).toMatchObject({ status: 'completed', versionId: version.versionId, versionConfirmed: false });
+    expect(marked.status).toBe(409);
+    expect((await marked.json()).error.code).toBe('FILEFN_UPLOAD_ALREADY_COMPLETED');
     const unmarked = await app.fetch(`${BASE}/upload/init`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-idempotency-key': 'test-replay-key-0010' },
@@ -770,7 +771,7 @@ describe('session outcomes a replay settles under the same key', () => {
     expect(await server.database.findMany({ model: 'fileVersions' })).toHaveLength(0);
   });
 
-  it('gives an expired body-key session whose legacy publication check fails back with no part to sign', async () => {
+  it('creates no session and resumes no part for an expired body-key session whose legacy publication check fails', async () => {
     const server = await createServer();
     const input = { ...init, idempotencyKey: 'test-replay-key-adoption' };
     const first = await server.fileFn.createUploadSession(input, owner);
@@ -782,14 +783,9 @@ describe('session outcomes a replay settles under the same key', () => {
     server.control.failVersionRead = true;
 
     const uploads = server.fileFn.services.uploads;
-    // Inconclusive: no part is sent, the completion call (retryable) decides it.
-    expect(await uploads.createSession(input, owner)).toMatchObject({
-      uploadSessionId: first.uploadSessionId,
-      status: 'in_progress',
-      completionStarted: true,
-    });
-    const retry = await uploads.createSession(input, owner, { legacyBodyKey: true });
-    expect(retry).toMatchObject({ uploadSessionId: first.uploadSessionId, totalParts: 0 });
+    // A failed read says nothing about the session: the init fails (and is retried), nothing is created.
+    await expect(uploads.createSession(input, owner)).rejects.toThrow('test-version-read-failed');
+    await expect(uploads.createSession(input, owner, { legacyBodyKey: true })).rejects.toThrow('test-version-read-failed');
     expect(await server.database.findMany({ model: 'uploadSessions' })).toHaveLength(1);
     expect(await server.session(first.uploadSessionId)).toMatchObject({ status: 'in_progress' });
   });

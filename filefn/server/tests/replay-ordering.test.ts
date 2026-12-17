@@ -161,16 +161,23 @@ describe('a completed replay ordered against a file delete', () => {
         await markFileDeleted(server, done.uploadSessionId);
       };
     };
+    const input = { policy: 'doc', fileName: 'a.txt', size: 5, mimeType: 'text/plain', fileId: FILE, idempotencyKey: 'test-ordering-key-0101' };
     markDuring();
-    const marked = await server.init({ 'x-idempotency-key': 'test-ordering-key-0101', 'x-filefn-replay-scope': SCOPE });
-    expect(marked.data).toMatchObject({ uploadSessionId: done.uploadSessionId, status: 'completed', versionId: done.versionId, versionConfirmed: false });
+    expect(await server.fileFn.createUploadSession(input, OWNER)).toMatchObject({
+      uploadSessionId: done.uploadSessionId,
+      status: 'completed',
+      versionId: done.versionId,
+      versionConfirmed: false,
+    });
 
-    await server.updateSession(done.uploadSessionId, { completionPublication: publication });
-    markDuring();
-    // Unmarked (published clients read the version back on false): refused, no success to read back.
-    const unmarked = await server.init({ 'x-idempotency-key': 'test-ordering-key-0101' });
-    expect(unmarked.status).toBe(409);
-    expect(unmarked.error.code).toBe('FILEFN_UPLOAD_ALREADY_COMPLETED');
+    // Published clients read the version back on anything but true: every HTTP replay is refused instead.
+    for (const headers of [{ 'x-filefn-replay-scope': SCOPE }, {}]) {
+      await server.updateSession(done.uploadSessionId, { completionPublication: publication });
+      markDuring();
+      const replay = await server.init({ 'x-idempotency-key': 'test-ordering-key-0101', ...headers });
+      expect(replay.status).toBe(409);
+      expect(replay.error.code).toBe('FILEFN_UPLOAD_ALREADY_COMPLETED');
+    }
     // The rows are still readable: the delete has only marked the session so far.
     expect(await server.rows('fileVersions')).toHaveLength(1);
     expect(await server.rows('uploadSessions')).toHaveLength(1);
@@ -258,10 +265,11 @@ describe('a session an earlier FileFn left partly published', () => {
     const key = 'test-ordering-key-0301';
     const done = await legacyPublished(server, key, expiresInMs);
 
+    // Signing first: nothing adopted the session yet.
+    await expect(server.uploads.signPart(done.uploadSessionId, 1, 5, OWNER)).rejects.toMatchObject({ code: 'FILEFN_UPLOAD_COMPLETION_IN_PROGRESS' });
     const replay = await server.init({ 'x-idempotency-key': key });
     expect(replay.data).toMatchObject({ uploadSessionId: done.uploadSessionId, status: 'in_progress', completionStarted: true });
     expect(await server.uploads.getSessionStatus(done.uploadSessionId, OWNER)).toMatchObject({ status: 'in_progress', completionStarted: true });
-    await expect(server.uploads.signPart(done.uploadSessionId, 1, 5, OWNER)).rejects.toMatchObject({ code: 'FILEFN_UPLOAD_COMPLETION_IN_PROGRESS' });
     await expect(server.fileFn.completeUploadSession({ uploadSessionId: done.uploadSessionId }, OWNER)).resolves.toMatchObject({
       fileId: done.fileId,
       versionId: done.versionId,
@@ -271,18 +279,33 @@ describe('a session an earlier FileFn left partly published', () => {
     expect(await server.rows('uploadParts')).toHaveLength(0);
   });
 
-  it('sends no part while its adoption is inconclusive (its object is not confirmed in storage)', async () => {
+  it.each(['in_progress', 'pending'])('sends no part for a %s session while its adoption is inconclusive (its object is not confirmed in storage)', async (status) => {
     const server = await createServer();
     const key = 'test-ordering-key-0302';
     const done = await legacyPublished(server, key, 3_600_000);
+    await server.updateSession(done.uploadSessionId, { status });
     const row = await server.session(done.uploadSessionId);
     await server.database.deleteMany({ model: 'fileVersions', where: [{ field: 'versionId', operator: 'eq', value: done.versionId }] });
     await rm(join(server.root, row.storageKey), { force: true });
 
     expect((await server.init({ 'x-idempotency-key': key })).data).toMatchObject({ status: 'in_progress', completionStarted: true });
-    expect(await server.uploads.getSessionStatus(done.uploadSessionId, OWNER)).toMatchObject({ completionStarted: true });
+    expect(await server.uploads.getSessionStatus(done.uploadSessionId, OWNER)).toMatchObject({ status: 'in_progress', completionStarted: true });
     await expect(server.uploads.signPart(done.uploadSessionId, 1, 5, OWNER)).rejects.toMatchObject({ code: 'FILEFN_UPLOAD_COMPLETION_IN_PROGRESS' });
-    expect(await server.session(done.uploadSessionId)).toMatchObject({ status: 'in_progress' });
+    expect(await server.session(done.uploadSessionId)).toMatchObject({ status });
+  });
+
+  it('passes a failed read on instead of reporting an ordinary session\'s completion started', async () => {
+    const server = await createServer();
+    const key = 'test-ordering-key-0303';
+    const created = await server.fileFn.createUploadSession({ policy: 'doc', fileName: 'a.txt', size: 5, mimeType: 'text/plain', fileId: FILE, idempotencyKey: key }, OWNER);
+    server.control.afterFindOne = (query) => {
+      if (query.model === 'fileVersions') throw new Error('test-version-read-failed');
+    };
+    await expect(server.uploads.getSessionStatus(created.uploadSessionId, OWNER)).rejects.toThrow('test-version-read-failed');
+    await expect(server.uploads.createSession({ policy: 'doc', fileName: 'a.txt', size: 5, mimeType: 'text/plain', fileId: FILE, idempotencyKey: key }, OWNER)).rejects.toThrow('test-version-read-failed');
+    server.control.afterFindOne = undefined;
+    expect(await server.uploads.getSessionStatus(created.uploadSessionId, OWNER)).toMatchObject({ status: 'pending' });
+    expect((await server.uploads.getSessionStatus(created.uploadSessionId, OWNER)).completionStarted).toBeUndefined();
   });
 });
 
