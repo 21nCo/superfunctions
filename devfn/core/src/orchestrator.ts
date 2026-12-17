@@ -1069,7 +1069,7 @@ export class DevFnOrchestrator {
         // An interrupt or deadline decides the outcome whatever error the abort surfaced as in the phase it hit.
         // A cancelled task keeps its own account (its name and what it left unknown) after the reason.
         const reason = options.signal?.aborted && !startAbortCode(thrown) ? cancelledStart(options.signal, "DevFn startup was cancelled.") : undefined;
-        // A plain abort (no start reason) keeps the error it surfaced as, with its task name and warning.
+        // A plain abort (no start reason) records DEVFN_CANCELLED, keeping a cancelled task's own error with its name and warning.
         const error: unknown = reason && startAbortCode(reason)
           ? new DevFnError(reason.code, thrown instanceof DevFnError && thrown.code === "DEVFN_CANCELLED" ? `${reason.message} ${thrown.message}` : reason.message, reason.details)
           : thrown instanceof DevFnError && thrown.code === "DEVFN_CANCELLED" ? thrown : reason ?? thrown;
