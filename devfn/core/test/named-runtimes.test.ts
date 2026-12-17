@@ -2631,6 +2631,10 @@ it("records every allocation of a ready start as active, so status does not repo
     expect(receipt.allocations.length).toBeGreaterThan(0);
     const status = await orchestrator.status({ config, root: primary }) as { allocations: Array<{ state: string }> };
     expect(status.allocations.map((item) => item.state)).toEqual(receipt.allocations.map(() => "active"));
+    await orchestrator.down({ config, root: primary, stateDir });
+    const stopped = await orchestrator.status({ config, root: primary }) as { state: string; allocations: Array<{ state: string }> };
+    expect(stopped.state).toBe("stopped");
+    expect(stopped.allocations.map((item) => item.state)).toEqual(receipt.allocations.map(() => "released"));
   } finally {
     await orchestrator.down({ config, root: primary, stateDir }).catch(() => undefined);
     await rm(parent, { recursive: true, force: true });
