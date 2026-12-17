@@ -107,7 +107,8 @@ A session row is the only record of what its upload left in storage, so the
 sweep keeps it until storage confirms the cleanup. A multipart upload whose
 abort fails stays recorded until an abort succeeds or the session's storage
 target answers `NoSuchUpload` for it; without the session's policy that target
-is unknown, so only a successful abort counts. An expired multipart session's
+is unknown, so only a successful abort counts, and the session's own object is
+not deleted until the policy is back. An expired multipart session's
 own object, which a failed or stalled completion may have finalized, is deleted
 once the sweep has ended the session as aborted (a version or artifact that
 references the object keeps it), and a failed delete keeps the session unless

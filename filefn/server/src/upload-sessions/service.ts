@@ -962,8 +962,11 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     if (!storage.deleteObject || ownRef === undefined) {
       return true;
     }
+    // Without its policy the target the object was stored on is unknown: a
+    // delete elsewhere would prove nothing, so the record stays.
     const policy = policies.get(session.policy);
-    const storageTarget = policy ? resolveStorageTarget(policy) : undefined;
+    if (!policy) return false;
+    const storageTarget = resolveStorageTarget(policy);
     const references =
       referenced ?? (await findReferencedStorageRefs({ db, namespace, policies }, new Set([ownRef])));
     if (references.has(ownRef)) {

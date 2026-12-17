@@ -4334,6 +4334,23 @@ describe('expiry cleanup keeps its record until storage confirms removal', () =>
     expect(await fileRows(database, CLIENT_ID)).toHaveLength(0);
   });
 
+  it('keeps the record of an unpublished object while its policy, and so its storage target, is unknown', async () => {
+    const { database, storageFixture, app, session, key } = await releasedFinalizedSession();
+    const setPolicy = (policy: string) => database.update({
+      model: 'uploadSessions',
+      where: [{ field: 'uploadSessionId', operator: 'eq', value: session.uploadSessionId }],
+      data: { policy },
+      namespace: 'filefn',
+    });
+    await setPolicy('test-removed-policy');
+    expect(await app.fileFn.services.uploads.cleanupExpiredSessions()).toMatchObject({ deletedSessions: 0 });
+    expect(await rawSession(database, session.uploadSessionId)).toMatchObject({ storageKey: key });
+    expect(storageFixture.objects.has(key)).toBe(true);
+    await setPolicy('doc');
+    expect(await app.fileFn.services.uploads.cleanupExpiredSessions()).toMatchObject({ deletedSessions: 1 });
+    expect(storageFixture.objects.has(key)).toBe(false);
+  });
+
   it.each([
     { label: 'generic HTTP 404', error: () => Object.assign(new Error('test-404'), { statusCode: 404 }), absent: false },
     { label: 'SDK empty or HTML 404', error: () => Object.assign(new Error('UnknownError'), { name: 'NotFound', $metadata: { httpStatusCode: 404 } }), absent: false },
@@ -4392,9 +4409,16 @@ describe('expiry cleanup keeps its record until storage confirms removal', () =>
     expect(storageFixture.uploads.has(storageUploadId)).toBe(true);
 
     storageFixture.storage.abortMultipartUpload = abort;
-    expect(await app.fileFn.services.uploads.cleanupExpiredSessions()).toMatchObject({ deletedSessions: 1, abortedMultipart: 1 });
-    expect(await rawSession(database, uploadSessionId)).toBeNull();
+    const removedPolicy = policy !== 'doc';
+    expect(await app.fileFn.services.uploads.cleanupExpiredSessions()).toMatchObject({ deletedSessions: removedPolicy ? 0 : 1, abortedMultipart: 1 });
     expect(storageFixture.uploads.has(storageUploadId)).toBe(false);
+    if (removedPolicy) {
+      // The abort succeeded, so the row stops recording the upload; it stays
+      // for the session's own object, whose target is unknown without the policy.
+      expect(await rawSession(database, uploadSessionId)).toMatchObject({ storageUploadId: null, status: 'aborted' });
+    } else {
+      expect(await rawSession(database, uploadSessionId)).toBeNull();
+    }
   });
 
   it('keeps a replacement whose failed completion finalized its object when its file is deleted, for the sweep to delete', async () => {
