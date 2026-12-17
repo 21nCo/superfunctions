@@ -1,5 +1,6 @@
 import { fake, type CaseEntry, type CaseOrigin, type CaseStatus, type HiddenSpec, type RedactionCase, type SafeSpec } from "../schema.js";
 
+// Test vectors come from `next`; the driver runs them against the released adapter redactor.
 const NEXT = { repository: "21nCo/super-functions.next", ref: "next@7767cc5e8" } as const;
 const unit = (test: string): CaseOrigin => ({ ...NEXT, source: "searchfn:redaction.test.ts", file: "searchfn/adapter-contracts/__tests__/redaction.test.ts", test });
 const adapter = (name: string, test: string): CaseOrigin => ({ ...NEXT, source: "searchfn:adapter-tests", file: `searchfn/adapter-${name}/__tests__/${name}.test.ts`, test });
@@ -40,10 +41,10 @@ const unitCases: RedactionCase[] = [
         pgConnectionString: "test-connection-secret",
         connectionTimeout: 100,
       });
-      error.stack = "Error: token=test-stack-secret";
+      Object.defineProperty(error, "stack", { value: "Error: token=test-stack-secret", writable: true, configurable: true });
       return error;
     },
-  }, ["test-outer-secret", "test-inner-secret", "test-cause-secret", "test-connection-secret", "test-stack-secret"], ["connectionTimeout"]),
+  }, ["test-outer-secret", "test-inner-secret", "test-cause-secret", "test-connection-secret", { path: "stack", text: "test-stack-secret" }], ["connectionTimeout"]),
   searchfn("cycles", unit("terminates cycles without treating repeated references as cycles"), "shipped", "value", {
     build: () => {
       const shared = { token: "test-shared-secret" };
@@ -153,4 +154,18 @@ const familyCases: RedactionCase[] = ([
   ...(name.endsWith("quadratic") || name.endsWith("rescan") ? { bounds: { maxMs: 1_000 } } : {}),
 }));
 
-export const searchfnCases: RedactionCase[] = [...unitCases, ...adapterCases, ...formCases, ...familyCases];
+/**
+ * Cases the released redactor does not meet yet: their expectations come from the unreleased `next` helper or an
+ * approved closed set. Every other non-deferred case is the released behavior.
+ */
+const UNRELEASED = new Set([
+  "nested-credentials", "string-authorization-bearer", "string-access-token-query", "string-json-pair", "string-quoted-with-spaces",
+  "string-unterminated-double", "string-at-and-quote", "string-json-only-pair", "containers", "sfns-319-scheme-header",
+  "sfns-319-scheme-assignment", "sfns-319-folded-continuation", "sfns-319-bracket-empty-bracket", "sfns-319-bracket-index-bracket",
+  "sfns-319-bracket-encoded-index", "sfns-319-bracket-encoded-word", "sfns-319-bracket-lower-encoded", "sfns-319-bracket-nested",
+  "sfns-319-bracket-scheme", "sfns-319-bracket-json", "sfns-319-bracket-four-segments", "sfns-319-quoted-query",
+  "sfns-133-searchfn-query-container-redaction-skips-encoded-keys", "sfns-133-searchfn-redaction-fold-scan-quadratic",
+].map((id) => `searchfn/${id}`));
+
+export const searchfnCases: RedactionCase[] = [...unitCases, ...adapterCases, ...formCases, ...familyCases].map((testCase) =>
+  testCase.status === "deferred" ? testCase : { ...testCase, status: UNRELEASED.has(testCase.id) ? "intended" : "shipped" });

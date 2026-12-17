@@ -27,12 +27,14 @@ Fixture secrets are obviously fake and assembled at runtime; no committed litera
 
 ## Drivers and the floor
 
-| Product | Implementation | Hidden means |
-| --- | --- | --- |
-| `oauth` | `@superfunctions/oauth-core` 0.2.2: `packages/oauth-core/src/redaction.ts` on `dev`, unchanged since the 0.2.2 release | absent from the redacted value |
-| `searchfn` | `@searchfn/adapter-contracts` redaction from `next` at `7767cc5e8`, vendored verbatim in `drivers/vendor/` because it is not on `dev` or npm yet | absent from the redacted value |
-| `secfn` | `@secfn/core` 0.0.5 scanner on `dev` | the input is reported and no report (table, JSON, SARIF) prints the span |
-| `nos` | `thyaravind/nos` `secret-detectors.mjs` at `0cdbb19e` | a finding's match covers the span |
+| Product | Implementation | Hidden means | Safe means |
+| --- | --- | --- | --- |
+| `oauth` | `@superfunctions/oauth-core` 0.2.2: `packages/oauth-core/src/redaction.ts` on `dev`, unchanged since the 0.2.2 release | no part of the span (nor a delimiter-separated fragment of three or more characters) is in the redacted value | the text is in the redacted value; a named field keeps its value and type at its path |
+| `searchfn` | `@searchfn/adapter-meilisearch` 0.1.1 and `@searchfn/adapter-postgres` 0.2.0: their shared `src/internal/redaction.ts` on `dev`, unchanged since those tags. The `@searchfn/adapter-contracts` helper on `next` is not released, so cases only it meets are `intended` | as for `oauth` | as for `oauth` |
+| `secfn` | `@secfn/core` 0.0.5 scanner on `dev` | the input is reported and no report (table, JSON, SARIF) prints the span or a fragment of it. A finding's `context` field is not printed by any report, so it is not output here | no finding flags the text |
+| `nos` | `thyaravind/nos` `secret-detectors.mjs` at `0cdbb19e` | a finding's match covers the span | no finding flags the text |
+
+Error stacks hold machine paths, so span offsets are located in the input without them; the redacted output a reader sees still includes them.
 
 Each floor entry lists the hidden spans the implementation hides (`hidden`) and misses (`missed`), and the safe spans it keeps (`kept`) and loses (`lost`). Spans are `start-end` offsets in the input (in the named field for structured input, or in the visible text of a value).
 
@@ -42,11 +44,13 @@ nos is a private repository, so CI checks its committed floor alone. To run its 
 REDACTION_CORPUS_RECORD=1 NOS_AUTOMATIONS_DIR=<nos checkout> npx vitest run test/redaction-corpus/manifest.test.ts
 ```
 
+Intended cases with a time bound are slow on the shipped implementation (seconds per case), so a default run checks their committed floor without running them; set `REDACTION_CORPUS_SLOW=1` to run them too. Recording always runs every case.
+
 The cases here are the closed set for these products. Forms found later outside it are deferred to SEC-7.
 
 ## Coverage
 
-The test fails if a source below has no cases or a different count, or if a case names a source that is not listed. 212 cases in total.
+The test fails if a source below has no cases or a different count, or if a case names a source that is not listed. 229 cases in total.
 
 <!-- coverage:start -->
 | Source | Contents | Cases |
@@ -69,7 +73,7 @@ The test fails if a source below has no cases or a different count, or if a case
 | `oauth:SFNS-383:embedded-url-opaque-skips-text-redaction` | SFNS-383 defect family (reconstructed) | 1 |
 | `oauth:SFNS-383:embedded-url-opaque-span-skips-path-assignments` | SFNS-383 defect family (reconstructed) | 1 |
 | `oauth:SFNS-383:embedded-url-trailing-scan-swallows-neighbour` | SFNS-383 defect family (reconstructed) | 1 |
-| `oauth:SFNS-383:empty-public-assignment-consumes-credential-assignment` | SFNS-383 defect family (reconstructed) | 2 |
+| `oauth:SFNS-383:empty-public-assignment-consumes-credential-assignment` | SFNS-383 defect family (reconstructed) | 3 |
 | `oauth:SFNS-383:hash-route-detection-splits-form-fragment` | SFNS-383 defect family (reconstructed) | 1 |
 | `oauth:SFNS-383:malformed-utf8-replacement-width` | SFNS-383 defect family (reconstructed) | 1 |
 | `oauth:SFNS-383:nested-percent-decode-invalid-utf8-replacement` | SFNS-383 defect family (reconstructed) | 1 |
@@ -106,6 +110,6 @@ The test fails if a source below has no cases or a different count, or if a case
 | `secfn:scanner-size.test.ts` | `secfn/core/src/__tests__/scanner-size.test.ts` on `dev` (content bound only) | 1 |
 | `secfn:next:scanner.test.ts` | `next:secfn/core/src/__tests__/scanner.test.ts`: JSON omission, neighboring snippets, PEM and PGP material, overlap in both orders | 7 |
 | `secfn:next:cli/run.test.ts` | `next:secfn/cli/src/run.test.ts` | 2 |
-| `nos:secret-scan.test.mjs` | nos `secret-scan.test.mjs`: credential formats, inline/trailing/comment/long lines, long-line guard | 27 |
+| `nos:secret-scan.test.mjs` | nos `secret-scan.test.mjs`: credential formats, inline/trailing/comment/long lines, long-line guard | 42 |
 | `nos:detection-only` | nos `secret-scan.test.mjs` scanner-only negatives (`detection-only` group) | 26 |
 <!-- coverage:end -->

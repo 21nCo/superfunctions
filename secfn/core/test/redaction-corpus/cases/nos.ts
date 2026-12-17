@@ -16,7 +16,7 @@ const b64url = (text: string) => Buffer.from(text).toString("base64url");
 const webhookSecret = () => fake("wh", "sec_", randomish(32));
 const githubToken = () => fake("gh", "s_", "abcdefghijklmnop");
 const randomUuid = () => ["c7e71edc", "cab8", "45fc", "8ae5", "4d50f2453c32"].join("-").replace(/c/g, "d");
-const jwt = (subject: string) => [b64url('{"alg":"HS256"}'), b64url(subject), "c2lnbmF0dXJl"].join(".");
+const jwt = (subject: string) => [b64url('{"alg":"HS256"}'), b64url(subject), b64url("signature")].join(".");
 
 function nos(id: string, origin: CaseOrigin, line: () => string, hidden: () => HiddenSpec[], safe: SafeSpec[] = [], extra: Partial<RedactionCase> = {}): RedactionCase {
   // Hidden spans depend on runtime-built values, so they are resolved once when the module loads.
@@ -46,6 +46,23 @@ const positives: Array<[string, string, () => string, () => string]> = [
   ["query-access-token", "the detectors read inline assignments, trailing comments, long lines and random dotted values", () => `base + "&token=${randomish(18)}"`, () => randomish(18)],
   ["typed-default-param", "the detectors read inline assignments, trailing comments, long lines and random dotted values", () => `def make_client(user_id: str, password="${randomish(18, 13)}"):`, () => randomish(18, 13)],
   ["long-jwt-across-chunk", "the detectors read inline assignments, trailing comments, long lines and random dotted values", () => `{"pad":"${"p".repeat(3300)}","t":"${jwt(JSON.stringify({ sub: "x".repeat(900) }))}"}`, () => jwt(JSON.stringify({ sub: "x".repeat(900) }))],
+  ["api-key-field", "the detectors flag real-format and random-looking credentials", () => `apiKey: "${randomish(40, 11)}"`, () => randomish(40, 11)],
+  ["oauth-access-token", "the detectors read inline assignments, trailing comments, long lines and random dotted values", () => `accessToken: "${fake("ya29", ".", randomish(36, 5))}"`, () => fake("ya29", ".", randomish(36, 5))],
+  ["bare-key-field", "the detectors read inline assignments, trailing comments, long lines and random dotted values", () => `key: "${randomish(24, 13)}"`, () => randomish(24, 13)],
+  ...([
+    ["pgpassword", (v: string) => `PGPASSWORD: ${v}`, 16], ["dbpassword", (v: string) => `"dbpassword": "${v}"`, 18],
+    ["githubtoken-env", (v: string) => `GITHUBTOKEN=${v}`, 19], ["sendgrid-key", (v: string) => `SENDGRID_KEY: "${v}"`, 17],
+    ["openai-key-field", (v: string) => `openaiKey = "${v}"`, 21], ["typed-token", (v: string) => `const token: string = "${v}";`, 23],
+    ["default-param", (v: string) => `function f(id: string, token = "${v}") {}`, 20], ["destructured-default", (v: string) => `const { id: userId, secret = "${v}" } = opts;`, 22],
+    ["curl-token", (v: string) => `curl --token="${v}" https://api`, 25], ["cli-api-key", (v: string) => `cmd --api-key='${v}'`, 26],
+    ["typed-union", (v: string) => `let password: Record<string, string> | null = "${v}";`, 27],
+  ] as const).map(([id, line, length]): [string, string, () => string, () => string] =>
+    [id, "the detectors read inline assignments, trailing comments, long lines and random dotted values", () => line(randomish(length, 5)), () => randomish(length, 5)]),
+  ["fetch-query-token", "the detectors read inline assignments, trailing comments, long lines and random dotted values", () => {
+    const request = new URL("https://api.example.com/v1/items");
+    request.searchParams.set("access_token", randomish(18, 17));
+    return `fetch("${request.href}")`;
+  }, () => randomish(18, 17)],
   ["card-key-secret-field", "a card and commit identify a map entry without changing credential detection", () => `"secret": "t_a12b3c4d:${"0123456789abcdef".repeat(2)}01234567"`, () => `t_a12b3c4d:${"0123456789abcdef".repeat(2)}01234567`],
 ];
 

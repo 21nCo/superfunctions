@@ -8,7 +8,8 @@ export const oauthDriver: Driver = {
   entries: ["oauth.redactOAuthValue"],
   implementation: "@superfunctions/oauth-core 0.2.2 (packages/oauth-core/src/redaction.ts)",
   available: async () => true,
-  run: async (testCase, input) => ({
-    output: flatten(redactOAuthValue(input, testCase.context?.options as OAuthRedactionOptions | undefined)),
-  }),
+  run: async (testCase, input) => {
+    const value = redactOAuthValue(input, testCase.context?.options as OAuthRedactionOptions | undefined);
+    return { output: flatten(value), value };
+  },
 };

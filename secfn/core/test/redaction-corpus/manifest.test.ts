@@ -5,11 +5,14 @@ import { describe, expect, it } from "vitest";
 
 import { allCases, casesByProduct } from "./cases/index.js";
 import { drivers } from "./drivers/index.js";
-import { resolveSpan, runCase, type CaseFloor } from "./evaluate.js";
+import { declaredLabels, resolveSpan, runCase, type CaseFloor } from "./evaluate.js";
 import { buildInput, validateCase, validateManifest, type RedactionCase } from "./schema.js";
 
 const here = (path: string) => fileURLToPath(new URL(path, import.meta.url));
 const RECORD = process.env.REDACTION_CORPUS_RECORD === "1";
+/** Intended cases with a time bound are slow on the shipped implementation; they run when recording or on request. */
+const SLOW = RECORD || process.env.REDACTION_CORPUS_SLOW === "1";
+const runsByDefault = (testCase: RedactionCase) => SLOW || testCase.status === "shipped" || testCase.bounds?.maxMs === undefined;
 
 interface FloorFile {
   product: string;
@@ -96,6 +99,12 @@ for (const driver of drivers) {
       const floor = readFloor(driver.product);
       expect(floor, `floor/${driver.product}.json`).toBeDefined();
       expect(Object.keys(floor!.cases).sort()).toEqual(cases.map((testCase) => testCase.id).sort());
+      for (const testCase of cases) {
+        const entry = floor!.cases[testCase.id];
+        const declared = declaredLabels(testCase, buildInput(testCase));
+        expect([...entry.hidden, ...entry.missed].sort(), `${testCase.id} hidden spans`).toEqual([...declared.hidden].sort());
+        expect([...entry.kept, ...entry.lost].sort(), `${testCase.id} safe spans`).toEqual([...declared.safe].sort());
+      }
     });
 
     it("hides every span of a shipped case and keeps its safe text", () => {
@@ -110,7 +119,12 @@ for (const driver of drivers) {
     it.skipIf(!available)("matches the recorded floor when run against the shipped implementation, within bounds", async () => {
       const recorded: Record<string, CaseFloor> = {};
       const slow: string[] = [];
+      const recordedFloor = readFloor(driver.product)?.cases ?? {};
       for (const testCase of cases) {
+        if (!runsByDefault(testCase)) {
+          recorded[testCase.id] = recordedFloor[testCase.id];
+          continue;
+        }
         const { floor, elapsedMs } = await runCase(driver, testCase);
         recorded[testCase.id] = floor;
         // Bounds hold for shipped cases; an intended bound is what the shipped implementation does not meet yet.

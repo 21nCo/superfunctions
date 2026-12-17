@@ -142,8 +142,9 @@ const sfns482Cases: RedactionCase[] = [
     { ...Object.fromEntries(sfns482Keys.map((key) => [key, `test-${key.toLowerCase()}-value`])),
       statusCode: 401, errorCode: "invalid_grant", postcode: "SW1A 1AA", encode: "utf-8" },
     sfns482Keys.map((key) => ({ path: key })), ["401", "invalid_grant", "SW1A 1AA", "utf-8"]),
-  ...sfns482Keys.map((key) => oauth(`sfns-482-text-${key.toLowerCase()}`, sfns482("code and camelCase credential keys as key=value text"), "intended",
-    `callback failed: ${key}=test-${key.toLowerCase()}-text statusCode=401 errorCode=invalid_grant`,
+  // 0.2.2 already masks every key here in text except oauthCode, so those cases are shipped behavior.
+  ...sfns482Keys.map((key) => oauth(`sfns-482-text-${key.toLowerCase()}`, sfns482("code and camelCase credential keys as key=value text"), key === "oauthCode" ? "intended" : "shipped",
+    `callback failed ${key}=test-${key.toLowerCase()}-text statusCode=401 errorCode=invalid_grant`,
     [`test-${key.toLowerCase()}-text`], ["statusCode=401", "errorCode=invalid_grant"])),
   oauth("sfns-482-text-lookalikes", sfns482("look-alikes are kept"), "intended",
     "statusCode=401 errorCode=invalid_grant postcode=SW1A encode=utf-8", [], ["statusCode=401", "errorCode=invalid_grant", "postcode=SW1A", "encode=utf-8"]),
@@ -228,7 +229,7 @@ const families: Array<[string, unknown, HiddenSpec[], SafeSpec[]?]> = [
   ["nested-url-decode-layering", "https://app.test/cb?next=https%3A%2F%2Fother.test%2Fcb%3Ftoken%3Dtest-layered-token", ["test-layered-token"]],
   ["nested-url-encoding-throws-on-lone-surrogate", { build: () => "https://app.test/cb?next=%2Fx%3Ftoken%3Dtest-surrogate\uD800" }, ["test-surrogate"]],
   ["nested-url-malformed-utf8-replacement", "https://app.test/cb?next=%2Fx%3Ftoken%3Dtest-nested-malformed%E2%82", ["test-nested-malformed"]],
-  ["nested-url-parameter-quadratic-scan", { build: () => `/cb?${"a=1&".repeat(16 * 1024)}token=test-quadratic-tail` }, ["test-quadratic-tail"]],
+
   ["relative-url-bypasses-free-text-redaction", "failed: /cb?password=test-relative-free-text", ["test-relative-free-text"]],
   ["relative-url-encoded-key-quoted-value", '/cb?pass%77ord="test-encoded-key quoted"', ["test-encoded-key quoted"]],
   ["relative-url-form-parameter-early-return", "/cb?view=ok&code=test-early-return-code", ["test-early-return-code"], ["view=ok"]],
@@ -241,9 +242,16 @@ const families: Array<[string, unknown, HiddenSpec[], SafeSpec[]?]> = [
 
 const familyCases = families.map(([name, input, hidden, safe]) =>
   oauth(`sfns-383-${name}`, family(name), "intended", input, hidden, safe ?? [], { family: name }));
+// The tail sits past the default 2,048-character cut, so the bound is lifted: truncation is not redaction.
+familyCases.push(oauth("sfns-383-nested-url-parameter-quadratic-scan", family("nested-url-parameter-quadratic-scan"), "intended",
+  { build: () => `/cb?${"a=1&".repeat(16 * 1024)}token=test-quadratic-tail` }, ["test-quadratic-tail"], [],
+  { family: "nested-url-parameter-quadratic-scan", context: { options: { maxStringLength: 1_000_000 } }, bounds: { maxMs: 2_000 } }));
+// A public `failed:` assignment consumes the credential assignment after it.
+familyCases.push(oauth("sfns-383-colon-prefix-consumes-assignment", family("empty-public-assignment-consumes-credential-assignment"), "intended",
+  "callback failed: accessToken=test-colon-prefix-token", ["test-colon-prefix-token"], [], { family: "empty-public-assignment-consumes-credential-assignment" }));
 // A public `Error:` assignment consumes the credential assignment after it, so 0.2.2 prints the password in every stack.
 familyCases.push(oauth("sfns-383-error-stack-public-assignment", family("empty-public-assignment-consumes-credential-assignment"), "intended",
-  { build: () => new Error("password=test-stack-password") }, [{ text: "test-stack-password", occurrence: 1 }], [], { family: "empty-public-assignment-consumes-credential-assignment" }));
+  { build: () => new Error("password=test-stack-password") }, ["test-stack-password"], [], { family: "empty-public-assignment-consumes-credential-assignment" }));
 
 export const oauthCases: RedactionCase[] = [
   ...unitCases, ...coreCases, ...entryCases, ...gapCases, ...sfns482Cases, ...sfns485Cases, ...floorCases, ...stressCases, ...familyCases,
