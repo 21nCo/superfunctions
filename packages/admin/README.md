@@ -185,3 +185,4 @@ credential lifecycle or external side effect and exits non-zero for missing or
 weak confirmation.
 
 McpFn mutation tools add a reserved `_admin` object to their projected input schema. Idempotent writes require `_admin.idempotencyKey`; destructive operations additionally require `_admin.confirmationToken`. The projection strips `_admin` before validating or invoking the function-owned domain handler, so REST/OpenAPI domain schemas remain unchanged and mutation controls cannot be persisted accidentally.
+
