@@ -1072,7 +1072,7 @@ export class DevFnOrchestrator {
         // A plain abort (no start reason) keeps the error it surfaced as, with its task name and warning.
         const error: unknown = reason && startAbortCode(reason)
           ? new DevFnError(reason.code, thrown instanceof DevFnError && thrown.code === "DEVFN_CANCELLED" ? `${reason.message} ${thrown.message}` : reason.message, reason.details)
-          : thrown;
+          : thrown instanceof DevFnError && thrown.code === "DEVFN_CANCELLED" ? thrown : reason ?? thrown;
         const cleanup = await this.cleanup(receipt, registry, supervisor, compose, proxy, true);
         const causeCode = error && typeof error === "object" && "code" in error ? String(error.code) : "DEVFN_START_FAILED";
         const message = error instanceof Error ? error.message : String(error);
@@ -1084,7 +1084,7 @@ export class DevFnOrchestrator {
         };
         const abortFailure = startAbortCode(error) ? error as DevFnError : undefined;
         const fail = (code: DevFnError["code"], text: string, extra: Record<string, unknown>) => new DevFnError(abortFailure?.code ?? code,
-          abortFailure ? `${abortFailure.message} ${cleanup.errors.length ? `Rollback was incomplete (${cleanup.errors.join("; ")}); run devfn down.` : "What it started was rolled back."}${oldReady ? " The prior runtime was already stopped and was not restarted." : ""}` : text, { ...(abortFailure?.details ?? {}), ...extra });
+          abortFailure ? `${abortFailure.message} ${cleanup.errors.length || cleanup.publicOutstanding?.length ? `Rollback was incomplete (${[...cleanup.errors, ...(cleanup.publicOutstanding?.length ? [`public exposure may remain: ${cleanup.publicOutstanding.join(", ")}`] : [])].join("; ")}); run devfn down.` : "What it started was rolled back."}${oldReady ? " The prior runtime was already stopped and was not restarted." : ""}` : text, { ...(abortFailure?.details ?? {}), ...extra });
         if (!receiptWritten && !oldReady && !cleanup.errors.length) {
           // Nothing started and no receipt recorded this start; its leases
           // and routes are released, and earlier state stays as it was.

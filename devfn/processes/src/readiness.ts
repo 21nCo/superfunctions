@@ -41,9 +41,12 @@ async function withinDeadline<T>(promise: Promise<T>, remainingMs: number): Prom
 
 async function tcpReady(port: number, timeoutMs = 500, signal?: AbortSignal): Promise<boolean> {
   return await new Promise((resolve) => {
-    const socket = net.createConnection({ host: "127.0.0.1", port, ...(signal ? { signal } : {}) });
+    const socket = net.createConnection({ host: "127.0.0.1", port });
     socket.setTimeout(timeoutMs);
-    const done = (value: boolean) => { socket.destroy(); resolve(value); };
+    const done = (value: boolean) => { signal?.removeEventListener("abort", abort); socket.destroy(); resolve(value); };
+    const abort = () => done(false);
+    signal?.addEventListener("abort", abort, { once: true });
+    if (signal?.aborted) { abort(); return; }
     socket.once("connect", () => done(true));
     socket.once("timeout", () => done(false));
     socket.once("error", () => done(false));

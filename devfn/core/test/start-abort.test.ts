@@ -69,6 +69,18 @@ describe("aborting a start", () => {
     } finally { spy.mockRestore(); await rm(root, { recursive: true, force: true }); }
   }, 30_000);
 
+  it("records DEVFN_CANCELLED as the cause when a plain abort ends a readiness wait", async () => {
+    const { root, stateDir } = await fixture();
+    try {
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(), 1_000);
+      await expect(new DevFnOrchestrator().up({ config: config({ type: "tcp", port: "web", timeoutMs: 120_000 }), root, stateDir, signal: controller.signal }))
+        .rejects.toMatchObject({ code: "DEVFN_START_FAILED", details: { causeCode: "DEVFN_CANCELLED" } });
+      const { instanceId } = await resolveInstanceIdentity("start-abort-fixture", root);
+      expect(await readReceipt(config(), root, instanceId)).toMatchObject({ state: "failed", error: { code: "DEVFN_CANCELLED" } });
+    } finally { await rm(root, { recursive: true, force: true }); }
+  }, 60_000);
+
   it("keeps the plain cancellation code when the abort carries no start reason", async () => {
     const { root, stateDir } = await fixture();
     try {
