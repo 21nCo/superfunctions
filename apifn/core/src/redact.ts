@@ -958,9 +958,7 @@ export function walkJson(root: unknown, ctx: Context): unknown {
     return typeof value === "bigint" ? String(value) : value;
   };
   if (root === null || typeof root !== "object") return leaf(root);
-  const [budget, used] = [slotBudget(MAX_JSON_MEMBERS, () => ctx.capture?.unparsed()), { names: new Set<string>(), n: 1 }];
-  const admit = (value: object, shape = budget(value)): Shape | undefined => ((shape === undefined || shape.drift) && ctx.capture?.unparsed(), shape);
-  const rootShape = admit(root); if (rootShape === undefined || (rootShape.drift && !ctx.capture)) return TOO_LARGE;
+  const [budget, used] = [slotBudget(MAX_JSON_MEMBERS, () => ctx.capture?.unparsed()), { names: new Set<string>(), n: 1 }]; const admit = (value: object, shape = budget(value)): Shape | undefined => ((shape === undefined || shape.drift) && ctx.capture?.unparsed(), shape); const rootShape = admit(root); if (rootShape === undefined || (rootShape.drift && !ctx.capture)) return TOO_LARGE;
   const output: unknown = Array.isArray(root) ? [] : {};
   const seen = new Set<object>([root]);
   // The owners each object was walked under (capture only), apart from seen, which de-duplicates the output: a weak owner
@@ -980,7 +978,6 @@ export function walkJson(root: unknown, ctx: Context): unknown {
     const [{ source, target, depth, shape, key: inherited }] = [pending.pop()!, (used.names = new Set<string>())];
     const isArray = Array.isArray(source);
     const aliases: string[] = [];
-    // One snapshot per container (its own slots, taken at admission; a getter run once) classifies, names, captures and emits it.
     const [entries, keys] = [entriesOf(source, shape), new Set(isArray ? [] : shape.map(([key]) => key as string))];
     const slots: unknown[] = isArray ? entries.map(([, value]) => value) : [];
     const named = isArray ? undefined : credentialNameOf(entries as Array<[string, unknown]>, ctx.names, aliases);
@@ -1034,12 +1031,7 @@ export function redactJsonValue(value: unknown, options: RedactionOptions = {}):
 }
 
 /** A text-pass edit over a form body as the input it masks, field by field (split at &, its replacement too): a field written back unchanged stays (so a URL edit never takes a safe field with it), a changed one is masked after a "name=" written the same, else whole; a different split is masked whole. Nothing is copied from the replacement. */
-function fieldSpans(body: string, [start, end, text]: [number, number, string]): Array<[number, number]> {
-  const [input, output, spans] = [body.slice(start, end).split("&"), text.split("&"), [] as Array<[number, number]>];
-  if (input.length !== output.length) return [[start, end]];
-  for (let k = 0, at = start, name = 0; k < input.length; at += input[k].length + 1, k += 1) if (input[k] !== output[k]) spans.push([(name = input[k].indexOf("=") + 1) > 0 && output[k].startsWith(input[k].slice(0, name)) ? at + name : at, at + input[k].length]);
-  return spans;
-}
+const fieldSpans = (body: string, [start, end, text]: [number, number, string]): Array<[number, number]> => { const [input, output, spans] = [body.slice(start, end).split("&"), text.split("&"), [] as Array<[number, number]>]; if (input.length !== output.length) return [[start, end]]; for (let k = 0, at = start, name = 0; k < input.length; at += input[k].length + 1, k += 1) if (input[k] !== output[k]) spans.push([(name = input[k].indexOf("=") + 1) > 0 && output[k].startsWith(input[k].slice(0, name)) ? at + name : at, at + input[k].length]); return spans; };
 
 /** @internal Shared with report-redaction.ts. */
 export function redactBodyIn(body: string, ctx: Context, contentType: string | undefined): string {
