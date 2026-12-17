@@ -33,6 +33,32 @@ export function isObjectAlreadyDeleted(error: unknown): boolean {
   return err.code === 'STORAGE_NOT_FOUND' || err.code === 'ENOENT' || err.name === 'NoSuchKey' || err.name === 'NotFound';
 }
 
+type StorageAnswer = { code?: unknown; Code?: unknown; name?: unknown; Key?: unknown; UploadId?: unknown };
+
+function storageAnswer(error: unknown, codes: string[]): StorageAnswer | undefined {
+  const err = error as StorageAnswer | null;
+  if (!err || typeof err !== 'object') return undefined;
+  return [err.code, err.Code, err.name].some((value) => typeof value === 'string' && codes.includes(value)) ? err : undefined;
+}
+
+/**
+ * True when a delete failed because this exact object is gone, for cleanup
+ * that then drops its only record of the object. Stricter than
+ * isObjectAlreadyDeleted: the AWS SDK names an empty or HTML 404 (a proxy
+ * route, a missing bucket) `NotFound` too, so that name does not count, and an
+ * answer naming another key does not either.
+ */
+export function isObjectAbsent(error: unknown, key: string): boolean {
+  const err = storageAnswer(error, ['NoSuchKey', 'STORAGE_NOT_FOUND', 'ENOENT']);
+  return err !== undefined && (err.Key === undefined || err.Key === key);
+}
+
+/** True when storage answered that this exact multipart upload no longer exists. */
+export function isUploadAbsent(error: unknown, uploadId: string): boolean {
+  const err = storageAnswer(error, ['NoSuchUpload']);
+  return err !== undefined && (err.UploadId === undefined || err.UploadId === uploadId);
+}
+
 export interface StorageReferenceLookup {
   db: Adapter;
   namespace: string;

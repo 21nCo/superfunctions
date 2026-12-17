@@ -16,7 +16,7 @@ import {
   recordFileDeletionObject,
   recordedStorageTarget,
 } from '../processing/service.js';
-import { findReferencedStorageRefs, isObjectAlreadyDeleted, parseStorageRef, storageRef } from '../storage-references.js';
+import { findReferencedStorageRefs, isObjectAlreadyDeleted, isUploadAbsent, parseStorageRef, storageRef } from '../storage-references.js';
 import { createImportObject } from './import.js';
 import { createListCursorSealer, isSealedListCursor, type ListCursorKey } from './list-cursor.js';
 import { isGrantExpired } from '../authz/grant-expiry.js';
@@ -1505,9 +1505,13 @@ export function createFileService(config: FileServiceConfig) {
         namespace,
       });
 
+      // A session whose multipart upload storage has not confirmed aborted
+      // (see the expiry sweep) keeps its row, ended as aborted, so the sweep
+      // retries the abort.
+      const unreleasedSessionIds: string[] = [];
       for (const session of pendingSessions) {
-        const sessionPolicy = policies?.get(session.policy) ?? {};
-        const sessionStorageTarget = resolveStorageTarget(sessionPolicy);
+        const knownPolicy = policies?.get(session.policy);
+        const sessionStorageTarget = resolveStorageTarget(knownPolicy ?? {});
         if (session.storageUploadId && storage.abortMultipartUpload) {
           try {
             await storage.abortMultipartUpload({
@@ -1515,8 +1519,10 @@ export function createFileService(config: FileServiceConfig) {
               target: sessionStorageTarget,
               uploadId: session.storageUploadId,
             });
-          } catch {
-            // Best-effort abort for stale multipart uploads.
+          } catch (error) {
+            if (!knownPolicy || !isUploadAbsent(error, session.storageUploadId)) {
+              unreleasedSessionIds.push(session.uploadSessionId);
+            }
           }
         }
 
@@ -1690,7 +1696,9 @@ export function createFileService(config: FileServiceConfig) {
       });
       await db.deleteMany({
         model: 'uploadSessions',
-        where: openSessionsWhere,
+        where: unreleasedSessionIds.length > 0
+          ? [...openSessionsWhere, { field: 'uploadSessionId', operator: 'not_in', value: unreleasedSessionIds }]
+          : openSessionsWhere,
         namespace,
       });
 
