@@ -28,7 +28,7 @@ import {
   createAppleSignedDataVerifier,
   type AppleSignedDataVerifier
 } from './signed-data-verifier.js';
-import { isStaleRevocationRead } from './stale-read.js';
+import { staleRevocationReadReason } from './stale-read.js';
 
 export {
   createAppStoreServerApiTokenSigner,
@@ -177,6 +177,18 @@ export function createAppleProvider(providerConfig: AppleProviderConfig): BillFn
       `${exactCharge ? '/inApps/v1/transactions' : '/inApps/v1/subscriptions'}/${encodeStoreKitPathSegment(reference)}`,
       {}, { sandboxForRevocation: true }
     );
+    /** Whether the charge's own transaction shows it not wholly revoked; an unreadable one is not known to be kept. */
+    const readChargeKept = async (charge: string, expectation: AppleTransactionExpectation) => {
+      try {
+        const response = await read(charge, true);
+        return mapApplePurchaseResponse(response.payload, {
+          ...expectation, reference: charge, matchCharge: true, bundleId: response.bundleId ?? null
+        }, config.catalogPriceIdFor).subscriptionStatus !== 'canceled';
+      } catch (error) {
+        if (isStoreKitNotFound(error)) return false;
+        throw error;
+      }
+    };
     let response;
     try {
       response = await read(transactionId, exactCharge);
@@ -219,9 +231,15 @@ export function createAppleProvider(providerConfig: AppleProviderConfig): BillFn
         : { ...state, subscriptionStatus: 'expired', checkoutStatus: 'failed', autoRenew: false };
     }
     const notice = input.revocationNotice;
-    if (notice && isStaleRevocationRead(input.subscription, state, {
+    const stale = notice && staleRevocationReadReason(input.subscription, state, {
       chargeId: notice.providerChargeId, replacedChargeIds: notice.replacedChargeIds
-    })) {
+    });
+    // A canceled row whose stored charge the read shows is restored only when that charge's own transaction confirms
+    // it was never wholly revoked (a partial refund cancels the row but keeps access); otherwise StoreKit lags.
+    const storedChargeKept = stale === 'no-access' && input.subscription.status === 'canceled' &&
+      Boolean(providerChargeId) && state.providerChargeId === providerChargeId &&
+      await readChargeKept(providerChargeId!, expectation);
+    if (stale && !storedChargeKept) {
       // StoreKit still answers older state than the signed refund: retry once it catches up, never restore access.
       throw createBillFnError({
         code: 'BILLFN_PROVIDER_ERROR',

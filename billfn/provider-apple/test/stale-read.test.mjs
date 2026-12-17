@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { grantsAccess, isStaleRevocationRead } from '../src/stale-read.ts';
+import { grantsAccess, isStaleRevocationRead, staleRevocationReadReason } from '../src/stale-read.ts';
 
 // Fixed dates, so no decision depends on when the test runs.
 const PERIOD_A = '2026-10-01T00:00:00.000Z';
@@ -42,6 +42,19 @@ test('scenario C: refuses a read that still shows the stored, canceled charge as
   const notice = { chargeId: 'txn_a', replacedChargeIds: ['txn_a'] };
   assert.equal(isStaleRevocationRead(refundedRow, read('txn_b', PERIOD_B), notice), true);
   assert.equal(isStaleRevocationRead(refundedRow, read('txn_b', PERIOD_LATER), notice), false);
+});
+
+test('refuses a read that shows the revoked charge itself active, even with a later period start', () => {
+  const notice = { chargeId: 'txn_c', replacedChargeIds: [] };
+  assert.equal(staleRevocationReadReason(activeRow, read('txn_c', PERIOD_LATER), notice), 'refunded-charge');
+  assert.equal(staleRevocationReadReason(refundedRow, read('txn_c', PERIOD_LATER), notice), 'refunded-charge');
+  assert.equal(staleRevocationReadReason(refundedRow, read('txn_c', PERIOD_LATER, 'canceled'), notice), null);
+});
+
+test('names why a read is refused', () => {
+  assert.equal(staleRevocationReadReason(refundedRow, read('txn_b', PERIOD_B), { chargeId: 'txn_a' }), 'no-access');
+  assert.equal(staleRevocationReadReason(activeRow, read('txn_a', PERIOD_A), { chargeId: 'txn_x', replacedChargeIds: ['txn_a'] }), 'earlier-charge');
+  assert.equal(staleRevocationReadReason(activeRow, read('txn_b', PERIOD_B), { chargeId: 'txn_a' }), null);
 });
 
 test('a paused row is restored only by a read with a later period start', () => {
