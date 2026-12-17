@@ -9,16 +9,34 @@ import { Hono } from "hono";
 import { drizzleAdapter } from "@superfunctions/db/adapters/drizzle";
 import { toHono } from "@superfunctions/http-hono";
 import type { SQLiteTable } from "drizzle-orm/sqlite-core";
-import type { Adapter } from "@superfunctions/db";
-import { createDatafnServer } from "../../src/index.js";
+import { wrapWithRowLevelNamespace, type Adapter } from "@superfunctions/db";
+import {
+  ADD_GRANT_IDENTITY_SQL,
+  ADD_GRANT_INCARNATION_SQL,
+  classifyLegacyGrantIdentities,
+  createDatafnServer,
+  readLegacyGrantClassification,
+} from "../../src/index.js";
 import { isDatafnE2eeEnvelope, resolveTemporalPeriodRange, time, TIMEZONE_CHANGE_RESOURCE_NAME } from "@datafn/core";
 import { executeQuery } from "../../src/execution/query/execute.js";
 import { MemoryStore } from "../../src/execution/memory-store.js";
+import { GLOBAL_PERMISSIONS_TABLE } from "../../src/execution/migration/spv2.js";
+import {
+  grantNamespace,
+  loadGrant,
+  moveGrantPartition,
+  proveGrantRecipient,
+  rejectGrantProof,
+  rehearseInterruptedGrantClassification,
+  seedLegacyGrant,
+} from "../helpers/grant-classification-rehearsal.js";
 import {
   allTables,
   conformanceSchema,
   createTableStatements,
+  legacyGrantTable,
   legacyJsonUpgradeSql,
+  partitionedLegacyGrantTable,
   resourceTables,
 } from "./fixture.js";
 
@@ -93,6 +111,336 @@ export function describeDrizzleSqliteConformance(
 
     const count = async (table: string) =>
       Number((await harness.all(`SELECT count(*) AS n FROM "${table}"`))[0]?.n ?? 0);
+
+    const regionPolicy = { regionField: "resource_region" } as const;
+
+    async function createLegacyGrantStore(
+      rows: [id: string, storageFields?: Parameters<typeof seedLegacyGrant>[4]][],
+      rowLevelNamespace = { enabled: true },
+      table: SQLiteTable = legacyGrantTable,
+    ) {
+      await harness.exec(createTableStatements([table]));
+      const db = drizzleAdapter({ db: harness.db, dialect: "sqlite" });
+      for (const [index, [id, storageFields]] of rows.entries()) {
+        await seedLegacyGrant(db, id, `note-${index + 1}`, 1, storageFields);
+      }
+      await harness.exec([ADD_GRANT_IDENTITY_SQL, ADD_GRANT_INCARNATION_SQL]);
+      return { db, wrapped: wrapWithRowLevelNamespace(db, rowLevelNamespace) };
+    }
+
+    it("retries grant classification on raw storage and rejects projected rows", async () => {
+      const model = GLOBAL_PERMISSIONS_TABLE;
+      const namespace = grantNamespace;
+      const store = await createLegacyGrantStore([
+        ["a", { __ns: namespace }],
+        ["b", { __ns: namespace, resource_region: "region:before" }],
+        ["c", { __ns: "org:other" }],
+      ]);
+      const { db } = store;
+      const grantFields = Object.keys(await loadGrant(db, "a")).filter((field) => field !== regionPolicy.regionField);
+      const projectedDb: Pick<Adapter, "findMany" | "updateMany"> = {
+        findMany: (params) => db.findMany({ ...params, select: grantFields }),
+        updateMany: db.updateMany,
+      };
+      const classify = (verifyRecipients: ReturnType<typeof proveGrantRecipient>) =>
+        classifyLegacyGrantIdentities(db, { namespace, verifyRecipients, ...regionPolicy });
+      const rejectProof = rejectGrantProof("Missing region");
+      await expect(classifyLegacyGrantIdentities(db, {
+        namespace,
+        regionField: regionPolicy.regionField,
+        rowLevelNamespace: { enabled: true, columnName: "__locator" },
+        storagePartitionColumn: "__ns",
+      })).rejects.toThrow("Invalid grant migration partition column");
+      await expect(Reflect.apply(classifyLegacyGrantIdentities, undefined, [projectedDb, { namespace }]))
+        .rejects.toThrow(TypeError);
+      await expect(Reflect.apply(classifyLegacyGrantIdentities, undefined, [
+        projectedDb, { namespace, regionField: "unknownRegion" },
+      ])).rejects.toThrow(TypeError);
+      await expect(classifyLegacyGrantIdentities(projectedDb, { namespace, verifyRecipients: rejectProof, ...regionPolicy }))
+        .rejects.toThrow("raw storage");
+      expect(await loadGrant(db, "a")).toMatchObject({ grantIdentity: null });
+      await rehearseInterruptedGrantClassification({
+        db,
+        retryDb: store.wrapped,
+        ...regionPolicy,
+        editSecondGrant: () => harness.exec([`UPDATE ${model} SET resource_region = 'region:after' WHERE id = 'b'`]),
+        editedFields: { resource_region: "region:after" },
+        grantedAt: 1,
+      });
+
+      const { resource_region: nullRegion, ...missingRegion } = await loadGrant(db, "a");
+      expect(nullRegion).toBeNull();
+      expect(readLegacyGrantClassification(missingRegion, namespace, regionPolicy)).toEqual({ status: "unclassified" });
+      expect(Reflect.apply(readLegacyGrantClassification, undefined, [missingRegion, namespace]))
+        .toEqual({ status: "unclassified" });
+      expect(readLegacyGrantClassification(missingRegion, namespace, { regionField: false }))
+        .toEqual({ status: "unclassified" });
+      const { resource_region, ...canonical } = await loadGrant(db, "b");
+      expect(readLegacyGrantClassification({ ...canonical, resourceRegion: resource_region }, namespace, { regionField: "resourceRegion" }))
+        .toMatchObject({ status: "qualified" });
+      expect(await classify(proveGrantRecipient(async (row) => {
+        if (row.id === "a") {
+          await harness.exec([`UPDATE ${model} SET revoked_at = 2 WHERE id = 'a'`]);
+        } else if (row.id === "b") {
+          await harness.exec([`UPDATE ${model} SET resource_region = 'region:later' WHERE id = 'b'`]);
+        }
+      }))).toEqual([
+        { id: "a", storagePartition: namespace, outcome: "changed" },
+        { id: "b", storagePartition: namespace, outcome: "changed" },
+      ]);
+      const { revokedAt, ...projected } = await loadGrant(db, "a");
+      expect(revokedAt).toBe(2);
+      expect(readLegacyGrantClassification(projected, namespace, regionPolicy)).toEqual({ status: "unclassified" });
+
+      expect(readLegacyGrantClassification(await loadGrant(db, "b"), namespace, regionPolicy))
+        .toEqual({ status: "unclassified" });
+      expect((await loadGrant(db, "c")).grantIdentity).toBeNull();
+    });
+
+    it("binds grant markers and guarded writes to a configured custom partition", async () => {
+      const namespace = grantNamespace;
+      const other = "org:other";
+      const rowLevelNamespace = { enabled: true, columnName: "tenantPartition" };
+      const { db, wrapped } = await createLegacyGrantStore([
+        ["a", { __ns: namespace, tenant_key: namespace }],
+      ], rowLevelNamespace);
+      const classify = (adapter: Adapter, sweepNamespace: string, verifyRecipients = proveGrantRecipient()) =>
+        classifyLegacyGrantIdentities(adapter, {
+          namespace: sweepNamespace, rowLevelNamespace, storagePartitionColumn: "tenant_key", verifyRecipients, ...regionPolicy,
+        });
+      const read = (row: Record<string, unknown>, readNamespace: string, wrappedRow = false) =>
+        readLegacyGrantClassification(row, readNamespace, { rowLevelNamespace, wrappedRow, ...regionPolicy });
+      const move = (partition: string) => moveGrantPartition(db, "tenant_key", "a", partition);
+
+      expect(await classify(db, namespace)).toEqual([{ id: "a", storagePartition: namespace, status: "qualified", outcome: "written" }]);
+      const wrappedGrant = await loadGrant(wrapped, "a");
+      expect(wrappedGrant).not.toHaveProperty("tenantPartition");
+      expect(read(wrappedGrant, namespace, true)).toEqual({ status: "unclassified" });
+      expect(read(wrappedGrant, namespace)).toEqual({ status: "unclassified" });
+      expect(await classify(db, namespace, proveGrantRecipient(() => move(other))))
+        .toEqual([{ id: "a", storagePartition: namespace, outcome: "changed" }]);
+
+      const misplaced = await loadGrant(db, "a");
+      expect(read(misplaced, namespace)).toEqual({ status: "unclassified" });
+      expect(read(misplaced, other)).toEqual({ status: "unclassified" });
+      expect(read(await loadGrant(wrapped, "a", other), other, true)).toEqual({ status: "unclassified" });
+      const rejectProof = rejectGrantProof("Mismatched partition");
+      expect(await classify(db, namespace, rejectProof)).toEqual([]);
+      expect(await classify(wrapped, other, rejectProof))
+        .toEqual([{ id: "a", storagePartition: other, status: "quarantined", outcome: "written" }]);
+      const { grantIdentity, ...unchangedGrant } = await loadGrant(db, "a");
+      expect({ ...unchangedGrant, grantIdentity: misplaced.grantIdentity }).toEqual(misplaced);
+      expect(read({ ...unchangedGrant, grantIdentity }, other)).toEqual({ status: "quarantined" });
+      for (const adapter of [db, wrapped]) {
+        expect(await classify(adapter, other, rejectProof))
+          .toEqual([{ id: "a", storagePartition: other, status: "quarantined", outcome: "unchanged" }]);
+      }
+      await move(namespace);
+      expect(read(await loadGrant(db, "a"), namespace)).toEqual({ status: "unclassified" });
+      expect(await classify(wrapped, namespace)).toEqual([{ id: "a", storagePartition: namespace, status: "qualified", outcome: "written" }]);
+      expect(read(await loadGrant(db, "a"), namespace)).toMatchObject({ status: "qualified" });
+    });
+
+    it("quarantines an empty grant id and qualifies later rows with partitioning disabled", async () => {
+      const { db } = await createLegacyGrantStore([[""], ["a"]]);
+      const policy = { rowLevelNamespace: false, ...regionPolicy } as const;
+      expect(await classifyLegacyGrantIdentities(db, {
+        namespace: grantNamespace,
+        ...policy,
+        verifyRecipients: proveGrantRecipient((row) => expect(row.id).toBe("a")),
+      })).toEqual([
+        { id: "", storagePartition: null, status: "quarantined", outcome: "written" },
+        { id: "a", storagePartition: null, status: "qualified", outcome: "written" },
+      ]);
+      const valid = await loadGrant(db, "a");
+      expect(valid.__ns).toBeNull();
+      expect(readLegacyGrantClassification(valid, grantNamespace, policy)).toMatchObject({ status: "qualified" });
+      expect(readLegacyGrantClassification(valid, grantNamespace, regionPolicy)).toEqual({ status: "unclassified" });
+      expect(readLegacyGrantClassification(await loadGrant(db, ""), grantNamespace, policy))
+        .toEqual({ status: "quarantined" });
+    });
+
+    it("quarantines a grant whose stored text is not valid UTF-8 without asking the verifier", async () => {
+      const { db } = await createLegacyGrantStore([["bad"], ["accented"]]);
+      const model = GLOBAL_PERMISSIONS_TABLE;
+      // The driver decodes the stored bytes 6E 2D 80 as "n-\uFFFD", which names another record.
+      await harness.exec([
+        `UPDATE ${model} SET resource_id = CAST(X'6E2D80' AS TEXT) WHERE id = 'bad'`,
+        `UPDATE ${model} SET resource_id = 'note-\u00e9' WHERE id = 'accented'`,
+      ]);
+      expect((await loadGrant(db, "bad")).resourceId).toBe("n-\uFFFD");
+      const policy = { rowLevelNamespace: false, ...regionPolicy } as const;
+      expect(await classifyLegacyGrantIdentities(db, {
+        namespace: grantNamespace,
+        ...policy,
+        verifyRecipients: proveGrantRecipient((row) => expect(row.id).toBe("accented")),
+      })).toEqual([
+        { id: "accented", storagePartition: null, status: "qualified", outcome: "written" },
+        { id: "bad", storagePartition: null, status: "quarantined", outcome: "written" },
+      ]);
+      expect(readLegacyGrantClassification(await loadGrant(db, "bad"), grantNamespace, policy))
+        .toEqual({ status: "quarantined" });
+      expect(readLegacyGrantClassification(await loadGrant(db, "accented"), grantNamespace, policy))
+        .toMatchObject({ status: "qualified", identity: { scope: { resourceId: "note-\u00e9" } } });
+    });
+
+    it.for(["UTF-16le", "UTF-16be"])("qualifies valid grants in a %s database", async (encoding, { skip }) => {
+      // D1 refuses the pragma and always stores UTF-8.
+      const refused = await harness.exec([`PRAGMA encoding = '${encoding}'`]).then(() => false, () => true);
+      if (refused) skip();
+      expect(await harness.all("PRAGMA encoding")).toEqual([{ encoding }]);
+      const { db } = await createLegacyGrantStore([["accented"], ["plain"]]);
+      await harness.exec([`UPDATE ${GLOBAL_PERMISSIONS_TABLE} SET resource_id = 'note-\u00e9' WHERE id = 'accented'`]);
+      const policy = { rowLevelNamespace: false, ...regionPolicy } as const;
+      expect(await classifyLegacyGrantIdentities(db, {
+        namespace: grantNamespace, ...policy, verifyRecipients: proveGrantRecipient(),
+      })).toEqual([
+        { id: "accented", storagePartition: null, status: "qualified", outcome: "written" },
+        { id: "plain", storagePartition: null, status: "qualified", outcome: "written" },
+      ]);
+    });
+
+    it("quarantines grants with a missing or malformed partition through the raw adapter", async () => {
+      const namespace = grantNamespace;
+      const malformedIds = ["b", "c", "d", "e"];
+      const { db, wrapped } = await createLegacyGrantStore([
+        ["a", { __ns: namespace }],
+        ["b"],
+        ["c", { __ns: "" }],
+        ["d", { __ns: ` ${namespace}` }],
+        ["e", { __ns: `${namespace}\tother` }],
+        ["f", { __ns: "org:other" }],
+      ]);
+      const classify = (adapter: Adapter, verifyRecipients = proveGrantRecipient((row) => expect(row.id).toBe("a"))) =>
+        classifyLegacyGrantIdentities(adapter, { namespace, verifyRecipients, ...regionPolicy });
+      const read = (row: Record<string, unknown>, readNamespace = namespace) =>
+        readLegacyGrantClassification(row, readNamespace, regionPolicy);
+      const originals = await Promise.all(malformedIds.map((id) => loadGrant(db, id)));
+      const stableGrant = { id: "a", storagePartition: namespace, status: "qualified", outcome: "unchanged" };
+      const quarantine = (id: string, outcome: string) => ({
+        id, storagePartition: originals[malformedIds.indexOf(id)].__ns, status: "quarantined", outcome,
+      });
+      const move = (id: string, partition: string | null) => moveGrantPartition(db, "__ns", id, partition);
+
+      expect(await classifyLegacyGrantIdentities(db, { namespace: "org:unrelated", ...regionPolicy })).toEqual([]);
+      expect(await classify(db, proveGrantRecipient(() => move("b", namespace)))).toEqual([
+        { ...stableGrant, outcome: "written" },
+        { id: "b", storagePartition: null, outcome: "changed" },
+        ...malformedIds.slice(1).map((id) => quarantine(id, "written")),
+      ]);
+      await move("b", null);
+      expect(await classify(wrapped)).toEqual([
+        stableGrant, quarantine("b", "written"), ...malformedIds.slice(1).map((id) => quarantine(id, "unchanged")),
+      ]);
+      expect(await classify(db)).toEqual([stableGrant, ...malformedIds.map((id) => quarantine(id, "unchanged"))]);
+      for (const original of originals) {
+        const id = String(original.id);
+        const { grantIdentity, ...unchangedGrant } = await loadGrant(db, id);
+        expect({ ...unchangedGrant, grantIdentity: null, grantIncarnation: null }).toEqual(original);
+        expect(read({ ...unchangedGrant, grantIdentity })).toEqual({ status: "quarantined" });
+        expect(read({ ...unchangedGrant, grantIdentity }, "org:other")).toEqual({ status: "unclassified" });
+        await move(id, namespace);
+        expect(read(await loadGrant(db, id))).toEqual({ status: "unclassified" });
+      }
+      expect((await loadGrant(db, "f")).grantIdentity).toBeNull();
+    });
+
+    it("classifies each active physical grant even when id and partition repeat", async () => {
+      const namespace = grantNamespace;
+      const other = "org:other";
+      const partitions = [
+        { value: namespace, eligible: "partition" },
+        { value: other, eligible: "neither" },
+        ...[null, "", ` ${namespace}`, `${namespace}\tother`].map((value) => ({ value, eligible: "resource" })),
+      ];
+      const rows = [namespace, other].flatMap((resourceNs, resourceIndex) =>
+        partitions.flatMap(({ value, eligible }, partitionIndex) =>
+          [`shared-${resourceIndex}`, `unique-${resourceIndex}-${partitionIndex}`].map((id) => ({
+            id,
+            storagePartition: value,
+            resourceNs,
+            level: "viewer",
+            candidate: eligible === "partition" || (eligible === "resource" && resourceNs === namespace),
+            status: eligible === "partition" && resourceNs === namespace ? "qualified" : "quarantined",
+          })),
+        ),
+      );
+      // SQLite allows duplicate composite primary keys when the partition is NULL.
+      const nullRows = rows.filter(({ candidate, storagePartition }) => candidate && storagePartition === null);
+      rows.push(...nullRows.map((row) => ({ ...row, level: row.id === "shared-0" ? "editor" : row.level })));
+      const seed: Parameters<typeof createLegacyGrantStore>[0] = rows.map(({ id, storagePartition, resourceNs, level }) =>
+        [id, { __ns: storagePartition, resource_id: `note-${id}`, resource_ns: resourceNs, resource_region: "region:test", level }],
+      );
+      seed.push(["revoked", { __ns: namespace, revoked_at: 2 }]);
+      const { db, wrapped } = await createLegacyGrantStore(seed, undefined, partitionedLegacyGrantTable);
+      const candidates = rows.filter(({ candidate }) => candidate);
+      const proof = proveGrantRecipient((row) => {
+        expect(row.storagePartition).toBe(namespace);
+        expect(row.resourceNs).toBe(namespace);
+      });
+      const classify = (adapter: Adapter, dryRun = false) =>
+        classifyLegacyGrantIdentities(adapter, { namespace, verifyRecipients: proof, dryRun, ...regionPolicy });
+      const expected = (selected: typeof rows, outcome: (row: typeof rows[number]) => string) =>
+        selected.map((row) => ({
+          id: row.id, storagePartition: row.storagePartition, status: row.status, outcome: outcome(row),
+        }));
+      const check = (results: Awaited<ReturnType<typeof classify>>, entries: ReturnType<typeof expected>) => {
+        const resultKeys = (values: typeof results | typeof entries) => values.map((entry) =>
+          JSON.stringify([entry.id, entry.storagePartition, entry.outcome, "status" in entry ? entry.status : null]),
+        ).sort();
+        expect(resultKeys(results)).toEqual(resultKeys(entries));
+      };
+      const readAll = () => db.findMany({
+        model: GLOBAL_PERMISSIONS_TABLE, namespace,
+        orderBy: ["id", "__ns", "level"].map((field) => ({ field, direction: "asc" })),
+      });
+      const originals = await readAll();
+      check(await classify(db, true), expected(candidates, () => "planned"));
+      expect(await readAll()).toEqual(originals);
+
+      const rawSql = db.rawSql!;
+      const interrupted: Adapter = {
+        ...db,
+        rawSql: {
+          ...rawSql,
+          async query(statement, parameters) {
+            const updated = await rawSql.query(statement, parameters);
+            if (statement.startsWith("UPDATE") && updated[0]?.id === "unique-0-2") {
+              expect(updated).toHaveLength(1);
+              throw new Error("interrupted after writing one physical grant");
+            }
+            return updated;
+          },
+        },
+      };
+      await expect(classify(interrupted)).rejects.toThrow("interrupted after writing one physical grant");
+      const afterInterrupt = await readAll();
+      const markedDuplicate = afterInterrupt.filter(({ id, __ns, grantIncarnation }) =>
+        id === "unique-0-2" && __ns === null && grantIncarnation !== null,
+      );
+      expect(markedDuplicate).toHaveLength(1);
+      const results = await classify(wrapped);
+      expect(results.filter(({ id, storagePartition, outcome }) =>
+        id === "unique-0-2" && storagePartition === null && outcome === "unchanged"
+      )).toHaveLength(1);
+
+      const persisted = await readAll();
+      expect(persisted.map((row) => ({ ...row, grantIdentity: null, grantIncarnation: null }))).toEqual(originals);
+      const incarnations = persisted.filter(({ grantIdentity }) => grantIdentity !== null).map(({ grantIncarnation }) => grantIncarnation);
+      expect(new Set(incarnations).size).toBe(incarnations.length);
+      for (const row of persisted) {
+        const fixture = candidates.find(({ id, storagePartition }) => id === row.id && storagePartition === row.__ns);
+        if (!fixture) expect(row.grantIdentity).toBeNull();
+        expect(readLegacyGrantClassification(row, namespace, regionPolicy))
+          .toMatchObject({ status: fixture?.status ?? "unclassified" });
+      }
+      check(await classify(db), expected(candidates, () => "unchanged"));
+      check(await classify(wrapped), expected(candidates, () => "unchanged"));
+      expect(await readAll()).toEqual(persisted);
+      await moveGrantPartition(db, "__ns", "unique-0-3", namespace);
+      expect(readLegacyGrantClassification(await loadGrant(db, "unique-0-3"), namespace, regionPolicy))
+        .toEqual({ status: "unclassified" });
+    });
 
     function insertTask(id: string, title: string, priority: number, extra: Json = {}) {
       return {

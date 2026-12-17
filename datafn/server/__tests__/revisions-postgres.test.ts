@@ -6,13 +6,20 @@
  * need a Postgres server.
  */
 import { PGlite } from "@electric-sql/pglite";
+import { drizzle } from "drizzle-orm/pglite";
+import { bigint, pgTable, text } from "drizzle-orm/pg-core";
 import { Kysely, PostgresDialect, type PostgresPool, type PostgresPoolClient, type PostgresQueryResult } from "kysely";
 import { kyselyAdapter } from "@superfunctions/db/adapters";
-import type { Adapter } from "@superfunctions/db";
+import { drizzleAdapter } from "@superfunctions/db/adapters/drizzle";
+import type { Adapter, RawSqlValue } from "@superfunctions/db";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { bumpRevision, configureRevisions, ensureRevisionsTable, readRevisions, readWithRevisions, withWriteEvidence } from "../src/execution/revisions.js";
 import { ChangeTrackingService } from "../src/execution/sync/change-tracking.js";
 import { executeTransaction } from "../src/execution/transact.js";
+import { ADD_GRANT_IDENTITY_SQL, ADD_GRANT_INCARNATION_SQL, classifyLegacyGrantIdentities } from "../src/execution/migration/grant-identity.js";
+import { GLOBAL_PERMISSIONS_TABLE } from "../src/execution/migration/spv2.js";
+import { rollbackDatafnPermissionGrantAfterFailedShare } from "../src/execution/mutation/share.js";
+import { grantNamespace, loadGrant, proveGrantRecipient, rehearseInterruptedGrantClassification, seedLegacyGrant } from "./helpers/grant-classification-rehearsal.js";
 import {
   inspectPostgresNamespaceStorage,
   quotePostgresIdentifier,
@@ -62,6 +69,120 @@ beforeEach(() => {
 
 afterEach(async () => {
   await kysely.destroy();
+  if (!pg.closed) await pg.close();
+}, PG_TIMEOUT_MS);
+
+it("rehearses an interrupted grant classification on PostgreSQL", async () => {
+  const model = GLOBAL_PERMISSIONS_TABLE;
+  const grantedAt = 1_700_000_000_000;
+  const grantTable = pgTable(model, {
+    id: text("id").primaryKey(),
+    resourceType: text("resource_type").notNull(),
+    resourceNs: text("resource_ns").notNull(),
+    resourceId: text("resource_id"),
+    principalId: text("principal_id").notNull(),
+    level: text("level").notNull(),
+    grantKind: text("grant_kind").notNull(),
+    sourceRef: text("source_ref"),
+    grantedBy: text("granted_by").notNull(),
+    grantedAt: bigint("granted_at", { mode: "number" }).notNull(),
+    revokedAt: bigint("revoked_at", { mode: "number" }),
+    grantIdentity: text("grant_identity"),
+    grantIncarnation: text("grant_incarnation"),
+  });
+  await pg.exec(`
+    CREATE TABLE ${model} (
+      id text PRIMARY KEY, resource_type text NOT NULL, resource_ns text NOT NULL,
+      resource_id text, principal_id text NOT NULL, level text NOT NULL, grant_kind text NOT NULL,
+      source_ref text, granted_by text NOT NULL, granted_at bigint NOT NULL, revoked_at bigint
+    );
+  `);
+  const db = drizzleAdapter({ db: drizzle(pg, { schema: { [model]: grantTable } }), dialect: "postgres" });
+  const grantWriter = kyselyAdapter({ db: kysely, dialect: "postgres", schema: { [model]: model } });
+  await seedLegacyGrant(db, "a", "note-1", grantedAt);
+  await seedLegacyGrant(db, "b", "note-2", grantedAt);
+  const writeIssuanceFields = () => grantWriter.updateMany({
+    model,
+    where: [{ field: "id", operator: "eq", value: "a" }],
+    data: { grant_identity: null, grant_incarnation: null },
+  });
+  await expect(writeIssuanceFields()).rejects.toThrow(/grant_identity/);
+  await pg.exec(ADD_GRANT_IDENTITY_SQL);
+  await expect(writeIssuanceFields()).rejects.toThrow(/grant_incarnation/);
+  await pg.exec(ADD_GRANT_INCARNATION_SQL);
+  await expect(writeIssuanceFields()).resolves.toBe(1);
+  await expect(classifyLegacyGrantIdentities(db, {
+    namespace: grantNamespace,
+    regionField: false,
+    storagePartitionColumn: "__key",
+  })).rejects.toThrow("Invalid grant migration partition storage");
+  await rehearseInterruptedGrantClassification({
+    db,
+    editSecondGrant: async () => { await pg.exec(`UPDATE ${model} SET level = 'editor' WHERE id = 'b'`); },
+    editedFields: { level: "editor" },
+    grantedAt,
+    rowLevelNamespace: false,
+    regionField: false,
+  });
+
+  const resource = "notes";
+  const resourceId = "note-legacy-failure";
+  const principalId = "user:sam";
+  const permissionId = `${resource}:${grantNamespace}:${resourceId}:${principalId}`;
+  await seedLegacyGrant(db, permissionId, resourceId, grantedAt);
+  const { grantIncarnation, ...expected } = await loadGrant(db, permissionId);
+  expect(grantIncarnation).toBeNull();
+  await classifyLegacyGrantIdentities(db, {
+    namespace: grantNamespace, rowLevelNamespace: false, regionField: false,
+  });
+  await rollbackDatafnPermissionGrantAfterFailedShare(
+    db, { resource, id: resourceId, shareWith: { principalId } }, grantNamespace, null,
+    { permissionId, resource, resourceId, principalId, canonical: null, legacyManaged: false,
+      legacy: null, compensationExpectedCanonical: expected },
+  );
+  await expect(db.findOne({ model, where: [{ field: "id", operator: "eq", value: permissionId }] }))
+    .resolves.toBeNull();
+
+  // Each guarded write must reach its row through the primary key index.
+  await seedLegacyGrant(db, "indexed", "note-indexed", grantedAt);
+  const raw = db.rawSql!;
+  const guarded: Array<{ statement: string; params: readonly RawSqlValue[] }> = [];
+  const capturing = Object.assign(Object.create(db), {
+    rawSql: {
+      dialect: raw.dialect,
+      execute: raw.execute.bind(raw),
+      query: async (statement: string, params: readonly RawSqlValue[] = []) => {
+        if (statement.startsWith("UPDATE")) guarded.push({ statement, params });
+        return raw.query(statement, params);
+      },
+    },
+  }) as Adapter;
+  await classifyLegacyGrantIdentities(capturing, {
+    namespace: grantNamespace, rowLevelNamespace: false, regionField: false, verifyRecipients: proveGrantRecipient(),
+  });
+  expect(guarded.some(({ params }) => params.includes("indexed"))).toBe(true);
+  await pg.exec("SET enable_seqscan = off");
+  try {
+    for (const { statement, params } of guarded) {
+      const [{ "QUERY PLAN": plan }] = await raw.query(`EXPLAIN (FORMAT JSON) ${statement}`, params) as
+        Array<{ "QUERY PLAN": unknown }>;
+      const update = (typeof plan === "string" ? JSON.parse(plan) : plan)[0].Plan;
+      expect(update["Node Type"]).toBe("ModifyTable");
+      // Follow the row source, skipping the uniqueness check's own subquery.
+      type PlanNode = Record<string, unknown> & { Plans?: PlanNode[] };
+      const scans: PlanNode[] = [];
+      const visit = (node: PlanNode) => {
+        if (node["Relation Name"] === model) scans.push(node);
+        node.Plans?.filter((child) => !["InitPlan", "SubPlan"].includes(String(child["Parent Relationship"])))
+          .forEach(visit);
+      };
+      visit(update);
+      expect(scans.map((scan) => [scan["Node Type"], scan["Index Name"]]))
+        .toEqual([["ModifyTable", undefined], ["Index Scan", `${model}_pkey`]]);
+    }
+  } finally {
+    await pg.exec("RESET enable_seqscan");
+  }
 }, PG_TIMEOUT_MS);
 
 describe("DATA-41 revisions on PostgreSQL", { timeout: PG_TIMEOUT_MS }, () => {

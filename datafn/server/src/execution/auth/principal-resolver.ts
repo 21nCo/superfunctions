@@ -48,6 +48,37 @@ export function canonicalizeActorPrincipal(actorId: string): string {
   return normalized.includes(":") ? normalized : `user:${normalized}`;
 }
 
+export type QualifiedGrantRecipient = Readonly<{
+  namespace: string;
+  principalId: string;
+}>;
+
+export function isGrantIdentityPart(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value.trim() === value &&
+    !/[\u0000-\u001f\u007f]/u.test(value);
+}
+
+export function isGrantPrincipalId(value: unknown): value is string {
+  if (!isGrantIdentityPart(value)) return false;
+  const separator = value.indexOf(":");
+  return separator === -1 || (separator > 0 &&
+    isGrantIdentityPart(value.slice(0, separator)) && isGrantIdentityPart(value.slice(separator + 1)));
+}
+
+/** Resolve the caller from the namespace and actor selected by the server's
+ * namespace provider. Request payloads and target record namespaces are not
+ * sources of caller identity.
+ */
+export function resolveQualifiedGrantRecipient(context: Readonly<{
+  namespace: string;
+  actorId?: string;
+}>): QualifiedGrantRecipient | null {
+  const { namespace, actorId } = context;
+  if (!isGrantIdentityPart(namespace) || !isGrantIdentityPart(actorId)) return null;
+  const principalId = canonicalizeActorPrincipal(actorId);
+  return isGrantPrincipalId(principalId) ? { namespace, principalId } : null;
+}
+
 async function loadParents(
   namespace: string,
   principalIds: readonly string[],

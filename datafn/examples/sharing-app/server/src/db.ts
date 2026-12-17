@@ -1,6 +1,7 @@
 import Database from "better-sqlite3";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import { drizzleAdapter } from "@superfunctions/db/adapters/drizzle";
+import { ADD_GRANT_IDENTITY_SQL, ADD_GRANT_INCARNATION_SQL } from "@datafn/server";
 import { schema } from "./datafn-schema.drizzle.js";
 import { mkdirSync } from "node:fs";
 
@@ -48,7 +49,9 @@ sqlite.exec(`
     source_ref TEXT,
     granted_by TEXT NOT NULL,
     granted_at INTEGER NOT NULL,
-    revoked_at INTEGER
+    revoked_at INTEGER,
+    grant_identity TEXT,
+    grant_incarnation TEXT
   );
   CREATE UNIQUE INDEX IF NOT EXISTS __datafn_permissions_global_resource_record_idx ON __datafn_permissions_global (resource_type, resource_ns, resource_id, principal_id);
   CREATE UNIQUE INDEX IF NOT EXISTS __datafn_permissions_global_scope_idx ON __datafn_permissions_global (resource_type, resource_ns, principal_id, grant_kind);
@@ -85,6 +88,14 @@ sqlite.exec(`
   CREATE INDEX IF NOT EXISTS idx_hierarchy_parent ON __datafn_principal_hierarchy (namespace, parent_principal_id);
   CREATE INDEX IF NOT EXISTS idx_hierarchy_active ON __datafn_principal_hierarchy (namespace, principal_id, revoked_at);
 `);
+
+// Upgrade existing demo databases before Drizzle queries the new columns.
+sqlite.transaction(() => {
+  const columns = sqlite.pragma("table_info(__datafn_permissions_global)") as { name: string }[];
+  const names = new Set(columns.map(({ name }) => name));
+  if (!names.has("grant_identity")) sqlite.exec(ADD_GRANT_IDENTITY_SQL);
+  if (!names.has("grant_incarnation")) sqlite.exec(ADD_GRANT_INCARNATION_SQL);
+}).immediate();
 
 export const db = drizzle(sqlite, { schema });
 
