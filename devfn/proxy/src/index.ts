@@ -133,7 +133,7 @@ export interface ProxyPreflightDiagnostic { code: string; severity: "error" | "i
  * a holder that is DevFn's own recorded Caddy is information. It starts,
  * reconfigures and stops nothing.
  */
-export async function proxyPreflight(stateDir: string, options: { tls?: boolean; listeners?: readonly ListenerInfo[] } = {}): Promise<ProxyPreflightDiagnostic[]> {
+export async function proxyPreflight(stateDir: string, options: { tls?: boolean; forwardTarget?: boolean; listeners?: readonly ListenerInfo[] } = {}): Promise<ProxyPreflightDiagnostic[]> {
   let effective: Awaited<ReturnType<typeof effectiveProxySettings>>;
   try { effective = await effectiveProxySettings(stateDir); }
   catch (error) { return [{ code: "DEVFN_PROXY_SETTINGS_INVALID", severity: "error", message: error instanceof Error ? error.message : String(error) }]; }
@@ -151,7 +151,7 @@ export async function proxyPreflight(stateDir: string, options: { tls?: boolean;
     { port: settings.adminPort, kind: "admin", setting: ADMIN_PORT_ENV },
     { port: settings.httpPort, kind: "listener", setting: HTTP_PORT_ENV },
     ...(options.tls === false ? [] : [{ port: settings.httpsPort, kind: "listener" as const, setting: HTTPS_PORT_ENV }]),
-    ...(options.tls === false ? [] : forwardPortFor(settings).map((port) => ({ port, kind: "listener" as const, setting: "" }))),
+    ...(options.tls === false || options.forwardTarget !== true ? [] : forwardPortFor(settings).map((port) => ({ port, kind: "listener" as const, setting: "" }))),
   ];
   for (const { port, kind, setting } of checks) {
     const holders = listeners.filter((listener) => listener.protocol === "tcp" && listener.port === port);

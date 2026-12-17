@@ -1368,7 +1368,7 @@ export class DevFnOrchestrator {
     }
     if (plan.nodes.some((node) => node.kind === "service") && !await new ComposeController().available()) diagnostics.push({ code: "DEVFN_DOCKER_UNAVAILABLE", severity: "error", message: "Docker Compose 2.24.4 or newer is required by this profile." });
     if (plan.proxy && !await new CaddyProxyController(stateDir).available()) diagnostics.push({ code: "DEVFN_CADDY_UNAVAILABLE", severity: "error", message: "Caddy is required by this profile but unavailable." });
-    if (plan.proxy) diagnostics.push(...await proxyPreflight(stateDir));
+    if (plan.proxy) diagnostics.push(...await proxyPreflight(stateDir, { forwardTarget: Object.values(options.config.hostnames ?? {}).some((spec) => spec.domain !== undefined || (spec.tls ?? "off") !== "off") }));
     const identity = await resolveInstanceIdentity(options.config.project.id, options.root, options.runtime);
     // What up refuses for this runtime before any mutation, doctor reports.
     try {
