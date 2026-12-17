@@ -4,11 +4,13 @@ import { connect as tlsConnect } from "node:tls";
 import { promisify } from "node:util";
 
 import { DevFnError } from "@devfn/core";
-import { FIXED_PUBLIC_ORIGIN_PORT, effectiveProxySettings, isPortAvailable } from "@devfn/ports";
+import { FORWARD_TARGET_PORT, isPortAvailable } from "@devfn/ports";
 
 /**
- * macOS lets an unprivileged program bind port 443 only on all addresses, so DevFn's Caddy listens on its
- * configured HTTPS port and one packet-filter redirect carries loopback port 443 to it. Everything here is
+ * macOS lets an unprivileged program bind port 443 only on all addresses, so DevFn's Caddy listens on a dedicated
+ * loopback forward target port (FORWARD_TARGET_PORT) that serves the same sites as its HTTPS port, and one
+ * packet-filter redirect carries loopback port 443 to it. Nothing connects to the target port directly (a direct
+ * connection to a redirect target hangs on macOS), and DevFn's own HTTPS port is not touched by any rule. Everything here is
  * generated text: the privileged steps are plain `/bin/sh` scripts handed to a single `sudo` call, and this
  * Node process never runs as root.
  */
@@ -23,25 +25,25 @@ export const TOKEN_FILE = "/var/db/com.superfunctions.devfn.pf-token";
 export const LOG_FILE = "/var/log/com.superfunctions.devfn.pf.log";
 export const DEFAULT_CHECK_HOST = "rhombus.localhost";
 
-export interface ForwardOptions { httpsPort: number; ipv6: boolean }
+export interface ForwardOptions { targetPort: number; ipv6: boolean }
 
 export interface PrivilegedPlan { argv: string[]; script: string }
 
 export function validateForwardPort(value: unknown): number {
   const text = typeof value === "number" ? String(value) : typeof value === "string" ? value.trim() : "";
-  if (!/^[0-9]{1,5}$/.test(text)) throw new DevFnError("DEVFN_RUNTIME_INVALID", "The HTTPS port must be an integer between 1024 and 65535.");
+  if (!/^[0-9]{1,5}$/.test(text)) throw new DevFnError("DEVFN_RUNTIME_INVALID", "The forward target port must be an integer between 1024 and 65535.");
   const port = Number(text);
   if (port < 1024 || port > 65535 || port === 443) {
-    throw new DevFnError("DEVFN_RUNTIME_INVALID", `The HTTPS port ${port} cannot be redirected from port 443: choose DevFn's own unprivileged listener port (1024-65535, not 443), for example 8443.`);
+    throw new DevFnError("DEVFN_RUNTIME_INVALID", `The forward target port ${port} cannot be redirected from port 443: it must be an unprivileged loopback port (1024-65535, not 443), such as ${FORWARD_TARGET_PORT}.`);
   }
   return port;
 }
 
-/** The only rules the anchor holds: loopback port 443 on lo0 to the DevFn HTTPS port, and `::1` when DevFn listens there. */
+/** The only rules the anchor holds: loopback port 443 on lo0 to the forward target port, and `::1` when DevFn listens there. */
 export function renderAnchorRules(options: ForwardOptions): string {
-  const port = validateForwardPort(options.httpsPort);
+  const port = validateForwardPort(options.targetPort);
   return [
-    "# Managed by devfn forward-443. Redirects loopback port 443 to DevFn's HTTPS listener; nothing else.",
+    "# Managed by devfn forward-443. Redirects loopback port 443 to DevFn's forward target listener; nothing else.",
     `rdr on lo0 inet proto tcp from any to 127.0.0.1 port 443 -> 127.0.0.1 port ${port}`,
     ...(options.ipv6 ? [`rdr on lo0 inet6 proto tcp from any to ::1 port 443 -> ::1 port ${port}`] : []),
     "",
@@ -143,7 +145,7 @@ const UNDO_FUNCTION = String.raw`devfn_undo() {
 
 /** The script of the one privileged install step. */
 export function renderInstallScript(options: ForwardOptions): string {
-  const port = validateForwardPort(options.httpsPort);
+  const port = validateForwardPort(options.targetPort);
   const expected = `-> 127.0.0.1 port ${port}`;
   return fill(String.raw`set -eu
 PATH=/sbin:/usr/sbin:/bin:/usr/bin
@@ -250,29 +252,12 @@ function fill(template: string, extra: Record<string, string> = {}): string {
 
 export interface ForwardCommandInput {
   action: string | undefined;
-  httpsPort?: string;
   ipv6?: boolean;
   checkHost?: string;
   dryRun: boolean;
   json?: boolean;
   stateDir: string;
   env: NodeJS.ProcessEnv;
-}
-
-/**
- * The port DevFn's Caddy listens on for HTTPS: the running Caddy's recorded port, else `--https-port`, else the
- * DevFn setting, else the macOS default. An explicit port must match a running Caddy and avoid the public origin port.
- */
-export async function resolveForwardPort(input: Pick<ForwardCommandInput, "httpsPort" | "env" | "stateDir">): Promise<number> {
-  const effective = await effectiveProxySettings(input.stateDir, input.env, "darwin");
-  if (input.httpsPort === undefined) return validateForwardPort(effective.settings.httpsPort);
-  const port = validateForwardPort(input.httpsPort);
-  const taken = [FIXED_PUBLIC_ORIGIN_PORT, effective.settings.httpPort, effective.settings.adminPort];
-  if (taken.includes(port)) throw new DevFnError("DEVFN_RUNTIME_INVALID", `Port ${port} is another DevFn listener (HTTP, admin or public origin); choose DevFn's HTTPS port.`);
-  if (effective.running && effective.settings.httpsPort !== port) {
-    throw new DevFnError("DEVFN_RUNTIME_INVALID", `DevFn's running Caddy listens for HTTPS on ${effective.settings.httpsPort}, not ${port}. Stop it first, or omit --https-port to use ${effective.settings.httpsPort}.`);
-  }
-  return port;
 }
 
 function requireUnprivilegedMacos(dryRun: boolean): void {
@@ -391,7 +376,7 @@ export async function forwardCommand(input: ForwardCommandInput): Promise<{ resu
     return { result: { ...result }, exitCode: result.ok ? 0 : 1 };
   }
   if (action !== "install" && action !== "undo" && action !== "print") {
-    throw new DevFnError("DEVFN_RUNTIME_INVALID", "Usage: devfn forward-443 install|check|undo|print [--https-port <port>] [--ipv6|--no-ipv6] [--check-host <name>] [--dry-run].");
+    throw new DevFnError("DEVFN_RUNTIME_INVALID", "Usage: devfn forward-443 install|check|undo|print [--ipv6|--no-ipv6] [--check-host <name>] [--dry-run].");
   }
   if (action === "undo") {
     const plan = privilegedPlan(renderUndoScript());
@@ -400,13 +385,13 @@ export async function forwardCommand(input: ForwardCommandInput): Promise<{ resu
     const exitCode = runPrivileged(plan, input.json === true);
     return { result: { ok: exitCode === 0, action }, exitCode };
   }
-  const httpsPort = await resolveForwardPort(input);
+  const targetPort = FORWARD_TARGET_PORT;
   const ipv6 = input.ipv6 ?? await isPortAvailable(0, "tcp", "::1");
-  const options = { httpsPort, ipv6 };
-  if (action === "print") return { result: { ok: true, httpsPort, ipv6, anchor: ANCHOR, rules: renderAnchorRules(options) }, exitCode: 0 };
+  const options = { targetPort, ipv6 };
+  if (action === "print") return { result: { ok: true, targetPort, ipv6, anchor: ANCHOR, rules: renderAnchorRules(options) }, exitCode: 0 };
   const plan = privilegedPlan(renderInstallScript(options));
-  if (input.dryRun) return { result: { ok: true, dryRun: true, httpsPort, ipv6, script: plan.script }, exitCode: 0 };
+  if (input.dryRun) return { result: { ok: true, dryRun: true, targetPort, ipv6, script: plan.script }, exitCode: 0 };
   requireUnprivilegedMacos(false);
   const exitCode = runPrivileged(plan, input.json === true);
-  return { result: { ok: exitCode === 0, action, httpsPort, ipv6 }, exitCode };
+  return { result: { ok: exitCode === 0, action, targetPort, ipv6 }, exitCode };
 }

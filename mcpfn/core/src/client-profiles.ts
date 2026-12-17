@@ -140,16 +140,84 @@ function assertProfileMetadata(profile: McpFnClientProfile<unknown>): void {
 export function validateMcpFnClientProfiles<TContext>(
   options: McpFnClientProfilesOptions<TContext>,
 ): void {
+  assertUnmatchedServerOwnedArguments(options.unmatchedServerOwnedArguments);
+  assertClientProfileDefinitions(options.profiles);
+}
+
+function ownershipDeclarations<TContext>(
+  profiles: readonly McpFnClientProfile<TContext>[],
+  unmatched: unknown,
+): string {
+  return canonicalJson({
+    unmatched: unmatched ?? null,
+    profiles: profiles.map((profile) => {
+      const mapping = profile.serverOwnedArguments;
+      if (mapping === undefined) return null;
+      // Entries, not an object: a tool named __proto__ stays data.
+      return Object.keys(mapping)
+        .sort(compareCodeUnits)
+        .map((name) => [name, ownedArguments(profile, name)]);
+    }),
+  });
+}
+
+/**
+ * Fix the profile list and the unmatched-client setting a server was created
+ * with. Server-owned arguments are compiled once at creation, so a host that
+ * later replaces, adds or removes profiles, changes a profile's
+ * `serverOwnedArguments` or changes `unmatchedServerOwnedArguments` would be
+ * enforced against stale ownership. `assertUnchanged` fails closed instead:
+ * every later request is refused until a new server is created. Call it only
+ * after validateMcpFnClientProfiles.
+ */
+export function snapshotMcpFnClientProfiles<TContext>(
+  source: McpFnClientProfilesOptions<TContext>,
+): { options: McpFnClientProfilesOptions<TContext>; assertUnchanged(): void } {
+  const profiles = Object.freeze([...source.profiles]);
+  const unmatched = source.unmatchedServerOwnedArguments;
+  const declarations = ownershipDeclarations(profiles, unmatched);
+  const evidence = source.evidence;
+  const options: McpFnClientProfilesOptions<TContext> = Object.freeze({
+    profiles,
+    resolveVerifiedIdentity: (input: Parameters<McpFnClientProfilesOptions<TContext>["resolveVerifiedIdentity"]>[0]) =>
+      source.resolveVerifiedIdentity(input),
+    ...(evidence === undefined ? {} : { evidence: (event: McpFnClientProfileEvidence) => evidence.call(source, event) }),
+    ...(unmatched === undefined ? {} : { unmatchedServerOwnedArguments: unmatched }),
+  });
+  return {
+    options,
+    assertUnchanged(): void {
+      let unchanged: boolean;
+      try {
+        const current = source.profiles;
+        unchanged =
+          Array.isArray(current) &&
+          current.length === profiles.length &&
+          profiles.every((profile, index) => current[index] === profile) &&
+          source.unmatchedServerOwnedArguments === unmatched &&
+          ownershipDeclarations(profiles, unmatched) === declarations;
+      } catch {
+        unchanged = false;
+      }
+      if (!unchanged) {
+        throw new McpFnClientProfileError(
+          "MCPFN_CLIENT_PROFILES_CHANGED",
+          "Client profiles changed after the server was created; create a new server to apply them",
+        );
+      }
+    },
+  };
+}
+
+function assertUnmatchedServerOwnedArguments(mode: unknown): void {
   if (
-    options.unmatchedServerOwnedArguments !== undefined &&
-    !["reject", "allow"].includes(options.unmatchedServerOwnedArguments)
+    mode !== undefined && mode !== "reject" && mode !== "allow"
   ) {
     throw new McpFnClientProfileError(
       "MCPFN_INVALID_CLIENT_PROFILE",
       'unmatchedServerOwnedArguments must be "reject" or "allow"',
     );
   }
-  assertClientProfileDefinitions(options.profiles);
 }
 
 function isValidOwnershipMapping(ownership: unknown): boolean {
@@ -255,6 +323,53 @@ function assertServerOwnedArgumentBindings<TContext>(
   }
 }
 
+function collectServerOwnedArguments<TContext>(
+  profiles: readonly McpFnClientProfile<TContext>[],
+  knownTools?: ReadonlyMap<string, McpFnListedTool>,
+): Map<string, Set<string>> {
+  assertClientProfileDefinitions(profiles);
+  const owners = new Map<string, Set<string>>();
+  for (const profile of profiles) {
+    for (const name of Object.keys(profile.serverOwnedArguments ?? {})) {
+      if (knownTools && !knownTools.has(name)) throw unknownOwnershipTool(profile.id, name);
+      const declared = ownedArguments(profile, name);
+      if (!declared.length) continue;
+      const owned = owners.get(name) ?? new Set<string>();
+      for (const property of declared) owned.add(property);
+      owners.set(name, owned);
+    }
+  }
+  return owners;
+}
+
+function assertToolOwnership<TContext>(
+  name: string,
+  owned: Set<string>,
+  profiles: ReadonlySet<McpFnClientProfile<TContext>>,
+  resources: readonly object[],
+  tool: McpFnListedTool | undefined,
+): void {
+  let shape: ReturnType<typeof rootShape> | undefined;
+  if (tool) {
+    const { inputSchema } = tool;
+    shape = rootShape(inputSchema, owned, resources, anonymousBefore(resources, inputSchema));
+    for (const property of owned) assertCanonicalOwnedProperty(name, property, shape);
+    assertOwnershipCompatibleConstraints(shape, { tool: name });
+  }
+  for (const profile of profiles) {
+    assertServerOwnedArgumentBindings(profile, name, owned);
+    if (!shape || typeof profile.projectCatalog === "function") continue;
+    for (const property of owned) assertOwnedPropertyHidden(name, property, shape, profile.id);
+  }
+}
+
+interface OwnershipPolicyInput<TContext> {
+  canonicalTools: readonly McpFnListedTool[];
+  profiles: readonly McpFnClientProfile<TContext>[];
+  exposures: readonly McpFnClientProfileExposure<TContext>[];
+  schemaResources: readonly object[];
+}
+
 /**
  * Require every eligible profile to bind the union of server-owned arguments
  * for each canonical tool, including profiles with no supplied exposure.
@@ -265,38 +380,23 @@ function assertServerOwnedArgumentBindings<TContext>(
  * A request-dependent projection must still be validated when its schema
  * becomes available. Registration runs none of the profile's request hooks.
  */
-export function compileMcpFnServerOwnedArgumentPolicy<TContext>(input: {
-  canonicalTools: readonly McpFnListedTool[];
-  profiles: readonly McpFnClientProfile<TContext>[];
-  exposures: readonly McpFnClientProfileExposure<TContext>[];
-  schemaResources: readonly object[];
-}): ReadonlyMap<string, readonly string[]> {
-  assertClientProfileDefinitions(input.profiles);
+export function compileMcpFnServerOwnedArgumentPolicy<TContext>(
+  input: OwnershipPolicyInput<TContext>,
+): ReadonlyMap<string, readonly string[]> {
+  return compileOwnershipPolicy(input, "complete");
+}
+
+function compileOwnershipPolicy<TContext>(
+  input: OwnershipPolicyInput<TContext>,
+  inventory: "complete" | "partial",
+): ReadonlyMap<string, readonly string[]> {
   const profiles = new Set(input.profiles);
   const canonical = new Map(input.canonicalTools.map(tool => [tool.name, tool]));
-  const owners = new Map<string, Set<string>>();
-  for (const profile of profiles) {
-    for (const name of Object.keys(profile.serverOwnedArguments ?? {})) {
-      if (!canonical.has(name)) throw unknownOwnershipTool(profile.id, name);
-      const declared = ownedArguments(profile, name);
-      if (!declared.length) continue;
-      const owned = owners.get(name) ?? new Set<string>();
-      for (const property of declared) owned.add(property);
-      owners.set(name, owned);
-    }
-  }
+  const owners = collectServerOwnedArguments(input.profiles, inventory === "complete" ? canonical : undefined);
 
   const resources = input.schemaResources;
   for (const [name, owned] of owners) {
-    const { inputSchema } = canonical.get(name)!;
-    const shape = rootShape(inputSchema, owned, resources, anonymousBefore(resources, inputSchema));
-    for (const property of owned) assertCanonicalOwnedProperty(name, property, shape);
-    assertOwnershipCompatibleConstraints(shape, { tool: name });
-    for (const profile of profiles) {
-      assertServerOwnedArgumentBindings(profile, name, owned);
-      if (typeof profile.projectCatalog === "function") continue;
-      for (const property of owned) assertOwnedPropertyHidden(name, property, shape, profile.id);
-    }
+    assertToolOwnership(name, owned, profiles, resources, canonical.get(name));
   }
 
   for (const { canonicalName, profile, projectedTool } of input.exposures) {
@@ -452,13 +552,12 @@ function projectedRootShape(
 
 function assertProjectedCatalog(
   canonicalTools: McpFnListedTool[],
-  knownTools: McpFnListedTool[],
   projectedTools: McpFnListedTool[],
   profile: McpFnClientProfile<unknown>,
   schemaResources: readonly object[],
+  policy: ReadonlyMap<string, readonly string[]> | undefined,
 ): void {
   const canonical = new Map(canonicalTools.map((tool) => [tool.name, tool]));
-  const known = new Map(knownTools.map((tool) => [tool.name, tool]));
   const seen = new Set<string>();
   for (const tool of projectedTools) {
     assertProfileTool(tool);
@@ -479,15 +578,11 @@ function assertProjectedCatalog(
     seen.add(tool.name);
   }
 
-  for (const toolName of Object.keys(profile.serverOwnedArguments ?? {})) {
-    const canonicalTool = known.get(toolName);
-    if (!canonicalTool) {
-      throw unknownOwnershipTool(profile.id, toolName);
-    }
-    if (!canonical.has(toolName)) continue;
-    const visibleTool = projectedTools.find((tool) => tool.name === toolName);
-    if (!visibleTool) continue;
-    const ownedFields = new Set(ownedArguments(profile, toolName));
+  for (const visibleTool of projectedTools) {
+    const toolName = visibleTool.name;
+    const ownedFields = new Set(policy?.get(toolName));
+    if (!ownedFields.size) continue;
+    const canonicalTool = canonical.get(toolName)!;
     const previous = anonymousBefore(schemaResources, canonicalTool.inputSchema);
     const canonicalShape = rootShape(canonicalTool.inputSchema, ownedFields, schemaResources, previous);
     // Preserve the ownership checks before general projected schema validation.
@@ -500,7 +595,7 @@ function assertProjectedCatalog(
 
   for (const visibleTool of projectedTools) {
     const canonicalTool = canonical.get(visibleTool.name)!;
-    const owned = new Set(ownedArguments(profile, visibleTool.name));
+    const owned = new Set(policy?.get(visibleTool.name));
     const visibleShape = projectedRootShape(canonicalTool, visibleTool, owned, schemaResources);
     const previous = anonymousBefore(schemaResources, canonicalTool.inputSchema);
     const canonicalShape = rootShape(canonicalTool.inputSchema, owned, schemaResources, previous);
@@ -548,7 +643,7 @@ function assertProjectedCatalog(
   }
 }
 
-export async function buildMcpFnEffectiveCatalog<TContext>(input: {
+interface EffectiveCatalogInput<TContext> {
   canonicalTools: McpFnListedTool[];
   /** Complete registry inventory when canonicalTools has already been visibility-filtered. */
   knownTools?: McpFnListedTool[];
@@ -556,8 +651,9 @@ export async function buildMcpFnEffectiveCatalog<TContext>(input: {
   schemaResources?: readonly object[];
   resolved: McpFnResolvedClientProfile<TContext>;
   /**
-   * The server's profile options; they take precedence over
-   * `resolved.clientProfiles`. With either, a client that matches no profile
+   * The server's profile options. They take precedence over
+   * `resolved.clientProfiles`. A resolved profile without either is treated
+   * as the only configured profile. A client that matches no profile
    * does not see tools that a profile gives server-owned arguments unless
    * `unmatchedServerOwnedArguments` is `"allow"`: such a client could never
    * call them.
@@ -566,7 +662,44 @@ export async function buildMcpFnEffectiveCatalog<TContext>(input: {
     McpFnClientProfilesOptions<TContext>,
     "profiles" | "unmatchedServerOwnedArguments"
   >;
-}): Promise<{ tools: McpFnListedTool[]; changes: McpFnCatalogChange[] }> {
+}
+
+function standaloneProfileOptions<TContext>(input: {
+  resolved: McpFnResolvedClientProfile<TContext>;
+  clientProfiles?: McpFnResolvedClientProfile<TContext>["clientProfiles"];
+}): McpFnResolvedClientProfile<TContext>["clientProfiles"] {
+  const options = input.clientProfiles ?? input.resolved.clientProfiles;
+  const profile = input.resolved.profile;
+  if (!options) return profile ? { profiles: [profile] } : undefined;
+  assertUnmatchedServerOwnedArguments(options.unmatchedServerOwnedArguments);
+  if (profile && !options.profiles.includes(profile)) {
+    throw new McpFnClientProfileError(
+      "MCPFN_INVALID_CLIENT_PROFILE",
+      "The resolved client profile must belong to the configured profiles",
+    );
+  }
+  return options;
+}
+
+export async function buildMcpFnEffectiveCatalog<TContext>(
+  input: EffectiveCatalogInput<TContext>,
+): Promise<{ tools: McpFnListedTool[]; changes: McpFnCatalogChange[] }> {
+  const options = standaloneProfileOptions(input);
+  if (!options) return buildMcpFnEffectiveCatalogWithPolicy(input, undefined);
+  const canonicalTools = input.knownTools ?? input.canonicalTools;
+  const policy = compileMcpFnServerOwnedArgumentPolicy({
+    canonicalTools,
+    profiles: options.profiles,
+    exposures: [],
+    schemaResources: input.schemaResources ?? toolSchemaResources(canonicalTools),
+  });
+  return buildMcpFnEffectiveCatalogWithPolicy(input, policy);
+}
+
+export async function buildMcpFnEffectiveCatalogWithPolicy<TContext>(
+  input: EffectiveCatalogInput<TContext>,
+  policy: ReadonlyMap<string, readonly string[]> | undefined,
+): Promise<{ tools: McpFnListedTool[]; changes: McpFnCatalogChange[] }> {
   const canonicalTools = structuredClone(input.canonicalTools);
   const knownTools = structuredClone(input.knownTools ?? input.canonicalTools);
   const profile = input.resolved.profile;
@@ -578,7 +711,8 @@ export async function buildMcpFnEffectiveCatalog<TContext>(input: {
     const tools: McpFnListedTool[] = [];
     const changes: McpFnCatalogChange[] = [];
     for (const tool of canonicalTools) {
-      if (unmatchedServerOwned(options.profiles, tool.name).length === 0) tools.push(tool);
+      const owned = policy?.get(tool.name);
+      if (!owned?.length) tools.push(tool);
       else changes.push({ kind: "removed", path: `tools.${tool.name}`, tool: tool.name, beforeHash: sha256(tool) });
     }
     return { tools, changes };
@@ -601,10 +735,10 @@ export async function buildMcpFnEffectiveCatalog<TContext>(input: {
   }
   assertProjectedCatalog(
     canonicalTools,
-    knownTools,
     projected,
     profile as McpFnClientProfile<unknown>,
     input.schemaResources ?? toolSchemaResources(knownTools),
+    policy,
   );
   const tools = structuredClone(projected).sort((left, right) => compareCodeUnits(left.name, right.name));
   const projectedByName = new Map(tools.map((tool) => [tool.name, tool]));
@@ -629,11 +763,6 @@ export async function buildMcpFnEffectiveCatalog<TContext>(input: {
     }
   }
   return { tools, changes };
-}
-
-/** Every argument any profile declares server-owned for this tool. */
-function unmatchedServerOwned<T>(profiles: readonly McpFnClientProfile<T>[], name: string): string[] {
-  return [...new Set(profiles.flatMap((profile) => ownedArguments(profile, name)))];
 }
 
 function ownedArguments<T>(profile: McpFnClientProfile<T>, name: string): readonly string[] {
@@ -740,25 +869,75 @@ function objectArguments(value: unknown, source: "client" | "enricher" = "client
   return value as Record<string, unknown>;
 }
 
-export async function enrichMcpFnClientProfileCall<TContext>(input: {
+interface ProfileCallInput<TContext> {
   resolved: McpFnResolvedClientProfile<TContext>;
+  /**
+   * The tool as the client sees it, for example a tool returned by
+   * buildMcpFnEffectiveCatalog. It is passed to the profile's enricher.
+   */
   tool: McpFnListedTool;
+  /**
+   * The registered (canonical) tool. Ownership is checked against its schema,
+   * which still lists the server-owned arguments that a projection hides.
+   * Defaults to `tool`, so pass it whenever `tool` comes from a projected
+   * catalog. It must have the same name as `tool`.
+   */
+  canonicalTool?: McpFnListedTool;
   arguments: unknown;
   /**
+   * Registered schemas in original registration order. Defaults to the
+   * canonical tool's input and output schemas.
+   */
+  schemaResources?: readonly object[];
+  /**
    * The server's profile options. They take precedence over
-   * `resolved.clientProfiles` (set by resolveMcpFnClientProfile). For a call
-   * that matched no profile, the `unmatchedServerOwnedArguments` setting of
-   * whichever is present (`"reject"` when unset) rejects only arguments that
-   * some profile declares server-owned for the requested tool. Every other
-   * unmatched call passes through unchanged, as does every call when neither
-   * options object is present or the setting is `"allow"`.
+   * `resolved.clientProfiles`. A resolved profile without either is treated
+   * as the only configured profile. The helper checks the requested tool's
+   * ownership against its canonical schema and checks bindings for all
+   * configured owned tools. An unmatched call rejects supplied server-owned
+   * arguments unless the setting is `"allow"`. Canonical schema validation
+   * remains the caller's responsibility.
    */
   clientProfiles?: Pick<
     McpFnClientProfilesOptions<TContext>,
     "profiles" | "unmatchedServerOwnedArguments"
   >;
-}): Promise<unknown> {
+}
+
+export async function enrichMcpFnClientProfileCall<TContext>(
+  input: ProfileCallInput<TContext>,
+): Promise<unknown> {
+  const canonicalTool = input.canonicalTool ?? input.tool;
+  if (canonicalTool.name !== input.tool.name) {
+    throw new McpFnClientProfileError(
+      "MCPFN_INVALID_CLIENT_PROFILE",
+      "The canonical tool must have the same name as the called tool",
+      { tool: input.tool.name },
+    );
+  }
+  const options = standaloneProfileOptions(input);
+  if (!options) return enrichMcpFnClientProfileCallWithPolicy(input, undefined);
+  const canonicalTools = [canonicalTool];
   const profile = input.resolved.profile;
+  // The caller supplies one tool, so schema checks apply to that tool. A
+  // separate projected tool must hide every server-owned argument.
+  const policy = compileOwnershipPolicy({
+    canonicalTools,
+    profiles: options.profiles,
+    exposures: profile && input.canonicalTool !== undefined
+      ? [{ canonicalName: canonicalTool.name, profile, projectedTool: input.tool }]
+      : [],
+    schemaResources: input.schemaResources ?? toolSchemaResources(canonicalTools),
+  }, "partial");
+  return enrichMcpFnClientProfileCallWithPolicy(input, policy);
+}
+
+export async function enrichMcpFnClientProfileCallWithPolicy<TContext>(
+  input: ProfileCallInput<TContext>,
+  policy: ReadonlyMap<string, readonly string[]> | undefined,
+): Promise<unknown> {
+  const profile = input.resolved.profile;
+  const compiled = policy?.get(input.tool.name) ?? [];
   if (!profile) {
     const value = input.arguments ?? {};
     // Defence in depth: the effective catalog already hides these tools from
@@ -769,7 +948,7 @@ export async function enrichMcpFnClientProfileCall<TContext>(input: {
       options.unmatchedServerOwnedArguments !== "allow" &&
       value && typeof value === "object" && !Array.isArray(value)
     ) {
-      for (const name of unmatchedServerOwned(options.profiles, input.tool.name)) {
+      for (const name of compiled) {
         if (Object.hasOwn(value, name)) {
           throw new McpFnClientProfileError(
             "MCPFN_FORGED_SERVER_ARGUMENT",
@@ -784,7 +963,7 @@ export async function enrichMcpFnClientProfileCall<TContext>(input: {
   }
   const original = objectArguments(input.arguments ?? {});
   assertTrustedProfileIdentity(input.resolved);
-  const owned = new Set(ownedArguments(profile, input.tool.name));
+  const owned = new Set(compiled);
   for (const name of owned) {
     if (Object.hasOwn(original, name)) {
       throw new McpFnClientProfileError(
@@ -794,8 +973,8 @@ export async function enrichMcpFnClientProfileCall<TContext>(input: {
       );
     }
   }
-  if (!profile.enrichArguments) return original;
-  const enriched = objectArguments(
+  if (!profile.enrichArguments && !owned.size) return original;
+  const enriched = profile.enrichArguments ? objectArguments(
     await profile.enrichArguments({
       context: input.resolved.context,
       extra: input.resolved.extra,
@@ -805,7 +984,7 @@ export async function enrichMcpFnClientProfileCall<TContext>(input: {
       arguments: structuredClone(original),
     }),
     "enricher",
-  );
+  ) : original;
   for (const [name, value] of Object.entries(original)) {
     if (owned.has(name)) continue;
     if (
