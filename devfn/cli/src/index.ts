@@ -507,7 +507,7 @@ async function executeCommand(args: ParsedArgs, cwd: string, stateDir: string, l
     restart: async () => { const receipt = await start(true); return { ok: receipt.state === "ready", ...receipt }; },
     status: async () => await orchestrator.status(lifecycle),
     doctor: async () => await orchestrator.doctor({ ...lifecycle, profile: args.profile }),
-    logs: async () => ({ ok: true, runtime: args.runtime ?? null, logs: await orchestrator.logs({ config: loaded.config, root: loaded.root, name: args.positionals[0], tail: args.tail, ...(args.runtime ? { runtime: args.runtime } : {}) }) }),
+    logs: async () => ({ ok: true, runtime: args.runtime && args.runtime !== "default" ? args.runtime : null, logs: await orchestrator.logs({ config: loaded.config, root: loaded.root, name: args.positionals[0], tail: args.tail, ...(args.runtime ? { runtime: args.runtime } : {}) }) }),
     runtimes: async () => {
       if (args.positionals.length) throw new DevFnError("DEVFN_RUNTIME_INVALID", "runtimes takes no arguments.");
       return { ok: true, runtimes: await listRuntimeReceipts(loaded.config, loaded.root) };
@@ -574,13 +574,16 @@ function statusLines(result: Record<string, unknown>): string[] {
   const named = (items: unknown, label: string, field: string) => (Array.isArray(items) ? items as Array<Record<string, unknown>> : []).map((item) => `${label} ${String(item.name)}: ${String(item[field])}`);
   const routes = (Array.isArray(result.routes) ? result.routes : []) as Array<{ name: string; hostname: string; health: string; message: string }>;
   const urls = Object.entries((result.urls ?? {}) as Record<string, string>);
+  const publicUrls = Object.entries((result.publicUrls ?? {}) as Record<string, string>);
+  const oneLine = (value: string) => value.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
   return [
-    `runtime ${typeof result.runtime === "string" ? result.runtime : "default"}: ${String(result.state)}${typeof result.profile === "string" ? ` (profile ${result.profile})` : ""}`,
+    `runtime ${typeof result.runtime === "string" ? result.runtime : "default"}: ${String(result.state)}${typeof result.profile === "string" ? ` (profile ${oneLine(result.profile)})` : ""}`,
     ...named(result.processes, "process", "state"),
     ...named(result.services, "service", "state"),
     ...named(result.tasks, "task", "status"),
     ...routes.map((route) => `route ${route.name} (${route.hostname}): ${route.health === "not-configured" ? route.message : `${route.health}, ${route.message}`}`),
     ...urls.map(([name, url]) => `url ${name}: ${url}`),
+    ...publicUrls.map(([name, url]) => `public url ${name}: ${url}${result.publicUrlsChanged === true ? " (changed since start)" : ""}`),
   ];
 }
 

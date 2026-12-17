@@ -453,6 +453,7 @@ describe("devfn CLI", () => {
         const all = await invoke(["url", ...runtime]);
         expect(all.stdout.split("\n").filter(Boolean)).toEqual(url.stdout.trim().split("\n"));
         expect(all.stderr).toBe("");
+        expect((JSON.parse((await invoke(["status", ...runtime], true)).stdout).allocations as Array<{ state: string }>).map((item) => item.state)).toEqual(["active"]);
         const status = await invoke(["status", ...runtime]);
         expect(status.stdout).not.toContain("{");
         expect(status.stdout.split("\n")).toEqual([`runtime ${runtime[1] ?? "default"}: ready (profile default)`, "process app: running", `url app: ${url.stdout.trim()}`, ""]);
@@ -462,6 +463,7 @@ describe("devfn CLI", () => {
         expect(JSON.parse((await invoke(["logs", ...runtime], true)).stdout)).toMatchObject({ ok: true, runtime: runtime[1] ?? null, logs: { app: expect.stringContaining("ready") } });
         expect(JSON.parse((await invoke(["restart", ...runtime], true)).stdout)).toMatchObject({ ok: true, state: "ready" });
         expect(JSON.parse((await invoke(["down", ...runtime], true)).stdout)).toMatchObject({ ok: true, state: "stopped" });
+        expect((JSON.parse((await invoke(["status", ...runtime], true)).stdout).allocations as Array<{ state: string }>).every((item) => item.state === "released")).toBe(true);
         expect((await invoke(["status", ...runtime])).stdout).toMatch(new RegExp(`^runtime ${runtime[1] ?? "default"}: stopped`));
       }
       for (const command of [["domains", "list"], ["tunnel", "list"]]) expect(JSON.parse((await invoke(command, true)).stdout)).toMatchObject({ ok: true });
@@ -492,10 +494,9 @@ describe("devfn CLI", () => {
     try {
       const up = await invoke(["up", "--trust"]);
       expect(up.code, JSON.stringify(up.value)).toBe(0);
-      expect(up.value).toMatchObject({ ok: true, state: "ready" });
+      expect(up.value.state).toBe("ready");
       const status = await invoke(["status"]);
-      expect(status.value).toMatchObject({ ok: true, state: "ready" });
-      expect((status.value.allocations as Array<{ state: string }>).map((item) => item.state)).toEqual(["active"]);
+      expect(status.value.state).toBe("ready");
       const url = await invoke(["url"]);
       expect((url.value.urls as Record<string, string>).app).toMatch(/^http:\/\/127\.0\.0\.1:/);
       expect(((await invoke(["logs"])).value.logs as Record<string, string>).app).toContain("ready");

@@ -1242,7 +1242,7 @@ export class DevFnOrchestrator {
       try { await proxy.removeInstance(receipt.instanceId); result.removedProxy = true; } catch (error) { result.errors.push(error instanceof Error ? error.message : String(error)); }
     }
     if (result.errors.length === 0 && !preserveLeases) {
-      try { await registry.release({ invocationId: receipt.invocationId, ...(failed ? { errorCode: receipt.error?.code ?? "DEVFN_START_FAILED" } : {}) }); result.releasedPorts = true; } catch (error) { result.errors.push(error instanceof Error ? error.message : String(error)); }
+      try { await registry.release({ invocationId: receipt.invocationId, ...(failed ? { errorCode: receipt.error?.code ?? "DEVFN_START_FAILED" } : {}) }); result.releasedPorts = true; receipt.allocations = receipt.allocations.map((item) => ({ ...item, state: "released" })); } catch (error) { result.errors.push(error instanceof Error ? error.message : String(error)); }
     }
     return result;
   }
