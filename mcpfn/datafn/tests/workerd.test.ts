@@ -176,8 +176,7 @@ describe("a DataFn McpFn server on Cloudflare Workers (workerd)", () => {
       version: string;
     };
     expect(packageJson.peerDependencies["@datafn/server"]).toBe(">=0.7.0 <0.8.0");
-    const [major, minor, patch] = version.split(".").map(Number);
-    expect(major === 0 && minor === 7 && patch! >= 0, version).toBe(true);
+    expect(/^0\.7\.\d+(?:[-+].*)?$/.test(version), version).toBe(true);
   });
 
   it("lists only the tools a session's scopes allow", async () => {
