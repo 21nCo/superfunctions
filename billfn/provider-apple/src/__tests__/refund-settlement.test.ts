@@ -690,6 +690,33 @@ describe('Apple refund settlement', () => {
       expect(await env.billfn.getEntitlements(env.subject)).toMatchObject({ ok: true, data: { entitlements: { status: 'inactive' } } });
     });
 
+    it('retries a confirmed refund of an unlinked renewal when an earlier renewal binds during the read, then applies it', async () => {
+      const clock = { current: Date.parse('2026-11-10T00:00:00.000Z') };
+      const env = await subscribed({ clock, purchasedAt: PERIOD_A });
+      const where = [{ field: 'id', operator: 'eq' as const, value: env.verified.subscription.id }];
+      const row = () => env.db.findOne<Record<string, unknown>>({ model: 'subscriptions', namespace: 'billfn', where });
+      const signedDate = clock.current + 1000;
+      clock.current += 3000;
+      Object.assign(env.live, { transactionId: 'txn_d', status: 5, ...period(PERIOD_C) });
+      env.live.beforeAnswer = async () => {
+        env.live.beforeAnswer = undefined;
+        // The earlier renewal txn_c binds while StoreKit is read, signed before the refund of txn_d.
+        const current = await row();
+        await env.db.updateMany({ model: 'subscriptions', namespace: 'billfn', where, data: {
+          providerChargeId: 'txn_c', status: 'active', currentPeriodStart: new Date(PERIOD_B).toISOString(),
+          updatedAt: new Date(clock.current + 1).toISOString(),
+          metadata: { ...(current?.metadata as Record<string, unknown>), billfnProviderEventOccurredAt: new Date(signedDate - 500).toISOString() }
+        } });
+      };
+      const deliver = () => env.deliver('notif_refund_d', 'REFUND', 'txn_d', undefined, { status: 5, signedDate, fields: period(PERIOD_C) });
+
+      // A window-read failure, which a queued delivery retries instead of dead-lettering.
+      await expect(deliver()).rejects.toMatchObject({ message: expect.stringContaining('committed mutation window failed: Another charge was bound') });
+      expect(await row()).toMatchObject({ status: 'active', providerChargeId: 'txn_c' });
+      expect((await deliver()).ok).toBe(true);
+      expect(await row()).toMatchObject({ status: 'canceled', providerChargeId: 'txn_d' });
+    });
+
     it('never restores access a concurrent write removed while StoreKit was read for a refund notice', async () => {
       const clock = { current: Date.parse('2026-11-10T00:00:00.000Z') };
       const env = await subscribed({ clock, purchasedAt: PERIOD_A });
@@ -733,7 +760,8 @@ describe('Apple refund settlement', () => {
         } });
       };
 
-      await env.deliver('notif_refund_b', 'REFUND', 'txn_b', undefined, { status: 5, signedDate, fields: period(PERIOD_B) }).catch(() => null);
+      await expect(env.deliver('notif_refund_b', 'REFUND', 'txn_b', undefined, { status: 5, signedDate, fields: period(PERIOD_B) }))
+        .rejects.toMatchObject({ message: expect.stringContaining('committed mutation window failed: Another charge was bound') });
       expect(env.live.beforeAnswer).toBeUndefined();
       expect(await row()).toMatchObject({ status: 'active', providerChargeId: 'txn_c' });
       expect(await env.billfn.getEntitlements(env.subject)).toMatchObject({ ok: true, data: { entitlements: { status: 'active' } } });

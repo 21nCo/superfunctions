@@ -4309,11 +4309,8 @@ async function applyVerificationState(
       baseSubscription.providerChargeId !== input.state.providerChargeId
     ) {
       // Another charge bound since the notice was classified: retry, so the notice is classified against it again.
-      throw createBillFnError({
-        code: 'BILLFN_PROVIDER_ERROR',
-        message: 'Another charge was bound while the provider was read; the notice is retried against it',
-        retryable: true
-      });
+      // A window-read failure, so a queued delivery is retried like any unread window event rather than dead-lettered.
+      throw windowReadFailed('Another charge was bound while the provider was read; the notice is retried against it');
     }
     if (input.revocationRead && baseSubscription && input.subscription && lostAccessSinceRead(input.subscription, baseSubscription, input.state)) {
       // A concurrent write took access away after the read started; the read's older access does not restore it.
