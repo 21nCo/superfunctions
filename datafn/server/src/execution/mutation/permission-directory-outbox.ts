@@ -6,6 +6,7 @@ import type { DatafnMultiRegionRuntimeConfig } from "../../plugins/multi-region.
 import { ensureInternalTable } from "../internal-tables.js";
 import {
   syncDatafnPermissionGrantAfterCommit,
+  type DatafnErasedPermissionGrant,
   type DatafnPermissionGrantSnapshot,
 } from "./share.js";
 
@@ -113,6 +114,7 @@ export interface PermissionDirectorySyncMutation {
   scope?: "record" | "resource";
   shareWith?: { principalId?: string; userId?: string };
   compensationSnapshot?: DatafnPermissionGrantSnapshot;
+  erasedGrants?: readonly DatafnErasedPermissionGrant[];
 }
 
 export async function ensurePermissionDirectoryOutbox(db: Adapter): Promise<void> {
