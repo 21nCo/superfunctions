@@ -21,7 +21,7 @@ import { parseRequestedFileId, SERIALIZED_WAIT_TIMEOUT_MS } from './file-id.js';
 import { assertValidUploadInit, type UploadInitInput } from './input.js';
 import { createFileCommitLock, runFileFnSerialized } from '../files/file-commit-lock.js';
 import { isAnonymousContext } from '../authz/ownership.js';
-import { findReferencedStorageRefs, storageRef } from '../storage-references.js';
+import { findReferencedStorageRefs, isObjectAbsent, isUploadAbsent, storageRef } from '../storage-references.js';
 import {
   createUploadStartedEvent,
   createPartRecordedEvent,
@@ -914,7 +914,9 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     throw errors.uploadCompletionInProgress();
   }
 
-  async function endSessionAborted(uploadSessionId: string): Promise<void> {
+  // `uploadReleased`: its multipart upload was aborted, so the row stops
+  // recording it and the expiry sweep does not abort it again.
+  async function endSessionAborted(uploadSessionId: string, uploadReleased = false): Promise<void> {
     await db.deleteMany({
       model: 'uploadParts',
       where: [{ field: 'uploadSessionId', operator: 'eq', value: uploadSessionId }],
@@ -929,7 +931,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         { field: 'uploadSessionId', operator: 'eq', value: uploadSessionId },
         { field: 'status', operator: 'ne', value: 'refused' },
       ],
-      data: { status: 'aborted' },
+      data: { status: 'aborted', ...(uploadReleased ? { storageUploadId: null } : {}) },
       namespace,
     });
   }
@@ -945,10 +947,11 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
   // any file version or artifact referencing the same storage target and key
   // keeps it (the session's own published version, or another file's version
   // that dedup pointed at it), and sessions from before per-session keys (no
-  // pre-allocated versionId) may share a key. Callers only pass refused
-  // sessions, which no completion can publish any more, so nothing can newly
-  // reference the object while this runs.
-  // Returns false when the delete failed. `referenced` is a reference lookup the
+  // pre-allocated versionId) may share a key. Callers only pass refused or
+  // aborted sessions, which no completion can publish any more, so nothing can
+  // newly reference the object while this runs.
+  // Returns false when the delete failed, unless storage answered that this
+  // object is gone (an ambiguous 404 keeps the record for a retry). `referenced` is a reference lookup the
   // caller already ran over this session's own ref (the expiry sweep runs one
   // for all its sessions); without it, this runs its own.
   async function deleteOwnUnpublishedObject(
@@ -959,8 +962,11 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     if (!storage.deleteObject || ownRef === undefined) {
       return true;
     }
+    // Without its policy the target the object was stored on is unknown: a
+    // delete elsewhere would prove nothing, so the record stays.
     const policy = policies.get(session.policy);
-    const storageTarget = policy ? resolveStorageTarget(policy) : undefined;
+    if (!policy) return false;
+    const storageTarget = resolveStorageTarget(policy);
     const references =
       referenced ?? (await findReferencedStorageRefs({ db, namespace, policies }, new Set([ownRef])));
     if (references.has(ownRef)) {
@@ -969,8 +975,8 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     try {
       await storage.deleteObject({ key: session.storageKey, target: storageTarget });
       return true;
-    } catch {
-      return false;
+    } catch (error) {
+      return isObjectAbsent(error, session.storageKey);
     }
   }
 
@@ -1030,7 +1036,8 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     }
   }
 
-  async function abortStorageUpload(session: UploadSession): Promise<void> {
+  // Returns whether the session's multipart upload was aborted.
+  async function abortStorageUpload(session: UploadSession): Promise<boolean> {
     const policy = policies.get(session.policy);
     const storageTarget = policy ? resolveStorageTarget(policy) : undefined;
     if (
@@ -1040,20 +1047,22 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     ) {
       try {
         await storage.abortMultipartUpload({ key: session.storageKey, target: storageTarget, uploadId: session.storageUploadId });
+        return true;
       } catch {
-        // Ignore abort errors (may already be aborted)
+        // Left to the expiry sweep, which keeps the row until storage confirms.
       }
     }
+    return false;
   }
 
   // Aborts the session's storage upload, deletes its proxy part objects and the
   // object its last claim stitched (released unpublished, see releaseClaim), and
   // ends it as aborted; a refused session is ended by fenceRefusedSession instead.
   async function discardSessionUpload(session: UploadSession): Promise<void> {
-    await abortStorageUpload(session);
+    const uploadReleased = await abortStorageUpload(session);
     await deleteProxyTempPartObjects(session);
     await deleteClaimStitch(session);
-    await endSessionAborted(session.uploadSessionId);
+    await endSessionAborted(session.uploadSessionId, uploadReleased);
   }
 
   // Deletes the objects the session's claims stitched, for a session no
@@ -2902,16 +2911,20 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         let deletedSessions = 0;
         let abortedMultipart = 0;
 
-        // The sweep deletes a session's final object only when the session was
-        // refused: no completion can publish that object or let dedup share it.
-        // Any other expired session keeps its final object, as a completion of
-        // it may still be running and publish it.
-        // One reference lookup for the whole sweep keeps any refused session's
+        // The sweep deletes a session's final object only when no completion
+        // can publish that object or let dedup share it any more: the session
+        // was refused, or it is a multipart session (a failed or stalled
+        // completion may have finalized its object in storage), which the sweep
+        // ends as aborted first. A proxy session keeps its final object; the
+        // objects its claims stitched are deleted below.
+        // One reference lookup for the whole sweep keeps any such session's
         // object that a version or artifact references anyway.
+        const mayOwnFinalizedObject = (session: UploadSession) =>
+            session.uploadMode !== 'proxy' && ownObjectRef(session) !== undefined;
         const candidateRefs = new Set<string>();
         for (const session of expiredSessions) {
             const ownRef = ownObjectRef(session);
-            if (ownRef !== undefined && session.status === 'refused') candidateRefs.add(ownRef);
+            if (ownRef !== undefined && (session.status === 'refused' || mayOwnFinalizedObject(session))) candidateRefs.add(ownRef);
         }
         const referencedRefs = await findReferencedStorageRefs({ db, namespace, policies }, candidateRefs);
 
@@ -2919,17 +2932,43 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
             const policy = policies.get(session.policy);
             const storageTarget = policy ? resolveStorageTarget(policy) : undefined;
             // A refused publication's storage was finalized before its move to
-            // 'publishing': no multipart upload is left to abort.
+            // 'publishing': no multipart upload is left to abort. The row is the
+            // only record of the upload, so it stays for the next sweep until
+            // an abort on the policy's target succeeds or that target answers
+            // that this upload is gone (a finalized one is gone too). Without
+            // its policy the target the upload was made on is unknown, so no
+            // answer counts and nothing is aborted. A kept session is still
+            // ended as aborted (while it has the status and claim this sweep
+            // read), so a stale claim no longer holds up deleting its file.
             if (session.storageUploadId && storage.abortMultipartUpload && !(session.status === 'refused' && session.completionPublication)) {
-                try {
-                    await storage.abortMultipartUpload({
-                        key: session.storageKey,
-                        target: storageTarget,
-                        uploadId: session.storageUploadId
+                let released = false;
+                if (policy) {
+                    try {
+                        await storage.abortMultipartUpload({
+                            key: session.storageKey,
+                            target: storageTarget,
+                            uploadId: session.storageUploadId
+                        });
+                        abortedMultipart++;
+                        released = true;
+                    } catch (error) {
+                        released = isUploadAbsent(error, session.storageUploadId);
+                    }
+                }
+                if (!released) {
+                    logger?.warn('Expired upload session kept: storage has not confirmed its multipart upload aborted; the next sweep retries it', {
+                        uploadSessionId: session.uploadSessionId,
+                        policyKnown: !!policy,
                     });
-                    abortedMultipart++;
-                } catch {
-                    // ignore
+                    if (session.status !== 'refused' && session.status !== 'aborted') {
+                        await updateSessionIf(
+                            session.uploadSessionId,
+                            { status: session.status, completionClaim: session.completionClaim ?? null },
+                            { status: 'aborted' },
+                            (row) => row.status === 'aborted',
+                        ).catch(() => undefined);
+                    }
+                    continue;
                 }
             }
 
@@ -2961,24 +3000,33 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
                 continue;
             }
             // A proxy session's claims may have stitched objects, which its
-            // row records. It is first ended as aborted while it still has the
+            // row records, and a multipart session's own object may have been
+            // finalized. It is first ended as aborted while it still has the
             // status and claim this sweep read (a stale holder that moved it on
             // meanwhile keeps it, and one that did not can no longer publish),
             // then those objects are deleted; the row stays for the next sweep
             // while a delete fails.
             let status = session.status;
-            if (status !== 'refused' && session.uploadMode === 'proxy' && session.completionClaim) {
+            if (status !== 'refused' && (session.uploadMode === 'proxy' ? !!session.completionClaim : mayOwnFinalizedObject(session))) {
                 if (status !== 'aborted') {
                     const fenced = await updateSessionIf(
                         session.uploadSessionId,
-                        { status, completionClaim: session.completionClaim },
+                        { status, completionClaim: session.completionClaim ?? null },
                         { status: 'aborted' },
                         (row) => row.status === 'aborted',
                     ).catch(() => ({ applied: false as const }));
                     if (!fenced.applied) continue;
+                    // Read back before deleting: an adapter that reselects
+                    // with the write's condition can report a row a
+                    // completion changed and restored meanwhile as written.
+                    const ended = await readSession(session.uploadSessionId).catch(() => null);
+                    if (ended?.status !== 'aborted' || (ended.completionClaim ?? null) !== (session.completionClaim ?? null)) continue;
                     status = 'aborted';
                 }
-                if (!(await deleteClaimStitch(session))) continue;
+                const deleted = session.uploadMode === 'proxy'
+                    ? await deleteClaimStitch(session)
+                    : await deleteOwnUnpublishedObject(session, referencedRefs);
+                if (!deleted) continue;
             }
             // Only while it still has the status this sweep read (or ended it
             // with): a session refused meanwhile keeps its row, the record of
