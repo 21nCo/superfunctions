@@ -914,7 +914,9 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     throw errors.uploadCompletionInProgress();
   }
 
-  async function endSessionAborted(uploadSessionId: string): Promise<void> {
+  // `uploadReleased`: its multipart upload was aborted, so the row stops
+  // recording it and the expiry sweep does not abort it again.
+  async function endSessionAborted(uploadSessionId: string, uploadReleased = false): Promise<void> {
     await db.deleteMany({
       model: 'uploadParts',
       where: [{ field: 'uploadSessionId', operator: 'eq', value: uploadSessionId }],
@@ -929,7 +931,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         { field: 'uploadSessionId', operator: 'eq', value: uploadSessionId },
         { field: 'status', operator: 'ne', value: 'refused' },
       ],
-      data: { status: 'aborted' },
+      data: { status: 'aborted', ...(uploadReleased ? { storageUploadId: null } : {}) },
       namespace,
     });
   }
@@ -1031,7 +1033,8 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     }
   }
 
-  async function abortStorageUpload(session: UploadSession): Promise<void> {
+  // Returns whether the session's multipart upload was aborted.
+  async function abortStorageUpload(session: UploadSession): Promise<boolean> {
     const policy = policies.get(session.policy);
     const storageTarget = policy ? resolveStorageTarget(policy) : undefined;
     if (
@@ -1041,20 +1044,22 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     ) {
       try {
         await storage.abortMultipartUpload({ key: session.storageKey, target: storageTarget, uploadId: session.storageUploadId });
+        return true;
       } catch {
-        // Ignore abort errors (may already be aborted)
+        // Left to the expiry sweep, which keeps the row until storage confirms.
       }
     }
+    return false;
   }
 
   // Aborts the session's storage upload, deletes its proxy part objects and the
   // object its last claim stitched (released unpublished, see releaseClaim), and
   // ends it as aborted; a refused session is ended by fenceRefusedSession instead.
   async function discardSessionUpload(session: UploadSession): Promise<void> {
-    await abortStorageUpload(session);
+    const uploadReleased = await abortStorageUpload(session);
     await deleteProxyTempPartObjects(session);
     await deleteClaimStitch(session);
-    await endSessionAborted(session.uploadSessionId);
+    await endSessionAborted(session.uploadSessionId, uploadReleased);
   }
 
   // Deletes the objects the session's claims stitched, for a session no
@@ -2937,8 +2942,27 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
                         uploadId: session.storageUploadId
                     });
                     abortedMultipart++;
+                    // Without its policy no later answer could confirm this
+                    // abort again, so the row stops recording the upload.
+                    if (!policy) {
+                        await db.updateMany({
+                            model: 'uploadSessions',
+                            where: [
+                                { field: 'uploadSessionId', operator: 'eq', value: session.uploadSessionId },
+                                { field: 'status', operator: 'eq', value: session.status },
+                            ],
+                            data: { storageUploadId: null },
+                            namespace
+                        });
+                    }
                 } catch (error) {
-                    if (!policy || !isUploadAbsent(error, session.storageUploadId)) continue;
+                    if (!policy || !isUploadAbsent(error, session.storageUploadId)) {
+                        logger?.warn('Expired upload session kept: storage has not confirmed its multipart upload aborted; the next sweep retries it', {
+                            uploadSessionId: session.uploadSessionId,
+                            policyKnown: !!policy,
+                        });
+                        continue;
+                    }
                 }
             }
 
@@ -2986,6 +3010,11 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
                         (row) => row.status === 'aborted',
                     ).catch(() => ({ applied: false as const }));
                     if (!fenced.applied) continue;
+                    // Read back before deleting: an adapter that reselects
+                    // with the write's condition can report a row a
+                    // completion changed and restored meanwhile as written.
+                    const ended = await readSession(session.uploadSessionId).catch(() => null);
+                    if (ended?.status !== 'aborted' || (ended.completionClaim ?? null) !== (session.completionClaim ?? null)) continue;
                     status = 'aborted';
                 }
                 const deleted = session.uploadMode === 'proxy'

@@ -70,6 +70,7 @@ interface UploadSessionRecord {
   uploadMode: string;
   storageKey: string;
   storageUploadId: string | null;
+  completionVersionId?: string | null;
 }
 
 interface UploadPartRecord {
@@ -1505,13 +1506,16 @@ export function createFileService(config: FileServiceConfig) {
         namespace,
       });
 
-      // A session whose multipart upload storage has not confirmed aborted
-      // (see the expiry sweep) keeps its row, ended as aborted, so the sweep
-      // retries the abort.
-      const unreleasedSessionIds: string[] = [];
+      // The expiry sweep finishes the storage cleanup of a session whose
+      // multipart upload storage has not confirmed aborted (see the sweep), or
+      // that has its own key, where a failed completion may have finalized an
+      // object no version names. Such a session keeps its row, ended as aborted
+      // and detached from the file (so the delete below and a retried delete
+      // leave it), as the sweep's record.
       for (const session of pendingSessions) {
         const knownPolicy = policies?.get(session.policy);
         const sessionStorageTarget = resolveStorageTarget(knownPolicy ?? {});
+        let released = true;
         if (session.storageUploadId && storage.abortMultipartUpload) {
           try {
             await storage.abortMultipartUpload({
@@ -1520,10 +1524,19 @@ export function createFileService(config: FileServiceConfig) {
               uploadId: session.storageUploadId,
             });
           } catch (error) {
-            if (!knownPolicy || !isUploadAbsent(error, session.storageUploadId)) {
-              unreleasedSessionIds.push(session.uploadSessionId);
-            }
+            released = !!knownPolicy && isUploadAbsent(error, session.storageUploadId);
           }
+        }
+        if (!released || (session.uploadMode !== 'proxy' && session.completionVersionId)) {
+          await db.updateMany({
+            model: 'uploadSessions',
+            where: [
+              { field: 'uploadSessionId', operator: 'eq', value: session.uploadSessionId },
+              { field: 'status', operator: 'eq', value: 'aborted' },
+            ],
+            data: { fileId: null, ...(released ? { storageUploadId: null } : {}) },
+            namespace,
+          });
         }
 
         const parts = await db.findMany<UploadPartRecord>({
@@ -1696,9 +1709,7 @@ export function createFileService(config: FileServiceConfig) {
       });
       await db.deleteMany({
         model: 'uploadSessions',
-        where: unreleasedSessionIds.length > 0
-          ? [...openSessionsWhere, { field: 'uploadSessionId', operator: 'not_in', value: unreleasedSessionIds }]
-          : openSessionsWhere,
+        where: openSessionsWhere,
         namespace,
       });
 

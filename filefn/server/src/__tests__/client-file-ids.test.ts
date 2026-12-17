@@ -1982,6 +1982,23 @@ describe('expiry cleanup of a session whose object another file shares', () => {
 });
 
 describe('expiry cleanup while a completion of the expired session is running', () => {
+  /** Starts a sweep and holds it at its first storage call, after everything it reads up front. */
+  async function pauseSweepAtAbort(storageFixture: ReturnType<typeof createStorage>, app: ReturnType<typeof createApp>) {
+    let paused!: () => void;
+    const sweepPaused = new Promise<void>((resolve) => { paused = resolve; });
+    let resumeSweep!: () => void;
+    const sweepResumed = new Promise<void>((resolve) => { resumeSweep = resolve; });
+    const abort = storageFixture.storage.abortMultipartUpload!.bind(storageFixture.storage);
+    storageFixture.storage.abortMultipartUpload = async (input) => {
+      paused();
+      await sweepResumed;
+      return abort(input);
+    };
+    const sweep = app.fileFn.services.uploads.cleanupExpiredSessions();
+    await sweepPaused;
+    return { sweep, resumeSweep };
+  }
+
   /** A's completion finalized its object and is held before publishing; then A's session expires. */
   async function startHeldCompletion(completionTimeoutSeconds?: number) {
     const database = memoryAdapter();
@@ -2007,19 +2024,7 @@ describe('expiry cleanup while a completion of the expired session is running', 
     // takes it up; A still holds it and publishes.
     const { storageFixture, app, keyA, resume, completion } = await startHeldCompletion(0.05);
     await new Promise((resolve) => setTimeout(resolve, 60));
-    // Pause the sweep at its first storage call, after everything it reads up front.
-    let paused!: () => void;
-    const sweepPaused = new Promise<void>((resolve) => { paused = resolve; });
-    let resumeSweep!: () => void;
-    const sweepResumed = new Promise<void>((resolve) => { resumeSweep = resolve; });
-    const abort = storageFixture.storage.abortMultipartUpload!.bind(storageFixture.storage);
-    storageFixture.storage.abortMultipartUpload = async (input) => {
-      paused();
-      await sweepResumed;
-      return abort(input);
-    };
-    const sweep = app.fileFn.services.uploads.cleanupExpiredSessions();
-    await sweepPaused;
+    const { sweep, resumeSweep } = await pauseSweepAtAbort(storageFixture, app);
 
     // A publishes, then B's identical bytes dedup onto A's object.
     resume();
@@ -2064,18 +2069,7 @@ describe('expiry cleanup while a completion of the expired session is running', 
   it('leaves a newer claim and its object when the sweep loses its claim comparison', async () => {
     const { database, storageFixture, app, a, keyA, resume, completion } = await startHeldCompletion(0.05);
     await new Promise((resolve) => setTimeout(resolve, 60));
-    let paused!: () => void;
-    const sweepPaused = new Promise<void>((resolve) => { paused = resolve; });
-    let resumeSweep!: () => void;
-    const sweepResumed = new Promise<void>((resolve) => { resumeSweep = resolve; });
-    const abort = storageFixture.storage.abortMultipartUpload!.bind(storageFixture.storage);
-    storageFixture.storage.abortMultipartUpload = async (input) => {
-      paused();
-      await sweepResumed;
-      return abort(input);
-    };
-    const sweep = app.fileFn.services.uploads.cleanupExpiredSessions();
-    await sweepPaused;
+    const { sweep, resumeSweep } = await pauseSweepAtAbort(storageFixture, app);
     // Another process takes the stale claim over after the sweep read it.
     const newerClaim = `${new Date().toISOString()} 000000000001 retake`;
     await database.update({
@@ -4403,6 +4397,37 @@ describe('expiry cleanup keeps its record until storage confirms removal', () =>
     expect(storageFixture.uploads.has(storageUploadId)).toBe(false);
   });
 
+  it('keeps a replacement whose failed completion finalized its object when its file is deleted, for the sweep to delete', async () => {
+    const { database, storageFixture, app, session, key } = await releasedFinalizedSession();
+    await database.update({
+      model: 'uploadSessions',
+      where: [{ field: 'uploadSessionId', operator: 'eq', value: session.uploadSessionId }],
+      data: { expiresAt: new Date(Date.now() + 60_000).toISOString() },
+      namespace: 'filefn',
+    });
+    // The file exists through another, published upload; deleting it ends the replacement.
+    const published = await app.stage('user_a', CLIENT_ID, 'published');
+    expect((await published.complete()).status).toBe(200);
+    await app.fileFn.services.files.deleteFile(CLIENT_ID, { principalId: 'user_a' });
+    expect(await rawSession(database, session.uploadSessionId)).toMatchObject({ status: 'aborted', fileId: null, storageUploadId: null });
+    expect(storageFixture.objects.has(key)).toBe(true);
+
+    await expire(database, session.uploadSessionId);
+    expect(await app.fileFn.services.uploads.cleanupExpiredSessions()).toMatchObject({ deletedSessions: 1 });
+    expect(await rawSession(database, session.uploadSessionId)).toBeNull();
+    expect(storageFixture.objects.has(key)).toBe(false);
+  });
+
+  it('stops recording a multipart upload an owner abort released', async () => {
+    const database = memoryAdapter();
+    const app = createApp({ mode: 'multipart', database });
+    const started = await app.init('alice', CLIENT_ID, Buffer.from('abort me'));
+    const { uploadSessionId, uploadSessionToken } = started.json.data;
+    await app.fileFn.services.uploads.abortSession(uploadSessionId, { principalId: 'alice' }, uploadSessionToken);
+    expect(await rawSession(database, uploadSessionId)).toMatchObject({ status: 'aborted', storageUploadId: null });
+    expect(app.fixture.uploads.size).toBe(0);
+  });
+
   it('keeps a replacement session whose abort failed when its file is deleted, for the sweep to retry', async () => {
     const database = memoryAdapter();
     const storageFixture = createStorage('multipart');
@@ -4417,7 +4442,7 @@ describe('expiry cleanup keeps its record until storage confirms removal', () =>
     storageFixture.storage.abortMultipartUpload = async () => { throw new Error('test-abort-unavailable'); };
     await app.fileFn.services.files.deleteFile(CLIENT_ID, { principalId: 'user_a' });
     expect(await fileRows(database, CLIENT_ID)).toHaveLength(0);
-    expect(await rawSession(database, uploadSessionId)).toMatchObject({ status: 'aborted', storageUploadId });
+    expect(await rawSession(database, uploadSessionId)).toMatchObject({ status: 'aborted', storageUploadId, fileId: null });
     expect(storageFixture.uploads.has(storageUploadId)).toBe(true);
 
     storageFixture.storage.abortMultipartUpload = abort;
