@@ -40,7 +40,6 @@ interface ParsedArgs {
   certificateFile?: string;
   keyFile?: string;
   host?: string;
-  httpsPort?: string;
   checkHost?: string;
   ipv6?: boolean;
   dryRun: boolean;
@@ -97,7 +96,6 @@ Options:
                        Cloudflare binding fields; the token is read from the named variable, never stored
   --authtoken-env, --api-key-env
                        ngrok binding credential variable names; values are never stored
-  --https-port <port>  forward-443: the DevFn HTTPS listener port (default: the running Caddy's, else DEVFN_PROXY_HTTPS_PORT, else 8443)
   --ipv6, --no-ipv6    forward-443: include or omit the ::1 rule (default: when ::1 is available)
   --check-host <name>  forward-443 check: the .localhost name to request (default rhombus.localhost)
   --dry-run            forward-443: print the privileged script instead of running it
@@ -112,7 +110,7 @@ function parse(argv: readonly string[]): ParsedArgs {
   const positionals: string[] = [];
   const values: Record<string, string | boolean> = {};
   const rerunTasks: string[] = [];
-  const takesValue = new Set(["--profile", "--runtime", "--config", "--state-dir", "--output", "--tail", "--tls", "--cert", "--key", "--host", "--https-port", "--check-host", ...Object.keys(TUNNEL_OPTIONS)]);
+  const takesValue = new Set(["--profile", "--runtime", "--config", "--state-dir", "--output", "--tail", "--tls", "--cert", "--key", "--host", "--check-host", ...Object.keys(TUNNEL_OPTIONS)]);
   for (let index = 0; index < argv.length; index += 1) {
     const token = argv[index];
     if (!token.startsWith("--")) { positionals.push(token); continue; }
@@ -150,7 +148,6 @@ function parse(argv: readonly string[]): ParsedArgs {
     ...(typeof values["--cert"] === "string" ? { certificateFile: values["--cert"] } : {}),
     ...(typeof values["--key"] === "string" ? { keyFile: values["--key"] } : {}),
     ...(typeof values["--host"] === "string" ? { host: values["--host"] } : {}),
-    ...(typeof values["--https-port"] === "string" ? { httpsPort: values["--https-port"] } : {}),
     ...(typeof values["--check-host"] === "string" ? { checkHost: values["--check-host"] } : {}),
     ...(values["--ipv6"] === true || values["--no-ipv6"] === true ? { ipv6: values["--ipv6"] === true && values["--no-ipv6"] !== true } : {}),
     dryRun: values["--dry-run"] === true,
@@ -638,7 +635,7 @@ export async function runCli(argv: readonly string[], options: CliOptions = {}):
     }
     if (args.command === "forward-443") {
       if (args.positionals.length > 1) throw new DevFnError("DEVFN_RUNTIME_INVALID", "forward-443 takes one action: install, check, undo or print.");
-      const { result, exitCode } = await forwardCommand({ action: args.positionals[0], httpsPort: args.httpsPort, ipv6: args.ipv6, checkHost: args.checkHost, dryRun: args.dryRun, json: args.json, stateDir, env: options.env ?? process.env });
+      const { result, exitCode } = await forwardCommand({ action: args.positionals[0], ipv6: args.ipv6, checkHost: args.checkHost, dryRun: args.dryRun, json: args.json, stateDir, env: options.env ?? process.env });
       if (args.json) output.json(result);
       else if (typeof result.script === "string" || typeof result.rules === "string") (options.stdout ?? ((text: string) => { process.stdout.write(text); }))(`${String(result.script ?? result.rules).trimEnd()}\n`);
       else if (args.positionals[0] === "check") {

@@ -13,9 +13,12 @@ import {
   McpFnError,
   type McpFnClientProfileEvidence,
   type McpFnTaskRequestExtra,
+  buildMcpFnEffectiveCatalog,
   createMcpFnServer,
+  defineMcpFnServer,
   structuredResult,
   enrichMcpFnClientProfileCall,
+  resolveMcpFnClientProfile,
   type McpFnClientProfile,
   type McpFnListedTool,
   type McpFnObjectSchema,
@@ -23,6 +26,7 @@ import {
 } from "../src/index.js";
 import { createSchemaCompiler } from "../src/validation.js";
 import { compileMcpFnServerOwnedArgumentPolicy, validateMcpFnClientProfiles, type McpFnClientProfileExposure } from "../src/client-profiles.js";
+import { connectWebStandardClient } from "./web-standard-client.js";
 
 interface RequestContext {
   subject?: string;
@@ -231,6 +235,44 @@ describe("McpFn client profiles", () => {
     );
   });
 
+  function profileServerOptions(
+    context: RequestContext,
+    profiles: McpFnClientProfile<RequestContext>[],
+    registry: McpFnRegistry<RequestContext>,
+    evidence?: (event: McpFnClientProfileEvidence) => void,
+    unmatchedServerOwnedArguments?: "reject" | "allow",
+  ): Parameters<typeof createMcpFnServer<RequestContext>>[0] {
+    return {
+      info: { name: "profile-server", version: "1.0.0" },
+      registry,
+      context: () => context,
+      clientProfiles: {
+        profiles,
+        evidence,
+        unmatchedServerOwnedArguments,
+        resolveVerifiedIdentity: ({ context: trusted }) =>
+          trusted.subject ? { subject: trusted.subject } : undefined,
+      },
+    };
+  }
+
+  async function connectInMemory(
+    server: ReturnType<typeof createMcpFnServer<RequestContext>>,
+    client: Client,
+  ) {
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+  }
+
+  async function expectLookupHidden(client: Client, args: Record<string, unknown>) {
+    expect((await client.listTools()).tools).toEqual([]);
+    await expect(client.callTool({ name: "lookup", arguments: args })).rejects.toMatchObject({
+      code: ErrorCode.MethodNotFound,
+      message: expect.stringContaining("Tool lookup not found"),
+    });
+  }
+
   async function connect(
     context: RequestContext,
     profile: McpFnClientProfile<RequestContext>,
@@ -239,27 +281,15 @@ describe("McpFn client profiles", () => {
     evidence?: (event: McpFnClientProfileEvidence) => void,
     unmatchedServerOwnedArguments?: "reject" | "allow",
   ) {
-    const server = createMcpFnServer({
-      info: { name: "profile-server", version: "1.0.0" },
-      registry,
-      context: () => context,
-      clientProfiles: {
-        profiles: [profile],
-        evidence,
-        unmatchedServerOwnedArguments,
-        resolveVerifiedIdentity: ({ context: trusted }) =>
-          trusted.subject ? { subject: trusted.subject } : undefined,
-      },
-    });
+    const server = createMcpFnServer(profileServerOptions(
+      context, [profile], registry, evidence, unmatchedServerOwnedArguments,
+    ));
     const client = new Client(
       { name: clientName, version: "9.9.9" },
       { capabilities: { roots: { listChanged: true } } },
     );
-    const [clientTransport, serverTransport] =
-      InMemoryTransport.createLinkedPair();
-    await server.connect(serverTransport);
-    await client.connect(clientTransport);
     closeables.push(client, server);
+    await connectInMemory(server, client);
     return { client, server };
   }
 
@@ -297,6 +327,7 @@ describe("McpFn client profiles", () => {
     handler = vi.fn(async (args: Record<string, unknown>) =>
       structuredResult(args),
     ),
+    required = ["query", "tenantId"],
   ) {
     return {
       handler,
@@ -309,7 +340,7 @@ describe("McpFn client profiles", () => {
             query: { type: "string" },
             tenantId: { type: "string" },
           },
-          required: ["query", "tenantId"],
+          required,
           additionalProperties: false,
         },
         handler,
@@ -317,8 +348,8 @@ describe("McpFn client profiles", () => {
     };
   }
 
-  function ownershipRegistration() {
-    const { registry } = lookupRegistry();
+  function ownershipRegistration(required?: string[]) {
+    const { registry, handler } = lookupRegistry(undefined, required);
     const canonicalTools = registry.listTools();
     const owner = tenantProfile();
     const matches = vi.fn(({ subject }: { subject: string }) => subject === "other-client");
@@ -333,6 +364,7 @@ describe("McpFn client profiles", () => {
       { canonicalName: "lookup", profile: second, projectedTool: { ...projectedTool, name: "search" } },
     ];
     return {
+      registry, handler,
       canonicalTools, schemaResources: registry.schemaDefinitions(), profiles: [owner, second],
       exposures, second, matches, projectCatalog, enrichArguments,
     };
@@ -346,6 +378,15 @@ describe("McpFn client profiles", () => {
     expect(() => compileMcpFnServerOwnedArgumentPolicy(registration)).toThrow(
       expect.objectContaining({ code, details }),
     );
+  }
+
+  function expectRegistrationHooksNotCalled(
+    { matches, projectCatalog, enrichArguments }: ReturnType<typeof ownershipRegistration>,
+    ...extraHooks: ReturnType<typeof vi.fn>[]
+  ) {
+    for (const hook of [matches, projectCatalog, enrichArguments, ...extraHooks]) {
+      expect(hook).not.toHaveBeenCalled();
+    }
   }
 
   const ownershipNamesCases = [
@@ -381,9 +422,7 @@ describe("McpFn client profiles", () => {
       new Map([["lookup", ["tenantId"]]]),
     );
     expect(readName).not.toHaveBeenCalled();
-    for (const hook of [registration.matches, registration.projectCatalog, registration.enrichArguments]) {
-      expect(hook).not.toHaveBeenCalled();
-    }
+    expectRegistrationHooksNotCalled(registration);
   });
 
   it.each<{ exposure: string; prepare?: (registration: ReturnType<typeof ownershipRegistration>) => void }>([
@@ -424,9 +463,7 @@ describe("McpFn client profiles", () => {
       );
       registration.second.serverOwnedArguments = original;
       expect(compileMcpFnServerOwnedArgumentPolicy(registration).get("lookup")).toEqual(["tenantId"]);
-      for (const hook of [registration.matches, registration.projectCatalog, registration.enrichArguments]) {
-        expect(hook).not.toHaveBeenCalled();
-      }
+      expectRegistrationHooksNotCalled(registration);
     },
   );
 
@@ -436,6 +473,202 @@ describe("McpFn client profiles", () => {
     expectCompileError(registration, "MCPFN_SERVER_ARGUMENT_BINDING_REQUIRED", {
       profile: "consumer/trusted", tool: "lookup", property: "query",
     });
+  });
+
+  function withOptionDefaults<T extends object>(options: T): T {
+    return new Proxy(options, {
+      get(target, key, receiver) {
+        if (typeof key === "symbol" && !Reflect.has(target, key)) return new Map();
+        return Reflect.get(target, key, receiver);
+      },
+    });
+  }
+
+  it.each([
+    {
+      invalid: "a conflicting profile through options with defaults",
+      prepare: (registration: ReturnType<typeof ownershipRegistration>) => {
+        registration.second.serverOwnedArguments = undefined;
+      },
+      wrapOptions: withOptionDefaults,
+      code: "MCPFN_SERVER_ARGUMENT_BINDING_REQUIRED",
+      details: { profile: "consumer/other", tool: "lookup", property: "tenantId" },
+    },
+    {
+      invalid: "an owned tool that has not been registered",
+      prepare: (registration: ReturnType<typeof ownershipRegistration>) => {
+        registration.registry = new McpFnRegistry<RequestContext>();
+      },
+      code: "MCPFN_SERVER_ARGUMENT_TOOL_UNKNOWN",
+      details: { tool: "lookup" },
+    },
+  ])("rejects $invalid at server construction without running profile hooks", ({ prepare, wrapOptions, code, details }) => {
+    const registration = ownershipRegistration();
+    prepare(registration);
+    const { registry, profiles } = registration;
+    const resolveVerifiedIdentity = vi.fn(() => undefined);
+    const options = {
+      info: { name: "ownership-server", version: "1.0.0" },
+      registry,
+      clientProfiles: { profiles, resolveVerifiedIdentity },
+    };
+    expect(() => createMcpFnServer(wrapOptions?.(options) ?? options)).toThrow(expect.objectContaining({ code, details }));
+    expectRegistrationHooksNotCalled(registration, resolveVerifiedIdentity);
+  });
+
+  it.each([
+    { scenario: "a compatible two-profile policy", source: "resolved" },
+    { scenario: "a compatible profile by itself", source: "profile" },
+    {
+      scenario: "an optional owned argument",
+      source: "explicit",
+      required: ["query"],
+      code: "MCPFN_SERVER_ARGUMENT_NOT_REQUIRED",
+      details: { tool: "lookup", property: "tenantId" },
+    },
+    {
+      scenario: "a visible owned argument with no projector",
+      source: "resolved",
+      prepare: ({ second }: ReturnType<typeof ownershipRegistration>) => { second.projectCatalog = undefined; },
+      code: "MCPFN_PROFILE_ASYMMETRIC",
+      details: { profile: "consumer/other", tool: "lookup", property: "tenantId" },
+    },
+    {
+      scenario: "a resolved profile with no enricher",
+      source: "profile",
+      prepare: ({ second }: ReturnType<typeof ownershipRegistration>) => { second.enrichArguments = undefined; },
+      code: "MCPFN_PROFILE_ENRICHER_REQUIRED",
+    },
+    {
+      scenario: "a second profile missing a binding",
+      source: "explicit",
+      prepare: ({ second }: ReturnType<typeof ownershipRegistration>) => { second.serverOwnedArguments = undefined; },
+      code: "MCPFN_SERVER_ARGUMENT_BINDING_REQUIRED",
+      details: { profile: "consumer/other", tool: "lookup", property: "tenantId" },
+    },
+  ])(
+    "agrees across registration and public helpers for $scenario",
+    async ({ source, required, prepare, code, details }) => {
+      const registration = ownershipRegistration(required);
+      prepare?.(registration);
+      const { registry, second, canonicalTools, schemaResources } = registration;
+      const tool = canonicalTools[0]!;
+      const context = { subject: "other-client", tenantId: "trusted-tenant" };
+      const profiles = source === "profile" ? [second] : registration.profiles;
+      const serverOptions = profileServerOptions(context, profiles, registry);
+      const clientProfiles = serverOptions.clientProfiles!;
+      const resolved = {
+        context, extra: {} as McpFnRequestExtra, reportedClient: {},
+        verifiedIdentity: { subject: context.subject }, profile: second,
+        clientProfiles: source === "resolved" ? clientProfiles : undefined,
+      };
+      const options = { resolved, clientProfiles: source === "explicit" ? clientProfiles : undefined };
+      const unmatched = {
+        resolved: { ...resolved, verifiedIdentity: undefined, profile: undefined },
+        clientProfiles,
+      };
+      const list = (selection: typeof options | typeof unmatched = options) =>
+        buildMcpFnEffectiveCatalog({ ...selection, canonicalTools, schemaResources });
+      const call = (args: Record<string, unknown>, selection: typeof options | typeof unmatched = options) =>
+        enrichMcpFnClientProfileCall({ ...selection, tool, arguments: args });
+      const query = { query: "safe" };
+
+      if (code) {
+        const error = details ? { code, details } : { code };
+        expect(() => createMcpFnServer(serverOptions)).toThrow(expect.objectContaining(error));
+        await expect(list()).rejects.toMatchObject(error);
+        await expect(call(query)).rejects.toMatchObject(error);
+        await expect(list(unmatched)).rejects.toMatchObject(error);
+        await expect(call(query, unmatched)).rejects.toMatchObject(error);
+        expectRegistrationHooksNotCalled(registration);
+        return;
+      }
+
+      closeables.push(createMcpFnServer(serverOptions));
+      await expect(list()).resolves.toMatchObject({ tools: [lookupProjection(tool)] });
+      await expect(call({ ...query, tenantId: "caller-value" }))
+        .rejects.toMatchObject({ code: "MCPFN_FORGED_SERVER_ARGUMENT" });
+      await expect(call(query)).resolves.toEqual({ ...query, tenantId: context.tenantId });
+    },
+  );
+
+  it.each([
+    ["inherited constructor options", "direct"],
+    ["inherited constructor options", "stateless HTTP"],
+    ["inherited constructor options", "session HTTP"],
+    ["proxied constructor options", "direct"],
+    ["constructor options with defaults", "direct"],
+    ["constructor options with defaults", "stateless HTTP"],
+    ["inherited declaration runtime options", "direct"],
+    ["inherited declaration runtime options", "stateless HTTP"],
+  ] as const)("enforces ownership and visibility from %s over %s", async (source, mode) => {
+    const { registry, handler, profiles, second, enrichArguments } = ownershipRegistration();
+    for (const profile of profiles) profile.requiresReportedClient = false;
+    const declaration = second.serverOwnedArguments;
+    const readOwnership = vi.fn(() => declaration);
+    Object.defineProperty(second, "serverOwnedArguments", { get: readOwnership });
+    const context = { subject: "authenticated-client", tenantId: "trusted-tenant" };
+    const { clientProfiles, context: contextFactory, ...options } = profileServerOptions(context, profiles, registry);
+    let allowLookup = true;
+    const runtime = new class {
+      get clientProfiles() { return clientProfiles; }
+      get context() { return contextFactory; }
+      get toolVisibility() { return () => allowLookup; }
+    }();
+    const server = (() => {
+      if (source === "inherited declaration runtime options") {
+        return defineMcpFnServer(options).createServer(runtime);
+      }
+      const serverOptions = Object.assign(runtime, options);
+      if (source === "proxied constructor options") {
+        return createMcpFnServer(new Proxy(serverOptions, { has: () => false }));
+      }
+      if (source === "constructor options with defaults") {
+        return createMcpFnServer(withOptionDefaults(serverOptions));
+      }
+      return createMcpFnServer(serverOptions);
+    })();
+    expect(readOwnership).toHaveBeenCalled();
+    readOwnership.mockClear();
+    const client = new Client({ name: "reported-client", version: "1" });
+    closeables.push(client, server);
+    if (mode === "direct") {
+      await connectInMemory(server, client);
+    } else {
+      const request = await server.createWebStandardHandler({
+        enableJsonResponse: true,
+        ...(mode === "session HTTP" ? { sessionIdGenerator: () => "test-session" } : {}),
+      });
+      await connectWebStandardClient(client, request);
+    }
+
+    for (const subject of ["authenticated-client", "other-client"]) {
+      context.subject = subject;
+      expect((await client.listTools()).tools).toEqual(registry.listTools().map(lookupProjection));
+      const argumentsWithoutTenant = { query: "safe" };
+      await expect(client.callTool({ name: "lookup", arguments: {
+        ...argumentsWithoutTenant,
+        tenantId: "model-value",
+      } })).resolves.toMatchObject({
+        isError: true,
+        structuredContent: { error: { code: "MCPFN_FORGED_SERVER_ARGUMENT" } },
+      });
+      await expect(client.callTool({ name: "lookup", arguments: argumentsWithoutTenant })).resolves.toMatchObject({
+        structuredContent: { ...argumentsWithoutTenant, tenantId: "trusted-tenant" },
+      });
+    }
+
+    allowLookup = false;
+    await expectLookupHidden(client, { query: "safe" });
+    allowLookup = true;
+    context.subject = "generic-client";
+    await expectLookupHidden(client, { query: "safe", tenantId: "model-value" });
+    expect(handler.mock.calls.map(([args]) => args)).toEqual(
+      Array(2).fill({ query: "safe", tenantId: "trusted-tenant" }),
+    );
+    expect(enrichArguments).toHaveBeenCalledOnce();
+    // Ownership is compiled at creation; later reads only confirm it is unchanged.
+    expect(readOwnership.mock.results.every(({ value }) => value === declaration)).toBe(true);
   });
 
   it.each(["declared", "allowed as an extra property", "unprojected"] as const)(
@@ -593,7 +826,7 @@ describe("McpFn client profiles", () => {
     },
   );
 
-  it("resolves canonical ownership in registry schema order even when tools sort differently", () => {
+  it("resolves canonical ownership in registry schema order even when tools sort differently", async () => {
     const registration = ownershipRegistration();
     const handler = async () => structuredResult({ ok: true });
     const registry = new McpFnRegistry<RequestContext>()
@@ -605,10 +838,26 @@ describe("McpFn client profiles", () => {
         $id: "lookup", type: "object", allOf: [{ $ref: "lookup-shape" }],
       } });
     const canonicalTools = registry.listTools();
+    const schemaResources = registry.schemaDefinitions();
     expect(canonicalTools.map(({ name }) => name)).toEqual(["lookup", "z_provider"]);
     expect(compileMcpFnServerOwnedArgumentPolicy({
-      ...registration, canonicalTools, schemaResources: registry.schemaDefinitions(),
+      ...registration, canonicalTools, schemaResources,
     }).get("lookup")).toEqual(["tenantId"]);
+
+    const call = {
+      resolved: {
+        context: { tenantId: "trusted-tenant" },
+        extra: {} as McpFnRequestExtra,
+        reportedClient: {},
+        profile: registration.second,
+        verifiedIdentity: { subject: "other-client" },
+      },
+      tool: canonicalTools[0]!,
+      arguments: { query: "safe" },
+    };
+    await expect(enrichMcpFnClientProfileCall(call)).rejects.toThrow();
+    await expect(enrichMcpFnClientProfileCall({ ...call, schemaResources }))
+      .resolves.toEqual({ query: "safe", tenantId: "trusted-tenant" });
   });
 
   it.each(ownershipNamesCases)("projects and enriches an authenticated lifecycle with names from $realm", async ({ names }) => {
@@ -655,20 +904,16 @@ describe("McpFn client profiles", () => {
   ])("hides and refuses tools with server-owned arguments for a client with %s", async (_label, context) => {
     const { registry, handler } = lookupRegistry();
     const { client } = await connect(context, tenantProfile(), registry);
-    expect((await client.listTools()).tools).toEqual([]);
-    await expect(client.callTool({
-      name: "lookup",
-      arguments: { query: "safe", tenantId: "model-value" },
-    })).rejects.toThrow(/Tool lookup not found/);
+    await expectLookupHidden(client, { query: "safe", tenantId: "model-value" });
     expect(handler).not.toHaveBeenCalled();
   });
 
   it.each(ownershipNamesCases)("rejects unmatched calls to enrichment with ownership names from $realm", async ({ names }) => {
-    const profile = tenantProfile() as McpFnClientProfile<undefined>;
+    const profile = tenantProfile();
     const readName = setOwnershipNames(names, profile);
     await expect(enrichMcpFnClientProfileCall({
-      resolved: { context: undefined, extra: {} as McpFnRequestExtra, reportedClient: {} },
-      tool: { name: "lookup", description: "Lookup", inputSchema: { type: "object" } },
+      resolved: { context: {}, extra: {} as McpFnRequestExtra, reportedClient: {} },
+      tool: lookupRegistry().registry.listTools()[0]!,
       arguments: { query: "safe", tenantId: "model-value" },
       clientProfiles: { profiles: [profile] },
     })).rejects.toMatchObject({
@@ -731,6 +976,159 @@ describe("McpFn client profiles", () => {
       tool: { name: "lookup", description: "Lookup", inputSchema: { type: "object" } },
       arguments: { query: "safe" },
     })).rejects.toMatchObject({ code: "MCPFN_PROFILE_ARGUMENT_MUTATION" });
+  });
+
+  it.each([
+    ["a replaced profile list", (options: { profiles: McpFnClientProfile<RequestContext>[] }) => {
+      options.profiles = [{ ...options.profiles[0]!, serverOwnedArguments: { lookup: ["tenantId", "query"] } }];
+    }],
+    ["an added profile", (options: { profiles: McpFnClientProfile<RequestContext>[] }) => {
+      options.profiles.push({ id: "consumer/other", version: "1", matches: () => false });
+    }],
+    ["changed serverOwnedArguments", (options: { profiles: McpFnClientProfile<RequestContext>[] }) => {
+      (options.profiles[0] as { serverOwnedArguments?: Record<string, string[]> }).serverOwnedArguments = {};
+    }],
+    ["a mutated ownership list", (options: { profiles: McpFnClientProfile<RequestContext>[] }) => {
+      (options.profiles[0]!.serverOwnedArguments!.lookup as string[]).push("query");
+    }],
+    ["a changed unmatched-client setting", (options: { unmatchedServerOwnedArguments?: "reject" | "allow" }) => {
+      options.unmatchedServerOwnedArguments = "allow";
+    }],
+  ])("refuses requests after %s once the server exists", async (_label, change) => {
+    const { handler, registry } = lookupRegistry();
+    const context = { subject: "other-client", tenantId: "trusted-tenant" };
+    const options = profileServerOptions(context, [{ ...tenantProfile(), serverOwnedArguments: { lookup: ["tenantId"] } }], registry);
+    const server = createMcpFnServer(options);
+    const client = new Client({ name: "reported-client", version: "1" });
+    closeables.push(client, server);
+    await connectInMemory(server, client);
+    expect((await client.listTools()).tools).toEqual([]);
+
+    change(options.clientProfiles as never);
+    const changed = { data: { code: "MCPFN_CLIENT_PROFILES_CHANGED" } };
+    await expect(client.listTools()).rejects.toMatchObject(changed);
+    await expect(client.callTool({ name: "lookup", arguments: { query: "safe", tenantId: "model-value" } }))
+      .rejects.toMatchObject(changed);
+    context.subject = "authenticated-client";
+    await expect(client.callTool({ name: "lookup", arguments: { query: "safe" } }))
+      .rejects.toMatchObject(changed);
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it("refuses a request whose profiles change while an awaited profile hook runs", async () => {
+    const { handler, registry } = lookupRegistry();
+    const context = { subject: "other-client", tenantId: "trusted-tenant" };
+    const options = profileServerOptions(context, [tenantProfile()], registry, undefined, "allow");
+    let onResolve: (() => void) | undefined;
+    const resolveIdentity = options.clientProfiles!.resolveVerifiedIdentity;
+    options.clientProfiles!.resolveVerifiedIdentity = async (input) => {
+      onResolve?.();
+      return resolveIdentity(input);
+    };
+    const server = createMcpFnServer(options);
+    const client = new Client({ name: "reported-client", version: "1" });
+    closeables.push(client, server);
+    await connectInMemory(server, client);
+    onResolve = () => { options.clientProfiles!.unmatchedServerOwnedArguments = "reject"; };
+    await expect(client.callTool({ name: "lookup", arguments: { query: "safe", tenantId: "model-value" } }))
+      .rejects.toMatchObject({ data: { code: "MCPFN_CLIENT_PROFILES_CHANGED" } });
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it.each(["enrichArguments", "evidence"] as const)("refuses dispatch when profiles change while %s awaits", async (hook) => {
+    const { handler, registry } = lookupRegistry();
+    const context = { subject: "authenticated-client", tenantId: "trusted-tenant" };
+    let options: ReturnType<typeof profileServerOptions>;
+    const flip = () => { options.clientProfiles!.unmatchedServerOwnedArguments = "allow"; };
+    const profile = tenantProfile();
+    const enrich = profile.enrichArguments!;
+    if (hook === "enrichArguments") profile.enrichArguments = async (input) => { flip(); return enrich(input); };
+    options = profileServerOptions(context, [profile], registry, hook === "evidence"
+      ? (event) => { if (event.stage === "argument-enrichment" && event.outcome === "succeeded") flip(); }
+      : undefined);
+    const server = createMcpFnServer(options);
+    const client = new Client({ name: "reported-client", version: "1" });
+    closeables.push(client, server);
+    await connectInMemory(server, client);
+    await expect(client.callTool({ name: "lookup", arguments: { query: "safe" } }))
+      .rejects.toMatchObject({ data: { code: "MCPFN_CLIENT_PROFILES_CHANGED" } });
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it("refuses routing when profiles change while tool visibility awaits", async () => {
+    const createTask = vi.fn();
+    const registry = new McpFnRegistry<RequestContext>().register({
+      name: "lookup",
+      description: "Look up a value in the authenticated tenant.",
+      inputSchema: { type: "object", properties: { query: { type: "string" }, tenantId: { type: "string" } }, required: ["query", "tenantId"], additionalProperties: false },
+      execution: { taskSupport: "required" },
+      handler: async (args) => structuredResult(args),
+      taskHandler: { createTask, getTask: vi.fn(), getTaskResult: vi.fn() } as never,
+    });
+    const options = {
+      ...profileServerOptions({ subject: "other-client" }, [tenantProfile()], registry, undefined, "allow"),
+      taskStore: new InMemoryTaskStore(),
+      toolVisibility: async () => {
+        options.clientProfiles!.unmatchedServerOwnedArguments = "reject";
+        return true;
+      },
+    };
+    const server = createMcpFnServer(options);
+    const client = new Client({ name: "reported-client", version: "1" });
+    closeables.push(client, server);
+    await connectInMemory(server, client);
+    await expect(client.callTool({ name: "lookup", arguments: { query: "safe", tenantId: "model-value" } }))
+      .rejects.toMatchObject({ data: { code: "MCPFN_CLIENT_PROFILES_CHANGED" } });
+    expect(createTask).not.toHaveBeenCalled();
+  });
+
+  it("detects an ownership declaration added for a tool named __proto__", async () => {
+    const handler = vi.fn(async (args: Record<string, unknown>) => structuredResult(args));
+    const registry = new McpFnRegistry<RequestContext>().register({
+      name: "__proto__",
+      description: "Look up a value in the authenticated tenant.",
+      inputSchema: { type: "object", properties: { query: { type: "string" }, tenantId: { type: "string" } }, required: ["query", "tenantId"], additionalProperties: false },
+      handler,
+    });
+    const profile: McpFnClientProfile<RequestContext> = {
+      id: "consumer/trusted", version: "1", matches: () => false,
+      serverOwnedArguments: {}, enrichArguments: ({ arguments: args }) => args,
+    };
+    const options = profileServerOptions({ subject: "other-client" }, [profile], registry);
+    const server = createMcpFnServer(options);
+    const client = new Client({ name: "reported-client", version: "1" });
+    closeables.push(client, server);
+    await connectInMemory(server, client);
+    Object.defineProperty(profile.serverOwnedArguments, "__proto__", { value: ["tenantId"], enumerable: true });
+    await expect(client.callTool({ name: "__proto__", arguments: { query: "safe", tenantId: "model-value" } }))
+      .rejects.toMatchObject({ data: { code: "MCPFN_CLIENT_PROFILES_CHANGED" } });
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it("enriches a projected catalog tool against its canonical tool", async () => {
+    const { buildMcpFnEffectiveCatalog, resolveMcpFnClientProfile } = await import("../src/client-profiles.js");
+    const profile = tenantProfile() as unknown as McpFnClientProfile<undefined>;
+    const clientProfiles = { profiles: [profile], resolveVerifiedIdentity: () => ({ subject: "authenticated-client" }) };
+    const enrich = vi.fn(({ arguments: args }: { arguments: Record<string, unknown> }) => ({ ...args, tenantId: "trusted-tenant" }));
+    profile.enrichArguments = enrich as never;
+    const resolved = await resolveMcpFnClientProfile(clientProfiles, { context: undefined, extra: {} as McpFnRequestExtra, reportedClient: {} });
+    const lookup = lookupRegistry().registry.listTools()[0]!;
+    const [projected] = (await buildMcpFnEffectiveCatalog({ canonicalTools: [lookup], resolved })).tools;
+    expect(projected!.inputSchema.properties).not.toHaveProperty("tenantId");
+
+    await expect(enrichMcpFnClientProfileCall({ resolved, tool: projected!, canonicalTool: lookup, arguments: { query: "safe" } }))
+      .resolves.toEqual({ query: "safe", tenantId: "trusted-tenant" });
+    expect(enrich.mock.calls[0]![0]).toMatchObject({ tool: projected });
+    await expect(enrichMcpFnClientProfileCall({ resolved, tool: projected!, canonicalTool: lookup, arguments: { query: "safe", tenantId: "model-value" } }))
+      .rejects.toMatchObject({ code: "MCPFN_FORGED_SERVER_ARGUMENT" });
+    // Without the canonical tool, the projection cannot prove what the server owns.
+    await expect(enrichMcpFnClientProfileCall({ resolved, tool: projected!, arguments: { query: "safe" } }))
+      .rejects.toMatchObject({ code: "MCPFN_SERVER_ARGUMENT_NOT_REQUIRED" });
+    // A "projection" that still shows the owned argument is refused.
+    await expect(enrichMcpFnClientProfileCall({ resolved, tool: lookup, canonicalTool: lookup, arguments: { query: "safe" } }))
+      .rejects.toBeInstanceOf(McpFnError);
+    await expect(enrichMcpFnClientProfileCall({ resolved, tool: { ...projected!, name: "other" }, canonicalTool: lookup, arguments: { query: "safe" } }))
+      .rejects.toMatchObject({ code: "MCPFN_INVALID_CLIENT_PROFILE" });
   });
 
   it("carries the unmatched-client policy through the public helper pipeline", async () => {
@@ -821,6 +1219,7 @@ describe("McpFn client profiles", () => {
       undefined,
       "allow",
     );
+    expect((await client.listTools()).tools).toEqual(registry.listTools());
     await expect(
       client.callTool({
         name: "lookup",
@@ -833,7 +1232,7 @@ describe("McpFn client profiles", () => {
 
   it("leaves unmatched calls to tools without server-owned arguments unchanged", async () => {
     const handler = vi.fn(async (args: Record<string, unknown>) => structuredResult(args));
-    const registry = new McpFnRegistry<RequestContext>().register({
+    const registry = lookupRegistry().registry.register({
       name: "echo",
       description: "Echo",
       inputSchema: { type: "object", properties: { tenantId: { type: "string" } }, required: ["tenantId"] },
@@ -1073,7 +1472,7 @@ describe("McpFn client profiles", () => {
   });
 
   it("attributes handler failures to the handler lifecycle stage", async () => {
-    const registry = new McpFnRegistry<RequestContext>().register({
+    const registry = lookupRegistry().registry.register({
       name: "fails",
       description: "Fail inside the handler.",
       inputSchema: { type: "object", additionalProperties: false },
@@ -1320,6 +1719,7 @@ it("rejects open ownership projections and malformed unused definitions", async 
     await expect(buildMcpFnEffectiveCatalog({ canonicalTools: [{ name: 'test', inputSchema: { type: 'object', properties: { tenantId: { type: 'string' } }, required: ['tenantId'], ...(patternProperties ? { patternProperties } : {}) } }], resolved: {
       context: undefined, extra: {} as any, reportedClient: {}, verifiedIdentity: { subject: 'trusted' },
       profile: { id: 'test', version: '1', matches: () => true, serverOwnedArguments: { test: ['tenantId'] },
+        enrichArguments: ({ arguments: args }) => ({ ...args, tenantId: 'trusted' }),
         projectCatalog: () => [{ name: 'test', inputSchema: { type: 'object', ...(patternProperties ? { patternProperties } : {}) } }] },
     } })).rejects.toThrow(/model-visible/);
   }
@@ -1376,7 +1776,9 @@ it("normalizes invalid ownership pattern failures", async () => {
   const { buildMcpFnEffectiveCatalog } = await import("../src/client-profiles.js");
   await expect(buildMcpFnEffectiveCatalog({ canonicalTools: [{ name: "test", inputSchema: { type: "object", properties: { tenant: { type: "string" } }, required: ["tenant"] } }], resolved: {
     context: undefined, extra: {} as any, reportedClient: {}, verifiedIdentity: { subject: "trusted" },
-    profile: { id: "test", version: "1", matches: () => true, serverOwnedArguments: { test: ["tenant"] }, projectCatalog: () => [{ name: "test", inputSchema: { type: "object", additionalProperties: false, patternProperties: { "[": {} } } }] },
+    profile: { id: "test", version: "1", matches: () => true, serverOwnedArguments: { test: ["tenant"] },
+      enrichArguments: ({ arguments: args }) => ({ ...args, tenant: "trusted" }),
+      projectCatalog: () => [{ name: "test", inputSchema: { type: "object", additionalProperties: false, patternProperties: { "[": {} } } }] },
   } })).rejects.toMatchObject({ code: "MCPFN_INVALID_PROJECTED_CATALOG" });
 });
 
@@ -1681,7 +2083,12 @@ it("rejects invalid projected MCP metadata and ignores schema object aliasing", 
 
 it("matches Unicode schema patterns with Ajv semantics", async () => {
   const { buildMcpFnEffectiveCatalog } = await import("../src/client-profiles.js");
-  await expect(buildMcpFnEffectiveCatalog({ canonicalTools: [{ name: "test", inputSchema: { type: "object", properties: { tenantId: { type: "string" } }, required: ["tenantId"] } }], resolved: { context: undefined, extra: {} as any, reportedClient: {}, verifiedIdentity: { subject: "trusted" }, profile: { id: "test", version: "1", matches: () => true, serverOwnedArguments: { test: ["tenantId"] }, projectCatalog: () => [{ name: "test", inputSchema: { type: "object", additionalProperties: false, patternProperties: { "\\p{L}": {} } } }] } } })).rejects.toMatchObject({ code: "MCPFN_PROFILE_ASYMMETRIC" });
+  await expect(buildMcpFnEffectiveCatalog({ canonicalTools: [{ name: "test", inputSchema: { type: "object", properties: { tenantId: { type: "string" } }, required: ["tenantId"] } }], resolved: {
+    context: undefined, extra: {} as any, reportedClient: {}, verifiedIdentity: { subject: "trusted" },
+    profile: { id: "test", version: "1", matches: () => true, serverOwnedArguments: { test: ["tenantId"] },
+      enrichArguments: ({ arguments: args }) => ({ ...args, tenantId: "trusted" }),
+      projectCatalog: () => [{ name: "test", inputSchema: { type: "object", additionalProperties: false, patternProperties: { "\\p{L}": {} } } }] },
+  } })).rejects.toMatchObject({ code: "MCPFN_PROFILE_ASYMMETRIC" });
 });
 
 

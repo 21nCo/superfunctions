@@ -84,3 +84,33 @@ environment variable. Add the official conformance command for a protected
 loopback test deployment and retain the bounded JSON/JUnit artifacts. This path
 does not introduce a second server, registry, OAuth state store, or token
 authority.
+
+## Upgrading `@mcpfn/core` from 0.3 to 0.4
+
+0.4.0 enforces server-owned arguments as a property of the canonical tool
+rather than of one client profile. Server creation now throws for some
+profile setups that 0.3.x accepted:
+
+- **Conflicting ownership.** When any profile lists an argument in
+  `serverOwnedArguments` for a tool, every configured profile must list the
+  same argument for that tool and provide `enrichArguments`. Align the
+  declarations, hide each owned field in every projection that returns the
+  tool, and have each enricher supply the fields from trusted context. If
+  profiles really need different ownership for one operation, register
+  separate canonical tools.
+- **Owned tools registered late.** Every tool named in
+  `serverOwnedArguments` must be registered before the server is created;
+  otherwise creation fails with `MCPFN_SERVER_ARGUMENT_TOOL_UNKNOWN`.
+  Register those tools first.
+- **Profiles changed after creation.** The server keeps the profile list and
+  `unmatchedServerOwnedArguments` it was created with. If the host replaces,
+  adds or removes profiles, or changes a profile's `serverOwnedArguments` or
+  `unmatchedServerOwnedArguments`, every later request fails with
+  `MCPFN_CLIENT_PROFILES_CHANGED`. Create a new server instead of changing
+  the options in place.
+
+If you call the profile helpers yourself, pass the registered tool as
+`canonicalTool` to `enrichMcpFnClientProfileCall` when `tool` comes from
+`buildMcpFnEffectiveCatalog`. Without it the helper reads ownership from the
+projected schema, which hides the owned fields, and rejects the call with
+`MCPFN_SERVER_ARGUMENT_NOT_REQUIRED`.
