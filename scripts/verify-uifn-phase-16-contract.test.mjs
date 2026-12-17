@@ -40,6 +40,6 @@ test('PHASE_16 static contract is complete', () => {
   assert.equal(result.status, 'passed', JSON.stringify(result.failures, null, 2));
   assert.deepEqual(result.requirements, { 'GEN-001': 'passed', 'REG-001': 'passed' });
   assert.equal(result.vectors['TV-GEN-001-P/N'].components, 69);
-  assert.equal(result.vectors['TV-GEN-001-P/N'].parts, 465);
-  assert.equal(result.vectors['TV-GEN-001-P/N'].templates, 672);
+  assert.equal(result.vectors['TV-GEN-001-P/N'].parts, 466);
+  assert.equal(result.vectors['TV-GEN-001-P/N'].templates, 673);
 });

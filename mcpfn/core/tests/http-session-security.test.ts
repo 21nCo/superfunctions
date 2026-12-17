@@ -1,4 +1,6 @@
 import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
+import { InMemoryTaskStore } from "@modelcontextprotocol/sdk/experimental/tasks/stores/in-memory.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { InitializeRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -44,7 +46,7 @@ async function setup(options: McpFnWebStandardHandlerOptions<undefined> = {}) {
     sessionIdGenerator: () => `session-${++next}`,
     ...options,
   });
-  const post = (body: unknown, init: { sessionId?: string; auth?: AuthInfo; headers?: Record<string, string> } = {}) =>
+  const post = (body: unknown, init: { sessionId?: string; auth?: AuthInfo; headers?: Record<string, string>; signal?: AbortSignal } = {}) =>
     handler(new Request("http://127.0.0.1:8080/mcp", {
       method: "POST",
       headers: {
@@ -54,6 +56,7 @@ async function setup(options: McpFnWebStandardHandlerOptions<undefined> = {}) {
         ...init.headers,
       },
       body: JSON.stringify(body),
+      signal: init.signal,
     }), init.auth ? { authInfo: init.auth } : undefined);
   const initialize = async (auth?: AuthInfo, headers?: Record<string, string>) => {
     const response = await post({
@@ -72,6 +75,13 @@ async function setup(options: McpFnWebStandardHandlerOptions<undefined> = {}) {
     return { status: response.status, text };
   };
   return { handler, post, initialize, call, closed, server };
+}
+
+function statelessStreamRequest(signal?: AbortSignal): Request {
+  return new Request("http://127.0.0.1:8080/mcp", {
+    headers: { accept: "text/event-stream" },
+    signal,
+  });
 }
 
 describe("createWebStandardHandler session binding (MCP-SEC-03)", () => {
@@ -177,6 +187,185 @@ describe("createWebStandardHandler session binding (MCP-SEC-03)", () => {
     await handler(new Request("http://127.0.0.1:8080/mcp", { method: "DELETE", headers: { "mcp-protocol-version": "2025-11-25" } }));
     expect(closed).toHaveLength(1);
     expect((closed[0] as unknown[])[0]).toBe(options);
+  });
+
+  it("requires a session ID generator for HTTP task storage", async () => {
+    const server = createMcpFnServer({
+      info: { name: "task-storage", version: "1.0.0" },
+      registry: new McpFnRegistry(),
+      taskStore: new InMemoryTaskStore(),
+    });
+    closeables.push(server);
+    await expect(server.createWebStandardHandler()).rejects.toMatchObject({
+      code: "MCPFN_INVALID_OPTIONS",
+      message: expect.stringContaining("requires sessionIdGenerator"),
+    });
+    await expect(server.createWebStandardHandler({ sessionIdGenerator: () => "test-session" }))
+      .resolves.toBeTypeOf("function");
+  });
+
+  it.each([
+    { reason: "server shutdown", status: 503, cleanupFails: false },
+    { reason: "server shutdown", status: 503, cleanupFails: true },
+    { reason: "client abort", status: 499, cleanupFails: true },
+  ])("settles a running stateless JSON request after $reason (cleanup fails: $cleanupFails)", async ({ reason, status, cleanupFails }) => {
+    let enter!: () => void;
+    let release!: () => void;
+    const entered = new Promise<void>((resolve) => { enter = resolve; });
+    const hold = new Promise<void>((resolve) => { release = resolve; });
+    const cleanupError = new Error("test cleanup failure");
+    const onError = vi.fn();
+    const abort = new AbortController();
+    const { post, initialize, server } = await setup({
+      sessionIdGenerator: undefined,
+      configureRequestServer(child) {
+        if (cleanupFails) child.protocol.onclose = () => { throw cleanupError; };
+        child.protocol.onerror = onError;
+      },
+    });
+    gate = async () => { enter(); await hold; };
+    const pending = post({
+      jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "echo", arguments: { value: "hi" } },
+    }, { signal: abort.signal });
+
+    try {
+      await entered;
+      if (reason === "server shutdown") {
+        const shutdown = server.close();
+        if (cleanupFails) await expect(shutdown).rejects.toBe(cleanupError);
+        else await shutdown;
+      } else abort.abort();
+      expect((await pending).status).toBe(status);
+      if (cleanupFails) await vi.waitFor(() => expect(onError).toHaveBeenCalledExactlyOnceWith(cleanupError));
+      else expect((await initialize()).status).toBe(200);
+    } finally {
+      release();
+    }
+  });
+
+  it.each([
+    { stage: "configuration", connectFails: false },
+    { stage: "connection", connectFails: false },
+    { stage: "connection", connectFails: true },
+  ])("cleans up a stateless request after shutdown during $stage (connect fails: $connectFails)", async ({ stage, connectFails }) => {
+    let enter!: () => void;
+    let resume!: () => void;
+    const entered = new Promise<void>((resolve) => { enter = resolve; });
+    const hold = new Promise<void>((resolve) => { resume = resolve; });
+    const connects = vi.fn();
+    const closed = vi.fn();
+    const { initialize, server } = await setup({
+      sessionIdGenerator: undefined,
+      configureRequestServer(child) {
+        if (stage === "configuration") {
+          vi.spyOn(child, "connect").mockImplementation(connects);
+          enter();
+          return hold;
+        }
+        const connect = child.connect.bind(child);
+        child.protocol.onclose = closed;
+        vi.spyOn(child, "connect").mockImplementation(async (transport) => {
+          enter();
+          await hold;
+          await connect(transport);
+          if (connectFails) throw new Error("test connection failure");
+        });
+      },
+    });
+    const pending = initialize();
+
+    try {
+      await entered;
+      await server.close();
+      expect((await pending).status).toBe(503);
+    } finally {
+      resume();
+    }
+    await hold;
+    if (stage === "configuration") expect(connects).not.toHaveBeenCalled();
+    else await vi.waitFor(() => expect(closed).toHaveBeenCalledTimes(1));
+  });
+
+  it.each([
+    ["server shutdown", 503],
+    ["client abort", 499],
+  ])("preserves the cancellation status on %s during stateless SSE handoff", async (reason, status) => {
+    const { handler, server } = await setup({ sessionIdGenerator: undefined });
+    const abort = new AbortController();
+    const request = statelessStreamRequest(abort.signal);
+    const removeListener = request.signal.removeEventListener.bind(request.signal);
+    let shutdown: Promise<void> | undefined;
+    // At this point the SDK response was selected and will return to the handler.
+    vi.spyOn(request.signal, "removeEventListener").mockImplementationOnce((...args) => {
+      removeListener(...args);
+      if (reason === "server shutdown") shutdown = server.close();
+      else abort.abort();
+    });
+    const response = await handler(request);
+    await shutdown;
+    expect(response.status).toBe(status);
+  });
+
+  it.each([
+    { hasReporter: true, parentFails: false },
+    { hasReporter: false, parentFails: false },
+    { hasReporter: false, parentFails: true },
+  ])("reports stateless SSE shutdown failures (reporter: $hasReporter, parent also fails: $parentFails)", async ({ hasReporter, parentFails }) => {
+    const cleanupError = new Error("test stream cleanup failure");
+    const onError = vi.fn();
+    const { handler, server } = await setup({
+      sessionIdGenerator: undefined,
+      configureRequestServer(child) {
+        child.protocol.onclose = () => { throw cleanupError; };
+        if (hasReporter) child.protocol.onerror = onError;
+      },
+    });
+    const parentTransport = new InMemoryTransport();
+    const parentError = new Error("test parent cleanup failure");
+    if (parentFails) {
+      const closeParent = parentTransport.close.bind(parentTransport);
+      vi.spyOn(parentTransport, "close").mockImplementationOnce(async () => {
+        await closeParent();
+        throw parentError;
+      });
+    }
+    const parentClosed = vi.fn();
+    server.protocol.onclose = parentClosed;
+    await server.connect(parentTransport);
+    const stream = await handler(statelessStreamRequest());
+    expect(stream.status).toBe(200);
+    const shutdown = server.close();
+    if (parentFails) {
+      await expect(shutdown).rejects.toMatchObject({ name: "AggregateError", errors: [cleanupError, parentError] });
+    } else {
+      await expect(shutdown).rejects.toBe(cleanupError);
+    }
+    expect(parentClosed).toHaveBeenCalledTimes(1);
+    expect(server.protocol.transport).toBeUndefined();
+    expect(await stream.text()).toBe("");
+    if (hasReporter) await vi.waitFor(() => expect(onError).toHaveBeenCalledExactlyOnceWith(cleanupError));
+  });
+
+  it.each([true, false])("tracks the parent transport after close rejects (detached: %s)", async (detached) => {
+    const { server } = await setup();
+    const failure = new Error("test parent cleanup failure");
+    const transport = new InMemoryTransport();
+    const close = transport.close.bind(transport);
+    vi.spyOn(transport, "close").mockImplementationOnce(async () => {
+      if (detached) await close();
+      throw failure;
+    });
+    await server.connect(transport);
+    await expect(server.close()).rejects.toBe(failure);
+
+    const replacement = new InMemoryTransport();
+    if (detached) {
+      expect(server.protocol.transport).toBeUndefined();
+      await expect(server.connect(replacement)).resolves.toBeUndefined();
+    } else {
+      expect(server.protocol.transport).toBe(transport);
+      await expect(server.connect(replacement)).rejects.toThrow("already connected");
+    }
   });
 
   it("keeps principals from different issuers apart", async () => {
@@ -358,9 +547,19 @@ describe("createWebStandardHandler session binding (MCP-SEC-03)", () => {
     expect((await call(sessionId!, from("https://issuer-one.example"))).status).toBe(200);
   });
 
-  it.each([["server shutdown", 503], ["client abort", 499], ["setup timeout", 408]])("interrupts a pending initialize body on %s", async (reason, status) => {
+  it.each([
+    ["stateful", "server shutdown", 503],
+    ["stateful", "client abort", 499],
+    ["stateful", "setup timeout", 408],
+    ["stateless", "server shutdown", 503],
+    ["stateless", "client abort", 499],
+  ])("interrupts a pending %s initialize body on %s", async (mode, reason, status) => {
     vi.useFakeTimers();
-    const { handler, initialize, server } = await setup({ maxSessions: 1, sessionIdleTimeoutMs: 100 });
+    const { handler, initialize, server } = await setup({
+      ...(mode === "stateless" ? { sessionIdGenerator: undefined } : {}),
+      maxSessions: 1,
+      sessionIdleTimeoutMs: 100,
+    });
     const abort = new AbortController();
     let markRead!: () => void;
     const reading = new Promise<void>((resolve) => { markRead = resolve; });

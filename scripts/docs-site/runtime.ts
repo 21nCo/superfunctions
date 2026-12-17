@@ -40,11 +40,17 @@ export interface DocsSiteCompiledCacheSummary {
   postKeys: string[];
 }
 
+interface LazyCompiledEntry {
+  sourcePath: string;
+  body: string;
+  compiled?: CompiledContentArtifact;
+}
+
 interface DocsSiteCompiledContentCache {
   framework: "svelte";
   compatPreset: DocsCompatPreset;
-  pages: Map<string, CompiledContentArtifact>;
-  posts: Map<string, CompiledContentArtifact>;
+  pages: Map<string, LazyCompiledEntry>;
+  posts: Map<string, LazyCompiledEntry>;
   pageKeysById: Record<string, string>;
   postKeysById: Record<string, string>;
 }
@@ -77,54 +83,28 @@ function createCompiledCache(input: {
   compatPreset: DocsCompatPreset;
 }): DocsSiteCompiledContentCache {
   const framework = "svelte" as const;
-  const pages = new Map<string, CompiledContentArtifact>();
-  const posts = new Map<string, CompiledContentArtifact>();
-  const pageKeysById: Record<string, string> = {};
-  const postKeysById: Record<string, string> = {};
-
-  for (const page of sortById(Object.values(input.manifest.pages))) {
-    const key = createCompiledCacheKey({
-      kind: "page",
-      id: page.id,
-      framework,
-      compatPreset: input.compatPreset,
-    });
-    pageKeysById[page.id] = key;
-    pages.set(
-      key,
-      compileSvelteContent({
-        source: page.body,
-        sourcePath: page.id,
-        compatPreset: input.compatPreset,
-      }),
-    );
-  }
-
-  for (const post of sortById(Object.values(input.manifest.posts))) {
-    const key = createCompiledCacheKey({
-      kind: "post",
-      id: post.id,
-      framework,
-      compatPreset: input.compatPreset,
-    });
-    postKeysById[post.id] = key;
-    posts.set(
-      key,
-      compileSvelteContent({
-        source: post.body,
-        sourcePath: post.id,
-        compatPreset: input.compatPreset,
-      }),
-    );
-  }
+  // Compiling highlights code, so each page or post compiles on its first request rather than
+  // all of them when the Worker starts (search.json and the feed need no compiled body).
+  const index = (kind: "page" | "post", items: Array<{ id: string; body: string }>) => {
+    const entries = new Map<string, LazyCompiledEntry>();
+    const keysById: Record<string, string> = {};
+    for (const item of sortById(items)) {
+      const key = createCompiledCacheKey({ kind, id: item.id, framework, compatPreset: input.compatPreset });
+      keysById[item.id] = key;
+      entries.set(key, { sourcePath: item.id, body: item.body });
+    }
+    return { entries, keysById };
+  };
+  const pages = index("page", Object.values(input.manifest.pages));
+  const posts = index("post", Object.values(input.manifest.posts));
 
   return {
     framework,
     compatPreset: input.compatPreset,
-    pages,
-    posts,
-    pageKeysById,
-    postKeysById,
+    pages: pages.entries,
+    posts: posts.entries,
+    pageKeysById: pages.keysById,
+    postKeysById: posts.keysById,
   };
 }
 
@@ -155,8 +135,8 @@ function getCompiledArtifactOrThrow(input: {
     });
   }
 
-  const compiled = entries.get(key);
-  if (!compiled) {
+  const entry = entries.get(key);
+  if (!entry) {
     throw createDocsError({
       code: "DOCS_ARTIFACT_INVALID",
       message: `compiled ${input.kind} artifact is missing for ${input.id}`,
@@ -174,7 +154,12 @@ function getCompiledArtifactOrThrow(input: {
     });
   }
 
-  return compiled;
+  entry.compiled ??= compileSvelteContent({
+    source: entry.body,
+    sourcePath: entry.sourcePath,
+    compatPreset: input.cache.compatPreset,
+  });
+  return entry.compiled;
 }
 
 /** One independent cache per site; raw modules are supplied by the site's Vite glob. */
@@ -402,7 +387,7 @@ function collectionDirectory(
   collection: DocsCollection,
   config: DocsConfig,
 ): string {
-  const directory = collection === "docs" ? config.content.docsDir ?? "content/docs"
+  const configured = collection === "docs" ? config.content.docsDir ?? "content/docs"
     : collection === "pages" ? config.content.pagesDir ?? "content/pages"
     : collection === "blog" ? config.content.blogDir ?? "content/blog"
     : collection === "api" ? config.content.apiDir ?? "content/api"
@@ -411,7 +396,12 @@ function collectionDirectory(
   const normalizedRoot = normalizeProviderPath(config.content.root ?? ".");
   let root = normalizedRoot === "." ? "" : normalizedRoot.replace(/^\.\//, "");
   while (root.endsWith("/")) root = root.slice(0, -1);
-  return normalizeProviderPath(root ? `${root}/${directory}` : directory);
+  // @docsfn/core also accepts a list of directories per collection. The bundled runtime and the
+  // llms prebuild read one directory each, so refuse a list rather than read only part of it.
+  if (Array.isArray(configured)) {
+    throw new Error(`Docs sites read one ${collection} directory; got a list: ${configured.join(", ")}`);
+  }
+  return normalizeProviderPath(root ? `${root}/${configured}` : configured);
 }
 
 function createMarkdownEntry(

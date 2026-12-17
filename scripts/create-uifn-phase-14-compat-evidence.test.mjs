@@ -38,7 +38,7 @@ function canonicalSha256(value) {
 
 test('creates one-cell clean-source evidence bound to an immutable GitHub run', () => {
   const evidence = createPhase14CompatibilityEvidence({
-    cellId: 'node-22', traceRun, result, repository: '21nCo/super-functions', runId: '123', runAttempt: '2', jobId: 'node-22', generatedAt: '2026-07-18T10:01:00.000Z',
+    cellId: 'node-22', traceRun, result, repository: '21nCo/superfunctions', runId: '123', runAttempt: '2', jobId: 'node-22', generatedAt: '2026-07-18T10:01:00.000Z',
   });
   assert.equal(evidence.schemaVersion, 3);
   assert.equal(evidence.cells.length, 1);
@@ -47,15 +47,15 @@ test('creates one-cell clean-source evidence bound to an immutable GitHub run', 
   assert.equal(evidence.cells[0].rawResultSubject.filename, 'node-22.result.json');
   assert.equal(evidence.cells[0].rawResultSubject.sha256, canonicalSha256(result));
   assert.equal(evidence.signature.scheme, 'github-sigstore-v1');
-  assert.equal(evidence.signature.provenanceUri, 'https://github.com/21nCo/super-functions/actions/runs/123/attempts/2');
+  assert.equal(evidence.signature.provenanceUri, 'https://github.com/21nCo/superfunctions/actions/runs/123/attempts/2');
 });
 
 test('rejects dirty source and mismatched cell payloads', () => {
   assert.throws(() => createPhase14CompatibilityEvidence({
-    cellId: 'node-22', traceRun: { ...traceRun, source: { ...traceRun.source, dirty: true } }, result, repository: '21nCo/super-functions', runId: '123', runAttempt: '1', jobId: 'node', generatedAt: '2026-07-18T10:01:00.000Z',
+    cellId: 'node-22', traceRun: { ...traceRun, source: { ...traceRun.source, dirty: true } }, result, repository: '21nCo/superfunctions', runId: '123', runAttempt: '1', jobId: 'node', generatedAt: '2026-07-18T10:01:00.000Z',
   }), /clean frozen source/);
   assert.throws(() => createPhase14CompatibilityEvidence({
-    cellId: 'node-20', traceRun, result, repository: '21nCo/super-functions', runId: '123', runAttempt: '1', jobId: 'node', generatedAt: '2026-07-18T10:01:00.000Z',
+    cellId: 'node-20', traceRun, result, repository: '21nCo/superfunctions', runId: '123', runAttempt: '1', jobId: 'node', generatedAt: '2026-07-18T10:01:00.000Z',
   }), /does not match/);
 });
 
@@ -71,9 +71,9 @@ test('rejects browser evidence when the embedded raw observation does not match 
     raw,
   };
   assert.doesNotThrow(() => createPhase14CompatibilityEvidence({
-    cellId: 'chrome-latest', traceRun, result: browserResult, repository: '21nCo/super-functions', runId: '123', runAttempt: '1', jobId: 'chrome', generatedAt: '2026-07-18T10:01:00.000Z',
+    cellId: 'chrome-latest', traceRun, result: browserResult, repository: '21nCo/superfunctions', runId: '123', runAttempt: '1', jobId: 'chrome', generatedAt: '2026-07-18T10:01:00.000Z',
   }));
   assert.throws(() => createPhase14CompatibilityEvidence({
-    cellId: 'chrome-latest', traceRun, result: { ...browserResult, raw: { ...raw, tampered: true } }, repository: '21nCo/super-functions', runId: '123', runAttempt: '1', jobId: 'chrome', generatedAt: '2026-07-18T10:01:00.000Z',
+    cellId: 'chrome-latest', traceRun, result: { ...browserResult, raw: { ...raw, tampered: true } }, repository: '21nCo/superfunctions', runId: '123', runAttempt: '1', jobId: 'chrome', generatedAt: '2026-07-18T10:01:00.000Z',
   }), /canonical hash/);
 });

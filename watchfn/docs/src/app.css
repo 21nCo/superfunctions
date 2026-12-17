@@ -1,0 +1,5 @@
+@import "@21n/fonts/styles.css";
+@import "tailwindcss";
+@import "@docsfn/svelte/theme.css";
+/* Rails docs design, shared by the Superfunctions docs sites. */
+@import "../../../scripts/docs-site/rails/rails.css";

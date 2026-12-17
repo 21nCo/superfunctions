@@ -99,6 +99,36 @@ count. PostgreSQL transactions reject unique violations with
 diagnostics, follow the standard `Error.cause` chain to the driver error. The
 chain includes any ORM query wrapper.
 
+Inside a PostgreSQL transaction, Kysely and Drizzle expose the optional
+`trx.deleteManyReturning<T>(params)` operation. Check for the method before
+writing if your application needs the deleted rows. It uses the same predicate
+and namespace rules as `deleteMany`, including an empty `where` to delete all
+rows in scope. It returns the decoded images from one `DELETE … RETURNING`
+statement, in unspecified order, or `[]` when nothing matched. The deletion
+becomes durable only when the transaction commits.
+
+Returning deletes use one plain PostgreSQL table with ordinary identifiers.
+With Kysely, the configured table must be `table` or `schema.table`. Kysely
+verifies the table, predicates and unchanged `RETURNING *` projection before
+running SQL. Stock `CamelCasePlugin` and `WithSchemaPlugin` instances are
+supported, as are result-only plugins whose `transformQuery` is
+`ParseJSONResultsPlugin.prototype.transformQuery`. Other query plugins,
+casts, aliases and extra relations are refused. Both adapters refuse empty or
+sparse `in` and `not_in` lists. A namespace column cannot be a PostgreSQL
+system column such as `ctid` or `xmin`. On a namespace-wrapped delete, the
+returned rows omit namespace fields. Kysely removes these fields before result
+plugins read the rows, and Drizzle does not select them.
+
+```typescript
+const deleted = await adapter.transaction(async (trx) => {
+  if (!trx.deleteManyReturning) throw new Error('Deleted rows are unavailable');
+  return trx.deleteManyReturning<{ id: string }>({
+    model: 'users',
+    where: [{ field: 'id', operator: 'in', value: ['former-user'] }],
+  });
+}, { isolationLevel: 'read_committed' });
+```
+
 Release gates are package-local: `npm run typecheck`, `npm run build`,
 `npm run lint`, and `npm test`. Tests require the declared native SQLite development
 dependency. Consumers of `@superfunctions/db/testing` must also install Vitest.
@@ -120,6 +150,94 @@ if (adapter.capabilities.operations.batch) {
   }
 }
 ```
+
+### Exact text filters
+
+Use `operator: 'eq_exact'` with a well-formed string to compare stored text byte for
+byte, including case, accents, Unicode normalization forms, and trailing spaces.
+Check `adapter.capabilities.operations.exactStringEquality === true` before using
+this operator. It works with `findOne`, `findMany`, `count`, `update`, `updateMany`,
+`delete`, and `deleteMany`, including inside supported transactions.
+
+```typescript
+await adapter.updateMany({
+  model: 'records',
+  where: [{ field: 'id', operator: 'eq_exact', value: 'Café' }],
+  data: { status: 'archived' },
+});
+```
+
+| Adapter | Exact text support |
+| --- | --- |
+| Memory | String fields |
+| Drizzle and Kysely on PostgreSQL | `text` and `varchar` columns |
+| Drizzle and Kysely on SQLite | Values stored with SQLite's TEXT storage class |
+| Drizzle and Kysely on MySQL | Unsupported |
+| Prisma | Unsupported |
+
+Built-in adapters reject exact filters when the capability is unavailable.
+`upsert` rejects the operator because conflicts follow the unique index's
+equality rules. Ordinary `eq` keeps its existing comparison semantics. When
+the row-level namespace wrapper receives an exact text filter, it also compares
+the supplied namespace exactly.
+
+The binary comparison can scan the table even when the field has a normal text
+index. To narrow an indexed lookup on a text column, callers can add an ordinary
+`eq` clause for the same text alongside `eq_exact`. The exact clause still
+determines whether a collating alias matches.
+
+### JSON array membership filters
+
+Use `operator: 'json_array_contains_any'` with a `string[]` value to select rows
+whose field holds a JSON array with at least one element that is a string equal
+to one of the values. Matching is exact and case-sensitive; a one-element value
+tests a single tag. It works with `findOne`, `findMany`, `count`, `update`,
+`updateMany`, `delete`, and `deleteMany`, and combines with other clauses
+through `connector` like every other operator.
+
+```typescript
+const links = await adapter.findMany({
+  model: 'record_links',
+  where: [
+    { field: 'namespace_id', operator: 'eq', value: namespaceId },
+    { field: 'tags', operator: 'json_array_contains_any', value: ['tag-a', 'tag-b'] },
+  ],
+});
+```
+
+- An object whose key equals a value, a top-level string, a nested array, a
+  number, `null`, a missing field and a stored JSON string (not parsed) never match.
+- An empty value array matches no rows.
+- A value that is not an array, or that has a hole, a non-string element, or a
+  string with a NUL character or an unpaired surrogate (neither can be stored
+  in `jsonb`), is rejected with `SchemaValidationError` before any query runs.
+- `upsert` rejects the operator with `OperationNotSupportedError`, because SQL
+  conflict updates would not apply it, and so does the transaction-only
+  `deleteManyReturning`. Fields stored as JSON text
+  (`jsonStorageType: 'json-text'`) are rejected too.
+
+Check `adapter.capabilities.operations.jsonArrayMembership === true` before
+using this operator. Adapters without it throw `OperationNotSupportedError`.
+
+| Adapter | JSON array membership |
+| --- | --- |
+| Memory | Array values |
+| Drizzle and Kysely on PostgreSQL | `jsonb` columns |
+| Drizzle and Kysely on MySQL or SQLite | Unsupported |
+| Prisma | Unsupported |
+
+On PostgreSQL the clause compiles to
+`jsonb_typeof(<column>) = 'array' AND <column> ?| $n::text[]`, with the values
+bound as one parameter (PostgreSQL array text cast to `text[]`). The column must be `jsonb`; `json` and `text`
+columns are not supported. Create a GIN index with the default `jsonb_ops`
+operator class so the planner can use it for `?|`:
+
+```sql
+CREATE INDEX record_links_tags_gin ON record_links USING gin (tags);
+```
+
+A `jsonb_path_ops` index (`USING gin (tags jsonb_path_ops)`) does not support
+`?|` and cannot serve this filter.
 
 ### Namespace Isolation
 
@@ -149,6 +267,95 @@ await adapter.create({
 });
 // Stored with __ns = 'files'.
 ```
+
+## Related-row keyset pages
+
+`findRelatedPage` reads primary rows that satisfy a primary predicate group or have a
+matching related row. Each group is an AND of predicates. Groups are OR alternatives,
+and several matching groups or related rows still produce one primary row.
+Omitting the related filter selects by existence alone.
+
+```typescript
+if (!adapter.findRelatedPage) throw new Error('This adapter has no related-page method');
+
+const page = await adapter.findRelatedPage({
+  model: 'articles',
+  namespace: 'editorial',
+  primary: [[{ field: 'visibility', operator: 'eq', value: 'public' }]],
+  related: {
+    model: 'subscriptions',
+    field: 'id',
+    foreignField: 'articleId',
+    where: [[{ field: 'readerId', operator: 'eq', value: readerId }]],
+  },
+  orderBy: [
+    { field: 'revision', direction: 'desc' },
+    { field: 'id', direction: 'asc' },
+  ],
+  after: previousPage?.next,
+  limit: 20,
+});
+```
+
+Describe the models at adapter construction with `adapterSchema`. Declare
+`subscriptions.articleId.references` on the column pointing to `articles.id`, and
+declare both tables' indexes with `relatedPageIndexes`:
+
+- The primary index must be unique and match the ordered key's fields and
+  directions. With row-level namespace isolation it starts with the configured
+  discriminator, followed by the key. Use required strings or safe integers
+  for the key, and include a unique tie-breaker.
+- Each related group needs an index with an equality prefix containing the
+  join key, the discriminator when enabled, and all equality predicates.
+  The next column can cover a range on one field. Declare the related prefix
+  and range columns in ascending order.
+- Create the matching physical indexes in PostgreSQL before using the
+  operation. Index collations must match the indexed column comparisons.
+  Namespace columns need exact text collation and a reversible text codec
+  for the indexed plan. The operation enforces exact namespace identity in
+  both tables. Register physical Drizzle tables and their driver codecs.
+  A registered table alias returns an unsupported-operation error.
+
+The page limit is an integer from 1 to 100. Predicates support equality and
+ranges on strings and safe integers. Equality also accepts booleans and
+`null`, which tests for SQL NULL. Strings containing a NUL or unpaired UTF-16
+surrogate are rejected. The request budget counts each predicate before
+compilation, including predicates that need no SQL bind.
+A missing or null key on either side cannot match a relation. A cursor has one
+value per ordered field and resumes strictly past that tuple in the same store
+order, even if the row at that position was deleted. A key codec must encode
+the decoded cursor value back to the exact stored key.
+
+Keep requesting pages until `next` is absent. The adapter examines up to ten
+candidate positions per requested row and may return a short or empty page
+with an advancing cursor. The cursor may contain a key from a rejected
+candidate. Retain it server-side or protect it before giving it to an untrusted
+caller. Use the same namespace, order and predicates when continuing.
+
+Drizzle on PostgreSQL uses one bound statement. Each disjoint index interval reads a
+bounded slice, the merge sorts only those slices, and the related checks seek
+an indexed interval with an existence probe. Memory maintains its indexes
+during writes and seeks into them with binary search. These bounds apply to
+reads with the declared index shape. Index maintenance and index construction
+belong to the store setup and write paths. Check the SQL plan with representative
+data after creating the indexes. PostgreSQL can choose sequential scans for
+small tables whose size makes them cheaper than index probes.
+
+The operation is supported by Memory and Drizzle on PostgreSQL with the
+prerequisites above. Kysely, Prisma, and Drizzle on SQLite, D1, MySQL, or
+CockroachDB return `ADAPTER_OPERATION_NOT_SUPPORTED` before reading. Set
+`relatedPageDialect: 'cockroachdb'` for Drizzle connections to CockroachDB.
+The method is optional on `Adapter`. Its presence signals that it can be
+called, and callers can handle `ADAPTER_OPERATION_NOT_SUPPORTED` to detect a
+provider or request shape that cannot use related paging.
+A row-level namespace wrapper requires the underlying adapter to provide
+`findRelatedPageInNamespace` before it will read within a namespace.
+Standalone KV and indexed-directory stores have their own interfaces.
+
+The package test suite runs Memory and PGlite conformance checks. Point
+`SUPERFUNCTIONS_DB_TEST_POSTGRES_URL` to an empty disposable PostgreSQL
+database to also exercise node-postgres and postgres-js. The fixture creates
+and drops its tables and checks PostgreSQL plans and row visits.
 
 ## Built-in Adapters
 
@@ -191,6 +398,7 @@ const adapter = drizzleAdapter({
 - Transactions (async for Postgres/MySQL)
 - Upsert with conflict resolution
 - All where operators: eq, ne, gt, gte, lt, lte, in, not_in, contains, starts_with, ends_with
+- `json_array_contains_any` on PostgreSQL `jsonb` columns (see [JSON array membership filters](#json-array-membership-filters))
 
 ### Prisma Adapter
 
@@ -246,7 +454,7 @@ const adapter = kyselyAdapter({
 
 ### Raw SQL
 
-`drizzleAdapter` and `kyselyAdapter` also expose `adapter.rawSql` for statements the CRUD API cannot express, such as an atomic `UPDATE … RETURNING`. Each `?` is a positional parameter, rendered for the dialect (`$1…` on Postgres); the text must contain no other `?`. `rawSql` uses the adapter's connection but bypasses schema mapping and row-level namespaces. Other adapters leave it undefined.
+`drizzleAdapter` and `kyselyAdapter` also expose `adapter.rawSql` for statements the CRUD API cannot express, such as an atomic `UPDATE … RETURNING`. Each `?` is a positional parameter, rendered for the dialect (`$1…` on Postgres). SQLite and D1 ignore question marks in quoted SQL tokens and comments when counting parameters. For other dialects, use `?` only for parameters. `rawSql` uses the adapter's connection but bypasses schema mapping and row-level namespaces. Other adapters leave it undefined.
 
 ```typescript
 const rows = await adapter.rawSql!.query(
@@ -258,6 +466,56 @@ await adapter.rawSql!.execute('CREATE INDEX IF NOT EXISTS jobs_state_idx ON jobs
 
 `@superfunctions/queue` uses it for its durable `DatabaseQueueAdapter`.
 
+
+### SQLite model inspection
+
+`inspectSqliteModel` is optional on `Adapter`. Drizzle exposes it for SQLite
+and D1, and Kysely exposes it for SQLite. Inspection is unavailable on Drizzle
+`withReplicas` instances, where reads and writes use different connections.
+Local SQLite needs version 3.37 or later with JSON functions enabled.
+
+```typescript
+import type { Adapter, SqliteModelInspection } from '@superfunctions/db';
+
+async function inspectEntries(adapter: Adapter): Promise<SqliteModelInspection> {
+  if (!adapter.inspectSqliteModel) {
+    throw new Error('SQLite model inspection is unavailable');
+  }
+  return adapter.inspectSqliteModel({ model: 'entry', fields: ['id', 'parentId'] });
+}
+```
+
+Pass the model and column property names used by CRUD. Drizzle resolves the
+model from its registered schema, including any configured namespace and column
+casing. Kysely uses its model mapping and identifier plugins for unqualified
+field names. Kysely inspection supports a single table and simple column
+projections. Plugins must rewrite identifiers independently of other query
+clauses, as `CamelCasePlugin` and `WithSchemaPlugin` do. Clause-dependent
+rewrites fall outside the inspection guarantee. Pass an empty field list to
+inspect the table and its foreign keys without requesting column mappings.
+Row-level namespace wrappers preserve the method when the underlying adapter
+supports it. Inspection reads schema metadata shared by all rows in the table.
+
+The result includes the SQLite schema and table name, a `columns` map, and the
+outgoing `foreignKeys`. Each key includes its physical source and target
+tables, source and target column arrays in constraint order, and the declared
+`onDelete` and `onUpdate` actions. A `null` target column represents an implicit
+primary-key reference whose physical target column was left unresolved.
+Targets outside the inspected table use the names from the declaration.
+The method reports the declared actions without checking whether enforcement
+is enabled.
+
+An empty `foreignKeys` array confirms that the table has no outgoing keys.
+For ordinary and shadow tables, inspection checks the table definition to
+detect missing constraints, truncated keys and withheld target column names.
+SQLite virtual tables cannot declare foreign keys.
+It verifies a missing table against the relevant SQLite catalogs before
+reporting `NOT_FOUND`.
+Check for the method before calling it. An invalid request, unresolved mapping,
+missing table, or unavailable metadata rejects with an `AdapterError` code
+(`INVALID_QUERY`, `SCHEMA_INVALID`, `NOT_FOUND`, or `QUERY_FAILED`,
+respectively). Treat each failure as unverified metadata. Inspection does not
+write rows or acquire a lock that protects against later schema changes.
 
 ### Atomic SQL key-value store
 
@@ -377,6 +635,15 @@ connected to a test database. The suite creates and drops its two tables for
 adapters exposing PostgreSQL `rawSql`, and calls `adapter.close()` after each
 test. Pass `{ serializable: false }` as the second argument to run the three
 cases supported by the memory adapter.
+
+`testAdapterContract(config).testJsonArrayMembership()` returns the
+`json_array_contains_any` conformance cases for adapters that report
+`jsonArrayMembership`. `runAll()` and `describeAdapterContract` include them
+when `config.jsonArrayMembership` is set. The cases use one model (default
+`json_array_members`) with an `id` text primary key, a `label` text column and a
+`tags` JSON column (`jsonb` on PostgreSQL), which the caller creates for SQL
+adapters. Pass `jsonArrayMembership: { encodeJson: JSON.stringify }` when the
+driver does not encode JavaScript arrays as JSON, as with Kysely on node-postgres.
 
 ## TypeScript
 

@@ -9,4 +9,5 @@ export const TextareaDefinition: SveltePrimitiveDefinition<TextareaProps> = {
   inputNames: ["value","defaultValue","name","placeholder","rows","disabled","readOnly","required","invalid","resize"],
   contextKey: Symbol('uifn.Textarea'),
   contract: TextareaContract as never,
+  fieldRole: 'control',
 };

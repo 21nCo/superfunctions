@@ -12,7 +12,7 @@ The filefn repo ships two reference applications:
 | [full-demo](./full-demo) | Browser uploads, thumbnails, download / delete, smoke tests. | Hono server + SvelteKit client + memory adapter + local FS storage. |
 | [production](./production) | Multi-policy server with auth, processing, S3 storage, Postgres rows. | Hono + Drizzle + Postgres + S3 + thumbnails. |
 
-Both live under `filefn/examples/` in the repo and are kept in CI green at all times.
+The code is on GitHub under [filefn/examples](https://github.com/21nCo/superfunctions/tree/dev/filefn/examples).
 
 ## See also
 

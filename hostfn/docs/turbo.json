@@ -1,6 +1,8 @@
 {
   "$schema": "https://turbo.build/schema.json",
-  "extends": ["//"],
+  "extends": [
+    "//"
+  ],
   "tasks": {
     "build": {
       "inputs": [
@@ -15,6 +17,17 @@
         "!$TURBO_ROOT$/searchfn/**/.next/**",
         "!$TURBO_ROOT$/searchfn/**/dist/**",
         "!$TURBO_ROOT$/searchfn/**/.turbo/**"
+      ],
+      "outputs": [
+        "dist/**",
+        ".next/**",
+        "!.next/cache/**",
+        "out/**",
+        ".svelte-kit/output/**",
+        ".svelte-kit/cloudflare/**",
+        ".svelte-kit/cloudflare-tmp/**",
+        "public/docs/**",
+        "public/docs.md"
       ]
     }
   }

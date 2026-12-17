@@ -20,7 +20,7 @@ Sign in with Apple has a few quirks compared to other OAuth providers:
 
 ## Configuration
 
-Start with the [full two-stage Social OAuth skeleton](./index); the fragment
+Start with the [full two-stage Social OAuth skeleton](/docs/plugins/social-oauth); the fragment
 below assumes that page's `authApp` declaration and `database` adapter.
 
 ```ts
@@ -104,7 +104,7 @@ The kernel verifies the `identityToken` itself; it does not exchange the `author
 
 `nativeClientIds` should include the bundle ids that your app may sign in from. Multiple bundle ids are supported (development vs production).
 
-The `AuthFnSwift` SDK encapsulates this flow — see [SDKs → Swift](../sdk/swift).
+The Swift client encapsulates this flow — see [SDKs → Swift](/docs/sdk/swift).
 
 ## First-time-only name
 

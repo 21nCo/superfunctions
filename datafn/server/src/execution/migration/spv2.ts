@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { Adapter } from "@superfunctions/db";
 import type { DatafnLogger } from "../../logger.js";
 import { DatafnExecutionError } from "../errors.js";
@@ -6,7 +7,7 @@ export type Spv2ShareLevel = "viewer" | "editor" | "owner";
 export type Spv2ReadMode = "v1" | "v2" | "dual";
 export type Spv2WriteMode = "v2" | "dual";
 
-const GLOBAL_PERMISSIONS_TABLE = "__datafn_permissions_global";
+export const GLOBAL_PERMISSIONS_TABLE = "__datafn_permissions_global";
 
 const LEVEL_RANK: Record<Spv2ShareLevel, number> = {
   viewer: 1,
@@ -129,7 +130,7 @@ function normalizeNonEmptyString(value: unknown): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
-function normalizeShareLevel(value: unknown): Spv2ShareLevel | null {
+export function normalizeShareLevel(value: unknown): Spv2ShareLevel | null {
   if (value === "viewer" || value === "editor" || value === "owner") {
     return value;
   }
@@ -341,11 +342,13 @@ export async function backfillLegacyPermissionsToSpv2(
         continue;
       }
 
+      const grantIncarnation = randomUUID();
       await options.db.upsert({
         model: GLOBAL_PERMISSIONS_TABLE,
         where: [{ field: "id", operator: "eq", value: row.id }],
         create: {
           ...row,
+          grantIncarnation,
           __ns: options.namespace,
         },
         update: {
@@ -359,6 +362,8 @@ export async function backfillLegacyPermissionsToSpv2(
           grantedBy: row.grantedBy,
           grantedAt: row.grantedAt,
           revokedAt: null,
+          grantIncarnation,
+          ...(existing && Object.prototype.hasOwnProperty.call(existing, "grantIdentity") && { grantIdentity: null }),
           __ns: options.namespace,
         },
         namespace: options.namespace,
@@ -440,11 +445,13 @@ export async function removeLegacyV1Grant(params: {
 }
 
 export async function resolveAccessLevelFromLegacyV1(params: {
-  db: Adapter;
+  db: Pick<Adapter, "findMany">;
   namespace: string;
   resource: string;
   recordId: string;
   actorId: string | undefined;
+  /** Let transactional callers handle read failures and retry the write. */
+  throwOnReadError?: boolean;
 }): Promise<Spv2ShareLevel | null> {
   if (!params.actorId) {
     return null;
@@ -461,7 +468,8 @@ export async function resolveAccessLevelFromLegacyV1(params: {
       where: [],
       namespace: params.namespace,
     })) as Record<string, unknown>[];
-  } catch {
+  } catch (error) {
+    if (params.throwOnReadError) throw error;
     return null;
   }
 

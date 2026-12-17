@@ -18,6 +18,7 @@ import {
   readRevisions,
   withWriteEvidence,
 } from "../src/execution/revisions.js";
+import { decideRelationAuthorization } from "../src/execution/mutation/relation-authorization.js";
 import { ChangeTrackingService } from "../src/execution/sync/change-tracking.js";
 import {
   ensureCommitEventTables,
@@ -28,19 +29,15 @@ import {
 import {
   attachmentCleanupPlugin,
   commitEvents,
-  interceptTransactionReads,
   serveCleanup,
 } from "./helpers/commit-events-fixture.js";
+import { createPostgresKysely, postgresUrl as url } from "./helpers/postgres.js";
+import * as relationFixture from "./helpers/relation-authorization-fixture.js";
+
 // A schema whose `task` resource issues revisions (change rows record rev only then).
 const revisionSchema = { resources: [{ name: "task", version: 1, fields: [{ name: "title", type: "string" }] }], relations: [] } as any;
 configureRevisions(revisionSchema, { enabled: true });
 
-const url = process.env.DATAFN_TEST_POSTGRES_URL;
-// CI (.github/workflows/datafn-postgres.yml) sets this, so a missing server
-// fails the suite instead of skipping it.
-if (!url && process.env.DATAFN_TEST_POSTGRES_REQUIRED === "1") {
-  throw new Error("DATAFN_TEST_POSTGRES_REQUIRED is set but DATAFN_TEST_POSTGRES_URL is not");
-}
 const run = `${process.pid}_${Date.now()}`;
 const namespace = `data41-${run}`;
 const taskTable = `data41_task_${run}`;
@@ -72,9 +69,7 @@ async function deleteWithTombstone(tx: Adapter, id: string): Promise<number | un
 
 describe.skipIf(!url)("DATA-41 revisions on a PostgreSQL server", { timeout: 60_000 }, () => {
   beforeAll(async () => {
-    kysely = new Kysely<any>({
-      dialect: new PostgresDialect({ pool: new pg.Pool({ connectionString: url, max: 4 }) }),
-    });
+    kysely = createPostgresKysely(url, 4);
     adapter = kyselyAdapter({ db: kysely, dialect: "postgres", schema: {} }) as Adapter;
     await ensureRevisionsTable(adapter);
     await adapter.rawSql!.execute(`CREATE TABLE "${taskTable}" (id text primary key, title text)`);
@@ -145,9 +140,7 @@ describe.skipIf(!url)("DATA-41 overlapping deletes on a PostgreSQL server", { ti
   const connect = () => {
     const target = new URL(url!);
     target.pathname = `/${database}`;
-    const instance = new Kysely<any>({
-      dialect: new PostgresDialect({ pool: new pg.Pool({ connectionString: target.toString(), max: 4 }) }),
-    });
+    const instance = createPostgresKysely(target.toString(), 4);
     instances.push(instance);
     return kyselyAdapter({ db: instance, dialect: "postgres", schema: { task: "task" } }) as Adapter;
   };
@@ -234,6 +227,7 @@ describe.skipIf(!url)("commit events with concurrent PostgreSQL writers", { time
   const model = "attachment";
   const currentRows = (id: string) => db.findMany({ model, where: [{ field: "id", operator: "eq", value: id }], namespace });
   let writer: pg.Pool;
+  let observer: pg.Pool;
   let writing: Kysely<Record<string, never>>;
   let reader: Kysely<Record<string, never>>;
   let db: ReturnType<typeof kyselyAdapter>;
@@ -250,6 +244,7 @@ describe.skipIf(!url)("commit events with concurrent PostgreSQL writers", { time
     await writer.query(`CREATE TABLE "${dbSchema}".attachment (
       id text primary key, "__ns" text, "objectId" text, "noteId" text
     )`);
+    observer = new pg.Pool({ connectionString: url, max: 1 });
     reader = new Kysely({
       dialect: new PostgresDialect({ pool: new pg.Pool(poolOptions) }),
     });
@@ -260,57 +255,74 @@ describe.skipIf(!url)("commit events with concurrent PostgreSQL writers", { time
     try {
       if (createdSchema) await writer.query(`DROP SCHEMA "${dbSchema}" CASCADE`);
     } finally {
-      await Promise.all([reader?.destroy(), writing?.destroy()]);
+      await Promise.all([reader?.destroy(), writing?.destroy(), observer?.end()]);
     }
   });
 
-  it.each(["payload", "predicate"])("cannot commit an event from a stale %s after the capture read", async (changed) => {
-    const id = `attachment:${changed}`;
-    const plugin = attachmentCleanupPlugin();
-    const config = getDatafnCommitEventsConfig([plugin]);
-    let observed = false;
-    // This is the barrier: the deleting transaction has read the row, and
-    // can only proceed after the separate SQL connection commits its update.
-    const deleting = interceptTransactionReads(db, async (resource, rows) => {
-      if (resource !== model || observed) return rows;
-      expect(rows).toMatchObject([{ id, objectId: "before" }]);
-      const result = await writer.query(
-        `UPDATE "${dbSchema}".attachment SET "objectId" = $1 WHERE id = $2`, ["after", id],
+  /** Holds a row lock on a separate connection until `release` runs, and returns once the lock is taken. */
+  async function lockAndChange(id: string, objectId: string) {
+    const client = await writer.connect();
+    await client.query("BEGIN");
+    const result = await client.query(`UPDATE "${dbSchema}".attachment SET "objectId" = $1 WHERE id = $2`, [objectId, id]);
+    expect(result.rowCount).toBe(1);
+    return async () => {
+      try {
+        await client.query("COMMIT");
+      } finally {
+        client.release();
+      }
+    };
+  }
+
+  async function waitUntilBlocked() {
+    const deadline = Date.now() + 4_000;
+    while (Date.now() < deadline) {
+      // The pools hold a separate connection for observation.
+      const waiting = await observer.query(
+        "SELECT count(*)::int AS waiting FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'",
       );
-      expect(result.rowCount).toBe(1);
-      observed = true;
-      return rows;
-    });
-    const app = await serveCleanup(deleting, [plugin]);
+      if (waiting.rows[0].waiting > 0) return;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    throw new Error("The deleting connection never waited on the row lock");
+  }
+
+  it("commits the event for the row version the delete removed after another writer changed it", async () => {
+    const id = "attachment:payload";
+    const app = await serveCleanup(db);
     await app.attach(id, "before");
     await ensureCommitEventTables(db, namespace);
-    const entries = () => commitEvents(db).then((rows) => rows.filter((row) => row.record_id === id));
+    const release = await lockAndChange(id, "after");
+    const removing = app.remove(id);
+    await waitUntilBlocked();
+    await release();
+    expect((await removing).body.result).toMatchObject({ ok: true, deduped: false });
+    expect(await currentRows(id)).toEqual([]);
+    const entries = (await commitEvents(db)).filter((row) => row.record_id === id);
+    expect(entries).toMatchObject([{ payload: '{"objectId":"after"}' }]);
+  });
 
-    if (changed === "payload") {
-      const request = app.mutation({ resource: model, operation: "delete", id });
-      const refused = await app.send("mutation", request);
-      expect(refused.body.result).toMatchObject({ ok: false, errors: [{ retryable: true }] });
-      expect(await entries()).toEqual([]);
-      expect(await currentRows(id)).toMatchObject([{ objectId: "after" }]);
-      const applied = await app.send("mutation", request);
-      expect(applied.body.result).toMatchObject({ ok: true, deduped: false });
-      expect(await currentRows(id)).toEqual([]);
-      expect(await entries()).toMatchObject([{ payload: '{"objectId":"after"}' }]);
-    } else {
-      const removeMatching = () => runCommitEventTransaction(deleting, { captureDeletes: true, fenceNamespace: namespace }, async (tx) => {
-        return withCommitEvents(tx, config, namespace, true).deleteMany({
-          model, namespace, where: [
-            { field: "id", operator: "eq", value: id },
-            { field: "objectId", operator: "eq", value: "before" },
-          ],
-        });
+  it("commits no event when another writer changed the predicate before the delete matched", async () => {
+    const id = "attachment:predicate";
+    const plugin = attachmentCleanupPlugin();
+    const config = getDatafnCommitEventsConfig([plugin]);
+    const app = await serveCleanup(db, [plugin]);
+    await app.attach(id, "before");
+    await ensureCommitEventTables(db, namespace);
+    const release = await lockAndChange(id, "after");
+    const removing = runCommitEventTransaction(db, { captureDeletes: true, fenceNamespace: namespace }, async (tx) => {
+      return withCommitEvents(tx, config, namespace, true).deleteMany({
+        model, namespace, where: [
+          { field: "id", operator: "eq", value: id },
+          { field: "objectId", operator: "eq", value: "before" },
+        ],
       });
-      await expect(removeMatching()).rejects.toMatchObject({ code: "DATAFN_COMMIT_EVENTS_UNAVAILABLE" });
-      expect(await removeMatching()).toBe(0);
-      expect(await currentRows(id)).toMatchObject([{ objectId: "after" }]);
-      expect(await entries()).toEqual([]);
-    }
-    expect(observed).toBe(true);
+    });
+    await waitUntilBlocked();
+    await release();
+    expect(await removing).toBe(0);
+    expect(await currentRows(id)).toMatchObject([{ objectId: "after" }]);
+    expect((await commitEvents(db)).some((row) => row.record_id === id)).toBe(false);
   });
 
   it.each(["update", "delete"])("commits a watched delete that waits on a fenced %s", async (operation) => {
@@ -363,9 +375,18 @@ describe.skipIf(!url)("commit events with concurrent PostgreSQL writers", { time
     }
   });
 
-  it("refuses an adapter wrapper that drops the requested isolation level", async () => {
+  it("refuses a transaction adapter that hides the deleted-row operation before any write", async () => {
     const id = "attachment:unprotected";
-    const app = await serveCleanup({ ...db, transaction: (callback) => db.transaction(callback) });
+    const hidden = new Proxy(db, {
+      get(target, key) {
+        if (key !== "transaction") return Reflect.get(target, key, target);
+        return (run: (tx: Adapter) => Promise<unknown>, options: Parameters<Adapter["transaction"]>[1]) =>
+          target.transaction((tx) => run(new Proxy(tx as unknown as Adapter, {
+            get: (inner, property) => property === "deleteManyReturning" ? undefined : Reflect.get(inner, property, inner),
+          })), options);
+      },
+    });
+    const app = await serveCleanup(hidden);
     await app.attach(id, "kept");
     const refused = await app.remove(id);
     expect(refused.body.result).toMatchObject({ ok: false, errors: [{
@@ -376,7 +397,7 @@ describe.skipIf(!url)("commit events with concurrent PostgreSQL writers", { time
     expect((await commitEvents(db)).some((row) => row.record_id === id)).toBe(false);
   });
 
-  it("captures changes a trigger makes to another row in the same delete batch", async () => {
+  it("captures the images one delete statement removed even when a trigger updates a sibling row", async () => {
     const plugin = attachmentCleanupPlugin();
     const config = getDatafnCommitEventsConfig([plugin]);
     const app = await serveCleanup(db, [plugin]);
@@ -401,6 +422,46 @@ describe.skipIf(!url)("commit events with concurrent PostgreSQL writers", { time
     });
     expect(removed).toBe(2);
     const entries = (await commitEvents(db)).filter((row) => ids.includes(String(row.record_id)));
-    expect(entries.map((row) => row.payload).sort()).toEqual(['{"objectId":"after"}', '{"objectId":"before"}']);
+    expect(entries.map((row) => row.payload)).toEqual(['{"objectId":"before"}', '{"objectId":"before"}']);
   });
 });
+// Keep the live relation authorization case in this suite so the DataFn
+// Postgres Integration workflow executes it with its PostgreSQL service.
+it.skipIf(!url)("reads grant authority in the supplied PostgreSQL transaction and after rollback", async () => {
+  const { alice, linkWithExpansion, namespace, permissionsTable, schema, seedOwnerGrant, seedTargetNote, target } = relationFixture;
+  const run = `data72_${process.pid}_${Date.now()}`;
+  const kysely = createPostgresKysely(url, 2);
+  const db = kyselyAdapter({ db: kysely, dialect: "postgres", schema: {
+    [target.resource]: `${run}_notes`,
+    [permissionsTable]: `${run}_grants`,
+    __datafn_principal_memberships: `${run}_memberships`,
+  } });
+
+  try {
+    await db.rawSql!.execute(`CREATE TABLE "${run}_notes" (id text PRIMARY KEY, "createdBy" text)`);
+    await db.rawSql!.execute(`CREATE TABLE "${run}_memberships" ("actorId" text)`);
+    await db.rawSql!.execute(`CREATE TABLE "${run}_grants" (
+      id text PRIMARY KEY, "resourceType" text, "resourceNs" text, "resourceId" text,
+      "principalId" text, level text, "grantKind" text, "revokedAt" bigint
+    )`);
+    await seedTargetNote(db, { namespace, id: target.id });
+    const request = { schema, namespace, ...alice };
+    const aborted = new Error("abort test write");
+
+    await expect(db.transaction(async (tx) => {
+      await seedOwnerGrant(tx);
+      expect(await decideRelationAuthorization({ ...request, db: tx }, linkWithExpansion)).toEqual({ ok: true });
+      throw aborted;
+    })).rejects.toThrow(aborted);
+
+    const retried = await db.transaction((tx) =>
+      decideRelationAuthorization({ ...request, db: tx }, linkWithExpansion));
+    expect(retried).toMatchObject({ ok: false, code: "FORBIDDEN" });
+  } finally {
+    try {
+      await db.rawSql!.execute(`DROP TABLE IF EXISTS "${run}_notes", "${run}_grants", "${run}_memberships"`);
+    } finally {
+      await db.close();
+    }
+  }
+}, 30_000);

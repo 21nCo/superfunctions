@@ -4,7 +4,7 @@ import {
   createMemoryIndexedDirectoryStore,
   memoryAdapter,
 } from "@superfunctions/db/adapters";
-import type { TransactionAdapter, UpdateManyParams } from "@superfunctions/db";
+import type { Adapter, TransactionAdapter, UpdateManyParams } from "@superfunctions/db";
 import { createDatafnServer } from "../../../server.js";
 import type { DatafnSchema } from "../../../core-types.js";
 import { datafnMultiRegionPlugin } from "../../../plugins/multi-region.js";
@@ -17,6 +17,10 @@ import {
   getLegacyPermissionsTable,
   setSpv2MigrationRuntimeConfig,
 } from "../../migration/spv2.js";
+import {
+  classifyLegacyGrantIdentities,
+  readLegacyGrantClassification,
+} from "../../migration/grant-identity.js";
 import {
   deferFailedShareCompensation,
   drainPermissionDirectoryOutbox,
@@ -156,6 +160,27 @@ describe("share SPV2 mutation semantics", () => {
     expect(grants[0].principalId).toBe("user:bob");
     expect(grants[0].level).toBe("editor");
     expect(grants[0].grantKind).toBe("record");
+    expect(grants[0].grantIncarnation).toEqual(expect.any(String));
+
+    const clock = vi.spyOn(Date, "now").mockReturnValue(grants[0].grantedAt);
+    try {
+      await mutation({
+        resource: "notes",
+        version: 1,
+        operation: "share",
+        clientId: "c1",
+        mutationId: "m3",
+        id: "note:1",
+        shareWith: { principalId: "user:bob", level: "editor" },
+      });
+    } finally {
+      clock.mockRestore();
+    }
+    const [reissued] = await listGlobalGrants();
+    expect(reissued.id).toBe(grants[0].id);
+    expect(reissued.grantedAt).toBe(grants[0].grantedAt);
+    expect(reissued.grantIncarnation).toEqual(expect.any(String));
+    expect(reissued.grantIncarnation).not.toBe(grants[0].grantIncarnation);
   });
 
   it("does not let delayed compensation overwrite a newer canonical or legacy grant", async () => {
@@ -257,7 +282,14 @@ describe("share SPV2 mutation semantics", () => {
     ]);
   });
 
-  it("compensates exact failed grant state without transactions", async () => {
+  it.each([
+    { priorShare: false, legacySnapshot: false, case: "deletes a new grant" },
+    { priorShare: true, legacySnapshot: false, case: "restores a grant without restoring its older classification" },
+    { priorShare: true, legacySnapshot: true, case: "clears the failed incarnation when restoring a legacy snapshot" },
+    { priorShare: false, legacySnapshot: true, case: "retries a legacy delete after concurrent classification" },
+    { priorShare: true, legacySnapshot: true, retry: "classified", case: "finishes restoring the mirror after classification" },
+    { priorShare: true, legacySnapshot: true, retry: "reissued", case: "leaves a newer issuance alone during mirror retry" },
+  ])("compensation without transactions $case", async ({ priorShare, legacySnapshot, retry }) => {
     setSpv2MigrationRuntimeConfig({
       readMode: "dual",
       writeMode: "dual",
@@ -277,11 +309,30 @@ describe("share SPV2 mutation semantics", () => {
       id: "note:share-no-transaction",
       shareWith: { principalId: "user:partner" },
     };
+    if (priorShare) {
+      await mutation({
+        ...failedMutation,
+        version: 1,
+        operation: "share",
+        clientId: "share-no-transaction",
+        mutationId: "share-no-transaction-viewer",
+        shareWith: { ...failedMutation.shareWith, level: "viewer" },
+      });
+      await classifyLegacyGrantIdentities(db, {
+        namespace,
+        regionField: false,
+        verifyRecipients: async () => [{ namespace: "org:recipient", principalId: "user:partner" }],
+      });
+    }
     const snapshot = await snapshotDatafnPermissionGrantBeforeShare(
       db,
       failedMutation,
       namespace,
     );
+    if (legacySnapshot && snapshot.canonical) {
+      delete snapshot.canonical.grantIncarnation;
+      delete snapshot.canonical.grantIdentity;
+    }
     await mutation({
       resource: "notes",
       version: 1,
@@ -291,11 +342,24 @@ describe("share SPV2 mutation semantics", () => {
       id: "note:share-no-transaction",
       shareWith: { principalId: "user:partner", level: "editor" },
     });
+    if (priorShare) await classifyLegacyGrantIdentities(db, { namespace, regionField: false });
     const expectedFailedCanonical = (await listGlobalGrants())[0];
+    if (legacySnapshot && !priorShare) {
+      delete expectedFailedCanonical.grantIncarnation;
+      await db.updateMany({
+        model: globalPermissionsTable, where: [], namespace, data: { grantIncarnation: null },
+      });
+      const adapter: Adapter = db;
+      const deleteMany = adapter.deleteMany.bind(adapter);
+      vi.spyOn(adapter, "deleteMany").mockImplementationOnce(async (params) => {
+        await classifyLegacyGrantIdentities(db, { namespace, regionField: false });
+        return deleteMany(params);
+      });
+    }
     (db.capabilities.transactions as { supported: boolean }).supported = false;
     const transactionSpy = vi.spyOn(db, "transaction");
 
-    await rollbackDatafnPermissionGrantAfterFailedShare(
+    const compensate = () => rollbackDatafnPermissionGrantAfterFailedShare(
       db,
       failedMutation,
       namespace,
@@ -305,14 +369,54 @@ describe("share SPV2 mutation semantics", () => {
         compensationExpectedCanonical: expectedFailedCanonical,
       },
     );
+    const mirror = { model: getLegacyPermissionsTable("notes"), where: [], namespace };
+    let retryIncarnation: unknown;
+    if (retry) {
+      const adapter: Adapter = db;
+      const updateMany = adapter.updateMany.bind(adapter);
+      const updateSpy = vi.spyOn(adapter, "updateMany").mockImplementation(async (input) => {
+        if (input.model === mirror.model) throw new Error("legacy mirror unavailable");
+        return updateMany(input);
+      });
+      await expect(compensate()).rejects.toThrow("legacy mirror unavailable");
+      updateSpy.mockRestore();
+      const [restored] = await listGlobalGrants();
+      expect(restored).toMatchObject({ level: "viewer", grantIncarnation: null });
+      await expect(db.findMany(mirror)).resolves.toEqual([expect.objectContaining({ level: "editor" })]);
+      if (retry === "reissued") {
+        // A newer issuance can match all other canonical snapshot fields.
+        await db.updateMany({
+          model: globalPermissionsTable, where: [], namespace, data: { grantIncarnation: crypto.randomUUID() },
+        });
+      } else {
+        await expect(classifyLegacyGrantIdentities(db, { namespace, regionField: false }))
+          .resolves.toEqual([expect.objectContaining({ outcome: "written" })]);
+      }
+      retryIncarnation = (await listGlobalGrants())[0].grantIncarnation;
+      expect(retryIncarnation).toEqual(expect.any(String));
+    }
+    await compensate();
 
     expect(transactionSpy).not.toHaveBeenCalled();
-    await expect(listGlobalGrants()).resolves.toEqual([]);
-    await expect(db.findMany({
-      model: getLegacyPermissionsTable("notes"),
-      where: [],
-      namespace,
-    })).resolves.toEqual([]);
+    const grants = await listGlobalGrants();
+    if (retry) {
+      expect(grants).toEqual([expect.objectContaining({ level: "viewer", grantIncarnation: retryIncarnation })]);
+    } else if (priorShare) {
+      const read = (row: Record<string, unknown>) => readLegacyGrantClassification(row, namespace, { regionField: false });
+      expect(read(snapshot.canonical!)).toMatchObject({ status: legacySnapshot ? "unclassified" : "qualified" });
+      expect(read(expectedFailedCanonical)).toEqual({ status: "quarantined" });
+      expect(grants).toEqual([expect.objectContaining({
+        level: "viewer",
+        grantIdentity: null,
+        grantIncarnation: snapshot.canonical!.grantIncarnation ?? null,
+      })]);
+      expect(read(grants[0])).toEqual({ status: "unclassified" });
+    } else {
+      expect(grants).toEqual([]);
+    }
+    await expect(db.findMany(mirror)).resolves.toEqual(
+      priorShare ? [expect.objectContaining({ level: retry === "reissued" ? "editor" : "viewer" })] : [],
+    );
   });
 
   it("retries compensation directory reconciliation after a concurrent share", async () => {
@@ -628,6 +732,12 @@ describe("share SPV2 mutation semantics", () => {
       mutationId: "share-cleanup-retry-share",
       id: "note:share-cleanup-retry",
       shareWith: { principalId: "user:partner", level: "viewer" },
+    });
+    await db.updateMany({
+      model: globalPermissionsTable,
+      where: [{ field: "resourceId", operator: "eq", value: failedMutation.id }],
+      data: { grantIncarnation: null },
+      namespace,
     });
     const originalDelete = db.delete.bind(db);
     let legacyDeleteAttempts = 0;

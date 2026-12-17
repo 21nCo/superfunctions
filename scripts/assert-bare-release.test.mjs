@@ -566,6 +566,103 @@ test('shim: refuses to run without a CLI named in frontDoor.cli', t => {
   assert.match(run.stderr, /names no CLI package in frontDoor\.cli/);
 });
 
+// Arguments a shell would act on: command separators, substitutions, redirections, globs, quotes, a newline and an
+// npm option. Each must reach the CLI as one unchanged argument and run nothing.
+const hostileArguments = pwned => [
+  `; touch ${pwned}`,
+  `$(touch ${pwned})`,
+  `\`touch ${pwned}\``,
+  `| touch ${pwned}`,
+  `&& touch ${pwned}`,
+  `> ${pwned}`,
+  `"quoted" 'single' *`,
+  `line\ntouch ${pwned}`,
+  '--package=evil@1.0.0',
+  `%PATH% & type nul > ${pwned}`,
+];
+
+test('shim: hostile arguments reach the installed CLI unchanged and run no shell', t => {
+  const { root, shim } = installedProduct(t);
+  const pwned = path.join(root, 'pwned');
+  const args = ['0', ...hostileArguments(pwned)];
+  const run = runShim(shim, args, {}, root);
+  assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual(run.output.args, args);
+  assert.throws(() => readFileSync(pwned), /ENOENT/);
+});
+
+// The stand-in npm records what the shim hands npm and runs the CLI directly. This checks the shim-to-npm handoff only:
+// real npm exec then starts the CLI's bin with its own argument escaping, which this test does not cover.
+test('shim: hostile arguments reach npm only after its --, as single arguments, and the shim runs no shell', t => {
+  const { root, shim } = installedProduct(t, { installedCli: null });
+  const npm = fakeNpm(t, { fetchedCli: '1.2.3' });
+  const pwned = path.join(root, 'pwned');
+  const args = ['0', ...hostileArguments(pwned)];
+  const run = runShim(shim, args, { npm_execpath: npm.npmCli }, root);
+  assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual(npm.args(), ['exec', '--yes', '--package=@fixture/cli@1.2.3', '--', 'fixture', ...args]);
+  assert.deepEqual(run.output.args, args);
+  assert.throws(() => readFileSync(pwned), /ENOENT/);
+});
+
+test('shim: refuses names and versions in its manifest that are not valid npm names or semver, before running anything', async t => {
+  const hostile = [
+    [{ frontDoor: { cli: '@fixture/cli; touch pwned' } }, /frontDoor\.cli .* is not a valid scoped npm package name/],
+    [{ frontDoor: { cli: '--registry=http://127.0.0.1:1' } }, /is not a valid scoped npm package name/],
+    [{ frontDoor: { cli: '@fixture/../../cli' } }, /is not a valid scoped npm package name/],
+    [{ frontDoor: { cli: 'fixture-cli' } }, /is not a valid scoped npm package name/],
+    [{ frontDoor: { cli: '@Fixture/CLI' } }, /is not a valid scoped npm package name/],
+    [{ frontDoor: { cli: `@fixture/${'a'.repeat(214)}` } }, /is not a valid scoped npm package name/],
+    [{ frontDoor: { cli: ['@fixture/cli'] } }, /names no CLI package in frontDoor\.cli|is not a valid scoped npm package name/],
+    [{ version: '1.2.3 && touch pwned' }, /version .* is not a valid semver version/],
+    [{ version: '--registry=http://127.0.0.1:1' }, /is not a valid semver version/],
+    [{ version: '01.2.3' }, /is not a valid semver version/],
+    [{ version: 123 }, /is not a valid semver version/],
+    [{ name: '-rf' }, /has no valid unscoped npm package name/],
+    [{ name: 'fixture$(touch pwned)' }, /has no valid unscoped npm package name/],
+    [{ name: '../fixture' }, /has no valid unscoped npm package name/],
+    [{ name: '@fixture/scoped' }, /has no valid unscoped npm package name/],
+    [{ name: 'node_modules' }, /has no valid unscoped npm package name/],
+    [{ name: 'favicon.ico' }, /has no valid unscoped npm package name/],
+  ];
+  for (const [fields, message] of hostile) {
+    await t.test(JSON.stringify(fields), t => {
+      const { root, shim } = installedProduct(t, { installedCli: null });
+      const manifest = path.join(root, 'node_modules/fixture/package.json');
+      writeJson(manifest, { ...JSON.parse(readFileSync(manifest, 'utf8')), ...fields });
+      const npm = fakeNpm(t, { fetchedCli: '1.2.3' });
+      const run = runShim(shim, ['0'], { npm_execpath: npm.npmCli }, root);
+      assert.equal(run.status, 1);
+      assert.equal(run.output, null);
+      assert.match(run.stderr, message);
+      assert.throws(() => npm.args(), /ENOENT/, 'npm must not start');
+      assert.throws(() => readFileSync(path.join(root, 'pwned')), /ENOENT/);
+    });
+  }
+});
+
+test('shim: ignores a relative npm_execpath instead of running a script from the working directory', t => {
+  const { root, shim } = installedProduct(t, { installedCli: null });
+  const npm = fakeNpm(t, { fetchedCli: '1.2.3' });
+  // A planted npm-cli.js in the working directory, named relatively, must not run; npm from PATH stands in.
+  const planted = path.join(root, 'npm-cli.js');
+  writeFileSync(planted, `require('node:fs').writeFileSync(${JSON.stringify(path.join(root, 'pwned'))}, 'ran');\n`);
+  // A stub npm that exits 9: an executable `npm` elsewhere; on Windows, npm.cmd beside node_modules/npm/bin/npm-cli.js,
+  // which is what the shim looks for in a PATH folder there. Either way the real npm never runs or fetches.
+  const fakePath = tempDir(t, 'bare-shim-path-');
+  if (process.platform === 'win32') {
+    writeFileSync(path.join(fakePath, 'npm.cmd'), '@exit /b 9\r\n');
+    mkdirSync(path.join(fakePath, 'node_modules/npm/bin'), { recursive: true });
+    writeFileSync(path.join(fakePath, 'node_modules/npm/bin/npm-cli.js'), 'process.exit(9);\n');
+  } else {
+    writeFileSync(path.join(fakePath, 'npm'), '#!/bin/sh\nexit 9\n', { mode: 0o755 });
+  }
+  const run = runShim(shim, ['0'], { npm_execpath: 'npm-cli.js', PATH: `${fakePath}${path.delimiter}${process.env.PATH}` }, root);
+  assert.throws(() => readFileSync(path.join(root, 'pwned')), /ENOENT/);
+  assert.throws(() => npm.args(), /ENOENT/);
+  assert.equal(run.status, 9, run.stderr);
+});
+
 /**
  * A minimal npm registry on 127.0.0.1 for the packer's front-door install: publish(dir) packs a package folder and
  * serves its packument and tarball (a later publish of the same name replaces it).

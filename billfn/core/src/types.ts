@@ -37,8 +37,8 @@ export type CheckoutSessionStatus =
 
 export type BillFnOperationStatus = 'applied' | 'requires_action';
 /**
- * What a refund's dispatch reported: the provider's `applied` or `requires_action`, or `unknown` while no answer
- * decides it (before the provider answers, when the dispatch failed, or when it timed out after the request was sent).
+ * What the provider confirmed for a refund: `applied`, `requires_action`, or `unknown` when there is no
+ * conclusive answer. An accepted refund without a confirmed outcome can also be `unknown`.
  */
 export type BillFnRefundOperationStatus = BillFnOperationStatus | 'unknown';
 export type BillFnChangeEffectiveAt = 'immediate' | 'next_renewal';
@@ -362,8 +362,8 @@ export interface BillFnRefund {
   currency?: string;
   reason?: string;
   /**
-   * `pending` from before dispatch until the provider answers; a provider refund event (`refund.succeeded` or
-   * `refund.failed` on Dodo, `REFUND` on Apple) settles it to `succeeded` or `failed` afterwards.
+   * `pending` until the provider confirms an outcome. A provider answer sets `requires_action` when the customer
+   * needs to act. A conclusive answer or refund event can set `succeeded` or `failed`.
    */
   status: 'pending' | 'succeeded' | 'failed' | 'requires_action';
   operationStatus: BillFnRefundOperationStatus;
@@ -410,9 +410,13 @@ export interface BillFnReconciliationJob {
    * settlement deferred at or after its event's deadline (the earlier of the provider's event time and its receipt's
    * time, or else its first deferral, `firstDeferredAt`, plus the clock skew, the answer window and one retry), or held
    * receipts refusing it too often (`receiptConflicts`), never a run count. A job marked `exhausted` is never claimed
-   * to run again, by any caller.
+   * to run again, by any caller. `stopped` (on any webhook event or replay job, set only by the service) once its
+   * queue message was dead-lettered after another failure: no backfill, queue message or worker `run` runs it again,
+   * and `runReconciliationJob` still can.
    */
-  deferredHistoryRetry?: 'queued' | 'unqueued' | 'exhausted';
+  deferredHistoryRetry?: 'queued' | 'unqueued' | 'exhausted' | 'stopped';
+  /** Queue handoff or stale-redispatch reservation time, independent of the run lease. */
+  historyRetryDispatchAt?: string | null;
   createdAt: string;
   updatedAt: string;
   completedAt?: string;
@@ -439,6 +443,8 @@ export interface BillFnProviderCapabilities {
   verifyCheckout: boolean;
   cancelSubscription: boolean;
   syncSubscription: boolean;
+  /** The adapter can read an existing provider binding without a catalog price. */
+  syncLinkedSubscription?: boolean;
   restorePurchases: boolean;
   webhookIngestion: boolean;
   changeSubscription?: boolean;
@@ -489,6 +495,14 @@ export interface BillFnProviderOperationResult {
   clientAction?: BillFnClientAction;
   providerRefundId?: string;
   raw?: Record<string, unknown>;
+}
+
+export interface BillFnProviderRefundResult extends Omit<BillFnProviderOperationResult, 'operationStatus'> {
+  /**
+   * `unknown` when the provider accepted the refund but has yet to confirm its outcome. Return it only
+   * when `BillFnRefundChargeInput.acceptsPendingResult` is set.
+   */
+  operationStatus: BillFnRefundOperationStatus;
 }
 
 /**
@@ -595,10 +609,36 @@ export interface BillFnVerifyCheckoutInput {
   payload?: Record<string, unknown>;
 }
 
+/**
+ * The signed notice that triggered a read, when it takes access away (a refund or revocation) and names a charge. A
+ * provider whose reads can lag behind its signed notices may refuse a read older than the recorded state with a
+ * retryable provider error, so the delivery or job is retried once the provider catches up.
+ */
+export interface BillFnRevocationNotice {
+  /** The charge the notice names. */
+  providerChargeId: string;
+  /** The charges the subscription replaced (recorded or pending), which a read triggered by the notice must not restore. */
+  replacedChargeIds: readonly string[];
+  /** A partial refund: the charge it names keeps access, so a read showing that charge active is not stale for that reason. */
+  partial?: boolean;
+}
+
 export interface BillFnSyncSubscriptionInput {
   subscription: BillFnSubscription;
   plan: BillFnPlanDefinition;
   price: BillFnPriceDefinition;
+  /** Set when a signed revocation notice triggered the read. */
+  revocationNotice?: BillFnRevocationNotice;
+}
+
+/** A read of an existing provider binding whose catalog price was retired. */
+export interface BillFnLinkedSubscriptionInput {
+  subscription: BillFnSubscription;
+  priceKind?: BillingPriceKind;
+  plan?: undefined;
+  price?: undefined;
+  /** Set when a signed revocation notice triggered the read. */
+  revocationNotice?: BillFnRevocationNotice;
 }
 
 export interface BillFnCancelSubscriptionInput {
@@ -639,6 +679,11 @@ export interface BillFnRefundChargeInput {
    * the charge's partial refunds add up to the total, so it must be stored even if the refund's answer is lost.
    */
   recordChargeTotal?: (amount: number) => Promise<void>;
+  /**
+   * This caller can record an accepted refund as pending. Older core versions interpret an `unknown` adapter
+   * result as requiring customer action and release its charge hold, so adapters must not return it to them.
+   */
+  acceptsPendingResult?: true;
   /**
    * The BillFn refund this dispatch sends. An adapter that can store it with the provider's refund returns it in that
    * refund's events (`BillFnParsedRefundSettlement.billfnRefundId`), so an event names its refund even when the
@@ -699,6 +744,8 @@ export interface BillFnProviderAdapter {
   createCheckout?(input: BillFnCreateCheckoutInput): Promise<BillFnProviderCheckoutResult>;
   verifyCheckout?(input: BillFnVerifyCheckoutInput): Promise<BillFnVerifiedBillingState>;
   fetchSubscription?(input: BillFnSyncSubscriptionInput): Promise<BillFnVerifiedBillingState | null>;
+  /** Reads a stored binding without a catalog price; used only when `capabilities.syncLinkedSubscription` is set. */
+  fetchLinkedSubscription?(input: BillFnLinkedSubscriptionInput): Promise<BillFnVerifiedBillingState | null>;
   cancelSubscription?(input: BillFnCancelSubscriptionInput): Promise<BillFnProviderOperationResult | null>;
   changeSubscription?(input: BillFnChangeSubscriptionInput): Promise<BillFnProviderOperationResult>;
   resumeSubscription?(input: BillFnResumeSubscriptionInput): Promise<BillFnProviderOperationResult>;
@@ -707,7 +754,7 @@ export interface BillFnProviderAdapter {
    * (`BillFnRefundDispatchPhase`); BillFn marks the refund failed only when the request was not sent or was refused,
    * and otherwise keeps it pending for the provider's refund event.
    */
-  refundCharge?(input: BillFnRefundChargeInput): Promise<BillFnProviderOperationResult>;
+  refundCharge?(input: BillFnRefundChargeInput): Promise<BillFnProviderRefundResult>;
   /**
    * Reads one refund's current status from the provider. BillFn reads it only before refusing a full refund because
    * of a refund an earlier release stored as `succeeded` or `pending` without following the provider's settlement:
@@ -888,14 +935,12 @@ export type BillFnLifecycleEventType =
   | 'grant.expiring';
 
 /** What changed an account's entitlements. */
-export type BillFnEntitlementChangeCause = 'subscription' | 'grant.started' | 'grant.revoked' | 'grant.expired';
+export type BillFnEntitlementChangeCause = 'subscription' | 'projection' | 'grant.started' | 'grant.revoked' | 'grant.expired';
 
 export interface BillFnLifecycleEventDataMap {
   /**
-   * The paid entitlements of a subscription write, or a grant that started or
-   * ended, changed. `planKey` and `status` are those of the change's source; a
-   * paid subscription that is not `inactive` supersedes a grant, so read
-   * `getEntitlements` for the account's effective entitlements.
+   * A paid projection changed effective entitlements, or a grant started or ended.
+   * Read `getEntitlements` for the account's current effective entitlements.
    */
   'entitlement.changed': {
     cause: BillFnEntitlementChangeCause;
@@ -903,7 +948,7 @@ export interface BillFnLifecycleEventDataMap {
     status: EntitlementStatus;
     subscriptionId?: string;
     grantId?: string;
-    /** The paid snapshot's features and limits after a subscription write (cause `subscription`). */
+    /** The projected features and limits for cause `subscription` or `projection`. */
     features?: Record<string, boolean>;
     limits?: Record<string, number>;
     previousPlanKey?: string | null;
@@ -1379,6 +1424,8 @@ export interface BillFnInstance {
   refundCharge(input: BillFnRefundChargeRequest): Promise<BillFnRefundChargeResponse>;
   syncSubscription(input: BillFnSyncSubscriptionRequest): Promise<BillFnSyncSubscriptionResponse>;
   restorePurchases(input: BillFnRestorePurchasesRequest): Promise<BillFnRestorePurchasesResponse>;
+  /** Rebuilds the account's paid snapshot from stored subscriptions and returns it with the current grant overlay. */
+  recomputeEntitlements(billingAccountId: string): Promise<BillFnEntitlementSnapshot | null>;
   getEntitlements(subject: BillableSubject): Promise<BillFnEntitlementsResponse>;
   getUsage(subject: BillableSubject, resource?: string): Promise<BillFnUsageResponse>;
   handleWebhook(input: BillFnWebhookRequest): Promise<BillFnWebhookResponse>;

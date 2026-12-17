@@ -104,6 +104,15 @@ export {
 export type { CloneUpOptions, CloneUpResult } from "./sync/cloneUp.js";
 
 export type { DatafnE2eeConfig, DatafnE2eeProvider } from "./e2ee.js";
+export {
+  createPasswordWrappedKeyProvider,
+  PasswordWrappedKeyError,
+  type PasswordWrappedKeyEnvelopeSnapshot,
+  type PasswordWrappedKeyEnvelopeStore,
+  type PasswordWrappedKeyLegacyDecoder,
+  type PasswordWrappedKeyMetadata,
+  type PasswordWrappedKeyProvider,
+} from "./password-wrapped-key-provider.js";
 
 // Storage Adapters
 export { MemoryStorageAdapter } from "./adapters/memoryStorage.js";

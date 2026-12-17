@@ -1,5 +1,5 @@
 <script lang="ts">
-  import BlogIndex from "../../blog/+page.svelte";
+  import BlogIndex from "../../../../../../scripts/docs-site/BlogIndex.svelte";
   import type { PageData } from "./$types";
   let { data }: { data: PageData } = $props();
 </script>

@@ -18,7 +18,7 @@ describe('readContainerConfig', () => {
       storage: { accountId: 'acct123', bucket: 'files-eu', accessKeyId: 'key', secretAccessKey: 'secret' },
       database: './db.js',
       namespace: undefined,
-      processors: ['thumbnail', 'pdf-preview', 'ocr'],
+      processors: ['thumbnail', 'svg-raster', 'pdf-preview', 'ocr'],
       maxRetries: undefined,
       maxConcurrentJobs: 2,
       maxJobWaitMs: 60_000,
@@ -48,12 +48,19 @@ describe('readContainerConfig', () => {
       token: 'shared',
       storage: { accountId: 'endpoint', endpoint: 'http://127.0.0.1:9000', region: 'us-east-1' },
       namespace: 'nucleum',
-      processors: ['pdf-preview', 'thumbnail'],
+      processors: ['pdf-preview', 'thumbnail', 'svg-raster'],
       maxRetries: 5,
       maxConcurrentJobs: 4,
       maxJobWaitMs: 0,
       ocrLanguage: 'eng+deu',
     });
+  });
+
+  it.each([
+    ['thumbnail,svg-raster', ['thumbnail', 'svg-raster']],
+    ['pdf-preview', ['pdf-preview']],
+  ])('honors the processor selection %s without adding duplicates', (selection, expected) => {
+    expect(readContainerConfig({ ...base, FILEFN_PROCESSORS: selection }).processors).toEqual(expected);
   });
 
   it.each([

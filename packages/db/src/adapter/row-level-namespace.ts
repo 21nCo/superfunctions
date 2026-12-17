@@ -1,3 +1,4 @@
+import { OperationNotSupportedError } from './errors.js';
 /**
  * Row-level namespace isolation wrapper for database adapters.
  *
@@ -7,11 +8,13 @@
 
 import type {
   Adapter,
+  DeleteManyParams,
   RowLevelNamespaceConfig,
   TransactionAdapter,
   WhereClause,
 } from './types.js';
 import { inheritAdapterCodecs } from './schema-codecs.js';
+import { carryDeleteReturningScopes } from './delete-returning-scope.js';
 
 // ---------------------------------------------------------------------------
 // Error
@@ -68,10 +71,6 @@ function resolveNamespace(
   return ns ?? undefined;
 }
 
-function namespaceWhereClause(col: string, ns: string): WhereClause {
-  return { field: col, operator: 'eq', value: ns };
-}
-
 function appendWhere(
   existing: WhereClause[] | undefined,
   clause: WhereClause,
@@ -87,7 +86,8 @@ function withNamespaceWhere(
   if (!namespace) {
     return where;
   }
-  return appendWhere(where, namespaceWhereClause(col, namespace));
+  const operator = where?.some((clause) => clause.operator === 'eq_exact') ? 'eq_exact' : 'eq';
+  return appendWhere(where, { field: col, operator, value: namespace });
 }
 
 function buildScopedWhere(
@@ -102,7 +102,16 @@ function removeNamespaceWhere(
   where: WhereClause[] | undefined,
   col: string,
 ): WhereClause[] | undefined {
-  return where?.filter((clause) => clause.field !== col);
+  return where?.filter((clause) => {
+    if (clause.field !== col) return true;
+    if (clause.operator === 'eq_exact') {
+      throw new TypeError('Use the namespace parameter to scope an exact text predicate');
+    }
+    if (clause.operator === 'json_array_contains_any') {
+      throw new TypeError('The namespace column does not hold a JSON array; use the namespace parameter');
+    }
+    return false;
+  });
 }
 
 function sanitizeConflictTarget(
@@ -165,14 +174,15 @@ function removeColumnFromData(
   return copy;
 }
 
-type NamespaceWrappedSource = Omit<Adapter, 'transaction' | 'close'>;
+type NamespaceWrappedSource = Omit<Adapter, 'transaction' | 'close'> & Pick<TransactionAdapter, 'deleteManyReturning'>;
 
 function createNamespaceWrappedBase(
   adapter: NamespaceWrappedSource,
-  config: RowLevelNamespaceConfig,
+  { columnName: col, mandatory }: ResolvedConfig,
 ): NamespaceWrappedSource {
-  const { columnName: col, mandatory } = resolveConfig(config);
-
+  const deleteManyReturning = typeof adapter.deleteManyReturning === 'function'
+    ? adapter.deleteManyReturning.bind(adapter)
+    : undefined;
   return {
     // --- Pass-through metadata ---
     id: adapter.id,
@@ -183,6 +193,9 @@ function createNamespaceWrappedBase(
     // --- Pass-through internal and raw SQL (NOT wrapped) ---
     internal: adapter.internal,
     rawSql: adapter.rawSql,
+    ...(adapter.inspectSqliteModel && {
+      inspectSqliteModel: adapter.inspectSqliteModel.bind(adapter),
+    }),
 
     // --- CRUD ---
     async create(params) {
@@ -209,6 +222,19 @@ function createNamespaceWrappedBase(
       });
       return result ? stripColumn(result, col) : null;
     },
+
+    ...(adapter.findRelatedPage && {
+      async findRelatedPage<T>(params: Parameters<NonNullable<Adapter['findRelatedPage']>>[0]) {
+        const namespace = resolveNamespace(params.namespace, mandatory);
+        if (namespace && !adapter.findRelatedPageInNamespace) {
+          throw new OperationNotSupportedError('findRelatedPage with namespace isolation', adapter.id);
+        }
+        const page = namespace
+          ? await adapter.findRelatedPageInNamespace!<T>(params, { field: col, value: namespace })
+          : await adapter.findRelatedPage!<T>(params);
+        return { ...page, rows: page.rows.map(row => stripColumn(row, col)) };
+      },
+    }),
 
     async findMany(params) {
       const namespace = resolveNamespace(params.namespace, mandatory);
@@ -264,6 +290,19 @@ function createNamespaceWrappedBase(
       });
     },
 
+    ...(deleteManyReturning && {
+      async deleteManyReturning<T = any>(params: DeleteManyParams): Promise<T[]> {
+        const namespace = resolveNamespace(params.namespace, mandatory);
+        const scope = { columnName: col, hasPredicate: !!namespace };
+        const rows = await deleteManyReturning<T>(carryDeleteReturningScopes(params, {
+          ...params,
+          where: buildScopedWhere(params.where, col, namespace),
+        }, scope));
+        // Drivers may also remove physical names; the logical field is never returned.
+        return stripColumnFromArray(rows, col);
+      },
+    }),
+
     async upsert(params) {
       const namespace = resolveNamespace(params.namespace, mandatory);
       const create = stampData(removeColumnFromData(params.create, col), col, namespace);
@@ -309,12 +348,10 @@ function createNamespaceWrappedBase(
 
 function wrapTransactionAdapter(
   trx: TransactionAdapter,
-  config: RowLevelNamespaceConfig,
+  config: ResolvedConfig,
 ): TransactionAdapter {
-  const wrapped = createNamespaceWrappedBase(trx, config);
-
   return inheritAdapterCodecs(trx, {
-    ...wrapped,
+    ...createNamespaceWrappedBase(trx, config),
     commit: () => trx.commit(),
     rollback: () => trx.rollback(),
   });
@@ -337,18 +374,29 @@ function wrapTransactionAdapter(
 export function wrapWithRowLevelNamespace(
   adapter: Adapter,
   config: RowLevelNamespaceConfig,
-): Adapter {
+): Adapter;
+export function wrapWithRowLevelNamespace(
+  adapter: TransactionAdapter,
+  config: RowLevelNamespaceConfig,
+): TransactionAdapter;
+export function wrapWithRowLevelNamespace(
+  adapter: Adapter | TransactionAdapter,
+  config: RowLevelNamespaceConfig,
+): Adapter | TransactionAdapter {
   if (!config.enabled) return adapter;
 
-  const wrappedBase = createNamespaceWrappedBase(adapter, config);
+  const resolvedConfig = resolveConfig(config);
+  if (!('transaction' in adapter)) return wrapTransactionAdapter(adapter, resolvedConfig);
 
   const wrapped: Adapter = {
-    ...wrappedBase,
+    ...createNamespaceWrappedBase(adapter, resolvedConfig),
+    ...('commit' in adapter && typeof adapter.commit === 'function' && { commit: adapter.commit.bind(adapter) }),
+    ...('rollback' in adapter && typeof adapter.rollback === 'function' && { rollback: adapter.rollback.bind(adapter) }),
 
     // --- Transaction: wrap child adapter ---
     async transaction(callback, options) {
       return adapter.transaction(async (trx) => {
-        return callback(wrapTransactionAdapter(trx, config));
+        return callback(wrapTransactionAdapter(trx, resolvedConfig));
       }, options);
     },
 

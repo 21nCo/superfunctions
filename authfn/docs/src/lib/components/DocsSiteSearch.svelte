@@ -1,17 +1,5 @@
 <script lang="ts">
-  import DocsSearch from "@site/docs-search";
-
-  async function loadSearchArtifact() {
-    const response = await fetch("/docs/search.json");
-    if (!response.ok) {
-      throw new Error(`search artifact request failed: ${response.status}`);
-    }
-    return response.json();
-  }
+  import Search from "../../../../../scripts/docs-site/Search.svelte";
 </script>
 
-<DocsSearch
-  {loadSearchArtifact}
-  placeholder="Search documentation..."
-  scopes={["all", "docs", "api", "blog"]}
-/>
+<Search />

@@ -1,0 +1,5 @@
+{
+  "icons": ["lucide:house", "lucide:arrow-right"],
+  "targets": [{ "framework": "react", "outDir": "generated", "importPath": "./generated/index.js" }],
+  "check": { "include": ["example.tsx"] }
+}

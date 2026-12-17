@@ -10,10 +10,21 @@ an LLM-based assistant in a single shot. For a page index, see /docs/llms.txt.
 <!-- page:docs:getting-started.md path:/docs/getting-started -->
 # Getting started
 
-> Create a TypeScript client and run a deterministic model call.
+> Install LangFn, run a call with the mock model, then call a real model.
 
 
-The TypeScript package is named `langfn` (`npm install langfn@0.2.4`) and exports a root client plus named subpaths.
+## Install
+
+```sh
+npm install langfn
+```
+
+`langfn` exports a root client plus subpaths such as `langfn/models`, `langfn/prompts` and
+`langfn/tools`. The [package exports](/docs/reference/package-exports) page lists them all.
+
+## A first call, no API key needed
+
+`MockChatModel` returns the responses you give it, which makes it useful for setup and tests:
 
 ```ts
 import { langfn } from "langfn";
@@ -26,10 +37,40 @@ const client = langfn({
 
 const prompt = new PromptTemplate({ template: "Say hi to {name}" });
 const response = await client.complete(prompt.format({ name: "Ada" }));
+console.log(response.content); // "Hello Ada"
+```
+
+## Call a real model
+
+Swap the mock for a provider. Keep the API key on the server, read it from the environment, and
+set a timeout: `timeout` is the time allowed for each attempt, in milliseconds. Rate-limit and timeout
+errors are retried, so see [Operations and limits](/docs/operations-and-limits) for a deadline across
+retries.
+
+```ts
+import { langfn } from "langfn";
+import { OpenAIChatModel } from "langfn/models";
+
+const apiKey = process.env.OPENAI_API_KEY;
+if (!apiKey) throw new Error("Set OPENAI_API_KEY");
+
+const client = langfn({
+  model: new OpenAIChatModel({ apiKey, model: process.env.OPENAI_MODEL ?? "gpt-4o-mini", timeout: 30_000 }),
+});
+
+const response = await client.complete("Explain optimistic concurrency in one sentence.");
 console.log(response.content);
 ```
 
-Use `MockChatModel` for deterministic setup and tests. Choose a real provider from [models and providers](/docs/models-and-providers), supply its credentials from a trusted host, and configure total response deadlines for network calls. The [package export map](/docs/reference/package-exports) lists the subpaths available from the current manifest.
+The call throws on a missing or rejected key, a rate limit or a timeout; catch those where you
+handle other request errors. Anthropic, Google, Mistral and Ollama work the same way with their
+own constructors; see [Models and providers](/docs/models-and-providers).
+
+## Next steps
+
+- [Streaming and tools](/docs/streaming-and-tools): stream tokens and let the model call your functions.
+- [Prompts and structured output](/docs/prompts-and-structured): templates and validated JSON output.
+- [Workflows and agents](/docs/workflows): chain steps or build a state graph.
 
 ---
 
@@ -43,7 +84,7 @@ Use `MockChatModel` for deterministic setup and tests. Choose a real provider fr
 
 Trace listing and feedback require an authenticated actor. Their stored and queried scope comes from trusted session metadata, not request-supplied tenant or user values. Custom trace stores serving scoped HTTP access must advertise `supportsScope: true`, apply both tenant and user predicates before pagination, and implement scoped `findOne` for feedback ownership. Historical unowned traces do not appear in HTTP results.
 
-HTTP provider errors omit upstream response bodies and metadata. The built-in `POST /stream` SSE route cancels model work when the request signal aborts; this requires a host bridge that propagates disconnects and streams response chunks. The current `@superfunctions/http-express` adapter buffers responses and does not provide that behavior. See the [source router](https://github.com/21nCo/super-functions/blob/dev/langfn/typescript/src/http/routes.ts) and [release gate](/docs/reference/release-gate) for exact input and scope rules.
+HTTP provider errors omit upstream response bodies and metadata. The built-in `POST /stream` SSE route cancels model work when the request signal aborts; this requires a host bridge that propagates disconnects and streams response chunks. The `@superfunctions/http-express` adapter buffers responses and does not provide that behavior. See the [source router](https://github.com/21nCo/superfunctions/blob/dev/langfn/typescript/src/http/routes.ts) and [Operations and limits](/docs/operations-and-limits) for the exact input and scope rules.
 
 ## Mount an authenticated Node 20.16+ server
 
@@ -161,12 +202,41 @@ export function langFnHandler(router: WebRouter): RequestHandler {
 <!-- page:docs:index.md path:/docs -->
 # LangFn
 
-> TypeScript SDK for model, tool, graph, retrieval, and evaluation workflows.
+> A TypeScript SDK for model calls, tools, workflows, retrieval and evaluation that runs inside your own code.
 
 
-The `langfn` TypeScript package provides model calls, prompts, structured output, tools, chains, state graphs, agents, memory, RAG, observability, evaluation, HTTP routes, and MCP adapters. Start with [getting started](/docs/getting-started) and use the [provider matrix](/docs/reference/compatibility) when choosing a model.
+LangFn is a TypeScript library for building model workflows in your own application. It gives
+you one client for OpenAI, Anthropic, Google, Mistral and Ollama, plus prompts, structured
+output, tools, state graphs and agents, memory and retrieval, tracing, evaluation, HTTP routes
+and an MCP adapter. Your code decides which model runs, which tools it may call and where
+traces are stored.
 
-This site describes the `langfn` TypeScript package published on npm as `0.2.4` (`npm install langfn@0.2.4`). The root LangFn README also mentions Python and `@langfn/admin`; neither is part of this TypeScript package, and neither is documented here.
+```sh
+npm install langfn
+```
+
+```ts
+import { langfn } from "langfn";
+import { MockChatModel } from "langfn/models";
+
+const client = langfn({ model: new MockChatModel({ responses: ["Hello Ada"] }) });
+const response = await client.complete("Say hi to Ada");
+console.log(response.content); // "Hello Ada"
+```
+
+`MockChatModel` needs no API key, so the snippet runs as is. [Getting started](/docs/getting-started)
+swaps it for a real provider.
+
+**Status:** `langfn` 0.2.4 on npm, TypeScript only. The API is pre-1.0 and can
+change between minor releases. Python is not supported yet.
+
+## Where to go next
+
+- [Getting started](/docs/getting-started): install, a mock call, then a real OpenAI call.
+- [Models and providers](/docs/models-and-providers): constructors, timeouts and streaming per provider.
+- [Streaming and tools](/docs/streaming-and-tools): define tools and control what they can reach.
+- [Workflows and agents](/docs/workflows): chains, state graphs and agent patterns.
+- [Provider compatibility](/docs/reference/compatibility): which provider supports streaming, tools and embeddings.
 
 ---
 
@@ -178,7 +248,7 @@ This site describes the `langfn` TypeScript package published on npm as `0.2.4` 
 
 `langfn/mcp` provides a server adapter that registers LangFn tools with McpFn, plus client and stdio/Streamable HTTP helpers (the historically named `SSEMCPTransport` wraps the MCP SDK’s `StreamableHTTPClientTransport`, not legacy SSE). Each registered tool uses its declared name, description, input schema, annotations, and LangFn `ToolPolicy`. Expose only tools whose effects and credentials are authorized for the connected caller.
 
-The adapter can produce a manifest and serve supported transports. Treat model and tool inputs as untrusted, apply policy before execution, and keep long-lived credentials outside tool arguments. The [MCP source](https://github.com/21nCo/super-functions/blob/dev/langfn/typescript/src/mcp/server.ts) defines the current registration and transport behavior.
+The adapter can produce a manifest and serve supported transports. Treat model and tool inputs as untrusted, apply policy before execution, and keep long-lived credentials outside tool arguments. The [MCP source](https://github.com/21nCo/superfunctions/blob/dev/langfn/typescript/src/mcp/server.ts) defines the current registration and transport behavior.
 
 ---
 
@@ -192,9 +262,9 @@ The adapter can produce a manifest and serve supported transports. Treat model a
 
 `DbVectorStore` defaults to `mode: "reference"`, an application-side scan that pages through at most `maxScan` (512) rows and reranks them in process. That default is not a production retrieval backend. For production use, construct it with `mode: "production"` and an `indexedSearch` callback backed by adapter-native vector search, or use the MemoryFn bridge; in production mode a store without `indexedSearch` throws `NonProductionBackendError` on search.
 
-The first-party provider matrix lists OpenAI as the embeddings adapter for this release line. The bridge calls an injected `search(query, { k, filter })` or `retrieve(query, options)` interface; it does not directly implement MemoryFn’s `{ q, tenantId, containerTags }` search contract. Supply a host adapter that maps the query/options, injects trusted tenant and container-tag scope, and converts results to LangFn documents. The bridge itself neither passes nor enforces that authorization scope. Keep application authorization and deletion state at the host boundary, and do not treat retrieval tags as membership authority.
+OpenAI is the only first-party embeddings adapter. The bridge calls an injected `search(query, { k, filter })` or `retrieve(query, options)` interface; it does not directly implement MemoryFn’s `{ q, tenantId, containerTags }` search contract. Supply a host adapter that maps the query/options, injects trusted tenant and container-tag scope, and converts results to LangFn documents. The bridge itself neither passes nor enforces that authorization scope. Keep application authorization and deletion state at the host boundary, and do not treat retrieval tags as membership authority.
 
-Inspect [memory exports](https://github.com/21nCo/super-functions/blob/dev/langfn/typescript/src/memory/index.ts) and [RAG exports](https://github.com/21nCo/super-functions/blob/dev/langfn/typescript/src/rag/index.ts) before selecting an adapter. The current source does not expose a shared `getSchema` CLI discovery contract; hosts provision adapter tables explicitly.
+Inspect [memory exports](https://github.com/21nCo/superfunctions/blob/dev/langfn/typescript/src/memory/index.ts) and [RAG exports](https://github.com/21nCo/superfunctions/blob/dev/langfn/typescript/src/rag/index.ts) before selecting an adapter. LangFn doesn't create adapter tables for you; create them in your own migrations.
 
 ---
 
@@ -204,11 +274,11 @@ Inspect [memory exports](https://github.com/21nCo/super-functions/blob/dev/langf
 > Select first-party capabilities and preserve provider messages.
 
 
-The current TypeScript source includes first-party chat adapters for OpenAI, Anthropic, Ollama, Google, and Mistral, plus mock and custom model interfaces. The [compatibility matrix](/docs/reference/compatibility) distinguishes completion, chat, streaming, tools, embeddings, and evaluation. Only OpenAI ships a first-party embeddings adapter in this release line. Ollama has streaming but no first-party tool mapping.
+LangFn includes first-party chat adapters for OpenAI, Anthropic, Ollama, Google, and Mistral, plus mock and custom model interfaces. The [compatibility matrix](/docs/reference/compatibility) distinguishes completion, chat, streaming, tools, embeddings, and evaluation. Only OpenAI has a first-party embeddings adapter. Ollama has streaming but no first-party tool mapping.
 
 Provider `timeout` is a total response deadline, including streaming bodies, in milliseconds. Set `0` only when intentionally disabling it. Cancellation remains independent. For Google tool continuations, persist the returned assistant `message`, including `providerData`, before appending tool results; streamed chat emits a `message` event for the same purpose. `stream` is the prompt-only convenience method.
 
-The TypeScript Google adapter includes native SSE and signed tool continuation, but live Gemini qualification is a separate release gate. The Python SDK is not covered here. Use the [source model exports](https://github.com/21nCo/super-functions/blob/dev/langfn/typescript/src/models/index.ts) for concrete constructors and options.
+The Google adapter includes native SSE and signed tool continuation, but it has not yet been verified against the live Gemini API. Use the [source model exports](https://github.com/21nCo/superfunctions/blob/dev/langfn/typescript/src/models/index.ts) for concrete constructors and options.
 
 ## Construct a real provider
 
@@ -277,21 +347,84 @@ for await (const event of model.stream({
 
 `TraceStorage.saveFeedback` normalizes top-level tenant/user fields or nested `scope` and rejects conflicts. `LangFn.feedback()` accepts nested `scope` only; HTTP `/feedback` derives scope from the authenticated actor and does not accept caller-supplied tenant/user scope. Cached completions create a fresh scoped trace, so feedback can refer to each returned trace ID. For SQL-backed custom trace stores, include tenant and user columns and query predicates. A local evaluator result only describes the frozen dataset, model, prompt, context, and budget used for that run.
 
-The [release gate](/docs/reference/release-gate) details HTTP scope and trace-store requirements. See [observability exports](https://github.com/21nCo/super-functions/blob/dev/langfn/typescript/src/observability/index.ts) and [evaluation exports](https://github.com/21nCo/super-functions/blob/dev/langfn/typescript/src/evaluation/index.ts) for integration APIs.
+[Operations and limits](/docs/operations-and-limits) details HTTP scope and trace-store requirements. See [observability exports](https://github.com/21nCo/superfunctions/blob/dev/langfn/typescript/src/observability/index.ts) and [evaluation exports](https://github.com/21nCo/superfunctions/blob/dev/langfn/typescript/src/evaluation/index.ts) for integration APIs.
 
 ---
 
 <!-- page:docs:operations-and-limits.md path:/docs/operations-and-limits -->
 # Operations and limits
 
-> Source availability, release checks, and external proof boundaries.
+> What to set up before running LangFn in production, and the limits to plan around.
 
 
-The [LangFn README](https://github.com/21nCo/super-functions/blob/dev/langfn/README.md) describes a dual-language SDK, but this tree has no Python package: `langfn/typescript` is the SDK, `langfn/admin` is the optional `@langfn/admin` Super Console capability, `langfn/docs` is this site, and `COMPATIBILITY.md`, `RELEASE_GATE.md` and `SPEC.md` are metadata (`SPEC.md` is `next`'s dual-language `0.1.0` contract). The TypeScript package is published on npm as `langfn` 0.2.4; the Python Google adapter has not received these changes. There is no shared `getSchema` CLI discovery contract for adapter tables.
+## Credentials and tools
 
-Run `npm run gate:langfn-release` from the repository root for TypeScript build, type checking, the full TypeScript test suite, and built import checks. The gate does not run a duplication check. Live Gemini qualification remains separate. Green static docs checks do not establish a provider's live behavior, database migration, hosted HTTP security, or release readiness.
+Keep model API keys and tool credentials on the server. Never let model output pick a
+credential, a tool's privileges or a network destination. Validate structured output like any
+other untrusted input before acting on it.
 
-Keep model credentials and tool/network privileges in a trusted host. Use scoped stores for HTTP traces and feedback, atomic checkpoint consumption for graph resume, and an egress proxy when dynamic tool hostnames are required. The [release gate reference](/docs/reference/release-gate) records precise constraints.
+## Timeouts and cancellation
+
+A provider's `timeout` is the time allowed for one attempt, in milliseconds, including a
+streamed body. The default is 60 seconds; raise it for long generations, or set `0` to turn it
+off. By default, `client.complete()` and `client.chat()` retry rate-limit and timeout errors (up
+to three attempts, with a wait between them; other errors fail at once), so a call can take
+several times the timeout. The `retry` option's `retryOnCodes` replaces that list of error codes. For a deadline across
+retries, pass a `cancelToken` and cancel it when the deadline passes. A per-call `cancelToken`
+replaces only the retry's configured `signal`; the number of attempts and the backoff still
+apply.
+
+## Network access from tools
+
+The built-in `api_call` tool accepts public IPv4 addresses by default. It rejects private and
+loopback ranges, and also whole blocks that contain reserved ranges: `100.64.0.0/10`,
+`192.0.0.0/16`, `198.18.0.0/15`, `198.51.0.0/16`, `203.0.0.0/16` and everything from `224.0.0.0`
+up. To call a public address inside one of those blocks, list it in `allowedHosts`. A hostname or
+an IPv6 address must also be listed in `allowedHosts`, because a portable `fetch` can't check and pin the
+address a hostname resolves to in both Node and Workers. Listing a host trusts every address it
+resolves to, so never build the list from model or request input. `allowPrivateNetwork: true`
+turns off this host check entirely: any hostname, IPv6 or private address is allowed, and
+`allowedHosts` no longer restricts anything. Redirects, non-HTTP URLs and URLs with embedded credentials are
+rejected. If tools need to reach arbitrary hostnames, send them through an egress proxy that
+checks destinations.
+
+## Graph checkpoints
+
+Resuming a state graph needs a checkpoint store with an atomic `take(id)`. A store that can only
+save and load fails before any node runs. The built-in store keeps the newest 1,000 checkpoints
+in memory and loses them on restart; inject a durable store to resume across processes.
+Checkpoint IDs are opaque strings that start with `chk_`; don't parse them.
+
+A checkpoint is consumed before its node runs. If the node then fails, the checkpoint can't be
+replayed: reconcile any external effect in your application. This gives at-most-once admission,
+not exactly-once execution.
+
+## Traces and feedback over HTTP
+
+The HTTP routes list traces and accept feedback only for an authenticated actor, and they take
+the tenant and user from trusted session metadata, never from the request body. A session
+without a `tenantId` is scoped by user alone, so if user IDs can repeat across tenants, have
+your auth layer reject sessions that carry no tenant before they reach these routes. A custom trace
+store used behind these routes must set `supportsScope: true`, filter by tenant and user before
+paginating, and implement `findOne(traceId, scope)` so feedback can check ownership. A store
+without `supportsScope` (or, for feedback, `findOne`) is rejected. LangFn doesn't check that the
+store filters before it paginates, so your store must do that. Traces saved without an owner, such as those from an evaluation run,
+don't appear in HTTP results. Provider errors returned over HTTP leave out the upstream body and
+metadata.
+
+The `POST /stream` route stops the model call when the request is aborted, but only if your HTTP
+adapter streams responses and passes client disconnects through. The Express adapter in
+`@superfunctions/http-express` buffers responses, so it doesn't.
+
+## Provider limits
+
+- Only OpenAI has a first-party embeddings adapter.
+- Ollama streams but has no first-party tool mapping.
+- Google tool calling and signed continuation are implemented but not yet verified against the
+  live Gemini API. Persist the assistant `message` the model returns, including `providerData`,
+  before appending tool results.
+
+See [Provider compatibility](/docs/reference/compatibility) for the full matrix.
 
 ---
 
@@ -305,7 +438,7 @@ Keep model credentials and tool/network privileges in a trusted host. Use scoped
 
 `langfn/structured` exports structured-output helpers. Model output is untrusted input: validate it against the expected schema and handle parse or schema failures as ordinary workflow errors. Do not grant privileges based only on a model's claimed result.
 
-Read [prompt exports](https://github.com/21nCo/super-functions/blob/dev/langfn/typescript/src/prompts/index.ts) and [structured-output source](https://github.com/21nCo/super-functions/blob/dev/langfn/typescript/src/structured/output.ts) for constructor and validation details.
+Read [prompt exports](https://github.com/21nCo/superfunctions/blob/dev/langfn/typescript/src/prompts/index.ts) and [structured-output source](https://github.com/21nCo/superfunctions/blob/dev/langfn/typescript/src/structured/output.ts) for constructor and validation details.
 
 ---
 
@@ -315,40 +448,37 @@ Read [prompt exports](https://github.com/21nCo/super-functions/blob/dev/langfn/t
 > First-party TypeScript provider capability matrix.
 
 
-The TypeScript package (`langfn` 0.2.4 on npm) has the following adapter capabilities. Python remains in the separately maintained next snapshot; its Google adapter has not received these changes.
+First-party adapter capabilities in `langfn` 0.2.4.
 
 | Provider | completion | chat | streaming | tools | embeddings | evaluation | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | openai | yes | yes | yes | yes | yes | yes | Native streamed chat completions plus first-party embeddings. |
 | anthropic | yes | yes | yes | yes | no | yes | Native streamed text/usage events; tool-use mapping is available through `chat()`, not the prompt-only `stream()`. |
 | ollama | yes | yes | yes | no | no | yes | Local model adapter; streaming is supported, tool mapping is not first-party. |
-| google | yes | yes | yes | yes | no | yes | Native REST/SSE, signed tool continuation and cancellation. Live qualification is separate. |
+| google | yes | yes | yes | yes | no | yes | Native REST/SSE, signed tool continuation and cancellation. Not yet verified against the live Gemini API. |
 | mistral | yes | yes | yes | yes | no | yes | Native SSE content and usage; cancellation closes the response. Tool-call mapping is supported on chat completions. |
 
 ## Notes
 
 - Evaluation support means the provider can be exercised through `LangFn` evaluators once the model is configured.
-- `custom` and `mock` remain available for SPI and deterministic test flows, but they are not part of the first-party release matrix above.
-- Only OpenAI ships a first-party embeddings adapter in `0.1.0`.
+- `custom` and `mock` remain available for SPI and deterministic test flows, but they are not part of the first-party matrix above.
+- Only OpenAI has a first-party embeddings adapter.
 
 ## Google adapter
 
-The TypeScript package's Google adapter supports native SSE, tool calling and signed continuation through `chat` and `streamChat`. The Python SDK doesn't have these changes yet. Live model verification is a separate release gate. Consumers persist the returned assistant `message` (or the stream `message` event), including providerData, before appending tool results. `stream` remains the prompt-only convenience method.
+The Google adapter supports native SSE, tool calling and signed continuation through `chat` and `streamChat`. It has not yet been verified against the live Gemini API. Persist the returned assistant `message` (or the stream `message` event), including providerData, before appending tool results. `stream` remains the prompt-only convenience method.
 
 ---
 
 <!-- page:docs:reference/index.md path:/docs/reference -->
 # Reference
 
-> TypeScript package exports, provider matrix, and source release contract.
+> Package exports, the TypeScript package overview and the provider matrix.
 
 
-- [Package exports](/docs/reference/package-exports)
-- [TypeScript package README](/docs/reference/typescript)
-- [Provider compatibility](/docs/reference/compatibility)
-- [Release gate](/docs/reference/release-gate)
-
-The source pages mirror the repository's Markdown documents for the `langfn` TypeScript package. The root README also mentions packages that aren't part of it; the [operations page](/docs/operations-and-limits) explains the boundary.
+- [Package exports](/docs/reference/package-exports): every `langfn` subpath and what it exports.
+- [TypeScript package](/docs/reference/typescript): install and the most used imports.
+- [Provider compatibility](/docs/reference/compatibility): completion, chat, streaming, tools, embeddings and evaluation per provider.
 
 ---
 
@@ -378,40 +508,17 @@ The `langfn` manifest exports the root package and these subpaths:
 | `langfn/mcp` | MCP server/client and transports. |
 | `langfn/utils` | Retry, cancellation, concurrency, and related utilities. |
 
-The root also exports common client, model, tool, orchestration, and HTTP contracts. The package does not include the Python SDK or an admin capability.
-
----
-
-<!-- page:docs:reference/release-gate.md path:/docs/reference/release-gate -->
-# Release gate
-
-> TypeScript build, test, package, and live-qualification boundaries.
-
-
-Release line: 0.2.4. Run `npm run gate:langfn-release` from repo root.
-The TypeScript release gate checks `npm --prefix langfn/typescript run build`, type checking against real shared package declarations, the complete TypeScript suite, and built package imports. The Python SDK releases separately and is outside this gate. Live Gemini verification is separately required before release readiness.
-
-HTTP trace listing and feedback require an authenticated actor. Trace records persist `tenantId` and `userId` from trusted session metadata; SQL-backed custom trace stores must include those columns and apply both query predicates. Historical unowned traces are excluded from HTTP results. Direct trusted SDK access remains available for maintenance. HTTP provider errors omit upstream bodies and metadata.
-
-Custom stores serving scoped HTTP access must advertise `supportsScope: true`, apply tenant/user predicates before pagination, and implement `findOne(traceId, scope)` for feedback ownership checks. A store that cannot meet that contract is rejected explicitly. Feedback records also carry top-level tenant/user fields for scoped idempotency.
-
-Provider `timeout` is a total response deadline, including streaming bodies, in milliseconds. Set it to `0` to disable it or increase it for long generations; cancellation remains independent. The built-in graph checkpoint store retains at most 1000 entries (oldest evicted), atomically consumes checkpoints before resuming nodes, and issues opaque `chk_`-prefixed identifiers built from a random UUID. Treat checkpoint IDs as opaque strings rather than parsing them as raw UUIDs. Use an injected durable store for recovery across processes. Custom stores must implement atomic `take(id)` for resumption; save/load-only stores fail before node execution. After consumption, failures require application reconciliation, not replay of the old checkpoint. This is at-most-once checkpoint admission, not an exactly-once guarantee for external effects.
-
-`api_call` allows public IPv4 literals by default. Hostnames and IPv6 literals require an explicit `allowedHosts` entry, because portable fetch cannot validate and pin a resolved address in both Node and Workers. Allowlisted hosts are trusted network exceptions, including all addresses they resolve to; do not populate the allowlist from model or request input. `allowPrivateNetwork: true` is a broader explicit opt-in. Redirects are rejected, and only HTTP(S) URLs without embedded credentials are accepted. Deployments needing dynamic hostname access should use an egress proxy that validates and pins destinations.
-
-The storage-level `TraceStorage.saveFeedback` accepts top-level tenant/user fields or nested `scope`; conflicting values are rejected and both lookup and deduplication use the normalized scope. The public `LangFn.feedback()` request accepts only nested `scope`, while HTTP feedback derives scope from authenticated session metadata. Cached completions save a fresh scoped trace, allowing feedback on every returned trace ID. The built-in `/stream` SSE route cancels model work when its request signal aborts; the host adapter must propagate disconnects and stream responses. In that setup, configured retry signals remain effective unless a per-call cancellation token overrides them.
+The root also exports common client, model, tool, orchestration, and HTTP contracts.
 
 ---
 
 <!-- page:docs:reference/typescript.md path:/docs/reference/typescript -->
 # TypeScript package
 
-> Current langfn TypeScript package guide.
+> Install the langfn package and the imports most apps use.
 
 
-LangFn for TypeScript ships the canonical `langfn` package plus the documented subpath exports used throughout the SDK examples and tests.
-
-Current release target: `0.2.4`.
+LangFn ships as one npm package, `langfn` (0.2.4), with subpath exports for each area.
 
 ## Install
 
@@ -419,9 +526,7 @@ Current release target: `0.2.4`.
 npm install langfn@0.2.4
 ```
 
-To work on the SDK itself, build it from the repository root with `npm install` and `npm run build --workspace=langfn`.
-
-The Python SDK releases separately; its PyPI release isn't usable yet, so this site doesn't give a Python install.
+Python is not supported yet.
 
 ## Supported imports
 
@@ -450,16 +555,6 @@ const response = await client.complete(prompt.format({ name: "Ada" }));
 console.log(response.content);
 ```
 
-## Release checks
-
-From the repository root:
-
-```bash
-npm --prefix langfn/typescript run build
-npm --prefix langfn/typescript test
-npm run gate:langfn-release
-```
-
 ## Compatibility
 
 See [Provider compatibility](/docs/reference/compatibility) for first-party provider support across completion, chat, streaming, tools, embeddings, and evaluation.
@@ -479,7 +574,7 @@ LangFn exposes streaming model operations and a tool abstraction with JSON-schem
 
 `api_call` permits public IPv4 literals by default. Hostnames and IPv6 literals require an explicit `allowedHosts` entry because portable fetch cannot validate and pin DNS results across Node and Workers. That allowlist trusts all addresses a hostname resolves to. `allowPrivateNetwork: true` is a broader opt-in. Redirects and URLs with embedded credentials are rejected. Use an egress proxy for dynamic hostname access.
 
-The built-in `POST /stream` SSE route cancels model work when its Web Request signal aborts. The host adapter must stream the response and propagate disconnects to that signal; arbitrary custom handlers and adapters do not gain this behavior automatically. Configured retry signals remain active unless a per-call cancellation token overrides them. Read the [release gate contract](/docs/reference/release-gate) for these boundaries and the [tool source](https://github.com/21nCo/super-functions/tree/dev/langfn/typescript/src/tools) for concrete APIs.
+The built-in `POST /stream` SSE route cancels model work when its Web Request signal aborts. The host adapter must stream the response and propagate disconnects to that signal; arbitrary custom handlers and adapters do not gain this behavior automatically. Configured retry signals remain active unless a per-call cancellation token overrides them. Read [Operations and limits](/docs/operations-and-limits) for these boundaries and the [tool source](https://github.com/21nCo/superfunctions/tree/dev/langfn/typescript/src/tools) for concrete APIs.
 
 ## Define and execute a validated tool
 
@@ -541,7 +636,7 @@ Subpath exports include chains, parallel orchestration, routers, state graphs, a
 
 Graph resumption requires a checkpoint store with atomic `take(id)`; a save/load-only custom store fails before node execution. The built-in in-memory store keeps up to 1000 entries, evicts the oldest, and does not survive process restart. A consumed checkpoint cannot be replayed after a failed node; reconcile any external effect at the application layer. This is at-most-once checkpoint admission, not exactly-once execution.
 
-Inject a durable store for cross-process recovery and test its atomic consumption under concurrency. The [state graph source](https://github.com/21nCo/super-functions/blob/dev/langfn/typescript/src/graph/state_graph.ts) and [checkpoint interface](https://github.com/21nCo/super-functions/blob/dev/langfn/typescript/src/graph/checkpoint.ts) define the contract.
+Inject a durable store for cross-process recovery and test its atomic consumption under concurrency. The [state graph source](https://github.com/21nCo/superfunctions/blob/dev/langfn/typescript/src/graph/state_graph.ts) and [checkpoint interface](https://github.com/21nCo/superfunctions/blob/dev/langfn/typescript/src/graph/checkpoint.ts) define the contract.
 
 ## A runnable sequential workflow
 

@@ -63,4 +63,4 @@ npm run test:e2e
 - [Plugins → API keys](../plugins/api-keys)
 - [Recipes → Adding 2FA](../recipes/adding-2fa)
 - [Recipes → CLI authentication](../recipes/cli-auth)
-- [Source on GitHub](https://github.com/21nCo/super-functions/tree/dev/authfn/examples/account-settings)
+- [Source on GitHub](https://github.com/21nCo/superfunctions/tree/dev/authfn/examples/account-settings)

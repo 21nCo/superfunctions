@@ -53,5 +53,5 @@ That's it.
 
 ## Related
 
-- [Quickstart](../quickstart) — every quickstart starts with `memoryAdapter`.
+- [Quickstart](/docs/quickstart) — every quickstart starts with `memoryAdapter`.
 - [Adapters → Drizzle](./drizzle), [Postgres](./postgres), [SQLite](./sqlite) — production-grade adapters.

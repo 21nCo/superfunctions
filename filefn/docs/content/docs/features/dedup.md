@@ -11,7 +11,7 @@ See [Core Concepts › Dedup](../core-concepts/dedup) for the conceptual overvie
 
 ```ts
 const fileFn = createFileFn({
-  db, storage,
+  database: db, storage,
   dedup: { enabled: true },
 });
 ```

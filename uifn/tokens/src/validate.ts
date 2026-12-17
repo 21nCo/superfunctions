@@ -112,6 +112,8 @@ function expectedTypeForPath(path: string[]): TokenType {
   });
 }
 
+const TOKEN_REFERENCE = /^\{([^}]+)\}$/;
+
 function assertTokenValueType(path: string[], token: DesignToken): void {
   const expected = expectedTypeForPath(path);
 
@@ -130,6 +132,8 @@ function assertTokenValueType(path: string[], token: DesignToken): void {
     });
   }
 
+  if (typeof token.$value === 'string' && TOKEN_REFERENCE.test(token.$value)) return;
+
   if (token.$type === 'number' && typeof token.$value !== 'number') {
     throw new UIFnTokenError('UIFN_TOKEN_TYPE_INVALID', 'Number tokens must use numeric $value.', {
       path: path.join('.'),
@@ -143,8 +147,6 @@ function assertTokenValueType(path: string[], token: DesignToken): void {
     });
   }
 }
-
-const TOKEN_REFERENCE = /^\{([^}]+)\}$/;
 
 export function resolveTokenReferences(theme: DesignTokenTheme): { theme: DesignTokenTheme; resolvedReferences: number };
 export function resolveTokenReferences(theme: DesignTokenThemeInput): { theme: DesignTokenThemeInput; resolvedReferences: number };
@@ -216,7 +218,12 @@ export function assertSemanticStylesUseTokens(styles: Record<string, string | nu
   }
 }
 
-export function validateTokenTheme(theme: DesignTokenThemeInput): TokenValidationResult {
+export function validateTokenTheme(theme: DesignTokenThemeInput): TokenValidationResult;
+export function validateTokenTheme(theme: DesignTokenThemeInput, options: { exactContrast?: boolean }): TokenValidationResult;
+export function validateTokenTheme(
+  theme: DesignTokenThemeInput,
+  { exactContrast = false }: { exactContrast?: boolean } = {}
+): TokenValidationResult {
   const flattened = flattenTokens(theme.tokens);
 
   flattened.forEach(({ path, token }) => {
@@ -244,7 +251,7 @@ export function validateTokenTheme(theme: DesignTokenThemeInput): TokenValidatio
 
   const resolved = resolveTokenReferences(theme);
   const motionAlternatives = validateMotionAlternatives(theme);
-  validateThemeContrast(resolved.theme);
+  validateThemeContrast(resolved.theme, { exactContrast });
 
   return {
     ok: true,

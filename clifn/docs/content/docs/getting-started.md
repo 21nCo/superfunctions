@@ -1,32 +1,44 @@
 ---
 title: Getting started
-description: Install CliFn and run your first parser-independent action.
+description: Generate a TypeScript CLI and add your first command.
 ---
 
-## Install
+## Create and run the starter
+
+Use Node.js 20 or later. The starter creates an ESM project with Commander, TypeScript and Vitest.
+
+```sh
+npm create @clifn@latest my-cli -- --yes
+cd my-cli
+npm install
+npm run build
+node dist/cli.js hello Ada
+node dist/cli.js hello Ada --json
+npm test
+```
+
+The JSON invocation prints one line to stdout:
+
+```json
+{"ok":true,"data":{"message":"Hello, Ada!"}}
+```
+
+Omit `-- --yes` to answer the starter's prompts in an interactive terminal. The starter prints its next steps and expects a new or empty directory. Run `npm link` to use the installed command name, `my-cli`, in the guides below.
+
+## Add a command
+
+Use `src/commands/hello.ts` as a template. Put the action in `src/commands/`, register it in `src/cli.ts` and call the starter's `run` helper from Commander's action callback. Use `ctx.output` for human messages and return `{ data: ... }` for JSON. Rebuild and exercise both modes. Extend `test/cli.test.ts` to run the built command and inspect its stdout and exit code.
+
+The starter also includes:
+
+- `my-cli config set theme dark` and `my-cli config get theme`, which use the [per-app settings store](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/app-directories.md).
+- `my-cli completion bash`, `my-cli completion zsh` and `my-cli completion fish`, with [install steps](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/completion.md).
+- An [npm update check](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/update-checks.md) enabled by default for command actions. The starter skips it for `completion`, and the check skips JSON mode, CI and non-interactive sessions. Set `NO_UPDATE_NOTIFIER=1` or `MY_CLI_NO_UPDATE_CHECK=1` to disable it.
+
+## Add CliFn to an existing CLI
 
 ```sh
 npm install @clifn/core
 ```
 
-CliFn is a toolkit, not an executable or parser. Keep your existing command registration in `commander`, `cac`, `node:util.parseArgs`, or another parser. Import the pieces you need by public subpath.
-
-## Run an action
-
-```ts
-import { runAction } from "@clifn/core/runner";
-
-const exitCode = await runAction(
-  async ({ name }, ctx) => {
-    ctx.output.info(`hello ${name}`);
-  },
-  { name: "world" },
-  { mode: "text" },
-);
-
-process.exitCode = exitCode;
-```
-
-`runAction()` provides a normalized working directory, environment, output service, diagnostic sink, subprocess service, scaffold service, and `nonInteractive` flag. An action can return `exitCode`, `data`, and diagnostics; thrown errors become exit code 1. JSON mode emits a stable `CLIFN_RUNNER_FAILED` envelope; text mode writes the failure message. In JSON mode, returned `data` is emitted as JSON. See [CLI builder](/docs/cli-builder) for parser wiring and [output and diagnostics](/docs/output-and-diagnostics) for formatting.
-
-The [package README](/docs/reference/core-readme) contains working examples for `commander`, `cac`, and raw `parseArgs`, along with the established compatibility imports.
+Pass the flags from your parser into `resolveRunnerOptions` and call `runAction` with the handler and its parsed input. The [CLI builder guide](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/cli-builder.md) shows this with Node's built-in parser.

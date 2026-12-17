@@ -34,6 +34,7 @@ import { caddyAdminLockPath } from "../../test-support/shared-locks.mjs";
 
 // Stands in for `caddy run`: its admin endpoint answers immediately, like
 // Caddy's, and it confirms startup through --pingback only when told to.
+// "pingback-open" echoes the nonce but keeps the connection open, as Caddy 2.10 does.
 const fakeRun = `import { connect } from "node:net";
 import dgram from "node:dgram";
 import http from "node:http";
@@ -49,7 +50,7 @@ if (process.env.DEVFN_TEST_RUN_MODE === "exit-before-pingback") setTimeout(() =>
 else {
   const chunks = [];
   process.stdin.on("data", (chunk) => chunks.push(chunk));
-  process.stdin.on("end", () => { const socket = connect(Number(pingback.split(":").pop()), "127.0.0.1", () => socket.end(Buffer.concat(chunks))); });
+  process.stdin.on("end", () => { const socket = connect(Number(pingback.split(":").pop()), "127.0.0.1", () => process.env.DEVFN_TEST_RUN_MODE === "pingback-open" ? socket.write(Buffer.concat(chunks)) : socket.end(Buffer.concat(chunks))); });
   setInterval(() => undefined, 1000);
 }
 `;
@@ -157,6 +158,16 @@ adminTest("commits a confirmed Caddy start and reports instance routes live only
   expect(await proxy.instanceRoutesLive("fixture", activated)).toBe(false);
   await stopOwner();
   expect(await proxy.instanceRoutesLive("fixture", activated)).toBe(false);
+});
+
+adminTest("commits a confirmed Caddy start whose pingback connection stays open", async () => {
+  process.env.DEVFN_TEST_RUN_MODE = "pingback-open";
+  const proxy = new CaddyProxyController(stateDir, undefined, undefined, async () => true);
+  const started = Date.now();
+  const activated = await proxy.upsert([route("fixture")]);
+  expect(Date.now() - started).toBeLessThan(8_000);
+  expect(await proxy.instanceRoutesLive("fixture", activated)).toBe(true);
+  await stopOwner();
 });
 
 adminTest("waits for a sibling's proxy transition before judging an instance's routes live", async () => {

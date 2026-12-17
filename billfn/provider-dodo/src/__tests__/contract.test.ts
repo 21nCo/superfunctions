@@ -492,6 +492,39 @@ describe('fetchSubscription -> GET /subscriptions/{id}', () => {
 
     expect(state).toMatchObject({ subscriptionStatus, checkoutStatus, autoRenew, providerSubscriptionId: SUBSCRIPTION_ID });
   });
+
+  it('reads a hold by its linked reference and rejects a response for another subscription', async () => {
+    const read = (id: string) => provider(dodoApi({
+      [`GET /subscriptions/${SUBSCRIPTION_ID}`]: { ...recorded.getSubscription.response, status: 'on_hold', subscription_id: id }
+    }).fetchMock).fetchSubscription!({ subscription: subscription() });
+
+    await expect(read(SUBSCRIPTION_ID)).resolves.toMatchObject({ subscriptionStatus: 'paused', providerSubscriptionId: SUBSCRIPTION_ID });
+    await expect(read('test-other-subscription')).rejects.toMatchObject({ code: 'BILLFN_PROVIDER_ERROR' });
+  });
+
+  it.each([undefined, 'unknown-status'])('rejects a linked charge read with status %s', async (status) => {
+    const api = dodoApi({
+      [`GET /payments/${PAYMENT_ID}`]: { ...recorded.getOneTimePayment.response, status }
+    });
+    const charge = subscription({ providerSubscriptionId: undefined, providerChargeId: PAYMENT_ID });
+    await expect(provider(api.fetchMock).fetchSubscription!({ subscription: charge }))
+      .rejects.toMatchObject({ code: 'BILLFN_PROVIDER_ERROR' });
+  });
+
+  it.each([undefined, 'test-subscription'])('checks a verified one-time refund with subscription ID %s', async (subscriptionId) => {
+    const api = dodoApi({
+      [`GET /payments/${PAYMENT_ID}`]: {
+        payment_id: PAYMENT_ID, status: 'succeeded', refund_status: 'full', subscription_id: subscriptionId
+      }
+    });
+    const charge = subscription({ providerSubscriptionId: undefined, providerChargeId: PAYMENT_ID });
+    const read = provider(api.fetchMock).fetchSubscription!({ subscription: charge, priceKind: 'one_time' });
+    if (subscriptionId) {
+      await expect(read).rejects.toMatchObject({ code: 'BILLFN_PROVIDER_ERROR' });
+    } else {
+      await expect(read).resolves.toMatchObject({ providerChargeId: PAYMENT_ID, subscriptionStatus: 'canceled' });
+    }
+  });
 });
 
 describe('cancelSubscription and resumeSubscription -> PATCH /subscriptions/{id}', () => {
@@ -833,18 +866,34 @@ describe('refundCharge -> POST /refunds', () => {
     subscription: subscription(),
     mode: 'full' as const,
     reason: 'requested_by_customer',
+    acceptsPendingResult: true as const,
     ...patch
   });
 
-  it('refunds a whole payment by its id', async () => {
-    const api = dodoApi({ 'POST /refunds': { ...recorded.createRefund.response, is_partial: false, amount: 1200 } });
+  it.each([
+    ['succeeded', 'applied'],
+    ['pending', 'unknown'],
+    ['review', 'unknown'],
+    ['unrecognized', 'unknown']
+  ] as const)('refunds a whole payment by its id and maps %s to %s', async (status, operationStatus) => {
+    const api = dodoApi({ 'POST /refunds': { ...recorded.createRefund.response, status, is_partial: false, amount: 1200 } });
 
     const result = await provider(api.fetchMock).refundCharge?.(refundInput());
 
     expect(api.calls).toEqual([
       expect.objectContaining({ method: 'POST', body: { payment_id: PAYMENT_ID, reason: 'requested_by_customer' } })
     ]);
-    expect(result).toMatchObject({ operationStatus: 'applied', providerRefundId: recorded.createRefund.response.refund_id });
+    expect(result).toMatchObject({ operationStatus, providerRefundId: recorded.createRefund.response.refund_id });
+  });
+
+  it('preserves the charge hold when a legacy caller receives an accepted pending refund', async () => {
+    const api = dodoApi({ 'POST /refunds': recorded.createRefund.response });
+
+    await expect(provider(api.fetchMock).refundCharge?.(refundInput({ acceptsPendingResult: undefined }))).resolves.toMatchObject({
+      operationStatus: 'applied',
+      providerRefundId: recorded.createRefund.response.refund_id
+    });
+    expect(paths(api.calls)).toEqual(['POST /refunds']);
   });
 
   it('returns no billing state for a succeeded full refund; its refund.succeeded webhook revokes the purchase', async () => {
@@ -1067,12 +1116,12 @@ describe('refundCharge -> POST /refunds', () => {
     expect(paths(api.calls)).toEqual([`GET /payments/${PAYMENT_ID}`, `GET /subscriptions/${SUBSCRIPTION_ID}`]);
   });
 
-  it('keeps a refund Dodo accepted applied when its answer is unreadable', async () => {
+  it('keeps a refund Dodo accepted unsettled when its answer is unreadable', async () => {
     const api = dodoApi({ 'POST /refunds': () => new Response('<html>gateway</html>', { status: 200 }) });
 
     const result = await provider(api.fetchMock).refundCharge?.(refundInput());
 
-    expect(result).toMatchObject({ operationStatus: 'applied', raw: { bodyError: expect.stringContaining('SyntaxError') } });
+    expect(result).toMatchObject({ operationStatus: 'unknown', raw: { bodyError: expect.stringContaining('SyntaxError') } });
     expect(result?.providerRefundId).toBeUndefined();
   });
 
@@ -1195,7 +1244,7 @@ describe('refundCharge -> POST /refunds', () => {
     }
   });
 
-  it('keeps a refund Dodo accepted applied when the success body does not arrive before the deadline', async () => {
+  it('keeps a refund Dodo accepted unsettled when the success body does not arrive before the deadline', async () => {
     vi.useFakeTimers();
     try {
       const fetchMock = vi.fn(async () => ({
@@ -1206,7 +1255,7 @@ describe('refundCharge -> POST /refunds', () => {
       const pending = provider(fetchMock).refundCharge?.(refundInput());
       await Promise.all([
         expect(pending).resolves.toMatchObject({
-          operationStatus: 'applied',
+          operationStatus: 'unknown',
           raw: { bodyError: 'Dodo accepted the change but the response body did not arrive before the deadline' }
         }),
         vi.advanceTimersByTimeAsync(DODO_PROVIDER_HTTP_DEADLINE_MS)
@@ -1319,6 +1368,16 @@ describe('parseWebhook with recorded Dodo payloads', () => {
       checkoutReferenceId: 'chk_123',
       billingState: { subscriptionStatus: 'grace', autoRenew: true }
     });
+  });
+
+  it('does not use a payment ID as proof of the subscription in a hold notice', async () => {
+    const sample = recorded.webhooks.subscriptionPastDue;
+    const event = await parse({
+      ...sample,
+      data: { ...sample.data, subscription_id: undefined, payment_id: PAYMENT_ID, status: 'on_hold' }
+    });
+    expect(event.signatureVerified).toBe(true);
+    expect(event.billingState).toBeUndefined();
   });
 
   it('names the product, not the stale checkout price, after a plan change', async () => {

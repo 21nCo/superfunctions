@@ -1,9 +1,11 @@
 #!/usr/bin/env node
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { lstatSync, readFileSync, type BigIntStats } from "node:fs";
+import { constants, lstat, open, realpath, rm, writeFile, type FileHandle } from "node:fs/promises";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 
-import { createOutput, createScaffold, redactValue } from "@clifn/core";
+import { openWindowsFile, type WindowsFile } from "#windows-file";
+import { createOutput, redactValue } from "@clifn/core";
 import {
   DevFnConfigError,
   discoverProject,
@@ -19,6 +21,7 @@ import {
 } from "@devfn/core";
 import { FilePortRegistry, renderPortInventory } from "@devfn/ports";
 import { defaultStateDir } from "@devfn/config";
+import { forwardCommand } from "./forward-443.js";
 
 interface ParsedArgs {
   command: string;
@@ -37,6 +40,9 @@ interface ParsedArgs {
   certificateFile?: string;
   keyFile?: string;
   host?: string;
+  checkHost?: string;
+  ipv6?: boolean;
+  dryRun: boolean;
   tunnel: Partial<Record<"provider" | "domain" | "accountId" | "zoneId" | "tunnelId" | "credentialsFile" | "apiTokenEnv" | "authtokenEnv" | "apiKeyEnv", string>>;
   nonproduction: boolean;
   ephemeral: boolean;
@@ -62,6 +68,8 @@ Commands:
   url [name]           Print resolved local URLs
   domains [list|register|unregister]  Manage machine-owned development domains
   oauth-relay [status|start <domain>|stop]  Manage the machine's OAuth callback relay
+  forward-443 [install|check|undo|print]
+                       macOS: forward loopback port 443 to the DevFn HTTPS port (one sudo step)
   tunnel [list|register <name>|unregister <name>|urls|status <name>|recover <name>]
                        Manage machine public tunnel bindings and preview public URLs
 
@@ -71,6 +79,7 @@ Options:
                        logs, doctor, url, tunnel urls); omitted selects the default runtime
   --config <path>      Use an explicit manifest
   --json               Emit one machine-readable JSON value
+  --version            Print the DevFn CLI version
   --trust              Trust the current manifest digest before loading it
   --allow-public       Confirm processes, ports or tunnel routes declared as public exposure
   --rerun-task <name>  Run a task on this start although its record would skip or block it (repeatable)
@@ -87,6 +96,9 @@ Options:
                        Cloudflare binding fields; the token is read from the named variable, never stored
   --authtoken-env, --api-key-env
                        ngrok binding credential variable names; values are never stored
+  --ipv6, --no-ipv6    forward-443: include or omit the ::1 rule (default: when ::1 is available)
+  --check-host <name>  forward-443 check: the .localhost name to request (default rhombus.localhost)
+  --dry-run            forward-443: print the privileged script instead of running it
   --ephemeral          Register an ngrok binding whose URLs are assigned only after start
   --nonproduction      Confirm a tunnel binding uses a nonproduction account and domain
 `;
@@ -98,7 +110,7 @@ function parse(argv: readonly string[]): ParsedArgs {
   const positionals: string[] = [];
   const values: Record<string, string | boolean> = {};
   const rerunTasks: string[] = [];
-  const takesValue = new Set(["--profile", "--runtime", "--config", "--state-dir", "--output", "--tail", "--tls", "--cert", "--key", "--host", ...Object.keys(TUNNEL_OPTIONS)]);
+  const takesValue = new Set(["--profile", "--runtime", "--config", "--state-dir", "--output", "--tail", "--tls", "--cert", "--key", "--host", "--check-host", ...Object.keys(TUNNEL_OPTIONS)]);
   for (let index = 0; index < argv.length; index += 1) {
     const token = argv[index];
     if (!token.startsWith("--")) { positionals.push(token); continue; }
@@ -113,14 +125,14 @@ function parse(argv: readonly string[]): ParsedArgs {
       const value = argv[index + 1];
       if (!value || value.startsWith("--")) throw new DevFnError("DEVFN_RUNTIME_INVALID", `${token} requires a value.`);
       values[token] = value; index += 1;
-    } else if (["--json", "--yes", "--trust", "--allow-public", "--nonproduction", "--ephemeral", "--help"].includes(token)) values[token] = true;
+    } else if (["--json", "--yes", "--trust", "--allow-public", "--nonproduction", "--ephemeral", "--help", "--version", "--ipv6", "--no-ipv6", "--dry-run"].includes(token)) values[token] = true;
     else throw new DevFnError("DEVFN_RUNTIME_INVALID", `Unknown option ${token}.`);
   }
   const tailValue = values["--tail"];
   const tail = typeof tailValue === "string" && /^\d+$/.test(tailValue) ? Number(tailValue) : undefined;
   if (tailValue !== undefined && (tail === undefined || !Number.isSafeInteger(tail))) throw new DevFnError("DEVFN_RUNTIME_INVALID", "--tail must be a non-negative integer.");
   return {
-    command: values["--help"] ? "help" : positionals.shift() ?? "help",
+    command: values["--help"] ? "help" : values["--version"] ? "version" : positionals.shift() ?? "help",
     positionals,
     json: values["--json"] === true,
     yes: values["--yes"] === true,
@@ -136,6 +148,9 @@ function parse(argv: readonly string[]): ParsedArgs {
     ...(typeof values["--cert"] === "string" ? { certificateFile: values["--cert"] } : {}),
     ...(typeof values["--key"] === "string" ? { keyFile: values["--key"] } : {}),
     ...(typeof values["--host"] === "string" ? { host: values["--host"] } : {}),
+    ...(typeof values["--check-host"] === "string" ? { checkHost: values["--check-host"] } : {}),
+    ...(values["--ipv6"] === true || values["--no-ipv6"] === true ? { ipv6: values["--ipv6"] === true && values["--no-ipv6"] !== true } : {}),
+    dryRun: values["--dry-run"] === true,
     tunnel: Object.fromEntries(Object.entries(TUNNEL_OPTIONS).flatMap(([flag, key]) => typeof values[flag] === "string" ? [[key, values[flag]]] : [])),
     nonproduction: values["--nonproduction"] === true,
     ephemeral: values["--ephemeral"] === true,
@@ -164,26 +179,172 @@ async function trustedConfig(args: ParsedArgs, cwd: string, stateDir: string) {
   }
 }
 
+// The runtime ignore file is never opened through a final link (CLI-24). A new file is created exclusively. An existing
+// one is opened read-only first, without O_CREAT so a dangling link is never created through, and opened for appending
+// only when it still lacks the entry, so a read-only file or mount that already lists it needs no write access.
+// The flags are read at each call so tests can run without O_NOFOLLOW.
+const IGNORE_NOT_A_FILE = new Set(["ELOOP", "EMLINK", "ENXIO", "ENOENT", "EISDIR"]);
+
+function ignoreOpenFlags() {
+  const noFollow = constants.O_NOFOLLOW ?? 0;
+  // O_NONBLOCK keeps a FIFO at the path from blocking the open.
+  const existing = noFollow | (constants.O_NONBLOCK ?? 0);
+  return { create: constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | noFollow, read: constants.O_RDONLY | existing, append: constants.O_WRONLY | constants.O_APPEND | existing };
+}
+
+const ignoreNotAFile = () => new DevFnConfigError("DEVFN_CONFIG_INVALID", ".gitignore is a link or other entry that is not a regular file; init will not update it.");
+const runtimeIgnoreEntry = ".devfn/\n";
+const hasRuntimeIgnore = (ignore: string) => ignore.split(/\r?\n/).includes(".devfn/");
+const runtimeIgnoreSuffix = (ignore: string) => Buffer.from(`${ignore.endsWith("\n") || ignore.length === 0 ? "" : "\n"}${runtimeIgnoreEntry}`);
+
+function withCurrentWindowsIgnore<T>(ignorePath: string, mode: "read" | "append", use: (file: WindowsFile) => T): T {
+  let file: WindowsFile | undefined;
+  try {
+    file = openWindowsFile(ignorePath, mode);
+    if (!file.isCurrent()) throw ignoreNotAFile();
+    return use(file);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code ?? "";
+    if (IGNORE_NOT_A_FILE.has(code) || ((code === "EACCES" || code === "EPERM") && !lstatSync(ignorePath, { throwIfNoEntry: false })?.isFile())) {
+      throw ignoreNotAFile();
+    }
+    throw error;
+  } finally {
+    file?.close();
+  }
+}
+
+async function addWindowsRuntimeIgnore(ignorePath: string): Promise<void> {
+  let created: WindowsFile | undefined;
+  try {
+    created = openWindowsFile(ignorePath, "create");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST" && !(await lstat(ignorePath).catch(() => undefined))) throw error;
+  }
+  if (created !== undefined) {
+    try { created.write(Buffer.from(runtimeIgnoreEntry)); }
+    finally { created.close(); }
+    return;
+  }
+  withCurrentWindowsIgnore(ignorePath, "read", (reader) => {
+    const ignore = reader.read().toString("utf8");
+    if (hasRuntimeIgnore(ignore)) return;
+    withCurrentWindowsIgnore(ignorePath, "append", (writer) => {
+      if (writer.identity !== reader.identity) throw ignoreNotAFile();
+      writer.write(runtimeIgnoreSuffix(ignore));
+    });
+  });
+}
+
+/**
+ * Opens the existing runtime ignore file with `flags` and returns the handle only if it is the regular file now at the
+ * path and, when `expected` is given, the same file as that earlier one. A failed open is rethrown unless the path no
+ * longer holds a regular file.
+ */
+async function openIgnoreFile(ignorePath: string, flags: number, expected?: BigIntStats): Promise<{ handle: FileHandle; stats: BigIntStats }> {
+  let handle: FileHandle;
+  try {
+    handle = await open(ignorePath, flags);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== undefined && IGNORE_NOT_A_FILE.has(code)) throw ignoreNotAFile();
+    // Without O_NOFOLLOW the failed open may have followed a link swapped in for the file.
+    if (!(await lstat(ignorePath).catch(() => undefined))?.isFile()) throw ignoreNotAFile();
+    throw error;
+  }
+  try {
+    const stats = await handle.stat({ bigint: true });
+    const atPath = await lstat(ignorePath, { bigint: true }).catch(() => undefined);
+    const same = (other: BigIntStats | undefined) => other?.isFile() === true && other.dev === stats.dev && other.ino === stats.ino;
+    if (!stats.isFile() || !same(atPath) || (expected !== undefined && !same(expected))) throw ignoreNotAFile();
+    return { handle, stats };
+  } catch (error) {
+    await handle.close();
+    throw error;
+  }
+}
+
+/** Writes all of `bytes` through `handle`; a single write may be short. */
+async function writeAll(handle: FileHandle, bytes: Buffer, ignorePath: string): Promise<void> {
+  for (let offset = 0; offset < bytes.length;) {
+    const { bytesWritten } = await handle.write(bytes, offset, bytes.length - offset);
+    if (bytesWritten === 0) throw new Error(`Could not append to ${ignorePath}.`);
+    offset += bytesWritten;
+  }
+}
+
+async function addRuntimeIgnore(ignorePath: string): Promise<void> {
+  if (process.platform === "win32") return addWindowsRuntimeIgnore(ignorePath);
+  const flags = ignoreOpenFlags();
+  let created: FileHandle | undefined;
+  try {
+    created = await open(ignorePath, flags.create, 0o666);
+  } catch (error) {
+    // A read-only mount or directory may refuse the create even though the file exists; only a missing one fails here.
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST" && !(await lstat(ignorePath).then(() => true, () => false))) throw error;
+  }
+  if (created !== undefined) {
+    try { await writeAll(created, Buffer.from(runtimeIgnoreEntry), ignorePath); }
+    finally { await created.close(); }
+    return;
+  }
+  const reader = await openIgnoreFile(ignorePath, flags.read);
+  let ignore: string;
+  try { ignore = (await reader.handle.readFile()).toString("utf8"); }
+  finally { await reader.handle.close(); }
+  if (hasRuntimeIgnore(ignore)) return;
+  // O_APPEND writes at the end even if the file changed after the read; the newline is decided from the bytes read.
+  const writer = await openIgnoreFile(ignorePath, flags.append, reader.stats);
+  try { await writeAll(writer.handle, runtimeIgnoreSuffix(ignore), ignorePath); }
+  finally { await writer.handle.close(); }
+}
+
 async function initCommand(args: ParsedArgs, cwd: string): Promise<Record<string, unknown>> {
   const configName = args.configPath ?? "devfn.config.ts";
   if (path.extname(configName).toLowerCase() !== ".ts") throw new DevFnConfigError("DEVFN_CONFIG_INVALID", `devfn init can only generate a TypeScript manifest; ${configName} must end in .ts.`);
   if (path.isAbsolute(configName) || path.dirname(configName) !== ".") throw new DevFnConfigError("DEVFN_CONFIG_INVALID", "devfn init can only generate a manifest at the repository root.");
   try { await resolveDevFnManifestPath({ cwd, configPath: args.configPath }); throw new DevFnConfigError("DEVFN_CONFIG_INVALID", "A DevFn manifest already exists; init will not overwrite it."); }
   catch (error) { if (!(error instanceof DevFnConfigError) || error.code !== "DEVFN_CONFIG_NOT_FOUND") throw error; }
+  // The lookup above follows links, so a dangling link at the target reads as missing; lstat sees the entry itself.
+  if (await lstat(path.join(cwd, configName)).then(() => true, (error: NodeJS.ErrnoException) => { if (error.code === "ENOENT") return false; throw error; })) {
+    throw new DevFnConfigError("DEVFN_CONFIG_INVALID", `${configName} already exists as a link or other entry; init will not overwrite it.`);
+  }
   const discovery = await discoverProject(cwd);
   const content = renderDevFnConfig(discovery.config, discovery.findings);
   if (!args.yes) return { ok: true, written: false, preview: content, findings: discovery.findings, confirmationRequired: "Review the preview, then rerun devfn init --yes." };
-  const scaffold = createScaffold();
-  await scaffold.apply([{ kind: "write-file", path: configName, content, ifExists: "error" }], { cwd });
+  const manifest = path.join(cwd, configName);
+  let created: WindowsFile | undefined;
   try {
-    const ignorePath = await resolveContainedPath(cwd, ".gitignore", ".gitignore");
-    const ignore = await readFile(ignorePath, "utf8").catch(() => "");
-    if (!ignore.split(/\r?\n/).includes(".devfn/")) await writeFile(ignorePath, `${ignore}${ignore.endsWith("\n") || ignore.length === 0 ? "" : "\n"}.devfn/\n`, "utf8");
+    try {
+      if (process.platform === "win32") {
+        created = openWindowsFile(manifest, "create");
+        created.write(Buffer.from(content));
+      } else {
+        await writeFile(manifest, content, { encoding: "utf8", flag: "wx" });
+      }
+    } catch (error) {
+      if (created === undefined && ((error as NodeJS.ErrnoException).code === "EEXIST" ||
+        (process.platform === "win32" && await lstat(manifest).catch(() => undefined) !== undefined))) {
+        throw new DevFnConfigError("DEVFN_CONFIG_INVALID", `${configName} appeared while init was running; init will not overwrite it.`);
+      }
+      throw error;
+    }
+    try {
+      await addRuntimeIgnore(await resolveContainedPath(cwd, ".gitignore", ".gitignore"));
+    } catch (error) {
+      if (created !== undefined) {
+        try { created.rollback(); } catch { /* Keep the original init error. */ }
+      } else {
+        await rm(manifest, { force: true }).catch(() => undefined);
+      }
+      throw error;
+    }
   } catch (error) {
-    await rm(path.join(cwd, configName), { force: true }).catch(() => undefined);
+    try { created?.close(); } catch { /* Keep the original init error. */ }
     throw error;
   }
-  return { ok: true, written: true, manifest: path.join(cwd, configName), findings: discovery.findings };
+  created?.close();
+  return { ok: true, written: true, manifest, findings: discovery.findings };
 }
 
 type LoadedConfig = Awaited<ReturnType<typeof trustedConfig>>;
@@ -218,7 +379,7 @@ async function portsCommand(args: ParsedArgs, cwd: string, stateDir: string, loa
 }
 
 async function urlCommand(args: ParsedArgs, orchestrator: DevFnOrchestrator, loaded: LoadedConfig): Promise<unknown> {
-  const status = await orchestrator.status({ config: loaded.config, root: loaded.root, ...(args.runtime ? { runtime: args.runtime } : {}) }) as { urls?: Record<string, string> };
+  const status = await orchestrator.status({ config: loaded.config, root: loaded.root, probeRoutes: false, ...(args.runtime ? { runtime: args.runtime } : {}) }) as { urls?: Record<string, string> };
   const name = args.positionals[0];
   if (!name) return { ok: true, urls: status.urls ?? {} };
   const url = status.urls?.[name];
@@ -338,12 +499,12 @@ async function executeCommand(args: ParsedArgs, cwd: string, stateDir: string, l
   const start = async (replace: boolean) => await orchestrator.up({ ...lifecycle, profile: args.profile, allowPublic: args.allowPublic,
     ...(replace ? { replace } : {}), ...(args.rerunTasks.length ? { rerunTasks: args.rerunTasks } : {}), ...taskCancellation() });
   const handlers: Record<string, () => Promise<unknown>> = {
-    up: async () => await start(false),
-    down: async () => await orchestrator.down(lifecycle),
-    restart: async () => await start(true),
+    up: async () => { const receipt = await start(false); return { ok: receipt.state === "ready", ...receipt }; },
+    down: async () => { const receipt = await orchestrator.down(lifecycle); return { ok: receipt.state === "stopped", ...receipt }; },
+    restart: async () => { const receipt = await start(true); return { ok: receipt.state === "ready", ...receipt }; },
     status: async () => await orchestrator.status(lifecycle),
     doctor: async () => await orchestrator.doctor({ ...lifecycle, profile: args.profile }),
-    logs: async () => await orchestrator.logs({ config: loaded.config, root: loaded.root, name: args.positionals[0], tail: args.tail, ...(args.runtime ? { runtime: args.runtime } : {}) }),
+    logs: async () => ({ ok: true, runtime: args.runtime && args.runtime !== "default" ? args.runtime : null, logs: await orchestrator.logs({ config: loaded.config, root: loaded.root, name: args.positionals[0], tail: args.tail, ...(args.runtime ? { runtime: args.runtime } : {}) }) }),
     runtimes: async () => {
       if (args.positionals.length) throw new DevFnError("DEVFN_RUNTIME_INVALID", "runtimes takes no arguments.");
       return { ok: true, runtimes: await listRuntimeReceipts(loaded.config, loaded.root) };
@@ -398,22 +559,54 @@ function redactResult(value: unknown, credentialReferences: boolean): unknown {
             : redactResult(nested, credentialReferences)]));
 }
 
-function renderResult(args: ParsedArgs, result: unknown, output: ReturnType<typeof createOutput>): void {
-  if (args.json) { output.json(redactResult(result, args.command === "tunnel")); return; }
+/** Text for scripts: bare lines on stdout, with no level prefix or color. */
+function plainLines(lines: readonly string[], options: CliOptions): void {
+  if (lines.length === 0) return;
+  const text = `${lines.join("\n")}\n`;
+  if (options.stdout) options.stdout(text); else process.stdout.write(text);
+}
+
+/** One readable line per item of a status result: runtime header, processes, services, tasks, routes, then URLs. */
+function statusLines(result: Record<string, unknown>): string[] {
+  const named = (items: unknown, label: string, field: string) => (Array.isArray(items) ? items as Array<Record<string, unknown>> : []).map((item) => `${label} ${String(item.name)}: ${String(item[field])}`);
+  const routes = (Array.isArray(result.routes) ? result.routes : []) as Array<{ name: string; hostname: string; health: string; message: string }>;
+  const urls = Object.entries((result.urls ?? {}) as Record<string, string>);
+  const publicUrls = Object.entries((result.publicUrls ?? {}) as Record<string, string>);
+  const oneLine = (value: string) => value.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
+  return [
+    `runtime ${typeof result.runtime === "string" ? result.runtime : "default"}: ${String(result.state)}${typeof result.profile === "string" ? ` (profile ${result.profile})` : ""}`,
+    ...named(result.processes, "process", "state"),
+    ...named(result.services, "service", "state"),
+    ...named(result.tasks, "task", "status"),
+    ...routes.map((route) => `route ${route.name} (${route.hostname}): ${route.health === "not-configured" ? route.message : `${route.health}, ${route.message}`}`),
+    ...urls.map(([name, url]) => `url ${name}: ${url}`),
+    ...publicUrls.map(([name, url]) => `public url ${name}: ${url}${result.publicUrlsChanged === true ? " (changed since start)" : ""}`),
+  ].map(oneLine);
+}
+
+function renderResult(args: ParsedArgs, result: unknown, output: ReturnType<typeof createOutput>, options: CliOptions): void {
+  const safe = redactResult(result, args.command === "tunnel");
+  if (args.json) { output.json(safe); return; }
   if (args.command === "logs" && result && typeof result === "object") {
-    for (const [name, log] of Object.entries(result)) output.info(`${name}\n${log}`);
+    for (const [name, log] of Object.entries((result as { logs: Record<string, string> }).logs)) output.info(`${name}\n${log}`);
     return;
   }
   if (args.command === "url") {
-    const value = result as { url?: string | null; urls?: Record<string, string> };
-    for (const url of value.url ? [value.url] : Object.values(value.urls ?? {})) output.info(url);
+    const value = safe as { url?: string | null; urls?: Record<string, string> };
+    plainLines(value.url ? [value.url] : Object.values(value.urls ?? {}), options);
     return;
   }
+  if (args.command === "status") { plainLines(statusLines(safe as Record<string, unknown>), options); return; }
   if (args.command === "doctor") {
     for (const diagnostic of (result as { diagnostics: Array<{ severity: string; code: string; message: string }> }).diagnostics) output[diagnostic.severity === "error" ? "error" : diagnostic.severity === "warning" ? "warn" : "info"](`${diagnostic.code}: ${diagnostic.message}`);
     return;
   }
   output.success(`${args.command} completed.`, result);
+}
+
+/** This package's manifest, found next to dist/ (or src/) whichever the module runs from. */
+function packageManifest(): { name: string; version: string } {
+  return JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { name: string; version: string };
 }
 
 export async function runCli(argv: readonly string[], options: CliOptions = {}): Promise<number> {
@@ -435,13 +628,29 @@ export async function runCli(argv: readonly string[], options: CliOptions = {}):
       }
       selectRuntime(args.runtime);
     }
+    if (args.command === "version") { const { version } = packageManifest(); if (args.json) output.json({ ok: true, version }); else { const line = `${version}\n`; options.stdout ? options.stdout(line) : process.stdout.write(line); } return 0; }
     if (args.command === "help") { if (args.json) output.json({ ok: true, help: HELP }); else options.stdout ? options.stdout(HELP) : process.stdout.write(HELP); return 0; }
     if (args.command === "init") {
       const result = await initCommand(args, cwd); if (args.json) output.json(result); else { if (!result.written) output.info(String(result.preview)); output.success(result.written ? `Created ${result.manifest}` : String(result.confirmationRequired)); } return 0;
     }
+    if (args.command === "forward-443") {
+      if (args.positionals.length > 1) throw new DevFnError("DEVFN_RUNTIME_INVALID", "forward-443 takes one action: install, check, undo or print.");
+      const { result, exitCode } = await forwardCommand({ action: args.positionals[0], ipv6: args.ipv6, checkHost: args.checkHost, dryRun: args.dryRun, json: args.json, stateDir, env: options.env ?? process.env });
+      if (args.json) output.json(result);
+      else if (typeof result.script === "string" || typeof result.rules === "string") (options.stdout ?? ((text: string) => { process.stdout.write(text); }))(`${String(result.script ?? result.rules).trimEnd()}\n`);
+      else if (args.positionals[0] === "check") {
+        const check = result as unknown as import("./forward-443.js").ForwardCheckResult;
+        for (const probe of check.probes) output.info(`${probe.address}:443 -> https://${check.host}: ${probe.ok ? `HTTP ${probe.status}${probe.trusted === false ? " (certificate not trusted by Node; curl uses the system keychain)" : ""}` : `failed (${probe.error})`}`);
+        output.info(check.listeners.length ? `Listeners on 443: ${check.listeners.map((listener) => `${listener.command} ${listener.address}`).join(", ")}` : "Listeners on 443: none (the redirect is a packet-filter rule, not a listener).");
+        for (const problem of check.problems) output.error(problem);
+        if (check.ok) output.success(`Forward works; try: ${check.curl}`);
+      } else if ((result as { ok?: boolean }).ok) output.success(`forward-443 ${args.positionals[0]} completed.`);
+      else output.error(`forward-443 ${args.positionals[0]} failed.`);
+      return exitCode;
+    }
     const load = () => trustedConfig(args, cwd, stateDir);
     const result = args.command === "oauth-relay" ? await oauthRelayCommand(args, stateDir, load) : await executeCommand(args, cwd, stateDir, await load());
-    renderResult(args, result, output);
+    renderResult(args, result, output, options);
     return args.command === "doctor" && !(result as { ok?: boolean }).ok ? 1 : 0;
   } catch (error) {
     const failure = errorPayload(error);
@@ -450,5 +659,18 @@ export async function runCli(argv: readonly string[], options: CliOptions = {}):
   }
 }
 
-const direct = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
-if (direct) process.exitCode = await runCli(process.argv.slice(2));
+/** True when this module is the process entry point, including when npm starts it through a bin symlink. */
+async function isEntryPoint(): Promise<boolean> {
+  const entry = process.argv[1];
+  // Node's eval modes (-e, -p) put the first user argument in argv[1]; it is data, not a script.
+  if (!entry || process.execArgv.some((flag) => /^(-e|-p|-pe|--eval|--print)(=|$)/.test(flag))) return false;
+  const self = fileURLToPath(import.meta.url);
+  if (path.resolve(entry) === self) return true;
+  try {
+    return (await realpath(entry)) === (await realpath(self));
+  } catch {
+    return false;
+  }
+}
+
+if (await isEntryPoint()) process.exitCode = await runCli(process.argv.slice(2));

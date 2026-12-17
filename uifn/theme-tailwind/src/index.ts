@@ -71,11 +71,13 @@ const BUTTON_LAYOUT = {
 const HOVER_CLASSES = ['uifn-hover--tint', 'uifn-hover--stripe', 'uifn-hover--border', 'uifn-hover--lift', 'uifn-hover--none'] as const;
 
 function createSemanticColorMap(): Record<string, string> {
-  return Object.fromEntries(
+  const colors = Object.fromEntries(
     Object.entries(PUBLIC_TOKEN_GROUPS.color).flatMap(([group, names]) =>
       names.map((name) => [`uifn-${group}-${name}`, `var(--uifn-color-${group}-${name})`])
     )
   );
+  colors['uifn-focus-ring'] = 'var(--uifn-color-focus-ring, var(--uifn-component-accent, var(--uifn-color-accent-solid, #1d4ed8)))';
+  return colors;
 }
 
 function classAttributeScopes(selector: string): string[] {

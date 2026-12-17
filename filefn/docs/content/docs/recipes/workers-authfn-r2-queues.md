@@ -85,7 +85,7 @@ In a `remote` environment, `ProcessingContainer` (below) starts the region's pro
 | `FILEFN_R2_ACCESS_KEY_ID`, `FILEFN_R2_SECRET_ACCESS_KEY` | A token that can read and write this bucket. |
 | `FILEFN_DATABASE`, `DATABASE_URL` | `./db.mjs` in the image, and the Worker's `CONTAINER_DATABASE_URL`: the same regional Postgres. |
 | `FILEFN_NAMESPACE` | The FileFn namespace of `createFiles` below (FileFn's default here, so leave both unset). |
-| `FILEFN_PROCESSORS` | The names in `containerProcessors` below (`thumbnail,pdf-preview,ocr`). |
+| `FILEFN_PROCESSORS` | Use the names in `containerProcessors` below (`thumbnail,svg-raster,pdf-preview,ocr`). The container automatically adds `svg-raster` whenever this list includes `thumbnail`. |
 | `FILEFN_PROCESSING_MAX_RETRIES` | The consumer's `max_retries` (3). |
 | `FILEFN_CONTAINER_MAX_CONCURRENT_JOBS` | At least the consumer's `max_concurrency` (2); otherwise extra deliveries wait, get 503 and use up their attempts. |
 | `FILEFN_CONTAINER_TOKEN` | The Worker's `FILEFN_CONTAINER_TOKEN` secret. |
@@ -186,9 +186,9 @@ import type { AuthFnServer } from "authfn";
 import { resolveFileFnPrincipal } from "./auth";
 import type { Env } from "./env";
 
-// The processors the container runs (its FILEFN_PROCESSORS). The Worker only enqueues jobs
-// for them; the container decides which apply to a file and runs them.
-const containerProcessors: Processor[] = ["thumbnail", "pdf-preview", "ocr"].map((name) => ({
+// Worker stubs accept any MIME type (*/*) to enqueue a job. The container selects processors
+// for the file from FILEFN_PROCESSORS, which automatically includes svg-raster with thumbnail.
+const containerProcessors: Processor[] = ["thumbnail", "svg-raster", "pdf-preview", "ocr"].map((name) => ({
   name,
   supportedMimeTypes: ["*/*"],
   async process() {
@@ -230,7 +230,7 @@ export function createFiles(env: Env, ctx: ExecutionContext, database: Adapter, 
 
 FileFn is created per request so that `runtime.defer` uses that request's `ctx.waitUntil`; see [Cloudflare Workers](./cloudflare-workers) for the base path, background work and rate-limit rules that come with that.
 
-With `FILEFN_PROCESSING: "remote"`, every completed upload enqueues one `filefn.processing` job. Keep the processor names equal to the container's `FILEFN_PROCESSORS` and its `FILEFN_NAMESPACE` equal to this FileFn's namespace (the table above lists every container variable that must match). With `device`, server processing is off and clients upload thumbnails and converted images with `uploadArtifact` (below).
+With `FILEFN_PROCESSING: "remote"`, the Worker stubs accept any MIME type (`*/*`) and enqueue one `filefn.processing` job per completed upload. The container decides which processors run for each file using its own `FILEFN_PROCESSORS`. It adds `svg-raster` whenever `thumbnail` is listed, even with `FILEFN_PROCESSORS=thumbnail`. List `svg-raster` explicitly on both sides for clarity, as shown above. Leave the container's `FILEFN_NAMESPACE` unset unless it must match a non-default namespace of this FileFn. With `device`, server processing is off and clients upload thumbnails and converted images with `uploadArtifact` (below).
 
 ## Processing container
 
@@ -275,7 +275,7 @@ function containerEnv(env: Env): Record<string, string> {
     FILEFN_R2_SECRET_ACCESS_KEY: env.R2_SECRET_ACCESS_KEY,
     FILEFN_DATABASE: "./db.mjs",
     DATABASE_URL: env.CONTAINER_DATABASE_URL,
-    FILEFN_PROCESSORS: "thumbnail,pdf-preview,ocr",
+    FILEFN_PROCESSORS: "thumbnail,svg-raster,pdf-preview,ocr",
     FILEFN_PROCESSING_MAX_RETRIES: "3",
     FILEFN_CONTAINER_MAX_CONCURRENT_JOBS: "2",
     FILEFN_CONTAINER_TOKEN: env.FILEFN_CONTAINER_TOKEN,
@@ -404,6 +404,4 @@ export async function uploadPhoto(photo: File, thumbnail?: Blob): Promise<string
 
 A native app or another service can send `Authorization: Bearer <AuthFn session token or API key>` from `getAuthHeaders` instead; bearer requests need no CSRF header.
 
-## What is verified
-
-`npm test --workspace @filefn/docs` typechecks every TypeScript block on this page against the current `@filefn/*`, `authfn`, `@authfn/password`, `@authfn/api-keys`, `@superfunctions/storage-r2` and `@cloudflare/workers-types` declarations, with `src/database.ts` stubbed. It also runs the `src/auth.ts` block with keys created in an in-memory AuthFn database (a key without the needed scope gets 403), and `uploadPhoto` against a stubbed client (an untyped thumbnail uploads nothing). The Worker flow itself (base path, `ctx.waitUntil`, cron cleanup) is exercised in workerd by the `@filefn/server` suite described in [Cloudflare Workers](./cloudflare-workers). Live R2 (including its CORS rule), Queues, Containers and cron on a Cloudflare account are not covered.
+The code on this page is typechecked against the current FileFn, AuthFn and R2 adapter types. Live R2 (including its CORS rule), Queues, Containers and cron on a Cloudflare account are not tested.

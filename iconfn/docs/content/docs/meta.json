@@ -1,0 +1,19 @@
+{
+  "title": "IconFn",
+  "pages": [
+    "index",
+    "getting-started",
+    "cli",
+    "core",
+    "configuration-and-generation",
+    "license-policy",
+    "pick-icons-from-installed-sets",
+    "pin-and-compare-installed-sets",
+    "check-icon-usage-in-source-files",
+    "component-size-and-stroke",
+    "svelte-target",
+    "svg-sprites",
+    "local-svg-sets",
+    "runnable-examples"
+  ]
+}

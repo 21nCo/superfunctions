@@ -28,11 +28,37 @@ function toBytes(chunk: unknown): Uint8Array {
   throw new TypeError('memory storage accepts byte chunks only');
 }
 
-export function createMemoryStorage(): StorageAdapter {
-  const objects = new Map<string, StoredObject>();
-  const keyOf = (input: { key: string; target?: string }) => `${input.target ?? 'default'}:${input.key}`;
+/** Objects by key (the storage target is ignored), for a test to seed and inspect what FileFn stored. */
+export interface MemoryObjects {
+  get(key: string): Uint8Array | undefined;
+  set(key: string, bytes: Uint8Array): void;
+  has(key: string): boolean;
+  delete(key: string): void;
+  keys(): string[];
+}
 
-  return {
+export function createMemoryStorage(): StorageAdapter {
+  return build(false).storage;
+}
+
+export function createInspectableMemoryStorage(): { storage: StorageAdapter; objects: MemoryObjects } {
+  return build(true);
+}
+
+function build(ignoreTarget: boolean): { storage: StorageAdapter; objects: MemoryObjects } {
+  const objects = new Map<string, StoredObject>();
+  const prefix = 'default:';
+  // An inspected storage serves one bucket, so a test seeds and reads plain keys whatever the target.
+  const keyOf = (input: { key: string; target?: string }) => (ignoreTarget ? prefix : `${input.target ?? 'default'}:`) + input.key;
+  const inspect: MemoryObjects = {
+    get: (key) => objects.get(`${prefix}${key}`)?.bytes,
+    set: (key, bytes) => { objects.set(`${prefix}${key}`, { bytes }); },
+    has: (key) => objects.has(`${prefix}${key}`),
+    delete: (key) => { objects.delete(`${prefix}${key}`); },
+    keys: () => [...objects.keys()].filter((key) => key.startsWith(prefix)).map((key) => key.slice(prefix.length)),
+  };
+
+  const storage: StorageAdapter = {
     name: 'memory',
     capabilities: {
       signedUploadUrls: false,
@@ -74,4 +100,5 @@ export function createMemoryStorage(): StorageAdapter {
       });
     },
   };
+  return { storage, objects: inspect };
 }

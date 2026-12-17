@@ -7,13 +7,59 @@ import { ensureWorkbenchServer } from "./server.mjs";
 import { assertA11y } from "./assertions/a11y.mjs";
 import { assertNoMajorClipping, visibleBox } from "./assertions/geometry.mjs";
 import { exerciseInteractions } from "./assertions/interaction.mjs";
-import { assertVisual } from "./assertions/visual.mjs";
+import { assertVisual, readChromeMask } from "./assertions/visual.mjs";
 
 const viewports = {
   mobile: { width: 390, height: 844 },
   tablet: { width: 768, height: 1024 },
   desktop: { width: 1280, height: 900 },
 };
+const shapeBaselineRoute = "/components/tabs/qa/themes";
+const shapePresets = ["square", "soft", "round"];
+const shapeThemes = ["light", "dark"];
+const styledControls = new Set([
+  "avatar", "badge", "button", "field", "input", "input-group", "password-input", "skeleton", "textarea", "toggle",
+]);
+
+const styledOverlays = new Set([
+  "alert-dialog", "context-menu", "dialog", "drawer", "hover-card",
+  "menu", "menubar", "popover", "toast", "tooltip",
+]);
+
+const styledSelection = new Set([
+  "checkbox", "checkbox-group", "combobox", "command", "listbox", "radio-group",
+  "segment-group", "select", "switch", "tabs", "toggle-group",
+]);
+const styledDataDisplay = new Set([
+  "card", "meter", "pagination", "progress", "scroll-area", "separator", "table",
+]);
+
+// The Svelte app shell pages: the whole viewport in the square and soft shapes. The shell page is also captured
+// with its command palette open; the settings pages show a policy with every appearance setting editable and one
+// with only the colour scheme editable.
+const shellRoute = { path: "/shell", family: "shell", slug: "app-shell", title: "App shell", palette: true };
+const shellRoutes = [
+  shellRoute,
+  { path: "/shell/settings", family: "shell", slug: "settings", title: "Settings, every appearance setting editable" },
+  { path: "/shell/settings/scheme", family: "shell", slug: "settings-scheme", title: "Settings, only the colour scheme editable" },
+];
+const shellShapes = ["square", "soft"];
+
+// Selection controls whose options live in a popup: the selection matrix also captures them open.
+const styledSelectionPopups = new Set(["combobox", "select"]);
+
+function visualMatrixOptions(shared, filters) {
+  const styledMatrix = filters.controlsOnly || filters.overlaysOnly || filters.selectionOnly || filters.dataDisplayOnly;
+  const themes = filters.shapeOnly || styledMatrix || filters.shellOnly ? shapeThemes : shared.workbenchThemes;
+  return {
+    themes: filters.theme ? [filters.theme] : themes,
+    viewportIds: filters.viewport ? [filters.viewport] : styledMatrix || filters.shellOnly ? ["desktop", "mobile"] : Object.keys(viewports),
+    shapes: filters.shellOnly ? shellShapes : styledMatrix ? ["soft"] : filters.shapeOnly ? shapePresets : [undefined],
+    captureSelector: filters.controlsOnly || filters.selectionOnly || filters.dataDisplayOnly ? ".fixture-grid" : undefined,
+    openOverlay: filters.overlaysOnly,
+    popupSlugs: filters.selectionOnly ? styledSelectionPopups : undefined,
+  };
+}
 
 function buildShared() {
   const result = spawnSync("npm", ["--workspace", "@uifn/examples-shared", "run", "build"], {
@@ -235,12 +281,20 @@ function summarizeChecks(checks, failures) {
   };
 }
 
-function coverageFor(shared, frameworks, routes, filters, shard) {
+function coverageFor(shared, frameworks, routes, filters, shard, checks = []) {
   const routeProfiles = new Set(routes.flatMap((route) => [
     route.profile,
     route.contract?.qaProfile,
     ...(route.contract?.qaProfiles ?? []),
   ].filter(Boolean)));
+  const { themes, viewportIds, shapes, popupSlugs } = filters.scope === "visual"
+    ? visualMatrixOptions(shared, filters)
+    : { themes: [filters.theme ?? "light"], viewportIds: [filters.viewport ?? "desktop"], shapes: [undefined] };
+  // A route with an open-popup capture runs each cell twice: closed, then with the popup open. In the visual
+  // scope the app shell also runs each cell with the command palette open.
+  const routeVariants = routes.reduce((count, route) => count + 1
+    + (popupSlugs?.has(route.slug) ? 1 : 0)
+    + (filters.scope === "visual" && route.palette ? 1 : 0), 0);
   return {
     frameworks,
     families: [...new Set(routes.map((route) => route.family))].sort(),
@@ -257,19 +311,16 @@ function coverageFor(shared, frameworks, routes, filters, shard) {
       scenarios: shared.workbenchScenarios?.length ?? 0,
     },
     matrix: {
-      themes: filters.scope === "visual"
-        ? (filters.theme ? [filters.theme] : [...shared.workbenchThemes])
-        : [filters.theme ?? "light"],
-      viewports: filters.scope === "visual"
-        ? (filters.viewport ? [filters.viewport] : Object.keys(viewports))
-        : [filters.viewport ?? "desktop"],
+      themes,
+      viewports: viewportIds,
       reducedMotion: true,
       locale: "en-US",
       timezone: "UTC",
-      executedCells: frameworks.length *
-        routes.length *
-        (filters.scope === "visual" ? (filters.theme ? 1 : shared.workbenchThemes.length) : 1) *
-        (filters.scope === "visual" ? (filters.viewport ? 1 : Object.keys(viewports).length) : 1),
+      plannedCells: frameworks.length * routeVariants * themes.length * viewportIds.length *
+        shapes.length,
+      executedCells: filters.scope === "visual"
+        ? checks.reduce((count, check) => count + (check.evidence.visualMatrix?.length ?? 0), 0)
+        : checks.length,
     },
     shard,
   };
@@ -279,6 +330,7 @@ function routeSelector(route) {
   if (route.family === "component") return `[data-uifn-component="${route.slug}"]`;
   if (route.family === "pattern") return `[data-uifn-pattern="${route.slug}"]`;
   if (route.family === "sf") return `[data-uifn-sf="${route.slug}"]`;
+  if (route.family === "shell") return `[data-uifn-shell="root"]`;
   return `[data-uifn-scenario="${route.slug}"]`;
 }
 
@@ -505,6 +557,18 @@ function isOverlayRoute(route) {
   return (fixtureProfile ?? route.profile ?? route.contract?.qaProfile) === "overlay";
 }
 
+async function activateOverlayTrigger(page, slug, trigger, { contextPosition } = {}) {
+  if (slug === "context-menu") {
+    await trigger.click(contextPosition ? { button: "right", position: contextPosition } : { button: "right" });
+  } else if (slug === "hover-card" || slug === "tooltip") {
+    await page.mouse.move(1, 1);
+    await trigger.hover({ force: true });
+    await page.waitForTimeout(250);
+  } else {
+    await trigger.click();
+  }
+}
+
 async function assertOverlay(page, route, selector) {
   if (!isOverlayRoute(route)) return undefined;
   const openStateRoot = page.locator(
@@ -562,17 +626,7 @@ async function assertOverlay(page, route, selector) {
       ? page.locator(contentSelector).first()
       : page.locator("[data-uifn-no-associated-overlay-content]").first();
   };
-  const openOverlay = async () => {
-    if (route.slug === "context-menu") {
-      await trigger.click({ button: "right" });
-    } else if (route.slug === "hover-card" || route.slug === "tooltip") {
-      await page.mouse.move(1, 1);
-      await trigger.hover({ force: true });
-      await page.waitForTimeout(250);
-    } else {
-      await trigger.click();
-    }
-  };
+  const openOverlay = () => activateOverlayTrigger(page, route.slug, trigger);
   let content = await locateContent();
   const triggerCount = await trigger.count();
   if (!triggerCount) return { ok: false, reason: "missing-trigger", triggerCount: 0 };
@@ -627,10 +681,11 @@ async function assertOverlay(page, route, selector) {
   const fixtureMatches =
     !route.fixtureId ||
     await box.getAttribute("data-uifn-collision-case") === fixtureId;
-  const [ariaControls, ariaDescribedBy, ariaExpanded, contentId, contentRole, contentAlign] = await Promise.all([
+  const [ariaControls, ariaDescribedBy, ariaExpanded, triggerState, contentId, contentRole, contentAlign] = await Promise.all([
     trigger.getAttribute("aria-controls"),
     trigger.getAttribute("aria-describedby"),
     trigger.getAttribute("aria-expanded"),
+    trigger.getAttribute("data-state"),
     content.getAttribute("id"),
     content.getAttribute("role"),
     content.getAttribute("data-align"),
@@ -638,7 +693,8 @@ async function assertOverlay(page, route, selector) {
   const controlsMatch = route.slug === "tooltip"
     ? Boolean(ariaDescribedBy && contentId && ariaDescribedBy === contentId)
     : Boolean(ariaControls && contentId && ariaControls === contentId);
-  const expandedMatch = route.slug === "tooltip" || ariaExpanded === "true";
+  const expandedMatch = route.slug === "tooltip" ||
+    (route.slug === "context-menu" ? ariaExpanded === null && triggerState === "open" : ariaExpanded === "true");
   const alignmentDelta = triggerBox && contentBox
     ? contentAlign === "center"
       ? Math.abs(
@@ -1260,11 +1316,73 @@ async function assertScenarioBehavior(page, route, selector) {
   });
 }
 
-async function assertVisualVariant(page, baseUrl, framework, route, theme, viewportId) {
+// On the phone viewport, open the context menu near the trigger's start edge:
+// a 14rem plain menu opened from the middle of a 390px screen runs off it (UIF-80).
+async function phoneContextMenuPosition(page, slug, trigger) {
+  if (slug !== "context-menu" || page.viewportSize()?.width !== viewports.mobile.width) return undefined;
+  const box = await trigger.boundingBox();
+  if (!box) return undefined;
+  const rtl = await trigger.evaluate((node) => getComputedStyle(node).direction === "rtl");
+  const inset = Math.min(16, box.width / 2);
+  return { x: rtl ? box.width - inset : inset, y: box.height / 2 };
+}
+
+async function openOverlayForVisual(page, route, selector) {
+  const part = route.slug === "toast" ? "root" : "content";
+  const surfaceSelector = `${selector}[data-uifn-part="${part}"]:not([hidden], [data-state="closing"], [data-state="closed"], [data-state="exiting"])`;
+  const surface = page.locator(`${surfaceSelector}:visible`).first();
+  if (part === "content" && !(await surface.count())) {
+    const trigger = page.locator(`${selector}[data-uifn-part="trigger"]:visible`).first();
+    await activateOverlayTrigger(page, route.slug, trigger, {
+      contextPosition: await phoneContextMenuPosition(page, route.slug, trigger),
+    });
+  }
+  await surface.waitFor();
+  await surface.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  // The browser and Playwright assertions must use the same visible element.
+  await surface.evaluate(node => node.setAttribute("data-uifn-visual-surface", ""));
+  return `${surfaceSelector}[data-uifn-visual-surface]`;
+}
+
+// Open a selection popup from the keyboard: ArrowDown on the trigger opens it and moves the
+// highlight past the selected option, so the capture shows the selected and highlighted rows apart.
+async function openSelectionPopupForVisual(page, selector) {
+  const surfaceSelector = `${selector}[data-uifn-part="content"]:not([hidden])`;
+  const trigger = page.locator(`${selector}[data-uifn-part="trigger"]:visible`).first();
+  await trigger.focus();
+  await page.keyboard.press("ArrowDown");
+  const surface = page.locator(`${surfaceSelector}:visible`).first();
+  await surface.waitFor();
+  // The popup binding marks its floating node once Floating UI has placed it.
+  await page.locator(`${surfaceSelector}[data-uifn-positioned], [data-uifn-positioned]:has(> ${surfaceSelector})`).first().waitFor();
+  await surface.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await surface.evaluate((node) => node.setAttribute("data-uifn-visual-surface", ""));
+  return `${surfaceSelector}[data-uifn-visual-surface]`;
+}
+
+// The app shell's command palette, opened with its shortcut from the page. The pinned container is not an Apple
+// platform, so its shortcut is Control+K; ControlOrMeta also opens it on a Mac.
+async function openCommandPaletteForVisual(page) {
+  const surfaceSelector = `[data-uifn-shell-part="command-palette"]:not([hidden], [data-state="closed"])`;
+  await page.keyboard.press("ControlOrMeta+k");
+  const surface = page.locator(`${surfaceSelector}:visible`).first();
+  await surface.waitFor();
+  // The dialog focuses its search field a task after it opens.
+  await page.waitForFunction(() => document.activeElement?.getAttribute("role") === "combobox");
+  await surface.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await surface.evaluate((node) => node.setAttribute("data-uifn-visual-surface", ""));
+  return `${surfaceSelector}[data-uifn-visual-surface]`;
+}
+
+async function assertVisualVariant(page, baseUrl, framework, route, theme, viewportId, shape, captureSelector, openOverlay, variant) {
   await page.setViewportSize(viewports[viewportId]);
-  const url = `${baseUrl}${route.path}?theme=${encodeURIComponent(theme)}`;
+  const params = new URLSearchParams({ theme });
+  if (shape) params.set("shape", shape);
+  if (openOverlay) params.set("qa-mode", "overlay-presentation");
+  const url = `${baseUrl}${route.path}?${params}`;
   const selector = routeSelector(route);
   await navigateToWorkbenchRoute(page, { url, framework, selector });
+  if (shape) await page.locator(`[data-uifn-workbench="svelte"][data-uifn-shape="${shape}"]`).waitFor();
   await page.locator(selector).first().evaluate((node) => {
     node.scrollIntoView({ block: "start", inline: "nearest", behavior: "instant" });
   });
@@ -1274,12 +1392,28 @@ async function assertVisualVariant(page, baseUrl, framework, route, theme, viewp
     await document.fonts?.ready;
     await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   });
-  const geometry = await assertNoMajorClipping(page, selector, {
+  const surface = variant === "popup-open"
+    ? await openSelectionPopupForVisual(page, selector)
+    : variant === "palette-open"
+      ? await openCommandPaletteForVisual(page)
+      : openOverlay ? await openOverlayForVisual(page, route, selector) : undefined;
+  const geometry = await assertNoMajorClipping(page, surface ?? selector, {
+    containInViewport: Boolean(surface),
     allowVerticalOverflow: route.profile === "data-rich" || route.family !== "component",
   });
-  const a11y = await assertA11y(page, selector, {
+  const modal = (openOverlay && ["alert-dialog", "dialog", "drawer"].includes(route.slug)) || variant === "palette-open";
+  const foregroundSelector = modal ? surface : undefined;
+  const a11ySelector = route.slug === "button" && captureSelector ? captureSelector : selector;
+  const a11y = await assertA11y(page, a11ySelector, {
     requiresKeyboard: requiresKeyboardEvidence(route),
   });
+  const surfaceOutsideA11yScope = surface && await page.locator(surface).evaluate(
+    (node, scope) => !document.querySelector(scope)?.contains(node),
+    a11ySelector,
+  );
+  const surfaceA11y = surfaceOutsideA11yScope ? await assertA11y(page, surface) : undefined;
+  // Only the open overlay or the captured fixture is under test; see readChromeMask for the workbench chrome.
+  const chromeMask = shape && (captureSelector || surface) ? await readChromeMask(page, surface, captureSelector) : undefined;
   const visual = await assertVisual(page, {
     framework,
     family: route.family,
@@ -1288,37 +1422,61 @@ async function assertVisualVariant(page, baseUrl, framework, route, theme, viewp
     state: route.fixtureId ?? "default",
     theme,
     viewport: page.viewportSize(),
+    shape,
+    variant,
+    captureSelector,
+    chromeMask,
+    // Text behind a modal scrim intentionally shares screen coordinates with the modal.
+    foregroundSelector,
+    allowBaselineUpdate: surface ? geometry.ok && a11y.ok && surfaceA11y?.ok !== false : undefined,
     requireBaseline: true,
   });
-  return { geometry, a11y, visual };
+  return { geometry, a11y, surfaceA11y, visual };
 }
 
-async function runVisualMatrix(page, baseUrl, framework, route, themes, viewportIds) {
-  const entries = [];
+async function runVisualMatrix(page, baseUrl, framework, route, { themes, viewportIds, shapes, captureSelector, openOverlay, popupSlugs }, entries) {
   const configuredTimeout = Number(process.env.UIFN_VISUAL_CELL_TIMEOUT_MS);
   const timeoutMs = Number.isFinite(configuredTimeout) && configuredTimeout > 0 ? Math.floor(configuredTimeout) : 30_000;
+  // A popup is portalled out of the fixture grid, so its open capture is the full viewport.
+  const variants = [
+    { captureSelector, openOverlay },
+    ...(popupSlugs?.has(route.slug) ? [{ captureSelector: undefined, openOverlay: false, variant: "popup-open" }] : []),
+    // The app shell page is also captured with its command palette open.
+    ...(route.palette ? [{ captureSelector: undefined, openOverlay: false, variant: "palette-open" }] : []),
+  ];
   for (const theme of themes) {
     for (const viewportId of viewportIds) {
-      const evidence = await withRouteTimeout(
-        assertVisualVariant(page, baseUrl, framework, route, theme, viewportId),
-        { route, framework, timeoutMs, theme, viewport: viewportId }
-      );
-      entries.push({
-        theme,
-        viewport: viewportId,
-        screenshotBytes: evidence.visual.screenshotBytes,
-        screenshotHash: evidence.visual.screenshotHash,
-        nonblank: evidence.visual.nonblank,
-        clippingOk: evidence.visual.clipping?.ok,
-        textOverlapOk: evidence.visual.textOverlap?.ok,
-        themeTokensOk: evidence.visual.themeTokens?.ok,
-        baselineOk: evidence.visual.baseline?.ok,
-        baselineStatus: evidence.visual.baseline?.status,
-        baseline: evidence.visual.baseline,
-        geometryOk: evidence.geometry.ok,
-        a11yOk: evidence.a11y.ok,
-        a11yViolations: evidence.a11y.violationCount,
-      });
+      for (const shape of shapes) {
+        for (const cell of variants) {
+          const evidence = await withRouteTimeout(
+            assertVisualVariant(page, baseUrl, framework, route, theme, viewportId, shape, cell.captureSelector, cell.openOverlay, cell.variant),
+            { route, framework, timeoutMs, theme, viewport: viewportId }
+          );
+          entries.push({
+            theme,
+            viewport: viewportId,
+            shape,
+            ...(cell.variant ? { variant: cell.variant } : {}),
+            screenshotBytes: evidence.visual.screenshotBytes,
+            screenshotHash: evidence.visual.screenshotHash,
+            nonblank: evidence.visual.nonblank,
+            clippingOk: evidence.visual.clipping?.ok,
+            textOverlapOk: evidence.visual.textOverlap?.ok,
+            themeTokensOk: evidence.visual.themeTokens?.ok,
+            baselineOk: evidence.visual.baseline?.ok,
+            baselineStatus: evidence.visual.baseline?.status,
+            baseline: evidence.visual.baseline,
+            geometryOk: evidence.geometry.ok,
+            a11yOk: evidence.a11y.ok && evidence.surfaceA11y?.ok !== false,
+            a11yViolations: evidence.a11y.violationCount + (evidence.surfaceA11y?.violationCount ?? 0),
+            ...(evidence.a11y.ok ? {} : { a11yDetails: evidence.a11y }),
+            ...(evidence.surfaceA11y?.ok === false ? { surfaceA11yDetails: evidence.surfaceA11y } : {}),
+            ...(evidence.geometry.ok ? {} : { geometryDetails: evidence.geometry }),
+            ...(evidence.visual.clipping?.ok === false ? { clippingDetails: evidence.visual.clipping.failures } : {}),
+            ...(evidence.visual.textOverlap?.ok === false ? { textOverlapDetails: evidence.visual.textOverlap.failures } : {}),
+          });
+        }
+      }
     }
   }
   return entries;
@@ -1342,13 +1500,61 @@ async function newFrameworkBrowserPage(options) {
 }
 
 export async function runBrowserQa({ command, argv }) {
+  const filters = parseFilters(argv);
+  const matrixFlags = [
+    filters.shapeOnly && "--shape-only",
+    filters.controlsOnly && "--controls-only",
+    filters.overlaysOnly && "--overlays-only",
+    filters.selectionOnly && "--selection-only",
+    filters.dataDisplayOnly && "--data-display-only",
+    filters.shellOnly && "--shell-only",
+  ].filter(Boolean);
+  if (matrixFlags.length > 1) throw new Error("Choose just one Svelte style matrix");
+  if (filters.controlsOnly || filters.overlaysOnly || filters.selectionOnly || filters.dataDisplayOnly) {
+    const flag = matrixFlags[0];
+    for (const [name, value] of Object.entries({ scope: "visual", framework: "svelte", family: "component" })) {
+      if (filters[name] && filters[name] !== value) throw new Error(`${flag} requires --${name} ${value}`);
+      filters[name] = value;
+    }
+    if (filters.theme && !shapeThemes.includes(filters.theme)) throw new Error(`${flag} requires a light or dark theme`);
+    if (filters.viewport && !["desktop", "mobile"].includes(filters.viewport)) throw new Error(`${flag} requires a desktop or mobile viewport`);
+  }
+  if (filters.shellOnly) {
+    for (const [name, value] of Object.entries({ scope: "visual", framework: "svelte" })) {
+      if (filters[name] && filters[name] !== value) throw new Error(`--shell-only requires --${name} ${value}`);
+      filters[name] = value;
+    }
+    const paths = shellRoutes.map((route) => route.path);
+    const slugs = shellRoutes.map((route) => route.slug);
+    if (filters.route && !paths.includes(filters.route)) throw new Error(`--shell-only requires --route ${paths.join(", ")}`);
+    if (filters.family && filters.family !== shellRoute.family) throw new Error(`--shell-only requires --family ${shellRoute.family}`);
+    if (filters.slug && !slugs.includes(filters.slug)) throw new Error(`--shell-only requires --slug ${slugs.join(", ")}`);
+    if (filters.route && filters.slug && shellRoutes.find((route) => route.path === filters.route)?.slug !== filters.slug) {
+      throw new Error("--shell-only --route and --slug name different pages");
+    }
+    if (filters.profile) throw new Error("--shell-only does not take --profile");
+    if (filters.theme && !shapeThemes.includes(filters.theme)) throw new Error("--shell-only requires a light or dark theme");
+    if (filters.viewport && !["desktop", "mobile"].includes(filters.viewport)) throw new Error("--shell-only requires a desktop or mobile viewport");
+  }
+  if (filters.shapeOnly) {
+    const required = { scope: "visual", framework: "svelte", route: shapeBaselineRoute, viewport: "desktop" };
+    for (const [name, value] of Object.entries(required)) {
+      if (filters[name] && filters[name] !== value) throw new Error(`--shape-only requires --${name} ${value}`);
+      filters[name] = value;
+    }
+    if (filters.theme && !shapeThemes.includes(filters.theme)) throw new Error("--shape-only requires a light or dark theme");
+  }
   buildShared();
   const shared = await import(path.join(process.cwd(), "uifn/examples/shared/dist/index.js"));
-  const filters = parseFilters(argv);
   const frameworks = filters.framework ? [filters.framework] : [...shared.workbenchFrameworks];
   const timeoutMs = routeTimeoutMs(filters);
-  let routes = shared.workbenchRoutes.filter((route) => routeMatches(route, filters));
-  if (!routes.length && filters.route) {
+  let routes = filters.shellOnly ? shellRoutes.filter((route) => (!filters.route || route.path === filters.route) && (!filters.slug || route.slug === filters.slug)) : shared.workbenchRoutes.filter((route) =>
+    routeMatches(route, filters) && (!filters.controlsOnly || styledControls.has(route.slug))
+      && (!filters.overlaysOnly || styledOverlays.has(route.slug))
+      && (!filters.selectionOnly || styledSelection.has(route.slug))
+      && (!filters.dataDisplayOnly || styledDataDisplay.has(route.slug))
+  );
+  if (!routes.length && filters.route && !filters.shapeOnly && !filters.shellOnly && !filters.controlsOnly && !filters.overlaysOnly && !filters.selectionOnly && !filters.dataDisplayOnly) {
     routes = shared.workbenchRoutes.filter((route) => route.path === filters.route);
   }
   const totalMatchingBeforeShard = routes.length;
@@ -1435,6 +1641,7 @@ export async function runBrowserQa({ command, argv }) {
 
         for (const route of routes) {
           const id = `${framework}:${route.path}`;
+          const visualMatrix = [];
           let traceChunkOpen = false;
           try {
             if (traceEnabled) {
@@ -1449,8 +1656,8 @@ export async function runBrowserQa({ command, argv }) {
                     server.baseUrl,
                     framework,
                     route,
-                    filters.theme ? [filters.theme] : [...shared.workbenchThemes],
-                    filters.viewport ? [filters.viewport] : Object.keys(viewports)
+                    visualMatrixOptions(shared, filters),
+                    visualMatrix
                   ),
                 }
               : await withRouteTimeout(
@@ -1578,7 +1785,11 @@ export async function runBrowserQa({ command, argv }) {
             artifacts.push(...routeArtifacts);
             const routeFailure = [...failures].reverse().find((failure) => failure.framework === framework && failure.route === route.path);
             if (routeFailure && routeArtifacts.length) routeFailure.artifacts = routeArtifacts;
-            checks.at(-1).evidence = sanitizeEvidence({ ...checks.at(-1).evidence, artifacts: routeArtifacts });
+            checks.at(-1).evidence = sanitizeEvidence({
+              ...checks.at(-1).evidence,
+              ...(visualMatrix.length ? { visualMatrix } : {}),
+              artifacts: routeArtifacts,
+            });
             progress({ phase: "route:end", framework, route: route.path, status: "failed" });
           }
         }
@@ -1596,7 +1807,7 @@ export async function runBrowserQa({ command, argv }) {
   }
 
   const summary = summarizeChecks(checks, failures);
-  const coverage = coverageFor(shared, frameworks, routes, filters, sharded.shard);
+  const coverage = coverageFor(shared, frameworks, routes, filters, sharded.shard, checks);
   return finalizeBrowserResult(shared, {
     ok: failures.length === 0,
     command,

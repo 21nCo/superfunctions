@@ -11,7 +11,8 @@ import type {
   DatafnSchema,
 } from "@datafn/core/types";
 import type { SearchProvider } from "./search-provider.js";
-import { parseDatafnRequest, collectStructuralResourceSelectors, validateSchema, ensureBuiltinKv, ensureBuiltinTemporal, isNamespaced } from "@datafn/core";
+import { isKvModel, kvKeyIds, kvAccessDenied, type DatafnKvKeyAllowlist, type KvKeyAccess } from "./kv-key-access.js";
+import { parseDatafnRequest, collectStructuralResourceSelectors, validateSchema, ensureBuiltinKv, KV_RESOURCE_NAME, ensureBuiltinTemporal, isNamespaced } from "@datafn/core";
 import {
   createObservabilityMiddleware,
   createRouter,
@@ -50,7 +51,7 @@ import {
   NO_PROVIDER_NATIVE_UNSUPPORTED_MESSAGE,
 } from "./execution/search/native-fallback.js";
 import { DbIdempotencyStore } from "./execution/idempotency-db.js";
-import { ChangeTrackingService } from "./execution/sync/change-tracking.js";
+import { ChangeTrackingService, type ChangeNotificationTarget } from "./execution/sync/change-tracking.js";
 import { errorResponse, errorToEnvelope } from "./http/errors.js";
 import { createRestRoutes, sanitizePathSegment } from "./routes/rest.js";
 import { checkPayloadLimit, readLimitedBody } from "./http/middleware.js";
@@ -78,6 +79,14 @@ import {
 } from "./plugins/public-links.js";
 import { getDatafnMultiRegionRuntimeConfig } from "./plugins/multi-region.js";
 import { assertCommitEventsSchema, getDatafnCommitEventsConfig } from "./execution/commit-events.js";
+import {
+  assertErasableNamespace,
+  DatafnNamespaceEraseError,
+  eraseDatafnNamespace,
+  type DatafnNamespaceEraseHook,
+  type DatafnNamespaceEraseOptions,
+  type DatafnNamespaceEraseResult,
+} from "./namespace-erase.js";
 import {
   DATAFN_ROUTING_ASSERTION_HEADER,
   DatafnRoutingError,
@@ -176,6 +185,7 @@ type DatafnServerComposablePlugin = DatafnPlugin & {
   modelName?: string;
   withSchema?: (schema: DatafnSchema) => DatafnSchema;
   permissionDirectoryRuntime?: import("./plugins/multi-region.js").DatafnMultiRegionRuntimeConfig;
+  eraseNamespace?: DatafnNamespaceEraseHook;
   routes?: (input: {
     database: Adapter;
     crossNamespaceDatabase?: Adapter;
@@ -249,10 +259,21 @@ function normalizePluginAuthorizationError(
   };
 }
 
+/** true retains resource-level access. An allowlist further restricts KV. */
+export type DatafnAuthorizationResult = boolean | { kvKeys: DatafnKvKeyAllowlist };
+
 /**
  * Runtime configuration for a DataFn HTTP server.
  */
 export interface DatafnServerConfig<TContext = any> {
+  /**
+   * Attest that the configured storage compares KV IDs exactly, including
+   * writes, uniqueness and historical change identities. Enable only after
+   * verifying its adapter, column type and collation. Without this, scoped
+   * KV writes and KV cursor notifications are disabled, and pulls omit KV.
+   */
+  databaseSupportsExactKvIds?: true;
+
   /** DataFn schema used to validate resources, relations, fields, permissions, and generated routes at startup. */
   schema: DatafnSchema;
 
@@ -283,7 +304,7 @@ export interface DatafnServerConfig<TContext = any> {
       | "reconcile"
       | "search",
     payload: unknown,
-  ) => Promise<boolean> | boolean;
+  ) => Promise<DatafnAuthorizationResult> | DatafnAuthorizationResult;
 
   /** Static context or request-scoped context factory passed to authorization, namespace resolution, route handlers, and hooks. */
   context?: TContext | ((request: Request) => Promise<TContext> | TContext);
@@ -418,6 +439,7 @@ export interface DatafnServer<TContext = any> {
   readonly schema: DatafnSchema;
   /** Transport-neutral execution surface for trusted adapters such as McpFn. */
   readonly executor: DatafnExecutor<TContext>;
+  /** Trusted host search. For caller-authorized search, use executor.search. */
   search(
     params: import("./execution/search/cross-resource.js").CrossResourceSearchParams & {
       namespace?: string;
@@ -443,6 +465,29 @@ export interface DatafnServer<TContext = any> {
     /** REL-007: Called by WS transport on native pong frame receipt. */
     handlePong(client: WebSocketClient): void;
   };
+  /**
+   * DATA-98: erases everything DataFn stores for one namespace: resource rows
+   * (including KV and other built-ins), join rows, the change log's payloads,
+   * revisions, idempotency and seed rows, public links, the grants and
+   * sharing edges the namespace issued, and those its principals hold in other
+   * namespaces. Idempotent: a call after a partial failure completes the erase.
+   * Emits `datafn.namespace.erased` with the counts removed.
+   *
+   * Clients are told as for any delete: each erased record gets an id-only
+   * delete change (see `options.tombstones`), and each grant or membership
+   * removed from another namespace gets the delete change an unshare records
+   * there. The namespace's sequence counter is kept, so a reused namespace id
+   * never repeats a sequence number a client holds as its cursor.
+   *
+   * Stop accepting the namespace's requests first (for example by revoking its
+   * sessions): a write that commits while the erase runs can leave rows that a
+   * second call removes. FileFn files are not DataFn data; erase them through
+   * FileFn. Requires a database with row-level namespace isolation.
+   */
+  eraseNamespace(
+    namespace: string,
+    options?: DatafnNamespaceEraseOptions,
+  ): Promise<DatafnNamespaceEraseResult>;
   /**
    * Graceful shutdown:
    * 1. Rejects new requests with 503
@@ -794,6 +839,7 @@ interface PostWriteRead {
 
 /** The handler options of a push (its reader) or of a push's read-back (its probe). */
 type PostWriteHandlerOptions = { readPostWriteRows?: PostWriteRowReader; postWriteReadProbe?: PostWriteReadProbe };
+type AuthorizedHandlerOptions = PostWriteHandlerOptions & { kvAccess?: KvKeyAccess };
 
 /**
  * Reads a read-back response's JSON body. Ready chunks resume in microtasks
@@ -1132,6 +1178,8 @@ export async function createDatafnServer<TContext = any>(
   // applied when a namespace/auth provider is present (explicit namespace isolation).
   let db = configuredDatabase;
   const crossNamespaceDb = configuredDatabase;
+  let namespaceIsolated = false;
+  let namespaceColumn = "__ns";
   const schemaIsNamespaced = isNamespaced(validatedSchema);
   const adapterHasSchemaConstraints = db?.capabilities?.schema?.constraints === true;
   const hasNamespaceProvider = !!config.namespaceProvider;
@@ -1146,6 +1194,8 @@ export async function createDatafnServer<TContext = any>(
     if (rlnConfig.enabled && db) {
       const internal = db.internal; // preserve original internal (already bypassed by wrapper, but be explicit)
       db = wrapWithRowLevelNamespace(db, rlnConfig);
+      namespaceIsolated = true;
+      namespaceColumn = rlnConfig.columnName ?? namespaceColumn;
       // Ensure internal is the original unwrapped internal
       (db as any).internal = internal;
     }
@@ -1532,7 +1582,7 @@ export async function createDatafnServer<TContext = any>(
   );
 
   // WebSocket Manager (SCA-005 limits, REL-007 heartbeat)
-  const wsManager = new WebSocketManager(config.ws ?? {}, logger);
+  const wsManager = new WebSocketManager(config.ws ?? {}, logger, config.databaseSupportsExactKvIds === true);
 
   const pushHandler = createPushHandler(
     validatedSchema,
@@ -1542,7 +1592,7 @@ export async function createDatafnServer<TContext = any>(
     idempotencyStore,
     plugins,
     sequenceStore,
-    (seq, namespace) => wsManager.broadcastCursor(String(seq), namespace),
+    (seq, namespace, change) => wsManager.broadcastCursor(String(seq), namespace, { change }),
     timingEmitter,
     {
       maxIdLength: limits.maxIdLength,
@@ -1750,13 +1800,20 @@ export async function createDatafnServer<TContext = any>(
     multiRegionRuntime?.placement?.assertionHeader ?? DATAFN_ROUTING_ASSERTION_HEADER,
   );
 
+  // REST delegates to a second handler with a new context.
+  const restKvAccess = new WeakMap<object, KvKeyAccess>();
+  // A relation can mutate KV indirectly through cascades or expose an
+  // endpoint through join metadata. A scoped policy is for standalone KV.
+  const hasKvRelations = validatedSchema.relations?.some((relation) =>
+    [relation.from, relation.to].flat().some((resource) => resource.toLowerCase() === KV_RESOURCE_NAME),
+  );
   // LOW-001: withAuth returns a handler with signature compatible with Route<TContext>.handler
   const withAuthUnannounced = (
     action: DataFnAction,
     handler: (
       req: Request,
       ctx: TContext & { parsedBody?: unknown },
-      options?: { readPostWriteRows?: PostWriteRowReader; postWriteReadProbe?: PostWriteReadProbe },
+      options?: AuthorizedHandlerOptions,
     ) => Promise<Response> | Response,
     origin: "http" | "executor" = "http",
     rest = false,
@@ -2014,10 +2071,11 @@ export async function createDatafnServer<TContext = any>(
           });
         }
 
+        let kvAccess: KvKeyAccess | undefined;
         // Check authorization if configured - only called AFTER successful JSON parse
         if (config.authorize) {
           const authorized = await config.authorize(enrichedCtx, action, structuralPayload);
-          if (!authorized) {
+          if (!authorized || (authorized !== true && (!authorized.kvKeys || hasKvRelations))) {
             await emitDataFnEvent({
               domain: "datafn",
               type: "datafn.authorization.denied",
@@ -2037,11 +2095,28 @@ export async function createDatafnServer<TContext = any>(
               ),
             });
           }
+          if (authorized !== true) {
+            kvAccess = {
+              readIds: kvKeyIds(authorized.kvKeys.read),
+              writeIds: kvKeyIds(authorized.kvKeys.write),
+              exactStorage: config.databaseSupportsExactKvIds === true,
+            };
+            if (action === "search") {
+              return completeDatafnResponse({
+                action, request: req, context: enrichedCtx, payload,
+                response: kvAccessDenied("search"),
+              });
+            }
+            if (rest) restKvAccess.set(enrichedCtx as object, kvAccess);
+          }
         }
 
         // DATA-41: a push gets the reader of its post-write rows; a push's
         // own read-back gets its probe (see PostWriteReads.handlerOptions).
-        const handlerOptions = postWriteReads.handlerOptions(req, action, postWriteRead, Boolean(verifyHttpPlacement));
+        const handlerOptions = {
+          ...postWriteReads.handlerOptions(req, action, postWriteRead, Boolean(verifyHttpPlacement)),
+          kvAccess,
+        };
         return completeDatafnResponse({
           action,
           request: req,
@@ -2334,7 +2409,7 @@ export async function createDatafnServer<TContext = any>(
       const res = await mutationHandler(undefined as any, {
         ...(ctx ?? {} as TContext),
         parsedBody: m,
-      });
+      }, { kvAccess: ctx && restKvAccess.get(ctx as object) });
       const env = await res.json() as { ok: boolean; error?: unknown; result?: unknown };
       if (!env.ok) throw env.error;
       return env.result;
@@ -2346,7 +2421,7 @@ export async function createDatafnServer<TContext = any>(
       const res = await queryHandler(undefined as any, {
         ...(ctx ?? {} as TContext),
         parsedBody: q,
-      });
+      }, { kvAccess: ctx && restKvAccess.get(ctx as object) });
       const env = await res.json() as { ok: boolean; error?: unknown; result?: unknown };
       if (!env.ok) throw env.error;
       return env.result;
@@ -2590,11 +2665,98 @@ export async function createDatafnServer<TContext = any>(
     permissionDirectoryRetryInterval.unref?.();
   }
 
+  const eraseNamespace = async (
+    namespace: string,
+    options?: DatafnNamespaceEraseOptions,
+  ): Promise<DatafnNamespaceEraseResult> => {
+    assertErasableNamespace(namespace);
+    if (!db || !crossNamespaceDb || !namespaceIsolated) {
+      throw new DatafnNamespaceEraseError(
+        "DATAFN_NAMESPACE_ERASE_UNSUPPORTED",
+        "eraseNamespace requires a database with row-level namespace isolation",
+      );
+    }
+    // The highest change sequence each namespace was given: its connected
+    // clients are woken to pull once the erase stops (interrupted too), as
+    // after a push.
+    const recorded = new Map<string, { seq: number; targets: Map<string, ChangeNotificationTarget> }>();
+    const result = await eraseDatafnNamespace({
+      namespace,
+      options,
+      db,
+      crossNamespaceDb,
+      namespaceColumn,
+      schema: schemaWithBuiltins,
+      searchProvider: config.searchProvider,
+      searchRegionId: multiRegionRuntime?.regionId,
+      pluginHooks: plugins.flatMap((plugin) =>
+        plugin.eraseNamespace ? [plugin.eraseNamespace.bind(plugin)] : []),
+      directories: permissionDirectoryRetryRuntimes,
+      recordDeletes: async (changeNamespace, changes) => {
+        const changeTracking = new ChangeTrackingService(db!, changeNamespace, sequenceStore);
+        const seqs = await changeTracking.getNextServerSeqBatch(changes.length);
+        // Counted before the write: a batch that fails part way may have stored some.
+        const last = seqs[seqs.length - 1];
+        if (last !== undefined) {
+          const entry = recorded.get(changeNamespace) ?? { seq: 0, targets: new Map() };
+          entry.seq = Math.max(entry.seq, last);
+          // What a KV-scoped client may read: each KV key (a KV grant's key, or
+          // every key for a resource-wide one), and any other resource.
+          for (const change of changes) {
+            const kvGrant = change.resource.startsWith("__datafn_permissions") && isKvModel(change.record?.resourceType)
+              ? change.record!
+              : null;
+            const target: ChangeNotificationTarget = kvGrant
+              ? (typeof kvGrant.resourceId === "string"
+                ? { resource: KV_RESOURCE_NAME, id: kvGrant.resourceId }
+                : { resource: KV_RESOURCE_NAME, id: null, resourceWide: true })
+              : { resource: change.resource, id: isKvModel(change.resource) ? change.id : null };
+            entry.targets.set(JSON.stringify(target), target);
+          }
+          recorded.set(changeNamespace, entry);
+        }
+        await changeTracking.recordChanges(changes.map((change, index) => ({
+          serverSeq: seqs[index],
+          resource: change.resource,
+          id: change.id,
+          op: "delete" as const,
+          record: change.record,
+        })));
+      },
+      logger,
+    }).finally(() => {
+      for (const [changeNamespace, { seq, targets }] of recorded) {
+        wsManager.broadcastCursor(String(seq), changeNamespace, { changes: [...targets.values()] });
+      }
+    });
+    logger.info("Erased namespace", {
+      operation: "namespace-erase",
+      namespace,
+      total: result.total,
+    });
+    await emitDataFnEvent({
+      domain: "datafn",
+      type: "datafn.namespace.erased",
+      severity: "info",
+      outcome: "ok",
+      metadata: {
+        namespace,
+        deleted: { ...result.deleted },
+        total: result.total,
+        tombstones: result.tombstones,
+        pendingDirectoryTasks: result.pendingDirectoryTasks,
+        pendingPlanParts: result.pendingPlanParts,
+      },
+    });
+    return result;
+  };
+
   return {
     router,
     schema: validatedSchema,
     executor,
     search: serverSearch,
+    eraseNamespace,
     websocketHandler: {
       addClient: (client, authContext) => {
         if (multiRegionRuntime?.placement) {

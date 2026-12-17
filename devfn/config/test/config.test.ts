@@ -5,7 +5,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { classifyLegacyDarwinIdentity, classifyProcessIdentity, processBirthSignature, processIdentityStatus, discoverProject, isCredentialKey, loadTrustedDevFnConfig, trustProject, validateDevFnConfig, validateDevFnPolicy } from "../src/index.js";
+import { classifyLegacyDarwinIdentity, classifyProcessIdentity, processBirthSignature, processIdentityStatus, discoverProject, renderDevFnConfig, isCredentialKey, loadTrustedDevFnConfig, trustProject, validateDevFnConfig, validateDevFnPolicy } from "../src/index.js";
 import { temporaryDirectories } from "../../test-support/temp-directories.mjs";
 
 // Removed after each test, whether it passes, fails or times out.
@@ -31,7 +31,9 @@ describe("DevFn configuration", () => {
     expect(() => base({ kind: "database", targets: { local: { ...local, path: "/app" } } })).toThrow("cannot name a database");
     expect(() => base({ kind: "database", targets: { remote: { url: "postgres://db.example.test/app" } } })).toThrow("explicit port");
     expect(() => base({ kind: "database", targets: { remote: { url: "postgres://db.example.test:5432/app" } } })).toThrow("cannot name a database");
-    expect(() => base({ kind: "service", targets: { remote: { url: "https://user@api.example.test" } } })).toThrow("must not embed credentials");
+    const authenticatedService = new URL("https://api.example.test");
+    authenticatedService.username = "test-user";
+    expect(() => base({ kind: "service", targets: { remote: { url: authenticatedService.href } } })).toThrow("must not embed credentials");
     expect(() => base({ kind: "service", targets: { local: { node: "db", port: "db", host: "0.0.0.0" } } })).toThrow("not a local target field");
     expect(() => base({ kind: "service", targets: { local } }, { processes: { app: { adapter: "command", command: ["app"], resources: ["data", "data"] } } })).toThrow("each entry once");
   });
@@ -386,6 +388,65 @@ describe("DevFn configuration", () => {
     expect(result.config.processes).toEqual({});
     expect(result.config.prerequisites).toEqual([]);
     expect(result.findings).toContainEqual(expect.objectContaining({ kind: "package-manager", confidence: "proposed" }));
+  });
+
+  describe("dev-server scripts", () => {
+    const health = { type: "http", port: "app", path: "/", timeoutMs: 60_000 };
+    const discover = async (script: string, extra: Record<string, unknown> = {}, lock?: string) => {
+      const root = tempDir("devfn-dev-server-");
+      await writeFile(path.join(root, "package.json"), JSON.stringify({ name: "sample", scripts: { dev: script }, ...extra }));
+      if (lock) await writeFile(path.join(root, lock), "");
+      return discoverProject(root);
+    };
+    const npmScript = { adapter: "npm", script: "dev", ports: ["app"], health };
+    const vite = (...args: string[]) => ({ adapter: "command", command: ["npm", "exec", "--offline", "--", "vite", ...args, "--port", "{{env.PORT}}", "--strictPort"], ports: ["app"], health });
+
+    it.each([
+      ["vite", ["--host", "127.0.0.1"]],
+      ["vite dev", ["dev", "--host", "127.0.0.1"]],
+      ["vite serve", ["serve", "--host", "127.0.0.1"]],
+      ["vite --host", ["--host", "127.0.0.1"]],
+      ["vite --host 0.0.0.0 --open", ["--open", "--host", "127.0.0.1"]],
+      ["vite dev --mode=staging --host=0.0.0.0", ["dev", "--mode=staging", "--host", "127.0.0.1"]],
+    ])("passes the leased port to %s on loopback", async (script, args) => {
+      const result = await discover(script);
+      expect(result.config.processes.app).toEqual(vite(...args));
+      expect(result.config.ports.app).toEqual({ preferred: 3000, range: [3000, 3099], env: "PORT" });
+      expect(renderDevFnConfig(result.config, result.findings)).toContain("// REVIEW: Ready means an HTTP 200 on / at the app port");
+      expect(validateDevFnConfig(JSON.parse(JSON.stringify(result.config)))).toBeDefined();
+    });
+
+    it("uses the Corepack pnpm exec form", async () => {
+      expect((await discover("vite", {}, "pnpm-lock.yaml")).config.processes.app).toEqual({ ...vite(), command: ["corepack", "pnpm", "exec", "vite", "--host", "127.0.0.1", "--port", "{{env.PORT}}", "--strictPort"], env: { COREPACK_ENABLE_NETWORK: "0" } });
+    });
+
+    it.each([
+      "vite --port 5173", "vite -p 5173", "vite --port=5173", "vite -p5173", "vite && echo x", "vite || x", "vite | cat", "vite; x", "vite $X", "vite `x`", "vite > log",
+      "vite build", "vite ./app", "FOO=1 vite", "vite --strictPort", "vite --mode staging build", "vite --host= localhost", "vite dev --host 127.0.0.1 build", "vite 'a b'", "vite --", "vite --config vite[1].ts",
+    ])("leaves %s unchanged", async (script) => {
+      expect((await discover(script)).config.processes.app).toEqual(npmScript);
+    });
+
+    it.each(["next dev", "next start", "next dev --turbo"])("runs %s on loopback and keeps its script, because Next reads PORT", async (script) => {
+      const result = await discover(script);
+      expect(result.config.processes.app).toEqual({ ...npmScript, command: ["--hostname", "127.0.0.1"] });
+      expect(result.findings).not.toContainEqual(expect.objectContaining({ source: "framework default" }));
+    });
+
+    it.each(["next dev -p 4000", "next dev -p4000", "next dev -p+4000", "next dev --port 4000", "next dev -H 0.0.0.0", "next dev --hostname=0.0.0.0", "next build"])("leaves %s unchanged", async (script) => {
+      expect((await discover(script)).config.processes.app).toEqual(npmScript);
+    });
+
+    it.each([["predev", "vite"], ["postdev", "next dev"], ["predev", "next dev"]])("leaves a script with a %s hook to the package manager (%s)", async (hook, script) => {
+      expect((await discover(script, { scripts: { dev: script, [hook]: "node setup.js" } })).config.processes.app).toEqual(npmScript);
+    });
+
+    it("leaves other servers with PORT and the port proposal", async () => {
+      const result = await discover("node server.js");
+      expect(result.config.processes.app).toEqual({ adapter: "npm", script: "dev", ports: ["app"], health });
+      expect(result.findings).toContainEqual(expect.objectContaining({ source: "framework default", confidence: "proposed" }));
+      expect(renderDevFnConfig(result.config, result.findings)).toContain("REVIEW: The initial app port 3000");
+    });
   });
 
   it("honors unsupported package-manager declarations without lockfiles", async () => {

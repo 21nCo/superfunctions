@@ -49,7 +49,7 @@ PORT=3001
 
 ```ts
 const fileFn = createFileFn({
-  db: adapter,
+  database: adapter,
   storage,
   policies: [
     { name: "images", contentTypes: ["image/png", "image/jpeg", "image/gif", "image/webp"], maxSizeBytes: 50 * 1024 * 1024, visibility: "public" },

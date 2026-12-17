@@ -532,22 +532,35 @@ function tsSpecifiers(ts, file, code, kind) {
     throw new SourceParseError(ts.flattenDiagnosticMessageText(diagnostic.messageText, " "), lineAt(code, diagnostic.start ?? 0));
   }
   const found = [];
-  const add = (node) => {
+  const add = (node, typeSyntax) => {
     // Parentheses, `as`, `satisfies`, `<T>` assertions and `!` do not change the module a literal names.
     const literal = tsUnwrap(ts, node);
-    if (literal && ts.isStringLiteralLike(literal)) found.push({ specifier: literal.text, offset: literal.getStart(sourceFile) });
+    if (literal && ts.isStringLiteralLike(literal)) {
+      found.push({ specifier: literal.text, offset: literal.getStart(sourceFile), typeSyntax });
+    }
   };
   const loaders = loaderRecognizer(tsLoaderAdapter(ts));
   loaders.learn(tsLoaderBindings(ts, sourceFile));
   const visit = (node) => {
-    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) add(node.moduleSpecifier);
-    else if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) add(node.moduleReference.expression);
-    else if (ts.isCallExpression(node) && loaders.isLoaderCallee(node.expression)) add(node.arguments[0]);
-    else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) add(node.argument.literal);
+    if (ts.isImportDeclaration(node)) {
+      const clause = node.importClause;
+      const bindings = clause?.namedBindings;
+      const allInlineTypes = !clause?.name && bindings && ts.isNamedImports(bindings) &&
+        bindings.elements.length > 0 && bindings.elements.every(element => element.isTypeOnly);
+      add(node.moduleSpecifier, clause?.isTypeOnly ? "type" : allInlineTypes ? "inline" : undefined);
+    } else if (ts.isExportDeclaration(node)) {
+      const clause = node.exportClause;
+      const allInlineTypes = clause && ts.isNamedExports(clause) &&
+        clause.elements.length > 0 && clause.elements.every(element => element.isTypeOnly);
+      add(node.moduleSpecifier, node.isTypeOnly ? "type" : allInlineTypes ? "inline" : undefined);
+    } else if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
+      add(node.moduleReference.expression, node.isTypeOnly ? "type" : undefined);
+    } else if (ts.isCallExpression(node) && loaders.isLoaderCallee(node.expression)) add(node.arguments[0]);
+    else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) add(node.argument.literal, "type");
     ts.forEachChild(node, visit);
   };
   visit(sourceFile);
-  for (const reference of sourceFile.typeReferenceDirectives) found.push({ specifier: reference.fileName, offset: reference.pos });
+  for (const reference of sourceFile.typeReferenceDirectives) found.push({ specifier: reference.fileName, offset: reference.pos, typeSyntax: "type" });
   return found;
 }
 
@@ -634,9 +647,9 @@ function estreeSpecifiers(tree) {
   const loaders = loaderRecognizer(ESTREE_LOADER_ADAPTER);
   loaders.learn(estreeLoaderBindings(tree));
   const seen = new WeakSet();
-  const add = (node) => {
+  const add = (node, typeSyntax) => {
     const literal = stringLiteral(node);
-    if (literal) found.push({ specifier: literal.value, offset: literal.start, line: literal.loc?.start?.line });
+    if (literal) found.push({ specifier: literal.value, offset: literal.start, line: literal.loc?.start?.line, typeSyntax });
   };
   const visit = (node) => {
     if (node === null || typeof node !== "object" || seen.has(node)) return;
@@ -647,8 +660,16 @@ function estreeSpecifiers(tree) {
     }
     switch (node.type) {
       case "ImportDeclaration":
+      case "ExportNamedDeclaration": {
+        const allInlineTypes = node.specifiers?.length > 0 && node.specifiers.every(specifier =>
+          specifier.importKind === "type" || specifier.exportKind === "type");
+        const isTypeOnly = node.importKind === "type" || node.exportKind === "type";
+        add(node.source, isTypeOnly ? "type" : allInlineTypes ? "inline" : undefined);
+        break;
+      }
       case "ExportAllDeclaration":
-      case "ExportNamedDeclaration":
+        add(node.source, node.exportKind === "type" ? "type" : undefined);
+        break;
       case "ImportExpression":
         add(node.source);
         break;
@@ -656,7 +677,7 @@ function estreeSpecifiers(tree) {
         if (loaders.isLoaderCallee(node.callee)) add(node.arguments[0]);
         break;
       case "TSImportType":
-        add(node.argument ?? node.parameter);
+        add(node.argument ?? node.parameter, "type");
         break;
       case "TSExternalModuleReference":
         add(node.expression);
@@ -672,7 +693,7 @@ function estreeSpecifiers(tree) {
 /** Specifiers of code embedded in a larger file at `offset`, with offsets and parse error lines into the file. */
 function embeddedSpecifiers(ts, file, source, code, offset, kind) {
   try {
-    return tsSpecifiers(ts, file, code, kind).map((item) => ({ specifier: item.specifier, offset: offset + item.offset }));
+    return tsSpecifiers(ts, file, code, kind).map((item) => ({ ...item, offset: offset + item.offset }));
   } catch (error) {
     if (error instanceof SourceParseError) throw new SourceParseError(error.message, lineAt(source, offset) + (error.line ?? 1) - 1);
     throw error;
@@ -813,9 +834,11 @@ function mdxSpecifiers({ mdx }, source) {
  * @param {string} file repository-relative path, used to pick how the file is read
  * @param {string} source
  * @param {Awaited<ReturnType<typeof loadParsers>>} parsed parsers from loadParsers()
+ * @param {{ includeTypeSyntax?: boolean }} [options] identify type-only declarations and inline type specifiers
  */
-export function importSpecifiers(file, source, parsed) {
+export function importSpecifiers(file, source, parsed, { includeTypeSyntax = false } = {}) {
   const extension = path.posix.extname(file).toLowerCase();
+  const declaration = /\.d\.[cm]?ts$/i.test(file);
   let found;
   if (MODULE_EXTENSIONS.has(extension)) found = tsSpecifiers(parsed.ts, file, source, scriptKind(parsed.ts, extension));
   else if (extension === ".svelte") found = svelteSpecifiers(parsed, file, source);
@@ -823,7 +846,11 @@ export function importSpecifiers(file, source, parsed) {
   else if (extension === ".mdx") found = mdxSpecifiers(parsed, source);
   else return [];
   return found
-    .map(({ specifier, offset, line }) => ({ specifier, line: line ?? lineAt(source, offset) }))
+    .map(({ specifier, offset, line, typeSyntax }) => ({
+      specifier,
+      line: line ?? lineAt(source, offset),
+      ...(includeTypeSyntax && (declaration || typeSyntax) && { typeSyntax: declaration ? "type" : typeSyntax }),
+    }))
     .sort((left, right) => left.line - right.line);
 }
 

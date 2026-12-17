@@ -1,6 +1,6 @@
 ---
 title: Core runtime
-description: Source-aligned McpFn core runtime documentation.
+description: "Full API reference for @mcpfn/core: declarations, registry, runtime, profiles and errors."
 ---
 
 `defineMcpFnServer()` creates a side-effect-free declaration whose registry and
@@ -200,6 +200,40 @@ server-owned fields must be canonical required properties, must be absent from
 the projected schema, and must be supplied by the enricher. A profile cannot
 invent or duplicate tools or mutate model-owned arguments.
 
+Ownership is tool-wide. When any profile declares a canonical argument
+server-owned, every configured profile must declare that argument for the
+same tool and provide an enricher. Server creation rejects conflicting
+registrations before running profile hooks. Request-dependent projections
+are checked when the server builds the catalog for discovery or invocation.
+
+If you call `buildMcpFnEffectiveCatalog` and `enrichMcpFnClientProfileCall`
+directly, resolve the profile with `resolveMcpFnClientProfile` or pass the same
+profile options to both helpers. If you supply only a resolved profile,
+both helpers validate it as the sole configured profile. Discovery checks
+the complete tool inventory (pass `knownTools` if the catalog is already
+filtered). Invocation checks ownership against the requested tool's
+canonical schema and validates bindings for every configured owned tool.
+When the called tool comes from the effective catalog, pass it as `tool` and
+the registered tool as `canonicalTool`: the projection hides the owned
+fields, so ownership is read from the canonical schema, and the projected
+tool must hide every owned field.
+Pass `schemaResources` in registration order when ownership checks depend on
+schemas outside the supplied tools. Invocation defaults to the requested
+tool's input and output schemas. Validate the enriched arguments against
+the canonical schema before dispatch.
+
+Register every tool named in `serverOwnedArguments` before creating the
+server. The server compiles its ownership policy once at creation and keeps
+the profile list and `unmatchedServerOwnedArguments` it was created with.
+If the host later replaces, adds or removes profiles, changes a profile's
+`serverOwnedArguments`, or changes `unmatchedServerOwnedArguments`, every
+later request fails with `MCPFN_CLIENT_PROFILES_CHANGED`; create a new
+server to apply the change.
+To migrate conflicting profiles, align their ownership declarations, hide
+each owned field in every projection that returns the tool, and have each
+enricher supply those fields from trusted context. If profiles need different
+ownership for the same operation, register separate canonical tools.
+
 A client that matches no profile (no verified identity, or one no profile
 accepts) sees the canonical catalog without the tools that any profile gives
 server-owned arguments: it could never call them, since it may not supply
@@ -219,6 +253,10 @@ Use `registerResource`, `registerResourceTemplate`, and `registerPrompt` on the 
 Task support is declared with `execution.taskSupport` and a `taskHandler`; a task-capable server must receive an official SDK `TaskStore`. `server.listRoots()`, `server.sample()`, and `server.elicit()` invoke matching client capabilities. Declare required client features in `clientRequirements` so manifests and host-profile tests can reject incompatible hosts before deployment.
 
 `createWebStandardHandler()` accepts the official SDK `HandleRequestOptions`, including validated `authInfo`. Use `@mcpfn/auth` to publish OAuth protected-resource metadata and produce that trusted value. In stateless mode, McpFn creates and disposes an isolated SDK server and transport for every request. Attach protocol instrumentation with `configureRequestServer`; it receives the live isolated server before transport connection and runs once per request, or once per session initialization attempt. Because configuration precedes SDK request validation, a rejected attempt can invoke the hook without retaining a session. Supply a cryptographically secure `sessionIdGenerator` when the server uses sampling, elicitation, or another server-to-client request that must be correlated across HTTP requests; session-enabled handlers retain their transport across the session.
+
+The stateless handler resolves pending requests with HTTP 503 on `server.close()` and HTTP 499 on client abort. Both paths dispose the request's isolated server and transport.
+
+HTTP task storage requires a `sessionIdGenerator`. Use a `TaskStore` that scopes task records and listing to the SDK session ID when the handler serves multiple callers.
 
 HTTP security defaults: a request carrying an `Origin` header is refused with
 HTTP 403 unless `allowedOrigins` lists it or it is a loopback origin equal to the
@@ -243,10 +281,10 @@ which provides Node built-ins such as `node:crypto` used by the official MCP
 SDK, and serve MCP through `createWebStandardHandler()`. Schema validation uses
 Ajv draft-07 on Node and `@cfworker/json-schema` with the same dialect on
 Cloudflare Workers and other runtimes that forbid runtime code generation. See
-[ADR-0001](https://github.com/21nCo/super-functions/blob/dev/mcpfn/ADR-0001-COMPATIBILITY.md)
+[ADR-0001](https://github.com/21nCo/superfunctions/blob/dev/mcpfn/ADR-0001-COMPATIBILITY.md)
 for the compatibility policy.
 
-See the [architecture](https://github.com/21nCo/super-functions/blob/dev/mcpfn/ARCHITECTURE.md), [testing guide](https://github.com/21nCo/super-functions/blob/dev/mcpfn/TESTING.md), and runnable [calculator example](https://github.com/21nCo/super-functions/blob/dev/mcpfn/examples/calculator-server.ts).
+See the [architecture](https://github.com/21nCo/superfunctions/blob/dev/mcpfn/ARCHITECTURE.md), [testing guide](https://github.com/21nCo/superfunctions/blob/dev/mcpfn/TESTING.md), and runnable [calculator example](https://github.com/21nCo/superfunctions/blob/dev/mcpfn/examples/calculator-server.ts).
 
 Profile hooks that consume initialization metadata require a sessionful HTTP
 handler (`sessionIdGenerator`). Stateless handlers accept only profiles explicitly

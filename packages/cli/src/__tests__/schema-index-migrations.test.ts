@@ -182,7 +182,7 @@ describe("schema index migrations", () => {
         if (query.includes("information_schema.columns")) {
           return { rows: [] };
         }
-        if (query.includes("FROM pg_indexes")) {
+        if (query.includes("FROM pg_catalog.pg_indexes")) {
           indexQuery = query;
           indexParams = params;
           return { rows: [] };
@@ -194,7 +194,7 @@ describe("schema index migrations", () => {
     await introspectPostgres(db, "tenant_a");
 
     expect(indexQuery).toContain(
-      "JOIN pg_namespace index_ns ON index_ns.oid = c.relnamespace",
+      "JOIN pg_catalog.pg_namespace index_ns ON index_ns.oid = c.relnamespace",
     );
     expect(indexQuery).toContain("AND index_ns.nspname = $1");
     expect(indexParams).toEqual(["tenant_a", "sync_jobs"]);
@@ -307,7 +307,8 @@ describe("schema index migrations", () => {
         if (query.includes("FROM sqlite_master") && query.includes("type = 'table'")) {
           return [{ table_name: "plugfn_sync_jobs" }];
         }
-        if (query.includes("PRAGMA table_info")) {
+        if (query.includes("pragma_table_info")) {
+          expect(params).toEqual(["plugfn_sync_jobs"]);
           return [
             { name: "id", type: "TEXT", notnull: 1, dflt_value: null, pk: 1 },
             { name: "claim_token", type: "TEXT", notnull: 0, dflt_value: null, pk: 0 },

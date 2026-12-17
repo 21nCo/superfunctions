@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "next dev -p 6001",
-    "prebuild": "npm --prefix ../../packages/docs-theme run build && node scripts/generate-llms.mjs",
+    "prebuild": "npm --prefix ../../packages/docs-theme run build && node scripts/generate-llms.mjs && node ../../scripts/fumadocs-static-seo.mjs --name DataFn --origin https://datafn.dev --llms-from public",
     "build": "next build",
     "start": "next start",
     "generate:llms": "node scripts/generate-llms.mjs"

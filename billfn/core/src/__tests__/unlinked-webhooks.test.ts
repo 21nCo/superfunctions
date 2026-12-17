@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { memoryAdapter } from '@superfunctions/db/testing';
 import { MemoryQueueAdapter } from '@superfunctions/queue';
@@ -2543,13 +2544,17 @@ describe('mutation windows, replaced references and regained references (PR #308
    */
   async function committedMutation(
     name: string,
-    options: { operation?: Mutation; read?: Read; db?: Db; metrics?: Array<[string, unknown]>; chargeless?: boolean; queued?: boolean; targetPriceId?: string } = {}
+    options: { operation?: Mutation; read?: Read; db?: Db; metrics?: Array<[string, unknown]>; chargeless?: boolean; queued?: boolean; targetPriceId?: string; retirePrice?: boolean | 'on-sync'; onStatelessCommit?: () => void } = {}
   ) {
     const db = options.db ?? memoryAdapter({ debug: false });
     const clock = { current: new Date('2026-11-01T00:00:01.000Z') };
     const committed = async () => {
       // The first mutation returns at t3; a later one two seconds after it started.
       clock.current = new Date(Math.max(Date.parse(COMMITTED_AT), clock.current.getTime() + 2000));
+      if (options.onStatelessCommit) {
+        options.onStatelessCommit();
+        return { operationStatus: 'applied' as const };
+      }
       return {
         operationStatus: 'applied' as const,
         providerRefundId: `re_${name}`,
@@ -2559,28 +2564,33 @@ describe('mutation windows, replaced references and regained references (PR #308
     const base = createProvider({});
     const provider: BillFnProviderAdapter = {
       ...base,
-      capabilities: { ...base.capabilities, cancelSubscription: true, changeSubscription: true, resumeSubscription: true, refundCharge: true, syncSubscription: Boolean(options.read) },
+      capabilities: { ...base.capabilities, cancelSubscription: true, changeSubscription: true, resumeSubscription: true, refundCharge: true, syncSubscription: Boolean(options.read), syncLinkedSubscription: Boolean(options.retirePrice) },
       cancelSubscription: committed,
       changeSubscription: committed,
       resumeSubscription: committed,
       refundCharge: committed,
-      ...(options.read ? { fetchSubscription: options.read } : {})
+      ...(options.read ? { fetchSubscription: options.read, fetchLinkedSubscription: options.read as unknown as BillFnProviderAdapter["fetchLinkedSubscription"] } : {})
     };
     const metrics = { track: (event: string, properties?: unknown) => options.metrics?.push([event, properties]) };
     const queue = options.queued ? new MemoryQueueAdapter<BillFnQueuedJob>({ now: () => clock.current.getTime() }) : undefined;
-    const config = { db, catalog, metrics, queue, now: () => clock.current, providers: { dodo: provider } };
+    const testCatalog = options.retirePrice ? structuredClone(catalog) : catalog;
+    const config = { db, catalog: testCatalog, metrics, queue, now: () => clock.current, providers: { dodo: provider } };
     const billfn = createBillFn(config);
     const worker = queue ? createBillFnReconciliationWorker(config) : null;
     await billfn.quotaProvider.recordUsage({ principalId: `${name}_user`, bytes: 0 });
     await deliver(billfn, [bootstrapEvent(name, { chargeId: options.chargeless ? undefined : `pay_${name}` })]);
     await worker?.runNext();
     await runMutation(billfn, options.operation ?? 'resumeSubscription', { principalId: `${name}_user` }, options.targetPriceId);
+    const retirePrice = () => {
+      for (const plan of testCatalog.plans) plan.prices.length = 0;
+    };
+    if (options.retirePrice === true) retirePrice();
     clock.current = new Date('2026-11-01T00:00:04.000Z');
     const stored = async () => (await db.findMany<BillFnSubscription>({ model: 'subscriptions', where: [], namespace: 'billfn' }))[0];
     const watermark = async () => (await stored())?.metadata?.billfnProviderEventOccurredAt;
     const processed = async (eventId: string) =>
       Boolean((await db.findOne<BillFnWebhookReceipt>({ model: 'webhookReceipts', where: [{ field: 'providerEventId', operator: 'eq', value: eventId }], namespace: 'billfn' }))?.processedAt);
-    return { db, clock, billfn, worker, stored, watermark, processed };
+    return { db, clock, billfn, worker, stored, watermark, processed, retirePrice, config };
   }
 
   function at(name: string, label: string, status: SubscriptionStatus, second: string, extra: { chargeId?: string; productId?: string; withSubscription?: boolean } = {}) {
@@ -2607,41 +2617,191 @@ describe('mutation windows, replaced references and regained references (PR #308
     };
   }
 
-  it.each(['throws', 'returns nothing'] as const)(
-    'keeps the committed state and enqueues a sync when the read for an event inside its window %s',
-    async (mode) => {
+  it.each([['throws', false], ['returns nothing', false], ['throws', true]] as const)(
+    'keeps a queued sync after a read %s (price retired before sync: %s)',
+    async (mode, retireOnSync) => {
       const failing = { value: true };
       const name = mode === 'throws' ? 'window_throw' : 'window_null';
-      const env = await committedMutation(name, { read: recoveringRead(failing, mode, 'canceled', { product_id: 'pdt_team_month' }), queued: true });
+      const env = await committedMutation(name, {
+        read: recoveringRead(failing, mode, 'canceled', { product_id: 'pdt_team_month' }),
+        queued: true, retirePrice: retireOnSync ? 'on-sync' : false
+      });
 
-      await deliver(env.billfn, [at(name, 'inside', 'canceled', '02.000', { productId: 'pdt_team_month' })]);
+      await deliver(env.billfn, [at(name, 'inside', 'active', '02.000', { productId: 'pdt_team_month' })]);
       expect(await env.worker?.runNext()).toMatchObject({ kind: 'webhook-event', status: 'succeeded' });
 
       expect(await env.stored()).toMatchObject({ status: 'active' });
       expect(await env.watermark()).toBe(COMMITTED_AT);
       expect(await entitlementStatus(env.billfn, `${name}_user`)).toBe('active');
 
-      // The enqueued sync reads the provider once it recovers and applies the product the live record names.
+      if (retireOnSync) {
+        env.retirePrice();
+        await expect(env.worker?.runNext()).rejects.toMatchObject({ code: 'BILLFN_PROVIDER_ERROR' });
+        expect(await env.watermark()).toBe(COMMITTED_AT);
+        env.clock.current = new Date(env.clock.current.getTime() + REPLAY_LEASE_MS);
+      }
       failing.value = false;
       expect(await env.worker?.runNext()).toMatchObject({ kind: 'subscription-sync', status: 'succeeded' });
-      expect(await env.stored()).toMatchObject({ status: 'canceled', planKey: 'team', priceId: 'price_team_dodo_month' });
+      expect(await env.stored()).toMatchObject({
+        status: 'canceled', planKey: retireOnSync ? 'pro' : 'team', priceId: retireOnSync ? 'price_pro_dodo_month' : 'price_team_dodo_month'
+      });
       expect(await entitlementStatus(env.billfn, `${name}_user`)).toBe('inactive');
+      expect(await env.billfn.recomputeEntitlements(`ba_user_${name}_user`)).toMatchObject({ status: 'inactive' });
     }
   );
 
-  it('fails a delivered event inside a committed mutation window retryably without a queue until the read recovers', async () => {
-    const failing = { value: true };
-    const env = await committedMutation('unqueued', { read: recoveringRead(failing, 'throws', 'canceled') });
+  it.each(['read', 'snapshot'] as const)('retries a queued retired-price notice after a %s failure', async (stage) => {
+    const name = 'retired_retry';
+    const failing = { value: stage === 'read' };
+    let failSnapshot = false;
+    const db = interceptDb(memoryAdapter({ debug: false }), {
+      async updateMany(params, next) {
+        if (failSnapshot && params.model === 'entitlementSnapshots') {
+          failSnapshot = false;
+          throw new Error('test snapshot write failure');
+        }
+        return next();
+      }
+    });
+    const env = await committedMutation(name, {
+      db, read: recoveringRead(failing, 'throws', 'canceled'), queued: true, retirePrice: true
+    });
+    await deliver(env.billfn, [at(name, 'inside', 'active', '02.000')]);
+    failSnapshot = stage === 'snapshot';
+    for (let attempt = 0; attempt < (stage === 'read' ? 2 : 1); attempt += 1) {
+      await expect(env.worker?.runNext()).rejects.toMatchObject({ code: 'BILLFN_PROVIDER_ERROR' });
+      expect(await env.processed(`evt_${name}_inside`)).toBe(false);
+      expect(await entitlementStatus(env.billfn, `${name}_user`)).toBe('active');
+      env.clock.current = new Date(env.clock.current.getTime() + REPLAY_LEASE_MS);
+    }
+    failing.value = false;
+    expect(await env.worker?.runNext()).toMatchObject({ kind: 'webhook-event', status: 'succeeded' });
+    expect(await env.processed(`evt_${name}_inside`)).toBe(true);
+    expect(await env.stored()).toMatchObject({ status: 'canceled', priceId: 'price_pro_dodo_month' });
+    expect(await env.billfn.recomputeEntitlements(`ba_user_${name}_user`)).toMatchObject({ status: 'inactive' });
+  });
 
-    await expect(deliver(env.billfn, [at('unqueued', 'inside', 'canceled', '02.000')])).rejects.toMatchObject({ code: 'BILLFN_PROVIDER_ERROR' });
+  it.each([false, true])('retries a failed window read without a queue (price retired: %s)', async (retirePrice) => {
+    const failing = { value: true };
+    const env = await committedMutation('unqueued', { read: recoveringRead(failing, 'throws', 'canceled'), retirePrice });
+
+    const notice = at('unqueued', 'inside', 'active', '02.000');
+    await expect(deliver(env.billfn, [notice])).rejects.toMatchObject({ code: 'BILLFN_PROVIDER_ERROR' });
 
     expect(await env.processed('evt_unqueued_inside')).toBe(false);
     expect(await env.stored()).toMatchObject({ status: 'active' });
     expect(await env.watermark()).toBe(COMMITTED_AT);
     failing.value = false;
-    expect((await deliver(env.billfn, [at('unqueued', 'inside', 'canceled', '02.000')])).ok).toBe(true);
+    expect((await deliver(env.billfn, [notice])).ok).toBe(true);
     expect(await env.stored()).toMatchObject({ status: 'canceled' });
+    expect(await env.processed('evt_unqueued_inside')).toBe(true);
     expect(await entitlementStatus(env.billfn, 'unqueued_user')).toBe('inactive');
+  });
+
+  it.each([false, true])('keeps the authoritative timestamp after an active read (price retired: %s)', async (retirePrice) => {
+    const name = 'window_watermark';
+    const env = await committedMutation(name, { read: recoveringRead({ value: false }, 'throws', 'active'), retirePrice });
+    env.clock.current = new Date('2026-11-01T00:00:05.000Z');
+    await deliver(env.billfn, [at(name, 'inside', 'canceled', '02.000')]);
+    expect(await env.watermark()).toBe('2026-11-01T00:00:05.000Z');
+
+    env.clock.current = new Date('2026-11-01T00:00:06.000Z');
+    await deliver(env.billfn, [at(name, 'delayed', 'canceled', '04.000')]);
+    expect(await env.stored()).toMatchObject({ status: 'active', autoRenew: retirePrice });
+    expect(await entitlementStatus(env.billfn, `${name}_user`)).toBe('active');
+  });
+
+  it('closes a retired Dodo mutation window after an older notice fills its missing charge', async () => {
+    const name = 'charge_enriched';
+    const chargeId = 'pay_charge_enriched';
+    const env: Awaited<ReturnType<typeof committedMutation>> = await committedMutation(name, {
+      chargeless: true, retirePrice: true, read: async ({ subscription }) => {
+        await deliver(env.billfn, [at(name, 'older', 'active', '00.500', { chargeId })]);
+        return { subscriptionStatus: 'paused', checkoutStatus: 'succeeded', providerSubscriptionId: subscription.providerSubscriptionId };
+      }
+    });
+    await deliver(env.billfn, [at(name, 'inside', 'paused', '02.000')]);
+    const stored = await env.stored();
+    expect(stored).toMatchObject({ status: 'paused', providerChargeId: chargeId });
+    expect(stored.metadata?.billfnProviderMutationStartedAt).toBeUndefined();
+    expect(await env.processed(`evt_${name}_inside`)).toBe(true);
+  });
+
+  it('keeps the retired-price charge link rule in one helper', () => {
+    const source = readFileSync(new URL('../service.ts', import.meta.url), 'utf8');
+    // Only linkRetiredPriceCharge links a charge alone, inside a window, for a retired-price notice.
+    expect(source.match(/linkSkippedEventReferences\([^;]*\{ providerChargeId: [^}]*\}, true\)/g)).toHaveLength(1);
+    expect(source.match(/provider !== 'apple' && readMutationStartedAt\(/g)).toBeNull();
+  });
+
+  it('links the charge a signed window notice names on a retired chargeless subscription, so a retained revocation is replayed', async () => {
+    const name = 'retired_link';
+    const chargeId = `pay_${name}`;
+    const env: Awaited<ReturnType<typeof committedMutation>> = await committedMutation(name, {
+      chargeless: true, retirePrice: true, read: async ({ subscription }) => (
+        { subscriptionStatus: 'active', checkoutStatus: 'succeeded', providerSubscriptionId: subscription.providerSubscriptionId, autoRenew: true }
+      )
+    });
+    await deliver(env.billfn, [at(name, 'revoked', 'canceled', '02.500', { chargeId, withSubscription: false })]);
+    await deliver(env.billfn, [at(name, 'inside', 'active', '02.000', { chargeId })]);
+
+    expect(await env.stored()).toMatchObject({ providerChargeId: chargeId });
+    const retained = await env.db.findMany<BillFnUnlinkedWebhookEvent>({ model: 'unlinkedWebhookEvents', where: [], namespace: 'billfn' });
+    expect(retained.map((row) => [row.providerEventId, row.status !== 'unlinked'])).toEqual([[`evt_${name}_revoked`, true]]);
+  });
+
+  it('applies a window read that returns a revocation after a concurrent write closed the window past the notice time', async () => {
+    const name = 'window_closed_concurrently';
+    const db = memoryAdapter({ debug: false });
+    const armed = { value: false };
+    const armedOnce = { value: false };
+    const findOne = db.findOne.bind(db);
+    // A concurrent write closes the window and moves the provider-state time past the notice before the read starts.
+    db.findOne = (async (params: Parameters<Db['findOne']>[0]) => {
+      if (armed.value && params.model === 'subscriptions') {
+        armed.value = false;
+        const [row] = await db.findMany<BillFnSubscription>({ model: 'subscriptions', where: [], namespace: 'billfn' });
+        const { billfnProviderMutationStartedAt: _closed, ...metadata } = row.metadata ?? {};
+        await db.updateMany({
+          model: 'subscriptions', namespace: 'billfn', where: [{ field: 'id', operator: 'eq', value: row.id }],
+          data: { metadata: { ...metadata, billfnProviderEventOccurredAt: '2026-11-01T00:00:03.500Z' }, updatedAt: '2026-11-01T00:00:03.500Z' }
+        });
+      }
+      return findOne(params);
+    }) as Db['findOne'];
+    const metrics = { push: ([event]: [string, unknown]) => { if (event.endsWith('subscription.mutation.window_event')) { armed.value = true; armedOnce.value = true; } return 0; } };
+    const env = await committedMutation(name, {
+      db, metrics: metrics as unknown as Array<[string, unknown]>, read: recoveringRead({ value: false }, 'throws', 'canceled')
+    });
+
+    expect((await deliver(env.billfn, [at(name, 'inside', 'canceled', '02.000')])).ok).toBe(true);
+    expect([armedOnce.value, armed.value]).toEqual([true, false]);
+    expect(await env.stored()).toMatchObject({ status: 'canceled' });
+    expect((await env.stored()).metadata).not.toHaveProperty('billfnProviderMutationStartedAt');
+    expect(await entitlementStatus(env.billfn, `${name}_user`)).toBe('inactive');
+  });
+
+  it('hands a legacy replay without a job ID whose window read fails to one persisted replay job', async () => {
+    const name = 'legacy_window_replay';
+    const env = await committedMutation(name, { retirePrice: true });
+    const providerEventId = `evt_${name}_inside`;
+    await expect(deliver(env.billfn, [at(name, 'inside', 'canceled', '02.000')])).rejects.toMatchObject({ code: 'BILLFN_PROVIDER_ERROR' });
+    const queue = new MemoryQueueAdapter<BillFnQueuedJob>({ now: () => env.clock.current.getTime() });
+    const worker = createBillFnReconciliationWorker({ ...env.config, queue });
+    await queue.enqueue('billfn-reconciliation', { type: 'webhook-replay', provider: 'dodo', providerEventId });
+
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      await expect(worker.runNext()).rejects.toMatchObject({ code: 'BILLFN_PROVIDER_ERROR' });
+      const pending = await queue.peek('billfn-reconciliation', 5);
+      expect(pending).toHaveLength(1);
+      expect(pending[0]?.payload).toMatchObject({ jobId: expect.any(String) });
+      env.clock.current = new Date(env.clock.current.getTime() + 60 * 60 * 1000);
+    }
+    const jobs = await env.db.findMany({
+      model: 'reconciliationJobs', where: [{ field: 'kind', operator: 'eq', value: 'webhook-replay' }], namespace: 'billfn'
+    });
+    expect(jobs).toHaveLength(1);
+    expect(await env.processed(providerEventId)).toBe(false);
   });
 
   it('keeps the committed state over events inside its window when the provider cannot be read', async () => {
@@ -2694,9 +2854,11 @@ describe('mutation windows, replaced references and regained references (PR #308
     ]);
   });
 
-  it('reconciles a replayed window event on redelivery of the linking event once the read recovers', async () => {
+  it.each([false, true])('replays a window event after the read recovers (price retired: %s)', async (retired) => {
     const failing = { value: true };
-    const env = await committedMutation('replay_retry', { read: recoveringRead(failing, 'throws', 'canceled'), chargeless: true });
+    const env = await committedMutation('replay_retry', {
+      read: recoveringRead(failing, 'throws', 'canceled'), chargeless: true, retirePrice: retired
+    });
     const lifecycle = () => env.db.findMany({ model: 'billingEvents', where: [{ field: 'type', operator: 'eq', value: 'billfn.subscription.canceled' }], namespace: 'billfn' });
 
     await expect(retainWindowCancellationThenLink(env, 'replay_retry')).rejects.toMatchObject({ code: 'BILLFN_PROVIDER_ERROR' });
@@ -2707,8 +2869,72 @@ describe('mutation windows, replaced references and regained references (PR #308
     expect((await deliver(env.billfn, [at('replay_retry', 'linking', 'active', '00.500', { chargeId: 'pay_replay_retry_next' })])).ok).toBe(true);
 
     expect(await env.stored()).toMatchObject({ status: 'canceled' });
+    expect(await env.processed('evt_replay_retry_linking')).toBe(true);
     expect(await entitlementStatus(env.billfn, 'replay_retry_user')).toBe('inactive');
     expect(await lifecycle()).toHaveLength(1);
+  });
+
+
+  it('links the charge a stale retired-price notice names so a retained cancellation replays', async () => {
+    const name = 'probe_retired_hold_link';
+    const chargeId = 'pay_probe_retired_hold_link';
+    const env = await committedMutation(name, {
+      chargeless: true, retirePrice: true, read: recoveringRead({ value: false }, 'throws', 'canceled')
+    });
+    await deliver(env.billfn, [at(name, 'inside', 'canceled', '02.000', { chargeId, withSubscription: false })]);
+    await deliver(env.billfn, [at(name, 'older', 'paused', '00.500', { chargeId })]);
+    expect(await env.stored()).toMatchObject({ status: 'canceled', providerChargeId: chargeId });
+    expect(await env.billfn.recomputeEntitlements(`ba_user_${name}_user`)).toMatchObject({ status: 'inactive' });
+  });
+
+  it('holds a queued retry of a window notice while its receipt is still claimed', async () => {
+    const name = 'probe_held_receipt';
+    const eventId = `evt_${name}_inside`;
+    const env = await committedMutation(name, {
+      queued: true, retirePrice: true, read: recoveringRead({ value: false }, 'throws', 'canceled')
+    });
+    await deliver(env.billfn, [at(name, 'inside', 'canceled', '02.000')]);
+    await env.db.updateMany({
+      model: 'webhookReceipts', namespace: 'billfn',
+      where: [{ field: 'providerEventId', operator: 'eq', value: eventId }],
+      data: { processingJobId: 'test-interrupted-attempt', processingClaimedAt: env.clock.current.toISOString() }
+    });
+    const result = await env.worker?.runNext().catch(error => error);
+    expect(await env.processed(eventId)).toBe(false);
+    expect(result).not.toMatchObject({ status: 'succeeded' });
+  });
+
+  it('returns the readable snapshot when a committed stateless mutation cannot refresh it', async () => {
+    let failProjection = false;
+    const db = interceptDb(memoryAdapter({ debug: false }), {
+      async updateMany(params, next) {
+        if (failProjection && params.model === 'entitlementSnapshots') throw new Error('test snapshot CAS failure');
+        return next();
+      }
+    });
+    await expect(committedMutation('probe_stateless_cas', {
+      db, onStatelessCommit: () => { failProjection = true; }
+    })).resolves.toBeDefined();
+  });
+
+  it('lets a revocation pass a retained activation after its price is retired', async () => {
+    const name = 'retired_replay_activation';
+    const chargeId = 'pay_retired_replay_activation';
+    const env = await committedMutation(name, { chargeless: true, retirePrice: 'on-sync' });
+    const retained = at(name, 'held_activation', 'active', '06.000', { chargeId, withSubscription: false });
+    await deliver(env.billfn, [retained]);
+    await holdRetainedEvent(env.db, retained.providerEventId, env.clock.current.toISOString());
+    await expect(deliver(env.billfn, [at(name, 'linking', 'active', '00.500', { chargeId })]))
+      .rejects.toMatchObject({ code: 'BILLFN_CONFLICT' });
+    expect(await env.stored()).toMatchObject({ providerChargeId: chargeId, status: 'active' });
+
+    env.retirePrice();
+    env.clock.current = new Date(env.clock.current.getTime() + REPLAY_LEASE_MS);
+    await deliver(env.billfn, [at(name, 'revoked', 'canceled', '07.000', { chargeId })]);
+    expect(await env.billfn.recomputeEntitlements(`ba_user_${name}_user`)).toMatchObject({ status: 'inactive' });
+    expect(await env.db.findOne({ model: 'unlinkedWebhookEvents', namespace: 'billfn',
+      where: [{ field: 'providerEventId', operator: 'eq', value: retained.providerEventId }]
+    })).toMatchObject({ status: 'skipped' });
   });
 
   it('applies a newer delivered event while a retained window event still cannot be read, then skips the retained one', async () => {

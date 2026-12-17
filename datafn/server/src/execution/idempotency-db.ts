@@ -4,6 +4,7 @@
  */
 
 import type { Adapter } from "@superfunctions/db";
+import type { InternalWhereClause } from "@superfunctions/db/types";
 import {
   carryIdempotencyScope,
   idempotencyRecordId,
@@ -15,6 +16,11 @@ import {
 } from "./idempotency.js";
 import { ensureInternalTable } from "./internal-tables.js";
 import type { DatafnLogger } from "../logger.js";
+
+/** The idempotency rows of an unfinished namespace erase (see namespace-erase.ts): its plan and its tombstone cursors. */
+export const NAMESPACE_ERASE_PLAN_MARKER = "datafn.namespace-erase.plan";
+export const NAMESPACE_ERASE_CURSOR_MARKER = "datafn.namespace-erase.cursor";
+const NAMESPACE_ERASE_MARKERS = [NAMESPACE_ERASE_PLAN_MARKER, NAMESPACE_ERASE_CURSOR_MARKER];
 
 /**
  * Adapter-backed idempotency store for durable deduplication
@@ -108,6 +114,7 @@ export class DbIdempotencyStore implements IdempotencyStore {
   async pruneIdempotency(retentionDays: number): Promise<number> {
     await this.ensureReady();
     const cutoff = new Date(Date.now() - retentionDays * 86400000).toISOString();
+    await this.keepNamespaceEraseRows(cutoff, [{ field: "namespace", op: "eq", value: this.namespace }]);
     return await this.db.internal.delete("__datafn_idempotency", [
       { field: "namespace", op: "eq", value: this.namespace },
       { field: "created_at", op: "lt", value: cutoff },
@@ -121,9 +128,24 @@ export class DbIdempotencyStore implements IdempotencyStore {
   async pruneIdempotencyAllNamespaces(retentionDays: number): Promise<number> {
     await this.ensureReady();
     const cutoff = new Date(Date.now() - retentionDays * 86400000).toISOString();
+    await this.keepNamespaceEraseRows(cutoff, []);
     return await this.db.internal.delete("__datafn_idempotency", [
       { field: "created_at", op: "lt", value: cutoff },
     ]);
+  }
+
+  /**
+   * An unfinished namespace erase keeps its plan (the deletes and revocations
+   * it still has to record) and tombstone cursors here until it completes:
+   * retention dates them anew instead of pruning them. (Client rows keep a
+   * NULL mutation_id, which no `ne` matches, so they are selected by marker.)
+   */
+  private async keepNamespaceEraseRows(cutoff: string, scope: InternalWhereClause[]): Promise<void> {
+    await this.db.internal.update("__datafn_idempotency", [
+      ...scope,
+      { field: "mutation_id", op: "in", value: NAMESPACE_ERASE_MARKERS },
+      { field: "created_at", op: "lt", value: cutoff },
+    ], { created_at: new Date().toISOString() });
   }
 
   async set(

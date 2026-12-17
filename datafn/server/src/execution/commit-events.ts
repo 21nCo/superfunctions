@@ -323,17 +323,21 @@ function unsupportedDeleteImage(): DatafnCommitEventsError {
 
 export function canProtectCommitEventDeletes(db: Adapter): boolean {
   const dialect = db.rawSql?.dialect;
-  // MySQL snapshot reads can precede a current delete. Support needs a locking
-  // read through the adapter and a verified transactional engine for the model.
+  // PostgreSQL deletes through the adapter's transaction-scoped
+  // `deleteManyReturning`, which the transaction adapter proves per write.
+  // MySQL and other SQL dialects cannot return the removed rows.
   const transactions = db.capabilities?.transactions;
   return (db.id === "memory" && !dialect) ||
-    (dialect === "postgres" && transactions?.configurableIsolation === true &&
-      transactions.isolation?.includes("repeatable_read") === true);
+    (dialect === "postgres" && transactions?.supported !== false && typeof db.transaction === "function");
 }
 
 export function assertCommitEventDeleteSupport(db: Adapter): void {
   if (!canProtectCommitEventDeletes(db)) throw unsupportedDeleteImage();
 }
+
+type DeleteReturningAdapter = Adapter & {
+  deleteManyReturning?: <T = Record<string, unknown>>(params: Parameters<Adapter["deleteMany"]>[0]) => Promise<T[]>;
+};
 
 export async function runCommitEventTransaction<T>(
   db: Adapter,
@@ -341,61 +345,30 @@ export async function runCommitEventTransaction<T>(
   run: (tx: Adapter) => Promise<T>,
 ): Promise<T> {
   if (captureDeletes) assertCommitEventDeleteSupport(db);
-  const repeatableRead = captureDeletes && db.rawSql?.dialect === "postgres";
-  const options = repeatableRead ? { isolationLevel: "repeatable_read" as const } : undefined;
-  for (let attempt = 1; ; attempt++) {
-    let fenceError: unknown;
+  const postgres = captureDeletes && db.rawSql?.dialect === "postgres";
+  // READ COMMITTED: each delete is one statement that returns the rows it removed.
+  const options = postgres ? { isolationLevel: "read_committed" as const } : undefined;
+  return db.transaction(async (transaction) => {
+    const tx = transaction as unknown as Adapter;
+    if (captureDeletes) verifyCommitEventDeleteTransaction(db, tx);
+    if (fenceNamespace !== undefined) await takeCommitEventFence(tx, fenceNamespace);
+    if (!captureDeletes) return run(tx);
+    protectedDeleteTransactions.add(tx);
     try {
-      return await db.transaction(async (transaction) => {
-        const tx = transaction as unknown as Adapter;
-        if (captureDeletes) await verifyCommitEventDeleteTransaction(db, tx);
-        if (fenceNamespace !== undefined) {
-          await takeCommitEventFence(tx, fenceNamespace).catch((error) => {
-            fenceError = error;
-            throw error;
-          });
-        }
-        if (!captureDeletes) return run(tx);
-        protectedDeleteTransactions.add(tx);
-        try {
-          return await run(tx);
-        } finally {
-          protectedDeleteTransactions.delete(tx);
-        }
-      }, options);
-    } catch (error) {
-      // A concurrent fence update can invalidate the initial PostgreSQL
-      // snapshot. Start a fresh one after rollback, before any write logic
-      // or hook has run. Serialization failures later in the write still
-      // propagate to the caller.
-      if (!repeatableRead || attempt >= 3 || error !== fenceError || !isFenceSerializationFailure(error)) {
-        throw error;
-      }
+      return await run(tx);
+    } finally {
+      protectedDeleteTransactions.delete(tx);
     }
-  }
+  }, options);
 }
 
-async function verifyCommitEventDeleteTransaction(db: Adapter, tx: Adapter): Promise<void> {
-  assertCommitEventDeleteSupport(tx);
+function verifyCommitEventDeleteTransaction(db: Adapter, tx: Adapter): void {
   if (db.id !== tx.id || db.rawSql?.dialect !== tx.rawSql?.dialect) throw unsupportedDeleteImage();
-  // PostgreSQL rejects a delete of a row changed since this snapshot.
-  // Verify the option survived adapter wrappers on the connection in use.
-  if (tx.rawSql?.dialect === "postgres") {
-    const [settings] = await tx.rawSql.query("SHOW transaction_isolation").catch((error) => {
-      throw commitEventsUnavailable(error);
-    });
-    if (settings?.transaction_isolation !== "repeatable read") throw unsupportedDeleteImage();
+  if (tx.rawSql?.dialect !== "postgres" && !(tx.id === "memory" && !tx.rawSql?.dialect)) throw unsupportedDeleteImage();
+  // Wrappers that hide the operation cannot prove the removed row image.
+  if (tx.rawSql?.dialect === "postgres" && typeof (tx as DeleteReturningAdapter).deleteManyReturning !== "function") {
+    throw unsupportedDeleteImage();
   }
-}
-
-function isFenceSerializationFailure(error: unknown): boolean {
-  // The commit-event error wraps the SQL error. An ORM can wrap it again.
-  let cause = error;
-  for (let depth = 0; depth < 3 && typeof cause === "object" && cause !== null; depth++) {
-    if ("code" in cause && cause.code === "40001") return true;
-    cause = "cause" in cause ? cause.cause : undefined;
-  }
-  return false;
 }
 
 const OUTBOX_COLUMNS_READY = new WeakMap<object, Promise<void>>();
@@ -688,6 +661,21 @@ export function withCommitEvents(
       );
     }
     if (!protectedDeleteTransactions.has(db)) throw unsupportedDeleteImage();
+    const returning = (db as DeleteReturningAdapter).deleteManyReturning;
+    if (db.rawSql?.dialect === "postgres") {
+      if (typeof returning !== "function") throw unsupportedDeleteImage();
+      // One statement removes the rows and returns the images it removed.
+      const deleted = await returning.call(db, p).catch((error: unknown) => {
+        throw commitEventsUnavailable(error);
+      });
+      const images = deleted.map((row) => {
+        const id = commitEventRowId(row as Record<string, unknown>);
+        if (id === undefined) throw commitEventsWatchedRowUnidentified(p.model);
+        return { id, row: row as Record<string, unknown> };
+      });
+      for (const { id, row } of images) await report(p.model, id, row);
+      return images.length;
+    }
     const rows = await db.findMany<Record<string, unknown>>(p).catch((error) => {
       throw commitEventsUnavailable(error);
     });

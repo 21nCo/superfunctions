@@ -1,0 +1,15 @@
+{
+  "title": "CatchFn",
+  "pages": [
+    "index",
+    "install",
+    "quick-start",
+    "evidence-event-formats",
+    "time-window-queries",
+    "patching-and-stop",
+    "patching-details",
+    "serialization",
+    "redaction",
+    "packages"
+  ]
+}

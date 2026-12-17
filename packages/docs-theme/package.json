@@ -10,6 +10,14 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./mermaid": {
+      "types": "./dist/mermaid.d.ts",
+      "default": "./dist/mermaid.js"
+    },
+    "./root": {
+      "types": "./dist/root.d.ts",
+      "default": "./dist/root.js"
+    },
     "./tokens.css": "./dist/tokens.css"
   },
   "files": [
@@ -36,6 +44,8 @@
   },
   "peerDependencies": {
     "fumadocs-ui": "^15",
+    "mermaid": "^11",
+    "next-themes": "^0.4",
     "react": "^18.2.0 || ^19.0.0"
   },
   "devDependencies": {
@@ -43,5 +53,13 @@
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "typescript": "^5.6.0"
+  },
+  "peerDependenciesMeta": {
+    "mermaid": {
+      "optional": true
+    },
+    "next-themes": {
+      "optional": true
+    }
   }
 }

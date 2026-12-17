@@ -176,16 +176,18 @@ export function createToastController(props: ToastProps = {}, env: UIFnEnvironme
     root: createUIFnPhase10ValuePart('Toast', 'root', (toastId) => ({ role: get(toastId)?.politeness === 'assertive' ? 'alert' : 'status', id: id('root', toastId), tabIndex: 0, aria: { labelledby: id('title', toastId), describedby: id('description', toastId) }, data: { state: get(toastId)?.status, swipe: get(toastId)?.swipeOffset }, style: { transform: `translateX(${get(toastId)?.swipeOffset ?? 0}px)` } }), { role: true, id: true, tabIndex: true }),
     title: createUIFnPhase10ValuePart('Toast', 'title', (toastId) => ({ id: id('title', toastId), data: { value: get(toastId)?.title } }), { id: true }),
     description: createUIFnPhase10ValuePart('Toast', 'description', (toastId) => ({ id: id('description', toastId), data: { value: get(toastId)?.description } }), { id: true }),
-    action: createUIFnPhase10ValuePart('Toast', 'action', (toastId) => ({ role: 'button', id: id('action', toastId), data: { toastId } }), { role: true, id: true }),
+    // Plain, non-submitting buttons: a toast inside a <form> must not submit
+    // it, and a <button> needs no explicit role.
+    action: createUIFnPhase10ValuePart('Toast', 'action', (toastId) => ({ id: id('action', toastId), attributes: { type: 'button' }, data: { toastId } }), { id: true }),
     close: createUIFnPhase10ValuePart('Toast', 'close', (toastId) => ({
-      role: 'button',
       id: id('close', toastId),
+      attributes: { type: 'button' },
       aria: {
         controls: id('root', toastId),
         label: props.messages?.dismissed ?? 'Dismiss notification',
       },
       on: { click: () => actions.dismiss(toastId, 'close') },
-    }), { role: true, id: true, aria: ['controls', 'label'] }),
+    }), { id: true, aria: ['controls', 'label'] }),
   };
   store.getState().visible.forEach((toast) => { announceToast(toast); schedule(toast); });
   return createUIFnPhase10Controller({ store, actions, parts, env, destroy() { timers.forEach((timer) => resolved.scheduler.clearTimeout(timer.handle)); timers.clear(); store.patchState({ destroyed: true }); } });

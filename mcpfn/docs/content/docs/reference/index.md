@@ -1,9 +1,9 @@
 ---
-title: Package reference
-description: Source-aligned package documentation and implementation architecture.
+title: Reference
+description: "Full API reference for each McpFn package."
 ---
 
-These pages incorporate the package documentation from the current `origin/dev` source. Use them for detailed API examples and edge cases after the guides.
+Use these pages for detailed API examples and edge cases after the guides. Each package page documents the version on npm listed on the [docs home](/docs).
 
 - [Core runtime](/docs/reference/core): declarations, registries, profiles, resources, tasks, apps, and error behavior.
 - [Client](/docs/reference/client): targets, lifecycle, inventories, events, and OAuth completion.
@@ -12,6 +12,7 @@ These pages incorporate the package documentation from the current `origin/dev` 
 - [Inspector](/docs/reference/inspector): headless operations and sanitized scenario export.
 - [DataFn adapter](/docs/reference/datafn): allowlisted resource and field exposure.
 - [CLI](/docs/reference/cli): command usage and result behavior.
-- [Architecture](/docs/reference/architecture) and [testing and CI](/docs/reference/testing-and-ci): design boundaries and release evidence.
+- [Architecture](/docs/reference/architecture): how the packages divide the work.
+- [Testing in CI](/docs/reference/testing-and-ci): manifests, scenarios and conformance in your pipeline.
 
-The source of truth for a published package's exact exports is its versioned package artifact. These pages describe the code on `origin/dev` at the time this site was prepared.
+A package's published `package.json` `exports` map decides which entry points you can import, and its type declarations describe the typed API of each one.

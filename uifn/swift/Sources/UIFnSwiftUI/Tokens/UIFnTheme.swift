@@ -44,7 +44,7 @@ public struct UIFnColors: Equatable, Sendable {
     public let danger: UIFnToneColors
     public let warning: UIFnToneColors
     public let success: UIFnToneColors
-    /// The optional custom tone, present when the theme defines any `color.custom` token.
+    /// The optional custom tone, present when the theme supplies a custom solid, subtle, or contrast color.
     public let custom: UIFnCustomColors?
 
     public init(

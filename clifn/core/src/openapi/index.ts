@@ -1,6 +1,6 @@
 /**
- * `@clifn/core/openapi` (CLI-47 slice A, CLI-51): commander commands generated from an OpenAPI 3.1 contract, calling
- * each operation through a host-supplied `call` and printing one JSON document in `--json` mode.
+ * Generate Commander commands from an OpenAPI 3.1 contract with a host-supplied `call`,
+ * optional cursor paging, and text or single-document JSON output.
  */
 export {
   commandsFromOpenApi,

@@ -19,7 +19,7 @@ if (!artifacts.llmsFullTxt.includes(generatedFooter)) {
 // Standalone copies of llms-full.txt need an absolute page-index pointer.
 const pageIndexUrl = canonicalUrl
   ? new URL("/docs/llms.txt", canonicalUrl).href
-  : "https://github.com/21nCo/super-functions/blob/dev/reviewfn/docs/static/llms.txt";
+  : "https://github.com/21nCo/superfunctions/blob/dev/reviewfn/docs/static/llms.txt";
 artifacts.llmsFullTxt = artifacts.llmsFullTxt.replace(generatedFooter, `For a page index, see ${pageIndexUrl}.`);
 artifacts.llmsTxt = withSourceLinks(artifacts.llmsTxt, manifest, "reviewfn", canonicalUrl);
 artifacts.llmsFullTxt = withSourceLinks(artifacts.llmsFullTxt, manifest, "reviewfn", canonicalUrl);

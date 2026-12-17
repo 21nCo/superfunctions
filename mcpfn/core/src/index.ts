@@ -1,6 +1,21 @@
 export * from "./apps.js";
 export * from "./canonical.js";
-export * from "./client-profiles.js";
+export {
+  buildMcpFnEffectiveCatalog,
+  enrichMcpFnClientProfileCall,
+  resolveMcpFnClientProfile,
+  validateMcpFnClientProfiles,
+  type McpFnCatalogChange,
+  type McpFnClientProfile,
+  type McpFnClientProfileCallInput,
+  type McpFnClientProfileCatalogInput,
+  type McpFnClientProfileEvidence,
+  type McpFnClientProfileHookInput,
+  type McpFnClientProfileLifecycleStage,
+  type McpFnClientProfilesOptions,
+  type McpFnResolvedClientProfile,
+  type McpFnVerifiedClientIdentity,
+} from "./client-profiles.js";
 export * from "./declaration.js";
 export * from "./diff.js";
 export * from "./errors.js";

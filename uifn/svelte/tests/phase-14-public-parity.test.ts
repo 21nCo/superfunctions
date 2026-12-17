@@ -34,7 +34,7 @@ async function settleSvelteDom(): Promise<void> {
 describe('TV-PARITY-001-P: actual Svelte public compound traces', () => {
   it('mounts, operates, traces, and cleans every catalog public tree', async () => {
     expect(manifest.primitiveCount).toBe(69);
-    expect(manifest.anatomyCount).toBe(465);
+    expect(manifest.anatomyCount).toBe(466);
     const traces: unknown[] = [];
 
     for (const vector of manifest.vectors) {

@@ -5,7 +5,7 @@ import type { Router } from '@superfunctions/http';
  */
 export interface RequestEvent {
   request: Request;
-  params: Record<string, string>;
+  params: Record<string, string | undefined>;
   [key: string]: any;
 }
 

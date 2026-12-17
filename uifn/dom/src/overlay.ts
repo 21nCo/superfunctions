@@ -236,6 +236,7 @@ export function createUIFnOverlayDomBinding<TState extends UIFnOverlayBaseState>
 
   const openResources = () => {
     const current = state();
+    portal?.refreshContext();
     const node = content();
     if (!node) return;
     if (options.validateAccessibleName !== false) {

@@ -1,3 +1,4 @@
+import { docsGenerateMetadata } from "@superfunctions/docs-theme";
 import { source } from "@/lib/source";
 import {
   DocsBody,
@@ -44,41 +45,4 @@ export async function generateStaticParams() {
   return source.generateParams();
 }
 
-export async function generateMetadata(props: {
-  params: Promise<{ slug?: string[] }>;
-}) {
-  const params = await props.params;
-  const page = source.getPage(params.slug);
-  if (!page) notFound();
-
-  const data = page.data as any;
-  const docsPath = params.slug?.length ? `/docs/${params.slug.join("/")}` : "/docs";
-  const image = "/opengraph-image";
-
-  return {
-    title: data.title,
-    description: data.description,
-    alternates: {
-      canonical: docsPath,
-    },
-    openGraph: {
-      title: data.title,
-      description: data.description,
-      url: docsPath,
-      images: [
-        {
-          url: image,
-          width: 1200,
-          height: 630,
-          alt: `${data.title} | HostFn Docs`,
-        },
-      ],
-    },
-    twitter: {
-      card: "summary_large_image",
-      title: data.title,
-      description: data.description,
-      images: [image],
-    },
-  };
-}
+export const generateMetadata = docsGenerateMetadata(source, "HostFn Docs", notFound, process.env);
