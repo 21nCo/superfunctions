@@ -8,7 +8,7 @@ import net from "node:net";
 import { lookup } from "node:dns/promises";
 import { promisify } from "node:util";
 
-import { bindProbe, clientHttpsPort, connectionRefused, defaultProxySettings, effectiveProxySettings, isPortAvailable, parsePersistedProxyRoutes, parseProxyOwner, proxyOwnerStatus, proxySettingsConflict, requestedProxySettings, sameProxySettings, scanListenerState, withFileLock, withRoutingLock, ADMIN_PORT_ENV, HTTP_PORT_ENV, HTTPS_PORT_ENV, type ListenerInfo, type ProxyOwner, type ProxySettings } from "@devfn/ports";
+import { bindProbe, clientHttpsPort, connectionRefused, defaultProxySettings, effectiveProxySettings, forwardTargetPortFor, isPortAvailable, parsePersistedProxyRoutes, parseProxyOwner, proxyOwnerStatus, proxySettingsConflict, requestedProxySettings, sameProxySettings, scanListenerState, withFileLock, withRoutingLock, ADMIN_PORT_ENV, HTTP_PORT_ENV, HTTPS_PORT_ENV, type ListenerInfo, type ProxyOwner, type ProxySettings } from "@devfn/ports";
 import { matchesProcessIdentity, processBirthSignature, processGroupStatus } from "@devfn/processes";
 import { domainContains, DomainError, ipv6LoopbackAvailable, readRegisteredDomains, verifyCertificate, verifyLocalDns } from "./domains.js";
 export { DomainError, domainContains, normalizeDomain, readRegisteredDomains, registerDomain, unregisterDomain, verifyCertificate, verifyLocalDns, type RegisteredDomain } from "./domains.js";
@@ -35,6 +35,8 @@ function portSetting(settings: ProxySettings, port: number): string {
   if (port === settings.httpsPort) return `Set ${HTTPS_PORT_ENV} to choose another port.`;
   return `Port ${port} is fixed; free it.`;
 }
+
+const forwardTargetPorts = (): number[] => { const port = forwardTargetPortFor(); return port === undefined ? [] : [port]; };
 
 /** The holder of a port as far as listener inspection can read it, for messages. */
 export function describeHolder(listeners: readonly ListenerInfo[], port: number): string {
@@ -163,9 +165,10 @@ export async function proxyPreflight(stateDir: string, options: { tls?: boolean;
   return diagnostics;
 }
 
-export function renderCaddyfile(routes: readonly ProxyRoute[], ipv6Loopback = false, ports: Pick<ProxySettings, "httpPort" | "httpsPort"> & { adminPort?: number } = defaultProxySettings(), publicPort = PUBLIC_ORIGIN_PORT): string {
+export function renderCaddyfile(routes: readonly ProxyRoute[], ipv6Loopback = false, ports: Pick<ProxySettings, "httpPort" | "httpsPort"> & { adminPort?: number } = defaultProxySettings(), publicPort = PUBLIC_ORIGIN_PORT, forwardPort?: number): string {
   const adminPort = ports.adminPort ?? defaultProxySettings().adminPort;
   if (publicPort === ports.httpPort || publicPort === ports.httpsPort || publicPort === adminPort) throw new ProxyError("DEVFN_PROXY_CONFIG_INVALID", "The public origin port must differ from the local proxy listener and admin ports.");
+  if (forwardPort !== undefined && [ports.httpPort, ports.httpsPort, adminPort, publicPort].includes(forwardPort)) throw new ProxyError("DEVFN_PROXY_CONFIG_INVALID", "The forward target port must differ from the local proxy listener, admin and public origin ports.");
   const publicRoutes = routes.filter(isPublic);
   // strict_sni_host keyed by the first bound address applies to every bind of
   // that server; a bare :port key silently matches nothing under default_bind.
@@ -224,7 +227,8 @@ export function renderCaddyfile(routes: readonly ProxyRoute[], ipv6Loopback = fa
   for (const [hostname, hostRoutes] of [...hosts].sort(([a], [b]) => compareText(a, b))) {
     const tls = hostRoutes[0];
     const tlsLine = tlsLines(tls);
-    const site = tls.tls === "off" ? plainHttpSite(hostname) : hostname;
+    // The forward target listener serves the same TLS sites, so the port 443 forward never needs the HTTPS port itself.
+    const site = tls.tls === "off" ? plainHttpSite(hostname) : forwardPort === undefined ? hostname : `${hostname}, https://${hostname}:${forwardPort}`;
     if (hostRoutes.length === 1 && (tls.path ?? "/") === "/" && (tls.match ?? "prefix") === "prefix") {
       const targetHost = tls.targetHost === "::1" ? "[::1]" : tls.targetHost;
       lines.push(`${site} {`, `  reverse_proxy ${targetHost}:${tls.targetPort}`, ...tlsLine, "}", "");
@@ -272,9 +276,9 @@ function pathRoutes(hostRoutes: readonly ProxyRoute[], fallbackHeader?: string):
  * TCP listener ports a rendered configuration binds: every local site uses
  * HTTP; local TLS sites also use HTTPS; public routes use only the public origin port.
  */
-export function proxyListenerPortsFor(routes: readonly Pick<ProxyRoute, "tls" | "exposure">[], ports: Pick<ProxySettings, "httpPort" | "httpsPort"> = proxyListenerPorts()): number[] {
+export function proxyListenerPortsFor(routes: readonly Pick<ProxyRoute, "tls" | "exposure">[], ports: Pick<ProxySettings, "httpPort" | "httpsPort"> = proxyListenerPorts(), forwardPort: number | undefined = forwardTargetPortFor()): number[] {
   const local = routes.filter((route) => !isPublic(route));
-  const listeners = !local.length ? [] : local.some((route) => route.tls !== "off") ? [ports.httpPort, ports.httpsPort] : [ports.httpPort];
+  const listeners = !local.length ? [] : local.some((route) => route.tls !== "off") ? [ports.httpPort, ports.httpsPort, ...(forwardPort === undefined ? [] : [forwardPort])] : [ports.httpPort];
   return routes.some(isPublic) ? [...listeners, PUBLIC_ORIGIN_PORT] : listeners;
 }
 
@@ -398,7 +402,7 @@ export class CaddyProxyController {
 
   private renderState(state: ProxyState, ipv6Loopback: boolean, settings: ProxySettings): string {
     return renderCaddyfile(state.routes.map((route) => route.certificateDigest
-      ? { ...route, ...this.certificatePaths(route.certificateDigest) } : route), ipv6Loopback, settings);
+      ? { ...route, ...this.certificatePaths(route.certificateDigest) } : route), ipv6Loopback, settings, PUBLIC_ORIGIN_PORT, forwardTargetPortFor());
   }
 
   private async writeCertificateSnapshot(digest: string, certificate: Buffer, key: Buffer): Promise<void> {
@@ -540,7 +544,7 @@ export class CaddyProxyController {
       // when it started or reloaded; it still holds them while it runs.
       const ownedPorts = ownerVerified ? proxyListenerPortsFor(committed?.routes ?? [], settings) : [];
       const ipv6 = await ipv6LoopbackAvailable();
-      for (const port of [settings.httpPort, settings.httpsPort, ...(candidateRoutes.some(isPublic) ? [PUBLIC_ORIGIN_PORT] : [])]) {
+      for (const port of [settings.httpPort, settings.httpsPort, ...(candidateRoutes.some((route) => !isPublic(route) && route.tls !== "off") ? forwardTargetPorts() : []), ...(candidateRoutes.some(isPublic) ? [PUBLIC_ORIGIN_PORT] : [])]) {
         const listeners = scan.listeners.filter((listener) => listener.protocol === "tcp" && listener.port === port);
         if (listeners.some((listener) => ownerStatus !== "active" || listener.pid !== owner?.pid)) {
           throw new ProxyError("DEVFN_PROXY_OWNERSHIP_CONFLICT", `Caddy listener port ${port} is occupied by another process${describeHolder(scan.listeners, port)}. ${portSetting(settings, port)}`, { port });
