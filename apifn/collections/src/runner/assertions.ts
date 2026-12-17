@@ -163,11 +163,24 @@ function normalizeError(error: unknown): {
     };
   }
 
-  if (error instanceof Error) {
-    return { message: error.message };
-  }
+  return { message: errorMessage(error) };
+}
 
-  return { message: String(error) };
+/** A thrown value's text, which never throws (a null-prototype object, a throwing message getter or toString). */
+export function errorMessage(error: unknown): string {
+  try {
+    if (error instanceof Error) {
+      const message: unknown = error.message;
+      return typeof message === "string" ? message : "an error without a text message";
+    }
+  } catch {
+    return "an error whose message could not be read";
+  }
+  try {
+    return String(error);
+  } catch {
+    return "a thrown value that could not be converted to text";
+  }
 }
 
 function assertionName(state: AssertionRecorder): string {

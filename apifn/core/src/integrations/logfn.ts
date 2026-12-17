@@ -1,3 +1,4 @@
+import { createReportBoundary } from "../report-redaction.js";
 import type { LogFnClient } from "../types.js";
 
 // Duck-typed interfaces to avoid circular dependency with @apifn/collections
@@ -44,27 +45,32 @@ export interface LogfnRunReporter {
 
 /**
  * Creates a RunReporter that logs collection run events via logfn (LOG-001).
+ * Every result is sanitized before it is logged, so a direct call with a raw
+ * result logs no credentials (the runner's results pass through unchanged).
  *
  * @param logfn The configured logfn client
  */
 export function logfnReporter(logfn: LogFnClient): LogfnRunReporter {
+    // Every callback sanitizes at its own boundary, with one registry seeded from the run's own arguments
+    // (environment variables, overrides, redactHeaders, each item's request), so a direct call logs no credential.
+    const boundary = createReportBoundary();
     return {
         onStart(collection: LogfnCollection, options: LogfnRunOptions) {
+            const names = boundary.start(collection, options);
             logfn.info("collection_run_start", {
-                collection: collection.info.name,
-                environment:
-                    typeof options.environment === "string"
-                        ? options.environment
-                        : options.environment.name,
+                collection: names.collection,
+                environment: names.environment,
             });
         },
         onRequestStart(item: LogfnCollectionItem) {
+            const names = boundary.item(item);
             logfn.debug("collection_request_start", {
-                name: item.name,
-                path: item.path,
+                name: names.name,
+                path: names.path,
             });
         },
-        onRequestComplete(result: LogfnRequestResult) {
+        onRequestComplete(unsanitized: LogfnRequestResult) {
+            const result = boundary.result(unsanitized);
             // Use child() for per-request context
             const ctx = logfn.child({
                 request_name: result.name,
@@ -78,7 +84,7 @@ export function logfnReporter(logfn: LogFnClient): LogfnRunReporter {
             } else if (result.status === "failed") {
                 ctx.error("collection_request_complete", "Request failed assertions", {
                     status: "failed",
-                    failed_assertions: result.assertions.filter((a: any) => !a.passed),
+                    failed_assertions: Array.isArray(result.assertions) ? result.assertions.filter((a: any) => !a?.passed) : result.assertions,
                 });
             } else if (result.status === "error") {
                 ctx.error("collection_request_complete", result.error ?? "Unknown error", {
@@ -88,7 +94,29 @@ export function logfnReporter(logfn: LogFnClient): LogfnRunReporter {
                 ctx.info("collection_request_complete", { status: result.status });
             }
         },
-        onComplete(report: LogfnRunReport) {
+        onComplete(unsanitized: LogfnRunReport) {
+            const report = boundary.report(unsanitized);
+            // A streamed record withholds the name, URL and diagnostics a later request may reveal; the final report's
+            // are logged here for every request (passed and skipped too), sanitized with the complete registry.
+            for (const result of Array.isArray(report.results) ? report.results : []) {
+                if (result?.status !== "failed" && result?.status !== "error") {
+                    logfn.info("collection_request_result", {
+                        request_name: result?.name,
+                        method: result?.method,
+                        url: result?.url,
+                        status: result?.status,
+                        status_code: result?.statusCode,
+                    });
+                    continue;
+                }
+                logfn.error("collection_request_diagnostics", result.error ?? "Request failed assertions", {
+                    request_name: result.name,
+                    method: result.method,
+                    url: result.url,
+                    status: result.status,
+                    failed_assertions: Array.isArray(result.assertions) ? result.assertions.filter((a: any) => !a?.passed) : result.assertions,
+                });
+            }
             logfn.info("collection_run_complete", {
                 duration_ms: report.duration,
                 summary: report.summary,

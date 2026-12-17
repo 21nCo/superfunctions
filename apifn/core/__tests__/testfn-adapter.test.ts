@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => {
     trustOptions: true,
     readCollection: vi.fn(),
     runCollection: vi.fn(),
+    resultItemOf: vi.fn(),
   };
 });
 
@@ -18,6 +19,7 @@ vi.mock("@apifn/collections", () => ({
   get COLLECTION_RUNNER_TRUST_OPTIONS() { return mocks.trustOptions; },
   readCollection: mocks.readCollection,
   runCollection: mocks.runCollection,
+  resultItemOf: mocks.resultItemOf,
 }));
 
 describe("ApifnTestAdapter", () => {
@@ -227,5 +229,18 @@ describe("ApifnTestAdapter", () => {
       expect.objectContaining({ id: tests[0]!.id, status: "skipped" }),
     ]);
     expect(mocks.runCollection).toHaveBeenCalledTimes(2);
+  });
+
+  it("maps a result to its case by the item it ran, not by its sanitized reported path", async () => {
+    const adapter = new ApifnTestAdapter();
+    const item = { kind: "request", name: "Login", path: "auth/token=x.yml" };
+    mocks.readCollection.mockResolvedValue({ info: { name: "Orders API" }, environments: { default: {} }, items: [item] });
+    const result = { name: "Login", path: "auth/token=[REDACTED]", status: "passed", duration: 3, assertions: [] };
+    mocks.runCollection.mockResolvedValue({ results: [result] });
+    mocks.resultItemOf.mockImplementation((value: unknown) => (value === result ? item : undefined));
+
+    const results = await adapter.run([{ id: "apifn:login", file: "/tmp/work/orders", name: "Login", suite: "Orders API" }], {});
+
+    expect(results).toEqual([expect.objectContaining({ id: "apifn:login", status: "passed", duration: 3 })]);
   });
 });

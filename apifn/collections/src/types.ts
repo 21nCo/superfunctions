@@ -119,6 +119,26 @@ export interface HttpClientRequest {
   timeout?: number;
   followRedirects?: boolean;
   maxRedirects?: number;
+  /** Aborted when the runner's timeout for the whole send (redirect hops included) expires: send no further hop. */
+  signal?: AbortSignal;
+  /** Called with each request as the client puts it on the wire (after adding jar cookies), once per redirect hop. */
+  onSent?(hop: HttpSentHop): void;
+  /** Called with each response head the client receives, redirect hops included. */
+  onReceived?(hop: HttpReceivedHop): void;
+}
+
+export interface HttpSentHop {
+  method: string;
+  url: string;
+  headers: Record<string, string>;
+}
+
+export interface HttpReceivedHop {
+  url: string;
+  status: number;
+  headers: Record<string, string>;
+  /** The client could not read this head's headers: the credentials it carried are unknown to the report. */
+  incomplete?: boolean;
 }
 
 export interface HttpRedirectRecord {
@@ -135,6 +155,8 @@ export interface HttpClientResponse {
   size: number;
   duration: number;
   redirects?: HttpRedirectRecord[];
+  /** The client could not read the response head completely: the credentials it carried are unknown to the report. */
+  incomplete?: boolean;
 }
 
 export interface RunOptions {
