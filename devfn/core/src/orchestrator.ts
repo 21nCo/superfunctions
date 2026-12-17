@@ -720,7 +720,12 @@ export class DevFnOrchestrator {
       // Before the start closure nothing was started, so whatever an abort surfaced as there (a cancelled task wait, a lock wait, a killed child) is the interrupt or deadline.
       // An error that already reports a rollback (details.cleanup) or carries a start-abort code is kept.
       const reported = error instanceof DevFnError && (startAbortCode(error) || error.details?.cleanup !== undefined);
-      if (options.signal?.aborted && startAbortCode(options.signal.reason) && !reported) throw cancelledStart(options.signal, "DevFn startup was cancelled.");
+      if (options.signal?.aborted && startAbortCode(options.signal.reason) && !reported) {
+        const reason = cancelledStart(options.signal, "DevFn startup was cancelled.");
+        // A DevFn error with its own account (routes not restored, public routes not withdrawn, a cancelled task) follows the reason with its message and details.
+        if (error instanceof DevFnError && error.code !== "DEVFN_CANCELLED") throw new DevFnError(reason.code, `${reason.message} ${error.message}`, { ...(error.details ?? {}), ...(reason.details ?? {}), causeCode: error.code });
+        throw error instanceof DevFnError ? new DevFnError(reason.code, `${reason.message} ${error.message}`, reason.details) : reason;
+      }
       throw error;
     }
   }
@@ -1064,9 +1069,10 @@ export class DevFnOrchestrator {
         // An interrupt or deadline decides the outcome whatever error the abort surfaced as in the phase it hit.
         // A cancelled task keeps its own account (its name and what it left unknown) after the reason.
         const reason = options.signal?.aborted && !startAbortCode(thrown) ? cancelledStart(options.signal, "DevFn startup was cancelled.") : undefined;
+        // A plain abort (no start reason) keeps the error it surfaced as, with its task name and warning.
         const error: unknown = reason && startAbortCode(reason)
           ? new DevFnError(reason.code, thrown instanceof DevFnError && thrown.code === "DEVFN_CANCELLED" ? `${reason.message} ${thrown.message}` : reason.message, reason.details)
-          : reason ?? thrown;
+          : thrown;
         const cleanup = await this.cleanup(receipt, registry, supervisor, compose, proxy, true);
         const causeCode = error && typeof error === "object" && "code" in error ? String(error.code) : "DEVFN_START_FAILED";
         const message = error instanceof Error ? error.message : String(error);

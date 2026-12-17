@@ -39,9 +39,9 @@ async function withinDeadline<T>(promise: Promise<T>, remainingMs: number): Prom
   } finally { if (timer) clearTimeout(timer); }
 }
 
-async function tcpReady(port: number, timeoutMs = 500): Promise<boolean> {
+async function tcpReady(port: number, timeoutMs = 500, signal?: AbortSignal): Promise<boolean> {
   return await new Promise((resolve) => {
-    const socket = net.createConnection({ host: "127.0.0.1", port });
+    const socket = net.createConnection({ host: "127.0.0.1", port, ...(signal ? { signal } : {}) });
     socket.setTimeout(timeoutMs);
     const done = (value: boolean) => { socket.destroy(); resolve(value); };
     socket.once("connect", () => done(true));
@@ -149,7 +149,7 @@ export async function checkReadinessNow(input: ReadinessInput): Promise<boolean>
 
 async function checkReadiness(health: Exclude<HealthCheck, { type: "log" }>, input: ReadinessInput, remainingMs: number): Promise<boolean> {
   switch (health.type) {
-    case "tcp": return await tcpReady(input.ports[health.port], Math.max(1, Math.min(health.timeoutMs ?? 500, remainingMs)));
+    case "tcp": return await tcpReady(input.ports[health.port], Math.max(1, Math.min(health.timeoutMs ?? 500, remainingMs)), input.signal);
     case "http": return await httpReady(health, input, Math.max(1, Math.min(health.timeoutMs ?? 1000, remainingMs)));
     case "command": {
       const [file, ...args] = health.command;
