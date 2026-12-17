@@ -12,3 +12,7 @@
 Existing receipts, leases and routes belong to the default runtime, which keeps the v0.1 instance identity, so upgrading adopts a running lifecycle as it is. Before starting a named runtime (`--runtime <name>`) beside it, give every `environmentOutputs[].path` a `{runtime}` file-name token and choose `artifacts` for Wrangler, Xcode and extfn processes.
 
 Rollback by running `devfn down` (and `devfn down --runtime <name>` for each runtime `devfn runtimes` lists), then inspect `runtimeDir` and every `environmentOutputs[].path` in the manifest before removing generated files. The default generated location is `.devfn/`, but custom paths may live elsewhere. Preserve any target that existed before DevFn adoption; cleanup does not know whether a configured output replaced user-owned content. Finally remove the DevFn manifest and continue using the preserved original scripts. Docker volumes and source configuration are not deleted.
+
+## Changed `logs --json` shape
+
+`devfn logs --json` used to emit a bare map of process names to log text. It now emits `{ "ok": true, "runtime": <name or null>, "logs": { <name>: <text> } }`, so a process named `ok` cannot collide with the result field. Read `logs[<name>]` instead of `<name>`; the old shape is not kept behind a flag.
