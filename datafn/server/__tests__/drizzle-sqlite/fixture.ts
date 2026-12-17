@@ -211,6 +211,34 @@ export const resourceTables: SQLiteTable[] = [datafnTimezoneChange, kv, project,
 /** Every table drizzle-kit would migrate from the generated schema. */
 export const allTables: SQLiteTable[] = Object.values(schema);
 
+/** A namespace-scoped cycle with a unique key and a second, non-unique key (nullable: the erase detaches it). */
+export function mixedSelfReferenceCycle(action: "RESTRICT" | "NO ACTION", { nullableBackup = false } = {}) {
+  const onDelete = action === "RESTRICT" ? "restrict" : undefined;
+  const schema: DatafnSchema = {
+    resources: [{ name: "step", version: 1, idPrefix: "step", fields: [
+      { name: "prevId", type: "string", required: true, unique: true },
+      { name: "backupId", type: "string", required: !nullableBackup },
+    ] }],
+    relations: [
+      { from: "step", to: "step", type: "many-one", relation: "prev", fkField: "prevId", onDelete },
+      { from: "step", to: "step", type: "many-one", relation: "backup", fkField: "backupId", onDelete },
+    ],
+    relationIntegrity: "database",
+  };
+  // The host can null the unique key to break the cycle. DataFn requires it for ordinary writes.
+  const table = `CREATE TABLE step (id text, "__ns" text, "prevId" text, "backupId" text${nullableBackup ? "" : " NOT NULL"}, PRIMARY KEY ("__ns", id), ` +
+    `UNIQUE ("__ns", "prevId"), FOREIGN KEY ("__ns", "prevId") REFERENCES step ("__ns", id) ON DELETE ${action}, ` +
+    `FOREIGN KEY ("__ns", "backupId") REFERENCES step ("__ns", id) ON DELETE ${action})`;
+  const seed = (namespace: string, size: number) => {
+    const rows = Array.from({ length: size }, (_, index) => {
+      const next = `step:${(index + 1) % size}`;
+      return `('step:${index}', '${namespace}', '${next}', '${next}')`;
+    });
+    return `INSERT INTO step VALUES ${rows.join(", ")}`;
+  };
+  return { schema, table, seed };
+}
+
 const quote = (identifier: string) => `"${identifier.replaceAll('"', '""')}"`;
 const dialect = new SQLiteSyncDialect();
 

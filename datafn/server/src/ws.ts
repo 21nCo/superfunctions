@@ -69,6 +69,8 @@ type Message =
 export interface CursorBroadcastTargeting {
   affectedPrincipals?: string[];
   change?: ChangeNotificationTarget;
+  /** Several changes under one cursor: a KV-scoped client is woken when it may read any of them. */
+  changes?: readonly ChangeNotificationTarget[];
 }
 
 export interface CursorBroadcastResult {
@@ -522,17 +524,14 @@ export class WebSocketManager {
       },
     });
     let sent = 0;
-    const change = targeting?.change;
+    const changes = [...(targeting?.change ? [targeting.change] : []), ...(targeting?.changes ?? [])];
     for (const client of recipients) {
       const kvReadIds = this.clientKvReadIds.get(client);
-      if (kvReadIds) {
-        if (!change) continue;
-        // A resource-wide grant or revoke can affect any allowed key.
-        if (change.resourceWide && isKvModel(change.resource)) {
-          if (!kvReadIds.size) continue;
-        } else if (!canReadKv(kvReadIds, change.resource, change.id)) {
-          continue;
-        }
+      // A resource-wide grant or revoke can affect any allowed key.
+      if (kvReadIds && !changes.some((change) => change.resourceWide && isKvModel(change.resource)
+        ? kvReadIds.size > 0
+        : canReadKv(kvReadIds, change.resource, change.id))) {
+        continue;
       }
       const ticket = this.routeTickets.get(client);
       if (ticket && ticket.expiresAt <= ticket.now()) {

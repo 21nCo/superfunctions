@@ -62,6 +62,8 @@ export type {
   DataFnRetentionPruneFailedMetadata,
   DataFnRetentionPrunedEvent,
   DataFnRetentionPrunedMetadata,
+  DataFnNamespaceErasedEvent,
+  DataFnNamespaceErasedMetadata,
 } from "./events.js";
 export {
   createDatafnPublicLinksPlugin,
@@ -161,6 +163,12 @@ export type {
   NamespaceStoragePlan,
   PostgresNamespaceStorageQuery,
 } from "./namespace-storage.js";
+export { DatafnNamespaceEraseError } from "./namespace-erase.js";
+export type {
+  DatafnNamespaceEraseErrorCode,
+  DatafnNamespaceEraseOptions,
+  DatafnNamespaceEraseResult,
+} from "./namespace-erase.js";
 export { drainNamespacePermissionDirectoryOutbox } from "./execution/mutation/permission-directory-outbox.js";
 
 export type {

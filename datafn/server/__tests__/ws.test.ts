@@ -312,6 +312,27 @@ describe("WebSocketManager", () => {
     expect(c3.send).not.toHaveBeenCalled();
   });
 
+  it("wakes a KV-scoped client for a broadcast of several changes when it may read any of them", () => {
+    const manager = new WebSocketManager({}, undefined, true);
+    const reader: WebSocketClient = { send: vi.fn(), close: vi.fn() };
+    const other: WebSocketClient = { send: vi.fn(), close: vi.fn() };
+    const none: WebSocketClient = { send: vi.fn(), close: vi.fn() };
+    manager.addClient(reader, { namespace: "ns1", kvReadKeys: ["a"] });
+    manager.addClient(other, { namespace: "ns1", kvReadKeys: ["z"] });
+    manager.addClient(none, { namespace: "ns1", kvReadKeys: [] });
+
+    manager.broadcastCursor("1", "ns1", { changes: [{ resource: "kv", id: "kv:b" }, { resource: "kv", id: "kv:a" }] });
+    expect(reader.send).toHaveBeenCalledTimes(1);
+    expect(other.send).not.toHaveBeenCalled();
+
+    manager.broadcastCursor("2", "ns1", { changes: [{ resource: "kv", id: null, resourceWide: true }] });
+    expect(other.send).toHaveBeenCalledTimes(1);
+    expect(none.send).not.toHaveBeenCalled();
+
+    manager.broadcastCursor("3", "ns1", { changes: [{ resource: "note", id: null }] });
+    expect(none.send).toHaveBeenCalledTimes(1);
+  });
+
   it("close() permanently rejects later client admission", () => {
     const manager = new WebSocketManager();
     manager.fenceNamespace("ns1");
