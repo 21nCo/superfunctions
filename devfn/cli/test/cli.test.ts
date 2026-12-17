@@ -115,6 +115,9 @@ describe("devfn CLI", () => {
     const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
     expect(await runCli(["--version"], { stdout: (text) => { output += text; }, stderr: () => undefined })).toBe(0);
     expect(output).toBe(`${manifest.version}\n`);
+    let json = "";
+    expect(await runCli(["--version", "--json"], { stdout: (text) => { json += text; }, stderr: () => undefined })).toBe(0);
+    expect(JSON.parse(json)).toEqual({ ok: true, version: manifest.version });
   });
 
   it("reports the OAuth relay and refuses to start it for a domain this repository has not registered", async () => {

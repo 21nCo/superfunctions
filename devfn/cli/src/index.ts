@@ -610,7 +610,7 @@ export async function runCli(argv: readonly string[], options: CliOptions = {}):
       }
       selectRuntime(args.runtime);
     }
-    if (args.command === "version") { const line = `${packageManifest().version}\n`; options.stdout ? options.stdout(line) : process.stdout.write(line); return 0; }
+    if (args.command === "version") { const { version } = packageManifest(); if (args.json) output.json({ ok: true, version }); else { const line = `${version}\n`; options.stdout ? options.stdout(line) : process.stdout.write(line); } return 0; }
     if (args.command === "help") { if (args.json) output.json({ ok: true, help: HELP }); else options.stdout ? options.stdout(HELP) : process.stdout.write(HELP); return 0; }
     if (args.command === "init") {
       const result = await initCommand(args, cwd); if (args.json) output.json(result); else { if (!result.written) output.info(String(result.preview)); output.success(result.written ? `Created ${result.manifest}` : String(result.confirmationRequired)); } return 0;

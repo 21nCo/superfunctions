@@ -24,6 +24,8 @@
   ],
   "scripts": {
     "build": "node --check bin/cli.mjs",
+    "typecheck": "node --check bin/cli.mjs",
+    "lint": "echo 'lint not configured'",
     "test": "node --test test/front-door.test.mjs"
   },
   "dependencies": {

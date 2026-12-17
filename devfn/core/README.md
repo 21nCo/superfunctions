@@ -1,7 +1,7 @@
 # @devfn/core
 
 <!-- region:usage -->
-Load a trusted manifest with `@devfn/config`, then start, inspect and stop its profile; this is what the `devfn` command does for `up`, `status` and `down`:
+Load a trusted manifest with `@devfn/config`, then start, inspect and stop its default profile (pass `profile` to choose another); this is what the `devfn` command does for `up`, `status` and `down`:
 
 ```ts
 import { loadTrustedDevFnConfig } from "@devfn/config";
@@ -10,7 +10,7 @@ import { DevFnOrchestrator } from "@devfn/core";
 const { config, root } = await loadTrustedDevFnConfig({ cwd: process.cwd() });
 const devfn = new DevFnOrchestrator();
 
-const receipt = await devfn.up({ config, root, profile: "default" });
+const receipt = await devfn.up({ config, root });
 console.log(receipt.state);
 console.log(await devfn.status({ config, root }));
 await devfn.down({ config, root });
