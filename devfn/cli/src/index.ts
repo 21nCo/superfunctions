@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { lstatSync, type BigIntStats } from "node:fs";
+import { lstatSync, readFileSync, type BigIntStats } from "node:fs";
 import { constants, lstat, open, realpath, rm, writeFile, type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,6 +21,7 @@ import {
 } from "@devfn/core";
 import { FilePortRegistry, renderPortInventory } from "@devfn/ports";
 import { defaultStateDir } from "@devfn/config";
+import { expectedCliMismatch } from "./expected-cli.js";
 import { forwardCommand } from "./forward-443.js";
 
 interface ParsedArgs {
@@ -80,6 +81,7 @@ Options:
                        logs, doctor, url, tunnel urls); omitted selects the default runtime
   --config <path>      Use an explicit manifest
   --json               Emit one machine-readable JSON value
+  --version            Print the DevFn CLI version
   --trust              Trust the current manifest digest before loading it
   --allow-public       Confirm processes, ports or tunnel routes declared as public exposure
   --rerun-task <name>  Run a task on this start although its record would skip or block it (repeatable)
@@ -126,14 +128,14 @@ function parse(argv: readonly string[]): ParsedArgs {
       const value = argv[index + 1];
       if (!value || value.startsWith("--")) throw new DevFnError("DEVFN_RUNTIME_INVALID", `${token} requires a value.`);
       values[token] = value; index += 1;
-    } else if (["--json", "--yes", "--trust", "--allow-public", "--nonproduction", "--ephemeral", "--help", "--ipv6", "--no-ipv6", "--dry-run"].includes(token)) values[token] = true;
+    } else if (["--json", "--yes", "--trust", "--allow-public", "--nonproduction", "--ephemeral", "--help", "--version", "--ipv6", "--no-ipv6", "--dry-run"].includes(token)) values[token] = true;
     else throw new DevFnError("DEVFN_RUNTIME_INVALID", `Unknown option ${token}.`);
   }
   const tailValue = values["--tail"];
   const tail = typeof tailValue === "string" && /^\d+$/.test(tailValue) ? Number(tailValue) : undefined;
   if (tailValue !== undefined && (tail === undefined || !Number.isSafeInteger(tail))) throw new DevFnError("DEVFN_RUNTIME_INVALID", "--tail must be a non-negative integer.");
   return {
-    command: values["--help"] ? "help" : positionals.shift() ?? "help",
+    command: values["--help"] ? "help" : values["--version"] ? "version" : positionals.shift() ?? "help",
     positionals,
     json: values["--json"] === true,
     yes: values["--yes"] === true,
@@ -584,6 +586,11 @@ function renderResult(args: ParsedArgs, result: unknown, output: ReturnType<type
   output.success(`${args.command} completed.`, result);
 }
 
+/** This package's manifest, found next to dist/ (or src/) whichever the module runs from. */
+function packageManifest(): { name: string; version: string } {
+  return JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { name: string; version: string };
+}
+
 export async function runCli(argv: readonly string[], options: CliOptions = {}): Promise<number> {
   const cwd = path.resolve(options.cwd ?? process.cwd());
   let args: ParsedArgs;
@@ -603,6 +610,7 @@ export async function runCli(argv: readonly string[], options: CliOptions = {}):
       }
       selectRuntime(args.runtime);
     }
+    if (args.command === "version") { const line = `${packageManifest().version}\n`; options.stdout ? options.stdout(line) : process.stdout.write(line); return 0; }
     if (args.command === "help") { if (args.json) output.json({ ok: true, help: HELP }); else options.stdout ? options.stdout(HELP) : process.stdout.write(HELP); return 0; }
     if (args.command === "init") {
       const result = await initCommand(args, cwd); if (args.json) output.json(result); else { if (!result.written) output.info(String(result.preview)); output.success(result.written ? `Created ${result.manifest}` : String(result.confirmationRequired)); } return 0;
@@ -647,4 +655,9 @@ async function isEntryPoint(): Promise<boolean> {
   }
 }
 
-if (await isEntryPoint()) process.exitCode = await runCli(process.argv.slice(2));
+if (await isEntryPoint()) {
+  // The bare devfn package runs this CLI at the exact version it pins and refuses another one (see expected-cli.ts).
+  const mismatch = expectedCliMismatch(packageManifest());
+  if (mismatch) { console.error(mismatch); process.exitCode = 1; }
+  else process.exitCode = await runCli(process.argv.slice(2));
+}
