@@ -713,6 +713,9 @@ export class McpFnServer<TContext = undefined> {
               resolved,
               canonicalTools,
             );
+            // Visibility and projection hooks may await; check before routing
+            // reveals anything from this catalog.
+            this.assertClientProfilesUnchanged();
             const listedTool = effectiveTools.find(
               (tool) => tool.name === request.params.name,
             );

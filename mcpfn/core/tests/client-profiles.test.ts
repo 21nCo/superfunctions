@@ -1055,6 +1055,33 @@ describe("McpFn client profiles", () => {
     expect(handler).not.toHaveBeenCalled();
   });
 
+  it("refuses routing when profiles change while tool visibility awaits", async () => {
+    const createTask = vi.fn();
+    const registry = new McpFnRegistry<RequestContext>().register({
+      name: "lookup",
+      description: "Look up a value in the authenticated tenant.",
+      inputSchema: { type: "object", properties: { query: { type: "string" }, tenantId: { type: "string" } }, required: ["query", "tenantId"], additionalProperties: false },
+      execution: { taskSupport: "required" },
+      handler: async (args) => structuredResult(args),
+      taskHandler: { createTask, getTask: vi.fn(), getTaskResult: vi.fn() } as never,
+    });
+    const options = {
+      ...profileServerOptions({ subject: "other-client" }, [tenantProfile()], registry, undefined, "allow"),
+      taskStore: new InMemoryTaskStore(),
+      toolVisibility: async () => {
+        options.clientProfiles!.unmatchedServerOwnedArguments = "reject";
+        return true;
+      },
+    };
+    const server = createMcpFnServer(options);
+    const client = new Client({ name: "reported-client", version: "1" });
+    closeables.push(client, server);
+    await connectInMemory(server, client);
+    await expect(client.callTool({ name: "lookup", arguments: { query: "safe", tenantId: "model-value" } }))
+      .rejects.toMatchObject({ data: { code: "MCPFN_CLIENT_PROFILES_CHANGED" } });
+    expect(createTask).not.toHaveBeenCalled();
+  });
+
   it("detects an ownership declaration added for a tool named __proto__", async () => {
     const handler = vi.fn(async (args: Record<string, unknown>) => structuredResult(args));
     const registry = new McpFnRegistry<RequestContext>().register({
