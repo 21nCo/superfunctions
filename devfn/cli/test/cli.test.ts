@@ -110,6 +110,16 @@ async function withListenerTools<T>(action: () => Promise<T>): Promise<T> {
 interface CliResult { error?: { message: string }; state?: string; invocationId?: string; allocations?: Array<{ port: number }> }
 
 describe("devfn CLI", () => {
+  it("prints its package version for --version", async () => {
+    let output = "";
+    const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
+    expect(await runCli(["--version"], { stdout: (text) => { output += text; }, stderr: () => undefined })).toBe(0);
+    expect(output).toBe(`${manifest.version}\n`);
+    let json = "";
+    expect(await runCli(["--version", "--json"], { stdout: (text) => { json += text; }, stderr: () => undefined })).toBe(0);
+    expect(JSON.parse(json)).toEqual({ ok: true, version: manifest.version });
+  });
+
   it("reports the OAuth relay and refuses to start it for a domain this repository has not registered", async () => {
     const cwd = await mkdtemp(path.join(tmpdir(), "devfn-oauth-relay-cli-"));
     const stateDir = await mkdtemp(path.join(tmpdir(), "devfn-oauth-relay-state-"));

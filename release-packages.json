@@ -32,6 +32,7 @@
   { "slug": "devfn-processes", "path": "devfn/processes", "name": "@devfn/processes" },
   { "slug": "devfn-proxy", "path": "devfn/proxy", "name": "@devfn/proxy" },
   { "slug": "devfn-testing", "path": "devfn/testing", "name": "@devfn/testing" },
+  { "slug": "devfn", "path": "devfn/bare", "name": "devfn", "kind": "bare", "core": "devfn-core", "cli": "devfn-cli" },
   { "slug": "datafn-cli", "path": "datafn/cli", "name": "@datafn/cli" },
   { "slug": "datafn-client", "path": "datafn/client", "name": "@datafn/client" },
   { "slug": "datafn-core", "path": "datafn/core", "name": "@datafn/core" },
