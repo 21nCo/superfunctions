@@ -19,7 +19,8 @@ concurrency:
 
 jobs:
   # Report-only and not a required check. A pull request that changes only
-  # Markdown can't change imports or packed exports, so it skips the report;
+  # plain Markdown (.md) can't change imports or packed exports, so it skips
+  # the report (MDX can import modules, so it still runs);
   # pushes to dev and manual runs always run it. The check runs in a job, not
   # as a trigger path filter, so every PR push still starts a run that cancels
   # the superseded one.
@@ -38,7 +39,7 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
 
-      - name: Check whether the pull request changes more than Markdown
+      - name: Check whether the pull request changes more than plain Markdown
         id: detect
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -58,7 +59,7 @@ jobs:
           run=false
           while IFS= read -r -d '' f; do
             case "$f" in
-              '' | *.md | *.mdx) ;;
+              '' | *.md) ;;
               *) run=true; break ;;
             esac
           done < "$RUNNER_TEMP/pr-files"
