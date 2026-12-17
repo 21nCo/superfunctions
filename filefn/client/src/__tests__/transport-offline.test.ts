@@ -221,6 +221,31 @@ describe('completed-session replay settlement', () => {
     a.dispose();
   });
 
+  it('keeps the entry provisional under its key, reading no version, when the server reports the file deleted (versionConfirmed false)', async () => {
+    const server = completedServer({ versionConfirmed: false });
+    const a = client(server.fetch, 'a');
+    const queue = a.getOfflineQueue();
+    await queue.stage({ policy: 'p', file: new Blob(['bytes']), fileId: FILE });
+    const first = await queue.process(FILE);
+    expect(first).toMatchObject({ status: 'provisional', entry: { state: 'provisional' } });
+    expect(server.paths).toEqual(['POST /upload/init']);
+    // A later pass replays the same key; it still reads no version back.
+    await queue.process(FILE);
+    expect(server.paths).toEqual(['POST /upload/init', 'POST /upload/init']);
+    expect(server.keys[1]).toBe(server.keys[0]);
+    a.dispose();
+  });
+
+  it('still reads the recorded version back when the server leaves versionConfirmed out', async () => {
+    const server = completedServer({});
+    const a = client(server.fetch, 'a');
+    const queue = a.getOfflineQueue();
+    await queue.stage({ policy: 'p', file: new Blob(['bytes']), fileId: FILE });
+    expect(await queue.process(FILE)).toMatchObject({ status: 'published', entry: { upload: { fileId: FILE, versionId: 'ver_1' } } });
+    expect(server.paths).toEqual(['POST /upload/init', `GET /${FILE}/versions/ver_1`]);
+    a.dispose();
+  });
+
   it('uses no attempt for a hold placed before the readback is sent, and resumes it under the same key on release without signing parts', async () => {
     let holdId: string | undefined;
     let generation = 0;
