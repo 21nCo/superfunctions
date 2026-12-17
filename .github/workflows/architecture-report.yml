@@ -69,7 +69,7 @@ jobs:
     name: Architecture report / Import boundaries
     needs: changes
     # Only an explicit "false" skips: a failed detection still runs the report.
-    if: github.repository == '21nCo/superfunctions' && !cancelled() && needs.changes.outputs.run != 'false'
+    if: github.repository == '21nCo/superfunctions' && (!cancelled() && needs.changes.outputs.run != 'false')
     runs-on: ubuntu-latest
     continue-on-error: true
     timeout-minutes: 15
@@ -100,7 +100,7 @@ jobs:
   public-api:
     name: Architecture report / Public API (${{ matrix.shard }})
     needs: changes
-    if: github.repository == '21nCo/superfunctions' && !cancelled() && needs.changes.outputs.run != 'false'
+    if: github.repository == '21nCo/superfunctions' && (!cancelled() && needs.changes.outputs.run != 'false')
     runs-on: ubuntu-latest
     continue-on-error: true
     timeout-minutes: 50

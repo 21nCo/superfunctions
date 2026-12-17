@@ -100,6 +100,13 @@ jobs:
               .cargo/* | */.cargo/*)
                 rust=true ;;
             esac
+            # GitHub Actions workflows and actions. Each also goes through the
+            # file-type rules below (YAML starts JavaScript and Python too).
+            case "$f" in
+              .github/workflows/* | .github/actions/* | action.yml | */action.yml | \
+              action.yaml | */action.yaml)
+                actions=true ;;
+            esac
             # By file type. Only types this list knows narrow the analysis: a
             # file of any other type (including a file name without an
             # extension, such as a shebang script) analyzes every language.
@@ -111,11 +118,7 @@ jobs:
               *.md | *.mdx | *.txt | *.png | *.jpg | *.jpeg | *.gif | *.webp | \
               *.ico | *.css | *.scss | *.woff | *.woff2 | *.ttf)
                 ;;
-              # GitHub Actions workflows and actions (YAML is also read by the
-              # JavaScript and Python extractors).
-              .github/workflows/* | .github/actions/* | action.yml | */action.yml | \
-              action.yaml | */action.yaml)
-                actions=true js=true python=true ;;
+              # YAML is read by the JavaScript and Python extractors.
               *.yml | *.yaml)
                 js=true python=true ;;
               *.swift | *Package.resolved | *.xcconfig | *.xcprivacy | *.entitlements | \
@@ -123,6 +126,9 @@ jobs:
                 swift=true ;;
               *.rs | *Cargo.toml | *Cargo.lock | *rust-toolchain | *rust-toolchain.toml)
                 rust=true ;;
+              # A Rust crate manifest, and JSON for the JavaScript extractor.
+              *rust-project.json)
+                rust=true js=true ;;
               *.py | *.pyi | *.pyw | *.thrift)
                 python=true ;;
               *.js | *.mjs | *.cjs | *.jsx | *.jsm | *.es | *.es6 | *.ts | *.mts | \
@@ -149,7 +155,7 @@ jobs:
     # Runs even when language detection fails or times out (its outputs are
     # then empty and every language is analyzed); only a detection that found
     # no language to analyze skips it.
-    if: github.repository == '21nCo/superfunctions' && (!cancelled()) && needs.swift-changes.outputs.matrix != '{"include":[]}'
+    if: github.repository == '21nCo/superfunctions' && (!cancelled() && needs.swift-changes.outputs.matrix != '{"include":[]}')
     runs-on: ${{ (matrix.language == 'swift' && needs.swift-changes.outputs.changed != 'false') && 'macos-latest' || 'ubuntu-latest' }}
     timeout-minutes: 120
     permissions:
