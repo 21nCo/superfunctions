@@ -17,10 +17,6 @@ SearchFn publishes two LLM-optimized feeds on every build:
 
 Or, when you self-host the docs, `<your-site>/llms.txt` and `<your-site>/llms-full.txt`.
 
-## How they're generated
-
-`scripts/generate-llms.mjs` walks `content/docs/`, parses MDX frontmatter, and emits both files into `public/` during `prebuild`. The script is self-contained (no Fumadocs runtime dependency) and runs before `next build`.
-
 ## Format
 
 ### `llms.txt`

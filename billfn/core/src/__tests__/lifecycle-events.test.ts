@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Adapter, TransactionAdapter } from '@superfunctions/db';
 import { memoryAdapter } from '@superfunctions/db/testing';
-import { createBillFn } from '../index.js';
+import { BILLFN_IMPORT_PENDING_METADATA_KEY, createBillFn } from '../index.js';
+import { PRICE_KIND_METADATA_KEY } from '../entitlement-source.js';
 import { GRANT_SWEEP_RUN_LIMIT, LIFECYCLE_CLAIM_LEASE_MS, LIFECYCLE_INLINE_DELIVERY_MS } from '../lifecycle.js';
 import type {
   BillFnCatalog,
@@ -10,6 +11,8 @@ import type {
   BillFnLifecycleEventHandler,
   BillFnLifecycleEventRecord,
   BillFnProviderAdapter,
+  BillFnSubscription,
+  BillingInterval,
   SubscriptionStatus
 } from '../types.js';
 
@@ -36,13 +39,29 @@ const catalog: BillFnCatalog = {
   ]
 };
 
+function paidCatalog(): BillFnCatalog {
+  const [nucleus] = catalog.plans;
+  const [monthly] = nucleus!.prices;
+  return {
+    plans: [
+      { ...nucleus!, planKey: 'premium', features: { premium: true }, limits: { storage: 9000 }, prices: [
+        { ...monthly!, priceId: 'price_premium_month', providerProductId: 'pdt_premium_month' }
+      ] },
+      { ...nucleus!, prices: [monthly!, {
+        ...monthly!, priceId: 'price_nucleus_lifetime', providerProductId: 'pdt_nucleus_lifetime', kind: 'one_time', interval: 'lifetime'
+      }] }
+    ]
+  };
+}
+
 const PRINCIPAL = 'user_1';
 const ACCOUNT = `ba_user_${PRINCIPAL}`;
 const MINUTE = 60 * 1000;
 const HOUR_MS = 60 * MINUTE;
 const DAY = 24 * HOUR_MS;
 
-type ProviderState = { status: SubscriptionStatus; periodEnd: string; autoRenew: boolean; periodStart?: string };
+type ProviderState = { status: SubscriptionStatus; periodEnd: string; autoRenew: boolean; periodStart?: string; raw?: Record<string, unknown> };
+type FixtureEventType = 'subscription.updated' | 'refund.succeeded';
 
 function createProvider(state: ProviderState): BillFnProviderAdapter {
   const billingState = (providerSubscriptionId: string, status = state.status) => ({
@@ -52,7 +71,8 @@ function createProvider(state: ProviderState): BillFnProviderAdapter {
     providerChargeId: `charge_${providerSubscriptionId}`,
     currentPeriodStart: state.periodStart ?? '2026-11-10T00:00:00.000Z',
     currentPeriodEnd: state.periodEnd,
-    autoRenew: state.autoRenew
+    autoRenew: state.autoRenew,
+    raw: state.raw
   });
   return {
     provider: 'dodo',
@@ -68,7 +88,8 @@ function createProvider(state: ProviderState): BillFnProviderAdapter {
       return { status: 'requires_action', providerCheckoutId: `checkout_${input.checkoutSessionId}` };
     },
     async verifyCheckout(input) {
-      return billingState(`sub_${input.checkoutSession.checkoutSessionId}`);
+      const verified = billingState(`sub_${input.checkoutSession.checkoutSessionId}`);
+      return input.price.kind === 'one_time' ? { ...verified, currentPeriodEnd: undefined, autoRenew: false } : verified;
     },
     async fetchSubscription(input) {
       return billingState(input.subscription.providerSubscriptionId!);
@@ -83,14 +104,25 @@ function createProvider(state: ProviderState): BillFnProviderAdapter {
         providerSubscriptionId: string;
         status: SubscriptionStatus;
         occurredAt: string;
+        type: FixtureEventType;
+        signatureVerified: boolean;
       };
+      const state = billingState(event.providerSubscriptionId, event.status);
       return [{
         providerEventId: event.id,
-        type: 'subscription.updated',
-        signatureVerified: true,
+        type: event.type,
+        signatureVerified: event.signatureVerified,
         occurredAt: event.occurredAt,
-        providerSubscriptionId: event.providerSubscriptionId,
-        billingState: billingState(event.providerSubscriptionId, event.status),
+        ...(event.type === 'refund.succeeded' ? {
+          providerChargeId: state.providerChargeId,
+          refund: { scope: 'transaction' as const, outcome: 'succeeded' as const },
+          billingState: {
+            subscriptionStatus: event.status,
+            checkoutStatus: 'succeeded' as const,
+            providerChargeId: state.providerChargeId,
+            autoRenew: false
+          }
+        } : { providerSubscriptionId: event.providerSubscriptionId, billingState: state }),
         raw: event
       }];
     }
@@ -99,6 +131,7 @@ function createProvider(state: ProviderState): BillFnProviderAdapter {
 
 function setup(options: {
   db?: Adapter;
+  catalog?: BillFnCatalog;
   onEvent?: BillFnLifecycleEventHandler | null;
   clock?: { current: Date };
   metrics?: Parameters<typeof createBillFn>[0]['metrics'];
@@ -116,7 +149,7 @@ function setup(options: {
         }));
   const billfn = createBillFn({
     db,
-    catalog,
+    catalog: options.catalog ?? catalog,
     providers: { dodo: createProvider(providerState) },
     now: () => clock.current,
     onEvent,
@@ -133,8 +166,8 @@ function setup(options: {
     advance(ms: number) {
       clock.current = new Date(clock.current.getTime() + ms);
     },
-    async subscribe() {
-      const created = await billfn.createCheckout({ subject, planKey: 'nucleus', provider: 'dodo', interval: 'month' });
+    async subscribe(planKey = 'nucleus', interval: BillingInterval = 'month') {
+      const created = await billfn.createCheckout({ subject, planKey, provider: 'dodo', interval });
       if (!created.ok) throw new Error('expected checkout');
       const checkoutSessionId = created.data.checkoutSession.checkoutSessionId;
       const verified = await billfn.verifyCheckout({ subject, checkoutSessionId });
@@ -142,17 +175,25 @@ function setup(options: {
       const subscription = verified.data.subscription;
       return { checkoutSessionId, subscriptionId: subscription.id, providerSubscriptionId: subscription.providerSubscriptionId! };
     },
-    providerEvent(id: string, providerSubscriptionId: string, status: SubscriptionStatus) {
+    providerEvent(id: string, providerSubscriptionId: string, status: SubscriptionStatus, type: FixtureEventType = 'subscription.updated', signatureVerified = true) {
       return billfn.handleWebhook({
         provider: 'dodo',
         headers: new Headers(),
-        rawBody: JSON.stringify({ id, providerSubscriptionId, status, occurredAt: clock.current.toISOString() })
+        rawBody: JSON.stringify({ id, providerSubscriptionId, status, type, signatureVerified, occurredAt: clock.current.toISOString() })
       });
     },
     snapshot() {
       return db.findOne<BillFnEntitlementSnapshot>({
         model: 'entitlementSnapshots',
         where: [{ field: 'billingAccountId', operator: 'eq', value: ACCOUNT }],
+        namespace: 'billfn'
+      });
+    },
+    updateSnapshot(data: Partial<BillFnEntitlementSnapshot>) {
+      return db.updateMany({
+        model: 'entitlementSnapshots',
+        where: [{ field: 'billingAccountId', operator: 'eq', value: ACCOUNT }],
+        data,
         namespace: 'billfn'
       });
     },
@@ -300,6 +341,163 @@ function faultyLifecycleDb(base: Adapter = memoryAdapter({ debug: false }), opti
   return { db, faults };
 }
 
+
+describe('account paid entitlements', () => {
+  it('keeps a verified lifetime purchase through catalog edits and repeated monthly expiration', async () => {
+    const prices = paidCatalog();
+    const env = setup({ catalog: prices });
+    env.providerState.raw = { [PRICE_KIND_METADATA_KEY]: 'subscription' };
+    const lifetime = await env.subscribe('nucleus', 'lifetime');
+    const monthly = await env.subscribe('premium');
+    const paid = { planKey: 'nucleus', status: 'active', features: catalog.plans[0]!.features, limits: { storage: 5000 } };
+    expect(await env.snapshot()).toMatchObject(paid);
+
+    prices.plans[1]!.prices[1]!.kind = 'subscription';
+    env.advance(MINUTE);
+    expect(await env.syncJob(lifetime.subscriptionId)).toBe('succeeded');
+    expect(await env.snapshot()).toMatchObject({ ...paid, sourceEventId: expect.stringContaining(lifetime.subscriptionId) });
+    const count = env.ofType('entitlement.changed').length;
+
+    // A concurrent duplicate is refused by the receipt claim, so the redelivery follows the first delivery.
+    for (const _delivery of [1, 2]) await env.providerEvent('event_monthly_expired', monthly.providerSubscriptionId, 'expired');
+    expect(await env.snapshot()).toMatchObject(paid);
+    expect(env.ofType('entitlement.changed')).toHaveLength(count);
+  });
+
+  it.each([
+    ['refund.succeeded', 'canceled'],
+    ['subscription.updated', 'paused']
+  ] as const)('applies %s (%s) after price retirement and projects the remaining paid source', async (type, status) => {
+    const prices = paidCatalog();
+    const env = setup({ catalog: prices });
+    const lifetime = await env.subscribe('nucleus', 'lifetime');
+    await env.subscribe('premium');
+    const expectLifetimeWinner = async () => expect(await env.snapshot()).toMatchObject({ planKey: 'nucleus', status: 'active' });
+    await expectLifetimeWinner();
+
+    prices.plans[1]!.prices.pop();
+    env.advance(MINUTE);
+    await expect(env.providerEvent('event_unverified', lifetime.providerSubscriptionId, status, type, false))
+      .rejects.toMatchObject({ code: 'BILLFN_WEBHOOK_SIGNATURE_INVALID' });
+    await expectLifetimeWinner();
+    await expect(env.providerEvent('event_unlinked', 'sub_unlinked', status, type)).resolves.toMatchObject({ ok: true });
+    await expectLifetimeWinner();
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await expect(env.providerEvent('event_retired_price', lifetime.providerSubscriptionId, status, type))
+        .resolves.toMatchObject({ ok: true });
+    }
+    const monthly = {
+      planKey: 'premium', status: 'active', features: { premium: true },
+      limits: { storage: 9000 }, expiresAt: env.providerState.periodEnd
+    };
+    expect(await env.snapshot()).toMatchObject(monthly);
+    expect(await env.billfn.recomputeEntitlements(ACCOUNT)).toMatchObject(monthly);
+
+    env.advance(MINUTE);
+    await expect(env.providerEvent('event_later_activation', lifetime.providerSubscriptionId, 'active'))
+      .rejects.toMatchObject({ code: 'BILLFN_CATALOG_PRICE_NOT_FOUND' });
+    expect(await env.snapshot()).toMatchObject(monthly);
+  });
+
+  it.each(['providerChargeId', 'providerSubscriptionId'] as const)('rechecks %s after a compare-and-set loses', async (reference) => {
+    const { db, faults } = faultyLifecycleDb(undefined, { transactions: false });
+    const prices = paidCatalog();
+    const env = setup({ db, catalog: prices });
+    const purchase = await env.subscribe('nucleus', 'lifetime');
+    const refund = reference === 'providerChargeId';
+    if (refund) prices.plans[1]!.prices.pop();
+    env.advance(MINUTE);
+    const where = [{ field: 'id', operator: 'eq' as const, value: purchase.subscriptionId }];
+    faults.raceSubscription = async () => {
+      await db.updateMany({
+        model: 'subscriptions', namespace: 'billfn', where,
+        data: { [reference]: 'test-replacement', updatedAt: env.clock.current.toISOString() }
+      });
+    };
+
+    await expect(env.providerEvent(
+      'event_raced_reduction', purchase.providerSubscriptionId, refund ? 'canceled' : 'paused',
+      refund ? 'refund.succeeded' : 'subscription.updated'
+    )).resolves.toMatchObject({ ok: true });
+    expect(faults.raceSubscription).toBeNull();
+    expect(await db.findOne<BillFnSubscription>({ model: 'subscriptions', namespace: 'billfn', where }))
+      .toMatchObject({ [reference]: 'test-replacement', status: 'active' });
+    expect(await env.billfn.recomputeEntitlements(ACCOUNT)).toMatchObject({ planKey: 'nucleus', status: 'active' });
+  });
+
+  it.each([['premium', 'nucleus'], ['nucleus', 'premium']])('uses catalog priority when %s activates before %s', async (first, second) => {
+    const env = setup({ catalog: paidCatalog() });
+    env.providerState.status = 'paused';
+    for (const plan of [first, second]) {
+      const subscription = await env.subscribe(plan);
+      env.advance(MINUTE);
+      await env.providerEvent(`activate_${plan}`, subscription.providerSubscriptionId, 'active');
+    }
+    expect(await env.snapshot()).toMatchObject({ planKey: 'premium', status: 'active', features: { premium: true }, limits: { storage: 9000 } });
+  });
+
+  it.each([
+    ['expiry', { expiresAt: '2026-11-20T00:00:00.000Z' }],
+    ['plan values', { planKey: 'stale-plan', features: { old: true }, limits: { storage: 10 } }]
+  ] as const)('repairs stale %s once and preserves the effective time on the next recompute', async (_field, stale) => {
+    const env = setup();
+    await env.subscribe();
+    await env.updateSnapshot(stale);
+    const repaired = await env.billfn.recomputeEntitlements(ACCOUNT);
+    const { planKey, features, limits } = catalog.plans[0]!;
+    const expected = { planKey, features, limits, expiresAt: env.providerState.periodEnd };
+    expect(repaired).toMatchObject(expected);
+    expect(await env.snapshot()).toMatchObject(expected);
+    const repeated = await env.billfn.recomputeEntitlements(ACCOUNT);
+    expect(repeated?.effectiveAt).toBe(repaired?.effectiveAt);
+    expect(env.ofType('entitlement.changed')).toHaveLength(2);
+  });
+
+  it('applies a trial when no subscription can supply paid entitlements', async () => {
+    const env = setup();
+    const trial = await env.trial(DAY);
+    if (!trial.ok) throw new Error('expected trial');
+    const granted = { status: 'trialing', grant: { id: trial.data.grant.id } };
+    expect(await env.billfn.recomputeEntitlements(ACCOUNT)).toMatchObject(granted);
+    expect(await env.snapshot()).toBeNull();
+
+    const subscription = await env.subscribe();
+    // Pending imports are invisible until their bindings are accepted, even when the provider state is entitled.
+    await env.db.updateMany({
+      model: 'subscriptions', namespace: 'billfn', where: [{ field: 'id', operator: 'eq', value: subscription.subscriptionId }],
+      data: { metadata: { [BILLFN_IMPORT_PENDING_METADATA_KEY]: true } }
+    });
+    expect(await env.billfn.recomputeEntitlements(ACCOUNT)).toMatchObject(granted);
+    const stored = await env.snapshot();
+    expect(stored).toMatchObject({ status: 'inactive', features: {}, limits: {} });
+    expect(stored?.expiresAt ?? null).toBeNull();
+    expect(stored?.sourceEventId ?? null).toBeNull();
+    expect(stored?.grant).toBeUndefined();
+  });
+
+  it('reselects after a concurrent webhook leaves the stored winner unchanged', async () => {
+    const { db, faults } = faultyLifecycleDb(undefined, { transactions: false });
+    const env = setup({ db, catalog: paidCatalog() });
+    const monthly = await env.subscribe();
+    const premium = await env.subscribe('premium');
+    // The stale projection reflects the monthly subscription. The recompute first sees premium still active.
+    await env.updateSnapshot({ planKey: 'nucleus', features: catalog.plans[0]!.features, limits: { storage: 5000 } });
+    const count = env.ofType('entitlement.changed').length;
+    faults.raceSnapshot = async () => {
+      env.advance(MINUTE);
+      await env.providerEvent('event_premium_ended', premium.providerSubscriptionId, 'expired');
+    };
+
+    const repaired = await env.billfn.recomputeEntitlements(ACCOUNT);
+    expect(faults.raceSnapshot).toBeNull();
+    const expected = { planKey: 'nucleus', status: 'active', sourceEventId: expect.stringContaining(monthly.subscriptionId) };
+    expect(repaired).toMatchObject(expected);
+    expect(await env.snapshot()).toMatchObject(expected);
+    env.advance(DAY + HOUR_MS);
+    await env.billfn.services.events.dispatch();
+    expect(env.ofType('entitlement.changed')).toHaveLength(count);
+  });
+});
 
 describe('lifecycle events: one per event type', () => {
   it('checkout.completed once per succeeded checkout session, delivered after the call', async () => {
@@ -766,7 +964,7 @@ describe.each([
   ['without transactions', false]
 ])('lifecycle events of a subscription write that fails or stops (%s)', (_mode, transactions) => {
   const changes: Array<[string, (state: ProviderState) => void, BillFnLifecycleEvent['type'][]]> = [
-    ['a renewal', (state) => void (state.periodEnd = '2027-01-10T00:00:00.000Z'), ['subscription.renewed']],
+    ['a renewal', (state) => void (state.periodEnd = '2027-01-10T00:00:00.000Z'), ['entitlement.changed', 'subscription.renewed']],
     ['a cancellation that stops renewal', (state) => void (state.autoRenew = false), ['subscription.canceled']],
     [
       'a cancellation to status canceled',

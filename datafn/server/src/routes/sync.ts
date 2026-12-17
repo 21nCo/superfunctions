@@ -6,6 +6,7 @@ import type { DatafnSchema, DatafnPlugin } from "../core-types.js";
 import type { Adapter } from "@superfunctions/db";
 import type { IdempotencyStore } from "../execution/idempotency.js";
 import type { SequenceStore } from "../execution/sync/sequence-store.js";
+import { allowMissingResourcePolicy, canReadKv, kvAccessDenied, kvSyncReadIds, permitsKvWrite, scopeKvReads, type KvKeyAccess } from "../kv-key-access.js";
 import { getBodyFromContext } from "../http/json.js";
 import { errorResponse } from "../http/errors.js";
 import { executeClone } from "../execution/sync/clone.js";
@@ -46,7 +47,11 @@ export function createCloneHandler(
   sequenceStore?: SequenceStore,
   logger?: DatafnLogger,
 ) {
-  return async (req: Request, ctx?: { parsedBody?: unknown }): Promise<Response> => {
+  return async (
+    req: Request,
+    ctx?: { parsedBody?: unknown },
+    options?: { kvAccess?: KvKeyAccess },
+  ): Promise<Response> => {
     const startTime = Date.now();
     let body: any;
     
@@ -93,7 +98,7 @@ export function createCloneHandler(
           actorId,
         },
         validatedSchema,
-        db,
+        scopeKvReads(db, options?.kvAccess?.readIds),
         namespace,
         sequenceStore,
         undefined,
@@ -157,7 +162,11 @@ export function createPullHandler(
   timingEmitter?: TimingEmitter | null,
   logger?: DatafnLogger,
 ) {
-  return async (req: Request, ctx?: { parsedBody?: unknown }): Promise<Response> => {
+  return async (
+    req: Request,
+    ctx?: { parsedBody?: unknown },
+    options?: { kvAccess?: KvKeyAccess },
+  ): Promise<Response> => {
     const startTime = Date.now();
     let body: any;
     const timer = timingEmitter ? new ExecutionTimer() : null;
@@ -211,6 +220,7 @@ export function createPullHandler(
         namespace,
         sequenceStore,
         maxPullLimit,
+        kvSyncReadIds(options?.kvAccess),
         );
 
         timer?.startPhase("buildResult");
@@ -260,8 +270,17 @@ export function createPullHandler(
 function postWriteReadOf(
   read: PostWriteRowReader | undefined,
   concurrency = 20,
+  kvReadIds?: ReadonlySet<string>,
 ): { read: PostWriteRowReader; concurrency: number } | undefined {
-  return read && { read, concurrency };
+  if (!read) return undefined;
+  if (!kvReadIds) return { read, concurrency };
+  return {
+    read: (resource, ids, namespace) => {
+      const visible = ids.filter((id) => canReadKv(kvReadIds, resource, id));
+      return visible.length ? read(resource, visible, namespace) : Promise.resolve(new Map());
+    },
+    concurrency,
+  };
 }
 
 /**
@@ -275,7 +294,7 @@ export function createPushHandler(
   idempotencyStore?: IdempotencyStore,
   plugins: DatafnPlugin[] = [],
   sequenceStore?: SequenceStore,
-  onChange?: (seq: number, namespace: string) => void,
+  onChange?: import("../execution/sync/change-tracking.js").ChangeNotification,
   timingEmitter?: TimingEmitter | null,
   handlerOpts?: PushHandlerOpts,
   logger?: DatafnLogger,
@@ -286,7 +305,7 @@ export function createPushHandler(
   return async (
     req: Request,
     ctx?: { parsedBody?: unknown },
-    options: { readPostWriteRows?: PostWriteRowReader } = {},
+    options: { readPostWriteRows?: PostWriteRowReader; kvAccess?: KvKeyAccess } = {},
   ): Promise<Response> => {
     const startTime = Date.now();
     let body: any;
@@ -448,8 +467,9 @@ export function createPushHandler(
         if (pushPayload.mutations && Array.isArray(pushPayload.mutations)) {
           for (let i = 0; i < pushPayload.mutations.length; i++) {
             const mut = pushPayload.mutations[i];
+            if (!permitsKvWrite(options.kvAccess, mut)) return kvAccessDenied(`mutations[${i}].id`);
             const authzResult = validateMutationAuthz(mut, validatedSchema, {
-              allowUnknownResources: handlerOpts?.allowUnknownResources,
+              allowUnknownResources: allowMissingResourcePolicy(handlerOpts?.allowUnknownResources, options.kvAccess, validatedSchema, mut.resource),
               debug: handlerOpts?.debug,
               evaluateGuard: false, // Sync push validates guards but does not evaluate them.
             });
@@ -479,7 +499,8 @@ export function createPushHandler(
         actorId,
         logger,
         getDatafnMultiRegionRuntimeConfig(plugins),
-        postWriteReadOf(options.readPostWriteRows, handlerOpts?.maxPostWriteReadConcurrency),
+        postWriteReadOf(options.readPostWriteRows, handlerOpts?.maxPostWriteReadConcurrency, options.kvAccess?.readIds),
+        options.kvAccess?.readIds,
         );
 
         timer?.startPhase("changeLog");
@@ -557,7 +578,11 @@ export function createReconcileHandler(
   sequenceStore?: SequenceStore,
   logger?: DatafnLogger,
 ) {
-  return async (req: Request, ctx?: { parsedBody?: unknown }): Promise<Response> => {
+  return async (
+    req: Request,
+    ctx?: { parsedBody?: unknown },
+    options?: { kvAccess?: KvKeyAccess },
+  ): Promise<Response> => {
     const startTime = Date.now();
     let body: any;
 
@@ -604,7 +629,7 @@ export function createReconcileHandler(
           actorId,
         },
         validatedSchema,
-        db,
+        scopeKvReads(db, options?.kvAccess?.readIds),
         namespace,
         sequenceStore,
         logger,

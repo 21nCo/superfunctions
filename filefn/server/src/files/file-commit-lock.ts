@@ -69,6 +69,8 @@ export function createFileCommitLock(config: FileCommitLockConfig) {
     uniqueConstraints,
     /** Scope of this store's keys (namespace, plus the adapter with unique constraints). */
     scope,
+    /** The adapter the host passed and the namespace, on every adapter: one store's scope. */
+    storeScope: `${databaseToken(databaseIdentity)}\u0000${namespace}`,
     /** Key of the commit decisions for one file ID. */
     fileKey: (fileId: string) => `file\u0000${scope}\u0000${fileId}`,
     /** `sharesKeyWith` for upload completions' file keys: only without unique constraints. */

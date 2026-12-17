@@ -5,11 +5,22 @@ import {
   claimRefreshToken,
   findLiveGrant,
   findToken,
-  revokeGrant,
+  retireRotatedTokenPlacementAfterCommit,
+  retireTokenPlacementsAfterCommit,
+  revokeGrantWithBoundedRetirement,
+  settleEvent,
+  refreshClaimWitness,
+  stageEvent,
   stageTokens,
+  type GrantRevocationEvent,
   type IssuedTokens
 } from '../store.js';
-import type { OAuthProviderClient } from '../types.js';
+import type { OAuthProviderClient, OAuthTokenRecord } from '../types.js';
+
+/** Reuse of a spent refresh token, recorded when it revokes the grant. */
+function reuseDetected(record: OAuthTokenRecord): GrantRevocationEvent {
+  return { kind: 'oauth.refresh.reuse_detected', userId: record.userId, clientId: record.clientId, resource: record.resource };
+}
 
 function invalidGrant(description: string): OAuthError {
   return new OAuthError('invalid_grant', description);
@@ -32,7 +43,7 @@ export async function refreshAccessToken(
     throw invalidGrant('Refresh token is invalid');
   }
   if (record.rotatedAt) {
-    await revokeGrant(runtime.store, record.grantId, 'refresh_reuse', now);
+    await revokeGrantWithBoundedRetirement(runtime.store, record.grantId, 'refresh_reuse', now, reuseDetected(record));
     throw invalidGrant('Refresh token has already been used');
   }
   const active = await activeTokenState(runtime.store, record, 'refresh', now);
@@ -51,14 +62,33 @@ export async function refreshAccessToken(
   }
 
   // Staged tokens become valid only when this claim on the refresh token commits.
-  const { tokens, claimId } = await stageTokens(runtime.store, active.grant, scopes, now, record.id);
-  if (!(await claimRefreshToken(runtime.store, record.id, now, claimId))) {
-    await revokeGrant(runtime.store, record.grantId, 'refresh_reuse', now);
+  const { tokens, claimId, records } = await stageTokens(runtime.store, active.grant, scopes, now, record.id);
+  // The rotation's event commits with the same claim as its tokens.
+  const event = await stageEvent(runtime.store, {
+    kind: 'oauth.refresh.rotated',
+    userId: record.userId,
+    clientId: record.clientId,
+    resource: record.resource,
+    grantId: record.grantId,
+    witness: refreshClaimWitness(record.id),
+    claimId,
+    now
+  });
+  const rotated = await claimRefreshToken(runtime.store, record.id, now, claimId);
+  await settleEvent(runtime.store, event, rotated, now);
+  if (!rotated) {
+    await revokeGrantWithBoundedRetirement(runtime.store, record.grantId, 'refresh_reuse', now, reuseDetected(record));
     throw invalidGrant('Refresh token has already been used');
   }
   // As for a code: a grant or user that ended before the claim committed wins.
   if (!(await findLiveGrant(runtime.store, record.grantId))) {
+    await retireTokenPlacementsAfterCommit(runtime.store, [record, ...records], now);
     throw invalidGrant('Refresh token is expired or revoked');
   }
+  // The spent refresh token stops routing. The new tokens are committed, so
+  // a failing or slow index must neither lose nor hold them back: the cell
+  // refuses the spent token by itself, and a later revocation or backfill
+  // retires its entry.
+  await retireRotatedTokenPlacementAfterCommit(runtime.store, record, now);
   return tokens;
 }

@@ -55,6 +55,8 @@ export interface DatabaseIndex {
   prefixLengths?: Array<number | null>;
   /** Dialect-native MySQL index method, for example BTREE or FULLTEXT. */
   indexType?: string;
+  /** A SQLite index with a WHERE predicate. */
+  sqlitePartial?: boolean;
   isUnique: boolean;
 }
 
@@ -1036,14 +1038,16 @@ export async function introspectMySQL(
  */
 export async function introspectSQLite(
   db: any,
-  tablePrefix?: string
+  tablePrefix?: string,
+  schema?: string,
 ): Promise<DatabaseTable[]> {
-  // Query tables
+  // With a schema, read one attached database through schema-qualified table-valued pragmas.
+  const scoped = schema !== undefined;
   const tablesQuery = `
     SELECT name as table_name
-    FROM sqlite_master 
+    FROM ${scoped ? sqliteCatalog(schema) : 'sqlite_master'}
     WHERE type = 'table' 
-      AND name NOT LIKE 'sqlite_%'
+      AND ${scoped ? "name NOT GLOB 'sqlite_*'" : "name NOT LIKE 'sqlite_%'"}
       ${tablePrefix ? `AND name LIKE ?` : ''}
     ORDER BY name
   `;
@@ -1051,30 +1055,35 @@ export async function introspectSQLite(
     tablesQuery,
     tablePrefix ? [`${tablePrefix}%`] : []
   );
+  const pragma = (name: string, args: string) => `SELECT ${args} FROM pragma_${name}(${scoped ? '?, ?' : '?'})`;
+  const params = (name: string) => scoped ? [name, schema] : [name];
 
   const result: DatabaseTable[] = [];
 
   for (const { table_name } of tables) {
     // Query columns using PRAGMA
-    const columns = await db.all(`PRAGMA table_info(${table_name})`);
+    const columns = scoped
+      ? await db.all(pragma('table_xinfo', '*'), params(table_name))
+      : await db.all(pragma('table_info', '*'), params(table_name));
 
     // Query indexes
     const indexesQuery = await db.all(
-      `SELECT name, "unique" AS is_unique FROM pragma_index_list(?)`,
-      [table_name]
+      pragma('index_list', `name, "unique" AS is_unique${scoped ? ', partial' : ''}`),
+      params(table_name),
     );
 
     const indexes: DatabaseIndex[] = [];
-    for (const { name, is_unique } of indexesQuery) {
+    for (const { name, is_unique, partial } of indexesQuery) {
       const indexInfo = await db.all(
-        `SELECT name, seqno FROM pragma_index_info(?) ORDER BY seqno`,
-        [name],
+        `${pragma('index_info', 'name, seqno')} ORDER BY seqno`,
+        params(name),
       );
       indexes.push({
         name,
         tableName: table_name,
         columns: indexInfo.map((i: any) => i.name),
         isUnique: Number(is_unique) === 1,
+        ...(Number(partial) === 1 ? { sqlitePartial: true } : {}),
       });
     }
 
@@ -1085,9 +1094,10 @@ export async function introspectSQLite(
         tableName: table_name,
         columnName: c.name,
         dataType: c.type,
-        isNullable: c.notnull === 0,
+        isNullable: Number(c.notnull) === 0,
         defaultValue: c.dflt_value,
-        isPrimaryKey: c.pk === 1,
+        isPrimaryKey: scoped ? Number(c.pk) > 0 : c.pk === 1,
+        ...(scoped ? { isGenerated: Number(c.hidden) !== 0 } : {}),
         isUnique: false,
       })),
       indexes,
@@ -1096,6 +1106,11 @@ export async function introspectSQLite(
   }
 
   return result;
+}
+
+/** The catalog of one SQLite database (main, temp or an attachment). */
+export function sqliteCatalog(schema: string): string {
+  return `${quotePostgresIdentifier(schema)}.sqlite_schema`;
 }
 
 /**

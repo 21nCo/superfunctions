@@ -6,7 +6,7 @@ import type { FileFnEventEmitter } from '../events.js';
 import { resolveArtifactStorageTarget, resolveStorageTarget, type PolicyRegistry } from '../policies.js';
 import type { Logger } from '../observability/logger.js';
 import { recordProcessingDuration, type FileFnMetrics } from '../metrics.js';
-import { signedDownloadConstraints } from '../download-headers.js';
+import { contentTypeEssence, isInlineSafeContentType, signedDownloadConstraints } from '../download-headers.js';
 import * as errors from '../errors.js';
 import { createBackgroundScheduler, type BackgroundScheduler } from '../runtime.js';
 import { findReferencedStorageRefs, parseStorageRef, storageRef } from '../storage-references.js';
@@ -18,6 +18,13 @@ import {
   normalizeMimeType,
   type ClientArtifactProcessingMetadata,
 } from './client-artifacts.js';
+import {
+  MAX_ARTIFACT_KIND_LENGTH,
+  RASTER_ARTIFACT_KINDS,
+  isInlineRasterMimeType,
+  generatedArtifactKey,
+  hasValidMediaType,
+} from './artifact-keys.js';
 import { isGrantExpired } from '../authz/grant-expiry.js';
 import { isFileOwner } from '../authz/ownership.js';
 
@@ -401,11 +408,23 @@ function invalidProcessorResult(result: unknown): string | undefined {
   if (typeof success !== 'boolean') return 'processor returned an invalid result';
   if (!success) return undefined;
   if (!Array.isArray(artifacts)) return 'processor returned an invalid result';
+  const kinds = new Set<string>();
   for (const artifact of artifacts as unknown[]) {
     const { kind, storageKey, mimeType, data } = (artifact ?? {}) as Partial<ProcessorOutputArtifact>;
     if (typeof kind === 'string' && isInternalKind(kind)) return `processor emitted the reserved artifact kind ${kind}`;
     if (!isNonEmptyString(kind) || !isNonEmptyString(storageKey) || typeof mimeType !== 'string' || !(data instanceof Uint8Array)) {
       return 'processor returned an invalid artifact';
+    }
+    // One artifact per kind: two would share the version's object for that kind.
+    if (kinds.has(kind)) return `processor emitted the artifact kind ${kind} more than once`;
+    kinds.add(kind);
+    if (kind.length > MAX_ARTIFACT_KIND_LENGTH) {
+      return `processor emitted an artifact kind over ${MAX_ARTIFACT_KIND_LENGTH} characters`;
+    }
+    if (!hasValidMediaType(mimeType)) return `processor emitted an invalid media type for ${kind}`;
+    // An image the render resolver reads is never active content (SVG, HTML).
+    if (RASTER_ARTIFACT_KINDS.includes(kind) && !isInlineRasterMimeType(mimeType)) {
+      return `processor emitted ${mimeType} for ${kind}, which must be an image type FileFn serves inline`;
     }
   }
   return undefined;
@@ -419,7 +438,9 @@ async function executeProcessor(
 ): Promise<{ result?: ProcessorResult; error?: string; durationMs: number }> {
   const startedAt = Date.now();
   try {
-    const result = await processor.process(input, getData);
+    // A processor matched only by essence (case or parameters aside) gets the essence, so its own exact checks accept it.
+    const exact = processor.supportedMimeTypes.includes('*/*') || processor.supportedMimeTypes.includes(input.mimeType);
+    const result = await processor.process(exact ? input : { ...input, mimeType: normalizeMimeType(input.mimeType) }, getData);
     const durationMs = Math.max(0, Date.now() - startedAt);
     // An invalid result is a processor failure, never a skip or a success.
     const invalid = invalidProcessorResult(result);
@@ -558,11 +579,16 @@ function emptyWrites(): ProcessingWrites {
   return { artifactsRecorded: 0, uploadedKeys: new Set<string>() };
 }
 
+const SVG_MIME_TYPE = 'image/svg+xml';
+
 function supportsProcessor(processor: Processor, mimeType: string): boolean {
   if (processor.supportedMimeTypes.includes('*/*')) {
     return true;
   }
-  return processor.supportedMimeTypes.includes(mimeType);
+  // Exact matching stays the rule. SVG alone also matches by essence, so `IMAGE/SVG+XML` reaches an
+  // SVG processor; other processors check their input exactly and would only fail on a widened match.
+  return processor.supportedMimeTypes.some((supported) =>
+    supported === mimeType || (supported === SVG_MIME_TYPE && normalizeMimeType(mimeType) === SVG_MIME_TYPE));
 }
 
 /**
@@ -828,6 +854,11 @@ export function createProcessingService(config: ProcessingServiceConfig) {
 
   function getArtifactStorageTarget(file: Pick<FileRecord, 'policy'>): string {
     return resolveArtifactStorageTarget(policies?.get(file.policy) ?? {});
+  }
+
+  /** The target an artifact's object was published to; the file's current policy only for a row that recorded none. */
+  function getArtifactReadTarget(file: Pick<FileRecord, 'policy'>, artifact: FileArtifactRecord): string {
+    return recordedStorageTarget(artifact) ?? getArtifactStorageTarget(file);
   }
 
   async function getBoundArtifact(fileId: string, artifactId: string): Promise<FileArtifactRecord> {
@@ -1298,7 +1329,8 @@ export function createProcessingService(config: ProcessingServiceConfig) {
    * a kind the client supplied keeps the client's artifact and nothing is
    * uploaded for it.
    *
-   * The object goes to the processor's own key, as it always has. Each row
+   * The object goes to a key the server derives for this version and kind
+   * (see `generatedArtifactKey`), never the processor's own. Each row
    * write is conditional on the row it read (see `replaceIfUnchanged`); when
    * the row changed in between, it is read again and the decision is made
    * afresh. An object the row stops naming, and a server object this run
@@ -1317,7 +1349,8 @@ export function createProcessingService(config: ProcessingServiceConfig) {
   ): Promise<void> {
     const keepsClientArtifact = (row: FileArtifactRecord) => !force && artifactSourceOf(row) === 'client';
     const artifactId = artifactIdFor(input.fileId, input.versionId, artifact.kind);
-    const { storageKey } = artifact;
+    // The processor's key is only a suggestion (its extension is kept): the server's key is unique to this version and kind.
+    const storageKey = generatedArtifactKey(derivedId('art', ['generated-key', namespace, input.fileId, input.versionId, artifact.kind]), artifact.kind, artifact.storageKey);
     const fields = {
       storageKey,
       mimeType: artifact.mimeType,
@@ -2239,7 +2272,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
         throw errors.notFound('Artifact');
       }
       await requireReadableFile(file.fileId, ctx);
-      const artifactStorageTarget = getArtifactStorageTarget(file);
+      const artifactStorageTarget = getArtifactReadTarget(file, artifact);
 
       if (getStorageCapabilities(storage, artifactStorageTarget).signedDownloadUrls && storage.signDownloadUrl) {
         const result = await storage.signDownloadUrl({
@@ -2266,7 +2299,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
         where: [{ field: 'fileId', operator: 'eq', value: fileId }],
         namespace,
       });
-      const artifactStorageTarget = getArtifactStorageTarget(file ?? { policy: '' });
+      const artifactStorageTarget = getArtifactReadTarget(file ?? { policy: '' }, artifact);
 
       if (getStorageCapabilities(storage, artifactStorageTarget).signedDownloadUrls && storage.signDownloadUrl) {
         const result = await storage.signDownloadUrl({
@@ -2298,7 +2331,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
         where: [{ field: 'fileId', operator: 'eq', value: fileId }],
         namespace,
       });
-      const artifactStorageTarget = getArtifactStorageTarget(file ?? { policy: '' });
+      const artifactStorageTarget = getArtifactReadTarget(file ?? { policy: '' }, artifact);
       const stream = await storage.openDownloadStream({ key: artifact.storageKey, target: artifactStorageTarget });
       return {
         stream: stream as unknown as ReadableStream,
@@ -2316,7 +2349,169 @@ export function createProcessingService(config: ProcessingServiceConfig) {
     ) {
       return getReadableVersionForFile(fileId, ctx, versionId);
     },
+
+    /**
+     * Produces render artifacts for current file versions stored before
+     * processing could render them (SVGs by default). Walks files in `fileId`
+     * order after `options.after`, skips a version that already has an
+     * inline-safe raster `render-full` artifact or no processor for its type
+     * (so types whose processors emit no `render-full` are processed on every
+     * call), and triggers
+     * processing for the rest: enqueued with the usual idempotency key when a
+     * queue is configured, else run to completion one version at a time, so a
+     * repeated or resumed call never starts duplicate background runs. It
+     * never deletes or changes a file, version or original object. Returns
+     * `next` to resume from, or `null` once every file has been walked. Throws
+     * when the database adapter does not honour the `fileId` keyset.
+     */
+    async backfillMissingRenders(
+      options: BackfillMissingRendersOptions = {},
+      ctx: FileProviderContext = {},
+    ): Promise<BackfillMissingRendersResult> {
+      const result: BackfillMissingRendersResult = { triggered: 0, skipped: 0, failed: 0, next: null };
+      const limit = options.limit ?? BACKFILL_DEFAULT_LIMIT;
+      if (!Number.isInteger(limit) || limit < 1) {
+        throw errors.invalidRequest('limit must be a positive integer', { limit });
+      }
+      const pageSize = Math.min(limit, BACKFILL_MAX_LIMIT);
+      const mimeTypes = new Set((options.mimeTypes ?? [SVG_MIME_TYPE]).map((type) => contentTypeEssence(type)));
+      if (options.after !== undefined && (typeof options.after !== 'string' || options.after.length === 0)) {
+        throw errors.invalidRequest('after must be a cursor returned by an earlier call');
+      }
+      if (!enabled || processors.length === 0 || mimeTypes.size === 0) {
+        return result;
+      }
+
+      // A walk over files with no matching versions still ends within a bounded number of reads.
+      const scanBudget = pageSize * BACKFILL_SCAN_FACTOR;
+      let scanned = 0;
+      let after = options.after;
+      for (;;) {
+        const files = await db.findMany<FileRecord>({
+          model: 'files',
+          where: after ? [{ field: 'fileId', operator: 'gt', value: after }] : [],
+          orderBy: [{ field: 'fileId', direction: 'asc' }],
+          limit: pageSize,
+          namespace,
+        });
+        // A store that ignored the keyset would return the same rows again: never report that as a finished walk.
+        if (after !== undefined && files.some((file) => file.fileId === after)) {
+          throw new Error('backfillMissingRenders: the database adapter returned rows at or before the cursor; it must support `gt` filters with `orderBy` and `limit`');
+        }
+        for (const file of files) {
+          after = file.fileId;
+          scanned += 1;
+          let version: FileVersionRecord | null = null;
+          try {
+            version = file.currentVersionId
+              ? await db.findOne<FileVersionRecord>({
+                model: 'fileVersions',
+                where: [
+                  { field: 'fileId', operator: 'eq', value: file.fileId },
+                  { field: 'versionId', operator: 'eq', value: file.currentVersionId },
+                ],
+                namespace,
+              })
+              : null;
+          } catch (error) {
+            // Its type is unknown: counted as failed so the call keeps its counts and cursor.
+            logger?.error('backfill version lookup failed', {
+              fileId: file.fileId,
+              error: error instanceof Error ? error.message : String(error),
+            });
+            result.failed += 1;
+          }
+          if (version && mimeTypes.has(contentTypeEssence(version.mimeType))) {
+            const input = {
+              fileId: file.fileId,
+              versionId: version.versionId,
+              storageKey: version.storageKey,
+              mimeType: version.mimeType,
+              size: version.size,
+              fileName: file.name,
+              tenantId: file.tenantId ?? undefined,
+            };
+            let started = false;
+            try {
+              // Only a render the resolver would use counts as done: an inline-safe raster `render-full`.
+              const render = await findKindRow(file.fileId, version.versionId, 'render-full');
+              if ((render && isRenderableRaster(render.mimeType)) || !processors.some((processor) => supportsProcessor(processor, version.mimeType))) {
+                result.skipped += 1;
+              } else if (flowFn?.getQueue(QUEUE_NAME)) {
+                await this.triggerProcessing(input, ctx);
+                result.triggered += 1;
+              } else {
+                // Run in turn, not scheduled: a re-run never races a background run it started.
+                emitIsolated(events, logger, 'processing.started', {
+                  requestId: ctx.requestId,
+                  fileId: input.fileId,
+                  versionId: input.versionId,
+                });
+                started = true;
+                const run = await this.runProcessing(input, ctx);
+                if (run.errors.length > 0) {
+                  logger?.warn('backfill processing reported errors', { fileId: input.fileId, versionId: input.versionId, errors: run.errors });
+                  result.failed += 1;
+                } else {
+                  result.triggered += 1;
+                }
+              }
+            } catch (error) {
+              const message = error instanceof Error ? error.message : String(error);
+              logger?.error('backfill processing failed', { fileId: input.fileId, versionId: input.versionId, error: message });
+              if (started) {
+                // As a background run does: a started run always ends with an event.
+                emitIsolated(events, logger, 'processing.failed', {
+                  requestId: ctx.requestId,
+                  fileId: input.fileId,
+                  versionId: input.versionId,
+                  error: message,
+                });
+              }
+              result.failed += 1;
+            }
+          }
+          const handled = result.triggered + result.skipped + result.failed;
+          if (handled >= pageSize || scanned >= scanBudget) {
+            result.next = file.fileId;
+            return result;
+          }
+        }
+        if (files.length < pageSize) return result;
+      }
+    },
   };
+}
+
+/** Options of {@link ProcessingService.backfillMissingRenders}. */
+export interface BackfillMissingRendersOptions {
+  /** MIME types whose current versions are backfilled, matched by essence; defaults to `['image/svg+xml']`. */
+  mimeTypes?: string[];
+  /** Matching versions handled per call; defaults to 100, at most 1000. */
+  limit?: number;
+  /** The `next` cursor of an earlier call. */
+  after?: string;
+}
+
+/** Result of {@link ProcessingService.backfillMissingRenders}. */
+export interface BackfillMissingRendersResult {
+  /** Versions whose processing was enqueued or run. */
+  triggered: number;
+  /** Versions that already had an inline-safe raster `render-full` artifact or have no processor for their type. */
+  skipped: number;
+  /** Versions whose processing could not be enqueued or reported errors. */
+  failed: number;
+  /** Cursor for the next call, or `null` when the walk is done. */
+  next: string | null;
+}
+
+const BACKFILL_DEFAULT_LIMIT = 100;
+const BACKFILL_MAX_LIMIT = 1000;
+const BACKFILL_SCAN_FACTOR = 10;
+
+/** True for an artifact type the render resolver uses: an inline-safe raster image. */
+function isRenderableRaster(mimeType: string): boolean {
+  return contentTypeEssence(mimeType).startsWith('image/') && isInlineSafeContentType(mimeType);
 }
 
 export type ProcessingService = ReturnType<typeof createProcessingService>;

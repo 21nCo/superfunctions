@@ -4,7 +4,7 @@ import { isCredentialKey, resourceEnvironmentKeys, validateDevFnConfig, type Dev
 import { createProcessEnvironment, resolveHttpReadinessUrl } from "@devfn/processes";
 import { composeProjectName, createComposeEnvironment } from "@devfn/compose";
 
-import { domainAliases } from "./identity.js";
+import { registeredRouteHostnames } from "./identity.js";
 import { taskScope } from "./tasks.js";
 import { resourceEnvironment, resourceOwner, resourceServiceEnvironment, type ResourcePlan } from "./resources.js";
 import { DevFnError, type LifecyclePlan, type RoutingIdentity } from "./types.js";
@@ -1091,7 +1091,7 @@ function selectedProxyHostnames(input: EndpointResolutionInput, config: DevFnCon
     const aliases: string[] = [];
     if (hostname.domain) {
       if (!input.routingIdentity) invalid(`hostnames.${name}`, "registered route requires resolved worktree identity.");
-      try { aliases.push(...domainAliases(hostname.host ?? name, hostname.domain, input.routingIdentity)); }
+      try { aliases.push(...registeredRouteHostnames({ ...hostname, domain: hostname.domain }, name, input.routingIdentity)); }
       catch (error) { invalid(`hostnames.${name}`, error instanceof Error ? error.message : String(error)); }
     } else aliases.push(resolveLocalHostname(hostname.hostname, name, config.project.id, input.ownerId, input.hostnameSuffix));
     if (!hostname.domain && hostname.hostname && !hostname.hostname.includes("{instance}")) {

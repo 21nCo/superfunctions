@@ -1,5 +1,24 @@
 # @devfn/core
 
+<!-- region:usage -->
+Load a trusted manifest with `@devfn/config`, then start, inspect and stop its default profile (pass `profile` to choose another); this is what the `devfn` command does for `up`, `status` and `down`:
+
+```ts
+import { loadTrustedDevFnConfig } from "@devfn/config";
+import { DevFnOrchestrator } from "@devfn/core";
+
+const { config, root } = await loadTrustedDevFnConfig({ cwd: process.cwd() });
+const devfn = new DevFnOrchestrator();
+
+const receipt = await devfn.up({ config, root });
+console.log(receipt.state);
+console.log(await devfn.status({ config, root }));
+await devfn.down({ config, root });
+```
+
+A manifest must be trusted first (`devfn doctor --trust`), because it can declare lifecycle commands.
+<!-- endregion:usage -->
+
 Builds dependency-ordered lifecycle plans, reserves ports before mutation, starts Compose and native resources, verifies readiness, registers shared proxy routes, emits machine-readable receipts, and rolls back only resources created by the failing invocation. The public `resolveEndpointTemplates({ config, plan, ownerId, ports, composeNetworks?, composeReferences? })` API accepts an opaque owner chosen by its caller; see the [startup endpoint contract](../docs/configuration.md#startup-endpoint-and-template-resolution).
 
 **Replacement and rollback.** Ready-instance replacement checks sibling leases and route ownership, resolves the selected configuration, reserves its ports and activates its Caddy routes while the old service is still available. A failure at any of those steps leaves the old lifecycle, receipt, leases and routes unchanged. Replacement then stops the old lifecycle before it starts the new one, because both normally use the same ports and Compose project. If a later step fails, such as edited source exiting or readiness timing out, DevFn does not relaunch the old processes from the working tree, which may no longer contain the old source. Their leases and routes are released, the failed receipt and the error record that the prior invocation was stopped, and status reports `failed`. If the old lifecycle cannot be stopped, nothing new starts; its receipt becomes `degraded` and keeps its leases until `devfn down`.
