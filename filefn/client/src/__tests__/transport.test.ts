@@ -99,8 +99,11 @@ async function expectPartUploadTransport({ baseUrl, url, toFileFn, href, baseURI
   if (baseURI) vi.stubGlobal('document', { baseURI });
   else expect((globalThis as { document?: unknown }).document).toBeUndefined();
   const pageBase = baseURI ?? href;
-  const fetchImpl = vi.fn(
-    async (_input: string, _init: RequestInit) => new Response(null, { status: 200, headers: { ETag: '"e"' } }),
+  // FileFn's verified part route answers with its JSON body (as @filefn/server does); storage with an ETag only.
+  const fetchImpl = vi.fn(async (_input: string, _init: RequestInit) =>
+    toFileFn
+      ? new Response(JSON.stringify({ ok: true, data: { etag: '"e"', recorded: true } }), { status: 200, headers: { 'content-type': 'application/json' } })
+      : new Response(null, { status: 200, headers: { ETag: '"e"' } }),
   );
   const http = createHttpClient({
     baseUrl,

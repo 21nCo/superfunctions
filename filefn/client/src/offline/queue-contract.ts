@@ -50,9 +50,9 @@ export interface OfflineQueueFileHandle {
 }
 
 export interface OfflineQueueLimits {
-  /** Entries (journals) the partition may hold. */
+  /** Entries (journals) the partition may hold, as a non-negative safe integer. */
   maxEntries?: number;
-  /** Bytes of staged data the partition may hold. */
+  /** Bytes of staged data the partition may hold, as a non-negative safe integer. */
   maxBytes?: number;
 }
 
@@ -220,9 +220,14 @@ export interface OfflineQueueOptions {
   /** Storage root. Defaults to `navigator.storage.getDirectory()`. */
   getRoot?: () => Promise<OfflineQueueDirectoryHandle>;
   limits?: OfflineQueueLimits;
+  /** How long published entries are retained, in non-negative finite milliseconds. */
   terminalRetentionMs?: number;
+  /** Upload attempts allowed per generation, as a non-negative safe integer. */
   maxUploadAttempts?: number;
-  /** How often entries with `whenSettled` waiters are re-read, to see other tabs' progress. */
+  /**
+   * Milliseconds between reads of entries with `whenSettled` waiters.
+   * Zero disables polling. The maximum is 2,147,483,647 ms.
+   */
   observeIntervalMs?: number;
   /**
    * Opens the channel on which the queues of every tab of the partition

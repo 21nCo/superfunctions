@@ -30,7 +30,7 @@ When working with @searchfn/* packages:
   - Browser, offline-first → `@searchfn/adapter-indexeddb`
   - Existing Postgres → `@searchfn/adapter-postgres`
   - Dedicated search service → `@searchfn/adapter-meilisearch` (most cases) or `@searchfn/adapter-elasticsearch` / `@searchfn/adapter-opensearch` (large scale)
-- Always call `initialize()` with `resources` and `searchFields` before `index()` or `search()`.
+- With an adapter-backed client, call `await client.initialize?.({ resources: [{ name, searchFields }] })` before `index()` or `search()`. The standalone in-memory engine has no `initialize()`; it takes its fields in the constructor.
 - `search()` returns IDs only. Fetch full records from your store of truth.
 - Validation errors are `DFQL_INVALID`; rate/limit errors are `LIMIT_EXCEEDED`.
 - For DataFn integration use `@searchfn/datafn-provider`, never roll your own bridge.

@@ -26,7 +26,12 @@ import { validateDevFnConfig } from "@devfn/config";
 import { FilePortRegistry } from "@devfn/ports";
 import { processBirthSignature, ProcessSupervisor } from "@devfn/processes";
 import { CaddyProxyController, proxyListenerPorts, registerDomain } from "@devfn/proxy";
-import { DevFnOrchestrator, domainAliases, readReceipt, resolveInstanceIdentity, writeReceipt } from "../src/index.js";
+import { DevFnOrchestrator, domainAliases, readReceipt, registeredRouteHostnames, resolveInstanceIdentity, writeReceipt } from "../src/index.js";
+
+/** A one-process fixture manifest whose proxied routes are the given hostnames. */
+const serverConfig = (hostnames: Record<string, unknown>) => validateDevFnConfig({ version: 1, project: { id: "fixture" }, ports: { app: {} },
+  processes: { app: { adapter: "command", command: [process.execPath, "server.mjs"], ports: ["app"], health: { type: "http", port: "app", timeoutMs: 10_000 } } },
+  profiles: { default: { processes: ["app"], proxy: true } }, hostnames });
 
 it.each(["internal", "certificate"] as const)("keeps a registered %s route ready through status and retry", async (tls) => {
   const parent = await mkdtemp(path.join(tmpdir(), "devfn-registered-up-"));
@@ -35,11 +40,7 @@ it.each(["internal", "certificate"] as const)("keeps a registered %s route ready
   const toolsDir = path.join(parent, "tools");
   const originalPath = process.env.PATH;
   const orchestrator = new DevFnOrchestrator();
-  const config = validateDevFnConfig({ version: 1, project: { id: "fixture" }, ports: { app: {} },
-    processes: { app: { adapter: "command", command: [process.execPath, "server.mjs"], ports: ["app"],
-      health: { type: "http", port: "app", timeoutMs: 10_000 } } },
-    profiles: { default: { processes: ["app"], proxy: true } },
-    hostnames: { app: { target: "app", domain: "dev.example.test", host: "app" } } });
+  const config = serverConfig({ app: { target: "app", domain: "dev.example.test", host: "app" } });
   try {
     execFileSync("git", ["init", root], { stdio: "ignore" });
     await Promise.all([mkdir(stateDir), mkdir(toolsDir)]);
@@ -253,5 +254,57 @@ server.listen(Number(process.env.DEVFN_PORT_APP), "127.0.0.1");\n`);
       if (originalPath === undefined) delete process.env.PATH; else process.env.PATH = originalPath;
       await rm(parent, { recursive: true, force: true });
     }
+  }
+});
+
+it("serves a registered FQDN verbatim beside a generated .localhost route on one listener", async () => {
+  const parent = await mkdtemp(path.join(tmpdir(), "devfn-exact-host-"));
+  const root = path.join(parent, "repo");
+  const stateDir = path.join(parent, "state");
+  const toolsDir = path.join(parent, "tools");
+  const originalPath = process.env.PATH;
+  const orchestrator = new DevFnOrchestrator();
+  const config = serverConfig({ app: { target: "app", domain: "local.example.test", exact: true }, mock: { target: "app", tls: "internal" } });
+  try {
+    execFileSync("git", ["init", root], { stdio: "ignore" });
+    await Promise.all([mkdir(stateDir), mkdir(toolsDir)]);
+    await writeFile(path.join(root, "server.mjs"), `import { createServer } from "node:http";
+createServer((_request, response) => response.end("ok")).listen(Number(process.env.DEVFN_PORT_APP), "127.0.0.1");\n`);
+    const identity = await resolveInstanceIdentity("fixture", root);
+    await registerDomain(stateDir, { domain: "local.example.test", projectId: "fixture", repositoryIdentity: identity.repositoryIdentity, tls: "internal" }, (async () => [{ address: "127.0.0.1", family: 4 }]) as never);
+    const birthSignature = await processBirthSignature(process.pid);
+    await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, birthSignature }));
+    await writeFile(path.join(toolsDir, "caddy"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+    process.env.PATH = `${toolsDir}${path.delimiter}${originalPath ?? ""}`;
+    const receipt = await orchestrator.up({ config, root, stateDir });
+    expect(receipt.state).toBe("ready");
+    const hostnames = receipt.routes.map((route) => route.hostname).sort();
+    expect(hostnames).toHaveLength(2);
+    expect(hostnames[0]).toBe("local.example.test");
+    expect(hostnames[1]).toMatch(/^mock-.*\.localhost$/);
+    const port = proxyListenerPorts().httpsPort;
+    expect(receipt.urls.app).toBe(`https://local.example.test${port === 443 ? "" : `:${port}`}`);
+    const caddyfile = await readFile(path.join(stateDir, "Caddyfile"), "utf8");
+    expect(caddyfile).toContain("local.example.test");
+    expect(caddyfile).toContain(hostnames[1]);
+    await orchestrator.down({ config, root, stateDir });
+    // Registration outlives the runtime and the exact route is then not served.
+    expect((await orchestrator.status({ config, root })).state).toBe("stopped");
+  } finally {
+    await orchestrator.down({ config, root, stateDir }).catch(() => undefined);
+    if (originalPath === undefined) delete process.env.PATH; else process.env.PATH = originalPath;
+    await rm(parent, { recursive: true, force: true });
+  }
+}, 30_000);
+
+it("uses generated aliases for an exact hostname outside the default runtime of the primary worktree", () => {
+  const identity = { isPrimaryWorktree: true, readableWorktreeLabel: `main-${"a".repeat(20)}` } as never;
+  const spec = { domain: "local.example.test", exact: true };
+  expect(registeredRouteHostnames(spec, "app", identity)).toEqual(["local.example.test"]);
+  expect(registeredRouteHostnames({ domain: "example.test" }, "app", identity)).toHaveLength(2);
+  for (const other of [{ isPrimaryWorktree: false }, { runtime: "review" }]) {
+    const aliases = registeredRouteHostnames(spec, "app", { ...(identity as object), ...other } as never);
+    expect(aliases).not.toContain("local.example.test");
+    expect(aliases.every((alias) => alias.startsWith("app-") && alias.endsWith(".local.example.test"))).toBe(true);
   }
 });

@@ -59,6 +59,11 @@ interface AuthFnServerConfig {
 interface AuthFnServer {
   router: Router;
   provider: AuthProvider<AuthFnSession>;
+  pruneExpiredAuthRecords(input: {
+    createdBefore: Date;
+    now?: Date;
+    limit?: number;
+  }): Promise<AuthFnPruneExpiredAuthRecordsResult>;
   getSchema(): AuthFnSchemaDefinition;
   openApi?(): Record<string, unknown>;
 }
@@ -70,6 +75,7 @@ The server wraps the incoming database with authfn's combined schema before any 
 | --- | --- |
 | `router` | Framework-neutral router mounted through an `@superfunctions/http-*` adapter. |
 | `provider` | Auth provider for authenticating requests inside other Superfunctions or application routes. |
+| `pruneExpiredAuthRecords()` | Deletes one bounded batch of expired sessions and plugin records past a retention cutoff; see [Sessions → Cleaning up expired sessions](../core-concepts/sessions#cleaning-up-expired-sessions). |
 | `getSchema()` | Combined core and plugin schema. |
 | `openApi()` | OpenAPI document for the enabled plugin set; present only when `openApi` is enabled on the app. |
 

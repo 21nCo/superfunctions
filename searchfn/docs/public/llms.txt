@@ -10,7 +10,7 @@ This document is intended for large language models and agentic developer tools.
 - [Codex Setup](https://searchfn.com/docs/ai-resources/codex): Use SearchFn with OpenAI Codex CLI and Codex agents.
 - [Cursor Setup](https://searchfn.com/docs/ai-resources/cursor): Pin SearchFn docs in Cursor and prompt the agent effectively.
 - [llms.txt and llms-full.txt](https://searchfn.com/docs/ai-resources/llms-txt): Plain-text documentation feeds for AI coding tools.
-- [Skills](https://searchfn.com/docs/ai-resources/skills): Factory Droid skills for SearchFn setup, indexing, and adapter selection.
+- [Skills](https://searchfn.com/docs/ai-resources/skills): A starter instruction file that teaches AI coding assistants how to use SearchFn in your project.
 
 ## Top Level
 

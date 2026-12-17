@@ -163,7 +163,41 @@ export const schema = { __datafn_changes, __datafn_idempotency, __datafn_join_ta
 
 // END GENERATED
 
-export const drizzleSchema = schema;
+const grantTableName = "__datafn_permissions_global";
+
+const legacyGrantStorageColumns = () => ({
+  id: text("id").notNull(),
+  __ns: text("__ns"),
+  tenantPartition: text("tenant_key"),
+  resourceType: text("resource_type").notNull(),
+  resourceNs: text("resource_ns").notNull(),
+  resourceId: text("resource_id"),
+  resource_region: text("resource_region"),
+  principalId: text("principal_id").notNull(),
+  level: text("level").notNull(),
+  grantKind: text("grant_kind").notNull(),
+  sourceRef: text("source_ref"),
+  grantedBy: text("granted_by").notNull(),
+  grantedAt: integer("granted_at").notNull(),
+  revokedAt: integer("revoked_at"),
+});
+export const legacyGrantTable = sqliteTable(grantTableName, {
+  ...legacyGrantStorageColumns(),
+  id: text("id").primaryKey(),
+});
+export const partitionedLegacyGrantTable = sqliteTable(
+  grantTableName,
+  legacyGrantStorageColumns(),
+  (table) => [primaryKey({ columns: [table.id, table.__ns] })],
+);
+export const drizzleSchema = {
+  ...schema,
+  [grantTableName]: sqliteTable(grantTableName, {
+    ...legacyGrantStorageColumns(),
+    grantIdentity: text("grant_identity"),
+    grantIncarnation: text("grant_incarnation"),
+  }),
+};
 
 /**
  * The upgrade the codegen docs give for JSON columns written by `@datafn/cli`
@@ -175,7 +209,7 @@ export const legacyJsonUpgradeSql = `UPDATE "kv" SET "value" = json_quote("value
 export const resourceTables: SQLiteTable[] = [datafnTimezoneChange, kv, project, tag, task, __datafn_join_task_tags];
 
 /** Every table drizzle-kit would migrate from the generated schema. */
-export const allTables: SQLiteTable[] = Object.values(drizzleSchema);
+export const allTables: SQLiteTable[] = Object.values(schema);
 
 const quote = (identifier: string) => `"${identifier.replaceAll('"', '""')}"`;
 const dialect = new SQLiteSyncDialect();

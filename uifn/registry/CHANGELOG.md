@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.0.33
+
+- Align exact UIfn dependencies with the @uifn/core editable selection fixes and the @uifn/adapter-kit shared event translation.
+
+## 0.0.32
+
+- Release alongside @uifn/core 0.0.32 and @uifn/components 0.0.23 so the uifn front door and the catalog match them.
+
+## 0.0.31
+
+- Release alongside @uifn/core 0.0.31 so the uifn front door matches both.
+
+## 0.0.30
+
+- Catalog @uifn/components-svelte 0.0.29 with the composed Svelte components.
+
+## 0.0.29
+
+- Pin generated source installs to the updated popup packages.
+
+## 0.0.28
+
+- Catalog the @uifn/components 0.0.21 styled data display release and its framework packages.
+
+## 0.0.27
+
+- Keep the scoped and bare UIfn front doors aligned with the Combobox filter fix.
+
+## 0.0.26
+
+- Pin generated presets to the styled selection follow-up versions.
+
 ## 0.0.25
 
 - Use the current styled component packages in generated presets.

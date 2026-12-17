@@ -245,27 +245,39 @@ export function createDrizzleInternalCrud(
   };
 }
 
+function buildDrizzleRawSql(
+  sql: ReturnType<typeof loadDrizzleSql>,
+  dialect: DrizzleDialect,
+  text: string,
+  params: readonly RawSqlValue[],
+) {
+  const chunks = splitRawSqlPlaceholders(text, params, dialect);
+  let query = sql.raw(chunks[0]);
+  params.forEach((param, index) => {
+    query = sql`${query}${param}${sql.raw(chunks[index + 1])}`;
+  });
+  return query;
+}
+
+export function createDrizzlePostgresTupleReader(db: any, sql: ReturnType<typeof loadDrizzleSql>) {
+  return async (text: string, params: readonly RawSqlValue[]): Promise<unknown[][]> => {
+    const query = db.dialect.sqlToQuery(buildDrizzleRawSql(sql, 'postgres', text, params));
+    // Use Drizzle's positional query path so driver column-name transforms
+    // cannot change how the projection or eligibility flag is interpreted.
+    return db.session.prepareQuery(query, undefined, undefined, true, (rows: unknown[][]) => rows).execute();
+  };
+}
+
 export function createDrizzleRawSql(
   db: any,
   dialect: DrizzleDialect,
   drizzleSqlImpl: ReturnType<typeof loadDrizzleSql> = loadDrizzleSql(),
 ): RawSqlExecutor {
-  const sql = drizzleSqlImpl;
-
-  function build(text: string, params: readonly RawSqlValue[]): any {
-    const chunks = splitRawSqlPlaceholders(text, params, dialect);
-    let query = sql.raw(chunks[0]);
-    params.forEach((param, index) => {
-      query = sql`${query}${param}${sql.raw(chunks[index + 1])}`;
-    });
-    return query;
-  }
-
   return {
     dialect,
 
     async query(text, params = []) {
-      const query = build(text, params);
+      const query = buildDrizzleRawSql(drizzleSqlImpl, dialect, text, params);
       if (dialect === 'sqlite') {
         // better-sqlite3, libSQL and D1 all return rows from db.all()
         return await db.all(query);
@@ -280,7 +292,7 @@ export function createDrizzleRawSql(
     },
 
     async execute(text, params = []) {
-      const query = build(text, params);
+      const query = buildDrizzleRawSql(drizzleSqlImpl, dialect, text, params);
       if (dialect === 'sqlite') {
         await db.run(query);
       } else {

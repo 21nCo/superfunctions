@@ -47,6 +47,8 @@ const dependencyWorkspaces = [
   "@uifn/components-react",
   "@uifn/components-svelte",
   "@uifn/components-solid",
+  "@uifn/shell",
+  "@uifn/shell-svelte",
   "@uifn/patterns",
   "@uifn/sf",
   "@uifn/examples-shared",

@@ -389,6 +389,28 @@ function thumbnailProcessor(calls: string[], options: { declareKinds?: boolean }
   };
 }
 
+/**
+ * Re-points a file's server `thumbnail-small` row, and its object on R2, at `key`.
+ * The server stores each generated artifact under a key of its own, so two rows
+ * share one only when rows from before that rule do; this recreates those.
+ */
+async function adoptLegacyKey(app: Awaited<ReturnType<typeof createApp>>, fileId: string, key: string) {
+  const row = (await app.fileFn.services.processing.listArtifactsForFile(fileId, app.owner))
+    .find((artifact) => artifact.kind === 'thumbnail-small')!;
+  const object = app.bucket.objects.get(row.storageKey)!;
+  expect(object).toBeDefined();
+  if (row.storageKey !== key) {
+    app.bucket.objects.set(key, object);
+    app.bucket.objects.delete(row.storageKey);
+    await app.database.updateMany({
+      model: 'fileArtifacts',
+      where: [{ field: 'artifactId', operator: 'eq', value: row.artifactId }],
+      data: { storageKey: key },
+      namespace: 'filefn',
+    });
+  }
+}
+
 describe('client-supplied processing artifacts', () => {
   it('lets the owner upload a thumbnail through the client and records its source and duration', async () => {
     const app = await createApp();
@@ -572,7 +594,7 @@ describe('client-supplied processing artifacts', () => {
     expect(new TextDecoder().decode(await app.artifactBytes('owner', url0))).toBe('client-small');
     // Only thumbnail-medium's object was added.
     expect((await storedObjects(app.root)).filter((path) => !afterClient.includes(path))).toEqual([
-      expect.stringContaining('thumb-medium'),
+      expect.stringContaining('thumbnail-medium'),
     ]);
 
     // A reader may not force a run that would replace the writer's artifact.
@@ -762,7 +784,7 @@ describe('client-supplied processing artifacts', () => {
 
     // A redelivery with another key runs the processor again; its row read
     // (a server row) goes stale while its object upload is held.
-    const held = app.storageControl.hold((key) => key.endsWith('-thumb-small.jpg'));
+    const held = app.storageControl.hold((key) => key.endsWith('-thumbnail-small.jpg'));
     const rerun = createProcessingJobHandler(app.fileFn).handle({ ...job, idempotencyKey: `${job.idempotencyKey}:again` });
     await held.reached;
     const client = app.clientFor('owner');
@@ -791,7 +813,7 @@ describe('client-supplied processing artifacts', () => {
 
     await app.fileFn.services.processing.triggerProcessingForFile(app.fileId, { principalId: 'owner' }, app.versionId, { force: true });
     // The forced run's upload of its small thumbnail is held.
-    const held = app.storageControl.hold((key) => key.endsWith('-thumb-small.jpg'));
+    const held = app.storageControl.hold((key) => key.endsWith('-thumbnail-small.jpg'));
     const forced = app.drainJobs();
     await held.reached;
     // A second client upload replaces the row the forced run read.
@@ -807,7 +829,7 @@ describe('client-supplied processing artifacts', () => {
     const objects = await storedObjects(app.root);
     expect(objects.some((path) => path.includes('.client-artifacts/'))).toBe(false);
     const row = (await app.artifacts()).find((a) => a.kind === 'thumbnail-small')!;
-    expect(objects.filter((path) => path.includes('-thumb-small.jpg'))).toEqual([expect.stringContaining(row.storageKey)]);
+    expect(objects.filter((path) => path.includes('-thumbnail-small.jpg'))).toEqual([expect.stringContaining(row.storageKey)]);
   });
 
   it('honors the configured authorizer alone for attaching and forcing', async () => {
@@ -903,90 +925,10 @@ describe('client-supplied processing artifacts', () => {
     await expectServerSmallReadable(app);
   });
 
-  it("never deletes a server object another file's first run commits under the same key", async () => {
-    // Deduplicated files share a version's storage key, and so the keys a
-    // processor derives from it; here every file's thumbnail has one key.
-    const sharedKey = 'shared/thumb-small.jpg';
-    const shared: Processor = {
-      name: 'shared-thumbnail',
-      supportedMimeTypes: ['image/png'],
-      async process() {
-        return {
-          success: true,
-          artifacts: [{ kind: 'thumbnail-small', data: bytes('server-small'), mimeType: 'image/jpeg', storageKey: sharedKey }],
-        };
-      },
-    };
-    const app = await createApp({ processors: [shared] });
-    await app.drainJobs();
-    const other = await app.uploadPhoto();
-
-    // A client upload replaces the first file's server row. The other file's
-    // first run uploads the shared key and commits its row the moment the
-    // upload deletes that key, after any reference scan it made.
-    const during = app.storageControl.intercept((key) => key === sharedKey, 'delete', async () => {
-      expect(await app.drainJobs()).toEqual([expect.objectContaining({ status: 'completed' })]);
-    });
-    await app.clientFor('owner').uploadArtifact({
-      fileId: app.fileId, versionId: app.versionId, kind: 'thumbnail-small', data: bytes('client-small'), mimeType: 'image/png',
-    });
-    if (!during.fired) {
-      expect(await app.drainJobs()).toEqual([expect.objectContaining({ status: 'completed' })]);
-    }
-
-    await expectServerSmallReadable(app, other.fileId);
-    expect(during.fired).toBe(false);
-
-    // Deleting the first file keeps the key the other file's row still names,
-    // and deleting that file then removes it.
-    app.storageControl.intercept(() => false, 'delete', async () => undefined);
-    await app.clientFor('owner').deleteFile(app.fileId);
-    await expectServerSmallReadable(app, other.fileId);
-    await app.clientFor('owner').deleteFile(other.fileId);
-    expect((await storedObjects(app.root)).filter((path) => path.includes('thumb-small'))).toEqual([]);
-  });
-
-  it("never deletes a displaced server key while deleting its file, when another file's run commits that key meanwhile", async () => {
-    const sharedKey = 'shared/thumb-small.jpg';
-    const shared: Processor = {
-      name: 'shared-thumbnail',
-      supportedMimeTypes: ['image/png'],
-      async process() {
-        return {
-          success: true,
-          artifacts: [{ kind: 'thumbnail-small', data: bytes('server-small'), mimeType: 'image/jpeg', storageKey: sharedKey }],
-        };
-      },
-    };
-    const app = await createApp({ processors: [shared] });
-    await app.drainJobs();
-    await app.fileFn.services.processing.attachClientArtifact({
-      fileId: app.fileId, versionId: app.versionId, kind: 'thumbnail-small', mimeType: 'image/png', body: bytes('client'),
-    }, app.owner);
-    expect((await app.displacedRecords()).map((record) => record.storageKey)).toEqual([sharedKey]);
-
-    // The file's deletion is held at its first artifact object delete, after
-    // any reference scan; another file uploads and its run commits the key.
-    let sharedDeletes = 0;
-    app.storageControl.failDeletes = (key) => { if (key === sharedKey) sharedDeletes += 1; return false; };
-    let other: { fileId: string } | undefined;
-    const during = app.storageControl.intercept((key) => key === sharedKey || key.includes('.client-artifacts/'), 'delete', async () => {
-      other = await app.uploadPhoto();
-      expect(await app.drainJobs()).toEqual([expect.objectContaining({ status: 'completed' })]);
-    });
-    await app.clientFor('owner').deleteFile(app.fileId);
-    expect(during.fired).toBe(true);
-
-    expect(sharedDeletes).toBe(0);
-    await expectServerSmallReadable(app, other!.fileId);
-    // Its record stays, the only locator of the object it displaced.
-    expect((await app.displacedRecords()).map((record) => record.storageKey)).toContain(sharedKey);
-  });
-
   describe('objects an artifact row stops naming', () => {
     /** Stored artifact objects of the photo's versions: server thumbnails and client uploads. */
     const artifactObjects = async (root: string) =>
-      (await storedObjects(root)).filter((path) => path.includes('-thumb-') || path.includes('.client-artifacts/'));
+      (await storedObjects(root)).filter((path) => path.includes('-thumbnail-') || path.includes('.client-artifacts/'));
     /**
      * What a deleted file leaves of a server object a client upload displaced:
      * the object and its record. Its key may be published again by another
@@ -994,8 +936,8 @@ describe('client-supplied processing artifacts', () => {
      * with publishers exists (deferred to FILE-14).
      */
     const expectOnlyDisplacedServerSmall = (objects: string[], records: { storageKey: string; kind: string }[]) => {
-      expect(objects).toEqual([expect.stringMatching(/-thumb-small\.jpg$/)]);
-      expect(records).toEqual([expect.objectContaining({ kind: 'filefn.displaced-object', storageKey: expect.stringMatching(/-thumb-small\.jpg$/) })]);
+      expect(objects).toEqual([expect.stringMatching(/-thumbnail-small\.jpg$/)]);
+      expect(records).toEqual([expect.objectContaining({ kind: 'filefn.displaced-object', storageKey: expect.stringMatching(/-thumbnail-small\.jpg$/) })]);
     };
 
     it('are deleted with the file once a client upload replaced the server thumbnail, except the server object, which stays recorded', async () => {
@@ -1006,7 +948,7 @@ describe('client-supplied processing artifacts', () => {
         fileId: app.fileId, versionId: app.versionId, kind: 'thumbnail-small', data: bytes('client-small'), mimeType: 'image/png',
       });
       // The replaced server object stays until the file goes, and is not listed.
-      expect((await artifactObjects(app.root)).filter((path) => path.endsWith('-thumb-small.jpg'))).toHaveLength(1);
+      expect((await artifactObjects(app.root)).filter((path) => path.endsWith('-thumbnail-small.jpg'))).toHaveLength(1);
       expect((await client.listArtifacts(app.fileId)).map((a) => a.kind).sort()).toEqual(['thumbnail-medium', 'thumbnail-small']);
 
       await client.deleteFile(app.fileId);
@@ -1034,7 +976,7 @@ describe('client-supplied processing artifacts', () => {
       const app = await createApp({ processors: [thumbnailProcessor([])] });
       // The first run's small thumbnail upload is held; a client upload
       // creates the row it was about to create.
-      const held = app.storageControl.hold((key) => key.endsWith('-thumb-small.jpg'));
+      const held = app.storageControl.hold((key) => key.endsWith('-thumbnail-small.jpg'));
       const run = app.drainJobs();
       await held.reached;
       const client = app.clientFor('owner');
@@ -1044,7 +986,7 @@ describe('client-supplied processing artifacts', () => {
       held.release();
       expect(await run).toEqual([expect.objectContaining({ status: 'completed' })]);
       expect((await client.listArtifacts(app.fileId)).find((a) => a.kind === 'thumbnail-small')).toEqual(clientSmall);
-      expect((await artifactObjects(app.root)).filter((path) => path.endsWith('-thumb-small.jpg'))).toHaveLength(1);
+      expect((await artifactObjects(app.root)).filter((path) => path.endsWith('-thumbnail-small.jpg'))).toHaveLength(1);
 
       await client.deleteFile(app.fileId);
       await app.fileFn.cleanupOrphanedArtifacts();
@@ -1159,7 +1101,7 @@ describe('client-supplied processing artifacts', () => {
       app.databaseControl.zeroUpdateCounts = true;
       await app.fileFn.services.processing.triggerProcessingForFile(app.fileId, app.owner, app.versionId, { force: true });
       // The forced run read the server row; its upload is held while a client upload replaces that row.
-      const held = app.storageControl.hold((key) => key.endsWith('-thumb-small.jpg'));
+      const held = app.storageControl.hold((key) => key.endsWith('-thumbnail-small.jpg'));
       const forced = app.drainJobs();
       await held.reached;
       await app.clientFor('owner').uploadArtifact({
@@ -1453,14 +1395,6 @@ describe('client-supplied processing artifacts', () => {
     });
 
     describe('a server object a client upload displaced, after the policy target changed', () => {
-      const sharedProcessor = (storageKey: string): Processor => ({
-        name: 'shared-thumbnail',
-        supportedMimeTypes: ['image/png'],
-        async process() {
-          return { success: true, artifacts: [{ kind: 'thumbnail-small', data: bytes('server-small'), mimeType: 'image/jpeg', storageKey }] };
-        },
-      });
-
       /** A file on R2 artifact storage whose server thumbnail a client upload displaced. */
       async function displacedOnR2(processor: Processor) {
         const app = await createApp({ processors: [processor], artifactsOnR2: true });
@@ -1468,7 +1402,7 @@ describe('client-supplied processing artifacts', () => {
         await app.fileFn.services.processing.attachClientArtifact({
           fileId: app.fileId, versionId: app.versionId, kind: 'thumbnail-small', mimeType: 'image/png', body: bytes('client'),
         }, app.owner);
-        const serverSmall = [...app.bucket.objects.keys()].find((key) => key.endsWith('thumb-small.jpg'))!;
+        const serverSmall = [...app.bucket.objects.keys()].find((key) => key.endsWith('thumbnail-small.jpg'))!;
         expect(serverSmall).toBeDefined();
         // Artifacts of the policy now go to the default target.
         delete app.photoPolicy.artifactStorageTarget;
@@ -1488,32 +1422,32 @@ describe('client-supplied processing artifacts', () => {
       });
 
       it("never keeps another file's cleanup from deleting the same key", async () => {
-        const sharedKey = 'shared/thumb-small.jpg';
-        const { app } = await displacedOnR2(sharedProcessor(sharedKey));
+        const { app, serverSmall } = await displacedOnR2(thumbnailProcessor([]));
         await app.clientFor('owner').deleteFile(app.fileId);
-        expect((await app.displacedRecords()).map((record) => record.storageKey)).toContain(sharedKey);
-        // Another file's processing stores the same key on R2; deleting that file deletes it.
+        expect((await app.displacedRecords()).map((record) => record.storageKey)).toContain(serverSmall);
+        // Another file's row, from before keys were unique, names the same key on R2; deleting that file deletes it.
         app.photoPolicy.artifactStorageTarget = 'r2';
         const other = await app.uploadPhoto();
         await app.drainJobs();
+        await adoptLegacyKey(app, other.fileId, serverSmall);
         await app.clientFor('owner').deleteFile(other.fileId);
-        expect(app.bucket.objects.has(sharedKey)).toBe(false);
+        expect(app.bucket.objects.has(serverSmall)).toBe(false);
       });
 
       it("is kept while another file's row names the same key there", async () => {
-        const sharedKey = 'shared/thumb-small.jpg';
-        const { app } = await displacedOnR2(sharedProcessor(sharedKey));
-        // Another file's processing stored the same key on R2 before the policy changed.
+        const { app, serverSmall } = await displacedOnR2(thumbnailProcessor([]));
+        // Another file's row, from before keys were unique, names the same key on R2.
         app.photoPolicy.artifactStorageTarget = 'r2';
         const other = await app.uploadPhoto();
         await app.drainJobs();
+        await adoptLegacyKey(app, other.fileId, serverSmall);
         delete app.photoPolicy.artifactStorageTarget;
 
         await app.clientFor('owner').deleteFile(app.fileId);
-        expect(app.bucket.objects.has(sharedKey)).toBe(true);
-        expect((await app.displacedRecords()).map((record) => record.storageKey)).toContain(sharedKey);
+        expect(app.bucket.objects.has(serverSmall)).toBe(true);
+        expect((await app.displacedRecords()).map((record) => record.storageKey)).toContain(serverSmall);
         expect((await app.fileFn.services.processing.listArtifactsForFile(other.fileId, app.owner)).map((a) => a.storageKey))
-          .toContain(sharedKey);
+          .toContain(serverSmall);
       });
     });
 
@@ -1554,25 +1488,18 @@ describe('client-supplied processing artifacts', () => {
 
     it('keeps a server key another file still names when the policy target changed since it was stored', async () => {
       const sharedKey = 'shared/thumb-small.jpg';
-      const shared: Processor = {
-        name: 'shared-thumbnail',
-        supportedMimeTypes: ['image/png'],
-        async process() {
-          return {
-            success: true,
-            artifacts: [{ kind: 'thumbnail-small', data: bytes('server-small'), mimeType: 'image/jpeg', storageKey: sharedKey }],
-          };
-        },
-      };
-      const app = await createApp({ processors: [shared], artifactsOnR2: true });
-      await app.uploadPhoto();
+      const app = await createApp({ processors: [thumbnailProcessor([])], artifactsOnR2: true });
+      const other = await app.uploadPhoto();
       await app.drainJobs();
-      expect([...app.bucket.objects.keys()]).toEqual([sharedKey]);
+      // Rows from before keys were unique: both files name one key.
+      await adoptLegacyKey(app, app.fileId, sharedKey);
+      await adoptLegacyKey(app, other.fileId, sharedKey);
+      expect([...app.bucket.objects.keys()].filter((key) => key.includes('thumb-small'))).toEqual([sharedKey]);
       // Artifacts of the policy now go to the default target.
       delete app.photoPolicy.artifactStorageTarget;
 
       await app.clientFor('owner').deleteFile(app.fileId);
-      expect([...app.bucket.objects.keys()]).toEqual([sharedKey]);
+      expect(app.bucket.objects.has(sharedKey)).toBe(true);
     });
 
     it('never deletes a server key, which a live processor may publish while the sweep runs', async () => {
@@ -1653,8 +1580,8 @@ describe('objects a file deletion could not delete', () => {
       const object = record.metadata?.processing?.fileDeletion;
       return of ? object === of : object === 'version' || object === 'artifact';
     });
-  const versionObjects = async (root: string) => (await storedObjects(root)).filter((path) => !path.includes('-thumb-'));
-  const thumbObjects = async (root: string) => (await storedObjects(root)).filter((path) => path.includes('-thumb-'));
+  const versionObjects = async (root: string) => (await storedObjects(root)).filter((path) => !path.includes('-thumbnail-'));
+  const thumbObjects = async (root: string) => (await storedObjects(root)).filter((path) => path.includes('-thumbnail-'));
   /** A file with a version object and two thumbnail objects stored. */
   const appWithThumbs = async () => {
     const app = await createApp({ processors: [thumbnailProcessor([])] });

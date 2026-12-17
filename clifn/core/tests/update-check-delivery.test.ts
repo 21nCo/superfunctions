@@ -214,6 +214,7 @@ async function transpiledSources(directory: string): Promise<string> {
   const sources = fileURLToPath(new URL("../src/", import.meta.url));
   await mkdir(directory, { recursive: true });
   await writeFile(path.join(directory, "package.json"), '{"type":"module"}');
+  await writeFile(path.join(directory, "windows-file.mjs"), await readFile(path.join(sources, "windows-file.mjs")));
   for (const name of (await readdir(sources)).filter((file) => file.endsWith(".ts") && !file.endsWith(".d.ts"))) {
     const { outputText } = ts.transpileModule(await readFile(path.join(sources, name), "utf8"), {
       compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },

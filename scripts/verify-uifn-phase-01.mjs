@@ -6,7 +6,7 @@ import path from 'node:path';
 
 const repoRoot = process.cwd();
 const holdingRoot = path.join(repoRoot, 'uifn', '.conduct', '.phase-01-experimental-absent');
-const packages = ['patterns', 'sf', 'shell'];
+const packages = ['patterns', 'sf', 'shell', 'shell-svelte'];
 mkdirSync(holdingRoot, { recursive: true });
 
 try {

@@ -580,8 +580,13 @@ describe("resource selection independence and redaction", () => {
   });
 
   it("rejects credential-bearing target URLs and never records secret values", () => {
-    expect(() => config((v) => { v.resources.db.targets.remote.url = "postgres://user:pw@db.example.test:5432"; })).toThrow("must not embed credentials");
-    expect(() => config((v) => { v.resources.api.targets.remote.url = "https://api.example.test/v1?token=abc"; })).toThrow("must not contain a query");
+    const database = new URL("postgres://db.example.test:5432");
+    database.username = "test-user";
+    database.password = "test-password";
+    expect(() => config((v) => { v.resources.db.targets.remote.url = database.href; })).toThrow("must not embed credentials");
+    const apiWithQuery = new URL("https://api.example.test/v1");
+    apiWithQuery.searchParams.set("token", "abc");
+    expect(() => config((v) => { v.resources.api.targets.remote.url = apiWithQuery.href; })).toThrow("must not contain a query");
     expect(() => config((v) => { v.resources.api.targets.remote.url = "https://api.example.test/key=abc"; })).toThrow("must not carry assignments");
     for (const url of ["https://api.example.test/token%3Dsentinel", "https://api.example.test/%3Ftoken=x", "https://api.example.test/v1/%40other"]) {
       expect(() => config((v) => { v.resources.api.targets.remote.url = url; })).toThrow(/percent-encoded|embed credentials/);

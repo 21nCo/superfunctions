@@ -134,6 +134,15 @@ export interface ProfileSpec {
  * (`domain`, optional `host`, TLS from the machine registration). `domain`
  * excludes `hostname` and `tls`; `host` requires `domain`.
  */
+export interface RouteHealthCheck {
+  /** Path relative to the route's own path, starting with "/"; defaults to "/" (the route root). */
+  path?: string;
+  /** Expected HTTP status of the request made through DevFn's proxy; defaults to 200. Redirect statuses are not accepted. */
+  expectedStatus?: number;
+  /** Per-attempt and overall wait, in milliseconds, within the startup deadline; defaults to 30000. */
+  timeoutMs?: number;
+}
+
 export interface HostnameSpec {
   target: string;
   /** .localhost hostname template using {project} and {instance}; excludes domain. */
@@ -142,6 +151,12 @@ export interface HostnameSpec {
   domain?: string;
   /** Registered-domain host label; defaults to the route key. Requires domain. */
   host?: string;
+  /**
+   * Serve the registered domain itself as the one literal route hostname,
+   * with no host label or worktree alias. Requires domain; excludes host.
+   * Only the default runtime of the primary worktree may serve it.
+   */
+  exact?: boolean;
   /** Absolute URL path; defaults to "/". */
   path?: string;
   /** Defaults to "prefix". */
@@ -150,6 +165,8 @@ export interface HostnameSpec {
   stripPrefix?: boolean;
   /** .localhost routes only; defaults to "off". */
   tls?: "off" | "internal";
+  /** Optional readiness check made through the proxy with this route's hostname; `up` waits for it and `status` reports it. */
+  health?: RouteHealthCheck;
   profiles?: string[];
 }
 

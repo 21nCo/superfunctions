@@ -69,6 +69,8 @@ describe('createShellLayout', () => {
     const withoutPanel = createShellLayout();
     withoutPanel.setRightPanelOpen(true);
     expect(withoutPanel.state.rightPanelOpen).toBe(false);
+    expect(withoutPanel.hasRightPanel).toBe(false);
+    expect(layout.hasRightPanel).toBe(true);
   });
 
   it.each([640, 640.4])('uses a viewport overlay below %s CSS pixels', (narrow) => {

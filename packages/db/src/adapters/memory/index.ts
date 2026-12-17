@@ -1,10 +1,13 @@
+import { hasRelatedPageIndexes, relatedPageMethods } from '../../adapter/related-page.js';
 /**
  * In-memory adapter for testing
  */
 
+import { createMemoryRelatedPages } from './related-page.js';
 import { randomUUID } from 'node:crypto';
 import { createAdapterFactory } from '../../adapter/factory.js';
 import { ConstraintViolationError, NotFoundError } from '../../adapter/errors.js';
+import { assertJsonArrayMembershipValue, jsonArrayContainsAny } from '../../adapter/json-array-membership.js';
 import type {
   Adapter,
   AdapterSchemaInput,
@@ -47,6 +50,7 @@ export interface MemoryAdapterConfig {
     prefix?: string;
   };
   debug?: boolean;
+  observeRelatedPageWork?: (work: Readonly<{ probes: number; comparisons: number; candidates: number }>) => void;
 }
 
 function isNullish(value: unknown): boolean {
@@ -278,6 +282,8 @@ export function memoryAdapter(config?: MemoryAdapterConfig): Adapter {
           fulltext: false,
           returning: true,
           strictUpdateNotFound: true,
+          exactStringEquality: true,
+          jsonArrayMembership: true,
         },
         transactions: {
           supported: true,
@@ -306,6 +312,8 @@ export function memoryAdapter(config?: MemoryAdapterConfig): Adapter {
     adapter: (context) => {
       // In-memory storage
       const store = new Map<string, Map<string, any>>();
+      const pages = createMemoryRelatedPages(context, config?.observeRelatedPageWork);
+      const isolate = <T extends object>(table: string, row: T): T => pages.indexed(table) ? { ...row } : row;
       const schemaVersions = new Map<string, number>();
       const startTime = Date.now();
 
@@ -321,11 +329,11 @@ export function memoryAdapter(config?: MemoryAdapterConfig): Adapter {
         schemaVersionsSnapshot: Map<string, number>,
       ) => {
         store.clear();
+        pages.clear();
         for (const [tableName, records] of storeSnapshot) {
-          store.set(
-            tableName,
-            new Map(Array.from(records, ([id, record]) => [id, structuredClone(record)])),
-          );
+          const restored = new Map(Array.from(records, ([id, record]) => [id, structuredClone(record)]));
+          store.set(tableName, restored);
+          for (const record of restored.values()) pages.change(tableName, undefined, record);
         }
         schemaVersions.clear();
         for (const [namespace, version] of schemaVersionsSnapshot) {
@@ -334,6 +342,8 @@ export function memoryAdapter(config?: MemoryAdapterConfig): Adapter {
       };
 
       return {
+        ...(hasRelatedPageIndexes(context.schema) && relatedPageMethods(pages.read)),
+
         async create<T>(params: CreateParams): Promise<T> {
           const tableName = context.getModelName(params.model);
 
@@ -354,6 +364,7 @@ export function memoryAdapter(config?: MemoryAdapterConfig): Adapter {
 
           const record = { ...params.data, id } as Record<string, any>;
 
+          pages.change(tableName, undefined, record);
           table.set(id, record);
 
           if (params.select) {
@@ -364,7 +375,7 @@ export function memoryAdapter(config?: MemoryAdapterConfig): Adapter {
             return selected as T;
           }
 
-          return record as T;
+          return isolate(tableName, record) as T;
         },
 
         async findOne<T>(params: FindOneParams): Promise<T | null> {
@@ -384,7 +395,7 @@ export function memoryAdapter(config?: MemoryAdapterConfig): Adapter {
                 }
                 return selected as T;
               }
-              return record as T;
+              return isolate(tableName, record) as T;
             }
           }
 
@@ -427,7 +438,7 @@ export function memoryAdapter(config?: MemoryAdapterConfig): Adapter {
             });
           }
 
-          return results as T[];
+          return results.map(row => isolate(tableName, row)) as T[];
         },
 
         async update<T>(params: UpdateParams): Promise<T> {
@@ -444,6 +455,7 @@ export function memoryAdapter(config?: MemoryAdapterConfig): Adapter {
           for (const [id, record] of table.entries()) {
             if (matchesWhere(record, params.where)) {
               const updated = { ...record, ...params.data };
+              pages.change(tableName, record, updated);
               table.set(id, updated);
 
               if (params.select) {
@@ -454,7 +466,7 @@ export function memoryAdapter(config?: MemoryAdapterConfig): Adapter {
                 return selected as T;
               }
 
-              return updated as T;
+              return isolate(tableName, updated) as T;
             }
           }
 
@@ -474,6 +486,7 @@ export function memoryAdapter(config?: MemoryAdapterConfig): Adapter {
 
           for (const [id, record] of table.entries()) {
             if (matchesWhere(record, params.where)) {
+              pages.change(tableName, record);
               table.delete(id);
               return;
             }
@@ -503,12 +516,23 @@ export function memoryAdapter(config?: MemoryAdapterConfig): Adapter {
           }
 
           let count = 0;
-          for (const [id, record] of table.entries()) {
-            if (matchesWhere(record, params.where)) {
-              const updated = { ...record, ...params.data };
-              table.set(id, updated);
-              count++;
+          const applied = pages.indexed(tableName) ? [] as { id: string; previous: any; next: any }[] : undefined;
+          try {
+            for (const [id, record] of table.entries()) {
+              if (matchesWhere(record, params.where)) {
+                const updated = { ...record, ...params.data };
+                pages.change(tableName, record, updated);
+                table.set(id, updated);
+                applied?.push({ id, previous: record, next: updated });
+                count++;
+              }
             }
+          } catch (error) {
+            for (const { id, previous, next } of applied?.reverse() ?? []) {
+              pages.change(tableName, next, previous);
+              table.set(id, previous);
+            }
+            throw error;
           }
 
           return count;
@@ -525,6 +549,7 @@ export function memoryAdapter(config?: MemoryAdapterConfig): Adapter {
           let count = 0;
           for (const [id, record] of table.entries()) {
             if (matchesWhere(record, params.where)) {
+              pages.change(tableName, record);
               table.delete(id);
               count++;
             }
@@ -630,6 +655,7 @@ export function memoryAdapter(config?: MemoryAdapterConfig): Adapter {
         async close(): Promise<void> {
           // Clear storage on close
           store.clear();
+          pages.clear();
           schemaVersions.clear();
         },
 
@@ -705,6 +731,8 @@ function matchesWhere(record: any, where: WhereClause[]): boolean {
  */
 function matchesClause(value: any, clause: WhereClause): boolean {
   switch (clause.operator) {
+    case 'eq_exact':
+      return typeof value === 'string' && value === clause.value;
     case 'eq':
       return clause.value === null ? isNullish(value) : value === clause.value;
     case 'ne':
@@ -739,6 +767,9 @@ function matchesClause(value: any, clause: WhereClause): boolean {
         typeof clause.value === 'string' &&
         value.endsWith(clause.value)
       );
+    case 'json_array_contains_any':
+      assertJsonArrayMembershipValue(clause.field, clause.value);
+      return jsonArrayContainsAny(value, clause.value);
     default:
       return false;
   }

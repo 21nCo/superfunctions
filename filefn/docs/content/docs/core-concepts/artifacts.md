@@ -28,11 +28,14 @@ interface FileArtifactRecord {
 }
 ```
 
-`kind` is whatever the processor declares. Bundled processors use a stable taxonomy:
+A processor's `storageKey` is only a suggestion. FileFn stores each generated artifact under a key of its own, `filefn/generated-artifacts/<id>-<kind><extension>`, where `<kind>` has any character other than letters, digits, `_` and `-` replaced by `_`, `<extension>` is the processor key's final extension when it is a dot and up to 10 letters or digits (otherwise omitted), and `<id>` is an opaque ID derived from the namespace, file, version and kind (it is not the row's `artifactId`). Versions that share a source object (deduplicated uploads) therefore never share an artifact object, a long source key cannot push the key past a storage limit, and `importObject` refuses a new import of a key in that prefix (repeated separators, backslashes and case included) so an imported object is never overwritten; a retry of an import made earlier still resolves. The extension is the one the processor's key ends with.
+
+`kind` is whatever the processor declares, up to 64 characters, except the three kinds FileFn reserves for its own records (`filefn.processing-run`, `filefn.displaced-object` and `filefn.upload-intent`); a result with one is refused. A result may hold one artifact per kind. The image kinds (`thumbnail-small`, `thumbnail-medium`, `thumbnail-large`, `render-full`) must be an image type FileFn serves inline (PNG, JPEG, WebP, GIF, AVIF or BMP; case, parameters and aliases such as `image/jpg` aside), so SVG or HTML is never stored as an image; a result with any other type for them is refused whole. Every artifact's `mimeType` must be a valid MIME type declaration, as an upload's is, and FileFn stores it as declared. Bundled processors use a stable taxonomy:
 
 | Processor | Kinds emitted |
 | --- | --- |
 | `createThumbnailProcessor` | `thumbnail-<name>` (one per `sizes[].name`) |
+| `createSvgRasterProcessor` | `thumbnail-small` (150 px), `thumbnail-medium` (300 px), `thumbnail-large` (600 px), `render-full` (2048 px) |
 | `createPdfPreviewProcessor` | `pdf-preview-<name>` |
 | `createOCRProcessor` | `ocr-text`, `ocr-hocr`, `ocr-json` |
 | `createImageTransformProcessor` | `image-transform-<suffix>` |
@@ -41,6 +44,8 @@ interface FileArtifactRecord {
 | `createCompressionProcessor` | `compressed-<algorithm>` |
 
 Custom processors can declare any string as long as it's stable.
+
+The SVG artifact sizes are maximum long edges. Each artifact is a PNG that preserves transparency and records its actual pixel `width` and `height`, `format: "png"`, and `sourceFormat: "svg"` in metadata.
 
 ## Lifecycle
 
@@ -92,6 +97,8 @@ Useful when:
 ## Render-intent integration
 
 `GET /:fileId/render?intent=thumbnail` looks up `fileArtifacts` filtered by `kind` matching the intent's preferred kinds. If no artifact exists yet, the resolver returns `state: "processing"` plus a placeholder. The client polls `/:fileId/artifacts` (or re-renders) to discover when the artifact lands.
+
+An SVG version renders only from its raster artifacts, never from the original: `thumbnail` uses `thumbnail-small`, then `thumbnail-medium`; `preview` uses `thumbnail-large`, then `render-full`; and `full` uses `render-full`, then `thumbnail-large`. Only an inline-safe raster artifact (PNG, JPEG, WebP, GIF, AVIF or BMP) qualifies, whether a processor or the client supplied it. Without one, `thumbnail` and `preview` return the `unsupported` placeholder and `full` returns the original descriptor. `download` always names the original, which is served as an `application/octet-stream` attachment. SVGs stored before processing could render them get their artifacts from [`backfillMissingRenders`](../features/processing#backfilling-existing-versions).
 
 ## Off-pipeline workflows
 

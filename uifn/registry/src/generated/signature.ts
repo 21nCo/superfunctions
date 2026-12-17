@@ -4,6 +4,6 @@ export const REGISTRY_SIGNATURE = {
   "algorithm": "Ed25519",
   "domain": "uifn-registry-v2",
   "keyId": "a72cc93c0e85e7af79cf582c",
-  "catalogSha256": "5818245ffb9ae886b6c06bf32529ce19eff66401d25bb449703ca2fbcd57453a",
-  "signatureBase64": "c++hO4m5vvzEeUrl20kD1h+943I86ejfCqbb1LC/d/5+b86YxR774LPLnN1jyHm3cE7lz/fTOTK+N3sa2R5QCQ=="
+  "catalogSha256": "53bf50cdacb8fe548024987505c3ca7f1a25dfa00ca4e4c1caed9488fd0c2adb",
+  "signatureBase64": "GxKivJbvIGQfPF4revRVDX5iQQZTJffUJtS9ctp1nVBPwLKoopLuc0xnJW/jnsn+zgcxXbXO+NnPQfIL/0SECA=="
 } as const;

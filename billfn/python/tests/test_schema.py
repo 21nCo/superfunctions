@@ -4,7 +4,7 @@ from billfn import get_schema
 def test_schema_exposes_expected_version_and_tables() -> None:
     schema = get_schema()
 
-    assert schema["version"] == 7
+    assert schema["version"] == 8
     model_names = [table["modelName"] for table in schema["schemas"]]
     assert model_names == [
         "billingAccounts",
@@ -72,6 +72,10 @@ def test_schema_includes_lifecycle_and_reconciliation_indexes() -> None:
     schema = get_schema()
     tables = {table["modelName"]: table for table in schema["schemas"]}
 
+    assert tables["reconciliationJobs"]["fields"]["historyRetryDispatchAt"] == {
+        "type": "string",
+        "required": False,
+    }
     assert any(
         index.get("unique") and index["fields"] == ["provider", "providerRefundId"]
         for index in tables["refunds"]["indexes"]

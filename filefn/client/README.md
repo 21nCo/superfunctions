@@ -71,4 +71,39 @@ In a browser, `baseUrl` and the part URL are resolved against the document base 
 
 ### Offline replay
 
-With `offline: { enabled: true }`, uploads staged while offline are replayed by the client that runs the sync, using that client's `fetch`, `credentials` and current `getAuthHeaders` result. Auth headers are never written to OPFS, so an upload staged before a page reload is sent with the fresh token of the client created after it.
+With `offline: { enabled: true, partition, currentPrincipal, getAuthHeaders }`, uploads staged while offline are replayed by the client that runs the sync, using the `baseUrl`, `fetch` and retry options the client had when its queue was made, and only the headers `offline.getAuthHeaders(principal)` returns for the partition's own principal (required for the built-in transport: the client's `getAuthHeaders` acts for whoever is signed in now and is never used for replays). Replays run only while `currentPrincipal` reports the partition's principal (checked before and after resolving the headers of every request, retry and part, and again before sending); it must answer from local state without a network request. Replays never send cookies (`credentials: 'omit'`), because another tab can switch a cookie after the last check: return a bearer or session token issued for the principal (a cookie-session app issues one, or supplies `offline.uploader`). Auth headers are never written to OPFS, so an upload staged before a page reload is sent with the fresh token of the client created after it. Every replay `upload/init`, the first included, is pinned to the server account the partition expects (`offline.replayAccount(principal)`, by default the partition principal's `principalId` and `tenantId`): `@filefn/server` 0.8 creates nothing for credentials that resolve to no account, `anonymous` or another account, and the generation stays provisional under its key.
+
+### Offline queue
+
+Offline uploads go to a durable OPFS queue bound to `offline.partition` (a service and a user or guest namespace you trust). Each staged generation of an entry can be held, verified and published through your hooks, and stays provisional until publication is confirmed; tabs coordinate through `navigator.locks` (or `offline.queue.coordinator`), and without either the queue refuses durable work. Supply `offline.currentPrincipal` so queued work runs only while your credentials act for the partition's principal, and call `client.dispose()` on logout or account switch. Unscoped uploads staged by 0.4 and earlier are never replayed automatically; see `OfflineQueue.migrateLegacyUpload`.
+
+`upload/init` sends the idempotency key in the `x-idempotency-key` header. A replay of a completed session is reconciled from the stored file without uploading parts again; an expired or aborted one starts again under a fresh key.
+
+## Bounded download descriptors
+
+`downloadDescriptor` returns a file's download URL and the headers the download needs, without downloading the file:
+
+```ts
+const controller = new AbortController();
+const descriptor = await files.downloadDescriptor('file_123', {
+  versionId: 'version_456', // optional; without it FileFn picks the current version
+  signal: controller.signal,
+  timeoutMs: 10_000,
+  maxResponseBytes: 65_536,
+});
+// descriptor: { url: string; headers?: Record<string, string> }
+```
+
+The method only returns instructions and never fetches the destination. The URL is either an absolute URL starting with `http://` or `https://` (for example a presigned storage URL, used as it is) or a root-relative FileFn proxy path such as `/proxy/files/...`; any other form is refused. A proxy path is relative to where FileFn is mounted, not to the origin, so append it to your `baseUrl` the way part uploads do: with `baseUrl: 'https://api.example.com/files'`, `/proxy/files/f1/download` is fetched from `https://api.example.com/files/proxy/files/f1/download`. Apply your own destination and credential policy before downloading bytes, and treat returned headers and signed URLs as secrets.
+
+Limits and behavior:
+
+- One request, no retries. Redirects are refused, not followed.
+- A deadline (default 10 seconds, at most 2,147,483,647 ms) covers `getAuthHeaders`, the response headers and the body. On timeout or abort the request is cancelled and the response reader is released before the promise settles, even when a custom `fetch`'s body stream ignores the signal. A `getAuthHeaders` callback cannot be forcibly stopped, but if it finishes after the deadline (synchronously or not) no request is sent. The promise settles at the deadline even if a custom `fetch` never answers; that request itself is cancelled only if the `fetch` honors `AbortSignal`, and a response that arrives late is discarded. A result or refusal completed after the deadline is reported as the timeout.
+- The response body is limited to 64 KiB by default (at most 16 MiB).
+- Descriptor headers are limited to 64 entries and 16 KiB of UTF-8 names and values; the URL to 16,384 characters.
+- File and version IDs are sent as one raw path segment, because server routes do not percent-decode IDs. They must be 1-1,024 visible ASCII characters, without `/`, `\`, `?`, `#`, the characters some URL parsers percent-encode (`"`, `<`, `>`, `` ` ``, `{`, `}`, `^`) or a dot segment. Custom IDs such as `report:2026+final` are sent as they are; any other ID is refused before a request is made.
+- A non-2xx answer throws `FileFnHttpError` with its status; its body is discarded unread. An error from `getAuthHeaders` becomes the generic error, even when it carries a status. Errors never include provider bodies, authentication errors or descriptor values.
+- A success envelope must follow the same rules as the client's other FileFn answers: an `ok` other than `true`, an `error` member, or a payload carrying either, is refused.
+
+`downloadUrl` and `downloadArtifact` keep their behavior and do not take these bounds.

@@ -10,7 +10,9 @@ export function renderReportMarkdown(report: ReportJsonDocument): string {
     `- Session: \`${report.runMetadata.sessionId}\``,
     `- Run: \`${report.runMetadata.runId}\``,
     `- Mode: \`${report.runMetadata.mode}\``,
-    `- Browser: \`${report.runMetadata.browser}\``,
+    report.runMetadata.target
+      ? `- Target: \`${report.runMetadata.target.bundleId}\` (${report.runMetadata.target.kind})`
+      : `- Browser: \`${report.runMetadata.browser}\``,
     `- Status: \`${report.runMetadata.status}\``,
     `- Artifact root: \`${report.runMetadata.artifactRoot}\``,
     `- Manifest: \`${report.artifactReferences.manifestPath}\``,
