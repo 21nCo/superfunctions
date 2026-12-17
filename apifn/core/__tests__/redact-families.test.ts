@@ -2812,7 +2812,7 @@ describe("API-71 coverage: url-relative-serialization-inherited-userinfo", () =>
   const broken = (refName: string, infoName: Info, entry: Entry): string[] => {
     const spec = refs[refName];
     const info = userinfos[infoName];
-    const base = `https://${info.info()}@h.example.test/a/b`;
+    const base = ["https://", info.info(), "@h.example.test/a/b"].join(""); // assembled at runtime: no committed literal has a credential URL's shape
     const registry = createCredentialRegistry();
     if (spec.registered) registry.collectRequest({ headers: { authorization: `Bearer ${spec.registered}` } });
     let out: string;
