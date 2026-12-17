@@ -93,15 +93,26 @@ export interface CreateSessionInput {
 /** How `createSession` was called (set by the `upload/init` route). */
 export interface CreateSessionOptions {
   /**
-   * The key came only in the JSON body, the form `@filefn/client` 0.4 and
-   * earlier send (deprecated, honored for one minor version). Such a client
-   * ignores the replay fields of the answer and signs parts, so a replay
-   * returns its session only while parts can still be uploaded (`pending`,
-   * or `in_progress` with no completion started). A completed, aborted or
-   * expired session, one whose completion started, or a different payload
-   * under the key gets a fresh session without the key instead.
+   * The key came only in the JSON body, the form `@filefn/client` before 0.5
+   * sends (deprecated, honored for one minor version). Such a client ignores
+   * the replay fields of the answer, signs parts `1..totalParts` and then
+   * calls completion. A replay returns its session while parts can still be
+   * uploaded (`pending`, or `in_progress` with no completion started), and a
+   * session that completed or whose completion started with `totalParts: 0`,
+   * so the client signs no part and its completion call returns (or
+   * finishes) the one publication. An aborted or expired session, which
+   * published nothing, or a different payload under the key gets a fresh
+   * session without the key instead.
    */
   legacyBodyKey?: boolean;
+  /**
+   * An HTTP `upload/init` without the offline replay marker
+   * (`x-filefn-replay-scope`). Its keyed replay of a completed session whose
+   * file a delete marked is refused (uploadAlreadyCompleted) instead of
+   * answering `versionConfirmed: false`, which published clients read as
+   * "read the version back" and could settle on while its rows still exist.
+   */
+  unmarkedHttpReplay?: boolean;
 }
 
 /** Whether a replayed session is one a pre-0.5 client (which signs parts) can still finish. */
@@ -223,6 +234,11 @@ function isIdempotencyConflict(error: unknown): boolean {
 
 function isAbortedStatus(status: string): boolean {
   return status === 'aborted' || status === 'refused';
+}
+
+// A completed session whose file a delete marked (see CompletionPublication.fileDeleted).
+function isFileDeletedSession(session: Pick<UploadSession, 'completionPublication'>): boolean {
+  return Boolean(session.completionPublication?.fileDeleted || session.completionPublication?.fileDeletedAt);
 }
 
 // How often a completion call polls a session another process is completing.
@@ -787,7 +803,9 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
    * `fileId` and `versionId` a completed session recorded itself, with
    * `versionConfirmed: true` when that version is still stored under its file
    * (see recordedVersionStored), so a write-only uploader settles without a
-   * file read. A session
+   * file read, and `versionConfirmed: false` when a file delete marked the
+   * session by then (the delete won; the version is never confirmed). Left
+   * out, the answer is unknown. A session
    * completed before completion versions were recorded reports neither: the
    * file's current version may belong to a later upload, so the client cannot
    * confirm the replay and keeps it provisional. A client treats 'expired' and
@@ -795,7 +813,8 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
    * reported only once expiry was recorded by a conditional
    * write, which no completion claim can follow (a claim also moves the row
    * from 'pending' or 'in_progress'). A session an earlier FileFn left partly
-   * published is adopted and finished as a publication instead. Anything this
+   * published is adopted and finished as a publication instead, before its
+   * expiry as well as after it. Anything this
    * cannot settle reads 'in_progress': the client replays the same key.
    * An 'in_progress' session whose completion was already decided (a
    * 'completing' claim, or a 'publishing' row) adds `completionStarted: true`:
@@ -814,7 +833,9 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
       if (session.status === 'completed') {
         if (!session.fileId || !session.completionVersionId) return { status: 'completed' };
         const recorded = { status: 'completed' as const, fileId: session.fileId, versionId: session.completionVersionId };
-        return (await recordedVersionStored(session)) ? { ...recorded, versionConfirmed: true } : recorded;
+        const stored = await recordedVersionStored(session);
+        if (stored === 'unknown') return recorded;
+        return { ...recorded, versionConfirmed: stored === 'confirmed' };
       }
       if (isRecordedExpiry(session)) return { status: 'expired' };
       if (isAbortedStatus(session.status)) return { status: 'aborted' };
@@ -826,20 +847,24 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
       if (session.status === 'publishing' || (session.status === 'completing' && !isStaleClaim(session))) {
         return { status: 'in_progress', completionStarted: true };
       }
-      if (!isExpiredAt(session.expiresAt)) {
-        if (session.status === 'pending') return { status: 'pending' };
-        // A stale claim before the expiry: the next completion call takes it over.
-        return session.status === 'completing' ? { status: 'in_progress', completionStarted: true } : { status: 'in_progress' };
-      }
+      // A session an earlier FileFn left partly published has its completion
+      // decided before and after its expiry alike. An inconclusive adoption
+      // (its object not confirmed, or a failed read) sends no part either:
+      // the completion call, which stays retryable, decides it.
       let adopted: UploadSession | null | undefined;
       try {
         adopted = await adoptLegacyPublication(session);
       } catch {
-        return { status: 'in_progress' };
+        return { status: 'in_progress', completionStarted: true };
       }
       if (adopted !== undefined) {
         session = adopted;
         continue;
+      }
+      if (!isExpiredAt(session.expiresAt)) {
+        if (session.status === 'pending') return { status: 'pending' };
+        // A stale claim before the expiry: the next completion call takes it over.
+        return session.status === 'completing' ? { status: 'in_progress', completionStarted: true } : { status: 'in_progress' };
       }
       const ended = await expireSession(session);
       if (ended.applied) return { status: 'expired' };
@@ -855,24 +880,33 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
   // no read permission on the file and discloses nothing beyond the session's
   // own recorded IDs. A file deleted since (even if its ID was reused) never
   // confirms: the version rows go with the file and version IDs are not reused.
-  async function recordedVersionStored(session: UploadSession): Promise<boolean> {
-    if (session.completionPublication?.fileDeleted || session.completionPublication?.fileDeletedAt) return false;
+  // The session is read again after the version and file rows: a file delete
+  // marks the session (fileDeleted) before it removes those rows, so a mark
+  // that lands during the row reads is seen here and the answer is 'deleted',
+  // never 'confirmed'. 'unknown' (a read error, or rows missing without the
+  // mark) confirms nothing either way.
+  async function recordedVersionStored(session: UploadSession): Promise<'confirmed' | 'deleted' | 'unknown'> {
+    if (isFileDeletedSession(session)) return 'deleted';
     try {
       const version = await db.findOne<{ versionId: string; fileId: string }>({
         model: 'fileVersions',
         where: [{ field: 'versionId', operator: 'eq', value: session.completionVersionId! }],
         namespace,
       });
-      if (!version || version.versionId !== session.completionVersionId || version.fileId !== session.fileId) return false;
-      const file = await db.findOne<{ fileId: string }>({
-        model: 'files',
-        where: [{ field: 'fileId', operator: 'eq', value: session.fileId! }],
-        namespace,
-      });
-      return file?.fileId === session.fileId;
+      const file =
+        version && version.versionId === session.completionVersionId && version.fileId === session.fileId
+          ? await db.findOne<{ fileId: string }>({
+              model: 'files',
+              where: [{ field: 'fileId', operator: 'eq', value: session.fileId! }],
+              namespace,
+            })
+          : null;
+      const now = await readSession(session.uploadSessionId);
+      if (now && isFileDeletedSession(now)) return 'deleted';
+      return now?.status === 'completed' && file?.fileId === session.fileId ? 'confirmed' : 'unknown';
     } catch {
       // Unknown: the client falls back to reading the version back.
-      return false;
+      return 'unknown';
     }
   }
 
@@ -1773,27 +1807,35 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         }
 
         if (!existing) return 'absent' as const;
-        const sameRequest = existing.idempotencyPayloadHash === expectedHash;
+        const found = existing;
+        const sameRequest = found.idempotencyPayloadHash === expectedHash;
         if (!sameRequest && !options.legacyBodyKey) {
           throw errors.idempotencyConflict();
         }
-        const state = sameRequest ? await replayedSessionState(existing) : undefined;
-        // A pre-0.5 client (key in the body only) reads none of the replay
-        // fields and signs parts, so it is given back only a session it can
-        // still upload to. For anything else it gets a fresh session without
-        // the key, as before the body key was honored; the key's session is
-        // left as it is.
-        if (state && (!options.legacyBodyKey || (!isExpiredAt(existing.expiresAt) && resumableByLegacyClient(state)))) {
-          return {
-            uploadSessionId: existing.uploadSessionId,
-            uploadMode: existing.uploadMode,
-            chunkSizeBytes: existing.chunkSizeBytes,
-            totalParts: existing.totalParts,
-            expiresAt: existing.expiresAt,
-            warnings: [] as string[],
-            ...state,
-          };
+        const state = sameRequest ? await replayedSessionState(found) : undefined;
+        if (!state) return 'unkeyed' as const;
+        const replayed = (totalParts: number) => ({
+          uploadSessionId: found.uploadSessionId,
+          uploadMode: found.uploadMode,
+          chunkSizeBytes: found.chunkSizeBytes,
+          totalParts,
+          expiresAt: found.expiresAt,
+          warnings: [] as string[],
+          ...state,
+        });
+        if (!options.legacyBodyKey) {
+          if (state.versionConfirmed === false && options.unmarkedHttpReplay) throw errors.uploadAlreadyCompleted();
+          return replayed(found.totalParts);
         }
+        // A pre-0.5 client (key in the body only) reads none of the replay
+        // fields and signs parts 1..totalParts before its completion call. A
+        // decided completion is given back with no part to sign, so that call
+        // returns or finishes the one publication; a session it can still
+        // upload to is given back as it is. Anything else (it ended without
+        // publishing) gets a fresh session without the key, as before the body
+        // key was honored; the key's session is left as it is.
+        if (state.status === 'completed' || (state.status === 'in_progress' && state.completionStarted)) return replayed(0);
+        if (!isExpiredAt(found.expiresAt) && resumableByLegacyClient(state)) return replayed(found.totalParts);
         return 'unkeyed' as const;
       };
       if (scopedIdempotencyKey) {
@@ -2116,7 +2158,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
       expiresAt: string;
       completionStarted?: boolean;
     }> {
-      const session = await db.findOne<UploadSession>({
+      let session = await db.findOne<UploadSession>({
         model: 'uploadSessions',
         where: [{ field: 'uploadSessionId', operator: 'eq', value: uploadSessionId }],
         namespace,
@@ -2127,6 +2169,22 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
       }
 
       this.assertSessionAccess(session, ctx, uploadSessionToken);
+
+      // A session an earlier FileFn left partly published has its completion
+      // decided, before its expiry as well as after it: it takes no part. An
+      // inconclusive adoption reports the same, so no part work reopens; the
+      // completion call (still retryable) decides it.
+      let adoptionInconclusive = false;
+      if (!isRecordedExpiry(session) && (session.status === 'pending' || session.status === 'in_progress' || (session.status === 'completing' && isStaleClaim(session)))) {
+        let adopted: UploadSession | null | undefined;
+        try {
+          adopted = await adoptLegacyPublication(session);
+        } catch {
+          adoptionInconclusive = true;
+        }
+        if (adopted === null) throw errors.sessionNotFound();
+        if (adopted) session = adopted;
+      }
 
       const parts = await db.findMany<{ partNumber: number }>({
         model: 'uploadParts',
@@ -2149,7 +2207,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         fileSize: session.size,
         expiresAt: session.expiresAt,
         // Its completion was decided: no part is sent any more, only the completion call.
-        ...(session.status === 'completing' || session.status === 'publishing' ? { completionStarted: true } : {}),
+        ...(session.status === 'completing' || session.status === 'publishing' || adoptionInconclusive ? { completionStarted: true } : {}),
       };
     },
 
@@ -2167,6 +2225,13 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
       if (!session) throw errors.sessionNotFound();
       this.assertSessionAccess(session, ctx, uploadSessionToken);
       assertSessionTakesParts(session);
+      // A session an earlier FileFn left partly published has its completion
+      // decided (before its expiry as well as after it): no part is signed for
+      // it, nor while that is inconclusive (adoption throws
+      // uploadCompletionInProgress or a read error).
+      const adopted = await adoptLegacyPublication(session);
+      if (adopted === null) throw errors.sessionNotFound();
+      if (adopted) throw errors.uploadCompletionInProgress();
       // Init refuses more than 10,000 parts; a session created before that
       // keeps its declared part range (cleanup of its unrecorded parts stops
       // at the cap).
@@ -2205,6 +2270,16 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         expiresInSeconds: signedUrlTtlSeconds,
         constraints: { contentLength },
       });
+
+      // The session may have stopped taking parts while the URL was signed
+      // (aborted, expired, claimed or completed meanwhile): read it again and
+      // discard the URL with the error the request would have got had it
+      // started after that change. The URL is not revoked at storage: it
+      // expires after signedUrlTtlSeconds, and the abort or expiry cleanup
+      // that ended the session aborts its multipart upload.
+      const current = await readSession(uploadSessionId);
+      if (!current) throw errors.sessionNotFound();
+      assertSessionTakesParts(current);
 
       const expiresAt = new Date(Date.now() + signedUrlTtlSeconds * 1000).toISOString();
 

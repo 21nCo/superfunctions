@@ -273,7 +273,9 @@ export interface InitUploadResponse {
    * `true` on a completed replay when the server checked, for the session's
    * owner, that the recorded version is still stored under its file. The
    * client then settles without reading the version back (no file read
-   * permission needed); otherwise it reads the version back.
+   * permission needed). `false` when a file delete marked the session: the
+   * delete won, and the client neither reads the version back nor settles.
+   * Absent (unknown), it reads the version back.
    */
   versionConfirmed?: boolean;
   /**

@@ -175,9 +175,22 @@ describe('offline replay against the FileFn server', () => {
     expect(await init()).toMatchObject({ status: 'completed', fileId: 'file_00000000replay04', versionId: version.versionId, versionConfirmed: true });
 
     expect((await app.fetch(`${BASE}/file_00000000replay04`, { method: 'DELETE' })).status).toBe(200);
-    const replay = await init();
-    expect(replay).toMatchObject({ status: 'completed', versionId: version.versionId });
-    expect(replay.versionConfirmed).toBeUndefined();
+    // A marked replay learns that the delete won; an unmarked one (published
+    // clients read the version back on false) is refused instead.
+    const marked = await app.fetch(`${BASE}/upload/init`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-idempotency-key': 'test-replay-key-0010', 'x-filefn-replay-scope': replayScopeOf({ principalId: 'user-owner' }) },
+      body: JSON.stringify({ policy: 'doc', fileName: 'a.txt', size: 5, mimeType: 'text/plain', fileId: 'file_00000000replay04' }),
+    });
+    expect((await marked.json()).data).toMatchObject({ status: 'completed', versionId: version.versionId, versionConfirmed: false });
+    const unmarked = await app.fetch(`${BASE}/upload/init`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-idempotency-key': 'test-replay-key-0010' },
+      body: JSON.stringify({ policy: 'doc', fileName: 'a.txt', size: 5, mimeType: 'text/plain', fileId: 'file_00000000replay04' }),
+    });
+    expect(unmarked.status).toBe(409);
+    expect((await unmarked.json()).error.code).toBe('FILEFN_UPLOAD_ALREADY_COMPLETED');
+    expect(await app.rows('uploadSessions')).toHaveLength(1);
   });
 
   it('never confirms a completed session whose file was deleted and recreated under the same ID since', async () => {
@@ -219,7 +232,7 @@ describe('offline replay against the FileFn server', () => {
     expect(await app.rows('uploadSessions')).toHaveLength(1);
   });
 
-  it.each(['completed', 'expired', 'aborted'] as const)(
+  it.each(['expired', 'aborted'] as const)(
     'gives a pre-0.5 client (body key only) whose session %s a fresh session it can finish, while the header form still replays it',
     async (ending) => {
       const app = await createApp();
@@ -261,10 +274,7 @@ describe('offline replay against the FileFn server', () => {
       const first = await init({}, { idempotencyKey: key });
       expect(first.status).toBe(200);
       const firstId = first.json.data.uploadSessionId as string;
-      if (ending === 'completed') {
-        // The completion was applied but its answer never reached the 0.4 client.
-        expect((await legacyFinish(firstId, first.json.data.uploadSessionToken)).status).toBe(200);
-      } else if (ending === 'expired') {
+      if (ending === 'expired') {
         await app.database.update({
           model: 'uploadSessions',
           where: [{ field: 'uploadSessionId', operator: 'eq', value: firstId }],
@@ -760,7 +770,7 @@ describe('session outcomes a replay settles under the same key', () => {
     expect(await server.database.findMany({ model: 'fileVersions' })).toHaveLength(0);
   });
 
-  it('does not resume parts from an expired body-key session when its legacy publication check fails', async () => {
+  it('gives an expired body-key session whose legacy publication check fails back with no part to sign', async () => {
     const server = await createServer();
     const input = { ...init, idempotencyKey: 'test-replay-key-adoption' };
     const first = await server.fileFn.createUploadSession(input, owner);
@@ -772,13 +782,15 @@ describe('session outcomes a replay settles under the same key', () => {
     server.control.failVersionRead = true;
 
     const uploads = server.fileFn.services.uploads;
+    // Inconclusive: no part is sent, the completion call (retryable) decides it.
     expect(await uploads.createSession(input, owner)).toMatchObject({
       uploadSessionId: first.uploadSessionId,
       status: 'in_progress',
+      completionStarted: true,
     });
     const retry = await uploads.createSession(input, owner, { legacyBodyKey: true });
-    expect(retry.uploadSessionId).not.toBe(first.uploadSessionId);
-    expect(await server.session(retry.uploadSessionId)).toMatchObject({ idempotencyKey: null });
+    expect(retry).toMatchObject({ uploadSessionId: first.uploadSessionId, totalParts: 0 });
+    expect(await server.database.findMany({ model: 'uploadSessions' })).toHaveLength(1);
     expect(await server.session(first.uploadSessionId)).toMatchObject({ status: 'in_progress' });
   });
 
