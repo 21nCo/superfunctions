@@ -94,10 +94,11 @@ it.each([
     expect(await reproductionVerified([evidence.id], new Map([[evidence.id, evidence]]), receipts, head, store)).toBe(outcomes[index]);
   }
 });
-it.each(["create", "open", "start", "close"] as const)("keeps earlier legacy receipts when command 2 rejects at %s", async step => {
+it.each(["create", "open", "start", "close", "synchronous close"] as const)("keeps earlier legacy receipts when command 2 rejects at %s", async step => {
   const { request, host, store, calls, descriptors } = isolatedFixture();
   const rejection = new Error(`fixture ${step} rejection`);
   const seen = { create: 0, open: 0, start: 0, close: 0 };
+  const closing = step === "close" || step === "synchronous close";
   const adapter = new LocalIsolatedExecutionAdapter(store, {
     ...host,
     runProcess: (...parameters: Parameters<typeof runProcess>) => {
@@ -108,7 +109,8 @@ it.each(["create", "open", "start", "close"] as const)("keeps earlier legacy rec
     open: async (file: string, flags: "r") => {
       if (step === "open" && seen.open++ === 1) throw rejection;
       const handle = await host.open(file, flags);
-      if (step !== "close" || seen.close++ !== 1) return handle;
+      if (!closing || seen.close++ !== 1) return handle;
+      if (step === "synchronous close") return { fd: handle.fd, close: () => { void handle.close(); throw rejection; } };
       return { fd: handle.fd, close: async () => { await handle.close(); throw rejection; } };
     },
   });
@@ -120,7 +122,7 @@ it.each(["create", "open", "start", "close"] as const)("keeps earlier legacy rec
   expect(first.stdoutArtifact).toBeDefined();
   expect(first.stderrArtifact).toBeDefined();
   expect(second).toMatchObject({ exitCode: null, canceled: false });
-  if (step === "close") {
+  if (closing) {
     // The resolved capture is kept, but a descriptor cleanup failure cannot support an exit code.
     expect(second.stdoutArtifact).toBeDefined();
     expect(second.limitations).toContain("Isolated test archive descriptor could not be closed.");
@@ -303,8 +305,13 @@ describe.runIf(process.env.REVIEWFN_DOCKER_TESTS === "1")("Docker execution boun
 
   it.each(["test", "gate"] as const)("stops %s before command launch on a short archive ending at a tar record boundary", async (kind) => {
     const { root, head, store } = await fixture();
+    const attaches: string[][] = [];
     const adapter = new LocalIsolatedExecutionAdapter(store, {
-      mkdtemp, mkdir, writeFile, rm, runProcess,
+      mkdtemp, mkdir, writeFile, rm, open,
+      runProcess: (...parameters: Parameters<typeof runProcess>) => {
+        if (parameters[1][0] === "start") attaches.push(parameters[1]);
+        return runProcess(...parameters);
+      },
       stat: async (archive: string) => {
         const complete = await stat(archive);
         expect(complete.mode & 0o777).toBe(0o600);
@@ -326,6 +333,8 @@ describe.runIf(process.env.REVIEWFN_DOCKER_TESTS === "1")("Docker execution boun
       expect(receipt.stdoutArtifact).toBeUndefined();
       expect(receipt.limitations).toContain("Isolated test setup failed before archive delivery was confirmed.");
     }
+    // The truncated archive must reach the extractor; a setup error before attach cannot satisfy this test.
+    expect(attaches).toHaveLength(1);
   }, 30_000);
   it("kills detached descendants and removes containers after timeout", async () => {
     const { root, head } = await fixture();

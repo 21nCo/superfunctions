@@ -196,6 +196,15 @@ function requireSetup(result: ProcessResult, message: string, signal?: AbortSign
   if (terminal || result.exitCode !== 0) throw new Error(message);
 }
 
+/** Close the archive descriptor. A synchronous or asynchronous failure is recorded as cleanup, never thrown. */
+async function closeArchive(input: Pick<FileHandle, "close">, cleanup: ExecutionCleanup): Promise<void> {
+  try {
+    await input.close();
+  } catch {
+    cleanup.archive = "failed";
+  }
+}
+
 /** Docker is mandatory. No fallback to same-user host execution is permitted. */
 export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
   public readonly id = "local-isolated";
@@ -284,7 +293,7 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
       // A failed descriptor close is a cleanup failure. It must not replace the capture that already resolved.
       const closing = input;
       input = undefined;
-      if (closing) await closing.close().catch(() => { cleanup.archive = "failed"; });
+      if (closing) await closeArchive(closing, cleanup);
       if (kind === "test") return { ...result, runtimeMs: created.runtimeMs + result.runtimeMs };
       const exitCode = result.exitCode;
       if (!interruption(result, signal, true) && exitCode !== null && Number.isInteger(exitCode) && exitCode >= 0 && exitCode <= 255) {
@@ -296,7 +305,7 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
       // A rejected legacy step yields a setup result for this command only, so earlier receipts survive.
       return { exitCode: null, signal: null, stdout: "", stderr: "", outputBytes: 0, stdoutBytes: 0, timedOut: false, canceled: signal?.aborted === true, outputLimited: false, runtimeMs };
     } finally {
-      if (input) await input.close().catch(() => { cleanup.archive = "failed"; });
+      if (input) await closeArchive(input, cleanup);
       // Container teardown kills all descendants even after their parent exits or detaches.
       const removed = await this.removeContainer(root, name, kind);
       if (!removed) cleanup.container = "unconfirmed";
