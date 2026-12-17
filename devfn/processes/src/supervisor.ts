@@ -172,7 +172,7 @@ export class ProcessSupervisor {
       } finally {
         if (child.connected) child.disconnect();
       }
-      await waitForReadiness({ health: input.spec.health, ports: input.ports ?? {}, logPath: managed.logPath, logOffset, cwd, environment, isAlive: () => !exited() && processExists(managed.pid) });
+      await waitForReadiness({ ...(input.signal ? { signal: input.signal } : {}), health: input.spec.health, ports: input.ports ?? {}, logPath: managed.logPath, logOffset, cwd, environment, isAlive: () => !exited() && processExists(managed.pid) });
       managed.readyAt = new Date().toISOString();
       return managed;
     } catch (error) {

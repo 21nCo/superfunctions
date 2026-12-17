@@ -62,6 +62,8 @@ export interface ComposeStartInput {
   environment?: Record<string, string>;
   /** Host-side environment used only by command readiness probes. */
   readinessEnvironment?: Record<string, string>;
+  /** Aborting ends the readiness wait at once; the service is stopped as for any failed start. */
+  signal?: AbortSignal;
   /**
    * Called before Compose creates or starts anything, with what it may create
    * or start, then again with the launcher identity before the launcher may run.
@@ -1736,7 +1738,7 @@ export class ComposeController {
       const managed = { name: input.name, composeService: input.spec.service, projectName, files, containerIds, preExisting: preservePreExisting, wasRunning: preservePreExisting && startedContainerIds.length === 0, startedContainerIds, createdContainerIds, startedAt, logsDisabled: Boolean(input.spec.secretEnv?.length), dockerEnvironment, composeCwd: input.root };
       await input.onStarted?.(managed);
       await waitForReadiness({
-        health: input.spec.health, ports: input.ports, logPath: overrideFile, cwd: input.root,
+        ...(input.signal ? { signal: input.signal } : {}), health: input.spec.health, ports: input.ports, logPath: overrideFile, cwd: input.root,
         environment: input.readinessEnvironment ? createComposeReadinessEnvironment(input.spec, input.readinessEnvironment) : environment,
         isAlive: async () => await this.status(managed) === "running",
         readLog: async () => await this.logs(managed, 1000, managed.startedAt),

@@ -68,7 +68,13 @@ async function notRunning(config: DevFnConfig, root: string, identity: InstanceI
 }
 
 const execFileAsync = promisify(execFile);
-const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+/** The error an aborted start ends with: the signal's own reason when the caller coded it as an interrupt or a deadline, else a plain cancellation. */
+function cancelledStart(signal: AbortSignal | undefined, message: string): DevFnError {
+  const reason: unknown = signal?.reason;
+  if (reason instanceof DevFnError && (reason.code === "DEVFN_START_INTERRUPTED" || reason.code === "DEVFN_START_TIMEOUT")) return reason;
+  return new DevFnError("DEVFN_CANCELLED", message);
+}
+const startAbortCode = (error: unknown): boolean => error instanceof DevFnError && (error.code === "DEVFN_START_INTERRUPTED" || error.code === "DEVFN_START_TIMEOUT");
 
 function isLoopbackHost(host: string): boolean {
   const normalized = host.toLowerCase().replace(/^\[|\]$/g, "");
@@ -397,16 +403,22 @@ export async function verifyOwnedLoopbackListeners(processName: string, expected
   return expected.find((item) => !owned.some((listener) => listener.port === item.port && listener.protocol === item.protocol));
 }
 
-async function waitForOwnedLoopbackListeners(processName: string, expected: Array<{ port: number; protocol: "tcp" | "udp" }>, ownerPid: number, timeoutMs: number): Promise<void> {
+async function waitForOwnedLoopbackListeners(processName: string, expected: Array<{ port: number; protocol: "tcp" | "udp" }>, ownerPid: number, timeoutMs: number, signal?: AbortSignal): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   let missing: { port: number; protocol: "tcp" | "udp" } | undefined;
   do {
+    if (signal?.aborted) throw cancelledStart(signal, `DevFn startup was cancelled while waiting for ${processName}'s listeners.`);
     if (!processExists(ownerPid)) throw new DevFnError("DEVFN_RUNTIME_INVALID", `Process ${processName} exited before listener ownership could be verified.`);
     const scan = await scanListenerState(false);
     missing = await verifyOwnedLoopbackListeners(processName, expected, ownerPid, scan);
     if (!missing) return;
-    await delay(Math.min(100, Math.max(1, deadline - Date.now())));
-  } while (Date.now() < deadline);
+    await new Promise<void>((resolve) => {
+      const done = () => { clearTimeout(timer); signal?.removeEventListener("abort", done); resolve(); };
+      const timer = setTimeout(done, Math.min(100, Math.max(1, deadline - Date.now())));
+      signal?.addEventListener("abort", done, { once: true });
+    });
+  } while (Date.now() < deadline || signal?.aborted);
+  if (signal?.aborted) throw cancelledStart(signal, `DevFn startup was cancelled while waiting for ${processName}'s listeners.`);
   throw new DevFnError("DEVFN_RUNTIME_INVALID", `Process ${processName} ${missing!.protocol.toUpperCase()} port ${missing!.port} has no verified loopback listener owned by its process tree after ${timeoutMs} ms.`);
 }
 
@@ -703,6 +715,8 @@ export class DevFnOrchestrator {
   public constructor(private readonly tunnelOverrides: TunnelOverrides = {}) {}
 
   public async up(options: UpOptions): Promise<LifecycleReceipt> {
+    const checkpoint = (message: string) => { if (options.signal?.aborted) throw cancelledStart(options.signal, message); };
+    checkpoint("DevFn startup was cancelled before it began.");
     validateDevFnConfig(options.config);
     const plan = createPlan(options.config, options.profile);
     const publicNodes = plan.nodes.filter((node) => node.kind === "process" && options.config.processes?.[node.name]?.exposure === "public").map((node) => node.name);
@@ -739,8 +753,10 @@ export class DevFnOrchestrator {
       ...(preflight.resources ? { resources: preflight.resources } : {}), environments: preflight.nodes, ...(options.rerunTasks ? { rerunTasks: options.rerunTasks } : {}), ...(locked ? { locked } : {}) });
     // Unknown reruns, missing task inputs and blocked tasks fail here; the locked start decides again from the journals.
     await decideTasks(requestedStateDir);
+    checkpoint("DevFn startup was cancelled during planning; nothing was started.");
     // The instance's checkout-wide lock first: its claim spans state directories. A start records its state directory, writes there and withdraws the record when refused, all under it, so no other start or stop of the instance runs in between.
     return await withInstanceLifecycleLock(options.root, identity.instanceId, async () => {
+      checkpoint("DevFn startup was cancelled while waiting for the lifecycle lock; nothing was started.");
       await this.assertStateDirOfReceipt(options, identity, requestedStateDir, false);
       const withdraw = await makeStateDirectory(options.config, options.root, identity, requestedStateDir, true);
       try { return await this.upInstance(options, await realpath(requestedStateDir), identity, loadedPolicy, decideTasks, async () => { preflight = await resolvePreflight(); }); }
@@ -786,6 +802,7 @@ export class DevFnOrchestrator {
     // and a dead DevFn may have left one: tasks are settled and decided
     // again from their journals before any lease, replacement or node.
     await decideTasks(stateDir, { ...(options.signal ? { signal: options.signal } : {}) });
+    if (options.signal?.aborted) throw cancelledStart(options.signal, "DevFn startup was cancelled during planning; nothing was started.");
     // Health and teardown may wait for minutes. The instance lock protects
     // this lifecycle while sibling route/lease transitions use the short
     // shared routing lock below.
@@ -826,6 +843,7 @@ export class DevFnOrchestrator {
     const policy = resolvePolicy(loadedPolicy?.policy ?? null, options.config.project.id);
     const suffix = loadedPolicy?.policy.hostnameSuffix ?? ".localhost";
     const configuredHostnames = Object.fromEntries(profileHostnames.filter(([, spec]) => !spec.domain).map(([name, spec]) => [spec.target, resolveLocalHostname(spec.hostname, name, options.config.project.id, identity.instanceId, suffix)]));
+    if (options.signal?.aborted) throw cancelledStart(options.signal, "DevFn startup was cancelled before ports were leased; nothing was started.");
     const allocations = await withRoutingLock(stateDir, async () => {
       const prior = await readReceipt(options.config, options.root, identity.instanceId, runtimeOf(identity));
       if (prior && prior.state !== "stopped") assertReceiptStateDir(prior, stateDir);
@@ -934,6 +952,13 @@ export class DevFnOrchestrator {
       throw error;
     }
     return async () => {
+      // Interrupted after the leases were taken but before anything stopped or started: give them back and leave a prior ready runtime as it was.
+      if (options.signal?.aborted) {
+        const rollback = await rollbackFailure();
+        await registry.release({ invocationId, errorCode: "DEVFN_CANCELLED" }).catch(() => undefined);
+        const cancelled = cancelledStart(options.signal, "DevFn startup was cancelled before anything started.");
+        throw new DevFnError(cancelled.code, rollback ? `${cancelled.message} Its ${rollback}` : cancelled.message, { ...(cancelled.details ?? {}), ...(oldReady ? { priorStopped: false } : {}) });
+      }
       let receiptWritten = false;
       // Once the stable receipt has landed, a failure, also later in the same
       // save, is recorded there as failed rather than left starting.
@@ -982,13 +1007,13 @@ export class DevFnOrchestrator {
         await claim.commit();
         receiptWritten = true;
         for (const node of plan.nodes) {
-          if (options.signal?.aborted) throw new DevFnError("DEVFN_CANCELLED", `DevFn startup was cancelled before ${node.name} started.`);
+          if (options.signal?.aborted) throw cancelledStart(options.signal, `DevFn startup was cancelled before ${node.name} started.`);
           await this.startSelectedNode(node, { options, identity, receipt, resolved, ports, allocations, supervisor, compose, registry, runtimePath: claim.runtimePath, save });
           receipt.updatedAt = new Date().toISOString();
           await save();
         }
         // A cancellation observed as the last task ended still never ends ready.
-        if (options.signal?.aborted) throw new DevFnError("DEVFN_CANCELLED", "DevFn startup was cancelled.");
+        if (options.signal?.aborted) throw cancelledStart(options.signal, "DevFn startup was cancelled.");
         if (plan.proxy && !activatedRoutes) {
           const routes = await selectedProxyRoutes(options.config, plan, identity, ports, suffix, stateDir);
           receipt.routes = await proxy.upsert(routes, identity.instanceId);
@@ -998,7 +1023,7 @@ export class DevFnOrchestrator {
         const routeChecks = receipt.routes.length ? routeCheckTargets(options.config, plan.profile, identity.instanceId, receipt.routes, await resolveProxySettings(stateDir)) : [];
         if (routeChecks.length) {
           const unhealthy = await waitForRouteChecks(routeChecks, options.signal);
-          if (options.signal?.aborted) throw new DevFnError("DEVFN_CANCELLED", "DevFn startup was cancelled.");
+          if (options.signal?.aborted) throw cancelledStart(options.signal, "DevFn startup was cancelled.");
           if (unhealthy) throw new DevFnError("DEVFN_ROUTE_UNHEALTHY", `Route ${unhealthy.target.name} (${unhealthy.target.probe.hostname}) did not become healthy: ${unhealthy.result.message}`,
             { route: unhealthy.target.name, hostname: unhealthy.target.probe.hostname, state: unhealthy.result.state, ...(unhealthy.result.status === undefined ? {} : { status: unhealthy.result.status }) });
         }
@@ -1012,7 +1037,7 @@ export class DevFnOrchestrator {
           receipt.publicUrls = urls;
         } else await withdrawLifecycleTunnel(stateDir, identity.instanceId, this.tunnelOverrides);
         if (!receipt.routes.length && await proxy.hasInstanceRoutes(identity.instanceId)) await proxy.removeInstance(identity.instanceId);
-        if (options.signal?.aborted) throw new DevFnError("DEVFN_CANCELLED", "DevFn startup was cancelled.");
+        if (options.signal?.aborted) throw cancelledStart(options.signal, "DevFn startup was cancelled.");
         clearInterval(heartbeat);
         await registry.markActive(invocationId, startupOwners(options.config, receipt));
         // The receipt records the leases as activated, so status reports them as active, not as the planned snapshot taken before.
@@ -1021,9 +1046,11 @@ export class DevFnOrchestrator {
         receipt.state = "ready";
         receipt.updatedAt = new Date().toISOString();
         await save();
-        if (options.signal?.aborted) throw new DevFnError("DEVFN_CANCELLED", "DevFn startup was cancelled."); // An abort during activation or the ready write rolls back: no await follows.
+        if (options.signal?.aborted) throw cancelledStart(options.signal, "DevFn startup was cancelled."); // An abort during activation or the ready write rolls back: no await follows.
         return receipt;
-      } catch (error) {
+      } catch (thrown) {
+        // An interrupt or deadline decides the outcome whatever error the abort surfaced as in the phase it hit.
+        const error: unknown = options.signal?.aborted && !startAbortCode(thrown) ? cancelledStart(options.signal, "DevFn startup was cancelled.") : thrown;
         const cleanup = await this.cleanup(receipt, registry, supervisor, compose, proxy, true);
         const causeCode = error && typeof error === "object" && "code" in error ? String(error.code) : "DEVFN_START_FAILED";
         const message = error instanceof Error ? error.message : String(error);
@@ -1033,24 +1060,27 @@ export class DevFnOrchestrator {
           ...(error instanceof PortRegistryError && error.code === "DEVFN_REGISTRY_LOCK_TIMEOUT" ? { causeDetails: error.details } : {}),
           ...(error instanceof DevFnError && error.code === "DEVFN_ROUTE_UNHEALTHY" ? { causeDetails: error.details } : {}),
         };
+        const abortFailure = startAbortCode(error) ? error as DevFnError : undefined;
+        const fail = (code: DevFnError["code"], text: string, extra: Record<string, unknown>) => new DevFnError(abortFailure?.code ?? code,
+          abortFailure ? `${abortFailure.message}${oldReady ? " The prior runtime was already stopped and was not restarted." : ""}` : text, { ...(abortFailure?.details ?? {}), ...extra });
         if (!receiptWritten && !oldReady && !cleanup.errors.length) {
           // Nothing started and no receipt recorded this start; its leases
           // and routes are released, and earlier state stays as it was.
           if (error instanceof DevFnError && error.code === "DEVFN_RUNTIME_INVALID") throw new DevFnError(error.code, error.message, { ...error.details, cleanup });
-          throw new DevFnError("DEVFN_START_FAILED", `DevFn startup failed: ${message}`, details);
+          throw fail("DEVFN_START_FAILED", `DevFn startup failed: ${message}`, details);
         }
         receipt.state = "failed";
         receipt.cleanup = cleanup;
-        receipt.error = { code: causeCode, message };
+        receipt.error = { code: causeCode, message: oldReady ? `${message} The prior runtime was already stopped and was not restored.` : message };
         receipt.updatedAt = new Date().toISOString();
         // The stable receipt records the failure; a runtime directory
         // redirected since the claim gets no copy.
         await save().catch(() => undefined);
         if (oldReady) {
-          throw new DevFnError("DEVFN_START_FAILED", `DevFn replacement failed after prior invocation ${oldReady.invocationId} was stopped; it was not restarted: ${message}`,
+          throw fail("DEVFN_START_FAILED", `DevFn replacement failed after prior invocation ${oldReady.invocationId} was stopped; it was not restarted: ${message}`,
             { ...details, priorInvocationId: oldReady.invocationId, priorStopped: true });
         }
-        throw new DevFnError("DEVFN_START_FAILED", `DevFn startup failed: ${message}`, details);
+        throw fail("DEVFN_START_FAILED", `DevFn startup failed: ${message}`, details);
       } finally {
         clearInterval(heartbeat);
       }
@@ -1176,7 +1206,7 @@ export class DevFnOrchestrator {
     if (node.kind === "service") {
       const spec = options.config.services![node.name];
       await compose.start({
-        name: node.name, spec: { ...spec, env: resolved.nodes[node.name].environment, health: resolvedHealth(spec.health, resolved.nodes[node.name].healthCommand, resolved.nodes[node.name].healthUrl) }, root: options.root, runtimeDir, instanceId: identity.instanceId, ports,
+        ...(options.signal ? { signal: options.signal } : {}), name: node.name, spec: { ...spec, env: resolved.nodes[node.name].environment, health: resolvedHealth(spec.health, resolved.nodes[node.name].healthCommand, resolved.nodes[node.name].healthUrl) }, root: options.root, runtimeDir, instanceId: identity.instanceId, ports,
         portHosts: Object.fromEntries(allocations.map((item) => [item.service, item.host])),
         portProtocols: Object.fromEntries(allocations.map((item) => [item.service, item.protocol])), environment: resolved.nodes[node.name].environment, readinessEnvironment: resolved.nodes[node.name].readinessEnvironment,
         onLaunch: async ({ name: _name, ...launch }) => await registry.beginLaunch(receipt.invocationId, node.name, launch),
@@ -1193,7 +1223,7 @@ export class DevFnOrchestrator {
     }
     const spec = options.config.processes![node.name];
     const managed = await supervisor.start({
-      name: node.name, spec: { ...spec, env: resolved.nodes[node.name].environment, command: resolved.nodes[node.name].command, script: resolved.nodes[node.name].script, health: resolvedHealth(spec.health, resolved.nodes[node.name].healthCommand, resolved.nodes[node.name].healthUrl) }, root: options.root, runtimeDir, ports,
+      ...(options.signal ? { signal: options.signal } : {}), name: node.name, spec: { ...spec, env: resolved.nodes[node.name].environment, command: resolved.nodes[node.name].command, script: resolved.nodes[node.name].script, health: resolvedHealth(spec.health, resolved.nodes[node.name].healthCommand, resolved.nodes[node.name].healthUrl) }, root: options.root, runtimeDir, ports,
       environment: lifecycleGeneratedEnvironment(receipt, resolved.generated),
       onStarted: async (started) => {
         receipt.processes.push(started);
@@ -1205,7 +1235,7 @@ export class DevFnOrchestrator {
     });
     if (spec.exposure !== "public") {
       const expected = (spec.ports ?? []).map((name) => ({ name, port: ports[name], protocol: options.config.ports?.[name]?.protocol ?? "tcp" }));
-      await waitForOwnedLoopbackListeners(node.name, expected, managed.pid, spec.health?.timeoutMs ?? 120_000);
+      await waitForOwnedLoopbackListeners(node.name, expected, managed.pid, spec.health?.timeoutMs ?? 120_000, options.signal);
     }
   }
 

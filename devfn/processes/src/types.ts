@@ -27,6 +27,8 @@ export interface StartProcessInput {
   runtimeDir: string;
   environment?: Record<string, string>;
   ports?: Record<string, number>;
+  /** Aborting ends the readiness wait at once; the process is stopped as for any failed start. */
+  signal?: AbortSignal;
   onStarted?: (process: ManagedProcess) => Promise<void>;
 }
 
