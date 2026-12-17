@@ -86,7 +86,7 @@ describe("credential query parameters", () => {
 
   it("keeps the text pass's masking when a credential value held an authorization key", () => {
     expect(redactOAuthValue(`see https://u.test/?a=1&auth_code=x%authorization=y&view=ok test-tail\nnext=ok`)).toBe(
-      "see https://u.test/?a=1&auth_code=%5BREDACTED%5D\nnext=ok",
+      "see https://u.test/?a=1&auth_code=%5BREDACTED%5D&authorization=[REDACTED]\nnext=ok",
     );
   });
 
@@ -124,12 +124,18 @@ describe("caller-owned markers on added keys", () => {
     expect(redactOAuthValue(`oauthCode=x${CODE}`, { redactionMarker: "" })).toBe("oauthCode=");
     expect(redactOAuthValue(`auth_code: x${CODE} ok=1`, { redactionMarker: "" })).toBe("auth_code:  ok=1");
     expect(redactOAuthValue(`see https://app.test/cb?oauthCode=${CODE}&view=ok`, { redactionMarker: "" })).toBe(
-      "see https://app.test/cb?oauthCode=&view=ok",
+      "see https://app.test/cb?oauthCode=",
     );
+  });
+
+  it("masks an added key after a base credential the marker emptied", () => {
+    expect(redactOAuthValue(`token=${LINK} oauthCode=${CODE}`, { redactionMarker: "" })).toBe("token= oauthCode=");
+    expect(redactOAuthValue(`token=${LINK}\noauthCode=${CODE}`, { redactionMarker: "" })).toBe("token=\noauthCode=");
   });
 
   it("masks a value that only starts with the marker", () => {
     expect(redactOAuthValue(`oauthCode=x${CODE}`, { redactionMarker: "x" })).toBe("oauthCode=x");
+    expect(redactOAuthValue(`oauthCode=x&${CODE}`, { redactionMarker: "x" })).toBe("oauthCode=x");
     expect(redactOAuthValue(`oauthCode=[REDACTED]-${CODE}`)).toBe("oauthCode=[REDACTED]");
   });
 });
@@ -150,9 +156,18 @@ describe("escaped authorization keys", () => {
 
   it("masks an escaped authorization key inside an added key's value to the line end", () => {
     expect(redactOAuthValue(`oauthCode=%61uthorization: Digest response="${LINK}"\nnext=ok`)).toBe(
-      "oauthCode=[REDACTED]\nnext=ok",
+      "oauthCode=[REDACTED] %61uthorization: [REDACTED]\nnext=ok",
+    );
+    expect(redactOAuthValue(`oauthCode=${CODE} %61uthorization: Bearer ${LINK}\nnext=ok`)).toBe(
+      "oauthCode=[REDACTED] %61uthorization: [REDACTED]\nnext=ok",
     );
     expect(redactOAuthValue(`see https://h.test/?oauthCode=%61uthorization:x response=${LINK}`)).not.toContain(LINK);
+  });
+
+  it("keeps a later line's quoted added value intact for its own mask", () => {
+    expect(redactOAuthValue(`msg="%61uthorization: Bearer ${LINK}"\noauthCode="${CODE}" ok=1`)).toBe(
+      'msg="%61uthorization: [REDACTED]\noauthCode="[REDACTED]" ok=1',
+    );
   });
 
   it("masks raw authorization keys after a percent sign as before", () => {
