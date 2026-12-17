@@ -69,9 +69,13 @@ default root-token and HTTP-status behavior.
 ## Browser-safe redaction
 
 `redactOAuthValue` masks recognized credential fields and patterns (such as
-`token`, `state`, `…Token`, `…Secret` and credential URL parameters) in values
-before they reach logs, reports or analytics. It does not mask a bare `code`
-field, so omit an OAuth callback's `code` before logging the object. Browser
+`token`, `state`, `code`, `oauthCode`, `…Token`, `…Secret` and credential URL
+parameters) in values before they reach logs, reports or analytics. Look-alike
+keys such as `statusCode`, `errorCode`, `postcode` and `encode` stay visible.
+In text, an `Authorization` or `Proxy-Authorization` payload is masked to the
+end of its line, including under percent-escaped key spellings such as
+`%61uthorization`.
+Browser
 code imports it from the
 `@superfunctions/oauth-core/redaction` subpath, whose import graph contains no
 Node built-in (the root entry also loads the `node:crypto` PKCE and state
