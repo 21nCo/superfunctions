@@ -1,32 +1,30 @@
 {
   "$schema": "https://turbo.build/schema.json",
-  "extends": ["//"],
+  "extends": [
+    "//"
+  ],
   "tasks": {
     "build": {
       "inputs": [
         "$TURBO_DEFAULT$",
-        "$TURBO_ROOT$/packages/oauth-core/src/redaction.ts",
         "$TURBO_ROOT$/searchfn/adapter-meilisearch/src/internal/redaction.ts"
       ]
     },
     "typecheck": {
       "inputs": [
         "$TURBO_DEFAULT$",
-        "$TURBO_ROOT$/packages/oauth-core/src/redaction.ts",
         "$TURBO_ROOT$/searchfn/adapter-meilisearch/src/internal/redaction.ts"
       ]
     },
     "test": {
       "inputs": [
         "$TURBO_DEFAULT$",
-        "$TURBO_ROOT$/packages/oauth-core/src/redaction.ts",
         "$TURBO_ROOT$/searchfn/adapter-meilisearch/src/internal/redaction.ts"
       ]
     },
     "lint": {
       "inputs": [
         "$TURBO_DEFAULT$",
-        "$TURBO_ROOT$/packages/oauth-core/src/redaction.ts",
         "$TURBO_ROOT$/searchfn/adapter-meilisearch/src/internal/redaction.ts"
       ]
     }

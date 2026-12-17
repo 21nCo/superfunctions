@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
@@ -43,6 +44,11 @@ function coverageTable(): Map<string, number> {
 const sample = (): RedactionCase => structuredClone({ ...allCases[0], input: "token=test-sample-token" }) as RedactionCase;
 
 describe("redaction corpus manifest", () => {
+  it("pins the vendored oauth-core 0.2.2 source", () => {
+    const source = readFileSync(here("./drivers/vendor/oauth-core-0.2.2-redaction.ts"));
+    expect(createHash("sha256").update(source).digest("hex")).toBe("2ae65633491ee152c02b9438ec6b961df5dffc1691a935a246d10a23c4b9a89a");
+  });
+
   it("accepts every committed case", () => {
     expect(validateManifest(allCases)).toEqual([]);
   });

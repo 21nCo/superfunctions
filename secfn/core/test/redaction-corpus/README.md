@@ -7,7 +7,7 @@ The shared case set for the SecFn redaction engine (SEC-6). It holds every exist
 - `schema.ts`: the case manifest format and its validator.
 - `evaluate.ts`: span resolution and the floor each case records.
 - `cases/<product>.ts`: the cases, grouped by source.
-- `drivers/<product>.ts`: one driver per suite, running cases against the shipped implementation.
+- `drivers/<product>.ts`: one driver per suite, running cases against the shipped implementation; `drivers/vendor/` holds the released oauth-core source.
 - `floor/<product>.json`: the recorded floor, one line per case.
 - `manifest.test.ts`: schema, coverage and floor checks.
 
@@ -29,7 +29,7 @@ Fixture secrets are obviously fake and assembled at runtime; no committed litera
 
 | Product | Implementation | Hidden means | Safe means |
 | --- | --- | --- | --- |
-| `oauth` | `@superfunctions/oauth-core` 0.2.2: `packages/oauth-core/src/redaction.ts` on `dev`, unchanged since the 0.2.2 release | no part of the span (nor a delimiter-separated fragment of three or more characters) is in the redacted value | the text is in the redacted value; a named field keeps its value and type at its path |
+| `oauth` | `@superfunctions/oauth-core` 0.2.2: `packages/oauth-core/src/redaction.ts` at tag `superfunctions-oauth-core-v0.2.2`, vendored in `drivers/vendor/` (pinned by SHA-256) because `dev` has unreleased changes | no part of the span (nor a delimiter-separated fragment of three or more characters) is in the redacted value | the text is in the redacted value; a named field keeps its value and type at its path |
 | `searchfn` | `@searchfn/adapter-meilisearch` 0.1.1 and `@searchfn/adapter-postgres` 0.2.0: their shared `src/internal/redaction.ts` on `dev`, unchanged since those tags. The `@searchfn/adapter-contracts` helper on `next` is not released, so cases only it meets are `intended` | as for `oauth` | as for `oauth` |
 | `secfn` | `@secfn/core` 0.0.5 scanner on `dev` | the input is reported and no report (table, JSON, SARIF) prints the span or a fragment of it. A finding's `context` field is not printed by any report, so it is not output here. Spans no single finding covers are also listed under `unflagged` | no finding flags the text |
 | `nos` | `thyaravind/nos` `secret-detectors.mjs` at `0cdbb19e` | a finding's match covers the span | no finding flags the text |
