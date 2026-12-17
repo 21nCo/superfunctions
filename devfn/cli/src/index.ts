@@ -577,14 +577,14 @@ function statusLines(result: Record<string, unknown>): string[] {
   const publicUrls = Object.entries((result.publicUrls ?? {}) as Record<string, string>);
   const oneLine = (value: string) => value.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
   return [
-    `runtime ${typeof result.runtime === "string" ? result.runtime : "default"}: ${String(result.state)}${typeof result.profile === "string" ? ` (profile ${oneLine(result.profile)})` : ""}`,
+    `runtime ${typeof result.runtime === "string" ? result.runtime : "default"}: ${String(result.state)}${typeof result.profile === "string" ? ` (profile ${result.profile})` : ""}`,
     ...named(result.processes, "process", "state"),
     ...named(result.services, "service", "state"),
     ...named(result.tasks, "task", "status"),
     ...routes.map((route) => `route ${route.name} (${route.hostname}): ${route.health === "not-configured" ? route.message : `${route.health}, ${route.message}`}`),
     ...urls.map(([name, url]) => `url ${name}: ${url}`),
     ...publicUrls.map(([name, url]) => `public url ${name}: ${url}${result.publicUrlsChanged === true ? " (changed since start)" : ""}`),
-  ];
+  ].map(oneLine);
 }
 
 function renderResult(args: ParsedArgs, result: unknown, output: ReturnType<typeof createOutput>, options: CliOptions): void {
