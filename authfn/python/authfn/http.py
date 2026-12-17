@@ -25,7 +25,7 @@ from .observability import (
 from .observability import (
     resolve_request_id as resolve_observability_request_id,
 )
-from .plugins.api_keys import ApiKeyPluginConfig, ApiKeyService
+from .plugins.api_keys import ApiKeyPluginConfig, ApiKeyService, is_authfn_user_disabled
 from .plugins.email_otp import EmailOtpPluginConfig, EmailOtpService
 from .plugins.gateway_routing import create_cell_routing_middleware
 from .plugins.multi_region import MultiRegionPluginConfig, MultiRegionService
@@ -1282,6 +1282,13 @@ async def _sign_in_with_password(
     )
     if user is None:
         raise InvalidCredentialsError("Invalid email or password")
+    # Same refusal as TypeScript sign-in gives a disabled user. Checked before
+    # the password, so the response does not reveal whether it was right, and
+    # before any session or two-factor challenge exists, so revoking a
+    # disabled user's sessions cannot be undone by signing in again. No
+    # details: the caller has not proved they hold the account.
+    if is_authfn_user_disabled(user):
+        raise SessionRevokedError("User is disabled")
     credential = await config.database.find_one(
         model="password_credentials",
         where=[{"field": "userId", "operator": "eq", "value": user["id"]}],
