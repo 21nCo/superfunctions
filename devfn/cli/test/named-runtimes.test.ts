@@ -84,7 +84,7 @@ describe("named runtimes", () => {
         expect(observed).toMatchObject({ artifactArg: path.join(receipt.runtimeDir, "artifacts", "app"), artifactEnv: path.join(receipt.runtimeDir, "artifacts", "app"), instance: receipt.instanceId });
         expect((await stat(observed.artifactEnv)).mode & 0o777).toBe(0o700);
       }
-      expect((await run(primary, "logs", "--runtime", "b")).value.app).toContain(`ready ${b.instanceId}`);
+      expect((await run(primary, "logs", "--runtime", "b")).value.logs.app).toContain(`ready ${b.instanceId}`);
       expect((await run(primary, "runtimes")).value.runtimes).toEqual([
         expect.objectContaining({ runtime: "a", instanceId: a.instanceId, state: "ready", attributed: true }),
         expect.objectContaining({ runtime: "b", instanceId: b.instanceId, state: "ready", attributed: true }),
