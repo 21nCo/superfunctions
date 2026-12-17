@@ -120,7 +120,7 @@ describe.each(entries)(
         auth: { authenticate: async () => ({ userId: "owner" }) },
         baseUrl: "https://rex.test",
         encryptionKey:
-          "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          ("01234567" + "89abcdef").repeat(4),
         integrations: {
           [source.name]: {
             type: "oauth2",
