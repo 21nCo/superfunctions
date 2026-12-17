@@ -697,28 +697,6 @@ describe('Apple refund settlement', () => {
       expect(await row()).toMatchObject({ status: 'canceled', providerChargeId: 'txn_d' });
     });
 
-    it('never restores access a concurrent write removed while StoreKit was read for a refund notice', async () => {
-      const clock = { current: Date.parse('2026-11-10T00:00:00.000Z') };
-      const env = await subscribed({ clock, purchasedAt: PERIOD_A });
-      const where = [{ field: 'id', operator: 'eq' as const, value: env.verified.subscription.id }];
-      const row = () => env.db.findOne<Record<string, unknown>>({ model: 'subscriptions', namespace: 'billfn', where });
-      const signedDate = clock.current + 1000;
-      clock.current += 3000;
-      // StoreKit lags and still shows the stored charge active while a cancellation of it is written.
-      env.live.beforeAnswer = async () => {
-        env.live.beforeAnswer = undefined;
-        const current = await row();
-        await env.db.updateMany({ model: 'subscriptions', namespace: 'billfn', where, data: {
-          status: 'canceled', updatedAt: new Date(clock.current + 1).toISOString(),
-          metadata: { ...(current?.metadata as Record<string, unknown>), billfnProviderEventOccurredAt: new Date(signedDate - 500).toISOString() }
-        } });
-      };
-
-      await env.deliver('notif_refund_x', 'REFUND', 'txn_unlinked', undefined, { status: 5, signedDate }).catch(() => null);
-      expect(env.live.beforeAnswer).toBeUndefined();
-      expect(await row()).toMatchObject({ status: 'canceled', providerChargeId: 'txn_refund' });
-    });
-
     it('refuses a read that shows a replaced charge canceled with its older period while a newer renewal is bound', async () => {
       const clock = { current: Date.parse('2026-11-10T00:00:00.000Z') };
       const env = await subscribed({ clock, purchasedAt: PERIOD_A });
@@ -770,7 +748,7 @@ describe('Apple refund settlement', () => {
       expect(await row()).toMatchObject({ status: 'active', providerChargeId: 'txn_refund' });
     });
 
-    it('retries a refund notice when a concurrent write removed access while StoreKit was read, then applies it', async () => {
+    it('never restores access a concurrent write removed while StoreKit was read: the notice is retried, then applies', async () => {
       const clock = { current: Date.parse('2026-11-10T00:00:00.000Z') };
       const env = await subscribed({ clock, purchasedAt: PERIOD_A });
       const where = [{ field: 'id', operator: 'eq' as const, value: env.verified.subscription.id }];
