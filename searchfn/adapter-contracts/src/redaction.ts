@@ -59,12 +59,13 @@ const SENSITIVE_KEY_SEPARATOR_FIND =
 // Embedded URL userinfo of any scheme (see maskUserinfo): only an authority's
 // userinfo, so a match never crosses /, ?, #, whitespace or a double quote,
 // and it runs to the last @ before the authority ends (a raw @ in a password
-// stays inside it). The scheme starts a run of scheme characters, so a long
-// run of letters is tried once and the scan stays linear.
+// stays inside it). The scheme group takes the whole run of scheme
+// characters before ://, so each run is tried once and the scan stays linear.
 const USERINFO_CREDENTIALS =
-  /(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/)([^\s/?#"]+)@(?=[^\s/?#"@]*(?:[\s/?#"]|$))/gi;
-// The same userinfo, removed once more after the key/value pass.
-const TRAILING_USERINFO = new RegExp(USERINFO_CREDENTIALS.source, "gi");
+  /(?<![a-z0-9+.-])([a-z0-9+.-]+:\/\/)([^\s/?#"]+)@(?=[^\s/?#"@]*(?:[\s/?#"]|$))/gi;
+// The last pass after the key/value pass: userinfo up to the last @ before
+// whitespace or /, so a password holding a raw ?, # or " is still removed.
+const TRAILING_USERINFO = /(?<![a-z0-9+.-])([a-z0-9+.-]+:\/\/)([^\s/]+)@(?=[^\s/@]*(?:[\s/]|$))/gi;
 // KEY_VALUE_SECRET tried at one position (see keyValueSpanEnd).
 const KEY_VALUE_SECRET_AT = new RegExp(KEY_VALUE_SECRET.source, "iy");
 // The end of a chunk of the text after a userinfo @: in a string, whitespace,
@@ -77,7 +78,7 @@ const AUTHORITY_END = /[/?#\s"',;&<>]/g;
 // of a plain value, a scheme word at a value's start, and an authorization key
 // with its separator.
 const WHITESPACE_RUN = /\s*/y;
-const WHITESPACE_FIND = /\s/g;
+const NON_WHITESPACE_RUN = /\S+/g;
 // A character after a closing quote that ends a value in text but not in a
 // URL query or fragment (see keyValueMask).
 const URL_FALSE_CLOSE = /^[,;}\]]$/;
@@ -388,15 +389,11 @@ function decodeUrlTextWithDepth(text: string): DecodedUrlText {
 interface UrlQuote {
   quote: string;
   depth: number;
-  // A second depth that also closes the quote: a ' opened in a query at depth
-  // d may close in the fragment at depth d - 1, because a URL serialiser
-  // writes a literal ' as %27 in a special URL's query but not in its fragment
-  // (see acrossFragment).
-  altDepth?: number;
 }
 
 const UNCLOSABLE_DEPTH = -1;
-const BLANK_CHARACTER = /^\s$/;
+// A blank that may follow a closing quote: whitespace but a line break.
+const BLANK_CHARACTER = /^[^\S\r\n]$/;
 
 /**
  * The one quote state machine that decides a quoted URL secret value. It reads
@@ -429,7 +426,7 @@ function scanQuotes(
     } else if (
       character === state.quote &&
       position >= lastNonBlank &&
-      (depths[position] === state.depth || depths[position] === state.altDepth)
+      depths[position] === state.depth
     ) {
       state = undefined;
     }
@@ -449,12 +446,12 @@ function continueQuote(part: string, open: UrlQuote): UrlQuote | undefined {
 
 /**
  * The quote state of a value still open at the end of a URL query, carried
- * across the # into the fragment: the same quote, which may also close at one
- * escape depth less when it is a ' written escaped (see UrlQuote.altDepth).
+ * across the # into the fragment: the same quote at the same escape depth. A
+ * quote written at another depth in the fragment may be an interior quote, so
+ * it never closes the value (fail closed).
  */
 function acrossFragment(open: UrlQuote): UrlQuote {
-  if (open.quote !== "'" || open.depth < 1) return open;
-  return { ...open, altDepth: open.depth - 1 };
+  return open;
 }
 
 /**
@@ -761,7 +758,23 @@ function maskUserinfoText(input: string, inUrl: boolean): { text: string; open?:
  * written or decoded, or a sensitive key and its separator appear in it as
  * written or decoded, with or without a value before the @.
  */
+// Userinfo nested inside userinfo is judged at most this many levels deep;
+// deeper userinfo counts as holding a secret, so each character is read a
+// bounded number of times.
+const MAX_USERINFO_DEPTH = 2;
+let userinfoDepth = 0;
+
 function userinfoHoldsSecret(userinfo: string): boolean {
+  if (userinfoDepth >= MAX_USERINFO_DEPTH) return true;
+  userinfoDepth += 1;
+  try {
+    return userinfoFormHoldsSecret(userinfo);
+  } finally {
+    userinfoDepth -= 1;
+  }
+}
+
+function userinfoFormHoldsSecret(userinfo: string): boolean {
   if (holdsSecret(userinfo, true)) return true;
   for (const form of [userinfo, decodeUrlText(userinfo)]) {
     SENSITIVE_KEY_SEPARATOR_FIND.lastIndex = 0;
@@ -1146,24 +1159,27 @@ function keyValueMask(
 
 /**
  * The [start, end) ranges of input that are the query and fragment of a URL:
- * for each "://", from the first ? or # after it to the next whitespace.
- * Each character is read once, so this stays linear.
+ * in each run of non-whitespace that holds "://" or starts with / (a request
+ * target such as /_search?q=1), from the first ? or # (after the :// when
+ * there is one) to the end of the run. Each character is read a bounded
+ * number of times, so this stays linear.
  */
 function urlComponentRanges(input: string): Array<[number, number]> {
   const ranges: Array<[number, number]> = [];
-  let from = 0;
-  for (let at = input.indexOf("://", from); at !== -1; at = input.indexOf("://", from)) {
-    const end = runEnd(input, at, WHITESPACE_FIND);
-    let position = at + 3;
-    while (position < end && input[position] !== "?" && input[position] !== "#") position += 1;
-    if (position < end) ranges.push([position, end]);
-    from = end;
+  NON_WHITESPACE_RUN.lastIndex = 0;
+  for (let run = NON_WHITESPACE_RUN.exec(input); run !== null; run = NON_WHITESPACE_RUN.exec(input)) {
+    const text = run[0];
+    const scheme = text.indexOf("://");
+    if (scheme === -1 && !text.startsWith("/")) continue;
+    let position = scheme === -1 ? 0 : scheme + 3;
+    while (position < text.length && text[position] !== "?" && text[position] !== "#") position += 1;
+    if (position < text.length) ranges.push([run.index + position, run.index + text.length]);
   }
   return ranges;
 }
 
 function redactKeyValues(input: string): string {
-  const ranges = input.includes("://") ? urlComponentRanges(input) : [];
+  const ranges = urlComponentRanges(input);
   let range = 0;
   // Matches are found in increasing order, so the ranges are walked once.
   const inUrlComponent = (index: number): boolean => {

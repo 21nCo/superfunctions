@@ -1409,15 +1409,17 @@ describe("userinfo masks end with the authority, quoted URL values continue acro
   it("carries a quoted secret value still open at the end of the query into the fragment", () => {
     const cases: Array<[string, string]> = [
       [`https://out.test/?note=${tokenKey}=%22${first}#${secretTail}%22&keep=1`, "https://out.test/?note=[REDACTED]&keep=1"],
-      [`https://out.test/?note=${tokenKey}='${first}#${zLeak}'&keep=1`, "https://out.test/?note=[REDACTED]&keep=1"],
-      [`https://out.test/?a=1&note=${tokenKey}='first&x=y#${zLeak}'&keep=1`, "https://out.test/?a=1&note=[REDACTED]&keep=1"],
+      [`https://out.test/?note=${tokenKey}='${first}#${zLeak}'&keep=1`, "https://out.test/?note=[REDACTED]"],
+      [`https://out.test/?a=1&note=${tokenKey}='first&x=y#${zLeak}'&keep=1`, "https://out.test/?a=1&note=[REDACTED]"],
       [`https://out.test/?note=${tokenKey}=%27first#${zLeak}`, "https://out.test/?note=[REDACTED]"],
       [`https://out.test/?note=pass%77ord=%22${first}#${secretTail}%22&keep=1`, "https://out.test/?note=[REDACTED]&keep=1"],
-      [`https://out.test/?pass%77ord='${first}#${secretTail}'&keep=1`, "https://out.test/?pass%77ord=%27[REDACTED]'&keep=1"],
+      // A ' the serialiser wrote as %27 in the query never closes on a literal '
+      // in the fragment, which may be an interior quote: the mask runs to the end.
+      [`https://out.test/?pass%77ord='${first}#${secretTail}'&keep=1`, "https://out.test/?pass%77ord=%27[REDACTED]"],
       [`https://out.test/?${tokenKey}=%22${first}#${secretTail}%22&keep=1`, `https://out.test/?${tokenKey}="[REDACTED]"&keep=1`],
       [
         `https://example.test/?next=https://${embedded("svc", `${tokenKey}='a`)}@h#${bLeak}'&q=ok`,
-        "https://example.test/?next=https://[REDACTED]&q=ok",
+        "https://example.test/?next=https://[REDACTED]",
       ],
       [
         `https://example.test/?next=https://${embedded("svc", `${tokenKey}=%22a`)}@h#${bLeak}%22&q=ok`,
@@ -1434,7 +1436,7 @@ describe("userinfo masks end with the authority, quoted URL values continue acro
 
   it("keeps quotes that close inside the query and fragment routes", () => {
     expect(href(`https://out.test/?${tokenKey}='${first}#${secretTail}'&keep=1`)).toBe(
-      `https://out.test/?${tokenKey}='[REDACTED]'&keep=1`,
+      `https://out.test/?${tokenKey}='[REDACTED]`,
     );
     expect(href(`https://out.test/?note=${tokenKey}='a'&q=1#/r?state=ok`)).toBe("https://out.test/?note=[REDACTED]&q=1#/r?state=ok");
     expect(href(`https://e.test/?note=${tokenKey}='a&note=${tokenKey}='a&#b&q=1`)).toBe("https://e.test/?note=[REDACTED]");

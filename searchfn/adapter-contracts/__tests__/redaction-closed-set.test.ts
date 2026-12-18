@@ -137,6 +137,24 @@ describe("form 3: quoted secret values in a URL query or fragment", () => {
     expect(redactSensitiveString(`token='abc'${character} next`)).toBe(`token='${R}'${character} next`);
   });
 
+  it("hides a quoted value in a request target that has no scheme", () => {
+    const output = redactSensitiveString(`GET /_search?token="abc"]${SECRET}"&q=1`);
+    expectHidden(output);
+  });
+
+  it("never closes an escaped opener on a quote written at another depth in the fragment", () => {
+    const output = redactSensitive(
+      new URL(`https://example.test/?token=%27a#part'&other=${SECRET}&end%27&q=1`),
+    ) as string;
+    expectHidden(output);
+  });
+
+  it("never treats an encoded line break as a blank after a closing quote", () => {
+    const href = `https://example.test/?note=token=%22a%22%0A&other=${SECRET}&end=x%22`;
+    expectHidden(redactSensitive(new URL(href)) as string);
+    expectHidden(redactSensitive(new URL(href).searchParams) as string);
+  });
+
   it("carries an escaped quote state across later parts until a part ends with the quote", () => {
     const output = redactSensitive(new URL(`https://example.test/?token=%22a%22,&x=,&end=${SECRET}%22`)) as string;
     expectHidden(output);
@@ -189,6 +207,15 @@ describe("form 4: userinfo passwords", () => {
     }
     const nested = redactSensitive(new URL(`https://h.test/?next=https://${userinfo(`${SECRET}@x`)}@o.test/`)) as string;
     expectHidden(nested);
+  });
+
+  it.each([["#"], ["?"], ['"']])("hides a password that holds a raw %s", (character) => {
+    const output = redactSensitiveString(`https://${userinfo(`${SECRET}${character}x`)}@db.example.test/`);
+    expectHidden(output);
+  });
+
+  it.each([["2postgres"], ["-https"], ["1.https"], ["+redis"]])("hides userinfo after a scheme-like prefix %s", (scheme) => {
+    expectHidden(redactSensitiveString(`log:${scheme}://${userinfo(SECRET)}@db.example.test/app`));
   });
 
   it.each(["mongodb", "mongodb+srv", "redis", "mysql", "amqp"])("hides the userinfo of a %s URL in a string", (scheme) => {
@@ -247,6 +274,15 @@ describe("form 5: linear-time scans", () => {
       });
       expectLinear(2_000, (n) => {
         redactSensitiveString(`${"a".repeat(n)}://${"b".repeat(n)}`);
+        redactSensitiveString(`${"a1".repeat(n)}://x`);
+      });
+      // Userinfo nested in userinfo, each level percent-encoded once more.
+      expectLinear(16, (n) => {
+        let value = "u:test-credential";
+        for (let level = 0; level < n; level += 1) {
+          value = `https://u:${value.replace(/[%/@]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)}@h`;
+        }
+        redactSensitiveString(value);
       });
     },
     SCALING_TIMEOUT,
