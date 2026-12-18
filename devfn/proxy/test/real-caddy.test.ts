@@ -155,12 +155,19 @@ async function stopChild(child: ReturnType<typeof spawn>): Promise<void> {
   await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 3000))]);
 }
 
-it.skipIf(process.env.DEVFN_REAL_PROXY !== "1")("serves a dev server's cold-load burst of 500 concurrent requests without 502s", async () => {
+// The plain .localhost case and an exact registered-domain name (a project's literal preview name such as
+// local.example.test), which registered domains always serve over TLS.
+it.skipIf(process.env.DEVFN_REAL_PROXY !== "1").each([
+  { name: "a .localhost route", hostname: "web.localhost", tls: "off" as const },
+  { name: "an exact registered-domain route", hostname: "local.example.test", tls: "internal" as const, registeredDomain: "local.example.test" },
+])("serves a dev server's cold-load burst of 500 concurrent requests without 502s through $name", async ({ hostname, tls, registeredDomain }) => {
   const stateDir = await mkdtemp(path.join(os.tmpdir(), "devfn-caddy-burst-"));
   // A listen backlog of 128 is macOS's default somaxconn, the queue a cold Vite start overflows.
   const target = spawn(process.execPath, [fileURLToPath(new URL("./fixtures/slow-upstream.mjs", import.meta.url)), "128", "5"], { stdio: ["ignore", "pipe", "inherit"] });
   let caddy: ReturnType<typeof spawn> | undefined;
-  const agent = new http.Agent({ keepAlive: false, maxSockets: Infinity });
+  const secure = tls !== "off";
+  const agentOptions = { keepAlive: false, maxSockets: Infinity };
+  const agent = secure ? new https.Agent(agentOptions) : new http.Agent(agentOptions);
   try {
     // An upstream that exits or never reports its port fails the test here, so cleanup still runs.
     const targetPort = Number(await new Promise<string>((resolve, reject) => {
@@ -172,12 +179,26 @@ it.skipIf(process.env.DEVFN_REAL_PROXY !== "1")("serves a dev server's cold-load
     const listenerPorts = new Set<number>();
     while (listenerPorts.size < 3) listenerPorts.add(await freePort());
     const [httpPort, httpsPort, adminPort] = [...listenerPorts];
-    const route: ProxyRoute = { id: "fixture:web", instanceId: "fixture", hostname: "web.localhost", targetHost: "127.0.0.1", targetPort, tls: "off", updatedAt: "now" };
+    const route: ProxyRoute = { id: "fixture:web", instanceId: "fixture", hostname, targetHost: "127.0.0.1", targetPort, tls, updatedAt: "now",
+      ...(registeredDomain ? { registeredDomain } : {}) };
+    // A free admin port, so a DevFn Caddy already running on this machine is never touched.
     const running = await runCaddy(renderCaddyfile([route], false, { httpPort, httpsPort, adminPort }), stateDir, adminPort);
     caddy = running.child;
+    let ca: string | undefined;
+    if (secure) {
+      // Caddy creates its internal CA and issues the route's certificate after startup.
+      for (let attempt = 0; attempt < 50; attempt += 1) {
+        const root = await internalRoot(path.join(stateDir, "data"));
+        if (root && await request(httpsPort, hostname, "/ready", root).then(() => true, () => false)) { ca = root; break; }
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      expect(ca, running.log().slice(-3000)).toBeDefined();
+    }
     // Each request opens its own client connection, as a browser's parallel module requests do over HTTP/1.1.
     const statuses = await Promise.all(Array.from({ length: 500 }, (_, index) => new Promise<number | string>((resolve) => {
-      const call = http.get({ hostname: "127.0.0.1", port: httpPort, path: `/@fs/module-${index}.js`, headers: { Host: "web.localhost" }, agent }, (response) => {
+      const options = { hostname: "127.0.0.1", port: secure ? httpsPort : httpPort, path: `/@fs/module-${index}.js`, headers: { Host: hostname }, agent,
+        ...(secure ? { servername: hostname, ca } : {}) };
+      const call = (secure ? https : http).get(options, (response) => {
         response.resume();
         response.on("end", () => resolve(response.statusCode ?? 0));
         response.on("error", (error: NodeJS.ErrnoException) => resolve(error.code ?? error.message));
