@@ -5,6 +5,7 @@
     "build": {
       "inputs": [
         "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/datafn/cli/src/**",
         "$TURBO_ROOT$/datafn/docs/content/docs/**",
         "$TURBO_ROOT$/datafn/python/tests/**",
         "!$TURBO_ROOT$/datafn/python/tests/**/__pycache__/**",
@@ -15,6 +16,7 @@
     "typecheck": {
       "inputs": [
         "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/datafn/cli/src/**",
         "$TURBO_ROOT$/datafn/docs/content/docs/**",
         "$TURBO_ROOT$/datafn/python/tests/**",
         "!$TURBO_ROOT$/datafn/python/tests/**/__pycache__/**",
@@ -35,6 +37,7 @@
         "$TURBO_ROOT$/datafn/extfn/package.json",
         "$TURBO_ROOT$/datafn/svelte/package.json",
         "$TURBO_ROOT$/datafn/swift-bridge/package.json",
+        "$TURBO_ROOT$/datafn/cli/src/**",
         "$TURBO_ROOT$/datafn/docs/content/docs/**",
         "$TURBO_ROOT$/datafn/python/tests/**",
         "!$TURBO_ROOT$/datafn/python/tests/**/__pycache__/**",
@@ -45,6 +48,7 @@
     "lint": {
       "inputs": [
         "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/datafn/cli/src/**",
         "$TURBO_ROOT$/datafn/docs/content/docs/**",
         "$TURBO_ROOT$/datafn/python/tests/**",
         "!$TURBO_ROOT$/datafn/python/tests/**/__pycache__/**",
