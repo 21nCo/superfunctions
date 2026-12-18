@@ -743,12 +743,13 @@ function parseLocalNameClaims(value: unknown): LocalNameClaim[] {
 async function claimLocalNamesLocked(registry: FilePortRegistry, stateDir: string, routes: readonly Omit<ProxyRoute, "updatedAt">[], instanceId: string, invocationId: string): Promise<() => Promise<void>> {
   const file = path.join(stateDir, "local-names.json");
   const wanted = [...new Map(routes.filter((route) => route.holder !== undefined).map((route) => [route.hostname.toLowerCase(), route])).values()];
+  // A start without exact names never reads the claims; this instance's earlier claims lapse with their invocation.
+  if (!wanted.length) return async () => undefined;
   let claims: LocalNameClaim[] = [];
   try { claims = parseLocalNameClaims(JSON.parse(await readFile(file, "utf8"))); }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw new DevFnError("DEVFN_RUNTIME_INVALID", `Local name claims ${file} are unreadable; inspect or remove that file: ${error instanceof Error ? error.message : String(error)}`);
   }
-  if (!wanted.length && !claims.some((claim) => claim.instanceId === instanceId)) return async () => undefined;
   const state = await registry.read();
   const live = new Map<string, boolean>();
   const others: LocalNameClaim[] = [];

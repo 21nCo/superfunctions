@@ -142,6 +142,16 @@ it("refuses a name another instance claimed for a start that has not activated i
   expect(claims.claims.map((claim) => [claim.hostname, claim.invocationId]).sort()).toEqual([["api.rhombus.localhost", receipt.invocationId], ["rhombus.localhost", receipt.invocationId]]);
 }, 60_000);
 
+it("starts without exact names even when the claims file is unreadable", async () => {
+  const { root, stateDir } = await fixture("devfn-exact-name-corrupt-");
+  const orchestrator = new DevFnOrchestrator();
+  const base = config();
+  closers.push(async () => { await orchestrator.down({ config: base, root, stateDir }).catch(() => undefined); });
+  await writeFile(path.join(stateDir, "local-names.json"), "not json");
+  expect((await orchestrator.up({ config: base, root, stateDir })).state).toBe("ready");
+  await expect(orchestrator.up({ config: base, root, stateDir, localNames: { "": "rhombus" } })).rejects.toThrow(/Local name claims .* are unreadable/);
+}, 60_000);
+
 it("refuses --name on a profile without the proxy", async () => {
   const plain = validateDevFnConfig({ ...config(), profiles: { default: { processes: ["app"], proxy: false } } });
   await expect(new DevFnOrchestrator().up({ config: plain, root: tmpdir(), localNames: { app: "rhombus" } })).rejects.toThrow("--name needs the proxy; profile default does not enable it.");
