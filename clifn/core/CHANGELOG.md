@@ -3,6 +3,7 @@
 ## 0.13.3
 
 - On Linux and macOS, scaffold creation and writes are bound to verified directory descriptors. A root or parent substitution detected before a mutation is rejected with `CLIFN_SCAFFOLD_INVALID_PATH`. Existing-file policies still use exclusive creation and the no-follow writer (CLI-48). With Node's permission model enabled, creating directories and creating or updating files require native addons and the relevant filesystem grants. Classifying existing entries requires only read access.
+- On Linux and macOS, scaffold writes now load the native `koffi` addon, as Windows writes already do. Where it cannot load (a platform without a prebuilt binary, Node started with `--no-addons`, or a single-file bundle without the `.node` file), a scaffold write fails before modifying anything instead of falling back to path-based writes (CLI-48).
 - Update notices quote package names that need escaping in a POSIX shell. Plain and scoped names keep their usual spelling (CLI-48).
 
 ## 0.13.2
