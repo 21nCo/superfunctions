@@ -25,15 +25,23 @@ export async function gateProofFixture(put, argv = [...trusted[0].argv, ["token"
   return { expected, receipt };
 }
 
-export async function memoryGateProofFixture(argv) {
+export function memoryArtifactStore() {
   const retained = new Map();
   const reads = [];
-  const { expected, receipt } = await gateProofFixture(async (kind, content) => {
-    const digest = sha256(content);
-    const id = `${kind}-${digest}`;
-    retained.set(id, Buffer.from(content));
-    return { id, digest };
-  }, argv);
-  const store = { get: async id => { reads.push(id); return retained.get(id); } };
+  const store = {
+    put: async (kind, content) => {
+      const digest = sha256(content);
+      const id = `${kind}-${digest}`;
+      retained.set(id, Buffer.from(content));
+      return { id, digest };
+    },
+    get: async id => { reads.push(id); return retained.get(id); },
+  };
+  return { store, reads, retained };
+}
+
+export async function memoryGateProofFixture(argv) {
+  const { store, reads, retained } = memoryArtifactStore();
+  const { expected, receipt } = await gateProofFixture(store.put, argv);
   return { expected, receipt, store, reads, retained };
 }
