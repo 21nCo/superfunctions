@@ -51,7 +51,7 @@ async function internalRoot(dataHome: string): Promise<string | undefined> {
  * Request through Caddy. With trusted roots the request uses TLS and verifies
  * the served chain and hostname against only those roots.
  */
-async function request(port: number, host: string, requestPath: string, trustedRoots?: string): Promise<{ status: number; body: string; certificate?: string; location?: string }> {
+async function request(port: number, host: string, requestPath: string, trustedRoots?: string, timeoutMs = 5_000): Promise<{ status: number; body: string; certificate?: string; location?: string }> {
   const secure = trustedRoots !== undefined;
   return await new Promise((resolve, reject) => {
     const client = secure ? https : http;
@@ -65,7 +65,7 @@ async function request(port: number, host: string, requestPath: string, trustedR
       response.on("error", reject);
     });
     // A stalled connection or response fails the request instead of holding the test past its cleanup.
-    call.setTimeout(5_000, () => call.destroy(new Error(`Request to ${host}${requestPath} timed out.`)));
+    call.setTimeout(timeoutMs, () => call.destroy(new Error(`Request to ${host}${requestPath} timed out.`)));
     call.on("error", reject);
     call.end();
   });
@@ -189,10 +189,13 @@ it.skipIf(process.env.DEVFN_REAL_PROXY !== "1").each([
     caddy = running.child;
     let ca: string | undefined;
     if (secure) {
-      // Caddy creates its internal CA and issues the route's certificate after startup.
-      for (let attempt = 0; attempt < 50; attempt += 1) {
+      // Caddy creates its internal CA and issues the route's certificate after startup. One deadline for the whole
+      // wait, well inside the test timeout, so a failing readiness still leaves time for cleanup.
+      const deadline = Date.now() + 15_000;
+      while (Date.now() < deadline) {
         const root = await internalRoot(path.join(stateDir, "data"));
-        if (root && await request(httpsPort, hostname, "/ready", root).then((response) => response.status === 200, () => false)) { ca = root; break; }
+        const remaining = deadline - Date.now();
+        if (root && remaining > 0 && await request(httpsPort, hostname, "/ready", root, Math.min(5_000, remaining)).then((response) => response.status === 200, () => false)) { ca = root; break; }
         await new Promise((resolve) => setTimeout(resolve, 100));
       }
       expect(ca, running.log().slice(-3000)).toBeDefined();
