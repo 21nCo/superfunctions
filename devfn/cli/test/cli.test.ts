@@ -196,15 +196,43 @@ describe("devfn CLI", () => {
     } finally { await rm(cwd, { recursive: true, force: true }); }
   });
 
-  it("intercepts SIGINT and SIGTERM only while a task runs and keeps their default behavior in every other start phase", async () => {
+  it("accepts --name only for starts and checks its shape before any state exists", async () => {
+    const cwd = await mkdtemp(path.join(tmpdir(), "devfn-name-cli-"));
+    const stateDir = path.join(cwd, "state");
+    try {
+      await writeFile(path.join(cwd, "devfn.config.json"), JSON.stringify({ version: 1, project: { id: "fixture" }, ports: { app: {}, api: {} },
+        processes: { app: { adapter: "command", command: ["node", "-e", "0"], ports: ["app", "api"] } },
+        profiles: { default: { processes: ["app"], proxy: true } }, hostnames: { app: { target: "app" }, api: { target: "api" } } }));
+      const run = async (args: string[]) => {
+        let stdout = "";
+        const code = await runCli([...args, "--trust", "--json", "--state-dir", stateDir], { cwd, stdout: (text) => { stdout += text; }, stderr: () => undefined });
+        return { code, value: JSON.parse(stdout) as { error?: { code: string; message: string } } };
+      };
+      for (const command of [["status"], ["down"], ["url"], ["help"], ["domains", "list"]]) {
+        expect(await run([...command, "--name", "rhombus"])).toMatchObject({ code: 1, value: { error: { code: "DEVFN_RUNTIME_INVALID", message: "--name applies only to up and restart." } } });
+      }
+      expect(await run(["up", "--name"])).toMatchObject({ code: 1, value: { error: { message: "--name requires a value." } } });
+      expect(await run(["up", "--name", "=rhombus"])).toMatchObject({ code: 1, value: { error: { message: "--name takes <name> or <route>=<name>." } } });
+      expect(await run(["up", "--name", "app="])).toMatchObject({ code: 1, value: { error: { message: "--name takes <name> or <route>=<name>." } } });
+      expect(await run(["up", "--name", "app=one", "--name", "app=two"])).toMatchObject({ code: 1, value: { error: { message: "--name names route app more than once." } } });
+      // Two local routes: a bare name is ambiguous, and an invalid or unknown one is refused.
+      expect(await run(["up", "--name", "rhombus"])).toMatchObject({ code: 1, value: { error: { code: "DEVFN_RUNTIME_INVALID", message: expect.stringContaining("Use --name <route>=<name>") } } });
+      expect(await run(["up", "--name", "app=Rhombus"])).toMatchObject({ code: 1, value: { error: { code: "DEVFN_RUNTIME_INVALID", message: expect.stringContaining("lowercase DNS labels") } } });
+      expect(await run(["up", "--name", "web=rhombus"])).toMatchObject({ code: 1, value: { error: { code: "DEVFN_RUNTIME_INVALID", message: expect.stringContaining("web is not a local route") } } });
+      for (const created of ["registry.json", "proxy-routes.json"]) await expect(access(path.join(stateDir, created))).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(access(path.join(cwd, ".devfn"))).rejects.toMatchObject({ code: "ENOENT" });
+    } finally { await rm(cwd, { recursive: true, force: true }); }
+  });
+
+  it("intercepts SIGINT, SIGTERM and SIGHUP for the whole of an up or restart, and keeps their default behavior for every other command", async () => {
     const cwd = await mkdtemp(path.join(tmpdir(), "devfn-signal-cli-"));
     const stateDir = path.join(cwd, "state");
-    const baseline = { SIGINT: process.listeners("SIGINT"), SIGTERM: process.listeners("SIGTERM") };
-    const added = (signal: "SIGINT" | "SIGTERM") => process.listeners(signal).filter((listener) => !baseline[signal].includes(listener));
+    const baseline = { SIGINT: process.listeners("SIGINT"), SIGTERM: process.listeners("SIGTERM"), SIGHUP: process.listeners("SIGHUP") };
+    const added = (signal: "SIGINT" | "SIGTERM" | "SIGHUP") => process.listeners(signal).filter((listener) => !baseline[signal].includes(listener));
     // Samples the listeners DevFn added while a start runs.
     const watch = () => {
       const seen = { max: 0 };
-      const timer = setInterval(() => { seen.max = Math.max(seen.max, added("SIGINT").length + added("SIGTERM").length); }, 5);
+      const timer = setInterval(() => { seen.max = Math.max(seen.max, added("SIGINT").length + added("SIGTERM").length + added("SIGHUP").length); }, 5);
       return { seen, stop: () => clearInterval(timer) };
     };
     const run = async (args: string[]) => {
@@ -226,8 +254,13 @@ describe("devfn CLI", () => {
       const plain = watch();
       try { expect(await run(["up"])).toMatchObject({ code: 0, value: { state: "ready" } }); }
       finally { plain.stop(); }
-      expect(plain.seen.max).toBe(0);
-      expect(await run(["down"])).toMatchObject({ code: 0 });
+      // One listener per signal for the whole start, also while it only waits for readiness.
+      expect(plain.seen.max).toBe(3);
+      expect(added("SIGINT")).toHaveLength(0);
+      const stopping = watch();
+      try { expect(await run(["down"])).toMatchObject({ code: 0 }); }
+      finally { stopping.stop(); }
+      expect(stopping.seen.max).toBe(0);
 
       const tasked = watch();
       const started = run(["up", "--profile", "tasks"]);
@@ -235,13 +268,15 @@ describe("devfn CLI", () => {
       // While the task runs, one listener per signal routes it to cancellation.
       expect(added("SIGINT")).toHaveLength(1);
       expect(added("SIGTERM")).toHaveLength(1);
+      expect(added("SIGHUP")).toHaveLength(1);
       for (const listener of added("SIGINT")) (listener as (signal: NodeJS.Signals) => void)("SIGINT");
-      // The first signal releases both, so a following SIGTERM ends DevFn at once while the task is being stopped.
+      // The first signal releases all three, so a following one ends DevFn at once while the task is being stopped.
       expect(added("SIGINT")).toHaveLength(0);
       expect(added("SIGTERM")).toHaveLength(0);
+      expect(added("SIGHUP")).toHaveLength(0);
       const cancelled = await started;
       tasked.stop();
-      expect(cancelled).toMatchObject({ code: 1, value: { error: { code: "DEVFN_START_FAILED", details: { causeCode: "DEVFN_CANCELLED" } } } });
+      expect(cancelled).toMatchObject({ code: 1, value: { error: { code: "DEVFN_START_INTERRUPTED", details: { signal: "SIGINT" } } } });
       expect(added("SIGINT")).toHaveLength(0);
       expect(added("SIGTERM")).toHaveLength(0);
       // A cancelled child that exited but is not reaped yet (a zombie) runs nothing.
@@ -513,6 +548,80 @@ describe("devfn CLI", () => {
       await invoke(["down"]).catch(() => undefined);
     }
   }, 15_000);
+
+  it("keeps status ready and url printing when only an allowlisted shell variable differs from up", async () => {
+    const cwd = tempDir("devfn-env-drift-");
+    const stateDir = tempDir("devfn-state-");
+    const exitMarker = path.join(cwd, "exit-now");
+    const variable = "PREVIEW_TEST_FLAG";
+    const value = "test-preview-flag-value";
+    await writeFile(path.join(cwd, "server.mjs"), "import { existsSync } from 'node:fs'; import http from 'node:http'; http.createServer((_request, response) => { response.writeHead(200); response.end('ok'); }).listen(Number(process.env.PORT), '127.0.0.1'); setInterval(() => { if (existsSync(process.env.EXIT_FILE)) process.exit(0); }, 25);\n", "utf8");
+    const config = {
+      version: 1, project: { id: "env-drift" }, ports: { app: { range: [44810, 44900], env: "PORT" } },
+      processes: { app: { adapter: "command", command: [process.execPath, "server.mjs"], env: { EXIT_FILE: exitMarker }, envAllowlist: [variable], ports: ["app"], health: { type: "http", port: "app", timeoutMs: 5000 } } },
+      profiles: { default: { processes: ["app"] } },
+    };
+    await writeFile(path.join(cwd, "devfn.config.json"), JSON.stringify(config), "utf8");
+    const invoke = async (args: string[], json = true) => {
+      let stdout = "";
+      const code = await runCli([...args, ...(json ? ["--json"] : []), "--state-dir", stateDir], { cwd, stdout: (text) => { stdout += text; }, stderr: () => undefined });
+      return { code, stdout, value: json ? JSON.parse(stdout) as Record<string, unknown> : {} };
+    };
+    const previous = process.env[variable];
+    try {
+      process.env[variable] = value;
+      const up = await invoke(["up", "--trust"]);
+      expect(up.code, JSON.stringify(up.value)).toBe(0);
+      expect(up.value).not.toHaveProperty("startupEnvironment");
+      const recordedUrl = (up.value.urls as Record<string, string>).app;
+      expect(recordedUrl).toMatch(/^http:\/\/127\.0\.0\.1:/);
+      const receipt = await readReceipt(validateDevFnConfig(config), cwd, (await resolveInstanceIdentity(config.project.id, cwd)).instanceId);
+      expect(receipt?.startupEnvironment?.nodes.app.variables).toHaveProperty(variable);
+      expect(JSON.stringify(receipt)).not.toContain(value);
+
+      delete process.env[variable];
+      const drifted = await invoke(["status"]);
+      expect(drifted.value).toMatchObject({ ok: true, state: "ready", urls: { app: recordedUrl }, environmentChanged: [{ name: "app", variables: [variable] }] });
+      expect(drifted.stdout).not.toContain(value);
+      const text = await invoke(["status"], false);
+      expect(text.code).toBe(0);
+      expect(text.stdout).toContain(`process app: environment differs from start (${variable}); restarting this runtime applies this shell's values`);
+      expect(text.stdout).toContain(`url app: ${recordedUrl}`);
+      expect(text.stdout).not.toContain(value);
+      expect((await invoke(["url"], false)).stdout).toBe(`${recordedUrl}\n`);
+      expect((await invoke(["url", "app"])).value).toMatchObject({ ok: true, url: recordedUrl });
+
+      process.env[variable] = value;
+      const restored = await invoke(["status"]);
+      expect(restored.value).toMatchObject({ ok: true, state: "ready", urls: { app: recordedUrl } });
+      expect(restored.value).not.toHaveProperty("environmentChanged");
+
+      // up still treats a changed environment as a changed lifecycle.
+      delete process.env[variable];
+      const replaced = await invoke(["up"]);
+      expect(replaced.code, JSON.stringify(replaced.value)).toBe(0);
+      expect(replaced.value.invocationId).not.toBe(up.value.invocationId);
+      expect((await invoke(["status"])).value).not.toHaveProperty("environmentChanged");
+
+      // A real failure is still degraded, whatever the shell environment.
+      process.env[variable] = value;
+      expect((await invoke(["status"])).value).toMatchObject({ state: "ready", environmentChanged: [{ name: "app", variables: [variable] }] });
+      await writeFile(exitMarker, "exit\n");
+      let status = await invoke(["status"]);
+      for (let attempt = 0; attempt < 100 && status.value.state !== "degraded"; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        status = await invoke(["status"]);
+      }
+      expect(status.value).toMatchObject({ ok: false, state: "degraded", urls: {} });
+      expect(status.value).not.toHaveProperty("environmentChanged");
+      const down = await invoke(["down"]);
+      expect(down.value).toMatchObject({ state: "stopped" });
+      expect(down.value).not.toHaveProperty("startupEnvironment");
+    } finally {
+      if (previous === undefined) delete process.env[variable]; else process.env[variable] = previous;
+      await invoke(["down"]).catch(() => undefined);
+    }
+  }, 30_000);
 
   it("validates a changed registered domain before restart stops a ready service", async () => {
     const cwd = await mkdtemp(path.join(tmpdir(), "devfn-restart-domain-"));

@@ -9,7 +9,7 @@
 /** `shipped`: behavior of a released version. `intended`: an approved fix not yet shipped. `deferred`: accepted as pre-existing or deferred. */
 export type CaseStatus = "shipped" | "intended" | "deferred";
 
-export type Product = "oauth" | "searchfn" | "secfn" | "nos" | "logfn" | "catchfn" | "reviewfn" | "probefn" | "nucleum";
+export type Product = "oauth" | "searchfn" | "secfn" | "nos" | "logfn" | "catchfn" | "reviewfn" | "probefn" | "nucleum" | "apifn";
 
 /** Engine entry point or product adapter a case runs through. */
 export type CaseEntry =
@@ -30,7 +30,13 @@ export type CaseEntry =
   | "probefn.redactSensitiveData"
   | "probefn.createCheckpoint"
   | "probefn.diffSemanticLayouts"
-  | "nucleum.captureEvent";
+  | "nucleum.captureEvent"
+  | "apifn.redactText"
+  | "apifn.redactUrl"
+  | "apifn.redactBody"
+  | "apifn.redactHeaders"
+  | "apifn.collect"
+  | "apifn.runCollection";
 
 /** Product policy a case belongs to: masking it is the product's own choice, not a default every product must make. */
 export type OptIn = "payment" | "identity";
@@ -108,7 +114,7 @@ export interface RedactionCase {
 }
 
 export const STATUSES: readonly CaseStatus[] = ["shipped", "intended", "deferred"];
-export const PRODUCTS: readonly Product[] = ["oauth", "searchfn", "secfn", "nos", "logfn", "catchfn", "reviewfn", "probefn", "nucleum"];
+export const PRODUCTS: readonly Product[] = ["oauth", "searchfn", "secfn", "nos", "logfn", "catchfn", "reviewfn", "probefn", "nucleum", "apifn"];
 export const OPT_INS: readonly OptIn[] = ["payment", "identity"];
 export const ENTRIES: Record<CaseEntry, Product> = {
   "oauth.redactOAuthValue": "oauth",
@@ -129,6 +135,12 @@ export const ENTRIES: Record<CaseEntry, Product> = {
   "probefn.createCheckpoint": "probefn",
   "probefn.diffSemanticLayouts": "probefn",
   "nucleum.captureEvent": "nucleum",
+  "apifn.redactText": "apifn",
+  "apifn.redactUrl": "apifn",
+  "apifn.redactBody": "apifn",
+  "apifn.redactHeaders": "apifn",
+  "apifn.collect": "apifn",
+  "apifn.runCollection": "apifn",
 };
 
 /** Builder marker for inputs that need runtime construction (Maps, Errors, getters, large strings). */

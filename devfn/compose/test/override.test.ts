@@ -956,6 +956,22 @@ describe("ComposeController", () => {
     expect(calls.some((args) => args.includes("rm"))).toBe(true);
   });
 
+  it("does not run compose up when the start is aborted while the launch is being journaled", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "devfn-compose-abort-"));
+    const calls: string[][] = [];
+    const aborting = stubbed(async (_file, args) => {
+      calls.push(args);
+      if (args.includes("version")) return { stdout: "2.24.4", stderr: "" };
+      return { stdout: "", stderr: "" };
+    });
+    try {
+      const controller = new AbortController();
+      await expect(aborting.start({ name: "db", spec: { adapter: "compose", service: "db" }, root, runtimeDir: path.join(root, "runtime"), instanceId: "owner", ports: {},
+        signal: controller.signal, onLaunch: async () => { await new Promise((resolve) => setTimeout(resolve, 20)); controller.abort(); } })).rejects.toMatchObject({ code: "DEVFN_COMPOSE_START_FAILED" });
+      expect(calls.some((args) => args.includes("up"))).toBe(false);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it("journals a launch and then its launcher before Compose runs and stops what an interrupted launch started, leaving containers that already ran", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "devfn-compose-launch-"));
     const order: string[] = [];
@@ -1107,6 +1123,10 @@ describe("gated Compose launcher", () => {
 
       await rm(marker);
       let recorded: { pid: number; birthSignature?: string } | undefined;
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(), 100);
+      await expect(runGatedCommand(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { signal: controller.signal, onLaunched: async (launcher) => { recorded = launcher; } })).rejects.toMatchObject({ killed: true });
+      expect(await gatedLauncherStatus(recorded!)).toBe("gone");
       await expect(runGatedCommand(process.execPath, touch, { onLaunched: async (launcher) => { recorded = launcher; throw new Error("journal unavailable"); } })).rejects.toThrow("journal unavailable");
       expect(await gatedLauncherStatus(recorded!)).toBe("gone");
       await delay(200);
@@ -1115,6 +1135,40 @@ describe("gated Compose launcher", () => {
       await expect(runGatedCommand(process.execPath, ["-e", "process.stderr.write('denied'); process.exit(3)"], { onLaunched: async () => undefined }))
         .rejects.toMatchObject({ code: 3, stderr: "denied" });
     } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it("never runs the command when the start is aborted while its launcher is being recorded", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "devfn-gated-abort-"));
+    const marker = path.join(root, "ran");
+    const touch = ["-e", `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'x');`];
+    try {
+      const controller = new AbortController();
+      let recorded: { pid: number; birthSignature?: string } | undefined;
+      await expect(runGatedCommand(process.execPath, touch, { signal: controller.signal, onLaunched: async (launcher) => { recorded = launcher; controller.abort(); } }))
+        .rejects.toMatchObject({ killed: true, message: expect.stringContaining("was aborted") });
+      expect(await gatedLauncherStatus(recorded!)).toBe("gone");
+      await delay(200);
+      await expect(readFile(marker)).rejects.toMatchObject({ code: "ENOENT" });
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it("releases its abort listener once the command has finished", async () => {
+    const controller = new AbortController();
+    const added: unknown[] = [];
+    const removed: unknown[] = [];
+    const add = controller.signal.addEventListener.bind(controller.signal);
+    const remove = controller.signal.removeEventListener.bind(controller.signal);
+    controller.signal.addEventListener = ((type: string, listener: EventListenerOrEventListenerObject, options?: AddEventListenerOptions | boolean) => {
+      if (type === "abort") added.push(listener);
+      add(type, listener, options);
+    }) as typeof controller.signal.addEventListener;
+    controller.signal.removeEventListener = ((type: string, listener: EventListenerOrEventListenerObject, options?: EventListenerOptions | boolean) => {
+      if (type === "abort") removed.push(listener);
+      remove(type, listener, options);
+    }) as typeof controller.signal.removeEventListener;
+    await runGatedCommand(process.execPath, ["-e", "process.stdout.write('ok')"], { signal: controller.signal, onLaunched: async () => undefined });
+    expect(added).toHaveLength(1);
+    expect(removed).toEqual(added);
   });
 
   it.skipIf(process.platform === "win32")("stops a timed-out launcher, or one that exited, with everything it started", async () => {

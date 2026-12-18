@@ -1,0 +1,17 @@
+{
+  "$comment": "Products whose scoped core or CLI (@<product>/core, @<product>/cli) releases without a bare package, because npm will not give us the bare name. scripts/assert-bare-release.mjs refuses any other product's core or CLI release unless its bare package is released at the same version or already on npm at it (AGENTS.md, \"Bare npm package names\"). Add a product only with the reason npm gave; remove it once the product has a bare release target. \"missing\" lists products here that should have a bare package and do not yet, with the issue that adds it: they are NOT exempt (their core and CLI releases are refused until the bare package exists); the list only lets CI check that every other product has a bare package or an exception.",
+  "exceptions": [
+    { "product": "apifn", "reason": "The npm name apifn is published by another, unrelated maintainer; ApiFn ships under @apifn/* only." },
+    { "product": "clifn", "reason": "The npm name clifn is published by another, unrelated maintainer; CliFn ships under @clifn/* only." },
+    { "product": "datafn", "reason": "npm refused the name datafn as too similar to an existing package; DataFn ships under @datafn/* only." },
+    { "product": "devfn", "reason": "npm refused the name devfn as too similar to an existing package; DevFn ships under @devfn/* only." },
+    { "product": "extfn", "reason": "npm refused the name extfn as too similar to an existing package; ExtFn ships under @extfn/* only." },
+    { "product": "iconfn", "reason": "npm refused the name iconfn when it was claimed for the bare package (SFNS-419); IconFn ships under @iconfn/* only." },
+    { "product": "mcpfn", "reason": "npm refused the name mcpfn as too similar to an existing package; McpFn ships under @mcpfn/* only." },
+    { "product": "mdfn", "reason": "npm refused the name mdfn as too similar to an existing package; MdFn ships under @mdfn/* only." },
+    { "product": "probefn", "reason": "npm refused the name probefn as too similar to an existing package; ProbeFn ships under @probefn/* only." }
+  ],
+  "missing": [
+    { "product": "secfn", "issue": "SEC-29" }
+  ]
+}
