@@ -69,7 +69,7 @@ When a client calls `POST /upload/init` with `policy: "public-image"`:
 - If `size > maxSizeBytes` → `FILEFN_POLICY_MAX_SIZE_EXCEEDED`.
 - If a `quota` is configured and would be exceeded → `FILEFN_QUOTA_EXCEEDED`.
 
-`contentTypes` accepts wildcards: `"image/*"`, `"video/*"`. The matcher is the same `matchesContentType` you can call yourself from `@filefn/server`. `"image/*"` does not match `image/svg+xml`, because an SVG can run script; list `"image/svg+xml"` explicitly to accept SVG uploads. An exact pattern such as `"image/svg+xml"` matches the declared type without its parameters, so it also accepts `image/svg+xml; charset=utf-8`; a pattern that names parameters must match them exactly.
+`contentTypes` accepts wildcards: `"image/*"`, `"video/*"`. The matcher is the same `matchesContentType` you can call yourself from `@filefn/server`. `"image/*"` does not match `image/svg+xml`, because an SVG can run script; list `"image/svg+xml"` explicitly to accept SVG uploads. An exact pattern such as `"image/svg+xml"` matches the declared type without its parameters, so it also accepts `image/svg+xml; charset=utf-8`; a pattern that names parameters must match the whole declared type, compared without regard to case.
 
 ## Storage path layout
 
