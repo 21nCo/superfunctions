@@ -626,18 +626,7 @@ async function drainOnce(db: Adapter, options: DrainCommitEventsOptions, setting
     { orderBy: "next_attempt_at", limit },
   );
 
-  const scannedRows = due.map(readRow);
-  // Fail closed on a misconfigured secret: when no due row's event seal
-  // verifies, isolating them all would stop every cleanup until each row was
-  // repaired by hand. Rows rewritten outside DataFn are isolated once any
-  // event in the scan verifies.
-  if (scannedRows.length > 0 && !scannedRows.some((row) => commitEventSealMatches(keys, row, row.eventSeal))) {
-    throw new DatafnCommitEventsError(
-      "DATAFN_COMMIT_EVENTS_INVALID",
-      "No due commit event matches the drainer's secret; check that the drainer has the secret the server seals with",
-    );
-  }
-  for (const scanned of scannedRows) {
+  for (const scanned of due.map(readRow)) {
     try {
       verifyBaseline(scanned);
     } catch (error) {

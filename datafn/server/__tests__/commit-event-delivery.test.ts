@@ -404,27 +404,22 @@ describe.each(variants)("commit events changed outside DataFn (%s)", { timeout: 
     expect(await outboxRow(db, event.id)).toMatchObject({ state: "rejected", last_error: expect.stringContaining("was queued") });
   });
 
-  it("fails closed without isolating anything when no due event matches the drainer's secret", async () => {
-    const db = await makeDb();
-    const { event } = await captureOne(db, "attachment:wrong-key", "object-kept");
-    const clock = testClock();
-    const sink: Sink = { deliveries: [], failNext: 0 };
-    await expect(drainCommitEvents(db, cleanupOptions(clock, sink, { secret: OTHER_SECRET })))
-      .rejects.toMatchObject({ code: "DATAFN_COMMIT_EVENTS_INVALID" });
-    expect(await outboxRow(db, event.id)).toMatchObject({ state: "queued", generation: 0 });
-    expect(await drainCommitEvents(db, cleanupOptions(clock, sink))).toMatchObject({ delivered: 1 });
-  });
-
-  it("records a retry whose error text is cut at a supplementary character", async () => {
+  it.each([
+    // String(error) prefixes "Error: " (7 units), so the emoji spans units 999 and 1000: the 1000-unit cut.
+    ["a supplementary character at the length cut", `${"x".repeat(992)}\u{1F600}tail`],
+    ["an embedded NUL", "before\u0000after"],
+  ])("records a retry whose error text has %s", async (_label, message) => {
     const db = await makeDb();
     const { event } = await captureOne(db, "attachment:long-error", "object-long-error");
     const clock = testClock();
     const sink: Sink = { deliveries: [], failNext: 0 };
-    const message = `${"x".repeat(999)}\u{1F600}tail\u0000`;
+    // The long case puts the emoji's high surrogate exactly at index 999.
+    if (!message.includes("\u0000")) expect(String(new Error(message)).charCodeAt(999)).toBe(0xd83d);
     expect(await drainCommitEvents(db, cleanupOptions(clock, sink, { deliver: async () => { throw new Error(message); } })))
       .toMatchObject({ retried: 1, stalled: 0 });
     const row = await outboxRow(db, event.id);
     expect(String(row?.last_error)).not.toMatch(/\p{Surrogate}|\u0000/u);
+    expect(String(row?.last_error)).toContain(message.includes("\u0000") ? "before\uFFFDafter" : "x".repeat(992));
   });
 
   it("isolates an authorized event whose decision was rewritten", async () => {
