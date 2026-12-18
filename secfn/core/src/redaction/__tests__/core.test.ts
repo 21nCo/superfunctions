@@ -623,6 +623,23 @@ describe("each secret is hidden whole, in place and when echoed later in the sam
     inPlaceAndEcho("Cookie: testCookieValue123\n  theme=dark", `Cookie: ${M}\n${M}`, "echo testCookieValue123 dark", `echo ${M} dark`);
     inPlaceAndEcho("Authorization: Bearer test-outer-value\n Cookie: theme=light;\n  foo=bar;\n  PHPSESSID=test-folded-cred", `Authorization: Bearer ${M}\n${M}\n${M}\n${M}`,
       "echo test-folded-cred test-outer-value", `echo ${M} ${M}`);
+    // Set-Cookie reads its one cookie; a cookie header on its folded line still learns its own; cookies folded in a
+    // JSON string; a cookie value starting on a Set-Cookie line's folded line.
+    inPlaceAndEcho("  Set-Cookie: theme=dark; Path=/\n  Cookie: session_token=test-sess-val", `  Set-Cookie: ${M}\n${M}`, "echo test-sess-val", `echo ${M}`);
+    inPlaceAndEcho("  Set-Cookie: theme=dark; Path=/\n  Set-Cookie: sid=test-sid-val; Path=/", `  Set-Cookie: ${M}\n${M}`, "echo test-sid-val", `echo ${M}`);
+    inPlaceAndEcho("Set-Cookie: sid=test-first-cred; Path=/\n Cookie: PHPSESSID=test-folded-cred", `Set-Cookie: ${M}\n${M}`,
+      "echo test-folded-cred test-first-cred", `echo ${M} ${M}`);
+    for (const m of ["Cookie: theme=dark;\n PHPSESSID=test-folded-cred", "Cookie: PHPSESSID=\n test-folded-cred"]) {
+      inPlaceAndEcho(JSON.stringify({ m }), `{"m":"Cookie: ${M}`, "echo test-folded-cred", `echo ${M}`);
+    }
+    inPlaceAndEcho("Set-Cookie: sid=\n test-sc-cred; Path=/", `Set-Cookie: ${M}\n${M}`, "echo test-sc-cred", `echo ${M}`);
+    // A quoted folded credential, a JSON string's closing quote kept out of what is remembered, a scheme the engine
+    // does not know, and a whole token after a credential's own name.
+    inPlaceAndEcho('api_key=bearer\n "test-folded-cred"', `api_key=${M}\n${M}`, "echo test-folded-cred", `echo ${M}`);
+    inPlaceAndEcho(JSON.stringify({ m: 'api_key=bearer\n "test-folded-cred"' }), `{"m":"api_key=${M}`, "echo test-folded-cred", `echo ${M}`);
+    inPlaceAndEcho(JSON.stringify({ m: 'Authorization: Bearer\n test-prefix"test-suffix' }), `{"m":"Authorization: ${M}`, 'echo test-prefix"test-suffix', `echo ${M}`);
+    inPlaceAndEcho("Authorization: Custom\n test-folded-cred", `Authorization: ${M}\n${M}`, "echo test-folded-cred", `echo ${M}`);
+    inPlaceAndEcho("api_key=basic\n test-prefix=test-tail", `api_key=${M}\n${M}`, "echo test-prefix=test-tail", `echo ${M}`);
     // Without a fold, the next line is not part of the header.
     inPlaceAndEcho("Authorization: Bearer\nnext line ok", `Authorization: ${M}\nnext line ok`, "echo next line ok", "echo next line ok");
     inPlaceAndEcho("api_key=bearer\nstatus ok", `api_key=${M}\nstatus ok`, "echo status ok", "echo status ok");
@@ -630,7 +647,8 @@ describe("each secret is hidden whole, in place and when echoed later in the sam
 
   it("reads folded header lines in linear work", () => {
     for (const unit of ["Authorization: Bearer\n ", "Authorization: x\n authorization: y\n", "token=bearer\n token=bearer \n", "Cookie: a=b;\n\n\t",
-      "Authorization: x\n Cookie: a=\n ", "Cookie: a=\n\n", "Authorization: Bearer\\n\\n\\t", "token=bearer\\n\\n ", "token=bearer\\n x\\n"]) {
+      "Authorization: x\n Cookie: a=\n ", "Cookie: a=\n\n", "Authorization: Bearer\\n\\n\\t", "token=bearer\\n\\n ", "token=bearer\\n x\\n",
+      "  Set-Cookie: a=\n", " Cookie: a=b;\n Cookie: c=\n", "Cookie: a=b;\\n c=d\\n ", "token=bearer\n \\\"x\\\" "]) {
       const text = unit.repeat(Math.ceil(500_000 / unit.length));
       const context = createRedactionContext();
       context.clean(text);
@@ -640,18 +658,23 @@ describe("each secret is hidden whole, in place and when echoed later in the sam
 
   it("reads a credential name followed by bracketed segments as that credential", () => {
     const M = DEFAULT_MARKER;
-    for (const name of ["token[a]", "token[a][b][c][d]", "token[a][b][c][d][e][f]", "token%5Ba%5D%5Bb%5D%5Bc%5D%5Bd%5D", "user[token][0][x]", "client_secret[key][0]", "id_token[]", "user%5B%61%5D%5Btoken%5D%5B0%5D"]) {
+    for (const name of ["token[a]", "token[a][b][c][d]", "token[a][b][c][d][e][f]", "token%5Ba%5D%5Bb%5D%5Bc%5D%5Bd%5D", "user[token][0][x]", "client_secret[key][0]", "id_token[]", "user%5B%61%5D%5Btoken%5D%5B0%5D", "user[%78password][password][0]"]) {
       inPlaceAndEcho(`https://search.test/?${name}=test-bracket-value`, `https://search.test/?${name}=${M}`, "echo test-bracket-value", `echo ${M}`);
     }
     inPlaceAndEcho("https://search.test/?token[a][b][c][d]=test-bracket-i&q=1", `https://search.test/?token[a][b][c][d]=${M}`, "echo test-bracket-i", `echo ${M}`);
     // Names that only hold a credential word inside a segment's name stay readable, as do plain bracketed keys.
     const plain = createRedactionContext();
     expect(plain.clean("items[0]=a&tokens[count]=3&maxTokens[0]=4096&session[page]=2")).toBe("items[0]=a&tokens[count]=3&maxTokens[0]=4096&session[page]=2");
-    // A name with many segments is classified in linear work.
+    // A name with many segments is classified in linear work, escaped segments too.
     const text = `token${"[a]".repeat(200_000)}=test-deep-value`;
     const context = createRedactionContext();
     expect(context.clean(text)).toBe(`token${"[a]".repeat(200_000)}=${M}`);
     expect(context.lastWork).toBeLessThanOrEqual(48 * text.length);
+    const escaped = `user${"[%78token]".repeat(64_000)}=x`;
+    const started = performance.now();
+    context.clean(escaped);
+    expect(context.lastWork).toBeLessThanOrEqual(48 * escaped.length);
+    expect(performance.now() - started).toBeLessThan(10_000);
   }, 30_000);
 
   it("classifies a key once for every element of the array under it", () => {
