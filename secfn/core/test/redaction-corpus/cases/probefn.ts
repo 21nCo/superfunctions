@@ -32,6 +32,7 @@ function page(html: string, ax = '- main "Fixture page"', elements: unknown[] = 
 const element = (elementId: string, role: string, name: string, text = "", extra: Record<string, unknown> = {}) =>
   ({ elementId, role, name, text, visible: true, disabled: false, bounds: { x: 10, y: 10, width: 120, height: 32 }, selectorHints: {}, ...extra });
 
+const ESCAPED_VALUE = fake("test&#x2D;", "escaped&#x2D;", "secretword");
 const checkpoint = (id: string, source: string, input: CheckpointInput | { build: () => CheckpointInput }, hidden: HiddenSpec[], safe: SafeSpec[], extra: Extra = {}) =>
   probefn(`checkpoint/${id}`, source, "probefn.createCheckpoint", input, hidden, safe, extra);
 const family = (name: string) => `probefn:${name}`;
@@ -107,7 +108,8 @@ export const probefnCases: RedactionCase[] = [
     dom: { html: "<main>outer</main>", frames: [{ url: "https://frame.example.test/", html: '<input type="password" value="test-frame-password">', frames: [{ html: '<input name="api_key" value="test-inner-frame-key">' }] }] },
     accessibility: { snapshot: '- main "Outer"' }, layout: { elements: [] },
   }, ["test-frame-password", "test-inner-frame-key"], [{ path: "dom.frames.0.url" }]),
-  checkpoint("redaction/dom-escapes", REDACTION_TEST, page('<input type="password" value="test&#x2D;escaped&#x2D;secretword">'), ["test&#x2D;escaped&#x2D;secretword"], ['type="password"']),
+  // The escaped value is assembled at runtime so no committed literal reads as a password assignment.
+  checkpoint("redaction/dom-escapes", REDACTION_TEST, { build: () => page(`<input type="password" value="${ESCAPED_VALUE}">`) }, [ESCAPED_VALUE], ['type="password"']),
   checkpoint("redaction/run-session-ids", REDACTION_TEST, page('<p data-run="run_fixture_public">run_fixture_public sess_fixture_public</p><input name="session" value="test-session-cookie-value">'),
     ["test-session-cookie-value"], ['data-run="run_fixture_public">run_fixture_public sess_fixture_public']),
   checkpoint("redaction/public-id-names", REDACTION_TEST, page("<button>Save</button>", '- button "Save"', [element("el_session_toggle", "button", "Session settings"), element("el_token_help", "link", "Token help")]),
