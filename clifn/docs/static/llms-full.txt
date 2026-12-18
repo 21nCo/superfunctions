@@ -272,7 +272,7 @@ Catch `CLIFN_CONFIG_UNTRUSTED` to name your CLI's trust flag in the message you 
 
 ## Read environment values
 
-`@clifn/core/env` exports `readRequiredStringEnv`, `readStringEnv`, `readIntEnv`, and `readBooleanEnv`. Each accepts an injected `env` map for tests. Defaults, empty-string rules, and integer `min`/`max` are explicit. Errors have `CLIFN_ENV_MISSING`, `CLIFN_ENV_INVALID`, or `CLIFN_ENV_OUT_OF_RANGE` codes. See the [export reference](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/reference/exports.md) for option types.
+`@clifn/core/env` exports `readRequiredStringEnv`, `readStringEnv`, `readIntEnv`, and `readBooleanEnv`. Each accepts an injected `env` map for tests. Defaults, empty-string rules, and integer `min`/`max` are explicit. They throw `EnvError`, exported from `@clifn/core/env` and the package root, with a `CLIFN_ENV_MISSING`, `CLIFN_ENV_INVALID`, or `CLIFN_ENV_OUT_OF_RANGE` code. See the [export reference](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/reference/exports.md) for option types.
 
 ---
 
@@ -284,7 +284,7 @@ Catch `CLIFN_CONFIG_UNTRUSTED` to name your CLI's trust flag in the message you 
 
 `createCredentialStore(path?)` stores named `{ backend, key }` profiles in an INI file. Pass `{ appName: "my-cli" }` to store them at `<config>/credentials` from `resolveAppPaths` (`@clifn/core/paths`), or a product-specific path (`{ path }` is the same as the string); the legacy default is `~/.conduct/credentials`. The synchronous store supports `getProfile`, `setProfile`, `hasProfile`, `removeProfile`, and `listProfiles`. A missing profile raises `MissingProfileError`.
 
-Credential writes use a sibling lock, a mode-0600 temporary file, fsync, and atomic rename. A write that cannot take the lock throws a plain `Error` whose message is `CLIFN_CREDENTIAL_STORE_BUSY` (there is no `code` property, so match on `error.message`). A writer that crashes while holding the lock leaves the sibling `.lock` file behind, and every later write fails the same way until it is removed: stop all writers, then delete only that `.lock` file before retrying. A credentials path that is a symlink to an existing file is rejected with an `Error` whose message is `CLIFN_CREDENTIAL_SYMLINK`; a dangling symlink is treated as a missing file, and the next write replaces the link itself with a regular file. Filesystem permissions are a fallback, not encryption or an OS keychain. For keychain integration, inject a `CredentialStore` implementation and persist values before reporting success.
+Credential writes use a sibling lock, a mode-0600 temporary file, fsync, and atomic rename. A write that cannot take the lock throws an `Error` whose `code` and message are both `CLIFN_CREDENTIAL_STORE_BUSY`, with the failed lock open as `cause`. A writer that crashes while holding the lock leaves the sibling `.lock` file behind, and every later write fails the same way until it is removed: stop all writers, then delete only that `.lock` file before retrying. A credentials path that is a symlink to an existing file is rejected with an `Error` whose `code` and message are `CLIFN_CREDENTIAL_SYMLINK`; a dangling symlink is treated as a missing file, and the next write replaces the link itself with a regular file. Writes check the credentials directory itself without following a link: a symlink there, dangling or not, is rejected with `CLIFN_CREDENTIAL_DIRECTORY_SYMLINK`. On POSIX, a directory the store creates gets mode `0700`; an existing real directory is used as it is, so its permissions are yours to manage. `setProfile` with an empty or reserved profile name throws `CLIFN_INVALID_PROFILE_NAME`. Filesystem permissions are a fallback, not encryption or an OS keychain. For keychain integration, inject a `CredentialStore` implementation and persist values before reporting success.
 
 ## Make a request
 
@@ -397,7 +397,7 @@ The starter includes a runnable command, tests, global output flags and a CI wor
 > Interactive input, terminal feedback, and machine-readable pipes.
 
 
-`@clifn/core/prompt` exports the named, preconfigured `prompt` object and `createPrompt()` for an injected ask function. It supports `select`, `multiSelect`, `text`, and `confirm`. Use the runner's `nonInteractive` flag to decide whether your command should prompt or require flags; the prompt API itself does not infer that policy. Invalid answers throw `PromptInputError` (code `CLIFN_PROMPT_INPUT_ERROR`): `confirm` accepts only y, yes, n, or no; `select` and `multiSelect` accept a listed choice or its 1-based number and also throw for an empty choice list.
+`@clifn/core/prompt` exports the named, preconfigured `prompt` object and `createPrompt()` for an injected ask function. It supports `select`, `multiSelect`, `text`, and `confirm`. Use the runner's `nonInteractive` flag to decide whether your command should prompt or require flags; the prompt API itself does not infer that policy. Invalid answers throw `PromptInputError` (code `CLIFN_PROMPT_INPUT_ERROR`): `confirm` accepts only y, yes, n, or no; `select` and `multiSelect` accept a listed choice or its 1-based number and also throw for an empty choice list. When stdin ends before an answer, `confirm` returns false and the other prompts throw `PromptInputError`; an input error or Ctrl+C also throws it. On a pipe, a final answer without a trailing newline counts, and answers piped ahead are kept for the questions that follow.
 
 In JSON mode this example uses a parsed `--target` value. It writes the selected target as one JSON document on stdout and logs the selection on stderr.
 
@@ -424,7 +424,7 @@ The default `prompt` still writes questions to stdout. Pass an output stream and
 
 `@clifn/core/ui` retains the established `success`, `error`, `warn`, `info`, `spinner`, and `table` terminal helpers. For new CLI output policies, prefer the configurable `createOutput()` service described in [output and diagnostics](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/output-and-diagnostics.md).
 
-`@clifn/core/stdio` exports `readJsonStdin<T>()` and `writeJsonStdout(value)`. The reader parses one JSON document from stdin and raises `InvalidJsonStdinError` on malformed input. The writer emits one serialized JSON document followed by a newline. Both accept injected streams for testing. Keep progress and human messages off stdout when a command promises machine-readable output.
+`@clifn/core/stdio` exports `readJsonStdin<T>()` and `writeJsonStdout(value)`. The reader parses one JSON document from stdin and raises `InvalidJsonStdinError` (code `CLIFN_INVALID_STDIN_JSON`) on empty, malformed or oversized input, with a fixed message that never repeats the input. It reads at most `DEFAULT_MAX_STDIN_JSON_BYTES` (1 MiB) and stops reading as soon as the input passes the limit; pass `readJsonStdin(process.stdin, { maxBytes })` to change it. The writer emits one serialized JSON document followed by a newline. Both accept injected streams for testing. Keep progress and human messages off stdout when a command promises machine-readable output.
 
 ---
 
@@ -806,10 +806,10 @@ See [Built with cliFn](https://github.com/21nCo/superfunctions/blob/dev/clifn/do
 | `/output` | `createOutput`, `OutputOptions`, `OutputService`, `OutputTable`, `Spinner` | Text and JSON output, tables, spinners |
 | `/diagnostics` | `createDiagnostic`, `sortDiagnostics`, `redactDiagnostics`, `formatDiagnosticsText`, `formatDiagnosticsJson`, `Diagnostic` | Stable report formatting and redaction |
 | `/config-loader` | `defineConfig`, `loadConfig`, `ConfigLoaderOptions`, `ConfigLoaderPolicy`, `LoadedConfig`, `ConfigLoaderError` | Discover and load TS/JS/MJS/CJS/JSON config, or JSON only with `policy: "data-only"` |
-| `/env` | `readRequiredStringEnv`, `readStringEnv`, `readIntEnv`, `readBooleanEnv`, option types | Typed environment values |
+| `/env` | `readRequiredStringEnv`, `readStringEnv`, `readIntEnv`, `readBooleanEnv`, `EnvError`, option types | Typed environment values |
 | `/exec` | `createExec`, `ExecOptions`, `ExecResult`, `ExecTimeoutError` | Subprocesses, capture, streams, timeout |
 | `/scaffold` | `createScaffold`, `ScaffoldOperation`, `ScaffoldResult`, `ScaffoldError` | Bounded directory and file writes |
-| `/credentials` | `createCredentialStore`, `CredentialStore`, `CredentialStoreOptions`, `CredentialProfile`, `MissingProfileError`, `InvalidStoreOptionsError` | Named INI credential profiles, by path or app name |
+| `/credentials` | `createCredentialStore`, `CredentialStore`, `CredentialStoreOptions`, `CredentialProfile`, `MissingProfileError`, `InvalidStoreOptionsError`, `CredentialErrorCode` | Named INI credential profiles, by path or app name |
 | `/auth` | `createCliAuth`, `CliAuth`, `CliAuthOptions`, `CliLoginOptions`, `CliLoginResult`, `CliAuthError`, `loopbackPath` | Device-code and loopback OAuth login, token refresh and revocation |
 | `/config` | `createProjectConfig`, `ProjectConfigStore`, `ProjectConfigOptions`, `InvalidConfigError`, `InvalidStoreOptionsError` | JSON project settings, by path, app name or project-local file |
 | `/paths` | `resolveAppPaths`, `ensureAppDir`, `AppPaths`, `AppPathsOptions`, `InvalidAppNameError`, `InvalidHomeDirectoryError` | Per-app config, state and cache directories |
@@ -819,7 +819,7 @@ See [Built with cliFn](https://github.com/21nCo/superfunctions/blob/dev/clifn/do
 | `/openapi` | `commandsFromOpenApi`, `CommandsFromOpenApiOptions`, `OpenApiCall`, `OpenApiCallInput`, `OpenApiCallResponse`, `OpenApiProgram`, `OpenApiGenerationError`, `OpenApiCommandError`, `OpenApiErrorCode` | [Generate Commander commands from an OpenAPI 3.1 contract](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/openapi.md) and call them through your API client |
 | `/client` | `createApiClient`, `ApiClient`, `ApiClientConfig`, `ApiRequestOptions`, `ApiResponse`, HTTP errors | Authenticated HTTP requests |
 | `/ui` | `ui`, `Spinner` | Compatibility terminal helpers |
-| `/stdio` | `readJsonStdin`, `writeJsonStdout`, `InvalidJsonStdinError` | One-document JSON pipes |
+| `/stdio` | `readJsonStdin`, `writeJsonStdout`, `InvalidJsonStdinError`, `DEFAULT_MAX_STDIN_JSON_BYTES`, `ReadJsonStdinOptions` | One-document JSON pipes |
 | `/prompt` | `prompt`, `createPrompt`, `PromptApi`, `PromptOptions`, `PromptInputError` | Interactive input; non-interactive prompts throw `CLIFN_PROMPT_NON_INTERACTIVE` |
 
 `/openapi` also exports `OpenApiBodyInput`, `OpenApiQueryValue`, `OpenApiCommanderOption`, `OpenApiProgramAncestor`, and `MAX_PROBLEM_DETAIL_LENGTH`.

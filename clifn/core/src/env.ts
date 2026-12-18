@@ -1,6 +1,7 @@
 export type EnvErrorCode = "CLIFN_ENV_INVALID" | "CLIFN_ENV_MISSING" | "CLIFN_ENV_OUT_OF_RANGE";
 
-class EnvError extends Error {
+/** Thrown by the `read*Env` helpers; `code` says whether the value was missing, invalid or out of range. */
+export class EnvError extends Error {
   readonly code: EnvErrorCode;
 
   constructor(code: EnvErrorCode, message: string) {
