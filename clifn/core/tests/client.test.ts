@@ -10,14 +10,14 @@ describe("client", () => {
     const store = createCredentialStore(join(dir, "credentials.ini"));
     store.setProfile("default", {
       backend: "https://api.conduct.sh",
-      key: "sk_live_abc",
+      key: "test-api-key",
     });
 
     const fetchSpy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const headers = new Headers(init?.headers);
       const auth = headers.get("Authorization");
       expect(String(input)).toContain("/health");
-      expect(auth).toBe("Bearer sk_live_abc");
+      expect(auth).toBe("Bearer test-api-key");
       return new Response(JSON.stringify({ ok: true }), {
         status: 200,
         headers: { "content-type": "application/json" },
@@ -37,7 +37,7 @@ describe("client", () => {
   it("rejects absolute request URLs so auth headers stay scoped to the configured backend", async () => {
     const client = createApiClient({
       baseUrl: "https://api.conduct.sh",
-      apiKey: "sk_live_abc",
+      apiKey: "test-api-key",
       retries: 0,
       fetchImpl: vi.fn() as unknown as typeof fetch,
     });
@@ -63,7 +63,7 @@ describe("client", () => {
   it("throws typed error for http failure", async () => {
     const client = createApiClient({
       baseUrl: "https://api.conduct.sh",
-      apiKey: "sk_live_abc",
+      apiKey: "test-api-key",
       retries: 0,
       fetchImpl: (async () =>
         new Response(JSON.stringify({ error: "boom" }), {
@@ -78,7 +78,7 @@ describe("client", () => {
   it("throws typed error for request failure", async () => {
     const client = createApiClient({
       baseUrl: "https://api.conduct.sh",
-      apiKey: "sk_live_abc",
+      apiKey: "test-api-key",
       retries: 0,
       fetchImpl: (async () => {
         throw new Error("network down");
@@ -101,7 +101,7 @@ describe("client", () => {
 
     const client = createApiClient({
       baseUrl: "https://api.conduct.sh",
-      apiKey: "sk_live_abc",
+      apiKey: "test-api-key",
       retries: 0,
       fetchImpl: fetchSpy as unknown as typeof fetch,
     });
@@ -123,7 +123,7 @@ describe("client", () => {
 
     const client = createApiClient({
       baseUrl: "https://api.conduct.sh",
-      apiKey: "sk_live_abc",
+      apiKey: "test-api-key",
       retries: 0,
       fetchImpl: fetchSpy as unknown as typeof fetch,
     });
@@ -151,7 +151,7 @@ describe("client", () => {
 
     const client = createApiClient({
       baseUrl: "https://api.conduct.sh",
-      apiKey: "sk_live_abc",
+      apiKey: "test-api-key",
       retries: 2,
       fetchImpl: fetchSpy as unknown as typeof fetch,
     });
@@ -170,7 +170,7 @@ describe("client", () => {
   it("wraps malformed base urls in a typed request error", async () => {
     const client = createApiClient({
       baseUrl: "not a url",
-      apiKey: "sk_live_abc",
+      apiKey: "test-api-key",
       retries: 0,
       fetchImpl: vi.fn() as unknown as typeof fetch,
     });

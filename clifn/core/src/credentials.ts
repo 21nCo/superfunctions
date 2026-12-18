@@ -41,6 +41,17 @@ export class MissingProfileError extends Error {
   }
 }
 
+/** Stable codes of the credential store's own failures. Each error's message is its code, as before `code` existed. */
+export type CredentialErrorCode =
+  | "CLIFN_CREDENTIAL_STORE_BUSY"
+  | "CLIFN_CREDENTIAL_SYMLINK"
+  | "CLIFN_CREDENTIAL_DIRECTORY_SYMLINK"
+  | "CLIFN_INVALID_PROFILE_NAME";
+
+function credentialError(code: CredentialErrorCode, options?: ErrorOptions): Error & { code: CredentialErrorCode } {
+  return Object.assign(new Error(code, options), { code });
+}
+
 const defaultCredentialsPath = (): string => join(homedir(), ".conduct", "credentials");
 
 /**
@@ -60,7 +71,7 @@ function readProfiles(path: string): Record<string, CredentialProfile> {
     return Object.create(null);
   }
 
-  if (lstatSync(path).isSymbolicLink()) throw new Error("CLIFN_CREDENTIAL_SYMLINK");
+  if (lstatSync(path).isSymbolicLink()) throw credentialError("CLIFN_CREDENTIAL_SYMLINK");
   const raw = readFileSync(path, "utf8");
   const parsed = ini.parse(raw) as Record<string, unknown>;
   const out: Record<string, CredentialProfile> = Object.create(null);
@@ -82,9 +93,6 @@ function readProfiles(path: string): Record<string, CredentialProfile> {
 }
 
 function writeProfiles(path: string, profiles: Record<string, CredentialProfile>): void {
-  const directory = dirname(path);
-  mkdirSync(directory, { recursive: true, mode: 0o700 });
-  chmodSync(directory, 0o700);
   const serialized = ini.stringify(profiles);
   const temporary = `${path}.${randomUUID()}.tmp`;
   let fd: number | undefined;
@@ -100,12 +108,42 @@ function writeProfiles(path: string, profiles: Record<string, CredentialProfile>
   }
 }
 
+/**
+ * Creates the credentials directory (and missing parents) with mode `0o700`, then checks the final entry with `lstat`,
+ * which never follows a link: a symbolic link there, dangling or not, is rejected and nothing is written through it.
+ * A real directory that already exists is used as it is; its permissions are the caller's to manage. Only a directory
+ * this call created is set to `0o700`. A cooperating writer creating the same directory at the same time is tolerated.
+ */
+function prepareCredentialsDirectory(directory: string): void {
+  let created: string | undefined;
+  try {
+    created = mkdirSync(directory, { recursive: true, mode: 0o700 });
+  } catch (error) {
+    // A dangling link at the final entry fails `mkdir` (ENOENT on some platforms, EEXIST on others): report it as a
+    // link. EEXIST otherwise means a non-directory there, which the check below reports.
+    if (lstatSync(directory, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      throw credentialError("CLIFN_CREDENTIAL_DIRECTORY_SYMLINK");
+    }
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  }
+  const info = lstatSync(directory);
+  if (info.isSymbolicLink()) throw credentialError("CLIFN_CREDENTIAL_DIRECTORY_SYMLINK");
+  if (!info.isDirectory()) {
+    throw Object.assign(new Error(`ENOTDIR: not a directory, credentials directory '${directory}'`), {
+      code: "ENOTDIR",
+      path: directory,
+    });
+  }
+  // `mkdirSync` returns the first directory it created, so any value means it created the final one too.
+  if (created !== undefined) chmodSync(directory, 0o700);
+}
+
 /** Exclusive read-modify-write lock. A crashed writer leaves a detectable lock, never lost updates. */
 function mutateProfiles(path: string, change: (profiles: Record<string, CredentialProfile>) => void): void {
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  prepareCredentialsDirectory(dirname(path));
   let fd: number;
   try { fd = openSync(`${path}.lock`, 'wx', 0o600); }
-  catch (cause) { throw new Error('CLIFN_CREDENTIAL_STORE_BUSY', { cause }); }
+  catch (cause) { throw credentialError('CLIFN_CREDENTIAL_STORE_BUSY', { cause }); }
   try { const profiles = readProfiles(path); change(profiles); writeProfiles(path, profiles); }
   finally { closeSync(fd); unlinkSync(`${path}.lock`); }
 }
@@ -152,7 +190,7 @@ export function createCredentialStore(pathOrOptions?: string | CredentialStoreOp
       return profile;
     },
     setProfile(name: string, profile: CredentialProfile): void {
-      if (!name || ["__proto__", "constructor", "prototype"].includes(name)) throw new Error("CLIFN_INVALID_PROFILE_NAME");
+      if (!name || ["__proto__", "constructor", "prototype"].includes(name)) throw credentialError("CLIFN_INVALID_PROFILE_NAME");
       mutateProfiles(path, profiles => { Object.defineProperty(profiles, name, { value: profile, enumerable: true, configurable: true, writable: true }); });
     },
     hasProfile(name: string): boolean {

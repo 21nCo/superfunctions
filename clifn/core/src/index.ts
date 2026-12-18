@@ -38,6 +38,7 @@ export {
   type LoadedConfig,
 } from "./config-loader.js";
 export {
+  EnvError,
   readBooleanEnv,
   readIntEnv,
   readRequiredStringEnv,
@@ -79,6 +80,7 @@ export {
 export {
   createCredentialStore,
   MissingProfileError,
+  type CredentialErrorCode,
   type CredentialProfile,
   type CredentialStore,
   type CredentialStoreOptions,
