@@ -134,7 +134,13 @@ export {
   type CompletionSpec,
 } from "./completion.js";
 export { ui } from "./ui.js";
-export { readJsonStdin, writeJsonStdout, InvalidJsonStdinError } from "./stdio.js";
+export {
+  readJsonStdin,
+  writeJsonStdout,
+  InvalidJsonStdinError,
+  DEFAULT_MAX_STDIN_JSON_BYTES,
+  type ReadJsonStdinOptions,
+} from "./stdio.js";
 export {
   createPrompt,
   prompt,
