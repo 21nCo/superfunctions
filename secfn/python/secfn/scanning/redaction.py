@@ -1,7 +1,7 @@
 """Redaction of secret spans in scanned text."""
 
 import re
-from typing import Iterable, List, Tuple
+from typing import Iterable, List, Optional, Tuple
 
 REDACTED = "[redacted]"
 
@@ -20,15 +20,16 @@ def private_key_spans(content: str) -> List[Span]:
     return [(m.start(), m.end()) for m in PRIVATE_KEY_BLOCK.finditer(content)]
 
 
-def occurrence_spans(content: str, value: str) -> List[Span]:
-    """Return the span of every occurrence of value in content."""
+def occurrence_spans(content: str, value: str, start: int = 0, end: Optional[int] = None) -> List[Span]:
+    """Return the span of every occurrence of value within content[start:end]."""
     spans: List[Span] = []
     if not value:
         return spans
-    index = content.find(value)
+    stop = len(content) if end is None else end
+    index = content.find(value, start, stop)
     while index != -1:
         spans.append((index, index + len(value)))
-        index = content.find(value, index + 1)
+        index = content.find(value, index + 1, stop)
     return spans
 
 

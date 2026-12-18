@@ -122,7 +122,7 @@ class AccessControl:
             result, valid_until = cached
             if now < valid_until:
                 return result
-            del self._cache[cache_key]
+            self._cache.pop(cache_key, None)
 
         # Get user roles
         user_roles = await self.storage.get_user_roles(request.user_id)

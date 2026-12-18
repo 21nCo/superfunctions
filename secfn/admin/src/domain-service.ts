@@ -137,6 +137,9 @@ function scopeInput(scope: SecFnDomainScope): ScopeRecord {
   };
 }
 
+// The page size of the vault's listNamespaces (secfn/server/src/vault.ts).
+const NAMESPACE_LIST_LIMIT = 1000;
+
 async function canonicalScope(server: SecFnServer, scope: SecFnDomainScope): Promise<SecFnDomainScope> {
   if (!scope.namespace && !scope.namespaceId) return scope;
   const namespaces = await server.vault.listNamespaces({ tenantId: scope.tenantId });
@@ -148,6 +151,12 @@ async function canonicalScope(server: SecFnServer, scope: SecFnDomainScope): Pro
     return { ...scope, namespaceId: byId.id, namespace: byId.slug };
   }
   const bySlug = namespaces.find((value) => value.slug === scope.namespace);
+  // The vault lists at most NAMESPACE_LIST_LIMIT namespaces, so in a fuller
+  // tenant the exact slug may lie past the page: never fall back to a label
+  // then, since it could name a sibling.
+  if (!bySlug && namespaces.length >= NAMESPACE_LIST_LIMIT) {
+    throw new AdminError("invalid_argument", "This SecFn project has too many namespaces to resolve a namespace by label; use its slug or ID.");
+  }
   const byLabel = namespaces.filter((value) => value.label === scope.namespace);
   if (!bySlug && byLabel.length > 1) {
     throw new AdminError("invalid_argument", "Namespace label matches more than one namespace; use its slug or ID.");
@@ -294,12 +303,15 @@ export function createSecFnDomainAdminService(options: SecFnDomainAdminServiceOp
             // only a tenant-wide caller may change them.
             const slug = optionalText(input.slug, "slug");
             const label = optionalText(input.label, "label");
-            if (namespaceBound(scope) && ((slug !== undefined && slug !== current.slug) || (label !== undefined && label !== current.label))) {
+            const bound = namespaceBound(scope);
+            if (bound && ((slug !== undefined && slug !== current.slug) || (label !== undefined && label !== current.label))) {
               throw new AdminError("forbidden", "Only a tenant-wide caller can rename a namespace.");
             }
+            // A bound caller's unchanged slug or label is not written back, so
+            // it cannot undo a concurrent tenant-wide rename.
             return accepted(await server.vault.updateNamespace(id, {
-              slug,
-              label,
+              slug: bound ? undefined : slug,
+              label: bound ? undefined : label,
               description: optionalNullableText(input.description, "description"),
               metadata: input.metadata === null ? null : input.metadata === undefined ? undefined : json(input.metadata, "metadata"),
             }));

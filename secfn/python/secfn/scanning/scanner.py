@@ -10,7 +10,7 @@ from ..storage.file_storage import FileStorage
 from ..types import SecretPattern, SecretScanResult
 from ..utils.helpers import calculate_entropy, generate_id, redact_secret
 from .patterns import DEFAULT_PATTERNS
-from .redaction import occurrence_spans, private_key_spans, redact_spans
+from .redaction import merge_spans, occurrence_spans, private_key_spans, redact_spans
 
 # Captured groups shorter than this are too generic to redact everywhere.
 MIN_CAPTURED_VALUE = 8
@@ -132,8 +132,11 @@ class SecretScanner:
         if not found:
             return results
 
-        for value in values:
-            spans.extend(occurrence_spans(content, value))
+        # Matched values are single-line, so other occurrences only need
+        # redacting inside the context windows that are returned.
+        for start, end in self._context_windows(content, found):
+            for value in values:
+                spans.extend(occurrence_spans(content, value, start, end))
         redacted_content = redact_spans(content, spans + private_key_spans(content))
 
         for pattern_def, match, entropy in found:
@@ -207,6 +210,21 @@ class SecretScanner:
             if not recursive:
                 return
             dirs[:] = sorted(d for d in dirs if not (base / d).is_symlink())
+
+    @staticmethod
+    def _context_windows(
+        content: str, found: List[Tuple[SecretPattern, "re.Match[str]", float]], context_lines: int = 2
+    ) -> List[Tuple[int, int]]:
+        """Return merged character ranges of the lines around each finding."""
+        line_starts = [0] + [i + 1 for i, ch in enumerate(content) if ch == "\n"]
+        windows = []
+        for _, match, _ in found:
+            line = content.count("\n", 0, match.start())
+            first = max(0, line - context_lines)
+            last = min(len(line_starts) - 1, line + context_lines)
+            end = line_starts[last + 1] if last + 1 < len(line_starts) else len(content)
+            windows.append((line_starts[first], end))
+        return merge_spans(windows)
 
     def _extract_context(self, content: str, line_num: int, context_lines: int = 2) -> str:
         """Extract context around a line.

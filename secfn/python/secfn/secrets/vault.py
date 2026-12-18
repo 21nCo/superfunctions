@@ -1,6 +1,7 @@
 """Secrets vault for encrypted secret storage and management."""
 
 import time
+import uuid
 from typing import Awaitable, Callable, List, Optional
 
 from ..storage.file_storage import FileStorage
@@ -290,8 +291,10 @@ class SecretsVault:
         Returns:
             The stored access record
         """
+        # A collision-free ID: rolling back a failed change deletes this
+        # record by ID, which must never hit another change's audit record.
         access_log = SecretAccess(
-            id=generate_id("access"),
+            id=f"access_{uuid.uuid4().hex}",
             secretId=secret_id,
             userId=user_id,
             action=action,  # type: ignore

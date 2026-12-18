@@ -186,6 +186,19 @@ async def test_scan_context_redacts_a_captured_value_seen_elsewhere(
 
 
 @pytest.mark.asyncio
+async def test_scan_context_redacts_a_connection_string_password_seen_elsewhere(
+    tmp_path: Path, file_storage: FileStorage
+) -> None:
+    text = f"DATABASE_URL={DB_URL}\nDB_PASSWORD=test-password\n"
+
+    results = await scan_text(tmp_path, file_storage, text)
+
+    assert results
+    for result in results:
+        assert "test-password" not in result.context
+
+
+@pytest.mark.asyncio
 async def test_scan_context_keeps_line_positions(tmp_path: Path, file_storage: FileStorage) -> None:
     text = "".join(f"line {n}\n" for n in range(1, 6)) + f"url={DB_URL}\n" + "line 7\nline 8\n"
 

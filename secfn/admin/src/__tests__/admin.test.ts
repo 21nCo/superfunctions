@@ -241,7 +241,9 @@ describe("@secfn/admin", () => {
       .rejects.toMatchObject({ code: "forbidden" });
     await expect(adapter.execute("secfn.namespaces.update", { id: own.id, label: "Team B" }, baseContext))
       .rejects.toMatchObject({ code: "forbidden" });
-    await adapter.execute("secfn.namespaces.update", { id: own.id, description: "changed" }, baseContext);
+    const update = vi.spyOn(server.vault, "updateNamespace");
+    await adapter.execute("secfn.namespaces.update", { id: own.id, slug: "team-a", label: "Team A", description: "changed" }, baseContext);
+    expect(update).toHaveBeenLastCalledWith(own.id, expect.objectContaining({ slug: undefined, label: undefined, description: "changed" }));
     await expect(adapter.execute("secfn.namespaces.create", { slug: "team-c" }, baseContext))
       .rejects.toMatchObject({ code: "forbidden" });
 
@@ -249,6 +251,14 @@ describe("@secfn/admin", () => {
     expect(namespaces.find((value) => value.id === sibling.id)?.description).toBeUndefined();
     expect(namespaces.find((value) => value.id === own.id)).toMatchObject({ slug: "team-a", description: "changed" });
     expect(namespaces.map((value) => value.slug).sort()).toEqual(["team-a", "team-b"]);
+  });
+
+  it("does not resolve a label binding from a truncated namespace list", async () => {
+    const { server, adapter } = fixture();
+    const sibling = { id: "ns_sibling", tenantId: "project_1", slug: "sibling", label: "team-a" };
+    const page = Array.from({ length: 1000 }, (_, index) => (index === 0 ? sibling : { ...sibling, id: `ns_${index}`, slug: `ns-${index}`, label: `ns-${index}` }));
+    vi.spyOn(server.vault, "listNamespaces").mockResolvedValue(page as Awaited<ReturnType<typeof server.vault.listNamespaces>>);
+    await expect(adapter.execute("secfn.namespaces.list", {}, baseContext)).rejects.toMatchObject({ code: "invalid_argument" });
   });
 
   it("lets a namespace-bound caller create only its own namespace", async () => {
