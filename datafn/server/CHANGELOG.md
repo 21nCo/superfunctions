@@ -1,6 +1,8 @@
 # Changelog
 
-## 0.8.0
+## 0.8.1
+
+0.8.0 was tagged but never published; this release carries its changes.
 
 ### Added
 
