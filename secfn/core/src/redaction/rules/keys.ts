@@ -81,10 +81,12 @@ const LINE_KEYS = new Set(["authorization", "proxyauthorization", "cookie", "set
  * result of the first letter or digit that was percent-escaped (the result's length when none was); `segments`, the
  * offset in the result of each opening bracket (`[`, `%5B`), where a bracketed segment of the name begins.
  */
-function normalized(name: string): { key: string; escaped: number; segments: number[] } {
+function normalized(name: string): { key: string; escaped: number; segments: number[]; escapedIn: number[] } {
   let key = "";
   let escaped = -1;
   const segments: number[] = [];
+  // The offset of the first escaped letter or digit in each segment after the first (the result's length when none).
+  const escapedIn: number[] = [];
   for (let i = 0; i < name.length; i += 1) {
     let char = name[i];
     let fromEscape = false;
@@ -95,12 +97,16 @@ function normalized(name: string): { key: string; escaped: number; segments: num
       i += 2;
     }
     const lower = char.toLowerCase();
-    if (lower === "[" && segments[segments.length - 1] !== key.length) segments.push(key.length);
+    if (lower === "[" && segments[segments.length - 1] !== key.length) {
+      segments.push(key.length);
+      escapedIn.push(-1);
+    }
     if (!/^[a-z0-9]$/.test(lower)) continue;
     if (fromEscape && escaped < 0) escaped = key.length;
+    if (fromEscape && escapedIn.length > 0 && escapedIn[escapedIn.length - 1] < 0) escapedIn[escapedIn.length - 1] = key.length;
     key += lower;
   }
-  return { key, escaped: escaped < 0 ? key.length : escaped, segments };
+  return { key, escaped: escaped < 0 ? key.length : escaped, segments, escapedIn: escapedIn.map((at) => (at < 0 ? key.length : at)) };
 }
 
 export const normalizeKey = (name: string): string => normalized(name).key;
@@ -117,11 +123,23 @@ export function keyKind(name: string, fields: FieldRules): KeyKind {
   const written = name.toLowerCase();
   if (fields.public.has(written)) return "none";
   if (fields.secret.has(written)) return "strong";
-  const { key, escaped, segments } = normalized(name);
+  const { key, escaped, segments, escapedIn } = normalized(name);
   if (key === "") return "none";
   // A percent-escaped letter or digit belongs to the word it spells (`%61uthorization`, `refresh_t%6Fken`), but one
-  // before a credential word makes another name (`x%41authorization`, `%31authorization`).
-  const at = (offset: number) => offset >= 0 && offset <= escaped;
+  // before a credential word makes another name (`x%41authorization`, `%31authorization`). One in an earlier bracketed
+  // segment belongs to that segment (`user%5B%61%5D%5Btoken%5D`).
+  const at = (offset: number) => {
+    if (offset < 0) return false;
+    // The segment holding `offset`: the last one opening at or before it (a binary search).
+    let low = 0;
+    let high = segments.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (segments[middle] <= offset) low = middle + 1;
+      else high = middle;
+    }
+    return offset <= (low === 0 ? escaped : escapedIn[low - 1]);
+  };
   // A credential suffix ends the name, or the part of it before a bracketed segment: the segments after a credential
   // name are its indexes or sub-keys (`token[]`, `token[a][b][c][d]`, `user[token][0]`), so the value is still the
   // credential. Each end is checked in constant work, so a name with many segments stays linear.
@@ -504,13 +522,23 @@ function cookieValues(input: string, from: number, to: number, first: boolean, w
   work.step(2 * (to - from));
   let start = from;
   let equals = -1;
+  // Whether the cookie read so far (its value, once it has a `=`) holds more than blanks: a line break (a header folded
+  // onto its next line) then ends it, while a value that only starts on the next line (`sid=\n  …`) runs on.
+  let content = false;
   for (let index = from; index <= to; index += 1) {
-    if (index < to && input[index] !== ";") {
-      if (input[index] === "=" && equals < 0) equals = index;
+    const char = input[index];
+    const lineBreak = char === "\n" || char === "\r";
+    if (index < to && char !== ";" && !(lineBreak && content)) {
+      if (char === "=" && equals < 0) {
+        equals = index;
+        content = false;
+      } else if (!lineBreak && char !== " " && char !== "\t") {
+        content = true;
+      }
       continue;
     }
     let valueFrom = equals < 0 ? start : equals + 1;
-    while (valueFrom < index && (input[valueFrom] === " " || input[valueFrom] === "\t" || input[valueFrom] === "\\")) valueFrom += 1;
+    while (valueFrom < index && /[ \t\r\n\\]/.test(input[valueFrom])) valueFrom += 1;
     if (input[valueFrom] === '"') valueFrom += 1;
     let valueTo = valueFrom;
     while (valueTo < index && !COOKIE_VALUE_END.test(input[valueTo])) valueTo += 1;
@@ -518,6 +546,7 @@ function cookieValues(input: string, from: number, to: number, first: boolean, w
     if (first) break;
     start = index + 1;
     equals = -1;
+    content = false;
   }
   return cookies;
 }
@@ -529,6 +558,8 @@ const CREDENTIAL_END = /[\s",\\\u0000]/;
 const AUTH_PARAMS = /=[^=]/;
 // Scheme names: one alone on an authorization line is not the credential.
 const SCHEME_NAMES = new Set(["bearer", "basic", "digest", "negotiate", "token", "dpop", "bot", "oauth", "apikey", "hoba", "mutual", "ntlm"]);
+// A header or field name (`Host:`, `Content-Type:`): the next line of an indented block, not a folded credential.
+const HEADER_NAME = /^[A-Za-z][A-Za-z0-9_-]*:$/;
 // A parameter name before a quoted value (`username="…"`): the token stops at the quote.
 const PARAM_NAME = /^[A-Za-z][\w-]*=$/;
 
@@ -583,6 +614,8 @@ function lineEnd(input: string, start: number, work: Work): number {
 interface Fold {
   from: number;
   end: number;
+  /** Where the cookies read last end, so a cookie header on a folded line of a block already read reads nothing again. */
+  cookies: number;
 }
 
 /**
@@ -673,22 +706,80 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
   // The credential on an authorization line is the token after its scheme. A scheme the renderer does not know
   // (`token`, `Bot`, `DPoP`) is the first of several words; a single word is the credential itself. A parameter list
   // (Digest, AWS signatures) is hidden in place but not remembered as one value.
-  // Whether a space, a tab or an escaped tab is at `index`.
-  const blankAfter = (index: number): boolean =>
+  // A line break, written or escaped, and a blank (a space, a tab or an escaped tab).
+  const isBreak = (index: number): boolean =>
+    input[index] === "\n" || input[index] === "\r" || (input[index] === ESCAPED_SPACE && escapedBreak(index));
+  const isBlank = (index: number): boolean =>
     input[index] === " " || input[index] === "\t" || (input[index] === ESCAPED_SPACE && !escapedBreak(index));
-  const learnHeaderValue = (key: string, valueStart: number, from: number, lineTo: number, singleQuoted: boolean) => {
+  /**
+   * Where the line folded after the line break at `at` starts its content (RFC 7230 obs-fold, written or escaped in a
+   * JSON string): blank lines are skipped, and the next line must begin with a blank; -1 when it starts in column 0.
+   */
+  const continuation = (at: number): number => {
+    let index = at;
+    while (index < input.length && isBreak(index)) {
+      index += 1;
+      let content = index;
+      while (content < input.length && isBlank(content)) content += 1;
+      work.step(content - index + 1);
+      if (content === input.length) return -1;
+      if (!isBreak(content)) return content > index ? content : -1;
+      index = content;
+    }
+    return -1;
+  };
+  /**
+   * The credential at the start of the line folded after the line break at `at` (`Authorization: Bearer\n  <cred>`),
+   * remembered up to where a credential ends and, so a quote or comma inside it cannot cut it, up to the next blank
+   * as well. A header name there (`Host:`, the next line of an indented header block) is not a credential. Returns
+   * where the credential ends (`at` when there is none).
+   */
+  const learnContinuation = (at: number): number => {
+    const start = continuation(at);
+    if (start < 0) return at;
+    let end = start;
+    while (end < input.length && !CREDENTIAL_END.test(input[end])) end += 1;
+    let run = end;
+    while (run < input.length && !VALUE_STOP.has(input[run]) && input[run] !== ESCAPED_SPACE) run += 1;
+    work.step(run - start + 1);
+    if (end === start || HEADER_NAME.test(input.slice(start, end))) return at;
+    learnCredential(-1, start, end);
+    if (run > end) add(start, run, true);
+    return end;
+  };
+  /** Whether input[from, to) is one scheme name (`Bearer`), alone between blanks. */
+  const schemeAlone = (from: number, to: number): boolean => {
+    let start = from;
+    while (start < to && isBlank(start)) start += 1;
+    let end = start;
+    while (end < to && !isBlank(end)) end += 1;
+    let after = end;
+    while (after < to && isBlank(after)) after += 1;
+    work.step(after - from + 1);
+    return after === to && end > start && SCHEME_NAMES.has(input.slice(start, end).toLowerCase());
+  };
+  const learnHeaderValue = (key: string, valueStart: number, from: number, lineTo: number, foldTo: number, singleQuoted: boolean) => {
     // The header is hidden in place to the end of its line, but what it holds ends earlier: at an escaped line break
     // (a header in a JSON string, `"Authorization: x\nHost: y"`), and for an authorization header at a double quote,
     // which closes the string it was written in (`"Authorization: x", "status": 401`); a Digest parameter's quoted
     // value is a parameter either way.
     const cookie = key === "cookie" || key === "setcookie";
     let to = from;
-    // An escaped line break followed by a blank (`\n  …`) folds the header onto its next line, like a literal one.
-    const ends = (index: number) => input[index] === ESCAPED_SPACE && escapedBreak(index) && !blankAfter(index + 1);
-    while (to < lineTo && !ends(to) && (cookie || input[to] !== '"')) to += 1;
+    while (to < lineTo && !(input[to] === ESCAPED_SPACE && escapedBreak(to)) && (cookie || input[to] !== '"')) to += 1;
     work.step(to - from + 1);
-    if (cookie) return learnCookies(from, to, key === "setcookie");
+    if (cookie) {
+      // Cookies folded onto the lines after the header are read with it; a block already read for an earlier cookie
+      // header (this one is on its folded line) is not read again.
+      const end = to === lineTo && foldTo > lineTo ? foldTo : to;
+      const start = Math.max(from, fold.cookies);
+      if (end > lineTo) fold.cookies = Math.max(fold.cookies, end);
+      if (start < end) learnCookies(start, end, key === "setcookie");
+      return;
+    }
     learnCredential(valueStart, from, to);
+    // A scheme alone on the header's line labels the credential folded onto the next one (`Bearer\n  <cred>`,
+    // written or escaped).
+    if (schemeAlone(valueStart, to) && (to < lineTo ? isBreak(to) : foldTo > lineTo)) learnContinuation(to);
     // When a single quote opens the header (a Python repr's `'Authorization: x', 'status': 401`), the credential may
     // also end at the next single quote, which may close that string; but an apostrophe can as well be part of the
     // credential (`saw 'Authorization: x'y`), so the part up to it is remembered as well as the whole.
@@ -723,13 +814,15 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
     if (!parameter && !loneScheme) add(start, end, true);
   };
   const run: Run = { from: 0, end: 0 };
+  // The folded block last read in the current pass (see `Fold`).
+  let fold: Fold = { from: -1, end: -1, cookies: -1 };
   // The last unquoted value hidden: a key inside it whose unquoted value ends with it adds nothing, so reading the
   // keys inside a hidden run stays linear.
   const hidden = { start: -1, end: -1 };
   for (const separator of fields.separator ? [KEY_SEPARATOR, SPACED_KEY_SEPARATOR, fields.separator] : [KEY_SEPARATOR, SPACED_KEY_SEPARATOR]) {
     separator.lastIndex = 0;
     // Each pass reads the text from its start, so each pass keeps its own record of the folded block last read.
-    const fold: Fold = { from: -1, end: -1 };
+    fold = { from: -1, end: -1, cookies: -1 };
     let match: RegExpExecArray | null;
     while ((match = separator.exec(input)) !== null) {
       work.step(match[0].length);
@@ -758,21 +851,16 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
       const headerLine = (value === null || !value.quoted) && match[3].includes(":") && LINE_KEYS.has(normalizeKey(match[2]));
       if (headerLine) {
         const lineTo = lineEnd(input, valueStart, work);
-        // A header written on a folded line of an earlier header (whose block was read with it) is read for learning
-        // up to the end of its own next folded line, where its credential is at the latest, so each line is read for
-        // learning a bounded number of times.
-        const nested = lineTo >= fold.from && lineTo < fold.end;
         // A header folded onto the lines after it (`Authorization: Bearer\n  <credential>`) runs on over them.
         const folded = foldedEnd(input, lineTo, work, fold);
         const end = Math.max(folded, value?.end ?? valueStart);
-        const learnTo = nested ? Math.max(foldedLineEnd(input, lineTo, work), lineTo, value?.end ?? valueStart) : end;
         // The scheme word (`Bearer`, `Basic`) is not the credential and stays readable.
         AUTH_SCHEME.lastIndex = valueStart;
         const from = AUTH_SCHEME.exec(input) ? AUTH_SCHEME.lastIndex : valueStart;
         // The rest of the line is hidden; the credentials in it are remembered on their own (each cookie's value, the
         // authorization credential), so a later echo of one is hidden too. Hiding learns once, so learning skips them.
         add(from, end, false);
-        if (!learning) learnHeaderValue(normalizeKey(match[2]), valueStart, from, learnTo, match[1] === "" && input[match.index - 1] === "'");
+        if (!learning) learnHeaderValue(normalizeKey(match[2]), valueStart, from, lineTo, folded, match[1] === "" && input[match.index - 1] === "'");
         // Keys on folded lines are still read, so a credential written there (`  password=…`) is remembered too.
         separator.lastIndex = Math.max(separator.lastIndex, lineTo, value?.end ?? valueStart);
         continue;
@@ -788,15 +876,18 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
       if (unquoted) [hidden.start, hidden.end] = [value.start, value.end];
       // A scheme word alone at the end of its line (`api_key=Bearer\n  <credential>`) labels a credential folded onto
       // the lines after it: those lines are hidden too, and the credential on them is remembered.
-      if (unquoted && SCHEME_NAMES.has(input.slice(value.start, value.end).toLowerCase())) {
-        let blank = value.end;
-        while (blank < input.length && (input[blank] === " " || input[blank] === "\t")) blank += 1;
-        work.step(blank - value.end + 1);
-        const folded = blank < input.length && input[blank] !== "\n" && input[blank] !== "\r" ? blank : foldedEnd(input, blank, work, fold);
-        if (folded > blank) {
-          add(value.end, folded, false);
-          learnCredential(value.start, value.start, folded);
-        }
+      // In a JSON string the unquoted value runs on through an escaped line break (`bearer\n`), which ends the word. A
+      // scheme name is at most nine letters, so only that many are read.
+      let word = value.start;
+      while (unquoted && word < value.end && word - value.start < 10 && /[A-Za-z]/.test(input[word])) word += 1;
+      if (unquoted && (word === value.end || isBreak(word)) && SCHEME_NAMES.has(input.slice(value.start, word).toLowerCase())) {
+        let blank = word;
+        while (blank < input.length && isBlank(blank)) blank += 1;
+        work.step(word - value.start + blank - word + 1);
+        // A written fold runs over every folded line; an escaped one (in a JSON string) over the credential on it.
+        const folded = input[blank] === "\n" || input[blank] === "\r" ? foldedEnd(input, blank, work, fold) : blank;
+        const credential = isBreak(blank) ? learnContinuation(blank) : blank;
+        if (Math.max(folded, credential) > blank) add(word, Math.max(folded, credential), false);
       }
       // Text glued to the value, and an unquoted value itself, is read again, so a credential key in it takes its
       // value in too.
