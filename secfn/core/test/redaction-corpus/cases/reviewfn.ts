@@ -219,7 +219,7 @@ export const reviewfnCases: RedactionCase[] = [
 
   // CLI harness transcript: the run's credential as written and under nested JSON string escaping. A functional escaping
   // check on a short transcript; the 4 MB memory and time bound stays with the adapter's own test. The adapter is
-  // unchanged since reviewfn-harness-cli 0.1.3.
+  // unchanged since reviewfn-harness-cli 0.1.3, but it runs on the dev core redactor, so the case is `intended`.
   reviewfn("cli/escaped-credential", "redacts a 4 MB escape-dense transcript with nested, overlapping credentials in bounded memory and time", "reviewfn.cliTranscript",
     [["test", '"cred"', "\\value"].join("-")],
     { build: () => {
@@ -229,5 +229,5 @@ export const reviewfnCases: RedactionCase[] = [
       return `progress line\n${credential}${nested.join("")}\n${answer}\n`;
     } },
     ["cred", "value"], ["progress line", "inspectedPaths"],
-    { source: "reviewfn:harness-cli/redaction.test.ts", file: HARNESS_FILE, rev: { repository: "21nCo/superfunctions", ref: "reviewfn-harness-cli-v0.1.3" }, status: "shipped", expect: { terminal: "completed" } }),
+    { source: "reviewfn:harness-cli/redaction.test.ts", file: HARNESS_FILE, rev: { repository: "21nCo/superfunctions", ref: "dev@4b023c2c2" }, expect: { terminal: "completed" } }),
 ];
