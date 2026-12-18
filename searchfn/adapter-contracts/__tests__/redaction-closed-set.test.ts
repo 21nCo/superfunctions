@@ -1,0 +1,217 @@
+import { describe, expect, it } from "vitest";
+import { redactSensitive, redactSensitiveString } from "../src/index";
+
+// The closed set of secret forms the shared redaction helper hides. Each form
+// has its own vectors; secret-shaped words and userinfo are built at runtime so
+// fixture strings are not mistaken for committed credentials.
+const PW = ["pass", "word"].join("");
+const userinfo = (secret: string) => ["user", secret].join(":");
+const SECRET = "test-secret-value";
+const R = "[REDACTED]";
+
+function expectHidden(output: string, secret = SECRET): void {
+  expect(output).not.toContain(secret);
+  expect(output).toContain(R);
+}
+
+const SCALING_TIMEOUT = 60_000;
+
+/**
+ * Times fn at n and at 4n (best of three runs each, after a warm-up). Linear
+ * work grows about 4x and quadratic about 16x, so the ratio must stay below 8.
+ * A small run under 50 ms counts as 50 ms so timer noise cannot fail a fast
+ * run, and the large run has a generous absolute bound.
+ */
+function expectLinear(n: number, fn: (size: number) => void): void {
+  fn(Math.max(1, Math.floor(n / 4)));
+  const time = (size: number) => {
+    let best = Number.POSITIVE_INFINITY;
+    for (let run = 0; run < 3; run += 1) {
+      const started = performance.now();
+      fn(size);
+      best = Math.min(best, performance.now() - started);
+    }
+    return best;
+  };
+  const small = time(n);
+  const large = time(4 * n);
+  expect(large).toBeLessThan(8 * Math.max(small, 50));
+  expect(large).toBeLessThan(5_000);
+}
+
+describe("form 1: auth scheme values", () => {
+  it.each(["Bearer", "Basic", "Token"])("keeps the %s label after an authorization key and hides the credential", (scheme) => {
+    const output = redactSensitiveString(`authorization: ${scheme} ${SECRET}`);
+    expect(output).toBe(`authorization: ${scheme} ${R}`);
+  });
+
+  it.each(["bearer", "basic", "token"])("hides a %s credential under another sensitive key", (scheme) => {
+    for (const key of ["api_key", "secret", "access_token", PW]) {
+      expectHidden(redactSensitiveString(`${key}=${scheme} ${SECRET}`));
+    }
+  });
+
+  it.each(["bearer", "basic", "token"])("hides a secret whose value is literally %s", (scheme) => {
+    expect(redactSensitiveString(`${PW}=${scheme}`)).toBe(`${PW}=${R}`);
+    expect(redactSensitiveString(`token=${scheme}; next=1`)).toBe(`token=${R}; next=1`);
+  });
+
+  it("hides a lone scheme word under a non-authorization key to the end of the line", () => {
+    expect(redactSensitiveString(`${PW}=basic connectionTimeout=5000`)).toBe(`${PW}=${R}`);
+    expect(redactSensitiveString("token=bearer connectionTimeout=5000")).toBe(`token=${R}`);
+    expect(redactSensitiveString(`accessToken: Bearer ${SECRET}`)).toBe(`accessToken: ${R}`);
+  });
+
+  it("hides folded continuation lines after a scheme word and keeps the next column-0 line", () => {
+    const output = redactSensitiveString(`authorization: Bearer ${SECRET}\n  ${SECRET}-tail\nstatus=401`);
+    expectHidden(output);
+    expect(output).not.toContain("-tail");
+    expect(output.endsWith("\nstatus=401")).toBe(true);
+  });
+});
+
+describe("form 2: bracketed and percent-encoded keys", () => {
+  it.each([
+    ["token[]=VALUE&q=1"],
+    [`${PW}[0]=VALUE&q=1`],
+    ["api_key%5B0%5D=VALUE&q=1"],
+    ["api_key%5b0%5d=VALUE&q=1"],
+    [`user%5B${PW}%5D=VALUE&q=1`],
+    [`user%5b${PW}%5d=VALUE&q=1`],
+    ["user[token][]=VALUE&q=1"],
+    ["headers[authorization][0]=Bearer VALUE&q=1"],
+    [`{"${PW}[0]":"VALUE","q":1}`],
+  ])("hides the value of %s in a string", (template) => {
+    expectHidden(redactSensitiveString(template.replace("VALUE", SECRET)));
+  });
+
+  it("hides bracketed sensitive keys in URL and URLSearchParams values", () => {
+    const query = `items[0]=a&token[]=${SECRET}&api_key%5B0%5D=${SECRET}&user[${PW}]=${SECRET}`;
+    const fromUrl = redactSensitive(new URL(`https://example.test/search?${query}`)) as string;
+    const fromParams = redactSensitive(new URLSearchParams(query)) as string;
+    for (const output of [fromUrl, fromParams]) {
+      expectHidden(output);
+      expect(output).toMatch(/items(?:\[|%5B)0(?:\]|%5D)=a/);
+    }
+  });
+
+  it("keeps ordinary bracketed keys readable", () => {
+    expect(redactSensitiveString("items[0]=a&b=2")).toBe("items[0]=a&b=2");
+    expect(redactSensitiveString("filter%5Bname%5D=a&b=2")).toBe("filter%5Bname%5D=a&b=2");
+  });
+});
+
+describe("form 3: quoted secret values in a URL query or fragment", () => {
+  it("hides a quoted value up to its matching quote and keeps later parameters", () => {
+    const output = redactSensitiveString(`https://example.test/?q=1#token="${SECRET} x"&z=2`);
+    expectHidden(output);
+    expect(output).toContain("&z=2");
+  });
+
+  it.each([
+    [`https://example.test/?token='it''s ${SECRET}'&q=1`],
+    [`https://example.test/?token="a"b ${SECRET}"&q=1`],
+    [`https://example.test/?token='${SECRET}&q=1`],
+    [`https://example.test/#token='a&w=it's ${SECRET}`],
+    [`https://example.test/?token='${SECRET}&w=it's#rest`],
+  ])("never closes on an interior quote: %s", (href) => {
+    expectHidden(redactSensitiveString(href));
+  });
+
+  it("carries a quoted value still open at the end of the query into the fragment", () => {
+    const output = redactSensitiveString(`https://out.test/?token='${SECRET}#${SECRET}-tail'&keep=1`);
+    expectHidden(output);
+    expect(output).not.toContain("-tail");
+    expect(output.endsWith("&keep=1")).toBe(true);
+  });
+
+  it("never hides less on the URL path than on the string path", () => {
+    for (const href of [
+      `https://example.test/?token='a ${SECRET}'&q=1`,
+      `https://example.test/?q=1#token='${SECRET}&w=it's`,
+    ]) {
+      expectHidden(redactSensitiveString(href));
+      expectHidden(redactSensitive(new URL(href)) as string, encodeURI(SECRET));
+    }
+  });
+
+  it("keeps quoted ordinary values readable", () => {
+    expect(redactSensitiveString("https://example.test/?note=it's&q=1")).toBe(
+      "https://example.test/?note=it's&q=1",
+    );
+  });
+});
+
+describe("form 4: userinfo passwords", () => {
+  it.each(["https", "http", "postgres", "postgresql"])("hides the userinfo of a %s URL", (scheme) => {
+    const output = redactSensitiveString(`${scheme}://${userinfo(SECRET)}@db.example.test/app?q=1`);
+    expectHidden(output);
+    expect(output).toContain("@db.example.test/app?q=1");
+  });
+
+  it("hides userinfo through the URL entry point", () => {
+    const output = redactSensitive(new URL(`https://${userinfo(SECRET)}@example.test/p?q=1`)) as string;
+    expectHidden(output);
+    expect(output).toContain("@example.test/p?q=1");
+  });
+
+  it("ends the mask at the authority and still hides a later sensitive field whole", () => {
+    const output = redactSensitiveString(`https://${userinfo(SECRET)}@example.test/p?token=${SECRET}-2&q=1`);
+    expectHidden(output);
+    expect(output).not.toContain(`${SECRET}-2`);
+    expect(output).toContain("@example.test/p?token=");
+  });
+
+  it("hides userinfo that itself holds a sensitive field and keeps the path after the authority", () => {
+    const output = redactSensitiveString(
+      `connect https://${["svc", `test-prefix&pass%77ord=${SECRET}`].join(":")}@inner.test:8443/path?q=ok#fine`,
+    );
+    expect(output).toBe(`connect https://${R}/path?q=ok#fine`);
+  });
+
+  it("keeps fragment routes readable", () => {
+    expect(redactSensitiveString("https://example.test/#/callback?state=ok")).toBe(
+      "https://example.test/#/callback?state=ok",
+    );
+  });
+});
+
+describe("form 5: linear-time scans", () => {
+  it(
+    "scans a userinfo span of repeated scheme-word parts in linear time",
+    () => {
+      for (const word of ["bearer", "basic", "token"]) {
+        expectLinear(2_000, (n) => {
+          redactSensitiveString(`https://${`tok=${word}&`.repeat(n)}x@example.test/`);
+        });
+        expectLinear(2_000, (n) => {
+          redactSensitive(new URL(`https://example.test/?${`tok=${word}&`.repeat(n)}`));
+        });
+      }
+    },
+    SCALING_TIMEOUT,
+  );
+
+  it(
+    "scans repeated scheme-word values in a string and a URL fragment in linear time",
+    () => {
+      expectLinear(2_000, (n) => {
+        redactSensitiveString("token=basic; ".repeat(n));
+      });
+      expectLinear(2_000, (n) => {
+        redactSensitiveString(`https://example.test/#${"token=basic; ".repeat(n)}`);
+      });
+    },
+    SCALING_TIMEOUT,
+  );
+
+  it(
+    "scans an unclosed quoted fragment value across many parts in linear time",
+    () => {
+      expectLinear(2_000, (n) => {
+        redactSensitiveString(`https://example.test/#token='a${"&w=it's".repeat(n)}`);
+      });
+    },
+    SCALING_TIMEOUT,
+  );
+});
