@@ -11,9 +11,7 @@
         "$TURBO_ROOT$/logfn/typescript/src/**",
         "$TURBO_ROOT$/logfn/typescript/test/vectors.ts",
         "$TURBO_ROOT$/logfn/typescript/conformance/**",
-        "$TURBO_ROOT$/logfn/python/src/**",
-        "$TURBO_ROOT$/logfn/python/tests/conformance_harness.py",
-        "$TURBO_ROOT$/logfn/python/tests/conformance/**",
+        "$TURBO_ROOT$/logfn/python/**",
         "$TURBO_ROOT$/catchfn/typescript/src/utils/**"
       ]
     },
@@ -24,9 +22,7 @@
         "$TURBO_ROOT$/logfn/typescript/src/**",
         "$TURBO_ROOT$/logfn/typescript/test/vectors.ts",
         "$TURBO_ROOT$/logfn/typescript/conformance/**",
-        "$TURBO_ROOT$/logfn/python/src/**",
-        "$TURBO_ROOT$/logfn/python/tests/conformance_harness.py",
-        "$TURBO_ROOT$/logfn/python/tests/conformance/**",
+        "$TURBO_ROOT$/logfn/python/**",
         "$TURBO_ROOT$/catchfn/typescript/src/utils/**"
       ]
     },
@@ -37,9 +33,7 @@
         "$TURBO_ROOT$/logfn/typescript/src/**",
         "$TURBO_ROOT$/logfn/typescript/test/vectors.ts",
         "$TURBO_ROOT$/logfn/typescript/conformance/**",
-        "$TURBO_ROOT$/logfn/python/src/**",
-        "$TURBO_ROOT$/logfn/python/tests/conformance_harness.py",
-        "$TURBO_ROOT$/logfn/python/tests/conformance/**",
+        "$TURBO_ROOT$/logfn/python/**",
         "$TURBO_ROOT$/catchfn/typescript/src/utils/**"
       ]
     },
@@ -50,9 +44,7 @@
         "$TURBO_ROOT$/logfn/typescript/src/**",
         "$TURBO_ROOT$/logfn/typescript/test/vectors.ts",
         "$TURBO_ROOT$/logfn/typescript/conformance/**",
-        "$TURBO_ROOT$/logfn/python/src/**",
-        "$TURBO_ROOT$/logfn/python/tests/conformance_harness.py",
-        "$TURBO_ROOT$/logfn/python/tests/conformance/**",
+        "$TURBO_ROOT$/logfn/python/**",
         "$TURBO_ROOT$/catchfn/typescript/src/utils/**"
       ]
     }
