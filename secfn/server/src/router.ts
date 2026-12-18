@@ -1,7 +1,7 @@
 import { createRouter, ForbiddenError, TooManyRequestsError, UnauthorizedError, type Route, type RouteContext } from "@superfunctions/http";
 import { SecFnForbiddenError, SecFnValidationError } from "@secfn/core";
 import type { SecFnRequestContext, SecFnServerConfig, SecFnAdminAction, SecretScope } from "./types.js";
-import type { VaultService } from "./vault.js";
+import { RuntimeTokenBindingError, type VaultService } from "./vault.js";
 import type { AuditService } from "./audit.js";
 import type { AccessService } from "./access.js";
 import type { SecFnRateLimiter } from "./rate-limit.js";
@@ -41,7 +41,24 @@ export function createSecFnRouter<TContext extends SecFnRequestContext>(
         namespace: ctx.namespace,
       });
       if (!rate.allowed) throw new TooManyRequestsError("Too many requests", "SECFN_RATE_LIMITED");
-      if (!config.authorize) throw new ForbiddenError("Admin authorization is not configured", "SECFN_FORBIDDEN");
+      if (!config.authorize) {
+        // Fail closed: an admin route with no `authorize` callback is denied
+        // (and audited) rather than served unauthenticated.
+        await services.audit.write({
+          type: "permission_denied",
+          severity: "medium",
+          tenantId: ctx.tenantId,
+          namespace: ctx.namespace,
+          actorId: ctx.actorId,
+          ip: ctx.ip,
+          userAgent: ctx.userAgent,
+          requestId: ctx.requestId,
+          resource: `admin:${action}`,
+          action,
+          metadata: { reason: "no_authorize_callback" },
+        });
+        throw new ForbiddenError("Admin authorization is not configured", "SECFN_FORBIDDEN");
+      }
       {
         let authorizationRequest: Request;
         if (method === "POST" || method === "PUT" || method === "PATCH") {
@@ -385,7 +402,34 @@ async function runtimeRead<TContext extends SecFnRequestContext>(
     ...requestScope,
     environment: environment as SecretScope["environment"],
   };
-  const verified = await services.vault.verifyRuntimeToken(tokenValue, fullScope);
+  const resource = kind === "secret" ? `secret:${ctx.params.key}` : `set:${ctx.params.name}`;
+  const deny = (error: Error, actorId: string, tenantId: string | undefined) =>
+    services.audit.write({
+      type: "permission_denied",
+      severity: "medium",
+      tenantId,
+      namespace: fullScope.namespace,
+      actorId,
+      ip: ctx.ip,
+      userAgent: ctx.userAgent,
+      requestId: ctx.requestId,
+      resource,
+      action: "read",
+      metadata: { reason: error.message },
+    });
+
+  let verified: Awaited<ReturnType<VaultService["verifyRuntimeToken"]>>;
+  try {
+    verified = await services.vault.verifyRuntimeToken(tokenValue, fullScope);
+  } catch (error) {
+    // Unknown, revoked or expired tokens have no trustworthy actor, so only
+    // binding mismatches of an identified token are audited. The audit lands
+    // in the token's own tenant so its owner sees the misuse.
+    if (error instanceof RuntimeTokenBindingError) {
+      await deny(error, error.tokenId, error.tokenTenantId ?? fullScope.tenantId);
+    }
+    throw error;
+  }
   try {
     if (kind === "secret") {
       return ok(await services.vault.readRuntimeSecret(ctx.params.key, verified, fullScope, ctx));
@@ -393,19 +437,7 @@ async function runtimeRead<TContext extends SecFnRequestContext>(
     return ok(await services.vault.resolveRuntimeSet(ctx.params.name, verified, fullScope, ctx));
   } catch (error) {
     if (error instanceof SecFnForbiddenError) {
-      await services.audit.write({
-        type: "permission_denied",
-        severity: "medium",
-        tenantId: fullScope.tenantId,
-        namespace: fullScope.namespace,
-        actorId: verified.token.id,
-        ip: ctx.ip,
-        userAgent: ctx.userAgent,
-        requestId: ctx.requestId,
-        resource: kind === "secret" ? `secret:${ctx.params.key}` : `set:${ctx.params.name}`,
-        action: "read",
-        metadata: { reason: error.message },
-      });
+      await deny(error, verified.token.id, fullScope.tenantId);
     }
     throw error;
   }
