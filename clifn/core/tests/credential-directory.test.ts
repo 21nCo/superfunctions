@@ -54,6 +54,27 @@ describe("credentials directory", () => {
     expect(lstatSync(link).isSymbolicLink()).toBe(true);
   });
 
+  it.each(["//", "/./", "/.//./"])("rejects a linked directory spelled with %j before the file name", (spelling) => {
+    const target = join(workspace, "elsewhere");
+    mkdirSync(target);
+    const link = join(workspace, "config");
+    symlinkSync(target, link, "dir");
+    const store = createCredentialStore(`${link}${spelling}credentials`);
+
+    expect(thrown(() => store.setProfile("default", profile)).code).toBe("CLIFN_CREDENTIAL_DIRECTORY_SYMLINK");
+    expect(readdirSync(target)).toEqual([]);
+  });
+
+  it.runIf(posix)("keeps an existing directory mode when the path has extra separators", () => {
+    const dir = join(workspace, "config");
+    mkdirSync(dir);
+    chmodSync(dir, 0o750);
+    createCredentialStore(`${dir}//./credentials`).setProfile("default", profile);
+
+    expect(statSync(dir).mode & 0o777).toBe(0o750);
+    expect(createCredentialStore(join(dir, "credentials")).getProfile("default")).toEqual(profile);
+  });
+
   it("rejects a dangling symbolic link without creating its target", () => {
     const target = join(workspace, "missing");
     const link = join(workspace, "config");

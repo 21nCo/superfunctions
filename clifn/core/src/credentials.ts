@@ -1,7 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync, openSync, closeSync, fsyncSync, renameSync, unlinkSync, lstatSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, parse, sep } from "node:path";
 import ini from "ini";
 import {
   APP_FORM_KEYS,
@@ -114,13 +114,18 @@ function writeProfiles(path: string, profiles: Record<string, CredentialProfile>
  * A real directory that already exists is used as it is; its permissions are the caller's to manage. Only a directory
  * this call created is set to `0o700`. A cooperating writer creating the same directory at the same time is tolerated.
  */
-function prepareCredentialsDirectory(directory: string): void {
-  let created: string | undefined;
+function prepareCredentialsDirectory(path: string): void {
+  const directory = finalDirectoryPath(dirname(path));
+  const parent = dirname(directory);
+  let created = false;
   try {
-    created = mkdirSync(directory, { recursive: true, mode: 0o700 });
+    if (parent !== directory) mkdirSync(parent, { recursive: true, mode: 0o700 });
+    // Not recursive, so success means this call made the final directory, not just an ancestor.
+    mkdirSync(directory, { mode: 0o700 });
+    created = true;
   } catch (error) {
-    // A dangling link at the final entry fails `mkdir` (ENOENT on some platforms, EEXIST on others): report it as a
-    // link. EEXIST otherwise means a non-directory there, which the check below reports.
+    // A dangling link at the final entry fails `mkdir`: report it as a link. EEXIST otherwise means a directory or a
+    // non-directory is already there, which the check below tells apart.
     if (lstatSync(directory, { throwIfNoEntry: false })?.isSymbolicLink()) {
       throw credentialError("CLIFN_CREDENTIAL_DIRECTORY_SYMLINK");
     }
@@ -134,13 +139,24 @@ function prepareCredentialsDirectory(directory: string): void {
       path: directory,
     });
   }
-  // `mkdirSync` returns the first directory it created, so any value means it created the final one too.
-  if (created !== undefined) chmodSync(directory, 0o700);
+  if (created) chmodSync(directory, 0o700);
+}
+
+const PATH_SEPARATORS = process.platform === "win32" ? /[\\/]+/ : /\/+/;
+
+/**
+ * The directory with empty and `.` segments removed, so `lstat` sees its real last entry: `config/` or `config/.`
+ * would resolve a link at `config` before the check. `..` segments are kept, so the filesystem resolves them.
+ */
+function finalDirectoryPath(directory: string): string {
+  const { root } = parse(directory);
+  const segments = directory.slice(root.length).split(PATH_SEPARATORS).filter((segment) => segment !== "" && segment !== ".");
+  return segments.length > 0 ? root + segments.join(sep) : root || ".";
 }
 
 /** Exclusive read-modify-write lock. A crashed writer leaves a detectable lock, never lost updates. */
 function mutateProfiles(path: string, change: (profiles: Record<string, CredentialProfile>) => void): void {
-  prepareCredentialsDirectory(dirname(path));
+  prepareCredentialsDirectory(path);
   let fd: number;
   try { fd = openSync(`${path}.lock`, 'wx', 0o600); }
   catch (cause) { throw credentialError('CLIFN_CREDENTIAL_STORE_BUSY', { cause }); }
