@@ -1,6 +1,6 @@
 {
   "name": "@clifn/core",
-  "version": "0.13.4",
+  "version": "0.14.0",
   "description": "Reusable CLI primitives runtime for the Superfunctions ecosystem",
   "type": "module",
   "main": "./dist/index.js",
