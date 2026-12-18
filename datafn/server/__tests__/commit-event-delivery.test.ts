@@ -404,6 +404,21 @@ describe.each(variants)("commit events changed outside DataFn (%s)", { timeout: 
     expect(await outboxRow(db, event.id)).toMatchObject({ state: "rejected", last_error: expect.stringContaining("was queued") });
   });
 
+  it("isolates an unverifiable oldest row on its own, so the valid event behind it is delivered next", async () => {
+    const db = await makeDb();
+    const { event } = await captureOne(db, "attachment:head", "object-head");
+    const { event: behind } = await captureOne(db, "attachment:behind", "object-behind");
+    await db.internal.update(COMMIT_EVENT_OUTBOX_TABLE, [{ field: "id", op: "eq", value: event.id }], {
+      payload: '{"objectId":"victim-object"}',
+      next_attempt_at: "2000-01-01T00:00:00.000Z",
+    });
+    const clock = testClock();
+    const sink: Sink = { deliveries: [], failNext: 0 };
+    expect(await drainCommitEvents(db, cleanupOptions(clock, sink, { limit: 1 }))).toMatchObject({ rejected: 1, delivered: 0 });
+    expect(await drainCommitEvents(db, cleanupOptions(clock, sink, { limit: 1 }))).toMatchObject({ delivered: 1 });
+    expect(sink.deliveries.map(({ key }) => key)).toEqual([behind.id]);
+  });
+
   it.each([
     // String(error) prefixes "Error: " (7 units), so the emoji spans units 999 and 1000: the 1000-unit cut.
     ["a supplementary character at the length cut", `${"x".repeat(992)}\u{1F600}tail`],
@@ -419,7 +434,7 @@ describe.each(variants)("commit events changed outside DataFn (%s)", { timeout: 
       .toMatchObject({ retried: 1, stalled: 0 });
     const row = await outboxRow(db, event.id);
     expect(String(row?.last_error)).not.toMatch(/\p{Surrogate}|\u0000/u);
-    expect(String(row?.last_error)).toContain(message.includes("\u0000") ? "before\uFFFDafter" : "x".repeat(992));
+    expect(row?.last_error).toBe(message.includes("\u0000") ? "Error: before\uFFFDafter" : `Error: ${"x".repeat(992)}\u{1F600}`);
   });
 
   it("isolates an authorized event whose decision was rewritten", async () => {
