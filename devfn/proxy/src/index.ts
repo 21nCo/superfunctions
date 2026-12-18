@@ -256,9 +256,14 @@ export function renderCaddyfile(routes: readonly ProxyRoute[], ipv6Loopback = fa
   return lines.join("\n");
 }
 
-/** Most connections Caddy opens to one dev-server upstream at once; further requests wait for a free connection. */
+/**
+ * Most connections one dev-server route's proxy opens to its upstream at once;
+ * further requests wait for a free connection. The count is per route (each
+ * reverse_proxy has its own transport). Streamed responses such as server-sent
+ * events hold a connection while open; WebSocket upgrades do not.
+ */
 export const UPSTREAM_MAX_CONNECTIONS = 32;
-/** How long Caddy keeps retrying a failed upstream dial before answering 502. */
+/** Window in which Caddy retries a failed upstream dial; it starts no new attempt after it and then answers 502. */
 export const UPSTREAM_DIAL_RETRY = "10s";
 
 /**

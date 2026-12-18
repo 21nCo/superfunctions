@@ -162,7 +162,13 @@ it.skipIf(process.env.DEVFN_REAL_PROXY !== "1")("serves a dev server's cold-load
   let caddy: ReturnType<typeof spawn> | undefined;
   const agent = new http.Agent({ keepAlive: false, maxSockets: Infinity });
   try {
-    const targetPort = Number(await new Promise<string>((resolve, reject) => { target.stdout!.once("data", (chunk) => resolve(String(chunk).trim())); target.once("error", reject); }));
+    // An upstream that exits or never reports its port fails the test here, so cleanup still runs.
+    const targetPort = Number(await new Promise<string>((resolve, reject) => {
+      const deadline = setTimeout(() => reject(new Error("The slow upstream did not report its port within 10 seconds.")), 10_000);
+      target.stdout!.once("data", (chunk) => { clearTimeout(deadline); resolve(String(chunk).trim()); });
+      target.once("error", (error) => { clearTimeout(deadline); reject(error); });
+      target.once("exit", (code, signal) => { clearTimeout(deadline); reject(new Error(`The slow upstream exited before listening (${signal ?? code}).`)); });
+    }));
     const listenerPorts = new Set<number>();
     while (listenerPorts.size < 3) listenerPorts.add(await freePort());
     const [httpPort, httpsPort, adminPort] = [...listenerPorts];
