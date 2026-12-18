@@ -1,6 +1,6 @@
 # Redaction corpus
 
-The shared case set for the SecFn redaction engine (SEC-6). It holds every existing OAuth, SearchFn, SecFn scanner, nos detector, LogFn, CatchFn, ReviewFn and ProbeFn case, and Nucleum's PostHog capture cases, in one input format, runs each case against the product implementation that ships today, and commits what that implementation hides as the floor a shared engine must meet.
+The shared case set for the SecFn redaction engine (SEC-6). It holds every existing OAuth, SearchFn, SecFn scanner, nos detector, LogFn, CatchFn, ReviewFn and ProbeFn case, Nucleum's PostHog capture cases, and ApiFn's shared redaction vectors, capture shapes and collection runner cases, in one input format, runs each case against the product implementation that ships today, and commits what that implementation hides as the floor a shared engine must meet.
 
 ## Layout
 
@@ -14,6 +14,7 @@ The shared case set for the SecFn redaction engine (SEC-6). It holds every exist
 - `manifest.test.ts`: the committed-literal check over every case file, plus schema, coverage and floor checks for OAuth, SearchFn, SecFn and nos.
 - `logfn-watchfn-catchfn.test.ts`: the schema, coverage and floor checks for LogFn (both runtimes) and CatchFn, plus generator determinism and runtime agreement.
 - `reviewfn-probefn-nucleum.test.ts`: the schema, coverage and floor checks for ReviewFn, ProbeFn and Nucleum, plus family coverage and the ReviewFn typed-field check.
+- `apifn.test.ts`: the schema, coverage and floor checks for ApiFn, plus vector-file coverage and the dev provenance check.
 
 ## Case format
 
@@ -46,6 +47,7 @@ Fixture secrets are obviously fake and assembled at runtime; no committed litera
 | `catchfn` | `catchfn` 0.3.0: `catchfn/typescript/src/utils/redaction.ts` on `dev`, unchanged since that release | as for `oauth` | as for `oauth` |
 | `reviewfn` | ReviewFn on `dev`: `reviewfn/core/src/redaction.ts` with REV-45 and REV-46 (`redactHarnessOutput` after the run's own `verifyHarnessReferences`, `redactHarnessEvents`, `redactDisplayText`) and the CLI harness adapter's transcript (`reviewfn/harness-cli/src/adapter.ts`); unreleased after `@superfunctions/reviewfn-core` 0.1.3 | as for `oauth`; a `scoped` span only at its path. `details` counts the redacted output's references that still pass the run's checks, which a redacted spelling must never do | a typed field keeps its value and type at its path |
 | `probefn` | ProbeFn on `dev`, unchanged since tag `probefn-cli-v0.1.0`: `@probefn/storage` `redactSensitiveData` (`details`: count and paths, or the rejection), the core checkpoint writer (`createCheckpoint`, which persists DOM, accessibility and layout snapshots as captured; the output is every string in the written files), and the visual-baseline comparator `diffSemanticLayouts` (`details`: finding IDs) | as for `oauth` | as for `oauth` |
+| `apifn` | The ApiFn report redactor, `apifn/core/src/redact.ts` on `dev` (`redactText`, `redactUrl`, `redactBody`, `redactHeaders`), byte-identical to `linear/api-60` at `93b96d34b` and unreleased (`@apifn/core` 0.4.0; 0.3.0 has no redaction). `details.provenance`: run again with a recording capture (a header map one field at a time, its value as the input), every marker it writes over input was reported and every reported value is input text, as `redact-capture.test.ts` checks it; `details.stable`: a second pass changes nothing, as the vector file requires of its `structured` cases; `details.unchanged`: the output is the input exactly, for the `kept` references. The response collector (`createCredentialRegistry`) for the weak-name case (`details.unchanged`: its scrub returns the echo exactly), and the collection runner's own redactor (`@apifn/collections` 0.0.8 `runCollection`, unchanged on `dev`; `details`: the sent request's headers, and whether its body holds a marker) | as for `oauth`; for the collector case, in the registry's scrub of a later echo of the case's spans | as for `oauth` |
 
 Error stacks hold machine paths, so span offsets are located in the input without them; the redacted output a reader sees still includes them.
 
@@ -71,10 +73,14 @@ ProbeFn's storage redactor cases are `shipped`. The checkpoint and comparator ca
 
 Nucleum's TIDY-712 candidate (`07b67ce2a`) and its suite are not reachable here, so its cases are `reconstructed` and `intended`; the Nucleum migration reconciles them. Consent gating, route, replay and autocapture policy, and project-token handling stay with Nucleum.
 
+### ApiFn
+
+Each case records what the dev redactor hides today, the floor a shared engine must meet; the source tests themselves assert provenance, so the hidden spans of the capture shapes are that floor, not a separate ApiFn assertion. The ApiFn cases come from the shared vector file (`apifn/collections/__tests__/fixtures/redaction-vectors.json`, read where it lives, with `{V}` filled by a fake value at runtime) and the capture test's header and URL shapes. Every shape and configured text is a case; a combination case holds one form with every prefix and suffix, each text redacted on its own; a URL case holds the scheme x separator x userinfo x host references of one scheme and separator that a WHATWG parser reads with userinfo against the vector base (`userinfoRefs`), and the six `kept` references must come back unchanged. The other references only carry the capture test's provenance check, which stays with ApiFn, as do its source check that markers are written only through `mask()` and the `derivePieces` and `droppedMembers` work counts. Every core case is `intended`, because `@apifn/core` 0.4.0 is unreleased; the dev redactor hides each of them with intact provenance, except two same-scheme relative references read against a base and a rate-limit count it masks under a weak `*tokens` header name (`deferred` to SEC-7). The runner cases are `shipped` in `@apifn/collections` 0.0.8. The redact-families suite, API-80 and the PR 553 fix set follow in their own change.
+
 nos is a private repository, so CI checks its committed floor alone. To run its driver and re-record its floor, point `NOS_AUTOMATIONS_DIR` at a nos checkout. To re-record every floor after a deliberate change:
 
 ```sh
-REDACTION_CORPUS_RECORD=1 NOS_AUTOMATIONS_DIR=<nos checkout> npx vitest run test/redaction-corpus/manifest.test.ts test/redaction-corpus/logfn-watchfn-catchfn.test.ts test/redaction-corpus/reviewfn-probefn-nucleum.test.ts
+REDACTION_CORPUS_RECORD=1 NOS_AUTOMATIONS_DIR=<nos checkout> npx vitest run test/redaction-corpus/manifest.test.ts test/redaction-corpus/logfn-watchfn-catchfn.test.ts test/redaction-corpus/reviewfn-probefn-nucleum.test.ts test/redaction-corpus/apifn.test.ts
 ```
 
 Intended cases with a time bound are slow on the shipped implementation (seconds per case), so a default run checks their committed floor without running them; set `REDACTION_CORPUS_SLOW=1` to run them too. Recording always runs every case.
@@ -219,4 +225,11 @@ The test fails if a source below has no cases or a different count, or if a case
 | `probefn:semantic-diff-same-label-matching-collapse` | ProbeFn checkpoint redaction defect family (reconstructed) | 1 |
 | `probefn:visual-baseline-normalized-finding-id-collision` | ProbeFn checkpoint redaction defect family (reconstructed) | 1 |
 | `nucleum:TIDY-712` | TIDY-712 card acceptance (reconstructed): public-link fragment, OAuth code and state, access and session tokens, relative and encoded redirects, look-alikes, errors, bare and decoded Basic and Bearer values | 11 |
+| `apifn:redaction-vectors.json:shapes` | `apifn/collections/__tests__/fixtures/redaction-vectors.json` `shapes`, through `redactText` | 112 |
+| `apifn:redaction-vectors.json:configured` | The same file's `configured` texts, with their `redactHeaders` | 8 |
+| `apifn:redaction-vectors.json:combinations` | The same file's `combinations`: one case per form, every prefix x suffix | 31 |
+| `apifn:redaction-vectors.json:urls` | The same file's `urls`: `userinfoRefs` by scheme and separator through `redactUrl` against the base, and the `kept` references | 59 |
+| `apifn:redaction-vectors.json:structured` | The same file's `structured` cases through the Layer 1 function their kind names; a second pass changes nothing | 41 |
+| `apifn:redact-capture.test.ts` | `apifn/core/__tests__/redact-capture.test.ts` at `93b96d34b`: round 20-25 strong and weak-name header shapes, URL shapes on every URL position, the weak-name registry gate | 66 |
+| `apifn:runner.test.ts` | `apifn/collections/__tests__/runner.test.ts` (`@apifn/collections` 0.0.8): header and body redaction in the run report | 2 |
 <!-- coverage:end -->
