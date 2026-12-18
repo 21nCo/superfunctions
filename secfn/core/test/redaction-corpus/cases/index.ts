@@ -1,4 +1,5 @@
 import type { Product, RedactionCase } from "../schema.js";
+import { apifnCases } from "./apifn.js";
 import { catchfnCases } from "./catchfn.js";
 import { logfnCases } from "./logfn.js";
 import { nosCases } from "./nos.js";
@@ -19,6 +20,7 @@ export const casesByProduct: Record<Product, RedactionCase[]> = {
   reviewfn: reviewfnCases,
   probefn: probefnCases,
   nucleum: nucleumCases,
+  apifn: apifnCases,
 };
 
 export const allCases: RedactionCase[] = Object.values(casesByProduct).flat();
