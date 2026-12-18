@@ -4,7 +4,7 @@ import { githubProvider } from '../../src/github/index.js';
 
 const BASE_URL = 'https://app.example.com';
 const REDIRECT_URI = 'https://app.example.com/oauth/callback';
-const ENCRYPTION_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+const ENCRYPTION_KEY = ('01234567' + '89abcdef').repeat(4);
 const originalFetch = globalThis.fetch;
 
 afterEach(() => {

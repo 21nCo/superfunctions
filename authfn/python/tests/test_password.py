@@ -144,3 +144,97 @@ async def test_password_reset_flow_updates_stored_hash_and_allows_new_sign_in() 
     assert signed_in.status == 200
     assert signed_in.body["ok"] is True
     assert signed_in.body["data"]["session"]["methods"] == ["password"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("password", ["Sup3rSecurePassphrase!", "wrong-password"])
+async def test_password_sign_in_refuses_disabled_user_until_flag_is_cleared(password: str) -> None:
+    db = InMemoryDatabaseAdapter()
+    auth = create_authfn(
+        AuthFnConfig(
+            database=db,
+            namespace="authfn",
+            plugins=[authfn_password_plugin()],
+        )
+    )
+    sign_up = _route(auth, "POST", "/auth/sign-up/password")
+    sign_in = _route(auth, "POST", "/auth/sign-in/password")
+    url = "https://account.example.com/auth/sign-in/password"
+
+    await sign_up.handler(
+        TestRequest(
+            "POST",
+            "https://account.example.com/auth/sign-up/password",
+            body={"email": "ada@example.com", "password": "Sup3rSecurePassphrase!"},
+        ),
+        build_context("https://account.example.com/auth/sign-up/password", "POST"),
+    )
+    user = db.storage["users"][0]
+    sessions_before = list(db.storage.get("sessions", []))
+    user["metadata"] = {**(user.get("metadata") or {}), "disabled": True}
+
+    # Same refusal whether or not the password is right, so it reveals nothing
+    # about the password.
+    refused = await sign_in.handler(
+        TestRequest("POST", url, body={"email": "ada@example.com", "password": password}),
+        build_context(url, "POST"),
+    )
+    assert refused.status == 401
+    assert refused.cookies == []
+    assert refused.body["ok"] is False
+    assert refused.body["error"]["code"] == "AUTHFN_SESSION_REVOKED"
+    assert refused.body["error"]["message"] == "User is disabled"
+    assert not refused.body["error"].get("details")
+    assert db.storage.get("sessions", []) == sessions_before
+
+    user["metadata"] = {**user["metadata"], "disabled": False}
+    signed_in = await sign_in.handler(
+        TestRequest(
+            "POST",
+            url,
+            body={"email": "ada@example.com", "password": "Sup3rSecurePassphrase!"},
+        ),
+        build_context(url, "POST"),
+    )
+    assert signed_in.status == 200
+    assert signed_in.body["ok"] is True
+    assert signed_in.body["data"]["session"]["methods"] == ["password"]
+    assert len(db.storage.get("sessions", [])) == len(sessions_before) + 1
+
+
+@pytest.mark.asyncio
+async def test_password_sign_up_profile_cannot_disable_the_new_account() -> None:
+    db = InMemoryDatabaseAdapter()
+    auth = create_authfn(
+        AuthFnConfig(
+            database=db,
+            namespace="authfn",
+            plugins=[authfn_password_plugin()],
+        )
+    )
+    sign_up = _route(auth, "POST", "/auth/sign-up/password")
+    sign_in = _route(auth, "POST", "/auth/sign-in/password")
+
+    await sign_up.handler(
+        TestRequest(
+            "POST",
+            "https://account.example.com/auth/sign-up/password",
+            body={
+                "email": "ada@example.com",
+                "password": "Sup3rSecurePassphrase!",
+                "profile": {"displayName": "Ada", "disabled": True},
+            },
+        ),
+        build_context("https://account.example.com/auth/sign-up/password", "POST"),
+    )
+    assert db.storage["users"][0]["metadata"] == {"displayName": "Ada"}
+
+    signed_in = await sign_in.handler(
+        TestRequest(
+            "POST",
+            "https://account.example.com/auth/sign-in/password",
+            body={"email": "ada@example.com", "password": "Sup3rSecurePassphrase!"},
+        ),
+        build_context("https://account.example.com/auth/sign-in/password", "POST"),
+    )
+    assert signed_in.status == 200

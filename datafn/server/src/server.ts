@@ -78,6 +78,7 @@ import {
   type DatafnPublicLinksPlugin,
 } from "./plugins/public-links.js";
 import { getDatafnMultiRegionRuntimeConfig } from "./plugins/multi-region.js";
+import { assertCommitEventsSchema, getDatafnCommitEventsConfig } from "./execution/commit-events.js";
 import {
   assertErasableNamespace,
   DatafnNamespaceEraseError,
@@ -1130,6 +1131,9 @@ export async function createDatafnServer<TContext = any>(
   }
 
   const schemaWithBuiltins = ensureBuiltinTemporal(ensureBuiltinKv(schemaValidation.result));
+  // DATA-54: refuse a schema whose database cascades can remove a watched row.
+  const commitEventsConfig = getDatafnCommitEventsConfig(plugins);
+  if (commitEventsConfig) assertCommitEventsSchema(schemaWithBuiltins, commitEventsConfig);
   const validatedSchema = excludeInternalResources(schemaWithBuiltins, internalResourceNames);
   configureRevisions(validatedSchema, config.revisions);
 

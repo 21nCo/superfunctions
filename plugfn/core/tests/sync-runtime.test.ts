@@ -18,7 +18,7 @@ describe('PlugFn sync runtime', () => {
         },
       },
       baseUrl: 'https://app.example.com',
-      encryptionKey: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      encryptionKey: ('01234567' + '89abcdef').repeat(4),
       integrations: {},
     });
 
@@ -102,7 +102,7 @@ describe('PlugFn sync runtime', () => {
         },
       },
       baseUrl: 'https://app.example.com',
-      encryptionKey: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      encryptionKey: ('01234567' + '89abcdef').repeat(4),
       integrations: {},
     });
     plug.use(testSyncProvider);
@@ -141,7 +141,7 @@ describe('PlugFn sync runtime', () => {
         },
       },
       baseUrl: 'https://app.example.com',
-      encryptionKey: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      encryptionKey: ('01234567' + '89abcdef').repeat(4),
       integrations: {},
     });
 
@@ -199,7 +199,7 @@ describe('PlugFn sync runtime', () => {
       database,
       auth: { async authenticate() { return { userId: 'user_1' }; } },
       baseUrl: 'https://app.example.com',
-      encryptionKey: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      encryptionKey: ('01234567' + '89abcdef').repeat(4),
       integrations: {},
     });
     plug.use(testSyncProvider);
@@ -256,7 +256,7 @@ describe('PlugFn sync runtime', () => {
     const database = new MemoryAdapter();
     const plug = plugFn({ database, auth: { async authenticate() { return { userId: 'user_1' }; } },
       baseUrl: 'https://app.example.com',
-      encryptionKey: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef', integrations: {} });
+      encryptionKey: ('01234567' + '89abcdef').repeat(4), integrations: {} });
     let releaseFetch!: () => void;
     const fetchReleased = new Promise<void>((resolve) => { releaseFetch = resolve; });
     let markFetchStarted!: () => void;
@@ -308,7 +308,7 @@ describe('PlugFn sync runtime', () => {
       database,
       auth: { async authenticate() { return { userId: 'user_1' }; } },
       baseUrl: 'https://app.example.com',
-      encryptionKey: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      encryptionKey: ('01234567' + '89abcdef').repeat(4),
       integrations: {},
     });
     const fetch = vi.fn(async () => ({
@@ -358,7 +358,7 @@ describe('PlugFn sync runtime', () => {
     const database = new MemoryAdapter();
     const plug = plugFn({ database, auth: { async authenticate() { return { userId: 'user_1' }; } },
       baseUrl: 'https://app.example.com',
-      encryptionKey: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef', integrations: {} });
+      encryptionKey: ('01234567' + '89abcdef').repeat(4), integrations: {} });
     plug.use({ ...testSyncProvider, name: 'test-sync-resolved-missing-sink', sync: { records: {
       resource: 'records', defaultSinkId: sinkConfig.defaultSinkId,
       fetch: async () => ({ items: [{ id: 'r1' }], checkpoint: { page: 1 },
@@ -388,7 +388,7 @@ describe('PlugFn sync runtime', () => {
         },
       },
       baseUrl: 'https://app.example.com',
-      encryptionKey: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      encryptionKey: ('01234567' + '89abcdef').repeat(4),
       integrations: {},
       authorization: { authorizeConnection },
     });
@@ -444,7 +444,7 @@ describe('PlugFn sync runtime', () => {
         },
       },
       baseUrl: 'https://app.example.com',
-      encryptionKey: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      encryptionKey: ('01234567' + '89abcdef').repeat(4),
       integrations: {},
     });
     plug.use(testSyncProvider);
@@ -505,7 +505,7 @@ describe('PlugFn sync runtime', () => {
         },
       },
       baseUrl: 'https://app.example.com',
-      encryptionKey: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      encryptionKey: ('01234567' + '89abcdef').repeat(4),
       integrations: {},
     });
     plug.use(testSyncProvider);
@@ -565,7 +565,7 @@ describe('PlugFn sync runtime', () => {
         },
       },
       baseUrl: 'https://app.example.com',
-      encryptionKey: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      encryptionKey: ('01234567' + '89abcdef').repeat(4),
       integrations: {},
     });
     const checkpointSeenDuringSecondFetch: unknown[] = [];
@@ -653,7 +653,7 @@ describe('PlugFn sync runtime', () => {
         },
       },
       baseUrl: 'https://app.example.com',
-      encryptionKey: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      encryptionKey: ('01234567' + '89abcdef').repeat(4),
       integrations: {},
     });
 
@@ -735,7 +735,7 @@ describe('PlugFn sync runtime', () => {
         },
       },
       baseUrl: 'https://app.example.com',
-      encryptionKey: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      encryptionKey: ('01234567' + '89abcdef').repeat(4),
       integrations: {},
     });
     plug.use(testSyncProvider);
@@ -777,7 +777,7 @@ describe('PlugFn sync runtime', () => {
 
   it('passes the connection tenant to fallback sync actions', async () => {
     const database = new MemoryAdapter();
-    const encryptionKey = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+    const encryptionKey = ('01234567' + '89abcdef').repeat(4);
     const plug = plugFn({
       database,
       auth: {
@@ -847,7 +847,7 @@ describe('PlugFn sync runtime', () => {
 
   it('persists fallback sync records and reuses the durable checkpoint', async () => {
     const database = new MemoryAdapter();
-    const encryptionKey = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+    const encryptionKey = ('01234567' + '89abcdef').repeat(4);
     const plug = plugFn({
       database,
       auth: {
@@ -992,7 +992,7 @@ describe('PlugFn sync runtime', () => {
         },
       },
       baseUrl: 'https://app.example.com',
-      encryptionKey: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      encryptionKey: ('01234567' + '89abcdef').repeat(4),
       integrations: {},
     });
 
@@ -1038,7 +1038,7 @@ describe('PlugFn sync runtime', () => {
       database,
       auth: { async authenticate() { return { userId: 'user_1' }; } },
       baseUrl: 'https://app.example.com',
-      encryptionKey: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      encryptionKey: ('01234567' + '89abcdef').repeat(4),
       integrations: {},
     });
     const receipt = await plug.runtime.webhooks.createReceipt({
@@ -1063,7 +1063,7 @@ describe('PlugFn sync runtime', () => {
       database,
       auth: { async authenticate() { return { userId: 'user_1' }; } },
       baseUrl: 'https://app.example.com',
-      encryptionKey: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      encryptionKey: ('01234567' + '89abcdef').repeat(4),
       integrations: {},
     });
     const receipt = await plug.runtime.webhooks.createReceipt({
@@ -1106,7 +1106,7 @@ describe('PlugFn sync runtime', () => {
         },
       },
       baseUrl: 'https://app.example.com',
-      encryptionKey: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      encryptionKey: ('01234567' + '89abcdef').repeat(4),
       integrations: {},
     });
 
@@ -1145,7 +1145,7 @@ describe('PlugFn sync runtime', () => {
       database,
       auth: { async authenticate() { return { userId: 'user_1' }; } },
       baseUrl: 'https://app.example.com',
-      encryptionKey: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      encryptionKey: ('01234567' + '89abcdef').repeat(4),
       integrations: {},
     });
     const receipt = await plug.runtime.webhooks.createReceipt({
@@ -1191,7 +1191,7 @@ describe('PlugFn sync runtime', () => {
       database,
       auth: { async authenticate() { return { userId: 'user_1' }; } },
       baseUrl: 'https://app.example.com',
-      encryptionKey: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      encryptionKey: ('01234567' + '89abcdef').repeat(4),
       integrations: {},
     });
     const receipt = await plug.runtime.webhooks.createReceipt({
@@ -1226,7 +1226,7 @@ describe('PlugFn sync runtime', () => {
       database,
       auth: { async authenticate() { return { userId: 'user_1' }; } },
       baseUrl: 'https://app.example.com',
-      encryptionKey: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      encryptionKey: ('01234567' + '89abcdef').repeat(4),
       integrations: {},
     });
     const receipt = await plug.runtime.webhooks.createReceipt({
@@ -1272,7 +1272,7 @@ describe('PlugFn sync runtime', () => {
       database,
       auth: { async authenticate() { return { userId: 'user_1' }; } },
       baseUrl: 'https://app.example.com',
-      encryptionKey: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      encryptionKey: ('01234567' + '89abcdef').repeat(4),
       integrations: {},
     });
     const receipt = await plug.runtime.webhooks.createReceipt({

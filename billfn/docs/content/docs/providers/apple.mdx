@@ -8,8 +8,10 @@ description: Apple StoreKit, ASSN v2, Advanced Commerce, and native-managed life
 ## Install
 
 ```bash
-npm install @billfn/provider-apple
+npm install @billfn/core @billfn/provider-apple
 ```
+
+Install `@billfn/core` 0.10.2 or later yourself: it is a peer dependency of this provider, so npm warns or fails when an app pins an older core. If your app uses the `billfn` package, upgrade it to 0.10.2 or later in the 0.10.x line.
 
 ## Create the Adapter
 
