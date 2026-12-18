@@ -130,8 +130,9 @@ const namedCases: RedactionCase[] = [
   }, ["serializer-private"], ["kept-one", { path: "ctx.note" }]),
   logfn("subclass-serialization-python", named("list, dict and scalar subclasses become plain data after the terminal policy",
     "logfn/python/tests/test_default_redaction.py"), {
-    msg: "subclasses", ctx: { mapping: { $subclass: { items: ["kept-three"], serialized: { password: "reduce-private" } } }, number: 7 },
-  }, ["reduce-private"], ["kept-three", { path: "ctx.number" }]),
+    // The source's list subclass stores one value, iterates others and has its own text and pickle forms.
+    msg: "subclasses", ctx: { items: { $subclass: { items: ["stored-only"], iterated: [{ password: "iter-private" }, "kept-three"], serialized: { password: "reduce-private" } } }, number: 7 },
+  }, ["iter-private", "reduce-private"], ["kept-three", { path: "ctx.number" }]),
   logfn("cycles-prototype-key", { ...NEXT, source: "logfn:redact-cycles.test.ts", file: "logfn/typescript/src/pipeline/redact-cycles.test.ts",
     test: "redacts cyclic and prototype-key context without skipping the stage" },
   { build: () => {

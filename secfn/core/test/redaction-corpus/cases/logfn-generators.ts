@@ -245,7 +245,9 @@ function previewBoundary(kind: string, lead: string, value: string): Family {
         const head = preview.slice(offset + 1 + lead.length).trimEnd();
         const parts = head.split(/[\s,;&#"'=:/@?]+/).filter(Boolean);
         if (head.length < 3 || parts.some((part) => part.length < 3)) continue;
-        items.push({ input: { msg: "truncated", ctx: { body: { _truncated: true, _preview: preview } } }, hidden: [head], safe: [{ path: "ctx.body._truncated" }] });
+        // The head's first three characters are a span too, so a mask that keeps a short prefix still misses.
+        items.push({ input: { msg: "truncated", ctx: { body: { _truncated: true, _preview: preview } } },
+          hidden: head.length > 3 ? [head, head.slice(0, 3)] : [head], safe: [{ path: "ctx.body._truncated" }] });
       }
       return items;
     },

@@ -8,7 +8,7 @@ import { FAMILIES, KEY_TABLE, SEPARATOR_CODE_POINTS, sampleIndices } from "./cas
 import { RUNTIME_DISAGREEMENTS, SAMPLE_SIZES, SEED, VECTOR_PATHS, VECTORS_WITHOUT_HIDDEN, familyCases, logfnCases } from "./cases/logfn.js";
 import { allCases } from "./cases/index.js";
 import { catchfnDriver } from "./drivers/catchfn.js";
-import { logfnDriver, logfnPythonDriver } from "./drivers/logfn.js";
+import { logfnDriver, logfnPythonDriver, unredacted } from "./drivers/logfn.js";
 import { RECORD, describeFloor, expectCoverage, expectSpansLocated, readFloor } from "./floor-suite.js";
 import { validateManifest } from "./schema.js";
 
@@ -33,7 +33,7 @@ const SEED_EXAMPLES: Record<string, { size: number; first: number[] }> = {
   "preview-password": { size: 18, first: [4, 5, 8] },
 };
 /** SHA-256 of every sampled case's ID, input and spans, in order. */
-const SAMPLE_DIGEST = "2e45fd655abf5311b418efaa5d66cfab0a5620e434ce306785a8ac2c9ba4734f";
+const SAMPLE_DIGEST = "b739f2790139950437deb59593e1945148d4b3ba95f71014a7697549fa80f73e";
 
 describe("LogFn and CatchFn corpus cases", () => {
   it("accepts every case, with unique IDs and inputs", () => {
@@ -87,6 +87,17 @@ describe("LogFn and CatchFn corpus cases", () => {
     for (const testCase of catchfnCases) {
       if (/card|cvv/.test(testCase.id)) expect(testCase.optIn, testCase.id).toBe("payment");
       if (/ssn|social/.test(testCase.id)) expect(testCase.optIn, testCase.id).toBe("identity");
+    }
+  });
+
+  it("reaches the output through each subclass fixture's own hooks when nothing redacts it", async () => {
+    const python = await logfnPythonDriver.available();
+    for (const testCase of logfnCases.filter((entry) => entry.id.startsWith("logfn/subclass-"))) {
+      const privates = testCase.hidden.map(String);
+      expect(privates.some((text) => text.includes("private"))).toBe(true);
+      const outputs = [await unredacted("typescript", testCase), ...(python ? [await unredacted("python", testCase)] : [])];
+      // Each runtime's sink writes at least one private value the fixture hides behind a hook.
+      for (const output of outputs) expect(privates.some((text) => output.includes(text)), `${testCase.id}: ${output}`).toBe(true);
     }
   });
 

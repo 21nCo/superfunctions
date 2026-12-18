@@ -18,10 +18,14 @@ from logfn import redact_event  # noqa: E402
 
 
 def subclass(spec: dict[str, Any]) -> list[Any]:
-    """A list subclass holding ``items`` whose own text and pickle forms yield ``serialized``."""
+    """A list subclass storing ``items``; iteration yields ``iterated`` and its text and pickle forms ``serialized``."""
     serialized = spec["serialized"]
+    iterated = spec.get("iterated", spec["items"])
 
     class Encoded(list):  # type: ignore[type-arg]
+        def __iter__(self):  # type: ignore[no-untyped-def]
+            return iter(iterated)
+
         def __repr__(self) -> str:
             return json.dumps(serialized)
 
@@ -31,6 +35,17 @@ def subclass(spec: dict[str, Any]) -> list[Any]:
             return (list, ([serialized],))
 
     return Encoded(spec["items"])
+
+
+def sink_form(value: Any) -> Any:
+    """What a text sink writes: a list or dict subclass left in the event is written through its own ``str``."""
+    if isinstance(value, (list, dict)) and type(value) not in (list, dict):
+        return str(value)
+    if type(value) is dict:
+        return {key: sink_form(item) for key, item in value.items()}
+    if type(value) is list:
+        return [sink_form(item) for item in value]
+    return value
 
 
 def with_subclasses(value: Any, seen: set[int]) -> Any:
@@ -59,8 +74,9 @@ for line in requests:
         event = vector_event({"input": request["input"], "layers": request.get("layers")})
         if "ctx" in event:
             event["ctx"] = with_subclasses(event["ctx"], set())
-        redacted = redact_event(event, **(request.get("options") or {}))
-        reply = {"output": json.dumps(redacted, ensure_ascii=False, default=str)}
+        # "raw" skips redaction, so a test can show the fixture's own hooks do reach the output.
+        redacted = event if request.get("raw") else redact_event(event, **(request.get("options") or {}))
+        reply = {"output": json.dumps(sink_form(redacted), ensure_ascii=False, default=str)}
     except Exception as error:  # a failed case is reported, not fatal
         reply = {"error": f"{type(error).__name__}: {error}"}
     replies.write(json.dumps(reply) + "\n")

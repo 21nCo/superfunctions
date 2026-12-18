@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { redactEvent, type RedactionOptions } from "../../../../../logfn/typescript/src/pipeline/redact.js";
 import { vectorEvent, type RedactionVector } from "../../../../../logfn/typescript/test/vectors.js";
 import { flatten, type Driver, type DriverRun } from "../evaluate.js";
-import type { RedactionCase } from "../schema.js";
+import { buildInput, type RedactionCase } from "../schema.js";
 
 /** `context.options` of a LogFn case: the vector's redaction options. */
 interface LogFnOptions {
@@ -26,17 +26,29 @@ function run(json: string): DriverRun {
   return { output: flatten(value), value };
 }
 
-/** An Array subclass holding `items` whose own serializer returns `serialized` (`{ $subclass: { items, serialized } }`). */
+/**
+ * `{ $subclass: { items, iterated?, serialized } }`: an Array subclass of what iteration yields (`iterated`, else
+ * `items`; a JavaScript array iterates its storage) whose own serializer returns `serialized`.
+ */
 function withSubclasses(value: unknown, seen = new WeakSet<object>()): unknown {
   if (!value || typeof value !== "object" || seen.has(value)) return value;
-  const spec = (value as { $subclass?: { items: unknown[]; serialized: unknown } }).$subclass;
+  const spec = (value as { $subclass?: { items: unknown[]; iterated?: unknown[]; serialized: unknown } }).$subclass;
   if (spec && Object.keys(value).length === 1) {
     class Encoded extends Array { toJSON() { return spec!.serialized; } }
-    return Encoded.from(spec.items);
+    return Encoded.from(spec.iterated ?? spec.items);
   }
   seen.add(value);
   for (const [key, item] of Object.entries(value)) (value as Record<string, unknown>)[key] = withSubclasses(item, seen);
   return value;
+}
+
+/** The event as JSON text, redacted by the dev TypeScript redactor or, for `redact: false`, as built. */
+function typescriptEvent(testCase: RedactionCase, input: unknown, redact: boolean): string {
+  const { input: vectorInput, layers } = split(input);
+  const vector = { id: testCase.id, description: "", input: vectorInput, ...(layers ? { layers } : {}), expected: {} } as unknown as RedactionVector;
+  const event = vectorEvent(vector);
+  if (event.ctx) event.ctx = withSubclasses(event.ctx) as Record<string, unknown>;
+  return JSON.stringify(redact ? redactEvent(event, optionsOf(testCase).redaction as RedactionOptions | undefined) : event);
 }
 
 /** The unreleased dev TypeScript redactor (`redactEvent` with default rules), mirrored by the Python one. */
@@ -46,13 +58,7 @@ export const logfnDriver: Driver = {
   entries: ["logfn.redactEvent"],
   implementation: "@logfn/core dev redactor (logfn/typescript/src/pipeline/redact.ts redactEvent; unreleased, 0.1.1 predates it)",
   available: async () => true,
-  run: async (testCase, input) => {
-    const { input: vectorInput, layers } = split(input);
-    const vector = { id: testCase.id, description: "", input: vectorInput, ...(layers ? { layers } : {}), expected: {} } as unknown as RedactionVector;
-    const event = vectorEvent(vector);
-    if (event.ctx) event.ctx = withSubclasses(event.ctx) as Record<string, unknown>;
-    return run(JSON.stringify(redactEvent(event, optionsOf(testCase).redaction as RedactionOptions | undefined)));
-  },
+  run: async (testCase, input) => run(typescriptEvent(testCase, input, true)),
 };
 
 const PYTHON = process.env.REDACTION_CORPUS_PYTHON || "python3";
@@ -71,6 +77,18 @@ interface Worker {
 let worker: Worker | undefined;
 let queue: Promise<unknown> = Promise.resolve();
 let exitHook = false;
+/** Workers being stopped; `close` waits for them too. */
+const retiring = new Set<Promise<void>>();
+
+/** Stops a worker: SIGTERM, then SIGKILL if it is still running after a grace period. */
+function retire(child: ChildProcessWithoutNullStreams): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
+  const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+  child.stdin.end();
+  child.kill();
+  const grace = setTimeout(() => child.kill("SIGKILL"), 5_000);
+  return exited.finally(() => clearTimeout(grace));
+}
 
 function python(): Worker {
   if (worker) return worker;
@@ -89,7 +107,7 @@ function python(): Worker {
   child.unref();
   if (!exitHook) {
     exitHook = true;
-    process.once("exit", () => worker?.process.kill());
+    process.once("exit", () => worker?.process.kill("SIGKILL"));
   }
   worker = { process: child, replies: createInterface({ input: child.stdout })[Symbol.asyncIterator](), failed };
   return worker;
@@ -108,12 +126,24 @@ async function ask(request: unknown): Promise<string> {
     return parsed.output!;
   } catch (error) {
     // After a failed or late reply the stream is out of step: stop this worker, the next request starts a new one.
-    if (worker?.process === child) { worker = undefined; child.kill(); }
+    if (worker?.process === child) { worker = undefined; retiring.add(retire(child)); }
     throw error;
   } finally {
     clearTimeout(timer);
   }
 }
+
+function pythonEvent(testCase: RedactionCase, input: unknown, redact: boolean): Promise<string> {
+  const { input: vectorInput, layers } = split(input);
+  // Requests are answered in order, so each waits for the one before it.
+  const reply = queue.then(() => ask({ input: vectorInput, options: optionsOf(testCase).redaction ?? {}, layers, raw: !redact }));
+  queue = reply.catch(() => undefined);
+  return reply;
+}
+
+/** The event a case builds, as each runtime's sink would write it without redaction: shows a fixture's hooks reach the output. */
+export const unredacted = (runtime: "typescript" | "python", testCase: RedactionCase): Promise<string> =>
+  runtime === "typescript" ? Promise.resolve(typescriptEvent(testCase, buildInput(testCase), false)) : pythonEvent(testCase, buildInput(testCase), false);
 
 /** The dev Python redactor (`logfn.redact_event`), run with the same cases; needs Python 3.10 or later. */
 export const logfnPythonDriver: Driver = {
@@ -122,20 +152,13 @@ export const logfnPythonDriver: Driver = {
   mode: "redact",
   entries: ["logfn.redactEvent"],
   implementation: "logfn (Python) dev redactor (logfn/python/src/logfn/redact.py redact_event; unreleased, PyPI 0.0.1 predates it)",
-  available: async () => spawnSync(PYTHON, ["-I", "-c", "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)"]).status === 0,
-  run: async (testCase, input) => {
-    const { input: vectorInput, layers } = split(input);
-    // Requests are answered in order, so each waits for the one before it.
-    const reply = queue.then(() => ask({ input: vectorInput, options: optionsOf(testCase).redaction ?? {}, layers }));
-    queue = reply.catch(() => undefined);
-    return run(await reply);
-  },
+  available: async () => spawnSync(PYTHON, ["-I", "-c", "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)"], { timeout: 15_000 }).status === 0,
+  run: async (testCase, input) => run(await pythonEvent(testCase, input, true)),
   close: async () => {
     const current = worker;
     worker = undefined;
-    if (!current) return;
-    const exited = new Promise<void>((resolve) => current.process.once("exit", () => resolve()));
-    current.process.stdin.end();
-    await Promise.race([exited, new Promise<void>((resolve) => setTimeout(() => { current.process.kill(); resolve(); }, 5_000))]);
+    if (current) retiring.add(retire(current.process));
+    await Promise.all(retiring);
+    retiring.clear();
   },
 };

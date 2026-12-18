@@ -20,7 +20,7 @@
     "catchfn/key/ssn": {"hidden":["6-22"],"missed":[],"kept":["note:0-9"],"lost":[]},
     "catchfn/key/social_security": {"hidden":["18-46"],"missed":[],"kept":["note:0-9"],"lost":[]},
     "catchfn/card-single": {"hidden":["6-25","6-10","11-15","16-20","21-25"],"missed":[],"kept":["0-5"],"lost":[]},
-    "catchfn/card-multiple": {"hidden":["7-23","28-47","28-32","33-37","38-42","43-47"],"missed":[],"kept":["0-6"],"lost":[]},
+    "catchfn/card-multiple": {"hidden":["7-23","7-11","11-15","15-19","9-13","28-47","28-32","33-37","38-42","43-47"],"missed":[],"kept":["0-6"],"lost":[]},
     "catchfn/card-in-object": {"hidden":["17-36","17-21","22-26","27-31","32-36"],"missed":[],"kept":[],"lost":[]},
     "catchfn/url-query": {"hidden":["42-51","56-63"],"missed":[],"kept":["29-35"],"lost":[]},
     "catchfn/url-custom-query": {"hidden":["44-55"],"missed":[],"kept":["24-35"],"lost":[]},
