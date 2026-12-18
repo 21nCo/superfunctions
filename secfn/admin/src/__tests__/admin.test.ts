@@ -23,6 +23,18 @@ const baseContext = {
   idempotencyKey: "idempotency_1",
 };
 
+const tenantContext = {
+  ...baseContext,
+  scope: { ...baseContext.scope, namespace: undefined },
+};
+
+function fixtureWithScope(server: ReturnType<typeof createSecFnServer>, scope: { tenantId: string; namespaceId?: string }) {
+  return createSecFnAdminAdapter(createSecFnDomainAdminService({
+    server: async () => server,
+    scope: async () => scope,
+  }));
+}
+
 function fixture() {
   const server = createSecFnServer({
     db: memoryAdapter(),
@@ -95,7 +107,7 @@ describe("@secfn/admin", () => {
       secFnAdminCapability.operations.map((operation) => operation.id).sort(),
     );
     expect(service).not.toHaveProperty("execute");
-    await adapter.execute("secfn.namespaces.create", { slug: "team-a", label: "Team A" }, baseContext);
+    await adapter.execute("secfn.namespaces.create", { slug: "team-a", label: "Team A" }, tenantContext);
     const created = await adapter.execute("secfn.secrets.create", {
       key: "DATABASE_URL",
       value: ("postgres:" + "//secret@example.test/db"),
@@ -174,17 +186,17 @@ describe("@secfn/admin", () => {
 
   it("paginates namespace and environment arrays with collection-bound cursors", async () => {
     const { adapter } = fixture();
-    await adapter.execute("secfn.namespaces.create", { slug: "team-a", label: "Team A" }, baseContext);
-    await adapter.execute("secfn.namespaces.create", { slug: "team-b", label: "Team B" }, baseContext);
+    await adapter.execute("secfn.namespaces.create", { slug: "team-a", label: "Team A" }, tenantContext);
+    await adapter.execute("secfn.namespaces.create", { slug: "team-b", label: "Team B" }, tenantContext);
 
-    const firstNamespaces = await adapter.execute("secfn.namespaces.list", { limit: 1 }, baseContext);
+    const firstNamespaces = await adapter.execute("secfn.namespaces.list", { limit: 1 }, tenantContext);
     const namespacePage = firstNamespaces.data as { items: Array<{ id: string }>; nextCursor: string | null };
     expect(namespacePage.items).toHaveLength(1);
     expect(namespacePage.nextCursor).toEqual(expect.any(String));
     const secondNamespaces = await adapter.execute(
       "secfn.namespaces.list",
       { limit: 1, cursor: namespacePage.nextCursor! },
-      baseContext,
+      tenantContext,
     );
     expect((secondNamespaces.data as { items: Array<{ id: string }> }).items[0]?.id)
       .not.toBe(namespacePage.items[0]?.id);
@@ -207,5 +219,63 @@ describe("@secfn/admin", () => {
       { limit: 1, cursor: namespacePage.nextCursor! },
       baseContext,
     )).rejects.toMatchObject({ code: "invalid_argument" });
+  });
+
+  it("keeps a namespace-bound caller inside its namespace", async () => {
+    const { server, adapter } = fixture();
+    const own = await server.vault.createNamespace({ tenantId: "project_1", slug: "team-a", label: "Team A", createdBy: "test" });
+    const sibling = await server.vault.createNamespace({ tenantId: "project_1", slug: "team-b", label: "Team B", createdBy: "test" });
+
+    const listed = await adapter.execute("secfn.namespaces.list", {}, baseContext);
+    expect((listed.data as { items: Array<{ id: string }> }).items.map((item) => item.id)).toEqual([own.id]);
+    const byId = { ...baseContext, scope: { ...baseContext.scope, namespace: undefined } };
+    const idBound = fixtureWithScope(server, { tenantId: "project_1", namespaceId: own.id });
+    const idListed = await idBound.execute("secfn.namespaces.list", {}, byId);
+    expect((idListed.data as { items: Array<{ id: string }> }).items.map((item) => item.id)).toEqual([own.id]);
+
+    await expect(adapter.execute("secfn.namespaces.update", { id: sibling.id, description: "changed" }, baseContext))
+      .rejects.toMatchObject({ code: "not_found" });
+    await expect(idBound.execute("secfn.namespaces.update", { id: sibling.id, description: "changed" }, byId))
+      .rejects.toMatchObject({ code: "not_found" });
+    await expect(adapter.execute("secfn.namespaces.update", { id: own.id, slug: "team-c" }, baseContext))
+      .rejects.toMatchObject({ code: "forbidden" });
+    await expect(adapter.execute("secfn.namespaces.update", { id: own.id, label: "Team B" }, baseContext))
+      .rejects.toMatchObject({ code: "forbidden" });
+    const update = vi.spyOn(server.vault, "updateNamespace");
+    await adapter.execute("secfn.namespaces.update", { id: own.id, slug: "team-a", label: "Team A", description: "changed" }, baseContext);
+    expect(update).toHaveBeenLastCalledWith(own.id, expect.objectContaining({ slug: undefined, label: undefined, description: "changed" }));
+    await expect(adapter.execute("secfn.namespaces.create", { slug: "team-c" }, baseContext))
+      .rejects.toMatchObject({ code: "forbidden" });
+
+    const namespaces = await server.vault.listNamespaces({ tenantId: "project_1" });
+    expect(namespaces.find((value) => value.id === sibling.id)?.description).toBeUndefined();
+    expect(namespaces.find((value) => value.id === own.id)).toMatchObject({ slug: "team-a", description: "changed" });
+    expect(namespaces.map((value) => value.slug).sort()).toEqual(["team-a", "team-b"]);
+  });
+
+  it("does not resolve a label binding from a truncated namespace list", async () => {
+    const { server, adapter } = fixture();
+    const sibling = { id: "ns_sibling", tenantId: "project_1", slug: "sibling", label: "team-a" };
+    const page = Array.from({ length: 1000 }, (_, index) => (index === 0 ? sibling : { ...sibling, id: `ns_${index}`, slug: `ns-${index}`, label: `ns-${index}` }));
+    vi.spyOn(server.vault, "listNamespaces").mockResolvedValue(page as Awaited<ReturnType<typeof server.vault.listNamespaces>>);
+    await expect(adapter.execute("secfn.namespaces.list", {}, baseContext)).rejects.toMatchObject({ code: "invalid_argument" });
+  });
+
+  it("lets a namespace-bound caller create only its own namespace", async () => {
+    const { server, adapter } = fixture();
+    const unnormalized = { ...baseContext, scope: { ...baseContext.scope, namespace: "team-a-" } };
+    await expect(adapter.execute("secfn.namespaces.create", { slug: "team-b" }, baseContext))
+      .rejects.toMatchObject({ code: "forbidden" });
+    // A label is also a binding, so team-a may not take team-b as its label.
+    await expect(adapter.execute("secfn.namespaces.create", { slug: "team-a", label: "team-b" }, baseContext))
+      .rejects.toMatchObject({ code: "forbidden" });
+    await expect(adapter.execute("secfn.namespaces.create", { slug: "team-a-" }, unnormalized))
+      .rejects.toMatchObject({ code: "forbidden" });
+    await adapter.execute("secfn.namespaces.create", { slug: "team-a", label: "team-a" }, baseContext);
+    // Neither the refused creates nor the allowed one provisioned the
+    // tenant's default namespace.
+    expect((await server.vault.listNamespaces({ tenantId: "project_1" })).map((value) => value.slug)).toEqual(["team-a"]);
+    const listed = await adapter.execute("secfn.namespaces.list", {}, baseContext);
+    expect((listed.data as { items: Array<{ slug: string }> }).items.map((item) => item.slug)).toEqual(["team-a"]);
   });
 });

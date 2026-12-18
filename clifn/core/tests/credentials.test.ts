@@ -11,14 +11,14 @@ describe("credentials", () => {
 
     store.setProfile("default", {
       backend: "https://api.conduct.sh",
-      key: "sk_live_123",
+      key: "test-api-key",
     });
 
     expect(store.hasProfile("default")).toBe(true);
     expect(store.listProfiles()).toEqual(["default"]);
     expect(store.getProfile("default")).toEqual({
       backend: "https://api.conduct.sh",
-      key: "sk_live_123",
+      key: "test-api-key",
     });
 
     const raw = readFileSync(filePath, "utf8");

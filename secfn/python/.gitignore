@@ -83,5 +83,8 @@ dmypy.json
 secrets.json
 
 
+# Default SecFn storage directory (secrets, audit and access records)
+.secfn/
+
 # Output of examples/basic_usage.py
 .secfn-example/

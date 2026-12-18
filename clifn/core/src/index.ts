@@ -38,6 +38,7 @@ export {
   type LoadedConfig,
 } from "./config-loader.js";
 export {
+  EnvError,
   readBooleanEnv,
   readIntEnv,
   readRequiredStringEnv,
@@ -79,6 +80,7 @@ export {
 export {
   createCredentialStore,
   MissingProfileError,
+  type CredentialErrorCode,
   type CredentialProfile,
   type CredentialStore,
   type CredentialStoreOptions,
@@ -134,7 +136,13 @@ export {
   type CompletionSpec,
 } from "./completion.js";
 export { ui } from "./ui.js";
-export { readJsonStdin, writeJsonStdout, InvalidJsonStdinError } from "./stdio.js";
+export {
+  readJsonStdin,
+  writeJsonStdout,
+  InvalidJsonStdinError,
+  DEFAULT_MAX_STDIN_JSON_BYTES,
+  type ReadJsonStdinOptions,
+} from "./stdio.js";
 export {
   createPrompt,
   prompt,
