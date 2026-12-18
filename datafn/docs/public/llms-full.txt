@@ -15571,6 +15571,187 @@ Error codes match the TypeScript implementation: `SCHEMA_INVALID`, `DFQL_INVALID
 
 
 --------------------------------------------------------------------------------
+### Commit Events
+
+URL: https://datafn.dev/docs/documentation/server/commit-events
+Description: Schedule external cleanup, such as deleting stored files, from committed DataFn deletes.
+--------------------------------------------------------------------------------
+
+## Overview
+
+Commit events let an application clean up things DataFn does not store, such as the object behind an attachment record, after a delete commits. DataFn persists each event in the deleting write's own database transaction and gives it a stable id. A worker drains the events: the application rechecks ownership and references, DataFn records the decision durably, and the application's idempotent sink performs the cleanup.
+
+DataFn knows nothing about files or objects. The mapping from a record to an external object, the reference check and the external call stay in your application.
+
+Commit events need the memory adapter or a PostgreSQL adapter (Kysely or Drizzle) with transactions: a watched delete removes its rows and reads back the exact rows it removed in one statement. See [Supported adapters](#supported-adapters).
+
+## Enqueue events with the delete
+
+Install `datafnCommitEventsPlugin`, name the resources whose permanent deletes you want to hear about, and give it a secret:
+
+```ts
+import { createDatafnServer, datafnCommitEventsPlugin } from "@datafn/server";
+
+const server = await createDatafnServer({
+  schema,
+  db,
+  plugins: [
+    datafnCommitEventsPlugin({
+      resources: ["attachment"],
+      secret: process.env.COMMIT_EVENTS_SECRET!,
+      async onDelete({ record, enqueueCommitEvent }) {
+        if (typeof record.objectId !== "string") return;
+        await enqueueCommitEvent({
+          type: "attachment.object-unreferenced",
+          payload: { objectId: record.objectId },
+        });
+      },
+    }),
+  ],
+});
+```
+
+- `onDelete` runs once for every record of a watched resource a write deletes, including records a relation `cascade` deletes, inside the write's transaction, with the row exactly as the delete removed it.
+- `enqueueCommitEvent` inserts the event in the write's transaction and returns its id. If the write rolls back, the event is gone with it; a committed delete always has its event. The payload must serialize as JSON.
+- `onDelete` must not call external services. If it throws, or an enqueue fails, the write fails and rolls back. Call `enqueueCommitEvent` from the hook's own code while the hook runs; a call after it returned rejects and stores nothing.
+- Only permanent deletes count. `trash` and `archive` keep the row and enqueue nothing.
+- Install one commit events plugin and list every watched resource in it.
+- A watched resource must not be removed by a database cascade (a relation with `integrity: "database"` whose `onDelete` cascades into it): such a delete would bypass DataFn. `createDatafnServer` refuses that schema; give the relation `integrity: "application"`.
+
+### The secret
+
+The secret is at least 32 characters, kept out of the database, and given to both the plugin and the drainer. Capture seals every event with it: a keyed hash of the event's id, namespace, type, resource, record id, payload and creation time. The drainer seals every cleanup decision it records, bound to the event's seal. A drain acts only on rows whose seals verify, so an outbox row changed outside DataFn (a trigger, a migration, a direct write) is never resolved or delivered with its changed values. See [Rows that no longer match their seals](#rows-that-no-longer-match-their-seals).
+
+To rotate, pass a list: `secret: [newSecret, oldSecret]`. The first secret seals new events and decisions; every secret in the list verifies stored rows. Remove the old secret once no event sealed with it remains.
+
+## Drain events in a worker
+
+Create a drainer when the worker starts and call `drain()` from a scheduled job or a loop. `createCommitEventDrainer` checks its options and the adapter before touching the database, so a misconfigured worker fails at startup. `drainCommitEvents(db, options)` does both in one call.
+
+```ts
+import { createCommitEventDrainer } from "@datafn/server";
+import { wrapWithRowLevelNamespace } from "@superfunctions/db";
+
+// The same row-level namespace isolation the server applies to its adapter,
+// so `namespace` below limits reads and writes to the event's namespace.
+const namespacedDb = wrapWithRowLevelNamespace(db, { enabled: true, columnName: "__ns", mandatory: true });
+
+const drainer = createCommitEventDrainer(namespacedDb, {
+  secret: process.env.COMMIT_EVENTS_SECRET!,
+  // Runs in a database transaction: recheck ownership and references, then decide.
+  async resolve(event, { db: tx }) {
+    const { objectId } = event.payload as { objectId: string };
+    const namespace = event.namespace;
+    const object = await tx.findOne({ model: "storedObject", where: [{ field: "id", operator: "eq", value: objectId }], namespace });
+    // Not this namespace's object, or an earlier event already retired it.
+    if (!object || object.state !== "live") return { action: "skip" };
+    const references = await tx.findMany({ model: "attachment", where: [{ field: "objectId", operator: "eq", value: objectId }], namespace });
+    if (references.length > 0) return { action: "skip" };
+    // Retire it in the same transaction (see "Writes after the decision").
+    await tx.update({ model: "storedObject", where: [{ field: "id", operator: "eq", value: objectId }], data: { state: "retired" }, namespace });
+    return { action: "cleanup", payload: { storageKey: object.storageKey, version: object.version } };
+  },
+  // Runs outside any transaction, possibly more than once: be idempotent.
+  async deliver(event, { idempotencyKey }) {
+    const { storageKey, version } = event.decision as { storageKey: string; version: string };
+    await storage.deleteObjectVersion(storageKey, version, { idempotencyKey });
+  },
+});
+
+const result = await drainer.drain();
+// { claimed, delivered, skipped, deferred, retried, lost, stalled, rejected }
+```
+
+The example keeps an application-owned object registry, `storedObject`: one row per upload, with an id the server mints and never reuses, the object's `storageKey`, the storage service's `version` of that upload, and a `state` of `live` or `retired`. Several events can name one object; the first retires it and authorizes the cleanup, and the others find it retired and skip. The decision carries the exact version that was checked, so a later upload to the same key survives a delayed delivery.
+
+`resolve` returns one of:
+
+| Decision | Effect |
+| --- | --- |
+| `{ action: "cleanup", payload? }` | Recorded and sealed with the event, as JSON; `deliver` is then called with `event.decision` set to the stored JSON. The decision is final: later attempts deliver it without calling `resolve` again. |
+| `{ action: "skip" }` | The event is dropped (for example, the object is referenced again). |
+| `{ action: "defer", delayMs? }` | The event is resolved again after `delayMs` (default: the retry backoff). |
+
+Other options: `namespace` (drain only that namespace), `limit` (events claimed per call, default 50), `leaseMs` (default 5 minutes), `retry` (`{ baseMs, maxMs }`, defaults 1 second and 5 minutes), `fenceNamespaces(event)` (see below), `now` and `logger`.
+
+### Retries, leases and idempotency
+
+- **Claims.** A drainer claims an event by raising its `generation` and setting a lease. The claim is conditional on the generation, due time and state it scanned, so two drainers never hold one event at once. Every later change (the decision, a defer, a retry, the acknowledgement) is conditional on the claim's generation, so a drainer whose lease expired cannot overwrite or acknowledge an event another drainer has claimed since; its call reports it under `lost`.
+- **Failures.** If `resolve` or `deliver` throws, the event is retried after an exponential backoff, with `attempts` and `last_error` recorded. If the drainer dies, the event is retried when its lease expires.
+- **Ambiguous delivery.** `deliver` can run more than once for one event: after a timeout, after a lost acknowledgement, or when a lease expires during a slow delivery. Every call for an event passes the same event, the same decision and the same `idempotencyKey` (the event id). The sink must treat a repeated key as already done.
+- **Leases.** Keep `deliver` well within `leaseMs`.
+
+### Every transition is checked
+
+Each claim, defer, retry and authorization runs in a transaction: a conditional update of the event row, then a read-back that must equal the row the drainer expects, computed from the verified event and decision. If the database stored anything else (a trigger rewrote the payload, the record id, the state, the generation or the decision), the transaction rolls back, the original event survives unchanged, and the event is retried later. The changed values are never delivered and never become the event a later drain trusts.
+
+### Rows that no longer match their seals
+
+Before claiming, a drain verifies every scanned row: its event seal, its namespace key, and, for an authorized row, the decision seal that binds its decision to that event. A row that fails (a queued event rewritten to authorized, a decision or payload changed outside DataFn, a decision copied from another event, or an event sealed with a secret the drainer does not have) is isolated: its `state` becomes `rejected`, its `last_error` records the reason and the state it had, and no drain reads it again. Its other columns are kept. If the cause was a missing secret, add the secret to the drainer's list and set the row's `state` back to the state recorded in `last_error`; a row whose contents were changed stays rejected, because its seals no longer match.
+
+### The resolver's concurrency guarantee
+
+Checking references and recording the cleanup decision happen in one database transaction, and no DataFn write in the event's namespace can commit in between:
+
+1. DataFn first updates the event row by its claim generation, which holds it until the decision commits.
+2. It then takes the namespace's **commit-event fence**: an update of the namespace's row in `__datafn_commit_event_fences`. While the plugin is installed, every DataFn write transaction in the namespace takes the same fence as its first statement.
+3. Only then does `resolve` read, through `ctx.db`, and DataFn writes the decision in the same transaction.
+
+So a write that reattached a reference and committed before the fence was taken is visible to `resolve`, which skips the event. A write that has not committed yet holds the fence, and `resolve` waits for it. A write that reaches the fence while `resolve` runs is ordered after the decision. The drainer uses `READ COMMITTED` on PostgreSQL. Read in `resolve` only through `ctx.db`.
+
+What the fence does not cover:
+
+- **Writes after the decision.** Once a cleanup is authorized it is delivered, even if a later write references the object. Retire the object in the decision's transaction, as the example does, and create references in a transaction that takes the fence first and refuses an object that is not live:
+
+  ```ts
+  import { ensureCommitEventTables, takeCommitEventFence } from "@datafn/server";
+
+  await ensureCommitEventTables(namespacedDb, namespace);
+  await namespacedDb.transaction(async (tx) => {
+    await takeCommitEventFence(tx, namespace);
+    const object = await tx.findOne({ model: "storedObject", where: [{ field: "id", operator: "eq", value: objectId }], namespace });
+    if (!object || object.state !== "live") throw new Error("This file is not available");
+    await tx.create({ model: "attachment", data: { id, objectId: object.id }, namespace });
+  });
+  ```
+
+- **Writes outside DataFn.** If your application writes references directly to the database, call `ensureCommitEventTables(db, namespace)` before those transactions and `takeCommitEventFence(tx, namespace)` as their first statement.
+- **References in other namespaces.** Return them, as an array, from `fenceNamespaces(event)`: DataFn takes their fences with the event's own, in sorted order, before `resolve` reads.
+
+## Supported adapters
+
+| Adapter | Capture and delivery |
+| --- | --- |
+| Memory | Supported (tests and single-process use). |
+| Kysely or Drizzle on PostgreSQL, with transactions | Supported. |
+| MySQL (any adapter) | Not supported: a watched delete is refused before it modifies anything, and `createCommitEventDrainer` throws `DATAFN_COMMIT_EVENTS_UNSUPPORTED_ADAPTER`. |
+| SQLite, Cloudflare D1 and other adapters | Not supported: watched deletes are refused, and `createCommitEventDrainer` throws. |
+| Any adapter without transactions | Deletes, and unrelates of a watched join table, are refused with `DFQL_UNSUPPORTED` before anything is written; other writes keep working. `createCommitEventDrainer` throws `DATAFN_COMMIT_EVENTS_REQUIRE_TRANSACTIONS`. |
+
+## Tables
+
+| Table | Purpose |
+| --- | --- |
+| `__datafn_commit_events` | One row per event until it is acknowledged or skipped: `id`, `namespace`, `namespace_key`, `type`, `resource`, `record_id`, `payload`, `event_seal`, `state` (`queued`, `authorized` or `rejected`), `decision`, `decision_seal`, `generation`, `fence_token`, `attempts`, `next_attempt_at`, `last_error`, `created_at`, `updated_at` |
+| `__datafn_commit_event_fences` | One row per namespace (`id` is the namespace key): `id`, `namespace`, `token`, `updated_at` |
+
+A namespace's key is `commitEventNamespaceKey(namespace)`: the lowercase hex SHA-256 of its UTF-8 bytes. DataFn selects, claims and fences commit-event rows only by that key, so namespaces a collation would fold together never share events or a fence row. DataFn creates both tables with `CREATE TABLE IF NOT EXISTS` before the first write or drain that needs them.
+
+## Errors
+
+Commit-event failures throw `DatafnCommitEventsError` with one of these codes:
+
+| Code | Meaning |
+| --- | --- |
+| `DATAFN_COMMIT_EVENTS_INVALID` | A configuration or hook error: a missing or short secret, a second plugin, an invalid event or option, or a schema whose database cascade reaches a watched resource. |
+| `DATAFN_COMMIT_EVENTS_REQUIRE_TRANSACTIONS` | The adapter has no transactions. |
+| `DATAFN_COMMIT_EVENTS_UNSUPPORTED_ADAPTER` | The adapter cannot return the rows a delete removed, or lacks internal table storage. |
+| `DATAFN_COMMIT_EVENTS_STORAGE_MISMATCH` | The database did not store an event, decision or transition as written; the change rolled back. |
+| `DATAFN_COMMIT_EVENTS_UNAVAILABLE` | The tables or fence could not be prepared or taken, or a statement failed transiently; retry the write. |
+
+
+
+--------------------------------------------------------------------------------
 ### Observability
 
 URL: https://datafn.dev/docs/documentation/server/observability
@@ -26230,7 +26411,7 @@ Logical roles:
 
 Operations: `copy`, `verify`, `cleanup`, `fence`, `drain`, `backup`.
 
-Only `permission_directory_outbox` participates in `drain`. Commit-event delivery and draining are not available yet. Physical names are resolved by `@datafn/server`.
+Only `permission_directory_outbox` participates in `drain`. Commit events are delivered by `drainCommitEvents` from `@datafn/server` (see [Commit Events](/docs/documentation/server/commit-events)), not by `drain`. Physical names are resolved by `@datafn/server`.
 
 
 
