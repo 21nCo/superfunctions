@@ -147,7 +147,8 @@ Choose one name per set before rerunning the migration. A deterministic candidat
   there. When the requested scope resolves cleanly but does not match the token's
   tenant, namespace or environment binding, the request returns `403` and writes a
   `permission_denied` audit event attributed to the token id (never the raw
-  token). Requests whose scope fails to resolve first (a `namespaceId` or
+  token; if the bearer value also appears in a request-derived field such as the
+  secret key, set name, namespace or a header, it is replaced with `[redacted]`). Requests whose scope fails to resolve first (a `namespaceId` or
   `environmentId` that is unknown or belongs to another tenant, or IDs and names
   that contradict each other) are rejected earlier with `404` or `400` and no audit
   event. Unknown, revoked or expired tokens return `403` without an audit event,
