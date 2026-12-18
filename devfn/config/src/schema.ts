@@ -332,6 +332,21 @@ function routeHealth(value: unknown, field: string, match: string | undefined): 
   return { ...(healthPath ? { path: healthPath } : {}), ...(expectedStatus === undefined ? {} : { expectedStatus }), ...(timeoutMs === undefined ? {} : { timeoutMs }) };
 }
 
+const LOCAL_NAME = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
+
+/**
+ * The exact name a local route serves, without the `.localhost` suffix: one
+ * or more lowercase DNS labels. A trailing `.localhost` is accepted and
+ * dropped, so `rhombus` and `rhombus.localhost` name the same route.
+ */
+export function exactLocalName(value: string, field = "name"): string {
+  const name = value.toLowerCase().endsWith(".localhost") ? value.slice(0, -".localhost".length) : value;
+  if (!LOCAL_NAME.test(name) || `${name}.localhost`.length > 253) {
+    fail(`${field} must be lowercase DNS labels such as rhombus or api.rhombus, served as <name>.localhost.`, field);
+  }
+  return name;
+}
+
 function hostnameSpec(value: unknown, field: string): HostnameSpec {
   const input = record(value, field);
   const tls = input.tls === undefined ? "off" : string(input.tls, `${field}.tls`);
@@ -341,6 +356,8 @@ function hostnameSpec(value: unknown, field: string): HostnameSpec {
   const host = optionalString(input.host, `${field}.host`);
   const exact = optionalBoolean(input.exact, `${field}.exact`);
   if (exact && (!domain || host)) fail(`${field}.exact requires a registered domain and excludes host.`, `${field}.exact`);
+  const name = input.name === undefined ? undefined : exactLocalName(string(input.name, `${field}.name`), `${field}.name`);
+  if (name !== undefined && (hostname || domain || host || exact)) fail(`${field}.name is a local route's exact .localhost name; it excludes hostname, domain, host and exact.`, `${field}.name`);
   // The generated alias adds a separator and a 22-character minimum
   // worktree suffix; a longer host cannot fit in one DNS label.
   if (host && (!domain || host.length > 40 || !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(host))) fail(`${field}.host requires a registered domain and one DNS label of at most 40 characters.`, `${field}.host`);
@@ -367,6 +384,7 @@ function hostnameSpec(value: unknown, field: string): HostnameSpec {
     ...(domain ? { domain } : {}),
     ...(host ? { host } : {}),
     ...(exact ? { exact } : {}),
+    ...(name ? { name } : {}),
     ...(routePath ? { path: routePath } : {}),
     ...(match ? { match: match as "exact" | "prefix" } : {}),
     ...(stripPrefix === undefined ? {} : { stripPrefix }),
@@ -751,6 +769,7 @@ function validateReferences(config: DevFnConfig): void {
     }
   }
   for (const [name, spec] of Object.entries(config.hostnames ?? {})) {
+    if (spec.name) continue;
     if (spec.domain) {
       const label = spec.host ?? name;
       if (label.length > 40 || !/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label)) {
