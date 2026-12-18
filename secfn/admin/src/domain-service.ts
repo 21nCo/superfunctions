@@ -151,17 +151,13 @@ async function canonicalScope(server: SecFnServer, scope: SecFnDomainScope): Pro
     return { ...scope, namespaceId: byId.id, namespace: byId.slug };
   }
   const bySlug = namespaces.find((value) => value.slug === scope.namespace);
-  const byLabel = namespaces.filter((value) => value.label === scope.namespace);
   // The vault lists at most NAMESPACE_LIST_LIMIT namespaces, so in a fuller
   // tenant the exact slug may lie past the page: never fall back to a label
-  // then, since it could name a sibling. With no label match either, the
-  // binding stays unresolved and still matches only its own slug.
+  // then, since it could name a sibling.
   if (!bySlug && namespaces.length >= NAMESPACE_LIST_LIMIT) {
-    if (byLabel.length > 0) {
-      throw new AdminError("invalid_argument", "This SecFn project has too many namespaces to resolve a namespace by label; use its ID.");
-    }
-    return scope;
+    throw new AdminError("invalid_argument", "This SecFn project has too many namespaces to resolve a namespace by label; use its slug or ID.");
   }
+  const byLabel = namespaces.filter((value) => value.label === scope.namespace);
   if (!bySlug && byLabel.length > 1) {
     throw new AdminError("invalid_argument", "Namespace label matches more than one namespace; use its slug or ID.");
   }
