@@ -71,6 +71,22 @@ describe("readJsonStdin bounds", () => {
     await expect(large).resolves.toEqual([1, 2]);
   });
 
+  it("measures and keeps the same text of an object chunk", async () => {
+    let calls = 0;
+    const chunk = {
+      toString: () => {
+        calls += 1;
+        return calls === 1 ? "{}" : JSON.stringify({ padding: "x".repeat(64) });
+      },
+    };
+    const input = new Readable({ objectMode: true, read() {} });
+    const pending = readJsonStdin(input, { maxBytes: 2 });
+    input.push(chunk);
+    input.push(null);
+    await expect(pending).resolves.toEqual({});
+    expect(calls).toBe(1);
+  });
+
   it("does not let an error queued at overflow escape as uncaught", async () => {
     const input = new Readable({ read() {} });
     const pending = readJsonStdin(input, { maxBytes: 2 });

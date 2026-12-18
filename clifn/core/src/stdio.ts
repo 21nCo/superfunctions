@@ -50,11 +50,8 @@ function ignoreError(): void {
  * Bytes the stream read for a chunk, measured before anything is copied. A stream with `setEncoding()` delivers
  * decoded strings, so the chunk is counted in that encoding, which gives the bytes it was decoded from.
  */
-function chunkLength(chunk: unknown, encoding: BufferEncoding | null | undefined): number {
-  if (Buffer.isBuffer(chunk)) {
-    return chunk.length;
-  }
-  return Buffer.byteLength(String(chunk), encoding || "utf8");
+function chunkLength(chunk: Buffer | string, encoding: BufferEncoding | null | undefined): number {
+  return Buffer.isBuffer(chunk) ? chunk.length : Buffer.byteLength(chunk, encoding || "utf8");
 }
 
 /** Readers active on each stream: only the last one to stop pauses and unreferences it. */
@@ -92,7 +89,9 @@ async function readBounded(stream: NodeJS.ReadableStream, maxBytes: number): Pro
       stream.removeListener("end", onEnd);
       return addReader(stream, -1);
     };
-    const onData = (chunk: unknown) => {
+    const onData = (received: unknown) => {
+      // Converted once, so the text measured is the text kept.
+      const chunk = Buffer.isBuffer(received) ? received : String(received);
       total += chunkLength(chunk, handle.readableEncoding);
       if (total > maxBytes) {
         chunks = [];
@@ -109,7 +108,7 @@ async function readBounded(stream: NodeJS.ReadableStream, maxBytes: number): Pro
         reject(new InvalidJsonStdinError(tooLargeMessage(maxBytes)));
         return;
       }
-      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), "utf8"));
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, "utf8"));
     };
     const onError = (error: unknown) => {
       cleanup();
