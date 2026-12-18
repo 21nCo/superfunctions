@@ -1,3 +1,5 @@
+import { forwardTargetPortFor } from "./forward.js";
+
 /**
  * Machine-level ports of DevFn's own Caddy: its admin endpoint and its HTTP and
  * HTTPS listeners. One Caddy serves every repository of the user, so the
@@ -35,9 +37,10 @@ function readPort(env: NodeJS.ProcessEnv, name: string, fallback: number): numbe
 export function requestedProxySettings(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): ProxySettings {
   const defaults = defaultProxySettings(platform);
   const settings = { adminPort: readPort(env, ADMIN_PORT_ENV, defaults.adminPort), httpPort: readPort(env, HTTP_PORT_ENV, defaults.httpPort), httpsPort: readPort(env, HTTPS_PORT_ENV, defaults.httpsPort) };
-  const values = [settings.adminPort, settings.httpPort, settings.httpsPort, FIXED_PUBLIC_ORIGIN_PORT];
+  const forwardPort = forwardTargetPortFor(platform);
+  const values = [settings.adminPort, settings.httpPort, settings.httpsPort, FIXED_PUBLIC_ORIGIN_PORT, ...(forwardPort === undefined ? [] : [forwardPort])];
   if (new Set(values).size !== values.length) {
-    throw new ProxySettingsError("DEVFN_PROXY_SETTINGS_INVALID", `The proxy admin, HTTP and HTTPS ports must differ from each other and from the public origin port ${FIXED_PUBLIC_ORIGIN_PORT}.`, { ...settings });
+    throw new ProxySettingsError("DEVFN_PROXY_SETTINGS_INVALID", `The proxy admin, HTTP and HTTPS ports must differ from each other and from the public origin port ${FIXED_PUBLIC_ORIGIN_PORT}${forwardPort === undefined ? "" : ` and the port 443 forward target port ${forwardPort}`}.`, { ...settings });
   }
   return settings;
 }

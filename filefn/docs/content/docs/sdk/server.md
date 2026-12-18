@@ -103,6 +103,24 @@ rows a late completion call wrote for a deleted file or a refused publication
 `{ deletedSessions, abortedMultipart }`. Call it from a scheduled job such as a
 Workers cron trigger; filefn does not schedule it.
 
+A session row is the only record of what its upload left in storage, so the
+sweep keeps it until storage confirms the cleanup. A multipart upload whose
+abort fails stays recorded until an abort succeeds or the session's storage
+target answers `NoSuchUpload` for it; without the session's policy that target
+is unknown, so the sweep neither aborts the upload nor deletes the session's
+own object until the policy is back. An unfinished session it keeps is ended as
+aborted, so a stale completion claim does not hold up deleting its file; a
+refused one stays refused. Deleting a file likewise aborts nothing for a session
+without its policy. An expired multipart session's
+own object, which a failed or stalled completion may have finalized, is deleted
+once the sweep has ended the session as aborted (a version or artifact that
+references the object keeps it), and a failed delete keeps the session unless
+storage names this object missing (`NoSuchKey`, `STORAGE_NOT_FOUND` or
+`ENOENT`); a bare HTTP 404 does not count. Deleting a file ends its open
+sessions as aborted and leaves the rest of the cleanup of a multipart session
+to the sweep: its row stays, detached from the file, while storage has not
+confirmed the abort or while the session's own object may remain.
+
 ## Bound domain services
 
 The public `FileFn.services` bundle is available in `@filefn/server` 0.2.0.

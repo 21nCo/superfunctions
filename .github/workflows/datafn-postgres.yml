@@ -28,9 +28,12 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request cancels its older run. Every other run (pushes,
+# manual runs, and re-runs, so re-running an older commit never cancels the
+# current one) gets a group of its own and always finishes.
 concurrency:
-  group: datafn-postgres-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: datafn-postgres-${{ github.event_name == 'pull_request' && github.run_attempt == '1' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:

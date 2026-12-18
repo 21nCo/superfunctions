@@ -1,0 +1,225 @@
+import { isDeepStrictEqual, types } from "node:util";
+
+import { buildInput, type CaseEntry, type HiddenSpec, type Product, type RedactionCase, type SafeSpec } from "./schema.js";
+
+/** What a reader of the product's output sees, and what a detector flagged. */
+export interface DriverRun {
+  /** Every string a reader of the output can see, joined. */
+  output: string;
+  /** Detector entries only: the matched text of each finding. */
+  findings?: string[];
+  /** Redactor entries: the structured output, for checking named safe fields by path. */
+  value?: unknown;
+}
+
+export interface Driver {
+  product: Product;
+  /**
+   * `redact`: hidden means absent from the output. `detect`: hidden means a finding's match covers it.
+   * `report`: hidden means the input was reported and no report prints the span; spans no single finding
+   * covers are also listed as `unflagged`, so one finding never stands in for detecting another span.
+   */
+  mode: "redact" | "detect" | "report";
+  entries: readonly CaseEntry[];
+  /** Where the shipped implementation comes from, for the README and the floor file. */
+  implementation: string;
+  /** Resolves to false when the implementation cannot be loaded here (the committed floor is then checked alone). */
+  available(): Promise<boolean>;
+  run(testCase: RedactionCase, input: unknown): Promise<DriverRun>;
+}
+
+/** The floor one case records: which expected spans the shipped implementation hides and which safe spans it keeps. */
+export interface CaseFloor {
+  hidden: string[];
+  missed: string[];
+  kept: string[];
+  lost: string[];
+  /** `report` mode only: hidden spans no single finding's match covers. */
+  unflagged?: string[];
+}
+
+const SEPARATOR = "\n\u0000\n";
+const URL_HREF = Object.getOwnPropertyDescriptor(URL.prototype, "href")!.get as (this: URL) => string;
+
+/** Reads a data property through the prototype chain without invoking a getter. */
+function dataProperty(value: object, key: string): unknown {
+  for (let current: object | null = value; current; current = Object.getPrototypeOf(current)) {
+    const descriptor = Object.getOwnPropertyDescriptor(current, key);
+    if (descriptor) return "value" in descriptor ? descriptor.value : undefined;
+  }
+  return undefined;
+}
+
+/**
+ * Collects every string a reader could see in a value, without invoking getters.
+ * `stacks: false` leaves Error stacks out: they hold machine paths, so span offsets
+ * are located without them, while the output a reader sees keeps them.
+ */
+export function flatten(value: unknown, { stacks = true }: { stacks?: boolean } = {}): string {
+  const parts: string[] = [];
+  const seen = new WeakSet<object>();
+  const walk = (current: unknown): void => {
+    if (typeof current === "string") return void parts.push(current);
+    if (typeof current === "number" || typeof current === "boolean" || typeof current === "bigint") {
+      return void parts.push(String(current));
+    }
+    if (typeof current === "symbol") return void parts.push(current.toString());
+    if (!current || typeof current !== "object") return;
+    if (seen.has(current)) return;
+    seen.add(current);
+    // Built-in accessors and iterators are called directly, so instance overrides never run.
+    if (current instanceof URL) return void parts.push(URL_HREF.call(current));
+    if (current instanceof URLSearchParams) return void parts.push(URLSearchParams.prototype.toString.call(current));
+    if (current instanceof Date) {
+      return void parts.push(Number.isNaN(Date.prototype.getTime.call(current)) ? "Invalid Date" : Date.prototype.toISOString.call(current));
+    }
+    if (current instanceof Map) {
+      for (const [key, entry] of Map.prototype.entries.call(current)) { walk(key); walk(entry); }
+      return;
+    }
+    if (current instanceof Set) {
+      for (const entry of Set.prototype.values.call(current)) walk(entry);
+      return;
+    }
+    const isError = types.isNativeError(current);
+    if (isError) {
+      for (const key of stacks ? ["name", "message", "stack"] : ["name", "message"]) {
+        const text = dataProperty(current, key);
+        if (typeof text === "string") parts.push(text);
+      }
+    }
+    for (const [key, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(current))) {
+      if (!descriptor.enumerable && !(isError && key === "cause")) continue;
+      if (isError && key === "stack") continue;
+      parts.push(key);
+      if ("value" in descriptor) walk(descriptor.value);
+    }
+  };
+  walk(value);
+  return parts.join(SEPARATOR);
+}
+
+/** Reads a dot path (`nested.0.token`) through data descriptors only. */
+export function readPath(value: unknown, path: string): unknown {
+  let current = value;
+  for (const segment of path.split(".")) {
+    if (!current || typeof current !== "object") return undefined;
+    if (current instanceof Map) {
+      current = Map.prototype.get.call(current, segment);
+      continue;
+    }
+    const descriptor = Object.getOwnPropertyDescriptor(current, segment);
+    current = descriptor && "value" in descriptor ? descriptor.value : undefined;
+  }
+  return current;
+}
+
+export interface ResolvedSpan {
+  label: string;
+  text: string;
+  path?: string;
+  /** The field value for a path-only spec, compared by identity when checking safe fields. */
+  value?: unknown;
+}
+
+/** Resolves a hidden or safe spec to the text it names and a stable span label in the original input. */
+export function resolveSpan(input: unknown, spec: HiddenSpec | SafeSpec): ResolvedSpan {
+  const normalized = typeof spec === "string" ? { text: spec } : spec;
+  const path = normalized.path;
+  const scoped = path === undefined ? input : readPath(input, path);
+  const base = typeof scoped === "string" ? scoped : flatten(scoped, { stacks: false });
+  const text = normalized.text ?? base;
+  if (!text) throw new Error(`span ${JSON.stringify(spec)} resolves to no text`);
+  const occurrence = (normalized as { occurrence?: number }).occurrence ?? 0;
+  let start = -1;
+  for (let seen = -1; seen < occurrence;) {
+    start = base.indexOf(text, start + 1);
+    if (start === -1) break;
+    seen += 1;
+  }
+  if (start === -1) throw new Error(`span ${JSON.stringify(spec)} is not in the input`);
+  const range = `${start}-${start + text.length}`;
+  return {
+    label: path === undefined ? range : `${path}:${range}`,
+    text,
+    ...(path === undefined ? {} : { path }),
+    ...(path !== undefined && normalized.text === undefined ? { value: scoped } : {}),
+  };
+}
+
+/**
+ * Fragments of a hidden span between delimiters. A redactor that masks only part of a
+ * credential (`token=[REDACTED],tail`) leaves a fragment behind, which counts as a miss.
+ */
+export function fragments(text: string): string[] {
+  return text.split(/[\s,;&#"'=:/@?]+/).filter((part) => part.length >= 3 && part !== text);
+}
+
+/** Span labels a case declares, in manifest order, for checking a floor entry accounts for each exactly once. */
+export function declaredLabels(testCase: RedactionCase, input: unknown): { hidden: string[]; safe: string[] } {
+  return {
+    hidden: testCase.hidden.map((spec) => resolveSpan(input, spec).label),
+    safe: (testCase.safe ?? []).map((spec) => resolveSpan(input, spec).label),
+  };
+}
+
+interface ResolvedCase {
+  hidden: ResolvedSpan[];
+  safe: ResolvedSpan[];
+}
+
+/** Resolves every declared span of a case once, from the exact input the driver will receive. */
+export function resolveCase(testCase: RedactionCase, input: unknown): ResolvedCase {
+  return {
+    hidden: testCase.hidden.map((spec) => resolveSpan(input, spec)),
+    safe: (testCase.safe ?? []).map((spec) => resolveSpan(input, spec)),
+  };
+}
+
+export function evaluate(driver: Driver, spans: ResolvedCase, run: DriverRun): CaseFloor {
+  const floor: CaseFloor = { hidden: [], missed: [], kept: [], lost: [] };
+  const findings = run.findings ?? [];
+  const visible = (text: string) => run.output.includes(text) || fragments(text).some((part) => run.output.includes(part));
+  if (driver.mode === "report") floor.unflagged = [];
+  for (const span of spans.hidden) {
+    // A span is flagged only when one finding's match covers all of it.
+    const flagged = findings.some((match) => match.includes(span.text));
+    const hidden = driver.mode === "redact" ? !visible(span.text)
+      : driver.mode === "report" ? findings.length > 0 && !visible(span.text)
+        : flagged;
+    (hidden ? floor.hidden : floor.missed).push(span.label);
+    if (driver.mode === "report" && !flagged) floor.unflagged!.push(span.label);
+  }
+  for (const span of spans.safe) {
+    let kept: boolean;
+    if (driver.mode !== "redact") {
+      // Scanners never print the scanned text, so safe means no finding flags it.
+      kept = !findings.some((match) => match.includes(span.text) || span.text.includes(match));
+    } else if (span.path !== undefined && "value" in span) {
+      // A named field must survive at its own path with an equal value of the same type.
+      kept = isDeepStrictEqual(readPath(run.value, span.path), span.value);
+    } else if (span.path !== undefined) {
+      const scoped = readPath(run.value, span.path);
+      kept = (typeof scoped === "string" ? scoped : flatten(scoped)).includes(span.text);
+    } else {
+      kept = run.output.includes(span.text);
+    }
+    (kept ? floor.kept : floor.lost).push(span.label);
+  }
+  return floor;
+}
+
+export interface CaseResult {
+  floor: CaseFloor;
+  elapsedMs: number;
+}
+
+export async function runCase(driver: Driver, testCase: RedactionCase): Promise<CaseResult> {
+  // One input per run; spans are resolved from it before the driver runs and are not re-read afterwards.
+  const input = buildInput(testCase);
+  const spans = resolveCase(testCase, input);
+  const started = performance.now();
+  const run = await driver.run(testCase, input);
+  const elapsedMs = performance.now() - started;
+  return { floor: evaluate(driver, spans, run), elapsedMs };
+}

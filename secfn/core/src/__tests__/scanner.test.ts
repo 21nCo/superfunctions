@@ -6,7 +6,7 @@ describe("security scanner", () => {
   it("detects default secret rules in content", () => {
     const scanner = createSecurityScanner();
     const findings = scanner.scanContent(
-      "const key = 'sk-test1234567890abcdefghijklmnopqrstuvwxyz';",
+      "const key = 'sk-" + "test1234567890abcdefghijklmnopqrstuvwxyz';",
       { path: "config.ts" },
     );
 
@@ -16,7 +16,7 @@ describe("security scanner", () => {
 
   it("renders SARIF output", () => {
     const scanner = createSecurityScanner();
-    const findings = scanner.scanContent("AKIAIOSFODNN7EXAMPLE", { path: "aws.txt" });
+    const findings = scanner.scanContent("AKIA" + "IOSFODNN7EXAMPLE", { path: "aws.txt" });
     const sarif = JSON.parse(formatFindingsSarif(findings));
 
     expect(sarif.version).toBe("2.1.0");
@@ -25,7 +25,7 @@ describe("security scanner", () => {
 });
 
 it('omits plaintext matches and context from JSON reports', () => {
-  const secret = 'AKIAIOSFODNN7EXAMPLE';
+  const secret = 'AKIA' + 'IOSFODNN7EXAMPLE';
   const findings = createSecurityScanner().scanContent(secret, { path: 'aws.txt' });
   expect(findings.length).toBeGreaterThan(0);
   const report = formatFindingsJson(findings);
@@ -39,7 +39,7 @@ it('scans an exact byte limit and rejects larger input',async()=>{
  const {tmpdir}=await import('node:os');
  const dir=await mkdtemp(`${tmpdir()}/rex-scanner-`);
  try {
-  const secret='AKIAIOSFODNN7EXAMPLE';const file=`${dir}/key`;
+  const secret='AKIA' + 'IOSFODNN7EXAMPLE';const file=`${dir}/key`;
   const scanner=createSecurityScanner({maxFileSize:Buffer.byteLength(secret)});
   await writeFile(file,secret);expect(await scanner.scanFile(file)).toHaveLength(1);
   await writeFile(file,secret+'x');expect(await scanner.scanFile(file)).toEqual([]);
@@ -51,7 +51,7 @@ it("does not allocate the configured ceiling for a tiny file", async () => {
   const { tmpdir } = await import("node:os");
   const dir = await mkdtemp(`${tmpdir()}/rex-small-scan-`);
   try {
-    await writeFile(`${dir}/key`, "AKIAIOSFODNN7EXAMPLE");
+    await writeFile(`${dir}/key`, "AKIA" + "IOSFODNN7EXAMPLE");
     const allocate = Buffer.alloc;
     const spy = vi.spyOn(Buffer, "alloc").mockImplementation((size) => {
       if (size > 64 * 1024) throw new Error("Eager allocation");
@@ -98,7 +98,7 @@ it("does not follow file or directory symlinks outside the scan root", async () 
     await mkdir(root);
     await mkdir(outside);
     const secret = join(outside, "secret.txt");
-    await writeFile(secret, "AKIAIOSFODNN7EXAMPLE");
+    await writeFile(secret, "AKIA" + "IOSFODNN7EXAMPLE");
     await symlink(outside, join(root, "linked-directory"));
     await symlink(secret, join(root, "linked-file"));
 

@@ -1,6 +1,6 @@
 {
   "name": "@mcpfn/datafn",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Explicit, deny-by-default DataFn resource exposure for McpFn",
   "type": "module",
   "main": "dist/index.cjs",
@@ -21,15 +21,15 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@datafn/core": "0.1.0",
-    "@mcpfn/core": "0.3.1"
+    "@datafn/core": "0.2.0",
+    "@mcpfn/core": "0.4.0"
   },
   "peerDependencies": {
-    "@datafn/server": ">=0.1.1 <0.3.0"
+    "@datafn/server": ">=0.7.0 <0.8.0"
   },
   "devDependencies": {
-    "@datafn/server": "0.2.7",
-    "@superfunctions/db": "0.3.3",
+    "@datafn/server": "0.7.0",
+    "@superfunctions/db": "0.4.4",
     "@superfunctions/http": "0.3.1",
     "@mcpfn/testing": "0.1.0",
     "@types/node": "^20.0.0",

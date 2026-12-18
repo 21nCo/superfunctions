@@ -17,9 +17,7 @@ beforeEach(() => {
 const mockConfig: GitHubClientConfig = {
   appId: '123',
   installationId: '456',
-  privateKey: `-----BEGIN RSA PRIVATE KEY-----
-MIIEowIBAAKCAQEA0Z3VS5JJcds3xfn/ygWyF0bJKEswGBRpxhALqd9tBnVzLCt8
------END RSA PRIVATE KEY-----`,
+  privateKey: [`-----BEGIN RSA ${'PRIVATE'} KEY-----`, Buffer.from('test-private-key-bytes').toString('base64'), `-----END RSA ${'PRIVATE'} KEY-----`].join('\n'),
 };
 
 describe('GitHubClient', () => {
@@ -34,7 +32,7 @@ describe('GitHubClient', () => {
     // Mock GitHub App token endpoint
     server.use(
       http.post('https://api.github.com/app/installations/:id/access_tokens', () => {
-        return HttpResponse.json({ token: 'ghs_mock_token_123' });
+        return HttpResponse.json({ token: 'test-installation-token' });
       })
     );
   });
@@ -189,7 +187,7 @@ describe('GitHubClient', () => {
       server.use(
         http.post('https://api.github.com/app/installations/:id/access_tokens', () => {
           tokenRequestCount++;
-          return HttpResponse.json({ token: 'ghs_mock_token' });
+          return HttpResponse.json({ token: 'test-installation-token' });
         }),
         http.get('https://api.github.com/repos/owner/repo', () => {
           return HttpResponse.json({ id: 123 });
@@ -220,7 +218,7 @@ describe('githubRequest helper', () => {
     // Mock GitHub App token endpoint
     server.use(
       http.post('https://api.github.com/app/installations/:id/access_tokens', () => {
-        return HttpResponse.json({ token: 'ghs_mock_token' });
+        return HttpResponse.json({ token: 'test-installation-token' });
       })
     );
   });

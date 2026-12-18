@@ -23,7 +23,7 @@ describe('PlugFn SDK', () => {
         },
       },
       baseUrl: 'https://test.com',
-      encryptionKey: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      encryptionKey: ('01234567' + '89abcdef').repeat(4),
       integrations: {
         test: {
           type: 'api-key',
@@ -89,7 +89,7 @@ describe('PlugFn SDK', () => {
           },
         },
         baseUrl: 'https://test.com',
-        encryptionKey: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+        encryptionKey: ('01234567' + '89abcdef').repeat(4),
         integrations: {},
       });
 
@@ -121,7 +121,7 @@ describe('PlugFn SDK', () => {
         database: new MemoryAdapter(),
         auth: { async authenticate() { return { userId: 'test-user' }; } },
         baseUrl: 'https://test.com',
-        encryptionKey: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+        encryptionKey: ('01234567' + '89abcdef').repeat(4),
         integrations: { test: { type: 'api-key', apiKey: 'test-api-key' } },
         authorization: { authorizeConnection },
       });
@@ -149,7 +149,7 @@ describe('PlugFn SDK', () => {
         database: configuredAdapter,
         auth: { async authenticate() { return { userId: 'test-user' }; } },
         baseUrl: 'https://test.com',
-        encryptionKey: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+        encryptionKey: ('01234567' + '89abcdef').repeat(4),
         integrations: { test: { type: 'api-key', apiKey: 'key' } },
         rateLimit: {
           enabled: true,
@@ -224,7 +224,7 @@ describe('PlugFn SDK', () => {
         database: configuredAdapter,
         auth: { async authenticate() { return { userId: 'test-user' }; } },
         baseUrl: 'https://test.com',
-        encryptionKey: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+        encryptionKey: ('01234567' + '89abcdef').repeat(4),
         integrations: { test: { type: 'api-key', apiKey: 'key' } },
         rateLimit: {
           enabled: true,

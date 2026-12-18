@@ -22,6 +22,7 @@ export * from "./process.js";
 
 export * from "./git-environment.js";
 export * from "./panel/types.js";
+export type { LiveGateReceipt } from "./panel/gate-proof.js";
 export * from "./panel/schema.js";
 export * from "./panel/validate.js";
 export * from "./panel/lenses.js";

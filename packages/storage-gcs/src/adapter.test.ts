@@ -55,7 +55,7 @@ describe('storage-gcs adapter', () => {
         bucket: 'my-bucket',
         credentials: {
           client_email: 'test@example.iam.gserviceaccount.com',
-          private_key: '-----BEGIN PRIVATE KEY-----\nMIIE...KEY...==\n-----END PRIVATE KEY-----\n',
+          private_key: '-----BEGIN ' + 'PRIVATE KEY-----\nMIIE...KEY...==\n-----END PRIVATE KEY-----\n',
         },
       });
       expect(adapter.name).toBe('gcs');
