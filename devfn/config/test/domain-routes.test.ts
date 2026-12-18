@@ -76,3 +76,18 @@ it("validates route health checks: a path below the route, a non-redirect status
   expect(() => health({ url: "http://127.0.0.1:1/" })).toThrow(/not a route health field/);
   expect(() => health("/ready")).toThrow();
 });
+
+it("accepts an exact .localhost name only for a plain local route", () => {
+  expect(validateDevFnConfig(config({ name: "rhombus" })).hostnames?.app).toMatchObject({ name: "rhombus" });
+  expect(validateDevFnConfig(config({ name: "rhombus.localhost" })).hostnames?.app).toMatchObject({ name: "rhombus" });
+  expect(validateDevFnConfig(config({ name: "api.rhombus" })).hostnames?.app).toMatchObject({ name: "api.rhombus" });
+  const named = validateDevFnConfig(config({ name: "rhombus", path: "/api" }));
+  expect(() => validateDevFnConfig(named)).not.toThrow();
+  for (const name of ["Rhombus", "rhombus_app", "-rhombus", "rhombus-", "rhombus..app", ".localhost", "a".repeat(64)]) {
+    expect(() => validateDevFnConfig(config({ name }))).toThrow(/lowercase DNS labels/);
+  }
+  for (const name of [1, ""]) expect(() => validateDevFnConfig(config({ name }))).toThrow(/name must be a non-empty string/);
+  for (const other of [{ hostname: "app.localhost" }, { domain: "example.test" }, { domain: "example.test", exact: true }]) {
+    expect(() => validateDevFnConfig(config({ name: "rhombus", ...other }))).toThrow(/excludes hostname, domain, host and exact/);
+  }
+});
