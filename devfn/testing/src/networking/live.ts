@@ -11,7 +11,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { defaultStateDir, matchesProcessIdentity, processBirthSignature } from "@devfn/config";
 import { resolveInstanceIdentity } from "@devfn/core";
 import { parsePersistedProxyRoutes, parseProxyOwner, proxyOwnerStatus, type PersistedProxyRoute } from "@devfn/ports";
-import { proxyListenerPorts, PUBLIC_ORIGIN_HEADER, readRegisteredDomains } from "@devfn/proxy";
+import { proxyListenerPorts, PUBLIC_ORIGIN_HEADER, readRegisteredDomains, readSupervisorRecord } from "@devfn/proxy";
 import { readRelayService } from "@devfn/proxy/oauth-relay";
 import { caddyInternalRoot, CloudflareTunnelProvider, ngrokMarker, ownershipMarker, readTunnelBindings, readTunnelState, tunnelCapabilities, type TunnelBinding } from "@devfn/proxy/tunnel";
 
@@ -773,6 +773,12 @@ export class LiveHost {
 
   /** Stop the run's own DevFn Caddy, verified by its recorded identity; DevFn keeps it running between lifecycles. */
   private async stopProxy(): Promise<void> {
+    // The supervisor goes first, so it cannot start Caddy again once it stops.
+    const supervisor = await readSupervisorRecord(this.stateDir);
+    if (supervisor && await matchesProcessIdentity(supervisor.pid, supervisor.birthSignature, supervisor.startedAt)) {
+      try { process.kill(supervisor.pid, "SIGTERM"); } catch { /* already exited */ }
+      for (let wait = 0; wait < 50 && await matchesProcessIdentity(supervisor.pid, supervisor.birthSignature, supervisor.startedAt); wait += 1) await new Promise((resolve) => setTimeout(resolve, 100));
+    }
     const owner = await readFile(path.join(this.stateDir, "proxy-owner.json"), "utf8").then(parseProxyOwner, () => undefined);
     if (!owner || await proxyOwnerStatus(owner) !== "active") return;
     try { process.kill(-owner.pid, "SIGTERM"); } catch { process.kill(owner.pid, "SIGTERM"); }
@@ -781,7 +787,7 @@ export class LiveHost {
 
   /**
    * Process group leaders the run state records as shared by every lifecycle:
-   * its Caddy, OAuth relay and tunnel connectors. They inherit the working
+   * its Caddy and Caddy supervisor, OAuth relay and tunnel connectors. They inherit the working
    * directory of whichever checkout started them, so per-checkout read-back
    * and reaping leave their groups to their own resources. A record counts
    * only while its process matches the recorded birth identity, so a reused
@@ -792,6 +798,8 @@ export class LiveHost {
     const recorded: Array<{ pid: number; birthSignature?: string; startedAt?: string }> = [];
     const owner = await readFile(path.join(this.stateDir, "proxy-owner.json"), "utf8").then(parseProxyOwner, () => undefined);
     if (owner) recorded.push(owner);
+    const supervisor = await readSupervisorRecord(this.stateDir);
+    if (supervisor) recorded.push(supervisor);
     const relay = await readRelayService(this.stateDir).catch(() => undefined);
     if (relay) recorded.push(relay);
     for (const binding of await readTunnelBindings(this.stateDir).catch(() => [])) {
