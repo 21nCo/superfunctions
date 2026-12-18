@@ -161,20 +161,24 @@ describe("adversarial runs", () => {
     expect(context.clean("echo test-value-123")).toBe(DEFAULT_MARKER);
   });
 
-  it("caps what one context holds and counts building its matcher as work", () => {
+  it("caps what one context holds, and never charges building its matcher to a short clean", () => {
     const many = Array.from({ length: 40 }, (_, i) => `${String(i).padStart(2, "0")}${"x".repeat(65_000)}`);
     expect(() => createRedactionContext({ knownSecrets: many })).toThrow(RangeError);
     const context = createRedactionContext();
     const started = performance.now();
-    let built = 0;
-    for (let i = 0; i < 3_000; i += 1) {
-      context.clean(`token=test-learned-${String(i).padStart(5, "0")}-value`);
-      built = Math.max(built, context.lastWork);
-    }
-    expect(context.clean("echo test-learned-00042-value")).toBe(`echo ${DEFAULT_MARKER}`);
+    for (let i = 0; i < 3_000; i += 1) context.clean(`token=test-learned-${String(i).padStart(5, "0")}-value`);
+    expect(context.clean("echo test-learned-00042-value user=alice")).toBe(`echo ${DEFAULT_MARKER} user=alice`);
     expect(performance.now() - started).toBeLessThan(10_000);
-    // A clean that merges the registry's levels counts the characters it rebuilds.
-    expect(built).toBeGreaterThan(3_000);
+    // Large known secrets under the cap do not push a short clean past its work limit.
+    const large = Array.from({ length: 30 }, (_, i) => `test-${i}-${"k\n".repeat(1_300)}`);
+    expect(createRedactionContext({ knownSecrets: large, maxWork: 2_000 }).clean("user=alice ok")).toBe("user=alice ok");
+    // A rejected secret leaves the registry as it was.
+    const full = createRedactionContext({ knownSecrets: many.slice(0, 32) });
+    expect(() => full.addSecret(`zz${"y".repeat(65_000)}`)).toThrow(RangeError);
+    full.addSecret("test-small");
+    expect(full.clean("a test-small b")).toBe(`a ${DEFAULT_MARKER} b`);
+    // More spans than a call takes arguments.
+    expect(createRedactionContext({ knownSecrets: ["x"] }).clean("x ".repeat(200_000)).startsWith(`${DEFAULT_MARKER} ${DEFAULT_MARKER} `)).toBe(true);
   }, 30_000);
 });
 
@@ -239,6 +243,15 @@ describe("redaction context", () => {
       ["password=\nuser=alice", "password=\nuser=alice"],
       [`api${String.fromCharCode(0x212a)}ey=test-value`, `api${String.fromCharCode(0x212a)}ey=${DEFAULT_MARKER}`],
       [`value=${fake("whsec_", "TestOnlyABCDEFGHIJK")}`, `value=${DEFAULT_MARKER}`],
+      ["password=pa}}word12 next", `password=${DEFAULT_MARKER} next`],
+      ['password=pa""word12', `password=${DEFAULT_MARKER}`],
+      ["{a:{token=test-value}}", `{a:{token=${DEFAULT_MARKER}}}`],
+      ["password=one\\ two", `password=${DEFAULT_MARKER}`],
+      ["password=\\ttest-value", `password=\\t${DEFAULT_MARKER}`],
+      ["password=\n[INFO] ready", "password=\n[INFO] ready"],
+      ["password: string;test-value", `password: ${DEFAULT_MARKER}`],
+      ["type T = { password: string; user: string }", "type T = { password: string; user: string }"],
+      [`value="${fake("xoxb-", "test0123456789")}\\u002dremaining"`, `value="${DEFAULT_MARKER}"`],
     ];
     for (const [text, expected] of cases) expect(redactText(text), text).toBe(expected);
     expect(createRedactionContext({ secretFields: ["tenant"] }).clean("--tenant abc")).toBe(`--tenant ${DEFAULT_MARKER}`);
@@ -247,16 +260,18 @@ describe("redaction context", () => {
     expect(redactText(mixed)).not.toContain("test-body-two");
     // A marker is written as itself, never as a replacement pattern.
     expect(redactText("password=test-value", { marker: "$&" })).toBe("password=$&");
+    expect(() => createRedactionContext({ knownSecrets: ["test-value"], marker: "[test-value]" })).toThrow(TypeError);
   });
 
   it("remembers the unescaped value of an escaped capture, and caller secrets exactly in every spelling", () => {
     const learned = createRedactionContext();
     learned.clean('{"password":"test\\\\path/value-1", "token":"test\\/slash\\/value"}');
     expect(learned.clean("echo test\\path/value-1 test/slash/value")).toBe(`echo ${DEFAULT_MARKER} ${DEFAULT_MARKER}`);
-    learned.clean("password=\\u0041test-value-9");
-    expect(learned.clean("echo Atest-value-9")).toBe(`echo ${DEFAULT_MARKER}`);
+    learned.clean("password=\\u0041test-value-9 other=x password=test-\\x41lpha-1 --code aB123456");
+    expect(learned.clean("echo Atest-value-9 test-Alpha-1 aB123456")).toBe(`echo ${DEFAULT_MARKER} ${DEFAULT_MARKER} ${DEFAULT_MARKER}`);
     const value = "test value!+&<(x)~";
-    const known = createRedactionContext({ knownSecrets: [value, "abc", "123456"] });
+    const known = createRedactionContext({ knownSecrets: [value, "abc", "123456", "test-café"] });
+    expect(known.clean('{"note":"test-caf\\u00e9"}')).toBe(`{"note":"${DEFAULT_MARKER}"}`);
     const htmlSafe = JSON.stringify(value).slice(1, -1).replace(/[<>&'+]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0").toUpperCase()}`);
     const form = new URLSearchParams([["", value]]).toString().slice(1);
     for (const spelling of [htmlSafe, form, form.toLowerCase(), encodeURIComponent(value).toLowerCase()]) {

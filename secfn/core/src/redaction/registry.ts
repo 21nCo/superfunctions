@@ -61,7 +61,10 @@ export function spellingsOf(text: string): string[] {
       const code = hex4(match === '\\"' ? '"' : match);
       return `\\u${upper ? code.toUpperCase() : code}`;
     });
-  forms.push(htmlSafe(true), htmlSafe(false));
+  // Python's `json.dumps` writes every non-ASCII character as `\uXXXX`; the HTML-safe encoders do too.
+  const asciiOnly = (upper: boolean) =>
+    (upper ? htmlSafe(true) : json).replace(/[\u0080-\uffff]/g, (char) => `\\u${upper ? hex4(char).toUpperCase() : hex4(char)}`);
+  forms.push(htmlSafe(true), htmlSafe(false), asciiOnly(false), asciiOnly(true));
   const encoded = encodeComponent(text);
   if (encoded !== undefined) {
     const form = new URLSearchParams([["", text]]).toString().slice(1);
@@ -98,8 +101,9 @@ interface Level {
 /**
  * The values are kept in levels of growing size, each with its own automaton (a logarithmic method): new values form
  * a small level, merged into the one below only when it grows as large. Each character is rebuilt at most once per
- * level, so learning values one clean at a time costs about n log n in total rather than n squared, and every build is
- * counted as work.
+ * level, so learning values one clean at a time costs about n log n in total rather than n squared. Builds are bounded
+ * by the registry's size cap, not by the work limit of the clean that happens to trigger one, so a merge never makes a
+ * short clean fail closed.
  */
 export class Registry {
   private readonly values = new Map<string, boolean>();
@@ -118,13 +122,19 @@ export class Registry {
    */
   add(value: string, work: Work, exact = false): boolean {
     if (value.length === 0 || value.length > MAX_VALUE_LENGTH || (!exact && value.length < MIN_VALUE_LENGTH)) return false;
-    for (const form of spellingsOf(value)) {
+    const forms = spellingsOf(value);
+    let added = 0;
+    for (const form of forms) {
       work.step(form.length);
+      if (!this.values.has(form)) added += form.length;
+    }
+    // Checked before anything is recorded, so a rejected value leaves the registry as it was.
+    if (this.chars + added > MAX_REGISTRY_CHARS) throw new RegistryFullError();
+    this.chars += added;
+    for (const form of forms) {
       const bounded = !exact && (form.length < WHOLE_WORD_BELOW || /^\d+$/.test(form));
       // A spelling first seen whole-word-only and later as one that matches anywhere is upgraded.
       if (!this.values.has(form) || (this.values.get(form) && !bounded)) {
-        if (!this.values.has(form)) this.chars += form.length;
-        if (this.chars > MAX_REGISTRY_CHARS) throw new RegistryFullError();
         this.values.set(form, bounded);
         this.fresh.set(form, bounded);
       }
@@ -134,13 +144,16 @@ export class Registry {
 
   /** The spans of every known value in text. */
   spans(text: string, work: Work): Span[] {
-    if (this.fresh.size > 0) this.settle(work);
+    this.settle();
     const spans: Span[] = [];
-    for (const level of this.levels) spans.push(...spansOf(text, level.automaton, work));
+    // Appended one by one: a text can hold more spans than a call takes arguments.
+    for (const level of this.levels) for (const span of spansOf(text, level.automaton, work)) spans.push(span);
     return spans;
   }
 
-  private settle(work: Work): void {
+  /** Builds the automaton levels for values added since the last build. */
+  settle(): void {
+    if (this.fresh.size === 0) return;
     const values = this.fresh;
     let chars = 0;
     for (const form of values.keys()) chars += form.length;
@@ -151,7 +164,6 @@ export class Registry {
       for (const [form, bounded] of below.values) if (!values.has(form)) values.set(form, bounded);
       chars += below.chars;
     }
-    work.step(chars);
     this.levels.push({ values, chars, automaton: buildAutomaton(values) });
   }
 

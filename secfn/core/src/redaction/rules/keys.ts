@@ -10,7 +10,7 @@
 
 import type { Span } from "../render.js";
 import type { Work } from "../work.js";
-import { isDecoded, toInput, type View } from "./escapes.js";
+import { ESCAPED_SPACE, isDecoded, toInput, type View } from "./escapes.js";
 
 export interface FieldRules {
   /** Exact field names whose values are credentials, compared without ASCII case. */
@@ -41,6 +41,8 @@ export function fieldRules(secret: readonly string[], publicNames: readonly stri
 export interface Finding {
   span: Span;
   capture: boolean;
+  /** The captured value with the view's escapes decoded (`\x41` read as `A`), when it was found on a decoded view. */
+  decoded?: string;
 }
 
 // Names compared lowercased with every non-alphanumeric character removed (`X-Api-Key`, `api_key`, `apiKey`).
@@ -126,7 +128,7 @@ const AUTH_SCHEME = /(?:bearer|basic|digest|negotiate)[ \t]+/iy;
 const TYPE_WORD = String.raw`(?:string|number|boolean|bigint|unknown|any|object|null|undefined|Record<[A-Za-z0-9_, ]{0,64}>)(?:\[\])?`;
 // A type ends the annotation only where an initializer, a declaration's end or the end of the line follows it, so
 // `password: string.test-value` is a value, not a type.
-const TYPE_ANNOTATION = new RegExp(String.raw`${TYPE_WORD}(?:[ \t]*\|[ \t]*${TYPE_WORD}){0,8}(?![A-Za-z0-9_$.-])[ \t]*(?:(=(?!=)[ \t]*)|(?=[;,)}\]\r\n]|\/\/|$))`, "y");
+const TYPE_ANNOTATION = new RegExp(String.raw`${TYPE_WORD}(?:[ \t]*\|[ \t]*${TYPE_WORD}){0,8}(?![A-Za-z0-9_$.-])[ \t]*(?:(=(?!=)[ \t]*)|(?=[;,](?:[ \t\r\n]|$)|[)}\]\r\n]|\/\/|$))`, "y");
 // A command-line flag and its value (`--password value`); a value starting with `-` is the next flag.
 const FLAG = /(?<![A-Za-z0-9_-])--?([A-Za-z][A-Za-z0-9_-]{0,63})([ \t]+)(?=[^\s-])/g;
 // Prose that names a credential before it (`token abc123def`, `Bearer abc123def`, ReviewFn's display patterns): a
@@ -183,14 +185,14 @@ function gluedEnd(input: string, from: number, work: Work): number {
   return index;
 }
 
-// An unquoted value ends at whitespace. A double quote or a closing bracket it did not open ends it only where the
-// value visibly ends after it (whitespace, punctuation, the end), so `{token=abc}` keeps its `}` while
-// `password=pa}ss-word1` and `password=pa\"ss` are hidden whole. A delimiter (`&`, `;`, `,`, `#`, `?`) ends it only
+// An unquoted value ends at whitespace (a shell's `\ ` is part of it). A double quote or a closing bracket it did not
+// open ends it only where the value visibly ends after the run of closers it starts (whitespace, punctuation, the
+// end), so `{a:{token=abc}}` keeps its `}}` while `password=pa}}ss-word1` and `password=pa\"ss` are hidden whole. A delimiter (`&`, `;`, `,`, `#`, `?`) ends it only
 // where the next parameter's `name=` follows, so a credential holding one (`password=abc;def`) is hidden whole (OAuth's
 // and SearchFn's extent), while `token=x&view=ok` keeps `view=ok`.
 const VALUE_STOP = new Set([" ", "\t", "\n", "\r", "\f", "\v"]);
-const CLOSER_ENDS_BEFORE = /[\s"'\\&;,#?)}\]>]/;
-const closesValue = (input: string, index: number): boolean => index + 1 >= input.length || CLOSER_ENDS_BEFORE.test(input[index + 1]);
+const CLOSERS = /["')}\]>]/;
+const ENDS_AFTER_CLOSERS = /[\s\\&;,#?]/;
 const DELIMITERS = new Set(["&", ";", ",", "#", "?"]);
 const NEXT_NAME = /[A-Za-z0-9_.%[\]-]+[=:]/y;
 
@@ -201,7 +203,19 @@ function unquotedValueEnd(input: string, from: number, work: Work): number {
     work.step();
     const char = input[index];
     if (VALUE_STOP.has(char)) break;
-    if (char === '"' && closesValue(input, index)) break;
+    if (char === "\\" && (input[index + 1] === " " || input[index + 1] === "\t")) {
+      index += 1;
+      continue;
+    }
+    if (char === '"' || ((char === "}" || char === "]") && depth === 0)) {
+      // The run of closers is read once: either the value ends before it, or the run is part of the value.
+      let next = index + 1;
+      while (next < input.length && CLOSERS.test(input[next])) next += 1;
+      work.step(next - index);
+      if (next >= input.length || ENDS_AFTER_CLOSERS.test(input[next])) break;
+      index = next - 1;
+      continue;
+    }
     if (DELIMITERS.has(char)) {
       NEXT_NAME.lastIndex = index + 1;
       // The look-ahead reads one name and stops at the next delimiter, so each character is read at most twice.
@@ -209,10 +223,7 @@ function unquotedValueEnd(input: string, from: number, work: Work): number {
       continue;
     }
     if (char === "{" || char === "[") depth += 1;
-    else if (char === "}" || char === "]") {
-      if (depth > 0) depth -= 1;
-      else if (closesValue(input, index)) break;
-    }
+    else if (char === "}" || char === "]") depth -= 1;
   }
   return index;
 }
@@ -298,7 +309,9 @@ export function keyFindings(view: View, fields: FieldRules, work: Work): Finding
   const decoded: DecodedAt = view.origin ? (index) => isDecoded(view, index) : NOTHING_DECODED;
   const found: Finding[] = [];
   const add = (start: number, end: number, capture: boolean) => {
-    if (end > start) found.push({ span: toInput(view, start, end), capture });
+    if (end <= start) return;
+    const decodedValue = capture && view.origin ? input.slice(start, end) : undefined;
+    found.push({ span: toInput(view, start, end), capture, ...(decodedValue && !decodedValue.includes(ESCAPED_SPACE) ? { decoded: decodedValue } : {}) });
   };
   for (const separator of fields.separator ? [KEY_SEPARATOR, SPACED_KEY_SEPARATOR, fields.separator] : [KEY_SEPARATOR, SPACED_KEY_SEPARATOR]) {
     separator.lastIndex = 0;
@@ -319,9 +332,14 @@ export function keyFindings(view: View, fields: FieldRules, work: Work): Finding
           valueFrom = valueStart + typed[0].length;
         }
       }
-      const value = scanValue(input, valueFrom, work, decoded);
       // `password=` with nothing after it on its line has no value: the next line (`user=alice`) is not read as one.
-      if (value && !value.quoted && !value.bracketed && match[3].includes("=") && /[\r\n\u0000]|\\[nr]/.test(match[3].slice(match[3].indexOf("=")))) continue;
+      // The input is checked, since the view writes an escaped tab (`\t`) like an escaped line break.
+      const equals = match[3].indexOf("=");
+      if (equals >= 0) {
+        const [from, to] = toInput(view, valueStart - match[3].length + equals, valueStart);
+        if (/[\r\n]|\\+[nr]/.test(view.source.slice(from, to))) continue;
+      }
+      const value = scanValue(input, valueFrom, work, decoded);
       const headerLine = (value === null || !value.quoted) && match[3].includes(":") && LINE_KEYS.has(normalizeKey(match[2]));
       if (headerLine) {
         const end = Math.max(lineEnd(input, valueStart, work), value?.end ?? valueStart);
@@ -349,7 +367,7 @@ export function keyFindings(view: View, fields: FieldRules, work: Work): Finding
     const value = scanValue(input, match.index + match[0].length, work, decoded);
     // As for `name=value`, only a short word's value under four characters is plain data (`--code ok`).
     if (!value || value.end <= value.start || (kind === "word" && value.end - value.start < 4)) continue;
-    add(value.start, value.end, kind === "strong" && !value.bracketed);
+    add(value.start, value.end, !value.bracketed && (kind === "strong" || isOpaque(input.slice(value.start, value.end))));
     // A flag inside the value is part of it: reading on after it keeps the scan linear.
     FLAG.lastIndex = Math.max(FLAG.lastIndex, value.end);
   }

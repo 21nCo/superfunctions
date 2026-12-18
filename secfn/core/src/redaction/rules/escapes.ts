@@ -13,6 +13,8 @@ import type { Work } from "../work.js";
 
 export interface View {
   text: string;
+  /** The input the view was decoded from. */
+  source: string;
   /** Input offset of each view offset, plus the input length at the view's end; absent when nothing was decoded. */
   origin?: Int32Array;
 }
@@ -25,7 +27,7 @@ export const ESCAPED_SPACE = "\u0000";
 
 /** The decoded view of text, or text itself when it holds no escape or fold. */
 export function decodedView(text: string, work: Work): View {
-  if (!/[\\\u017F\u212A]/.test(text)) return { text };
+  if (!/[\\\u017F\u212A]/.test(text)) return { text, source: text };
   const out: string[] = [];
   const origin: number[] = [];
   let i = 0;
@@ -65,7 +67,7 @@ export function decodedView(text: string, work: Work): View {
     }
   }
   origin.push(text.length);
-  return { text: out.join(""), origin: Int32Array.from(origin) };
+  return { text: out.join(""), source: text, origin: Int32Array.from(origin) };
 }
 
 /** Whether the view character at `index` was decoded from an escape (`\u0022`), not written as itself. */
