@@ -10,6 +10,8 @@ export interface DriverRun {
   findings?: string[];
   /** Redactor entries: the structured output, for checking named safe fields by path. */
   value?: unknown;
+  /** Product-specific facts besides the text (a redaction count, redacted paths, finding IDs), recorded in the floor. */
+  details?: Record<string, unknown>;
 }
 
 export interface Driver {
@@ -40,6 +42,8 @@ export interface CaseFloor {
   lost: string[];
   /** `report` mode only: hidden spans no single finding's match covers. */
   unflagged?: string[];
+  /** The driver's `details` for this case, when it reports any. */
+  details?: Record<string, unknown>;
 }
 
 const SEPARATOR = "\n\u0000\n";
@@ -124,6 +128,8 @@ export interface ResolvedSpan {
   path?: string;
   /** The field value for a path-only spec, compared by identity when checking safe fields. */
   value?: unknown;
+  /** A hidden span checked only in the output at its path. */
+  scoped?: true;
 }
 
 /** Resolves a hidden or safe spec to the text it names and a stable span label in the original input. */
@@ -148,6 +154,7 @@ export function resolveSpan(input: unknown, spec: HiddenSpec | SafeSpec): Resolv
     text,
     ...(path === undefined ? {} : { path }),
     ...(path !== undefined && normalized.text === undefined ? { value: scoped } : {}),
+    ...((normalized as { scoped?: true }).scoped ? { scoped: true as const } : {}),
   };
 }
 
@@ -183,12 +190,22 @@ export function resolveCase(testCase: RedactionCase, input: unknown): ResolvedCa
 export function evaluate(driver: Driver, spans: ResolvedCase, run: DriverRun): CaseFloor {
   const floor: CaseFloor = { hidden: [], missed: [], kept: [], lost: [] };
   const findings = run.findings ?? [];
-  const visible = (text: string) => run.output.includes(text) || fragments(text).some((part) => run.output.includes(part));
+  const visibleIn = (output: string, text: string) => output.includes(text) || fragments(text).some((part) => output.includes(part));
+  const visible = (text: string) => visibleIn(run.output, text);
+  // A scoped span whose field is gone from the output is not hidden there: the value may have moved, so it counts as missed.
+  const outputAt = (path: string): string | undefined => {
+    const scoped = readPath(run.value, path);
+    return scoped === undefined ? undefined : typeof scoped === "string" ? scoped : flatten(scoped);
+  };
+  const visibleAt = (path: string, text: string) => {
+    const scoped = outputAt(path);
+    return scoped === undefined || visibleIn(scoped, text);
+  };
   if (driver.mode === "report") floor.unflagged = [];
   for (const span of spans.hidden) {
     // A span is flagged only when one finding's match covers all of it.
     const flagged = findings.some((match) => match.includes(span.text));
-    const hidden = driver.mode === "redact" ? !visible(span.text)
+    const hidden = driver.mode === "redact" ? !(span.scoped ? visibleAt(span.path!, span.text) : visible(span.text))
       : driver.mode === "report" ? findings.length > 0 && !visible(span.text)
         : flagged;
     (hidden ? floor.hidden : floor.missed).push(span.label);
@@ -210,6 +227,7 @@ export function evaluate(driver: Driver, spans: ResolvedCase, run: DriverRun): C
     }
     (kept ? floor.kept : floor.lost).push(span.label);
   }
+  if (run.details !== undefined) floor.details = run.details;
   return floor;
 }
 

@@ -29,7 +29,7 @@
   "devDependencies": {
     "@authfn/password": "0.3.2",
     "@billfn/core": "^0.10.0",
-    "@billfn/provider-apple": "0.11.2",
+    "@billfn/provider-apple": "0.11.3",
     "@billfn/provider-dodo": "0.10.1",
     "@billfn/swift-bridge": "0.1.1",
     "@cloudflare/workers-types": "4.20251120.0",
