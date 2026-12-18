@@ -59,8 +59,8 @@ const DIGEST = `Proxy-Authorization: Digest username="Mufasa", realm="test realm
 
 const namedCases: RedactionCase[] = [
   logfn("keys-identities-credential-text", named("scrubs secret keys, identities and credential text without a configured stage"), {
-    msg: "Authorization: Bearer a.b.c password=hidden contact=ada@example.com",
-    ctx: { password: "hunter2", headers: { Authorization: "Basic abc==", Cookie: "session=cookie-val" }, nested: [{ api_key: "opaque", refreshToken: "refresh", safe: "kept" }], tokenCount: 7 },
+    msg: `Authorization: Bearer a.b.c password=${fake("hid", "den")} contact=ada@example.com`,
+    ctx: { password: fake("hunter", "2"), headers: { Authorization: `Basic ${fake("abc", "==")}`, Cookie: `session=${fake("cookie-", "val")}` }, nested: [{ api_key: fake("opa", "que"), refreshToken: fake("re", "fresh"), safe: "kept" }], tokenCount: 7 },
     userId: "private-user", tenantId: "private-tenant",
   }, ["a.b.c", "hidden", "ada@example.com", "hunter2", "abc==", "cookie-val", "opaque", "refresh", "private-user", "private-tenant"],
   [{ path: "ctx.nested.0.safe" }, { path: "ctx.tokenCount" }]),
@@ -76,62 +76,62 @@ const namedCases: RedactionCase[] = [
   logfn("short-basic", named("masks whole Authorization header values for any scheme and short Basic credentials"),
     { build: () => ({ msg: `sent Basic ${SHORT_BASIC}` }) }, [SHORT_BASIC], ["sent"]),
   logfn("authorization-aws4", named("masks whole Authorization header values for any scheme and short Basic credentials"),
-    { msg: "authorization=AWS4-HMAC-SHA256 Credential=AKID/20261113, Signature=fe5f80f77d5f" }, ["AKID", "fe5f80f77d5f"]),
+    { msg: `authorization=AWS4-HMAC-SHA256 Credential=${fake("AK", "ID")}/20261113, Signature=${fake("fe5f80", "f77d5f")}` }, ["AKID", "fe5f80f77d5f"]),
   logfn("authorization-digest-spaced", named("masks whole Authorization header values for any scheme and short Basic credentials"),
-    { msg: 'Authorization: Digest username = "Mufasa", response = "secret-response"\nnext line kept' }, ["Mufasa", "secret-response"], ["next line kept"]),
+    { msg: `Authorization: Digest username = "${fake("Mu", "fasa")}", response = "${fake("secret-", "response")}"\nnext line kept` }, ["Mufasa", "secret-response"], ["next line kept"]),
   logfn("errors-cycles", named("runs after custom stages, errors, serializers and cycles without mutating input"), {
-    msg: "safe", ctx: { error: { $error: { name: "Error", message: "token=error-secret" } }, safe: "safe-kept", self: { $ref: "" } },
+    msg: "safe", ctx: { error: { $error: { name: "Error", message: `token=${fake("error-", "secret")}` } }, safe: "safe-kept", self: { $ref: "" } },
   }, ["error-secret"], [{ path: "ctx.safe" }]),
   logfn("quoted-json-fields", named("scrubs quoted JSON credential fields, including escaped quotes"), {
-    msg: JSON.stringify({ password: 'json-secret"tail', token: "json-token", authorization: "Basic json-auth", safe: "kept" }),
+    msg: JSON.stringify({ password: fake("json-secret", '"tail'), token: fake("json-", "token"), authorization: `Basic ${fake("json-", "auth")}`, safe: "kept" }),
   }, ["json-secret", "tail", "json-token", "json-auth"], ['"safe":"kept"']),
   logfn("unterminated-json-quote", named("masks an unterminated quoted credential through the end of its line, including truncated body previews"),
-    { msg: '{"password":"firstword sensitivepart sensitivepart' }, ["firstword", "sensitivepart"]),
+    { msg: `{"password":"${fake("first", "word")} sensitivepart sensitivepart` }, ["firstword", "sensitivepart"]),
   logfn("unterminated-single-quote", named("masks an unterminated quoted credential through the end of its line, including truncated body previews"),
     { msg: "token='first second\nnext line kept" }, ["first second"], ["next line kept"]),
   logfn("structural-keys-in-text", named("masks every structurally secret key in stringified bodies, previews and messages"),
-    { msg: "login clientSecret=cs-private private_key: pk-private USER_ID=uid-private id-token='it-private' pwd=pwd-private tokenizer=kept" },
+    { msg: `login clientSecret=${fake("cs-", "private")} private_key: ${fake("pk-", "private")} USER_ID=uid-private id-token='${fake("it-", "private")}' pwd=${fake("pwd-", "private")} tokenizer=kept` },
     ["cs-private", "pk-private", "uid-private", "it-private", "pwd-private"], ["tokenizer=kept"]),
   logfn("structural-keys-in-body", named("masks every structurally secret key in stringified bodies, previews and messages"), {
-    msg: "captured", ctx: { body: JSON.stringify({ clientSecret: "cs-private", private_key: "pk-private", userId: "uid-private", idToken: "it-private", pwd: "pwd-private", "client-secret": "kebab-private", safe: "kept" }) },
+    msg: "captured", ctx: { body: JSON.stringify({ clientSecret: fake("cs-", "private"), private_key: fake("pk-", "private"), userId: "uid-private", idToken: fake("it-", "private"), pwd: fake("pwd-", "private"), "client-secret": fake("kebab-", "private"), safe: "kept" }) },
   }, ["cs-private", "pk-private", "uid-private", "it-private", "pwd-private", "kebab-private"], ['"safe":"kept"']),
   logfn("separator-keys-in-text", named("masks secret keys with leading or trailing separators like structured keys, keeping non-secret keys"),
-    { msg: "form _password=lead-private&password_=trail-private _token: csrf-private my_token=mine-kept tokenizer=tok-kept pass=pass-kept" },
-    ["lead-private", "trail-private", "csrf-private"], ["my_token=mine-kept", "tokenizer=tok-kept", "pass=pass-kept"]),
+    { msg: `form _password=${fake("lead-", "private")}&password_=${fake("trail-", "private")} _token: ${fake("csrf-", "private")} my_token=${fake("mine-", "kept")} tokenizer=${fake("tok-", "kept")} pass=${fake("pass-", "kept")}` },
+    ["lead-private", "trail-private", "csrf-private"], [`my_token=${fake("mine-", "kept")}`, `tokenizer=${fake("tok-", "kept")}`, `pass=${fake("pass-", "kept")}`]),
   logfn("separator-keys-structured", named("masks secret keys with leading or trailing separators like structured keys, keeping non-secret keys"), {
-    msg: "structured", ctx: { _password: "lead-private", password_: "trail-private", _token: "csrf-private", " client-secret ": "spaced-private", my_token: "mine-kept", tokenizer: "tok-kept", pass: "pass-kept" },
+    msg: "structured", ctx: { _password: fake("lead-", "private"), password_: fake("trail-", "private"), _token: fake("csrf-", "private"), " client-secret ": fake("spaced-", "private"), my_token: fake("mine-", "kept"), tokenizer: fake("tok-", "kept"), pass: fake("pass-", "kept") },
   }, ["lead-private", "trail-private", "csrf-private", "spaced-private"], [{ path: "ctx.my_token" }, { path: "ctx.tokenizer" }, { path: "ctx.pass" }]),
   logfn("exact-path-opt-ins", named("uses exact immutable JSON Pointer leaf opt-ins inherited by children"), {
     msg: "safe", userId: "allowed-user", tenantId: "private-tenant",
-    ctx: { safe: { token: "public-token" }, unrelated: { token: "unrelated-private" }, credentials: { token: "still-private" }, literal: { key: { token: "nested-private" } } },
+    ctx: { safe: { token: fake("public-", "token") }, unrelated: { token: fake("unrelated-", "private") }, credentials: { token: fake("still-", "private") }, literal: { key: { token: fake("nested-", "private") } } },
   }, ["private-tenant", "unrelated-private", "still-private", "nested-private"], [{ path: "userId" }, { path: "ctx.safe.token" }],
   // The dev redactors name exact paths as dot paths; next names the same leaves as JSON Pointers (/userId, /ctx/safe/token).
   { context: { options: { redaction: { allowlist: ["userId", "safe.token"] } } } }),
   logfn("prototype-key-and-sink-copy", named("isolates sink mutation and preserves literal prototype keys and final byte bounds"),
-    { build: () => ({ msg: "safe", ctx: JSON.parse('{"password":"proto-sibling","__proto__":{"token":"prototype-secret"}}') }) },
+    { build: () => ({ msg: "safe", ctx: JSON.parse(`{"password":"${fake("proto-", "sibling")}","__proto__":{"token":"${fake("prototype-", "secret")}"}}`) }) },
     ["proto-sibling", "prototype-secret"], ["safe"]),
   logfn("console-presets", named("emits only masked values through actual console presets and internal diagnostics"),
-    { msg: "password=dev-secret", ctx: { token: "dev-token" } }, ["dev-secret", "dev-token"]),
+    { msg: `password=${fake("dev-", "secret")}`, ctx: { token: fake("dev-", "token") } }, ["dev-secret", "dev-token"]),
   logfn("console-diagnostic", named("emits only masked values through actual console presets and internal diagnostics"),
-    { msg: "sink failed", ctx: { error: { $error: { name: "Error", message: "Authorization: Bearer diagnostic.secret" } } } }, ["diagnostic.secret"], ["sink failed"]),
+    { msg: "sink failed", ctx: { error: { $error: { name: "Error", message: `Authorization: Bearer ${fake("diagnostic.", "secret")}` } } } }, ["diagnostic.secret"], ["sink failed"]),
   logfn("http-after-pipeline", named("delivers final masked JSON over actual local HTTP alongside console output"),
-    { msg: "Bearer header.payload.signature", ctx: { password: "after-pipeline" } }, ["header.payload.signature", "after-pipeline"]),
+    { msg: "Bearer header.payload.signature", ctx: { password: fake("after-", "pipeline") } }, ["header.payload.signature", "after-pipeline"]),
   logfn("whole-json-message", named("keeps a whole JSON message valid JSON, masking secrets as data, and falls back to text masking otherwise"),
-    { msg: JSON.stringify({ password: "hunter2", orderId: "order-123", nested: { apiKey: "k-one", items: [{ note: "token=t-one" }] } }) },
+    { msg: JSON.stringify({ password: fake("hunter", "2"), orderId: "order-123", nested: { apiKey: "k-one", items: [{ note: "token=t-one" }] } }) },
     ["hunter2", "k-one", "t-one"], ['"orderId":"order-123"']),
   logfn("json-body-string", named("keeps a whole JSON message valid JSON, masking secrets as data, and falls back to text masking otherwise"),
-    { msg: "structured", ctx: { body: JSON.stringify({ cookie: "a=cookie-one", orderId: "order-123" }) } }, ["cookie-one"], ['"orderId":"order-123"']),
+    { msg: "structured", ctx: { body: JSON.stringify({ cookie: `a=${fake("cookie-", "one")}`, orderId: "order-123" }) } }, ["cookie-one"], ['"orderId":"order-123"']),
   logfn("escaped-key-letter", named("decodes one escape layer: escaped key letters and JSON inside JSON strings are masked"),
     { msg: '{"pass\\u0077ord":"leak-w","x":"kept"}' }, ["leak-w"], ['"x":"kept"']),
   logfn("escaped-quote-value", named("decodes one escape layer: escaped key letters and JSON inside JSON strings are masked"),
     { msg: '{"token":"abc\\"def","x":"kept"}' }, ['abc\\"def'], ['"x":"kept"']),
   logfn("subclass-serialization", named("copies arrays and Error fields into plain data, so no custom serializer runs after the terminal policy"), {
-    msg: "arrays", ctx: { items: { $subclass: { items: ["kept-one"], serialized: { password: "serializer-private" } } }, note: "kept-two" },
+    msg: "arrays", ctx: { items: { $subclass: { items: ["kept-one"], serialized: { password: fake("serializer-", "private") } } }, note: "kept-two" },
   }, ["serializer-private"], ["kept-one", { path: "ctx.note" }]),
   logfn("subclass-serialization-python", named("list, dict and scalar subclasses become plain data after the terminal policy",
     "logfn/python/tests/test_default_redaction.py"), {
     // The source's list subclass stores one value, iterates others and has its own text and pickle forms.
-    msg: "subclasses", ctx: { items: { $subclass: { items: ["stored-only"], iterated: [{ password: "iter-private" }, "kept-three"], serialized: { password: "reduce-private" } } }, number: 7 },
+    msg: "subclasses", ctx: { items: { $subclass: { items: ["stored-only"], iterated: [{ password: fake("iter-", "private") }, "kept-three"], serialized: { password: fake("reduce-", "private") } } }, number: 7 },
   }, ["iter-private", "reduce-private"], ["kept-three", { path: "ctx.number" }]),
   logfn("cycles-prototype-key", { ...NEXT, source: "logfn:redact-cycles.test.ts", file: "logfn/typescript/src/pipeline/redact-cycles.test.ts",
     test: "redacts cyclic and prototype-key context without skipping the stage" },
@@ -139,7 +139,7 @@ const namedCases: RedactionCase[] = [
     const ctx = JSON.parse('{"__proto__":{"value":"password=cycle-secret"}}') as Record<string, unknown>;
     ctx.email = "cycle-person@example.com";
     ctx.self = { $ref: "" };
-    return { msg: "token=cycle-token", ctx };
+    return { msg: `token=${fake("cycle-", "token")}`, ctx };
   } }, ["cycle-secret", "cycle-person@example.com", "cycle-token"], ["self"]),
 ];
 

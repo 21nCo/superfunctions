@@ -63,7 +63,7 @@ const positives: Array<[string, string, () => string, () => string]> = [
     request.searchParams.set("access_token", randomish(18, 17));
     return `fetch("${request.href}")`;
   }, () => randomish(18, 17)],
-  ["card-key-secret-field", "a card and commit identify a map entry without changing credential detection", () => `"secret": "t_a12b3c4d:${"0123456789abcdef".repeat(2)}01234567"`, () => `t_a12b3c4d:${"0123456789abcdef".repeat(2)}01234567`],
+  ["card-key-secret-field", "a card and commit identify a map entry without changing credential detection", () => `"secret": "${fake("t_a12b3c4d", ":")}${"0123456789abcdef".repeat(2)}01234567"`, () => `t_a12b3c4d:${"0123456789abcdef".repeat(2)}01234567`],
 ];
 
 const positiveCases = positives.map(([id, test, line, value]) => nos(id, detector(test), line, () => [value()]));
@@ -86,26 +86,26 @@ const negatives: Array<[string, string, () => string]> = [
   ["fake-url-password", "obviously fake values, identifiers and non-secret names pass", () => `url: "${fake("postgres://app:test-password", "@localhost:5432/db")}"`],
   ["template-url-password", "obviously fake values, identifiers and non-secret names pass", () => `url: "${fake("https://x-access-token:${token}", "@github.com/a/b")}"`],
   ["random-author-name", "obviously fake values, identifiers and non-secret names pass", () => `authorName: "${randomish(20)}"`],
-  ["project-key", "obviously fake values, identifiers and non-secret names pass", () => `"projectKey": "21nCo_super-functions"`],
+  ["project-key", "obviously fake values, identifiers and non-secret names pass", () => `"projectKey": "${fake("21nCo_", "super-functions")}"`],
   ["sha-digest", "obviously fake values, identifiers and non-secret names pass", () => `digest: "sha256:${"0123456789abcdef".repeat(4)}"`],
   ["env-reference", "obviously fake values, identifiers and non-secret names pass", () => "apiKey: process.env.API_KEY"],
   ["actions-template", "obviously fake values, identifiers and non-secret names pass", () => "password: ${{ secrets.MINIO_PASSWORD }}"],
   ["token-count", "obviously fake values, identifiers and non-secret names pass", () => "const tokenCount = 1234567890123456;"],
-  ["settings-key", "obviously fake values, identifiers and non-secret names pass", () => `const key = "user-settings-panel";`],
+  ["settings-key", "obviously fake values, identifiers and non-secret names pass", () => `const key = "${fake("user-settings-", "panel")}";`],
   ["error-identifier", "obviously fake values, identifiers and non-secret names pass", () => `throw new Error("missing_token_error");`],
-  ["error-key-path", "obviously fake values, identifiers and non-secret names pass", () => `errorKey: "auth.token.expired"`],
+  ["error-key-path", "obviously fake values, identifiers and non-secret names pass", () => `errorKey: "${fake("auth.token.", "expired")}"`],
   ["public-key", "obviously fake values, identifiers and non-secret names pass", () => `publicKey: "${randomish(40)}"`],
   ["idempotency-key", "obviously fake values, identifiers and non-secret names pass", () => `idempotencyKey: "${randomUuid()}"`],
   ["cache-key", "obviously fake values, identifiers and non-secret names pass", () => `cacheKey = "${randomish(20, 5)}"`],
   ["key-id", "obviously fake values, identifiers and non-secret names pass", () => `keyId: "${randomish(20, 13)}"`],
   ["tokenizer", "obviously fake values, identifiers and non-secret names pass", () => "const tokenizer = new Tokenizer();"],
   ["computed-token", "obviously fake values, identifiers and non-secret names pass", () => "token=computeToken(arg)"],
-  ["runtime-webhook", "values built at runtime in the test pass", () => `const secret = "whsec_" + Buffer.from("test-secret").toString("base64");`],
+  ["runtime-webhook", "values built at runtime in the test pass", () => fake('const secret = "whsec', '_" + Buffer.from("test-secret").toString("base64");')],
   ["runtime-join", "values built at runtime in the test pass", () => 'const token = ["ghs", "abcdefghijklmnop"].join("_");'],
   ["runtime-template", "values built at runtime in the test pass", () => 'const remote = `ghs_${"a".repeat(36)}`;'],
   ["runtime-btoa", "values built at runtime in the test pass", () => 'const header = "Basic " + btoa("Aladdin:open sesame");'],
-  ["runtime-uuid", "values built at runtime in the test pass", () => "const password = `minio-${crypto.randomUUID()}`;"],
-  ["card-map-key", "a card and commit identify a map entry without changing credential detection", () => `"key": "t_a12b3c4d:${"0123456789abcdef".repeat(2)}01234567"`],
+  ["runtime-uuid", "values built at runtime in the test pass", () => fake("const pass", "word = `minio-${crypto.randomUUID()}`;")],
+  ["card-map-key", "a card and commit identify a map entry without changing credential detection", () => `"key": "${fake("t_a12b3c4d", ":")}${"0123456789abcdef".repeat(2)}01234567"`],
 ];
 const negativeCases = negatives.map(([id, test, line]) =>
   nos(`detection-only-${id}`, negative(test), line, () => [], [line()], { group: "detection-only" }));

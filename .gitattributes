@@ -1,0 +1,2 @@
+# The redaction corpus checks this vendored release source against its SHA-256, so it keeps LF line endings on every checkout.
+secfn/core/test/redaction-corpus/drivers/vendor/oauth-core-0.2.2-redaction.ts text eol=lf

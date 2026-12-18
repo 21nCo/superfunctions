@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
@@ -7,7 +7,8 @@ import { describe, expect, it } from "vitest";
 import { allCases, casesByProduct } from "./cases/index.js";
 import { drivers } from "./drivers/index.js";
 import { describeFloor, expectCoverage, expectSpansLocated } from "./floor-suite.js";
-import { validateCase, validateManifest, type RedactionCase } from "./schema.js";
+import { fake, validateCase, validateManifest, type RedactionCase } from "./schema.js";
+import { findSecretLiterals } from "./secret-literals.js";
 
 const here = (path: string) => fileURLToPath(new URL(path, import.meta.url));
 
@@ -43,6 +44,23 @@ describe("redaction corpus manifest", () => {
 
   it("locates every hidden and safe span in its input, and no hidden span inside safe text", () => {
     expectSpansLocated(allCases);
+  });
+
+  it("commits no credential-shaped literal in a case file", () => {
+    const found = readdirSync(here("./cases/")).filter((file) => file.endsWith(".ts")).flatMap((file) =>
+      findSecretLiterals(file, readFileSync(here(`./cases/${file}`), "utf8")).map((hit) => `${file}:${hit.line} ${hit.rule} ${hit.text}`));
+    expect(found).toEqual([]);
+  });
+
+  it("flags a made-up credential literal unless it reads as fake or is built at runtime", () => {
+    // Each sample is assembled here, so this file commits none of them.
+    const flagged = (source: string) => findSecretLiterals("sample.ts", source).map((hit) => hit.text);
+    expect(flagged(fake("const value = { pass", 'word: "hunter', '2" };'))).toEqual([fake("pass", "word: hunter", "2")]);
+    expect(flagged(fake('const line = "pwd=', "pwd-", 'private tokenizer=kept";'))).toEqual([fake("pwd=", "pwd-", "private")]);
+    expect(flagged(fake('const line = "const pass', "word = `minio-", '${crypto.randomUUID()}`;";'))).toEqual([fake("pass", "word=minio-")]);
+    expect(flagged(fake('const line = "Authorization: Bearer ', 'opaque-', 'value";'))).toEqual([fake("Authorization=", "opaque-", "value")]);
+    expect(flagged(fake('const line = "password=test-', 'password token: string apiKey: process.env.API_KEY";'))).toEqual([]);
+    expect(flagged(fake("const value = { pass", 'word: fake("pwd-", "private"), line: `token=${fake("a", "b")}` };'))).toEqual([]);
   });
 
   it("lists every source in the README coverage table with its case count, and no source with zero cases", () => {
