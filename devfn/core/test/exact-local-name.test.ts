@@ -1,4 +1,4 @@
-import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
 import net from "node:net";
 import { tmpdir } from "node:os";
@@ -118,21 +118,28 @@ it("applies command-line names only to local routes of the profile", () => {
   expect(withLocalNames(config(), "default", { "": "rhombus.localhost" }, true).names).toEqual({ app: "rhombus" });
 });
 
-it("refuses a name another instance reserved for a start that has not activated its routes yet", async () => {
+it("refuses a name another instance claimed for a start that has not activated its routes yet", async () => {
   const { root, stateDir } = await fixture("devfn-exact-name-reserved-");
   const orchestrator = new DevFnOrchestrator();
-  const base = config();
+  const base = config({ app: { target: "app" }, api: { target: "app", path: "/api" } });
   closers.push(async () => { await orchestrator.down({ config: base, root, stateDir }).catch(() => undefined); });
-  // A concurrent start of another checkout: its ports and name are reserved, its routes not yet written.
+  // A concurrent start of another checkout: its reservation and name claims exist, its routes not yet.
   const registry = new FilePortRegistry(path.join(stateDir, "registry.json"));
-  await registry.reserve({ projectId: "fixture", instanceId: "sibling", invocationId: "sibling-start", profile: "default",
-    requests: [{ name: "app", spec: {}, hostname: "rhombus.localhost" }] });
-  await expect(orchestrator.up({ config: base, root, stateDir, localNames: { "": "rhombus" } })).rejects.toMatchObject({
-    code: "DEVFN_LOCAL_NAME_HELD", message: expect.stringContaining("rhombus.localhost is reserved by DevFn instance sibling"), details: { holderInstanceId: "sibling" } });
+  await registry.reserve({ projectId: "fixture", instanceId: "sibling", invocationId: "sibling-start", profile: "default", requests: [{ name: "app", spec: {} }] });
+  const sibling = path.join(tmpdir(), "devfn-exact-name-sibling");
+  await writeFile(path.join(stateDir, "local-names.json"), JSON.stringify({ version: 1, claims: [
+    { hostname: "rhombus.localhost", instanceId: "sibling", invocationId: "sibling-start", holder: sibling },
+    { hostname: "api.rhombus.localhost", instanceId: "sibling", invocationId: "sibling-start", holder: sibling }] }));
+  // A second name on the same target port is claimed as well as the first.
+  await expect(orchestrator.up({ config: base, root, stateDir, localNames: { app: "other", api: "api.rhombus" } })).rejects.toMatchObject({
+    code: "DEVFN_LOCAL_NAME_HELD", message: expect.stringContaining(`api.rhombus.localhost is held by the DevFn lifecycle in ${sibling}, which may still be starting`), details: { holderInstanceId: "sibling", holder: sibling } });
   expect((await registry.read()).allocations.filter((allocation) => allocation.instanceId !== "sibling")).toEqual([]);
-  // Once that start is released, the name is free.
+  // Once that start ended, its claims lapse and this start records its own.
   await registry.release({ invocationId: "sibling-start" });
-  expect((await orchestrator.up({ config: base, root, stateDir, localNames: { "": "rhombus" } })).routes[0]!.hostname).toBe("rhombus.localhost");
+  const receipt = await orchestrator.up({ config: base, root, stateDir, localNames: { app: "rhombus", api: "api.rhombus" } });
+  expect(receipt.routes.map((route) => route.hostname).sort()).toEqual(["api.rhombus.localhost", "rhombus.localhost"]);
+  const claims = JSON.parse(await readFile(path.join(stateDir, "local-names.json"), "utf8")) as { claims: Array<{ hostname: string; invocationId: string }> };
+  expect(claims.claims.map((claim) => [claim.hostname, claim.invocationId]).sort()).toEqual([["api.rhombus.localhost", receipt.invocationId], ["rhombus.localhost", receipt.invocationId]]);
 }, 60_000);
 
 it("refuses --name on a profile without the proxy", async () => {

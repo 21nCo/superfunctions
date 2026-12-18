@@ -732,13 +732,13 @@ export class CaddyProxyController {
     }, { timeoutMs: PROXY_LOCK_TIMEOUT_MS }));
   }
 
-  /** Lock-free: routes of other instances that serve one of these hostnames, in committed or pending route state. */
+  /** Lock-free: every route of other instances that serves one of these hostnames, in committed or pending route state (pending wins per route ID). */
   public async hostnameHolders(hostnames: readonly string[], instanceId: string): Promise<ProxyRoute[]> {
     const wanted = new Set(hostnames.map((hostname) => hostname.toLowerCase()));
     const holders = new Map<string, ProxyRoute>();
     for (const file of [this.statePath, this.pendingPath]) {
       for (const route of (await this.readState(file))?.routes ?? []) {
-        if (route.instanceId !== instanceId && wanted.has(route.hostname.toLowerCase())) holders.set(`${route.instanceId}\0${route.hostname.toLowerCase()}`, route);
+        if (route.instanceId !== instanceId && wanted.has(route.hostname.toLowerCase())) holders.set(route.id, route);
       }
     }
     return [...holders.values()];

@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { lstat, mkdir, readFile, realpath } from "node:fs/promises";
+import { lstat, mkdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 
@@ -719,23 +719,57 @@ async function stateDirFlag(stateDir: string): Promise<string> {
   return actual === standard ? "" : ` --state-dir ${JSON.stringify(actual)}`;
 }
 
+type LocalNameClaim = { hostname: string; instanceId: string; invocationId: string; holder: string; holderRuntime?: string };
+
+function parseLocalNameClaims(value: unknown): LocalNameClaim[] {
+  const claims = (value as { version?: unknown; claims?: unknown } | null)?.claims;
+  if (!Array.isArray(claims) || (value as { version?: unknown }).version !== 1) throw new Error("Invalid local name claims.");
+  return claims.map((claim: Record<string, unknown>) => {
+    if (!claim || typeof claim !== "object" || [claim.hostname, claim.instanceId, claim.invocationId, claim.holder].some((field) => typeof field !== "string" || !field) ||
+      (claim.holderRuntime !== undefined && (typeof claim.holderRuntime !== "string" || !claim.holderRuntime))) throw new Error("Invalid local name claim.");
+    return claim as unknown as LocalNameClaim;
+  });
+}
+
 /**
- * Under the routing lock, before a start reserves its ports: an exact name
- * another instance reserved for a start that may still run is refused, so of
- * two starts asking for one name at once only the first proceeds.
+ * Under the routing lock, before a start reserves its ports: every exact name
+ * of its selected routes is claimed for its invocation in the state
+ * directory's local-names.json. A name another instance claimed for an
+ * invocation that is still recorded and may still run is refused, so of two
+ * starts asking for one name at once only the first proceeds; claims of
+ * ended or vanished invocations lapse. The returned commit records this
+ * start's claims once its reservation exists.
  */
-async function assertLocalNamesUnreserved(registry: FilePortRegistry, routes: readonly Omit<ProxyRoute, "updatedAt">[], instanceId: string, stateDir: string): Promise<void> {
-  const hostnames = new Set(routes.filter((route) => route.holder !== undefined).map((route) => route.hostname.toLowerCase()));
-  if (!hostnames.size) return;
-  const state = await registry.read();
-  const claimants = [...new Set(state.allocations.filter((allocation) => allocation.instanceId !== instanceId && allocation.state !== "released" &&
-    allocation.hostname !== undefined && hostnames.has(allocation.hostname.toLowerCase())).map((allocation) => allocation.instanceId))].sort(compareNames);
-  for (const claimant of claimants) {
-    if (!await registry.instanceMayRun(claimant)) continue;
-    const hostname = state.allocations.find((allocation) => allocation.instanceId === claimant && allocation.hostname !== undefined && hostnames.has(allocation.hostname.toLowerCase()))!.hostname!;
-    throw new DevFnError("DEVFN_LOCAL_NAME_HELD", `${hostname} is reserved by DevFn instance ${claimant}, whose start may still run. Wait for it and stop it with devfn down${await stateDirFlag(stateDir)} in its checkout, or start this one with another --name.`,
-      { hostname, holderInstanceId: claimant });
+async function claimLocalNamesLocked(registry: FilePortRegistry, stateDir: string, routes: readonly Omit<ProxyRoute, "updatedAt">[], instanceId: string, invocationId: string): Promise<() => Promise<void>> {
+  const file = path.join(stateDir, "local-names.json");
+  const wanted = [...new Map(routes.filter((route) => route.holder !== undefined).map((route) => [route.hostname.toLowerCase(), route])).values()];
+  let claims: LocalNameClaim[] = [];
+  try { claims = parseLocalNameClaims(JSON.parse(await readFile(file, "utf8"))); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw new DevFnError("DEVFN_RUNTIME_INVALID", `Local name claims ${file} are unreadable; inspect or remove that file: ${error instanceof Error ? error.message : String(error)}`);
   }
+  if (!wanted.length && !claims.some((claim) => claim.instanceId === instanceId)) return async () => undefined;
+  const state = await registry.read();
+  const live = new Map<string, boolean>();
+  const others: LocalNameClaim[] = [];
+  for (const claim of claims.filter((item) => item.instanceId !== instanceId)) {
+    const invocation = state.invocations.find((item) => item.id === claim.invocationId && item.instanceId === claim.instanceId);
+    if (!invocation || invocation.state === "stopped" || invocation.state === "failed") continue;
+    if (!live.has(claim.instanceId)) live.set(claim.instanceId, await registry.instanceMayRun(claim.instanceId));
+    if (live.get(claim.instanceId)) others.push(claim);
+  }
+  const held = others.find((claim) => wanted.some((route) => route.hostname.toLowerCase() === claim.hostname));
+  if (held) {
+    const flags = `${held.holderRuntime ? ` --runtime ${held.holderRuntime}` : ""}${await stateDirFlag(stateDir)}`;
+    throw new DevFnError("DEVFN_LOCAL_NAME_HELD", `${held.hostname} is held by the DevFn lifecycle in ${held.holder}${held.holderRuntime ? ` (runtime ${held.holderRuntime})` : ""}, which may still be starting. Free it by running devfn down${flags} in ${held.holder}, or start this one with another --name.`,
+      { hostname: held.hostname, holderInstanceId: held.instanceId, holder: held.holder, ...(held.holderRuntime ? { holderRuntime: held.holderRuntime } : {}) });
+  }
+  return async () => {
+    const next = [...others, ...wanted.map((route) => ({ hostname: route.hostname.toLowerCase(), instanceId, invocationId, holder: route.holder!, ...(route.holderRuntime ? { holderRuntime: route.holderRuntime } : {}) }))];
+    const temporary = `${file}.${randomUUID()}.tmp`;
+    await writeFile(temporary, `${JSON.stringify({ version: 1, claims: next }, null, 2)}\n`, { mode: 0o600 });
+    await rename(temporary, file).catch(async (error: unknown) => { await rm(temporary, { force: true }); throw error; });
+  };
 }
 
 /**
@@ -938,14 +972,14 @@ export class DevFnOrchestrator {
     const runtimeDir = await secureRuntimeDirectory(options.config, options.root, identity.instanceId);
     const policy = resolvePolicy(loadedPolicy?.policy ?? null, options.config.project.id);
     const suffix = loadedPolicy?.policy.hostnameSuffix ?? ".localhost";
-    const configuredHostnames = Object.fromEntries(profileHostnames.filter(([, spec]) => !spec.domain).sort(([, a], [, b]) => Number(Boolean(a.name)) - Number(Boolean(b.name))).map(([name, spec]) => [spec.target, localRouteHostname(spec, name, options.config.project.id, identity.instanceId, suffix)]));
+    const configuredHostnames = Object.fromEntries(profileHostnames.filter(([, spec]) => !spec.domain).map(([name, spec]) => [spec.target, localRouteHostname(spec, name, options.config.project.id, identity.instanceId, suffix)]));
     await claimLocalNames(stateDir, routes, identity.instanceId, this.tunnelOverrides);
     const allocations = await withRoutingLock(stateDir, async () => {
       const prior = await readReceipt(options.config, options.root, identity.instanceId, runtimeOf(identity));
       if (prior && prior.state !== "stopped") assertReceiptStateDir(prior, stateDir);
       const replacingInvocationId = prior?.state === "ready" ? prior.invocationId : undefined;
       // A start of another instance that reserved one of these names, but has not activated its routes yet, holds it too.
-      await assertLocalNamesUnreserved(registry, routes, identity.instanceId, stateDir);
+      const commitLocalNames = await claimLocalNamesLocked(registry, stateDir, routes, identity.instanceId, invocationId);
       await registry.assertReplacementAvailable(listenerPorts, identity.instanceId,
         plan.portNames.map((name) => ({ name, spec: options.config.ports?.[name] ?? {} })),
         async () => {
@@ -955,7 +989,7 @@ export class DevFnOrchestrator {
           await proxy.assertActivationReady(routes, identity.instanceId);
         }, replacingInvocationId);
       await registry.recoverInterrupted(identity.instanceId);
-      return await registry.reserve({
+      const reserved = await registry.reserve({
         projectId: options.config.project.id,
         instanceId: identity.instanceId,
         invocationId,
@@ -966,6 +1000,12 @@ export class DevFnOrchestrator {
         ...(listenerPorts.length ? { proxyListenerPorts: listenerPorts } : {}),
         ...(oldReady ? { replacingInvocationId: oldReady.invocationId } : {}),
       });
+      try { await commitLocalNames(); }
+      catch (error) {
+        await registry.release({ invocationId, errorCode: "DEVFN_RUNTIME_INVALID" }).catch(() => undefined);
+        throw error;
+      }
+      return reserved;
     });
     const ports = Object.fromEntries(allocations.map((item) => [item.service, item.port]));
     let resolved: ReturnType<typeof resolveEndpointTemplates>;
@@ -1447,7 +1487,7 @@ export class DevFnOrchestrator {
     const publicUrls = state === "ready" && live.publicUrls ? { publicUrls: live.publicUrls, ...(sameUrls(live.publicUrls, receipt.publicUrls) ? {} : { publicUrlsChanged: true }) } : {};
     const tasks = receipt.tasks?.map(({ name, kind, status, reason, inputRevision, attempts }) => ({ name, kind, status, reason, inputRevision, attempts: attempts.length }));
     // Exact .localhost names this lifecycle holds, by route.
-    const exactNames = Object.fromEntries(receipt.routes.filter((route) => route.holder !== undefined && receipt.state !== "stopped")
+    const exactNames = Object.fromEntries(receipt.routes.filter((route) => route.holder !== undefined && (receipt.state === "ready" || receipt.state === "starting" || receipt.state === "degraded"))
       .map((route) => [route.id.slice(`${receipt.instanceId}:`.length), route.hostname] as const).sort(([a], [b]) => compareNames(a, b)));
     return { ok: state !== "failed" && state !== "degraded", state, instanceId: identity.instanceId, runtime: runtimeOf(identity), profile: receipt.profile, processes, services, ...(tasks ? { tasks } : {}), ...(routes ? { routes } : {}),
       ...(Object.keys(exactNames).length ? { names: exactNames } : {}), allocations: receipt.allocations, urls: state === "ready" || (routeDegraded && !degraded) ? receipt.urls : {}, ...publicUrls };

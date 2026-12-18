@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-import { isCredentialKey, resourceEnvironmentKeys, validateDevFnConfig, type DevFnConfig, type HealthCheck, type HostnameSpec } from "@devfn/config";
+import { exactLocalName, isCredentialKey, resourceEnvironmentKeys, validateDevFnConfig, type DevFnConfig, type HealthCheck, type HostnameSpec } from "@devfn/config";
 import { createProcessEnvironment, resolveHttpReadinessUrl } from "@devfn/processes";
 import { composeProjectName, createComposeEnvironment } from "@devfn/compose";
 
@@ -889,7 +889,8 @@ function rejectPostStartPublicReferences(input: EndpointResolutionInput, config:
  * `<name>.localhost` when it names one, otherwise the owner-qualified name.
  */
 export function localRouteHostname(spec: Pick<HostnameSpec, "hostname" | "name">, key: string, projectId: string, ownerId: string, suffix = ".localhost"): string {
-  return spec.name ? `${spec.name}.localhost` : resolveLocalHostname(spec.hostname, key, projectId, ownerId, suffix);
+  // Normalized here too, for a manifest an SDK caller passes without validation.
+  return spec.name ? `${exactLocalName(spec.name, "name")}.localhost` : resolveLocalHostname(spec.hostname, key, projectId, ownerId, suffix);
 }
 
 export function resolveLocalHostname(configured: string | undefined, key: string, projectId: string, ownerId: string, suffix = ".localhost"): string {
