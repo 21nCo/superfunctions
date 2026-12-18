@@ -189,10 +189,67 @@ describe("real local startup fixtures", () => {
       const first = await orchestrator.up({ config, root, stateDir });
       expect((await readFile(path.join(root, "observed.json"), "utf8"))).toContain('"mode":"one"');
       process.env.MODE = "two";
-      expect(await orchestrator.status({ config, root })).toMatchObject({ ok: false, state: "degraded" });
+      // The running lifecycle is unchanged: status names the variable, never its value, and up still replaces it.
+      const status = await orchestrator.status({ config, root });
+      expect(status).toMatchObject({ ok: true, state: "ready", urls: first.urls, environmentChanged: [{ name: "native", variables: ["MODE"] }] });
+      expect(JSON.stringify(status)).not.toMatch(/"(one|two)"/);
       const second = await orchestrator.up({ config, root, stateDir });
       expect(second.invocationId).not.toBe(first.invocationId);
       expect((await readFile(path.join(root, "observed.json"), "utf8"))).toContain('"mode":"two"');
+    } finally {
+      await orchestrator.down({ config, root, stateDir }).catch(() => undefined);
+      if (oldMode === undefined) delete process.env.MODE; else process.env.MODE = oldMode;
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it("tolerates a completed task's allowlist drift in status without reporting it", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "devfn-task-env-drift-"));
+    const stateDir = path.join(root, "state");
+    const oldMode = process.env.SEED_MODE;
+    const config = validateDevFnConfig({ version: 1, project: { id: "task-env-drift-fixture" }, ports: { native: {} },
+      processes: {
+        seed: { adapter: "command", command: [process.execPath, "-e", "process.exit(0)"], envAllowlist: ["SEED_MODE"], task: {} },
+        native: { adapter: "command", command: [process.execPath, "server.mjs"], ports: ["native"], dependsOn: ["seed"],
+          health: { type: "http", port: "native", timeoutMs: 10_000 }, env: { OBSERVED_FILE: path.join(root, "observed.json") } },
+      },
+      profiles: { default: { processes: ["seed", "native"] } } });
+    const orchestrator = new DevFnOrchestrator();
+    try {
+      await writeFile(path.join(root, "server.mjs"), serverScript);
+      process.env.SEED_MODE = "one";
+      const first = await orchestrator.up({ config, root, stateDir });
+      process.env.SEED_MODE = "two";
+      const status = await orchestrator.status({ config, root });
+      expect(status).toMatchObject({ ok: true, state: "ready", urls: first.urls });
+      expect(status).not.toHaveProperty("environmentChanged");
+    } finally {
+      await orchestrator.down({ config, root, stateDir }).catch(() => undefined);
+      if (oldMode === undefined) delete process.env.SEED_MODE; else process.env.SEED_MODE = oldMode;
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it("keeps status strict for a drifted process whose readiness is a command probe", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "devfn-native-env-drift-command-"));
+    const stateDir = path.join(root, "state");
+    const oldMode = process.env.MODE;
+    const config = validateDevFnConfig({ version: 1, project: { id: "native-env-drift-command-fixture" }, ports: { native: {} },
+      processes: { native: { adapter: "command", command: [process.execPath, "server.mjs"], ports: ["native"],
+        health: { type: "command", command: [process.execPath, "-e", "process.exit(0)"], timeoutMs: 10_000 }, envAllowlist: ["MODE"],
+        env: { OBSERVED_FILE: path.join(root, "observed.json") } } },
+      profiles: { default: { processes: ["native"] } } });
+    const orchestrator = new DevFnOrchestrator();
+    try {
+      await writeFile(path.join(root, "server.mjs"), serverScript);
+      process.env.MODE = "one";
+      await orchestrator.up({ config, root, stateDir });
+      expect(await orchestrator.status({ config, root })).toMatchObject({ ok: true, state: "ready" });
+      // The probe would run with this shell's MODE, so it cannot vouch for the process up started.
+      process.env.MODE = "two";
+      const status = await orchestrator.status({ config, root });
+      expect(status).toMatchObject({ ok: false, state: "degraded", urls: {} });
+      expect(status).not.toHaveProperty("environmentChanged");
     } finally {
       await orchestrator.down({ config, root, stateDir }).catch(() => undefined);
       if (oldMode === undefined) delete process.env.MODE; else process.env.MODE = oldMode;
