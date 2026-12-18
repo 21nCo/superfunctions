@@ -68,11 +68,12 @@ describe("Caddy route rendering", () => {
     expect(output).toContain(`      uri strip_prefix /api\n${guardedProxy("127.0.0.1:4101", "      ")}\n    }`);
     expect(output).toContain(guardedProxy("[::1]:4102", "  "));
     expect(output).toContain(guardedProxy("127.0.0.1:4103", "  "));
-    // A registered domain's exact name and a public tunnel origin keep a plain proxy.
-    expect(output).toContain("local.example.test {\n  reverse_proxy 127.0.0.1:4104\n  tls internal\n}");
+    // A registered domain's exact name is a dev-server route too.
+    expect(output).toContain(`local.example.test {\n${guardedProxy("127.0.0.1:4104", "  ")}\n  tls internal\n}`);
+    // A public tunnel origin keeps a plain proxy.
     expect(output).toContain("      reverse_proxy 127.0.0.1:4105\n    }");
-    expect(output.match(/max_conns_per_host/g)).toHaveLength(4);
-    expect(output.match(/lb_try_duration/g)).toHaveLength(4);
+    expect(output.match(/max_conns_per_host/g)).toHaveLength(5);
+    expect(output.match(/lb_try_duration/g)).toHaveLength(5);
   });
 
 
