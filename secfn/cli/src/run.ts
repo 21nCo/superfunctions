@@ -86,22 +86,69 @@ export async function runScan(parsed: ParsedArgs): Promise<SecurityFinding[]> {
   return filtered;
 }
 
+const MAX_STAGED_BLOB_BYTES = 1024 * 1024;
+
 async function scanStagedFiles(scanner: ReturnType<typeof createSecurityScanner>): Promise<SecurityFinding[]> {
-  // git prints staged paths relative to the repository root (NUL-separated with
-  // -z, so unusual names are not quoted), so resolve them against the root
-  // rather than the current directory.
-  const { stdout: root } = await execFileAsync("git", ["rev-parse", "--show-toplevel"]);
-  const { stdout } = await execFileAsync("git", ["diff", "--name-only", "--cached", "--diff-filter=ACMRT", "-z"]);
-  const files = stdout.split("\0").filter(Boolean).map((file) => resolve(root.trim(), file));
+  // Scan the blobs recorded in the index, which are what the commit will
+  // contain, never the working-tree files: with partial staging the two differ
+  // and a secret that is staged but since edited out locally must still be
+  // found. Git runs from the caller's directory (a relative GIT_DIR resolves
+  // there).
+  const { stdout: rootOut } = await execFileAsync("git", ["rev-parse", "--show-toplevel"]);
+  const root = rootOut.trim();
+  const base = await stagedDiffBase();
+  // The plumbing `diff-index` ignores porcelain config such as diff.relative,
+  // so it lists every staged path relative to the repository root. `--raw -z`
+  // gives ":<old mode> <new mode> <old oid> <new oid> <status>\0<path>\0" per
+  // entry: the output scales with the staged set and each path comes with its
+  // own index blob.
+  const { stdout: raw } = await execFileAsync(
+    "git",
+    ["diff-index", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", "--diff-filter=ACMRT", base, "--"],
+    { maxBuffer: 64 * 1024 * 1024 },
+  );
+  // Replacement refs are ignored when reading blobs, so the content scanned is
+  // the object the index records.
+  const readEnv = { ...process.env, GIT_NO_REPLACE_OBJECTS: "1" };
+  const fields = raw.split("\0");
   const findings: SecurityFinding[] = [];
-  for (const file of files) {
-    try {
-      findings.push(...await scanner.scanFile(file));
-    } catch {
-      // Missing, binary, or unreadable staged paths are ignored.
-    }
+  for (let i = 0; i + 1 < fields.length; i += 2) {
+    const header = fields[i];
+    const path = fields[i + 1];
+    if (!header.startsWith(":") || !path) continue;
+    const [, mode, , object] = header.slice(1).split(" ");
+    // Gitlinks (submodules) have no blob to read.
+    if (mode === "160000" || !object) continue;
+    // A failed read is an error, not a skip: an unread blob would let the
+    // commit pass a scan that never saw it.
+    const { stdout: size } = await execFileAsync("git", ["cat-file", "-s", object], { env: readEnv });
+    if (Number(size.trim()) > MAX_STAGED_BLOB_BYTES) continue;
+    const blob = await execFileAsync("git", ["cat-file", "blob", object], {
+      env: readEnv,
+      encoding: "buffer",
+      maxBuffer: MAX_STAGED_BLOB_BYTES + 1,
+    });
+    findings.push(...scanner.scanContent(blob.stdout.toString("utf8"), { path: resolve(root, path) }));
   }
   return findings;
+}
+
+/** HEAD, or the empty tree before the first commit. */
+async function stagedDiffBase(): Promise<string> {
+  try {
+    const { stdout } = await execFileAsync("git", ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
+    return stdout.trim();
+  } catch {
+    const child = execFile("git", ["hash-object", "-t", "tree", "--stdin"]);
+    const done = new Promise<string>((resolvePromise, reject) => {
+      let out = "";
+      child.stdout?.on("data", (chunk) => { out += String(chunk); });
+      child.on("error", reject);
+      child.on("close", (code) => code === 0 ? resolvePromise(out.trim()) : reject(new Error("git hash-object failed")));
+    });
+    child.stdin?.end();
+    return done;
+  }
 }
 
 async function runEnvPull(parsed: ParsedArgs): Promise<void> {
