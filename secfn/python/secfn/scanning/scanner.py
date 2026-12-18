@@ -5,6 +5,7 @@ import re
 import time
 from pathlib import Path
 from typing import Iterator, List, Optional, Set, Tuple
+from urllib.parse import unquote
 
 from ..storage.file_storage import FileStorage
 from ..types import SecretPattern, SecretScanResult
@@ -123,7 +124,9 @@ class SecretScanner:
                 )
                 secret = match.groupdict().get("secret")
                 if secret:
-                    values.add(secret)
+                    # A URL password may be percent-encoded; its decoded
+                    # form can appear elsewhere too.
+                    values.update(value for value in (secret, unquote(secret)) if value)
 
                 match_text = match.group(0)
                 entropy = calculate_entropy(match_text)
