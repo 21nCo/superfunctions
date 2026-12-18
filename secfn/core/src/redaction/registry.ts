@@ -43,30 +43,54 @@ const HTML_SAFE = /\\"|[<>&'+]/g;
 const hex4 = (char: string): string => char.charCodeAt(0).toString(16).padStart(4, "0");
 const lowerPercent = (text: string): string => text.replace(/%[0-9A-F]{2}/g, (escape) => escape.toLowerCase());
 
+/** One JSON string layer: the text JSON-escaped, without its quotes. */
+const jsonLayer = (text: string): string => JSON.stringify(text).slice(1, -1);
+/** One layer written by an HTML-safe encoder: `<`, `>`, `&`, `'`, `+` and `"` as `\uXXXX` (upper or lower hex). */
+const htmlSafeLayer = (upper: boolean) => (text: string): string =>
+  jsonLayer(text).replace(HTML_SAFE, (match) => {
+    const code = hex4(match === '\\"' ? '"' : match);
+    return `\\u${upper ? code.toUpperCase() : code}`;
+  });
+/** One layer written by Go's `encoding/json`: `<`, `>`, `&`, U+2028 and U+2029 as lowercase `\u` escapes, nothing else. */
+const goLayer = (text: string): string => jsonLayer(text).replace(/[<>&\u2028\u2029]/g, (char) => `\\u${hex4(char)}`);
+/** One layer that also writes every non-ASCII character as `\uXXXX` (Python's `json.dumps`; the HTML-safe encoders). */
+const asciiOnlyLayer = (upper: boolean) => (text: string): string =>
+  (upper ? htmlSafeLayer(true)(text) : jsonLayer(text)).replace(/[\u0080-\uffff]/g, (char) => `\\u${upper ? hex4(char).toUpperCase() : hex4(char)}`);
+/** One layer that also escapes `/` as `\/` (PHP's `json_encode` default), on top of a plain or ASCII-only layer. */
+const slashesLayer = (layer: (text: string) => string) => (text: string): string => layer(text).replace(/\//g, "\\/");
+/** Longest value recorded under every encoder at every layer; a longer one gets the deeper layers of plain JSON only. */
+const MAX_LAYERED_LENGTH = 4_096;
+/** Each encoder a value may be serialized with; a value serialized again goes through the same one. */
+const ENCODERS: readonly ((text: string) => string)[] = [
+  jsonLayer, htmlSafeLayer(true), htmlSafeLayer(false), asciiOnlyLayer(false), asciiOnlyLayer(true), slashesLayer(jsonLayer),
+  slashesLayer(asciiOnlyLayer(false)), goLayer,
+];
 /**
- * The spellings a value takes in text: as written; JSON-escaped (up to three layers, and with the HTML-safe `\u0022`
- * escapes); percent-encoded, form-encoded (`+` for a space, and the stricter `URLSearchParams` form), each also with
+ * The encoders recorded past the first layer: plain JSON, Go's `encoding/json` and .NET's default encoder (HTML-safe and
+ * non-ASCII, uppercase hex). The others are recorded one layer deep, which keeps a value's spellings near what fits the
+ * registry.
+ */
+const LAYERED = new Set([jsonLayer, goLayer, ENCODERS[4]]);
+
+/**
+ * The spellings a value takes in text: as written; JSON-escaped by each encoder above (plain, HTML-safe with
+ * `\u0022`-style escapes, ASCII-only, escaped slashes, Go's), plain JSON and the Go and .NET encoders up to three layers deep
+ * (a value in JSON in a JSON string in a log line; past 4,096 characters only plain JSON goes past the first layer); percent-encoded, form-encoded (`+` for a space, and the stricter `URLSearchParams` form), each also with
  * lowercase hex.
  */
 export function spellingsOf(text: string): string[] {
   const forms = [text];
-  for (let layer = 0, current = text; layer < JSON_LAYERS; layer += 1) {
-    const escaped = JSON.stringify(current).slice(1, -1);
-    if (escaped === current) break;
-    forms.push((current = escaped));
+  // Past the first layer, an escape-heavy encoder's spellings grow fast (`<` is six characters in one layer, seven in
+  // the next): only plain JSON goes deeper for a long value, so a value at the length limit still fits the registry.
+  const deep = text.length <= MAX_LAYERED_LENGTH;
+  for (const encode of ENCODERS) {
+    const layers = encode === jsonLayer || (deep && LAYERED.has(encode)) ? JSON_LAYERS : 1;
+    for (let layer = 0, current = text; layer < layers; layer += 1) {
+      const escaped = encode(current);
+      if (escaped === current) break;
+      forms.push((current = escaped));
+    }
   }
-  const json = JSON.stringify(text).slice(1, -1);
-  const htmlSafe = (upper: boolean) =>
-    json.replace(HTML_SAFE, (match) => {
-      const code = hex4(match === '\\"' ? '"' : match);
-      return `\\u${upper ? code.toUpperCase() : code}`;
-    });
-  // Python's `json.dumps` writes every non-ASCII character as `\uXXXX`; the HTML-safe encoders do too.
-  const asciiOnly = (upper: boolean) =>
-    (upper ? htmlSafe(true) : json).replace(/[\u0080-\uffff]/g, (char) => `\\u${upper ? hex4(char).toUpperCase() : hex4(char)}`);
-  // PHP's `json_encode` also escapes `/` as `\/` by default.
-  const slashes = (form: string) => form.replace(/\//g, "\\/");
-  forms.push(htmlSafe(true), htmlSafe(false), asciiOnly(false), asciiOnly(true), slashes(json), slashes(asciiOnly(false)));
   const encoded = encodeComponent(text);
   if (encoded !== undefined) {
     const form = new URLSearchParams([["", text]]).toString().slice(1);

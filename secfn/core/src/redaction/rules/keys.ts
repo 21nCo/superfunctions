@@ -374,6 +374,157 @@ function bracketedValueEnd(input: string, start: number, work: Work, decoded: De
   return index;
 }
 
+/** Longest bracketed value remembered whole; a longer one is remembered by its parts only (its JSON spellings grow fast). */
+const MAX_WHOLE_BRACKET = 512;
+const LITERALS = new Set(["true", "false", "null", "undefined"]);
+// What ends an unquoted scalar inside a bracketed value (an escaped line break or tab reads as ESCAPED_SPACE).
+const BRACKET_STRUCTURE = /[\s{}[\],:\u0000]/;
+/** A name inside a bracketed value, classified once: a credential name, a short word, or neither. */
+interface Name {
+  kind: "credential" | "word" | "none";
+  /** A one-time-code name (`otp`), whose bare digit values count. */
+  numeric: boolean;
+}
+/** The name an outermost array's elements go under: they are the credential itself. */
+const OUTERMOST: Name = { kind: "credential", numeric: false };
+
+/**
+ * The parts of the bracketed value input[start, end) to remember on their own: each string's contents and each unquoted
+ * scalar other than `true`, `false`, `null` and `undefined`, when it is a credential by its place or looks generated.
+ * An element of the outermost array is the credential itself; an object value counts when its own key is a credential
+ * name (a short word's value only when it looks generated), and so does each element of an array under such a key.
+ * Anything else (`{"mode":"strict"}` under `passwordPolicy`) is remembered only when it looks generated (`isOpaque`, and
+ * not a bare number unless its key is a one-time code), so plain configuration stays readable elsewhere. Object keys
+ * are never remembered. Each character is read once.
+ */
+function bracketParts(input: string, start: number, end: number, work: Work, decoded: DecodedAt, fields: FieldRules): Span[] {
+  const spans: Span[] = [];
+  // A name is classified once, when it is read (charged by its length), and the result is kept with it, so the elements
+  // of an array under a long key never classify that key again.
+  const classify = (text: string): Name => {
+    work.step(text.length);
+    const kind = keyKind(text, fields);
+    return { kind: kind === "strong" ? "credential" : kind, numeric: NUMERIC_CODE_KEYS.has(normalizeKey(text)) };
+  };
+  // Each open bracket: whether it is an array, and the name its elements go under.
+  const open: { array: boolean; name: Name | undefined }[] = [];
+  let key: Name | undefined;
+  const keyAt = (from: number) => {
+    let after = from;
+    while (after < end && /[ \t\r\n\u0000]/.test(input[after])) after += 1;
+    work.step(after - from);
+    return input[after] === ":";
+  };
+  // `after` is where a following `:` would be: past a string's closing quote. Only an unquoted `true`, `false`, `null`
+  // or `undefined` is a literal; a quoted one is a string like any other.
+  const part = (from: number, to: number, after: number, text: string, quoted: boolean) => {
+    if (keyAt(after)) {
+      key = classify(text);
+      return;
+    }
+    const top = open[open.length - 1];
+    const name = top?.array ? top.name : key;
+    key = undefined;
+    if (to <= from || (!quoted && LITERALS.has(text))) return;
+    // A bare number (`"maxAge": 86400000`) counts only under a credential or one-time-code key.
+    const generated = name?.kind === "word"
+      ? isOpaque(text) || (name.numeric && /^\d{4,12}$/.test(text))
+      : isOpaque(text) && !/^\d+$/.test(text);
+    if (name?.kind === "credential" || generated) spans.push([from, to]);
+  };
+  let index = start;
+  while (index < end) {
+    work.step();
+    const char = input[index];
+    if (char === "{" || char === "[") {
+      const top = open[open.length - 1];
+      const name = open.length === 0 ? OUTERMOST : top.array ? top.name : key;
+      open.push({ array: char === "[", name });
+      key = undefined;
+      index += 1;
+      continue;
+    }
+    if (char === "}" || char === "]") {
+      open.pop();
+      key = undefined;
+      index += 1;
+      continue;
+    }
+    if (char === "\\" || char === '"' || char === "'") {
+      let slashes = 0;
+      while (input[index + slashes] === "\\") slashes += 1;
+      work.step(slashes);
+      const quote = input[index + slashes];
+      if (quote !== '"' && quote !== "'") {
+        index += Math.max(slashes, 1);
+        continue;
+      }
+      const inner = index + slashes + 1;
+      const closed = quotedValueEnd(input, inner, slashes, quote, work, decoded);
+      if (closed < 0 || closed > end) break;
+      const contentEnd = closed - slashes - 1;
+      part(inner, contentEnd, closed, input.slice(inner, contentEnd), true);
+      index = closed;
+      continue;
+    }
+    if (BRACKET_STRUCTURE.test(char)) {
+      if (char === ",") key = undefined;
+      index += 1;
+      continue;
+    }
+    let stop = index;
+    while (stop < end && !BRACKET_STRUCTURE.test(input[stop]) && input[stop] !== "\\" && input[stop] !== '"' && input[stop] !== "'") stop += 1;
+    work.step(stop - index);
+    part(index, stop, stop, input.slice(index, stop), false);
+    index = stop;
+  }
+  return spans;
+}
+
+// What ends a cookie's value: characters a cookie value cannot hold (RFC 6265 cookie-octet) and an escaped line break,
+// so JSON or text glued after the header (`sid=abc","n":1}`, `sid=abc\nnext`) is not part of it.
+const SESSION_COOKIE = /(?:sid|sessid|session)$/;
+const COOKIE_VALUE_END = /[\s",;\\\u0000]/;
+
+/**
+ * Each cookie in input[from, to) (`session=…; theme=…`), or only the first one (`first`, a Set-Cookie line, whose
+ * other parts are attributes such as `Path=/`): its name and the span of its value, without surrounding quotes (escaped
+ * ones too) and without text a cookie value cannot hold. A cookie written without a name is its own value.
+ */
+function cookieValues(input: string, from: number, to: number, first: boolean, work: Work): { name: string; span: Span }[] {
+  const cookies: { name: string; span: Span }[] = [];
+  // Each character of the part is read at most twice: once to find its cookie, once inside that cookie's value.
+  work.step(2 * (to - from));
+  let start = from;
+  let equals = -1;
+  for (let index = from; index <= to; index += 1) {
+    if (index < to && input[index] !== ";") {
+      if (input[index] === "=" && equals < 0) equals = index;
+      continue;
+    }
+    let valueFrom = equals < 0 ? start : equals + 1;
+    while (valueFrom < index && (input[valueFrom] === " " || input[valueFrom] === "\t" || input[valueFrom] === "\\")) valueFrom += 1;
+    if (input[valueFrom] === '"') valueFrom += 1;
+    let valueTo = valueFrom;
+    while (valueTo < index && !COOKIE_VALUE_END.test(input[valueTo])) valueTo += 1;
+    if (valueTo > valueFrom) cookies.push({ name: equals < 0 ? "" : input.slice(start, equals).trim(), span: [valueFrom, valueTo] });
+    if (first) break;
+    start = index + 1;
+    equals = -1;
+  }
+  return cookies;
+}
+
+// What ends the credential after an authorization scheme: whitespace (an escaped line break too), or a quote, comma or
+// backslash glued after it.
+const CREDENTIAL_END = /[\s",\\\u0000]/;
+// A parameter list (`username="x", response="y"`, `Credential=…`): not one credential token. Base64 `=` padding is not.
+const AUTH_PARAMS = /=[^=]/;
+// Scheme names: one alone on an authorization line is not the credential.
+const SCHEME_NAMES = new Set(["bearer", "basic", "digest", "negotiate", "token", "dpop", "bot", "oauth", "apikey", "hoba", "mutual", "ntlm"]);
+// A parameter name before a quoted value (`username="…"`): the token stops at the quote.
+const PARAM_NAME = /^[A-Za-z][\w-]*=$/;
+
 interface Value {
   start: number;
   end: number;
@@ -444,6 +595,82 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
       ...(capture && runs ? { runs } : {}),
     });
   };
+  // A strong credential's value is remembered whole (a bracketed one only up to MAX_WHOLE_BRACKET characters); these
+  // remember its parts too. A bracketed value (`password={"k":"…"}`) is remembered without glued text, and the
+  // credentials in it on their own (see `bracketParts`); a cookie value (`cookie="session=…; theme=…"`) per cookie.
+  // Whether the view's ESCAPED_SPACE at `index` was an escaped line break (`\n`, `\r`), not an escaped tab.
+  const escapedBreak = (index: number): boolean => {
+    if (!view.origin) return false;
+    const letter = view.source[view.origin[index + 1] - 1];
+    return letter === "n" || letter === "r";
+  };
+  const learnParts = (key: string, value: Value) => {
+    if (value.bracketed) {
+      if (value.tail < value.end && value.tail - value.start <= MAX_WHOLE_BRACKET) add(value.start, value.tail, true);
+      for (const [start, end] of bracketParts(input, value.start, value.tail, work, decoded, fields)) add(start, end, true);
+    } else if (!learning && key.includes("cookie")) {
+      learnCookies(value.start, value.end, key.startsWith("setcookie"));
+    }
+  };
+  // A cookie's value is remembered as a short word's is: under a credential name (`session_token=…`), or when it looks
+  // generated, so `theme=dark` or `cookie_consent=true` stays readable in later texts. A cookie's name is judged without
+  // the word `cookie`, which every cookie is; a session cookie (`sid`, `session`, `PHPSESSID`, `connect.sid`) is a
+  // credential whatever its value looks like.
+  const learnCookies = (from: number, to: number, first: boolean) => {
+    for (const { name, span } of cookieValues(input, from, to, first, work)) {
+      const value = input.slice(span[0], span[1]);
+      const named = name.replace(/cookie/gi, "");
+      const session = SESSION_COOKIE.test(normalizeKey(named));
+      if (!LITERALS.has(value) && (session || keyKind(named, fields) === "strong" || learned(named, value, false))) add(span[0], span[1], true);
+    }
+  };
+  // The credential on an authorization line is the token after its scheme. A scheme the renderer does not know
+  // (`token`, `Bot`, `DPoP`) is the first of several words; a single word is the credential itself. A parameter list
+  // (Digest, AWS signatures) is hidden in place but not remembered as one value.
+  const learnHeaderValue = (key: string, valueStart: number, from: number, lineTo: number, singleQuoted: boolean) => {
+    // The header is hidden in place to the end of its line, but what it holds ends earlier: at an escaped line break
+    // (a header in a JSON string, `"Authorization: x\nHost: y"`), and for an authorization header at a double quote,
+    // which closes the string it was written in (`"Authorization: x", "status": 401`); a Digest parameter's quoted
+    // value is a parameter either way.
+    const cookie = key === "cookie" || key === "setcookie";
+    let to = from;
+    while (to < lineTo && !(input[to] === ESCAPED_SPACE && escapedBreak(to)) && (cookie || input[to] !== '"')) to += 1;
+    work.step(to - from + 1);
+    if (cookie) return learnCookies(from, to, key === "setcookie");
+    learnCredential(valueStart, from, to);
+    // When a single quote opens the header (a Python repr's `'Authorization: x', 'status': 401`), the credential may
+    // also end at the next single quote, which may close that string; but an apostrophe can as well be part of the
+    // credential (`saw 'Authorization: x'y`), so the part up to it is remembered as well as the whole.
+    if (!singleQuoted) return;
+    let quote = from;
+    while (quote < to && input[quote] !== "'") quote += 1;
+    work.step(quote - from + 1);
+    if (quote < to) learnCredential(valueStart, from, quote);
+  };
+  const learnCredential = (valueStart: number, from: number, to: number) => {
+    const blank = (char: string) => VALUE_STOP.has(char) || char === ESCAPED_SPACE;
+    let start = from;
+    if (start === valueStart) {
+      let word = start;
+      while (word < to && !blank(input[word])) word += 1;
+      let next = word;
+      while (next < to && blank(input[next])) next += 1;
+      work.step(next - start);
+      if (next < to) start = next;
+    }
+    let end = start;
+    while (end < to && !CREDENTIAL_END.test(input[end])) end += 1;
+    // A parameter (`username="…"`, `username = "…"`, `realm=\"…\"` in escaped JSON) is not a credential token.
+    let after = end;
+    while (after < to && (input[after] === " " || input[after] === "\t" || input[after] === "\\")) after += 1;
+    work.step(after - start + 1);
+    const token = input.slice(start, end);
+    const parameter = AUTH_PARAMS.test(token) || input[after] === "=" || (PARAM_NAME.test(token) && (input[after] === '"' || input[after] === "'"));
+    // A scheme name that is the whole value (`Authorization: Bearer`) is not a credential either; after a scheme
+    // (`ApiKey negotiate`) any word is.
+    const loneScheme = start === valueStart && SCHEME_NAMES.has(token.toLowerCase());
+    if (!parameter && !loneScheme) add(start, end, true);
+  };
   const run: Run = { from: 0, end: 0 };
   // The last unquoted value hidden: a key inside it whose unquoted value ends with it adds nothing, so reading the
   // keys inside a hidden run stays linear.
@@ -480,7 +707,11 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
         const end = Math.max(lineEnd(input, valueStart, work), value?.end ?? valueStart);
         // The scheme word (`Bearer`, `Basic`) is not the credential and stays readable.
         AUTH_SCHEME.lastIndex = valueStart;
-        add(AUTH_SCHEME.exec(input) ? AUTH_SCHEME.lastIndex : valueStart, end, false);
+        const from = AUTH_SCHEME.exec(input) ? AUTH_SCHEME.lastIndex : valueStart;
+        // The rest of the line is hidden; the credentials in it are remembered on their own (each cookie's value, the
+        // authorization credential), so a later echo of one is hidden too. Hiding learns once, so learning skips them.
+        add(from, end, false);
+        if (!learning) learnHeaderValue(normalizeKey(match[2]), valueStart, from, end, match[1] === "" && input[match.index - 1] === "'");
         separator.lastIndex = Math.max(separator.lastIndex, end);
         continue;
       }
@@ -489,7 +720,9 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
       if (unquoted && value.start >= hidden.start && value.end <= hidden.end) continue;
       // A short word's value of one to three characters (`state=ok`) is plain data.
       if (kind === "word" && value.end - value.start < 4) continue;
-      add(value.start, value.end, !value.bracketed && (kind === "strong" || learned(match[2], input.slice(value.start, value.end), unquoted)), unquoted);
+      const strongWhole = kind === "strong" && (!value.bracketed || value.end - value.start <= MAX_WHOLE_BRACKET);
+      add(value.start, value.end, strongWhole || (!value.bracketed && learned(match[2], input.slice(value.start, value.end), unquoted)), unquoted);
+      if (kind === "strong") learnParts(normalizeKey(match[2]), value);
       if (unquoted) [hidden.start, hidden.end] = [value.start, value.end];
       // Text glued to the value, and an unquoted value itself, is read again, so a credential key in it takes its
       // value in too.
@@ -506,7 +739,9 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
     // As for `name=value`, only a short word's value under four characters is plain data (`--code ok`).
     if (!value || value.end <= value.start || (kind === "word" && value.end - value.start < 4)) continue;
     const unquoted = !learning && !value.quoted && !value.bracketed;
-    add(value.start, value.end, !value.bracketed && (kind === "strong" || learned(match[1], input.slice(value.start, value.end), unquoted)), unquoted);
+    const strongWhole = kind === "strong" && (!value.bracketed || value.end - value.start <= MAX_WHOLE_BRACKET);
+    add(value.start, value.end, strongWhole || (!value.bracketed && learned(match[1], input.slice(value.start, value.end), unquoted)), unquoted);
+    if (kind === "strong") learnParts(normalizeKey(match[1]), value);
     // A flag inside a quoted or bracketed value (or, when learning, any value) is part of it: reading on after it
     // keeps the scan linear. When hiding, a flag glued into an unquoted value is read, so its own value after the next
     // whitespace is hidden too.

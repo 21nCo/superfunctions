@@ -47,16 +47,28 @@ export function buildAutomaton(values: ReadonlyMap<string, boolean>): Automaton 
   const long = Int32Array.from(ownLong);
   const bounded = Int32Array.from(ownBounded);
   const boundedLink = new Int32Array(size);
-  const children: number[][] = Array.from({ length: size }, () => []);
-  for (const [key, child] of edges) children[Math.floor(key / 65_536)].push(key % 65_536, child);
-  const queue: number[] = [];
-  for (let k = 0; k < children[0].length; k += 2) queue.push(children[0][k + 1]);
-  for (let head = 0; head < queue.length; head += 1) {
+  // Children in compact typed arrays (each node's run of child codes and nodes, located by `first`), not one array per
+  // node: at the registry's size cap the automaton has about two million nodes.
+  const first = new Int32Array(size + 1);
+  for (const key of edges.keys()) first[Math.floor(key / 65_536) + 1] += 1;
+  for (let node = 0; node < size; node += 1) first[node + 1] += first[node];
+  const childCode = new Uint16Array(edges.size);
+  const childNode = new Int32Array(edges.size);
+  const filled = first.slice(0, size);
+  for (const [key, child] of edges) {
+    const at = filled[Math.floor(key / 65_536)]++;
+    childCode[at] = key % 65_536;
+    childNode[at] = child;
+  }
+  // Breadth-first: every node but the root is queued once, so the queue is a typed array too.
+  const queue = new Int32Array(size);
+  let tail = 0;
+  for (let k = first[0]; k < first[1]; k += 1) queue[tail++] = childNode[k];
+  for (let head = 0; head < tail; head += 1) {
     const node = queue[head];
-    const list = children[node];
-    for (let k = 0; k < list.length; k += 2) {
-      const code = list[k];
-      const child = list[k + 1];
+    for (let k = first[node]; k < first[node + 1]; k += 1) {
+      const code = childCode[k];
+      const child = childNode[k];
       let f = fail[node];
       let target = edges.get(f * 65_536 + code);
       while (target === undefined && f !== 0) {
@@ -66,7 +78,7 @@ export function buildAutomaton(values: ReadonlyMap<string, boolean>): Automaton 
       fail[child] = target !== undefined && target !== child ? target : 0;
       long[child] = Math.max(long[child], long[fail[child]]);
       boundedLink[child] = bounded[fail[child]] > 0 ? fail[child] : boundedLink[fail[child]];
-      queue.push(child);
+      queue[tail++] = child;
     }
   }
   return { edges, fail, long, bounded, boundedLink };
