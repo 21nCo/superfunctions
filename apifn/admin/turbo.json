@@ -17,6 +17,7 @@
         "$TURBO_ROOT$/memoryfn/admin/src/**",
         "$TURBO_ROOT$/plugfn/admin/src/**",
         "$TURBO_ROOT$/searchfn/admin/src/**",
+        "$TURBO_ROOT$/secfn/admin/src/**",
         "$TURBO_ROOT$/sendfn/admin/src/**"
       ]
     },
@@ -35,6 +36,7 @@
         "$TURBO_ROOT$/memoryfn/admin/src/**",
         "$TURBO_ROOT$/plugfn/admin/src/**",
         "$TURBO_ROOT$/searchfn/admin/src/**",
+        "$TURBO_ROOT$/secfn/admin/src/**",
         "$TURBO_ROOT$/sendfn/admin/src/**"
       ]
     },
@@ -53,6 +55,7 @@
         "$TURBO_ROOT$/memoryfn/admin/src/**",
         "$TURBO_ROOT$/plugfn/admin/src/**",
         "$TURBO_ROOT$/searchfn/admin/src/**",
+        "$TURBO_ROOT$/secfn/admin/src/**",
         "$TURBO_ROOT$/sendfn/admin/src/**"
       ]
     }
