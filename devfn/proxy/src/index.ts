@@ -274,14 +274,14 @@ export const UPSTREAM_MAX_CONNECTIONS = 32;
 export const UPSTREAM_DIAL_RETRY = "10s";
 
 /**
- * A dev-server route (any local route except a registered domain's exact
- * name) caps its upstream connections and retries failed dials: a dev
+ * A dev-server route (every local route, including a registered domain's
+ * exact name) caps its upstream connections and retries failed dials: a dev
  * server's cold start, such as Vite's burst of module requests, otherwise
  * overflows its listen queue and the dropped dials surface as 502s. Public
- * origin routes and exact registered-domain routes keep a plain proxy.
+ * origin routes keep a plain proxy.
  */
 function upstreamProtected(route: ProxyRoute): boolean {
-  return !isPublic(route) && !(route.registeredDomain !== undefined && route.hostname.toLowerCase() === route.registeredDomain.toLowerCase());
+  return !isPublic(route);
 }
 
 function reverseProxy(route: ProxyRoute, indent: string): string[] {
