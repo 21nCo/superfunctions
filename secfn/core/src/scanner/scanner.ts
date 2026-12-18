@@ -1,5 +1,6 @@
 import type { RulePack, ScanTarget, SecurityFinding } from "../types.js";
 import { defaultSecretRulePack } from "./rules.js";
+import { contextForLine, redactSecrets } from "./utils.js";
 
 
 export interface SecurityScannerOptions {
@@ -41,8 +42,18 @@ export class SecurityScanner {
   }
 
   scanContent(content: string, target: ScanTarget): SecurityFinding[] {
-    return this.rulePacks.flatMap((pack) =>
+    const findings = this.rulePacks.flatMap((pack) =>
       pack.rules.flatMap((rule) => rule.evaluate({ content, target })),
+    );
+    // A context snippet spans neighboring lines, so it can hold other
+    // findings' secrets or a private key's body. Rebuild every snippet from
+    // content with all of this run's matches and PEM blocks redacted, before
+    // any caller filters findings (baselines, severity), so no output format
+    // can disclose a credential through context.
+    if (!findings.some((finding) => finding.context !== undefined)) return findings;
+    const redacted = redactSecrets(content, findings);
+    return findings.map((finding) =>
+      finding.context === undefined ? finding : { ...finding, context: contextForLine(redacted, finding.line) },
     );
   }
 
