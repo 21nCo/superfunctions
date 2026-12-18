@@ -88,7 +88,7 @@ const namedCases: RedactionCase[] = [
   logfn("unterminated-json-quote", named("masks an unterminated quoted credential through the end of its line, including truncated body previews"),
     { msg: `{"password":"${fake("first", "word")} sensitivepart sensitivepart` }, ["firstword", "sensitivepart"]),
   logfn("unterminated-single-quote", named("masks an unterminated quoted credential through the end of its line, including truncated body previews"),
-    { msg: "token='first second\nnext line kept" }, ["first second"], ["next line kept"]),
+    { msg: `token='${fake("first", " second")}\nnext line kept` }, ["first second"], ["next line kept"]),
   logfn("structural-keys-in-text", named("masks every structurally secret key in stringified bodies, previews and messages"),
     { msg: `login clientSecret=${fake("cs-", "private")} private_key: ${fake("pk-", "private")} USER_ID=uid-private id-token='${fake("it-", "private")}' pwd=${fake("pwd-", "private")} tokenizer=kept` },
     ["cs-private", "pk-private", "uid-private", "it-private", "pwd-private"], ["tokenizer=kept"]),
@@ -124,7 +124,7 @@ const namedCases: RedactionCase[] = [
   logfn("escaped-key-letter", named("decodes one escape layer: escaped key letters and JSON inside JSON strings are masked"),
     { msg: '{"pass\\u0077ord":"leak-w","x":"kept"}' }, ["leak-w"], ['"x":"kept"']),
   logfn("escaped-quote-value", named("decodes one escape layer: escaped key letters and JSON inside JSON strings are masked"),
-    { msg: '{"token":"abc\\"def","x":"kept"}' }, ['abc\\"def'], ['"x":"kept"']),
+    { msg: `{"token":"${fake("abc", '\\"def')}","x":"kept"}` }, ['abc\\"def'], ['"x":"kept"']),
   logfn("subclass-serialization", named("copies arrays and Error fields into plain data, so no custom serializer runs after the terminal policy"), {
     msg: "arrays", ctx: { items: { $subclass: { items: ["kept-one"], serialized: { password: fake("serializer-", "private") } } }, note: "kept-two" },
   }, ["serializer-private"], ["kept-one", { path: "ctx.note" }]),

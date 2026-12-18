@@ -64,6 +64,11 @@ describe("redaction corpus manifest", () => {
     expect(flagged(fake('const line = "Authorization: Basic ', 'YWxpY2U6', 'c2VjcmV0IQ==";'))).toEqual(["Authorization"]);
     expect(flagged(fake('const line = "https://api.example.com/cb?tok', 'en=url-field-', 'value&id=42";'))).toEqual(["token"]);
     expect(flagged(fake("const line = '{\"value\":\"pass", "word=cycle-", "value\"}';"))).toEqual(["password"]);
+    expect(flagged(fake('const line = "pass', 'word=\\"one two three\\" next=1";'))).toEqual(["password"]);
+    expect(flagged(fake(String.raw`const line = '{"tok`, String.raw`en":"abc\\"def"}';`))).toEqual(["token"]);
+    expect(flagged(fake("const value = { pass", 'word: "testa', 'ment99", secret: "undef', 'ined" };'))).toEqual(["password", "secret"]);
+    // A reported value is not scanned again, so no part of it is printed as a name.
+    expect(flagged(fake('const line = "pass', 'word=\\"opaque-secret=un', 'marked\\"";'))).toEqual(["password"]);
     expect(flagged(fake('const line = "password=test-', 'password token: string apiKey: process.env.API_KEY";'))).toEqual([]);
     expect(flagged(fake('const line = "Authorization: Digest username=\\"', 'fixture-user\\"";'))).toEqual([]);
     expect(flagged(fake("const value = { pass", 'word: fake("pwd-", "private"), line: `token=${fake("a", "b")}` };'))).toEqual([]);

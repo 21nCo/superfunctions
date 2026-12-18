@@ -101,7 +101,7 @@ const unitCases: RedactionCase[] = [
 
 const coreCases: RedactionCase[] = [
   oauth("quoted-delimiters", core("redacts complete quoted and delimiter-bearing credential values"), "shipped",
-    `password="${fake("correct horse", " battery staple")}", client_secret="abc&def", token=ghi&jkl`,
+    `password="${fake("correct horse", " battery staple")}", client_secret="${fake("abc", "&def")}", token=ghi&jkl`,
     ["correct horse battery staple", "abc&def", "ghi&jkl"]),
   oauth("escaped-quotes", core("redacts quoted credentials containing escaped matching quotes"), "shipped",
     String.raw`password="${fake("pre", "fix")}\"suffix", client_secret='left\'right'`, ["prefix", "suffix", "left", "right"]),
@@ -110,7 +110,7 @@ const coreCases: RedactionCase[] = [
   oauth("unterminated-double", core("redacts unterminated quoted credentials through the end of the line"), "shipped",
     `password="${fake("secret", " suffix")}`, ["secret suffix"]),
   oauth("unterminated-single", core("redacts unterminated quoted credentials through the end of the line"), "shipped",
-    "client_secret='left right", ["left right"]),
+    `client_secret='${fake("left", " right")}`, ["left right"]),
 ];
 
 const entryCases: RedactionCase[] = [
