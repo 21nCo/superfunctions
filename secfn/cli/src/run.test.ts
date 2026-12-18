@@ -37,6 +37,8 @@ describe("secfn cli", () => {
     await mkdir(join(dir, "lib"));
     await writeFile(join(dir, "lib", "leak.ts"), ("const token = 'ghp_" + "aB3dE5gH7jK9mN2pQ4sT6vW8xY1zA3cD5fG7';\n"));
     execFileSync("git", ["add", "lib/leak.ts"], { cwd: dir });
+    // diff.relative would limit porcelain diffs to the current subdirectory.
+    execFileSync("git", ["config", "diff.relative", "true"], { cwd: dir });
     vi.spyOn(console, "log").mockImplementation(() => {});
     const cwd = process.cwd();
     process.chdir(join(dir, "app"));
@@ -53,6 +55,10 @@ describe("secfn cli", () => {
     const cwd = process.cwd();
     try {
       execFileSync("git", ["init", "-q"], { cwd: dir });
+      // Start from a commit so the staged changes are diffed against HEAD.
+      await writeFile(join(dir, "clean.ts"), "export {};\n");
+      execFileSync("git", ["add", "clean.ts"], { cwd: dir });
+      execFileSync("git", ["-c", "user.name=test", "-c", "user.email=test@example.test", "commit", "-q", "-m", "init"], { cwd: dir });
       const staged = ("ghp_" + "aB3dE5gH7jK9mN2pQ4sT6vW8xY1zA3cD5fG7");
       const unstaged = ("xoxb-" + "1234567890-abcdefghijKLMNOP");
       // Staged with a secret, then cleaned locally without restaging.
