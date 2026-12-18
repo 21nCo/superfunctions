@@ -93,6 +93,8 @@ export interface LifecycleReceipt {
   tunnel?: { binding: string; hostnames: string[]; urlTiming?: "pre-start" | "post-start"; outstanding?: string[] };
   /** Public URLs by route name, present only after an explicitly public start: deterministic ones, or those the provider assigned once its connector ran. */
   publicUrls?: Record<string, string>;
+  /** Exact `.localhost` names this start was given on the command line, by route; absent without them. */
+  localNames?: Record<string, string>;
   /** Redacted resource selection, namespaces and value provenance; absent without resources. */
   resources?: ResourcePlan;
   /** Finite tasks of this invocation in start order, with their attempts; absent without tasks. */
@@ -107,6 +109,12 @@ export interface UpOptions {
   runtime?: string;
   /** Tasks to run on this start although their record would skip or block them. */
   rerunTasks?: string[];
+  /**
+   * Exact `.localhost` names for local routes of this start (`devfn up --name`):
+   * route name to name, where the key "" stands for the profile's only local
+   * route. They override the manifest's hostnames for this start only.
+   */
+  localNames?: Record<string, string>;
   /**
    * Aborting stops a running task and the startup, which then rolls back what it started.
    * An abort whose reason is a DevFnError coded DEVFN_START_INTERRUPTED or DEVFN_START_TIMEOUT
@@ -140,6 +148,7 @@ export class DevFnError extends Error {
       | "DEVFN_TASK_RERUN_REQUIRED"
       | "DEVFN_TASK_INPUT_CHANGED"
       | "DEVFN_CANCELLED"
+      | "DEVFN_LOCAL_NAME_HELD"
       | "DEVFN_START_INTERRUPTED"
       | "DEVFN_START_TIMEOUT",
     message: string,

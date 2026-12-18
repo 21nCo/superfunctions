@@ -47,6 +47,8 @@ interface ParsedArgs {
   nonproduction: boolean;
   ephemeral: boolean;
   rerunTasks: string[];
+  /** --name values by route; "" stands for the profile's only local route. */
+  localNames: Record<string, string>;
   /** Seconds the whole start may take (up, restart). */
   timeoutSeconds?: number;
 }
@@ -89,6 +91,10 @@ Options:
                        SIGINT, SIGTERM or SIGHUP during a start also roll it back
                        (DEVFN_START_INTERRUPTED); a second signal ends DevFn at once.
   --rerun-task <name>  Run a task on this start although its record would skip or block it (repeatable)
+  --name [<route>=]<name>
+                       up, restart: serve a local route on exactly <name>.localhost for this start
+                       (the profile's only local route, or the named one; repeatable). One running
+                       lifecycle holds a name at a time.
   --yes                Confirm devfn init writes
   --state-dir <path>   Override machine state (primarily for testing)
   --output <path>      Write a ports report
@@ -116,6 +122,7 @@ function parse(argv: readonly string[]): ParsedArgs {
   const positionals: string[] = [];
   const values: Record<string, string | boolean> = {};
   const rerunTasks: string[] = [];
+  const localNames: Record<string, string> = Object.create(null) as Record<string, string>;
   const takesValue = new Set(["--profile", "--runtime", "--config", "--state-dir", "--output", "--tail", "--tls", "--cert", "--key", "--host", "--check-host", "--timeout", ...Object.keys(TUNNEL_OPTIONS)]);
   for (let index = 0; index < argv.length; index += 1) {
     const token = argv[index];
@@ -124,6 +131,18 @@ function parse(argv: readonly string[]): ParsedArgs {
       const value = argv[index + 1];
       if (!value || value.startsWith("--")) throw new DevFnError("DEVFN_RUNTIME_INVALID", `${token} requires a value.`);
       if (!rerunTasks.includes(value)) rerunTasks.push(value);
+      index += 1;
+      continue;
+    }
+    if (token === "--name") {
+      const value = argv[index + 1];
+      if (!value || value.startsWith("--")) throw new DevFnError("DEVFN_RUNTIME_INVALID", `${token} requires a value.`);
+      const separator = value.indexOf("=");
+      const route = separator < 0 ? "" : value.slice(0, separator);
+      const name = separator < 0 ? value : value.slice(separator + 1);
+      if ((separator >= 0 && !route) || !name) throw new DevFnError("DEVFN_RUNTIME_INVALID", "--name takes <name> or <route>=<name>.");
+      if (Object.hasOwn(localNames, route)) throw new DevFnError("DEVFN_RUNTIME_INVALID", route ? `--name names route ${route} more than once.` : "--name <name> is given more than once; name each route with <route>=<name>.");
+      localNames[route] = name;
       index += 1;
       continue;
     }
@@ -164,6 +183,7 @@ function parse(argv: readonly string[]): ParsedArgs {
     nonproduction: values["--nonproduction"] === true,
     ephemeral: values["--ephemeral"] === true,
     rerunTasks,
+    localNames,
     ...(timeoutSeconds === undefined ? {} : { timeoutSeconds }),
   };
 }
@@ -510,7 +530,7 @@ async function executeCommand(args: ParsedArgs, cwd: string, stateDir: string, l
   const orchestrator = new DevFnOrchestrator();
   const lifecycle = { config: loaded.config, root: loaded.root, stateDir, ...(args.runtime ? { runtime: args.runtime } : {}) };
   const start = async (replace: boolean) => await orchestrator.up({ ...lifecycle, profile: args.profile, allowPublic: args.allowPublic,
-    ...(replace ? { replace } : {}), ...(args.rerunTasks.length ? { rerunTasks: args.rerunTasks } : {}), ...(signal ? { signal } : {}) });
+    ...(replace ? { replace } : {}), ...(args.rerunTasks.length ? { rerunTasks: args.rerunTasks } : {}), ...(Object.keys(args.localNames).length ? { localNames: args.localNames } : {}), ...(signal ? { signal } : {}) });
   const handlers: Record<string, () => Promise<unknown>> = {
     up: async () => { const receipt = await start(false); return { ok: receipt.state === "ready", ...receipt }; },
     down: async () => { const receipt = await orchestrator.down(lifecycle); return { ok: receipt.state === "stopped", ...receipt }; },
@@ -585,6 +605,7 @@ function statusLines(result: Record<string, unknown>): string[] {
   const named = (items: unknown, label: string, field: string) => (Array.isArray(items) ? items as Array<Record<string, unknown>> : []).map((item) => `${label} ${String(item.name)}: ${String(item[field])}`);
   const routes = (Array.isArray(result.routes) ? result.routes : []) as Array<{ name: string; hostname: string; health: string; message: string }>;
   const urls = Object.entries((result.urls ?? {}) as Record<string, string>);
+  const names = Object.entries((result.names ?? {}) as Record<string, string>);
   const publicUrls = Object.entries((result.publicUrls ?? {}) as Record<string, string>);
   const environmentChanged = (Array.isArray(result.environmentChanged) ? result.environmentChanged : []) as Array<{ name: string; variables: string[] }>;
   const oneLine = (value: string) => value.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
@@ -595,6 +616,7 @@ function statusLines(result: Record<string, unknown>): string[] {
     ...named(result.services, "service", "state"),
     ...named(result.tasks, "task", "status"),
     ...routes.map((route) => `route ${route.name} (${route.hostname}): ${route.health === "not-configured" ? route.message : `${route.health}, ${route.message}`}`),
+    ...names.map(([route, hostname]) => `name ${route}: ${hostname}`),
     ...urls.map(([name, url]) => `url ${name}: ${url}`),
     ...publicUrls.map(([name, url]) => `public url ${name}: ${url}${result.publicUrlsChanged === true ? " (changed since start)" : ""}`),
   ].map(oneLine);
@@ -638,6 +660,7 @@ export async function runCli(argv: readonly string[], options: CliOptions = {}):
     // Before any command dispatches, so none silently ignores it.
     if (args.timeoutSeconds !== undefined && args.command !== "up" && args.command !== "restart") throw new DevFnError("DEVFN_RUNTIME_INVALID", "--timeout applies only to up and restart.");
     if (args.rerunTasks.length && args.command !== "up" && args.command !== "restart") throw new DevFnError("DEVFN_RUNTIME_INVALID", "--rerun-task applies only to up and restart.");
+    if (Object.keys(args.localNames).length && args.command !== "up" && args.command !== "restart") throw new DevFnError("DEVFN_RUNTIME_INVALID", "--name applies only to up and restart.");
     if (args.runtime !== undefined) {
       // Machine-wide commands act on every runtime alike; selecting one there would be ignored.
       if (!RUNTIME_COMMANDS.has(args.command) && !(args.command === "tunnel" && args.positionals[0] === "urls")) {

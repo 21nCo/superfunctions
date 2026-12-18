@@ -38,3 +38,11 @@ export async function stubbedProxy(prefix: string, ports?: ProxySettings) {
   return { root, stateDir, toolsDir, caddy, ownerFile, birthSignature, originalPath, restore };
 }
 
+
+/** Point DevFn's proxy port variables at ports; the returned function puts the previous values back. */
+export function useProxyPorts(ports: ProxySettings): () => void {
+  const names = { DEVFN_PROXY_ADMIN_PORT: ports.adminPort, DEVFN_PROXY_HTTP_PORT: ports.httpPort, DEVFN_PROXY_HTTPS_PORT: ports.httpsPort };
+  const previous = Object.fromEntries(Object.keys(names).map((key) => [key, process.env[key]]));
+  for (const [key, value] of Object.entries(names)) process.env[key] = String(value);
+  return () => { for (const [key, value] of Object.entries(previous)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } };
+}
