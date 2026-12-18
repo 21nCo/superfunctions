@@ -79,11 +79,6 @@ const AUTHORITY_END = /[/?#\s"',;&<>]/g;
 // with its separator.
 const WHITESPACE_RUN = /\s*/y;
 const NON_WHITESPACE_RUN = /\S+/g;
-const NON_BLANK_END = /\s/g;
-// A scheme and an authority holding a colon, followed directly by ? or #. The
-// part before the colon cannot hold a colon, so each match is tried in linear
-// time from the start of its run of scheme characters.
-const AUTHORITY_WITH_COLON = /(?<![a-z0-9+.-])([a-z0-9+.-]+:\/\/)([^\s/?#@:]*:[^\s/?#@]*)(?=[?#])/gi;
 // A character after a closing quote that ends a value in text but not in a
 // URL query or fragment (see keyValueMask).
 const URL_FALSE_CLOSE = /^[,;}\]]$/;
@@ -1038,31 +1033,8 @@ export function redactSensitive(value: unknown): any {
 }
 
 export function redactSensitiveString(input: string): string {
-  return maskAuthorityBeforeMask(redactKeyValues(maskUserinfo(input)).replace(TRAILING_USERINFO, "$1[REDACTED]@"));
-}
-
-/**
- * Hides an authority that holds a colon (user:password, or host:port) and is
- * followed directly by a query or fragment holding a mask on the same run of
- * text: the key/value pass may have masked a value inside a password
- * (user:a?token[0]=b@host) together with its @, so the text before it may be
- * part of that password. A host:port hidden this way is over-masking, never a
- * leak. The next mask and the next whitespace are found moving forward only,
- * so this stays linear.
- */
-function maskAuthorityBeforeMask(text: string): string {
-  if (!text.includes(REDACTED)) return text;
-  let nextMask = -1;
-  let nextBlank = -1;
-  return text.replace(AUTHORITY_WITH_COLON, (whole: string, scheme: string, _authority: string, offset: number) => {
-    const after = offset + whole.length;
-    if (nextMask !== Number.POSITIVE_INFINITY && nextMask < after) {
-      const found = text.indexOf(REDACTED, after);
-      nextMask = found === -1 ? Number.POSITIVE_INFINITY : found;
-    }
-    if (nextBlank < after) nextBlank = runEnd(text, after, NON_BLANK_END);
-    return nextMask < nextBlank ? `${scheme}${REDACTED}` : whole;
-  });
+  return redactKeyValues(maskUserinfo(input))
+    .replace(TRAILING_USERINFO, "$1[REDACTED]@");
 }
 
 /**

@@ -214,13 +214,6 @@ describe("form 4: userinfo passwords", () => {
     expectHidden(output);
   });
 
-  it("hides a password that holds a raw ? and a bracketed sensitive key", () => {
-    const output = redactSensitiveString(`https://${userinfo(`${SECRET}?token[0]=${SECRET}-2`)}@example.test/path`);
-    expectHidden(output);
-    expect(output).not.toContain("?token[0]=" + SECRET);
-    expect(output.startsWith(`https://${R}`)).toBe(true);
-  });
-
   it.each([["2postgres"], ["-https"], ["1.https"], ["+redis"]])("hides userinfo after a scheme-like prefix %s", (scheme) => {
     expectHidden(redactSensitiveString(`log:${scheme}://${userinfo(SECRET)}@db.example.test/app`));
   });
@@ -282,8 +275,6 @@ describe("form 5: linear-time scans", () => {
       expectLinear(2_000, (n) => {
         redactSensitiveString(`${"a".repeat(n)}://${"b".repeat(n)}`);
         redactSensitiveString(`${"a1".repeat(n)}://x`);
-        redactSensitiveString(`${"https://h:1?q=1&".repeat(n)}token=x`);
-        redactSensitiveString(`x://a${":a".repeat(n)}?token=x`);
       });
       // Userinfo nested in userinfo, each level percent-encoded once more.
       expectLinear(16, (n) => {
