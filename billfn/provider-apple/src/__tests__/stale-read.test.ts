@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
-import { grantsAccess, isStaleRevocationRead, staleRevocationReadReason } from '../src/stale-read.ts';
+import { test } from 'vitest';
+import { grantsAccess, isStaleRevocationRead, staleRevocationReadReason } from '../stale-read.js';
 
 // Fixed dates, so no decision depends on when the test runs.
 const PERIOD_A = '2026-10-01T00:00:00.000Z';
@@ -16,7 +16,7 @@ const refundedRow = {
 };
 const activeRow = { ...refundedRow, status: 'active' };
 
-const read = (providerChargeId, currentPeriodStart, subscriptionStatus = 'active') => ({
+const read = (providerChargeId: string, currentPeriodStart: string | undefined, subscriptionStatus = 'active') => ({
   subscriptionStatus,
   providerChargeId,
   currentPeriodStart
@@ -73,8 +73,8 @@ test('a paused row is restored only by a read with a later period start', () => 
 
 test('never refuses a read that takes access away or keeps the current charge of a row with access', () => {
   const notice = { chargeId: 'txn_a', replacedChargeIds: ['txn_a'] };
-  assert.equal(isStaleRevocationRead(refundedRow, read('txn_a', PERIOD_A, 'canceled'), notice), false);
   assert.equal(isStaleRevocationRead(refundedRow, read('txn_b', PERIOD_B, 'expired'), notice), false);
+  assert.equal(isStaleRevocationRead(activeRow, read('txn_b', PERIOD_B, 'canceled'), notice), false);
   assert.equal(isStaleRevocationRead(activeRow, read('txn_b', PERIOD_B), notice), false);
   // A row with no stored charge has only its original transaction, which is also its current charge.
   const noCharge = { ...activeRow, providerChargeId: null };
@@ -91,4 +91,27 @@ test('an unreadable or missing period start never counts as later', () => {
 test('grants access only for the statuses BillFn entitles', () => {
   for (const status of ['active', 'trialing', 'grace', 'past_due']) assert.equal(grantsAccess(status), true, status);
   for (const status of ['canceled', 'expired', 'paused', 'failed', 'pending', 'incomplete']) assert.equal(grantsAccess(status), false, status);
+});
+
+test('refuses a read of a replaced charge that shows its refund on a row with access, which would rebind it to that older charge', () => {
+  const notice = { chargeId: 'txn_a', replacedChargeIds: ['txn_a'] };
+  assert.equal(staleRevocationReadReason(activeRow, read('txn_a', PERIOD_A, 'canceled'), notice), 'earlier-charge');
+  // A row without access loses nothing, so a refund of its older charge still settles.
+  assert.equal(staleRevocationReadReason(refundedRow, read('txn_a', PERIOD_A, 'canceled'), notice), null);
+  assert.equal(staleRevocationReadReason(activeRow, read('orig', PERIOD_A, 'canceled'), { chargeId: 'orig' }), 'earlier-charge');
+  // A newer unlinked renewal that shows its refund, or a replaced charge with a later period start, still applies.
+  assert.equal(staleRevocationReadReason(activeRow, read('txn_c', PERIOD_LATER, 'canceled'), notice), null);
+  assert.equal(staleRevocationReadReason(activeRow, read('txn_a', PERIOD_LATER, 'canceled'), notice), null);
+});
+
+test('refuses a read of an unrecorded charge whose period starts strictly earlier than the row\'s, on a row with access', () => {
+  // The row was first verified at renewal B, so the earlier renewal txn_m was never recorded as replaced.
+  const notice = { chargeId: 'txn_m', replacedChargeIds: [] };
+  assert.equal(staleRevocationReadReason(activeRow, read('txn_m', PERIOD_A, 'canceled'), notice), 'earlier-charge');
+  assert.equal(staleRevocationReadReason(activeRow, read('txn_m', PERIOD_A), { chargeId: 'txn_x', replacedChargeIds: [] }), 'earlier-charge');
+  // The comparison is strict: a charge with the same period start, or with no period start, still applies.
+  assert.equal(staleRevocationReadReason(activeRow, read('txn_m', PERIOD_B, 'canceled'), notice), null);
+  assert.equal(staleRevocationReadReason(activeRow, read('txn_m', undefined, 'canceled'), notice), null);
+  // A row without access loses nothing, so the refund still settles.
+  assert.equal(staleRevocationReadReason(refundedRow, read('txn_m', PERIOD_A, 'canceled'), notice), null);
 });
