@@ -35,6 +35,9 @@
   "dependencies": {
     "@billfn/core": "^0.10.2"
   },
+  "peerDependencies": {
+    "@billfn/core": "^0.10.2"
+  },
   "devDependencies": {
     "@superfunctions/db": "0.3.4",
     "@types/node": "^22.0.0",

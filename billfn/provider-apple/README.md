@@ -6,6 +6,8 @@ The Apple provider adapter for BillFn: StoreKit verification, restore and import
 npm install @billfn/provider-apple
 ```
 
+If your app also uses the `billfn` package, upgrade it to 0.10.2 or later in the 0.10.x line so it runs the same core as this provider.
+
 ## One app
 
 ```ts
