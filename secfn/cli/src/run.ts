@@ -86,20 +86,54 @@ export async function runScan(parsed: ParsedArgs): Promise<SecurityFinding[]> {
   return filtered;
 }
 
+const MAX_STAGED_BLOB_BYTES = 1024 * 1024;
+
 async function scanStagedFiles(scanner: ReturnType<typeof createSecurityScanner>): Promise<SecurityFinding[]> {
-  // git prints staged paths relative to the repository root (NUL-separated with
-  // -z, so unusual names are not quoted), so resolve them against the root
-  // rather than the current directory.
-  const { stdout: root } = await execFileAsync("git", ["rev-parse", "--show-toplevel"]);
-  const { stdout } = await execFileAsync("git", ["diff", "--name-only", "--cached", "--diff-filter=ACMRT", "-z"]);
-  const files = stdout.split("\0").filter(Boolean).map((file) => resolve(root.trim(), file));
+  // Scan the blobs recorded in the index, which are what the commit will
+  // contain, never the working-tree files: with partial staging the two differ
+  // and a secret that is staged but since edited out locally must still be
+  // found. git prints paths relative to the repository root (NUL-separated with
+  // -z, so unusual names are not quoted), so findings resolve them against it.
+  const { stdout: rootOut } = await execFileAsync("git", ["rev-parse", "--show-toplevel"]);
+  const root = rootOut.trim();
+  const { stdout: names } = await execFileAsync(
+    "git",
+    ["diff", "--cached", "--name-only", "--no-renames", "--diff-filter=ACMRT", "-z"],
+    { cwd: root, maxBuffer: 64 * 1024 * 1024 },
+  );
+  const staged = new Set(names.split("\0").filter(Boolean));
+  if (staged.size === 0) return [];
+  // `ls-files --stage` lists "<mode> <object> <stage>\t<path>" for each index
+  // entry; only stage-0 regular files and symlinks hold blobs (gitlinks and
+  // unmerged entries are skipped).
+  const { stdout: entries } = await execFileAsync(
+    "git",
+    ["ls-files", "--stage", "-z"],
+    { cwd: root, maxBuffer: 64 * 1024 * 1024 },
+  );
   const findings: SecurityFinding[] = [];
-  for (const file of files) {
+  for (const entry of entries.split("\0")) {
+    const tab = entry.indexOf("\t");
+    if (tab < 0) continue;
+    const path = entry.slice(tab + 1);
+    if (!staged.has(path)) continue;
+    const [mode, object, stage] = entry.slice(0, tab).split(" ");
+    if (stage !== "0" || mode === "160000" || !object) continue;
+    let content: string;
     try {
-      findings.push(...await scanner.scanFile(file));
+      const { stdout: size } = await execFileAsync("git", ["cat-file", "-s", object], { cwd: root });
+      if (Number(size.trim()) > MAX_STAGED_BLOB_BYTES) continue;
+      const blob = await execFileAsync("git", ["cat-file", "blob", object], {
+        cwd: root,
+        encoding: "buffer",
+        maxBuffer: MAX_STAGED_BLOB_BYTES + 1,
+      });
+      content = blob.stdout.toString("utf8");
     } catch {
-      // Missing, binary, or unreadable staged paths are ignored.
+      // Unreadable staged entries are ignored, as unreadable files are in path scans.
+      continue;
     }
+    findings.push(...scanner.scanContent(content, { path: resolve(root, path) }));
   }
   return findings;
 }

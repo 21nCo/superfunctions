@@ -48,6 +48,32 @@ describe("secfn cli", () => {
     }
   });
 
+  it("scans the staged blobs rather than the working-tree files", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "secfn-staged-index-"));
+    execFileSync("git", ["init", "-q"], { cwd: dir });
+    const staged = ("ghp_" + "aB3dE5gH7jK9mN2pQ4sT6vW8xY1zA3cD5fG7");
+    const unstaged = ("xoxb-" + "1234567890-abcdefghijKLMNOP");
+    // Staged with a secret, then cleaned locally without restaging.
+    await writeFile(join(dir, "staged.ts"), `const token = '${staged}';\n`);
+    // Staged clean, then a secret added locally without restaging.
+    await writeFile(join(dir, "clean.ts"), "const token = 'test-placeholder';\n");
+    execFileSync("git", ["add", "staged.ts", "clean.ts"], { cwd: dir });
+    await writeFile(join(dir, "staged.ts"), "const token = 'test-placeholder';\n");
+    await writeFile(join(dir, "clean.ts"), `const token = '${unstaged}';\n`);
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const cwd = process.cwd();
+    process.chdir(dir);
+    try {
+      const findings = await runScan({ command: "scan", values: { staged: true, format: "json" }, rest: [] });
+      expect(findings.some((finding) => finding.match === staged)).toBe(true);
+      expect(findings.some((finding) => finding.file.endsWith("staged.ts"))).toBe(true);
+      expect(findings.some((finding) => finding.match === unstaged)).toBe(false);
+      expect(findings.some((finding) => finding.file.endsWith("clean.ts"))).toBe(false);
+    } finally {
+      process.chdir(cwd);
+    }
+  });
+
   it("supports SARIF output and fail-on thresholds", async () => {
     const dir = await mkdtemp(join(tmpdir(), "secfn-sarif-"));
     const outputPath = join(dir, "secfn.sarif");

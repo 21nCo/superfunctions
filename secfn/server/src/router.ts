@@ -402,17 +402,22 @@ async function runtimeRead<TContext extends SecFnRequestContext>(
     ...requestScope,
     environment: environment as SecretScope["environment"],
   };
-  const resource = kind === "secret" ? `secret:${ctx.params.key}` : `set:${ctx.params.name}`;
+  // Fields taken from the request can carry the bearer value itself (a caller
+  // that sends its token as the key or set name, or echoes it in a header), so
+  // scrub it before anything reaches the durable audit event or its sinks.
+  const scrub = <T extends string | undefined>(value: T): T =>
+    (value === undefined ? value : value.split(tokenValue).join("[redacted]")) as T;
+  const resource = scrub(kind === "secret" ? `secret:${ctx.params.key}` : `set:${ctx.params.name}`);
   const deny = (error: Error, actorId: string, tenantId: string | undefined) =>
     services.audit.write({
       type: "permission_denied",
       severity: "medium",
-      tenantId,
-      namespace: fullScope.namespace,
+      tenantId: scrub(tenantId),
+      namespace: scrub(fullScope.namespace),
       actorId,
-      ip: ctx.ip,
-      userAgent: ctx.userAgent,
-      requestId: ctx.requestId,
+      ip: scrub(ctx.ip),
+      userAgent: scrub(ctx.userAgent),
+      requestId: scrub(ctx.requestId),
       resource,
       action: "read",
       metadata: { reason: error.message },
