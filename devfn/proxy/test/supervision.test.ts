@@ -48,11 +48,12 @@ function fakeController(stateDir: string, script: string): (onStarted: (child: C
       async restartIfStopped() {
         const child = spawn(process.execPath, ["-e", script], { stdio: "ignore" });
         children.push(child);
+        onStarted(child);
         const birthSignature = await processBirthSignature(child.pid!);
         await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ pid: child.pid, ...(birthSignature ? { birthSignature } : {}), startedAt: new Date().toISOString() }));
-        onStarted(child);
-        return child.pid;
+        return { outcome: "started" as const, pid: child.pid! };
       },
+      async whileRoutingLocked<T>(action: () => Promise<T>) { return await action(); },
     };
   };
 }
@@ -103,6 +104,37 @@ describe("Caddy supervision", () => {
     await runProxySupervisor(stateDir, { createController: fakeController(stateDir, "setInterval(() => {}, 1000)"), pollMs: 20 });
     expect(await readSupervisorRecord(stateDir)).toMatchObject({ state: "stopped" });
     expect(await proxySupervisionStatus(stateDir)).toMatchObject({ caddy: "none", supervisor: "stopped", recentRestarts: 0, exits: [] });
+  });
+
+  it("stops without a restart when every route's service has exited", async () => {
+    const stateDir = await stateDirectory();
+    await writeRoutes(stateDir, [route]);
+    let calls = 0;
+    await runProxySupervisor(stateDir, { createController: () => ({
+      async restartIfStopped() { calls += 1; return { outcome: "no-routes" as const }; },
+      async whileRoutingLocked<T>(action: () => Promise<T>) { return await action(); },
+    }), pollMs: 20, backoffBaseMs: 5 });
+    expect(calls).toBe(1);
+    const record = (await readSupervisorRecord(stateDir))!;
+    expect(record.state).toBe("stopped");
+    expect(record.events).toHaveLength(1);
+    expect(record.events[0]!.restartedPid).toBeUndefined();
+    expect(await proxySupervisionStatus(stateDir)).toMatchObject({ supervisor: "stopped", recentRestarts: 0 });
+  });
+
+  it("does not count a Caddy another command started toward the restart limit", async () => {
+    const stateDir = await stateDirectory();
+    await writeRoutes(stateDir, [route]);
+    const abort = new AbortController();
+    let calls = 0;
+    const running = runProxySupervisor(stateDir, { createController: () => ({
+      // Each check finds a Caddy that is already gone again, as if another command started one that exited.
+      async restartIfStopped() { calls += 1; if (calls > RESTART_LIMIT + 2) abort.abort(); return { outcome: "running" as const, pid: 999_999 }; },
+      async whileRoutingLocked<T>(action: () => Promise<T>) { return await action(); },
+    }), pollMs: 5, backoffBaseMs: 1, signal: abort.signal });
+    await running;
+    expect(calls).toBeGreaterThan(RESTART_LIMIT);
+    expect((await readSupervisorRecord(stateDir))?.state).not.toBe("gave-up");
   });
 
   it("leaves supervision to a supervisor that already runs", async () => {

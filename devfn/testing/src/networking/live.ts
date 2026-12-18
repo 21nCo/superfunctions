@@ -777,7 +777,9 @@ export class LiveHost {
     const supervisor = await readSupervisorRecord(this.stateDir);
     if (supervisor && await matchesProcessIdentity(supervisor.pid, supervisor.birthSignature, supervisor.startedAt)) {
       try { process.kill(supervisor.pid, "SIGTERM"); } catch { /* already exited */ }
-      for (let wait = 0; wait < 50 && await matchesProcessIdentity(supervisor.pid, supervisor.birthSignature, supervisor.startedAt); wait += 1) await new Promise((resolve) => setTimeout(resolve, 100));
+      // A restart already under way finishes first (lock wait plus Caddy start), so Caddy is read only after the supervisor is gone.
+      for (let wait = 0; wait < 600 && await matchesProcessIdentity(supervisor.pid, supervisor.birthSignature, supervisor.startedAt); wait += 1) await new Promise((resolve) => setTimeout(resolve, 100));
+      if (await matchesProcessIdentity(supervisor.pid, supervisor.birthSignature, supervisor.startedAt)) throw new Error(`The DevFn Caddy supervisor (pid ${supervisor.pid}) did not exit after SIGTERM.`);
     }
     const owner = await readFile(path.join(this.stateDir, "proxy-owner.json"), "utf8").then(parseProxyOwner, () => undefined);
     if (!owner || await proxyOwnerStatus(owner) !== "active") return;

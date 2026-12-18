@@ -12,8 +12,8 @@ import { promisify } from "node:util";
 import { bindProbe, clientHttpsPort, connectionRefused, defaultProxySettings, effectiveProxySettings, forwardTargetPortFor, installedForwardTarget, isPortAvailable, parsePersistedProxyRoutes, parseProxyOwner, proxyOwnerStatus, proxySettingsConflict, requestedProxySettings, sameProxySettings, scanListenerState, withFileLock, withRoutingLock, ADMIN_PORT_ENV, HTTP_PORT_ENV, HTTPS_PORT_ENV, type ListenerInfo, type ProxyOwner, type ProxySettings } from "@devfn/ports";
 import { matchesProcessIdentity, processBirthSignature, processGroupStatus } from "@devfn/processes";
 import { domainContains, DomainError, ipv6LoopbackAvailable, readRegisteredDomains, verifyCertificate, verifyLocalDns } from "./domains.js";
-import { ensureProxySupervisor, openCaddyLog, supervisionEnabled, type SupervisorController } from "./supervision.js";
-export { CADDY_LOG_FILE, CADDY_LOG_MAX_BYTES, PROXY_SUPERVISOR_ENV, PROXY_SUPERVISOR_FILE, RESTART_LIMIT, caddyLogPath, ensureProxySupervisor, proxySupervisionStatus, readSupervisorRecord, runProxySupervisor, supervisionEnabled, type ProxyExitEvent, type ProxySupervisionStatus, type ProxySupervisorRecord, type SupervisorController, type SupervisorOptions } from "./supervision.js";
+import { ensureProxySupervisor, openCaddyLog, supervisionEnabled, type ProxyRestartOutcome, type SupervisorController } from "./supervision.js";
+export { CADDY_LOG_FILE, CADDY_LOG_MAX_BYTES, PROXY_SUPERVISOR_ENV, PROXY_SUPERVISOR_FILE, RESTART_LIMIT, caddyLogPath, ensureProxySupervisor, proxySupervisionStatus, readSupervisorRecord, runProxySupervisor, supervisionEnabled, type ProxyExitEvent, type ProxySupervisionStatus, type ProxySupervisorRecord, type ProxyRestartOutcome, type SupervisorController, type SupervisorOptions } from "./supervision.js";
 export { DomainError, domainContains, normalizeDomain, readRegisteredDomains, registerDomain, unregisterDomain, verifyCertificate, verifyLocalDns, type RegisteredDomain } from "./domains.js";
 
 const execFileAsync = promisify(execFile);
@@ -415,8 +415,8 @@ export interface CaddyProxyControllerOptions {
   supervise?: boolean;
   /** How the supervisor process is started; defaults to this package's compiled supervisor entry under the current Node. */
   supervisorCommand?: { command: string; args: string[] };
-  /** Called with each Caddy process this controller starts, after its start is confirmed. */
-  onCaddyStarted?: (child: ChildProcess) => void;
+  /** Called with each Caddy process this controller spawns, as soon as it is spawned, whether or not its start is then confirmed. */
+  onCaddySpawned?: (child: ChildProcess) => void;
 }
 
 export class CaddyProxyController implements SupervisorController {
@@ -986,6 +986,7 @@ export class CaddyProxyController implements SupervisorController {
           child = spawn(caddy, ["run", "--config", candidate, "--adapter", "caddyfile", "--pingback", `127.0.0.1:${typeof pingbackAddress === "object" && pingbackAddress ? pingbackAddress.port : 0}`],
             { detached: process.platform !== "win32", stdio: ["pipe", log ?? "ignore", log ?? "ignore"], windowsHide: true });
         } finally { if (log !== undefined) closeSync(log); }
+        this.options.onCaddySpawned?.(child);
         child.stdin?.once("error", () => undefined);
         child.stdin?.end(nonce);
         const childExited = new Promise<true>((resolve) => {
@@ -1064,7 +1065,6 @@ export class CaddyProxyController implements SupervisorController {
               ? ` macOS does not let an unprivileged process bind loopback ports ${privileged.join(" and ")}; choose ports of 1024 or above with ${HTTP_PORT_ENV} and ${HTTPS_PORT_ENV}.` : ""}`);
         }
         child.unref();
-        this.options.onCaddyStarted?.(child);
       } finally { await closePingback(); }
     }
     await rename(candidate, this.configPath);
@@ -1081,16 +1081,21 @@ export class CaddyProxyController implements SupervisorController {
     }
   }
 
-  /**
-   * Start Caddy again from the committed routes, without routes of services
-   * verified gone, when no live DevFn Caddy is recorded: the supervisor's
-   * restart. It starts on the ports the stopped Caddy recorded. Returns the
-   * new Caddy's PID, or undefined when a live Caddy is recorded or no route
-   * is left to serve.
-   */
-  public async restartIfStopped(): Promise<number | undefined> {
+  /** Run an action under the routing and proxy locks every route change takes. */
+  public async whileRoutingLocked<T>(action: () => Promise<T>): Promise<T> {
     await mkdir(this.stateDir, { recursive: true, mode: 0o700 });
-    return await withRoutingLock(this.stateDir, async () => await withFileLock(this.lockPath, async () => {
+    return await withRoutingLock(this.stateDir, async () => await withFileLock(this.lockPath, action, { timeoutMs: PROXY_LOCK_TIMEOUT_MS }));
+  }
+
+  /**
+   * The supervisor's restart: start Caddy again from the committed routes,
+   * without routes of services verified gone, when no live DevFn Caddy is
+   * recorded. It starts on the ports the stopped Caddy recorded, else
+   * `ports` (the last ones the supervisor saw running). `proceed` is asked
+   * under the locks before anything can start Caddy.
+   */
+  public async restartIfStopped({ ports, proceed }: { ports?: ProxySettings; proceed?: () => Promise<boolean> } = {}): Promise<ProxyRestartOutcome> {
+    return await this.whileRoutingLocked(async () => {
       const ownerPid = async (): Promise<number | undefined> => {
         try {
           const owner = parseProxyOwner(await readFile(this.ownerPath, "utf8"));
@@ -1098,20 +1103,27 @@ export class CaddyProxyController implements SupervisorController {
           return status === "active" || status === "unverified" ? owner.pid : undefined;
         } catch { return undefined; }
       };
-      if (await ownerPid() !== undefined) return undefined;
+      const running = await ownerPid();
+      if (running !== undefined) return { outcome: "running", pid: running };
+      // Nothing is started for routes whose services have all exited, not even by journal recovery.
+      const recorded = await this.readState(this.pendingPath) ?? await this.readState(this.statePath);
+      if (!(await withoutExitedServices(recorded?.routes ?? [])).length) return { outcome: "no-routes" };
+      if (proceed && !await proceed()) return { outcome: "cancelled" };
       const stopped = await readFile(this.ownerPath, "utf8").then(parseProxyOwner, () => undefined);
-      this.restartSettings = stopped?.ports;
+      this.restartSettings = stopped?.ports ?? ports;
       try {
         // A pending journal is settled first; recovering it already starts Caddy.
         const state = await this.read();
         const recovered = await ownerPid();
-        if (recovered !== undefined) return recovered;
+        if (recovered !== undefined) return { outcome: "started", pid: recovered };
         const live = await withoutExitedServices(state.routes);
-        if (!live.length) return undefined;
+        if (!live.length) return { outcome: "no-routes" };
         await this.apply({ version: 1, routes: live }, false, state.routes);
-        return await ownerPid();
+        const started = await ownerPid();
+        if (started === undefined) throw new ProxyError("DEVFN_PROXY_RELOAD_FAILED", "Caddy started but no live DevFn Caddy is recorded.");
+        return { outcome: "started", pid: started };
       } finally { this.restartSettings = undefined; }
-    }, { timeoutMs: PROXY_LOCK_TIMEOUT_MS }));
+    });
   }
 
   public async upsert(routes: readonly Omit<ProxyRoute, "updatedAt">[], instanceId?: string): Promise<ProxyRoute[]> {
