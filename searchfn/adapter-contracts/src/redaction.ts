@@ -893,17 +893,7 @@ function userinfoOpenQuote(text: string): UrlQuote | undefined {
   SENSITIVE_KEY_SEPARATOR_FIND.lastIndex = 0;
   const match = SENSITIVE_KEY_SEPARATOR_FIND.exec(joined);
   const start = match === null ? 0 : match.index + match[0].length;
-  const scanned = scanQuotes(decoded, start, undefined);
-  if (scanned !== undefined) return scanned;
-  // The fallback runs the string redactor on the userinfo, which may hold more
-  // userinfo: past the depth limit the quote never closes (fail closed).
-  if (userinfoDepth >= MAX_USERINFO_DEPTH) return { quote: joined.includes("'") ? "'" : '"', depth: UNCLOSABLE_DEPTH };
-  userinfoDepth += 1;
-  try {
-    return stringRedactorOpenQuote(joined);
-  } finally {
-    userinfoDepth -= 1;
-  }
+  return scanQuotes(decoded, start, undefined) ?? stringRedactorOpenQuote(joined);
 }
 
 /**
@@ -1207,9 +1197,7 @@ function urlComponentRanges(input: string): Array<[number, number]> {
   NON_WHITESPACE_RUN.lastIndex = 0;
   for (let run = NON_WHITESPACE_RUN.exec(input); run !== null; run = NON_WHITESPACE_RUN.exec(input)) {
     const text = run[0];
-    // A request target's own query starts at its first ? or #, even when a
-    // URL follows inside it (/_search?next=https://...).
-    const scheme = text.startsWith("/") ? -1 : text.indexOf("://");
+    const scheme = text.indexOf("://");
     if (scheme === -1 && !text.startsWith("/")) continue;
     let position = scheme === -1 ? 0 : scheme + 3;
     while (position < text.length && text[position] !== "?" && text[position] !== "#") position += 1;

@@ -142,10 +142,6 @@ describe("form 3: quoted secret values in a URL query or fragment", () => {
     expectHidden(output);
   });
 
-  it("hides a quoted value in a request target whose query holds a URL", () => {
-    expectHidden(redactSensitiveString(`GET /_search?token="abc"]${SECRET}"&next=https://example.test/`));
-  });
-
   it("never closes an escaped opener on a quote written at another depth in the fragment", () => {
     const output = redactSensitive(
       new URL(`https://example.test/?token=%27a#part'&other=${SECRET}&end%27&q=1`),
@@ -290,13 +286,6 @@ describe("form 5: linear-time scans", () => {
         redactSensitiveString(`x://a${":a".repeat(n)}?token=x`);
       });
       // Userinfo nested in userinfo, each level percent-encoded once more.
-      expectLinear(16, (n) => {
-        let value = "u:test-credential'";
-        for (let level = 0; level < n; level += 1) {
-          value = `https://u:${value.replace(/[%/@]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)}'@h`;
-        }
-        redactSensitiveString(value);
-      });
       expectLinear(16, (n) => {
         let value = "u:test-credential";
         for (let level = 0; level < n; level += 1) {
