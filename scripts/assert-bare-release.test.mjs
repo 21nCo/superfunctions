@@ -5,7 +5,7 @@ import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, syml
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { BareReleaseError, FRONT_DOOR_TEST_TEMPLATE, SHIM_FILE, SHIM_TEMPLATE, TEMPLATE, assertBareRelease, assertPublished, checkBareManifests, checkPackedBare } from './assert-bare-release.mjs';
+import { BareReleaseError, EXCEPTIONS_FILE, FRONT_DOOR_TEST_TEMPLATE, SHIM_FILE, SHIM_TEMPLATE, TEMPLATE, assertBareRelease, assertPublished, checkBareManifests, checkFrontDoorRelease, checkPackedBare, loadBareExceptions } from './assert-bare-release.mjs';
 import { ReleaseTargetError, loadReleaseTargets } from './resolve-release-tag.mjs';
 
 const repoRoot = path.resolve(import.meta.dirname, '..');
@@ -323,13 +323,122 @@ test('gate: a bare tag needs aligned manifests and published scoped packages; ot
   assert.equal(result.version, '1.2.3');
   await assert.rejects(assertBareRelease('fixture-v1.2.3', { root, fetch: registryAnswering({}) }), /not on npm yet/);
   const neverAsked = async () => assert.fail('a non-bare release must not reach the registry');
-  assert.deepEqual(await assertBareRelease('fixture-core-v1.2.3', { root, fetch: neverAsked }), { bare: false });
+  assert.deepEqual(await assertBareRelease('fixture-core-v1.2.3', { root, fetch: neverAsked }), {
+    bare: false,
+    frontDoor: { product: 'fixture', version: '1.2.3', via: 'same-release', bareSlug: 'fixture' },
+  });
   const drifted = product(t, { cliVersion: '1.2.4' });
   await assert.rejects(assertBareRelease('fixture-v1.2.3', { root: drifted, fetch: neverAsked }), /not 1\.2\.3/);
 
   const cli = spawnSync(process.execPath, [path.join(import.meta.dirname, 'assert-bare-release.mjs'), 'fixture-core-v1.2.3', '--root', root], { encoding: 'utf8' });
   assert.equal(cli.status, 0, cli.stderr);
-  assert.match(cli.stdout, /not a bare package release/);
+  assert.match(cli.stdout, /the bare package fixture is at this version too; release fixture-v1\.2\.3 once/);
+  writeJson(path.join(root, 'other/package.json'), { name: '@fixture/other', version: '0.1.0' });
+  const entries = JSON.parse(readFileSync(path.join(root, 'release-packages.json'), 'utf8'));
+  writeJson(path.join(root, 'release-packages.json'), [...entries, { slug: 'fixture-other', path: 'other', name: '@fixture/other' }]);
+  assert.deepEqual(await assertBareRelease('fixture-other-v0.1.0', { root, fetch: neverAsked }), { bare: false, frontDoor: null });
+  const other = spawnSync(process.execPath, [path.join(import.meta.dirname, 'assert-bare-release.mjs'), 'fixture-other-v0.1.0', '--root', root], { encoding: 'utf8' });
+  assert.equal(other.status, 0, other.stderr);
+  assert.match(other.stdout, /not a bare package release or a product's scoped core or CLI/);
+});
+
+/**
+ * The product checkout without its bare release target (the bare package's files stay but are not released), with
+ * `exceptions` written to EXCEPTIONS_FILE when given.
+ */
+function productWithoutBare(t, { exceptions, ...options } = {}) {
+  const root = product(t, options);
+  const entries = JSON.parse(readFileSync(path.join(root, 'release-packages.json'), 'utf8'));
+  writeJson(path.join(root, 'release-packages.json'), entries.filter(entry => entry.kind !== 'bare'));
+  if (exceptions !== undefined) writeJson(path.join(root, EXCEPTIONS_FILE), exceptions);
+  return root;
+}
+
+const bareMissing = error => error instanceof BareReleaseError && error.code === 'bare-missing';
+
+test('core or CLI release: refused when the product has no bare package in the release or on npm', async t => {
+  const root = productWithoutBare(t);
+  for (const tag of ['fixture-core-v1.2.3', 'fixture-cli-v1.2.3']) {
+    await assert.rejects(assertBareRelease(tag, { root, fetch: registryAnswering({}) }), error => bareMissing(error) && /bare package fixture is not at 1\.2\.3/.test(error.message) && /"kind": "bare"/.test(error.message));
+  }
+  const cli = spawnSync(process.execPath, [path.join(import.meta.dirname, 'assert-bare-release.mjs'), 'fixture-core-v1.2.3', '--root', root, '--registry', 'http://127.0.0.1:9'], { encoding: 'utf8' });
+  assert.equal(cli.status, 1);
+  assert.match(cli.stderr, /Could not ask http:\/\/127\.0\.0\.1:9 for fixture@1\.2\.3/);
+
+  // The bare target exists but stays behind the core, and its version is not on npm either.
+  const behind = product(t, { coreVersion: '1.3.0' });
+  writeJson(path.join(behind, 'cli/package.json'), { ...JSON.parse(readFileSync(path.join(behind, 'cli/package.json'), 'utf8')), version: '1.3.0' });
+  await assert.rejects(assertBareRelease('fixture-core-v1.3.0', { root: behind, fetch: registryAnswering({}) }), error => bareMissing(error) && /set fixture \(bare\) to 1\.3\.0 and release fixture-v1\.3\.0 after @fixture\/core/.test(error.message));
+  // The registry failing is never read as "not published".
+  await assert.rejects(assertBareRelease('fixture-core-v1.3.0', { root: behind, fetch: async () => new Response('{}', { status: 503 }) }), error => error.code === 'registry-unavailable');
+});
+
+test('core or CLI release: passes when the bare package releases alongside at the version or is already on npm', async t => {
+  const neverAsked = async () => assert.fail('an aligned release must not reach the registry');
+  const aligned = product(t);
+  for (const tag of ['fixture-core-v1.2.3', 'fixture-cli-v1.2.3']) {
+    const { frontDoor } = await assertBareRelease(tag, { root: aligned, fetch: neverAsked });
+    assert.deepEqual(frontDoor, { product: 'fixture', version: '1.2.3', via: 'same-release', bareSlug: 'fixture' });
+  }
+  // Released alongside means the bare package's own gate passes at that version: drift from the template is refused now.
+  const drifted = product(t, { overrides: { dependencies: { '@fixture/core': '^1.2.3' } } });
+  await assert.rejects(assertBareRelease('fixture-core-v1.2.3', { root: drifted, fetch: neverAsked }), error => error.code === 'misaligned');
+
+  const published = productWithoutBare(t);
+  const answers = { 'https://registry.npmjs.org/fixture/1.2.3': { name: 'fixture', version: '1.2.3' } };
+  assert.deepEqual((await assertBareRelease('fixture-cli-v1.2.3', { root: published, fetch: registryAnswering(answers) })).frontDoor, { product: 'fixture', version: '1.2.3', via: 'published' });
+
+  // A bare entry's linked core counts whatever its name, like filefn's @filefn/server.
+  const linked = product(t);
+  writeJson(path.join(linked, 'core/package.json'), { name: '@fixture/server', version: '1.2.3' });
+  const entries = JSON.parse(readFileSync(path.join(linked, 'release-packages.json'), 'utf8'));
+  entries[0] = { ...entries[0], slug: 'fixture-server', name: '@fixture/server' };
+  entries[2] = { ...entries[2], core: 'fixture-server' };
+  writeJson(path.join(linked, 'release-packages.json'), entries);
+  for (const [file, content] of Object.entries(TEMPLATE.reexportFiles)) writeFileSync(path.join(linked, 'bare', file), content('@fixture/server'));
+  writeJson(path.join(linked, 'bare/package.json'), { ...JSON.parse(readFileSync(path.join(linked, 'bare/package.json'), 'utf8')), version: '1.2.4', dependencies: { '@fixture/server': '1.2.4' } });
+  await assert.rejects(assertBareRelease('fixture-server-v1.2.3', { root: linked, fetch: registryAnswering({}) }), error => bareMissing(error) && /@fixture\/server@1\.2\.3 is fixture's scoped core/.test(error.message));
+});
+
+test('core or CLI release: an excepted product passes without a bare package, and only with a valid exception', async t => {
+  const reason = 'npm refused the name fixture as too similar to an existing package.';
+  const root = productWithoutBare(t, { exceptions: { exceptions: [{ product: 'fixture', reason }] } });
+  const neverAsked = async () => assert.fail('an excepted product must not reach the registry');
+  assert.deepEqual((await assertBareRelease('fixture-core-v1.2.3', { root, fetch: neverAsked })).frontDoor, { product: 'fixture', version: '1.2.3', via: 'exception', reason });
+  const cli = spawnSync(process.execPath, [path.join(import.meta.dirname, 'assert-bare-release.mjs'), 'fixture-cli-v1.2.3', '--root', root], { encoding: 'utf8' });
+  assert.equal(cli.status, 0, cli.stderr);
+  assert.match(cli.stdout, /fixture has no bare package \(scripts\/assert-bare-release\.exceptions\.json\): npm refused/);
+
+  // Another product's exception does not cover this one.
+  const unrelated = productWithoutBare(t, { exceptions: { exceptions: [{ product: 'otherfn', reason }] } });
+  await assert.rejects(assertBareRelease('fixture-core-v1.2.3', { root: unrelated, fetch: registryAnswering({}) }), bareMissing);
+
+  const invalid = async (exceptions, pattern, { withBare = false } = {}) => {
+    const broken = withBare ? product(t) : productWithoutBare(t);
+    writeJson(path.join(broken, EXCEPTIONS_FILE), exceptions);
+    await assert.rejects(loadBareExceptions({ root: broken }), error => error.code === 'invalid-exceptions' && pattern.test(error.message));
+  };
+  await invalid([{ product: 'fixture', reason }], /"exceptions" array/);
+  await invalid({ exceptions: [{ product: 'fixture' }] }, /exactly "product" and "reason"/);
+  await invalid({ exceptions: [{ product: 'fixture', reason: ' ' }] }, /fixture needs a "reason"/);
+  await invalid({ exceptions: [{ product: '@fixture/core', reason }] }, /unscoped npm name/);
+  await invalid({ exceptions: [{ product: 'fixture', reason }, { product: 'fixture', reason }] }, /listed more than once/);
+  await invalid({ exceptions: [{ product: 'fixture', reason }] }, /fixture has a release target, so it has a bare package/, { withBare: true });
+  const unparsable = productWithoutBare(t);
+  mkdirSync(path.join(unparsable, 'scripts'), { recursive: true });
+  writeFileSync(path.join(unparsable, EXCEPTIONS_FILE), '{');
+  await assert.rejects(loadBareExceptions({ root: unparsable }), error => error.code === 'invalid-exceptions');
+});
+
+test('this checkout: the bare exceptions are valid and each names a product with a scoped core or CLI here', async () => {
+  const targets = await loadReleaseTargets({ root: repoRoot });
+  const exceptions = await loadBareExceptions({ root: repoRoot, targets });
+  assert.ok(exceptions.size > 0);
+  for (const product of exceptions.keys()) {
+    const scoped = targets.filter(target => target.name === `@${product}/core` || target.name === `@${product}/cli`);
+    assert.ok(scoped.length > 0, `${product} has no @${product}/core or @${product}/cli release target; remove its exception`);
+    for (const target of scoped) assert.equal((await checkFrontDoorRelease({ root: repoRoot, target, version: '0.0.0', targets, fetch: async () => assert.fail('no registry') })).via, 'exception');
+  }
 });
 
 test('every bare entry of this checkout matches its core and CLI', async () => {

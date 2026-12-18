@@ -18,6 +18,13 @@
 //     any other version (npm exec can reach another installed version under the bin name);
 //   - the core and the CLI are already on npm at that version, so the bare package never points at a missing release.
 // checkBareManifests (everything but the registry) also runs in CI over every bare target of the checkout.
+//
+// The other direction (checkFrontDoorRelease): a tag that publishes a product's scoped core or CLI (a package named
+// @<product>/core or @<product>/cli, or one a bare entry names as its "core" or "cli") is refused unless the product's
+// bare package releases in the same release (its package.json has the tagged version at the tag commit, and for a
+// "kind": "bare" entry its whole template checks out at that version) or is already on npm at that version. Products
+// that cannot have a bare package (npm refused the name, or it belongs to someone else) are listed, each with why, in
+// EXCEPTIONS_FILE; nothing else is exempt.
 
 import { execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
@@ -34,10 +41,12 @@ export const FRONT_DOOR_TEST_TEMPLATE = path.join(import.meta.dirname, 'bare-fro
 /** Where a bare package keeps its copy of the shim, relative to the package. */
 export const SHIM_FILE = 'bin/cli.mjs';
 export const DEFAULT_REGISTRY = 'https://registry.npmjs.org';
+/** Products whose scoped core or CLI releases without a bare package, each with the reason; relative to the checkout. */
+export const EXCEPTIONS_FILE = 'scripts/assert-bare-release.exceptions.json';
 
 export class BareReleaseError extends Error {
   /**
-   * @param {'misaligned' | 'not-published' | 'registry-unavailable' | 'usage'} code
+   * @param {'misaligned' | 'not-published' | 'registry-unavailable' | 'bare-missing' | 'invalid-exceptions' | 'usage'} code
    * @param {string} message
    * @param {Record<string, unknown>} [details]
    */
@@ -214,27 +223,37 @@ function aliasTarget(spec) {
 
 
 /**
+ * The registry's manifest of `name@version`, or null when the registry answers 404. Any other failure, or an answer
+ * for another package or version, refuses.
+ */
+async function fetchPublished(name, version, { registry = DEFAULT_REGISTRY, fetch = globalThis.fetch } = {}) {
+  const base = registry.replace(/\/+$/, '');
+  const url = `${base}/${name.replace('/', '%2f')}/${encodeURIComponent(version)}`;
+  let response;
+  try {
+    response = await fetch(url, { headers: { accept: 'application/json' } });
+  } catch (error) {
+    throw new BareReleaseError('registry-unavailable', `Could not ask ${base} for ${name}@${version}: ${error.message}`, { name, version });
+  }
+  if (response.status === 404) return null;
+  if (!response.ok) throw new BareReleaseError('registry-unavailable', `${base} answered ${response.status} for ${name}@${version}`, { name, version });
+  const body = await response.json();
+  if (body?.name !== name || body?.version !== version) {
+    throw new BareReleaseError('registry-unavailable', `${base} returned ${body?.name}@${body?.version} for ${name}@${version}`, { name, version });
+  }
+  return body;
+}
+
+/**
  * Requires every scoped package to be on the registry at its version. Any answer but the version itself refuses.
  * @param {{ slug: string, name: string, version: string }[]} packages
  * @param {{ registry?: string, fetch?: typeof globalThis.fetch }} [options]
  */
 export async function assertPublished(packages, { registry = DEFAULT_REGISTRY, fetch = globalThis.fetch } = {}) {
-  const base = registry.replace(/\/+$/, '');
   for (const { slug, name, version, bins = [], forbid = [] } of packages) {
-    const url = `${base}/${name.replace('/', '%2f')}/${encodeURIComponent(version)}`;
-    let response;
-    try {
-      response = await fetch(url, { headers: { accept: 'application/json' } });
-    } catch (error) {
-      throw new BareReleaseError('registry-unavailable', `Could not ask ${base} for ${name}@${version}: ${error.message}`, { name, version });
-    }
-    if (response.status === 404) {
+    const body = await fetchPublished(name, version, { registry, fetch });
+    if (body === null) {
       throw new BareReleaseError('not-published', `${name}@${version} is not on npm yet; release ${slug}-v${version} first, then tag the bare package again.`, { name, version });
-    }
-    if (!response.ok) throw new BareReleaseError('registry-unavailable', `${base} answered ${response.status} for ${name}@${version}`, { name, version });
-    const body = await response.json();
-    if (body?.name !== name || body?.version !== version) {
-      throw new BareReleaseError('registry-unavailable', `${base} returned ${body?.name}@${body?.version} for ${name}@${version}`, { name, version });
     }
     for (const forbidden of forbid) {
       const dependencies = installedDependencies(body, forbidden);
@@ -294,13 +313,104 @@ export async function checkPackedBare({ tarball, manifest, shim: template, kind,
   }
 }
 
+const UNSCOPED_NAME = /^[a-z0-9][a-z0-9._-]*$/;
+const SCOPED_FRONT = /^@([a-z0-9][a-z0-9._-]*)\/(?:core|cli)$/;
+
 /**
- * The gate: resolves the tag; for a bare target checks its manifests, then the registry.
- * @returns {Promise<{ bare: false } | { bare: true, name: string, version: string, packages: { slug: string, name: string, version: string }[] }>}
+ * The products excepted from releasing a bare package with their scoped core and CLI, from EXCEPTIONS_FILE (none when
+ * the file is absent). Each entry is { "product": "<unscoped name>", "reason": "<why it has no bare package>" }. A
+ * product that has a release target under its own name has a bare package, so it cannot be excepted.
+ * @returns {Promise<Map<string, string>>} product → reason
+ */
+export async function loadBareExceptions({ root = repoRoot, targets } = {}) {
+  let text;
+  try {
+    text = await readFile(path.join(root, EXCEPTIONS_FILE), 'utf8');
+  } catch (error) {
+    if (error?.code === 'ENOENT') return new Map();
+    throw error;
+  }
+  const invalid = message => new BareReleaseError('invalid-exceptions', `Invalid ${EXCEPTIONS_FILE}: ${message}`);
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch (error) {
+    throw invalid(error.message);
+  }
+  const entries = parsed?.exceptions;
+  if (!Array.isArray(entries)) throw invalid('it must be an object with an "exceptions" array');
+  targets ??= await loadReleaseTargets({ root });
+  const names = new Set(targets.map(target => target.name));
+  const exceptions = new Map();
+  for (const entry of entries) {
+    const keys = entry !== null && typeof entry === 'object' && !Array.isArray(entry) ? Object.keys(entry).sort() : [];
+    if (!same(keys, ['product', 'reason'])) throw invalid(`each entry has exactly "product" and "reason", not ${JSON.stringify(entry)}`);
+    const { product, reason } = entry;
+    if (typeof product !== 'string' || !UNSCOPED_NAME.test(product)) throw invalid(`"product" must be an unscoped npm name, not ${JSON.stringify(product)}`);
+    if (typeof reason !== 'string' || reason.trim() === '') throw invalid(`${product} needs a "reason"`);
+    if (exceptions.has(product)) throw invalid(`${product} is listed more than once`);
+    if (names.has(product)) throw invalid(`${product} has a release target, so it has a bare package; remove its exception`);
+    exceptions.set(product, reason);
+  }
+  return exceptions;
+}
+
+/**
+ * The product a release target is the scoped core or CLI of, and the product's bare release target (null when the
+ * checkout has none), or null when the target is neither. A bare entry's "core" and "cli" slugs count, whatever their
+ * names; otherwise a package named @<product>/core or @<product>/cli belongs to the bare package <product>.
+ */
+export function frontDoorOf(target, targets) {
+  if (target.bare) return null;
+  const linking = targets.find(candidate => candidate.bare && (candidate.bare.core === target.slug || candidate.bare.cli === target.slug));
+  if (linking) return { product: linking.name, bare: linking };
+  const match = SCOPED_FRONT.exec(target.name);
+  if (!match) return null;
+  const [, product] = match;
+  return { product, bare: targets.find(candidate => candidate.name === product) ?? null };
+}
+
+/**
+ * For a release of a product's scoped core or CLI at `version`: refuses it unless the product's bare package releases
+ * in the same release at that version or is already on npm at it, or the product is in EXCEPTIONS_FILE.
+ * @returns {Promise<null | { product: string, version: string, via: 'exception' | 'same-release' | 'published', reason?: string, bareSlug?: string }>}
+ *   null when the target is not a product's scoped core or CLI
+ */
+export async function checkFrontDoorRelease({ root = repoRoot, target, version, targets, registry, fetch }) {
+  targets ??= await loadReleaseTargets({ root });
+  const front = frontDoorOf(target, targets);
+  if (front === null) return null;
+  const { product, bare } = front;
+  if (bare === null) {
+    const exceptions = await loadBareExceptions({ root, targets });
+    if (exceptions.has(product)) return { product, version, via: 'exception', reason: exceptions.get(product) };
+  }
+  if (bare !== null) {
+    const manifest = await readManifest(root, bare);
+    if (manifest.version === version) {
+      // Released together: the bare package's own gate must pass at this version once the core and CLI are on npm.
+      if (bare.bare) await checkBareManifests({ root, target: bare, targets });
+      return { product, version, via: 'same-release', bareSlug: bare.slug };
+    }
+  }
+  if ((await fetchPublished(product, version, { registry, fetch })) !== null) return { product, version, via: 'published' };
+  const fix = bare === null
+    ? `add the bare package ${product} as a "kind": "bare" release target (README, "Bare packages") and release it at ${version} with ${target.name}, or, if npm cannot give us the name ${product}, list it with the reason in ${EXCEPTIONS_FILE}`
+    : `set ${bare.name} (${bare.path}) to ${version} and release ${bare.slug}-v${version} after ${target.name}`;
+  throw new BareReleaseError('bare-missing', `${target.name}@${version} is ${product}'s scoped ${target.name.endsWith('/cli') || bare?.bare?.cli === target.slug ? 'CLI' : 'core'}, but the bare package ${product} is not at ${version} in this release and not on npm at it (AGENTS.md, "Bare npm package names"); ${fix}.`, { product, version });
+}
+
+/**
+ * The gate: resolves the tag; for a bare target checks its manifests, then the registry; for a product's scoped core
+ * or CLI requires its bare package alongside (checkFrontDoorRelease).
+ * @returns {Promise<{ bare: false, frontDoor: Awaited<ReturnType<typeof checkFrontDoorRelease>> } | { bare: true, name: string, version: string, packages: { slug: string, name: string, version: string }[] }>}
  */
 export async function assertBareRelease(tag, { root = repoRoot, registry, fetch } = {}) {
   const target = await resolveReleaseTag(tag, { root });
-  if (!target.bare) return { bare: false };
+  if (!target.bare) {
+    const targets = await loadReleaseTargets({ root });
+    return { bare: false, frontDoor: await checkFrontDoorRelease({ root, target, version: target.version, targets, registry, fetch }) };
+  }
   const { version, packages } = await checkBareManifests({ root, target });
   await assertPublished(packages, { registry, fetch });
   return { bare: true, name: target.name, version, packages };
@@ -327,7 +437,13 @@ if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.me
     const { positionals, root, registry } = parseArgs(process.argv.slice(2));
     const [tag] = positionals;
     const result = await assertBareRelease(tag, { root: root ? path.resolve(root) : repoRoot, registry });
-    if (!result.bare) console.log(`${tag}: not a bare package release; nothing to check.`);
+    if (!result.bare) {
+      const front = result.frontDoor;
+      if (front === null) console.log(`${tag}: not a bare package release or a product's scoped core or CLI; nothing to check.`);
+      else if (front.via === 'exception') console.log(`${tag}: ${front.product} has no bare package (${EXCEPTIONS_FILE}): ${front.reason}`);
+      else if (front.via === 'published') console.log(`${tag}: the bare package ${front.product} is already on npm at this version.`);
+      else console.log(`${tag}: the bare package ${front.product} is at this version too; release ${front.bareSlug}-v${front.version} once this release and its sibling core or CLI are on npm.`);
+    }
     else {
       const scoped = result.packages.map(({ name, version }) => `${name}@${version}`).join(' and ');
       console.log(`${tag}: ${result.name}@${result.version} matches ${scoped}, already on npm.`);
