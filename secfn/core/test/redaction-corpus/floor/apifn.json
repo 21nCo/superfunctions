@@ -206,12 +206,12 @@
     "apifn/vectors/userinfo-5-8": {"hidden":["12-29"],"missed":[],"kept":[],"lost":[],"details":{"provenance":true}},
     "apifn/vectors/userinfo-5-9": {"hidden":["12-29"],"missed":[],"kept":[],"lost":[],"details":{"provenance":true}},
     "apifn/vectors/userinfo-5-10": {"hidden":["12-29"],"missed":[],"kept":[],"lost":[],"details":{"provenance":true}},
-    "apifn/vectors/url-kept-0": {"hidden":[],"missed":[],"kept":["0-19"],"lost":[],"details":{"provenance":true}},
-    "apifn/vectors/url-kept-1": {"hidden":[],"missed":[],"kept":["0-11"],"lost":[],"details":{"provenance":true}},
-    "apifn/vectors/url-kept-2": {"hidden":[],"missed":[],"kept":["0-7"],"lost":[],"details":{"provenance":true}},
-    "apifn/vectors/url-kept-3": {"hidden":[],"missed":[],"kept":["0-10"],"lost":[],"details":{"provenance":true}},
-    "apifn/vectors/url-kept-4": {"hidden":[],"missed":[],"kept":["0-16"],"lost":[],"details":{"provenance":true}},
-    "apifn/vectors/url-kept-5": {"hidden":[],"missed":[],"kept":["0-10"],"lost":[],"details":{"provenance":true}},
+    "apifn/vectors/url-kept-0": {"hidden":[],"missed":[],"kept":["0-19"],"lost":[],"details":{"provenance":true,"unchanged":true}},
+    "apifn/vectors/url-kept-1": {"hidden":[],"missed":[],"kept":["0-11"],"lost":[],"details":{"provenance":true,"unchanged":true}},
+    "apifn/vectors/url-kept-2": {"hidden":[],"missed":[],"kept":["0-7"],"lost":[],"details":{"provenance":true,"unchanged":true}},
+    "apifn/vectors/url-kept-3": {"hidden":[],"missed":[],"kept":["0-10"],"lost":[],"details":{"provenance":true,"unchanged":true}},
+    "apifn/vectors/url-kept-4": {"hidden":[],"missed":[],"kept":["0-16"],"lost":[],"details":{"provenance":true,"unchanged":true}},
+    "apifn/vectors/url-kept-5": {"hidden":[],"missed":[],"kept":["0-10"],"lost":[],"details":{"provenance":true,"unchanged":true}},
     "apifn/vectors/structured-000": {"hidden":["30-47"],"missed":[],"kept":[],"lost":[],"details":{"provenance":true,"stable":true}},
     "apifn/vectors/structured-001": {"hidden":["15-32"],"missed":[],"kept":[],"lost":[],"details":{"provenance":true,"stable":true}},
     "apifn/vectors/structured-002": {"hidden":["19-36"],"missed":[],"kept":[],"lost":[],"details":{"provenance":true,"stable":true}},
@@ -316,8 +316,10 @@
     "apifn/capture/url-012/no-base": {"hidden":["56-72","113-135"],"missed":[],"kept":[],"lost":[],"details":{"provenance":true}},
     "apifn/capture/url-012/base": {"hidden":["56-72","113-135"],"missed":[],"kept":[],"lost":[],"details":{"provenance":true}},
     "apifn/capture/url-012/headers": {"hidden":["67-83","124-146"],"missed":[],"kept":[],"lost":[],"details":{"provenance":true}},
-    "apifn/capture/weak-names": {"hidden":[],"missed":[],"kept":["68-75","109-115"],"lost":[]},
-    "apifn/runner/redact-headers": {"hidden":["95-107"],"missed":[],"kept":[],"lost":[]},
-    "apifn/runner/redact-bodies": {"hidden":["124-137","148-166","258-277"],"missed":[],"kept":["92-110"],"lost":[]}
+    "apifn/capture/weak-header-redirect": {"hidden":["58-65"],"missed":[],"kept":[],"lost":[],"details":{"provenance":true}},
+    "apifn/capture/weak-header-ratelimit": {"hidden":["31-37"],"missed":[],"kept":[],"lost":[],"details":{"provenance":true}},
+    "apifn/capture/weak-names": {"hidden":[],"missed":[],"kept":["68-75","109-115"],"lost":[],"details":{"unchanged":true}},
+    "apifn/runner/redact-headers": {"hidden":["95-107"],"missed":[],"kept":[],"lost":[],"details":{"requestHeaders":{"Authorization":"[REDACTED]"},"requestBodyMarked":false}},
+    "apifn/runner/redact-bodies": {"hidden":["124-137","148-166","258-277"],"missed":[],"kept":["92-110"],"lost":[],"details":{"requestHeaders":{},"requestBodyMarked":true}}
   }
 }

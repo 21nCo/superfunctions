@@ -16,6 +16,8 @@ interface ApiFnOptions {
   contentType?: string;
   /** Report whether a second pass over the output changes nothing (`details.stable`). */
   stable?: boolean;
+  /** Report whether the output equals the input exactly (`details.unchanged`). */
+  unchanged?: boolean;
 }
 
 /** A collector input: the headers and optional body of an exchange. */
@@ -30,15 +32,13 @@ interface RunnerInput {
 const COLLECT_URL = "https://collect.example.test/";
 
 /**
- * Both collectors register what the emitter masks under the weak-name gate; a later echo of the case's own spans is
- * then scrubbed by each registry. The output is that echo after each scrub, so a value either collector registers is hidden.
+ * The response collector registers what the emitter masks under the weak-name gate; a later echo of the case's own
+ * spans is then scrubbed by its registry, as the capture test's weak-name check does. The output is that scrubbed echo.
  */
-function collect(exchange: Exchange, echo: string, options: ApiFnOptions): string[] {
-  const request = createCredentialRegistry(options.redactHeaders);
-  request.collectRequest({ url: COLLECT_URL, ...exchange });
-  const response = createCredentialRegistry(options.redactHeaders);
-  response.collectResponse({ url: COLLECT_URL, ...exchange });
-  return [request.scrub(echo), response.scrub(echo)];
+function collect(exchange: Exchange, echo: string, options: ApiFnOptions): string {
+  const registry = createCredentialRegistry(options.redactHeaders);
+  registry.collectResponse({ url: COLLECT_URL, ...exchange });
+  return registry.scrub(echo);
 }
 
 /** The text an input can hold a found value as: as written, without tabs and newlines, and decoded up to three times. */
@@ -99,7 +99,9 @@ async function runReport(input: RunnerInput, options: ApiFnOptions): Promise<Dri
     ...(options.redactHeaders ? { redactHeaders: options.redactHeaders } : {}),
   });
   const results = report.results.map(({ request: sent, response: received }) => ({ request: sent, response: received }));
-  return { output: flatten(results), value: results };
+  const sent = results[0]?.request;
+  // The facts the runner tests assert at their report paths besides absent values: the header value and a marker in the body.
+  return { output: flatten(results), value: results, details: { requestHeaders: sent?.headers, requestBodyMarked: sent?.body?.includes("[REDACTED]") ?? false } };
 }
 
 /** One input, or a batch of inputs each redacted on its own. */
@@ -134,19 +136,21 @@ export const apifnDriver: Driver = {
     if (testCase.entry === "apifn.collect") {
       const echo = [...testCase.hidden, ...(testCase.safe ?? [])].map((spec) => resolveSpan(input, spec).text).join("\n");
       const value = collect(input as Exchange, echo, options);
-      return { output: flatten(value), value };
+      return { output: value, value, details: { unchanged: value === echo } };
     }
     // The public entries are these emitters in a fresh context (redactText is redactTextIn(text, contextOf(options)), and so on).
     const emit = emitter(testCase.entry, options);
     const redact = (one: unknown): unknown => emit(one, contextOf({ redactHeaders: names }));
     const outputs = each<unknown>(input).map(redact);
     const value = Array.isArray(input) ? outputs : outputs[0];
+    // As the capture test checks a header: each field on its own, in its own context, its value as the input and its own output.
+    const fields = (one: unknown): Array<[string, (ctx: Context) => string]> => testCase.entry === "apifn.redactHeaders"
+      ? Object.entries(one as Record<string, string>).map(([name, field]) => [field, (ctx) => redactHeaderMap({ [name]: field }, ctx, options.base)[name]!])
+      : [[one as string, (ctx) => emit(one, ctx) as string]];
     const details: Record<string, unknown> = {
-      provenance: each<unknown>(input).every((one) => {
-        const text = typeof one === "string" ? one : flatten(one);
-        return provenance(text, (ctx) => { const out = emit(one, ctx); return typeof out === "string" ? out : flatten(out); }, names);
-      }),
+      provenance: each<unknown>(input).every((one) => fields(one).every(([text, run]) => provenance(text, run, names))),
     };
+    if (options.unchanged) details.unchanged = each<unknown>(input).every((one, index) => outputs[index] === one);
     if (options.stable) details.stable = outputs.every((out) => JSON.stringify(redact(out)) === JSON.stringify(out));
     return { output: flatten(value), value, details };
   },

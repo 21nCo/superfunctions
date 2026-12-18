@@ -3,10 +3,13 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import { allCases } from "./cases/index.js";
-import { apifnCases, VECTORS_PATH } from "./cases/apifn.js";
+import { apifnCases, fill, VECTORS_PATH } from "./cases/apifn.js";
 import { apifnDriver } from "./drivers/apifn.js";
 import { RECORD, describeFloor, expectCoverage, expectSpansLocated, expectedDetails, readFloor } from "./floor-suite.js";
 import { validateManifest } from "./schema.js";
+
+/** The two capture cases that read `https:alice:V@host` against a base, where a WHATWG parser sees no userinfo. */
+const DEFERRED = ["apifn/capture/url-011/base", "apifn/capture/url-011/headers"];
 
 /** ApiFn redaction vectors, capture shapes and collection runner cases (SEC-10). */
 describe("ApiFn corpus cases", () => {
@@ -24,12 +27,20 @@ describe("ApiFn corpus cases", () => {
 
   it("imports every vector of the shared ApiFn vector file", () => {
     const vectors = JSON.parse(readFileSync(VECTORS_PATH, "utf8")) as {
-      shapes: unknown[]; configured: unknown[]; combinations: { forms: unknown[] }; urls: { userinfoRefs: number[][]; kept: unknown[] }; structured: { cases: unknown[] };
+      shapes: unknown[]; configured: unknown[]; combinations: { prefixes: string[]; forms: string[]; suffixes: string[] }; urls: { userinfoRefs: number[][]; kept: unknown[] }; structured: { cases: unknown[] };
     };
     const count = (part: string) => apifnCases.filter((testCase) => testCase.origin.source === `apifn:redaction-vectors.json:${part}`).length;
     expect(count("shapes")).toBe(vectors.shapes.length);
     expect(count("configured")).toBe(vectors.configured.length);
     expect(count("combinations")).toBe(vectors.combinations.forms.length);
+    // Each combination case holds every prefix x suffix around its form, expanded here on its own.
+    const { prefixes, forms, suffixes } = vectors.combinations;
+    forms.forEach((form, index) => {
+      const texts = apifnCases.find((testCase) => testCase.id === `apifn/vectors/combination-${String(index).padStart(3, "0")}`)?.input;
+      const expected: string[] = [];
+      for (const prefix of prefixes) for (const suffix of suffixes) expected.push(`${prefix}${fill(form)}${suffix}`);
+      expect(texts, form).toEqual(expected);
+    });
     expect(count("structured")).toBe(vectors.structured.cases.length);
     const groups = new Set(vectors.urls.userinfoRefs.map((ref) => ref.slice(0, 2).join("-")));
     expect(count("urls")).toBe(groups.size + vectors.urls.kept.length);
@@ -37,9 +48,16 @@ describe("ApiFn corpus cases", () => {
     expect(refs).toHaveLength(vectors.urls.userinfoRefs.length);
   });
 
-  it("marks the core redactor's cases intended (or deferred), since @apifn/core 0.4.0 is unreleased, and the released runner's cases shipped", () => {
-    const wrong = apifnCases.filter((testCase) => testCase.entry === "apifn.runCollection" ? testCase.status !== "shipped" : testCase.status === "shipped");
+  it("marks the core redactor's cases intended, since @apifn/core 0.4.0 is unreleased, and the released runner's cases shipped", () => {
+    const wrong = apifnCases.filter((testCase) => !DEFERRED.includes(testCase.id)
+      && testCase.status !== (testCase.entry === "apifn.runCollection" ? "shipped" : "intended"));
     expect(wrong.map((testCase) => testCase.id)).toEqual([]);
+  });
+
+  it("defers only the same-scheme relative reference read against a base, to SEC-7", () => {
+    const deferred = apifnCases.filter((testCase) => testCase.status === "deferred");
+    expect(deferred.map((testCase) => testCase.id).sort()).toEqual([...DEFERRED].sort());
+    for (const testCase of deferred) expect(testCase.disposition, testCase.id).toMatch(/^SEC-7: /);
   });
 
   it.skipIf(RECORD)("hides every intended span on dev and shows the provenance and stability its source test asserts", () => {

@@ -34,7 +34,7 @@ const vectors = JSON.parse(readFileSync(VECTORS_PATH, "utf8")) as Vectors;
 
 /** The fake value the vector file's `{V}` stands for, as the capture test fills it. */
 const V = fake("test-", "vector-value");
-const fill = (template: string): string =>
+export const fill = (template: string): string =>
   Object.entries(vectors.fill).reduce((text, [placeholder, value]) => text.split(placeholder).join(value), template.split(vectors.placeholder).join(V));
 
 const vectorOrigin = (part: string, test: string) => ({ source: `apifn:redaction-vectors.json:${part}`, file: VECTORS_FILE, test });
@@ -77,7 +77,7 @@ const urlCases = (() => {
     ...[...groups].map(([key, refs]) => apifn(`vectors/userinfo-${key}`, vectorOrigin("urls", `userinfoRefs scheme-separator ${key}`),
       "apifn.redactUrl", refs, [V], [], { context: { options: { base } }, expect: PROVENANCE })),
     ...kept.map((ref, index) => apifn(`vectors/url-kept-${index}`, vectorOrigin("urls", `kept[${index}]`),
-      "apifn.redactUrl", fill(ref), [], [fill(ref)], { context: { options: { base } }, expect: PROVENANCE })),
+      "apifn.redactUrl", fill(ref), [], [fill(ref)], { context: { options: { base, unchanged: true } }, expect: { ...PROVENANCE, unchanged: true } })),
   ];
 })();
 
@@ -148,9 +148,14 @@ const captureCases = [
         { context: { options: { base: BASE } }, expect: PROVENANCE, ...sameScheme(url) }),
     ];
   }),
-  // Weak names never register their values, so a later echo of them is kept.
+  // The weak-name headers, each redacted on its own with its provenance checked; dev masks both values.
+  apifn("capture/weak-header-redirect", { ...CAPTURE, test: "reports every marker the emitter writes over the round 20-25 header and URL shapes" }, "apifn.redactHeaders",
+    { "x-auth-request-redirect": "https://a.example.test/cb?state=pending" }, ["pending"], [], { context: { options: { base: BASE, redactHeaders: ["x-custom-credential"] } }, expect: PROVENANCE }),
+  apifn("capture/weak-header-ratelimit", { ...CAPTURE, test: "reports every marker the emitter writes over the round 20-25 header and URL shapes" }, "apifn.redactHeaders",
+    { "x-ratelimit-remaining-tokens": fake("1499", "84") }, ["149984"], [], { context: { options: { base: BASE, redactHeaders: ["x-custom-credential"] } }, expect: PROVENANCE }),
+  // Weak names never register their values, so the response registry keeps a later echo of them.
   apifn("capture/weak-names", { ...CAPTURE, test: "derives in linear time and registers only through the weak-name gate" }, "apifn.collect",
-    { headers: { "x-auth-request-redirect": "https://a.example.test/cb?state=pending", "x-ratelimit-remaining-tokens": fake("1499", "84") } }, [], ["pending", "149984"]),
+    { headers: { "x-auth-request-redirect": "https://a.example.test/cb?state=pending", "x-ratelimit-remaining-tokens": fake("1499", "84") } }, [], ["pending", "149984"], { expect: { unchanged: true } }),
 ];
 
 // The collection runner's own redactor, released in @apifn/collections 0.0.8 and unchanged on dev.
@@ -160,14 +165,14 @@ const runnerCases = [
   apifn("runner/redact-headers", { ...RUNNER, source: "apifn:runner.test.ts", test: RUN_REPORT }, "apifn.runCollection", {
     request: { method: "GET", url: "http://localhost:3000/second", headers: { Authorization: `Bearer ${fake("test-", "env-key")}` } },
     response: { status: 200, headers: { "content-type": "application/json" }, body: "{}" },
-  }, ["test-env-key"], [], { status: "shipped", context: { options: { redactHeaders: ["authorization"] } } }),
+  }, ["test-env-key"], [], { status: "shipped", context: { options: { redactHeaders: ["authorization"] } }, expect: { requestHeaders: { Authorization: "[REDACTED]" } } }),
   apifn("runner/redact-bodies", { ...RUNNER, source: "apifn:runner.test.ts", test: RUN_BODIES }, "apifn.runCollection", {
     request: {
       method: "POST", url: "http://localhost:3000/v1/first", headers: {},
       body: JSON.stringify({ email: "person@example.com", password: fake("test-", "password"), token: fake("test-", "request-token") }),
     },
     response: { status: 200, headers: { "content-type": "application/json" }, body: JSON.stringify({ token: fake("test-", "response-token"), ok: true }) },
-  }, ["test-password", "test-request-token", "test-response-token"], ["person@example.com"], { status: "shipped" }),
+  }, ["test-password", "test-request-token", "test-response-token"], ["person@example.com"], { status: "shipped", expect: { requestBodyMarked: true } }),
 ];
 
 export const apifnCases: RedactionCase[] = [
