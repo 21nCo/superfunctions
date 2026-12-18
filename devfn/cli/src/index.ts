@@ -550,7 +550,8 @@ function isResourcePlan(value: unknown): boolean {
 function redactResult(value: unknown, credentialReferences: boolean): unknown {
   if (Array.isArray(value)) return value.map((item) => redactResult(item, credentialReferences));
   if (!value || typeof value !== "object") return value;
-  return Object.fromEntries(Object.entries(value).map(([key, nested]) => [key,
+  // A receipt's per-variable environment digests serve status's own comparison and stay in the owner-only receipt.
+  return Object.fromEntries(Object.entries(value).filter(([key]) => key !== "startupEnvironment").map(([key, nested]) => [key,
     key === "resources" && isResourcePlan(nested) ? nested
       : credentialReferences && CREDENTIAL_REFERENCES.has(key) && typeof nested === "string" && /^[A-Za-z_][A-Za-z0-9_]*$/.test(nested) ? nested
         : (redactValue({ [key]: null }) as Record<string, unknown>)[key] !== null ? "[REDACTED]"
@@ -572,10 +573,12 @@ function statusLines(result: Record<string, unknown>): string[] {
   const routes = (Array.isArray(result.routes) ? result.routes : []) as Array<{ name: string; hostname: string; health: string; message: string }>;
   const urls = Object.entries((result.urls ?? {}) as Record<string, string>);
   const publicUrls = Object.entries((result.publicUrls ?? {}) as Record<string, string>);
+  const environmentChanged = (Array.isArray(result.environmentChanged) ? result.environmentChanged : []) as Array<{ name: string; variables: string[] }>;
   const oneLine = (value: string) => value.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
   return [
     `runtime ${typeof result.runtime === "string" ? result.runtime : "default"}: ${String(result.state)}${typeof result.profile === "string" ? ` (profile ${result.profile})` : ""}`,
     ...named(result.processes, "process", "state"),
+    ...environmentChanged.map((item) => `process ${item.name}: environment differs from start (${item.variables.join(", ")}); restarting this runtime applies this shell's values`),
     ...named(result.services, "service", "state"),
     ...named(result.tasks, "task", "status"),
     ...routes.map((route) => `route ${route.name} (${route.hostname}): ${route.health === "not-configured" ? route.message : `${route.health}, ${route.message}`}`),
@@ -601,7 +604,7 @@ function renderResult(args: ParsedArgs, result: unknown, output: ReturnType<type
     for (const diagnostic of (result as { diagnostics: Array<{ severity: string; code: string; message: string }> }).diagnostics) output[diagnostic.severity === "error" ? "error" : diagnostic.severity === "warning" ? "warn" : "info"](`${diagnostic.code}: ${diagnostic.message}`);
     return;
   }
-  output.success(`${args.command} completed.`, result);
+  output.success(`${args.command} completed.`, safe);
 }
 
 /** This package's manifest, found next to dist/ (or src/) whichever the module runs from. */
