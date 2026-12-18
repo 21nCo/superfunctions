@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { lstat, mkdir, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -21,7 +21,7 @@ import { livePublicUrls, profileTunnel, publicTemplateInputs, publishLifecycleTu
 import { assertEnvironmentOutputsAvailable, claimEnvironmentOutputs, LIFECYCLE_LOCK, makeStateDirectory, releaseEnvironmentOutputs, withInstanceLifecycleLock, type EnvironmentOutputClaim } from "./outputs.js";
 import { listRuntimeReceipts, newRuntimeId, readReceipt, readRuntimeId, recordRuntimeId, refuseWithoutHardLinks, secureRuntimeDirectory, sharedEnvironmentOutputs, writeEnvironmentOutputs, writeReceipt, type RuntimePath } from "./runtime.js";
 import { preflightTasks, runTask, taskInputRevision, type TaskReceipt } from "./tasks.js";
-import { DevFnError, type CleanupResult, type InstanceIdentity, type RoutingIdentity, type LifecyclePlan, type LifecycleReceipt, type UpOptions } from "./types.js";
+import { DevFnError, type CleanupResult, type InstanceIdentity, type RoutingIdentity, type LifecyclePlan, type LifecycleReceipt, type StartupEnvironmentDigests, type UpOptions } from "./types.js";
 
 /** The runtime name of an identity; the default runtime records none. */
 const runtimeOf = (identity: Pick<InstanceIdentity, "runtime">): string => identity.runtime ?? DEFAULT_RUNTIME;
@@ -218,8 +218,16 @@ function compareCodepoint(left: string, right: string): number {
   return 0;
 }
 
-async function startupFingerprints(config: DevFnConfig, root: string, resolved: ReturnType<typeof resolveEndpointTemplates>): Promise<Record<string, string>> {
+const digest = (value: unknown): string => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+
+/**
+ * Startup fingerprints, plus for each process with an envAllowlist the digest of its startup without the inherited
+ * allowlisted values and one salted digest per allowlisted name, so status can name the variables whose shell value
+ * differs from the one up started with. No value is persisted.
+ */
+async function startupFingerprints(config: DevFnConfig, root: string, resolved: ReturnType<typeof resolveEndpointTemplates>, salt: string): Promise<{ fingerprints: Record<string, string>; environment: StartupEnvironmentDigests }> {
   const fingerprints: Record<string, string> = {};
+  const environment: StartupEnvironmentDigests = { salt, nodes: {} };
   const deadline = Date.now() + 20_000;
   // Resource values may sit under credential-like names that the environment
   // fingerprint masks; the redacted plan still records every selected value.
@@ -234,17 +242,25 @@ async function startupFingerprints(config: DevFnConfig, root: string, resolved: 
     let startup: unknown;
     if (processSpec) {
       const spec = { ...processSpec, env: node.environment, command: node.command, script: node.script };
-      startup = {
+      const masked = (key: string, value: string | undefined) => value !== undefined && (secretNames.has(key) || isCredentialKey(key)) ? "<secret-channel>" : value;
+      const inherited = createProcessEnvironment(spec);
+      const inheritedNames = [...new Set(processSpec.envAllowlist ?? [])].filter((key) => !Object.hasOwn(node.environment, key)).sort(compareCodepoint);
+      const launch = {
         kind: "process", command: resolveAdapterCommand(spec), cwd: processSpec.cwd ?? ".",
         exposure: processSpec.exposure ?? "local", ports: processSpec.ports ?? [],
         environment: declaredEnvironment,
-        inheritedEnvironment: Object.entries(createProcessEnvironment(spec))
-          .filter(([key]) => processSpec.envAllowlist?.includes(key) && !Object.hasOwn(node.environment, key))
-          .sort(([a], [b]) => compareCodepoint(a, b))
-          .map(([key, value]) => [key, secretNames.has(key) || isCredentialKey(key) ? "<secret-channel>" : value]),
         envAllowlist: [...(processSpec.envAllowlist ?? [])].sort(compareCodepoint), secretEnv: [...(processSpec.secretEnv ?? [])].sort(compareCodepoint),
         resources,
       };
+      startup = {
+        ...launch,
+        inheritedEnvironment: Object.entries(inherited)
+          .filter(([key]) => processSpec.envAllowlist?.includes(key) && !Object.hasOwn(node.environment, key))
+          .sort(([a], [b]) => compareCodepoint(a, b))
+          .map(([key, value]) => [key, masked(key, value)]),
+      };
+      if (inheritedNames.length) environment.nodes[name] = { base: digest(launch),
+        variables: Object.fromEntries(inheritedNames.map((key) => [key, digest([salt, name, key, masked(key, inherited[key]) ?? null])])) };
     } else if (serviceSpec) {
       const spec = { ...serviceSpec, env: node.environment };
       const environment = createComposeEnvironment(spec, node.environment);
@@ -257,9 +273,19 @@ async function startupFingerprints(config: DevFnConfig, root: string, resolved: 
         resources,
       };
     } else continue;
-    fingerprints[name] = createHash("sha256").update(JSON.stringify(startup)).digest("hex");
+    fingerprints[name] = digest(startup);
   }
-  return fingerprints;
+  return { fingerprints, environment };
+}
+
+/** Allowlisted names whose inherited value alone changed a process's startup fingerprint; undefined when anything else changed. */
+function inheritedEnvironmentDrift(recorded: StartupEnvironmentDigests | undefined, current: StartupEnvironmentDigests, name: string): string[] | undefined {
+  const before = recorded?.nodes[name];
+  const now = current.nodes[name];
+  if (!before || !now || before.base !== now.base) return undefined;
+  const names = [...new Set([...Object.keys(before.variables), ...Object.keys(now.variables)])].sort(compareCodepoint);
+  const changed = names.filter((key) => before.variables[key] !== now.variables[key]);
+  return changed.length ? changed : undefined;
 }
 
 function portSpecFingerprints(config: DevFnConfig, names: readonly string[]): Record<string, string> {
@@ -415,7 +441,7 @@ const sameUrls = (a: Readonly<Record<string, string>>, b: Readonly<Record<string
 
 /** Whether a receipt's lifecycle still serves what it recorded; live receives its current public URLs. */
 async function receiptIsReady(config: DevFnConfig, root: string, receipt: LifecycleReceipt, processStates: readonly string[], serviceStates: readonly string[],
-  live: { publicUrls?: Record<string, string> } = {}): Promise<boolean> {
+  live: { publicUrls?: Record<string, string>; environmentChanged?: Record<string, string[]> } = {}, tolerateEnvironment = false): Promise<boolean> {
   const ports = Object.fromEntries(receipt.allocations.map((allocation) => [allocation.service, allocation.port]));
   let resolved: ReturnType<typeof resolveEndpointTemplates>;
   try {
@@ -464,9 +490,19 @@ async function receiptIsReady(config: DevFnConfig, root: string, receipt: Lifecy
         completed.inputRevision !== await taskInputRevision(config, root, node, plan.profile, resolved.resources, resolved.nodes[node.name]?.environment, receipt.stateDir ?? defaultStateDir(), receipt.instanceId, completed.lastSuccess?.stateEntries ? undefined : completed.inputRevision)) return false;
     }
     if (receipt.startupFingerprints) {
-      const current = await startupFingerprints(config, root, resolved);
-      if (Object.keys(current).length !== Object.keys(receipt.startupFingerprints).length ||
-        Object.entries(current).some(([name, fingerprint]) => receipt.startupFingerprints?.[name] !== fingerprint)) return false;
+      const recorded = receipt.startupFingerprints;
+      const current = await startupFingerprints(config, root, resolved, receipt.startupEnvironment?.salt ?? "");
+      if (Object.keys(current.fingerprints).length !== Object.keys(recorded).length) return false;
+      // Only status tolerates a shell whose allowlisted values differ from up's: the running lifecycle is unchanged,
+      // and up and restart still treat a changed environment as a changed lifecycle.
+      const changed: Record<string, string[]> = {};
+      for (const [name, fingerprint] of Object.entries(current.fingerprints)) {
+        if (recorded[name] === fingerprint) continue;
+        const names = tolerateEnvironment && Object.hasOwn(recorded, name) ? inheritedEnvironmentDrift(receipt.startupEnvironment, current.environment, name) : undefined;
+        if (!names) return false;
+        changed[name] = names;
+      }
+      if (Object.keys(changed).length) live.environmentChanged = changed;
     }
   } catch (error) {
     // A busy proxy proves nothing about this lifecycle; never replace it on that basis.
@@ -863,8 +899,8 @@ export class DevFnOrchestrator {
       throw error;
     }
     const environment = resolved.environment;
-    let fingerprints: Record<string, string>;
-    try { fingerprints = await startupFingerprints(options.config, options.root, resolved); }
+    let fingerprints: Awaited<ReturnType<typeof startupFingerprints>>;
+    try { fingerprints = await startupFingerprints(options.config, options.root, resolved, randomBytes(16).toString("hex")); }
     catch (error) {
       await registry.release({ invocationId, errorCode: "DEVFN_STARTUP_FINGERPRINT_FAILED" });
       throw error;
@@ -918,7 +954,8 @@ export class DevFnOrchestrator {
       version: 1, projectId: options.config.project.id, instanceId: identity.instanceId, ...(identity.runtime ? { runtime: identity.runtime } : {}), invocationId, profile: plan.profile,
       state: "starting", root: options.root, runtimeDir, stateDir: path.resolve(stateDir), startedAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
       allocations, processes: [], services: [], startedNodes: [], routes: activatedRoutes ?? [], urls: {}, environmentOutputs: [],
-      startupFingerprints: fingerprints,
+      startupFingerprints: fingerprints.fingerprints,
+      ...(Object.keys(fingerprints.environment.nodes).length ? { startupEnvironment: fingerprints.environment } : {}),
       portSpecFingerprints: portSpecFingerprints(options.config, plan.portNames),
       ...(resolved.resources ? { resources: resolved.resources } : {}),
     };
@@ -1096,7 +1133,7 @@ export class DevFnOrchestrator {
       // Ports the old lifecycle does not lease are placeholders, so this pass is provisional.
       const replacement = await resolveWithComposeNetworks(options.config, replacementPlan, options.root, identity, replacementPorts, loadedPolicy?.policy.hostnameSuffix,
         await publicTemplateInputs(options.config, replacementPlan, identity, stateDir), true);
-      await startupFingerprints(options.config, options.root, replacement);
+      await startupFingerprints(options.config, options.root, replacement, "");
       if (existing.state === "ready" && allRunning && deferReadyCleanup && registered === "ready") return existing;
       if (await this.stopExisting(existing, stateDir, registry) === "stopped") onStopped?.();
     }
@@ -1316,8 +1353,8 @@ export class DevFnOrchestrator {
     const processes = await Promise.all(receipt.processes.map(async (managed) => ({ name: managed.name, pid: managed.pid, state: await supervisor.status(managed), logPath: managed.logPath })));
     const compose = new ComposeController();
     const services = await Promise.all(receipt.services.map(async (managed) => ({ ...managed, state: await compose.status(managed) })));
-    const live: { publicUrls?: Record<string, string> } = {};
-    const runtimeReady = receipt.state === "ready" && await receiptIsReady(options.config, options.root, receipt, processes.map((item) => item.state), services.map((item) => item.state), live);
+    const live: { publicUrls?: Record<string, string>; environmentChanged?: Record<string, string[]> } = {};
+    const runtimeReady = receipt.state === "ready" && await receiptIsReady(options.config, options.root, receipt, processes.map((item) => item.state), services.map((item) => item.state), live, true);
     const degraded = receipt.state === "ready" && !runtimeReady;
     // A configured route check is observed through the proxy now; a running process can sit behind an unhealthy route.
     const routes = options.probeRoutes !== false && receipt.state === "ready" && receipt.routes.length && !degraded
@@ -1327,7 +1364,10 @@ export class DevFnOrchestrator {
     // Public URLs are the ones served now; publicUrlsChanged marks those reassigned since the receipt recorded them.
     const publicUrls = state === "ready" && live.publicUrls ? { publicUrls: live.publicUrls, ...(sameUrls(live.publicUrls, receipt.publicUrls) ? {} : { publicUrlsChanged: true }) } : {};
     const tasks = receipt.tasks?.map(({ name, kind, status, reason, inputRevision, attempts }) => ({ name, kind, status, reason, inputRevision, attempts: attempts.length }));
-    return { ok: state !== "failed" && state !== "degraded", state, instanceId: identity.instanceId, runtime: runtimeOf(identity), profile: receipt.profile, processes, services, ...(tasks ? { tasks } : {}), ...(routes ? { routes } : {}), allocations: receipt.allocations, urls: state === "ready" || (routeDegraded && !degraded) ? receipt.urls : {}, ...publicUrls };
+    // Names only: this shell's allowlisted values differ from those the running processes started with.
+    const environmentChanged = runtimeReady && live.environmentChanged
+      ? { environmentChanged: Object.entries(live.environmentChanged).sort(([a], [b]) => compareCodepoint(a, b)).map(([name, variables]) => ({ name, variables })) } : {};
+    return { ok: state !== "failed" && state !== "degraded", state, instanceId: identity.instanceId, runtime: runtimeOf(identity), profile: receipt.profile, processes, services, ...(tasks ? { tasks } : {}), ...(routes ? { routes } : {}), allocations: receipt.allocations, urls: state === "ready" || (routeDegraded && !degraded) ? receipt.urls : {}, ...publicUrls, ...environmentChanged };
   }
 
   public async doctor(options: { config: DevFnConfig; root: string; profile?: string; stateDir?: string; runtime?: string }): Promise<{ ok: boolean; diagnostics: Array<{ code: string; severity: "error" | "warning" | "info"; message: string; details?: unknown }> }> {

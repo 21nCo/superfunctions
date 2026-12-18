@@ -572,10 +572,12 @@ function statusLines(result: Record<string, unknown>): string[] {
   const routes = (Array.isArray(result.routes) ? result.routes : []) as Array<{ name: string; hostname: string; health: string; message: string }>;
   const urls = Object.entries((result.urls ?? {}) as Record<string, string>);
   const publicUrls = Object.entries((result.publicUrls ?? {}) as Record<string, string>);
+  const environmentChanged = (Array.isArray(result.environmentChanged) ? result.environmentChanged : []) as Array<{ name: string; variables: string[] }>;
   const oneLine = (value: string) => value.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
   return [
     `runtime ${typeof result.runtime === "string" ? result.runtime : "default"}: ${String(result.state)}${typeof result.profile === "string" ? ` (profile ${result.profile})` : ""}`,
     ...named(result.processes, "process", "state"),
+    ...environmentChanged.map((item) => `process ${item.name}: environment differs from start (${item.variables.join(", ")}); devfn restart applies this shell's values`),
     ...named(result.services, "service", "state"),
     ...named(result.tasks, "task", "status"),
     ...routes.map((route) => `route ${route.name} (${route.hostname}): ${route.health === "not-configured" ? route.message : `${route.health}, ${route.message}`}`),
