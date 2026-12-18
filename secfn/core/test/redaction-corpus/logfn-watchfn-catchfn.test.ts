@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 
 import { catchfnCases } from "./cases/catchfn.js";
 import { FAMILIES, KEY_TABLE, SEPARATOR_CODE_POINTS, sampleIndices } from "./cases/logfn-generators.js";
-import { RUNTIME_DISAGREEMENTS, SAMPLE_SIZES, SEED, VECTOR_PATHS, familyCases, logfnCases } from "./cases/logfn.js";
+import { RUNTIME_DISAGREEMENTS, SAMPLE_SIZES, SEED, VECTOR_PATHS, VECTORS_WITHOUT_HIDDEN, familyCases, logfnCases } from "./cases/logfn.js";
 import { allCases } from "./cases/index.js";
 import { catchfnDriver } from "./drivers/catchfn.js";
 import { logfnDriver, logfnPythonDriver } from "./drivers/logfn.js";
@@ -22,16 +22,18 @@ const cases = [...logfnCases, ...catchfnCases];
 const SEED_EXAMPLES: Record<string, { size: number; first: number[] }> = {
   "key-form": { size: 5655, first: [306, 645, 793] },
   "separator-escape": { size: 29025, first: [344, 694, 1556] },
-  "bmp-separator": { size: 49740, first: [11433, 15064, 19218] },
+  "bmp-separator": { size: 32343, first: [7436, 9797, 12497] },
   "nested-json": { size: 726, first: [25, 58, 82] },
   "escape-layer": { size: 2958, first: [965, 971, 1045] },
   "long-separator": { size: 1250, first: [278, 374, 805] },
   "shared-prefix": { size: 2, first: [0, 1] },
   "no-at-sign": { size: 31, first: [0, 9, 10] },
-  "preview-boundary": { size: 75, first: [30, 37, 41] },
+  "preview-email": { size: 25, first: [10, 15, 18] },
+  "preview-bearer": { size: 20, first: [2, 7, 12] },
+  "preview-password": { size: 18, first: [4, 5, 8] },
 };
 /** SHA-256 of every sampled case's ID, input and spans, in order. */
-const SAMPLE_DIGEST = "5b894f3574fc410be846f3d11e0443c0c33e1ece51e54db818fa543a94b96ab0";
+const SAMPLE_DIGEST = "2e45fd655abf5311b418efaa5d66cfab0a5620e434ce306785a8ac2c9ba4734f";
 
 describe("LogFn and CatchFn corpus cases", () => {
   it("accepts every case, with unique IDs and inputs", () => {
@@ -71,7 +73,11 @@ describe("LogFn and CatchFn corpus cases", () => {
 
   it("reads byte-identical conformance vectors from both runtimes", () => {
     expect(readFileSync(VECTOR_PATHS[0]!)).toEqual(readFileSync(VECTOR_PATHS[1]!));
-    expect(logfnCases.filter((testCase) => testCase.id.startsWith("logfn/vector/")).length).toBeGreaterThan(0);
+    const vectorCases = logfnCases.filter((testCase) => testCase.id.startsWith("logfn/vector/"));
+    expect(vectorCases.length).toBeGreaterThan(0);
+    // Every vector case hides at least one span, unless it is listed with the reason it cannot.
+    expect(vectorCases.filter((testCase) => testCase.hidden.length === 0).map((testCase) => testCase.id.slice("logfn/vector/".length)).sort())
+      .toEqual(Object.keys(VECTORS_WITHOUT_HIDDEN).sort());
   });
 
   it("marks CatchFn card and identity cases as product-context opt-ins", () => {

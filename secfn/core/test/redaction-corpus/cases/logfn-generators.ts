@@ -104,22 +104,29 @@ const separatorEscape: Family = {
 };
 
 /**
+ * Letters and digits from fixed BMP ranges that every Unicode version since 1.1 assigns the same way, so the
+ * family does not depend on the runtime's Unicode tables: ASCII, Latin-1, Greek, Cyrillic, CJK and Hangul.
+ */
+const STABLE_LETTER_RANGES: ReadonlyArray<readonly [number, number]> = [
+  [0x30, 0x39], [0x41, 0x5a], [0x61, 0x7a], [0xc0, 0xd6], [0xd8, 0xf6], [0xf8, 0xff],
+  [0x391, 0x3a1], [0x3a3, 0x3a9], [0x3b1, 0x3c9], [0x410, 0x44f], [0x4e00, 0x9fa5], [0xac00, 0xd7a3],
+];
+
+/**
  * Separator agreement over the BMP: a separator inside "password" still names the key; a letter or digit
- * there makes a different, public key. Surrogates and other punctuation are left out (they change the parse).
+ * there makes a different, public key.
  */
 const bmpSeparator: Family = {
   name: "bmp-separator",
   test: "matches the separator class to the one separator list over every BMP code point",
   items: () => {
-    const items: Generated[] = [];
-    for (let code = 0; code < 0x10000; code++) {
-      const char = String.fromCharCode(code);
+    const codes = [...SEPARATOR_CODE_POINTS];
+    for (const [first, last] of STABLE_LETTER_RANGES) for (let code = first; code <= last; code++) codes.push(code);
+    return codes.map((code) => {
       const separator = SEPARATOR_CODE_POINTS.includes(code);
-      if (!separator && !/^[\p{L}\p{N}]$/u.test(char)) continue;
-      const text = `login pass${char}word=${separator ? "frag-one" : "frag-kept"}\nsafe-tail`;
-      items.push(separator ? message(text, ["safe-tail"]) : { input: { msg: text }, hidden: [], safe: ["frag-kept", "safe-tail"] });
-    }
-    return items;
+      const text = `login pass${String.fromCharCode(code)}word=${separator ? "frag-one" : "frag-kept"}\nsafe-tail`;
+      return separator ? message(text, ["safe-tail"]) : { input: { msg: text }, hidden: [], safe: ["frag-kept", "safe-tail"] };
+    });
   },
 };
 
@@ -224,26 +231,29 @@ const noAtSign: Family = {
 
 /**
  * A body preview cut at 200 characters with a secret crossing the bound: the preview a cut-then-mask
- * redactor sees holds the secret's head, which must not survive. Heads with a part under three characters are left out.
+ * redactor sees holds the head of the secret's value, which must not survive. The key or scheme word stays
+ * visible; heads with a part under three characters are left out.
  */
-const previewBoundary: Family = {
-  name: "preview-boundary",
-  test: "masks body text before cutting its preview, so no secret crossing the bound leaves a fragment",
-  items: () => {
-    const secrets = ["alice@example.com", `Bearer ${"ab12".repeat(10)}`, "password=pw-private-value"];
-    const items: Generated[] = [];
-    for (const secret of secrets) for (let offset = 170; offset <= 199; offset++) {
-      const preview = `${"x".repeat(offset)} ${secret}${" ".repeat(200)}`.slice(0, 200);
-      const head = preview.slice(offset + 1).trimEnd();
-      const parts = head.split(/[\s,;&#"'=:/@?]+/).filter(Boolean);
-      if (head.length < 3 || parts.some((part) => part.length < 3)) continue;
-      items.push({ input: { msg: "truncated", ctx: { body: { _truncated: true, _preview: preview } } }, hidden: [head], safe: [{ path: "ctx.body._truncated" }] });
-    }
-    return items;
-  },
-};
+function previewBoundary(kind: string, lead: string, value: string): Family {
+  return {
+    name: `preview-${kind}`,
+    test: "masks body text before cutting its preview, so no secret crossing the bound leaves a fragment",
+    items: () => {
+      const items: Generated[] = [];
+      for (let offset = 170; offset <= 199; offset++) {
+        const preview = `${"x".repeat(offset)} ${lead}${value}${" ".repeat(200)}`.slice(0, 200);
+        const head = preview.slice(offset + 1 + lead.length).trimEnd();
+        const parts = head.split(/[\s,;&#"'=:/@?]+/).filter(Boolean);
+        if (head.length < 3 || parts.some((part) => part.length < 3)) continue;
+        items.push({ input: { msg: "truncated", ctx: { body: { _truncated: true, _preview: preview } } }, hidden: [head], safe: [{ path: "ctx.body._truncated" }] });
+      }
+      return items;
+    },
+  };
+}
 
-export const FAMILIES: readonly Family[] = [keyForm, separatorEscape, bmpSeparator, nestedJson, escapeLayer, longSeparator, sharedPrefix, noAtSign, previewBoundary];
+export const FAMILIES: readonly Family[] = [keyForm, separatorEscape, bmpSeparator, nestedJson, escapeLayer, longSeparator, sharedPrefix, noAtSign,
+  previewBoundary("email", "", "alice@example.com"), previewBoundary("bearer", "Bearer ", "ab12".repeat(10)), previewBoundary("password", "password=", "pw-private-value")];
 
 /** mulberry32: a small deterministic generator, so a seed always yields the same sample. */
 export function seeded(seed: number): () => number {

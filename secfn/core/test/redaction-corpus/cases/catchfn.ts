@@ -12,6 +12,7 @@ function catchfn(
   return { id: `catchfn/${id}`, origin: { ...DEV, source, test }, status: "shipped", product: "catchfn", entry, input, hidden, safe, ...rest };
 }
 
+const groups = (card: string) => card.split(/[\s-]/);
 const NESTED = "redacts sensitive keys in nested objects and arrays";
 const CARDS = "masks card numbers";
 const URLS = "redacts sensitive and custom query parameters";
@@ -36,10 +37,12 @@ export const catchfnCases: RedactionCase[] = [
     ["url-field-secret"], ["id=42"]),
   ...KEY_PATTERNS.map(([key, optIn]) => catchfn(`key/${key.toLowerCase()}`, NESTED, "catchfn.redactObject",
     { [key]: `${key}-value-hidden`, note: "kept-note" }, [`${key}-value-hidden`], [{ path: "note" }], { source: PATTERNS, ...(optIn ? { optIn } : {}) })),
-  catchfn("card-single", CARDS, "catchfn.redactString", "Card: 1234-5678-9012-3456", ["1234-5678-9012-3456"], ["Card:"], { optIn: "payment" }),
+  // Each digit group is its own span too, so a partial mask (XXXX-XXXX-XXXX-3456) counts as a miss.
+  catchfn("card-single", CARDS, "catchfn.redactString", "Card: 1234-5678-9012-3456", ["1234-5678-9012-3456", ...groups("1234-5678-9012-3456")], ["Card:"], { optIn: "payment" }),
   catchfn("card-multiple", CARDS, "catchfn.redactString", "Cards: 1234567890123456 and 9876-5432-1098-7654",
-    ["1234567890123456", "9876-5432-1098-7654"], ["Cards:"], { optIn: "payment" }),
-  catchfn("card-in-object", CARDS, "catchfn.redactObject", { note: "paid with 4000 1234 5678 9010" }, ["4000 1234 5678 9010"], [], { optIn: "payment" }),
+    ["1234567890123456", "9876-5432-1098-7654", ...groups("9876-5432-1098-7654")], ["Cards:"], { optIn: "payment" }),
+  catchfn("card-in-object", CARDS, "catchfn.redactObject", { note: "paid with 4000 1234 5678 9010" },
+    ["4000 1234 5678 9010", ...groups("4000 1234 5678 9010")], [], { optIn: "payment" }),
   catchfn("url-query", URLS, "catchfn.redactUrl", "https://api.example.com/data?id=123&token=abc-token&key=xyz-key", ["abc-token", "xyz-key"], ["id=123"]),
   catchfn("url-custom-query", URLS, "catchfn.redactUrl", "https://api.example.com?user_id=123&session=abc-session",
     ["abc-session"], ["user_id=123"], { context: { options: { params: ["session"] } } }),

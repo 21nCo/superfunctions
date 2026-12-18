@@ -14,14 +14,14 @@ export const SEED = 0x5ec11;
 /** Cases kept per family, from its whole cross product. */
 export const SAMPLE_SIZES: Record<string, number> = {
   "key-form": 40, "separator-escape": 40, "bmp-separator": 12, "nested-json": 10, "escape-layer": 12,
-  "long-separator": 6, "shared-prefix": 2, "no-at-sign": 8, "preview-boundary": 8,
+  "long-separator": 6, "shared-prefix": 2, "no-at-sign": 8, "preview-email": 3, "preview-bearer": 3, "preview-password": 3,
 };
 
 /**
  * Cases on which the two dev runtimes hide different spans today. Each stays `deferred` with both
  * floors recorded (floor/logfn.json and floor/logfn-python.json) until the runtimes agree.
  */
-export const RUNTIME_DISAGREEMENTS: ReadonlySet<string> = new Set<string>(["logfn/subclass-serialization", "logfn/subclass-serialization-python"]);
+export const RUNTIME_DISAGREEMENTS: ReadonlySet<string> = new Set<string>([]);
 const DISAGREEMENT = "SEC-7: the TypeScript and Python LogFn redactors hide different spans; both floors are recorded";
 
 /** Every LogFn case is `intended`: the dev redactors are unreleased and next's default rules are not on dev yet. */
@@ -53,6 +53,7 @@ export function familyCases(family: Family, seed: number): RedactionCase[] {
 const TOKEN = "ab12".repeat(10);
 const SCHEME_JWT = fake("eyJ", "0ZXN0.e30.sig");
 const BASIC = Buffer.from("test-user:test-password").toString("base64");
+const SHORT_BASIC = Buffer.from("a:b").toString("base64");
 const DIGEST_RESPONSE = fake("6629fae4", "9393a053", "97450978", "507c4ef1");
 const DIGEST = `Proxy-Authorization: Digest username="Mufasa", realm="test realm", nonce="dcd98b", uri="/dir", response="${DIGEST_RESPONSE}"`;
 
@@ -73,7 +74,7 @@ const namedCases: RedactionCase[] = [
   logfn("authorization-digest", named("masks whole Authorization header values for any scheme and short Basic credentials"),
     { build: () => ({ msg: DIGEST }) }, ["Mufasa", "dcd98b", DIGEST_RESPONSE]),
   logfn("short-basic", named("masks whole Authorization header values for any scheme and short Basic credentials"),
-    { msg: "sent Basic YTpi" }, ["YTpi"], ["sent"]),
+    { build: () => ({ msg: `sent Basic ${SHORT_BASIC}` }) }, [SHORT_BASIC], ["sent"]),
   logfn("authorization-aws4", named("masks whole Authorization header values for any scheme and short Basic credentials"),
     { msg: "authorization=AWS4-HMAC-SHA256 Credential=AKID/20261113, Signature=fe5f80f77d5f" }, ["AKID", "fe5f80f77d5f"]),
   logfn("authorization-digest-spaced", named("masks whole Authorization header values for any scheme and short Basic credentials"),
@@ -129,8 +130,8 @@ const namedCases: RedactionCase[] = [
   }, ["serializer-private"], ["kept-one", { path: "ctx.note" }]),
   logfn("subclass-serialization-python", named("list, dict and scalar subclasses become plain data after the terminal policy",
     "logfn/python/tests/test_default_redaction.py"), {
-    msg: "subclasses", ctx: { mapping: { $subclass: { items: ["kept-three"], serialized: [{ password: "iter-private" }] } }, number: 7 },
-  }, ["iter-private"], ["kept-three", { path: "ctx.number" }]),
+    msg: "subclasses", ctx: { mapping: { $subclass: { items: ["kept-three"], serialized: { password: "reduce-private" } } }, number: 7 },
+  }, ["reduce-private"], ["kept-three", { path: "ctx.number" }]),
   logfn("cycles-prototype-key", { ...NEXT, source: "logfn:redact-cycles.test.ts", file: "logfn/typescript/src/pipeline/redact-cycles.test.ts",
     test: "redacts cyclic and prototype-key context without skipping the stage" },
   { build: () => {
@@ -161,17 +162,47 @@ function stringLeaves(value: unknown, into: string[] = []): string[] {
   return into;
 }
 
-/** The input text an expected string replaced with the marker, at the same path in input and expected. */
+/** Collects `$match.excludes` texts: the vector names them as text that must not appear. */
+function excluded(value: unknown, into: string[] = []): string[] {
+  if (Array.isArray(value)) value.forEach((item) => excluded(item, into));
+  else if (value && typeof value === "object") {
+    const match = (value as { $match?: { excludes?: string[] } }).$match;
+    if (match) into.push(...(match.excludes ?? []));
+    else Object.values(value).forEach((item) => excluded(item, into));
+  }
+  return into;
+}
+
+/**
+ * The event a vector's input becomes, at the paths its expected output uses: an `$error` is the
+ * `{ name, message, stack, cause }` it redacts to, and caller layers merge under the call ctx.
+ */
+function projected(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(projected);
+  if (!value || typeof value !== "object") return value;
+  const error = (value as { $error?: Record<string, unknown> }).$error;
+  if (error) return { ...error, ...(error.cause !== undefined ? { cause: projected(error.cause) } : {}) };
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, projected(item)]));
+}
+
+/** The input text the expected output replaces with the marker, at the same path; a value replaced whole gives its leaves. */
 function replacedSpans(input: unknown, expected: unknown, marker: string, into: string[] = []): string[] {
-  if (typeof input === "string" && typeof expected === "string" && expected.includes(marker)) {
+  if (expected === marker && input !== null && typeof input !== "string" && typeof input !== "boolean") {
+    if (typeof input === "number") into.push(String(input));
+    else stringLeaves(input, into);
+  } else if (typeof input === "string" && typeof expected === "string" && expected.includes(marker)) {
     const pieces = expected.split(marker);
+    const spans: string[] = [];
     let cursor = 0;
-    pieces.forEach((piece, index) => {
+    const aligned = pieces.every((piece, index) => {
       const at = index === pieces.length - 1 ? input.lastIndexOf(piece) : input.indexOf(piece, cursor);
-      if (at < cursor || (index === 0 && at !== 0)) return;
-      if (index > 0 && at > cursor) into.push(input.slice(cursor, at));
+      if (at < cursor || (index === 0 && at !== 0) || (index === pieces.length - 1 && at + piece.length !== input.length)) return false;
+      if (index > 0 && at > cursor) spans.push(input.slice(cursor, at));
       cursor = at + piece.length;
+      return true;
     });
+    // When the expected text drops more than the marker covers (glued text), the words it no longer holds are the spans.
+    into.push(...(aligned ? spans : input.split(/[\s,;&#"'=:/@?{}\\]+/).filter((word) => word.length >= 3 && !expected.includes(word))));
   } else if (input && expected && typeof input === "object" && typeof expected === "object") {
     for (const [key, value] of Object.entries(expected)) replacedSpans((input as Record<string, unknown>)[key], value, marker, into);
   }
@@ -186,19 +217,36 @@ function distinctive(span: string, text: string): boolean {
   return !fragments(span).some((part) => outside.includes(part));
 }
 
+/** A span, or when it is not distinctive (addresses sharing a domain), each of its parts that is. */
+function checkable(span: string, text: string, marker: string, kept: string): string[] {
+  if (span.length < 3 || span.includes(marker) || !text.includes(span) || kept.includes(span)) return [];
+  if (distinctive(span, text)) return [span];
+  const outside = text.split(span).join("\u0001");
+  return fragments(span).filter((part) => !outside.includes(part) && !kept.includes(part) && distinctive(part, text));
+}
+
+/** Vector cases that hide nothing checkable, with the reason; every other vector case must hide at least one span. */
+export const VECTORS_WITHOUT_HIDDEN: Record<string, string> = {};
+
 /**
- * A vector's hidden spans are its `absent` texts and the input text its expected output replaces with the
- * marker; expected strings with no marker that the input already holds are safe.
+ * A vector's hidden spans are its `absent` and `$match.excludes` texts and the input text its expected output
+ * replaces with the marker (spans the expected output still holds, or under three characters, are left out); expected strings with no marker that the input already holds are safe. Caller
+ * layers travel in the input as `$layers`, so their secrets are spans too.
  */
-function vectorCase(vector: Vector, marker: string): RedactionCase {
-  const text = flatten(vector.input);
-  const hidden = [...new Set([...(vector.absent ?? []), ...replacedSpans(vector.input, vector.expected, marker)])]
-    .filter((span) => text.includes(span) && distinctive(span, text));
+function vectorCase(vector: Vector, defaultMarker: string): RedactionCase {
+  const marker = typeof vector.options?.replacement === "string" ? vector.options.replacement : defaultMarker;
+  const input = { ...vector.input, ...(vector.layers ? { $layers: vector.layers } : {}) };
+  const layers = (vector.layers ?? {}) as Record<string, Record<string, unknown> | undefined>;
+  const event = projected({ ...vector.input, ctx: { ...layers.enrich, ...layers.base, ...layers.child, ...(vector.input.ctx as object | undefined) } });
+  const text = flatten(input);
+  // Text the expected output keeps (an allowlisted copy of a secret) is not a hidden span.
+  const kept = stringLeaves(vector.expected).join("\u0000");
+  const hidden = [...new Set([...(vector.absent ?? []), ...excluded(vector.expected), ...replacedSpans(event, vector.expected, marker)]
+    .flatMap((span) => checkable(span, text, marker, kept)))];
   const safe = [...new Set(stringLeaves(vector.expected))]
     .filter((leaf) => leaf.length >= 3 && !leaf.includes(marker) && !leaf.startsWith("[") && text.includes(leaf) && !hidden.some((span) => leaf.includes(span)));
-  const options = { ...(vector.options ? { redaction: vector.options } : {}), ...(vector.layers ? { layers: vector.layers } : {}) };
   return logfn(`vector/${vector.id}`, { ...DEV, source: "logfn:redaction-vectors.json", file: "logfn/typescript/conformance/redaction-vectors.json", test: vector.id },
-    vector.input, hidden, safe, Object.keys(options).length ? { context: { options } } : {});
+    input, hidden, safe, vector.options ? { context: { options: { redaction: vector.options } } } : {});
 }
 
 const vectors = JSON.parse(readFileSync(VECTOR_PATHS[0]!, "utf8")) as { marker: string; vectors: Vector[] };

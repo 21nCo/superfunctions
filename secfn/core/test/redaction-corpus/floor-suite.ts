@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 
 import { declaredLabels, flatten, fragments, resolveSpan, runCase, type CaseFloor, type Driver } from "./evaluate.js";
 import { buildInput, type RedactionCase } from "./schema.js";
@@ -83,6 +83,8 @@ export async function describeFloor(driver: Driver, cases: readonly RedactionCas
   const available = await driver.available();
 
   describe(`${name} floor (${driver.implementation})`, () => {
+    afterAll(async () => { await driver.close?.(); });
+
     it("records a floor entry for every case and no other", () => {
       if (RECORD && available) return;
       const floor = readFloor(name);

@@ -6,6 +6,7 @@ Each request is {"input", "options", "layers"}; each reply is {"output": <redact
 
 from __future__ import annotations
 
+import io
 import json
 import sys
 from typing import Any
@@ -17,21 +18,17 @@ from logfn import redact_event  # noqa: E402
 
 
 def subclass(spec: dict[str, Any]) -> list[Any]:
-    """A list subclass whose iteration and text forms yield ``serialized``, not its items."""
+    """A list subclass holding ``items`` whose own text and pickle forms yield ``serialized``."""
     serialized = spec["serialized"]
-    entries = serialized if isinstance(serialized, list) else [serialized]
 
     class Encoded(list):  # type: ignore[type-arg]
-        def __iter__(self):  # type: ignore[no-untyped-def]
-            return iter(entries)
-
         def __repr__(self) -> str:
             return json.dumps(serialized)
 
         __str__ = __repr__
 
         def __reduce__(self):  # type: ignore[no-untyped-def]
-            return (list, (entries,))
+            return (list, ([serialized],))
 
     return Encoded(spec["items"])
 
@@ -52,7 +49,11 @@ def with_subclasses(value: Any, seen: set[int]) -> Any:
     return value
 
 
-for line in sys.stdin:
+# -I ignores PYTHONIOENCODING and PYTHONUTF8, so both pipes are read and written as UTF-8 explicitly.
+requests = io.TextIOWrapper(sys.stdin.buffer, encoding="utf-8", newline="\n")
+replies = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", newline="\n")
+
+for line in requests:
     request = json.loads(line)
     try:
         event = vector_event({"input": request["input"], "layers": request.get("layers")})
@@ -62,5 +63,5 @@ for line in sys.stdin:
         reply = {"output": json.dumps(redacted, ensure_ascii=False, default=str)}
     except Exception as error:  # a failed case is reported, not fatal
         reply = {"error": f"{type(error).__name__}: {error}"}
-    sys.stdout.write(json.dumps(reply) + "\n")
-    sys.stdout.flush()
+    replies.write(json.dumps(reply) + "\n")
+    replies.flush()

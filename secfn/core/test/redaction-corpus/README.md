@@ -47,11 +47,11 @@ Each floor entry lists the hidden spans the implementation hides (`hidden`) and 
 
 ### LogFn
 
-LogFn's released packages have almost no default rules, so its floor is what the two mirrored redactors on `dev` hide. Every LogFn case is `intended`: those redactors are unreleased, and the default rules on `next` (`default-redaction.ts` and `default_redaction.py`) are not on `dev` yet. Both runtimes run every LogFn case and must record the same floor; a case they disagree on is `deferred` with both floors recorded. A LogFn input has the shape of a conformance vector's `input` (`msg`, `ctx`, `tags`, `userId`, `tenantId`, `fields`, with the `$error`, `$ref`, `$bytes` and `$dag` encodings), plus `$subclass` (`{ items, serialized }`: a list subclass whose own serializer or iteration yields `serialized`); `context.options` holds the vector's redaction `options` and `layers`.
+LogFn's released packages have almost no default rules, so its floor is what the two mirrored redactors on `dev` hide. Every LogFn case is `intended`: those redactors are unreleased, and the default rules on `next` (`default-redaction.ts` and `default_redaction.py`) are not on `dev` yet. Both runtimes run every LogFn case and must record the same floor; a case they disagree on is `deferred` with both floors recorded. A LogFn input has the shape of a conformance vector's `input` (`msg`, `ctx`, `tags`, `userId`, `tenantId`, `fields`, with the `$error`, `$ref`, `$bytes` and `$dag` encodings), plus `$subclass` (`{ items, serialized }`: a list subclass holding `items` whose own serializer yields `serialized`) and `$layers` (the vector's caller layers, carried in the input so their secrets are spans); `context.options.redaction` holds the vector's redaction `options`. A vector case hides its `absent` and `$match.excludes` texts and the input text its expected output replaces with the marker; a span that shares a fragment with other text is checked through its distinctive parts.
 
 The Python driver needs Python 3.10 or later (`REDACTION_CORPUS_PYTHON` names another interpreter); without one, its committed floor is checked alone.
 
-The LogFn generators come from `next` at `3258385847` (`default-redaction.test.ts` and `test_default_redaction.py` build the same inputs from the same key table and separator list). Each family enumerates its whole cross product; the corpus keeps a seeded sample (`SEED`, `SAMPLE_SIZES` in `cases/logfn.ts`), and a case ID ends in the item's index in the product. The test pins each family's size, its first sampled indices and a digest of the whole sample.
+The LogFn generators come from `next` at `3258385847` (`default-redaction.test.ts` and `test_default_redaction.py` build the same inputs from the same key table and separator list). Each family enumerates its whole cross product; the corpus keeps a seeded sample (`SEED`, `SAMPLE_SIZES` in `cases/logfn.ts`), and a case ID ends in the item's index in the product. The test pins each family's size, its first sampled indices and a digest of the whole sample. The BMP family takes its letters from fixed ranges, so it does not depend on the runtime's Unicode version.
 
 WatchFn's LogFn-integration cases need the WatchFn LogFn adapter, which is only on `next`; they are tracked in SEC-24.
 
@@ -139,7 +139,9 @@ The test fails if a source below has no cases or a different count, or if a case
 | `logfn:generated:long-separator` | Separator runs over 64 KiB after every table key, and before a value | 6 |
 | `logfn:generated:shared-prefix` | Table keys that prefix a longer table key | 2 |
 | `logfn:generated:no-at-sign` | The adversarial no-at-sign runs, each followed by an email | 8 |
-| `logfn:generated:preview-boundary` | Body previews cut at 200 characters with a secret crossing the bound | 8 |
+| `logfn:generated:preview-email` | Body previews cut at 200 characters inside an email | 3 |
+| `logfn:generated:preview-bearer` | Body previews cut at 200 characters inside a Bearer token | 3 |
+| `logfn:generated:preview-password` | Body previews cut at 200 characters inside a `password=` value | 3 |
 | `logfn:redaction-vectors.json` | `logfn/typescript/conformance/redaction-vectors.json` on `dev` (byte-identical to the Python copy) | 27 |
 | `catchfn:redaction.test.ts` | `catchfn/typescript/test/redaction.test.ts` on `dev`: nesting and arrays, custom fields, prototype keys, cards, query names, userinfo, fragments, invalid URL, header casing | 18 |
 | `catchfn:key-patterns` | Each built-in CatchFn key pattern; card and identity keys are opt-ins | 13 |

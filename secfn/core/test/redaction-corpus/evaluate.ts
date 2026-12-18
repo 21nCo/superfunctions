@@ -28,6 +28,8 @@ export interface Driver {
   /** Resolves to false when the implementation cannot be loaded here (the committed floor is then checked alone). */
   available(): Promise<boolean>;
   run(testCase: RedactionCase, input: unknown): Promise<DriverRun>;
+  /** Releases what `run` started (a worker process); called once the driver's suite is done. */
+  close?(): Promise<void>;
 }
 
 /** The floor one case records: which expected spans the shipped implementation hides and which safe spans it keeps. */
