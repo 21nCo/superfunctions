@@ -41,10 +41,41 @@ describe("readJsonStdin bounds", () => {
     );
     expect(error).toBeInstanceOf(InvalidJsonStdinError);
     expect((error as Error).message).not.toContain(SECRET_MARKER);
+    await new Promise((resolve) => setImmediate(resolve));
     expect(listenerCount(input)).toBe(0);
     expect(input.isPaused()).toBe(true);
     // The input was never ended: the reader settled at overflow, not at the end.
     expect(input.writableEnded).toBe(false);
+  });
+
+  it("unreferences the stream's handle at overflow and references it again for the next read", async () => {
+    const input = Object.assign(new PassThrough(), { ref: vi.fn(), unref: vi.fn() });
+    const pending = readJsonStdin(input, { maxBytes: 2 });
+    input.write("[1,2]");
+    await expect(pending).rejects.toBeInstanceOf(InvalidJsonStdinError);
+    expect(input.unref).toHaveBeenCalledTimes(1);
+    const next = readJsonStdin(input);
+    expect(input.ref).toHaveBeenCalledTimes(1);
+    input.end();
+    await expect(next).rejects.toBeInstanceOf(InvalidJsonStdinError);
+  });
+
+  it("does not let an error queued at overflow escape as uncaught", async () => {
+    const input = new Readable({ read() {} });
+    const pending = readJsonStdin(input, { maxBytes: 2 });
+    input.push("[1,2]");
+    input.destroy(new Error("test-stream-failure"));
+    await expect(pending).rejects.toBeInstanceOf(InvalidJsonStdinError);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(input.listenerCount("error")).toBe(0);
+  });
+
+  it("counts a decoded stream in its own encoding", async () => {
+    const input = new PassThrough();
+    input.setEncoding("utf16le");
+    const pending = readJsonStdin(input, { maxBytes: 8 });
+    input.end(Buffer.from('{"x":1}', "utf16le"));
+    await expect(pending).rejects.toMatchObject({ message: expect.stringContaining("8-byte limit") });
   });
 
   it("gives a fixed parse error that does not repeat the input", async () => {

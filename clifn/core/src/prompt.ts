@@ -105,7 +105,8 @@ function resolveChoice<T extends string>(value: string, choices: readonly T[]): 
   if (Number.isInteger(idx) && idx >= 1 && idx <= choices.length) {
     return choices[idx - 1];
   }
-  throw new PromptInputError(`invalid selection "${value}"`);
+  // Fixed text: the answer itself may be anything piped in, so it is never repeated in the error.
+  throw new PromptInputError("invalid selection: expected a listed choice or its number");
 }
 
 function hasOwn(target: object, key: string): boolean {
@@ -156,6 +157,8 @@ export function createPrompt(options?: PromptOptions): PromptApi {
   }
 
   const ask = resolveAsk(options);
+  // Only the default asker's own end of input declines a confirmation; an injected ask's errors pass through.
+  const usesDefaultAsk = !options?.ask;
 
   return {
     async select<T extends string>(label: string, choices: T[]): Promise<T> {
@@ -192,7 +195,7 @@ export function createPrompt(options?: PromptOptions): PromptApi {
         answer = await ask(`${label} [y/n]: `);
       } catch (error) {
         // Input that ends before an answer (EOF on a pipe, Ctrl+D on a terminal) declines.
-        if (error instanceof PromptInputError && endOfInputErrors.has(error)) {
+        if (usesDefaultAsk && error instanceof PromptInputError && endOfInputErrors.has(error)) {
           return false;
         }
         throw error;
@@ -204,7 +207,7 @@ export function createPrompt(options?: PromptOptions): PromptApi {
       if (input === "n" || input === "no") {
         return false;
       }
-      throw new PromptInputError(`invalid confirmation "${input}"`);
+      throw new PromptInputError("invalid confirmation: expected y, yes, n or no");
     },
   };
 }

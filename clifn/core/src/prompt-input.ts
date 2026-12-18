@@ -26,6 +26,12 @@ interface PipedInputState {
   lines: string[];
   ended: boolean;
   failed: boolean;
+  /** The last text ended with a carriage return, so a newline at the start of the next is part of that break. */
+  pendingCR: boolean;
+  /** Questions on one input read in turn, so overlapping questions never read the same text twice. */
+  queue: Promise<unknown>;
+  /** Questions started and not yet settled; with none, the next starts reading at once. */
+  active: number;
 }
 
 /** One reader state per input stream, so answers piped ahead of later questions are kept for them. */
@@ -34,18 +40,38 @@ const pipedStates = new WeakMap<NodeJS.ReadableStream, PipedInputState>();
 function pipedState(input: NodeJS.ReadableStream): PipedInputState {
   let state = pipedStates.get(input);
   if (state === undefined) {
-    state = { decoder: new StringDecoder("utf8"), partial: "", lines: [], ended: false, failed: false };
+    state = {
+      decoder: new StringDecoder("utf8"),
+      partial: "",
+      lines: [],
+      ended: false,
+      failed: false,
+      pendingCR: false,
+      queue: Promise.resolve(),
+      active: 0,
+    };
     pipedStates.set(input, state);
   }
   return state;
 }
 
+/** Splits on LF, CR and CRLF as readline does, including a CRLF whose two characters arrive in different chunks. */
 function pushText(state: PipedInputState, text: string): void {
-  const parts = (state.partial + text).split("\n");
-  state.partial = parts.pop() ?? "";
-  for (const line of parts) {
-    state.lines.push(line.endsWith("\r") ? line.slice(0, -1) : line);
+  let next = text;
+  if (state.pendingCR && next.length > 0) {
+    if (next.startsWith("\n")) {
+      next = next.slice(1);
+    }
+    state.pendingCR = false;
   }
+  if (next.length === 0) {
+    return;
+  }
+  const combined = state.partial + next;
+  const parts = combined.split(/\r\n|\r|\n/);
+  state.partial = parts.pop() ?? "";
+  state.lines.push(...parts);
+  state.pendingCR = combined.endsWith("\r");
 }
 
 function finishInput(state: PipedInputState): void {
@@ -56,14 +82,22 @@ function finishInput(state: PipedInputState): void {
   pushText(state, state.decoder.end());
   // A final answer without a trailing newline is still an answer.
   if (state.partial.length > 0) {
-    state.lines.push(state.partial.endsWith("\r") ? state.partial.slice(0, -1) : state.partial);
+    state.lines.push(state.partial);
     state.partial = "";
   }
 }
 
+type StreamFlags = Partial<{ readableEnded: boolean; destroyed: boolean; errored: unknown }>;
+
 function streamHasEnded(input: NodeJS.ReadableStream): boolean {
-  const readable = input as Partial<{ readableEnded: boolean; destroyed: boolean }>;
+  const readable = input as StreamFlags;
   return readable.readableEnded === true || readable.destroyed === true;
+}
+
+/** A stream destroyed with an error keeps it in `errored`: that is a read failure, not the end of the input. */
+function streamHasFailed(input: NodeJS.ReadableStream): boolean {
+  const errored = (input as StreamFlags).errored;
+  return errored !== undefined && errored !== null;
 }
 
 /** Settles with the next answer already read, or the input's end or failure, without reading more. */
@@ -88,10 +122,30 @@ function takeBuffered(state: PipedInputState): { answer: string } | PromptInputE
  */
 export function readPipedLine(input: NodeJS.ReadableStream): Promise<string> {
   const state = pipedState(input);
+  const run = () => readNextLine(input, state);
+  // An idle input starts reading now, so its listeners are attached before any event the caller triggers next.
+  const turn = state.active === 0 ? run() : state.queue.then(run);
+  state.active += 1;
+  state.queue = turn.then(
+    () => {
+      state.active -= 1;
+    },
+    () => {
+      state.active -= 1;
+    }
+  );
+  return turn;
+}
+
+function readNextLine(input: NodeJS.ReadableStream, state: PipedInputState): Promise<string> {
   let buffered = takeBuffered(state);
   if (buffered === undefined && streamHasEnded(input)) {
-    // The stream ended before this reader saw its end (another reader drained it): nothing is left to read.
-    finishInput(state);
+    // The stream ended or was destroyed before this reader saw it: nothing is left to read.
+    if (streamHasFailed(input)) {
+      state.failed = true;
+    } else {
+      finishInput(state);
+    }
     buffered = takeBuffered(state);
   }
   if (buffered instanceof PromptInputEnded) {
@@ -147,9 +201,14 @@ export function readPipedLine(input: NodeJS.ReadableStream): Promise<string> {
 /**
  * Asks one question on a terminal with readline. Settles on the answer, on close (Ctrl+D or the end of input, with a
  * last line that has no newline still counted as the answer), on an input error, or on SIGINT, and always removes its
- * listeners and closes the interface, which restores the terminal. Rejects with `PromptInputEnded`.
+ * listeners and closes the interface, which restores the terminal. Rejects with `PromptInputEnded`, or with the
+ * output's own error when writing the question throws.
  */
 export function askTerminal(input: NodeJS.ReadableStream, output: NodeJS.WritableStream, label: string): Promise<string> {
+  if (streamHasEnded(input)) {
+    // An `end` or `close` already delivered would never reach a new interface.
+    return Promise.reject(new PromptInputEnded(streamHasFailed(input) ? "error" : "eof"));
+  }
   const rl = readline.createInterface({ input, output });
   return new Promise<string>((resolve, reject) => {
     let settled = false;
@@ -177,9 +236,9 @@ export function askTerminal(input: NodeJS.ReadableStream, output: NodeJS.Writabl
     rl.on("SIGINT", onInterrupt);
     try {
       rl.question(label, onAnswer);
-    } catch {
-      // A closed input makes readline throw; that is the end of the input.
-      onClose();
+    } catch (error) {
+      // Writing the question failed (the output threw): the question was never shown, so this is not an answer.
+      settle(() => reject(error));
     }
   });
 }

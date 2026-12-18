@@ -120,6 +120,58 @@ describe("piped prompt input", () => {
     await expect(readPipedLine(input)).resolves.toBe("b");
   });
 
+  it("splits lines on CR and CRLF, including a CRLF split across chunks", async () => {
+    const input = Readable.from(["alpha\rbeta\r", "\ngamma\r\ndelta"]);
+    const lines: string[] = [];
+    for (let i = 0; i < 4; i += 1) {
+      lines.push(await readPipedLine(input));
+    }
+    expect(lines).toEqual(["alpha", "beta", "gamma", "delta"]);
+    await expect(readPipedLine(input)).rejects.toMatchObject({ failure: "eof" });
+  });
+
+  it("gives overlapping questions one line each", async () => {
+    const input = new PassThrough();
+    const pending = [readPipedLine(input), readPipedLine(input), readPipedLine(input)];
+    input.end("alpha\nbeta\n");
+    const results = await Promise.allSettled(pending);
+    expect(results.map((result) => (result.status === "fulfilled" ? result.value : "eof"))).toEqual([
+      "alpha",
+      "beta",
+      "eof",
+    ]);
+  });
+
+  it("reports a stream destroyed with an error before the question as an input error", async () => {
+    const input = new PassThrough();
+    input.on("error", () => undefined);
+    input.destroy(new Error("test-read-failure"));
+    await new Promise((resolve) => setImmediate(resolve));
+    const { result } = await withPipedStdin(input, (output) => rejection(createPrompt({ output }).confirm("Go")));
+    expect(result).toBeInstanceOf(PromptInputError);
+    expect((result as Error).message).toContain("input could not be read");
+  });
+
+  it.each([
+    ["confirm", (api: ReturnType<typeof createPrompt>) => api.confirm("Go")],
+    ["select", (api: ReturnType<typeof createPrompt>) => api.select("Pick", ["a"])],
+  ])("keeps a piped invalid %s answer out of the error", async (_name, call) => {
+    const { result } = await withPipedStdin(Readable.from(["test-answer-marker"]), (output) =>
+      rejection(call(createPrompt({ output })))
+    );
+    expect(result).toBeInstanceOf(PromptInputError);
+    expect((result as Error).message).not.toContain("test-answer-marker");
+  });
+
+  it("passes on an end-of-input error that an injected ask got from a default prompt", async () => {
+    const { result } = await withPipedStdin(Readable.from([]), async (output) => {
+      const inner = createPrompt({ output });
+      const outer = createPrompt({ ask: async (label) => await inner.text(label) });
+      return await rejection(outer.confirm("Go"));
+    });
+    expect(result).toBeInstanceOf(PromptInputError);
+  });
+
   it("keeps the injected ask path unchanged", async () => {
     const ask = vi.fn(async () => "yes");
     await expect(createPrompt({ ask }).confirm("Go")).resolves.toBe(true);
@@ -161,6 +213,25 @@ describe("terminal prompt input", () => {
     const error = await rejection(pending);
     expect(error).toBeInstanceOf(PromptInputEnded);
     expect(error).toMatchObject({ failure: "eof" });
+    expect(listenerCounts(input)).toBe(0);
+  });
+
+  it("settles at once when the input already ended", async () => {
+    const input = new PassThrough();
+    input.end();
+    input.resume();
+    await new Promise((resolve) => setImmediate(resolve));
+    await expect(askTerminal(input, new PassThrough(), "Name: ")).rejects.toMatchObject({ failure: "eof" });
+    expect(listenerCounts(input)).toBe(0);
+  });
+
+  it("passes on an output error instead of reading it as the end of input", async () => {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    output.write = () => {
+      throw new Error("test-output-failure");
+    };
+    await expect(askTerminal(input, output, "Name: ")).rejects.toThrow("test-output-failure");
     expect(listenerCounts(input)).toBe(0);
   });
 
