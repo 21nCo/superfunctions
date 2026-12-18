@@ -30,7 +30,7 @@
   "author": "21n",
   "license": "MIT",
   "dependencies": {
-    "@clifn/core": "0.11.0"
+    "@clifn/core": "0.13.3"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
