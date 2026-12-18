@@ -104,7 +104,7 @@ const coreCases: RedactionCase[] = [
     `password="${fake("correct horse", " battery staple")}", client_secret="${fake("abc", "&def")}", token=ghi&jkl`,
     ["correct horse battery staple", "abc&def", "ghi&jkl"]),
   oauth("escaped-quotes", core("redacts quoted credentials containing escaped matching quotes"), "shipped",
-    String.raw`password="${fake("pre", "fix")}\"suffix", client_secret='left\'right'`, ["prefix", "suffix", "left", "right"]),
+    String.raw`password="${fake("pre", "fix")}\"suffix", client_secret='${fake("left", "\\'right")}'`, ["prefix", "suffix", "left", "right"]),
   oauth("punctuation-delimiters", core("redacts complete unquoted credentials across punctuation delimiters"), "shipped",
     "client_secret=abc,def; visible=yes; password=ghi;jkl", ["abc,def", "ghi;jkl"], ["visible=yes"]),
   oauth("unterminated-double", core("redacts unterminated quoted credentials through the end of the line"), "shipped",

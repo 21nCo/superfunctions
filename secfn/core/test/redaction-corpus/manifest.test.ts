@@ -69,6 +69,9 @@ describe("redaction corpus manifest", () => {
     expect(flagged(fake("const value = { pass", 'word: "testa', 'ment99", secret: "undef', 'ined" };'))).toEqual(["password", "secret"]);
     // A reported value is not scanned again, so no part of it is printed as a name.
     expect(flagged(fake('const line = "pass', 'word=\\"opaque-secret=un', 'marked\\"";'))).toEqual(["password"]);
+    expect(flagged(fake("const value = { pass", 'word: "opaque-secret=un', 'marked" };'))).toEqual(["password"]);
+    // String.raw keeps the escapes it commits, so its raw text is what is checked.
+    expect(flagged(fake("const line = String.raw`client_sec", "ret='left\\'right'`;"))).toEqual(["client_secret"]);
     expect(flagged(fake('const line = "password=test-', 'password token: string apiKey: process.env.API_KEY";'))).toEqual([]);
     expect(flagged(fake('const line = "Authorization: Digest username=\\"', 'fixture-user\\"";'))).toEqual([]);
     expect(flagged(fake("const value = { pass", 'word: fake("pwd-", "private"), line: `token=${fake("a", "b")}` };'))).toEqual([]);

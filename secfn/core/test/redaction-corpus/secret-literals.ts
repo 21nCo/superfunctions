@@ -97,16 +97,30 @@ export function credentialAssignments(text: string): string[] {
   return found;
 }
 
-const literalText = (node: ts.Node): string | undefined =>
-  ts.isStringLiteralLike(node) || ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node) ? node.text : undefined;
+/** Whether a template part belongs to a tagged template (`String.raw`), whose committed text is its raw text. */
+function inTaggedTemplate(node: ts.Node): boolean {
+  let template: ts.Node = node;
+  if (ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) template = node.parent.parent;
+  else if (ts.isTemplateHead(node)) template = node.parent;
+  return ts.isTaggedTemplateExpression(template.parent);
+}
+
+const literalText = (node: ts.Node): string | undefined => {
+  if (ts.isNoSubstitutionTemplateLiteral(node) || ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) {
+    return inTaggedTemplate(node) ? node.rawText ?? node.text : node.text;
+  }
+  return ts.isStringLiteral(node) ? node.text : undefined;
+};
 
 /** Credential-shaped literals in one TypeScript case file, by line. */
 export function findSecretLiterals(fileName: string, source: string): SecretLiteral[] {
   const found: SecretLiteral[] = [];
   const file = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true);
   const lineOf = (node: ts.Node) => file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1;
+  // A field value already reported is not scanned again, so no part of it is printed as a name.
+  const reported = new Set<ts.Node>();
   const visit = (node: ts.Node): void => {
-    const text = literalText(node);
+    const text = reported.has(node) ? undefined : literalText(node);
     if (text !== undefined) {
       for (const name of credentialAssignments(text)) found.push({ line: lineOf(node), rule: "credential-assignment", name });
     }
@@ -115,6 +129,7 @@ export function findSecretLiterals(fileName: string, source: string): SecretLite
       const name = ts.isIdentifier(node.name) || ts.isStringLiteralLike(node.name) ? node.name.text : undefined;
       if (name !== undefined && isSecretName(name) && isCredentialValue(node.initializer.text, false)) {
         found.push({ line: lineOf(node), rule: "credential-assignment", name });
+        reported.add(node.initializer);
       }
     }
     ts.forEachChild(node, visit);
