@@ -578,6 +578,13 @@ describe("devfn CLI", () => {
       }
       expect(status.value).toMatchObject({ ok: false, state: "degraded", urls: {} });
       expect(status.value).not.toHaveProperty("environmentChanged");
+
+      // A task's inherited values apply only when it reruns, so its line names the rerun.
+      const spy = vi.spyOn(DevFnOrchestrator.prototype, "status").mockResolvedValue({ ok: true, state: "ready", processes: [], services: [],
+        tasks: [{ name: "seed", kind: "setup", status: "succeeded" }], urls: {}, environmentChanged: [{ name: "seed", variables: ["SEED_MODE"] }] });
+      try {
+        expect((await invoke(["status"], false)).stdout).toContain("task seed: environment differs from its last run (SEED_MODE); devfn restart --rerun-task seed applies this shell's values");
+      } finally { spy.mockRestore(); }
     } finally {
       if (previous === undefined) delete process.env[variable]; else process.env[variable] = previous;
       await invoke(["down"]).catch(() => undefined);

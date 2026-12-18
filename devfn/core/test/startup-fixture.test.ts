@@ -203,6 +203,33 @@ describe("real local startup fixtures", () => {
     }
   }, 60_000);
 
+  it("keeps status strict for a drifted process whose readiness is a command probe", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "devfn-native-env-drift-command-"));
+    const stateDir = path.join(root, "state");
+    const oldMode = process.env.MODE;
+    const config = validateDevFnConfig({ version: 1, project: { id: "native-env-drift-command-fixture" }, ports: { native: {} },
+      processes: { native: { adapter: "command", command: [process.execPath, "server.mjs"], ports: ["native"],
+        health: { type: "command", command: [process.execPath, "-e", "process.exit(0)"], timeoutMs: 10_000 }, envAllowlist: ["MODE"],
+        env: { OBSERVED_FILE: path.join(root, "observed.json") } } },
+      profiles: { default: { processes: ["native"] } } });
+    const orchestrator = new DevFnOrchestrator();
+    try {
+      await writeFile(path.join(root, "server.mjs"), serverScript);
+      process.env.MODE = "one";
+      await orchestrator.up({ config, root, stateDir });
+      expect(await orchestrator.status({ config, root })).toMatchObject({ ok: true, state: "ready" });
+      // The probe would run with this shell's MODE, so it cannot vouch for the process up started.
+      process.env.MODE = "two";
+      const status = await orchestrator.status({ config, root });
+      expect(status).toMatchObject({ ok: false, state: "degraded", urls: {} });
+      expect(status).not.toHaveProperty("environmentChanged");
+    } finally {
+      await orchestrator.down({ config, root, stateDir }).catch(() => undefined);
+      if (oldMode === undefined) delete process.env.MODE; else process.env.MODE = oldMode;
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 60_000);
+
   // fetch() refuses port 4190 before connecting, so a lease there failed HTTP
   // readiness after its whole timeout although the process listened on it.
   it("never leases a port fetch refuses, so HTTP readiness reaches a native process on a port DevFn chose", async () => {

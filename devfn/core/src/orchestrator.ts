@@ -245,21 +245,19 @@ async function startupFingerprints(config: DevFnConfig, root: string, resolved: 
       const masked = (key: string, value: string | undefined) => value !== undefined && (secretNames.has(key) || isCredentialKey(key)) ? "<secret-channel>" : value;
       const inherited = createProcessEnvironment(spec);
       const inheritedNames = [...new Set(processSpec.envAllowlist ?? [])].filter((key) => !Object.hasOwn(node.environment, key)).sort(compareCodepoint);
-      const launch = {
+      // Key order is part of the fingerprint: it must stay as earlier releases wrote it, or every running lifecycle reads as changed.
+      startup = {
         kind: "process", command: resolveAdapterCommand(spec), cwd: processSpec.cwd ?? ".",
         exposure: processSpec.exposure ?? "local", ports: processSpec.ports ?? [],
         environment: declaredEnvironment,
-        envAllowlist: [...(processSpec.envAllowlist ?? [])].sort(compareCodepoint), secretEnv: [...(processSpec.secretEnv ?? [])].sort(compareCodepoint),
-        resources,
-      };
-      startup = {
-        ...launch,
         inheritedEnvironment: Object.entries(inherited)
           .filter(([key]) => processSpec.envAllowlist?.includes(key) && !Object.hasOwn(node.environment, key))
           .sort(([a], [b]) => compareCodepoint(a, b))
           .map(([key, value]) => [key, masked(key, value)]),
+        envAllowlist: [...(processSpec.envAllowlist ?? [])].sort(compareCodepoint), secretEnv: [...(processSpec.secretEnv ?? [])].sort(compareCodepoint),
+        resources,
       };
-      if (inheritedNames.length) environment.nodes[name] = { base: digest(launch),
+      if (inheritedNames.length) environment.nodes[name] = { base: digest({ ...startup as Record<string, unknown>, inheritedEnvironment: undefined }),
         variables: Object.fromEntries(inheritedNames.map((key) => [key, digest([salt, name, key, masked(key, inherited[key]) ?? null])])) };
     } else if (serviceSpec) {
       const spec = { ...serviceSpec, env: node.environment };
@@ -498,7 +496,9 @@ async function receiptIsReady(config: DevFnConfig, root: string, receipt: Lifecy
       const changed: Record<string, string[]> = {};
       for (const [name, fingerprint] of Object.entries(current.fingerprints)) {
         if (recorded[name] === fingerprint) continue;
-        const names = tolerateEnvironment && Object.hasOwn(recorded, name) ? inheritedEnvironmentDrift(receipt.startupEnvironment, current.environment, name) : undefined;
+        // A command readiness probe runs with this shell's values, so it cannot confirm the readiness of what up started.
+        const names = tolerateEnvironment && Object.hasOwn(recorded, name) && config.processes?.[name]?.health?.type !== "command"
+          ? inheritedEnvironmentDrift(receipt.startupEnvironment, current.environment, name) : undefined;
         if (!names) return false;
         changed[name] = names;
       }
