@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.4
+
+- Prompts settle when stdin ends instead of waiting forever (CLI-30). At end of input, `confirm` returns false and `select`, `multiSelect` and `text` throw `PromptInputError` (code `CLIFN_PROMPT_INPUT_ERROR`). An input error or Ctrl+C on a terminal also throws it. On a pipe, the default asker now reads lines itself: a final answer without a trailing newline counts, and answers piped ahead (`printf 'b\nAda\ny\n' | my-cli`) are kept for the questions that follow. Each question removes its listeners and pauses stdin when it settles. Injected `ask` functions are unchanged.
+- `readJsonStdin()` reads at most 1 MiB by default (`DEFAULT_MAX_STDIN_JSON_BYTES`); pass `{ maxBytes }` as the second argument to change it (CLI-30). It counts bytes as they arrive, and past the limit it stops reading, drops what it read, removes its listeners, pauses the stream and throws `InvalidJsonStdinError` with code `CLIFN_INVALID_STDIN_JSON`. Invalid JSON now throws a fixed message, `stdin does not contain one valid JSON document`, instead of the parser's message, which could repeat part of the input. A stream that has already ended is reported as empty instead of never settling.
+
 ## 0.13.3
 
 - On Linux and macOS, scaffold creation and writes are bound to verified directory descriptors. A root or parent substitution detected before a mutation is rejected with `CLIFN_SCAFFOLD_INVALID_PATH`. Existing-file policies still use exclusive creation and the no-follow writer (CLI-48). With Node's permission model enabled, creating directories and creating or updating files require native addons and the relevant filesystem grants. Classifying existing entries requires only read access.

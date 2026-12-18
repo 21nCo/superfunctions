@@ -397,7 +397,7 @@ The starter includes a runnable command, tests, global output flags and a CI wor
 > Interactive input, terminal feedback, and machine-readable pipes.
 
 
-`@clifn/core/prompt` exports the named, preconfigured `prompt` object and `createPrompt()` for an injected ask function. It supports `select`, `multiSelect`, `text`, and `confirm`. Use the runner's `nonInteractive` flag to decide whether your command should prompt or require flags; the prompt API itself does not infer that policy. Invalid answers throw `PromptInputError` (code `CLIFN_PROMPT_INPUT_ERROR`): `confirm` accepts only y, yes, n, or no; `select` and `multiSelect` accept a listed choice or its 1-based number and also throw for an empty choice list.
+`@clifn/core/prompt` exports the named, preconfigured `prompt` object and `createPrompt()` for an injected ask function. It supports `select`, `multiSelect`, `text`, and `confirm`. Use the runner's `nonInteractive` flag to decide whether your command should prompt or require flags; the prompt API itself does not infer that policy. Invalid answers throw `PromptInputError` (code `CLIFN_PROMPT_INPUT_ERROR`): `confirm` accepts only y, yes, n, or no; `select` and `multiSelect` accept a listed choice or its 1-based number and also throw for an empty choice list. When stdin ends before an answer, `confirm` returns false and the other prompts throw `PromptInputError`; an input error or Ctrl+C also throws it. On a pipe, a final answer without a trailing newline counts, and answers piped ahead are kept for the questions that follow.
 
 In JSON mode this example uses a parsed `--target` value. It writes the selected target as one JSON document on stdout and logs the selection on stderr.
 
@@ -424,7 +424,7 @@ The default `prompt` still writes questions to stdout. Pass an output stream and
 
 `@clifn/core/ui` retains the established `success`, `error`, `warn`, `info`, `spinner`, and `table` terminal helpers. For new CLI output policies, prefer the configurable `createOutput()` service described in [output and diagnostics](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/output-and-diagnostics.md).
 
-`@clifn/core/stdio` exports `readJsonStdin<T>()` and `writeJsonStdout(value)`. The reader parses one JSON document from stdin and raises `InvalidJsonStdinError` on malformed input. The writer emits one serialized JSON document followed by a newline. Both accept injected streams for testing. Keep progress and human messages off stdout when a command promises machine-readable output.
+`@clifn/core/stdio` exports `readJsonStdin<T>()` and `writeJsonStdout(value)`. The reader parses one JSON document from stdin and raises `InvalidJsonStdinError` (code `CLIFN_INVALID_STDIN_JSON`) on empty, malformed or oversized input, with a fixed message that never repeats the input. It reads at most `DEFAULT_MAX_STDIN_JSON_BYTES` (1 MiB) and stops reading as soon as the input passes the limit; pass `readJsonStdin(process.stdin, { maxBytes })` to change it. The writer emits one serialized JSON document followed by a newline. Both accept injected streams for testing. Keep progress and human messages off stdout when a command promises machine-readable output.
 
 ---
 
@@ -819,7 +819,7 @@ See [Built with cliFn](https://github.com/21nCo/superfunctions/blob/dev/clifn/do
 | `/openapi` | `commandsFromOpenApi`, `CommandsFromOpenApiOptions`, `OpenApiCall`, `OpenApiCallInput`, `OpenApiCallResponse`, `OpenApiProgram`, `OpenApiGenerationError`, `OpenApiCommandError`, `OpenApiErrorCode` | [Generate Commander commands from an OpenAPI 3.1 contract](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/openapi.md) and call them through your API client |
 | `/client` | `createApiClient`, `ApiClient`, `ApiClientConfig`, `ApiRequestOptions`, `ApiResponse`, HTTP errors | Authenticated HTTP requests |
 | `/ui` | `ui`, `Spinner` | Compatibility terminal helpers |
-| `/stdio` | `readJsonStdin`, `writeJsonStdout`, `InvalidJsonStdinError` | One-document JSON pipes |
+| `/stdio` | `readJsonStdin`, `writeJsonStdout`, `InvalidJsonStdinError`, `DEFAULT_MAX_STDIN_JSON_BYTES`, `ReadJsonStdinOptions` | One-document JSON pipes |
 | `/prompt` | `prompt`, `createPrompt`, `PromptApi`, `PromptOptions`, `PromptInputError` | Interactive input; non-interactive prompts throw `CLIFN_PROMPT_NON_INTERACTIVE` |
 
 `/openapi` also exports `OpenApiBodyInput`, `OpenApiQueryValue`, `OpenApiCommanderOption`, `OpenApiProgramAncestor`, and `MAX_PROBLEM_DETAIL_LENGTH`.

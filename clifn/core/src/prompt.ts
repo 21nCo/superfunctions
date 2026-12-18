@@ -1,4 +1,4 @@
-import readline from "node:readline";
+import { askTerminal, PromptInputEnded, readPipedLine } from "./prompt-input.js";
 
 export type PromptErrorCode = "CLIFN_PROMPT_INPUT_ERROR" | "CLIFN_PROMPT_NON_INTERACTIVE";
 
@@ -30,7 +30,11 @@ export class PromptInputError<TCode extends PromptErrorCode = "CLIFN_PROMPT_INPU
 type AskFn = (label: string) => Promise<string>;
 
 export interface PromptOptions {
-  /** Answers each question; replaces the default readline asker. */
+  /**
+   * Answers each question; replaces the default asker. The default reads one line from stdin (readline on a terminal,
+   * a line reader on a pipe that keeps answers piped ahead for later questions). When stdin ends before an answer,
+   * `confirm` returns false and the other prompts throw `PromptInputError`; an input error or Ctrl+C also throws it.
+   */
   ask?: AskFn;
   /**
    * Where the default asker writes the question. When an options object names `output` or `nonInteractive`, the
@@ -55,18 +59,39 @@ function assertChoices(choices: readonly string[]): void {
   }
 }
 
+/** Errors the default asker raised because its input ended before an answer; `confirm` reads these as "no". */
+const endOfInputErrors = new WeakSet<Error>();
+
+function inputFailureError(label: string, failure: PromptInputEnded): PromptInputError {
+  const reason =
+    failure.failure === "eof"
+      ? "input ended before an answer"
+      : failure.failure === "interrupted"
+        ? "it was interrupted"
+        : "input could not be read";
+  const error = new PromptInputError(`prompt "${label}" got no answer: ${reason}`);
+  if (failure.failure === "eof") {
+    endOfInputErrors.add(error);
+  }
+  return error;
+}
+
 function createReadlineAskFn(output?: NodeJS.WritableStream): AskFn {
   return async (label: string): Promise<string> => {
-    const rl = readline.createInterface({
-      input: process.stdin,
-      output: output ?? process.stdout,
-    });
-    return await new Promise((resolve) => {
-      rl.question(label, (answer) => {
-        rl.close();
-        resolve(answer);
-      });
-    });
+    const input = process.stdin;
+    const target = output ?? process.stdout;
+    try {
+      if (input.isTTY) {
+        return await askTerminal(input, target, label);
+      }
+      target.write(label);
+      return await readPipedLine(input);
+    } catch (error) {
+      if (error instanceof PromptInputEnded) {
+        throw inputFailureError(label, error);
+      }
+      throw error;
+    }
   };
 }
 
@@ -162,7 +187,17 @@ export function createPrompt(options?: PromptOptions): PromptApi {
       return trimmed;
     },
     async confirm(label: string): Promise<boolean> {
-      const input = (await ask(`${label} [y/n]: `)).trim().toLowerCase();
+      let answer: string;
+      try {
+        answer = await ask(`${label} [y/n]: `);
+      } catch (error) {
+        // Input that ends before an answer (EOF on a pipe, Ctrl+D on a terminal) declines.
+        if (error instanceof PromptInputError && endOfInputErrors.has(error)) {
+          return false;
+        }
+        throw error;
+      }
+      const input = answer.trim().toLowerCase();
       if (input === "y" || input === "yes") {
         return true;
       }
