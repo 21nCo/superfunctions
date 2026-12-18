@@ -56,7 +56,7 @@ const deferred = new Map(Object.entries(DEFERRED).flatMap(([issue, ids]) => ids.
 const OVER_HIDDEN: Record<string, readonly string[]> = {
   "SEC-38": [
     "oauth/query-and-fragment", "oauth/app-scheme-query", "oauth/sfns-482-final-decode-layer",
-    ...["empty-bracket", "index-bracket", "encoded-index", "encoded-word", "lower-encoded", "nested", "scheme"].map((name) => `searchfn/sfns-319-bracket-${name}`),
+    ...["empty-bracket", "index-bracket", "encoded-index", "encoded-word", "lower-encoded", "nested", "scheme", "four-segments"].map((name) => `searchfn/sfns-319-bracket-${name}`),
     "searchfn/sfns-133-searchfn-url-redaction-rewrites-fragment-routes",
   ],
 };
@@ -583,6 +583,52 @@ describe("each secret is hidden whole, in place and when echoed later in the sam
     inPlaceAndEcho("Set-Cookie: sid=testingword; Path=/", `Set-Cookie: ${DEFAULT_MARKER}`, "echo testingword", `echo ${DEFAULT_MARKER}`);
     inPlaceAndEcho("Cookie: PHPSESSID=plainsession", `Cookie: ${DEFAULT_MARKER}`, "echo plainsession", `echo ${DEFAULT_MARKER}`);
   });
+
+  it("hides a header folded onto the lines after it, and remembers the credential there", () => {
+    const M = DEFAULT_MARKER;
+    inPlaceAndEcho("authorization: Bearer\n test-folded-cred", `authorization: ${M}\n${M}`, "echo test-folded-cred", `echo ${M}`);
+    inPlaceAndEcho("Authorization: Bearer\r\n\ttest-folded-cred\r\nHost: api", `Authorization: ${M}\r\n${M}\r\nHost: api`, "echo test-folded-cred", `echo ${M}`);
+    // Blank lines are skipped; the first line starting in column 0 ends the header and stays readable.
+    inPlaceAndEcho("Authorization: Bearer\n\n   test-folded-cred\nnext line ok", `Authorization: ${M}\n\n${M}\nnext line ok`, "echo test-folded-cred", `echo ${M}`);
+    inPlaceAndEcho("Authorization: Bearer test-first-cred\n  test-folded-more\nok", `Authorization: Bearer ${M}\n${M}\nok`, "echo test-first-cred", `echo ${M}`);
+    inPlaceAndEcho("Proxy-Authorization:\tBasic\n\ttest-folded-basic", `Proxy-Authorization:\t${M}\n${M}`, "echo test-folded-basic", `echo ${M}`);
+    inPlaceAndEcho("Cookie: theme=dark;\n session=test-folded-cookie", `Cookie: ${M}\n${M}`, "echo test-folded-cookie", `echo ${M}`);
+    // A key on a folded line is still read, so its value is remembered too.
+    inPlaceAndEcho("Authorization: Bearer test-first-cred\n  password=test-folded-pass\nok", `Authorization: Bearer ${M}\n${M}\nok`, "echo test-folded-pass", `echo ${M}`);
+    // In a JSON string the fold is an escaped line break followed by a blank.
+    inPlaceAndEcho(JSON.stringify({ msg: "authorization: Bearer\n test-folded-cred", n: 1 }), `{"msg":"authorization: ${M}`, "echo test-folded-cred", `echo ${M}`);
+    // A scheme word alone at the end of a credential's line labels the credential folded onto the next one.
+    inPlaceAndEcho("api_key=bearer\n test-folded-cred\nok", `api_key=${M}\n${M}\nok`, "echo test-folded-cred", `echo ${M}`);
+    inPlaceAndEcho("token: Basic  \n\ttest-folded-basic", `token: ${M}\n${M}`, "echo test-folded-basic", `echo ${M}`);
+    // Without a fold, the next line is not part of the header.
+    inPlaceAndEcho("Authorization: Bearer\nnext line ok", `Authorization: ${M}\nnext line ok`, "echo next line ok", "echo next line ok");
+    inPlaceAndEcho("api_key=bearer\nstatus ok", `api_key=${M}\nstatus ok`, "echo status ok", "echo status ok");
+  });
+
+  it("reads folded header lines in linear work", () => {
+    for (const unit of ["Authorization: Bearer\n ", "Authorization: x\n authorization: y\n", "token=bearer\n token=bearer \n", "Cookie: a=b;\n\n\t"]) {
+      const text = unit.repeat(Math.ceil(500_000 / unit.length));
+      const context = createRedactionContext();
+      context.clean(text);
+      expect(context.lastWork, unit).toBeLessThanOrEqual(48 * text.length);
+    }
+  }, 30_000);
+
+  it("reads a credential name followed by bracketed segments as that credential", () => {
+    const M = DEFAULT_MARKER;
+    for (const name of ["token[a]", "token[a][b][c][d]", "token[a][b][c][d][e][f]", "token%5Ba%5D%5Bb%5D%5Bc%5D%5Bd%5D", "user[token][0][x]", "client_secret[key][0]", "id_token[]"]) {
+      inPlaceAndEcho(`https://search.test/?${name}=test-bracket-value`, `https://search.test/?${name}=${M}`, "echo test-bracket-value", `echo ${M}`);
+    }
+    inPlaceAndEcho("https://search.test/?token[a][b][c][d]=test-bracket-i&q=1", `https://search.test/?token[a][b][c][d]=${M}`, "echo test-bracket-i", `echo ${M}`);
+    // Names that only hold a credential word inside a segment's name stay readable, as do plain bracketed keys.
+    const plain = createRedactionContext();
+    expect(plain.clean("items[0]=a&tokens[count]=3&maxTokens[0]=4096&session[page]=2")).toBe("items[0]=a&tokens[count]=3&maxTokens[0]=4096&session[page]=2");
+    // A name with many segments is classified in linear work.
+    const text = `token${"[a]".repeat(200_000)}=test-deep-value`;
+    const context = createRedactionContext();
+    expect(context.clean(text)).toBe(`token${"[a]".repeat(200_000)}=${M}`);
+    expect(context.lastWork).toBeLessThanOrEqual(48 * text.length);
+  }, 30_000);
 
   it("classifies a key once for every element of the array under it", () => {
     const name = "k".repeat(20_000);

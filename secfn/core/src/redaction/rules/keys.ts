@@ -78,11 +78,13 @@ const LINE_KEYS = new Set(["authorization", "proxyauthorization", "cookie", "set
 
 /**
  * Lowercase, ASCII percent-escapes decoded, every non-alphanumeric character removed; `escaped` is the offset in the
- * result of the first letter or digit that was percent-escaped (the result's length when none was).
+ * result of the first letter or digit that was percent-escaped (the result's length when none was); `segments`, the
+ * offset in the result of each opening bracket (`[`, `%5B`), where a bracketed segment of the name begins.
  */
-function normalized(name: string): { key: string; escaped: number } {
+function normalized(name: string): { key: string; escaped: number; segments: number[] } {
   let key = "";
   let escaped = -1;
+  const segments: number[] = [];
   for (let i = 0; i < name.length; i += 1) {
     let char = name[i];
     let fromEscape = false;
@@ -93,11 +95,12 @@ function normalized(name: string): { key: string; escaped: number } {
       i += 2;
     }
     const lower = char.toLowerCase();
+    if (lower === "[" && segments[segments.length - 1] !== key.length) segments.push(key.length);
     if (!/^[a-z0-9]$/.test(lower)) continue;
     if (fromEscape && escaped < 0) escaped = key.length;
     key += lower;
   }
-  return { key, escaped: escaped < 0 ? key.length : escaped };
+  return { key, escaped: escaped < 0 ? key.length : escaped, segments };
 }
 
 export const normalizeKey = (name: string): string => normalized(name).key;
@@ -114,12 +117,16 @@ export function keyKind(name: string, fields: FieldRules): KeyKind {
   const written = name.toLowerCase();
   if (fields.public.has(written)) return "none";
   if (fields.secret.has(written)) return "strong";
-  const { key, escaped } = normalized(name);
+  const { key, escaped, segments } = normalized(name);
   if (key === "") return "none";
   // A percent-escaped letter or digit belongs to the word it spells (`%61uthorization`, `refresh_t%6Fken`), but one
   // before a credential word makes another name (`x%41authorization`, `%31authorization`).
   const at = (offset: number) => offset >= 0 && offset <= escaped;
-  if (PARTS.some((part) => at(key.indexOf(part))) || SUFFIXES.some((suffix) => key.endsWith(suffix) && at(key.length - suffix.length))) return "strong";
+  // A credential suffix ends the name, or the part of it before a bracketed segment: the segments after a credential
+  // name are its indexes or sub-keys (`token[]`, `token[a][b][c][d]`, `user[token][0]`), so the value is still the
+  // credential. Each end is checked in constant work, so a name with many segments stays linear.
+  const endsWith = (end: number) => SUFFIXES.some((suffix) => end >= suffix.length && key.startsWith(suffix, end - suffix.length) && at(end - suffix.length));
+  if (PARTS.some((part) => at(key.indexOf(part))) || endsWith(key.length) || segments.some(endsWith)) return "strong";
   return EXACT.has(key) || WORD_SUFFIXES.some((suffix) => key.endsWith(suffix)) ? "word" : "none";
 }
 
@@ -572,6 +579,45 @@ function lineEnd(input: string, start: number, work: Work): number {
   return index;
 }
 
+/** The last block of folded lines read: a line ending inside it ends where the block does, without reading it again. */
+interface Fold {
+  from: number;
+  end: number;
+}
+
+/**
+ * The end of the folded line after the line break at `end` (RFC 7230 obs-fold, as SearchFn reads it): blank lines are
+ * skipped, and a line that begins with a space or tab continues the value; -1 when the next line starts in column 0
+ * or there is none.
+ */
+function foldedLineEnd(input: string, end: number, work: Work): number {
+  let index = end;
+  while (index < input.length && (input[index] === "\n" || input[index] === "\r")) {
+    index += input[index] === "\r" && input[index + 1] === "\n" ? 2 : 1;
+    let content = index;
+    while (content < input.length && (input[content] === " " || input[content] === "\t")) content += 1;
+    work.step(content - index + 1);
+    if (content === input.length) return -1;
+    // A blank line is skipped; a line starting in column 0 ends the value.
+    if (input[content] === "\n" || input[content] === "\r") index = content;
+    else return content > index ? lineEnd(input, content, work) : -1;
+  }
+  return -1;
+}
+
+/**
+ * The end of every folded line after the line that ends at `end` (see `foldedLineEnd`), or `end` when no line
+ * continues it. A block is read once (see `Fold`), so every line ending inside it costs nothing more and the reading
+ * stays linear.
+ */
+function foldedEnd(input: string, end: number, work: Work, fold: Fold): number {
+  if (end >= fold.from && end < fold.end) return fold.end;
+  let folded = end;
+  for (let next = foldedLineEnd(input, end, work); next >= 0; next = foldedLineEnd(input, next, work)) folded = next;
+  if (folded > end) [fold.from, fold.end] = [end, folded];
+  return folded;
+}
+
 /**
  * What `keyFindings` reads for: `"hide"` finds every part to hide in place (an unquoted value up to the next
  * whitespace); `"learn"` reads unquoted values with boundaries and is used only for the values it captures, which are
@@ -627,6 +673,9 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
   // The credential on an authorization line is the token after its scheme. A scheme the renderer does not know
   // (`token`, `Bot`, `DPoP`) is the first of several words; a single word is the credential itself. A parameter list
   // (Digest, AWS signatures) is hidden in place but not remembered as one value.
+  // Whether a space, a tab or an escaped tab is at `index`.
+  const blankAfter = (index: number): boolean =>
+    input[index] === " " || input[index] === "\t" || (input[index] === ESCAPED_SPACE && !escapedBreak(index));
   const learnHeaderValue = (key: string, valueStart: number, from: number, lineTo: number, singleQuoted: boolean) => {
     // The header is hidden in place to the end of its line, but what it holds ends earlier: at an escaped line break
     // (a header in a JSON string, `"Authorization: x\nHost: y"`), and for an authorization header at a double quote,
@@ -634,7 +683,9 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
     // value is a parameter either way.
     const cookie = key === "cookie" || key === "setcookie";
     let to = from;
-    while (to < lineTo && !(input[to] === ESCAPED_SPACE && escapedBreak(to)) && (cookie || input[to] !== '"')) to += 1;
+    // An escaped line break followed by a blank (`\n  …`) folds the header onto its next line, like a literal one.
+    const ends = (index: number) => input[index] === ESCAPED_SPACE && escapedBreak(index) && !blankAfter(index + 1);
+    while (to < lineTo && !ends(to) && (cookie || input[to] !== '"')) to += 1;
     work.step(to - from + 1);
     if (cookie) return learnCookies(from, to, key === "setcookie");
     learnCredential(valueStart, from, to);
@@ -677,6 +728,8 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
   const hidden = { start: -1, end: -1 };
   for (const separator of fields.separator ? [KEY_SEPARATOR, SPACED_KEY_SEPARATOR, fields.separator] : [KEY_SEPARATOR, SPACED_KEY_SEPARATOR]) {
     separator.lastIndex = 0;
+    // Each pass reads the text from its start, so each pass keeps its own record of the folded block last read.
+    const fold: Fold = { from: -1, end: -1 };
     let match: RegExpExecArray | null;
     while ((match = separator.exec(input)) !== null) {
       work.step(match[0].length);
@@ -704,15 +757,24 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
       const value = scanValue(input, valueFrom, work, decoded, run, mode);
       const headerLine = (value === null || !value.quoted) && match[3].includes(":") && LINE_KEYS.has(normalizeKey(match[2]));
       if (headerLine) {
-        const end = Math.max(lineEnd(input, valueStart, work), value?.end ?? valueStart);
+        const lineTo = lineEnd(input, valueStart, work);
+        // A header written on a folded line of an earlier header (whose block was read with it) is read for learning
+        // up to the end of its own next folded line, where its credential is at the latest, so each line is read for
+        // learning a bounded number of times.
+        const nested = lineTo >= fold.from && lineTo < fold.end;
+        // A header folded onto the lines after it (`Authorization: Bearer\n  <credential>`) runs on over them.
+        const folded = foldedEnd(input, lineTo, work, fold);
+        const end = Math.max(folded, value?.end ?? valueStart);
+        const learnTo = nested ? Math.max(foldedLineEnd(input, lineTo, work), lineTo, value?.end ?? valueStart) : end;
         // The scheme word (`Bearer`, `Basic`) is not the credential and stays readable.
         AUTH_SCHEME.lastIndex = valueStart;
         const from = AUTH_SCHEME.exec(input) ? AUTH_SCHEME.lastIndex : valueStart;
         // The rest of the line is hidden; the credentials in it are remembered on their own (each cookie's value, the
         // authorization credential), so a later echo of one is hidden too. Hiding learns once, so learning skips them.
         add(from, end, false);
-        if (!learning) learnHeaderValue(normalizeKey(match[2]), valueStart, from, end, match[1] === "" && input[match.index - 1] === "'");
-        separator.lastIndex = Math.max(separator.lastIndex, end);
+        if (!learning) learnHeaderValue(normalizeKey(match[2]), valueStart, from, learnTo, match[1] === "" && input[match.index - 1] === "'");
+        // Keys on folded lines are still read, so a credential written there (`  password=…`) is remembered too.
+        separator.lastIndex = Math.max(separator.lastIndex, lineTo, value?.end ?? valueStart);
         continue;
       }
       if (!value || value.end <= value.start) continue;
@@ -724,6 +786,18 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
       add(value.start, value.end, strongWhole || (!value.bracketed && learned(match[2], input.slice(value.start, value.end), unquoted)), unquoted);
       if (kind === "strong") learnParts(normalizeKey(match[2]), value);
       if (unquoted) [hidden.start, hidden.end] = [value.start, value.end];
+      // A scheme word alone at the end of its line (`api_key=Bearer\n  <credential>`) labels a credential folded onto
+      // the lines after it: those lines are hidden too, and the credential on them is remembered.
+      if (unquoted && SCHEME_NAMES.has(input.slice(value.start, value.end).toLowerCase())) {
+        let blank = value.end;
+        while (blank < input.length && (input[blank] === " " || input[blank] === "\t")) blank += 1;
+        work.step(blank - value.end + 1);
+        const folded = blank < input.length && input[blank] !== "\n" && input[blank] !== "\r" ? blank : foldedEnd(input, blank, work, fold);
+        if (folded > blank) {
+          add(value.end, folded, false);
+          learnCredential(value.start, value.start, folded);
+        }
+      }
       // Text glued to the value, and an unquoted value itself, is read again, so a credential key in it takes its
       // value in too.
       separator.lastIndex = Math.max(separator.lastIndex, value.tail < value.end ? value.tail : value.end);
