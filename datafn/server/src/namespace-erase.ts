@@ -64,6 +64,7 @@ import {
   saveNamespaceEraseScrubCursor,
 } from "./namespace-erase-state.js";
 import { ACTOR_REVOCATIONS_RESOURCE } from "./execution/sync/pull.js";
+import { COMMIT_EVENT_FENCE_TABLE } from "./execution/commit-events.js";
 import type { DatafnLogger } from "./logger.js";
 import type { DatafnMultiRegionRuntimeConfig } from "./plugins/multi-region.js";
 import type { SearchProvider } from "./search-provider.js";
@@ -764,7 +765,8 @@ export async function eraseDatafnNamespace(
   // seed rows. The sequence counter (__datafn_meta, or the atomic store's key)
   // stays: a reused namespace id continues above every cursor ever issued.
   const internalTables = listNamespacedInternalTables()
-    .filter((table) => table !== SYNC_META_TABLE && table !== OUTBOX_TABLE);
+    // The commit-event fence is a per-namespace lock row with no data, like the sequence counter.
+    .filter((table) => table !== SYNC_META_TABLE && table !== OUTBOX_TABLE && table !== COMMIT_EVENT_FENCE_TABLE);
   for (const table of internalTables) {
     await ensureInternalTable(db, table);
     await assertEraseOwner();
