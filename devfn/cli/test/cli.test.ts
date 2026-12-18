@@ -196,15 +196,15 @@ describe("devfn CLI", () => {
     } finally { await rm(cwd, { recursive: true, force: true }); }
   });
 
-  it("intercepts SIGINT and SIGTERM only while a task runs and keeps their default behavior in every other start phase", async () => {
+  it("intercepts SIGINT, SIGTERM and SIGHUP for the whole of an up or restart, and keeps their default behavior for every other command", async () => {
     const cwd = await mkdtemp(path.join(tmpdir(), "devfn-signal-cli-"));
     const stateDir = path.join(cwd, "state");
-    const baseline = { SIGINT: process.listeners("SIGINT"), SIGTERM: process.listeners("SIGTERM") };
-    const added = (signal: "SIGINT" | "SIGTERM") => process.listeners(signal).filter((listener) => !baseline[signal].includes(listener));
+    const baseline = { SIGINT: process.listeners("SIGINT"), SIGTERM: process.listeners("SIGTERM"), SIGHUP: process.listeners("SIGHUP") };
+    const added = (signal: "SIGINT" | "SIGTERM" | "SIGHUP") => process.listeners(signal).filter((listener) => !baseline[signal].includes(listener));
     // Samples the listeners DevFn added while a start runs.
     const watch = () => {
       const seen = { max: 0 };
-      const timer = setInterval(() => { seen.max = Math.max(seen.max, added("SIGINT").length + added("SIGTERM").length); }, 5);
+      const timer = setInterval(() => { seen.max = Math.max(seen.max, added("SIGINT").length + added("SIGTERM").length + added("SIGHUP").length); }, 5);
       return { seen, stop: () => clearInterval(timer) };
     };
     const run = async (args: string[]) => {
@@ -226,8 +226,13 @@ describe("devfn CLI", () => {
       const plain = watch();
       try { expect(await run(["up"])).toMatchObject({ code: 0, value: { state: "ready" } }); }
       finally { plain.stop(); }
-      expect(plain.seen.max).toBe(0);
-      expect(await run(["down"])).toMatchObject({ code: 0 });
+      // One listener per signal for the whole start, also while it only waits for readiness.
+      expect(plain.seen.max).toBe(3);
+      expect(added("SIGINT")).toHaveLength(0);
+      const stopping = watch();
+      try { expect(await run(["down"])).toMatchObject({ code: 0 }); }
+      finally { stopping.stop(); }
+      expect(stopping.seen.max).toBe(0);
 
       const tasked = watch();
       const started = run(["up", "--profile", "tasks"]);
@@ -235,13 +240,15 @@ describe("devfn CLI", () => {
       // While the task runs, one listener per signal routes it to cancellation.
       expect(added("SIGINT")).toHaveLength(1);
       expect(added("SIGTERM")).toHaveLength(1);
+      expect(added("SIGHUP")).toHaveLength(1);
       for (const listener of added("SIGINT")) (listener as (signal: NodeJS.Signals) => void)("SIGINT");
-      // The first signal releases both, so a following SIGTERM ends DevFn at once while the task is being stopped.
+      // The first signal releases all three, so a following one ends DevFn at once while the task is being stopped.
       expect(added("SIGINT")).toHaveLength(0);
       expect(added("SIGTERM")).toHaveLength(0);
+      expect(added("SIGHUP")).toHaveLength(0);
       const cancelled = await started;
       tasked.stop();
-      expect(cancelled).toMatchObject({ code: 1, value: { error: { code: "DEVFN_START_FAILED", details: { causeCode: "DEVFN_CANCELLED" } } } });
+      expect(cancelled).toMatchObject({ code: 1, value: { error: { code: "DEVFN_START_INTERRUPTED", details: { signal: "SIGINT" } } } });
       expect(added("SIGINT")).toHaveLength(0);
       expect(added("SIGTERM")).toHaveLength(0);
       // A cancelled child that exited but is not reaped yet (a zombie) runs nothing.
