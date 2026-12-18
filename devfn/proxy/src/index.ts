@@ -1094,7 +1094,7 @@ export class CaddyProxyController implements SupervisorController {
    * `ports` (the last ones the supervisor saw running). `proceed` is asked
    * under the locks before anything can start Caddy.
    */
-  public async restartIfStopped({ ports, proceed }: { ports?: ProxySettings; proceed?: () => Promise<boolean> } = {}): Promise<ProxyRestartOutcome> {
+  public async restartIfStopped({ ports, proceed, onNoRoutes }: { ports?: ProxySettings; proceed?: () => Promise<boolean>; onNoRoutes?: () => Promise<void> } = {}): Promise<ProxyRestartOutcome> {
     return await this.whileRoutingLocked(async () => {
       const ownerPid = async (): Promise<number | undefined> => {
         try {
@@ -1105,9 +1105,12 @@ export class CaddyProxyController implements SupervisorController {
       };
       const running = await ownerPid();
       if (running !== undefined) return { outcome: "running", pid: running };
-      // Nothing is started for routes whose services have all exited, not even by journal recovery.
-      const recorded = await this.readState(this.pendingPath) ?? await this.readState(this.statePath);
-      if (!(await withoutExitedServices(recorded?.routes ?? [])).length) return { outcome: "no-routes" };
+      // Nothing is started for routes whose services have all exited, not even by journal recovery,
+      // which replays an unmarked journal and rolls a marked one back to the committed routes.
+      const pending = await this.readState(this.pendingPath);
+      const recorded = pending && !await this.marked() ? pending : await this.readState(this.statePath);
+      const noRoutes = async (): Promise<ProxyRestartOutcome> => { await onNoRoutes?.(); return { outcome: "no-routes" }; };
+      if (!(await withoutExitedServices(recorded?.routes ?? [])).length) return await noRoutes();
       if (proceed && !await proceed()) return { outcome: "cancelled" };
       const stopped = await readFile(this.ownerPath, "utf8").then(parseProxyOwner, () => undefined);
       this.restartSettings = stopped?.ports ?? ports;
@@ -1117,7 +1120,7 @@ export class CaddyProxyController implements SupervisorController {
         const recovered = await ownerPid();
         if (recovered !== undefined) return { outcome: "started", pid: recovered };
         const live = await withoutExitedServices(state.routes);
-        if (!live.length) return { outcome: "no-routes" };
+        if (!live.length) return await noRoutes();
         await this.apply({ version: 1, routes: live }, false, state.routes);
         const started = await ownerPid();
         if (started === undefined) throw new ProxyError("DEVFN_PROXY_RELOAD_FAILED", "Caddy started but no live DevFn Caddy is recorded.");

@@ -111,7 +111,7 @@ describe("Caddy supervision", () => {
     await writeRoutes(stateDir, [route]);
     let calls = 0;
     await runProxySupervisor(stateDir, { createController: () => ({
-      async restartIfStopped() { calls += 1; return { outcome: "no-routes" as const }; },
+      async restartIfStopped(options?: { onNoRoutes?: () => Promise<void> }) { calls += 1; await options?.onNoRoutes?.(); return { outcome: "no-routes" as const }; },
       async whileRoutingLocked<T>(action: () => Promise<T>) { return await action(); },
     }), pollMs: 20, backoffBaseMs: 5 });
     expect(calls).toBe(1);
@@ -135,6 +135,21 @@ describe("Caddy supervision", () => {
     await running;
     expect(calls).toBeGreaterThan(RESTART_LIMIT);
     expect((await readSupervisorRecord(stateDir))?.state).not.toBe("gave-up");
+  });
+
+  it("records one exit per outage while restarts keep failing", async () => {
+    const stateDir = await stateDirectory();
+    await writeRoutes(stateDir, [route]);
+    let calls = 0;
+    await runProxySupervisor(stateDir, { createController: () => ({
+      async restartIfStopped() { calls += 1; throw new Error("admin port held"); },
+      async whileRoutingLocked<T>(action: () => Promise<T>) { return await action(); },
+    }), pollMs: 5, backoffBaseMs: 1 });
+    const record = (await readSupervisorRecord(stateDir))!;
+    expect(calls).toBe(RESTART_LIMIT);
+    expect(record.state).toBe("gave-up");
+    expect(record.events).toHaveLength(1);
+    expect(record.events[0]!.error).toContain("admin port held");
   });
 
   it("leaves supervision to a supervisor that already runs", async () => {
