@@ -254,6 +254,22 @@ product in this order: `<core-slug>-v<version>` and `<cli-slug>-v<version>`, the
 `<bare-slug>-v<version>` once both are published. CI runs the same checks, without
 the registry, on every bare entry, so the three versions move together.
 
+The same step holds the other direction. A tag for a product's scoped core or CLI
+(a package named `@<product>/core` or `@<product>/cli`, or one a bare entry names
+as its `core` or `cli`) is refused unless the product's bare package is at the
+tagged version at the tag commit (for a `"kind": "bare"` entry, with the whole
+template check above passing at that version), so its tag follows in the same
+release, or the bare package is already on npm at that version and depends on one
+of the product's scoped packages (so a stranger's package under the name does not
+count). A product that cannot have a bare package, because npm refused the name or
+it belongs to someone else, is listed with the reason under `exceptions` in
+`scripts/assert-bare-release.exceptions.json`; no other product is exempt. A
+product that should have a bare package and does not yet is listed under
+`missing` with the issue that adds it: its core and CLI releases are still
+refused, but CI checks that every product with a scoped core or CLI here has a
+bare release target, an exception or a `missing` entry, so a new gap fails CI
+instead of the release.
+
 A bare package's README is the product's full README, which npm shows as the
 package's page: what the product is; `npx <name>` when it has a command and
 `npm install <name>` when it exports a core; the CLI's main commands with examples;

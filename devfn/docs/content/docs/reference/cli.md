@@ -17,6 +17,7 @@ npx devfn status --json
 npx devfn logs app
 npx devfn down
 npx devfn up --runtime review --profile default
+npx devfn up --name rhombus
 npx devfn runtimes --json
 npx devfn down --runtime review
 npx devfn domains register dev.example.test --tls internal
@@ -32,7 +33,11 @@ npx devfn forward-443 undo
 
 Registering a domain requires it to resolve already, and only to loopback addresses (`127.0.0.1`, or `::1` where available). A reserved name such as `dev.example.test` does not resolve until you configure local DNS for it yourself; DevFn never edits resolver, hosts or trust-store configuration.
 
+Interrupting a start: SIGINT, SIGTERM or SIGHUP received by `up` or `restart` at any point of the start (planning, port leasing, process and Compose start, readiness and listener waits, route install, setup tasks) rolls back what that invocation started, releases its leases and routes, records a `failed` receipt (an interrupt before anything was started leaves none) and fails with `DEVFN_START_INTERRUPTED` (`details.signal` names the signal), so the next `up` of that runtime starts at once. A second signal of any of these kinds ends DevFn at once. `--timeout <seconds>` bounds the whole start the same way and fails with `DEVFN_START_TIMEOUT` (`details.timeoutSeconds`); there is no default, so pass a value below your shell's or agent harness's own timeout. If `restart` is interrupted after the old runtime was stopped, the old runtime is not restarted, and the failed receipt and error say so; before that point the old runtime keeps running. Both codes exit 1. `down` is not interruptible this way: an interrupted `down` is completed by the next lifecycle command. A signal that arrives while DevFn waits for another command's lifecycle lock, or inside a single `docker compose up`, is acted on when that step returns. SIGKILL cannot be handled; locks it leaves are recovered by the next command.
+
 Profiles that declare public processes or ports require `--allow-public` on every start.
+
+`--name <name>` (or `--name <route>=<name>`, repeatable) on `up` and `restart` serves a local route on exactly `<name>.localhost` for that start instead of its worktree name. One running lifecycle holds a name at a time: another checkout or runtime asking for it fails with `DEVFN_LOCAL_NAME_HELD`, naming where the holder runs and the `devfn down` that frees it, and a holder verified dead is reclaimed. `status` lists held names under `names`; see the [configuration reference](/docs/reference/configuration).
 
 `--runtime <name>` selects a named runtime of the checkout for `up`, `down`, `restart`, `status`, `logs`, `doctor`, `url` and `tunnel urls`; any other command rejects it. Without it a command selects the default runtime. `npx devfn runtimes` lists every runtime of the checkout that has a receipt, with its instance ID, state and profile.
 `npx devfn ports gc` reconciles leases and retires listener claims with conclusive evidence. It removes the proxy routes of an instance only when its recorded process and container owners, including those of failed or interrupted starts, are all verified dead (for example a deleted worktree); an owner whose identity cannot be read counts as running. Finally, gc collects released records.

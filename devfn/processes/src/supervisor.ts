@@ -168,11 +168,13 @@ export class ProcessSupervisor {
     try {
       try {
         await input.onStarted?.(managed);
+        // An abort while its identity was being recorded ends the start before the command runs.
+        if (input.signal?.aborted) throw new ProcessError("DEVFN_PROCESS_NOT_READY", "Process start was aborted before its command ran.");
         await openLaunchGate(child);
       } finally {
         if (child.connected) child.disconnect();
       }
-      await waitForReadiness({ health: input.spec.health, ports: input.ports ?? {}, logPath: managed.logPath, logOffset, cwd, environment, isAlive: () => !exited() && processExists(managed.pid) });
+      await waitForReadiness({ ...(input.signal ? { signal: input.signal } : {}), health: input.spec.health, ports: input.ports ?? {}, logPath: managed.logPath, logOffset, cwd, environment, isAlive: () => !exited() && processExists(managed.pid) });
       managed.readyAt = new Date().toISOString();
       return managed;
     } catch (error) {

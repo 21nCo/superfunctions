@@ -62,6 +62,8 @@ export interface ComposeStartInput {
   environment?: Record<string, string>;
   /** Host-side environment used only by command readiness probes. */
   readinessEnvironment?: Record<string, string>;
+  /** Aborting ends the readiness wait at once; the service is stopped as for any failed start. */
+  signal?: AbortSignal;
   /**
    * Called before Compose creates or starts anything, with what it may create
    * or start, then again with the launcher identity before the launcher may run.
@@ -1722,11 +1724,16 @@ export class ComposeController {
     const startedAt = new Date().toISOString();
     const launch: ComposeLaunch = { name: input.name, projectName, composeService: input.spec.service, preExisting: preservePreExisting,
       existingContainerIds: before, runningContainerIds: beforeRunning, dockerEnvironment };
+    const abortedStart = () => new ComposeError("DEVFN_COMPOSE_START_FAILED", `Compose service ${input.name} was not started: the start was aborted.`);
+    if (input.signal?.aborted) throw abortedStart();
     await input.onLaunch?.(launch);
+    // The journal write is asynchronous: a cancel that landed during it must not reach `docker compose up`.
+    if (input.signal?.aborted) throw abortedStart();
     try {
       // Only this command creates or starts containers. It outlives DevFn, so
       // it runs only after its launcher identity is journaled.
       await this.launch("docker", [...baseArgs, "up", "-d", ...(preservePreExisting ? ["--no-recreate"] : []), "--no-deps", input.spec.service], { cwd: input.root, env: environment, timeout: 120_000, maxBuffer: 10 * 1024 * 1024,
+        ...(input.signal ? { signal: input.signal } : {}),
         ...(input.spec.secretEnv?.length ? { redactKeys: input.spec.secretEnv } : {}),
         onLaunched: async (launcher) => { await input.onLaunch?.({ ...launch, launcher }); } });
       containerIds = await this.containerIds(baseArgs, input.spec.service, input.root, environment, true);
@@ -1736,7 +1743,7 @@ export class ComposeController {
       const managed = { name: input.name, composeService: input.spec.service, projectName, files, containerIds, preExisting: preservePreExisting, wasRunning: preservePreExisting && startedContainerIds.length === 0, startedContainerIds, createdContainerIds, startedAt, logsDisabled: Boolean(input.spec.secretEnv?.length), dockerEnvironment, composeCwd: input.root };
       await input.onStarted?.(managed);
       await waitForReadiness({
-        health: input.spec.health, ports: input.ports, logPath: overrideFile, cwd: input.root,
+        ...(input.signal ? { signal: input.signal } : {}), health: input.spec.health, ports: input.ports, logPath: overrideFile, cwd: input.root,
         environment: input.readinessEnvironment ? createComposeReadinessEnvironment(input.spec, input.readinessEnvironment) : environment,
         isAlive: async () => await this.status(managed) === "running",
         readLog: async () => await this.logs(managed, 1000, managed.startedAt),
