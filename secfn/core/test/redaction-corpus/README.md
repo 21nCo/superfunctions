@@ -1,6 +1,6 @@
 # Redaction corpus
 
-The shared case set for the SecFn redaction engine (SEC-6). It holds every existing OAuth, SearchFn, SecFn scanner, nos detector, LogFn and CatchFn case in one input format, runs each case against the product implementation that ships today, and commits what that implementation hides as the floor a shared engine must meet.
+The shared case set for the SecFn redaction engine (SEC-6). It holds every existing OAuth, SearchFn, SecFn scanner, nos detector, LogFn, CatchFn, ReviewFn and ProbeFn case, and Nucleum's PostHog capture cases, in one input format, runs each case against the product implementation that ships today, and commits what that implementation hides as the floor a shared engine must meet.
 
 ## Layout
 
@@ -12,6 +12,7 @@ The shared case set for the SecFn redaction engine (SEC-6). It holds every exist
 - `floor-suite.ts`: the floor, span and coverage checks every test file shares.
 - `manifest.test.ts`: schema, coverage and floor checks for OAuth, SearchFn, SecFn and nos.
 - `logfn-watchfn-catchfn.test.ts`: the same checks for LogFn (both runtimes) and CatchFn, plus generator determinism and runtime agreement.
+- `reviewfn-probefn-nucleum.test.ts`: the same checks for ReviewFn, ProbeFn and Nucleum, plus family coverage and the ReviewFn typed-field check.
 
 ## Case format
 
@@ -27,6 +28,8 @@ A case with an `optIn` (`payment`, `identity`) is a product-context opt-in: the 
 
 Cases in the `detection-only` group are scanner-only negatives (fixtures, templates, paths, identifiers, allow markers). They describe what a detector reports, not output policy.
 
+A hidden span with `scoped: true` is checked only in the output at its `path`: ReviewFn keeps a credential spelled like an enum value (`completed`, `high`) in its typed field by design, while the same text must leave free-text fields. An `expect` object names facts the output must show besides its text (ProbeFn's redaction count and paths, a comparator's finding IDs); the driver reports them as `details`, the floor records them, and a shipped case must match them exactly.
+
 Fixture secrets are obviously fake and assembled at runtime; no committed literal has a real credential format.
 
 ## Drivers and the floor
@@ -40,8 +43,12 @@ Fixture secrets are obviously fake and assembled at runtime; no committed litera
 | `logfn` | the dev TypeScript redactor, `logfn/typescript/src/pipeline/redact.ts` `redactEvent` (unreleased; `@logfn/core` 0.1.1 predates it) | as for `oauth`, in the redacted event's JSON | as for `oauth` |
 | `logfn` (`floor/logfn-python.json`) | the dev Python redactor, `logfn/python/src/logfn/redact.py` `redact_event` (unreleased; PyPI `logfn` 0.0.1 has no default rules) | as for `oauth`, in the redacted event's JSON | as for `oauth` |
 | `catchfn` | `catchfn` 0.3.0: `catchfn/typescript/src/utils/redaction.ts` on `dev`, unchanged since that release | as for `oauth` | as for `oauth` |
+| `reviewfn` | ReviewFn on `dev`: `reviewfn/core/src/redaction.ts` with REV-45 and REV-46 (`redactHarnessOutput` after the run's own `verifyHarnessReferences`, `redactHarnessEvents`, `redactDisplayText`) and the CLI harness adapter's transcript (`reviewfn/harness-cli/src/adapter.ts`); unreleased after `@superfunctions/reviewfn-core` 0.1.3 | as for `oauth`; a `scoped` span only at its path. `details` counts the redacted output's references that still pass the run's checks, which a redacted spelling must never do | a typed field keeps its value and type at its path |
+| `probefn` | ProbeFn on `dev`, unchanged since tag `probefn-cli-v0.1.0`: `@probefn/storage` `redactSensitiveData` (`details`: count and paths, or the rejection), the core checkpoint writer (`createCheckpoint`, which persists DOM, accessibility and layout snapshots as captured; the output is every string in the written files), and the visual-baseline comparator `diffSemanticLayouts` (`details`: finding IDs) | as for `oauth` | as for `oauth` |
 
 Error stacks hold machine paths, so span offsets are located in the input without them; the redacted output a reader sees still includes them.
+
+Nucleum has no implementation here, so its cases have no floor; they are checked for format, spans and coverage only.
 
 Each floor entry lists the hidden spans the implementation hides (`hidden`) and misses (`missed`), and the safe spans it keeps (`kept`) and loses (`lost`); `secfn` entries also list `unflagged` spans. A `shipped` case has no missed, lost or unflagged span. Spans are `start-end` offsets in the input (in the named field for structured input, or in the visible text of a value).
 
@@ -55,10 +62,18 @@ The LogFn generators come from `next` at `3258385847` (`default-redaction.test.t
 
 WatchFn's LogFn-integration cases need the WatchFn LogFn adapter, which is only on `next`; they are tracked in SEC-24.
 
+### ReviewFn, ProbeFn and Nucleum
+
+Every ReviewFn case is `intended`, because the REV-45 and REV-46 redaction on `dev` is not released yet. The cases come from the REV-45 and REV-46 contract tests and fixtures. The dev redactor meets each of them: it keeps typed fields, hides free text and keeps redacted references from passing the run's checks. Gate launch, archive, argument, strict UTF-8, truncated or overflow logs, missing proof and cleanup stay with ReviewFn as integration checks.
+
+ProbeFn's storage redactor cases are `shipped`. The checkpoint and comparator cases come from the PROBE-9, PROBE-43 and PROBE-37 candidate (`daa66c269`), which is not reachable here, so they are rebuilt from the defect records as `reconstructed` and `intended`. Their floor is what `dev` persists today. Persistence proof (count, digest, versioned manifest, a file replaced between write and manifest, retryability), pixels and trace ZIPs stay with ProbeFn.
+
+Nucleum's TIDY-712 candidate (`07b67ce2a`) and its suite are not reachable here, so its cases are `reconstructed` and `intended`; the Nucleum migration reconciles them. Consent gating, route, replay and autocapture policy, and project-token handling stay with Nucleum.
+
 nos is a private repository, so CI checks its committed floor alone. To run its driver and re-record its floor, point `NOS_AUTOMATIONS_DIR` at a nos checkout. To re-record every floor after a deliberate change:
 
 ```sh
-REDACTION_CORPUS_RECORD=1 NOS_AUTOMATIONS_DIR=<nos checkout> npx vitest run test/redaction-corpus/manifest.test.ts test/redaction-corpus/logfn-watchfn-catchfn.test.ts
+REDACTION_CORPUS_RECORD=1 NOS_AUTOMATIONS_DIR=<nos checkout> npx vitest run test/redaction-corpus/manifest.test.ts test/redaction-corpus/logfn-watchfn-catchfn.test.ts test/redaction-corpus/reviewfn-probefn-nucleum.test.ts
 ```
 
 Intended cases with a time bound are slow on the shipped implementation (seconds per case), so a default run checks their committed floor without running them; set `REDACTION_CORPUS_SLOW=1` to run them too. Recording always runs every case.
@@ -145,4 +160,62 @@ The test fails if a source below has no cases or a different count, or if a case
 | `logfn:redaction-vectors.json` | `logfn/typescript/conformance/redaction-vectors.json` on `dev` (byte-identical to the Python copy) | 27 |
 | `catchfn:redaction.test.ts` | `catchfn/typescript/test/redaction.test.ts` on `dev`: nesting and arrays, custom fields, prototype keys, cards, query names, userinfo, fragments, invalid URL, header casing | 18 |
 | `catchfn:key-patterns` | Each built-in CatchFn key pattern; card and identity keys are opt-ins | 13 |
+| `reviewfn:rev37-structured.contract.test.mjs` | `reviewfn/core/test/rev37-structured.contract.test.mjs` at REV-45 (`2bacdf384`): credentials spelled like keys, enums, event types and evidence kinds; telemetry; colliding IDs; pending reference probes on abort | 15 |
+| `reviewfn:redact-harness-output-enum-allowlist` | REV-45 defect family | 1 |
+| `reviewfn:redact-harness-output-untrusted-collections` | REV-45 defect family | 1 |
+| `reviewfn:redacted-id-unsalted-digest-oracle` | REV-45 defect family | 1 |
+| `reviewfn:redaction-collision-false-verification` | REV-45 defect family | 1 |
+| `reviewfn:reference-probe-ignores-abort` | REV-45 defect family | 1 |
+| `reviewfn:report-assembly-event-redaction-removed` | REV-45 defect family | 1 |
+| `reviewfn:structured-evidence-reference-redaction` | REV-45 defect family | 1 |
+| `reviewfn:verified-code-symbol-locator-mismatch` | REV-45 defect family | 1 |
+| `reviewfn:verified-scope-echo-in-coverage-reason` | REV-45 defect family | 1 |
+| `reviewfn:verified-source-excerpt-secret-echo` | REV-45 defect family | 1 |
+| `reviewfn:gate-log-overlapping-credential-redaction` | REV-46 defect family | 1 |
+| `reviewfn:rev37-isolated.contract.test.mjs` | `reviewfn/cli/test/rev37-isolated.contract.test.mjs` at REV-46 (`1c3c9eeb9`): gate output display redaction | 2 |
+| `reviewfn:harness-cli/redaction.test.ts` | `reviewfn/harness-cli/test/redaction.test.ts` at REV-46: a credential as written and under nested JSON escaping in the CLI transcript | 1 |
+| `probefn:storage/redaction.test.ts` | `probefn/packages/storage/test/redaction.test.ts` on `dev`, with its snapshot: values, counts and paths | 8 |
+| `probefn:core/checkpoints.test.ts` | `probefn/packages/core/test/checkpoints.test.ts` on `dev`: a healthy checkpoint keeps its snapshots | 1 |
+| `probefn:checkpoint-source.test.ts` | `browser-runner/test/checkpoint-source.test.ts` on the candidate (reconstructed): password, textarea, hidden CSRF, OTP and card classification, blank and short values | 6 |
+| `probefn:checkpoint-redaction.ts` | `probefn/test/checkpoint-redaction.ts` on the candidate (reconstructed): nested frames, DOM escapes, run and session IDs, public ID names, reserved keys | 5 |
+| `probefn:ax-assignment-span-breaks-structure` | ProbeFn checkpoint redaction defect family (reconstructed) | 1 |
+| `probefn:ax-sensitive-control-role-attribution` | ProbeFn checkpoint redaction defect family (reconstructed) | 1 |
+| `probefn:admin-checkpoint-source-drops-live-values` | ProbeFn checkpoint redaction defect family (reconstructed) | 1 |
+| `probefn:checkpoint-ax-iframe-capture-retry` | ProbeFn checkpoint redaction defect family (reconstructed) | 1 |
+| `probefn:checkpoint-ax-unchecked-state-spans` | ProbeFn checkpoint redaction defect family (reconstructed) | 1 |
+| `probefn:checkpoint-dom-snapshot-shape` | ProbeFn checkpoint redaction defect family (reconstructed) | 1 |
+| `probefn:checkpoint-fixed-key-credential-rejection` | ProbeFn checkpoint redaction defect family (reconstructed) | 1 |
+| `probefn:checkpoint-form-value-derived-field-leak` | ProbeFn checkpoint redaction defect family (reconstructed) | 1 |
+| `probefn:checkpoint-html-nonlinear-parse` | ProbeFn checkpoint redaction defect family (reconstructed) | 1 |
+| `probefn:checkpoint-html-script-double-escape-boundary` | ProbeFn checkpoint redaction defect family (reconstructed) | 1 |
+| `probefn:checkpoint-layout-foreign-control-type` | ProbeFn checkpoint redaction defect family (reconstructed) | 1 |
+| `probefn:checkpoint-layout-id-derived-from-form-value` | ProbeFn checkpoint redaction defect family (reconstructed) | 1 |
+| `probefn:checkpoint-live-form-sampling-race` | ProbeFn checkpoint redaction defect family (reconstructed) | 1 |
+| `probefn:checkpoint-long-value-propagation-cost` | ProbeFn checkpoint redaction defect family (reconstructed) | 1 |
+| `probefn:checkpoint-metadata-redaction-count` | ProbeFn checkpoint redaction defect family (reconstructed) | 1 |
+| `probefn:checkpoint-metadata-split-credential-rows` | ProbeFn checkpoint redaction defect family (reconstructed) | 1 |
+| `probefn:checkpoint-noscript-srcdoc-duplicate-text-credential` | ProbeFn checkpoint redaction defect family (reconstructed) | 1 |
+| `probefn:checkpoint-pairing-quadratic-group` | ProbeFn checkpoint redaction defect family (reconstructed) | 1 |
+| `probefn:checkpoint-redaction-analyzer-identity` | ProbeFn checkpoint redaction defect family (reconstructed) | 1 |
+| `probefn:checkpoint-redaction-marker-collision` | ProbeFn checkpoint redaction defect family (reconstructed) | 1 |
+| `probefn:checkpoint-redaction-rejection-marked-retryable` | ProbeFn checkpoint redaction defect family (reconstructed) | 1 |
+| `probefn:checkpoint-snapshot-assignment-value-boundaries` | ProbeFn checkpoint redaction defect family (reconstructed) | 1 |
+| `probefn:checkpoint-snapshot-shape-bypasses-redaction` | ProbeFn checkpoint redaction defect family (reconstructed) | 1 |
+| `probefn:checkpoint-text-element-srcdoc-false-failure` | ProbeFn checkpoint redaction defect family (reconstructed) | 1 |
+| `probefn:checkpoint-text-element-textarea-false-failure` | ProbeFn checkpoint redaction defect family (reconstructed) | 1 |
+| `probefn:dom-markup-pattern-coverage` | ProbeFn checkpoint redaction defect family (reconstructed) | 1 |
+| `probefn:dom-noscript-markup` | ProbeFn checkpoint redaction defect family (reconstructed) | 1 |
+| `probefn:form-value-global-substring-overredaction` | ProbeFn checkpoint redaction defect family (reconstructed) | 1 |
+| `probefn:layout-element-id-secret-leak` | ProbeFn checkpoint redaction defect family (reconstructed) | 1 |
+| `probefn:layout-elementid-form-value-leak` | ProbeFn checkpoint redaction defect family (reconstructed) | 1 |
+| `probefn:live-form-values-not-bound-to-capture` | ProbeFn checkpoint redaction defect family (reconstructed) | 1 |
+| `probefn:short-form-value-over-redaction` | ProbeFn checkpoint redaction defect family (reconstructed) | 1 |
+| `probefn:visual-baselines/compare.test.ts` | `probefn/packages/visual-baselines/test/compare.test.ts` on `dev`: the missing primary CTA finding | 1 |
+| `probefn:PROBE-37` | PROBE-37 comparator cases (reconstructed): marker-free and partly masked layouts, repeated selectors, contradictory labels, legacy neutral evidence, primary-CTA legacy removal, distinct array references, moves and resizes | 8 |
+| `probefn:checkpoint-masked-selector-semantic-identity` | ProbeFn checkpoint redaction defect family (reconstructed) | 1 |
+| `probefn:checkpoint-redaction-legacy-baseline-identity` | ProbeFn checkpoint redaction defect family (reconstructed) | 1 |
+| `probefn:redacted-layout-semantic-identity-collision` | ProbeFn checkpoint redaction defect family (reconstructed) | 1 |
+| `probefn:semantic-diff-same-label-matching-collapse` | ProbeFn checkpoint redaction defect family (reconstructed) | 1 |
+| `probefn:visual-baseline-normalized-finding-id-collision` | ProbeFn checkpoint redaction defect family (reconstructed) | 1 |
+| `nucleum:TIDY-712` | TIDY-712 card acceptance (reconstructed): public-link fragment, OAuth code and state, access and session tokens, relative and encoded redirects, look-alikes, errors, bare and decoded Basic and Bearer values | 11 |
 <!-- coverage:end -->

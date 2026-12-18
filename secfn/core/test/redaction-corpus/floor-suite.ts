@@ -55,10 +55,12 @@ export function expectCoverage(cases: readonly RedactionCase[], selects: (source
 export function expectSpansLocated(cases: readonly RedactionCase[]): void {
   for (const testCase of cases) {
     const input = buildInput(testCase);
-    const safe = (testCase.safe ?? []).map((spec) => resolveSpan(input, spec).text);
+    const safe = (testCase.safe ?? []).map((spec) => resolveSpan(input, spec));
     for (const spec of testCase.hidden) {
-      const { text } = resolveSpan(input, spec);
-      expect(safe.filter((kept) => kept.includes(text)), `${testCase.id}: ${text}`).toEqual([]);
+      const { text, path, scoped } = resolveSpan(input, spec);
+      // A scoped span only has to stay out of its own field, so safe text at another path may hold it.
+      const overlapping = safe.filter((kept) => (!scoped || kept.path === undefined || kept.path === path || kept.path.startsWith(`${path}.`) || path!.startsWith(`${kept.path}.`)) && kept.text.includes(text));
+      expect(overlapping.map((kept) => kept.text), `${testCase.id}: ${text}`).toEqual([]);
     }
     // Fragment checks need distinctive parts: each part of a delimited secret is checkable and occurs only inside it.
     if (testCase.product !== "nos") {
@@ -106,6 +108,7 @@ export async function describeFloor(driver: Driver, cases: readonly RedactionCas
       for (const testCase of cases.filter((entry) => entry.status === "shipped")) {
         const entry = floor.cases[testCase.id];
         expect({ missed: entry?.missed, lost: entry?.lost, unflagged: entry?.unflagged ?? [] }, testCase.id).toEqual({ missed: [], lost: [], unflagged: [] });
+        if (testCase.expect) expect(entry?.details, `${testCase.id} details`).toEqual(testCase.expect);
       }
     });
 
@@ -126,6 +129,7 @@ export async function describeFloor(driver: Driver, cases: readonly RedactionCas
       for (const testCase of cases.filter((entry) => entry.status === "shipped")) {
         const entry = recorded[testCase.id];
         expect({ missed: entry?.missed, lost: entry?.lost, unflagged: entry?.unflagged ?? [] }, `${testCase.id} (shipped)`).toEqual({ missed: [], lost: [], unflagged: [] });
+        if (testCase.expect) expect(entry?.details, `${testCase.id} details (shipped)`).toEqual(testCase.expect);
       }
       if (RECORD) writeFloor(name, { product: driver.product, implementation: driver.implementation, cases: recorded });
       expect(slow).toEqual([]);
