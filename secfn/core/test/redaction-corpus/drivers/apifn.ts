@@ -29,15 +29,13 @@ interface RunnerInput {
   response: { status: number; headers: Record<string, string>; body: string };
 }
 
-const COLLECT_URL = "https://collect.example.test/";
-
 /**
  * The response collector registers what the emitter masks under the weak-name gate; a later echo of the case's own
  * spans is then scrubbed by its registry, as the capture test's weak-name check does. The output is that scrubbed echo.
  */
 function collect(exchange: Exchange, echo: string, options: ApiFnOptions): string {
   const registry = createCredentialRegistry(options.redactHeaders);
-  registry.collectResponse({ url: COLLECT_URL, ...exchange });
+  registry.collectResponse(exchange);
   return registry.scrub(echo);
 }
 
@@ -101,7 +99,7 @@ async function runReport(input: RunnerInput, options: ApiFnOptions): Promise<Dri
   const results = report.results.map(({ request: sent, response: received }) => ({ request: sent, response: received }));
   const sent = results[0]?.request;
   // The facts the runner tests assert at their report paths besides absent values: the header value and a marker in the body.
-  return { output: flatten(results), value: results, details: { requestHeaders: sent?.headers, requestBodyMarked: sent?.body?.includes("[REDACTED]") ?? false } };
+  return { output: flatten(results), value: results, details: { authorization: sent?.headers.Authorization, requestBodyMarked: sent?.body?.includes("[REDACTED]") ?? false } };
 }
 
 /** One input, or a batch of inputs each redacted on its own. */
@@ -134,7 +132,7 @@ export const apifnDriver: Driver = {
     const names = options.redactHeaders ?? [];
     if (testCase.entry === "apifn.runCollection") return runReport(input as RunnerInput, options);
     if (testCase.entry === "apifn.collect") {
-      const echo = [...testCase.hidden, ...(testCase.safe ?? [])].map((spec) => resolveSpan(input, spec).text).join("\n");
+      const echo = [...testCase.hidden, ...(testCase.safe ?? [])].map((spec) => resolveSpan(input, spec).text).join(" ");
       const value = collect(input as Exchange, echo, options);
       return { output: value, value, details: { unchanged: value === echo } };
     }

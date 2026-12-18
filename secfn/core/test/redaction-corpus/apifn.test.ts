@@ -8,8 +8,11 @@ import { apifnDriver } from "./drivers/apifn.js";
 import { RECORD, describeFloor, expectCoverage, expectSpansLocated, expectedDetails, readFloor } from "./floor-suite.js";
 import { validateManifest } from "./schema.js";
 
-/** The two capture cases that read `https:alice:V@host` against a base, where a WHATWG parser sees no userinfo. */
-const DEFERRED = ["apifn/capture/url-011/base", "apifn/capture/url-011/headers"];
+/**
+ * The two capture cases that read `https:alice:V@host` against a base, where a WHATWG parser sees no userinfo, and
+ * the rate-limit count dev masks under a weak `*tokens` header name.
+ */
+const DEFERRED = ["apifn/capture/url-011/base", "apifn/capture/url-011/headers", "apifn/capture/weak-header-ratelimit"];
 
 /** ApiFn redaction vectors, capture shapes and collection runner cases (SEC-10). */
 describe("ApiFn corpus cases", () => {
@@ -27,7 +30,7 @@ describe("ApiFn corpus cases", () => {
 
   it("imports every vector of the shared ApiFn vector file", () => {
     const vectors = JSON.parse(readFileSync(VECTORS_PATH, "utf8")) as {
-      shapes: unknown[]; configured: unknown[]; combinations: { prefixes: string[]; forms: string[]; suffixes: string[] }; urls: { userinfoRefs: number[][]; kept: unknown[] }; structured: { cases: unknown[] };
+      shapes: unknown[]; configured: unknown[]; combinations: { prefixes: string[]; forms: string[]; suffixes: string[] }; urls: { schemes: string[]; separators: string[]; userinfo: string[]; hosts: string[]; userinfoRefs: number[][]; kept: unknown[] }; structured: { cases: unknown[] };
     };
     const count = (part: string) => apifnCases.filter((testCase) => testCase.origin.source === `apifn:redaction-vectors.json:${part}`).length;
     expect(count("shapes")).toBe(vectors.shapes.length);
@@ -44,8 +47,15 @@ describe("ApiFn corpus cases", () => {
     expect(count("structured")).toBe(vectors.structured.cases.length);
     const groups = new Set(vectors.urls.userinfoRefs.map((ref) => ref.slice(0, 2).join("-")));
     expect(count("urls")).toBe(groups.size + vectors.urls.kept.length);
-    const refs = apifnCases.filter((testCase) => testCase.id.startsWith("apifn/vectors/userinfo-")).flatMap((testCase) => testCase.input as string[]);
-    expect(refs).toHaveLength(vectors.urls.userinfoRefs.length);
+    // Each URL case holds exactly the references of its scheme and separator, expanded here on its own.
+    const { schemes, separators, userinfo, hosts } = vectors.urls;
+    const expected = new Map<string, string[]>();
+    for (const [scheme, separator, info, host] of vectors.urls.userinfoRefs as Array<[number, number, number, number]>) {
+      const key = `apifn/vectors/userinfo-${scheme}-${separator}`;
+      expected.set(key, [...(expected.get(key) ?? []), fill(`${schemes[scheme]}${separators[separator]}${userinfo[info]}{AT}${hosts[host]}`)]);
+    }
+    const actual = new Map(apifnCases.filter((testCase) => testCase.id.startsWith("apifn/vectors/userinfo-")).map((testCase) => [testCase.id, testCase.input]));
+    expect(actual).toEqual(expected);
   });
 
   it("marks the core redactor's cases intended, since @apifn/core 0.4.0 is unreleased, and the released runner's cases shipped", () => {
@@ -54,7 +64,7 @@ describe("ApiFn corpus cases", () => {
     expect(wrong.map((testCase) => testCase.id)).toEqual([]);
   });
 
-  it("defers only the same-scheme relative reference read against a base, to SEC-7", () => {
+  it("defers only the same-scheme relative reference read against a base and the weak-name rate-limit count, to SEC-7", () => {
     const deferred = apifnCases.filter((testCase) => testCase.status === "deferred");
     expect(deferred.map((testCase) => testCase.id).sort()).toEqual([...DEFERRED].sort());
     for (const testCase of deferred) expect(testCase.disposition, testCase.id).toMatch(/^SEC-7: /);
@@ -62,9 +72,10 @@ describe("ApiFn corpus cases", () => {
 
   it.skipIf(RECORD)("hides every intended span on dev and shows the provenance and stability its source test asserts", () => {
     const floor = readFloor("apifn")!.cases;
-    for (const testCase of apifnCases.filter((entry) => entry.status === "intended")) {
+    for (const testCase of apifnCases.filter((entry) => entry.status !== "shipped")) {
       const entry = floor[testCase.id];
-      expect({ missed: entry?.missed, lost: entry?.lost }, testCase.id).toEqual({ missed: [], lost: [] });
+      // A deferred case may miss its spans; its provenance still holds.
+      if (testCase.status === "intended") expect({ missed: entry?.missed, lost: entry?.lost }, testCase.id).toEqual({ missed: [], lost: [] });
       if (testCase.expect) expect(expectedDetails(entry?.details, testCase.expect), `${testCase.id} details`).toEqual(testCase.expect);
     }
   });

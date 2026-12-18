@@ -152,7 +152,8 @@ const captureCases = [
   apifn("capture/weak-header-redirect", { ...CAPTURE, test: "reports every marker the emitter writes over the round 20-25 header and URL shapes" }, "apifn.redactHeaders",
     { "x-auth-request-redirect": "https://a.example.test/cb?state=pending" }, ["pending"], [], { context: { options: { base: BASE, redactHeaders: ["x-custom-credential"] } }, expect: PROVENANCE }),
   apifn("capture/weak-header-ratelimit", { ...CAPTURE, test: "reports every marker the emitter writes over the round 20-25 header and URL shapes" }, "apifn.redactHeaders",
-    { "x-ratelimit-remaining-tokens": fake("1499", "84") }, ["149984"], [], { context: { options: { base: BASE, redactHeaders: ["x-custom-credential"] } }, expect: PROVENANCE }),
+    { "x-ratelimit-remaining-tokens": fake("1499", "84") }, ["149984"], [], { context: { options: { base: BASE, redactHeaders: ["x-custom-credential"] } }, expect: PROVENANCE,
+      status: "deferred", disposition: "SEC-7: dev masks a rate-limit count under a *tokens header name, which the capture test treats as a weak name, not a credential; whether a shared engine masks it is decided there" }),
   // Weak names never register their values, so the response registry keeps a later echo of them.
   apifn("capture/weak-names", { ...CAPTURE, test: "derives in linear time and registers only through the weak-name gate" }, "apifn.collect",
     { headers: { "x-auth-request-redirect": "https://a.example.test/cb?state=pending", "x-ratelimit-remaining-tokens": fake("1499", "84") } }, [], ["pending", "149984"], { expect: { unchanged: true } }),
@@ -165,7 +166,7 @@ const runnerCases = [
   apifn("runner/redact-headers", { ...RUNNER, source: "apifn:runner.test.ts", test: RUN_REPORT }, "apifn.runCollection", {
     request: { method: "GET", url: "http://localhost:3000/second", headers: { Authorization: `Bearer ${fake("test-", "env-key")}` } },
     response: { status: 200, headers: { "content-type": "application/json" }, body: "{}" },
-  }, ["test-env-key"], [], { status: "shipped", context: { options: { redactHeaders: ["authorization"] } }, expect: { requestHeaders: { Authorization: "[REDACTED]" } } }),
+  }, ["test-env-key"], [], { status: "shipped", context: { options: { redactHeaders: ["authorization"] } }, expect: { authorization: "[REDACTED]" } }),
   apifn("runner/redact-bodies", { ...RUNNER, source: "apifn:runner.test.ts", test: RUN_BODIES }, "apifn.runCollection", {
     request: {
       method: "POST", url: "http://localhost:3000/v1/first", headers: {},
