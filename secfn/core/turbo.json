@@ -22,7 +22,10 @@
         "$TURBO_ROOT$/probefn/packages/contracts/src/**",
         "$TURBO_ROOT$/probefn/packages/core/src/**",
         "$TURBO_ROOT$/probefn/packages/storage/src/**",
-        "$TURBO_ROOT$/probefn/packages/visual-baselines/src/**"
+        "$TURBO_ROOT$/probefn/packages/visual-baselines/src/**",
+        "$TURBO_ROOT$/apifn/core/src/**",
+        "$TURBO_ROOT$/apifn/collections/src/**",
+        "$TURBO_ROOT$/apifn/collections/__tests__/fixtures/redaction-vectors.json"
       ]
     },
     "typecheck": {
@@ -43,7 +46,10 @@
         "$TURBO_ROOT$/probefn/packages/contracts/src/**",
         "$TURBO_ROOT$/probefn/packages/core/src/**",
         "$TURBO_ROOT$/probefn/packages/storage/src/**",
-        "$TURBO_ROOT$/probefn/packages/visual-baselines/src/**"
+        "$TURBO_ROOT$/probefn/packages/visual-baselines/src/**",
+        "$TURBO_ROOT$/apifn/core/src/**",
+        "$TURBO_ROOT$/apifn/collections/src/**",
+        "$TURBO_ROOT$/apifn/collections/__tests__/fixtures/redaction-vectors.json"
       ]
     },
     "test": {
@@ -64,7 +70,10 @@
         "$TURBO_ROOT$/probefn/packages/contracts/src/**",
         "$TURBO_ROOT$/probefn/packages/core/src/**",
         "$TURBO_ROOT$/probefn/packages/storage/src/**",
-        "$TURBO_ROOT$/probefn/packages/visual-baselines/src/**"
+        "$TURBO_ROOT$/probefn/packages/visual-baselines/src/**",
+        "$TURBO_ROOT$/apifn/core/src/**",
+        "$TURBO_ROOT$/apifn/collections/src/**",
+        "$TURBO_ROOT$/apifn/collections/__tests__/fixtures/redaction-vectors.json"
       ]
     },
     "lint": {
@@ -85,7 +94,10 @@
         "$TURBO_ROOT$/probefn/packages/contracts/src/**",
         "$TURBO_ROOT$/probefn/packages/core/src/**",
         "$TURBO_ROOT$/probefn/packages/storage/src/**",
-        "$TURBO_ROOT$/probefn/packages/visual-baselines/src/**"
+        "$TURBO_ROOT$/probefn/packages/visual-baselines/src/**",
+        "$TURBO_ROOT$/apifn/core/src/**",
+        "$TURBO_ROOT$/apifn/collections/src/**",
+        "$TURBO_ROOT$/apifn/collections/__tests__/fixtures/redaction-vectors.json"
       ]
     }
   }
