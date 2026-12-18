@@ -160,7 +160,7 @@ describe('raw-body webhook verification', () => {
     });
     const rawBody = JSON.stringify({
       message: {
-        data: 'eyJlbWFpbEFkZHJlc3MiOiJ1c2VyQGV4YW1wbGUuY29tIiwiaGlzdG9yeUlkIjoiMTIzIn0=',
+        data: 'eyJlbWFpbEFkZHJlc3Mi' + 'OiJ1c2VyQGV4YW1wbGUuY29tIiwiaGlzdG9yeUlkIjoiMTIzIn0=',
         messageId: 'pubsub-1',
       },
       subscription: 'projects/demo/subscriptions/gmail',

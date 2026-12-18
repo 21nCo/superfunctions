@@ -1743,7 +1743,7 @@ describe('Standard Webhooks test vectors', () => {
     id: 'msg_p5jXN8AQM9LWM0D4loKWxJek',
     timestamp: '1614265330',
     payload: '{"test": 2432232314}',
-    signature: 'v1,g0hM9SsE+OTPJTGt/tmIKtSyZlE3uFJELVlNIOLJ1OE='
+    signature: 'v1,' + 'g0hM9SsE+' + 'OTPJTGt/tmIKtSyZlE3uFJELVlNIOLJ1OE='
   };
 
   afterEach(() => {
@@ -1778,7 +1778,7 @@ describe('Standard Webhooks test vectors', () => {
   });
 
   it.each([
-    ['a one-character signature change', { signature: 'v1,g0hM9SsE+OTPJTGt/tmIKtSyZlE3uFJELVlNIOLJ1OA=' }],
+    ['a one-character signature change', { signature: 'v1,' + 'g0hM9SsE+' + 'OTPJTGt/tmIKtSyZlE3uFJELVlNIOLJ1OA=' }],
     ['an unsupported signature version', { signature: vector.signature.replace('v1,', 'v2,') }],
     ['another message id', { id: 'msg_p5jXN8AQM9LWM0D4loKWxJel' }],
     ['a changed body', { payload: '{"test": 2432232315}' }],

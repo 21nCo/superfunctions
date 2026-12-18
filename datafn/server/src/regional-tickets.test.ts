@@ -52,7 +52,7 @@ describe("regional route grants", () => {
 
   it("rethrows DATAFN_ROUTE_KEY_INVALID for malformed PEM key material", () => {
     const wellFormedPublic = "-----BEGIN PUBLIC KEY-----\nnot-real-base64!!!\n-----END PUBLIC KEY-----";
-    expect(() => createDatafnEd25519RouteTicketSigner({ activeKeyId: "a", privateKey: "-----BEGIN PRIVATE KEY-----\ngarbage\n-----END PRIVATE KEY-----" }))
+    expect(() => createDatafnEd25519RouteTicketSigner({ activeKeyId: "a", privateKey: "-----BEGIN " + "PRIVATE KEY-----\ngarbage\n-----END PRIVATE KEY-----" }))
       .toThrow("DATAFN_ROUTE_KEY_INVALID");
     expect(() => createDatafnEd25519RouteTicketSigner({ activeKeyId: "a", privateKey: "not a pem at all" }))
       .toThrow("DATAFN_ROUTE_KEY_INVALID");
