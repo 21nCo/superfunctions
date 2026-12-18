@@ -266,6 +266,12 @@ describe("redaction context", () => {
       ["password: string)test-value", `password: ${DEFAULT_MARKER}`],
       ["f(password: string) => 1", "f(password: string) => 1"],
       [`value="${fake("whsec_", "TestOnlyABCDEFGHIJK")}\\/restOfTestToken"`, `value="${DEFAULT_MARKER}"`],
+      ['{"msg":"login password=test-value\\\\"}', `{"msg":"login password=${DEFAULT_MARKER}"}`],
+      ['"{\\"msg\\":\\"password=test-value\\\\\\\\\\"}"', `"{\\"msg\\":\\"password=${DEFAULT_MARKER}\\"}"`],
+      ["password=test-value-\\'", `password=${DEFAULT_MARKER}`],
+      ["password: string;=test-value", `password: ${DEFAULT_MARKER}`],
+      ["[password=test-value],success", `[password=${DEFAULT_MARKER}],success`],
+      ["password=\n\\\\server\\share", "password=\n\\\\server\\share"],
     ];
     for (const [text, expected] of cases) expect(redactText(text), text).toBe(expected);
     expect(createRedactionContext({ secretFields: ["tenant"] }).clean("--tenant abc")).toBe(`--tenant ${DEFAULT_MARKER}`);

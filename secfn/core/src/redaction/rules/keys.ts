@@ -133,7 +133,7 @@ const AUTH_SCHEME = /(?:bearer|basic|digest|negotiate)[ \t]+/iy;
 const TYPE_WORD = String.raw`(?:string|number|boolean|bigint|unknown|any|object|null|undefined|Record<[A-Za-z0-9_, ]{0,64}>)(?:\[\])?`;
 // A type ends the annotation only where an initializer, a declaration's end or the end of the line follows it, so
 // `password: string.test-value` is a value, not a type.
-const TYPE_ANNOTATION = new RegExp(String.raw`${TYPE_WORD}(?:[ \t]*\|[ \t]*${TYPE_WORD}){0,8}(?![A-Za-z0-9_$.-])[ \t]*(?:(=(?!=)[ \t]*)|(?=[;,)}\]](?:[\s;,)}\]>=:{]|$)|[\r\n]|\/\/|$))`, "y");
+const TYPE_ANNOTATION = new RegExp(String.raw`${TYPE_WORD}(?:[ \t]*\|[ \t]*${TYPE_WORD}){0,8}(?![A-Za-z0-9_$.-])[ \t]*(?:(=(?!=)[ \t]*)|(?=[;,](?:[ \t\r\n]|$)|[)}\]](?:[\s;,)}\]>=:{]|$)|[\r\n]|\/\/|$))`, "y");
 // A command-line flag and its value (`--password value`); a value starting with `-` is the next flag.
 const FLAG = /(?<![A-Za-z0-9_-])--?([A-Za-z][A-Za-z0-9_-]{0,63})([ \t]+)(?=[^\s-])/g;
 // Prose that names a credential before it (`token abc123def`, `Bearer abc123def`, ReviewFn's display patterns): a
@@ -199,14 +199,19 @@ const VALUE_STOP = new Set([" ", "\t", "\n", "\r", "\f", "\v"]);
 const CLOSERS = /["')}\]>\\]/;
 const AFTER_DELIMITER_END = /[\s\\"')}\]>]/;
 
-/** Where a run of closers (escaped quotes too) starting at `index` ends, and whether the value ends before it. */
-function closerRun(input: string, index: number, work: Work): { next: number; ends: boolean } {
+/**
+ * Where a run of closers starting at `index` ends, and whether the value ends before it. A plain quote or bracket run
+ * ends it before whitespace, a delimiter or the end; an escaped quote (`\"`, which may be part of a shell value) ends
+ * it before a delimiter only where more structure or the next `name=` follows.
+ */
+function closerRun(input: string, index: number, escaped: boolean, work: Work): { next: number; ends: boolean } {
   let next = index;
   while (next < input.length && CLOSERS.test(input[next])) next += 1;
   work.step(next - index + 1);
   const after = input[next];
   if (after === undefined || /\s/.test(after)) return { next, ends: true };
   if (!DELIMITERS.has(after)) return { next, ends: false };
+  if (!escaped) return { next, ends: true };
   // After a delimiter, the value ended only where more structure or the next `name=` follows (`\",\"n\":1`), not
   // where the value runs on (`test-value-\",tail` in a shell assignment).
   const following = input[next + 1];
@@ -224,26 +229,27 @@ function unquotedValueEnd(input: string, from: number, work: Work): number {
     work.step();
     const char = input[index];
     if (VALUE_STOP.has(char)) break;
-    if (char === "\\" && (input[index + 1] === " " || input[index + 1] === "\t")) {
-      index += 1;
-      continue;
-    }
     let quoteAfterSlashes = false;
     if (char === "\\") {
+      // A backslash run is read once. Only an odd run escapes what follows: before a double quote it is an escaped
+      // quote (JSON escapes only that quote, so `\'` in a shell value stays part of it), before a space or tab a shell's
+      // escaped blank, which stays in the value. An even run is escaped backslashes, part of the value.
       let run = index;
       while (input[run] === "\\") run += 1;
       work.step(run - index);
-      quoteAfterSlashes = input[run] === '"' || input[run] === "'";
-      // Backslashes before anything but a quote are part of the value: read past the run once.
-      if (!quoteAfterSlashes && run - index > 1) {
-        index = run - 2;
+      const odd = (run - index) % 2 === 1;
+      quoteAfterSlashes = odd && input[run] === '"';
+      if (!quoteAfterSlashes) {
+        index = odd && (input[run] === " " || input[run] === "\t") ? run : run - 1;
         continue;
       }
+      // The backslashes before the last one are escaped backslashes, part of the value; the last escapes the quote.
+      index = run - 1;
     }
     if (char === '"' || quoteAfterSlashes || ((char === "}" || char === "]") && depth === 0)) {
       // The run of closers (an escaped quote's backslashes too) is read once: either the value ends before it, so
       // escaped JSON keeps its `\"`, or the run is part of the value.
-      const { next, ends } = closerRun(input, index, work);
+      const { next, ends } = closerRun(input, index, quoteAfterSlashes, work);
       if (ends) break;
       index = next - 1;
       continue;
@@ -258,6 +264,15 @@ function unquotedValueEnd(input: string, from: number, work: Work): number {
     else if (char === "}" || char === "]") depth -= 1;
   }
   return index;
+}
+
+/** Whether a quote, possibly escaped (`\"`), opens at `index`. */
+function opensQuote(input: string, index: number, work: Work): boolean {
+  let at = index;
+  work.step();
+  while (input[at] === "\\") at += 1;
+  work.step(at - index);
+  return input[at] === '"' || input[at] === "'";
 }
 
 /**
@@ -383,7 +398,7 @@ export function keyFindings(view: View, fields: FieldRules, work: Work): Finding
       // `password=` with nothing after it on its line has no value: the next line (`user=alice`, `[INFO] ready`) is
       // not read as one, unless it opens with a quote (`password=\n  "value"`), which can only be the value.
       const equals = match[3].indexOf("=");
-      if (equals >= 0 && !/["'\\]/.test(input[valueStart] ?? "")) {
+      if (equals >= 0 && !opensQuote(input, valueStart, work)) {
         const [from, to] = toInput(view, valueStart - match[3].length + equals, valueStart);
         if (breaksLine(view.source, from, to, work)) continue;
       }
