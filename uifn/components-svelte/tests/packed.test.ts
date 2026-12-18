@@ -102,7 +102,12 @@ describe('packed @uifn/components-svelte', () => {
     for (const tsconfig of ['./tsconfig.json', './tsconfig.nodenext.json']) {
       const result = spawnSync(process.execPath, [path.join(path.dirname(svelteCheckManifest), bin), '--workspace', consumer, '--tsconfig', tsconfig, '--output', 'machine'], { cwd: consumer, encoding: 'utf8', timeout: CHILD_TIMEOUT_MS, killSignal: 'SIGKILL' });
       expect(result.error).toBeUndefined();
-      const errors = result.stdout.split('\n').filter((line) => / ERROR /.test(line));
+      // Errors inside other libraries' declarations are left out: a workspace install can hold two copies of svelte's
+      // types, which conflict with each other. Errors in this package's packed declarations and the consumer count.
+      const errors = result.stdout.split('\n').filter((line) => / ERROR /.test(line)).filter((line) => {
+        const file = / ERROR "([^"]*)"/.exec(line)?.[1] ?? '';
+        return !file.includes('node_modules/') || file.includes('node_modules/@uifn/components-svelte/');
+      });
       expect(errors.filter((line) => !line.includes('"Rejected.svelte"')), `${tsconfig}\n${result.stdout}`).toEqual([]);
       expect(errors.filter((line) => line.includes('"Rejected.svelte"')).join('\n'), `${tsconfig}\n${result.stdout}`).toContain('not-a-variant');
       expect(result.status).toBe(1);
