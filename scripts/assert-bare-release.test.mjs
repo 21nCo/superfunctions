@@ -392,10 +392,19 @@ test('core or CLI release: passes when the bare package releases alongside at th
   const strangers = { 'https://registry.npmjs.org/fixture/1.2.3': { name: 'fixture', version: '1.2.3', dependencies: { leftpad: '1.0.0' } } };
   await assert.rejects(assertBareRelease('fixture-cli-v1.2.3', { root: published, fetch: registryAnswering(strangers) }), error => bareMissing(error) && /not this product's front door/.test(error.message));
 
+  const devOnly = { 'https://registry.npmjs.org/fixture/1.2.3': { name: 'fixture', version: '1.2.3', devDependencies: { '@fixture/core': '1.2.3' } } };
+  await assert.rejects(assertBareRelease('fixture-cli-v1.2.3', { root: published, fetch: registryAnswering(devOnly) }), bareMissing);
+  const ours = { 'https://registry.npmjs.org/fixture/1.2.3': { name: 'fixture', version: '1.2.3', dependencies: { '@fixture/core': '1.2.3' } } };
+
   // A bare package at the version that cannot release (private, or off the template) falls back to npm, then refuses.
   const privateBare = product(t, { overrides: { private: true } });
-  await assert.rejects(assertBareRelease('fixture-core-v1.2.3', { root: privateBare, fetch: registryAnswering({}) }), error => error.code === 'misaligned' && /is private/.test(error.message));
-  const ours = { 'https://registry.npmjs.org/fixture/1.2.3': { name: 'fixture', version: '1.2.3', dependencies: { '@fixture/core': '1.2.3' } } };
+  await assert.rejects(assertBareRelease('fixture-core-v1.2.3', { root: privateBare, fetch: registryAnswering({}) }), error => error.code === 'misaligned' && /cannot release at 1\.2\.3: Cannot publish private package fixture/.test(error.message));
+  const betaBare = product(t, { overrides: { publishConfig: { tag: 'beta' } } });
+  await assert.rejects(assertBareRelease('fixture-core-v1.2.3', { root: betaBare, fetch: registryAnswering({}) }), error => error.code === 'misaligned' && /publishConfig\.tag beta conflicts/.test(error.message));
+  const noManifest = product(t);
+  rmSync(path.join(noManifest, 'bare/package.json'));
+  await assert.rejects(assertBareRelease('fixture-core-v1.2.3', { root: noManifest, fetch: registryAnswering({}) }), error => error.code === 'misaligned' && /no readable bare\/package\.json/.test(error.message));
+  assert.equal((await assertBareRelease('fixture-core-v1.2.3', { root: noManifest, fetch: registryAnswering(ours) })).frontDoor.via, 'published');
   assert.equal((await assertBareRelease('fixture-core-v1.2.3', { root: drifted, fetch: registryAnswering(ours) })).frontDoor.via, 'published');
 
   // Two bare packages cannot share one core.
@@ -414,6 +423,11 @@ test('core or CLI release: passes when the bare package releases alongside at th
   for (const [file, content] of Object.entries(TEMPLATE.reexportFiles)) writeFileSync(path.join(linked, 'bare', file), content('@fixture/server'));
   writeJson(path.join(linked, 'bare/package.json'), { ...JSON.parse(readFileSync(path.join(linked, 'bare/package.json'), 'utf8')), version: '1.2.4', dependencies: { '@fixture/server': '1.2.4' } });
   await assert.rejects(assertBareRelease('fixture-server-v1.2.3', { root: linked, fetch: registryAnswering({}) }), error => bareMissing(error) && /@fixture\/server@1\.2\.3 is fixture's scoped core/.test(error.message));
+});
+
+test('core or CLI release: any npm-valid scope is a product, including one starting with a hyphen', () => {
+  assert.deepEqual(frontDoorOf({ slug: 'x-core', name: '@-x/core', path: 'x' }, []), { product: '-x', bare: null });
+  assert.equal(frontDoorOf({ slug: 'x-util', name: '@x/util', path: 'x' }, []), null);
 });
 
 test('core or CLI release: an excepted product passes without a bare package, and only with a valid exception', async t => {

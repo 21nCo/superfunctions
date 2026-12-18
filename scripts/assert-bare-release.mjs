@@ -313,8 +313,9 @@ export async function checkPackedBare({ tarball, manifest, shim: template, kind,
   }
 }
 
-const UNSCOPED_NAME = /^[a-z0-9][a-z0-9._-]*$/;
-const SCOPED_FRONT = /^@([a-z0-9][a-z0-9._-]*)\/(?:core|cli)$/;
+// npm's rules for new package names: lowercase, URL-safe, not starting with a dot or an underscore.
+const UNSCOPED_NAME = /^[a-z0-9~-][a-z0-9._~-]*$/;
+const SCOPED_FRONT = /^@([a-z0-9~-][a-z0-9._~-]*)\/(?:core|cli)$/;
 
 /**
  * EXCEPTIONS_FILE, validated (empty when the file is absent):
@@ -386,11 +387,13 @@ export function frontDoorOf(target, targets) {
 
 /**
  * Whether a published `product` manifest is this product's front door rather than an unrelated package that happens
- * to have the name: it must depend on the released package itself or on another package of its scope.
+ * to have the name: it must depend on the released package itself or on another package of its scope. npm gives a
+ * name to one owner, so for a bare name we own this separates our front door from an unrelated placeholder.
  */
 function isOwnFrontDoor(body, target) {
   const scope = target.name.startsWith('@') ? `${target.name.split('/')[0]}/` : null;
-  return ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies'].some(field =>
+  // Only what installing the bare package installs counts; a devDependency says nothing about what it is.
+  return ['dependencies', 'peerDependencies', 'optionalDependencies'].some(field =>
     Object.keys(body?.[field] ?? {}).some(name => name === target.name || (scope !== null && name.startsWith(scope))));
 }
 
@@ -409,21 +412,23 @@ export async function checkFrontDoorRelease({ root = repoRoot, target, version, 
     const exceptions = await loadBareExceptions({ root, targets });
     if (exceptions.has(product)) return { product, version, via: 'exception', reason: exceptions.get(product) };
   }
-  // Released together: the bare package is publishable at this version at the tag commit, and for a template bare
-  // entry its own gate passes at this version once the core and CLI are on npm.
+  // Released together: the bare package's own tag resolves at this version at the tag commit (not private, right name,
+  // no conflicting dist-tag), and for a template bare entry its own gate passes at this version once the core and CLI
+  // are on npm. Any local problem falls back to npm, and is reported if npm does not have our bare package either.
   let localProblem = null;
   if (bare !== null) {
-    const manifest = await readManifest(root, bare);
-    if (manifest.version === version) {
-      if (manifest.private === true) localProblem = new BareReleaseError('misaligned', `The bare package ${bare.name} (${bare.path}) is private, so it cannot release at ${version}`, { slug: bare.slug });
-      else if (manifest.name !== bare.name) localProblem = new BareReleaseError('misaligned', `${bare.path}/package.json is named ${manifest.name}, not ${bare.name}`, { slug: bare.slug });
-      else if (bare.bare) {
-        try {
-          await checkBareManifests({ root, target: bare, targets });
-        } catch (error) {
-          if (!(error instanceof BareReleaseError)) throw error;
-          localProblem = error;
-        }
+    let manifest = null;
+    try {
+      manifest = await readManifest(root, bare);
+    } catch (error) {
+      localProblem = new BareReleaseError('misaligned', `The bare package ${bare.name} has no readable ${bare.path}/package.json: ${error.message}`, { slug: bare.slug });
+    }
+    if (manifest?.version === version) {
+      try {
+        await resolveReleaseTag(`${bare.slug}-v${version}`, { root });
+        if (bare.bare) await checkBareManifests({ root, target: bare, targets });
+      } catch (error) {
+        localProblem = error instanceof BareReleaseError ? error : new BareReleaseError('misaligned', `The bare package ${bare.name} cannot release at ${version}: ${error.message}`, { slug: bare.slug });
       }
       if (localProblem === null) return { product, version, via: 'same-release', bareSlug: bare.slug };
     }
