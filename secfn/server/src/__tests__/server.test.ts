@@ -827,10 +827,11 @@ describe("runtime token binding audits", () => {
       scopes: ["secret:STRIPE_SECRET_KEY", "set:mixed"],
       createdBy: "admin",
     });
-    const request = (path: string, options: { method?: string; namespace?: string; authorization?: string } = {}) =>
+    const request = (path: string, options: { method?: string; namespace?: string; authorization?: string; headers?: Record<string, string> } = {}) =>
       secfn.router.handle(new Request(`https://app.test/secfn/runtime/${path}`, {
         method: options.method ?? "GET",
         headers: {
+          ...options.headers,
           authorization: options.authorization ?? `Bearer ${token.token}`,
           "x-tenant-id": "tenant-a",
           "x-namespace": options.namespace ?? "workspace-a",
@@ -876,6 +877,49 @@ describe("runtime token binding audits", () => {
         resource: "set:mixed",
         metadata: { reason: "Runtime token namespace mismatch" },
       }),
+    ]);
+    expect(JSON.stringify(denied)).not.toContain(token.token);
+  });
+
+  it("keeps the bearer value out of denial events when it is sent as a key, set name or header", async () => {
+    const { db, token, request } = await setup();
+    const before = db.dump("secfn_audit_events").length;
+    const tokenPath = encodeURIComponent(token.token);
+    const headers = { "user-agent": `agent/${token.token}`, "x-request-id": `req-${token.token}` };
+    const secret = await request(`secrets/${tokenPath}?environment=production`, { headers });
+    expect(secret.status).toBe(403);
+    const set = await request(`secret-sets/${tokenPath}/resolve?environment=production`, { method: "POST", headers });
+    expect(set.status).toBe(403);
+    const denied = db.dump("secfn_audit_events").slice(before);
+    expect(denied).toEqual([
+      expect.objectContaining({
+        type: "permission_denied",
+        actorId: token.record.id,
+        resource: "secret:[redacted]",
+        userAgent: "agent/[redacted]",
+        requestId: "req-[redacted]",
+        metadata: { reason: "Runtime token cannot read this secret" },
+      }),
+      expect.objectContaining({
+        type: "permission_denied",
+        actorId: token.record.id,
+        resource: "set:[redacted]",
+        userAgent: "agent/[redacted]",
+        requestId: "req-[redacted]",
+        metadata: { reason: "Runtime token cannot read this secret set" },
+      }),
+    ]);
+    expect(JSON.stringify(denied)).not.toContain(token.token);
+  });
+
+  it("keeps the bearer value out of a binding denial's namespace", async () => {
+    const { db, token, request } = await setup();
+    const before = db.dump("secfn_audit_events").length;
+    const response = await request("secrets/STRIPE_SECRET_KEY?environment=production", { namespace: token.token });
+    expect(response.status).toBe(403);
+    const denied = db.dump("secfn_audit_events").slice(before);
+    expect(denied).toEqual([
+      expect.objectContaining({ type: "permission_denied", actorId: token.record.id, namespace: "[redacted]", metadata: { reason: "Runtime token namespace mismatch" } }),
     ]);
     expect(JSON.stringify(denied)).not.toContain(token.token);
   });
