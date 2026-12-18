@@ -278,7 +278,8 @@
     "uifn-svelte": "public",
     "uifn-theme": "public",
     "uifn-theme-tailwind": "public",
-    "uifn-tokens": "public"
+    "uifn-tokens": "public",
+    "watchfn-browser": "public"
   },
   "python": {
     "apifn": "public",
