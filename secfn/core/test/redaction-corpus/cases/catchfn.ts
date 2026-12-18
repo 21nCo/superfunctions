@@ -33,7 +33,7 @@ export const catchfnCases: RedactionCase[] = [
     ["hidden-value"], [{ path: "publicData" }], { context: { options: { patterns: [/customField/i] } } }),
   catchfn("prototype-key", "redacts an own __proto__ key's contents without touching prototypes", "catchfn.redactObject",
     { build: () => JSON.parse(`{"__proto__":{"secret":"${fake("proto-", "hidden")}"},"note":"proto-kept"}`) }, ["proto-hidden"], [{ path: "note" }]),
-  catchfn("url-field", NESTED, "catchfn.redactObject", { callbackUrl: "https://api.example.com/cb?token=url-field-secret&id=42" },
+  catchfn("url-field", NESTED, "catchfn.redactObject", { callbackUrl: `https://api.example.com/cb?token=${fake("url-field-", "secret")}&id=42` },
     ["url-field-secret"], ["id=42"]),
   ...KEY_PATTERNS.map(([key, optIn]) => catchfn(`key/${key.toLowerCase()}`, NESTED, "catchfn.redactObject",
     { [key]: `${key}-value-hidden`, note: "kept-note" }, [`${key}-value-hidden`], [{ path: "note" }], { source: PATTERNS, ...(optIn ? { optIn } : {}) })),

@@ -136,7 +136,7 @@ const namedCases: RedactionCase[] = [
   logfn("cycles-prototype-key", { ...NEXT, source: "logfn:redact-cycles.test.ts", file: "logfn/typescript/src/pipeline/redact-cycles.test.ts",
     test: "redacts cyclic and prototype-key context without skipping the stage" },
   { build: () => {
-    const ctx = JSON.parse('{"__proto__":{"value":"password=cycle-secret"}}') as Record<string, unknown>;
+    const ctx = JSON.parse(`{"__proto__":{"value":"password=${fake("cycle-", "secret")}"}}`) as Record<string, unknown>;
     ctx.email = "cycle-person@example.com";
     ctx.self = { $ref: "" };
     return { msg: `token=${fake("cycle-", "token")}`, ctx };

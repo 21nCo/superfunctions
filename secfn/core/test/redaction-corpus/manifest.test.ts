@@ -48,18 +48,24 @@ describe("redaction corpus manifest", () => {
 
   it("commits no credential-shaped literal in a case file", () => {
     const found = readdirSync(here("./cases/")).filter((file) => file.endsWith(".ts")).flatMap((file) =>
-      findSecretLiterals(file, readFileSync(here(`./cases/${file}`), "utf8")).map((hit) => `${file}:${hit.line} ${hit.rule} ${hit.text}`));
+      findSecretLiterals(file, readFileSync(here(`./cases/${file}`), "utf8")).map((hit) => `${file}:${hit.line} ${hit.rule} ${hit.name}`));
     expect(found).toEqual([]);
   });
 
   it("flags a made-up credential literal unless it reads as fake or is built at runtime", () => {
     // Each sample is assembled here, so this file commits none of them.
-    const flagged = (source: string) => findSecretLiterals("sample.ts", source).map((hit) => hit.text);
-    expect(flagged(fake("const value = { pass", 'word: "hunter', '2" };'))).toEqual([fake("pass", "word: hunter", "2")]);
-    expect(flagged(fake('const line = "pwd=', "pwd-", 'private tokenizer=kept";'))).toEqual([fake("pwd=", "pwd-", "private")]);
-    expect(flagged(fake('const line = "const pass', "word = `minio-", '${crypto.randomUUID()}`;";'))).toEqual([fake("pass", "word=minio-")]);
-    expect(flagged(fake('const line = "Authorization: Bearer ', 'opaque-', 'value";'))).toEqual([fake("Authorization=", "opaque-", "value")]);
+    // Only the field name is reported, so a failure never prints the value.
+    const flagged = (source: string) => findSecretLiterals("sample.ts", source).map((hit) => hit.name);
+    expect(flagged(fake("const value = { pass", 'word: "hunter', '2" };'))).toEqual(["password"]);
+    expect(flagged(fake("const value = { pass", 'word: "contest', 'winner9", pin: { password: "1234', '567890" } };'))).toEqual(["password", "password"]);
+    expect(flagged(fake('const line = "pwd=', "pwd-", 'private tokenizer=kept";'))).toEqual(["pwd"]);
+    expect(flagged(fake('const line = "const pass', "word = `minio-", '${crypto.randomUUID()}`;";'))).toEqual(["password"]);
+    expect(flagged(fake('const line = "Authorization: Bearer ', 'opaque-', 'value";'))).toEqual(["Authorization"]);
+    expect(flagged(fake('const line = "Authorization: Basic ', 'YWxpY2U6', 'c2VjcmV0IQ==";'))).toEqual(["Authorization"]);
+    expect(flagged(fake('const line = "https://api.example.com/cb?tok', 'en=url-field-', 'value&id=42";'))).toEqual(["token"]);
+    expect(flagged(fake("const line = '{\"value\":\"pass", "word=cycle-", "value\"}';"))).toEqual(["password"]);
     expect(flagged(fake('const line = "password=test-', 'password token: string apiKey: process.env.API_KEY";'))).toEqual([]);
+    expect(flagged(fake('const line = "Authorization: Digest username=\\"', 'fixture-user\\"";'))).toEqual([]);
     expect(flagged(fake("const value = { pass", 'word: fake("pwd-", "private"), line: `token=${fake("a", "b")}` };'))).toEqual([]);
   });
 

@@ -11,9 +11,9 @@ The shared case set for the SecFn redaction engine (SEC-6). It holds every exist
 - `floor/<product>.json`: the recorded floor, one line per case (`floor/logfn-python.json` for the second LogFn runtime).
 - `floor-suite.ts`: the floor, span and coverage checks every test file shares.
 - `secret-literals.ts`: the check that no case file commits a credential-shaped literal.
-- `manifest.test.ts`: schema, coverage, committed-literal and floor checks for OAuth, SearchFn, SecFn and nos.
-- `logfn-watchfn-catchfn.test.ts`: the same checks for LogFn (both runtimes) and CatchFn, plus generator determinism and runtime agreement.
-- `reviewfn-probefn-nucleum.test.ts`: the same checks for ReviewFn, ProbeFn and Nucleum, plus family coverage and the ReviewFn typed-field check.
+- `manifest.test.ts`: the committed-literal check over every case file, plus schema, coverage and floor checks for OAuth, SearchFn, SecFn and nos.
+- `logfn-watchfn-catchfn.test.ts`: the schema, coverage and floor checks for LogFn (both runtimes) and CatchFn, plus generator determinism and runtime agreement.
+- `reviewfn-probefn-nucleum.test.ts`: the schema, coverage and floor checks for ReviewFn, ProbeFn and Nucleum, plus family coverage and the ReviewFn typed-field check.
 
 ## Case format
 

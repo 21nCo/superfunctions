@@ -11,10 +11,11 @@ import { createSecurityScanner } from "../../src/scanner/scanner.js";
  *   detectors flag such values whatever they say, so a made-up value either reads as fake (`test-…`)
  *   or is assembled at runtime (`fake("pwd-", "private")`, `${…}`), which keeps the case input the same.
  */
+/** A flagged literal, by line and the field or rule name; the value itself is never reported. */
 export interface SecretLiteral {
   line: number;
   rule: "scanner" | "credential-assignment";
-  text: string;
+  name: string;
 }
 
 // Words in a field or key name that make its literal value a credential.
@@ -28,13 +29,16 @@ const NON_CREDENTIAL_KEY_WORDS = new Set(["cache", "public", "idempotency", "sor
   "storage", "id", "ids", "row", "map", "lookup", "dedupe", "hash", "group", "column", "field", "item", "list", "query", "route",
   "path", "event", "message", "index", "lock", "file", "bucket", "name", "type", "value", "values"]);
 // Self-describing made-up values, as the repository's fixture rule asks for.
-const FAKE_WORDS = /test|fake|dummy|example|sample|placeholder|redacted|changeme|change-me|mock|stub|fixture|xxxx|your[-_]|not[-_]?a[-_]?real|invalid|demo/i;
+// A fake word starts a word, so `contestwinner` does not read as fake.
+const FAKE_WORDS = /(?<![a-z])(?:test|fake|dummy|example|sample|placeholder|redacted|changeme|change-me|mock|stub|fixture|xxxx|your[-_]|not[-_]?a[-_]?real|invalid|demo)/i;
 const SCHEME = /^(?:bearer|basic|digest|token|dpop|negotiate|ntlm|aws4-hmac-sha256)$/i;
-// Code a case file quotes as scanner input: a type, an environment reference or a number, not a literal credential.
-const CODE_VALUE = /^(?:string|number|boolean|unknown|any|null|undefined|true|false|Record|Array|process\.env\.[\w$]+|\d+)$/;
+// Code a case file quotes as scanner input: a type or an environment reference, not a literal credential.
+const CODE_VALUE = /^(?:string|number|boolean|unknown|any|null|undefined|true|false|Record|Array|process\.env\.[\w$]+)$/;
+// A token that is itself an assignment (`username=`), not a credential after a scheme word; base64 padding (`abc==`) is not.
+const ASSIGNMENT_TOKEN = /^[A-Za-z_][\w-]{0,63}=(?!=)/;
 const VALUE = String.raw`[^\s"'\x60,;&|()<>{}[\]\\]{1,200}`;
 const ASSIGNMENT = new RegExp(String.raw`([A-Za-z_][\w-]{0,63})["']?[ \t]{0,4}[:=](?!=)[ \t]{0,4}["'\x60]?(${VALUE})(\(?)`, "g");
-const NEXT_TOKEN = new RegExp(String.raw`^[ \t]+(${VALUE})([ \t]*=)?`);
+const NEXT_TOKEN = new RegExp(String.raw`^[ \t]+(${VALUE})([ \t]*=(?!=))?`);
 const MIN_LENGTH = 6;
 
 export function isSecretName(name: string): boolean {
@@ -50,21 +54,27 @@ function credentialLiteral(value: string): string | undefined {
   return literal.length >= MIN_LENGTH && !CODE_VALUE.test(literal) && !FAKE_WORDS.test(literal) ? literal : undefined;
 }
 
-/** `name=value` and `name: value` assignments in one string whose value is a credential-shaped literal. */
+/**
+ * Names of the `name=value` and `name: value` assignments in one string whose value is a credential-shaped
+ * literal. Each value is scanned again, so an assignment inside another one's value (a URL's query after
+ * `https:`, a JSON value after `"value":`) is checked too.
+ */
 export function credentialAssignments(text: string): string[] {
   const found: string[] = [];
-  for (const match of text.matchAll(ASSIGNMENT)) {
+  const pattern = new RegExp(ASSIGNMENT.source, "g");
+  for (let match = pattern.exec(text); match; match = pattern.exec(text)) {
     const [whole, name, first, call] = match;
+    const end = match.index + whole.length;
+    pattern.lastIndex = end - call.length - first.length;
     if (call || !isSecretName(name)) continue;
     let value = first;
     if (SCHEME.test(first)) {
       // A scheme word is not the credential; the token after it is, unless that token is an assignment of its own.
-      const next = NEXT_TOKEN.exec(text.slice(match.index + whole.length));
-      if (!next || next[2] || next[1].includes("=")) continue;
+      const next = NEXT_TOKEN.exec(text.slice(end));
+      if (!next || next[2] || ASSIGNMENT_TOKEN.test(next[1])) continue;
       value = next[1];
     }
-    const literal = credentialLiteral(value);
-    if (literal !== undefined) found.push(`${name}=${literal}`);
+    if (credentialLiteral(value) !== undefined) found.push(name);
   }
   return found;
 }
@@ -80,19 +90,20 @@ export function findSecretLiterals(fileName: string, source: string): SecretLite
   const visit = (node: ts.Node): void => {
     const text = literalText(node);
     if (text !== undefined) {
-      for (const hit of credentialAssignments(text)) found.push({ line: lineOf(node), rule: "credential-assignment", text: hit });
+      for (const name of credentialAssignments(text)) found.push({ line: lineOf(node), rule: "credential-assignment", name });
     }
     // A credential-named field holding a string literal: `{ password: "…" }`.
     if (ts.isPropertyAssignment(node) && ts.isStringLiteralLike(node.initializer)) {
       const name = ts.isIdentifier(node.name) || ts.isStringLiteralLike(node.name) ? node.name.text : undefined;
-      const literal = name !== undefined && isSecretName(name) ? credentialLiteral(node.initializer.text) : undefined;
-      if (literal !== undefined) found.push({ line: lineOf(node), rule: "credential-assignment", text: `${name}: ${literal}` });
+      if (name !== undefined && isSecretName(name) && credentialLiteral(node.initializer.text) !== undefined) {
+        found.push({ line: lineOf(node), rule: "credential-assignment", name });
+      }
     }
     ts.forEachChild(node, visit);
   };
   visit(file);
   for (const finding of createSecurityScanner().scanContent(source, { path: fileName })) {
-    found.push({ line: finding.line, rule: "scanner", text: finding.ruleId });
+    found.push({ line: finding.line, rule: "scanner", name: finding.ruleId });
   }
   return found;
 }

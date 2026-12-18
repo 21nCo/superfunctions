@@ -90,7 +90,7 @@ const negatives: Array<[string, string, () => string]> = [
   ["sha-digest", "obviously fake values, identifiers and non-secret names pass", () => `digest: "sha256:${"0123456789abcdef".repeat(4)}"`],
   ["env-reference", "obviously fake values, identifiers and non-secret names pass", () => "apiKey: process.env.API_KEY"],
   ["actions-template", "obviously fake values, identifiers and non-secret names pass", () => "password: ${{ secrets.MINIO_PASSWORD }}"],
-  ["token-count", "obviously fake values, identifiers and non-secret names pass", () => "const tokenCount = 1234567890123456;"],
+  ["token-count", "obviously fake values, identifiers and non-secret names pass", () => `const tokenCount = ${fake("12345678", "90123456")};`],
   ["settings-key", "obviously fake values, identifiers and non-secret names pass", () => `const key = "${fake("user-settings-", "panel")}";`],
   ["error-identifier", "obviously fake values, identifiers and non-secret names pass", () => `throw new Error("missing_token_error");`],
   ["error-key-path", "obviously fake values, identifiers and non-secret names pass", () => `errorKey: "${fake("auth.token.", "expired")}"`],
