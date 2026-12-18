@@ -248,5 +248,5 @@ export const probefnCases: RedactionCase[] = [
   compare("family/finding-id-collision", family("visual-baseline-normalized-finding-id-collision"), {
     baseline: [layoutElement("el_1", "button", "Save draft", { hints: { testId: "save-draft" } }), layoutElement("el_2", "button", "Save draft!", { hints: { testId: "save_draft" } })],
     current: [],
-  }, [], ["el_1", "el_2"]),
+  }, [], ["el_1", "el_2"], { expect: { findingCount: 2, distinctFindingIds: true } }),
 ];

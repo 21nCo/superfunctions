@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -28,12 +28,21 @@ async function checkpoint(input: CheckpointInput): Promise<{ value?: Record<stri
   try {
     return await writeCheckpoint(repoRoot, input);
   } catch (error) {
-    // A rejected capture is reported with its code and retryability; nothing was persisted for a reader to see.
+    // A rejected capture is reported with its code and retryability. A reader sees the public error (its details
+    // included) and any text artifact the writer left behind before cleanup.
     if (!isProbefnError(error)) throw error;
-    return { output: flatten({ code: error.code, message: error.message }), details: { error: error.code, retryable: error.retryable } };
+    const leftover = await textArtifacts(repoRoot);
+    return { output: [flatten({ code: error.code, message: error.message, details: error.details }), ...leftover].join("\n"), details: { error: error.code, retryable: error.retryable } };
   } finally {
     await rm(repoRoot, { recursive: true, force: true });
   }
+}
+
+/** The text of every JSON artifact under the checkpoint's repository root. */
+async function textArtifacts(root: string): Promise<string[]> {
+  const entries = await readdir(root, { recursive: true, withFileTypes: true });
+  const files = entries.filter((entry) => entry.isFile() && entry.name.endsWith(".json")).map((entry) => path.join(entry.parentPath, entry.name));
+  return Promise.all(files.map((file) => readFile(file, "utf8")));
 }
 
 async function writeCheckpoint(repoRoot: string, input: CheckpointInput): Promise<{ value: Record<string, unknown>; output: string; details: Record<string, unknown> }> {
@@ -91,6 +100,6 @@ export const probefnDriver: Driver = {
       baselineLayoutPath: "baseline/layout.json", currentLayoutPath: "current/layout.json", diffPath: "diff.png",
     });
     const reported = findings.map(({ findingId, severity, category }) => ({ findingId, severity, category }));
-    return { output: flatten(findings), value: findings, details: { findings: reported } };
+    return { output: flatten(findings), value: findings, details: { findings: reported, findingCount: reported.length, distinctFindingIds: new Set(reported.map((finding) => finding.findingId)).size === reported.length } };
   },
 };

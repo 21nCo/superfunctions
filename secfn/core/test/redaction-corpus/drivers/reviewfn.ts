@@ -113,8 +113,21 @@ function slotDetails(raw: HarnessOutput[], output: HarnessOutput[]): Record<stri
   const [first] = output;
   const evidenceIds = new Set(first!.evidence.map((item) => item.id));
   const dangling = raw[0]!.findings.flatMap((finding, index) => finding.evidenceIds.flatMap((id, position) => rawIds.has(id) ? [] : [first!.findings[index]!.evidenceIds[position]!]));
+  const [raw0] = raw;
+  // Each raw ID's redacted spelling in the first slot, by position; every link must point at its target's spelling.
+  const requirementOf = new Map(raw0!.requirements.map((item, index) => [item.id, first!.requirements[index]!.id]));
+  const evidenceOf = new Map(raw0!.evidence.map((item, index) => [item.id, first!.evidence[index]!.id]));
+  const linked = (map: Map<string, string>, rawIds: readonly string[], ids: readonly string[]) => rawIds.every((id, index) => !map.has(id) || map.get(id) === ids[index]);
+  const linksIntact = raw0!.requirements.every((item, index) => linked(requirementOf, item.dependencies, first!.requirements[index]!.dependencies))
+    && raw0!.assessments.every((item, index) => requirementOf.get(item.requirementId) === first!.assessments[index]!.requirementId
+      && linked(evidenceOf, item.evidenceIds, first!.assessments[index]!.evidenceIds))
+    && raw0!.findings.every((item, index) => linked(requirementOf, item.requirementIds, first!.findings[index]!.requirementIds)
+      && linked(evidenceOf, item.evidenceIds, first!.findings[index]!.evidenceIds));
   return {
     distinctEvidenceIds: evidenceIds.size === first!.evidence.length,
+    distinctRequirementIds: new Set(first!.requirements.map((item) => item.id)).size === first!.requirements.length,
+    distinctFingerprints: new Set(first!.findings.map((item) => item.fingerprint)).size === first!.findings.length,
+    linksIntact,
     unkeyedDigestExposed: digests.some((digest) => stored.includes(digest)),
     danglingResolved: dangling.some((id) => evidenceIds.has(id)),
     ...(output.length > 1 ? { linkedAcrossSlots: output[1]!.findings[0]?.requirementIds[0] === first!.requirements[0]?.id } : {}),

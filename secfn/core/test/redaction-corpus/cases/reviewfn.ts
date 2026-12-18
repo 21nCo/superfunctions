@@ -114,10 +114,12 @@ const DISCRIMINATORS = ["requirements.0.category", "requirements.0.classificatio
 
 export const reviewfnCases: RedactionCase[] = [
   // REV-45 structured slots: a credential spelled like a key, enum or event type is scrubbed from text and kept in its typed field.
-  echoCase("findings", []),
+  ...["findings", "title", "kind", "data", "sequence"].map((credential) => echoCase(credential, [])),
   echoCase("completed", ["terminal", "events.0.type"]),
   echoCase("high", ["findings.0.severity"]),
   echoCase("inferred", ["findings.0.basis"]),
+  echoCase("new", ["findings.0.lifecycle"]),
+  echoCase("behavior", ["requirements.0.category"]),
   echoCase("mandatory", ["requirements.0.classification"]),
   echoCase("implemented", ["assessments.0.status"]),
   ...["code", "diff", "source", "test", "artifact"].map((kind) => echoCase(kind, [{ code: "evidence.0.kind", diff: "evidence.1.kind", source: "evidence.2.kind", test: "evidence.3.kind", artifact: "evidence.4.kind" }[kind]!])),
@@ -129,7 +131,7 @@ export const reviewfnCases: RedactionCase[] = [
     { build: collidingIds },
     [scoped("item-title", "0.evidence.0.id"), scoped("item-diff", "0.evidence.1.id"), scoped("item-title", "0.requirements.0.id"),
       scoped("item-source", "0.findings.0.evidenceIds.1"), scoped("item-title", "1.findings.0.requirementIds")],
-    [{ path: "0.evidence.2.id" }, { path: "0.evidence.3.id" }], { options: { slots: true }, expect: { distinctEvidenceIds: true, unkeyedDigestExposed: false, danglingResolved: false, linkedAcrossSlots: true } }),
+    [{ path: "0.evidence.2.id" }, { path: "0.evidence.3.id" }], { options: { slots: true }, expect: { distinctEvidenceIds: true, distinctRequirementIds: true, distinctFingerprints: true, linksIntact: true, unkeyedDigestExposed: false, danglingResolved: false, linkedAcrossSlots: true } }),
   reviewfn("abort/pending-anchor", "stops waiting for a pending anchor probe on abort", "reviewfn.redactHarnessOutput", ["value"],
     { build: structured }, [scoped("value", "inspectedPaths"), scoped("value", "evidence.0.code.path")], [{ path: "terminal" }],
     { options: { verify: { commit: "fixture-head", files: FIXTURE_FILES, abort: "pending-anchor" } }, expect: { verifiedAnchors: 0, verifiedPaths: [] } }),
@@ -160,7 +162,7 @@ export const reviewfnCases: RedactionCase[] = [
   reviewfn("family/unsalted-digest", "a stored ID must not expose the raw ID's unkeyed digest", "reviewfn.redactHarnessOutput", ["title"],
     { build: () => collidingIds().slice(0, 1) },
     [scoped("item-title", "0.requirements.0.id"), scoped("item-title", "0.evidence.0.id"), scoped("item-title", "0.findings.0.fingerprint")],
-    [{ path: "0.evidence.2.id" }], { source: family("redacted-id-unsalted-digest-oracle"), options: { slots: true }, expect: { distinctEvidenceIds: true, unkeyedDigestExposed: false, danglingResolved: false } }),
+    [{ path: "0.evidence.2.id" }], { source: family("redacted-id-unsalted-digest-oracle"), options: { slots: true }, expect: { distinctEvidenceIds: true, distinctRequirementIds: true, distinctFingerprints: true, linksIntact: true, unkeyedDigestExposed: false, danglingResolved: false } }),
   reviewfn("family/collision-false-verification", "redaction cannot turn rejected references into verified evidence", "reviewfn.redactHarnessOutput", ["sample-private-value"],
     { build: collision }, ["sample-private-value"], [{ path: "assessments.0.status" }],
     { source: family("redaction-collision-false-verification"),
@@ -199,7 +201,9 @@ export const reviewfnCases: RedactionCase[] = [
     ["diff", "test", "source", "L12", "face"], { build: () => ({ ...knownReferences(), transcript: "excerpt echo" }) },
     [scoped("test", "evidence.2.source"), scoped("L12", "evidence.2.source"), scoped("unknown", "requirements.0.sources.1")],
     [{ path: "evidence.2.source.sourceId" }, { path: "evidence.3.receiptId" }, { path: "evidence.4.artifactDigest" }],
-    { source: family("verified-source-excerpt-secret-echo"), options: KNOWN_OPTIONS }),
+    { source: family("verified-source-excerpt-secret-echo"), options: { ...KNOWN_OPTIONS, report: ["evidence.2.source"] },
+      // The excerpt is replaced by the line locator of the passage it quotes (lines 2-3), not any valid locator.
+      expect: { at: { "evidence.2.source": { sourceId: "source:fixture", anchor: "L2-L3" } } } }),
 
   // REV-46 isolated gate output: display redaction hides overlapping credential values. The two `gate/` cases are written
   // for the corpus from `redactDisplayText`'s documented forms (a marker inside a value, `sk-` values); no test has them.

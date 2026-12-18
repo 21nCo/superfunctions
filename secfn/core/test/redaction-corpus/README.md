@@ -160,7 +160,7 @@ The test fails if a source below has no cases or a different count, or if a case
 | `logfn:redaction-vectors.json` | `logfn/typescript/conformance/redaction-vectors.json` on `dev` (byte-identical to the Python copy) | 27 |
 | `catchfn:redaction.test.ts` | `catchfn/typescript/test/redaction.test.ts` on `dev`: nesting and arrays, custom fields, prototype keys, cards, query names, userinfo, fragments, invalid URL, header casing | 18 |
 | `catchfn:key-patterns` | Each built-in CatchFn key pattern; card and identity keys are opt-ins | 13 |
-| `reviewfn:rev37-structured.contract.test.mjs` | `reviewfn/core/test/rev37-structured.contract.test.mjs` at REV-45 (`2bacdf384`): credentials spelled like keys, enums, event types and evidence kinds; telemetry; colliding IDs; pending reference probes on abort | 15 |
+| `reviewfn:rev37-structured.contract.test.mjs` | `reviewfn/core/test/rev37-structured.contract.test.mjs` at REV-45 (`2bacdf384`): credentials spelled like keys, enums, event types and evidence kinds; telemetry; colliding IDs; pending reference probes on abort | 21 |
 | `reviewfn:redact-harness-output-enum-allowlist` | REV-45 defect family | 1 |
 | `reviewfn:redact-harness-output-untrusted-collections` | REV-45 defect family | 1 |
 | `reviewfn:redacted-id-unsalted-digest-oracle` | REV-45 defect family | 1 |
