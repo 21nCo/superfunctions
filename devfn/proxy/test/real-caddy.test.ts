@@ -5,6 +5,7 @@ import https from "node:https";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 
 import { isPortAvailable, withFileLock } from "@devfn/ports";
@@ -130,6 +131,71 @@ it.skipIf(process.env.DEVFN_REAL_PROXY !== "1")("observes isolated Caddy exact, 
     await rm(stateDir, { recursive: true, force: true });
   }
 }, 30_000);
+
+/** Start Caddy on a rendered configuration with isolated storage and wait for its admin endpoint. */
+async function runCaddy(config: string, stateDir: string, adminPort: number): Promise<{ child: ReturnType<typeof spawn>; log: () => string }> {
+  const configPath = path.join(stateDir, "Caddyfile");
+  await writeFile(configPath, config);
+  const child = spawn("caddy", ["run", "--config", configPath, "--adapter", "caddyfile"], { env: { ...process.env, XDG_DATA_HOME: path.join(stateDir, "data"), XDG_CONFIG_HOME: path.join(stateDir, "config") }, stdio: ["ignore", "pipe", "pipe"] });
+  let log = "";
+  child.stdout.on("data", (chunk) => { log += String(chunk); });
+  child.stderr.on("data", (chunk) => { log += String(chunk); });
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (await fetch(`http://127.0.0.1:${adminPort}/config/`, { signal: AbortSignal.timeout(200) }).then(() => true).catch(() => false)) return { child, log: () => log };
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  child.kill("SIGTERM");
+  throw new Error(`Caddy did not start: ${log.slice(-3000)}`);
+}
+
+async function stopChild(child: ReturnType<typeof spawn>): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  const exited = new Promise((resolve) => child.once("exit", resolve));
+  child.kill("SIGTERM");
+  await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 3000))]);
+}
+
+it.skipIf(process.env.DEVFN_REAL_PROXY !== "1")("serves a dev server's cold-load burst of 500 concurrent requests without 502s", async () => {
+  const stateDir = await mkdtemp(path.join(os.tmpdir(), "devfn-caddy-burst-"));
+  // A listen backlog of 128 is macOS's default somaxconn, the queue a cold Vite start overflows.
+  const target = spawn(process.execPath, [fileURLToPath(new URL("./fixtures/slow-upstream.mjs", import.meta.url)), "128", "5"], { stdio: ["ignore", "pipe", "inherit"] });
+  let caddy: ReturnType<typeof spawn> | undefined;
+  const agent = new http.Agent({ keepAlive: false, maxSockets: Infinity });
+  try {
+    // An upstream that exits or never reports its port fails the test here, so cleanup still runs.
+    const targetPort = Number(await new Promise<string>((resolve, reject) => {
+      const deadline = setTimeout(() => reject(new Error("The slow upstream did not report its port within 10 seconds.")), 10_000);
+      target.stdout!.once("data", (chunk) => { clearTimeout(deadline); resolve(String(chunk).trim()); });
+      target.once("error", (error) => { clearTimeout(deadline); reject(error); });
+      target.once("exit", (code, signal) => { clearTimeout(deadline); reject(new Error(`The slow upstream exited before listening (${signal ?? code}).`)); });
+    }));
+    const listenerPorts = new Set<number>();
+    while (listenerPorts.size < 3) listenerPorts.add(await freePort());
+    const [httpPort, httpsPort, adminPort] = [...listenerPorts];
+    const route: ProxyRoute = { id: "fixture:web", instanceId: "fixture", hostname: "web.localhost", targetHost: "127.0.0.1", targetPort, tls: "off", updatedAt: "now" };
+    const running = await runCaddy(renderCaddyfile([route], false, { httpPort, httpsPort, adminPort }), stateDir, adminPort);
+    caddy = running.child;
+    // Each request opens its own client connection, as a browser's parallel module requests do over HTTP/1.1.
+    const statuses = await Promise.all(Array.from({ length: 500 }, (_, index) => new Promise<number | string>((resolve) => {
+      const call = http.get({ hostname: "127.0.0.1", port: httpPort, path: `/@fs/module-${index}.js`, headers: { Host: "web.localhost" }, agent }, (response) => {
+        response.resume();
+        response.on("end", () => resolve(response.statusCode ?? 0));
+        response.on("error", (error: NodeJS.ErrnoException) => resolve(error.code ?? error.message));
+      });
+      // A deadline well inside the test timeout, so a stalled request is counted and cleanup still runs.
+      call.setTimeout(30_000, () => { call.destroy(); resolve("TIMEOUT"); });
+      call.on("error", (error: NodeJS.ErrnoException) => resolve(error.code ?? error.message));
+    })));
+    const counts: Record<string, number> = {};
+    for (const status of statuses) counts[status] = (counts[status] ?? 0) + 1;
+    expect(counts, running.log().slice(-3000)).toEqual({ 200: 500 });
+  } finally {
+    agent.destroy();
+    if (caddy) await stopChild(caddy);
+    await stopChild(target);
+    await rm(stateDir, { recursive: true, force: true });
+  }
+}, 60_000);
 
 it.skipIf(process.env.DEVFN_REAL_PROXY !== "1")("does not commit a fresh internal-TLS Caddy that fails to bind its HTTPS listener", async () => await withCaddyAdminPort(async () => {
   const stateDir = await mkdtemp(path.join(os.tmpdir(), "devfn-caddy-bind-"));
