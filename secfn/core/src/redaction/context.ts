@@ -11,9 +11,9 @@ import { decodedView } from "./rules/escapes.js";
 import { fieldRules, keyFindings, keyKind, type FieldRules, type Finding } from "./rules/keys.js";
 import { privateKeyFindings } from "./rules/private-keys.js";
 import { tokenFindings } from "./rules/tokens.js";
-import { Registry } from "./registry.js";
+import { MAX_VALUE_LENGTH, Registry, unescapedForms } from "./registry.js";
 import { render, type Span } from "./render.js";
-import { Work, WorkLimitError } from "./work.js";
+import { Work } from "./work.js";
 
 export const DEFAULT_MARKER = "[REDACTED]";
 /** Work allowed per operation: a fixed allowance plus this much per input character; past it the text fails closed. */
@@ -23,7 +23,10 @@ const WORK_ALLOWANCE = 1_000_000;
 const MAX_OPTION_ENTRIES = 100_000;
 
 export interface RedactionContextOptions {
-  /** Secret values the caller already knows: hidden wherever they appear, in any spelling the registry records. */
+  /**
+   * Secret values the caller already knows (1 to 65,536 characters each): hidden wherever they appear, even inside a
+   * word, in any spelling the registry records.
+   */
   knownSecrets?: Iterable<string>;
   /** Exact field names whose values are credentials. */
   secretFields?: Iterable<string>;
@@ -41,7 +44,7 @@ export interface RedactionContextOptions {
 export interface RedactionContext {
   /** Hides every secret the context finds or knows in text. */
   clean(text: string): string;
-  /** Adds a secret value the caller learned during the operation. */
+  /** Adds a secret value the caller learned during the operation (1 to 65,536 characters; an empty one is ignored). */
   addSecret(value: string): void;
   /** The work the last `clean` did, in scanner steps (for checking it stays linear in the input). */
   readonly lastWork: number;
@@ -55,6 +58,8 @@ interface State {
   marker: string;
   maxWork: number | undefined;
   lastWork: number;
+  /** A clean could not finish identifying: a value it would have learned may be missing, so every later clean fails closed. */
+  incomplete: boolean;
   discarded: boolean;
 }
 
@@ -83,6 +88,25 @@ function readStrings(values: Iterable<string> | undefined, option: string): stri
   return out;
 }
 
+/** Reads one option property; a throwing getter or proxy trap (whose error may hold a value) becomes a fixed error. */
+function readOption(options: RedactionContextOptions, name: keyof RedactionContextOptions): unknown {
+  try {
+    return options[name];
+  } catch {
+    throw new TypeError(`redaction option ${name} could not be read`);
+  }
+}
+
+/** Records a caller's secret: an exact value of 1 to 65,536 characters (an empty one is ignored). */
+function addKnown(registry: Registry, value: string): void {
+  if (value.length > MAX_VALUE_LENGTH) throw new RangeError(`redaction secrets must be at most ${MAX_VALUE_LENGTH} characters`);
+  try {
+    registry.add(value, new Work(Number.MAX_SAFE_INTEGER), true);
+  } catch {
+    throw new RangeError("redaction secrets exceed what one context can hold");
+  }
+}
+
 function checkMarker(marker: unknown): string {
   if (typeof marker !== "string" || marker === "" || marker.length > 64 || /[\r\n]/.test(marker)) {
     throw new TypeError("redaction marker must be a non-empty string of at most 64 characters on one line");
@@ -107,12 +131,19 @@ class Context implements RedactionContext {
     const work = new Work(state.maxWork ?? WORK_ALLOWANCE + WORK_PER_CHAR * text.length);
     let spans: Span[];
     try {
+      if (state.incomplete) throw new Error("incomplete context");
       const found = identify(text, state.fields, work);
-      for (const { span, capture } of found) if (capture) state.registry.add(text.slice(span[0], span[1]), work);
+      for (const { span, capture } of found) {
+        if (!capture) continue;
+        const written = text.slice(span[0], span[1]);
+        state.registry.add(written, work);
+        for (const form of unescapedForms(written)) state.registry.add(form, work);
+      }
       spans = [...found.map(({ span }) => span), ...state.registry.spans(text, work)];
-    } catch (error) {
-      if (!(error instanceof WorkLimitError)) throw error;
-      // Fail closed: text the engine cannot finish reading is hidden whole.
+    } catch {
+      // Fail closed: text the engine cannot finish reading (the work limit, a full registry, anything else) is hidden
+      // whole, and so is every later text, since a value this one held may never have been learned.
+      state.incomplete = true;
       spans = [[0, text.length]];
     }
     state.lastWork = work.count;
@@ -122,7 +153,7 @@ class Context implements RedactionContext {
   addSecret(value: string): void {
     const state = stateOf(this);
     if (typeof value !== "string") throw new TypeError("redaction secret must be a string");
-    state.registry.add(value, new Work(Number.MAX_SAFE_INTEGER));
+    addKnown(state.registry, value);
   }
 
   get lastWork(): number {
@@ -151,16 +182,20 @@ class Context implements RedactionContext {
 
 /** Creates the context for one operation. */
 export function createRedactionContext(options: RedactionContextOptions = {}): RedactionContext {
-  const secrets = readStrings(options.knownSecrets, "knownSecrets");
-  const fields = fieldRules(readStrings(options.secretFields, "secretFields"), readStrings(options.publicFields, "publicFields"));
-  const marker = options.marker === undefined ? DEFAULT_MARKER : checkMarker(options.marker);
-  const { maxWork } = options;
-  if (maxWork !== undefined && !(Number.isSafeInteger(maxWork) && maxWork > 0)) throw new TypeError("redaction maxWork must be a positive integer");
+  if (typeof options !== "object" || options === null) throw new TypeError("redaction options must be an object");
+  const secrets = readStrings(readOption(options, "knownSecrets") as Iterable<string> | undefined, "knownSecrets");
+  const fields = fieldRules(
+    readStrings(readOption(options, "secretFields") as Iterable<string> | undefined, "secretFields"),
+    readStrings(readOption(options, "publicFields") as Iterable<string> | undefined, "publicFields"),
+  );
+  const markerOption = readOption(options, "marker");
+  const marker = markerOption === undefined ? DEFAULT_MARKER : checkMarker(markerOption);
+  const maxWork = readOption(options, "maxWork");
+  if (maxWork !== undefined && !(Number.isSafeInteger(maxWork) && (maxWork as number) > 0)) throw new TypeError("redaction maxWork must be a positive integer");
   const registry = new Registry();
-  const work = new Work(Number.MAX_SAFE_INTEGER);
-  for (const secret of secrets) registry.add(secret, work);
+  for (const secret of secrets) addKnown(registry, secret);
   const context = new Context();
-  states.set(context, { registry, fields, marker, maxWork, lastWork: 0, discarded: false });
+  states.set(context, { registry, fields, marker, maxWork: maxWork as number | undefined, lastWork: 0, incomplete: false, discarded: false });
   return Object.freeze(context);
 }
 

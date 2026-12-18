@@ -27,7 +27,8 @@ export function render(text: string, spans: readonly Span[], marker: string): st
   let cursor = 0;
   for (const [start, end] of mergeSpans(spans)) {
     output += text.slice(cursor, start);
-    output += text.slice(start, end).replace(/[^\r\n]+/g, marker);
+    // A callback, so a marker such as `$&` is written as itself and never expands to the matched text.
+    output += text.slice(start, end).replace(/[^\r\n]+/g, () => marker);
     cursor = end;
   }
   return output + text.slice(cursor);

@@ -19,13 +19,13 @@ export interface View {
 
 const ESCAPE = /u([0-9A-Fa-f]{4})|x([0-9A-Fa-f]{2})|([nrt])/y;
 const KEY_CHAR = /^[A-Za-z0-9_-]$/;
-const FOLDS: Record<string, string> = { "ſ": "s", "K": "k" };
+const FOLDS: Record<string, string> = { "\u017F": "s", "\u212A": "k" };
 /** What an escaped line break or tab reads as: not a key character and not whitespace, so a value runs on through it. */
 export const ESCAPED_SPACE = "\u0000";
 
 /** The decoded view of text, or text itself when it holds no escape or fold. */
 export function decodedView(text: string, work: Work): View {
-  if (!/[\\ſK]/.test(text)) return { text };
+  if (!/[\\\u017F\u212A]/.test(text)) return { text };
   const out: string[] = [];
   const origin: number[] = [];
   let i = 0;
@@ -66,6 +66,11 @@ export function decodedView(text: string, work: Work): View {
   }
   origin.push(text.length);
   return { text: out.join(""), origin: Int32Array.from(origin) };
+}
+
+/** Whether the view character at `index` was decoded from an escape (`\u0022`), not written as itself. */
+export function isDecoded(view: View, index: number): boolean {
+  return view.origin !== undefined && index + 1 < view.origin.length && view.origin[index + 1] - view.origin[index] > 1;
 }
 
 /** The input span of a view span. */

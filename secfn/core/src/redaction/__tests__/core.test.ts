@@ -29,7 +29,7 @@ const DEFERRED: Record<string, readonly string[]> = {
     "searchfn/sfns-319-userinfo", "searchfn/sfns-319-linear-userinfo-schemes",
     "searchfn/sfns-133-searchfn-url-prepass-strips-embedded-userinfo-scheme", "searchfn/sfns-133-searchfn-userinfo-span-quadratic-rescan",
     "nos/url-userinfo", "catchfn/url-userinfo",
-    ...["007", "029", "045", "048", "051", "052", "053", "059", "061", "080", "081", "082", "094", "095", "096"].map((n) => `apifn/vectors/shape-${n}`),
+    ...["007", "029", "048", "051", "052", "053", "059", "061", "080", "081", "082", "094", "095", "096"].map((n) => `apifn/vectors/shape-${n}`),
     ...["001", "002", "003", "007", "010", "031", "032", "033", "034", "035"].map((n) => `apifn/vectors/structured-${n}`),
     "apifn/capture/url-011/no-base",
   ],
@@ -154,6 +154,28 @@ describe("adversarial runs", () => {
     expect(redactText("plain text\nsecond line", { maxWork: 10 })).toBe(`${DEFAULT_MARKER}\n${DEFAULT_MARKER}`);
     expect(() => createRedactionContext({ maxWork: 0 })).toThrow(TypeError);
   });
+
+  it("keeps failing closed after an incomplete clean, since a value it held may not have been learned", () => {
+    const context = createRedactionContext({ maxWork: 400 });
+    expect(context.clean(`password=test-value-123 ${"z".repeat(100)}`)).toBe(DEFAULT_MARKER);
+    expect(context.clean("echo test-value-123")).toBe(DEFAULT_MARKER);
+  });
+
+  it("caps what one context holds and counts building its matcher as work", () => {
+    const many = Array.from({ length: 40 }, (_, i) => `${String(i).padStart(2, "0")}${"x".repeat(65_000)}`);
+    expect(() => createRedactionContext({ knownSecrets: many })).toThrow(RangeError);
+    const context = createRedactionContext();
+    const started = performance.now();
+    let built = 0;
+    for (let i = 0; i < 3_000; i += 1) {
+      context.clean(`token=test-learned-${String(i).padStart(5, "0")}-value`);
+      built = Math.max(built, context.lastWork);
+    }
+    expect(context.clean("echo test-learned-00042-value")).toBe(`echo ${DEFAULT_MARKER}`);
+    expect(performance.now() - started).toBeLessThan(10_000);
+    // A clean that merges the registry's levels counts the characters it rebuilds.
+    expect(built).toBeGreaterThan(3_000);
+  }, 30_000);
 });
 
 describe("redaction context", () => {
@@ -202,6 +224,46 @@ describe("redaction context", () => {
       expect(redactText(`${key}=test-escaped-value`), key).toBe(`${key}=${DEFAULT_MARKER}`);
     }
     for (const key of ["x%41authorization", "%31authorization"]) expect(redactText(`${key}: test-control`)).toBe(`${key}: test-control`);
+  });
+
+  it("hides a value whole across escaped quotes, glued closers and shell escapes, and short strong flag values", () => {
+    const cases: [string, string][] = [
+      ['{"password":"ab\\u0022 cd-tail"}', `{"password":"${DEFAULT_MARKER}"}`],
+      ["password=pa}ss-word1 next", `password=${DEFAULT_MARKER} next`],
+      ['password=pa"ss-word1', `password=${DEFAULT_MARKER}`],
+      ['password=test-value-\\"tail', `password=${DEFAULT_MARKER}`],
+      ["{token=test-value}", `{token=${DEFAULT_MARKER}}`],
+      ["cli --password ab1 --verbose", `cli --password ${DEFAULT_MARKER} --verbose`],
+      ["password: string.test-value", `password: ${DEFAULT_MARKER}`],
+      ["password: string | null;", "password: string | null;"],
+      ["password=\nuser=alice", "password=\nuser=alice"],
+      [`api${String.fromCharCode(0x212a)}ey=test-value`, `api${String.fromCharCode(0x212a)}ey=${DEFAULT_MARKER}`],
+      [`value=${fake("whsec_", "TestOnlyABCDEFGHIJK")}`, `value=${DEFAULT_MARKER}`],
+    ];
+    for (const [text, expected] of cases) expect(redactText(text), text).toBe(expected);
+    expect(createRedactionContext({ secretFields: ["tenant"] }).clean("--tenant abc")).toBe(`--tenant ${DEFAULT_MARKER}`);
+    // Only the footer with the header's own label closes a private-key block.
+    const mixed = [BEGIN_KEY, "test-body-one", END_KEY.replace("END ", "END EC "), "test-body-two"].join("\n");
+    expect(redactText(mixed)).not.toContain("test-body-two");
+    // A marker is written as itself, never as a replacement pattern.
+    expect(redactText("password=test-value", { marker: "$&" })).toBe("password=$&");
+  });
+
+  it("remembers the unescaped value of an escaped capture, and caller secrets exactly in every spelling", () => {
+    const learned = createRedactionContext();
+    learned.clean('{"password":"test\\\\path/value-1", "token":"test\\/slash\\/value"}');
+    expect(learned.clean("echo test\\path/value-1 test/slash/value")).toBe(`echo ${DEFAULT_MARKER} ${DEFAULT_MARKER}`);
+    learned.clean("password=\\u0041test-value-9");
+    expect(learned.clean("echo Atest-value-9")).toBe(`echo ${DEFAULT_MARKER}`);
+    const value = "test value!+&<(x)~";
+    const known = createRedactionContext({ knownSecrets: [value, "abc", "123456"] });
+    const htmlSafe = JSON.stringify(value).slice(1, -1).replace(/[<>&'+]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0").toUpperCase()}`);
+    const form = new URLSearchParams([["", value]]).toString().slice(1);
+    for (const spelling of [htmlSafe, form, form.toLowerCase(), encodeURIComponent(value).toLowerCase()]) {
+      expect(known.clean(`a ${spelling} b`), spelling).toBe(`a ${DEFAULT_MARKER} b`);
+    }
+    expect(known.clean("echo abc tag123456end")).toBe(`echo ${DEFAULT_MARKER} tag${DEFAULT_MARKER}end`);
+    expect(() => known.addSecret("x".repeat(65_537))).toThrow(RangeError);
   });
 
   it("does not share captured values between contexts used at the same time", () => {
@@ -256,7 +318,8 @@ describe("diagnostics never hold captured values", () => {
     capture(() => createRedactionContext({ knownSecrets: { *[Symbol.iterator]() { yield known; throw new Error(known); } } }));
     capture(() => createRedactionContext({ knownSecrets: [known, { toString: () => learned }] as unknown as string[] }));
     capture(() => createRedactionContext({ knownSecrets: new Proxy([known], { get: () => { throw new Error(learned); } }) }));
-    expect(errors).toHaveLength(7);
+    capture(() => createRedactionContext({ get knownSecrets(): string[] { throw new Error(known); } }));
+    expect(errors).toHaveLength(8);
     for (const error of errors) {
       const text = [String(error), (error as Error).stack, inspect(error, { showHidden: true, depth: Infinity }), JSON.stringify(error)].join("\n");
       expect(text).not.toContain(known);

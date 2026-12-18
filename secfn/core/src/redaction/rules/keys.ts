@@ -10,7 +10,7 @@
 
 import type { Span } from "../render.js";
 import type { Work } from "../work.js";
-import { toInput, type View } from "./escapes.js";
+import { isDecoded, toInput, type View } from "./escapes.js";
 
 export interface FieldRules {
   /** Exact field names whose values are credentials, compared without ASCII case. */
@@ -124,7 +124,9 @@ const AUTH_SCHEME = /(?:bearer|basic|digest|negotiate)[ \t]+/iy;
 // A TypeScript annotation after `name:` (`token: string = "v"`, `password: Record<string, string> | null = "v"`): the
 // type is kept and the value after `=` is read instead. Bounded repetition keeps it linear.
 const TYPE_WORD = String.raw`(?:string|number|boolean|bigint|unknown|any|object|null|undefined|Record<[A-Za-z0-9_, ]{0,64}>)(?:\[\])?`;
-const TYPE_ANNOTATION = new RegExp(String.raw`${TYPE_WORD}(?:[ \t]*\|[ \t]*${TYPE_WORD}){0,8}(?![A-Za-z0-9_$-])[ \t]*(=(?!=)[ \t]*)?`, "y");
+// A type ends the annotation only where an initializer, a declaration's end or the end of the line follows it, so
+// `password: string.test-value` is a value, not a type.
+const TYPE_ANNOTATION = new RegExp(String.raw`${TYPE_WORD}(?:[ \t]*\|[ \t]*${TYPE_WORD}){0,8}(?![A-Za-z0-9_$.-])[ \t]*(?:(=(?!=)[ \t]*)|(?=[;,)}\]\r\n]|\/\/|$))`, "y");
 // A command-line flag and its value (`--password value`); a value starting with `-` is the next flag.
 const FLAG = /(?<![A-Za-z0-9_-])--?([A-Za-z][A-Za-z0-9_-]{0,63})([ \t]+)(?=[^\s-])/g;
 // Prose that names a credential before it (`token abc123def`, `Bearer abc123def`, ReviewFn's display patterns): a
@@ -134,10 +136,16 @@ const BEARER_TOKEN = /(?<![A-Za-z0-9])bearer[ \t]+([A-Za-z0-9\-._~+/]+=*)/gi;
 const GLUED_BEARER = /bearer[ \t]+[A-Za-z0-9\-._~+/]+=*/iy;
 const UNQUOTED_STOP = new Set([" ", "\t", "\n", "\r", "\f", "\v", "&", ";", ",", "#", '"', "'"]);
 
+/** Whether the character at an offset of the scanned text was decoded from an escape (`\u0022` read as `"`). */
+type DecodedAt = (index: number) => boolean;
+const NOTHING_DECODED: DecodedAt = () => false;
+
 // End of a quoted value whose opening quote follows `slashes` backslashes; `from` is just after the quote. Each
 // escaping level doubles the backslashes, so a quote closes the value when the run before it is congruent to
-// `slashes` modulo 2 * (slashes + 1). The value runs across lines; an unterminated one runs to the end (-1 there).
-function quotedValueEnd(input: string, from: number, slashes: number, quote: string, work: Work): number {
+// `slashes` modulo 2 * (slashes + 1), and when it is spelled the way the opening quote was: a `\u0022` inside a
+// literally quoted value is part of the value. The value runs across lines; an unterminated one runs to the end (-1).
+function quotedValueEnd(input: string, from: number, slashes: number, quote: string, work: Work, decoded: DecodedAt): number {
+  const openerDecoded = decoded(from - 1);
   let index = from;
   while (index < input.length) {
     work.step();
@@ -147,7 +155,7 @@ function quotedValueEnd(input: string, from: number, slashes: number, quote: str
       while (input[index + run] === "\\") run += 1;
       work.step(run);
       if (input[index + run] === quote) {
-        if (run % (2 * (slashes + 1)) === slashes) return index + run + 1;
+        if (run % (2 * (slashes + 1)) === slashes && decoded(index + run) === openerDecoded) return index + run + 1;
         index += run + 1;
       } else {
         index += Math.max(run, 1);
@@ -175,10 +183,14 @@ function gluedEnd(input: string, from: number, work: Work): number {
   return index;
 }
 
-// An unquoted value ends at whitespace, a double quote or a closing bracket it did not open. A delimiter (`&`, `;`,
-// `,`, `#`, `?`) ends it only where the next parameter's `name=` follows, so a credential holding one
-// (`password=abc;def`) is hidden whole (OAuth's and SearchFn's extent), while `token=x&view=ok` keeps `view=ok`.
-const VALUE_STOP = new Set([" ", "\t", "\n", "\r", "\f", "\v", '"']);
+// An unquoted value ends at whitespace. A double quote or a closing bracket it did not open ends it only where the
+// value visibly ends after it (whitespace, punctuation, the end), so `{token=abc}` keeps its `}` while
+// `password=pa}ss-word1` and `password=pa\"ss` are hidden whole. A delimiter (`&`, `;`, `,`, `#`, `?`) ends it only
+// where the next parameter's `name=` follows, so a credential holding one (`password=abc;def`) is hidden whole (OAuth's
+// and SearchFn's extent), while `token=x&view=ok` keeps `view=ok`.
+const VALUE_STOP = new Set([" ", "\t", "\n", "\r", "\f", "\v"]);
+const CLOSER_ENDS_BEFORE = /[\s"'\\&;,#?)}\]>]/;
+const closesValue = (input: string, index: number): boolean => index + 1 >= input.length || CLOSER_ENDS_BEFORE.test(input[index + 1]);
 const DELIMITERS = new Set(["&", ";", ",", "#", "?"]);
 const NEXT_NAME = /[A-Za-z0-9_.%[\]-]+[=:]/y;
 
@@ -189,6 +201,7 @@ function unquotedValueEnd(input: string, from: number, work: Work): number {
     work.step();
     const char = input[index];
     if (VALUE_STOP.has(char)) break;
+    if (char === '"' && closesValue(input, index)) break;
     if (DELIMITERS.has(char)) {
       NEXT_NAME.lastIndex = index + 1;
       // The look-ahead reads one name and stops at the next delimiter, so each character is read at most twice.
@@ -197,8 +210,8 @@ function unquotedValueEnd(input: string, from: number, work: Work): number {
     }
     if (char === "{" || char === "[") depth += 1;
     else if (char === "}" || char === "]") {
-      if (depth === 0) break;
-      depth -= 1;
+      if (depth > 0) depth -= 1;
+      else if (closesValue(input, index)) break;
     }
   }
   return index;
@@ -206,7 +219,7 @@ function unquotedValueEnd(input: string, from: number, work: Work): number {
 
 // End of the bracketed value opening at `start`, across lines; quoted strings (escaped ones too) are skipped. A
 // closing bracket that does not match its opener means the structure cannot be read, so the value runs to the end.
-function bracketedValueEnd(input: string, start: number, work: Work): number {
+function bracketedValueEnd(input: string, start: number, work: Work, decoded: DecodedAt): number {
   const open: string[] = [];
   let index = start;
   while (index < input.length) {
@@ -224,7 +237,7 @@ function bracketedValueEnd(input: string, start: number, work: Work): number {
       while (input[index + slashes] === "\\") slashes += 1;
       const quote = input[index + slashes];
       if (quote === '"' || quote === "'") {
-        const end = quotedValueEnd(input, index + slashes + 1, slashes, quote, work);
+        const end = quotedValueEnd(input, index + slashes + 1, slashes, quote, work, decoded);
         if (end < 0) return input.length;
         index = end;
       } else {
@@ -247,9 +260,9 @@ interface Value {
 }
 
 // The value at `start`: a bracketed value, or an optional auth scheme and then a quoted string or an unquoted token.
-function scanValue(input: string, start: number, work: Work): Value | null {
+function scanValue(input: string, start: number, work: Work, decoded: DecodedAt): Value | null {
   if (input[start] === "{" || input[start] === "[") {
-    const tail = bracketedValueEnd(input, start, work);
+    const tail = bracketedValueEnd(input, start, work, decoded);
     return { start, end: gluedEnd(input, tail, work), tail, quoted: false, bracketed: true };
   }
   AUTH_SCHEME.lastIndex = start;
@@ -258,7 +271,7 @@ function scanValue(input: string, start: number, work: Work): Value | null {
   while (input[position + slashes] === "\\") slashes += 1;
   const quote = input[position + slashes];
   if (quote === '"' || quote === "'") {
-    const closed = quotedValueEnd(input, position + slashes + 1, slashes, quote, work);
+    const closed = quotedValueEnd(input, position + slashes + 1, slashes, quote, work, decoded);
     const tail = closed < 0 ? input.length : closed;
     // The quotes stay; what they enclose (and anything glued after them) is hidden.
     const inner = position + slashes + 1;
@@ -282,6 +295,7 @@ function lineEnd(input: string, start: number, work: Work): number {
 /** The value of every credential-named assignment and every bearer token in the view, as input spans. */
 export function keyFindings(view: View, fields: FieldRules, work: Work): Finding[] {
   const input = view.text;
+  const decoded: DecodedAt = view.origin ? (index) => isDecoded(view, index) : NOTHING_DECODED;
   const found: Finding[] = [];
   const add = (start: number, end: number, capture: boolean) => {
     if (end > start) found.push({ span: toInput(view, start, end), capture });
@@ -305,7 +319,9 @@ export function keyFindings(view: View, fields: FieldRules, work: Work): Finding
           valueFrom = valueStart + typed[0].length;
         }
       }
-      const value = scanValue(input, valueFrom, work);
+      const value = scanValue(input, valueFrom, work, decoded);
+      // `password=` with nothing after it on its line has no value: the next line (`user=alice`) is not read as one.
+      if (value && !value.quoted && !value.bracketed && match[3].includes("=") && /[\r\n\u0000]|\\[nr]/.test(match[3].slice(match[3].indexOf("=")))) continue;
       const headerLine = (value === null || !value.quoted) && match[3].includes(":") && LINE_KEYS.has(normalizeKey(match[2]));
       if (headerLine) {
         const end = Math.max(lineEnd(input, valueStart, work), value?.end ?? valueStart);
@@ -330,8 +346,9 @@ export function keyFindings(view: View, fields: FieldRules, work: Work): Finding
     work.step(match[0].length);
     const kind = keyKind(match[1], fields);
     if (kind === "none") continue;
-    const value = scanValue(input, match.index + match[0].length, work);
-    if (!value || value.end - value.start < 4) continue;
+    const value = scanValue(input, match.index + match[0].length, work, decoded);
+    // As for `name=value`, only a short word's value under four characters is plain data (`--code ok`).
+    if (!value || value.end <= value.start || (kind === "word" && value.end - value.start < 4)) continue;
     add(value.start, value.end, kind === "strong" && !value.bracketed);
     // A flag inside the value is part of it: reading on after it keeps the scan linear.
     FLAG.lastIndex = Math.max(FLAG.lastIndex, value.end);

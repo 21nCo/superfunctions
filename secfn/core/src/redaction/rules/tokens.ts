@@ -22,9 +22,10 @@ const TOKEN_PATTERNS: readonly RegExp[] = [
   /(?<![A-Za-z0-9_])(github_pat_[A-Za-z0-9_]{22,255})(?![A-Za-z0-9_])/g,
   // OpenAI and Anthropic style keys (ReviewFn's display pattern takes 8 characters after `sk-`).
   /(?<![A-Za-z0-9_-])(sk-[A-Za-z0-9_-]{8,})/g,
-  // Stripe secret and restricted keys, and Stripe-format webhook signing secrets.
+  // Stripe secret and restricted keys, and Stripe-format webhook signing secrets (`value=whsec_…` too: `=` before the
+  // prefix is an assignment, and a match never starts inside another, so the scan stays linear).
   /(?<![A-Za-z0-9_])((?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,})/g,
-  /(?<![A-Za-z0-9_+/=])(whsec_[A-Za-z0-9+/=]{16,})/g,
+  /(?<![A-Za-z0-9_+/])(whsec_[A-Za-z0-9+/=]{16,})/g,
   // Slack tokens.
   /(?<![A-Za-z0-9-])(xox[abposr]-[A-Za-z0-9-]{10,})/g,
   // Google OAuth access tokens and API keys.
