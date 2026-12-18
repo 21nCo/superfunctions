@@ -23,9 +23,13 @@ import { createDatafnServer, datafnCommitEventsPlugin } from "@datafn/server";
 // Loaded from your secret store; the drainer gets the same value.
 const sealingKey = await loadCommitEventsSealingKey();
 
+// Row-level namespace isolation, shared with the drain worker below.
+export const rowLevelNamespace = { enabled: true, columnName: "__ns", mandatory: true };
+
 const server = await createDatafnServer({
   schema,
   db,
+  rowLevelNamespace,
   plugins: [
     datafnCommitEventsPlugin({
       resources: ["attachment"],
@@ -66,10 +70,11 @@ Create a drainer when the worker starts and call `drain()` from a scheduled job 
 ```ts
 import { createCommitEventDrainer } from "@datafn/server";
 import { wrapWithRowLevelNamespace } from "@superfunctions/db";
+import { rowLevelNamespace } from "./server";
 
 // The same row-level namespace isolation the server applies to its adapter,
 // so `namespace` below limits reads and writes to the event's namespace.
-const namespacedDb = wrapWithRowLevelNamespace(db, { enabled: true, columnName: "__ns", mandatory: true });
+const namespacedDb = wrapWithRowLevelNamespace(db, rowLevelNamespace);
 
 const drainer = createCommitEventDrainer(namespacedDb, {
   secret: sealingKey,
@@ -96,6 +101,8 @@ const drainer = createCommitEventDrainer(namespacedDb, {
 const result = await drainer.drain();
 // { claimed, delivered, skipped, deferred, retried, lost, stalled, rejected }
 ```
+
+The worker's wrapper must match the server's namespace setup: the same column and options as the server's `rowLevelNamespace`. With a different setup (for example a server with `rowLevelNamespace: false`, which stores no namespace column, or a different column name), the resolver's namespace-scoped reads miss rows the server wrote, so it can find no reference to an object that is still attached and authorize deleting it. Pass the server and the worker one shared config, as above.
 
 The example keeps an application-owned object registry, `storedObject`: one row per upload, with an id the server mints and never reuses, the object's `storageKey`, the storage service's `version` of that upload, and a `state` of `live` or `retired`. Several events can name one object; the first retires it and authorizes the cleanup, and the others find it retired and skip. The decision carries the exact version that was checked, so a later upload to the same key survives a delayed delivery.
 

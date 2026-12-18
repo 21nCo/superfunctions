@@ -47,6 +47,9 @@ describe.skipIf(!url)("commit event delivery with concurrent PostgreSQL sessions
     }
   });
 
+  // The drain clock is frozen so lease and retry checks can advance it by
+  // hand. capture() sets it just past the events it wrote, so a slow setup or
+  // capture never leaves the clock behind their due times.
   let time = Date.now() + 1_000;
   const clock = () => time;
 
@@ -82,6 +85,7 @@ describe.skipIf(!url)("commit event delivery with concurrent PostgreSQL sessions
       await app.attach(`${prefix}:${n}`, `${prefix}-object-${n}`);
       expect((await app.remove(`${prefix}:${n}`)).body.result.ok).toBe(true);
     }
+    time = Date.now() + 1_000;
     return app;
   }
 

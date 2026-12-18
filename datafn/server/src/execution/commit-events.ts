@@ -551,7 +551,7 @@ async function ensureTablesAndFenceRow(db: Adapter, namespace?: string): Promise
  * before such a transaction and this as its first statement. A failure throws
  * DATAFN_COMMIT_EVENTS_UNAVAILABLE; retry the transaction.
  */
-export async function takeCommitEventFence(tx: Adapter, namespace: string): Promise<void> {
+export async function takeCommitEventFence(tx: Pick<Adapter, "internal">, namespace: string): Promise<void> {
   commitEventNamespaceKey(namespace);
   try {
     await holdOrCreateFence(tx, namespace);
@@ -560,7 +560,7 @@ export async function takeCommitEventFence(tx: Adapter, namespace: string): Prom
   }
 }
 
-async function holdOrCreateFence(tx: Adapter, namespace: string): Promise<void> {
+async function holdOrCreateFence(tx: Pick<Adapter, "internal">, namespace: string): Promise<void> {
   const now = new Date().toISOString();
   const fenceId = commitEventNamespaceKey(namespace);
   if (await updateCommitEventFence(tx, fenceId, now)) return;
@@ -577,7 +577,7 @@ async function holdOrCreateFence(tx: Adapter, namespace: string): Promise<void> 
 }
 
 /** Updates the fence row `fenceId` (a namespace key) with a fresh token; false when there is none. */
-export async function updateCommitEventFence(tx: Adapter, fenceId: string, now: string): Promise<boolean> {
+export async function updateCommitEventFence(tx: Pick<Adapter, "internal">, fenceId: string, now: string): Promise<boolean> {
   // A fresh token, so drivers that count only changed rows (MySQL) report it.
   const updated = await tx.internal.update(
     COMMIT_EVENT_FENCE_TABLE,
