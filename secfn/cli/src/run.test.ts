@@ -58,7 +58,7 @@ describe("secfn cli", () => {
       // Start from a commit so the staged changes are diffed against HEAD.
       await writeFile(join(dir, "clean.ts"), "export {};\n");
       execFileSync("git", ["add", "clean.ts"], { cwd: dir });
-      execFileSync("git", ["-c", "user.name=test", "-c", "user.email=test@example.test", "commit", "-q", "-m", "init"], { cwd: dir });
+      execFileSync("git", ["-c", "user.name=test", "-c", "user.email=test@example.test", "-c", "commit.gpgsign=false", "commit", "-q", "--no-verify", "-m", "init"], { cwd: dir });
       const staged = ("ghp_" + "aB3dE5gH7jK9mN2pQ4sT6vW8xY1zA3cD5fG7");
       const unstaged = ("xoxb-" + "1234567890-abcdefghijKLMNOP");
       // Staged with a secret, then cleaned locally without restaging.
