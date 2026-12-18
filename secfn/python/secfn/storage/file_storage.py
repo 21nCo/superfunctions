@@ -1,14 +1,58 @@
 """File-based storage for secfn data."""
 
 import json
+import os
+import sys
+import tempfile
+import threading
+import warnings
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple, TypeVar
 
 from ..types import RateLimitEntry, Role, Secret, SecretAccess, SecurityEvent, UserRole
 
+T = TypeVar("T")
+
+if sys.platform == "win32":  # pragma: no cover - exercised on Windows only
+    import errno
+    import msvcrt
+    import time
+
+    def _lock_file(fd: int) -> None:
+        os.lseek(fd, 0, os.SEEK_SET)
+        while True:
+            try:
+                msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+                return
+            except OSError as error:
+                # LK_LOCK gives up after about ten seconds of contention;
+                # keep waiting then, but raise any other failure.
+                if error.errno not in (errno.EDEADLOCK, errno.EACCES):
+                    raise
+                time.sleep(0.05)
+
+    def _unlock_file(fd: int) -> None:
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+
+else:
+    import fcntl
+
+    def _lock_file(fd: int) -> None:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+
+    def _unlock_file(fd: int) -> None:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+
 
 class FileStorage:
-    """Simple file-based JSON storage for secfn data."""
+    """Simple file-based JSON storage for secfn data.
+
+    Every read-modify-write of a collection holds an exclusive lock on that
+    collection's lock file, so processes and threads that share a storage
+    directory never lose each other's updates. Files are written owner-only.
+    """
 
     def __init__(self, base_path: str = ".secfn"):
         """Initialize file storage.
@@ -17,7 +61,15 @@ class FileStorage:
             base_path: Base directory for storage files
         """
         self.base_path = Path(base_path)
-        self.base_path.mkdir(parents=True, exist_ok=True)
+        if not self.base_path.exists():
+            self.base_path.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if os.name == "posix" and self.base_path.stat().st_mode & 0o077:
+            warnings.warn(
+                f"secfn storage directory {self.base_path} is accessible to other users; "
+                "its files are owner-only, but restrict the directory to its owner (0700).",
+                stacklevel=2,
+            )
+        self._thread_lock = threading.RLock()
 
     def _get_collection_path(self, collection: str) -> Path:
         """Get path for a collection file.
@@ -29,6 +81,30 @@ class FileStorage:
             Path to collection JSON file
         """
         return self.base_path / f"{collection}.json"
+
+    @contextmanager
+    def _locked(self, collection: str) -> Iterator[None]:
+        """Hold the collection's exclusive inter-process lock."""
+        lock_path = self.base_path / f"{collection}.lock"
+        fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            _lock_file(fd)
+        except BaseException:
+            os.close(fd)
+            raise
+        try:
+            yield
+        finally:
+            # Closing the descriptor releases the lock too, so a failed
+            # unlock or close must not turn a committed write into an error.
+            try:
+                _unlock_file(fd)
+            except OSError:
+                pass
+            try:
+                os.close(fd)
+            except OSError:
+                pass
 
     def _load_collection(self, collection: str) -> Dict[str, Any]:
         """Load collection from file.
@@ -50,16 +126,45 @@ class FileStorage:
     def _save_collection(self, collection: str, data: Dict[str, Any]) -> None:
         """Save collection to file.
 
+        Callers hold the collection lock. The data goes to a fresh owner-only
+        temporary file that then replaces the collection atomically.
+
         Args:
             collection: Collection name
             data: Dictionary of items to save
         """
         path = self._get_collection_path(collection)
-        # Write to temp file first, then rename for atomicity
-        temp_path = path.with_suffix(".tmp")
-        with open(temp_path, "w") as f:
-            json.dump(data, f, indent=2)
-        temp_path.replace(path)
+        fd, temp_name = tempfile.mkstemp(
+            dir=self.base_path, prefix=f".{collection}.", suffix=".tmp"
+        )
+        try:
+            with os.fdopen(fd, "w") as f:
+                json.dump(data, f, indent=2)
+            os.replace(temp_name, path)
+        except BaseException:
+            try:
+                os.unlink(temp_name)
+            except FileNotFoundError:
+                pass
+            raise
+
+    def modify(
+        self, collection: str, update: Callable[[Dict[str, Any]], Tuple[bool, T]]
+    ) -> T:
+        """Run one atomic read-modify-write of a collection.
+
+        `update` receives the collection's items, may change them in place, and
+        returns `(changed, result)`; the items are written back only when
+        `changed` is true. No other writer can interleave with the update.
+        `update` must only change the items it is given: calling storage from
+        it (above all `modify` on the same collection) can deadlock.
+        """
+        with self._thread_lock, self._locked(collection):
+            items = self._load_collection(collection)
+            changed, result = update(items)
+            if changed:
+                self._save_collection(collection, items)
+            return result
 
     async def save(self, collection: str, id: str, data: Dict[str, Any]) -> None:
         """Save an item to a collection.
@@ -69,9 +174,12 @@ class FileStorage:
             id: Item ID
             data: Item data
         """
-        items = self._load_collection(collection)
-        items[id] = data
-        self._save_collection(collection, items)
+
+        def put(items: Dict[str, Any]) -> Tuple[bool, None]:
+            items[id] = data
+            return True, None
+
+        self.modify(collection, put)
 
     async def get(self, collection: str, id: str) -> Optional[Dict[str, Any]]:
         """Get an item from a collection.
@@ -122,10 +230,14 @@ class FileStorage:
             collection: Collection name
             id: Item ID
         """
-        items = self._load_collection(collection)
-        if id in items:
+
+        def remove(items: Dict[str, Any]) -> Tuple[bool, None]:
+            if id not in items:
+                return False, None
             del items[id]
-            self._save_collection(collection, items)
+            return True, None
+
+        self.modify(collection, remove)
 
     # Convenience methods for specific collections
     async def save_secret(self, secret: Secret) -> None:
@@ -203,6 +315,27 @@ class FileStorage:
     async def save_rate_limit_entry(self, entry: RateLimitEntry) -> None:
         """Save a rate limit entry."""
         await self.save("rate_limits", entry.key, entry.model_dump(by_alias=True))
+
+    async def update_rate_limit_entry(
+        self,
+        key: str,
+        update: Callable[[Optional[RateLimitEntry]], Tuple[Optional[RateLimitEntry], T]],
+    ) -> T:
+        """Atomically read, update and write one rate limit entry.
+
+        `update` receives the stored entry (or None) and returns the entry to
+        store (None keeps the stored one unchanged) and a result to return.
+        """
+
+        def apply(items: Dict[str, Any]) -> Tuple[bool, T]:
+            data = items.get(key)
+            entry, result = update(RateLimitEntry(**data) if data else None)
+            if entry is None:
+                return False, result
+            items[key] = entry.model_dump(by_alias=True)
+            return True, result
+
+        return self.modify("rate_limits", apply)
 
     async def get_rate_limit_entry(self, key: str) -> Optional[RateLimitEntry]:
         """Get a rate limit entry."""

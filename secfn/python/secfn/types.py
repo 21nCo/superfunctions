@@ -302,7 +302,12 @@ class SecretPattern(BaseModel):
 
 
 class SecretScanResult(BaseModel):
-    """Detected secret with location and context."""
+    """Detected secret with location and context.
+
+    The scanner never stores the raw secret: `match` and `redacted_match` both
+    hold the redacted value, and `context` has every detected value and
+    private-key block redacted.
+    """
 
     id: str
     timestamp: int

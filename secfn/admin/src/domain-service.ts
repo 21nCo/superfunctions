@@ -137,6 +137,9 @@ function scopeInput(scope: SecFnDomainScope): ScopeRecord {
   };
 }
 
+// The page size of the vault's listNamespaces (secfn/server/src/vault.ts).
+const NAMESPACE_LIST_LIMIT = 1000;
+
 async function canonicalScope(server: SecFnServer, scope: SecFnDomainScope): Promise<SecFnDomainScope> {
   if (!scope.namespace && !scope.namespaceId) return scope;
   const namespaces = await server.vault.listNamespaces({ tenantId: scope.tenantId });
@@ -148,6 +151,12 @@ async function canonicalScope(server: SecFnServer, scope: SecFnDomainScope): Pro
     return { ...scope, namespaceId: byId.id, namespace: byId.slug };
   }
   const bySlug = namespaces.find((value) => value.slug === scope.namespace);
+  // The vault lists at most NAMESPACE_LIST_LIMIT namespaces, so in a fuller
+  // tenant the exact slug may lie past the page: never fall back to a label
+  // then, since it could name a sibling.
+  if (!bySlug && namespaces.length >= NAMESPACE_LIST_LIMIT) {
+    throw new AdminError("invalid_argument", "This SecFn project has too many namespaces to resolve a namespace by label; use its slug or ID.");
+  }
   const byLabel = namespaces.filter((value) => value.label === scope.namespace);
   if (!bySlug && byLabel.length > 1) {
     throw new AdminError("invalid_argument", "Namespace label matches more than one namespace; use its slug or ID.");
@@ -177,9 +186,27 @@ function mapDomainError(error: unknown): never {
   throw new AdminError(adminCode, candidate?.message ?? "SecFn operation failed.", { details: candidate?.details });
 }
 
+// Whether a namespace is the one the (canonical) scope is bound to. A
+// tenant-wide scope covers every namespace in the tenant. canonicalScope has
+// already resolved a slug or label binding to the namespace's ID when that
+// namespace exists; an unresolved binding still matches only its own slug.
+function inBoundNamespace(value: { id: string; slug: string }, scope: SecFnDomainScope): boolean {
+  if (scope.namespaceId) return value.id === scope.namespaceId;
+  if (scope.namespace) return value.slug === scope.namespace;
+  return true;
+}
+
+// A slug the vault stores unchanged (its normalizeSlug leaves it as is).
+const CANONICAL_SLUG = /^(?!-)[a-z0-9_-]+(?<!-)$/;
+
+function namespaceBound(scope: SecFnDomainScope): boolean {
+  return Boolean(scope.namespaceId || scope.namespace);
+}
+
 async function findScopedNamespace(server: SecFnServer, scope: SecFnDomainScope, id: string) {
-  const value = (await server.vault.listNamespaces({ tenantId: scope.tenantId })).find((entry) => entry.id === id);
-  if (!value) throw new AdminError("not_found", "Namespace was not found in the active SecFn project.");
+  const value = (await server.vault.listNamespaces({ tenantId: scope.tenantId }))
+    .find((entry) => entry.id === id && inBoundNamespace(entry, scope));
+  if (!value) throw new AdminError("not_found", "Namespace was not found in the active SecFn scope.");
   return value;
 }
 
@@ -224,7 +251,9 @@ export function createSecFnDomainAdminService(options: SecFnDomainAdminServiceOp
       try {
         const input = json(request.input ?? {});
         const [server, requestedScope] = await Promise.all([options.server(request.context), options.scope(request.context)]);
-        const scopedOperation = request.operationId.startsWith("secfn.environments.")
+        const scopedOperation = request.operationId === "secfn.namespaces.list"
+          || request.operationId === "secfn.namespaces.update"
+          || request.operationId.startsWith("secfn.environments.")
           || request.operationId.startsWith("secfn.secrets.")
           || request.operationId.startsWith("secfn.secret-sets.")
           || request.operationId.startsWith("secfn.secret-set-members.")
@@ -235,26 +264,54 @@ export function createSecFnDomainAdminService(options: SecFnDomainAdminServiceOp
 
         switch (request.operationId) {
           case "secfn.namespaces.list": {
-            let values = await server.vault.listNamespaces({ tenantId: scope.tenantId });
+            let values = (await server.vault.listNamespaces({ tenantId: scope.tenantId }))
+              .filter((value) => inBoundNamespace(value, scope));
             const search = optionalText(input.search, "search")?.toLowerCase();
             if (search) values = values.filter((value) => value.slug.toLowerCase().includes(search) || value.label.toLowerCase().includes(search));
             return paginatedList(values, input, request.context, "namespaces");
           }
-          case "secfn.namespaces.create":
+          case "secfn.namespaces.create": {
+            const slug = text(input.slug, "slug");
+            const label = optionalText(input.label, "label");
+            // A namespace-bound caller may only create the namespace it is
+            // bound to, by its exact canonical slug, and may not give it a
+            // different label: a label is also a binding, so it could capture
+            // another caller's scope. The scope is not resolved for this
+            // check, since listing an empty tenant provisions its default
+            // namespace.
+            if (namespaceBound(scope) && (
+              scope.namespaceId
+              || slug !== scope.namespace
+              || !CANONICAL_SLUG.test(slug)
+              || (label !== undefined && label !== slug)
+            )) {
+              throw new AdminError("forbidden", "A namespace-scoped caller can only create its own namespace, labelled with its slug.");
+            }
             return accepted(await server.vault.createNamespace({
               tenantId: scope.tenantId,
-              slug: text(input.slug, "slug"),
-              label: optionalText(input.label, "label"),
+              slug,
+              label,
               description: optionalText(input.description, "description"),
               createdBy: actorId,
               metadata: input.metadata === undefined ? undefined : json(input.metadata, "metadata"),
             }));
+          }
           case "secfn.namespaces.update": {
             const id = text(input.id, "id");
-            await findScopedNamespace(server, scope, id);
+            const current = await findScopedNamespace(server, scope, id);
+            // The slug and label are what a namespace binding resolves by, so
+            // only a tenant-wide caller may change them.
+            const slug = optionalText(input.slug, "slug");
+            const label = optionalText(input.label, "label");
+            const bound = namespaceBound(scope);
+            if (bound && ((slug !== undefined && slug !== current.slug) || (label !== undefined && label !== current.label))) {
+              throw new AdminError("forbidden", "Only a tenant-wide caller can rename a namespace.");
+            }
+            // A bound caller's unchanged slug or label is not written back, so
+            // it cannot undo a concurrent tenant-wide rename.
             return accepted(await server.vault.updateNamespace(id, {
-              slug: optionalText(input.slug, "slug"),
-              label: optionalText(input.label, "label"),
+              slug: bound ? undefined : slug,
+              label: bound ? undefined : label,
               description: optionalNullableText(input.description, "description"),
               metadata: input.metadata === null ? null : input.metadata === undefined ? undefined : json(input.metadata, "metadata"),
             }));
