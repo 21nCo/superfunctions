@@ -20,13 +20,16 @@ Install `datafnCommitEventsPlugin`, name the resources whose permanent deletes y
 ```ts
 import { createDatafnServer, datafnCommitEventsPlugin } from "@datafn/server";
 
+// Loaded from your secret store; the drainer gets the same value.
+const sealingKey = await loadCommitEventsSealingKey();
+
 const server = await createDatafnServer({
   schema,
   db,
   plugins: [
     datafnCommitEventsPlugin({
       resources: ["attachment"],
-      secret: process.env.COMMIT_EVENTS_SECRET!,
+      secret: sealingKey,
       async onDelete({ record, enqueueCommitEvent }) {
         if (typeof record.objectId !== "string") return;
         await enqueueCommitEvent({
@@ -50,7 +53,7 @@ const server = await createDatafnServer({
 
 The secret is at least 32 characters, kept out of the database, and given to both the plugin and the drainer. Capture seals every event with it: a keyed hash of the event's id, namespace, type, resource, record id, payload and creation time. The drainer seals every cleanup decision it records, bound to the event's seal. A drain acts only on rows whose seals verify, so an outbox row changed outside DataFn (a trigger, a migration, a direct write) is never resolved or delivered with its changed values. See [Rows that no longer match their seals](#rows-that-no-longer-match-their-seals).
 
-To rotate, pass a list: `secret: [newSecret, oldSecret]`. The first secret seals new events and decisions; every secret in the list verifies stored rows. Remove the old secret once no event sealed with it remains.
+To rotate, pass a list with the new value first and the old one after it. The first secret seals new events and decisions; every secret in the list verifies stored rows. Remove the old secret once no event sealed with it remains.
 
 ## Drain events in a worker
 
@@ -65,7 +68,7 @@ import { wrapWithRowLevelNamespace } from "@superfunctions/db";
 const namespacedDb = wrapWithRowLevelNamespace(db, { enabled: true, columnName: "__ns", mandatory: true });
 
 const drainer = createCommitEventDrainer(namespacedDb, {
-  secret: process.env.COMMIT_EVENTS_SECRET!,
+  secret: sealingKey,
   // Runs in a database transaction: recheck ownership and references, then decide.
   async resolve(event, { db: tx }) {
     const { objectId } = event.payload as { objectId: string };
