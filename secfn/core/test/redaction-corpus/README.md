@@ -64,9 +64,9 @@ WatchFn's LogFn-integration cases need the WatchFn LogFn adapter, which is only 
 
 ### ReviewFn, ProbeFn and Nucleum
 
-Every ReviewFn case is `intended`, because the REV-45 and REV-46 redaction on `dev` is not released yet. The cases come from the REV-45 and REV-46 contract tests and fixtures. The dev redactor meets each of them: it keeps typed fields, hides free text and keeps redacted references from passing the run's checks. Gate launch, archive, argument, strict UTF-8, truncated or overflow logs, missing proof and cleanup stay with ReviewFn as integration checks.
+ReviewFn cases are `intended`, because the REV-45 and REV-46 redaction on `dev` is not released yet; the CLI transcript case is `shipped`, since its adapter is unchanged since `reviewfn-harness-cli-v0.1.3`. The cases come from the REV-45 and REV-46 contract tests and fixtures. The dev redactor meets each of them: it keeps typed fields, hides free text and keeps redacted references from passing the run's checks. Report assembly stores the events through `redactHarnessEvents`, which the event case runs; the assembly wiring, gate launch, archive, argument, strict UTF-8, truncated or overflow logs, missing proof and cleanup stay with ReviewFn as integration checks.
 
-ProbeFn's storage redactor cases are `shipped`. The checkpoint and comparator cases come from the PROBE-9, PROBE-43 and PROBE-37 candidate (`daa66c269`), which is not reachable here, so they are rebuilt from the defect records as `reconstructed` and `intended`. Their floor is what `dev` persists today. Persistence proof (count, digest, versioned manifest, a file replaced between write and manifest, retryability), pixels and trace ZIPs stay with ProbeFn.
+ProbeFn's storage redactor cases are `shipped`. The checkpoint and comparator cases come from the PROBE-9, PROBE-43 and PROBE-37 candidate (`daa66c269`), which is not reachable here, so they are rebuilt from the defect records as `reconstructed` and `intended`. Their floor is what `dev` persists today. The checkpoint cases hand the writer the snapshots a capture source returns, so live-value sampling and iframe retries are described by their inputs, not exercised. Persistence proof (count, digest, versioned manifest, a file replaced between write and manifest, retryability), pixels and trace ZIPs stay with ProbeFn.
 
 Nucleum's TIDY-712 candidate (`07b67ce2a`) and its suite are not reachable here, so its cases are `reconstructed` and `intended`; the Nucleum migration reconciles them. Consent gating, route, replay and autocapture policy, and project-token handling stay with Nucleum.
 
@@ -172,8 +172,8 @@ The test fails if a source below has no cases or a different count, or if a case
 | `reviewfn:verified-scope-echo-in-coverage-reason` | REV-45 defect family | 1 |
 | `reviewfn:verified-source-excerpt-secret-echo` | REV-45 defect family | 1 |
 | `reviewfn:gate-log-overlapping-credential-redaction` | REV-46 defect family | 1 |
-| `reviewfn:rev37-isolated.contract.test.mjs` | `reviewfn/cli/test/rev37-isolated.contract.test.mjs` at REV-46 (`1c3c9eeb9`): gate output display redaction | 2 |
-| `reviewfn:harness-cli/redaction.test.ts` | `reviewfn/harness-cli/test/redaction.test.ts` at REV-46: a credential as written and under nested JSON escaping in the CLI transcript | 1 |
+| `reviewfn:REV-46:display-patterns` | Written for the corpus from `redactDisplayText` in `reviewfn/core/src/redaction.ts` at REV-46: a credential marker inside a value, `sk-` values | 2 |
+| `reviewfn:harness-cli/redaction.test.ts` | `reviewfn/harness-cli/test/redaction.test.ts` (adapter unchanged since `reviewfn-harness-cli-v0.1.3`): a credential as written and under nested JSON escaping in a short CLI transcript; the 4 MB memory and time bound stays with that test | 1 |
 | `probefn:storage/redaction.test.ts` | `probefn/packages/storage/test/redaction.test.ts` on `dev`, with its snapshot: values, counts and paths | 8 |
 | `probefn:core/checkpoints.test.ts` | `probefn/packages/core/test/checkpoints.test.ts` on `dev`: a healthy checkpoint keeps its snapshots | 1 |
 | `probefn:checkpoint-source.test.ts` | `browser-runner/test/checkpoint-source.test.ts` on the candidate (reconstructed): password, textarea, hidden CSRF, OTP and card classification, blank and short values | 6 |

@@ -20,20 +20,21 @@ const HARNESS_FILE = "reviewfn/harness-cli/test/redaction.test.ts";
 interface Extra {
   source?: string;
   file?: string;
-  rev?: typeof REV45 | typeof REV46;
+  rev?: { repository: string; ref: string; card?: string };
+  status?: RedactionCase["status"];
   options?: ReviewFnOptions;
   expect?: Record<string, unknown>;
   bounds?: RedactionCase["bounds"];
 }
 
 /**
- * One ReviewFn case. Every ReviewFn case is `intended`: the dev redactor (REV-45, REV-46) is unreleased after
- * `@superfunctions/reviewfn-core` 0.1.3. A case from a defect family names the family as its source.
+ * One ReviewFn case. A case is `intended` unless it names another status: the dev redactor (REV-45, REV-46) is
+ * unreleased after `@superfunctions/reviewfn-core` 0.1.3. A case from a defect family names the family as its source.
  */
-function reviewfn(id: string, test: string, entry: CaseEntry, secrets: string[], input: unknown, hidden: HiddenSpec[], safe: SafeSpec[], extra: Extra = {}): RedactionCase {
-  const { source = "reviewfn:rev37-structured.contract.test.mjs", file = STRUCTURED_FILE, rev = REV45, options, ...rest } = extra;
+function reviewfn(id: string, test: string | undefined, entry: CaseEntry, secrets: string[], input: unknown, hidden: HiddenSpec[], safe: SafeSpec[], extra: Extra = {}): RedactionCase {
+  const { source = "reviewfn:rev37-structured.contract.test.mjs", file = STRUCTURED_FILE, rev = REV45, options, status = "intended", ...rest } = extra;
   const context: CaseContext = { knownSecrets: secrets, ...(options ? { options: options as Record<string, unknown> } : {}) };
-  return { id: `reviewfn/${id}`, origin: { ...rev, source, file, test }, status: "intended", product: "reviewfn", entry, context, input, hidden, safe, ...rest };
+  return { id: `reviewfn/${id}`, origin: { ...rev, source, file, ...(test ? { test } : {}) }, status, product: "reviewfn", entry, context, input, hidden, safe, ...rest };
 }
 
 const scoped = (text: string, path: string): HiddenSpec => ({ text, path, scoped: true });
@@ -128,7 +129,7 @@ export const reviewfnCases: RedactionCase[] = [
     { build: collidingIds },
     [scoped("item-title", "0.evidence.0.id"), scoped("item-diff", "0.evidence.1.id"), scoped("item-title", "0.requirements.0.id"),
       scoped("item-source", "0.findings.0.evidenceIds.1"), scoped("item-title", "1.findings.0.requirementIds")],
-    [{ path: "0.evidence.2.id" }, { path: "0.evidence.3.id" }], { options: { slots: true } }),
+    [{ path: "0.evidence.2.id" }, { path: "0.evidence.3.id" }], { options: { slots: true }, expect: { distinctEvidenceIds: true, unkeyedDigestExposed: false, danglingResolved: false, linkedAcrossSlots: true } }),
   reviewfn("abort/pending-anchor", "stops waiting for a pending anchor probe on abort", "reviewfn.redactHarnessOutput", ["value"],
     { build: structured }, [scoped("value", "inspectedPaths"), scoped("value", "evidence.0.code.path")], [{ path: "terminal" }],
     { options: { verify: { commit: "fixture-head", files: FIXTURE_FILES, abort: "pending-anchor" } }, expect: { verifiedAnchors: 0, verifiedPaths: [] } }),
@@ -154,19 +155,22 @@ export const reviewfnCases: RedactionCase[] = [
       return { ...rest, uninspected: { reason: "fixture-credential" }, evidence: ["fixture-credential", null, [{ "fixture-credential": "fixture-credential" }]] };
     } },
     ["fixture-credential"], [{ path: "terminal" }, { path: "inspectedPaths" }],
-    { source: family("redact-harness-output-untrusted-collections") }),
+    { source: family("redact-harness-output-untrusted-collections"), options: { report: ["requirements", "assessments", "uninspected", "evidence"] },
+      expect: { at: { requirements: [], assessments: [], uninspected: [], evidence: ["[REDACTED]", "[REDACTED]", [{ "[REDACTED]": "[REDACTED]" }]] } } }),
   reviewfn("family/unsalted-digest", "a stored ID must not expose the raw ID's unkeyed digest", "reviewfn.redactHarnessOutput", ["title"],
     { build: () => collidingIds().slice(0, 1) },
     [scoped("item-title", "0.requirements.0.id"), scoped("item-title", "0.evidence.0.id"), scoped("item-title", "0.findings.0.fingerprint")],
-    [{ path: "0.evidence.2.id" }], { source: family("redacted-id-unsalted-digest-oracle"), options: { slots: true } }),
+    [{ path: "0.evidence.2.id" }], { source: family("redacted-id-unsalted-digest-oracle"), options: { slots: true }, expect: { distinctEvidenceIds: true, unkeyedDigestExposed: false, danglingResolved: false } }),
   reviewfn("family/collision-false-verification", "redaction cannot turn rejected references into verified evidence", "reviewfn.redactHarnessOutput", ["sample-private-value"],
     { build: collision }, ["sample-private-value"], [{ path: "assessments.0.status" }],
     { source: family("redaction-collision-false-verification"),
       options: { known: { sources: true, scopes: ["src/[REDACTED].ts"], receiptIds: ["check-[REDACTED]"] }, verify: { commit: "fixture-head", files: { "src/[REDACTED].ts": "export {};\n" } } },
-      expect: { verifiedAnchors: 0, verifiedPaths: [], verifiedSources: 0 } }),
+      expect: { verifiedAnchors: 0, verifiedPaths: [], verifiedSources: 0, verifiedReceipts: 0 } }),
   reviewfn("family/probe-ignores-abort", "does not trust a reference probe that finishes after cancellation", "reviewfn.redactHarnessOutput", ["value"],
     { build: structured }, [scoped("value", "inspectedPaths"), scoped("value", "evidence.0.code.path")], [{ path: "terminal" }],
     { source: family("reference-probe-ignores-abort"), options: { verify: { commit: "fixture-head", files: FIXTURE_FILES, abort: "first-probe" } }, expect: { verifiedAnchors: 0, verifiedPaths: [] } }),
+  // Report assembly stores `redactHarnessEvents(output.events, secrets)` as the normalized-events artifact (coordinator.ts);
+  // this case runs that helper, and the assembly wiring stays a ReviewFn integration check.
   reviewfn("family/event-redaction", "redacts unexpected telemetry without granting it the event schema's exemptions", "reviewfn.redactHarnessEvents", ["fixture-credential"],
     [{ sequence: 1, at: "fixture-credential at start", type: "message", data: { text: "fixture-credential echoed" }, "fixture-credential": "extra" }],
     [scoped("fixture-credential", "0")], [{ path: "0.sequence" }, { path: "0.type" }],
@@ -178,7 +182,11 @@ export const reviewfnCases: RedactionCase[] = [
     [{ path: "evidence.0.receiptId" }, { path: "evidence.0.artifactDigest" }, { path: "evidence.0.source.sourceId" }, { path: "inspectedPaths.0" }, { path: "uninspected.0.scope" }],
     { source: family("structured-evidence-reference-redaction"),
       options: { known: { sources: true, scopes: ["fixture-scope"], receiptIds: ["fixture-receipt"], artifactDigests: ["fixture-artifact"] },
-        verify: { commit: "fixture-head", files: { "src/fixture.ts": "fixture();\n" } } } }),
+        verify: { commit: "fixture-head", files: { "src/fixture.ts": "fixture();\n" } },
+        // Only these verified identity leaves may keep the credential (the source test's retained list).
+        leaks: { text: "fixture", allowed: ["requirements.0.sources.0.sourceId", "assessments.0.waiverReference.sourceId", "evidence.0.source.sourceId",
+          "evidence.0.receiptId", "evidence.0.artifactDigest", "inspectedPaths.0", "uninspected.0.scope"] } },
+      expect: { leaks: [] } }),
   reviewfn("family/symbol-locator-mismatch", "keeps known references in their typed fields and redacts unknown references and credential echoes", "reviewfn.redactHarnessOutput",
     ["diff", "test", "source", "L12", "face"], { build: knownReferences },
     [scoped("diff", "evidence.0.code.symbol"), scoped("diff", "findings.0.anchor.symbol")], [{ path: "evidence.1.code.path" }],
@@ -193,18 +201,21 @@ export const reviewfnCases: RedactionCase[] = [
     [{ path: "evidence.2.source.sourceId" }, { path: "evidence.3.receiptId" }, { path: "evidence.4.artifactDigest" }],
     { source: family("verified-source-excerpt-secret-echo"), options: KNOWN_OPTIONS }),
 
-  // REV-46 isolated gate output: display redaction hides overlapping credential values.
+  // REV-46 isolated gate output: display redaction hides overlapping credential values. The two `gate/` cases are written
+  // for the corpus from `redactDisplayText`'s documented forms (a marker inside a value, `sk-` values); no test has them.
   reviewfn("family/gate-overlapping-credentials", "retains stdout (with overlapping credentials) after daemon log confirmation", "reviewfn.redactDisplayText", [],
     ["token", "fixture-first-token", "fixture-second"].join(" "), ["fixture-first-token", "fixture-second"], ["token "],
     { source: family("gate-log-overlapping-credential-redaction"), file: ISOLATED_FILE, rev: REV46 }),
-  reviewfn("gate/bearer-chain", "retains stdout (with overlapping credentials) after daemon log confirmation", "reviewfn.redactDisplayText", [],
+  reviewfn("gate/bearer-chain", undefined, "reviewfn.redactDisplayText", [],
     "gate diagnostics\nBearer fixture-value-Bearer fixture-trailing-value\nexit 0", ["fixture-value-Bearer", "fixture-trailing-value"], ["gate diagnostics", "exit 0"],
-    { source: "reviewfn:rev37-isolated.contract.test.mjs", file: ISOLATED_FILE, rev: REV46 }),
-  reviewfn("gate/sk-credential", "retains stdout (with overlapping credentials) after daemon log confirmation", "reviewfn.redactDisplayText", [],
+    { source: "reviewfn:REV-46:display-patterns", file: "reviewfn/core/src/redaction.ts", rev: REV46 }),
+  reviewfn("gate/sk-credential", undefined, "reviewfn.redactDisplayText", [],
     { build: () => ["gate detail key", ["sk", "fixture-gate-value"].join("-"), "done"].join(" ") }, [["sk", "fixture-gate-value"].join("-")], ["gate detail key", "done"],
-    { source: "reviewfn:rev37-isolated.contract.test.mjs", file: ISOLATED_FILE, rev: REV46 }),
+    { source: "reviewfn:REV-46:display-patterns", file: "reviewfn/core/src/redaction.ts", rev: REV46 }),
 
-  // REV-46 CLI harness transcript: the run's credential as written and under nested JSON string escaping.
+  // CLI harness transcript: the run's credential as written and under nested JSON string escaping. A functional escaping
+  // check on a short transcript; the 4 MB memory and time bound stays with the adapter's own test. The adapter is
+  // unchanged since reviewfn-harness-cli 0.1.3.
   reviewfn("cli/escaped-credential", "redacts a 4 MB escape-dense transcript with nested, overlapping credentials in bounded memory and time", "reviewfn.cliTranscript",
     [["test", '"cred"', "\\value"].join("-")],
     { build: () => {
@@ -214,5 +225,5 @@ export const reviewfnCases: RedactionCase[] = [
       return `progress line\n${credential}${nested.join("")}\n${answer}\n`;
     } },
     ["cred", "value"], ["progress line", "inspectedPaths"],
-    { source: "reviewfn:harness-cli/redaction.test.ts", file: HARNESS_FILE, rev: REV46, expect: { terminal: "completed" } }),
+    { source: "reviewfn:harness-cli/redaction.test.ts", file: HARNESS_FILE, rev: { repository: "21nCo/superfunctions", ref: "reviewfn-harness-cli-v0.1.3" }, status: "shipped", expect: { terminal: "completed" } }),
 ];

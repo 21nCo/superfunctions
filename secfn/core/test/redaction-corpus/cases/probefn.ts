@@ -152,7 +152,7 @@ export const probefnCases: RedactionCase[] = [
     { build: () => { const value = `test-long-${"v".repeat(65_536)}`; return page(`<input type="password" value="${value}">`, `- textbox "Password": ${value}`, [element("el_long", "textbox", "Password", value)]); } },
     [{ text: `test-long-${"v".repeat(65_536)}`, path: "dom" }], [], { bounds: { maxMs: 2_000 } }),
   checkpoint("family/metadata-count", family("checkpoint-metadata-redaction-count"), page('<input type="password" value="test-counted-one"><input name="token" value="test-counted-two">'),
-    ["test-counted-one", "test-counted-two"], ['type="password"']),
+    ["test-counted-one", "test-counted-two"], ['type="password"'], { expect: { redactionCount: 2 } }),
   checkpoint("family/metadata-split-rows", family("checkpoint-metadata-split-credential-rows"), page("<main></main>", "- main", [element("el_part_1", "text", "", "token=test-split-"), element("el_part_2", "text", "", "credential-tail")]),
     ["test-split-", "credential-tail"], [{ path: "layout.elements.0.elementId" }]),
   checkpoint("family/noscript-srcdoc-duplicate", family("checkpoint-noscript-srcdoc-duplicate-text-credential"),
@@ -165,8 +165,10 @@ export const probefnCases: RedactionCase[] = [
     ["test-analyzer-key"], [{ path: "layout.elements.0.elementId" }, { path: "layout.elements.0.name" }]),
   checkpoint("family/marker-collision", family("checkpoint-redaction-marker-collision"), page('<p>Literal [REDACTED] marker</p><input type="password" value="test-marker-collision">'),
     ["test-marker-collision"], ["Literal [REDACTED] marker"]),
-  checkpoint("family/rejection-retryable", family("checkpoint-redaction-rejection-marked-retryable"), page('<input type="password" value="test-rejected-capture">'),
-    ["test-rejected-capture"], ["<input"]),
+  // A credential under a fixed snapshot key cannot be masked in place, so the capture is rejected; the rejection is final.
+  checkpoint("family/rejection-retryable", family("checkpoint-redaction-rejection-marked-retryable"),
+    { dom: { html: "<main>rejected</main>" }, accessibility: { snapshot: '- main "Rejected"' }, layout: { elements: [], password: "test-rejected-capture" } },
+    ["test-rejected-capture"], [], { expect: { error: "E_REDACTION_FAILURE", retryable: false } }),
   checkpoint("family/assignment-value-boundaries", family("checkpoint-snapshot-assignment-value-boundaries"), page("<pre>password=test-boundary-value;next=public-next</pre>"),
     ["test-boundary-value"], ["next=public-next"]),
   checkpoint("family/shape-bypass", family("checkpoint-snapshot-shape-bypasses-redaction"),
@@ -195,14 +197,15 @@ export const probefnCases: RedactionCase[] = [
   // Comparator: findings name elements by identity, never by a masked or form-derived label.
   compare("dev/missing-primary-cta", "probefn:visual-baselines/compare.test.ts", {
     baseline: [layoutElement("el_cta", "button", "Start now", { hints: { testId: "primary-cta" } })], current: [],
-  }, [], ["el_cta"], { status: "shipped", file: "probefn/packages/visual-baselines/test/compare.test.ts", card: undefined, test: "reports a critical missing-element regression for the broken mobile checkpoint", expect: { findingIds: ["rf_missing_cta"] } }),
+  }, [], ["el_cta"], { status: "shipped", file: "probefn/packages/visual-baselines/test/compare.test.ts", card: undefined, test: "reports a critical missing-element regression for the broken mobile checkpoint",
+    expect: { findings: [{ findingId: "rf_missing_cta", severity: "critical", category: "missing-element" }] } }),
   compare("marker-free-layout", PROBE37, {
-    baseline: [layoutElement("el_a", "textbox", "Recovery code", { text: "test-marker-free-value" })], current: [],
-  }, ["test-marker-free-value"], ["el_a"]),
+    baseline: [layoutElement("el_a", "textbox", "", { text: "testmarkerfreevalue" })], current: [],
+  }, ["testmarkerfreevalue"], ["el_a"]),
   compare("partly-masked-layout", PROBE37, {
-    baseline: [layoutElement("el_a", "textbox", "Token [REDACTED]", { text: "test-partly-masked-tail" })],
-    current: [layoutElement("el_a", "textbox", "Token [REDACTED]", { text: "test-partly-masked-tail", x: 90 })],
-  }, ["test-partly-masked-tail"], ["el_a"]),
+    baseline: [layoutElement("el_a", "textbox", "Token [REDACTED] testpartlymaskedtail")],
+    current: [layoutElement("el_a", "textbox", "Token [REDACTED] testpartlymaskedtail", { x: 90 })],
+  }, ["testpartlymaskedtail"], ["el_a"]),
   compare("repeated-selectors", PROBE37, {
     baseline: [layoutElement("el_1", "button", "Remove", { y: 10 }), layoutElement("el_2", "button", "Remove", { y: 60 })],
     current: [layoutElement("el_1", "button", "Remove", { y: 10 })],
@@ -214,7 +217,7 @@ export const probefnCases: RedactionCase[] = [
   compare("legacy-neutral-evidence", PROBE37, {
     baseline: [layoutElement("el_1", "textbox", "[REDACTED]", { text: "test-legacy-neutral-value", hints: { id: "legacy-field" } })],
     current: [layoutElement("el_1", "textbox", "[REDACTED]", { hints: { id: "legacy-field" } })],
-  }, ["test-legacy-neutral-value"], [], { expect: { findingIds: [] } }),
+  }, ["test-legacy-neutral-value"], [], { expect: { findings: [] } }),
   compare("primary-cta-legacy-removal", PROBE37, {
     baseline: [layoutElement("el_cta", "button", "Primary CTA")], current: [],
   }, [], ["el_cta"]),
@@ -231,9 +234,9 @@ export const probefnCases: RedactionCase[] = [
     current: [layoutElement("el_2", "textbox", "[REDACTED]", { text: "test-masked-two", y: 60 })],
   }, ["test-masked-one", "test-masked-two"], ["el_1"]),
   compare("family/legacy-baseline-identity", family("checkpoint-redaction-legacy-baseline-identity"), {
-    baseline: [layoutElement("el_1", "textbox", "Email", { text: "test-legacy-baseline@example.test" })],
-    current: [layoutElement("el_1", "textbox", "Email", { text: "[REDACTED]" })],
-  }, ["test-legacy-baseline@example.test"], [], { expect: { findingIds: [] } }),
+    baseline: [layoutElement("el_1", "textbox", "", { text: "testlegacybaselinevalue" })],
+    current: [layoutElement("el_1", "textbox", "", { text: "[REDACTED]" })],
+  }, ["testlegacybaselinevalue"], [], { expect: { findings: [] } }),
   compare("family/redacted-identity-collision", family("redacted-layout-semantic-identity-collision"), {
     baseline: [layoutElement("el_1", "textbox", "", { text: "testcollideonevalue" }), layoutElement("el_2", "textbox", "", { text: "testcollidetwovalue", y: 60 })],
     current: [layoutElement("el_1", "textbox", "", { text: "[REDACTED]" })],
@@ -241,7 +244,7 @@ export const probefnCases: RedactionCase[] = [
   compare("family/same-label-collapse", family("semantic-diff-same-label-matching-collapse"), {
     baseline: [layoutElement("el_1", "link", "Details", { y: 10 }), layoutElement("el_2", "link", "Details", { y: 200 })],
     current: [layoutElement("el_1", "link", "Details", { y: 10 }), layoutElement("el_2", "link", "Details", { y: 400 })],
-  }, [], ["el_2"]),
+  }, [], ["el_2"], { expect: { findings: [{ findingId: "rf_moved_link_details", severity: "high", category: "moved-element" }] } }),
   compare("family/finding-id-collision", family("visual-baseline-normalized-finding-id-collision"), {
     baseline: [layoutElement("el_1", "button", "Save draft", { hints: { testId: "save-draft" } }), layoutElement("el_2", "button", "Save draft!", { hints: { testId: "save_draft" } })],
     current: [],

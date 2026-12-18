@@ -6,7 +6,7 @@ import { probefnCases } from "./cases/probefn.js";
 import { reviewfnCases } from "./cases/reviewfn.js";
 import { probefnDriver } from "./drivers/probefn.js";
 import { reviewfnDriver } from "./drivers/reviewfn.js";
-import { RECORD, describeFloor, expectCoverage, expectSpansLocated, readFloor } from "./floor-suite.js";
+import { RECORD, describeFloor, expectCoverage, expectSpansLocated, expectedDetails, readFloor } from "./floor-suite.js";
 import { validateManifest } from "./schema.js";
 
 /** ReviewFn typed-evidence, ProbeFn snapshot and comparator, and Nucleum PostHog capture cases (SEC-12). */
@@ -56,8 +56,9 @@ describe("ReviewFn, ProbeFn and Nucleum corpus cases", () => {
     }
   });
 
-  it("marks ReviewFn cases intended, since the dev redactor is unreleased after reviewfn-core 0.1.3", () => {
-    expect(reviewfnCases.filter((testCase) => testCase.status !== "intended").map((testCase) => testCase.id)).toEqual([]);
+  it("marks ReviewFn cases intended, since the dev redactor is unreleased after reviewfn-core 0.1.3, unless they cite a release tag", () => {
+    const released = (testCase: (typeof reviewfnCases)[number]) => /^reviewfn-[a-z-]+-v\d/.test(testCase.origin.ref);
+    expect(reviewfnCases.filter((testCase) => testCase.status !== (released(testCase) ? "shipped" : "intended")).map((testCase) => testCase.id)).toEqual([]);
   });
 
   it("marks cases rebuilt from unavailable candidates as reconstructed and intended", () => {
@@ -76,17 +77,13 @@ describe("ReviewFn, ProbeFn and Nucleum corpus cases", () => {
     for (const testCase of reviewfnCases) {
       const entry = floor[testCase.id];
       expect({ missed: entry?.missed, lost: entry?.lost }, testCase.id).toEqual({ missed: [], lost: [] });
-      if (testCase.expect) expect(entry?.details, `${testCase.id} details`).toEqual(testCase.expect);
+      if (testCase.expect) expect(expectedDetails(entry?.details, testCase.expect), `${testCase.id} details`).toEqual(testCase.expect);
     }
   });
 
-  it.skipIf(RECORD)("records ProbeFn storage redaction counts and paths, and the comparator's finding IDs", () => {
+  it.skipIf(RECORD)("records ProbeFn redaction counts and paths (or the rejection), and the comparator's findings, for every case", () => {
     const floor = readFloor("probefn")!.cases;
-    for (const testCase of probefnCases) {
-      const details = floor[testCase.id]?.details;
-      if (testCase.entry === "probefn.createCheckpoint") expect(details, testCase.id).toBeUndefined();
-      else expect(details, testCase.id).toBeDefined();
-    }
+    for (const testCase of probefnCases) expect(floor[testCase.id]?.details, testCase.id).toBeDefined();
   });
 });
 

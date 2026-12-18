@@ -38,6 +38,11 @@ export function coverageTable(): Map<string, number> {
   return rows;
 }
 
+/** The recorded details a case's `expect` names; a driver may report more. */
+export function expectedDetails(details: Record<string, unknown> | undefined, expected: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.keys(expected).map((key) => [key, details?.[key]]));
+}
+
 /** Every source of these cases is a README row with their count, and every row the filter selects has cases. */
 export function expectCoverage(cases: readonly RedactionCase[], selects: (source: string) => boolean = () => true): void {
   const rows = coverageTable();
@@ -108,7 +113,7 @@ export async function describeFloor(driver: Driver, cases: readonly RedactionCas
       for (const testCase of cases.filter((entry) => entry.status === "shipped")) {
         const entry = floor.cases[testCase.id];
         expect({ missed: entry?.missed, lost: entry?.lost, unflagged: entry?.unflagged ?? [] }, testCase.id).toEqual({ missed: [], lost: [], unflagged: [] });
-        if (testCase.expect) expect(entry?.details, `${testCase.id} details`).toEqual(testCase.expect);
+        if (testCase.expect) expect(expectedDetails(entry?.details, testCase.expect), `${testCase.id} details`).toEqual(testCase.expect);
       }
     });
 
@@ -129,7 +134,7 @@ export async function describeFloor(driver: Driver, cases: readonly RedactionCas
       for (const testCase of cases.filter((entry) => entry.status === "shipped")) {
         const entry = recorded[testCase.id];
         expect({ missed: entry?.missed, lost: entry?.lost, unflagged: entry?.unflagged ?? [] }, `${testCase.id} (shipped)`).toEqual({ missed: [], lost: [], unflagged: [] });
-        if (testCase.expect) expect(entry?.details, `${testCase.id} details (shipped)`).toEqual(testCase.expect);
+        if (testCase.expect) expect(expectedDetails(entry?.details, testCase.expect), `${testCase.id} details (shipped)`).toEqual(testCase.expect);
       }
       if (RECORD) writeFloor(name, { product: driver.product, implementation: driver.implementation, cases: recorded });
       expect(slow).toEqual([]);

@@ -23,39 +23,50 @@ export interface ComparatorInput {
 }
 
 /** Writes one checkpoint through the dev checkpoint writer and reads back every persisted text artifact. */
-async function checkpoint(input: CheckpointInput): Promise<{ value: Record<string, unknown>; output: string }> {
+async function checkpoint(input: CheckpointInput): Promise<{ value?: Record<string, unknown>; output: string; details: Record<string, unknown> }> {
   const repoRoot = await mkdtemp(path.join(tmpdir(), "secfn-corpus-probefn-"));
   try {
-    const artifactStore = new ArtifactStore({ repoRoot, artifactRoot: ".artifacts" });
-    const result = await createCheckpoint({
-      repoRoot, artifactStore, sessionId: "sess_corpus", runId: "run_corpus", browser: "chromium", name: "corpus",
-      delta: { newConsoleErrors: 0, newPageErrors: 0, newNetworkFailures: 0 },
-      source: {
-        url: () => "http://127.0.0.1:4173/",
-        viewportSize: () => ({ width: 1440, height: 900 }),
-        screenshot: async () => Buffer.from("png"),
-        domSnapshot: async () => input.dom,
-        accessibilitySnapshot: async () => input.accessibility,
-        layoutSnapshot: async () => input.layout,
-      },
-      now: () => "2026-01-01T00:00:00Z",
-    });
-    const paths = artifactStore.getCheckpointPaths("run_corpus", "corpus");
-    const read = async (relative: string) => readFile(path.join(repoRoot, relative), "utf8");
-    const files = { dom: await read(paths.domPath), accessibility: await read(paths.axPath), layout: await read(paths.layoutPath), manifest: await read(result.manifestPath) };
-    // What a reader of the persisted files sees: every string in them, decoded from JSON.
-    const value = Object.fromEntries(Object.entries(files).map(([name, text]) => [name, JSON.parse(text)]));
-    return { value, output: flatten(value) };
+    return await writeCheckpoint(repoRoot, input);
+  } catch (error) {
+    // A rejected capture is reported with its code and retryability; nothing was persisted for a reader to see.
+    if (!isProbefnError(error)) throw error;
+    return { output: flatten({ code: error.code, message: error.message }), details: { error: error.code, retryable: error.retryable } };
   } finally {
     await rm(repoRoot, { recursive: true, force: true });
   }
 }
 
+async function writeCheckpoint(repoRoot: string, input: CheckpointInput): Promise<{ value: Record<string, unknown>; output: string; details: Record<string, unknown> }> {
+  const artifactStore = new ArtifactStore({ repoRoot, artifactRoot: ".artifacts" });
+  const result = await createCheckpoint({
+    repoRoot, artifactStore, sessionId: "sess_corpus", runId: "run_corpus", browser: "chromium", name: "corpus",
+    delta: { newConsoleErrors: 0, newPageErrors: 0, newNetworkFailures: 0 },
+    source: {
+      url: () => "http://127.0.0.1:4173/",
+      viewportSize: () => ({ width: 1440, height: 900 }),
+      screenshot: async () => Buffer.from("png"),
+      domSnapshot: async () => input.dom,
+      accessibilitySnapshot: async () => input.accessibility,
+      layoutSnapshot: async () => input.layout,
+    },
+    now: () => "2026-01-01T00:00:00Z",
+  });
+  const paths = artifactStore.getCheckpointPaths("run_corpus", "corpus");
+  const read = async (relative: string) => readFile(path.join(repoRoot, relative), "utf8");
+  const files = { dom: await read(paths.domPath), accessibility: await read(paths.axPath), layout: await read(paths.layoutPath), manifest: await read(result.manifestPath) };
+  // What a reader of the persisted files sees: every string in them, decoded from JSON.
+  const value = Object.fromEntries(Object.entries(files).map(([name, text]) => [name, JSON.parse(text)]));
+  // The manifest's redaction count, which the dev writer does not record yet.
+  return { value, output: flatten(value), details: { redactionCount: (value.manifest as { redactionCount?: number }).redactionCount ?? null } };
+}
+
 /**
  * ProbeFn on dev. `probefn.redactSensitiveData` is `@probefn/storage`'s redactor, unchanged since `probefn-cli` 0.1.0
  * bundled it; it reports its redaction count and paths. `probefn.createCheckpoint` is the dev checkpoint writer, which
- * persists DOM, accessibility and layout snapshots as captured. `probefn.diffSemanticLayouts` is the dev visual-baseline
- * comparator; it reports its finding IDs.
+ * persists DOM, accessibility and layout snapshots as captured; it reports the manifest's redaction count, or a
+ * rejection's code and retryability. The checkpoint cases hand the writer the snapshots a capture source returns, so
+ * capture-path behavior (live-value sampling, iframe retries) stays with ProbeFn's own checks. `probefn.diffSemanticLayouts`
+ * is the dev visual-baseline comparator; it reports each finding's ID, severity and category.
  */
 export const probefnDriver: Driver = {
   product: "probefn",
@@ -79,6 +90,7 @@ export const probefnDriver: Driver = {
       baselineKey: "corpus", baselineLayout: { elements: baseline }, currentLayout: { elements: current },
       baselineLayoutPath: "baseline/layout.json", currentLayoutPath: "current/layout.json", diffPath: "diff.png",
     });
-    return { output: flatten(findings), value: findings, details: { findingIds: findings.map((finding) => finding.findingId) } };
+    const reported = findings.map(({ findingId, severity, category }) => ({ findingId, severity, category }));
+    return { output: flatten(findings), value: findings, details: { findings: reported } };
   },
 };

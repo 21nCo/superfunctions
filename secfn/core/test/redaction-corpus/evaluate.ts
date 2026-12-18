@@ -192,15 +192,20 @@ export function evaluate(driver: Driver, spans: ResolvedCase, run: DriverRun): C
   const findings = run.findings ?? [];
   const visibleIn = (output: string, text: string) => output.includes(text) || fragments(text).some((part) => output.includes(part));
   const visible = (text: string) => visibleIn(run.output, text);
-  const outputAt = (path: string) => {
+  // A scoped span whose field is gone from the output is not hidden there: the value may have moved, so it counts as missed.
+  const outputAt = (path: string): string | undefined => {
     const scoped = readPath(run.value, path);
-    return typeof scoped === "string" ? scoped : flatten(scoped);
+    return scoped === undefined ? undefined : typeof scoped === "string" ? scoped : flatten(scoped);
+  };
+  const visibleAt = (path: string, text: string) => {
+    const scoped = outputAt(path);
+    return scoped === undefined || visibleIn(scoped, text);
   };
   if (driver.mode === "report") floor.unflagged = [];
   for (const span of spans.hidden) {
     // A span is flagged only when one finding's match covers all of it.
     const flagged = findings.some((match) => match.includes(span.text));
-    const hidden = driver.mode === "redact" ? !(span.scoped ? visibleIn(outputAt(span.path!), span.text) : visible(span.text))
+    const hidden = driver.mode === "redact" ? !(span.scoped ? visibleAt(span.path!, span.text) : visible(span.text))
       : driver.mode === "report" ? findings.length > 0 && !visible(span.text)
         : flagged;
     (hidden ? floor.hidden : floor.missed).push(span.label);
