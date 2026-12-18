@@ -1049,6 +1049,7 @@ export class DevFnOrchestrator {
         if (publicSelection) {
           if (options.signal?.aborted) throw cancelledStart(options.signal, "DevFn startup was cancelled before public exposure.");
           await save();
+          if (options.signal?.aborted) throw cancelledStart(options.signal, "DevFn startup was cancelled before public exposure.");
           const { hostnames, urls, outstanding } = await publishLifecycleTunnel(stateDir, identity.instanceId, publicSelection, options.config, this.tunnelOverrides);
           receipt.tunnel = { binding: publicSelection.binding.name, hostnames, urlTiming: publicSelection.timing, ...(outstanding.length ? { outstanding } : {}) };
           receipt.publicUrls = urls;

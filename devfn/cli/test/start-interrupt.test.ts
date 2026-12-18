@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { processExists } from "@devfn/config";
 import { afterEach, expect, it } from "vitest";
 
 import { temporaryDirectories } from "../../test-support/temp-directories.mjs";
@@ -46,7 +47,7 @@ async function pidOf(file: string): Promise<number> {
   }
   throw new Error(`${file} never appeared`);
 }
-const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+const alive = (pid: number) => processExists(pid);
 
 async function expectCleanStart(cwd: string, stateDir: string, pid: number) {
   expect(alive(pid), "the never-ready process is gone").toBe(false);

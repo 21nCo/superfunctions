@@ -956,6 +956,22 @@ describe("ComposeController", () => {
     expect(calls.some((args) => args.includes("rm"))).toBe(true);
   });
 
+  it("does not run compose up when the start is aborted while the launch is being journaled", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "devfn-compose-abort-"));
+    const calls: string[][] = [];
+    const aborting = stubbed(async (_file, args) => {
+      calls.push(args);
+      if (args.includes("version")) return { stdout: "2.24.4", stderr: "" };
+      return { stdout: "", stderr: "" };
+    });
+    try {
+      const controller = new AbortController();
+      await expect(aborting.start({ name: "db", spec: { adapter: "compose", service: "db" }, root, runtimeDir: path.join(root, "runtime"), instanceId: "owner", ports: {},
+        signal: controller.signal, onLaunch: async () => { await new Promise((resolve) => setTimeout(resolve, 20)); controller.abort(); } })).rejects.toMatchObject({ code: "DEVFN_COMPOSE_START_FAILED" });
+      expect(calls.some((args) => args.includes("up"))).toBe(false);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it("journals a launch and then its launcher before Compose runs and stops what an interrupted launch started, leaving containers that already ran", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "devfn-compose-launch-"));
     const order: string[] = [];
@@ -1107,6 +1123,10 @@ describe("gated Compose launcher", () => {
 
       await rm(marker);
       let recorded: { pid: number; birthSignature?: string } | undefined;
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(), 100);
+      await expect(runGatedCommand(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { signal: controller.signal, onLaunched: async (launcher) => { recorded = launcher; } })).rejects.toMatchObject({ killed: true });
+      expect(await gatedLauncherStatus(recorded!)).toBe("gone");
       await expect(runGatedCommand(process.execPath, touch, { onLaunched: async (launcher) => { recorded = launcher; throw new Error("journal unavailable"); } })).rejects.toThrow("journal unavailable");
       expect(await gatedLauncherStatus(recorded!)).toBe("gone");
       await delay(200);

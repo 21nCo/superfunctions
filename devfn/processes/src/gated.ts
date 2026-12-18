@@ -15,6 +15,8 @@ export interface GatedCommandOptions {
   cwd?: string;
   env?: NodeJS.ProcessEnv;
   timeout?: number;
+  /** Aborting stops the running command and its launcher like a timeout does. */
+  signal?: AbortSignal;
   maxBuffer?: number;
   /** Environment keys whose values are redacted from the command's output. */
   redactKeys?: readonly string[];
@@ -132,7 +134,8 @@ export const runGatedCommand: GatedCommandRunner = async (file, args, options) =
   });
   let timer: NodeJS.Timeout | undefined;
   const timedOut = options.timeout ? new Promise<"timeout">((resolve) => { timer = setTimeout(() => resolve("timeout"), options.timeout); }) : undefined;
-  const outcome = await Promise.race([closed, overflow, ...(timedOut ? [timedOut] : [])]);
+  const cancelled = options.signal ? new Promise<"aborted">((resolve) => { if (options.signal!.aborted) resolve("aborted"); else options.signal!.addEventListener("abort", () => resolve("aborted"), { once: true }); }) : undefined;
+  const outcome = await Promise.race([closed, overflow, ...(timedOut ? [timedOut] : []), ...(cancelled ? [cancelled] : [])]);
   clearTimeout(timer);
   // An exited launcher may have left a member that could still act for it.
   // A failed stop never hides the command's own outcome; it is reported with it.
@@ -141,6 +144,7 @@ export const runGatedCommand: GatedCommandRunner = async (file, args, options) =
   const failed = (message: string, details: Record<string, unknown>) => Object.assign(new Error(stopError === undefined ? message
     : `${message} ${stopError instanceof Error ? stopError.message : String(stopError)}`), { stdout: stdout(), stderr: stderr(), ...details,
     ...(stopError === undefined ? {} : { cleanupError: stopError }) });
+  if (outcome === "aborted") throw failed(`Command ${file} ${args.join(" ")} was aborted.`, { killed: true });
   if (outcome === "timeout") throw failed(`Command ${file} ${args.join(" ")} timed out after ${options.timeout}ms.`, { killed: true });
   if (exceeded || outcome === "overflow") throw failed(`Command ${file} output exceeded ${maxBuffer} bytes.`, { killed: true });
   if (outcome.code !== 0) {

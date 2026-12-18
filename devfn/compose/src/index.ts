@@ -1724,12 +1724,16 @@ export class ComposeController {
     const startedAt = new Date().toISOString();
     const launch: ComposeLaunch = { name: input.name, projectName, composeService: input.spec.service, preExisting: preservePreExisting,
       existingContainerIds: before, runningContainerIds: beforeRunning, dockerEnvironment };
-    if (input.signal?.aborted) throw new ComposeError("DEVFN_COMPOSE_START_FAILED", `Compose service ${input.name} was not started: the start was aborted.`);
+    const abortedStart = () => new ComposeError("DEVFN_COMPOSE_START_FAILED", `Compose service ${input.name} was not started: the start was aborted.`);
+    if (input.signal?.aborted) throw abortedStart();
     await input.onLaunch?.(launch);
+    // The journal write is asynchronous: a cancel that landed during it must not reach `docker compose up`.
+    if (input.signal?.aborted) throw abortedStart();
     try {
       // Only this command creates or starts containers. It outlives DevFn, so
       // it runs only after its launcher identity is journaled.
       await this.launch("docker", [...baseArgs, "up", "-d", ...(preservePreExisting ? ["--no-recreate"] : []), "--no-deps", input.spec.service], { cwd: input.root, env: environment, timeout: 120_000, maxBuffer: 10 * 1024 * 1024,
+        ...(input.signal ? { signal: input.signal } : {}),
         ...(input.spec.secretEnv?.length ? { redactKeys: input.spec.secretEnv } : {}),
         onLaunched: async (launcher) => { await input.onLaunch?.({ ...launch, launcher }); } });
       containerIds = await this.containerIds(baseArgs, input.spec.service, input.root, environment, true);
