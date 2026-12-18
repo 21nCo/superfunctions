@@ -43,6 +43,20 @@ export interface Finding {
   capture: boolean;
   /** The captured value with the view's escapes decoded (`\x41` read as `A`), when it was found on a decoded view. */
   decoded?: string;
+  /**
+   * The capture is an unquoted value hidden up to the next whitespace, so text glued after the credential may be in
+   * it: its start, up to the first character that can end a credential, is remembered too (see `valueStart`).
+   */
+  runs?: boolean;
+}
+
+// Where a credential written unquoted can end: a quote, a bracket, a delimiter, `=` or a backslash.
+const VALUE_START_END = /["'()[\]{}<>&;,#?=\\]/;
+
+/** An unquoted capture's start, up to its first character in `VALUE_START_END` (the whole capture when it has none). */
+export function valueStart(capture: string): string {
+  const end = capture.search(VALUE_START_END);
+  return end < 0 ? capture : capture.slice(0, end);
 }
 
 // Names compared lowercased with every non-alphanumeric character removed (`X-Api-Key`, `api_key`, `apiKey`).
@@ -118,6 +132,15 @@ export const isOpaque = (value: string): boolean =>
 const NUMERIC_CODE_KEYS = new Set(["otp", "otps"]);
 const isNumericCode = (name: string, value: string): boolean => NUMERIC_CODE_KEYS.has(normalizeKey(name)) && /^\d{4,12}$/.test(value);
 
+/**
+ * Whether a short word's value is remembered: it looks generated, or is a one-time code. An unquoted value may hold
+ * text glued after it (`code=abc123def&state=x`), so its start is judged too.
+ */
+function learned(name: string, value: string, unquoted: boolean): boolean {
+  const judged = (text: string) => isOpaque(text) || isNumericCode(name, text);
+  return judged(value) || (unquoted && judged(valueStart(value)));
+}
+
 const SPACE_BEFORE = String.raw`[ \t\r\n]*`;
 // After the separator, also escaped whitespace (serialized pretty-printed JSON); at most seven backslashes keep it linear.
 // The view writes an escaped line break or tab as ESCAPED_SPACE.
@@ -190,78 +213,37 @@ function gluedEnd(input: string, from: number, work: Work): number {
   return index;
 }
 
-// An unquoted value ends at whitespace (a shell's `\ ` is part of it). A double quote or a closing bracket it did not
-// open ends it only where the value visibly ends after the run of closers it starts (whitespace, punctuation, the
-// end), so `{a:{token=abc}}` keeps its `}}` while `password=pa}}ss-word1` and `password=pa\"ss` are hidden whole. A delimiter (`&`, `;`, `,`, `#`, `?`) ends it only
-// where the next parameter's `name=` follows, so a credential holding one (`password=abc;def`) is hidden whole (OAuth's
-// and SearchFn's extent), while `token=x&view=ok` keeps `view=ok`.
+// An unquoted value is hidden from its start up to the next whitespace or the end of the text, whatever it holds:
+// quotes, brackets and delimiters inside it never end it, so no part of the value can show (text glued after it is
+// hidden with it). A shell's escaped blank (`\ `) stays in the value. Keys inside the hidden run are still read (see
+// `keyFindings`), so a quoted value of a later key that runs past it is hidden too.
 const VALUE_STOP = new Set([" ", "\t", "\n", "\r", "\f", "\v"]);
-const CLOSERS = /["')}\]>\\]/;
-const AFTER_DELIMITER_END = /[\s\\"')}\]>]/;
 
-/**
- * Where a run of closers (escaped quotes too) starting at `index` ends, and whether the value ends before it: before
- * whitespace or the end, and before a delimiter only where more structure or the next `name=` follows, so a quote or
- * bracket inside a value (`pa],word12`, `test-value},tail`) keeps the rest of it hidden.
- */
-function closerRun(input: string, index: number, work: Work): { next: number; ends: boolean } {
-  let next = index;
-  while (next < input.length && CLOSERS.test(input[next])) next += 1;
-  work.step(next - index + 1);
-  const after = input[next];
-  if (after === undefined || /\s/.test(after)) return { next, ends: true };
-  if (!DELIMITERS.has(after)) return { next, ends: false };
-  // After a delimiter, the value ended only where more structure or the next `name=` follows (`\",\"n\":1`), not
-  // where the value runs on (`test-value-\",tail` in a shell assignment).
-  const following = input[next + 1];
-  if (following === undefined || AFTER_DELIMITER_END.test(following)) return { next, ends: true };
-  NEXT_NAME.lastIndex = next + 1;
-  return { next, ends: NEXT_NAME.test(input) };
+/** The last whitespace-free run read, so a key inside it finds the run's end without reading it again (linear). */
+interface Run {
+  from: number;
+  end: number;
 }
-const DELIMITERS = new Set(["&", ";", ",", "#", "?"]);
-const NEXT_NAME = /[A-Za-z0-9_.%[\]-]+[=:]/y;
 
-function unquotedValueEnd(input: string, from: number, work: Work): number {
-  let depth = 0;
+function unquotedValueEnd(input: string, from: number, work: Work, run: Run): number {
+  if (from >= run.from && from < run.end && input[from - 1] !== "\\") return run.end;
   let index = from;
-  for (; index < input.length; index += 1) {
+  while (index < input.length) {
     work.step();
     const char = input[index];
     if (VALUE_STOP.has(char)) break;
-    let quoteAfterSlashes = false;
-    if (char === "\\") {
-      // A backslash run is read once. Only an odd run escapes what follows: before a double quote it is an escaped
-      // quote (JSON escapes only that quote, so `\'` in a shell value stays part of it), before a space or tab a shell's
-      // escaped blank, which stays in the value. An even run is escaped backslashes, part of the value.
-      let run = index;
-      while (input[run] === "\\") run += 1;
-      work.step(run - index);
-      const odd = (run - index) % 2 === 1;
-      quoteAfterSlashes = odd && input[run] === '"';
-      if (!quoteAfterSlashes) {
-        index = odd && (input[run] === " " || input[run] === "\t") ? run : run - 1;
-        continue;
-      }
-      // The backslashes before the last one are escaped backslashes, part of the value; the last escapes the quote.
-      index = run - 1;
-    }
-    if (char === '"' || quoteAfterSlashes || ((char === "}" || char === "]") && depth === 0)) {
-      // The run of closers (an escaped quote's backslashes too) is read once: either the value ends before it, so
-      // escaped JSON keeps its `\"`, or the run is part of the value.
-      const { next, ends } = closerRun(input, index, work);
-      if (ends) break;
-      index = next - 1;
+    if (char !== "\\") {
+      index += 1;
       continue;
     }
-    if (DELIMITERS.has(char)) {
-      NEXT_NAME.lastIndex = index + 1;
-      // The look-ahead reads one name and stops at the next delimiter, so each character is read at most twice.
-      if (NEXT_NAME.test(input) || index + 1 === input.length) break;
-      continue;
-    }
-    if (char === "{" || char === "[") depth += 1;
-    else if (char === "}" || char === "]") depth -= 1;
+    // A backslash run is read once; an odd run before a space or tab is a shell's escaped blank, part of the value.
+    let next = index;
+    while (input[next] === "\\") next += 1;
+    work.step(next - index);
+    index = (next - index) % 2 === 1 && (input[next] === " " || input[next] === "\t") ? next + 1 : next;
   }
+  run.from = from;
+  run.end = index;
   return index;
 }
 
@@ -326,14 +308,14 @@ function bracketedValueEnd(input: string, start: number, work: Work, decoded: De
 interface Value {
   start: number;
   end: number;
-  /** Where glued text after a closing quote or bracket starts (read again for keys). */
+  /** Where reading for keys goes on: glued text after a closing quote or bracket, or an unquoted value's start. */
   tail: number;
   quoted: boolean;
   bracketed: boolean;
 }
 
 // The value at `start`: a bracketed value, or an optional auth scheme and then a quoted string or an unquoted token.
-function scanValue(input: string, start: number, work: Work, decoded: DecodedAt): Value | null {
+function scanValue(input: string, start: number, work: Work, decoded: DecodedAt, run: Run): Value | null {
   if (input[start] === "{" || input[start] === "[") {
     const tail = bracketedValueEnd(input, start, work, decoded);
     return { start, end: gluedEnd(input, tail, work), tail, quoted: false, bracketed: true };
@@ -352,8 +334,8 @@ function scanValue(input: string, start: number, work: Work, decoded: DecodedAt)
     return { start: position === start ? inner : start, end: end > tail || closed < 0 ? end : tail - slashes - 1, tail, quoted: true, bracketed: false };
   }
   for (const from of position === start ? [start] : [position, start]) {
-    const end = unquotedValueEnd(input, from, work);
-    if (end > from) return { start, end, tail: end, quoted: false, bracketed: false };
+    const end = unquotedValueEnd(input, from, work, run);
+    if (end > from) return { start, end, tail: start, quoted: false, bracketed: false };
   }
   return null;
 }
@@ -370,11 +352,20 @@ export function keyFindings(view: View, fields: FieldRules, work: Work): Finding
   const input = view.text;
   const decoded: DecodedAt = view.origin ? (index) => isDecoded(view, index) : NOTHING_DECODED;
   const found: Finding[] = [];
-  const add = (start: number, end: number, capture: boolean) => {
+  const add = (start: number, end: number, capture: boolean, runs = false) => {
     if (end <= start) return;
     const decodedValue = capture && view.origin ? input.slice(start, end) : undefined;
-    found.push({ span: toInput(view, start, end), capture, ...(decodedValue && !decodedValue.includes(ESCAPED_SPACE) ? { decoded: decodedValue } : {}) });
+    found.push({
+      span: toInput(view, start, end),
+      capture,
+      ...(decodedValue && !decodedValue.includes(ESCAPED_SPACE) ? { decoded: decodedValue } : {}),
+      ...(capture && runs ? { runs } : {}),
+    });
   };
+  const run: Run = { from: 0, end: 0 };
+  // The last unquoted value hidden: a key inside it whose unquoted value ends with it adds nothing, so reading the
+  // keys inside a hidden run stays linear.
+  const hidden = { start: -1, end: -1 };
   for (const separator of fields.separator ? [KEY_SEPARATOR, SPACED_KEY_SEPARATOR, fields.separator] : [KEY_SEPARATOR, SPACED_KEY_SEPARATOR]) {
     separator.lastIndex = 0;
     let match: RegExpExecArray | null;
@@ -401,7 +392,7 @@ export function keyFindings(view: View, fields: FieldRules, work: Work): Finding
         const [from, to] = toInput(view, valueStart - match[3].length + equals, valueStart);
         if (breaksLine(view.source, from, to, work)) continue;
       }
-      const value = scanValue(input, valueFrom, work, decoded);
+      const value = scanValue(input, valueFrom, work, decoded, run);
       const headerLine = (value === null || !value.quoted) && match[3].includes(":") && LINE_KEYS.has(normalizeKey(match[2]));
       if (headerLine) {
         const end = Math.max(lineEnd(input, valueStart, work), value?.end ?? valueStart);
@@ -412,11 +403,14 @@ export function keyFindings(view: View, fields: FieldRules, work: Work): Finding
         continue;
       }
       if (!value || value.end <= value.start) continue;
-      const opaque = isOpaque(input.slice(value.start, value.end));
+      const unquoted = !value.quoted && !value.bracketed;
+      if (unquoted && value.start >= hidden.start && value.end <= hidden.end) continue;
       // A short word's value of one to three characters (`state=ok`) is plain data.
       if (kind === "word" && value.end - value.start < 4) continue;
-      add(value.start, value.end, !value.bracketed && (kind === "strong" || opaque || isNumericCode(match[2], input.slice(value.start, value.end))));
-      // Text glued to the value is read again, so a credential key in it takes its value in too.
+      add(value.start, value.end, !value.bracketed && (kind === "strong" || learned(match[2], input.slice(value.start, value.end), unquoted)), unquoted);
+      if (unquoted) [hidden.start, hidden.end] = [value.start, value.end];
+      // Text glued to the value, and an unquoted value itself, is read again, so a credential key in it takes its
+      // value in too.
       separator.lastIndex = Math.max(separator.lastIndex, value.tail < value.end ? value.tail : value.end);
     }
   }
@@ -426,13 +420,14 @@ export function keyFindings(view: View, fields: FieldRules, work: Work): Finding
     work.step(match[0].length);
     const kind = keyKind(match[1], fields);
     if (kind === "none") continue;
-    const value = scanValue(input, match.index + match[0].length, work, decoded);
+    const value = scanValue(input, match.index + match[0].length, work, decoded, run);
     // As for `name=value`, only a short word's value under four characters is plain data (`--code ok`).
     if (!value || value.end <= value.start || (kind === "word" && value.end - value.start < 4)) continue;
-    const text = input.slice(value.start, value.end);
-    add(value.start, value.end, !value.bracketed && (kind === "strong" || isOpaque(text) || isNumericCode(match[1], text)));
-    // A flag inside the value is part of it: reading on after it keeps the scan linear.
-    FLAG.lastIndex = Math.max(FLAG.lastIndex, value.end);
+    const unquoted = !value.quoted && !value.bracketed;
+    add(value.start, value.end, !value.bracketed && (kind === "strong" || learned(match[1], input.slice(value.start, value.end), unquoted)), unquoted);
+    // A flag inside a quoted or bracketed value is part of it: reading on after it keeps the scan linear. A flag
+    // glued into an unquoted value is read, so its own value after the next whitespace is hidden too.
+    if (value.quoted || value.bracketed) FLAG.lastIndex = Math.max(FLAG.lastIndex, value.end);
   }
   PROSE_MARKER.lastIndex = 0;
   for (const match of input.matchAll(PROSE_MARKER)) {

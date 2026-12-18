@@ -29,7 +29,7 @@ const DEFERRED: Record<string, readonly string[]> = {
     "searchfn/sfns-319-userinfo", "searchfn/sfns-319-linear-userinfo-schemes",
     "searchfn/sfns-133-searchfn-url-prepass-strips-embedded-userinfo-scheme", "searchfn/sfns-133-searchfn-userinfo-span-quadratic-rescan",
     "nos/url-userinfo", "catchfn/url-userinfo",
-    ...["007", "029", "048", "051", "052", "053", "059", "061", "080", "081", "082", "094", "095", "096"].map((n) => `apifn/vectors/shape-${n}`),
+    ...["007", "029", "051", "052", "053", "059", "061", "080", "081", "082", "094", "095", "096"].map((n) => `apifn/vectors/shape-${n}`),
     ...["001", "002", "003", "007", "010", "031", "032", "033", "034", "035"].map((n) => `apifn/vectors/structured-${n}`),
     "apifn/capture/url-011/no-base",
   ],
@@ -46,6 +46,20 @@ const DEFERRED: Record<string, readonly string[]> = {
   "SEC-7": ["0", "9", "10", "16", "19", "21", "28"].map((n) => `logfn/no-at-sign/${n}`),
 };
 const deferred = new Map(Object.entries(DEFERRED).flatMap(([issue, ids]) => ids.map((id) => [id, issue] as const)));
+
+/**
+ * Cases where an unquoted value hidden up to the next whitespace also hides safe text glued after it (`state=ok&view=1`):
+ * accepted, since that rule cannot show part of a value. Each still hides every floor span; SEC-38's exact boundary
+ * rules give their safe text back, and the check below fails when one keeps it, so the list only shrinks.
+ */
+const OVER_HIDDEN: Record<string, readonly string[]> = {
+  "SEC-38": [
+    "oauth/query-and-fragment", "oauth/app-scheme-query", "oauth/sfns-482-final-decode-layer",
+    ...["empty-bracket", "index-bracket", "encoded-index", "encoded-word", "lower-encoded", "nested", "scheme"].map((name) => `searchfn/sfns-319-bracket-${name}`),
+    "searchfn/sfns-133-searchfn-url-redaction-rewrites-fragment-routes",
+  ],
+};
+const overHidden = new Map(Object.entries(OVER_HIDDEN).flatMap(([issue, ids]) => ids.map((id) => [id, issue] as const)));
 
 const floors = Object.fromEntries(PRODUCTS.map((product) => [product, readFloor(product)?.cases ?? {}]));
 
@@ -106,13 +120,14 @@ describe("redaction corpus floor (key names, escapes, provider tokens, private k
     const products = new Set(textCases.map((testCase) => testCase.product));
     expect([...products].sort()).toEqual(["apifn", "catchfn", "logfn", "nos", "oauth", "reviewfn", "searchfn", "secfn"]);
     expect(textCases.length).toBeGreaterThan(500);
-    expect([...deferred.keys()].filter((id) => !textCases.some((testCase) => testCase.id === id))).toEqual([]);
+    expect([...deferred.keys(), ...overHidden.keys()].filter((id) => !textCases.some((testCase) => testCase.id === id))).toEqual([]);
   });
 
   it("hides every span each product hides and keeps every safe span it keeps", () => {
     const failures: string[] = [];
     for (const testCase of textCases.filter((entry) => !deferred.has(entry.id))) {
-      const { missed, lost } = againstFloor(testCase);
+      const { missed, lost: allLost } = againstFloor(testCase);
+      const lost = overHidden.has(testCase.id) ? [] : allLost;
       if (missed.length > 0 || lost.length > 0) failures.push(`${testCase.id}: missed ${missed.join(",")} lost ${lost.join(",")}`);
     }
     expect(failures).toEqual([]);
@@ -121,6 +136,11 @@ describe("redaction corpus floor (key names, escapes, provider tokens, private k
   it("still misses each deferred case, so the deferred list only shrinks", () => {
     const met = [...deferred.keys()].filter((id) => againstFloor(textCases.find((testCase) => testCase.id === id)!).missed.length === 0);
     expect(met).toEqual([]);
+  }, 60_000);
+
+  it("still over-hides each listed case, so the over-hiding list only shrinks", () => {
+    const keeps = [...overHidden.keys()].filter((id) => againstFloor(textCases.find((testCase) => testCase.id === id)!).lost.length === 0);
+    expect(keeps).toEqual([]);
   }, 60_000);
 
   it("keeps work linear on the corpus bounds cases, within their time bounds", () => {
@@ -139,7 +159,8 @@ describe("redaction corpus floor (key names, escapes, provider tokens, private k
 describe("adversarial runs", () => {
   const units = ["xoxb-", "ya29.", "eyJa.eyJ", "whsec_+", "sk-", "AKIA", "password=", "password=a&b", "token ", "Bearer ", "--token ",
     "--token [", "token=[", "code=\"", "\\u0070", "\\\\", "{\"password\":[", BEGIN_KEY, END_KEY, "token: string = ", "x%41", "\"", "ſ",
-    "password=a}", "password=a\\\"", "password=a\\\\", "\\/", "password: string)"];
+    "password=a}", "password=a\\\"", "password=a\\\\", "\\/", "password: string)", "password=a],x-password!=\"b ", "password=x,",
+    "--password a,--token ", "code=test4Bc9dEf12&", "token:Bearer x,"];
 
   it.each(units)("reads a 1 MB run of %j in linear work", (unit) => {
     const text = unit.repeat(Math.ceil(1_000_000 / unit.length));
@@ -244,7 +265,8 @@ describe("redaction context", () => {
       ["password=pa}ss-word1 next", `password=${DEFAULT_MARKER} next`],
       ['password=pa"ss-word1', `password=${DEFAULT_MARKER}`],
       ['password=test-value-\\"tail', `password=${DEFAULT_MARKER}`],
-      ["{token=test-value}", `{token=${DEFAULT_MARKER}}`],
+      // An unquoted value is hidden up to the next whitespace: text glued after it goes too (SEC-38 narrows it).
+      ["{token=test-value}", `{token=${DEFAULT_MARKER}`],
       ["cli --password ab1 --verbose", `cli --password ${DEFAULT_MARKER} --verbose`],
       ["password: string.test-value", `password: ${DEFAULT_MARKER}`],
       ["password: string | null;", "password: string | null;"],
@@ -253,25 +275,23 @@ describe("redaction context", () => {
       [`value=${fake("whsec_", "TestOnlyABCDEFGHIJK")}`, `value=${DEFAULT_MARKER}`],
       ["password=pa}}word12 next", `password=${DEFAULT_MARKER} next`],
       ['password=pa""word12', `password=${DEFAULT_MARKER}`],
-      ["{a:{token=test-value}}", `{a:{token=${DEFAULT_MARKER}}}`],
+      ["{a:{token=test-value}}", `{a:{token=${DEFAULT_MARKER}`],
       ["password=one\\ two", `password=${DEFAULT_MARKER}`],
       ["password=\\ttest-value", `password=\\t${DEFAULT_MARKER}`],
       ["password=\n[INFO] ready", "password=\n[INFO] ready"],
       ["password: string;test-value", `password: ${DEFAULT_MARKER}`],
       ["type T = { password: string; user: string }", "type T = { password: string; user: string }"],
       [`value="${fake("xoxb-", "test0123456789")}\\u002dremaining"`, `value="${DEFAULT_MARKER}"`],
-      ['"{\\"msg\\":\\"login password=test-value-1\\",\\"n\\":1}"', `"{\\"msg\\":\\"login password=${DEFAULT_MARKER}\\",\\"n\\":1}"`],
+      ['"{\\"msg\\":\\"login password=test-value-1\\",\\"n\\":1}"', `"{\\"msg\\":\\"login password=${DEFAULT_MARKER}`],
       ['password=test-value-\\",tail', `password=${DEFAULT_MARKER}`],
       ['connect(password=\n    "test-value")', `connect(password=\n    "${DEFAULT_MARKER}`],
       ["password: string)test-value", `password: ${DEFAULT_MARKER}`],
       ["f(password: string) => 1", "f(password: string) => 1"],
       [`value="${fake("whsec_", "TestOnlyABCDEFGHIJK")}\\/restOfTestToken"`, `value="${DEFAULT_MARKER}"`],
-      ['{"msg":"login password=test-value\\\\"}', `{"msg":"login password=${DEFAULT_MARKER}"}`],
-      ['"{\\"msg\\":\\"password=test-value\\\\\\\\\\"}"', `"{\\"msg\\":\\"password=${DEFAULT_MARKER}\\"}"`],
+      ['{"msg":"login password=test-value\\\\"}', `{"msg":"login password=${DEFAULT_MARKER}`],
+      ['"{\\"msg\\":\\"password=test-value\\\\\\\\\\"}"', `"{\\"msg\\":\\"password=${DEFAULT_MARKER}`],
       ["password=test-value-\\'", `password=${DEFAULT_MARKER}`],
       ["password: string;=test-value", `password: ${DEFAULT_MARKER}`],
-      // A plain closer before a delimiter ends the value only where whitespace, the end, more structure or the next
-      // `name=` follows; otherwise the rest is part of it.
       ["[password=test-value],success", `[password=${DEFAULT_MARKER}`],
       ["password=test],value12 next", `password=${DEFAULT_MARKER} next`],
       ["password=test-value},tail", `password=${DEFAULT_MARKER}`],
@@ -288,6 +308,42 @@ describe("redaction context", () => {
     expect(() => createRedactionContext({ knownSecrets: ["test value"], marker: "test%20value" })).toThrow(TypeError);
     // The default marker is fixed text, so a one-character secret it happens to hold is still accepted.
     expect(createRedactionContext({ knownSecrets: ["A"] }).clean("x A y")).toBe(`x ${DEFAULT_MARKER} y`);
+  });
+
+  it("hides every character of an unquoted value that holds quotes, brackets or delimiters, in place and when echoed", () => {
+    // Each secret holds characters a closer rule could take for the value's end; none of it may show.
+    const cases: [string, string[]][] = [
+      ["password=pa],word12 next", ["pa],word12", "word12"]],
+      ["password=test-value},tail", ["test-value", "tail"]],
+      ["[password=x],success", ["x],success"]],
+      ['[password=a],x-password!="b tail"', ["b tail", "tail"]],
+      ['{"msg":"login password=abc\\\" next"}', ["abc\\\"", '\\\"']],
+      ['password=abc\\\" next', ['abc\\\"', '\\\"']],
+      ["password: string;}=test-value", ["test-value"]],
+      ["password: string;=test-value", ["test-value"]],
+      ['password=test-value-\\",tail', ["test-value", "tail"]],
+      ['{"msg":"login password=test-value\\\\"}', ["test-value", "\\\\"]],
+    ];
+    for (const [text, parts] of cases) {
+      const out = redactText(text);
+      for (const part of parts) expect(out, text).not.toContain(part);
+    }
+    expect(redactText('[password=a],x-password!="b tail"')).toBe(`[password=${DEFAULT_MARKER}"`);
+    expect(redactText("password=pa],word12 next")).toBe(`password=${DEFAULT_MARKER} next`);
+    // The value's start is remembered too, so a later echo of the credential alone is hidden.
+    const query = createRedactionContext();
+    const code = fake("test", "4Bc9dEf12");
+    expect(query.clean(`GET /cb?code=${code}&state=xy`)).toBe(`GET /cb?code=${DEFAULT_MARKER}`);
+    expect(query.clean(`exchanging ${code} now`)).toBe(`exchanging ${DEFAULT_MARKER} now`);
+    const bracket = createRedactionContext();
+    expect(bracket.clean("[password=test-value],success")).toBe(`[password=${DEFAULT_MARKER}`);
+    expect(bracket.clean("echo test-value")).toBe(`echo ${DEFAULT_MARKER}`);
+    expect(bracket.clean("echo test-value],success")).toBe(`echo ${DEFAULT_MARKER}`);
+    // A flag's unquoted value is remembered the same way, and a credential flag glued into it is read.
+    const flag = createRedactionContext();
+    expect(flag.clean("cli --password test-value-9;x --verbose")).toBe(`cli --password ${DEFAULT_MARKER} --verbose`);
+    expect(flag.clean("echo test-value-9")).toBe(`echo ${DEFAULT_MARKER}`);
+    expect(redactText("cli --password a,--token test-second next")).toBe(`cli --password ${DEFAULT_MARKER} ${DEFAULT_MARKER} next`);
   });
 
   it("remembers the unescaped value of an escaped capture, and caller secrets exactly in every spelling", () => {

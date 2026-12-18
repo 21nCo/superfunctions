@@ -8,7 +8,7 @@
  */
 
 import { decodedView, toInput } from "./rules/escapes.js";
-import { fieldRules, keyFindings, keyKind, type FieldRules, type Finding } from "./rules/keys.js";
+import { fieldRules, keyFindings, keyKind, valueStart, type FieldRules, type Finding } from "./rules/keys.js";
 import { privateKeyFindings } from "./rules/private-keys.js";
 import { tokenFindings } from "./rules/tokens.js";
 import { MAX_VALUE_LENGTH, Registry, spellingsOf, unescapedForms } from "./registry.js";
@@ -150,7 +150,7 @@ class Context implements RedactionContext {
     try {
       if (state.incomplete) throw new Error("incomplete context");
       const found = identify(text, state.fields, work);
-      for (const { span, capture, decoded } of found) {
+      for (const { span, capture, decoded, runs } of found) {
         if (!capture) continue;
         const written = text.slice(span[0], span[1]);
         state.registry.add(written, work);
@@ -159,6 +159,15 @@ class Context implements RedactionContext {
           state.registry.add(decoded, work);
           // A capture mixing escape forms (`\x41\u002F`): the view decodes one, JSON the other.
           for (const form of unescapedForms(decoded)) state.registry.add(form, work);
+        }
+        // An unquoted capture may hold text glued after the credential (`code=abc123&state=x`): its start is
+        // remembered too, so a later echo of the credential alone is hidden. Remembering more only hides more.
+        if (runs) {
+          for (const value of decoded === undefined ? [written] : [written, decoded]) {
+            const start = valueStart(value);
+            work.step(start.length);
+            if (start.length < value.length) state.registry.add(start, work);
+          }
         }
       }
       spans = [...found.map(({ span }) => span), ...state.registry.spans(text, work)];

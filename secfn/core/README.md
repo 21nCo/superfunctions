@@ -65,6 +65,7 @@ try {
 `redactText(text, options)` does the same for a single text.
 
 - One pass finds what to hide: values under credential names (`password=`, `"client_secret": "…"`, `apiKey: …`, `--token value`, `Bearer …`), including escaped spellings (`p\u0061ssword`, `refresh_t%6Fken`); provider tokens (AWS, GitHub, OpenAI, Stripe, Slack, Google, GitLab, npm, JWTs); private-key blocks, complete or truncated, with literal or escaped line breaks; and every known value (1 to 65,536 characters, matched exactly, even inside a word) in its JSON-escaped, percent-encoded and form-encoded spellings.
+- A value written without quotes (`password=…`, `--token …`) is hidden up to the next whitespace or the end of the line, whatever it holds, so text glued after it (`token=…&view=1`, `[password=…],ok`) is hidden with it. Its start, up to the first quote, bracket, `&`, `;`, `,`, `#`, `?`, `=` or backslash, is remembered as well as the whole hidden part.
 - Values it finds under credential names, and provider tokens, are remembered for the rest of the operation, so a later echo of one is hidden too. Two contexts never share what they hold.
 - Rendering replaces only the parts found. Overlapping or touching parts are merged against the original text, and each line of a hidden part becomes one marker (`[REDACTED]` by default), so line numbers still match the input.
 - Field rules are exact names, compared without ASCII case, never patterns. A public field's value is still checked for tokens, private keys and known secrets.
