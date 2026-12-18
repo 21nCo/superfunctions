@@ -142,6 +142,10 @@ describe("form 3: quoted secret values in a URL query or fragment", () => {
     expectHidden(output);
   });
 
+  it("hides a quoted value in a request target whose query holds a URL", () => {
+    expectHidden(redactSensitiveString(`GET /_search?token="abc"]${SECRET}"&next=https://example.test/`));
+  });
+
   it("never closes an escaped opener on a quote written at another depth in the fragment", () => {
     const output = redactSensitive(
       new URL(`https://example.test/?token=%27a#part'&other=${SECRET}&end%27&q=1`),
@@ -214,6 +218,13 @@ describe("form 4: userinfo passwords", () => {
     expectHidden(output);
   });
 
+  it("hides a password that holds a raw ? and a bracketed sensitive key", () => {
+    const output = redactSensitiveString(`https://${userinfo(`${SECRET}?token[0]=${SECRET}-2`)}@example.test/path`);
+    expectHidden(output);
+    expect(output).not.toContain("?token[0]=" + SECRET);
+    expect(output.startsWith(`https://${R}`)).toBe(true);
+  });
+
   it.each([["2postgres"], ["-https"], ["1.https"], ["+redis"]])("hides userinfo after a scheme-like prefix %s", (scheme) => {
     expectHidden(redactSensitiveString(`log:${scheme}://${userinfo(SECRET)}@db.example.test/app`));
   });
@@ -275,8 +286,17 @@ describe("form 5: linear-time scans", () => {
       expectLinear(2_000, (n) => {
         redactSensitiveString(`${"a".repeat(n)}://${"b".repeat(n)}`);
         redactSensitiveString(`${"a1".repeat(n)}://x`);
+        redactSensitiveString(`${"https://h:1?q=1&".repeat(n)}token=x`);
+        redactSensitiveString(`x://a${":a".repeat(n)}?token=x`);
       });
       // Userinfo nested in userinfo, each level percent-encoded once more.
+      expectLinear(16, (n) => {
+        let value = "u:test-credential'";
+        for (let level = 0; level < n; level += 1) {
+          value = `https://u:${value.replace(/[%/@]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)}'@h`;
+        }
+        redactSensitiveString(value);
+      });
       expectLinear(16, (n) => {
         let value = "u:test-credential";
         for (let level = 0; level < n; level += 1) {
