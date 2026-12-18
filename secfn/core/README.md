@@ -40,3 +40,35 @@ const schema = getSecFnSchema();
 ```
 
 Production storage, admin routes, runtime routes, RBAC services, rate limiting, and audit persistence live in `@secfn/server`.
+
+## Redaction (`@secfn/core/redaction`)
+
+The `./redaction` subpath cleans text before it reaches a log, report or snapshot. It has no Node built-in imports, so it runs in browsers as well as on the server.
+
+Create one context per operation (one report, log event or snapshot), give it the secrets and field rules you already know, clean text through it, and discard it afterwards:
+
+```ts
+import { createRedactionContext } from "@secfn/core/redaction";
+
+const context = createRedactionContext({
+  knownSecrets: [process.env.API_TOKEN!],
+  secretFields: ["X-Tenant-Ref"], // exact names whose values are credentials
+  publicFields: ["password_policy"], // exact names that are never credentials by name
+});
+try {
+  const line = context.clean(`password=${input} token=${other}`);
+} finally {
+  context.discard();
+}
+```
+
+`redactText(text, options)` does the same for a single text.
+
+- One pass finds what to hide: values under credential names (`password=`, `"client_secret": "…"`, `apiKey: …`, `--token value`, `Bearer …`), including escaped spellings (`p\u0061ssword`, `refresh_t%6Fken`); provider tokens (AWS, GitHub, OpenAI, Stripe, Slack, Google, GitLab, npm, JWTs); private-key blocks, complete or truncated, with literal or escaped line breaks; and every known value in its JSON-escaped, percent-encoded and form-encoded spellings.
+- Values it finds under credential names, and provider tokens, are remembered for the rest of the operation, so a later echo of one is hidden too. Two contexts never share what they hold.
+- Rendering replaces only the parts found. Overlapping or touching parts are merged against the original text, and each line of a hidden part becomes one marker (`[REDACTED]` by default), so line numbers still match the input.
+- Field rules are exact names, compared without ASCII case, never patterns. A public field's value is still checked for tokens, private keys and known secrets.
+- The context keeps every value out of its diagnostics: errors, `toString`, `util.inspect` and JSON never show one.
+- Work is linear in the input. Text the engine cannot finish within its work limit (`maxWork`) is hidden whole.
+
+URLs, HTTP headers, cookies and forms, and structured values are not covered by this subpath yet.
