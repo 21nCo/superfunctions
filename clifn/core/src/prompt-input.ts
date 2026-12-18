@@ -70,7 +70,9 @@ function pushText(state: PipedInputState, text: string): void {
   const combined = state.partial + next;
   const parts = combined.split(/\r\n|\r|\n/);
   state.partial = parts.pop() ?? "";
-  state.lines.push(...parts);
+  for (const line of parts) {
+    state.lines.push(line);
+  }
   state.pendingCR = combined.endsWith("\r");
 }
 

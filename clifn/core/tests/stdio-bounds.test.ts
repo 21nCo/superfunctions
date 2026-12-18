@@ -5,8 +5,9 @@ import { DEFAULT_MAX_STDIN_JSON_BYTES, InvalidJsonStdinError, readJsonStdin } fr
 
 const SECRET_MARKER = "test-secret-marker-not-a-real-value";
 
+/** The reader's own listeners; after an overflow a one-shot guard stays on `error` until the stream closes. */
 function listenerCount(stream: PassThrough): number {
-  return ["data", "end", "error"].reduce((sum, name) => sum + stream.listenerCount(name), 0);
+  return ["data", "end"].reduce((sum, name) => sum + stream.listenerCount(name), 0);
 }
 
 describe("readJsonStdin bounds", () => {
@@ -56,8 +57,18 @@ describe("readJsonStdin bounds", () => {
     expect(input.unref).toHaveBeenCalledTimes(1);
     const next = readJsonStdin(input);
     expect(input.ref).toHaveBeenCalledTimes(1);
-    input.end();
-    await expect(next).rejects.toBeInstanceOf(InvalidJsonStdinError);
+    input.end('{"a":1}');
+    await expect(next).resolves.toEqual({ a: 1 });
+  });
+
+  it("leaves the stream flowing for another reader when one overflows", async () => {
+    const input = new PassThrough();
+    const small = readJsonStdin(input, { maxBytes: 2 });
+    const large = readJsonStdin(input);
+    input.write("[1,");
+    await expect(small).rejects.toBeInstanceOf(InvalidJsonStdinError);
+    input.end("2]");
+    await expect(large).resolves.toEqual([1, 2]);
   });
 
   it("does not let an error queued at overflow escape as uncaught", async () => {

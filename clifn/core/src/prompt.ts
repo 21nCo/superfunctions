@@ -113,13 +113,13 @@ function hasOwn(target: object, key: string): boolean {
   return Object.hasOwn(target, key);
 }
 
-function resolveAsk(options: PromptOptions | undefined): AskFn {
+function resolveAsk(options: PromptOptions | undefined, injected: AskFn | undefined): AskFn {
   if (options === undefined || options === null) {
     return createReadlineAskFn();
   }
 
-  if (options.ask) {
-    return options.ask;
+  if (injected) {
+    return injected;
   }
 
   // Only the options introduced with `output` and `nonInteractive` move the question to stderr (D2).
@@ -156,9 +156,11 @@ export function createPrompt(options?: PromptOptions): PromptApi {
     return createNonInteractivePrompt();
   }
 
-  const ask = resolveAsk(options);
+  // Read once: the same value picks the asker and decides how its errors are read.
+  const injected = options?.ask;
+  const ask = resolveAsk(options, injected);
   // Only the default asker's own end of input declines a confirmation; an injected ask's errors pass through.
-  const usesDefaultAsk = !options?.ask;
+  const usesDefaultAsk = !injected;
 
   return {
     async select<T extends string>(label: string, choices: T[]): Promise<T> {

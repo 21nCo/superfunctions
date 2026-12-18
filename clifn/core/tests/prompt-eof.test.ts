@@ -172,6 +172,11 @@ describe("piped prompt input", () => {
     expect(result).toBeInstanceOf(PromptInputError);
   });
 
+  it("takes a chunk holding very many lines", async () => {
+    const input = Readable.from(["\n".repeat(250_000)]);
+    await expect(readPipedLine(input)).resolves.toBe("");
+  });
+
   it("keeps the injected ask path unchanged", async () => {
     const ask = vi.fn(async () => "yes");
     await expect(createPrompt({ ask }).confirm("Go")).resolves.toBe(true);
