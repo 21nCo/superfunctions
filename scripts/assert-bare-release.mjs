@@ -317,17 +317,21 @@ const UNSCOPED_NAME = /^[a-z0-9][a-z0-9._-]*$/;
 const SCOPED_FRONT = /^@([a-z0-9][a-z0-9._-]*)\/(?:core|cli)$/;
 
 /**
- * The products excepted from releasing a bare package with their scoped core and CLI, from EXCEPTIONS_FILE (none when
- * the file is absent). Each entry is { "product": "<unscoped name>", "reason": "<why it has no bare package>" }. A
- * product that has a release target under its own name has a bare package, so it cannot be excepted.
- * @returns {Promise<Map<string, string>>} product → reason
+ * EXCEPTIONS_FILE, validated (empty when the file is absent):
+ *   - "exceptions": [{ "product", "reason" }], products whose scoped core and CLI release without a bare package because
+ *     npm will not give us the name;
+ *   - "missing" (optional): [{ "product", "issue" }], products that should have a bare package and do not yet, each with
+ *     the issue that adds it. These are not exempt: their core and CLI releases are refused until the bare package
+ *     exists. The list only makes CI see every gap (see the checkout test).
+ * A product that has a release target under its own name has a bare package, so it can be in neither list.
+ * @returns {Promise<{ exceptions: Map<string, string>, missing: Map<string, string> }>} product → reason, product → issue
  */
-export async function loadBareExceptions({ root = repoRoot, targets } = {}) {
+export async function loadBareProductList({ root = repoRoot, targets } = {}) {
   let text;
   try {
     text = await readFile(path.join(root, EXCEPTIONS_FILE), 'utf8');
   } catch (error) {
-    if (error?.code === 'ENOENT') return new Map();
+    if (error?.code === 'ENOENT') return { exceptions: new Map(), missing: new Map() };
     throw error;
   }
   const invalid = message => new BareReleaseError('invalid-exceptions', `Invalid ${EXCEPTIONS_FILE}: ${message}`);
@@ -337,22 +341,29 @@ export async function loadBareExceptions({ root = repoRoot, targets } = {}) {
   } catch (error) {
     throw invalid(error.message);
   }
-  const entries = parsed?.exceptions;
-  if (!Array.isArray(entries)) throw invalid('it must be an object with an "exceptions" array');
+  if (!Array.isArray(parsed?.exceptions)) throw invalid('it must be an object with an "exceptions" array');
+  if (parsed.missing !== undefined && !Array.isArray(parsed.missing)) throw invalid('"missing" must be an array');
   targets ??= await loadReleaseTargets({ root });
   const names = new Set(targets.map(target => target.name));
-  const exceptions = new Map();
-  for (const entry of entries) {
-    const keys = entry !== null && typeof entry === 'object' && !Array.isArray(entry) ? Object.keys(entry).sort() : [];
-    if (!same(keys, ['product', 'reason'])) throw invalid(`each entry has exactly "product" and "reason", not ${JSON.stringify(entry)}`);
-    const { product, reason } = entry;
-    if (typeof product !== 'string' || !UNSCOPED_NAME.test(product)) throw invalid(`"product" must be an unscoped npm name, not ${JSON.stringify(product)}`);
-    if (typeof reason !== 'string' || reason.trim() === '') throw invalid(`${product} needs a "reason"`);
-    if (exceptions.has(product)) throw invalid(`${product} is listed more than once`);
-    if (names.has(product)) throw invalid(`${product} has a release target, so it has a bare package; remove its exception`);
-    exceptions.set(product, reason);
+  const lists = { exceptions: new Map(), missing: new Map() };
+  for (const [list, field] of [['exceptions', 'reason'], ['missing', 'issue']]) {
+    for (const entry of parsed[list] ?? []) {
+      const keys = entry !== null && typeof entry === 'object' && !Array.isArray(entry) ? Object.keys(entry).sort() : [];
+      if (!same(keys, ['product', field].sort())) throw invalid(`each "${list}" entry has exactly "product" and "${field}", not ${JSON.stringify(entry)}`);
+      const { product } = entry;
+      if (typeof product !== 'string' || !UNSCOPED_NAME.test(product)) throw invalid(`"product" must be an unscoped npm name, not ${JSON.stringify(product)}`);
+      if (typeof entry[field] !== 'string' || entry[field].trim() === '') throw invalid(`${product} needs a "${field}"`);
+      if (lists.exceptions.has(product) || lists.missing.has(product)) throw invalid(`${product} is listed more than once`);
+      if (names.has(product)) throw invalid(`${product} has a release target, so it has a bare package; remove it from "${list}"`);
+      lists[list].set(product, entry[field]);
+    }
   }
-  return exceptions;
+  return lists;
+}
+
+/** The products excepted from releasing a bare package (loadBareProductList's "exceptions"): product → reason. */
+export async function loadBareExceptions(options) {
+  return (await loadBareProductList(options)).exceptions;
 }
 
 /**
@@ -362,12 +373,25 @@ export async function loadBareExceptions({ root = repoRoot, targets } = {}) {
  */
 export function frontDoorOf(target, targets) {
   if (target.bare) return null;
-  const linking = targets.find(candidate => candidate.bare && (candidate.bare.core === target.slug || candidate.bare.cli === target.slug));
-  if (linking) return { product: linking.name, bare: linking };
+  const linking = targets.filter(candidate => candidate.bare && (candidate.bare.core === target.slug || candidate.bare.cli === target.slug));
+  if (linking.length > 1) {
+    throw new BareReleaseError('misaligned', `${target.name} is the core or CLI of more than one bare package (${linking.map(candidate => candidate.name).join(', ')}); a product has one front door`, { slug: target.slug });
+  }
+  if (linking.length === 1) return { product: linking[0].name, bare: linking[0] };
   const match = SCOPED_FRONT.exec(target.name);
   if (!match) return null;
   const [, product] = match;
   return { product, bare: targets.find(candidate => candidate.name === product) ?? null };
+}
+
+/**
+ * Whether a published `product` manifest is this product's front door rather than an unrelated package that happens
+ * to have the name: it must depend on the released package itself or on another package of its scope.
+ */
+function isOwnFrontDoor(body, target) {
+  const scope = target.name.startsWith('@') ? `${target.name.split('/')[0]}/` : null;
+  return ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies'].some(field =>
+    Object.keys(body?.[field] ?? {}).some(name => name === target.name || (scope !== null && name.startsWith(scope))));
 }
 
 /**
@@ -385,19 +409,33 @@ export async function checkFrontDoorRelease({ root = repoRoot, target, version, 
     const exceptions = await loadBareExceptions({ root, targets });
     if (exceptions.has(product)) return { product, version, via: 'exception', reason: exceptions.get(product) };
   }
+  // Released together: the bare package is publishable at this version at the tag commit, and for a template bare
+  // entry its own gate passes at this version once the core and CLI are on npm.
+  let localProblem = null;
   if (bare !== null) {
     const manifest = await readManifest(root, bare);
     if (manifest.version === version) {
-      // Released together: the bare package's own gate must pass at this version once the core and CLI are on npm.
-      if (bare.bare) await checkBareManifests({ root, target: bare, targets });
-      return { product, version, via: 'same-release', bareSlug: bare.slug };
+      if (manifest.private === true) localProblem = new BareReleaseError('misaligned', `The bare package ${bare.name} (${bare.path}) is private, so it cannot release at ${version}`, { slug: bare.slug });
+      else if (manifest.name !== bare.name) localProblem = new BareReleaseError('misaligned', `${bare.path}/package.json is named ${manifest.name}, not ${bare.name}`, { slug: bare.slug });
+      else if (bare.bare) {
+        try {
+          await checkBareManifests({ root, target: bare, targets });
+        } catch (error) {
+          if (!(error instanceof BareReleaseError)) throw error;
+          localProblem = error;
+        }
+      }
+      if (localProblem === null) return { product, version, via: 'same-release', bareSlug: bare.slug };
     }
   }
-  if ((await fetchPublished(product, version, { registry, fetch })) !== null) return { product, version, via: 'published' };
+  const published = await fetchPublished(product, version, { registry, fetch });
+  if (published !== null && isOwnFrontDoor(published, target)) return { product, version, via: 'published' };
+  if (localProblem !== null) throw localProblem;
+  const notOurs = published !== null ? ` (${product}@${version} on npm depends on no ${target.name.split('/')[0]} package, so it is not this product's front door)` : '';
   const fix = bare === null
     ? `add the bare package ${product} as a "kind": "bare" release target (README, "Bare packages") and release it at ${version} with ${target.name}, or, if npm cannot give us the name ${product}, list it with the reason in ${EXCEPTIONS_FILE}`
     : `set ${bare.name} (${bare.path}) to ${version} and release ${bare.slug}-v${version} after ${target.name}`;
-  throw new BareReleaseError('bare-missing', `${target.name}@${version} is ${product}'s scoped ${target.name.endsWith('/cli') || bare?.bare?.cli === target.slug ? 'CLI' : 'core'}, but the bare package ${product} is not at ${version} in this release and not on npm at it (AGENTS.md, "Bare npm package names"); ${fix}.`, { product, version });
+  throw new BareReleaseError('bare-missing', `${target.name}@${version} is ${product}'s scoped ${target.name.endsWith('/cli') || bare?.bare?.cli === target.slug ? 'CLI' : 'core'}, but the bare package ${product} is not at ${version} in this release and not on npm at it${notOurs} (AGENTS.md, "Bare npm package names"); ${fix}.`, { product, version });
 }
 
 /**
@@ -442,7 +480,7 @@ if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.me
       if (front === null) console.log(`${tag}: not a bare package release or a product's scoped core or CLI; nothing to check.`);
       else if (front.via === 'exception') console.log(`${tag}: ${front.product} has no bare package (${EXCEPTIONS_FILE}): ${front.reason}`);
       else if (front.via === 'published') console.log(`${tag}: the bare package ${front.product} is already on npm at this version.`);
-      else console.log(`${tag}: the bare package ${front.product} is at this version too; release ${front.bareSlug}-v${front.version} once this release and its sibling core or CLI are on npm.`);
+      else console.log(`${tag}: the bare package ${front.product} is at this version too; unless it is already on npm, release ${front.bareSlug}-v${front.version} once this release and its sibling core or CLI are on npm.`);
     }
     else {
       const scoped = result.packages.map(({ name, version }) => `${name}@${version}`).join(' and ');
