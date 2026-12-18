@@ -36,7 +36,7 @@
     "searchfn/sfns-319-bracket-lower-encoded": {"hidden":["40-54"],"missed":[],"kept":[],"lost":["55-58"]},
     "searchfn/sfns-319-bracket-nested": {"hidden":["35-49"],"missed":[],"kept":[],"lost":["50-53"]},
     "searchfn/sfns-319-bracket-scheme": {"hidden":["54-68"],"missed":[],"kept":[],"lost":["69-72"]},
-    "searchfn/sfns-319-bracket-json": {"hidden":["37-51"],"missed":[],"kept":["54-57"],"lost":[]},
+    "searchfn/sfns-319-bracket-json": {"hidden":["37-51"],"missed":[],"kept":[],"lost":["54-57"]},
     "searchfn/sfns-319-bracket-four-segments": {"hidden":["39-53"],"missed":[],"kept":[],"lost":["54-57"]},
     "searchfn/sfns-319-bracket-public-control": {"hidden":[],"missed":[],"kept":["21-31","32-35"],"lost":[]},
     "searchfn/sfns-319-bracket-five-segments": {"hidden":[],"missed":["42-59"],"kept":[],"lost":[]},
