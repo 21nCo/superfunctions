@@ -1,3 +1,3 @@
 export * from "./config.js";
-export * from "./execution.js";
+export { LocalIsolatedExecutionAdapter, TEST_IMAGE } from "./execution.js";
 export * from "./panel.js";
