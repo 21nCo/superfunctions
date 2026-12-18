@@ -123,22 +123,29 @@ function checkMarker(marker: unknown): string {
   // A marker the rules would read as a credential name (`SECRET`) or a token would change what a second pass hides.
   const fields = fieldRules([], []);
   const work = new Work(Number.MAX_SAFE_INTEGER);
-  if (keyKind(marker, fields) !== "none" || identify(marker, fields, work).length > 0) {
+  if (keyKind(marker, fields) !== "none" || identify(marker, fields, work).hidden.length > 0) {
     throw new TypeError("redaction marker must not read as a credential");
   }
   return marker;
 }
 
-function identify(text: string, fields: FieldRules, work: Work): Finding[] {
+/**
+ * What one text holds: `hidden`, every part to hide in place; `learned`, the values remembered for later echoes on top
+ * of those `hidden` captures, read with boundaries so each credential glued into one unquoted run is remembered on its
+ * own (`token=…&password=…`). Learned values are hidden in place too, through the registry, so they only add to what
+ * is hidden.
+ */
+function identify(text: string, fields: FieldRules, work: Work, learn = false): { hidden: Finding[]; learned: Finding[] } {
   const view = decodedView(text, work);
   const found = [...keyFindings(view, fields, work), ...tokenFindings(text, work), ...privateKeyFindings(text, work)];
+  const learned = learn ? keyFindings(view, fields, work, "learn").filter(({ capture }) => capture) : [];
   // A token written with escapes (`xoxb-…\u002d…`) is found whole on the decoded view and mapped back to the input.
   if (view.origin) {
     for (const { span } of tokenFindings(view.text, work)) {
       found.push({ span: toInput(view, span[0], span[1]), capture: true, decoded: view.text.slice(span[0], span[1]) });
     }
   }
-  return found;
+  return { hidden: found, learned };
 }
 
 class Context implements RedactionContext {
@@ -149,8 +156,8 @@ class Context implements RedactionContext {
     let spans: Span[];
     try {
       if (state.incomplete) throw new Error("incomplete context");
-      const found = identify(text, state.fields, work);
-      for (const { span, capture, decoded, runs } of found) {
+      const { hidden: found, learned } = identify(text, state.fields, work, true);
+      for (const { span, capture, decoded, runs } of [...found, ...learned]) {
         if (!capture) continue;
         const written = text.slice(span[0], span[1]);
         state.registry.add(written, work);

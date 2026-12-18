@@ -160,14 +160,15 @@ describe("adversarial runs", () => {
   const units = ["xoxb-", "ya29.", "eyJa.eyJ", "whsec_+", "sk-", "AKIA", "password=", "password=a&b", "token ", "Bearer ", "--token ",
     "--token [", "token=[", "code=\"", "\\u0070", "\\\\", "{\"password\":[", BEGIN_KEY, END_KEY, "token: string = ", "x%41", "\"", "ſ",
     "password=a}", "password=a\\\"", "password=a\\\\", "\\/", "password: string)", "password=a],x-password!=\"b ", "password=x,",
-    "--password a,--token ", "code=test4Bc9dEf12&", "token:Bearer x,"];
+    "--password a,--token ", "code=test4Bc9dEf12&", "token:Bearer x,", "token=a&password=", "password=pa\"ss&user=x", "password=ab]cd&x=1"];
 
   it.each(units)("reads a 1 MB run of %j in linear work", (unit) => {
     const text = unit.repeat(Math.ceil(1_000_000 / unit.length));
     const context = createRedactionContext();
     const started = performance.now();
     context.clean(text);
-    expect(context.lastWork).toBeLessThanOrEqual(32 * text.length);
+    // Two key scans read each text (one finds what to hide, one what to remember), each linear.
+    expect(context.lastWork).toBeLessThanOrEqual(48 * text.length);
     expect(performance.now() - started).toBeLessThan(5_000);
   }, 30_000);
 
@@ -175,7 +176,8 @@ describe("adversarial runs", () => {
     const text = `password=${"\\".repeat(500_000)}ttest-value`;
     const context = createRedactionContext();
     context.clean(text);
-    expect(context.lastWork).toBeLessThanOrEqual(32 * text.length);
+    // Two key scans read each text (one finds what to hide, one what to remember), each linear.
+    expect(context.lastWork).toBeLessThanOrEqual(48 * text.length);
   }, 30_000);
 
   it("hides the whole text when the work limit is reached (fail closed), keeping its line count", () => {
@@ -344,6 +346,33 @@ describe("redaction context", () => {
     expect(flag.clean("cli --password test-value-9;x --verbose")).toBe(`cli --password ${DEFAULT_MARKER} --verbose`);
     expect(flag.clean("echo test-value-9")).toBe(`echo ${DEFAULT_MARKER}`);
     expect(redactText("cli --password a,--token test-second next")).toBe(`cli --password ${DEFAULT_MARKER} ${DEFAULT_MARKER} next`);
+  });
+
+  it("remembers each credential glued into one unquoted run on its own, and a value holding quotes or brackets whole", () => {
+    // [first text, later echo, what the echo becomes]: the first text is hidden up to the next whitespace, and every
+    // credential in it is remembered, so the echo shows none of it.
+    const cases: [string, string, string][] = [
+      ["GET /cb?token=test-first&password=test-second", "retry with test-second now", `retry with ${DEFAULT_MARKER} now`],
+      ["GET /cb?token=test-first&password=test-second", "retry with test-first now", `retry with ${DEFAULT_MARKER} now`],
+      ["POST /oauth api_key=test-api-key&client_secret=test-client-secret&grant=x", "sent test-client-secret", `sent ${DEFAULT_MARKER}`],
+      ["POST /oauth api_key=test-api-key&client_secret=test-client-secret&grant=x", "sent test-api-key", `sent ${DEFAULT_MARKER}`],
+      ['login password=pa"ss-word9&user=x', 'echo pa"ss-word9 done', `echo ${DEFAULT_MARKER} done`],
+      ["login password=ab]cd12345&x=1", "echo ab]cd12345 done", `echo ${DEFAULT_MARKER} done`],
+      ["login password=part-one&part-two&view=ok", "echo part-one&part-two done", `echo ${DEFAULT_MARKER} done`],
+      [`GET /cb?code=${fake("test", "4Bc9dEf12")}&state=xy`, `exchanging ${fake("test", "4Bc9dEf12")} now`, `exchanging ${DEFAULT_MARKER} now`],
+      ["[password=test-value],success", "echo test-value", `echo ${DEFAULT_MARKER}`],
+      ["[password=test-value],success", "echo test-value],success", `echo ${DEFAULT_MARKER}`],
+      ['[password=test-first],x-password!="test-second tail"', 'echo test-second tail', `echo ${DEFAULT_MARKER}`],
+    ];
+    for (const [first, echo, expected] of cases) {
+      const context = createRedactionContext();
+      const hidden = context.clean(first);
+      expect(hidden, first).toContain(DEFAULT_MARKER);
+      for (const part of ["test-first", "test-second", "test-client-secret", "test-api-key", "ss-word9", "cd12345", "part-two", "tail"]) {
+        expect(hidden, first).not.toContain(part);
+      }
+      expect(context.clean(echo), `${first} then ${echo}`).toBe(expected);
+    }
   });
 
   it("remembers the unescaped value of an escaped capture, and caller secrets exactly in every spelling", () => {
