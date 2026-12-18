@@ -259,6 +259,11 @@ describe("@secfn/admin", () => {
     const page = Array.from({ length: 1000 }, (_, index) => (index === 0 ? sibling : { ...sibling, id: `ns_${index}`, slug: `ns-${index}`, label: `ns-${index}` }));
     vi.spyOn(server.vault, "listNamespaces").mockResolvedValue(page as Awaited<ReturnType<typeof server.vault.listNamespaces>>);
     await expect(adapter.execute("secfn.namespaces.list", {}, baseContext)).rejects.toMatchObject({ code: "invalid_argument" });
+    // A slug binding that no label on the page matches stays unresolved
+    // instead of being refused.
+    const pastPage = { ...baseContext, scope: { ...baseContext.scope, namespace: "team-z" } };
+    const listed = await adapter.execute("secfn.namespaces.list", {}, pastPage);
+    expect((listed.data as { items: unknown[] }).items).toEqual([]);
   });
 
   it("lets a namespace-bound caller create only its own namespace", async () => {

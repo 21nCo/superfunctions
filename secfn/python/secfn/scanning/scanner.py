@@ -140,11 +140,19 @@ class SecretScanner:
         if not found:
             return results
 
-        # Matched values are single-line, so other occurrences only need
-        # redacting inside the context windows that are returned.
+        # Other occurrences only need redacting where they reach a returned
+        # context window, including ones (from a multi-line custom pattern)
+        # that cross a window's edge.
         for start, end in self._context_windows(content, found):
             for value in values:
-                spans.extend(occurrence_spans(content, value, start, end))
+                spans.extend(
+                    occurrence_spans(
+                        content,
+                        value,
+                        max(0, start - len(value) + 1),
+                        min(len(content), end + len(value) - 1),
+                    )
+                )
         redacted_content = redact_spans(content, spans + private_key_spans(content))
 
         for pattern_def, match, entropy in found:

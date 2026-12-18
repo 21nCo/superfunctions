@@ -207,6 +207,32 @@ async def test_scan_context_redacts_a_connection_string_password_seen_elsewhere(
 
 
 @pytest.mark.asyncio
+async def test_scan_context_redacts_an_occurrence_crossing_the_window_edge(
+    tmp_path: Path, file_storage: FileStorage
+) -> None:
+    from secfn.types import SecretPattern, Severity
+
+    pattern = SecretPattern(
+        name="Two-line test token",
+        pattern=r"token:\n([a-z-]+\n[a-z-]+)",
+        description="test",
+        severity=Severity.HIGH,
+    )
+    value = "first-half-of-test-token\nsecond-half-of-test-token"
+    # The finding starts on line 5, so its context starts at line 3; the
+    # bare value on lines 2-3 crosses that edge.
+    text = f"line 1\n{value}\nline 4\ntoken:\n{value}\n"
+    target = tmp_path / "config.txt"
+    target.write_text(text)
+    scanner = SecretScanner(SecretScannerConfig(storage=file_storage, patterns=[pattern]))
+
+    [result] = await scanner.scan_file(str(target))
+
+    assert "first-half-of-test-token" not in result.context
+    assert "second-half-of-test-token" not in result.context
+
+
+@pytest.mark.asyncio
 async def test_scan_context_keeps_line_positions(tmp_path: Path, file_storage: FileStorage) -> None:
     text = "".join(f"line {n}\n" for n in range(1, 6)) + f"url={DB_URL}\n" + "line 7\nline 8\n"
 
