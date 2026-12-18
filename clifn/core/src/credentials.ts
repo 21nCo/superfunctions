@@ -127,12 +127,12 @@ function prepareCredentialsDirectory(path: string): void {
     mkdirSync(directory, { mode: 0o700 });
     created = true;
   } catch (error) {
-    // A dangling link at the final entry fails `mkdir`: report it as a link. EEXIST otherwise means a directory or a
-    // non-directory is already there, which the check below tells apart.
-    if (lstatSync(directory, { throwIfNoEntry: false })?.isSymbolicLink()) {
-      throw credentialError("CLIFN_CREDENTIAL_DIRECTORY_SYMLINK");
-    }
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    // A dangling link at the final entry fails `mkdir`: report it as a link. A real directory already there is used
+    // whatever `mkdir` reported (a Windows drive root gives EPERM, not EEXIST). EEXIST otherwise means a non-directory,
+    // which the check below reports.
+    const existing = lstatSync(directory, { throwIfNoEntry: false });
+    if (existing?.isSymbolicLink()) throw credentialError("CLIFN_CREDENTIAL_DIRECTORY_SYMLINK");
+    if (!existing?.isDirectory() && (error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
   }
   const info = lstatSync(directory);
   if (info.isSymbolicLink()) throw credentialError("CLIFN_CREDENTIAL_DIRECTORY_SYMLINK");
