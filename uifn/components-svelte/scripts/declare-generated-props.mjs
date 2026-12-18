@@ -137,6 +137,10 @@ ${members.map(([key, part]) => `    ${key}: typeof ${part}Component;`).join('\n'
 }
 
 const isDirectory = (file) => statSync(file).isDirectory();
+// Sources are compared with LF line endings, so a checkout that converts them to CRLF builds the same way.
+const readSource = (file) => readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
+const ROOT_REEXPORT = /^export \* from '\.\/generated\/([a-z0-9-]+)\/index\.js';$/gm;
+const rootReexports = (text) => [...text.matchAll(ROOT_REEXPORT)].map((match) => match[1]).sort().join();
 const shown = (file) => path.relative(process.cwd(), file);
 
 function declarationFiles(dir) {
@@ -175,7 +179,7 @@ export function declareGeneratedProps({ srcDir = path.resolve('src'), distDir = 
     const partNames = files.filter((file) => file.endsWith('.svelte')).map((file) => file.slice(0, -'.svelte'.length));
     for (const name of partNames) {
       parts += 1;
-      const source = readFileSync(path.join(sourceDir, `${name}.svelte`), 'utf8');
+      const source = readSource(path.join(sourceDir, `${name}.svelte`));
       if (!NAME.test(name) || !source.startsWith(PART_HEADER) || !source.includes(SOURCE_RECIPE_IMPORT) || source.split(SOURCE_PROPS).length !== 2) {
         failures.push(`${shown(path.join(sourceDir, `${name}.svelte`))} is not a generated part with the props type this script expects`);
         continue;
@@ -183,7 +187,7 @@ export function declareGeneratedProps({ srcDir = path.resolve('src'), distDir = 
       settle(path.join(declarationRoot, primitive, `${name}.svelte.d.ts`), inferredPartDeclaration(name), typedPartDeclaration(name));
     }
     const indexFile = path.join(sourceDir, 'index.ts');
-    const index = existsSync(indexFile) ? parseIndexSource(readFileSync(indexFile, 'utf8')) : null;
+    const index = existsSync(indexFile) ? parseIndexSource(readSource(indexFile)) : null;
     if (!index || [...index.parts].sort().join() !== [...partNames].sort().join()) {
       failures.push(`${shown(indexFile)} is not the generated index of the parts beside it`);
     } else {
@@ -193,8 +197,14 @@ export function declareGeneratedProps({ srcDir = path.resolve('src'), distDir = 
     if (others.length > 0) failures.push(`${shown(sourceDir)} holds files this script does not type: ${others.join(', ')}`);
   }
   if (parts === 0) failures.push(`no generated parts found under ${shown(sourceRoot)}`);
-  // The package's root types entry re-exports every primitive; a build that lost it would still pass the checks above.
-  if (!existsSync(path.join(distDir, 'index.d.ts'))) failures.push(`${shown(path.join(distDir, 'index.d.ts'))} is missing`);
+  // The package's root types entry re-exports every primitive, as src/index.ts does; a build that lost it or one of its
+  // re-exports would still pass the checks above.
+  const rootDeclaration = path.join(distDir, 'index.d.ts');
+  const rootSource = path.join(srcDir, 'index.ts');
+  const expectedReexports = [...primitives].sort().join();
+  if (!existsSync(rootSource) || rootReexports(readSource(rootSource)) !== expectedReexports) failures.push(`${shown(rootSource)} does not re-export exactly the generated primitives`);
+  if (!existsSync(rootDeclaration)) failures.push(`${shown(rootDeclaration)} is missing`);
+  else if (rootReexports(readFileSync(rootDeclaration, 'utf8')) !== expectedReexports) failures.push(`${shown(rootDeclaration)} does not re-export exactly the generated primitives`);
   // A declaration under dist/generated with no generated source would ship untouched by this script, and an inferred
   // shape anywhere else in dist is one svelte-package wrote where this script does not look.
   for (const file of declarationFiles(distDir)) {
