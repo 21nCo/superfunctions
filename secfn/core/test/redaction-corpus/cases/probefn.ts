@@ -58,23 +58,23 @@ export const probefnCases: RedactionCase[] = [
   // @probefn/storage redaction on dev (shipped in probefn-cli 0.1.0): counts and paths are part of the contract.
   storage("headers", "redacts headers, cookies, bearer tokens, and env-like output", {
     build: () => ({
-      headers: { authorization: "Bearer super-secret-token", "x-trace-id": "trace_123" },
-      cookie: "session=abc123",
+      headers: { authorization: `Bearer ${fake("super-secret-", "token")}`, "x-trace-id": "trace_123" },
+      cookie: `session=${fake("abc", "123")}`,
       logLine: `API_KEY=${fake("sk", "_test_", "123456")}`,
       nested: { message: `Deploy used ${fake("ghp", "_secretvalue")}` },
     }),
   }, ["super-secret-token", "abc123", fake("sk", "_test_", "123456"), fake("ghp", "_secretvalue")], [{ path: "headers.x-trace-id" }],
   { redactionCount: 4, redactedPaths: ["headers.authorization", "cookie", "logLine", "nested.message"] }),
   ...[
-    ["password=synthetic-password token=synthetic-token", ["synthetic-password", "synthetic-token"]],
-    ["Db_PaSsWoRd=synthetic-password api_Key=synthetic-key", ["synthetic-password", "synthetic-key"]],
-    ["cookie=synthetic-cookie app_session_id=synthetic-session client_secret=synthetic-secret", ["synthetic-cookie", "synthetic-session", "synthetic-secret"]],
-    ["authorization: bearer synthetic-token", ["synthetic-token"]],
-    ["authorization: bEaReR synthetic-token", ["synthetic-token"]],
+    [`password=${fake("synthetic-", "password")} token=${fake("synthetic-", "token")}`, ["synthetic-password", "synthetic-token"]],
+    [`Db_PaSsWoRd=${fake("synthetic-", "password")} api_Key=${fake("synthetic-", "key")}`, ["synthetic-password", "synthetic-key"]],
+    [`cookie=${fake("synthetic-", "cookie")} app_session_id=${fake("synthetic-", "session")} client_secret=${fake("synthetic-", "secret")}`, ["synthetic-cookie", "synthetic-session", "synthetic-secret"]],
+    [`authorization: bearer ${fake("synthetic-", "token")}`, ["synthetic-token"]],
+    [`authorization: bEaReR ${fake("synthetic-", "token")}`, ["synthetic-token"]],
   ].map(([line, hidden], index) => storage(`casing-${index + 1}`, "redacts credential casing in unstructured event text: %s",
     { line, message: "PORT=3100 status=ready trace_id=abc" }, hidden as string[], [{ path: "message" }], { redactionCount: 1, redactedPaths: ["line"] })),
   storage("nested-arrays", "redacts mixed-case credentials throughout nested arrays without retaining regexp state", {
-    events: [{ text: "Password=synthetic-one" }, { text: "password=synthetic-two TOKEN=synthetic-three" }, { text: "bearer synthetic-four" }],
+    events: [{ text: `Password=${fake("synthetic-", "one")}` }, { text: `password=${fake("synthetic-", "two")} TOKEN=${fake("synthetic-", "three")}` }, { text: "bearer synthetic-four" }],
   }, ["synthetic-one", "synthetic-two", "synthetic-three", "synthetic-four"], [], { redactionCount: 3, redactedPaths: ["events[0].text", "events[1].text", "events[2].text"] }),
   storage("cycle", "fails safely on circular objects", {
     build: () => {

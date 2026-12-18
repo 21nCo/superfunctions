@@ -9,7 +9,7 @@
  * keeps a seeded sample of it, and a case ID names the item's index in the
  * product, so a sample is stable for a fixed seed.
  */
-import type { HiddenSpec, SafeSpec } from "../schema.js";
+import { fake, type HiddenSpec, type SafeSpec } from "../schema.js";
 
 /** `secretKeyTable` from `next:logfn/typescript/src/pipeline/default-redaction.ts`. */
 export const KEY_TABLE: ReadonlyArray<readonly [words: string, extent: "token" | "line"]> = [
@@ -131,7 +131,7 @@ const bmpSeparator: Family = {
 };
 
 const INNER_VALUES = (extent: "token" | "line"): unknown[] => extent === "token"
-  ? ["frag-one frag-two", 'frag-one"frag-two', ["frag-one", "frag-two"], { kty: "RSA", d: "frag-one", p: ["frag-two"] }, { user: "u1", pass: 'frag-one"],}' }]
+  ? ["frag-one frag-two", 'frag-one"frag-two', ["frag-one", "frag-two"], { kty: "RSA", d: "frag-one", p: ["frag-two"] }, { user: "u1", pass: fake("frag-one", '"],}') }]
   : ["frag-one frag-two", 'frag-one"frag-two', "Bearer frag-one.frag-two", "a=frag-one; b=frag-two"];
 
 /** JSON inside JSON strings, one to three layers deep, in a message and a body string. */
