@@ -44,6 +44,8 @@ const DEFERRED: Record<string, readonly string[]> = {
   ],
   // Identity: LogFn's email pattern after adversarial runs.
   "SEC-7": ["0", "9", "10", "16", "19", "21", "28"].map((n) => `logfn/no-at-sign/${n}`),
+  // A folded Authorization header continued onto the next line, and a sensitive key with four bracket segments.
+  "SEC-41": ["searchfn/sfns-319-folded-continuation", "searchfn/sfns-319-bracket-four-segments"],
 };
 const deferred = new Map(Object.entries(DEFERRED).flatMap(([issue, ids]) => ids.map((id) => [id, issue] as const)));
 
@@ -55,7 +57,6 @@ const deferred = new Map(Object.entries(DEFERRED).flatMap(([issue, ids]) => ids.
 const OVER_HIDDEN: Record<string, readonly string[]> = {
   "SEC-38": [
     "oauth/query-and-fragment", "oauth/app-scheme-query", "oauth/sfns-482-final-decode-layer",
-    ...["empty-bracket", "index-bracket", "encoded-index", "encoded-word", "lower-encoded", "nested", "scheme"].map((name) => `searchfn/sfns-319-bracket-${name}`),
     "searchfn/sfns-133-searchfn-url-redaction-rewrites-fragment-routes",
   ],
 };
