@@ -140,7 +140,9 @@ const isDirectory = (file) => statSync(file).isDirectory();
 // Sources are compared with LF line endings, so a checkout that converts them to CRLF builds the same way.
 const readSource = (file) => readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
 const ROOT_REEXPORT = /^export \* from '\.\/generated\/([a-z0-9-]+)\/index\.js';$/gm;
-const rootReexports = (text) => [...text.matchAll(ROOT_REEXPORT)].map((match) => match[1]).sort().join();
+// Comments are dropped first, so a commented-out re-export does not count as one.
+const withoutComments = (text) => text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+const rootReexports = (text) => [...withoutComments(text).matchAll(ROOT_REEXPORT)].map((match) => match[1]).sort().join();
 const shown = (file) => path.relative(process.cwd(), file);
 
 function declarationFiles(dir) {

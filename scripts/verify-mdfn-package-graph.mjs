@@ -30,7 +30,7 @@ function isPatchOfMdfnVersion(version) {
   return Boolean(match) && Number(match[1]) === major && Number(match[2]) === minor && Number(match[3]) > patch;
 }
 function expectedVersion(node) {
-  return node.version !== undefined && isPatchOfMdfnVersion(node.version) ? node.version : MDFN_VERSION;
+  return node.version !== undefined && node.layer === "components-adapter" && isPatchOfMdfnVersion(node.version) ? node.version : MDFN_VERSION;
 }
 function isExactVersion(version) {
   return typeof version === "string" && version.length <= 256 && exactSemver.test(version)
@@ -155,7 +155,9 @@ function hasExport(manifest, specifier, targetName) {
 
 if (graph.schemaVersion !== 1 || graph.graphId !== "mdfn-1.0-dag") fail("MDFN_GRAPH_SCHEMA_INVALID");
 for (const node of nodes) {
-  if (node.version !== undefined && !isPatchOfMdfnVersion(node.version)) fail("MDFN_GRAPH_VERSION_OVERRIDE_INVALID", { package: node.name, version: node.version, mdfnVersion: MDFN_VERSION });
+  if (node.version === undefined) continue;
+  // Only a components adapter (a leaf following a patch of its UIfn adapter) may leave the shared version.
+  if (node.layer !== "components-adapter" || !isPatchOfMdfnVersion(node.version)) fail("MDFN_GRAPH_VERSION_OVERRIDE_INVALID", { package: node.name, layer: node.layer, version: node.version, mdfnVersion: MDFN_VERSION });
 }
 if (json(graph.frameworks) !== json(["react", "svelte", "solid"])) fail("MDFN_GRAPH_FRAMEWORK_SET_INVALID");
 if (nodes.length !== 24 || stableNames.size !== 17) fail("MDFN_GRAPH_PACKAGE_COUNT_INVALID", { total: nodes.length, stable: stableNames.size });

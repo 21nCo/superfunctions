@@ -17,6 +17,11 @@ beforeEach(() => {
   srcDir = path.join(root, 'src');
   distDir = path.join(root, 'dist');
   cpSync(path.join(packageRoot, 'src', 'generated', 'input'), path.join(srcDir, 'generated', 'input'), { recursive: true });
+  // The fixture starts from LF sources whatever the checkout's line endings; one test converts them to CRLF itself.
+  for (const file of ['InputRoot.svelte', 'index.ts']) {
+    const copied = path.join(srcDir, 'generated', 'input', file);
+    writeFileSync(copied, readFileSync(copied, 'utf8').replace(/\r\n/g, '\n'));
+  }
   const index = parseIndexSource(readFileSync(path.join(srcDir, 'generated', 'input', 'index.ts'), 'utf8'));
   mkdirSync(path.join(distDir, 'generated', 'input'), { recursive: true });
   writeFileSync(path.join(distDir, 'generated', 'input', 'InputRoot.svelte.d.ts'), inferredPartDeclaration('InputRoot'));
@@ -57,6 +62,8 @@ describe('declareGeneratedProps', () => {
   });
 
   it('fails when the root declaration is missing or drops a primitive re-export', () => {
+    writeFileSync(path.join(distDir, 'index.d.ts'), "/*\nexport * from './generated/input/index.js';\n*/\n// export * from './generated/input/index.js';\nexport {};\n");
+    expect(() => declareGeneratedProps({ srcDir, distDir })).toThrow(/index\.d\.ts does not re-export exactly the generated primitives/);
     writeFileSync(path.join(distDir, 'index.d.ts'), 'export {};\n');
     expect(() => declareGeneratedProps({ srcDir, distDir })).toThrow(/index\.d\.ts does not re-export exactly the generated primitives/);
     rmSync(path.join(distDir, 'index.d.ts'));
