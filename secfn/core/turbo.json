@@ -7,25 +7,57 @@
     "build": {
       "inputs": [
         "$TURBO_DEFAULT$",
-        "$TURBO_ROOT$/searchfn/adapter-meilisearch/src/internal/redaction.ts"
+        "$TURBO_ROOT$/searchfn/adapter-meilisearch/src/internal/redaction.ts",
+        "$TURBO_ROOT$/logfn/typescript/src/**",
+        "$TURBO_ROOT$/logfn/typescript/test/vectors.ts",
+        "$TURBO_ROOT$/logfn/typescript/conformance/**",
+        "$TURBO_ROOT$/logfn/python/**",
+        "!$TURBO_ROOT$/logfn/python/**/__pycache__/**",
+        "!$TURBO_ROOT$/logfn/python/**/.pytest_cache/**",
+        "!$TURBO_ROOT$/logfn/python/**/.venv/**",
+        "$TURBO_ROOT$/catchfn/typescript/src/utils/**"
       ]
     },
     "typecheck": {
       "inputs": [
         "$TURBO_DEFAULT$",
-        "$TURBO_ROOT$/searchfn/adapter-meilisearch/src/internal/redaction.ts"
+        "$TURBO_ROOT$/searchfn/adapter-meilisearch/src/internal/redaction.ts",
+        "$TURBO_ROOT$/logfn/typescript/src/**",
+        "$TURBO_ROOT$/logfn/typescript/test/vectors.ts",
+        "$TURBO_ROOT$/logfn/typescript/conformance/**",
+        "$TURBO_ROOT$/logfn/python/**",
+        "!$TURBO_ROOT$/logfn/python/**/__pycache__/**",
+        "!$TURBO_ROOT$/logfn/python/**/.pytest_cache/**",
+        "!$TURBO_ROOT$/logfn/python/**/.venv/**",
+        "$TURBO_ROOT$/catchfn/typescript/src/utils/**"
       ]
     },
     "test": {
       "inputs": [
         "$TURBO_DEFAULT$",
-        "$TURBO_ROOT$/searchfn/adapter-meilisearch/src/internal/redaction.ts"
+        "$TURBO_ROOT$/searchfn/adapter-meilisearch/src/internal/redaction.ts",
+        "$TURBO_ROOT$/logfn/typescript/src/**",
+        "$TURBO_ROOT$/logfn/typescript/test/vectors.ts",
+        "$TURBO_ROOT$/logfn/typescript/conformance/**",
+        "$TURBO_ROOT$/logfn/python/**",
+        "!$TURBO_ROOT$/logfn/python/**/__pycache__/**",
+        "!$TURBO_ROOT$/logfn/python/**/.pytest_cache/**",
+        "!$TURBO_ROOT$/logfn/python/**/.venv/**",
+        "$TURBO_ROOT$/catchfn/typescript/src/utils/**"
       ]
     },
     "lint": {
       "inputs": [
         "$TURBO_DEFAULT$",
-        "$TURBO_ROOT$/searchfn/adapter-meilisearch/src/internal/redaction.ts"
+        "$TURBO_ROOT$/searchfn/adapter-meilisearch/src/internal/redaction.ts",
+        "$TURBO_ROOT$/logfn/typescript/src/**",
+        "$TURBO_ROOT$/logfn/typescript/test/vectors.ts",
+        "$TURBO_ROOT$/logfn/typescript/conformance/**",
+        "$TURBO_ROOT$/logfn/python/**",
+        "!$TURBO_ROOT$/logfn/python/**/__pycache__/**",
+        "!$TURBO_ROOT$/logfn/python/**/.pytest_cache/**",
+        "!$TURBO_ROOT$/logfn/python/**/.venv/**",
+        "$TURBO_ROOT$/catchfn/typescript/src/utils/**"
       ]
     }
   }

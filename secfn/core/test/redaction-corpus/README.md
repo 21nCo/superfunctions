@@ -1,15 +1,17 @@
 # Redaction corpus
 
-The shared case set for the SecFn redaction engine (SEC-6). It holds every existing OAuth, SearchFn, SecFn scanner and nos detector case in one input format, runs each case against the product implementation that ships today, and commits what that implementation hides as the floor a shared engine must meet.
+The shared case set for the SecFn redaction engine (SEC-6). It holds every existing OAuth, SearchFn, SecFn scanner, nos detector, LogFn and CatchFn case in one input format, runs each case against the product implementation that ships today, and commits what that implementation hides as the floor a shared engine must meet.
 
 ## Layout
 
 - `schema.ts`: the case manifest format and its validator.
 - `evaluate.ts`: span resolution and the floor each case records.
-- `cases/<product>.ts`: the cases, grouped by source.
-- `drivers/<product>.ts`: one driver per suite, running cases against the shipped implementation; `drivers/vendor/` holds the released oauth-core source.
-- `floor/<product>.json`: the recorded floor, one line per case.
-- `manifest.test.ts`: schema, coverage and floor checks.
+- `cases/<product>.ts`: the cases, grouped by source; `cases/logfn-generators.ts` holds the LogFn generators.
+- `drivers/<product>.ts`: one driver per suite, running cases against the shipped implementation; `drivers/vendor/` holds the released oauth-core source, and `drivers/logfn_python.py` runs the Python LogFn redactor.
+- `floor/<product>.json`: the recorded floor, one line per case (`floor/logfn-python.json` for the second LogFn runtime).
+- `floor-suite.ts`: the floor, span and coverage checks every test file shares.
+- `manifest.test.ts`: schema, coverage and floor checks for OAuth, SearchFn, SecFn and nos.
+- `logfn-watchfn-catchfn.test.ts`: the same checks for LogFn (both runtimes) and CatchFn, plus generator determinism and runtime agreement.
 
 ## Case format
 
@@ -20,6 +22,8 @@ Statuses:
 - `shipped`: behavior of a released version. The shipped implementation hides every hidden span, keeps every safe span and meets the bounds.
 - `intended`: an approved fix that is not shipped yet. The floor records what ships today.
 - `deferred`: accepted as pre-existing or deferred; `disposition` names where it is tracked.
+
+A case with an `optIn` (`payment`, `identity`) is a product-context opt-in: the product chooses to hide it (CatchFn's card numbers and identity keys), and it is not a default every product must hide.
 
 Cases in the `detection-only` group are scanner-only negatives (fixtures, templates, paths, identifiers, allow markers). They describe what a detector reports, not output policy.
 
@@ -33,15 +37,28 @@ Fixture secrets are obviously fake and assembled at runtime; no committed litera
 | `searchfn` | `@searchfn/adapter-meilisearch` 0.1.1 and `@searchfn/adapter-postgres` 0.2.0: their shared `src/internal/redaction.ts` on `dev`, unchanged since those tags. The `@searchfn/adapter-contracts` helper on `next` is not released, so cases only it meets are `intended` | as for `oauth` | as for `oauth` |
 | `secfn` | `@secfn/core` 0.0.5 scanner on `dev` | the input is reported and no report (table, JSON, SARIF) prints the span or a fragment of it. A finding's `context` field is not printed by any report, so it is not output here. Spans no single finding covers are also listed under `unflagged` | no finding flags the text |
 | `nos` | `thyaravind/nos` `secret-detectors.mjs` at `0cdbb19e` | a finding's match covers the span | no finding flags the text |
+| `logfn` | the dev TypeScript redactor, `logfn/typescript/src/pipeline/redact.ts` `redactEvent` (unreleased; `@logfn/core` 0.1.1 predates it) | as for `oauth`, in the redacted event's JSON | as for `oauth` |
+| `logfn` (`floor/logfn-python.json`) | the dev Python redactor, `logfn/python/src/logfn/redact.py` `redact_event` (unreleased; PyPI `logfn` 0.0.1 has no default rules) | as for `oauth`, in the redacted event's JSON | as for `oauth` |
+| `catchfn` | `catchfn` 0.3.0: `catchfn/typescript/src/utils/redaction.ts` on `dev`, unchanged since that release | as for `oauth` | as for `oauth` |
 
 Error stacks hold machine paths, so span offsets are located in the input without them; the redacted output a reader sees still includes them.
 
 Each floor entry lists the hidden spans the implementation hides (`hidden`) and misses (`missed`), and the safe spans it keeps (`kept`) and loses (`lost`); `secfn` entries also list `unflagged` spans. A `shipped` case has no missed, lost or unflagged span. Spans are `start-end` offsets in the input (in the named field for structured input, or in the visible text of a value).
 
+### LogFn
+
+LogFn's released packages have almost no default rules, so its floor is what the two mirrored redactors on `dev` hide. Every LogFn case is `intended`: those redactors are unreleased, and the default rules on `next` (`default-redaction.ts` and `default_redaction.py`) are not on `dev` yet. Both runtimes run every LogFn case and must record the same floor; a case they disagree on is `deferred` with both floors recorded. A LogFn input has the shape of a conformance vector's `input` (`msg`, `ctx`, `tags`, `userId`, `tenantId`, `fields`, with the `$error`, `$ref`, `$bytes` and `$dag` encodings), plus `$subclass` (`{ items, serialized }`: a list subclass holding `items` whose own serializer yields `serialized`) and `$layers` (the vector's caller layers, carried in the input so their secrets are spans); `context.options.redaction` holds the vector's redaction `options`. A vector case hides its `absent` and `$match.excludes` texts and the input text its expected output replaces with the marker; a span that shares a fragment with other text is checked through its distinctive parts.
+
+The Python driver needs Python 3.10 or later (`REDACTION_CORPUS_PYTHON` names another interpreter); without one, its committed floor is checked alone.
+
+The LogFn generators come from `next` at `3258385847` (`default-redaction.test.ts` and `test_default_redaction.py` build the same inputs from the same key table and separator list). Each family enumerates its whole cross product; the corpus keeps a seeded sample (`SEED`, `SAMPLE_SIZES` in `cases/logfn.ts`), and a case ID ends in the item's index in the product. The test pins each family's size, its first sampled indices and a digest of the whole sample. The BMP family takes its letters from fixed ranges, so it does not depend on the runtime's Unicode version.
+
+WatchFn's LogFn-integration cases need the WatchFn LogFn adapter, which is only on `next`; they are tracked in SEC-24.
+
 nos is a private repository, so CI checks its committed floor alone. To run its driver and re-record its floor, point `NOS_AUTOMATIONS_DIR` at a nos checkout. To re-record every floor after a deliberate change:
 
 ```sh
-REDACTION_CORPUS_RECORD=1 NOS_AUTOMATIONS_DIR=<nos checkout> npx vitest run test/redaction-corpus/manifest.test.ts
+REDACTION_CORPUS_RECORD=1 NOS_AUTOMATIONS_DIR=<nos checkout> npx vitest run test/redaction-corpus/manifest.test.ts test/redaction-corpus/logfn-watchfn-catchfn.test.ts
 ```
 
 Intended cases with a time bound are slow on the shipped implementation (seconds per case), so a default run checks their committed floor without running them; set `REDACTION_CORPUS_SLOW=1` to run them too. Recording always runs every case.
@@ -112,4 +129,20 @@ The test fails if a source below has no cases or a different count, or if a case
 | `secfn:next:cli/run.test.ts` | `next:secfn/cli/src/run.test.ts` | 2 |
 | `nos:secret-scan.test.mjs` | nos `secret-scan.test.mjs`: credential formats, inline/trailing/comment/long lines, long-line guard | 42 |
 | `nos:detection-only` | nos `secret-scan.test.mjs` scanner-only negatives (`detection-only` group) | 26 |
+| `logfn:default-redaction.test.ts` | `next:logfn/typescript/src/core/default-redaction.test.ts` and `next:logfn/python/tests/test_default_redaction.py`: named cases (keys and identities, scheme words, Authorization schemes, errors and cycles, quoted and unterminated values, structural and separator keys, exact paths, prototype keys, console, HTTP, whole JSON, escapes, subclass serialization) | 27 |
+| `logfn:redact-cycles.test.ts` | `next:logfn/typescript/src/pipeline/redact-cycles.test.ts` | 1 |
+| `logfn:generated:key-form` | Every table key x spelling x form x context (message, body string, structured field) | 40 |
+| `logfn:generated:separator-escape` | Every table key x separator x literal or escaped spelling x placement x form | 40 |
+| `logfn:generated:bmp-separator` | Separator agreement over BMP code points inside a key | 12 |
+| `logfn:generated:nested-json` | JSON inside JSON strings, one to three layers, in a message and a body string | 10 |
+| `logfn:generated:escape-layer` | Escaped and case-folded key letters, one decoded layer | 12 |
+| `logfn:generated:long-separator` | Separator runs over 64 KiB after every table key, and before a value | 6 |
+| `logfn:generated:shared-prefix` | Table keys that prefix a longer table key | 2 |
+| `logfn:generated:no-at-sign` | The adversarial no-at-sign runs, each followed by an email | 8 |
+| `logfn:generated:preview-email` | Body previews cut at 200 characters inside an email | 3 |
+| `logfn:generated:preview-bearer` | Body previews cut at 200 characters inside a Bearer token | 3 |
+| `logfn:generated:preview-password` | Body previews cut at 200 characters inside a `password=` value | 3 |
+| `logfn:redaction-vectors.json` | `logfn/typescript/conformance/redaction-vectors.json` on `dev` (byte-identical to the Python copy) | 27 |
+| `catchfn:redaction.test.ts` | `catchfn/typescript/test/redaction.test.ts` on `dev`: nesting and arrays, custom fields, prototype keys, cards, query names, userinfo, fragments, invalid URL, header casing | 18 |
+| `catchfn:key-patterns` | Each built-in CatchFn key pattern; card and identity keys are opt-ins | 13 |
 <!-- coverage:end -->
