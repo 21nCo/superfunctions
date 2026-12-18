@@ -152,6 +152,43 @@ describe("Caddy supervision", () => {
     expect(record.events[0]!.error).toContain("admin port held");
   });
 
+  it("records a routing lock it cannot take and keeps supervising", async () => {
+    const stateDir = await stateDirectory();
+    await writeRoutes(stateDir, []);
+    let attempts = 0;
+    await runProxySupervisor(stateDir, { createController: () => ({
+      async restartIfStopped() { return { outcome: "no-routes" as const }; },
+      async whileRoutingLocked<T>(action: () => Promise<T>) { attempts += 1; if (attempts === 1) throw new Error("lock timed out"); return await action(); },
+    }), pollMs: 5 });
+    expect(attempts).toBe(2);
+    expect(await readSupervisorRecord(stateDir)).toMatchObject({ state: "stopped" });
+    expect(await readFile(path.join(stateDir, "caddy.log"), "utf8")).toContain("routing lock unavailable");
+  });
+
+  it("returns the record to watching when another command starts Caddy during an outage", async () => {
+    const stateDir = await stateDirectory();
+    await writeRoutes(stateDir, [route]);
+    const abort = new AbortController();
+    const caddy = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+    cleanups.push(async () => { caddy.kill("SIGKILL"); });
+    let calls = 0;
+    const running = runProxySupervisor(stateDir, { createController: () => ({
+      async restartIfStopped() {
+        calls += 1;
+        // The attempt fails, and meanwhile a foreground command records a live Caddy.
+        const birthSignature = await processBirthSignature(caddy.pid!);
+        await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ pid: caddy.pid, birthSignature, startedAt: new Date().toISOString() }));
+        throw new Error("admin port held");
+      },
+      async whileRoutingLocked<T>(action: () => Promise<T>) { return await action(); },
+    }), pollMs: 10, backoffBaseMs: 1, signal: abort.signal });
+    cleanups.push(async () => { abort.abort(); await running; });
+    await waitFor(async () => calls === 1 && (await readSupervisorRecord(stateDir))?.state === "watching");
+    const record = (await readSupervisorRecord(stateDir))!;
+    expect(record.reason).toBeUndefined();
+    expect(record.events.at(-1)?.error).toContain("admin port held");
+  });
+
   it("leaves supervision to a supervisor that already runs", async () => {
     const stateDir = await stateDirectory();
     await writeRoutes(stateDir, [route]);

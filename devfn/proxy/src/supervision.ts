@@ -326,10 +326,21 @@ export async function runProxySupervisor(stateDir: string, options: SupervisorOp
     verified = undefined;
     return { alive: false, status };
   };
+  // A lock that cannot be taken (a DevFn command holding it past the timeout) is recorded and retried, never fatal.
+  const locked = async <T>(action: () => Promise<T>): Promise<T | undefined> => {
+    try { return await controller.whileRoutingLocked(action); }
+    catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      await update({ reason: `Waiting for the DevFn routing lock: ${message}` });
+      await logLine(stateDir, "routing lock unavailable; retrying", { error: message });
+      await sleep(Math.max(pollMs, 1_000));
+      return undefined;
+    }
+  };
   while (!options.signal?.aborted) {
     if (!await stat(stateDir).then(() => true, () => false) || !await own()) return;
     if (!await hasRoutes(stateDir)) {
-      const stopped = await controller.whileRoutingLocked(async () => {
+      const stopped = await locked(async () => {
         if (!await own()) return true;
         if (await hasRoutes(stateDir)) return false;
         await stopFor("No routes are left to serve.");
@@ -345,6 +356,9 @@ export async function runProxySupervisor(stateDir: string, options: SupervisorOp
     if (owner && alive) {
       outage = false;
       lastPid = owner.pid;
+      // A Caddy another command started during an outage ends it in the record too.
+      const record = await own();
+      if (record && (record.state !== "watching" || record.reason !== undefined)) await update({ state: "watching", reason: undefined });
       await rotateLog(stateDir, true).catch(() => undefined);
       await sleep(pollMs);
       continue;
@@ -373,7 +387,7 @@ export async function runProxySupervisor(stateDir: string, options: SupervisorOp
     if (restarts.length >= RESTART_LIMIT) {
       const reason = `Caddy could not be kept running: ${restarts.length} restarts within ${RESTART_WINDOW_MS / 60_000} minutes; supervision stopped so the crash loop stays visible. Read ${caddyLogPath(stateDir)}, then run devfn up.`;
       // Decided under the locks activation takes, so a Caddy a foreground command just started keeps its supervisor.
-      const gaveUp = await controller.whileRoutingLocked(async () => {
+      const gaveUp = await locked(async () => {
         const current = await readOwner(stateDir);
         if (current && (await ownerAlive(current)).alive) return false;
         await update({ state: "gave-up", reason }, event);
