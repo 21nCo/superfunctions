@@ -19,7 +19,7 @@ import {
   type DatafnCommitEventDecision,
   type DrainCommitEventsOptions,
 } from "../src/execution/commit-event-delivery.js";
-import { sealCommitEventDecision, commitEventSealKeys } from "../src/execution/commit-event-seal.js";
+import { sealCommitEvent, sealCommitEventDecision, commitEventSealKeys } from "../src/execution/commit-event-seal.js";
 import { attachmentCleanupPlugin, commitEvents, serveCleanup, TEST_SECRET, EVENT_TYPE } from "./helpers/commit-events-fixture.js";
 
 const NAMESPACE = "datafn";
@@ -390,11 +390,41 @@ describe.each(variants)("commit events changed outside DataFn (%s)", { timeout: 
     await isolates(db, String(event.id), testClock(), { deliveries: [], failNext: 0 }, "authorized");
   });
 
-  it("isolates a queued event whose payload was rewritten", async () => {
+  it("isolates a queued event whose payload was rewritten, beside one that verifies", async () => {
     const db = await makeDb();
     const { event } = await captureOne(db, "attachment:payload", "object-original");
+    const { event: healthy } = await captureOne(db, "attachment:payload-healthy", "object-healthy");
     await db.internal.update(COMMIT_EVENT_OUTBOX_TABLE, [{ field: "id", op: "eq", value: event.id }], { payload: '{"objectId":"victim-object"}' });
-    await isolates(db, String(event.id), testClock(), { deliveries: [], failNext: 0 }, "queued");
+    const clock = testClock();
+    const sink: Sink = { deliveries: [], failNext: 0 };
+    expect(await drainCommitEvents(db, cleanupOptions(clock, sink))).toMatchObject({ rejected: 1, delivered: 1 });
+    clock.advance(MAX_DAY);
+    expect(await drainCommitEvents(db, cleanupOptions(clock, sink))).toMatchObject({ rejected: 0, claimed: 0 });
+    expect(sink.deliveries.map(({ key }) => key)).toEqual([healthy.id]);
+    expect(await outboxRow(db, event.id)).toMatchObject({ state: "rejected", last_error: expect.stringContaining("was queued") });
+  });
+
+  it("fails closed without isolating anything when no due event matches the drainer's secret", async () => {
+    const db = await makeDb();
+    const { event } = await captureOne(db, "attachment:wrong-key", "object-kept");
+    const clock = testClock();
+    const sink: Sink = { deliveries: [], failNext: 0 };
+    await expect(drainCommitEvents(db, cleanupOptions(clock, sink, { secret: OTHER_SECRET })))
+      .rejects.toMatchObject({ code: "DATAFN_COMMIT_EVENTS_INVALID" });
+    expect(await outboxRow(db, event.id)).toMatchObject({ state: "queued", generation: 0 });
+    expect(await drainCommitEvents(db, cleanupOptions(clock, sink))).toMatchObject({ delivered: 1 });
+  });
+
+  it("records a retry whose error text is cut at a supplementary character", async () => {
+    const db = await makeDb();
+    const { event } = await captureOne(db, "attachment:long-error", "object-long-error");
+    const clock = testClock();
+    const sink: Sink = { deliveries: [], failNext: 0 };
+    const message = `${"x".repeat(999)}\u{1F600}tail\u0000`;
+    expect(await drainCommitEvents(db, cleanupOptions(clock, sink, { deliver: async () => { throw new Error(message); } })))
+      .toMatchObject({ retried: 1, stalled: 0 });
+    const row = await outboxRow(db, event.id);
+    expect(String(row?.last_error)).not.toMatch(/\p{Surrogate}|\u0000/u);
   });
 
   it("isolates an authorized event whose decision was rewritten", async () => {
@@ -429,8 +459,19 @@ describe.each(variants)("commit events changed outside DataFn (%s)", { timeout: 
     expect(await drainCommitEvents(db, cleanupOptions(clock, sink, { secret: [OTHER_SECRET, TEST_SECRET] }))).toMatchObject({ delivered: 1 });
     expect(sink.deliveries.map(({ key }) => key)).toEqual([event.id]);
 
+    // Beside an event sealed with the drainer's own key, one sealed with an unknown key is isolated.
     const { event: unknown } = await captureOne(db, "attachment:unknown", "object-unknown");
-    expect(await drainCommitEvents(db, cleanupOptions(clock, sink, { secret: OTHER_SECRET }))).toMatchObject({ rejected: 1 });
+    const { event: known } = await captureOne(db, "attachment:known", "object-known");
+    const otherKeys = commitEventSealKeys(OTHER_SECRET)!;
+    const knownRow = (await outboxRow(db, known.id))!;
+    await db.internal.update(COMMIT_EVENT_OUTBOX_TABLE, [{ field: "id", op: "eq", value: known.id }], {
+      event_seal: sealCommitEvent(otherKeys, {
+        id: String(knownRow.id), namespace: String(knownRow.namespace), namespaceKey: String(knownRow.namespace_key),
+        type: String(knownRow.type), resource: String(knownRow.resource), recordId: String(knownRow.record_id),
+        payload: String(knownRow.payload), createdAt: String(knownRow.created_at),
+      }),
+    });
+    expect(await drainCommitEvents(db, cleanupOptions(clock, sink, { secret: OTHER_SECRET }))).toMatchObject({ rejected: 1, delivered: 1 });
     expect(await outboxRow(db, unknown.id)).toMatchObject({ state: "rejected", payload: '{"objectId":"object-unknown"}' });
   });
 });

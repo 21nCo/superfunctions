@@ -664,6 +664,16 @@ async function insertCommitEvent(
     throw commitEventsUnavailable(error);
   }
   assertStoredRow(stored, identity);
+  // The initial counters and due time are not sealed: check them as written too.
+  const initial: Record<string, string> = { generation: "0", attempts: "0", next_attempt_at: now };
+  for (const [column, value] of Object.entries(initial)) {
+    if (String(stored?.[column] ?? "") !== value) {
+      throw new DatafnCommitEventsError(
+        "DATAFN_COMMIT_EVENTS_STORAGE_MISMATCH",
+        `The database did not store the commit event's ${column} as written`,
+      );
+    }
+  }
   return id;
 }
 

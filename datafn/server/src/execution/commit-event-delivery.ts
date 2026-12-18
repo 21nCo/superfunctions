@@ -235,6 +235,15 @@ function assertSameRow(actual: OutboxRow, expected: OutboxRow): void {
   }
 }
 
+/**
+ * Error text for `last_error`: at most `max` code points, never ending in half
+ * a surrogate pair, with lone surrogates and NUL replaced, so PostgreSQL
+ * stores exactly what the read-back expects.
+ */
+function storedText(text: string, max: number): string {
+  return Array.from(text).slice(0, max).join("").replace(/\p{Surrogate}|\u0000/gu, "\uFFFD");
+}
+
 function parseJson(text: string): CommitEventJson | undefined {
   try {
     return JSON.parse(text) as CommitEventJson;
@@ -451,7 +460,7 @@ async function drainOnce(db: Adapter, options: DrainCommitEventsOptions, setting
 
   /** Moves a row that failed verification out of every later scan, keeping its contents for its operator. */
   const isolate = async (row: OutboxRow, reason: unknown): Promise<"rejected" | "lost" | "stalled"> => {
-    const lastError = `rejected (was ${row.state.slice(0, 40)}): ${String(reason)}`.slice(0, MAX_ERROR_LENGTH);
+    const lastError = storedText(`rejected (was ${storedText(row.state, 40)}): ${String(reason)}`, MAX_ERROR_LENGTH);
     try {
       await inTransaction((tx) =>
         transition(tx, row, ["state", "nextAttemptAt"], { state: "rejected", last_error: lastError }, { ...row, state: "rejected", lastError }),
@@ -467,7 +476,7 @@ async function drainOnce(db: Adapter, options: DrainCommitEventsOptions, setting
   /** Records a retry of `row` (the verified row this drainer holds), with the error. */
   const scheduleRetry = async (row: OutboxRow, error: unknown): Promise<"retried" | "lost" | "stalled"> => {
     const nextAttemptAt = at(backoff(row.attempts));
-    const lastError = String(error).slice(0, MAX_ERROR_LENGTH);
+    const lastError = storedText(String(error), MAX_ERROR_LENGTH);
     try {
       await inTransaction((tx) =>
         transition(
@@ -617,8 +626,18 @@ async function drainOnce(db: Adapter, options: DrainCommitEventsOptions, setting
     { orderBy: "next_attempt_at", limit },
   );
 
-  for (const raw of due) {
-    const scanned = readRow(raw);
+  const scannedRows = due.map(readRow);
+  // Fail closed on a misconfigured secret: when no due row's event seal
+  // verifies, isolating them all would stop every cleanup until each row was
+  // repaired by hand. Rows rewritten outside DataFn are isolated once any
+  // event in the scan verifies.
+  if (scannedRows.length > 0 && !scannedRows.some((row) => commitEventSealMatches(keys, row, row.eventSeal))) {
+    throw new DatafnCommitEventsError(
+      "DATAFN_COMMIT_EVENTS_INVALID",
+      "No due commit event matches the drainer's secret; check that the drainer has the secret the server seals with",
+    );
+  }
+  for (const scanned of scannedRows) {
     try {
       verifyBaseline(scanned);
     } catch (error) {
