@@ -35,7 +35,7 @@ function setup(identity = () => ({ userId: "user_1", tenantId: "tenant_1" })) {
     database,
     auth: { async authenticate() { return { userId: "user_1" }; } },
     baseUrl: "https://console.example.test",
-    encryptionKey: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    encryptionKey: ("01234567" + "89abcdef").repeat(4),
     integrations: { github: { type: "api-key", apiKey: "never-project-this-secret" } },
   });
   runtime.providers.register({

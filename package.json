@@ -62,6 +62,7 @@
     "iconfn/docs",
     "logfn/docs",
     "watchfn/docs",
+    "watchfn/agents/browser",
     "secfn/docs"
   ],
   "scripts": {

@@ -22,6 +22,7 @@ import {
   resolveAccessLevel,
 } from "../../validation/authz.js";
 import { resourceIdMatches } from "./resource-id.js";
+import { namespaceEraseGeneration } from "../../namespace-erase-state.js";
 
 export interface CloneRequest {
   clientId: string;
@@ -95,6 +96,10 @@ export async function executeClone(
       },
     };
   }
+
+  // DATA-98: read before any cursor or row, and again after them all.
+  const eraseGeneration = await namespaceEraseGeneration(db, namespace);
+  if (eraseGeneration % 2 === 1) return namespaceErasing();
 
   const data: Record<string, Array<Record<string, unknown>>> = {};
   const cursors: Record<string, string> = {};
@@ -570,6 +575,10 @@ export async function executeClone(
     }
   }
 
+  // DATA-98: an erase that ran during the reads may have tombstoned rows they
+  // returned below these cursors (see namespace-erase-state.ts).
+  if (await namespaceEraseGeneration(db, namespace) !== eraseGeneration) return namespaceErasing();
+
   return {
     ok: true,
     data,
@@ -577,6 +586,20 @@ export async function executeClone(
     joins,
     next: Object.keys(next).length > 0 ? next : undefined,
     ...(cappedClone ? { paginated: true } : {}),
+  };
+}
+
+/** A clone refused because an erase of its namespace is running or ran while it read. */
+function namespaceErasing(): CloneResult {
+  return {
+    ok: false,
+    data: {},
+    cursors: {},
+    error: {
+      code: "CONFLICT",
+      message: "The namespace is being erased; clone again after the erase completes",
+      details: { reason: "namespace_erase_running" },
+    },
   };
 }
 

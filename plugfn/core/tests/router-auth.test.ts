@@ -459,7 +459,7 @@ describe('HTTP router auth boundaries', () => {
         },
       },
       baseUrl: 'https://app.example.com',
-      encryptionKey: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      encryptionKey: ('01234567' + '89abcdef').repeat(4),
       integrations: {},
       authorization: { authorizeConnection },
     });

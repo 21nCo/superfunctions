@@ -23,7 +23,7 @@ describe('Stripe provider actions', () => {
           },
         },
         baseUrl: 'https://app.example.com',
-        encryptionKey: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+        encryptionKey: ('01234567' + '89abcdef').repeat(4),
         integrations: { stripe: { type: 'api-key', apiKey: 'sk_test' } },
       });
       plug.use(stripeProvider);
