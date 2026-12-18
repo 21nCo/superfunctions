@@ -196,6 +196,34 @@ describe("devfn CLI", () => {
     } finally { await rm(cwd, { recursive: true, force: true }); }
   });
 
+  it("accepts --name only for starts and checks its shape before any state exists", async () => {
+    const cwd = await mkdtemp(path.join(tmpdir(), "devfn-name-cli-"));
+    const stateDir = path.join(cwd, "state");
+    try {
+      await writeFile(path.join(cwd, "devfn.config.json"), JSON.stringify({ version: 1, project: { id: "fixture" }, ports: { app: {}, api: {} },
+        processes: { app: { adapter: "command", command: ["node", "-e", "0"], ports: ["app", "api"] } },
+        profiles: { default: { processes: ["app"], proxy: true } }, hostnames: { app: { target: "app" }, api: { target: "api" } } }));
+      const run = async (args: string[]) => {
+        let stdout = "";
+        const code = await runCli([...args, "--trust", "--json", "--state-dir", stateDir], { cwd, stdout: (text) => { stdout += text; }, stderr: () => undefined });
+        return { code, value: JSON.parse(stdout) as { error?: { code: string; message: string } } };
+      };
+      for (const command of [["status"], ["down"], ["url"], ["help"], ["domains", "list"]]) {
+        expect(await run([...command, "--name", "rhombus"])).toMatchObject({ code: 1, value: { error: { code: "DEVFN_RUNTIME_INVALID", message: "--name applies only to up and restart." } } });
+      }
+      expect(await run(["up", "--name"])).toMatchObject({ code: 1, value: { error: { message: "--name requires a value." } } });
+      expect(await run(["up", "--name", "=rhombus"])).toMatchObject({ code: 1, value: { error: { message: "--name takes <name> or <route>=<name>." } } });
+      expect(await run(["up", "--name", "app="])).toMatchObject({ code: 1, value: { error: { message: "--name takes <name> or <route>=<name>." } } });
+      expect(await run(["up", "--name", "app=one", "--name", "app=two"])).toMatchObject({ code: 1, value: { error: { message: "--name names route app more than once." } } });
+      // Two local routes: a bare name is ambiguous, and an invalid or unknown one is refused.
+      expect(await run(["up", "--name", "rhombus"])).toMatchObject({ code: 1, value: { error: { code: "DEVFN_RUNTIME_INVALID", message: expect.stringContaining("Use --name <route>=<name>") } } });
+      expect(await run(["up", "--name", "app=Rhombus"])).toMatchObject({ code: 1, value: { error: { code: "DEVFN_RUNTIME_INVALID", message: expect.stringContaining("lowercase DNS labels") } } });
+      expect(await run(["up", "--name", "web=rhombus"])).toMatchObject({ code: 1, value: { error: { code: "DEVFN_RUNTIME_INVALID", message: expect.stringContaining("web is not a local route") } } });
+      for (const created of ["registry.json", "proxy-routes.json"]) await expect(access(path.join(stateDir, created))).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(access(path.join(cwd, ".devfn"))).rejects.toMatchObject({ code: "ENOENT" });
+    } finally { await rm(cwd, { recursive: true, force: true }); }
+  });
+
   it("intercepts SIGINT, SIGTERM and SIGHUP for the whole of an up or restart, and keeps their default behavior for every other command", async () => {
     const cwd = await mkdtemp(path.join(tmpdir(), "devfn-signal-cli-"));
     const stateDir = path.join(cwd, "state");
