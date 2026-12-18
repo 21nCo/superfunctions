@@ -4313,8 +4313,9 @@ async function applyVerificationState(
       throw windowReadFailed('Another charge was bound while the provider was read; the notice is retried against it');
     }
     if (input.revocationRead && baseSubscription && input.subscription && lostAccessSinceRead(input.subscription, baseSubscription, input.state)) {
-      // A concurrent write took access away after the read started; the read's older access does not restore it.
-      return null;
+      // A concurrent write took access away after the read started; the read's older access does not restore it. The
+      // notice is retried, so it settles only once a read confirms it against the current row.
+      throw windowReadFailed('Access was removed while the provider was read; the notice is retried against the current row');
     }
     if (!input.importReference && isImportPending(baseSubscription)) {
       // Only the import settles its pending row; anything else applies once it is accepted (or deleted).
