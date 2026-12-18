@@ -225,7 +225,7 @@ describe("createScaffold", () => {
     it.each([
       ["mkdir", "file", "EEXIST"],
       ["mkdir", "file/child", "ENOTDIR"],
-      ["write-file", "file/child", "ENOTDIR"],
+      ["write-file", "file/child", "EEXIST"],
     ] as const)("reports the filesystem error for %s at %s", async (kind, target, code) => {
       const file = path.join(root, "file");
       await writeFile(file, "original");

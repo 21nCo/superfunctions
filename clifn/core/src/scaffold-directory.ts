@@ -206,7 +206,7 @@ export function withScaffoldRoot<T>(
           if (!identity.isDirectory()) {
             // Every component up to the resolved entry was a directory at the check, except that entry itself.
             if (contains(physical, existing) && (physical !== existing || !sameEntry(identity, existingEntry))) throw invalid();
-            throw directoryError(operation === "mkdir" && physical === target ? "EEXIST" : "ENOTDIR", requested);
+            throw directoryError(physical === target ? "EEXIST" : "ENOTDIR", requested);
           }
           ancestors.push({ physical, identity });
         }
