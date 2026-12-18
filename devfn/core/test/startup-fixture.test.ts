@@ -203,6 +203,33 @@ describe("real local startup fixtures", () => {
     }
   }, 60_000);
 
+  it("tolerates a completed task's allowlist drift in status without reporting it", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "devfn-task-env-drift-"));
+    const stateDir = path.join(root, "state");
+    const oldMode = process.env.SEED_MODE;
+    const config = validateDevFnConfig({ version: 1, project: { id: "task-env-drift-fixture" }, ports: { native: {} },
+      processes: {
+        seed: { adapter: "command", command: [process.execPath, "-e", "process.exit(0)"], envAllowlist: ["SEED_MODE"], task: {} },
+        native: { adapter: "command", command: [process.execPath, "server.mjs"], ports: ["native"], dependsOn: ["seed"],
+          health: { type: "http", port: "native", timeoutMs: 10_000 }, env: { OBSERVED_FILE: path.join(root, "observed.json") } },
+      },
+      profiles: { default: { processes: ["seed", "native"] } } });
+    const orchestrator = new DevFnOrchestrator();
+    try {
+      await writeFile(path.join(root, "server.mjs"), serverScript);
+      process.env.SEED_MODE = "one";
+      const first = await orchestrator.up({ config, root, stateDir });
+      process.env.SEED_MODE = "two";
+      const status = await orchestrator.status({ config, root });
+      expect(status).toMatchObject({ ok: true, state: "ready", urls: first.urls });
+      expect(status).not.toHaveProperty("environmentChanged");
+    } finally {
+      await orchestrator.down({ config, root, stateDir }).catch(() => undefined);
+      if (oldMode === undefined) delete process.env.SEED_MODE; else process.env.SEED_MODE = oldMode;
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 60_000);
+
   it("keeps status strict for a drifted process whose readiness is a command probe", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "devfn-native-env-drift-command-"));
     const stateDir = path.join(root, "state");

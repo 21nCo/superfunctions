@@ -500,7 +500,9 @@ async function receiptIsReady(config: DevFnConfig, root: string, receipt: Lifecy
         const names = tolerateEnvironment && Object.hasOwn(recorded, name) && config.processes?.[name]?.health?.type !== "command"
           ? inheritedEnvironmentDrift(receipt.startupEnvironment, current.environment, name) : undefined;
         if (!names) return false;
-        changed[name] = names;
+        // A completed task's inherited values do not affect the running lifecycle, and a reused success may not have
+        // run with the values this receipt recorded, so its drift is tolerated without being reported.
+        if (!config.processes?.[name]?.task) changed[name] = names;
       }
       if (Object.keys(changed).length) live.environmentChanged = changed;
     }
