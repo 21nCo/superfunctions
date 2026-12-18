@@ -550,7 +550,7 @@ describe("devfn CLI", () => {
       expect(drifted.stdout).not.toContain(value);
       const text = await invoke(["status"], false);
       expect(text.code).toBe(0);
-      expect(text.stdout).toContain(`process app: environment differs from start (${variable}); devfn restart --profile default applies this shell's values`);
+      expect(text.stdout).toContain(`process app: environment differs from start (${variable}); restarting this runtime applies this shell's values`);
       expect(text.stdout).toContain(`url app: ${recordedUrl}`);
       expect(text.stdout).not.toContain(value);
       expect((await invoke(["url"], false)).stdout).toBe(`${recordedUrl}\n`);
@@ -579,13 +579,9 @@ describe("devfn CLI", () => {
       }
       expect(status.value).toMatchObject({ ok: false, state: "degraded", urls: {} });
       expect(status.value).not.toHaveProperty("environmentChanged");
-
-      // The hint targets the drifted lifecycle's own runtime and profile.
-      const spy = vi.spyOn(DevFnOrchestrator.prototype, "status").mockResolvedValue({ ok: true, state: "ready", runtime: "preview", profile: "worktree", processes: [], services: [],
-        urls: {}, environmentChanged: [{ name: "app", variables: [variable] }] });
-      try {
-        expect((await invoke(["status"], false)).stdout).toContain(`process app: environment differs from start (${variable}); devfn restart --runtime preview --profile worktree applies this shell's values`);
-      } finally { spy.mockRestore(); }
+      const down = await invoke(["down"]);
+      expect(down.value).toMatchObject({ state: "stopped" });
+      expect(down.value).not.toHaveProperty("startupEnvironment");
     } finally {
       if (previous === undefined) delete process.env[variable]; else process.env[variable] = previous;
       await invoke(["down"]).catch(() => undefined);

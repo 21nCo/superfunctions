@@ -499,9 +499,9 @@ async function executeCommand(args: ParsedArgs, cwd: string, stateDir: string, l
   const start = async (replace: boolean) => await orchestrator.up({ ...lifecycle, profile: args.profile, allowPublic: args.allowPublic,
     ...(replace ? { replace } : {}), ...(args.rerunTasks.length ? { rerunTasks: args.rerunTasks } : {}), ...taskCancellation() });
   const handlers: Record<string, () => Promise<unknown>> = {
-    up: async () => { const receipt = await start(false); return { ok: receipt.state === "ready", ...withoutEnvironmentDigests(receipt) }; },
+    up: async () => { const receipt = await start(false); return { ok: receipt.state === "ready", ...receipt }; },
     down: async () => { const receipt = await orchestrator.down(lifecycle); return { ok: receipt.state === "stopped", ...receipt }; },
-    restart: async () => { const receipt = await start(true); return { ok: receipt.state === "ready", ...withoutEnvironmentDigests(receipt) }; },
+    restart: async () => { const receipt = await start(true); return { ok: receipt.state === "ready", ...receipt }; },
     status: async () => await orchestrator.status(lifecycle),
     doctor: async () => await orchestrator.doctor({ ...lifecycle, profile: args.profile }),
     logs: async () => ({ ok: true, runtime: args.runtime && args.runtime !== "default" ? args.runtime : null, logs: await orchestrator.logs({ config: loaded.config, root: loaded.root, name: args.positionals[0], tail: args.tail, ...(args.runtime ? { runtime: args.runtime } : {}) }) }),
@@ -550,7 +550,8 @@ function isResourcePlan(value: unknown): boolean {
 function redactResult(value: unknown, credentialReferences: boolean): unknown {
   if (Array.isArray(value)) return value.map((item) => redactResult(item, credentialReferences));
   if (!value || typeof value !== "object") return value;
-  return Object.fromEntries(Object.entries(value).map(([key, nested]) => [key,
+  // A receipt's per-variable environment digests serve status's own comparison and stay in the owner-only receipt.
+  return Object.fromEntries(Object.entries(value).filter(([key]) => key !== "startupEnvironment").map(([key, nested]) => [key,
     key === "resources" && isResourcePlan(nested) ? nested
       : credentialReferences && CREDENTIAL_REFERENCES.has(key) && typeof nested === "string" && /^[A-Za-z_][A-Za-z0-9_]*$/.test(nested) ? nested
         : (redactValue({ [key]: null }) as Record<string, unknown>)[key] !== null ? "[REDACTED]"
@@ -567,25 +568,17 @@ function plainLines(lines: readonly string[], options: CliOptions): void {
 }
 
 /** One readable line per item of a status result: runtime header, processes, services, tasks, routes, then URLs. */
-/** The receipt's per-variable environment digests are for status's own comparison; they stay in the owner-only receipt. */
-function withoutEnvironmentDigests<T extends { startupEnvironment?: unknown }>(receipt: T): Omit<T, "startupEnvironment"> {
-  const { startupEnvironment: _digests, ...rest } = receipt;
-  return rest;
-}
-
 function statusLines(result: Record<string, unknown>): string[] {
   const named = (items: unknown, label: string, field: string) => (Array.isArray(items) ? items as Array<Record<string, unknown>> : []).map((item) => `${label} ${String(item.name)}: ${String(item[field])}`);
   const routes = (Array.isArray(result.routes) ? result.routes : []) as Array<{ name: string; hostname: string; health: string; message: string }>;
   const urls = Object.entries((result.urls ?? {}) as Record<string, string>);
   const publicUrls = Object.entries((result.publicUrls ?? {}) as Record<string, string>);
-  // The hint names this lifecycle's runtime and profile, so it never restarts another one.
-  const restartScope = `${typeof result.runtime === "string" && result.runtime !== "default" ? ` --runtime ${result.runtime}` : ""}${typeof result.profile === "string" ? ` --profile ${result.profile}` : ""}`;
   const environmentChanged = (Array.isArray(result.environmentChanged) ? result.environmentChanged : []) as Array<{ name: string; variables: string[] }>;
   const oneLine = (value: string) => value.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
   return [
     `runtime ${typeof result.runtime === "string" ? result.runtime : "default"}: ${String(result.state)}${typeof result.profile === "string" ? ` (profile ${result.profile})` : ""}`,
     ...named(result.processes, "process", "state"),
-    ...environmentChanged.map((item) => `process ${item.name}: environment differs from start (${item.variables.join(", ")}); devfn restart${restartScope} applies this shell's values`),
+    ...environmentChanged.map((item) => `process ${item.name}: environment differs from start (${item.variables.join(", ")}); restarting this runtime applies this shell's values`),
     ...named(result.services, "service", "state"),
     ...named(result.tasks, "task", "status"),
     ...routes.map((route) => `route ${route.name} (${route.hostname}): ${route.health === "not-configured" ? route.message : `${route.health}, ${route.message}`}`),
@@ -611,7 +604,7 @@ function renderResult(args: ParsedArgs, result: unknown, output: ReturnType<type
     for (const diagnostic of (result as { diagnostics: Array<{ severity: string; code: string; message: string }> }).diagnostics) output[diagnostic.severity === "error" ? "error" : diagnostic.severity === "warning" ? "warn" : "info"](`${diagnostic.code}: ${diagnostic.message}`);
     return;
   }
-  output.success(`${args.command} completed.`, result);
+  output.success(`${args.command} completed.`, safe);
 }
 
 /** This package's manifest, found next to dist/ (or src/) whichever the module runs from. */
