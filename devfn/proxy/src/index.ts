@@ -235,8 +235,7 @@ export function renderCaddyfile(routes: readonly ProxyRoute[], ipv6Loopback = fa
     // The forward target listener serves the same TLS sites, so the port 443 forward never needs the HTTPS port itself.
     const site = tls.tls === "off" ? plainHttpSite(hostname) : forwardPort === undefined ? hostname : `${hostname}, https://${hostname}:${forwardPort}`;
     if (hostRoutes.length === 1 && (tls.path ?? "/") === "/" && (tls.match ?? "prefix") === "prefix") {
-      const targetHost = tls.targetHost === "::1" ? "[::1]" : tls.targetHost;
-      lines.push(`${site} {`, `  reverse_proxy ${targetHost}:${tls.targetPort}`, ...tlsLine, "}", "");
+      lines.push(`${site} {`, ...reverseProxy(tls, "  "), ...tlsLine, "}", "");
       if (tls.tls !== "off") lines.push(...redirect(hostname));
       continue;
     }
@@ -257,6 +256,29 @@ export function renderCaddyfile(routes: readonly ProxyRoute[], ipv6Loopback = fa
   return lines.join("\n");
 }
 
+/** Most connections Caddy opens to one dev-server upstream at once; further requests wait for a free connection. */
+export const UPSTREAM_MAX_CONNECTIONS = 32;
+/** How long Caddy keeps retrying a failed upstream dial before answering 502. */
+export const UPSTREAM_DIAL_RETRY = "10s";
+
+/**
+ * A dev-server route (any local route except a registered domain's exact
+ * name) caps its upstream connections and retries failed dials: a dev
+ * server's cold start, such as Vite's burst of module requests, otherwise
+ * overflows its listen queue and the dropped dials surface as 502s. Public
+ * origin routes and exact registered-domain routes keep a plain proxy.
+ */
+function upstreamProtected(route: ProxyRoute): boolean {
+  return !isPublic(route) && !(route.registeredDomain !== undefined && route.hostname.toLowerCase() === route.registeredDomain.toLowerCase());
+}
+
+function reverseProxy(route: ProxyRoute, indent: string): string[] {
+  const target = `${route.targetHost === "::1" ? "[::1]" : route.targetHost}:${route.targetPort}`;
+  if (!upstreamProtected(route)) return [`${indent}reverse_proxy ${target}`];
+  return [`${indent}reverse_proxy ${target} {`, `${indent}  lb_try_duration ${UPSTREAM_DIAL_RETRY}`, `${indent}  transport http {`,
+    `${indent}    max_conns_per_host ${UPSTREAM_MAX_CONNECTIONS}`, `${indent}  }`, `${indent}}`];
+}
+
 /** Path routes of one host, exact before prefix and longer before shorter, with a 404 fallback. */
 function pathRoutes(hostRoutes: readonly ProxyRoute[], fallbackHeader?: string): string[] {
   const exactRank = (route: ProxyRoute) => ((route.match ?? "prefix") === "exact" ? 1 : 0);
@@ -270,8 +292,7 @@ function pathRoutes(hostRoutes: readonly ProxyRoute[], fallbackHeader?: string):
   const lines = ["  route {"];
   ordered.forEach((route, index) => {
     const routePath = route.path ?? "/";
-    const targetHost = route.targetHost === "::1" ? "[::1]" : route.targetHost;
-    lines.push(`    @route${index} path ${pathMatcher(route)}`, `    handle @route${index} {`, ...(route.stripPrefix ? [`      uri strip_prefix ${routePath.replace(/\/$/, "")}`] : []), `      reverse_proxy ${targetHost}:${route.targetPort}`, "    }");
+    lines.push(`    @route${index} path ${pathMatcher(route)}`, `    handle @route${index} {`, ...(route.stripPrefix ? [`      uri strip_prefix ${routePath.replace(/\/$/, "")}`] : []), ...reverseProxy(route, "      "), "    }");
   });
   lines.push("    handle {", ...(fallbackHeader ? [`      ${fallbackHeader}`] : []), "      respond 404", "    }", "  }");
   return lines;
