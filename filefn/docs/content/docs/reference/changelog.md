@@ -7,6 +7,10 @@ description: Notable filefn releases and migration notes.
 
 filefn follows semver. The `@filefn/server` version is the spine of these notes. Breaking changes are flagged.
 
+## 0.8.3
+
+- `@filefn/server` matches an exact `contentTypes` pattern against the declared type's media-type essence, ignoring its parameters, so a policy that allows `image/svg+xml` accepts an upload declared `image/svg+xml; charset=utf-8`. Before, an exact pattern had to equal the whole declared type, parameters included. The declared type is stored unchanged. A pattern that names parameters, or a malformed declaration, still needs the whole declared type to match (ignoring case), wildcards are unchanged, and `image/*` still does not admit SVG.
+
 ## Unreleased
 
 - `@filefn/server` renders SVG images from their raster artifacts. For an `image/svg+xml` version, the `thumbnail`, `preview` and `full` render intents name its `thumbnail-small`/`thumbnail-medium`, `thumbnail-large`/`render-full` and `render-full`/`thumbnail-large` PNG artifacts when they exist. Before, `preview` looked only for `thumbnail-large` and `full` always returned the original, which is served as a download. Without artifacts the descriptors are unchanged. The `download` intent and every original download still serve the SVG as an `application/octet-stream` attachment. The SVG check ignores case and parameters. The new `fileFn.services.processing.backfillMissingRenders({ mimeTypes, limit, after })` triggers processing for current versions stored before they could be rendered, SVGs by default. It skips versions that already have a `render-full` artifact and pages with a cursor. It is safe to re-run and never changes or deletes originals. See [Processing › Backfilling existing versions](../features/processing#backfilling-existing-versions).
