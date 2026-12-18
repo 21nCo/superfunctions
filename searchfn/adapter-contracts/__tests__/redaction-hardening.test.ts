@@ -947,8 +947,8 @@ describe("quoted values across & after escaped keys, decoded re-checks and unclo
 
   it("scans quoted URL values across & in linear time", () => {
     expectLinearScaling(64_000, (n) => {
-      // n is even: each later part closes the quote the part before opened.
-      expect(href(`#${`${escapedKey}='a&`.repeat(n)}`)).toBe(`https://example.test/#${escapedKey}=[REDACTED]&`);
+      // A quote inside a later part is not at its end, so it never closes the value.
+      expect(href(`#${`${escapedKey}='a&`.repeat(n)}`)).toBe(`https://example.test/#${escapedKey}='[REDACTED]`);
       // Each part after a closed value leaves a quote of the same form open,
       // so the span continues (fail closed) and the trailing empty part stays.
       expect(href(`?${`${escapedKey}=%27&`.repeat(n)}`)).toBe(`https://example.test/?${escapedKey}=%27[REDACTED]%27&`);
@@ -1020,8 +1020,8 @@ describe("quoted URL values judged on decoded text and blanks after a scheme wor
 
   it("scans decoded quoted URL values across & in linear time", () => {
     expectLinearScaling(64_000, (n) => {
-      expect(href(`#${`${escapedKey}=%20'a&`.repeat(n)}`)).toBe(`https://example.test/#${escapedKey}=[REDACTED]&`);
-      expect(href(`?${`note=${escapedKey}%3D'a&`.repeat(n)}`)).toBe("https://example.test/?note=[REDACTED]&");
+      expect(href(`#${`${escapedKey}=%20'a&`.repeat(n)}`)).toBe(`https://example.test/#${escapedKey}=[REDACTED]`);
+      expect(href(`?${`note=${escapedKey}%3D'a&`.repeat(n)}`)).toBe("https://example.test/?note=[REDACTED]");
     });
   }, SCALING_TIMEOUT);
 });
@@ -1101,7 +1101,7 @@ describe("URL parameters judged on their original decoded text and blanks before
 
   it("judges escaped and quoted URL parameters in linear time", () => {
     expectLinearScaling(64_000, (n) => {
-      expect(href(`#${`${tokenKey}='a%5C'&`.repeat(n)}`)).toBe(`https://example.test/#${tokenKey}='[REDACTED]'&`);
+      expect(href(`#${`${tokenKey}='a%5C'&`.repeat(n)}`)).toBe(`https://example.test/#${tokenKey}='[REDACTED]`);
       expect(href(`?${`note=${tokenKey}%3D%27a;b%27&`.repeat(n)}`)).toBe(
         `https://example.test/?${"note=[REDACTED]&".repeat(n)}`,
       );
@@ -1175,10 +1175,8 @@ describe("quoted URL secrets judged from their own value and embedded userinfo m
   it("scans embedded userinfo and same-form closing quotes in linear time", () => {
     const part = `next=https://${embedded("u", "x&y")}@h&`;
     expectLinearScaling(64_000, (n) => {
-      // n is even; a literal quote closes the span, %27 does not.
-      expect(href(`#${`${tokenKey}='a&b%27&`.repeat(n)}`)).toBe(
-        `https://example.test/#${`${tokenKey}='[REDACTED]'&b%27&`.repeat(n / 2)}`,
-      );
+      // A quote inside a later part is not at its end, so the span never closes.
+      expect(href(`#${`${tokenKey}='a&b%27&`.repeat(n)}`)).toBe(`https://example.test/#${tokenKey}='[REDACTED]`);
       expect(href(`?${part.repeat(n)}`)).toBe(`https://example.test/?${"next=https://[REDACTED]@h&".repeat(n)}`);
     });
   }, SCALING_TIMEOUT);
@@ -1198,8 +1196,9 @@ describe("one quote state machine per URL secret and fail-closed userinfo in bot
     const cases: Array<[string, string]> = [
       [`#note=%22hi%20${tokenKey}='${first}%27&tail=${last}'&q=ok`, "#note=[REDACTED]&q=ok"],
       [`#${escapedKey}='${first}%27&tail=${last}'&q=ok`, `#${escapedKey}='[REDACTED]'&q=ok`],
-      // A close and a reopen inside one part keep the value open.
-      [`#${escapedKey}='${first}&mid=a'b'&tail=${last}'&state=ok`, `#${escapedKey}='[REDACTED]'&state=ok`],
+      // A quote inside a part never closes the value; the stray quote after
+      // the part that closes it continues the span to the end (fail closed).
+      [`#${escapedKey}='${first}&mid=a'b'&tail=${last}'&state=ok`, `#${escapedKey}='[REDACTED]`],
       [`#${escapedKey}=%27${first}'&chunk=${last}%27&state=ok`, `#${escapedKey}=%27[REDACTED]%27&state=ok`],
       // In a query the URL serialiser writes both quotes as %27, so the value
       // reads as closed in its own part; the next part's unmatched quote of the
@@ -1264,10 +1263,10 @@ describe("one quote state machine per URL secret and fail-closed userinfo in bot
       const userinfoPart = `n=https://a.test&${escapedKey}=${["s", "r"].join("@")}&`;
       const message = `connect https://${embedded("u", `x&${myTokenKey}=a&y`)}@h/p failed `;
       expectLinearScaling(64_000, (n) => {
-        // Each part closes the open quote and opens one at the other depth, so
-        // the value never closes; in the second input n is even.
+        // No part ends with the open quote at its own depth, so the value never
+        // closes.
         expect(href(`#${`${escapedKey}='a%27&`.repeat(n)}`)).toBe(`https://example.test/#${escapedKey}='[REDACTED]`);
-        expect(href(`#${`${escapedKey}='a'b'&`.repeat(n)}`)).toBe(`https://example.test/#${escapedKey}='[REDACTED]'&`);
+        expect(href(`#${`${escapedKey}='a'b'&`.repeat(n)}`)).toBe(`https://example.test/#${escapedKey}='[REDACTED]`);
         expect(href(`?${userinfoPart.repeat(n)}`)).toBe(`https://example.test/?${"n=https://[REDACTED]&".repeat(n)}`);
         expect(redactSensitiveString(message.repeat(n))).toBe("connect https://[REDACTED] failed ".repeat(n));
       });
@@ -1438,7 +1437,7 @@ describe("userinfo masks end with the authority, quoted URL values continue acro
       `https://out.test/?${tokenKey}='[REDACTED]'&keep=1`,
     );
     expect(href(`https://out.test/?note=${tokenKey}='a'&q=1#/r?state=ok`)).toBe("https://out.test/?note=[REDACTED]&q=1#/r?state=ok");
-    expect(href(`https://e.test/?note=${tokenKey}='a&note=${tokenKey}='a&#b&q=1`)).toBe("https://e.test/?note=[REDACTED]&#b&q=1");
+    expect(href(`https://e.test/?note=${tokenKey}='a&note=${tokenKey}='a&#b&q=1`)).toBe("https://e.test/?note=[REDACTED]");
     expect(href("https://e.test/#note='a&b'&q=1")).toBe("https://e.test/#note='a&b'&q=1");
     expect(href("https://e.test/#/callback?state=ok")).toBe("https://e.test/#/callback?state=ok");
     expect(href("https://e.test/?note=it's&q=1#/r?x=1")).toBe("https://e.test/?note=it%27s&q=1#/r?x=1");
@@ -1472,7 +1471,7 @@ describe("userinfo masks end with the authority, quoted URL values continue acro
         // The last credential's trailing blank goes with its fold check.
         expect(redactSensitiveString(`${nested}${tokenKey}=bearer x `.repeat(n))).toBe("https://[REDACTED] ".repeat(n).trimEnd());
         expect(href(`https://e.test/?${`note=${tokenKey}='a&`.repeat(n)}#${"b&".repeat(n)}`)).toBe(
-          `https://e.test/?note=[REDACTED]&#${"b&".repeat(n)}`,
+          "https://e.test/?note=[REDACTED]",
         );
         expect(href(`https://e.test/?note=${tokenKey}='a&${"c&".repeat(n)}#${"b&".repeat(n)}`)).toBe("https://e.test/?note=[REDACTED]");
         expect(redactSensitiveString(`a[${PW}][0][1][2][3][4]`.repeat(n))).toBe(`a[${PW}][0][1][2][3][4]`.repeat(n));

@@ -56,11 +56,15 @@ const KEY_VALUE_SECRET =
 // searched from one position (see sensitiveKeyStartsWithin).
 const SENSITIVE_KEY_SEPARATOR_FIND =
   /\b[\w-]{0,64}?(?:api[_-]?key|password|passwd|secret|token|authorization|connection(?:[_-]?string)?)(?:\]|%5D)?(?:(?:\[|%5B)[\w.-]{0,32}(?:\]|%5D)){0,4}["']?\s*[:=]/gi;
-const URL_CREDENTIALS = /(https?:\/\/)([^\s/@]+)@/gi;
-const POSTGRES_CREDENTIALS = /(postgres(?:ql)?:\/\/)([^\s/@]+)@/gi;
-// Embedded URL or Postgres userinfo (see maskUserinfo): only an authority's
-// userinfo, so a match never crosses /, ?, #, whitespace or a double quote.
-const USERINFO_CREDENTIALS = /((?:https?|postgres(?:ql)?):\/\/)([^\s/@?#"]+)@/gi;
+// Embedded URL userinfo of any scheme (see maskUserinfo): only an authority's
+// userinfo, so a match never crosses /, ?, #, whitespace or a double quote,
+// and it runs to the last @ before the authority ends (a raw @ in a password
+// stays inside it). The scheme starts a run of scheme characters, so a long
+// run of letters is tried once and the scan stays linear.
+const USERINFO_CREDENTIALS =
+  /(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/)([^\s/?#"]+)@(?=[^\s/?#"@]*(?:[\s/?#"]|$))/gi;
+// The same userinfo, removed once more after the key/value pass.
+const TRAILING_USERINFO = new RegExp(USERINFO_CREDENTIALS.source, "gi");
 // KEY_VALUE_SECRET tried at one position (see keyValueSpanEnd).
 const KEY_VALUE_SECRET_AT = new RegExp(KEY_VALUE_SECRET.source, "iy");
 // The end of a chunk of the text after a userinfo @: in a string, whitespace,
@@ -73,6 +77,10 @@ const AUTHORITY_END = /[/?#\s"',;&<>]/g;
 // of a plain value, a scheme word at a value's start, and an authorization key
 // with its separator.
 const WHITESPACE_RUN = /\s*/y;
+const WHITESPACE_FIND = /\s/g;
+// A character after a closing quote that ends a value in text but not in a
+// URL query or fragment (see keyValueMask).
+const URL_FALSE_CLOSE = /^[,;}\]]$/;
 const PLAIN_VALUE_END = /[\s,;]/g;
 const SCHEME_WORD_AT = /bearer|basic|token/iy;
 const AUTHORIZATION_SEPARATOR = /authorization(?:\]|%5D)?(?:(?:\[|%5B)[\w.-]{0,32}(?:\]|%5D)){0,4}["']?\s*[:=]$/i;
@@ -132,6 +140,11 @@ function isSensitiveKey(key: string): boolean {
   return false;
 }
 
+// URLSearchParams.toString() writes quotes as %22 and %27, and a quote it
+// decoded from a double escape as %2522 or %2527.
+const ENCODED_QUOTE = /%(?:25)*2[27]/i;
+const SEARCH_PARAMS_BASE = "https://search-params.invalid/";
+
 /** Form-encodes one query component, keeping the redaction marker readable. */
 function encodeQueryComponent(input: string): string {
   return new URLSearchParams([["", input]]).toString().slice(1).replace(ENCODED_REDACTED, REDACTED);
@@ -150,6 +163,14 @@ function encodeQueryComponent(input: string): string {
  * already masked is still found.
  */
 function redactSearchParams(params: URLSearchParams): string {
+  const query = params.toString();
+  // A quoted value may span entries (token="a&b"), which parsing splits into
+  // separate pairs; such a query goes through the URL query pipeline, which
+  // carries the quote state across &.
+  if (ENCODED_QUOTE.test(query)) {
+    const redacted = redactUrl(new URL(`${SEARCH_PARAMS_BASE}?${query}`));
+    return redacted.startsWith(`${SEARCH_PARAMS_BASE}?`) ? redacted.slice(SEARCH_PARAMS_BASE.length + 1) : REDACTED;
+  }
   const pairs: string[] = [];
   params.forEach((entry, key) => {
     const redactedKey = redactSensitiveString(key);
@@ -375,14 +396,17 @@ interface UrlQuote {
 }
 
 const UNCLOSABLE_DEPTH = -1;
+const BLANK_CHARACTER = /^\s$/;
 
 /**
  * The one quote state machine that decides a quoted URL secret value. It reads
  * decoded text from start with the quote state open (undefined: no quote
  * open) and returns the state at its end (with stopAtFirstOpen, the first
  * quote it opens). A quote (' or ") opens only when none
- * is open, and closes only on the same character at the same escape depth; a
- * backslash escapes the character after it. Linear in the text length.
+ * is open, and closes only on the same character at the same escape depth
+ * when only blanks follow it in the text (the end of its &-part); an interior
+ * quote never closes it. A backslash escapes the character after it. Linear
+ * in the text length.
  */
 function scanQuotes(
   text: DecodedUrlText,
@@ -391,6 +415,8 @@ function scanQuotes(
   stopAtFirstOpen = false,
 ): UrlQuote | undefined {
   const { characters, depths } = text;
+  let lastNonBlank = characters.length - 1;
+  while (lastNonBlank >= start && BLANK_CHARACTER.test(characters[lastNonBlank])) lastNonBlank -= 1;
   let state = open;
   for (let position = start; position < characters.length; position += 1) {
     const character = characters[position];
@@ -400,7 +426,11 @@ function scanQuotes(
       if (character !== '"' && character !== "'") continue;
       state = { quote: character, depth: depths[position] };
       if (stopAtFirstOpen) return state;
-    } else if (character === state.quote && (depths[position] === state.depth || depths[position] === state.altDepth)) {
+    } else if (
+      character === state.quote &&
+      position >= lastNonBlank &&
+      (depths[position] === state.depth || depths[position] === state.altDepth)
+    ) {
       state = undefined;
     }
   }
@@ -691,6 +721,7 @@ function maskUserinfoText(input: string, inUrl: boolean): { text: string; open?:
   let output = "";
   let position = 0;
   let open: UrlQuote | undefined;
+  const keySearch: KeySearchCache = { from: -1, match: null };
   const pattern = USERINFO_CREDENTIALS;
   pattern.lastIndex = 0;
   for (let match = pattern.exec(input); match !== null; match = pattern.exec(input)) {
@@ -713,7 +744,7 @@ function maskUserinfoText(input: string, inUrl: boolean): { text: string; open?:
         }
       }
       if (inUrl && end >= input.length) open = state;
-      if (!inUrl) end = keyValueSpanEnd(input, userinfoStart, end);
+      if (!inUrl) end = keyValueSpanEnd(input, userinfoStart, end, keySearch);
       output += `${scheme}${REDACTED}`;
     } else {
       output += `${scheme}${REDACTED}@`;
@@ -753,7 +784,29 @@ function userinfoHoldsSecret(userinfo: string): boolean {
  * computed once per line; otherwise the mask is computed. Line breaks are
  * only searched for inside the span, moving forward. So this stays linear.
  */
-function keyValueSpanEnd(input: string, start: number, spanEnd: number): number {
+/**
+ * The first SENSITIVE_KEY_SEPARATOR_FIND match in input at or after from. The
+ * last search is kept in cache: a search from a position no later than the
+ * match it found (or after a search that found none) has the same answer, so
+ * repeated searches over one input read each character a bounded number of
+ * times.
+ */
+interface KeySearchCache {
+  from: number;
+  match: RegExpExecArray | null;
+}
+
+function findSensitiveKey(input: string, from: number, cache: KeySearchCache): RegExpExecArray | null {
+  if (cache.from !== -1 && cache.from <= from && (cache.match === null || from <= cache.match.index)) {
+    return cache.match;
+  }
+  SENSITIVE_KEY_SEPARATOR_FIND.lastIndex = from;
+  cache.from = from;
+  cache.match = SENSITIVE_KEY_SEPARATOR_FIND.exec(input);
+  return cache.match;
+}
+
+function keyValueSpanEnd(input: string, start: number, spanEnd: number, cache: KeySearchCache): number {
   let end = spanEnd;
   let offset = start;
   let plainEnd = -1;
@@ -764,8 +817,7 @@ function keyValueSpanEnd(input: string, start: number, spanEnd: number): number 
   let scanFrom = start;
   let foldedTo = -1;
   while (offset < end) {
-    SENSITIVE_KEY_SEPARATOR_FIND.lastIndex = offset;
-    const key = SENSITIVE_KEY_SEPARATOR_FIND.exec(input);
+    const key = findSensitiveKey(input, offset, cache);
     if (key === null || key.index >= end) break;
     offset = key.index + key[0].length;
     WHITESPACE_RUN.lastIndex = offset;
@@ -969,8 +1021,7 @@ export function redactSensitive(value: unknown): any {
 
 export function redactSensitiveString(input: string): string {
   return redactKeyValues(maskUserinfo(input))
-    .replace(URL_CREDENTIALS, "$1[REDACTED]@")
-    .replace(POSTGRES_CREDENTIALS, "$1[REDACTED]@");
+    .replace(TRAILING_USERINFO, "$1[REDACTED]@");
 }
 
 /**
@@ -1054,13 +1105,23 @@ function foldEnd(input: string, end: number): number {
  * may extend past the match, see the rules above KEY_VALUE_SECRET) and its
  * replacement.
  */
-function keyValueMask(input: string, match: RegExpExecArray): { end: number; replacement: string } {
+function keyValueMask(
+  input: string,
+  match: RegExpExecArray,
+  inUrlComponent?: (index: number) => boolean,
+): { end: number; replacement: string } {
   const [whole, key, keyQuote, separator, valueQuote, , openQuote, scheme, credential] = match;
   let end = match.index + whole.length;
   // The scheme word is followed by a new key or assignment, not a credential.
   const standsAlone = scheme !== undefined && schemeWordStandsAlone(input, end - credential.length, end);
   let replacement: string;
-  if (valueQuote) {
+  if (valueQuote && inUrlComponent?.(match.index) && URL_FALSE_CLOSE.test(input[end] ?? "")) {
+    // In a URL query or fragment a quote closes a value only before blanks, &
+    // or the end of the component; this one is an interior quote, so the value
+    // stays open and is masked to the end of the line.
+    end = endOfLine(input, end);
+    replacement = `${key}${keyQuote}${separator}${valueQuote}${REDACTED}`;
+  } else if (valueQuote) {
     replacement = `${key}${keyQuote}${separator}${valueQuote}${REDACTED}${valueQuote}`;
   } else if (openQuote) {
     // An unclosed quoted authorization or scheme-labelled value may continue
@@ -1083,7 +1144,32 @@ function keyValueMask(input: string, match: RegExpExecArray): { end: number; rep
   return { end, replacement };
 }
 
+/**
+ * The [start, end) ranges of input that are the query and fragment of a URL:
+ * for each "://", from the first ? or # after it to the next whitespace.
+ * Each character is read once, so this stays linear.
+ */
+function urlComponentRanges(input: string): Array<[number, number]> {
+  const ranges: Array<[number, number]> = [];
+  let from = 0;
+  for (let at = input.indexOf("://", from); at !== -1; at = input.indexOf("://", from)) {
+    const end = runEnd(input, at, WHITESPACE_FIND);
+    let position = at + 3;
+    while (position < end && input[position] !== "?" && input[position] !== "#") position += 1;
+    if (position < end) ranges.push([position, end]);
+    from = end;
+  }
+  return ranges;
+}
+
 function redactKeyValues(input: string): string {
+  const ranges = input.includes("://") ? urlComponentRanges(input) : [];
+  let range = 0;
+  // Matches are found in increasing order, so the ranges are walked once.
+  const inUrlComponent = (index: number): boolean => {
+    while (range < ranges.length && ranges[range][1] <= index) range += 1;
+    return range < ranges.length && ranges[range][0] <= index;
+  };
   // The shared global pattern is reset here; nothing below re-enters this
   // function, so its lastIndex is never shared between two scans.
   const pattern = KEY_VALUE_SECRET;
@@ -1092,7 +1178,7 @@ function redactKeyValues(input: string): string {
   let cursor = 0;
   let match: RegExpExecArray | null;
   while ((match = pattern.exec(input)) !== null) {
-    const { end, replacement } = keyValueMask(input, match);
+    const { end, replacement } = keyValueMask(input, match, inUrlComponent);
     output += input.slice(cursor, match.index) + replacement;
     cursor = end;
     pattern.lastIndex = end;

@@ -125,6 +125,38 @@ describe("form 3: quoted secret values in a URL query or fragment", () => {
     expect(output.endsWith("&keep=1")).toBe(true);
   });
 
+  it.each([",", ";", "}", "]"])("never closes on a quote followed by %s in URL text", (character) => {
+    for (const href of [
+      `https://example.test/?token='abc'${character}${SECRET}'&q=1`,
+      `https://example.test/#token="abc"${character}${SECRET}"&q=1`,
+    ]) {
+      expectHidden(redactSensitiveString(href));
+      expectHidden(redactSensitive(new URL(href)) as string);
+    }
+    // Outside a URL the quote still ends the value.
+    expect(redactSensitiveString(`token='abc'${character} next`)).toBe(`token='${R}'${character} next`);
+  });
+
+  it("carries an escaped quote state across later parts until a part ends with the quote", () => {
+    const output = redactSensitive(new URL(`https://example.test/?token=%22a%22,&x=,&end=${SECRET}%22`)) as string;
+    expectHidden(output);
+  });
+
+  it.each([
+    [`token="${SECRET}&${SECRET}-2"&q=1`],
+    [`a=1&${PW}='${SECRET}&${SECRET}-2&${SECRET}-3'`],
+    [`user[${PW}]="${SECRET}&${SECRET}-2"&q=1`],
+    [`q=token="${SECRET}&${SECRET}-2"`],
+    [`token="${SECRET}"&${SECRET}-2"&q=1`],
+  ])("hides a quoted value that spans & in URLSearchParams: %s", (query) => {
+    for (const output of [
+      redactSensitive(new URLSearchParams(query)) as string,
+      redactSensitive({ params: new URL(`https://example.test/?${query}`).searchParams }).params as string,
+    ]) {
+      expectHidden(output);
+    }
+  });
+
   it("never hides less on the URL path than on the string path", () => {
     for (const href of [
       `https://example.test/?token='a ${SECRET}'&q=1`,
@@ -147,6 +179,21 @@ describe("form 4: userinfo passwords", () => {
     const output = redactSensitiveString(`${scheme}://${userinfo(SECRET)}@db.example.test/app?q=1`);
     expectHidden(output);
     expect(output).toContain("@db.example.test/app?q=1");
+  });
+
+  it("hides a password that holds a raw @ up to the last @ of the authority", () => {
+    for (const scheme of ["postgres", "https"]) {
+      const output = redactSensitiveString(`${scheme}://${userinfo(`${SECRET}@x`)}@db.example.test/app`);
+      expectHidden(output);
+      expect(output).toBe(`${scheme}://${R}@db.example.test/app`);
+    }
+    const nested = redactSensitive(new URL(`https://h.test/?next=https://${userinfo(`${SECRET}@x`)}@o.test/`)) as string;
+    expectHidden(nested);
+  });
+
+  it.each(["mongodb", "mongodb+srv", "redis", "mysql", "amqp"])("hides the userinfo of a %s URL in a string", (scheme) => {
+    const output = redactSensitiveString(`connect ${scheme}://${userinfo(SECRET)}@db.example.test:1234/app failed`);
+    expect(output).toBe(`connect ${scheme}://${R}@db.example.test:1234/app failed`);
   });
 
   it("hides userinfo through the URL entry point", () => {
@@ -188,6 +235,19 @@ describe("form 5: linear-time scans", () => {
           redactSensitive(new URL(`https://example.test/?${`tok=${word}&`.repeat(n)}`));
         });
       }
+    },
+    SCALING_TIMEOUT,
+  );
+
+  it(
+    "scans many URLs whose userinfo holds an escaped sensitive key in linear time",
+    () => {
+      expectLinear(1_000, (n) => {
+        redactSensitiveString(`https://${["svc", `pass%77ord=${SECRET}`].join(":")}@example.test/p `.repeat(n));
+      });
+      expectLinear(2_000, (n) => {
+        redactSensitiveString(`${"a".repeat(n)}://${"b".repeat(n)}`);
+      });
     },
     SCALING_TIMEOUT,
   );
