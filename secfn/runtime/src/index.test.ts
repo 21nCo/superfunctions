@@ -60,7 +60,7 @@ describe("secfn runtime", () => {
 
   it("formats dotenv without writing files", () => {
     expect(formatDotEnv({ API_KEY: "abc123", COMPLEX: "hello world" })).toBe(
-      'API_KEY=abc123\nCOMPLEX="hello world"',
+      ('API_KEY=abc123\n' + 'COMPLEX="hello world"'),
     );
   });
 

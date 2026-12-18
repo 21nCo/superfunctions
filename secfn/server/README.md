@@ -134,3 +134,27 @@ HAVING count(*) > 1;
 ```
 
 Choose one name per set before rerunning the migration. A deterministic candidate is each conflicting set's unique `id`: verify that no other set in that identity scope already uses the candidate as its name, then rename only the selected conflicting rows by ID in a transaction. Keep the original IDs and member references. If a candidate collides with an existing name, choose a distinct explicit name instead. The migration verifies uniqueness again; abort and review any remaining conflicts rather than dropping data. Migration connections must roll back a failed `BEGIN…COMMIT` script before issuing cleanup or retry statements.
+
+## Security defaults
+
+- **Admin routes fail closed.** Every `/admin/*` route requires the `authorize`
+  callback to return `true`. If `authorize` is omitted the route is denied and a
+  `permission_denied` audit event is written.
+- **Secret-set reveal has its own permission.** `POST /admin/secret-sets/:id/reveal`
+  checks the `secret-sets:reveal` action rather than `secret-sets:read`.
+- **Runtime tokens are bound to their tenant, namespace and environment.** A service
+  token issued for a specific `namespace` or `environment` only resolves secrets
+  there. When the requested scope resolves cleanly but does not match the token's
+  tenant, namespace or environment binding, the request returns `403` and writes a
+  `permission_denied` audit event attributed to the token id (never the raw
+  token). Requests whose scope fails to resolve first (a `namespaceId` or
+  `environmentId` that is unknown or belongs to another tenant, or IDs and names
+  that contradict each other) are rejected earlier with `404` or `400` and no audit
+  event. Unknown, revoked or expired tokens return `403` without an audit event,
+  since no token can be identified.
+- **Service-token creation is audited.** Issuing a token writes a `create` audit
+  event (never the raw token) before the token row is stored. If the audit write
+  fails, nothing is stored and the error is rethrown, so a failed issuance (or a
+  crash part-way through) never leaves a usable token behind. If storing the
+  row fails after the audit, the audit event names a token id that was never
+  stored.
