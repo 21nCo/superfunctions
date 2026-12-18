@@ -1,6 +1,6 @@
 {
   "name": "@devfn/ports",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Concurrency-safe worktree-aware port allocation and reconciliation for DevFn",
   "repository": {
     "type": "git",
