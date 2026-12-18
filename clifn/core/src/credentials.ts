@@ -119,7 +119,10 @@ function prepareCredentialsDirectory(path: string): void {
   const parent = dirname(directory);
   let created = false;
   try {
-    if (parent !== directory) mkdirSync(parent, { recursive: true, mode: 0o700 });
+    // Only a missing parent is created: a recursive mkdir that reaches a drive root can fail on Windows (EPERM).
+    if (parent !== directory && lstatSync(parent, { throwIfNoEntry: false }) === undefined) {
+      mkdirSync(parent, { recursive: true, mode: 0o700 });
+    }
     // Not recursive, so success means this call made the final directory, not just an ancestor.
     mkdirSync(directory, { mode: 0o700 });
     created = true;

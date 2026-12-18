@@ -2,7 +2,7 @@
 
 ## 0.14.0
 
-- Credential writes check the credentials directory without following a link (CLI-31). A symbolic link at the directory itself, dangling or not, is rejected with `CLIFN_CREDENTIAL_DIRECTORY_SYMLINK` and nothing is written through it; a file there is reported as `ENOTDIR`. A real directory that already exists is used as it is and its mode is no longer changed to `0700`: its permissions are the caller's to manage. A directory the store creates still gets mode `0700`, and cooperating writers creating it at the same time are tolerated.
+- Credential writes check the credentials directory without following a link (CLI-31). A symbolic link at the directory itself, dangling or not, is rejected with `CLIFN_CREDENTIAL_DIRECTORY_SYMLINK` and nothing is written through it; a file there is reported as `ENOTDIR`. A real directory that already exists is used as it is and its mode is no longer changed to `0700` on POSIX: its permissions are the caller's to manage. On POSIX, a directory the store creates still gets mode `0700`, and cooperating writers creating it at the same time are tolerated.
 - Credential store errors now carry a stable `code` equal to their message: `CLIFN_CREDENTIAL_STORE_BUSY` (still with the lock-open failure as `cause`), `CLIFN_CREDENTIAL_SYMLINK`, `CLIFN_CREDENTIAL_DIRECTORY_SYMLINK` and `CLIFN_INVALID_PROFILE_NAME`. Messages are unchanged, and the runner still reports these with their fixed descriptions. The `CredentialErrorCode` type is exported from the package root.
 - `EnvError` is exported from `@clifn/core/env` and the package root, so callers can check `error instanceof EnvError` for the `read*Env` helpers.
 
