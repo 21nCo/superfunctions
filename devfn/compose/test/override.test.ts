@@ -1137,6 +1137,40 @@ describe("gated Compose launcher", () => {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
+  it("never runs the command when the start is aborted while its launcher is being recorded", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "devfn-gated-abort-"));
+    const marker = path.join(root, "ran");
+    const touch = ["-e", `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'x');`];
+    try {
+      const controller = new AbortController();
+      let recorded: { pid: number; birthSignature?: string } | undefined;
+      await expect(runGatedCommand(process.execPath, touch, { signal: controller.signal, onLaunched: async (launcher) => { recorded = launcher; controller.abort(); } }))
+        .rejects.toMatchObject({ killed: true, message: expect.stringContaining("was aborted") });
+      expect(await gatedLauncherStatus(recorded!)).toBe("gone");
+      await delay(200);
+      await expect(readFile(marker)).rejects.toMatchObject({ code: "ENOENT" });
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it("releases its abort listener once the command has finished", async () => {
+    const controller = new AbortController();
+    const added: unknown[] = [];
+    const removed: unknown[] = [];
+    const add = controller.signal.addEventListener.bind(controller.signal);
+    const remove = controller.signal.removeEventListener.bind(controller.signal);
+    controller.signal.addEventListener = ((type: string, listener: EventListenerOrEventListenerObject, options?: AddEventListenerOptions | boolean) => {
+      if (type === "abort") added.push(listener);
+      add(type, listener, options);
+    }) as typeof controller.signal.addEventListener;
+    controller.signal.removeEventListener = ((type: string, listener: EventListenerOrEventListenerObject, options?: EventListenerOptions | boolean) => {
+      if (type === "abort") removed.push(listener);
+      remove(type, listener, options);
+    }) as typeof controller.signal.removeEventListener;
+    await runGatedCommand(process.execPath, ["-e", "process.stdout.write('ok')"], { signal: controller.signal, onLaunched: async () => undefined });
+    expect(added).toHaveLength(1);
+    expect(removed).toEqual(added);
+  });
+
   it.skipIf(process.platform === "win32")("stops a timed-out launcher, or one that exited, with everything it started", async () => {
     let recorded: { pid: number; birthSignature?: string } | undefined;
     const script = "require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' }); setTimeout(() => {}, 60000);";

@@ -113,6 +113,8 @@ export const runGatedCommand: GatedCommandRunner = async (file, args, options) =
   try {
     if (!birthSignature) throw new ProcessError("DEVFN_PROCESS_START_FAILED", `Could not establish a launcher identity for ${file}; refusing to run it unrecorded.`);
     await options.onLaunched(launcher);
+    // Recording is asynchronous: a cancel that landed during it must not open the gate.
+    if (options.signal?.aborted) throw Object.assign(new Error(`Command ${file} ${args.join(" ")} was aborted.`), { stdout: "", stderr: "", killed: true });
   } catch (error) {
     // Closing the channel before the gate opens makes the launcher exit
     // without running the command.
@@ -134,9 +136,14 @@ export const runGatedCommand: GatedCommandRunner = async (file, args, options) =
   });
   let timer: NodeJS.Timeout | undefined;
   const timedOut = options.timeout ? new Promise<"timeout">((resolve) => { timer = setTimeout(() => resolve("timeout"), options.timeout); }) : undefined;
-  const cancelled = options.signal ? new Promise<"aborted">((resolve) => { if (options.signal!.aborted) resolve("aborted"); else options.signal!.addEventListener("abort", () => resolve("aborted"), { once: true }); }) : undefined;
+  let onAbort: (() => void) | undefined;
+  const cancelled = options.signal ? new Promise<"aborted">((resolve) => {
+    onAbort = () => resolve("aborted");
+    if (options.signal!.aborted) onAbort(); else options.signal!.addEventListener("abort", onAbort, { once: true });
+  }) : undefined;
   const outcome = await Promise.race([closed, overflow, ...(timedOut ? [timedOut] : []), ...(cancelled ? [cancelled] : [])]);
   clearTimeout(timer);
+  if (onAbort) options.signal!.removeEventListener("abort", onAbort);
   // An exited launcher may have left a member that could still act for it.
   // A failed stop never hides the command's own outcome; it is reported with it.
   let stopError: unknown;
