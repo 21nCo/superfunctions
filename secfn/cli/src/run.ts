@@ -92,39 +92,35 @@ async function scanStagedFiles(scanner: ReturnType<typeof createSecurityScanner>
   // Scan the blobs recorded in the index, which are what the commit will
   // contain, never the working-tree files: with partial staging the two differ
   // and a secret that is staged but since edited out locally must still be
-  // found. git prints paths relative to the repository root (NUL-separated with
-  // -z, so unusual names are not quoted), so findings resolve them against it.
-  const { stdout: rootOut } = await execFileAsync("git", ["rev-parse", "--show-toplevel"]);
+  // found. Replacement refs are ignored so the blob read is the one the index
+  // records. Git runs from the caller's directory (a relative GIT_DIR resolves
+  // there) and prints paths relative to the repository root.
+  const env = { ...process.env, GIT_NO_REPLACE_OBJECTS: "1" };
+  const { stdout: rootOut } = await execFileAsync("git", ["rev-parse", "--show-toplevel"], { env });
   const root = rootOut.trim();
-  const { stdout: names } = await execFileAsync(
+  // `--raw -z` gives ":<old mode> <new mode> <old oid> <new oid> <status>\0<path>\0"
+  // per staged entry, so the output scales with the staged set and each path
+  // comes with its own index blob (no lookup by decoded name).
+  const { stdout: raw } = await execFileAsync(
     "git",
-    ["diff", "--cached", "--name-only", "--no-renames", "--diff-filter=ACMRT", "-z"],
-    { cwd: root, maxBuffer: 64 * 1024 * 1024 },
+    ["diff", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", "--diff-filter=ACMRT"],
+    { env, maxBuffer: 64 * 1024 * 1024 },
   );
-  const staged = new Set(names.split("\0").filter(Boolean));
-  if (staged.size === 0) return [];
-  // `ls-files --stage` lists "<mode> <object> <stage>\t<path>" for each index
-  // entry; only stage-0 regular files and symlinks hold blobs (gitlinks and
-  // unmerged entries are skipped).
-  const { stdout: entries } = await execFileAsync(
-    "git",
-    ["ls-files", "--stage", "-z"],
-    { cwd: root, maxBuffer: 64 * 1024 * 1024 },
-  );
+  const fields = raw.split("\0");
   const findings: SecurityFinding[] = [];
-  for (const entry of entries.split("\0")) {
-    const tab = entry.indexOf("\t");
-    if (tab < 0) continue;
-    const path = entry.slice(tab + 1);
-    if (!staged.has(path)) continue;
-    const [mode, object, stage] = entry.slice(0, tab).split(" ");
-    if (stage !== "0" || mode === "160000" || !object) continue;
+  for (let i = 0; i + 1 < fields.length; i += 2) {
+    const header = fields[i];
+    const path = fields[i + 1];
+    if (!header.startsWith(":") || !path) continue;
+    const [, mode, , object] = header.slice(1).split(" ");
+    // Gitlinks (submodules) have no blob to read.
+    if (mode === "160000" || !object) continue;
     let content: string;
     try {
-      const { stdout: size } = await execFileAsync("git", ["cat-file", "-s", object], { cwd: root });
+      const { stdout: size } = await execFileAsync("git", ["cat-file", "-s", object], { env });
       if (Number(size.trim()) > MAX_STAGED_BLOB_BYTES) continue;
       const blob = await execFileAsync("git", ["cat-file", "blob", object], {
-        cwd: root,
+        env,
         encoding: "buffer",
         maxBuffer: MAX_STAGED_BLOB_BYTES + 1,
       });

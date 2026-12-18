@@ -412,7 +412,9 @@ async function runtimeRead<TContext extends SecFnRequestContext>(
     services.audit.write({
       type: "permission_denied",
       severity: "medium",
-      tenantId: scrub(tenantId),
+      // A tenant that carries the bearer value is not a real tenant; file the
+      // event without one rather than under a rewritten tenant ID.
+      tenantId: tenantId !== undefined && tenantId.includes(tokenValue) ? undefined : tenantId,
       namespace: scrub(fullScope.namespace),
       actorId,
       ip: scrub(ctx.ip),
