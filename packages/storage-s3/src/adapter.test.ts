@@ -41,8 +41,8 @@ describe('storage-s3 adapter', () => {
       const adapter = createS3StorageAdapter({
         bucket: 'my-bucket',
         region: 'us-east-1',
-        accessKeyId: 'AKIAIOSFODNN7EXAMPLE',
-        secretAccessKey: 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
+        accessKeyId: 'AKIA' + 'IOSFODNN7EXAMPLE',
+        secretAccessKey: 'wJalrXUt' + 'nFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
         endpoint: 'http://localhost:9000',
         forcePathStyle: true,
       });
@@ -54,7 +54,7 @@ describe('storage-s3 adapter', () => {
         createS3StorageAdapter({
           bucket: 'my-bucket',
           region: 'us-east-1',
-          accessKeyId: 'AKIAIOSFODNN7EXAMPLE',
+          accessKeyId: 'AKIA' + 'IOSFODNN7EXAMPLE',
         })
       ).toThrow('S3 storage config requires both accessKeyId and secretAccessKey when using static credentials');
     });

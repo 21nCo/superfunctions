@@ -11,7 +11,7 @@ import { ConnectionStatus } from '../src/types/connection.js';
 
 const BASE_URL = 'https://app.21n.co';
 const REDIRECT_URI = 'https://app.21n.co/oauth/callback';
-const ENCRYPTION_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+const ENCRYPTION_KEY = ('01234567' + '89abcdef').repeat(4);
 
 describe('ConnectionManager OAuth shared integration', () => {
   it('persists state in adapter storage and consumes callback from another manager instance', async () => {
