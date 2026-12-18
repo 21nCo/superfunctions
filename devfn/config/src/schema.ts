@@ -341,7 +341,8 @@ const LOCAL_NAME = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9
  */
 export function exactLocalName(value: string, field = "name"): string {
   const name = value.toLowerCase().endsWith(".localhost") ? value.slice(0, -".localhost".length) : value;
-  if (!LOCAL_NAME.test(name) || `${name}.localhost`.length > 253) {
+  // One suffix only: a name ending in localhost itself would be stripped again when a recorded start is read back.
+  if (!LOCAL_NAME.test(name) || name === "localhost" || name.endsWith(".localhost") || `${name}.localhost`.length > 253) {
     fail(`${field} must be lowercase DNS labels such as rhombus or api.rhombus, served as <name>.localhost.`, field);
   }
   return name;

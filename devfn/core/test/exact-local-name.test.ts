@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
 import net from "node:net";
 import { tmpdir } from "node:os";
@@ -18,10 +18,10 @@ vi.mock("@devfn/proxy", async (importOriginal) => {
 });
 
 import { validateDevFnConfig } from "@devfn/config";
-import { allocateEphemeralPort } from "@devfn/ports";
+import { allocateEphemeralPort, FilePortRegistry } from "@devfn/ports";
 import { CaddyProxyController } from "@devfn/proxy";
 import { DevFnOrchestrator, withLocalNames } from "../src/index.js";
-import { SERVER, stubbedProxy } from "./proxy-fixture.js";
+import { SERVER, stubbedProxy, useProxyPorts } from "./proxy-fixture.js";
 
 const closers: Array<() => Promise<void>> = [];
 afterEach(async () => { while (closers.length) await closers.pop()!(); });
@@ -36,13 +36,8 @@ async function fixture(prefix: string) {
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   closers.push(async () => { server.closeAllConnections(); await new Promise<void>((resolve) => server.close(() => resolve())); });
   const ports = { adminPort: await allocateEphemeralPort(), httpPort: (server.address() as net.AddressInfo).port, httpsPort: await allocateEphemeralPort() };
-  const original = { admin: process.env.DEVFN_PROXY_ADMIN_PORT, http: process.env.DEVFN_PROXY_HTTP_PORT, https: process.env.DEVFN_PROXY_HTTPS_PORT };
-  Object.assign(process.env, { DEVFN_PROXY_ADMIN_PORT: String(ports.adminPort), DEVFN_PROXY_HTTP_PORT: String(ports.httpPort), DEVFN_PROXY_HTTPS_PORT: String(ports.httpsPort) });
-  closers.push(async () => {
-    for (const [key, value] of [["DEVFN_PROXY_ADMIN_PORT", original.admin], ["DEVFN_PROXY_HTTP_PORT", original.http], ["DEVFN_PROXY_HTTPS_PORT", original.https]] as const) {
-      if (value === undefined) delete process.env[key]; else process.env[key] = value;
-    }
-  });
+  const restorePorts = useProxyPorts(ports);
+  closers.push(async () => restorePorts());
   const stub = await stubbedProxy(prefix, ports);
   closers.push(async () => { stub.restore(); await rm(stub.root, { recursive: true, force: true }); });
   const other = await mkdtemp(path.join(tmpdir(), `${prefix}other-`));
@@ -61,14 +56,14 @@ it("serves an exact name for one start, refuses it to another checkout naming th
   const first = await orchestrator.up({ config: base, root, stateDir, localNames: { "": "rhombus" } });
   expect(first.state).toBe("ready");
   expect(first.localNames).toEqual({ app: "rhombus" });
-  expect(first.routes).toMatchObject([{ hostname: "rhombus.localhost", holder: path.resolve(root) }]);
+  expect(first.routes).toMatchObject([{ hostname: "rhombus.localhost", holder: await realpath(root) }]);
   expect(new URL(first.urls.app!).hostname).toBe("rhombus.localhost");
   // Status judges the lifecycle by the names it started with, and reports them.
   expect(await orchestrator.status({ config: base, root, probeRoutes: false })).toMatchObject({ ok: true, state: "ready", names: { app: "rhombus.localhost" } });
 
   const refused = orchestrator.up({ config: base, root: other, stateDir, localNames: { app: "rhombus.localhost" } });
-  await expect(refused).rejects.toMatchObject({ code: "DEVFN_LOCAL_NAME_HELD", details: { hostname: "rhombus.localhost", holder: path.resolve(root) } });
-  await expect(refused).rejects.toThrow(`rhombus.localhost is held by the DevFn lifecycle in ${path.resolve(root)}. Free it by running devfn down in ${path.resolve(root)}`);
+  await expect(refused).rejects.toMatchObject({ code: "DEVFN_LOCAL_NAME_HELD", details: { hostname: "rhombus.localhost", holder: await realpath(root) } });
+  await expect(refused).rejects.toThrow(`rhombus.localhost is held by the DevFn lifecycle in ${await realpath(root)}. Free it by running devfn down --state-dir ${JSON.stringify(await realpath(stateDir))} in ${await realpath(root)}`);
   expect(await orchestrator.status({ config: base, root: other, probeRoutes: false })).toMatchObject({ state: "stopped" });
 
   // Without a name the other checkout still gets its unique worktree name.
@@ -79,9 +74,11 @@ it("serves an exact name for one start, refuses it to another checkout naming th
   expect(unnamed.localNames).toBeUndefined();
 
   await orchestrator.down({ config: base, root, stateDir });
+  // A stopped lifecycle holds no name.
+  expect(await orchestrator.status({ config: base, root, probeRoutes: false })).not.toHaveProperty("names");
   // Once the holder stopped, the name can be taken; the start replaces the unnamed lifecycle.
   const second = await orchestrator.up({ config: base, root: other, stateDir, localNames: { "": "rhombus" } });
-  expect(second.routes).toMatchObject([{ hostname: "rhombus.localhost", holder: path.resolve(other) }]);
+  expect(second.routes).toMatchObject([{ hostname: "rhombus.localhost", holder: await realpath(other) }]);
   // A start without the name returns the route to the worktree name.
   const back = await orchestrator.up({ config: base, root: other, stateDir });
   expect(back.routes[0]!.hostname).toBe(unnamed.routes[0]!.hostname);
@@ -98,7 +95,7 @@ it("reclaims an exact name whose holder can no longer run", async () => {
     targetPort: await allocateEphemeralPort(), tls: "off", holder: path.join(tmpdir(), "devfn-exact-name-deleted-worktree") }], "gone");
   const receipt = await orchestrator.up({ config: named, root, stateDir });
   expect(receipt.state).toBe("ready");
-  expect(receipt.routes).toMatchObject([{ hostname: "rhombus.localhost", holder: path.resolve(root) }]);
+  expect(receipt.routes).toMatchObject([{ hostname: "rhombus.localhost", holder: await realpath(root) }]);
   // A manifest name is not a command-line name.
   expect(receipt.localNames).toBeUndefined();
   expect(await new CaddyProxyController(stateDir).routedInstanceIds()).toEqual([receipt.instanceId]);
@@ -119,4 +116,26 @@ it("applies command-line names only to local routes of the profile", () => {
   expect(withLocalNames(two, "default", { missing: "rhombus", app: "rhombus" }, false).names).toEqual({ app: "rhombus" });
   expect(withLocalNames(two, "default", undefined, true).config).toBe(two);
   expect(withLocalNames(config(), "default", { "": "rhombus.localhost" }, true).names).toEqual({ app: "rhombus" });
+});
+
+it("refuses a name another instance reserved for a start that has not activated its routes yet", async () => {
+  const { root, stateDir } = await fixture("devfn-exact-name-reserved-");
+  const orchestrator = new DevFnOrchestrator();
+  const base = config();
+  closers.push(async () => { await orchestrator.down({ config: base, root, stateDir }).catch(() => undefined); });
+  // A concurrent start of another checkout: its ports and name are reserved, its routes not yet written.
+  const registry = new FilePortRegistry(path.join(stateDir, "registry.json"));
+  await registry.reserve({ projectId: "fixture", instanceId: "sibling", invocationId: "sibling-start", profile: "default",
+    requests: [{ name: "app", spec: {}, hostname: "rhombus.localhost" }] });
+  await expect(orchestrator.up({ config: base, root, stateDir, localNames: { "": "rhombus" } })).rejects.toMatchObject({
+    code: "DEVFN_LOCAL_NAME_HELD", message: expect.stringContaining("rhombus.localhost is reserved by DevFn instance sibling"), details: { holderInstanceId: "sibling" } });
+  expect((await registry.read()).allocations.filter((allocation) => allocation.instanceId !== "sibling")).toEqual([]);
+  // Once that start is released, the name is free.
+  await registry.release({ invocationId: "sibling-start" });
+  expect((await orchestrator.up({ config: base, root, stateDir, localNames: { "": "rhombus" } })).routes[0]!.hostname).toBe("rhombus.localhost");
+}, 60_000);
+
+it("refuses --name on a profile without the proxy", async () => {
+  const plain = validateDevFnConfig({ ...config(), profiles: { default: { processes: ["app"], proxy: false } } });
+  await expect(new DevFnOrchestrator().up({ config: plain, root: tmpdir(), localNames: { app: "rhombus" } })).rejects.toThrow("--name needs the proxy; profile default does not enable it.");
 });
