@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 // @ts-expect-error The build script is plain JavaScript without declarations.
-import { declareGeneratedProps, inferredIndexDeclaration, inferredPartDeclaration, parseIndexSource, typedIndexDeclaration, typedPartDeclaration } from '../scripts/declare-generated-props.mjs';
+import { declareGeneratedProps, emittedTypedIndexDeclaration, emittedTypedPartDeclaration, inferredIndexDeclaration, inferredPartDeclaration, parseIndexSource, typedIndexDeclaration, typedPartDeclaration } from '../scripts/declare-generated-props.mjs';
 
 const packageRoot = fileURLToPath(new URL('..', import.meta.url));
 let root = '';
@@ -43,6 +43,15 @@ describe('declareGeneratedProps', () => {
     expect(read('generated/input/InputRoot.svelte.d.ts')).toContain('variant?: StyledVariant;');
     expect(read('generated/input/index.d.ts')).toBe(typedIndexDeclaration({ parts: ['InputRoot'], primitive: 'Input', members: [['Root', 'InputRoot']] }));
     expect(declareGeneratedProps({ srcDir, distDir })).toEqual({ parts: 1, primitives: 1, rewritten: 0 });
+  });
+
+  it('keeps the typed declarations an svelte2tsx that honours the props type argument emits', () => {
+    const index = { parts: ['InputRoot'], primitive: 'Input', members: [['Root', 'InputRoot']] };
+    writeFileSync(path.join(distDir, 'generated', 'input', 'InputRoot.svelte.d.ts'), emittedTypedPartDeclaration('InputRoot'));
+    writeFileSync(path.join(distDir, 'generated', 'input', 'index.d.ts'), emittedTypedIndexDeclaration(index));
+    expect(declareGeneratedProps({ srcDir, distDir })).toEqual({ parts: 1, primitives: 1, rewritten: 0 });
+    expect(read('generated/input/InputRoot.svelte.d.ts')).toBe(emittedTypedPartDeclaration('InputRoot'));
+    expect(read('generated/input/index.d.ts')).toContain('variant?: import("@uifn/recipes/component").ComponentRecipeVariant;');
   });
 
   it('fails and writes nothing when an emitted declaration is not the expected shape', () => {

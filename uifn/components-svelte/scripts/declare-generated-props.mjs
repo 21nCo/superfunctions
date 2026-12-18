@@ -50,12 +50,48 @@ ${pad}    styles: any;
 ${pad}} & Record<string, any>, {}, "">`;
 }
 
+// The props an svelte-package whose svelte2tsx honours the type argument writes inline (svelte2tsx 0.7.61, the
+// version in the workspace lockfile; 0.7.67, which an isolated install resolves, infers them as above).
+function emittedTypedProps(depth) {
+  const pad = '    '.repeat(depth);
+  const recipe = (type) => `import("@uifn/recipes/component").${type}`;
+  return `import("svelte").Component<Record<string, unknown> & {
+${pad}    class?: string;
+${pad}    style?: ${recipe('ComponentRecipeStyle')};
+${pad}    variant?: ${recipe('ComponentRecipeVariant')};
+${pad}    size?: ${recipe('ComponentRecipeSize')};
+${pad}    density?: ${recipe('ComponentRecipeDensity')};
+${pad}    unstyled?: boolean;
+${pad}    classes?: ${recipe('ComponentRecipeClasses')};
+${pad}    styles?: ${recipe('ComponentRecipeStyles')};
+${pad}}, {}, "">`;
+}
+
 // What marks an inferred declaration anywhere in the output, whatever its indentation.
 const INFERRED_MARKER = /\bvariant: any;\s+size: any;\s+density: any;/;
 
 /** The declaration svelte-package emits for a generated part. */
 export function inferredPartDeclaration(name) {
   return `declare const ${name}: ${inferredProps(0)};
+type ${name} = ReturnType<typeof ${name}>;
+export default ${name};
+`;
+}
+
+/** The part declaration an svelte2tsx that honours the type argument emits; already typed, so it is kept. */
+export function emittedTypedPartDeclaration(name) {
+  return `import { type ComponentRecipeClasses as StyledClasses, type ComponentRecipeDensity as StyledDensity, type ComponentRecipeStyle as StyledInlineStyle, type ComponentRecipeSize as StyledSize, type ComponentRecipeStyles as StyledStyles, type ComponentRecipeVariant as StyledVariant } from '@uifn/recipes/component';
+type $$ComponentProps = Record<string, unknown> & {
+    class?: string;
+    style?: StyledInlineStyle;
+    variant?: StyledVariant;
+    size?: StyledSize;
+    density?: StyledDensity;
+    unstyled?: boolean;
+    classes?: StyledClasses;
+    styles?: StyledStyles;
+};
+declare const ${name}: import("svelte").Component<$$ComponentProps, {}, "">;
 type ${name} = ReturnType<typeof ${name}>;
 export default ${name};
 `;
@@ -124,6 +160,15 @@ ${members.map(([key]) => `    ${key}: ${inferredProps(1)};`).join('\n')}
 `;
 }
 
+/** The index declaration an svelte2tsx that honours the type argument emits; already typed, so it is kept. */
+export function emittedTypedIndexDeclaration({ parts, primitive, members }) {
+  return `${parts.map((part) => `export declare const ${part}: ${emittedTypedProps(0)};`).join('\n')}
+export declare const ${primitive}: ${emittedTypedProps(0)} & {
+${members.map(([key]) => `    ${key}: ${emittedTypedProps(1)};`).join('\n')}
+};
+`;
+}
+
 /** The index declaration that refers to the typed part declarations. */
 // Each part is imported through its declaration's .js name, which TypeScript maps to <Part>.svelte.d.ts under every
 // module resolution (a bare .svelte specifier resolves under Bundler but not under Node16 or NodeNext).
@@ -165,12 +210,12 @@ export function declareGeneratedProps({ srcDir = path.resolve('src'), distDir = 
   const rewrites = new Map();
   const expected = new Set();
   let parts = 0;
-  // Settles one emitted declaration: already typed, or the inferred shape to replace.
-  const settle = (file, inferred, typed) => {
+  // Settles one emitted declaration: already typed (by this script or by the emitter), or the inferred shape to replace.
+  const settle = (file, inferred, typed, emittedTyped) => {
     expected.add(file);
     if (!existsSync(file)) return failures.push(`${shown(file)} is missing`);
     const declaration = readFileSync(file, 'utf8');
-    if (declaration === typed) return;
+    if (declaration === typed || declaration === emittedTyped) return;
     if (declaration !== inferred) return failures.push(`${shown(file)} is not the declaration svelte-package was expected to emit`);
     rewrites.set(file, typed);
   };
@@ -186,14 +231,14 @@ export function declareGeneratedProps({ srcDir = path.resolve('src'), distDir = 
         failures.push(`${shown(path.join(sourceDir, `${name}.svelte`))} is not a generated part with the props type this script expects`);
         continue;
       }
-      settle(path.join(declarationRoot, primitive, `${name}.svelte.d.ts`), inferredPartDeclaration(name), typedPartDeclaration(name));
+      settle(path.join(declarationRoot, primitive, `${name}.svelte.d.ts`), inferredPartDeclaration(name), typedPartDeclaration(name), emittedTypedPartDeclaration(name));
     }
     const indexFile = path.join(sourceDir, 'index.ts');
     const index = existsSync(indexFile) ? parseIndexSource(readSource(indexFile)) : null;
     if (!index || [...index.parts].sort().join() !== [...partNames].sort().join()) {
       failures.push(`${shown(indexFile)} is not the generated index of the parts beside it`);
     } else {
-      settle(path.join(declarationRoot, primitive, 'index.d.ts'), inferredIndexDeclaration(index), typedIndexDeclaration(index));
+      settle(path.join(declarationRoot, primitive, 'index.d.ts'), inferredIndexDeclaration(index), typedIndexDeclaration(index), emittedTypedIndexDeclaration(index));
     }
     const others = files.filter((file) => !file.endsWith('.svelte') && file !== 'index.ts');
     if (others.length > 0) failures.push(`${shown(sourceDir)} holds files this script does not type: ${others.join(', ')}`);
