@@ -6,7 +6,7 @@ import { createLocalStorageAdapter } from '@superfunctions/storage-local';
 import type { StorageAdapter } from '@superfunctions/storage';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { processAndSettle } from './helpers/processing-settled.js';
-import { buildDownloadHeaders, createFileFn, createProcessingService, matchesContentType, signedDownloadConstraints, type Processor } from '../src/index.js';
+import { buildDownloadHeaders, createFileFn, createProcessingService, matchesContentType, signedDownloadConstraints, validatePolicyConstraints, type Processor } from '../src/index.js';
 
 type Ctx = { principalId: string; tenantId?: string };
 
@@ -170,6 +170,40 @@ describe('read path (FILE-30 F-03, F-04, F-23)', () => {
     const fileFn = makeFileFn();
     await expect(
       fileFn.createUploadSession({ policy: 'images', fileName: 'x.svg', size: 3, mimeType: 'image/svg+xml' }, { principalId: 'alice' }),
+    ).rejects.toMatchObject({ code: 'FILEFN_POLICY_CONTENT_TYPE_NOT_ALLOWED' });
+  });
+
+  it('an exact pattern matches the media-type essence; parameters do not widen it', async () => {
+    expect(matchesContentType('image/svg+xml', 'image/svg+xml; charset=utf-8')).toBe(true);
+    expect(matchesContentType('IMAGE/SVG+XML', 'image/svg+xml ;charset=UTF-8')).toBe(true);
+    expect(matchesContentType('application/pdf', 'application/pdf')).toBe(true);
+    expect(matchesContentType('image/png', 'image/pngx')).toBe(false);
+    expect(matchesContentType('image/png', 'image/png+xml; charset=utf-8')).toBe(false);
+    expect(matchesContentType('text/plain; charset=utf-8', 'text/plain')).toBe(false);
+    expect(matchesContentType('text/plain; charset=utf-8', 'TEXT/PLAIN; CHARSET=UTF-8')).toBe(true);
+    // Wildcards are unchanged, and image/* still excludes SVG with parameters.
+    expect(matchesContentType('image/*', 'image/svg+xml; charset=utf-8')).toBe(false);
+    expect(matchesContentType('image/*', 'image/png; q=1')).toBe(true);
+    expect(matchesContentType('*/*', 'image/svg+xml; charset=utf-8')).toBe(true);
+    expect(matchesContentType('text/*', 'image/png')).toBe(false);
+
+    const policy = { name: 'svg', contentTypes: ['image/svg+xml'] };
+    expect(validatePolicyConstraints(policy, 'image/svg+xml; charset=utf-8', 3)).toEqual({ valid: true });
+    expect(validatePolicyConstraints({ name: 'images', contentTypes: ['image/*'] }, 'image/svg+xml; charset=utf-8', 3).valid).toBe(false);
+
+    const database = memoryAdapter();
+    const fileFn = makeFileFn({ database });
+    const declared = 'image/svg+xml; charset=utf-8';
+    const session = await fileFn.createUploadSession({ policy: 'svg', fileName: 'x.svg', size: 3, mimeType: declared }, { principalId: 'alice' });
+    // The declared type is kept unchanged; only the policy comparison uses its essence.
+    const stored = await database.findOne<{ mimeType: string }>({
+      model: 'uploadSessions',
+      where: [{ field: 'uploadSessionId', operator: 'eq', value: session.uploadSessionId }],
+      namespace: 'read_path_test',
+    });
+    expect(stored?.mimeType).toBe(declared);
+    await expect(
+      fileFn.createUploadSession({ policy: 'images', fileName: 'x.svg', size: 3, mimeType: declared }, { principalId: 'alice' }),
     ).rejects.toMatchObject({ code: 'FILEFN_POLICY_CONTENT_TYPE_NOT_ALLOWED' });
   });
 
