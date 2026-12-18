@@ -1,3 +1,5 @@
+import { maskCredentialSpans } from "./redaction-spans.js";
+
 const REDACTED = "[REDACTED]";
 
 const SECRET_KEYS = new Set([
@@ -106,9 +108,13 @@ function redact(
   if (!value || typeof value !== "object") return value;
   if (value instanceof URL) {
     return truncate(
-      maskAddedUrlKeys(
-        redactUrl(value, options.maxStringLength, options.redactionMarker),
+      maskSpans(
+        maskAddedUrlKeys(
+          redactUrl(value, options.maxStringLength, options.redactionMarker),
+          options.redactionMarker,
+        ),
         options.redactionMarker,
+        true,
       ),
       options.maxStringLength,
     );
@@ -298,12 +304,31 @@ function redactString(
 ): string {
   const redactedUrl = maybeRedactUrl(value, maxLength, redactionMarker);
   if (redactedUrl !== undefined) {
-    return truncate(maskAddedUrlKeys(redactedUrl, redactionMarker), maxLength);
+    return truncate(
+      maskSpans(maskAddedUrlKeys(redactedUrl, redactionMarker), redactionMarker, true),
+      maxLength,
+    );
   }
   return truncate(
-    maskAddedCredentials(redactBaseString(value, maxLength, redactionMarker), redactionMarker),
+    maskSpans(
+      maskAddedCredentials(redactBaseString(value, maxLength, redactionMarker), redactionMarker),
+      redactionMarker,
+    ),
     maxLength,
   );
+}
+
+/**
+ * The last pass: credential spans in free text (see `redaction-spans.ts`),
+ * over the output of every other pass. It only replaces text with the marker.
+ */
+function maskSpans(value: string, redactionMarker: string, inUrl = false): string {
+  return maskCredentialSpans(value, {
+    marker: redactionMarker,
+    encodedMarker: encodeQueryValue(redactionMarker),
+    inUrl,
+    isCredentialKey,
+  });
 }
 
 /** The base passes. Their output is the floor the added passes build on. */
