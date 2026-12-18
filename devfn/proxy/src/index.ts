@@ -100,6 +100,10 @@ export interface ProxyRoute {
   exposure?: "public";
   /** The tunnel binding's public domain; the hostname is one of its subdomains. */
   publicDomain?: string;
+  /** Manifest root of the lifecycle serving an exact local name, named when another start asks for that name. */
+  holder?: string;
+  /** Named runtime of that lifecycle; absent for the default runtime. */
+  holderRuntime?: string;
 }
 interface ProxyState { version: 1; routes: ProxyRoute[] }
 
@@ -186,7 +190,7 @@ export function renderCaddyfile(routes: readonly ProxyRoute[], ipv6Loopback = fa
   const publicHosts = new Map<string, ProxyRoute[]>();
   const hostExposure = new Map<string, boolean>();
   const routeKeys = new Set<string>();
-  const hostOwners = new Map<string, string>();
+  const hostOwners = new Map<string, ProxyRoute>();
   for (const route of routes) {
     if (!/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i.test(route.hostname) || route.hostname.length > 253 ||
       (!isPublic(route) && route.publicDomain === undefined && !route.hostname.toLowerCase().endsWith(".localhost") && (!route.registeredDomain || !domainContains(route.registeredDomain, route.hostname)))) {
@@ -208,8 +212,11 @@ export function renderCaddyfile(routes: readonly ProxyRoute[], ipv6Loopback = fa
       (route.certificateDigest !== undefined && (route.tls !== "certificate" || !/^[a-f0-9]{64}$/.test(route.certificateDigest)))) throw new ProxyError("DEVFN_PROXY_CONFIG_INVALID", `Invalid TLS mode for ${route.id}.`);
     const hostname = route.hostname.toLowerCase();
     const owner = hostOwners.get(hostname);
-    if (owner !== undefined && owner !== route.instanceId) throw new ProxyError("DEVFN_PROXY_OWNERSHIP_CONFLICT", `Proxy hostname ${route.hostname} is already owned by another instance.`);
-    hostOwners.set(hostname, route.instanceId);
+    if (owner !== undefined && owner.instanceId !== route.instanceId) {
+      const held = owner.holder ?? route.holder;
+      throw new ProxyError("DEVFN_PROXY_OWNERSHIP_CONFLICT", `Proxy hostname ${route.hostname} is already owned by another instance.${held ? ` One of them is the lifecycle in ${held}.` : ""}`);
+    }
+    hostOwners.set(hostname, route);
     if (hostExposure.has(hostname) && hostExposure.get(hostname) !== isPublic(route)) throw new ProxyError("DEVFN_PROXY_CONFIG_INVALID", `Proxy hostname ${route.hostname} cannot be both public and local.`);
     hostExposure.set(hostname, isPublic(route));
     // Caddy path matchers ignore case. Prefix /api and /api/ also render
@@ -270,14 +277,14 @@ export const UPSTREAM_MAX_CONNECTIONS = 32;
 export const UPSTREAM_DIAL_RETRY = "10s";
 
 /**
- * A dev-server route (any local route except a registered domain's exact
- * name) caps its upstream connections and retries failed dials: a dev
+ * A dev-server route (every local route, including a registered domain's
+ * exact name) caps its upstream connections and retries failed dials: a dev
  * server's cold start, such as Vite's burst of module requests, otherwise
  * overflows its listen queue and the dropped dials surface as 502s. Public
- * origin routes and exact registered-domain routes keep a plain proxy.
+ * origin routes keep a plain proxy.
  */
 function upstreamProtected(route: ProxyRoute): boolean {
-  return !isPublic(route) && !(route.registeredDomain !== undefined && route.hostname.toLowerCase() === route.registeredDomain.toLowerCase());
+  return !isPublic(route);
 }
 
 function reverseProxy(route: ProxyRoute, indent: string): string[] {
@@ -737,6 +744,18 @@ export class CaddyProxyController implements SupervisorController {
       // activates it without fresh registration, DNS or certificate checks.
       await this.apply({ version: 1, routes: restored }, false, restored);
     }, { timeoutMs: PROXY_LOCK_TIMEOUT_MS }));
+  }
+
+  /** Lock-free: every route of other instances that serves one of these hostnames, in committed or pending route state (pending wins per route ID). */
+  public async hostnameHolders(hostnames: readonly string[], instanceId: string): Promise<ProxyRoute[]> {
+    const wanted = new Set(hostnames.map((hostname) => hostname.toLowerCase()));
+    const holders = new Map<string, ProxyRoute>();
+    for (const file of [this.statePath, this.pendingPath]) {
+      for (const route of (await this.readState(file))?.routes ?? []) {
+        if (route.instanceId !== instanceId && wanted.has(route.hostname.toLowerCase())) holders.set(route.id, route);
+      }
+    }
+    return [...holders.values()];
   }
 
   /** Lock-free: every instance named by committed or pending route state. */

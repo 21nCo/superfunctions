@@ -58,6 +58,7 @@
     "secfn/keys",
     "secfn/server",
     "secfn/runtime",
+    "secfn/cli",
     "catchfn/docs",
     "iconfn/docs",
     "logfn/docs",

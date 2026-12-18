@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { AccessService, matchesPermission } from "../access.js";
 import { MemoryAdapter } from "./memory-adapter.js";
 
@@ -85,4 +85,68 @@ it("lists only unexpired permissions for the requested scope", async () => {
   expect(await access.getUserPermissions("u", { tenantId: "b", namespace: "n" })).toEqual([]);
   expect(await access.getUserPermissions("u", { tenantId: "a", namespace: "n" })).toEqual(["secret:read"]);
   expect(await access.getUserPermissions("expired")).toEqual([]);
+});
+
+describe("AccessService binding expiry during lookups", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  it("denies a binding that expires while its role is being looked up", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
+    const db = new MemoryAdapter();
+    const access = new AccessService(db, 0);
+    const role = await access.createRole({
+      name: "short-lived",
+      permissions: ["secfn:secrets:*"],
+    });
+    await access.assignRole({
+      principalId: "user-5",
+      roleId: role.id,
+      expiresAt: new Date(Date.now() + 1_000).toISOString(),
+    });
+    // A slow role lookup: the binding is live when check() starts and has
+    // expired by the time the lookup returns.
+    const findOne = db.findOne.bind(db);
+    vi.spyOn(db, "findOne").mockImplementation(async (query) => {
+      const row = await findOne(query);
+      if (query.model === "secfn_roles") vi.advanceTimersByTime(1_001);
+      return row;
+    });
+
+    await expect(access.check({ principalId: "user-5", action: "secfn:secrets:read" })).resolves.toBe(false);
+  });
+
+  it("drops permissions from a binding that expires while getUserPermissions loads roles", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
+    const db = new MemoryAdapter();
+    const access = new AccessService(db, 0);
+    const base = await access.createRole({ name: "base", permissions: ["secfn:secrets:read"] });
+    const elevated = await access.createRole({
+      name: "elevated",
+      permissions: ["secfn:secrets:rotate"],
+      inherits: [base.id],
+    });
+    const auditor = await access.createRole({ name: "auditor", permissions: ["secfn:audit:read"] });
+    await access.assignRole({
+      principalId: "user-6",
+      roleId: elevated.id,
+      expiresAt: new Date(Date.now() + 1_000).toISOString(),
+    });
+    await access.assignRole({ principalId: "user-6", roleId: auditor.id });
+    // The elevated binding is live when the call starts; it expires while its
+    // inherited role loads, before the later (permanent) binding is resolved.
+    const findOne = db.findOne.bind(db);
+    vi.spyOn(db, "findOne").mockImplementation(async (query) => {
+      const row = await findOne(query);
+      const id = query.where?.[0]?.value;
+      if (query.model === "secfn_roles" && id === base.id) vi.advanceTimersByTime(1_001);
+      return row;
+    });
+
+    await expect(access.getUserPermissions("user-6")).resolves.toEqual(["secfn:audit:read"]);
+  });
 });

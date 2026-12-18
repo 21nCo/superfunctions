@@ -150,7 +150,8 @@ function noticeFor(entry: CacheEntry, current: ParsedVersion, currentText: strin
   if (!latest || latest.prerelease.length > 0 || compareParsedVersions(latest, current) <= 0) {
     return null;
   }
-  return `Update available: ${currentText} → ${entry.latest} (npm i -g ${name})`;
+  const packageArg = /^[A-Za-z0-9@._/-]+$/.test(name) ? name : `'${name.replaceAll("'", "'\\''")}'`;
+  return `Update available: ${currentText} → ${entry.latest} (npm i -g ${packageArg})`;
 }
 
 /** True when `time` is not in the future and less than `intervalMs` ago; a time in the future counts as stale. */

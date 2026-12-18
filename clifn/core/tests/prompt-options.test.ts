@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 
 const readlineMock = vi.hoisted(() => ({
@@ -9,13 +10,15 @@ vi.mock("node:readline", () => ({ default: readlineMock, ...readlineMock }));
 import { createPrompt, prompt, PromptInputError } from "../src/prompt.js";
 
 function answerWith(answer: string) {
-  readlineMock.createInterface.mockImplementation((options: { output: NodeJS.WritableStream }) => ({
-    question(label: string, callback: (value: string) => void) {
-      options.output.write(label);
-      callback(answer);
-    },
-    close: vi.fn(),
-  }));
+  readlineMock.createInterface.mockImplementation((options: { output: NodeJS.WritableStream }) =>
+    Object.assign(new EventEmitter(), {
+      question(label: string, callback: (value: string) => void) {
+        options.output.write(label);
+        callback(answer);
+      },
+      close: vi.fn(),
+    })
+  );
 }
 
 function lastInterfaceOptions(): { input: unknown; output: unknown } {
@@ -23,8 +26,20 @@ function lastInterfaceOptions(): { input: unknown; output: unknown } {
   return calls[calls.length - 1][0] as { input: unknown; output: unknown };
 }
 
+// The default asker uses readline on a terminal; these tests cover that path.
+const stdinIsTTY = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
+
 beforeEach(() => {
   readlineMock.createInterface.mockReset();
+  Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
+});
+
+afterEach(() => {
+  if (stdinIsTTY) {
+    Object.defineProperty(process.stdin, "isTTY", stdinIsTTY);
+  } else {
+    delete (process.stdin as { isTTY?: boolean }).isTTY;
+  }
 });
 
 describe("createPrompt options", () => {

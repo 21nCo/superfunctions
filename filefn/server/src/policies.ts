@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isValidMimeTypeDeclaration } from './upload-sessions/input.js';
 export interface PolicyStoragePathContext {
   fileName: string;
   principalId?: string;
@@ -187,6 +188,11 @@ export function resolveArtifactStorageTarget(
   return policy.artifactStorageTarget || resolveStorageTarget(policy);
 }
 
+/** The media-type essence (`type/subtype`) of a MIME type: no parameters, trimmed, lower-cased. */
+function mediaTypeEssence(mimeType: string): string {
+  return mimeType.split(';', 1)[0].trim().toLowerCase();
+}
+
 export function matchesContentType(pattern: string, mimeType: string): boolean {
   const normalizedPattern = pattern.toLowerCase();
   const normalizedMimeType = mimeType.toLowerCase();
@@ -199,12 +205,20 @@ export function matchesContentType(pattern: string, mimeType: string): boolean {
     const prefix = normalizedPattern.slice(0, normalizedPattern.length - 1);
     // SVG is a document that can run script, not a raster image: `image/*`
     // does not admit it. A policy that wants SVG names `image/svg+xml`.
-    if (prefix === 'image/' && normalizedMimeType.split(';', 1)[0].trim() === 'image/svg+xml') {
+    if (prefix === 'image/' && mediaTypeEssence(normalizedMimeType) === 'image/svg+xml') {
       return false;
     }
     return normalizedMimeType.startsWith(prefix);
   }
 
+  // An exact pattern without parameters names a media type, so it matches the
+  // essence of a well-formed declaration: `image/svg+xml` admits
+  // `image/svg+xml; charset=utf-8`. A malformed declaration, or a pattern that
+  // carries parameters, keeps the whole-string comparison, so neither admits
+  // more than the pattern names.
+  if (!normalizedPattern.includes(';') && isValidMimeTypeDeclaration(mimeType)) {
+    return normalizedPattern.trim() === mediaTypeEssence(normalizedMimeType);
+  }
   return normalizedPattern === normalizedMimeType;
 }
 

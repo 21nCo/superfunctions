@@ -157,6 +157,14 @@ export interface HostnameSpec {
    * Only the default runtime of the primary worktree may serve it.
    */
   exact?: boolean;
+  /**
+   * Serve this local route on exactly `<name>.localhost` (for example
+   * `rhombus` serves `rhombus.localhost`) instead of the unique worktree
+   * label. One live lifecycle holds a name at a time; another worktree asking
+   * for it is refused until the holder stops. Excludes hostname, domain, host
+   * and exact. `devfn up --name` sets it for one start.
+   */
+  name?: string;
   /** Absolute URL path; defaults to "/". */
   path?: string;
   /** Defaults to "prefix". */
