@@ -169,6 +169,39 @@ export type {
   DatafnNamespaceEraseOptions,
   DatafnNamespaceEraseResult,
 } from "./namespace-erase.js";
+// Durable commit events: transactional delete capture and sealed delivery
+export {
+  COMMIT_EVENTS_REQUIRE_TRANSACTIONS_MESSAGE,
+  COMMIT_EVENTS_UNAVAILABLE_MESSAGE,
+  commitEventNamespaceKey,
+  DatafnCommitEventsError,
+  datafnCommitEventsPlugin,
+  ensureCommitEventTables,
+  takeCommitEventFence,
+} from "./execution/commit-events.js";
+export type {
+  CommitDeleteContext,
+  CommitEventInput,
+  CommitEventJson,
+  DatafnCommitEventsConfig,
+  DatafnCommitEventsErrorCode,
+  DatafnCommitEventsPlugin,
+} from "./execution/commit-events.js";
+export {
+  createCommitEventDrainer,
+  drainCommitEvents,
+  MAX_COMMIT_EVENT_DELAY_MS,
+} from "./execution/commit-event-delivery.js";
+export type {
+  CommitEventDrainer,
+  DatafnAuthorizedCommitEvent,
+  DatafnCommitEvent,
+  DatafnCommitEventDecision,
+  DrainCommitEventsOptions,
+  DrainCommitEventsResult,
+} from "./execution/commit-event-delivery.js";
+export { MIN_COMMIT_EVENT_SECRET_LENGTH } from "./execution/commit-event-seal.js";
+
 export { drainNamespacePermissionDirectoryOutbox } from "./execution/mutation/permission-directory-outbox.js";
 
 export type {

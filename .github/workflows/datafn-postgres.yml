@@ -95,6 +95,7 @@ jobs:
           __tests__/revisions-postgres-writes.test.ts
           __tests__/revisions-postgres-server.test.ts
           __tests__/revisions-postgres.test.ts
+          __tests__/commit-event-delivery-postgres.test.ts
 
       - name: Run SQL KV conformance on Postgres 16 and SQLite
         env:
