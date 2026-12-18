@@ -85,9 +85,14 @@ const COMMIT_EVENTS_COLUMNS: InternalColumnDef[] = [
   { name: "resource", type: "text" },
   { name: "record_id", type: "text" },
   { name: "payload", type: "text" },
-  // "queued" until resolved; "authorized" once a cleanup decision committed.
+  // Keyed seal of the identity, payload and created_at, written with the event.
+  { name: "event_seal", type: "text" },
+  // "queued" until resolved; "authorized" once a cleanup decision committed;
+  // "rejected" when the row no longer matched its seals (drains skip it).
   { name: "state", type: "text" },
   { name: "decision", type: "text" },
+  // Keyed seal binding an authorized decision to the event seal.
+  { name: "decision_seal", type: "text" },
   // Claim fencing token, raised by every claim.
   { name: "generation", type: "integer" },
   // Fresh on every conditional update, so changed-row counts (MySQL) see it.

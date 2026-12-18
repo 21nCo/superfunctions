@@ -26,4 +26,4 @@ Logical roles:
 
 Operations: `copy`, `verify`, `cleanup`, `fence`, `drain`, `backup`.
 
-Only `permission_directory_outbox` participates in `drain`. Commit-event delivery and draining are not available yet. Physical names are resolved by `@datafn/server`.
+Only `permission_directory_outbox` participates in `drain`. Commit events are delivered by `drainCommitEvents` from `@datafn/server` (see [Commit Events](/docs/documentation/server/commit-events)), not by `drain`. Physical names are resolved by `@datafn/server`.

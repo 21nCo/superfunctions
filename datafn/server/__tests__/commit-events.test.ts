@@ -18,6 +18,7 @@ import {
   commitEvents,
   interceptTransactionReads,
   serveCleanup,
+  TEST_SECRET,
   type Json,
 } from "./helpers/commit-events-fixture.js";
 
@@ -34,6 +35,7 @@ const schema = {
 };
 const watched = (resources: string[]) => datafnCommitEventsPlugin({
   resources,
+  secret: TEST_SECRET,
   async onDelete({ record, enqueueCommitEvent }) {
     await enqueueCommitEvent({ type: "test.cleanup", payload: { value: String(record.objectId ?? record.to) } });
   },
@@ -143,8 +145,9 @@ describe("transactional delete capture", () => {
     expect(await commitEvents(db)).toEqual([]);
   });
 
-  it("captures a committed delete through the PGlite Drizzle adapter and keeps activation private", { timeout: 60_000 }, async () => {
-    expect(serverExports).not.toHaveProperty("datafnCommitEventsPlugin");
+  it("captures a committed delete through the PGlite Drizzle adapter and exports capture with delivery", { timeout: 60_000 }, async () => {
+    expect(serverExports).toHaveProperty("datafnCommitEventsPlugin");
+    expect(serverExports).toHaveProperty("drainCommitEvents");
     const client = new PGlite();
     const attachments = pgTable("attachment", { id: text().primaryKey(), __ns: text(), objectId: text(), noteId: text() });
     try {
