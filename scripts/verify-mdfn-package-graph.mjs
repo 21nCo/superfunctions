@@ -21,6 +21,17 @@ const frameworkPeerNames = { react: ["react", "react-dom"], svelte: ["svelte"], 
 const semverPart = "(?:0|[1-9]\\d*)";
 const semverPre = "(?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*)";
 const exactSemver = new RegExp(`^${semverPart}\\.${semverPart}\\.${semverPart}(?:-${semverPre}(?:\\.${semverPre})*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$`);
+// Every package releases at the shared MdFn version. A graph node may name a later patch of it instead, for a fix
+// released by that package alone (a components adapter following a patch of its UIfn adapter).
+const MDFN_VERSION = "0.1.3";
+function isPatchOfMdfnVersion(version) {
+  const match = isExactVersion(version) ? /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.exec(version) : null;
+  const [major, minor, patch] = MDFN_VERSION.split(".").map(Number);
+  return Boolean(match) && Number(match[1]) === major && Number(match[2]) === minor && Number(match[3]) > patch;
+}
+function expectedVersion(node) {
+  return node.version !== undefined && isPatchOfMdfnVersion(node.version) ? node.version : MDFN_VERSION;
+}
 function isExactVersion(version) {
   return typeof version === "string" && version.length <= 256 && exactSemver.test(version)
     && version.split(/[.+-]/, 3).every((part) => Number.isSafeInteger(Number(part)));
@@ -143,6 +154,9 @@ function hasExport(manifest, specifier, targetName) {
 }
 
 if (graph.schemaVersion !== 1 || graph.graphId !== "mdfn-1.0-dag") fail("MDFN_GRAPH_SCHEMA_INVALID");
+for (const node of nodes) {
+  if (node.version !== undefined && !isPatchOfMdfnVersion(node.version)) fail("MDFN_GRAPH_VERSION_OVERRIDE_INVALID", { package: node.name, version: node.version, mdfnVersion: MDFN_VERSION });
+}
 if (json(graph.frameworks) !== json(["react", "svelte", "solid"])) fail("MDFN_GRAPH_FRAMEWORK_SET_INVALID");
 if (nodes.length !== 24 || stableNames.size !== 17) fail("MDFN_GRAPH_PACKAGE_COUNT_INVALID", { total: nodes.length, stable: stableNames.size });
 if (byName.size !== nodes.length) fail("MDFN_GRAPH_DUPLICATE_PACKAGE");
@@ -166,7 +180,7 @@ for (const node of nodes) {
   const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
   manifests.set(node.name, manifest);
   if (manifest.name !== node.name) fail("MDFN_GRAPH_NAME_MISMATCH", { package: node.name, actual: manifest.name });
-  if (manifest.version !== "0.1.3") fail("MDFN_GRAPH_VERSION_INVALID", { package: node.name, actual: manifest.version });
+  if (manifest.version !== expectedVersion(node)) fail("MDFN_GRAPH_VERSION_INVALID", { package: node.name, expected: expectedVersion(node), actual: manifest.version });
   if (manifest.private === true) fail("MDFN_GRAPH_PRIVATE_PACKAGE", { package: node.name });
   const expectedStatus = stableNames.has(node.name) ? "stable-candidate" : "optional";
   const requiredMetadata = {

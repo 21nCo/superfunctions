@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -21,11 +21,9 @@ beforeAll(() => {
   const staged = path.join(workDir, 'staged');
   mkdirSync(staged);
   for (const file of ['package.json', 'README.md', 'tsconfig.json']) cpSync(path.join(packageRoot, file), path.join(staged, file));
-  cpSync(path.join(packageRoot, 'src'), path.join(staged, 'src'), { recursive: true });
-  // The package's own svelte-package bin, as its build script runs it.
-  const svelteKitManifest = fileURLToPath(import.meta.resolve('@sveltejs/package/package.json'));
-  const { bin } = JSON.parse(readFileSync(svelteKitManifest, 'utf8')) as { bin: Record<string, string> };
-  run(process.execPath, [path.join(path.dirname(svelteKitManifest), bin['svelte-package']), '-i', 'src', '-o', 'dist', '--tsconfig', './tsconfig.json'], staged);
+  for (const dir of ['src', 'scripts']) cpSync(path.join(packageRoot, dir), path.join(staged, dir), { recursive: true });
+  // The manifest's own build script, as the release pack runs it; npm finds svelte-package in the ancestors' node_modules/.bin.
+  run('npm', ['run', 'build'], staged);
   const packDir = path.join(workDir, 'packed');
   mkdirSync(packDir);
   run('npm', ['pack', '--ignore-scripts', '--pack-destination', packDir], staged);
@@ -67,4 +65,47 @@ describe('packed @uifn/components-svelte', () => {
     const trigger = /<button\b[^>]*data-uifn-part="trigger"[^>]*>([\s\S]*?)<\/button>/.exec(body);
     expect(trigger?.[1]?.split(/<[^>]*>/).join('').trim()).toBe('One');
   });
+
+  // A consumer type-checks against the published declarations, not the package source the workspace resolves. A
+  // generated part takes every styled prop as optional and still rejects a value outside its recipe's types.
+  it('type-checks a Svelte consumer against the packed declarations', () => {
+    const consumer = path.join(workDir, 'consumer');
+    const compilerOptions = { target: 'ES2022', strict: true, skipLibCheck: false, noEmit: true, types: [] };
+    writeFileSync(path.join(consumer, 'tsconfig.json'), JSON.stringify({ compilerOptions: { ...compilerOptions, module: 'ESNext', moduleResolution: 'Bundler' }, include: ['*.svelte'] }));
+    // @uifn/svelte's own declarations do not resolve under NodeNext, so this pass skips library checks; Rejected.svelte
+    // still fails only if this package's part declarations resolve, since an unresolved one would type variant as any.
+    writeFileSync(path.join(consumer, 'tsconfig.nodenext.json'), JSON.stringify({ compilerOptions: { ...compilerOptions, module: 'NodeNext', moduleResolution: 'NodeNext', skipLibCheck: true }, include: ['*.svelte'] }));
+    writeFileSync(path.join(consumer, 'Consumer.svelte'), `<script lang="ts">
+  import { Button } from '@uifn/components-svelte';
+  import { ButtonRoot } from '@uifn/components-svelte/button';
+  import { CardContent, CardHeader, CardRoot, CardTitle } from '@uifn/components-svelte/card';
+  import { InputRoot } from '@uifn/components-svelte/input';
+  let comment = $state('');
+</script>
+
+<CardRoot data-surface="review"><CardHeader><CardTitle>Review</CardTitle></CardHeader><CardContent>
+  <InputRoot aria-label="Comment" value={comment} oninput={(event: Event) => comment = (event.currentTarget as HTMLInputElement).value} />
+  <ButtonRoot type="button" disabled={comment === ''} onclick={() => comment = ''}>Clear</ButtonRoot>
+  <ButtonRoot type="button" variant="ghost" size="sm" density="compact" unstyled={false}>Styled</ButtonRoot>
+  <Button.Root type="submit">Send</Button.Root>
+</CardContent></CardRoot>
+`);
+    writeFileSync(path.join(consumer, 'Rejected.svelte'), `<script lang="ts">
+  import { ButtonRoot } from '@uifn/components-svelte/button';
+</script>
+
+<ButtonRoot type="button" variant="not-a-variant">Rejected</ButtonRoot>
+`);
+    const svelteCheckManifest = fileURLToPath(import.meta.resolve('svelte-check/package.json'));
+    const { bin } = JSON.parse(readFileSync(svelteCheckManifest, 'utf8')) as { bin: string };
+    // Bundler and NodeNext resolve the declarations' relative imports differently; both must type the parts.
+    for (const tsconfig of ['./tsconfig.json', './tsconfig.nodenext.json']) {
+      const result = spawnSync(process.execPath, [path.join(path.dirname(svelteCheckManifest), bin), '--workspace', consumer, '--tsconfig', tsconfig, '--output', 'machine'], { cwd: consumer, encoding: 'utf8', timeout: CHILD_TIMEOUT_MS, killSignal: 'SIGKILL' });
+      expect(result.error).toBeUndefined();
+      const errors = result.stdout.split('\n').filter((line) => / ERROR /.test(line));
+      expect(errors.filter((line) => !line.includes('"Rejected.svelte"')), `${tsconfig}\n${result.stdout}`).toEqual([]);
+      expect(errors.filter((line) => line.includes('"Rejected.svelte"')).join('\n'), `${tsconfig}\n${result.stdout}`).toContain('not-a-variant');
+      expect(result.status).toBe(1);
+    }
+  }, 240_000);
 });
