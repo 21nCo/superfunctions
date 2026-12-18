@@ -200,18 +200,17 @@ const CLOSERS = /["')}\]>\\]/;
 const AFTER_DELIMITER_END = /[\s\\"')}\]>]/;
 
 /**
- * Where a run of closers starting at `index` ends, and whether the value ends before it. A plain quote or bracket run
- * ends it before whitespace, a delimiter or the end; an escaped quote (`\"`, which may be part of a shell value) ends
- * it before a delimiter only where more structure or the next `name=` follows.
+ * Where a run of closers (escaped quotes too) starting at `index` ends, and whether the value ends before it: before
+ * whitespace or the end, and before a delimiter only where more structure or the next `name=` follows, so a quote or
+ * bracket inside a value (`pa],word12`, `test-value},tail`) keeps the rest of it hidden.
  */
-function closerRun(input: string, index: number, escaped: boolean, work: Work): { next: number; ends: boolean } {
+function closerRun(input: string, index: number, work: Work): { next: number; ends: boolean } {
   let next = index;
   while (next < input.length && CLOSERS.test(input[next])) next += 1;
   work.step(next - index + 1);
   const after = input[next];
   if (after === undefined || /\s/.test(after)) return { next, ends: true };
   if (!DELIMITERS.has(after)) return { next, ends: false };
-  if (!escaped) return { next, ends: true };
   // After a delimiter, the value ended only where more structure or the next `name=` follows (`\",\"n\":1`), not
   // where the value runs on (`test-value-\",tail` in a shell assignment).
   const following = input[next + 1];
@@ -249,7 +248,7 @@ function unquotedValueEnd(input: string, from: number, work: Work): number {
     if (char === '"' || quoteAfterSlashes || ((char === "}" || char === "]") && depth === 0)) {
       // The run of closers (an escaped quote's backslashes too) is read once: either the value ends before it, so
       // escaped JSON keeps its `\"`, or the run is part of the value.
-      const { next, ends } = closerRun(input, index, quoteAfterSlashes, work);
+      const { next, ends } = closerRun(input, index, work);
       if (ends) break;
       index = next - 1;
       continue;

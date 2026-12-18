@@ -270,7 +270,11 @@ describe("redaction context", () => {
       ['"{\\"msg\\":\\"password=test-value\\\\\\\\\\"}"', `"{\\"msg\\":\\"password=${DEFAULT_MARKER}\\"}"`],
       ["password=test-value-\\'", `password=${DEFAULT_MARKER}`],
       ["password: string;=test-value", `password: ${DEFAULT_MARKER}`],
-      ["[password=test-value],success", `[password=${DEFAULT_MARKER}],success`],
+      // A plain closer before a delimiter ends the value only where whitespace, the end, more structure or the next
+      // `name=` follows; otherwise the rest is part of it.
+      ["[password=test-value],success", `[password=${DEFAULT_MARKER}`],
+      ["password=test],value12 next", `password=${DEFAULT_MARKER} next`],
+      ["password=test-value},tail", `password=${DEFAULT_MARKER}`],
       ["password=\n\\\\server\\share", "password=\n\\\\server\\share"],
     ];
     for (const [text, expected] of cases) expect(redactText(text), text).toBe(expected);
