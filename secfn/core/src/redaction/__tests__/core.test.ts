@@ -1,0 +1,490 @@
+import { builtinModules } from "node:module";
+import { fileURLToPath } from "node:url";
+import { inspect } from "node:util";
+
+import { build, type Plugin } from "esbuild";
+import { describe, expect, it } from "vitest";
+
+import { allCases } from "../../../test/redaction-corpus/cases/index.js";
+import { evaluate, flatten, resolveCase } from "../../../test/redaction-corpus/evaluate.js";
+import { readFloor } from "../../../test/redaction-corpus/floor-suite.js";
+import { buildInput, fake, PRODUCTS, type RedactionCase } from "../../../test/redaction-corpus/schema.js";
+import { createRedactionContext, DEFAULT_MARKER, redactText, type RedactionContext } from "../index.js";
+import { Work, WorkLimitError } from "../work.js";
+
+const here = (path: string) => fileURLToPath(new URL(path, import.meta.url));
+/** PEM armor lines, assembled at runtime so no committed line reads as a key header. */
+const BEGIN_KEY = ["-----BEGIN", "PRIVATE KEY-----"].join(" ");
+const END_KEY = ["-----END", "PRIVATE KEY-----"].join(" ");
+
+/**
+ * Corpus cases outside this engine's rule families (key names, escapes, provider tokens, private keys), by the issue
+ * that owns their form. Each still misses its floor here; the check below fails when one starts to meet it, so the
+ * list only shrinks.
+ */
+const DEFERRED: Record<string, readonly string[]> = {
+  // URLs: userinfo, fragments, relative and encoded references, nested redirect targets.
+  "SEC-15": [
+    "oauth/raw-fragment", "oauth/sfns-485-relative-userinfo", "oauth/floor-tab-in-authority",
+    "searchfn/sfns-319-userinfo", "searchfn/sfns-319-linear-userinfo-schemes",
+    "searchfn/sfns-133-searchfn-url-prepass-strips-embedded-userinfo-scheme", "searchfn/sfns-133-searchfn-userinfo-span-quadratic-rescan",
+    "nos/url-userinfo", "catchfn/url-userinfo",
+    ...["007", "029", "051", "052", "053", "059", "061", "080", "081", "082", "094", "095", "096"].map((n) => `apifn/vectors/shape-${n}`),
+    ...["001", "002", "003", "007", "010", "031", "032", "033", "034", "035"].map((n) => `apifn/vectors/structured-${n}`),
+    "apifn/capture/url-011/no-base",
+  ],
+  // HTTP: header lines that fail closed to the line end, multipart form fields, decoded Basic pairs.
+  "SEC-14": ["nos/base64-credentials", ...["036", "055", "099", "100", "106"].map((n) => `apifn/vectors/shape-${n}`)],
+  // Structured values and output shapes: name/value objects and tuples, markup elements and attributes.
+  "SEC-16": [
+    ...["041", "042", "043", "054", "062", "063", "064", "065", "066", "067", "068", "069", "070", "073", "078", "079", "083", "084",
+      "085", "086", "087", "088", "089", "090", "091", "093", "103", "104", "105", "108"].map((n) => `apifn/vectors/shape-${n}`),
+    "apifn/vectors/configured-4",
+    ...["022", "024", "025", "029"].map((n) => `apifn/vectors/structured-${n}`),
+  ],
+  // Identity: LogFn's email pattern after adversarial runs.
+  "SEC-7": ["0", "9", "10", "16", "19", "21", "28"].map((n) => `logfn/no-at-sign/${n}`),
+};
+const deferred = new Map(Object.entries(DEFERRED).flatMap(([issue, ids]) => ids.map((id) => [id, issue] as const)));
+
+/**
+ * Cases where an unquoted value hidden up to the next whitespace also hides safe text glued after it (`state=ok&view=1`):
+ * accepted, since that rule cannot show part of a value. Each still hides every floor span; SEC-38's exact boundary
+ * rules give their safe text back, and the check below fails when one keeps it, so the list only shrinks.
+ */
+const OVER_HIDDEN: Record<string, readonly string[]> = {
+  "SEC-38": [
+    "oauth/query-and-fragment", "oauth/app-scheme-query", "oauth/sfns-482-final-decode-layer",
+    ...["empty-bracket", "index-bracket", "encoded-index", "encoded-word", "lower-encoded", "nested", "scheme"].map((name) => `searchfn/sfns-319-bracket-${name}`),
+    "searchfn/sfns-133-searchfn-url-redaction-rewrites-fragment-routes",
+  ],
+};
+const overHidden = new Map(Object.entries(OVER_HIDDEN).flatMap(([issue, ids]) => ids.map((id) => [id, issue] as const)));
+
+const floors = Object.fromEntries(PRODUCTS.map((product) => [product, readFloor(product)?.cases ?? {}]));
+
+/** The text a case carries: a string, or a LogFn event's message and body preview. Anything else is a structured value. */
+function textsOf(input: unknown): Record<string, string> | undefined {
+  if (typeof input === "string") return { "": input };
+  // Read through data descriptors only: some structured inputs hold getters that must not run.
+  const data = (value: unknown): Record<string, unknown> | undefined => {
+    if (!value || typeof value !== "object" || Object.getPrototypeOf(value) !== Object.prototype) return undefined;
+    const entries = Object.entries(Object.getOwnPropertyDescriptors(value));
+    return entries.every(([, descriptor]) => "value" in descriptor) ? Object.fromEntries(entries.map(([key, descriptor]) => [key, descriptor.value])) : undefined;
+  };
+  const event = data(input);
+  if (!event || typeof event.msg !== "string" || Object.keys(event).some((key) => key !== "msg" && key !== "ctx")) return undefined;
+  if (event.ctx === undefined) return { msg: event.msg };
+  const ctx = data(event.ctx);
+  return ctx && Object.keys(ctx).length === 1 && typeof ctx.body === "string" ? { msg: event.msg, body: ctx.body } : undefined;
+}
+
+/** Text cases with a recorded floor, the product opt-ins (cards, identities) aside. */
+const textCases = allCases.filter((testCase) => !testCase.optIn && textsOf(buildInput(testCase)) && floors[testCase.product][testCase.id]);
+
+function contextFor(testCase: RedactionCase): RedactionContext {
+  const options = (testCase.context?.options ?? {}) as { redactHeaders?: string[] };
+  return createRedactionContext({
+    knownSecrets: testCase.context?.knownSecrets,
+    secretFields: [...(testCase.context?.secretFields ?? []), ...(options.redactHeaders ?? [])],
+    publicFields: testCase.context?.publicFields,
+  });
+}
+
+/** What the engine leaves of the floor: hidden spans the product hides that the engine shows, and kept safe text it loses. */
+function againstFloor(testCase: RedactionCase): { missed: string[]; lost: string[]; work: number; length: number } {
+  const input = buildInput(testCase);
+  const texts = textsOf(input)!;
+  const context = contextFor(testCase);
+  let work = 0;
+  const cleaned = Object.fromEntries(Object.entries(texts).map(([field, text]) => {
+    const value = context.clean(text);
+    work += context.lastWork;
+    return [field, value];
+  }));
+  context.discard();
+  const value = typeof input === "string" ? cleaned[""] : { msg: cleaned.msg, ...(cleaned.body === undefined ? {} : { ctx: { body: cleaned.body } }) };
+  const run = evaluate({ mode: "redact" } as never, resolveCase(testCase, input), { output: typeof value === "string" ? value : flatten(value), value });
+  const floor = floors[testCase.product][testCase.id];
+  return {
+    missed: floor.hidden.filter((label) => run.missed.includes(label)),
+    // Scanner-only negatives describe what a detector reports, not output policy.
+    lost: testCase.group === "detection-only" ? [] : floor.kept.filter((label) => run.lost.includes(label)),
+    work,
+    length: Object.values(texts).reduce((sum, text) => sum + text.length, 0),
+  };
+}
+
+describe("redaction corpus floor (key names, escapes, provider tokens, private keys)", () => {
+  it("covers text cases of every product with a text floor", () => {
+    const products = new Set(textCases.map((testCase) => testCase.product));
+    expect([...products].sort()).toEqual(["apifn", "catchfn", "logfn", "nos", "oauth", "reviewfn", "searchfn", "secfn"]);
+    expect(textCases.length).toBeGreaterThan(500);
+    expect([...deferred.keys(), ...overHidden.keys()].filter((id) => !textCases.some((testCase) => testCase.id === id))).toEqual([]);
+  });
+
+  it("hides every span each product hides and keeps every safe span it keeps", () => {
+    const failures: string[] = [];
+    for (const testCase of textCases.filter((entry) => !deferred.has(entry.id))) {
+      const { missed, lost: allLost } = againstFloor(testCase);
+      const lost = overHidden.has(testCase.id) ? [] : allLost;
+      if (missed.length > 0 || lost.length > 0) failures.push(`${testCase.id}: missed ${missed.join(",")} lost ${lost.join(",")}`);
+    }
+    expect(failures).toEqual([]);
+  }, 120_000);
+
+  it("still misses each deferred case, so the deferred list only shrinks", () => {
+    const met = [...deferred.keys()].filter((id) => againstFloor(textCases.find((testCase) => testCase.id === id)!).missed.length === 0);
+    expect(met).toEqual([]);
+  }, 60_000);
+
+  it("still over-hides each listed case, so the over-hiding list only shrinks", () => {
+    const keeps = [...overHidden.keys()].filter((id) => againstFloor(textCases.find((testCase) => testCase.id === id)!).lost.length === 0);
+    expect(keeps).toEqual([]);
+  }, 60_000);
+
+  it("keeps work linear on the corpus bounds cases, within their time bounds", () => {
+    const bounded = textCases.filter((testCase) => testCase.bounds);
+    expect(bounded.length).toBeGreaterThan(10);
+    for (const testCase of bounded) {
+      const started = performance.now();
+      const { work, length } = againstFloor(testCase);
+      const elapsed = performance.now() - started;
+      expect(work, testCase.id).toBeLessThanOrEqual(32 * length + 10_000);
+      if (testCase.bounds?.maxMs !== undefined) expect(elapsed, testCase.id).toBeLessThan(testCase.bounds.maxMs);
+    }
+  }, 120_000);
+});
+
+describe("adversarial runs", () => {
+  const units = ["xoxb-", "ya29.", "eyJa.eyJ", "whsec_+", "sk-", "AKIA", "password=", "password=a&b", "token ", "Bearer ", "--token ",
+    "--token [", "token=[", "code=\"", "\\u0070", "\\\\", "{\"password\":[", BEGIN_KEY, END_KEY, "token: string = ", "x%41", "\"", "ſ",
+    "password=a}", "password=a\\\"", "password=a\\\\", "\\/", "password: string)", "password=a],x-password!=\"b ", "password=x,",
+    "--password a,--token ", "code=test4Bc9dEf12&", "token:Bearer x,", "token=a&password=", "password=pa\"ss&user=x", "password=ab]cd&x=1"];
+
+  it.each(units)("reads a 1 MB run of %j in linear work", (unit) => {
+    const text = unit.repeat(Math.ceil(1_000_000 / unit.length));
+    const context = createRedactionContext();
+    const started = performance.now();
+    context.clean(text);
+    // Two key scans read each text (one finds what to hide, one what to remember), each linear.
+    expect(context.lastWork).toBeLessThanOrEqual(48 * text.length);
+    expect(performance.now() - started).toBeLessThan(5_000);
+  }, 30_000);
+
+  it("reads one long backslash run after a separator in linear work", () => {
+    const text = `password=${"\\".repeat(500_000)}ttest-value`;
+    const context = createRedactionContext();
+    context.clean(text);
+    // Two key scans read each text (one finds what to hide, one what to remember), each linear.
+    expect(context.lastWork).toBeLessThanOrEqual(48 * text.length);
+  }, 30_000);
+
+  it("hides the whole text when the work limit is reached (fail closed), keeping its line count", () => {
+    expect(() => new Work(3).step(4)).toThrow(WorkLimitError);
+    expect(redactText("plain text\nsecond line", { maxWork: 10 })).toBe(`${DEFAULT_MARKER}\n${DEFAULT_MARKER}`);
+    expect(() => createRedactionContext({ maxWork: 0 })).toThrow(TypeError);
+  });
+
+  it("keeps failing closed after an incomplete clean, since a value it held may not have been learned", () => {
+    const context = createRedactionContext({ maxWork: 400 });
+    expect(context.clean(`password=test-value-123 ${"z".repeat(100)}`)).toBe(DEFAULT_MARKER);
+    expect(context.clean("echo test-value-123")).toBe(DEFAULT_MARKER);
+  });
+
+  it("caps what one context holds, and never charges building its matcher to a short clean", () => {
+    const many = Array.from({ length: 40 }, (_, i) => `${String(i).padStart(2, "0")}${"x".repeat(65_000)}`);
+    expect(() => createRedactionContext({ knownSecrets: many })).toThrow(RangeError);
+    const context = createRedactionContext();
+    const started = performance.now();
+    for (let i = 0; i < 3_000; i += 1) context.clean(`token=test-learned-${String(i).padStart(5, "0")}-value`);
+    expect(context.clean("echo test-learned-00042-value user=alice")).toBe(`echo ${DEFAULT_MARKER} user=alice`);
+    expect(performance.now() - started).toBeLessThan(10_000);
+    // Large known secrets under the cap do not push a short clean past its work limit.
+    const large = Array.from({ length: 30 }, (_, i) => `test-${i}-${"k\n".repeat(1_300)}`);
+    expect(createRedactionContext({ knownSecrets: large, maxWork: 2_000 }).clean("user=alice ok")).toBe("user=alice ok");
+    // A rejected secret leaves the registry as it was.
+    const full = createRedactionContext({ knownSecrets: many.slice(0, 32) });
+    expect(() => full.addSecret(`zz${"y".repeat(65_000)}`)).toThrow(RangeError);
+    full.addSecret("test-small");
+    expect(full.clean("a test-small b")).toBe(`a ${DEFAULT_MARKER} b`);
+    // More spans than a call takes arguments.
+    expect(createRedactionContext({ knownSecrets: ["x"] }).clean("x ".repeat(200_000)).startsWith(`${DEFAULT_MARKER} ${DEFAULT_MARKER} `)).toBe(true);
+  }, 30_000);
+});
+
+describe("redaction context", () => {
+  const secret = fake("test-", "known-secret-value");
+
+  it("hides credential-named values, provider tokens and private keys, keeping the rest", () => {
+    const pem = [BEGIN_KEY, "test-key-body-one", "test-key-body-two", END_KEY].join("\n");
+    const token = fake("ghp_", "TestFakeToken0123456789abcdef");
+    const text = `user=alice password=test-pass-value\nconst t = "${token}";\n${pem}\nafter`;
+    const out = redactText(text);
+    expect(out).toBe(`user=alice password=${DEFAULT_MARKER}\nconst t = "${DEFAULT_MARKER}";\n${DEFAULT_MARKER}\n${DEFAULT_MARKER}\n${DEFAULT_MARKER}\n${DEFAULT_MARKER}\nafter`);
+    expect(out.split("\n")).toHaveLength(text.split("\n").length);
+  });
+
+  it("hides known secrets in their JSON, percent- and form-encoded spellings", () => {
+    const value = fake("test secret ", "with \"quote\"");
+    const context = createRedactionContext({ knownSecrets: [value] });
+    const spellings = [value, JSON.stringify(value).slice(1, -1), encodeURIComponent(value), encodeURIComponent(value).replace(/%20/g, "+")];
+    for (const spelling of spellings) expect(context.clean(`a ${spelling} b`)).toBe(`a ${DEFAULT_MARKER} b`);
+  });
+
+  it("remembers what it learned, so a later echo in the same operation is hidden", () => {
+    const context = createRedactionContext();
+    expect(context.clean("token=test-learned-value-1")).toBe(`token=${DEFAULT_MARKER}`);
+    expect(context.clean("echo test-learned-value-1 done")).toBe(`echo ${DEFAULT_MARKER} done`);
+  });
+
+  it("merges overlapping and touching spans against the original input", () => {
+    const context = createRedactionContext({ knownSecrets: ["test-abc-def", "def-ghi-test", "abc-def-ghi"] });
+    expect(context.clean("x test-abc-def-ghi-test y")).toBe(`x ${DEFAULT_MARKER} y`);
+    expect(context.clean("x test-abc-def def-ghi-test y")).toBe(`x ${DEFAULT_MARKER} ${DEFAULT_MARKER} y`);
+  });
+
+  it("applies exact secret and public fields, still checking a public field's value", () => {
+    const token = fake("ghp_", "TestFakeToken0123456789abcdef");
+    const context = createRedactionContext({ secretFields: ["X-Tenant+Ref"], publicFields: ["password_policy"] });
+    expect(context.clean("x-tenant+ref: test-tenant-value")).toBe(`x-tenant+ref: ${DEFAULT_MARKER}`);
+    expect(context.clean("password_policy=strict")).toBe("password_policy=strict");
+    expect(context.clean(`password_policy=${token}`)).toBe(`password_policy=${DEFAULT_MARKER}`);
+    // Exact names only: a longer name is not the field.
+    expect(context.clean("password_policy_v2=strict")).toBe(`password_policy_v2=${DEFAULT_MARKER}`);
+  });
+
+  it("reads escaped and case-folded key spellings", () => {
+    for (const key of ["p\\u0061ssword", "pa\\x73sword", "pasſword", "refresh_t%6Fken", "%61uthorization"]) {
+      expect(redactText(`${key}=test-escaped-value`), key).toBe(`${key}=${DEFAULT_MARKER}`);
+    }
+    for (const key of ["x%41authorization", "%31authorization"]) expect(redactText(`${key}: test-control`)).toBe(`${key}: test-control`);
+  });
+
+  it("hides a value whole across escaped quotes, glued closers and shell escapes, and short strong flag values", () => {
+    const cases: [string, string][] = [
+      ['{"password":"ab\\u0022 cd-tail"}', `{"password":"${DEFAULT_MARKER}"}`],
+      ["password=pa}ss-word1 next", `password=${DEFAULT_MARKER} next`],
+      ['password=pa"ss-word1', `password=${DEFAULT_MARKER}`],
+      ['password=test-value-\\"tail', `password=${DEFAULT_MARKER}`],
+      // An unquoted value is hidden up to the next whitespace: text glued after it goes too (SEC-38 narrows it).
+      ["{token=test-value}", `{token=${DEFAULT_MARKER}`],
+      ["cli --password ab1 --verbose", `cli --password ${DEFAULT_MARKER} --verbose`],
+      ["password: string.test-value", `password: ${DEFAULT_MARKER}`],
+      ["password: string | null;", "password: string | null;"],
+      ["password=\nuser=alice", "password=\nuser=alice"],
+      [`api${String.fromCharCode(0x212a)}ey=test-value`, `api${String.fromCharCode(0x212a)}ey=${DEFAULT_MARKER}`],
+      [`value=${fake("whsec_", "TestOnlyABCDEFGHIJK")}`, `value=${DEFAULT_MARKER}`],
+      ["password=pa}}word12 next", `password=${DEFAULT_MARKER} next`],
+      ['password=pa""word12', `password=${DEFAULT_MARKER}`],
+      ["{a:{token=test-value}}", `{a:{token=${DEFAULT_MARKER}`],
+      ["password=one\\ two", `password=${DEFAULT_MARKER}`],
+      ["password=\\ttest-value", `password=\\t${DEFAULT_MARKER}`],
+      ["password=\n[INFO] ready", "password=\n[INFO] ready"],
+      ["password: string;test-value", `password: ${DEFAULT_MARKER}`],
+      ["type T = { password: string; user: string }", "type T = { password: string; user: string }"],
+      [`value="${fake("xoxb-", "test0123456789")}\\u002dremaining"`, `value="${DEFAULT_MARKER}"`],
+      ['"{\\"msg\\":\\"login password=test-value-1\\",\\"n\\":1}"', `"{\\"msg\\":\\"login password=${DEFAULT_MARKER}`],
+      ['password=test-value-\\",tail', `password=${DEFAULT_MARKER}`],
+      ['connect(password=\n    "test-value")', `connect(password=\n    "${DEFAULT_MARKER}`],
+      ["password: string)test-value", `password: ${DEFAULT_MARKER}`],
+      ["f(password: string) => 1", "f(password: string) => 1"],
+      [`value="${fake("whsec_", "TestOnlyABCDEFGHIJK")}\\/restOfTestToken"`, `value="${DEFAULT_MARKER}"`],
+      ['{"msg":"login password=test-value\\\\"}', `{"msg":"login password=${DEFAULT_MARKER}`],
+      ['"{\\"msg\\":\\"password=test-value\\\\\\\\\\"}"', `"{\\"msg\\":\\"password=${DEFAULT_MARKER}`],
+      ["password=test-value-\\'", `password=${DEFAULT_MARKER}`],
+      ["password: string;=test-value", `password: ${DEFAULT_MARKER}`],
+      ["[password=test-value],success", `[password=${DEFAULT_MARKER}`],
+      ["password=test],value12 next", `password=${DEFAULT_MARKER} next`],
+      ["password=test-value},tail", `password=${DEFAULT_MARKER}`],
+      ["password=\n\\\\server\\share", "password=\n\\\\server\\share"],
+    ];
+    for (const [text, expected] of cases) expect(redactText(text), text).toBe(expected);
+    expect(createRedactionContext({ secretFields: ["tenant"] }).clean("--tenant abc")).toBe(`--tenant ${DEFAULT_MARKER}`);
+    // Only the footer with the header's own label closes a private-key block.
+    const mixed = [BEGIN_KEY, "test-body-one", END_KEY.replace("END ", "END EC "), "test-body-two"].join("\n");
+    expect(redactText(mixed)).not.toContain("test-body-two");
+    // A marker is written as itself, never as a replacement pattern.
+    expect(redactText("password=test-value", { marker: "$&" })).toBe("password=$&");
+    expect(() => createRedactionContext({ knownSecrets: ["test-value"], marker: "[test-value]" })).toThrow(TypeError);
+    expect(() => createRedactionContext({ knownSecrets: ["test value"], marker: "test%20value" })).toThrow(TypeError);
+    // The default marker is fixed text, so a one-character secret it happens to hold is still accepted.
+    expect(createRedactionContext({ knownSecrets: ["A"] }).clean("x A y")).toBe(`x ${DEFAULT_MARKER} y`);
+  });
+
+  it("hides every character of an unquoted value that holds quotes, brackets or delimiters, in place and when echoed", () => {
+    // Each secret holds characters a closer rule could take for the value's end; none of it may show.
+    const cases: [string, string[]][] = [
+      ["password=pa],word12 next", ["pa],word12", "word12"]],
+      ["password=test-value},tail", ["test-value", "tail"]],
+      ["[password=x],success", ["x],success"]],
+      ['[password=a],x-password!="b tail"', ["b tail", "tail"]],
+      ['{"msg":"login password=abc\\\" next"}', ["abc\\\"", '\\\"']],
+      ['password=abc\\\" next', ['abc\\\"', '\\\"']],
+      ["password: string;}=test-value", ["test-value"]],
+      ["password: string;=test-value", ["test-value"]],
+      ['password=test-value-\\",tail', ["test-value", "tail"]],
+      ['{"msg":"login password=test-value\\\\"}', ["test-value", "\\\\"]],
+    ];
+    for (const [text, parts] of cases) {
+      const out = redactText(text);
+      for (const part of parts) expect(out, text).not.toContain(part);
+    }
+    expect(redactText('[password=a],x-password!="b tail"')).toBe(`[password=${DEFAULT_MARKER}"`);
+    expect(redactText("password=pa],word12 next")).toBe(`password=${DEFAULT_MARKER} next`);
+    // The value's start is remembered too, so a later echo of the credential alone is hidden.
+    const query = createRedactionContext();
+    const code = fake("test", "4Bc9dEf12");
+    expect(query.clean(`GET /cb?code=${code}&state=xy`)).toBe(`GET /cb?code=${DEFAULT_MARKER}`);
+    expect(query.clean(`exchanging ${code} now`)).toBe(`exchanging ${DEFAULT_MARKER} now`);
+    const bracket = createRedactionContext();
+    expect(bracket.clean("[password=test-value],success")).toBe(`[password=${DEFAULT_MARKER}`);
+    expect(bracket.clean("echo test-value")).toBe(`echo ${DEFAULT_MARKER}`);
+    expect(bracket.clean("echo test-value],success")).toBe(`echo ${DEFAULT_MARKER}`);
+    // A flag's unquoted value is remembered the same way, and a credential flag glued into it is read.
+    const flag = createRedactionContext();
+    expect(flag.clean("cli --password test-value-9;x --verbose")).toBe(`cli --password ${DEFAULT_MARKER} --verbose`);
+    expect(flag.clean("echo test-value-9")).toBe(`echo ${DEFAULT_MARKER}`);
+    expect(redactText("cli --password a,--token test-second next")).toBe(`cli --password ${DEFAULT_MARKER} ${DEFAULT_MARKER} next`);
+  });
+
+  it("remembers each credential glued into one unquoted run on its own, and a value holding quotes or brackets whole", () => {
+    // [first text, later echo, what the echo becomes]: the first text is hidden up to the next whitespace, and every
+    // credential in it is remembered, so the echo shows none of it.
+    const cases: [string, string, string][] = [
+      ["GET /cb?token=test-first&password=test-second", "retry with test-second now", `retry with ${DEFAULT_MARKER} now`],
+      ["GET /cb?token=test-first&password=test-second", "retry with test-first now", `retry with ${DEFAULT_MARKER} now`],
+      ["POST /oauth api_key=test-api-key&client_secret=test-client-secret&grant=x", "sent test-client-secret", `sent ${DEFAULT_MARKER}`],
+      ["POST /oauth api_key=test-api-key&client_secret=test-client-secret&grant=x", "sent test-api-key", `sent ${DEFAULT_MARKER}`],
+      ['login password=pa"ss-word9&user=x', 'echo pa"ss-word9 done', `echo ${DEFAULT_MARKER} done`],
+      ["login password=ab]cd12345&x=1", "echo ab]cd12345 done", `echo ${DEFAULT_MARKER} done`],
+      ["login password=part-one&part-two&view=ok", "echo part-one&part-two done", `echo ${DEFAULT_MARKER} done`],
+      [`GET /cb?code=${fake("test", "4Bc9dEf12")}&state=xy`, `exchanging ${fake("test", "4Bc9dEf12")} now`, `exchanging ${DEFAULT_MARKER} now`],
+      ["[password=test-value],success", "echo test-value", `echo ${DEFAULT_MARKER}`],
+      ["[password=test-value],success", "echo test-value],success", `echo ${DEFAULT_MARKER}`],
+      ['[password=test-first],x-password!="test-second tail"', 'echo test-second tail', `echo ${DEFAULT_MARKER}`],
+    ];
+    for (const [first, echo, expected] of cases) {
+      const context = createRedactionContext();
+      const hidden = context.clean(first);
+      expect(hidden, first).toContain(DEFAULT_MARKER);
+      for (const part of ["test-first", "test-second", "test-client-secret", "test-api-key", "ss-word9", "cd12345", "part-two", "tail"]) {
+        expect(hidden, first).not.toContain(part);
+      }
+      expect(context.clean(echo), `${first} then ${echo}`).toBe(expected);
+    }
+  });
+
+  it("remembers the unescaped value of an escaped capture, and caller secrets exactly in every spelling", () => {
+    const learned = createRedactionContext();
+    learned.clean('{"password":"test\\\\path/value-1", "token":"test\\/slash\\/value"}');
+    expect(learned.clean("echo test\\path/value-1 test/slash/value")).toBe(`echo ${DEFAULT_MARKER} ${DEFAULT_MARKER}`);
+    learned.clean("password=\\u0041test-value-9 other=x password=test-\\x41lpha-1 --code aB123456 otp: 123456");
+    learned.clean("password=test-\\x42\\u002Ffoo");
+    expect(learned.clean("echo Atest-value-9 test-Alpha-1 aB123456 123456 test-B/foo")).toBe(`echo ${Array(5).fill(DEFAULT_MARKER).join(" ")}`);
+    const value = "test value!+&<(x)~";
+    const known = createRedactionContext({ knownSecrets: [value, "abc", "123456", "test-café", "test/path"] });
+    expect(known.clean('echo="test\\/path"')).toBe(`echo="${DEFAULT_MARKER}"`);
+    expect(known.clean('{"note":"test-caf\\u00e9"}')).toBe(`{"note":"${DEFAULT_MARKER}"}`);
+    const htmlSafe = JSON.stringify(value).slice(1, -1).replace(/[<>&'+]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0").toUpperCase()}`);
+    const form = new URLSearchParams([["", value]]).toString().slice(1);
+    for (const spelling of [htmlSafe, form, form.toLowerCase(), encodeURIComponent(value).toLowerCase()]) {
+      expect(known.clean(`a ${spelling} b`), spelling).toBe(`a ${DEFAULT_MARKER} b`);
+    }
+    expect(known.clean("echo abc tag123456end")).toBe(`echo ${DEFAULT_MARKER} tag${DEFAULT_MARKER}end`);
+    expect(() => known.addSecret("x".repeat(65_537))).toThrow(RangeError);
+  });
+
+  it("does not share captured values between contexts used at the same time", () => {
+    const first = createRedactionContext({ knownSecrets: [secret] });
+    const second = createRedactionContext();
+    expect(first.clean("password=test-first-learned")).toBe(`password=${DEFAULT_MARKER}`);
+    expect(second.clean(`${secret} test-first-learned`)).toBe(`${secret} test-first-learned`);
+    expect(first.clean(`${secret} test-first-learned`)).toBe(`${DEFAULT_MARKER} ${DEFAULT_MARKER}`);
+  });
+
+  it("rejects a marker that is empty, multi-line or reads as a credential", () => {
+    for (const marker of ["", "a\nb", "SECRET", fake("ghp_", "TestFakeToken0123456789abcdef"), "x".repeat(65)]) {
+      expect(() => createRedactionContext({ marker })).toThrow(TypeError);
+    }
+    expect(redactText("token=test-value-1", { marker: "***" })).toBe("token=***");
+  });
+});
+
+describe("diagnostics never hold captured values", () => {
+  const known = fake("test-", "diagnostic-known");
+  const learned = fake("test-", "diagnostic-learned");
+
+  function used(): RedactionContext {
+    const context = createRedactionContext({ knownSecrets: [known], secretFields: ["x-field"] });
+    context.clean(`password=${learned}`);
+    return context;
+  }
+
+  const views = (context: RedactionContext): string[] => [
+    String(context), `${context}`, context.toString(), JSON.stringify(context), JSON.stringify({ context }),
+    inspect(context, { showHidden: true, depth: Infinity, getters: true }), inspect({ nested: [context] }, { showHidden: true, depth: Infinity }),
+    JSON.stringify(Object.getOwnPropertyNames(context)), String(Object.getOwnPropertySymbols(context).length),
+  ];
+
+  it("keeps them out of toString, inspect and JSON", () => {
+    for (const view of views(used())) {
+      expect(view).not.toContain(known);
+      expect(view).not.toContain(learned);
+    }
+  });
+
+  it("keeps them out of thrown errors", () => {
+    const context = used();
+    const errors: unknown[] = [];
+    const capture = (fn: () => unknown) => { try { fn(); } catch (error) { errors.push(error); } };
+    capture(() => context.clean(42 as unknown as string));
+    capture(() => context.addSecret({ toString: () => known } as unknown as string));
+    context.discard();
+    capture(() => context.clean(known));
+    capture(() => context.lastWork);
+    // A hostile option list whose iteration throws an error holding a value, or yields a non-string.
+    capture(() => createRedactionContext({ knownSecrets: { *[Symbol.iterator]() { yield known; throw new Error(known); } } }));
+    capture(() => createRedactionContext({ knownSecrets: [known, { toString: () => learned }] as unknown as string[] }));
+    capture(() => createRedactionContext({ knownSecrets: new Proxy([known], { get: () => { throw new Error(learned); } }) }));
+    capture(() => createRedactionContext({ get knownSecrets(): string[] { throw new Error(known); } }));
+    expect(errors).toHaveLength(8);
+    for (const error of errors) {
+      const text = [String(error), (error as Error).stack, inspect(error, { showHidden: true, depth: Infinity }), JSON.stringify(error)].join("\n");
+      expect(text).not.toContain(known);
+      expect(text).not.toContain(learned);
+    }
+  });
+
+  it("forgets every value when discarded", () => {
+    const context = used();
+    context.discard();
+    expect(() => context.clean("x")).toThrow("redaction context was discarded");
+  });
+});
+
+describe("browser bundle", () => {
+  const builtins = new Set(builtinModules.flatMap((name) => [name, `node:${name}`]));
+
+  async function nodeImports(entry: string): Promise<string[]> {
+    const found: string[] = [];
+    const recordBuiltins: Plugin = {
+      name: "record-builtins",
+      setup(builder) {
+        builder.onResolve({ filter: /.*/ }, (args) => builtins.has(args.path) || args.path.startsWith("node:")
+          ? (found.push(args.path), { path: args.path, external: true })
+          : undefined);
+      },
+    };
+    await build({ entryPoints: [entry], bundle: true, write: false, platform: "browser", format: "esm", target: ["es2022"], logLevel: "silent", plugins: [recordBuiltins] });
+    return found;
+  }
+
+  it("builds the ./redaction subpath for a browser target with no Node built-in import", async () => {
+    expect(await nodeImports(here("../index.ts"))).toEqual([]);
+  }, 60_000);
+
+  it("detects a Node built-in import (the package root imports one)", async () => {
+    expect(await nodeImports(here("../../index.ts"))).toContain("node:crypto");
+  }, 60_000);
+});
