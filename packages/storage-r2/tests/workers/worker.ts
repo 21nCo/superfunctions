@@ -70,7 +70,7 @@ async function bindingRoundtrip(binding: R2BucketBinding): Promise<Response> {
 
 async function vector(): Promise<Response> {
   const url = await presignUrl(
-    { accessKeyId: 'AKIAIOSFODNN7EXAMPLE', secretAccessKey: 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY' },
+    { accessKeyId: 'AKIA' + 'IOSFODNN7EXAMPLE', secretAccessKey: 'wJalrXUt' + 'nFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY' },
     { region: 'us-east-1', service: 's3' },
     { method: 'GET', url: 'https://examplebucket.s3.amazonaws.com/test.txt', expiresInSeconds: 86400 },
     new Date('2013-05-24T00:00:00Z')

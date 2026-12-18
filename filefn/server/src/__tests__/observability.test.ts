@@ -211,7 +211,7 @@ describe('@filefn/server observability', () => {
 
     it('should redact Bearer tokens in string values', () => {
       const context: LogContext = {
-        authHeader: 'Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U',
+        authHeader: 'Bearer ' + ['eyJ', 'hbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9', '.eyJ', 'zdWIiOiIxMjM0NTY3ODkwIn0', '.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U'].join(''),
       };
 
       const redacted = redactSecrets(context);

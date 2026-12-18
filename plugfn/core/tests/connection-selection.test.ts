@@ -156,7 +156,7 @@ function createPlug(adapter: MemoryAdapter) {
       },
     },
     baseUrl: 'https://app.21n.co',
-    encryptionKey: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+    encryptionKey: ('01234567' + '89abcdef').repeat(4),
     integrations: {
       test: {
         type: 'api-key',

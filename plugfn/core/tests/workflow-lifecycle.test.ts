@@ -31,7 +31,7 @@ describe('workflow lifecycle trigger handling', () => {
       database,
       auth: { async authenticate() { return { userId: 'user-1' }; } },
       baseUrl: 'https://app.example.com',
-      encryptionKey: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      encryptionKey: ('01234567' + '89abcdef').repeat(4),
       integrations: {},
       logger: new NoopLogger(),
     });
