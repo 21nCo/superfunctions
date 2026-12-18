@@ -12,7 +12,8 @@ from ..utils.helpers import calculate_entropy, generate_id, redact_secret
 from .patterns import DEFAULT_PATTERNS
 from .redaction import merge_spans, occurrence_spans, private_key_spans, redact_spans
 
-# Captured groups shorter than this are too generic to redact everywhere.
+# Captured groups shorter than this are too generic to redact everywhere,
+# unless the pattern names the group "secret".
 MIN_CAPTURED_VALUE = 8
 
 
@@ -115,10 +116,14 @@ class SecretScanner:
                     spans.append((match.start(), match.end()))
                     values.add(match.group(0))
                 # A captured value (such as the key after "api_key=") may
-                # also appear elsewhere without the text around it.
+                # also appear elsewhere without the text around it. A group
+                # named "secret" (a URL's password) counts at any length.
                 values.update(
                     group for group in match.groups() if group and len(group) >= MIN_CAPTURED_VALUE
                 )
+                secret = match.groupdict().get("secret")
+                if secret:
+                    values.add(secret)
 
                 match_text = match.group(0)
                 entropy = calculate_entropy(match_text)

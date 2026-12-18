@@ -189,13 +189,15 @@ async def test_scan_context_redacts_a_captured_value_seen_elsewhere(
 async def test_scan_context_redacts_a_connection_string_password_seen_elsewhere(
     tmp_path: Path, file_storage: FileStorage
 ) -> None:
-    text = f"DATABASE_URL={DB_URL}\nDB_PASSWORD=test-password\n"
+    short_url = "postgresql" + "://test-user:" + "test-pw" + "@db.example.invalid/app"
+    text = f"DATABASE_URL={DB_URL}\nDB_PASSWORD=test-password\nURL2={short_url}\nPW2=test-pw\n"
 
     results = await scan_text(tmp_path, file_storage, text)
 
-    assert results
+    assert len(results) == 2
     for result in results:
         assert "test-password" not in result.context
+        assert "test-pw" not in result.context
 
 
 @pytest.mark.asyncio
