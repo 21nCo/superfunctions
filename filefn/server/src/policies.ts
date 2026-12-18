@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isValidMimeTypeDeclaration } from './upload-sessions/input.js';
 export interface PolicyStoragePathContext {
   fileName: string;
   principalId?: string;
@@ -211,10 +212,11 @@ export function matchesContentType(pattern: string, mimeType: string): boolean {
   }
 
   // An exact pattern without parameters names a media type, so it matches the
-  // declared type's essence: `image/svg+xml` admits
-  // `image/svg+xml; charset=utf-8`. A pattern that carries parameters keeps
-  // the whole-string comparison, so it never admits more than it names.
-  if (!normalizedPattern.includes(';')) {
+  // essence of a well-formed declaration: `image/svg+xml` admits
+  // `image/svg+xml; charset=utf-8`. A malformed declaration, or a pattern that
+  // carries parameters, keeps the whole-string comparison, so neither admits
+  // more than the pattern names.
+  if (!normalizedPattern.includes(';') && isValidMimeTypeDeclaration(mimeType)) {
     return normalizedPattern.trim() === mediaTypeEssence(normalizedMimeType);
   }
   return normalizedPattern === normalizedMimeType;

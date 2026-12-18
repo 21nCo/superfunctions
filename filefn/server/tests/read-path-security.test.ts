@@ -179,6 +179,8 @@ describe('read path (FILE-30 F-03, F-04, F-23)', () => {
     expect(matchesContentType('application/pdf', 'application/pdf')).toBe(true);
     expect(matchesContentType('image/png', 'image/pngx')).toBe(false);
     expect(matchesContentType('image/png', 'image/png+xml; charset=utf-8')).toBe(false);
+    expect(matchesContentType('image/png', 'image/png; invalid')).toBe(false);
+    expect(matchesContentType('image/png', 'image/png;\ncharset=utf-8')).toBe(false);
     expect(matchesContentType('text/plain; charset=utf-8', 'text/plain')).toBe(false);
     expect(matchesContentType('text/plain; charset=utf-8', 'TEXT/PLAIN; CHARSET=UTF-8')).toBe(true);
     // Wildcards are unchanged, and image/* still excludes SVG with parameters.
@@ -190,6 +192,7 @@ describe('read path (FILE-30 F-03, F-04, F-23)', () => {
     const policy = { name: 'svg', contentTypes: ['image/svg+xml'] };
     expect(validatePolicyConstraints(policy, 'image/svg+xml; charset=utf-8', 3)).toEqual({ valid: true });
     expect(validatePolicyConstraints({ name: 'images', contentTypes: ['image/*'] }, 'image/svg+xml; charset=utf-8', 3).valid).toBe(false);
+    expect(validatePolicyConstraints(policy, 'image/svg+xml; invalid', 3).valid).toBe(false);
 
     const database = memoryAdapter();
     const fileFn = makeFileFn({ database });
