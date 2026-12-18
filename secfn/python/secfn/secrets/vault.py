@@ -1,7 +1,7 @@
 """Secrets vault for encrypted secret storage and management."""
 
 import time
-from typing import List, Optional
+from typing import Awaitable, Callable, List, Optional
 
 from ..storage.file_storage import FileStorage
 from ..types import Secret, SecretAccess, SecretNotFoundError, SetSecretOptions
@@ -86,8 +86,9 @@ class SecretsVault:
             updatedAt=now,
         )
 
-        await self.storage.save_secret(secret)
-        await self._log_access(secret.id, opts.created_by or "system", "write")
+        await self._audited(
+            secret.id, opts.created_by or "system", "write", lambda: self.storage.save_secret(secret)
+        )
 
         return secret.id
 
@@ -118,9 +119,7 @@ class SecretsVault:
         # Update access tracking
         secret.last_accessed = int(time.time() * 1000)
         secret.access_count += 1
-        await self.storage.save_secret(secret)
-
-        await self._log_access(secret.id, user_id, "read")
+        await self._audited(secret.id, user_id, "read", lambda: self.storage.save_secret(secret))
 
         return decrypted_value
 
@@ -181,8 +180,7 @@ class SecretsVault:
         secret.last_rotated = int(time.time() * 1000)
         secret.updated_at = int(time.time() * 1000)
 
-        await self.storage.save_secret(secret)
-        await self._log_access(secret.id, user_id, "rotate")
+        await self._audited(secret.id, user_id, "rotate", lambda: self.storage.save_secret(secret))
 
     async def delete(self, key: str, user_id: str = "system") -> None:
         """Delete a secret.
@@ -199,8 +197,7 @@ class SecretsVault:
         if not secret:
             raise SecretNotFoundError(f"Secret '{key}' not found")
 
-        await self.storage.delete_secret(secret.id)
-        await self._log_access(secret.id, user_id, "delete")
+        await self._audited(secret.id, user_id, "delete", lambda: self.storage.delete_secret(secret.id))
 
     async def get_access_log(self, key: str, limit: int = 100) -> List[SecretAccess]:
         """Get access log for a secret.
@@ -255,15 +252,43 @@ class SecretsVault:
         all_secrets = await self.storage.list_secrets()
         return [s for s in all_secrets if is_expired(s.expires_at)]
 
+    async def _audited(
+        self, secret_id: str, user_id: str, action: str, change: Callable[[], Awaitable[None]]
+    ) -> None:
+        """Apply a secret change only once its audit record is stored.
+
+        The audit record is written first, so a failed audit write leaves the
+        secret unchanged. If the change itself then fails, the audit record is
+        removed again (best effort) and the change's error is raised.
+
+        Args:
+            secret_id: Secret ID
+            user_id: User ID
+            action: Action performed
+            change: Starts the storage change
+        """
+        access = await self._log_access(secret_id, user_id, action)
+        try:
+            await change()
+        except BaseException:
+            try:
+                await self.storage.delete("secret_access", access.id)
+            except Exception:
+                pass
+            raise
+
     async def _log_access(
         self, secret_id: str, user_id: str, action: str
-    ) -> None:
+    ) -> SecretAccess:
         """Log secret access.
 
         Args:
             secret_id: Secret ID
             user_id: User ID
             action: Action performed
+
+        Returns:
+            The stored access record
         """
         access_log = SecretAccess(
             id=generate_id("access"),
@@ -274,3 +299,4 @@ class SecretsVault:
         )
 
         await self.storage.log_secret_access(access_log)
+        return access_log

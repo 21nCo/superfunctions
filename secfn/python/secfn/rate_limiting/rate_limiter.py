@@ -1,7 +1,7 @@
 """Rate limiting using token bucket algorithm."""
 
 import time
-from typing import Callable, Dict, Optional, Union
+from typing import Callable, Dict, Optional, Tuple, Union
 
 from ..storage.file_storage import FileStorage
 from ..types import (
@@ -161,8 +161,20 @@ class RateLimiter:
         Returns:
             Rate limit result
         """
-        entry = await self.storage.get_rate_limit_entry(key)
+        return await self.storage.update_rate_limit_entry(
+            key, lambda entry: self._decide(key, rule, now, entry)
+        )
 
+    @staticmethod
+    def _decide(
+        key: str, rule: RateLimitRule, now: int, entry: Optional[RateLimitEntry]
+    ) -> Tuple[Optional[RateLimitEntry], RateLimitResult]:
+        """Decide one request against a rule's stored entry.
+
+        Returns the entry to store (None leaves it unchanged) and the result.
+        The storage runs this under its lock, so concurrent checks that share
+        the storage cannot both consume the same remaining request.
+        """
         # No entry exists, create new one
         if not entry or now >= entry.reset_at:
             new_entry = RateLimitEntry(
@@ -171,8 +183,7 @@ class RateLimiter:
                 resetAt=now + rule.window,
                 blocked=False,
             )
-            await self.storage.save_rate_limit_entry(new_entry)
-            return RateLimitResult(
+            return new_entry, RateLimitResult(
                 allowed=True,
                 remaining=rule.requests - 1,
                 resetAt=new_entry.reset_at,
@@ -181,7 +192,7 @@ class RateLimiter:
         # Check if blocked
         if entry.blocked and entry.blocked_until:
             if now < entry.blocked_until:
-                return RateLimitResult(
+                return None, RateLimitResult(
                     allowed=False,
                     remaining=0,
                     resetAt=entry.reset_at,
@@ -195,9 +206,8 @@ class RateLimiter:
             if rule.block_duration:
                 entry.blocked = True
                 entry.blocked_until = now + rule.block_duration
-                await self.storage.save_rate_limit_entry(entry)
 
-                return RateLimitResult(
+                return entry, RateLimitResult(
                     allowed=False,
                     remaining=0,
                     resetAt=entry.reset_at,
@@ -205,7 +215,7 @@ class RateLimiter:
                     limit=rule.requests,
                 )
 
-            return RateLimitResult(
+            return None, RateLimitResult(
                 allowed=False,
                 remaining=0,
                 resetAt=entry.reset_at,
@@ -215,9 +225,8 @@ class RateLimiter:
 
         # Increment count
         entry.count += 1
-        await self.storage.save_rate_limit_entry(entry)
 
-        return RateLimitResult(
+        return entry, RateLimitResult(
             allowed=True,
             remaining=rule.requests - entry.count,
             resetAt=entry.reset_at,

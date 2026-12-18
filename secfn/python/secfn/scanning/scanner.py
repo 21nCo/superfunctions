@@ -1,14 +1,16 @@
 """Secret scanner for detecting hardcoded secrets in code."""
 
+import os
 import re
 import time
 from pathlib import Path
-from typing import List, Optional
+from typing import Iterator, List, Optional, Tuple
 
 from ..storage.file_storage import FileStorage
 from ..types import SecretPattern, SecretScanResult
 from ..utils.helpers import calculate_entropy, generate_id, redact_secret
 from .patterns import DEFAULT_PATTERNS
+from .redaction import private_key_spans, redact_spans
 
 
 class SecretScannerConfig:
@@ -81,44 +83,69 @@ class SecretScanner:
         except Exception:
             return results
 
-        # Scan with each pattern
+        return self.scan_content(content, str(path))
+
+    def scan_content(self, content: str, file: str) -> List[SecretScanResult]:
+        """Scan text for secrets.
+
+        No result carries a raw secret: `match` holds the redacted value, and
+        `context` is cut from a copy of the content with every pattern match
+        (including ones the entropy filter rejects) and every private-key
+        block redacted.
+
+        Args:
+            content: Text to scan
+            file: Path reported on each result
+
+        Returns:
+            List of scan results
+        """
+        results: List[SecretScanResult] = []
+        spans: List[Tuple[int, int]] = []
+        found: List[Tuple[SecretPattern, "re.Match[str]", float]] = []
+
         for pattern_def, compiled_pattern in self.compiled_patterns:
-            matches = compiled_pattern.finditer(content)
+            for match in compiled_pattern.finditer(content):
+                if match.end() > match.start():
+                    spans.append((match.start(), match.end()))
 
-            for match in matches:
                 match_text = match.group(0)
-
-                # Calculate entropy
                 entropy = calculate_entropy(match_text)
 
                 # Check minimum entropy if specified
                 if pattern_def.entropy and entropy < self.min_entropy:
                     continue
 
-                # Get line and column
-                line_num = content[: match.start()].count("\n") + 1
-                col_num = match.start() - content[: match.start()].rfind("\n")
+                found.append((pattern_def, match, entropy))
 
-                # Extract context (surrounding lines)
-                context = self._extract_context(content, line_num)
+        if not found:
+            return results
 
-                result = SecretScanResult(
+        redacted_content = redact_spans(content, spans + private_key_spans(content))
+
+        for pattern_def, match, entropy in found:
+            # Get line and column
+            line_num = content[: match.start()].count("\n") + 1
+            col_num = match.start() - content[: match.start()].rfind("\n")
+            redacted_match = redact_secret(match.group(0))
+
+            results.append(
+                SecretScanResult(
                     id=generate_id("scan"),
                     timestamp=int(time.time() * 1000),
-                    file=str(path),
+                    file=file,
                     line=line_num,
                     column=col_num,
                     pattern=pattern_def.name,
-                    match=match_text,
-                    redactedMatch=redact_secret(match_text),
+                    match=redacted_match,
+                    redactedMatch=redacted_match,
                     severity=pattern_def.severity,
                     entropy=entropy,
-                    context=context,
+                    context=self._extract_context(redacted_content, line_num),
                     resolved=False,
                     falsePositive=False,
                 )
-
-                results.append(result)
+            )
 
         return results
 
@@ -140,16 +167,7 @@ class SecretScanner:
         if not dir_path.is_dir():
             return results
 
-        # Get all files
-        if recursive:
-            files = dir_path.rglob("*")
-        else:
-            files = dir_path.glob("*")
-
-        for file_path in files:
-            if not file_path.is_file():
-                continue
-
+        for file_path in self._walk_files(dir_path, recursive):
             # Check if excluded
             if self._is_excluded(str(file_path)):
                 continue
@@ -159,6 +177,23 @@ class SecretScanner:
             results.extend(file_results)
 
         return results
+
+    @staticmethod
+    def _walk_files(root: Path, recursive: bool) -> Iterator[Path]:
+        """List regular files under root without following any symlink.
+
+        A symlinked file or directory can point outside the scanned tree, so
+        neither is scanned or entered.
+        """
+        for current, dirs, files in os.walk(root, followlinks=False):
+            base = Path(current)
+            for name in sorted(files):
+                path = base / name
+                if not path.is_symlink() and path.is_file():
+                    yield path
+            if not recursive:
+                return
+            dirs[:] = sorted(d for d in dirs if not (base / d).is_symlink())
 
     def _extract_context(self, content: str, line_num: int, context_lines: int = 2) -> str:
         """Extract context around a line.

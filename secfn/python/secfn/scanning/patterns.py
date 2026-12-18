@@ -12,14 +12,14 @@ DEFAULT_PATTERNS = [
     ),
     SecretPattern(
         name="Generic API Key",
-        pattern=r"api[_-]?key[_-]?[=:]\s*['\"]?([a-zA-Z0-9]{32,})",
+        pattern=r"(?i)api[_-]?key[_-]?[=:]\s*['\"]?([a-zA-Z0-9]{32,})",
         entropy=4.0,
         description="Generic API key pattern",
         severity=Severity.HIGH,
     ),
     SecretPattern(
         name="Private Key",
-        pattern=r"-----BEGIN (RSA|OPENSSH|DSA|EC|PGP) PRIVATE KEY-----",
+        pattern=r"-----BEGIN (?:RSA |OPENSSH |DSA |EC |PGP |ENCRYPTED )?PRIVATE KEY-----",
         description="Private cryptographic key",
         severity=Severity.CRITICAL,
     ),
@@ -44,7 +44,10 @@ DEFAULT_PATTERNS = [
     ),
     SecretPattern(
         name="Database Connection String",
-        pattern=r"(postgres|mysql|mongodb)://[^:]+:[^@]+@[^/]+",
+        pattern=(
+            r"(?i)\b(?:postgres|postgresql|mysql|mongodb|mongodb\+srv|redis|rediss)"
+            r"://[^:\s/@]*:[^@\s]+@[^\s'\"]+"
+        ),
         description="Database connection string with credentials",
         severity=Severity.CRITICAL,
     ),

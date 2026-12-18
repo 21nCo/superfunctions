@@ -2,7 +2,7 @@
 
 import json
 import os
-from typing import Dict
+from typing import Any, Dict, Tuple
 
 from cryptography.hazmat.backends import default_backend
 from cryptography.hazmat.primitives import hashes
@@ -11,17 +11,32 @@ from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 
 from ..types import EncryptionError
 
+# Version 1 payloads (no "v" field) used one static salt and 100,000
+# iterations for every record. They are still read, never written.
+LEGACY_SALT = b"secfn-salt-v1"
+LEGACY_ITERATIONS = 100_000
+PAYLOAD_VERSION = 2
+# Bounds on the iteration count a stored payload may ask for: at least the
+# legacy count, and low enough that a tampered record cannot stall a reader.
+MIN_ITERATIONS = LEGACY_ITERATIONS
+MAX_ITERATIONS = 10_000_000
+
 
 class SecretEncryption:
-    """Handles encryption and decryption of secrets using AES-256-GCM."""
+    """Handles encryption and decryption of secrets using AES-256-GCM.
+
+    Each record gets its own random PBKDF2 salt, stored with the iteration
+    count in a versioned payload, so a guessing table built for one record or
+    deployment does not apply to another.
+    """
 
     def __init__(self) -> None:
         """Initialize encryption handler."""
         self.algorithm = "aes-256-gcm"
         self.key_length = 32  # 256 bits
         self.nonce_length = 12  # 96 bits (recommended for GCM)
-        self.salt = b"secfn-salt-v1"  # Static salt for key derivation
-        self.iterations = 100000
+        self.salt_length = 16
+        self.iterations = 210_000
 
     async def encrypt(self, plaintext: str, master_key: str) -> str:
         """Encrypt plaintext using AES-256-GCM.
@@ -37,8 +52,9 @@ class SecretEncryption:
             EncryptionError: If encryption fails
         """
         try:
-            # Derive encryption key from master key
-            key = self._derive_key(master_key)
+            # Derive encryption key from master key with a fresh salt
+            salt = os.urandom(self.salt_length)
+            key = self._derive_key(master_key, salt, self.iterations)
 
             # Generate random nonce
             nonce = os.urandom(self.nonce_length)
@@ -52,6 +68,10 @@ class SecretEncryption:
             # Return as JSON with nonce and ciphertext
             return json.dumps(
                 {
+                    "v": PAYLOAD_VERSION,
+                    "kdf": "pbkdf2-sha256",
+                    "iterations": self.iterations,
+                    "salt": salt.hex(),
                     "nonce": nonce.hex(),
                     "ciphertext": ciphertext.hex(),
                 }
@@ -74,12 +94,13 @@ class SecretEncryption:
         """
         try:
             # Parse JSON
-            data: Dict[str, str] = json.loads(ciphertext_json)
+            data: Dict[str, Any] = json.loads(ciphertext_json)
             nonce = bytes.fromhex(data["nonce"])
             ciphertext = bytes.fromhex(data["ciphertext"])
+            salt, iterations = self._kdf_parameters(data)
 
             # Derive encryption key from master key
-            key = self._derive_key(master_key)
+            key = self._derive_key(master_key, salt, iterations)
 
             # Create AESGCM cipher
             aesgcm = AESGCM(key)
@@ -91,11 +112,33 @@ class SecretEncryption:
         except Exception as e:
             raise EncryptionError(f"Decryption failed: {e}") from e
 
-    def _derive_key(self, master_key: str) -> bytes:
+    @staticmethod
+    def _kdf_parameters(data: Dict[str, Any]) -> Tuple[bytes, int]:
+        """Read the salt and iteration count a payload was written with."""
+        version = data.get("v")
+        if version is None:
+            return LEGACY_SALT, LEGACY_ITERATIONS
+        if version != PAYLOAD_VERSION or data.get("kdf") != "pbkdf2-sha256":
+            raise ValueError(f"unsupported payload version {version!r}")
+        iterations = data["iterations"]
+        if (
+            not isinstance(iterations, int)
+            or isinstance(iterations, bool)
+            or not MIN_ITERATIONS <= iterations <= MAX_ITERATIONS
+        ):
+            raise ValueError("invalid iteration count")
+        salt = bytes.fromhex(data["salt"])
+        if len(salt) < 16:
+            raise ValueError("salt too short")
+        return salt, iterations
+
+    def _derive_key(self, master_key: str, salt: bytes, iterations: int) -> bytes:
         """Derive encryption key from master key using PBKDF2.
 
         Args:
             master_key: Master key string
+            salt: Salt stored with the record
+            iterations: PBKDF2 iteration count stored with the record
 
         Returns:
             Derived key bytes
@@ -103,8 +146,8 @@ class SecretEncryption:
         kdf = PBKDF2HMAC(
             algorithm=hashes.SHA256(),
             length=self.key_length,
-            salt=self.salt,
-            iterations=self.iterations,
+            salt=salt,
+            iterations=iterations,
             backend=default_backend(),
         )
         return kdf.derive(master_key.encode("utf-8"))

@@ -1,11 +1,13 @@
 """Role-Based Access Control (RBAC) implementation."""
 
 import time
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from ..storage.file_storage import FileStorage
 from ..types import AccessRequest, Role, UserRole
 from ..utils.helpers import generate_id, is_expired
+
+CacheKey = Tuple[str, str, Optional[str]]
 
 
 class AccessControlConfig:
@@ -41,7 +43,8 @@ class AccessControl:
         self.storage = config.storage
         self.cache_ttl = config.cache_ttl
         self.cache_max_size = config.cache_max_size
-        self._cache: Dict[str, tuple[bool, int]] = {}
+        # (user_id, action, resource_id) -> (decision, valid until in ms).
+        self._cache: Dict[CacheKey, Tuple[bool, int]] = {}
 
     async def create_role(
         self,
@@ -112,12 +115,14 @@ class AccessControl:
         Returns:
             True if allowed, False otherwise
         """
-        # Check cache first
-        cache_key = f"{request.user_id}:{request.action}:{request.resource_id or ''}"
-        if cache_key in self._cache:
-            result, timestamp = self._cache[cache_key]
-            if int(time.time() * 1000) - timestamp < self.cache_ttl:
+        now = int(time.time() * 1000)
+        cache_key: CacheKey = (request.user_id, request.action, request.resource_id)
+        cached = self._cache.get(cache_key)
+        if cached is not None:
+            result, valid_until = cached
+            if now < valid_until:
                 return result
+            del self._cache[cache_key]
 
         # Get user roles
         user_roles = await self.storage.get_user_roles(request.user_id)
@@ -128,9 +133,11 @@ class AccessControl:
             if is_expired(user_role.expires_at):
                 continue
 
-            # Check if resource is in scope
-            if user_role.resource_ids and request.resource_id:
-                if request.resource_id not in user_role.resource_ids:
+            # A role scoped to resources (even to none) only covers a request
+            # for one of those resources; only an unscoped role covers a
+            # request that names no resource.
+            if user_role.resource_ids is not None:
+                if request.resource_id is None or request.resource_id not in user_role.resource_ids:
                     continue
 
             # Get role permissions
@@ -140,12 +147,12 @@ class AccessControl:
 
             # Check permissions
             if self._matches_permission(role.permissions, request.action):
-                # Cache result
-                self._cache_result(cache_key, True)
+                # An allow is cached no longer than the assignment granting it.
+                self._cache_result(cache_key, True, now, user_role.expires_at)
                 return True
 
         # Cache negative result
-        self._cache_result(cache_key, False)
+        self._cache_result(cache_key, False, now)
         return False
 
     async def get_user_permissions(self, user_id: str) -> List[str]:
@@ -227,13 +234,23 @@ class AccessControl:
 
         return False
 
-    def _cache_result(self, key: str, result: bool) -> None:
+    def _cache_result(
+        self, key: CacheKey, result: bool, now: int, expires_at: Optional[int] = None
+    ) -> None:
         """Cache a permission check result.
 
         Args:
             key: Cache key
             result: Permission check result
+            now: Current time in milliseconds
+            expires_at: Expiry of the assignment behind the result, if any
         """
+        valid_until = now + self.cache_ttl
+        if expires_at is not None:
+            valid_until = min(valid_until, expires_at)
+        if valid_until <= now:
+            return
+
         # Simple cache eviction if too large
         if len(self._cache) >= self.cache_max_size:
             # Remove oldest entries (first 10%)
@@ -241,7 +258,7 @@ class AccessControl:
             for k in list(self._cache.keys())[:to_remove]:
                 del self._cache[k]
 
-        self._cache[key] = (result, int(time.time() * 1000))
+        self._cache[key] = (result, valid_until)
 
     def _clear_user_cache(self, user_id: str) -> None:
         """Clear cache entries for a user.
@@ -249,6 +266,6 @@ class AccessControl:
         Args:
             user_id: User ID
         """
-        keys_to_remove = [k for k in self._cache.keys() if k.startswith(f"{user_id}:")]
+        keys_to_remove = [k for k in self._cache.keys() if k[0] == user_id]
         for key in keys_to_remove:
             del self._cache[key]

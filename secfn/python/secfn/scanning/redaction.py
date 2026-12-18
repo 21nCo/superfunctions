@@ -1,0 +1,47 @@
+"""Redaction of secret spans in scanned text."""
+
+import re
+from typing import Iterable, List, Tuple
+
+REDACTED = "[redacted]"
+
+Span = Tuple[int, int]
+
+# A PEM or PGP-armored private-key block from its BEGIN header through the
+# END footer with the same label. A block with no matching footer runs to the
+# end of the content, so a truncated key never leaks.
+PRIVATE_KEY_BLOCK = re.compile(
+    r"-----BEGIN ([A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?)-----[\s\S]*?(?:-----END \1-----|\Z)"
+)
+
+
+def private_key_spans(content: str) -> List[Span]:
+    """Return the span of every private-key block in content."""
+    return [(m.start(), m.end()) for m in PRIVATE_KEY_BLOCK.finditer(content)]
+
+
+def merge_spans(spans: Iterable[Span]) -> List[Span]:
+    """Merge overlapping or touching spans."""
+    merged: List[List[int]] = []
+    for start, end in sorted(spans):
+        if merged and start <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+    return [(start, end) for start, end in merged]
+
+
+def redact_spans(content: str, spans: Iterable[Span]) -> str:
+    """Replace each span with a redaction marker per line it covers.
+
+    Keeping the line count means line numbers computed against the original
+    content still point at the same lines of the redacted copy.
+    """
+    output: List[str] = []
+    cursor = 0
+    for start, end in merge_spans(spans):
+        output.append(content[cursor:start])
+        output.append("\n".join(REDACTED for _ in content[start:end].split("\n")))
+        cursor = end
+    output.append(content[cursor:])
+    return "".join(output)

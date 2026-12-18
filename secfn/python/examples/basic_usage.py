@@ -49,7 +49,8 @@ async def main() -> None:
 
     # Retrieve secret
     db_url = await vault.get("database_url", user_id="admin")
-    print(f"   ✓ Retrieved database_url: {(db_url or '')[:20]}...")
+    # Never print any part of a secret value.
+    print("   ✓ Retrieved database_url" if db_url is not None else "   ✗ database_url not found")
 
     # List secrets
     secrets = await vault.list()
