@@ -180,7 +180,10 @@ it.skipIf(process.env.DEVFN_REAL_PROXY !== "1")("serves a dev server's cold-load
       const call = http.get({ hostname: "127.0.0.1", port: httpPort, path: `/@fs/module-${index}.js`, headers: { Host: "web.localhost" }, agent }, (response) => {
         response.resume();
         response.on("end", () => resolve(response.statusCode ?? 0));
+        response.on("error", (error: NodeJS.ErrnoException) => resolve(error.code ?? error.message));
       });
+      // A deadline well inside the test timeout, so a stalled request is counted and cleanup still runs.
+      call.setTimeout(30_000, () => { call.destroy(); resolve("TIMEOUT"); });
       call.on("error", (error: NodeJS.ErrnoException) => resolve(error.code ?? error.message));
     })));
     const counts: Record<string, number> = {};

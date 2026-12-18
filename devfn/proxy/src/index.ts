@@ -258,8 +258,8 @@ export function renderCaddyfile(routes: readonly ProxyRoute[], ipv6Loopback = fa
 
 /**
  * Most connections one dev-server route's proxy opens to its upstream at once;
- * further requests wait for a free connection. The count is per route (each
- * reverse_proxy has its own transport). Streamed responses such as server-sent
+ * further requests wait for a free connection. The count is per route and
+ * listener (each rendered reverse_proxy has its own transport). Streamed responses such as server-sent
  * events hold a connection while open; WebSocket upgrades do not.
  */
 export const UPSTREAM_MAX_CONNECTIONS = 32;
