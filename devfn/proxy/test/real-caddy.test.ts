@@ -62,7 +62,10 @@ async function request(port: number, host: string, requestPath: string, trustedR
       response.on("data", (chunk) => { body += String(chunk); });
       response.on("end", () => resolve({ status: response.statusCode ?? 0, body, location: response.headers.location,
         ...(secure ? { certificate } : {}) }));
+      response.on("error", reject);
     });
+    // A stalled connection or response fails the request instead of holding the test past its cleanup.
+    call.setTimeout(5_000, () => call.destroy(new Error(`Request to ${host}${requestPath} timed out.`)));
     call.on("error", reject);
     call.end();
   });
@@ -189,7 +192,7 @@ it.skipIf(process.env.DEVFN_REAL_PROXY !== "1").each([
       // Caddy creates its internal CA and issues the route's certificate after startup.
       for (let attempt = 0; attempt < 50; attempt += 1) {
         const root = await internalRoot(path.join(stateDir, "data"));
-        if (root && await request(httpsPort, hostname, "/ready", root).then(() => true, () => false)) { ca = root; break; }
+        if (root && await request(httpsPort, hostname, "/ready", root).then((response) => response.status === 200, () => false)) { ca = root; break; }
         await new Promise((resolve) => setTimeout(resolve, 100));
       }
       expect(ca, running.log().slice(-3000)).toBeDefined();
