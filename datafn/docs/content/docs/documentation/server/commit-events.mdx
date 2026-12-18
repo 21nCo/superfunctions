@@ -107,6 +107,8 @@ The worker's wrapper must match the server's namespace setup: the same column an
 export const rowLevelNamespace = { enabled: true, columnName: "__ns", mandatory: true };
 ```
 
+Before you enable the cleanup worker, backfill the namespace column on every existing `attachment` and `storedObject` row written before `rowLevelNamespace` was turned on, and check that no row is left without a namespace value. Namespace-scoped reads skip unstamped rows, so the worker could miss a reference that still exists and treat its object as unreferenced.
+
 The example keeps an application-owned object registry, `storedObject`: one row per upload, with an id the server mints and never reuses, the object's `storageKey`, the storage service's `version` of that upload, and a `state` of `live` or `retired`. Several events can name one object; the first retires it and authorizes the cleanup, and the others find it retired and skip. The decision carries the exact version that was checked, so a later upload to the same key survives a delayed delivery.
 
 `resolve` returns one of:
