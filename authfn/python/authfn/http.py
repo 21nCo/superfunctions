@@ -25,7 +25,7 @@ from .observability import (
 from .observability import (
     resolve_request_id as resolve_observability_request_id,
 )
-from .plugins.api_keys import ApiKeyPluginConfig, ApiKeyService
+from .plugins.api_keys import ApiKeyPluginConfig, ApiKeyService, is_authfn_user_disabled
 from .plugins.email_otp import EmailOtpPluginConfig, EmailOtpService
 from .plugins.gateway_routing import create_cell_routing_middleware
 from .plugins.multi_region import MultiRegionPluginConfig, MultiRegionService
@@ -1226,6 +1226,12 @@ async def _sign_up_with_password(
 ) -> Dict[str, Any]:
     normalized_email = _normalize_email(email)
     _assert_valid_password(password)
+    # The profile is caller-controlled. Keys AuthFn itself reads (``disabled``)
+    # are dropped, as TypeScript does, so a sign-up cannot create an account
+    # that password sign-in refuses; a ``before_user_create`` hook can still
+    # set them.
+    if isinstance(profile, dict):
+        profile = {key: value for key, value in profile.items() if key != "disabled"}
     runtime = resolve_runtime(config, request)
     payload = {"primaryEmail": normalized_email, "metadata": profile or {}}
     payload = await _run_before_user_create_hook(config, request, runtime, payload)
@@ -1282,6 +1288,14 @@ async def _sign_in_with_password(
     )
     if user is None:
         raise InvalidCredentialsError("Invalid email or password")
+    # Same refusal as TypeScript email-code sign-in gives a disabled user
+    # (TypeScript password sign-in refuses the session when it is used). Checked before
+    # the password, so the response does not reveal whether it was right, and
+    # before any session or two-factor challenge exists, so revoking a
+    # disabled user's sessions cannot be undone by signing in again. No
+    # details: the caller has not proved they hold the account.
+    if is_authfn_user_disabled(user):
+        raise SessionRevokedError("User is disabled")
     credential = await config.database.find_one(
         model="password_credentials",
         where=[{"field": "userId", "operator": "eq", "value": user["id"]}],

@@ -1,0 +1,53 @@
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
+import { describe, expect, it } from "vitest";
+
+import { allCases, casesByProduct } from "./cases/index.js";
+import { drivers } from "./drivers/index.js";
+import { describeFloor, expectCoverage, expectSpansLocated } from "./floor-suite.js";
+import { validateCase, validateManifest, type RedactionCase } from "./schema.js";
+
+const here = (path: string) => fileURLToPath(new URL(path, import.meta.url));
+
+const sample = (): RedactionCase => structuredClone({ ...allCases[0], input: "token=test-sample-token" }) as RedactionCase;
+
+describe("redaction corpus manifest", () => {
+  it("pins the vendored oauth-core 0.2.2 source", () => {
+    const source = readFileSync(here("./drivers/vendor/oauth-core-0.2.2-redaction.ts"));
+    expect(createHash("sha256").update(source).digest("hex")).toBe("2ae65633491ee152c02b9438ec6b961df5dffc1691a935a246d10a23c4b9a89a");
+  });
+
+  it("accepts every committed case", () => {
+    expect(validateManifest(allCases)).toEqual([]);
+  });
+
+  it("rejects a case without origin, status or expected hidden spans", () => {
+    expect(validateCase(sample())).toEqual([]);
+    for (const [field, message] of [["origin", "origin is required"], ["status", "status must be"], ["hidden", "hidden spans are required"]] as const) {
+      const invalid = sample() as Partial<RedactionCase>;
+      delete invalid[field];
+      expect(validateCase(invalid).join("\n")).toContain(message);
+    }
+    expect(validateCase({ ...sample(), origin: { source: "x", repository: "r", ref: "dev" } })).toContain("origin needs a file or a card");
+    expect(validateCase({ ...sample(), status: "deferred" })).toContain("deferred cases need a disposition");
+    expect(validateCase({ ...sample(), hidden: [], safe: [] })).toContain("a case with no hidden spans must name the safe text it keeps");
+  });
+
+  it("rejects duplicate IDs and identical inputs within an entry", () => {
+    const errors = validateManifest([sample(), sample()]).join("\n");
+    expect(errors).toContain("duplicate id");
+    expect(errors).toContain("same input as");
+  });
+
+  it("locates every hidden and safe span in its input, and no hidden span inside safe text", () => {
+    expectSpansLocated(allCases);
+  });
+
+  it("lists every source in the README coverage table with its case count, and no source with zero cases", () => {
+    expectCoverage(allCases);
+  });
+});
+
+for (const driver of drivers) await describeFloor(driver, casesByProduct[driver.product]);

@@ -62,6 +62,8 @@ export type {
   DataFnRetentionPruneFailedMetadata,
   DataFnRetentionPrunedEvent,
   DataFnRetentionPrunedMetadata,
+  DataFnNamespaceErasedEvent,
+  DataFnNamespaceErasedMetadata,
 } from "./events.js";
 export {
   createDatafnPublicLinksPlugin,
@@ -161,6 +163,12 @@ export type {
   NamespaceStoragePlan,
   PostgresNamespaceStorageQuery,
 } from "./namespace-storage.js";
+export { DatafnNamespaceEraseError } from "./namespace-erase.js";
+export type {
+  DatafnNamespaceEraseErrorCode,
+  DatafnNamespaceEraseOptions,
+  DatafnNamespaceEraseResult,
+} from "./namespace-erase.js";
 export { drainNamespacePermissionDirectoryOutbox } from "./execution/mutation/permission-directory-outbox.js";
 
 export type {
@@ -202,4 +210,19 @@ export type {
   RecomputeAncestorInactiveResult,
   RecomputeAncestorInactiveAllResult,
 } from "./execution/migration/ancestor-inactive.js";
+export { resolveQualifiedGrantRecipient } from "./execution/auth/principal-resolver.js";
+export type { QualifiedGrantRecipient } from "./execution/auth/principal-resolver.js";
+export {
+  ADD_GRANT_IDENTITY_SQL,
+  ADD_GRANT_INCARNATION_SQL,
+  classifyLegacyGrantIdentities,
+  readLegacyGrantClassification,
+} from "./execution/migration/grant-identity.js";
+export type {
+  ClassifyLegacyGrantIdentitiesOptions,
+  LegacyGrantClassification,
+  LegacyGrantClassificationResult,
+  QualifiedRecordGrantIdentity,
+  ReadLegacyGrantClassificationOptions,
+} from "./execution/migration/grant-identity.js";
 export * from "./regional-tickets.js";

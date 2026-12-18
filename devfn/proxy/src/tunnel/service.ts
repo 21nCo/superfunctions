@@ -5,7 +5,7 @@ import net from "node:net";
 import path from "node:path";
 import tls from "node:tls";
 
-import { withFileLock } from "@devfn/ports";
+import { effectiveProxySettings, requestedProxySettings, withFileLock } from "@devfn/ports";
 import { ProcessError, ProcessSupervisor, processGroupStatus, processLogsDirectory, processIdentityStatus, stopProcessGroup, type ProcessGroupStatus } from "@devfn/processes";
 
 import { PUBLIC_ORIGIN_HEADER, PUBLIC_ORIGIN_PORT } from "../index.js";
@@ -90,7 +90,7 @@ interface Context {
 const context = (options: TunnelServiceOptions): Context => ({
   stateDir: options.stateDir, paths: tunnelPaths(options.stateDir, options.binding.name), binding: options.binding, provider: options.provider ?? (options.binding.provider === "ngrok" ? new NgrokTunnelProvider() : new CloudflareTunnelProvider()),
   port: options.originPort ?? PUBLIC_ORIGIN_PORT, readyTimeoutMs: options.readyTimeoutMs ?? 30_000,
-  originCa: options.originCa ?? caddyInternalRoot, probeOrigin: options.probeOrigin ?? probePublicOrigin,
+  originCa: options.originCa ?? (async () => await caddyInternalRoot((await effectiveProxySettings(options.stateDir)).settings.adminPort)), probeOrigin: options.probeOrigin ?? probePublicOrigin,
   ownerMayRun: options.ownerMayRun ?? (() => Promise.resolve(false)),
 });
 
@@ -99,10 +99,10 @@ type TunnelPaths = ReturnType<typeof tunnelPaths>;
 const message = (error: unknown): string => error instanceof Error ? error.message : String(error);
 const isPem = (text: string | undefined): text is string => /-----BEGIN CERTIFICATE-----[\s\S]+-----END CERTIFICATE-----\s*$/.test(text ?? "");
 
-/** The DevFn Caddy's internal root certificate, read from its loopback admin API. */
-export async function caddyInternalRoot(): Promise<string> {
+/** The DevFn Caddy's internal root certificate, read from its loopback admin API (the requested admin port by default). */
+export async function caddyInternalRoot(adminPort: number = effectiveAdminPortFromEnvironment()): Promise<string> {
   const body = await new Promise<string | undefined>((resolve) => {
-    const request = http.get({ host: "127.0.0.1", port: 2019, path: "/pki/ca/local", timeout: 2_000 }, (response) => {
+    const request = http.get({ host: "127.0.0.1", port: adminPort, headers: { Host: `127.0.0.1:${adminPort}` }, path: "/pki/ca/local", timeout: 2_000 }, (response) => {
       let text = "";
       response.setEncoding("utf8");
       response.on("data", (chunk: string) => { text += chunk; });
@@ -115,6 +115,8 @@ export async function caddyInternalRoot(): Promise<string> {
   if (typeof root !== "string" || !root.includes("BEGIN CERTIFICATE")) throw new TunnelError("DEVFN_TUNNEL_UNAVAILABLE", "The DevFn Caddy internal root is unavailable; public routes need an active DevFn proxy.");
   return root;
 }
+
+function effectiveAdminPortFromEnvironment(): number { return requestedProxySettings().adminPort; }
 
 /** One HTTP/1.1 request over TLS to the loopback origin, verifying the chain against ca and the certificate against servername. */
 async function originRequest(port: number, servername: string, host: string, ca: string): Promise<{ status: number; marker?: string }> {

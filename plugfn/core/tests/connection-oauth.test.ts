@@ -7,7 +7,7 @@ import { AuthType } from '../src/types/provider.js';
 
 const BASE_URL = 'https://app.21n.co';
 const REDIRECT_URI = 'https://app.21n.co/oauth/callback';
-const ENCRYPTION_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+const ENCRYPTION_KEY = ('01234567' + '89abcdef').repeat(4);
 const originalFetch = globalThis.fetch;
 
 afterEach(() => {

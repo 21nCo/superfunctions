@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type {
   Adapter,
   TransactionAdapter,
@@ -6,6 +7,7 @@ import type {
 import type { DatafnLogger } from "../../logger.js";
 import { hasResourceScopeOwnerAccess, resolveShareableRecordAccessLevel } from "../../validation/authz.js";
 import type { AccessLevel } from "../auth/access-resolver.js";
+import { isLegacyGrantIncarnation } from "../migration/grant-identity.js";
 import {
   emitLegacyShareDeprecationWarning,
   getLegacyPermissionsTable,
@@ -137,6 +139,18 @@ function getPermissionEntryId(
   return `${resourceType}:${resourceNs}:${resourceId ?? "*"}:${principalId}`;
 }
 
+/** DATA-98: the outbox operation that removes erased grants' directory entries. */
+export const ERASE_GRANTS_OPERATION = "erase-grants";
+
+/** DATA-98: what a directory entry of an erased grant is keyed by. */
+export interface DatafnErasedPermissionGrant {
+  id: string;
+  resourceType: string;
+  resourceNs: string;
+  resourceId: string | null;
+  principalId: string;
+}
+
 export interface DatafnPermissionGrantSnapshot {
   permissionId: string;
   resource: string;
@@ -260,6 +274,13 @@ export async function snapshotDatafnPermissionGrantBeforeShare(
   };
 }
 
+function grantFieldsForRestore(record: Record<string, unknown>): Record<string, unknown> {
+  const fields = { ...record };
+  delete fields.id;
+  if (Object.prototype.hasOwnProperty.call(fields, "grantIdentity")) fields.grantIdentity = null;
+  return fields;
+}
+
 async function restoreGrantRecord(
   db: Adapter,
   model: string,
@@ -267,12 +288,11 @@ async function restoreGrantRecord(
   record: Record<string, unknown>,
   namespace: string,
 ): Promise<void> {
-  const update = { ...record };
-  delete update.id;
+  const update = grantFieldsForRestore(record);
   await db.upsert({
     model,
     where: [{ field: "id", operator: "eq", value: id }],
-    create: { ...record, id },
+    create: { ...update, id },
     update,
     namespace,
     conflictTarget: "id",
@@ -292,6 +312,7 @@ const CANONICAL_GRANT_OWNERSHIP_FIELDS = [
   "grantedAt",
   "revokedAt",
   "resourceRegion",
+  "grantIncarnation",
 ] as const;
 
 const LEGACY_GRANT_OWNERSHIP_FIELDS = [
@@ -323,28 +344,45 @@ async function conditionallyRestoreGrantRecord(
   ownershipFields: readonly string[],
   namespace: string,
 ): Promise<boolean> {
-  const current = await db.findOne({
-    model,
-    where: [{ field: "id", operator: "eq", value: expected.id }],
-    namespace,
-  });
-  if (!current && !desired) return true;
-  if (
-    current &&
-    desired &&
-    ownershipFields.every(
-      (field) => (current[field] ?? null) === (desired[field] ?? null),
-    )
-  ) {
-    return true;
+  const canonical = ownershipFields.includes("grantIncarnation");
+  const preUpgrade = canonical && expected.grantIncarnation == null;
+  // A legacy row can acquire a classification incarnation between the read
+  // and the guarded write. Read it once more if the first guard lost that race.
+  for (let attempt = 0; attempt < (preUpgrade ? 2 : 1); attempt += 1) {
+    const current = await db.findOne({
+      model,
+      where: [{ field: "id", operator: "eq", value: expected.id }],
+      namespace,
+    });
+    if (!current && !desired) return true;
+    const fields = ownershipFields.filter(
+      (field) => field !== "resourceRegion" || Object.prototype.hasOwnProperty.call(expected, field) ||
+        (current && Object.prototype.hasOwnProperty.call(current, field)),
+    );
+    // A sweep can classify a restored legacy row while mirror cleanup is pending.
+    if (current && desired && fields.every((field) =>
+      (current[field] ?? null) === (desired[field] ?? null) ||
+      (field === "grantIncarnation" && desired[field] == null && isLegacyGrantIncarnation(current[field]))
+    )) {
+      return true;
+    }
+    if (preUpgrade && !isLegacyGrantIncarnation(current?.grantIncarnation)) return false;
+    const where = grantOwnershipWhere(
+      preUpgrade ? { ...expected, grantIncarnation: current?.grantIncarnation ?? null } : expected,
+      fields,
+    );
+    if (!desired) {
+      if (await db.deleteMany({ model, where, namespace })) return true;
+      continue;
+    }
+    const update = grantFieldsForRestore(desired);
+    if (canonical) {
+      update.grantIncarnation = desired.grantIncarnation ?? null;
+      update.grantIdentity = null;
+    }
+    if (await db.updateMany({ model, where, data: update, namespace })) return true;
   }
-  const where = grantOwnershipWhere(expected, ownershipFields);
-  if (!desired) {
-    return (await db.deleteMany({ model, where, namespace })) > 0;
-  }
-  const update = { ...desired };
-  delete update.id;
-  return (await db.updateMany({ model, where, data: update, namespace })) > 0;
+  return false;
 }
 
 const COMPENSATION_OWNERSHIP_LOST = Symbol("compensation-ownership-lost");
@@ -668,6 +706,7 @@ export async function executeShare(
   );
   const permissionsTable = getPermissionsTableName();
   const now = Date.now();
+  const grantIncarnation = randomUUID();
   const existingPermission = await db.findOne({
     model: permissionsTable,
     where: [{ field: "id", operator: "eq", value: permissionEntryId }],
@@ -679,35 +718,23 @@ export async function executeShare(
     namespace,
   );
 
-  const permissionRecord: Record<string, unknown> = existingPermission
-    ? {
-        ...(existingPermission as Record<string, unknown>),
-        resourceType: mutation.resource,
-        resourceNs: namespace,
-        resourceId,
-        principalId: sharePrincipalId,
-        level: requestedLevel,
-        grantKind,
-        sourceRef: null,
-        grantedBy: actorId ?? "system",
-        grantedAt: now,
-        revokedAt: null,
-        ...(multiRegionRuntime ? { resourceRegion: multiRegionRuntime.regionId } : {}),
-      }
-    : {
-        id: permissionEntryId,
-        resourceType: mutation.resource,
-        resourceNs: namespace,
-        resourceId,
-        principalId: sharePrincipalId,
-        level: requestedLevel,
-        grantKind,
-        sourceRef: null,
-        grantedBy: actorId ?? "system",
-        grantedAt: now,
-        revokedAt: null,
-        ...(multiRegionRuntime ? { resourceRegion: multiRegionRuntime.regionId } : {}),
-      };
+  const permissionRecord: Record<string, unknown> = {
+    ...existingPermission,
+    id: permissionEntryId,
+    resourceType: mutation.resource,
+    resourceNs: namespace,
+    resourceId,
+    principalId: sharePrincipalId,
+    level: requestedLevel,
+    grantKind,
+    sourceRef: null,
+    grantedBy: actorId ?? "system",
+    grantedAt: now,
+    revokedAt: null,
+    grantIncarnation,
+    ...(multiRegionRuntime ? { resourceRegion: multiRegionRuntime.regionId } : {}),
+  };
+  if (Object.prototype.hasOwnProperty.call(permissionRecord, "grantIdentity")) permissionRecord.grantIdentity = null;
 
   try {
     if (existingPermission) {
@@ -725,6 +752,8 @@ export async function executeShare(
           grantedBy: permissionRecord.grantedBy,
           grantedAt: permissionRecord.grantedAt,
           revokedAt: permissionRecord.revokedAt,
+          grantIncarnation,
+          ...(Object.prototype.hasOwnProperty.call(permissionRecord, "grantIdentity") && { grantIdentity: null }),
           ...(multiRegionRuntime ? { resourceRegion: permissionRecord.resourceRegion } : {}),
         },
         namespace,
@@ -1065,6 +1094,20 @@ export async function rollbackDatafnPermissionGrantAfterFailedShare(
     return;
   }
 
+  const current = await db.findOne<Record<string, unknown>>({
+    model: getPermissionsTableName(),
+    where: [{ field: "id", operator: "eq", value: permissionId }],
+    namespace,
+  });
+  if (
+    !isLegacyGrantIncarnation(current?.grantIncarnation) || !isLegacyGrantIncarnation(snapshot.canonical?.grantIncarnation) ||
+    (current && !(await conditionallyRestoreGrantRecord(
+      db, getPermissionsTableName(), current, snapshot.canonical, CANONICAL_GRANT_OWNERSHIP_FIELDS, namespace,
+    )))
+  ) {
+    await reconcileCompensatedGrantDirectory(db, snapshot, namespace, multiRegionRuntime ?? null);
+    return;
+  }
   if (snapshot.legacyManaged) {
     const legacyId = `${mutation.resource}:${resourceId ?? "*"}:${principal.principalId}`;
     if (snapshot.legacy) {
@@ -1089,36 +1132,7 @@ export async function rollbackDatafnPermissionGrantAfterFailedShare(
     }
   }
 
-  if (snapshot.canonical) {
-    await restoreGrantRecord(
-      db,
-      getPermissionsTableName(),
-      permissionId,
-      snapshot.canonical,
-      namespace,
-    );
-  } else {
-    await db.delete({
-      model: getPermissionsTableName(),
-      where: [{ field: "id", operator: "eq", value: permissionId }],
-      namespace,
-    });
-  }
-
-  if (snapshot.canonical) {
-    await indexDatafnPermissionGrant(
-      snapshot.canonical,
-      multiRegionRuntime ?? null,
-    );
-  } else {
-    await deleteDatafnPermissionGrant({
-      id: permissionId,
-      resourceType: mutation.resource,
-      resourceNs: namespace,
-      resourceId,
-      principalId: principal.principalId,
-    }, multiRegionRuntime ?? null);
-  }
+  await reconcileCompensatedGrantDirectory(db, snapshot, namespace, multiRegionRuntime ?? null);
 }
 
 /** Reconciles the distributed permission directory from committed database state. */
@@ -1131,10 +1145,25 @@ export async function syncDatafnPermissionGrantAfterCommit(
     scope?: "record" | "resource";
     shareWith?: { principalId?: string; userId?: string };
     compensationSnapshot?: DatafnPermissionGrantSnapshot;
+    erasedGrants?: readonly DatafnErasedPermissionGrant[];
   },
   namespace: string,
   multiRegionRuntime: DatafnMultiRegionRuntimeConfig | null,
 ): Promise<void> {
+  if (mutation.operation === ERASE_GRANTS_OPERATION) {
+    // DATA-98: a namespace erase recorded these grants before deleting their
+    // rows. Each directory entry goes once its row is gone; a row that is
+    // still there was not erased yet (the erase retries) or was granted again.
+    for (const grant of mutation.erasedGrants ?? []) {
+      const current = await db.findOne({
+        model: getPermissionsTableName(),
+        where: [{ field: "id", operator: "eq", value: grant.id }],
+        namespace,
+      });
+      if (!current) await deleteDatafnPermissionGrant(grant, multiRegionRuntime);
+    }
+    return;
+  }
   if (
     mutation.operation === "compensate-failed-share" &&
     mutation.compensationSnapshot

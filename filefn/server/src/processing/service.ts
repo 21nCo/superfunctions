@@ -6,7 +6,7 @@ import type { FileFnEventEmitter } from '../events.js';
 import { resolveArtifactStorageTarget, resolveStorageTarget, type PolicyRegistry } from '../policies.js';
 import type { Logger } from '../observability/logger.js';
 import { recordProcessingDuration, type FileFnMetrics } from '../metrics.js';
-import { signedDownloadConstraints } from '../download-headers.js';
+import { contentTypeEssence, isInlineSafeContentType, signedDownloadConstraints } from '../download-headers.js';
 import * as errors from '../errors.js';
 import { createBackgroundScheduler, type BackgroundScheduler } from '../runtime.js';
 import { findReferencedStorageRefs, parseStorageRef, storageRef } from '../storage-references.js';
@@ -2349,7 +2349,169 @@ export function createProcessingService(config: ProcessingServiceConfig) {
     ) {
       return getReadableVersionForFile(fileId, ctx, versionId);
     },
+
+    /**
+     * Produces render artifacts for current file versions stored before
+     * processing could render them (SVGs by default). Walks files in `fileId`
+     * order after `options.after`, skips a version that already has an
+     * inline-safe raster `render-full` artifact or no processor for its type
+     * (so types whose processors emit no `render-full` are processed on every
+     * call), and triggers
+     * processing for the rest: enqueued with the usual idempotency key when a
+     * queue is configured, else run to completion one version at a time, so a
+     * repeated or resumed call never starts duplicate background runs. It
+     * never deletes or changes a file, version or original object. Returns
+     * `next` to resume from, or `null` once every file has been walked. Throws
+     * when the database adapter does not honour the `fileId` keyset.
+     */
+    async backfillMissingRenders(
+      options: BackfillMissingRendersOptions = {},
+      ctx: FileProviderContext = {},
+    ): Promise<BackfillMissingRendersResult> {
+      const result: BackfillMissingRendersResult = { triggered: 0, skipped: 0, failed: 0, next: null };
+      const limit = options.limit ?? BACKFILL_DEFAULT_LIMIT;
+      if (!Number.isInteger(limit) || limit < 1) {
+        throw errors.invalidRequest('limit must be a positive integer', { limit });
+      }
+      const pageSize = Math.min(limit, BACKFILL_MAX_LIMIT);
+      const mimeTypes = new Set((options.mimeTypes ?? [SVG_MIME_TYPE]).map((type) => contentTypeEssence(type)));
+      if (options.after !== undefined && (typeof options.after !== 'string' || options.after.length === 0)) {
+        throw errors.invalidRequest('after must be a cursor returned by an earlier call');
+      }
+      if (!enabled || processors.length === 0 || mimeTypes.size === 0) {
+        return result;
+      }
+
+      // A walk over files with no matching versions still ends within a bounded number of reads.
+      const scanBudget = pageSize * BACKFILL_SCAN_FACTOR;
+      let scanned = 0;
+      let after = options.after;
+      for (;;) {
+        const files = await db.findMany<FileRecord>({
+          model: 'files',
+          where: after ? [{ field: 'fileId', operator: 'gt', value: after }] : [],
+          orderBy: [{ field: 'fileId', direction: 'asc' }],
+          limit: pageSize,
+          namespace,
+        });
+        // A store that ignored the keyset would return the same rows again: never report that as a finished walk.
+        if (after !== undefined && files.some((file) => file.fileId === after)) {
+          throw new Error('backfillMissingRenders: the database adapter returned rows at or before the cursor; it must support `gt` filters with `orderBy` and `limit`');
+        }
+        for (const file of files) {
+          after = file.fileId;
+          scanned += 1;
+          let version: FileVersionRecord | null = null;
+          try {
+            version = file.currentVersionId
+              ? await db.findOne<FileVersionRecord>({
+                model: 'fileVersions',
+                where: [
+                  { field: 'fileId', operator: 'eq', value: file.fileId },
+                  { field: 'versionId', operator: 'eq', value: file.currentVersionId },
+                ],
+                namespace,
+              })
+              : null;
+          } catch (error) {
+            // Its type is unknown: counted as failed so the call keeps its counts and cursor.
+            logger?.error('backfill version lookup failed', {
+              fileId: file.fileId,
+              error: error instanceof Error ? error.message : String(error),
+            });
+            result.failed += 1;
+          }
+          if (version && mimeTypes.has(contentTypeEssence(version.mimeType))) {
+            const input = {
+              fileId: file.fileId,
+              versionId: version.versionId,
+              storageKey: version.storageKey,
+              mimeType: version.mimeType,
+              size: version.size,
+              fileName: file.name,
+              tenantId: file.tenantId ?? undefined,
+            };
+            let started = false;
+            try {
+              // Only a render the resolver would use counts as done: an inline-safe raster `render-full`.
+              const render = await findKindRow(file.fileId, version.versionId, 'render-full');
+              if ((render && isRenderableRaster(render.mimeType)) || !processors.some((processor) => supportsProcessor(processor, version.mimeType))) {
+                result.skipped += 1;
+              } else if (flowFn?.getQueue(QUEUE_NAME)) {
+                await this.triggerProcessing(input, ctx);
+                result.triggered += 1;
+              } else {
+                // Run in turn, not scheduled: a re-run never races a background run it started.
+                emitIsolated(events, logger, 'processing.started', {
+                  requestId: ctx.requestId,
+                  fileId: input.fileId,
+                  versionId: input.versionId,
+                });
+                started = true;
+                const run = await this.runProcessing(input, ctx);
+                if (run.errors.length > 0) {
+                  logger?.warn('backfill processing reported errors', { fileId: input.fileId, versionId: input.versionId, errors: run.errors });
+                  result.failed += 1;
+                } else {
+                  result.triggered += 1;
+                }
+              }
+            } catch (error) {
+              const message = error instanceof Error ? error.message : String(error);
+              logger?.error('backfill processing failed', { fileId: input.fileId, versionId: input.versionId, error: message });
+              if (started) {
+                // As a background run does: a started run always ends with an event.
+                emitIsolated(events, logger, 'processing.failed', {
+                  requestId: ctx.requestId,
+                  fileId: input.fileId,
+                  versionId: input.versionId,
+                  error: message,
+                });
+              }
+              result.failed += 1;
+            }
+          }
+          const handled = result.triggered + result.skipped + result.failed;
+          if (handled >= pageSize || scanned >= scanBudget) {
+            result.next = file.fileId;
+            return result;
+          }
+        }
+        if (files.length < pageSize) return result;
+      }
+    },
   };
+}
+
+/** Options of {@link ProcessingService.backfillMissingRenders}. */
+export interface BackfillMissingRendersOptions {
+  /** MIME types whose current versions are backfilled, matched by essence; defaults to `['image/svg+xml']`. */
+  mimeTypes?: string[];
+  /** Matching versions handled per call; defaults to 100, at most 1000. */
+  limit?: number;
+  /** The `next` cursor of an earlier call. */
+  after?: string;
+}
+
+/** Result of {@link ProcessingService.backfillMissingRenders}. */
+export interface BackfillMissingRendersResult {
+  /** Versions whose processing was enqueued or run. */
+  triggered: number;
+  /** Versions that already had an inline-safe raster `render-full` artifact or have no processor for their type. */
+  skipped: number;
+  /** Versions whose processing could not be enqueued or reported errors. */
+  failed: number;
+  /** Cursor for the next call, or `null` when the walk is done. */
+  next: string | null;
+}
+
+const BACKFILL_DEFAULT_LIMIT = 100;
+const BACKFILL_MAX_LIMIT = 1000;
+const BACKFILL_SCAN_FACTOR = 10;
+
+/** True for an artifact type the render resolver uses: an inline-safe raster image. */
+function isRenderableRaster(mimeType: string): boolean {
+  return contentTypeEssence(mimeType).startsWith('image/') && isInlineSafeContentType(mimeType);
 }
 
 export type ProcessingService = ReturnType<typeof createProcessingService>;

@@ -94,6 +94,8 @@ export interface SqliteModelInspection {
 }
 
 export interface TransactionAdapter extends Omit<Adapter, 'transaction' | 'close'> {
+  /** Delete the same matches as deleteMany and return their logical row images in unspecified order. */
+  deleteManyReturning?<T = any>(params: DeleteManyParams): Promise<T[]>;
   commit(): Promise<void>;
   rollback(): Promise<void>;
 }
@@ -204,7 +206,13 @@ export interface WhereClause {
     | 'not_in'
     | 'contains'
     | 'starts_with'
-    | 'ends_with';
+    | 'ends_with'
+    /**
+     * Matches when the field holds a JSON array with at least one string element
+     * equal to one of `value` (a `string[]`). Exact and case-sensitive. Subject to
+     * the adapter's jsonArrayMembership capability.
+     */
+    | 'json_array_contains_any';
   value: any;
   connector?: 'AND' | 'OR';
 }

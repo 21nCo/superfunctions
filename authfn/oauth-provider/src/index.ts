@@ -1,4 +1,5 @@
 import { findUserById } from 'authfn/core/users';
+import { AUTHFN_DELETED_USER_IDENTITY_KEY } from 'authfn/core/credential-placement-lifecycle';
 import type { AuthFnPlugin, AuthFnRuntimeConfig } from 'authfn';
 import { createAuthorizeRoutes } from './authorize/index.js';
 import { createDeviceRoutes, createDeviceSchema, validateDeviceConfig } from './device/index.js';
@@ -16,11 +17,27 @@ import {
   OAUTH_PROVIDER_PLUGIN_NAME,
   readOAuthProviderRuntimeConfig
 } from './runtime.js';
-import { createOAuthProviderSchema, eraseOAuthUserData, type OAuthStore } from './store.js';
+import {
+  createOAuthCredentialPlacementSource,
+  createOAuthProviderSchema,
+  eraseOAuthUserData,
+  type OAuthStore
+} from './store.js';
+import { createEventSchema } from './events.js';
 import { createTokenRoute } from './token/index.js';
 import type { OAuthProviderPluginConfig, OAuthProviderPluginRuntimeConfig } from './types.js';
 
 export { OAUTH_AUTHORIZE_PATH } from './authorize/index.js';
+export {
+  acknowledgeOAuthLifecycleEvents,
+  OAUTH_EVENTS_DEFAULT_PAGE_SIZE,
+  OAUTH_EVENTS_MAX_PAGE_SIZE,
+  readOAuthLifecycleEvents,
+  type OAuthLifecycleEvent,
+  type OAuthLifecycleEventKind,
+  type OAuthLifecycleEventPage,
+  type ReadOAuthLifecycleEventsOptions
+} from './events.js';
 export {
   OAUTH_DEVICE_AUTHORIZATION_PATH,
   OAUTH_DEVICE_CODE_GRANT_TYPE,
@@ -39,6 +56,7 @@ export { OAUTH_REGISTRATION_PATH } from './registration/index.js';
 export { OAUTH_REVOCATION_PATH } from './revocation/index.js';
 export { OAUTH_TOKEN_PATH } from './token/index.js';
 export {
+  createOAuthCredentialPlacementSource,
   disconnectOAuthClient,
   eraseOAuthUserData,
   OAuthUserDeletedError,
@@ -48,11 +66,18 @@ export {
 } from './store.js';
 export * from './types.js';
 
+/** The cell's AuthFn runtime config, so the erasure uses its credential placement too. */
 function hookStore(config: AuthFnRuntimeConfig | undefined): OAuthStore {
   if (!config) {
     throw new Error('Account deletion hook ran without the AuthFn config');
   }
-  return { database: config.database, namespace: config.namespace };
+  return config;
+}
+
+/** The identity key account deletion resolved before it deleted the user, if any. */
+function deletedUserIdentity(ctx: { operationState?: Map<symbol, unknown> }): { identityKey?: string } {
+  const identityKey = ctx.operationState?.get(AUTHFN_DELETED_USER_IDENTITY_KEY);
+  return typeof identityKey === 'string' ? { identityKey } : {};
 }
 
 /**
@@ -71,12 +96,12 @@ export function authFnOAuthProviderPlugin(
 ): AuthFnPlugin<typeof OAUTH_PROVIDER_PLUGIN_NAME, OAuthProviderPluginRuntimeConfig, true> {
   return {
     name: OAUTH_PROVIDER_PLUGIN_NAME,
-    // A custom schema predating client registration or the device grant
-    // still gets their tables, which `resolveClient` and token validity
-    // read; a table it defines itself is kept.
+    // A custom schema predating client registration, the device grant or
+    // lifecycle events still gets their tables, which `resolveClient`, token
+    // validity and the recorded transitions use; a table it defines itself is kept.
     schema: () => config.schema ? [
       ...config.schema,
-      ...[...createRegistrationSchema(), ...createDeviceSchema()]
+      ...[...createRegistrationSchema(), ...createDeviceSchema(), ...createEventSchema()]
         .filter((table) => !config.schema!.some((own) => own.modelName === table.modelName))
     ] : createOAuthProviderSchema(),
     // Account deletion erases the user's provider data once the user row is
@@ -89,14 +114,14 @@ export function authFnOAuthProviderPlugin(
     // and calling `eraseOAuthUserData` again finishes it.
     hooks: {
       afterAccountDelete: async (ctx, result) => {
-        await eraseOAuthUserData(hookStore(ctx.config), result.userId);
+        await eraseOAuthUserData(hookStore(ctx.config), result.userId, deletedUserIdentity(ctx));
       },
       // A delete whose acknowledgement was lost reports a failure although
       // the user row is gone; erase only when it really is.
       afterAccountDeleteFailure: async (ctx, failure) => {
         const store = hookStore(ctx.config);
         if (!(await findUserById(store, failure.userId))) {
-          await eraseOAuthUserData(store, failure.userId);
+          await eraseOAuthUserData(store, failure.userId, deletedUserIdentity(ctx));
         }
       }
     },
@@ -116,6 +141,11 @@ export function authFnOAuthProviderPlugin(
         ...createRegistrationRoutes(runtime),
         ...createDeviceRoutes(runtime)
       ];
-    }
+    },
+    // The stored tokens `backfillAuthFnCredentialPlacements` indexes on an opted-in cell.
+    credentialPlacementSource: (runtimeConfig) => createOAuthCredentialPlacementSource({
+      database: runtimeConfig.database,
+      namespace: runtimeConfig.namespace ?? 'authfn'
+    })
   };
 }

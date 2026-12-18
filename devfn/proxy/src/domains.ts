@@ -39,7 +39,7 @@ export function domainContains(domain: string, hostname: string): boolean {
   return canonicalHostname === canonicalDomain || canonicalHostname.endsWith(`.${canonicalDomain}`);
 }
 
-function loopback(address: string): boolean {
+export function loopback(address: string): boolean {
   return address === "127.0.0.1" || (isIP(address) === 6 && (address === "::1" || address.toLowerCase() === "0:0:0:0:0:0:0:1"));
 }
 

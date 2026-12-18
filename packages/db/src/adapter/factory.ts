@@ -4,15 +4,23 @@
 
 import type { FindRelatedPageParams, RelatedPageScope } from './related-page.js';
 import { mergeCapabilities } from './capabilities.js';
+import { carryDeleteReturningScopes } from './delete-returning-scope.js';
 import { OperationNotSupportedError } from './errors.js';
+import {
+  assertJsonArrayMembershipValue,
+  JSON_ARRAY_CONTAINS_ANY,
+  rejectJsonArrayMembershipInDeleteReturning,
+} from './json-array-membership.js';
 import type {
   Adapter,
   AdapterFactoryConfig,
   AdapterFactoryOptions,
   AdapterContext,
   AdapterImplementation,
+  DeleteManyParams,
   LibraryOptions,
   Logger,
+  TransactionAdapter,
   WhereClause,
 } from './types.js';
 import {  NamespaceManager } from '../utils/namespace.js';
@@ -22,6 +30,8 @@ import {
   transformRecordForRuntime,
   transformRecordForStorage,
   transformWhereForStorage,
+  validateExactText,
+  validateExactTextWhere,
 } from './schema-codecs.js';
 
 /**
@@ -42,6 +52,30 @@ export function createAdapterFactory(
 
     // Wrap with factory enhancements
     return registerAdapterCodecs(wrapAdapter(implementation, context, config), context.schema);
+  };
+}
+
+/** Apply the factory's predicate and output transformations to a transaction-bound delete. */
+export function wrapDeleteManyReturning(
+  context: AdapterContext,
+  execute: (params: DeleteManyParams) => Promise<unknown[]>,
+): NonNullable<TransactionAdapter['deleteManyReturning']> {
+  return async (params) => {
+    context.log.debug('deleteManyReturning', params);
+    rejectJsonArrayMembershipInDeleteReturning(params.where);
+    validateExactTextWhere(params.where);
+    for (const { operator, value } of params.where ?? []) {
+      // An empty list would be invalid SQL or match every row, and a gap would bind no value.
+      if ((operator === 'in' || operator === 'not_in') && Array.isArray(value)
+        && (value.length === 0 || Array.from(value.keys()).some((index) => !Object.prototype.hasOwnProperty.call(value, index)))) {
+        throw new TypeError(`deleteManyReturning ${operator} requires a non-empty list without gaps`);
+      }
+    }
+    const rows = await execute(carryDeleteReturningScopes(params, {
+      ...params,
+      where: transformWhereForStorage(context.schema, params.model, params.where) ?? params.where,
+    }));
+    return Promise.all(rows.map((row) => context.transformOutput(row, params.model)));
   };
 }
 
@@ -153,14 +187,22 @@ function wrapAdapter(
 
   function prepareWhere<T extends WhereClause[] | undefined>(model: string, where: T, upsert = false): T {
     for (const clause of where ?? []) {
+      if (clause.operator === JSON_ARRAY_CONTAINS_ANY) {
+        // Conflict updates in SQL ignore the filter, so upsert never accepts it.
+        if (upsert || !capabilities.operations.jsonArrayMembership) {
+          throw new OperationNotSupportedError(
+            upsert ? `upsert with ${JSON_ARRAY_CONTAINS_ANY}` : JSON_ARRAY_CONTAINS_ANY,
+            config.adapterId,
+          );
+        }
+        assertJsonArrayMembershipValue(clause.field, clause.value);
+        continue;
+      }
       if (clause.operator !== 'eq_exact') continue;
       if (upsert || !capabilities.operations.exactStringEquality) {
         throw new OperationNotSupportedError(upsert ? 'upsert with eq_exact' : 'eq_exact', config.adapterId);
       }
-      // UTF-8 drivers can replace an unpaired surrogate with U+FFFD.
-      if (typeof clause.value !== 'string' || /[\uD800-\uDFFF]/u.test(clause.value)) {
-        throw new TypeError('eq_exact requires a well-formed string');
-      }
+      validateExactText(clause.value);
     }
     return (transformWhereForStorage(context.schema, model, where) ?? where) as T;
   }

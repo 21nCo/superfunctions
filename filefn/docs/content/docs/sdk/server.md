@@ -42,7 +42,9 @@ interface FileFn extends FileProvider {
 | `rateLimiter` | `RateLimiter` | undefined | Single global rate limiter. |
 | `rateLimit` | `{ mode?, algorithm?, limits? }` | undefined | Per-route rate limits; mode is `"strict"`, `"best-effort"`, or `"local"`. |
 | `observability` | `ObservabilityInput<FileFnObservationEvent>` | undefined | Shared logging, typed events, metrics, traces and request observations. |
-| `authorizer` | `Authorizer` | default | Permission resolution. |
+| `authorizer` | `Authorizer` | Built-in rules for ownership, tenant-shared files, public files and matching read grants, with bounded listing | Passing any authorizer, including `createDefaultAuthorizer`, selects the custom list path. See [Listing](/docs/core-concepts/visibility#listing). |
+| `listScanLimit` | `number` | `500` | Rejected-row budget for a built-in list request, including rows whose grants were revoked. A page can end early at this limit. |
+| `listCursorKey` | `string \| Uint8Array` | — | Optional secret of at least 32 bytes to seal built-in list continuations after rejected rows. See [Listing](/docs/core-concepts/visibility#listing). |
 | `namespace` | `string` | `"filefn"` | Table prefix. |
 | `basePath` | `string` | root | Path prefix the router serves under, e.g. `"/files"`. See [Cloudflare Workers](/docs/recipes/cloudflare-workers). |
 | `runtime` | `{ defer?(work: Promise<unknown>): void }` | undefined | Receives background work (queue-less processing, observability event delivery); wire to `ctx.waitUntil` on Workers. |
@@ -100,6 +102,24 @@ rows a late completion call wrote for a deleted file or a refused publication
 (whose session records it keeps for good), and returns
 `{ deletedSessions, abortedMultipart }`. Call it from a scheduled job such as a
 Workers cron trigger; filefn does not schedule it.
+
+A session row is the only record of what its upload left in storage, so the
+sweep keeps it until storage confirms the cleanup. A multipart upload whose
+abort fails stays recorded until an abort succeeds or the session's storage
+target answers `NoSuchUpload` for it; without the session's policy that target
+is unknown, so the sweep neither aborts the upload nor deletes the session's
+own object until the policy is back. An unfinished session it keeps is ended as
+aborted, so a stale completion claim does not hold up deleting its file; a
+refused one stays refused. Deleting a file likewise aborts nothing for a session
+without its policy. An expired multipart session's
+own object, which a failed or stalled completion may have finalized, is deleted
+once the sweep has ended the session as aborted (a version or artifact that
+references the object keeps it), and a failed delete keeps the session unless
+storage names this object missing (`NoSuchKey`, `STORAGE_NOT_FOUND` or
+`ENOENT`); a bare HTTP 404 does not count. Deleting a file ends its open
+sessions as aborted and leaves the rest of the cleanup of a multipart session
+to the sweep: its row stays, detached from the file, while storage has not
+confirmed the abort or while the session's own object may remain.
 
 ## Bound domain services
 

@@ -1,0 +1,95 @@
+name: DB Postgres Integration
+
+# Runs the @superfunctions/db test suite with a PostgreSQL 16 server, so the
+# Postgres-backed cases (JSON array membership, its GIN index plan and parity
+# with the memory adapter, exact text and transaction conformance) run instead
+# of being skipped. SUPERFUNCTIONS_DB_TEST_POSTGRES_REQUIRED makes a missing
+# server URL fail the suite instead of skipping it.
+
+on:
+  push:
+    branches: [dev, next, main]
+    paths:
+      - "packages/db/**"
+      - "packages/observability/**"
+      - "package-lock.json"
+      - ".github/workflows/db-postgres.yml"
+  pull_request:
+    branches: [dev, next, main]
+    paths:
+      - "packages/db/**"
+      - "packages/observability/**"
+      - "package-lock.json"
+      - ".github/workflows/db-postgres.yml"
+
+permissions:
+  contents: read
+
+# A newer push to a pull request cancels its older run. Every other run (pushes,
+# manual runs, and re-runs, so re-running an older commit never cancels the
+# current one) gets a group of its own and always finishes.
+concurrency:
+  group: db-postgres-${{ github.event_name == 'pull_request' && github.run_attempt == '1' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: DB tests with a Postgres server
+    if: github.repository == '21nCo/superfunctions'
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: db_test
+          # Generated per run; never a committed literal.
+          POSTGRES_PASSWORD: ${{ format('db-ci-{0}-{1}', github.run_id, github.run_attempt) }}
+          POSTGRES_DB: db_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U db_test -d db_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install the db workspace and its workspace dependencies from the root lockfile
+        run: >-
+          npm ci --ignore-scripts --include-workspace-root=false
+          --workspace @superfunctions/observability
+          --workspace @superfunctions/db
+
+      - name: Build trusted native bindings
+        run: npm rebuild esbuild better-sqlite3
+
+      - name: Ensure Rollup native package
+        run: node scripts/ci-install-rollup-native.mjs
+
+      - name: Build workspace dependencies
+        run: |
+          npm run build --workspace @superfunctions/observability
+          npm run build --workspace @superfunctions/db
+
+      # node-postgres reads the user and password from PGUSER and PGPASSWORD.
+      - name: Run the db tests against Postgres 16
+        env:
+          PGUSER: db_test
+          PGPASSWORD: ${{ format('db-ci-{0}-{1}', github.run_id, github.run_attempt) }}
+          SUPERFUNCTIONS_DB_TEST_POSTGRES_URL: postgres://localhost:5432/db_test
+          SUPERFUNCTIONS_DB_TEST_POSTGRES_REQUIRED: "1"
+        run: |
+          SUPERFUNCTIONS_DB_TEST_PG_MODULE=$(cd packages/db && node -p 'require.resolve("pg")')
+          export SUPERFUNCTIONS_DB_TEST_PG_MODULE
+          npm --workspace @superfunctions/db test -- --maxWorkers=2 --minWorkers=1

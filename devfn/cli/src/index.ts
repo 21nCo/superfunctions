@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { lstatSync, type BigIntStats } from "node:fs";
+import { lstatSync, readFileSync, type BigIntStats } from "node:fs";
 import { constants, lstat, open, realpath, rm, writeFile, type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,6 +21,7 @@ import {
 } from "@devfn/core";
 import { FilePortRegistry, renderPortInventory } from "@devfn/ports";
 import { defaultStateDir } from "@devfn/config";
+import { forwardCommand } from "./forward-443.js";
 
 interface ParsedArgs {
   command: string;
@@ -39,6 +40,9 @@ interface ParsedArgs {
   certificateFile?: string;
   keyFile?: string;
   host?: string;
+  checkHost?: string;
+  ipv6?: boolean;
+  dryRun: boolean;
   tunnel: Partial<Record<"provider" | "domain" | "accountId" | "zoneId" | "tunnelId" | "credentialsFile" | "apiTokenEnv" | "authtokenEnv" | "apiKeyEnv", string>>;
   nonproduction: boolean;
   ephemeral: boolean;
@@ -64,6 +68,8 @@ Commands:
   url [name]           Print resolved local URLs
   domains [list|register|unregister]  Manage machine-owned development domains
   oauth-relay [status|start <domain>|stop]  Manage the machine's OAuth callback relay
+  forward-443 [install|check|undo|print]
+                       macOS: forward loopback port 443 to the DevFn HTTPS port (one sudo step)
   tunnel [list|register <name>|unregister <name>|urls|status <name>|recover <name>]
                        Manage machine public tunnel bindings and preview public URLs
 
@@ -73,6 +79,7 @@ Options:
                        logs, doctor, url, tunnel urls); omitted selects the default runtime
   --config <path>      Use an explicit manifest
   --json               Emit one machine-readable JSON value
+  --version            Print the DevFn CLI version
   --trust              Trust the current manifest digest before loading it
   --allow-public       Confirm processes, ports or tunnel routes declared as public exposure
   --rerun-task <name>  Run a task on this start although its record would skip or block it (repeatable)
@@ -89,6 +96,9 @@ Options:
                        Cloudflare binding fields; the token is read from the named variable, never stored
   --authtoken-env, --api-key-env
                        ngrok binding credential variable names; values are never stored
+  --ipv6, --no-ipv6    forward-443: include or omit the ::1 rule (default: when ::1 is available)
+  --check-host <name>  forward-443 check: the .localhost name to request (default rhombus.localhost)
+  --dry-run            forward-443: print the privileged script instead of running it
   --ephemeral          Register an ngrok binding whose URLs are assigned only after start
   --nonproduction      Confirm a tunnel binding uses a nonproduction account and domain
 `;
@@ -100,7 +110,7 @@ function parse(argv: readonly string[]): ParsedArgs {
   const positionals: string[] = [];
   const values: Record<string, string | boolean> = {};
   const rerunTasks: string[] = [];
-  const takesValue = new Set(["--profile", "--runtime", "--config", "--state-dir", "--output", "--tail", "--tls", "--cert", "--key", "--host", ...Object.keys(TUNNEL_OPTIONS)]);
+  const takesValue = new Set(["--profile", "--runtime", "--config", "--state-dir", "--output", "--tail", "--tls", "--cert", "--key", "--host", "--check-host", ...Object.keys(TUNNEL_OPTIONS)]);
   for (let index = 0; index < argv.length; index += 1) {
     const token = argv[index];
     if (!token.startsWith("--")) { positionals.push(token); continue; }
@@ -115,14 +125,14 @@ function parse(argv: readonly string[]): ParsedArgs {
       const value = argv[index + 1];
       if (!value || value.startsWith("--")) throw new DevFnError("DEVFN_RUNTIME_INVALID", `${token} requires a value.`);
       values[token] = value; index += 1;
-    } else if (["--json", "--yes", "--trust", "--allow-public", "--nonproduction", "--ephemeral", "--help"].includes(token)) values[token] = true;
+    } else if (["--json", "--yes", "--trust", "--allow-public", "--nonproduction", "--ephemeral", "--help", "--version", "--ipv6", "--no-ipv6", "--dry-run"].includes(token)) values[token] = true;
     else throw new DevFnError("DEVFN_RUNTIME_INVALID", `Unknown option ${token}.`);
   }
   const tailValue = values["--tail"];
   const tail = typeof tailValue === "string" && /^\d+$/.test(tailValue) ? Number(tailValue) : undefined;
   if (tailValue !== undefined && (tail === undefined || !Number.isSafeInteger(tail))) throw new DevFnError("DEVFN_RUNTIME_INVALID", "--tail must be a non-negative integer.");
   return {
-    command: values["--help"] ? "help" : positionals.shift() ?? "help",
+    command: values["--help"] ? "help" : values["--version"] ? "version" : positionals.shift() ?? "help",
     positionals,
     json: values["--json"] === true,
     yes: values["--yes"] === true,
@@ -138,6 +148,9 @@ function parse(argv: readonly string[]): ParsedArgs {
     ...(typeof values["--cert"] === "string" ? { certificateFile: values["--cert"] } : {}),
     ...(typeof values["--key"] === "string" ? { keyFile: values["--key"] } : {}),
     ...(typeof values["--host"] === "string" ? { host: values["--host"] } : {}),
+    ...(typeof values["--check-host"] === "string" ? { checkHost: values["--check-host"] } : {}),
+    ...(values["--ipv6"] === true || values["--no-ipv6"] === true ? { ipv6: values["--ipv6"] === true && values["--no-ipv6"] !== true } : {}),
+    dryRun: values["--dry-run"] === true,
     tunnel: Object.fromEntries(Object.entries(TUNNEL_OPTIONS).flatMap(([flag, key]) => typeof values[flag] === "string" ? [[key, values[flag]]] : [])),
     nonproduction: values["--nonproduction"] === true,
     ephemeral: values["--ephemeral"] === true,
@@ -366,7 +379,7 @@ async function portsCommand(args: ParsedArgs, cwd: string, stateDir: string, loa
 }
 
 async function urlCommand(args: ParsedArgs, orchestrator: DevFnOrchestrator, loaded: LoadedConfig): Promise<unknown> {
-  const status = await orchestrator.status({ config: loaded.config, root: loaded.root, ...(args.runtime ? { runtime: args.runtime } : {}) }) as { urls?: Record<string, string> };
+  const status = await orchestrator.status({ config: loaded.config, root: loaded.root, probeRoutes: false, ...(args.runtime ? { runtime: args.runtime } : {}) }) as { urls?: Record<string, string> };
   const name = args.positionals[0];
   if (!name) return { ok: true, urls: status.urls ?? {} };
   const url = status.urls?.[name];
@@ -486,12 +499,12 @@ async function executeCommand(args: ParsedArgs, cwd: string, stateDir: string, l
   const start = async (replace: boolean) => await orchestrator.up({ ...lifecycle, profile: args.profile, allowPublic: args.allowPublic,
     ...(replace ? { replace } : {}), ...(args.rerunTasks.length ? { rerunTasks: args.rerunTasks } : {}), ...taskCancellation() });
   const handlers: Record<string, () => Promise<unknown>> = {
-    up: async () => await start(false),
-    down: async () => await orchestrator.down(lifecycle),
-    restart: async () => await start(true),
+    up: async () => { const receipt = await start(false); return { ok: receipt.state === "ready", ...receipt }; },
+    down: async () => { const receipt = await orchestrator.down(lifecycle); return { ok: receipt.state === "stopped", ...receipt }; },
+    restart: async () => { const receipt = await start(true); return { ok: receipt.state === "ready", ...receipt }; },
     status: async () => await orchestrator.status(lifecycle),
     doctor: async () => await orchestrator.doctor({ ...lifecycle, profile: args.profile }),
-    logs: async () => await orchestrator.logs({ config: loaded.config, root: loaded.root, name: args.positionals[0], tail: args.tail, ...(args.runtime ? { runtime: args.runtime } : {}) }),
+    logs: async () => ({ ok: true, runtime: args.runtime && args.runtime !== "default" ? args.runtime : null, logs: await orchestrator.logs({ config: loaded.config, root: loaded.root, name: args.positionals[0], tail: args.tail, ...(args.runtime ? { runtime: args.runtime } : {}) }) }),
     runtimes: async () => {
       if (args.positionals.length) throw new DevFnError("DEVFN_RUNTIME_INVALID", "runtimes takes no arguments.");
       return { ok: true, runtimes: await listRuntimeReceipts(loaded.config, loaded.root) };
@@ -546,22 +559,54 @@ function redactResult(value: unknown, credentialReferences: boolean): unknown {
             : redactResult(nested, credentialReferences)]));
 }
 
-function renderResult(args: ParsedArgs, result: unknown, output: ReturnType<typeof createOutput>): void {
-  if (args.json) { output.json(redactResult(result, args.command === "tunnel")); return; }
+/** Text for scripts: bare lines on stdout, with no level prefix or color. */
+function plainLines(lines: readonly string[], options: CliOptions): void {
+  if (lines.length === 0) return;
+  const text = `${lines.join("\n")}\n`;
+  if (options.stdout) options.stdout(text); else process.stdout.write(text);
+}
+
+/** One readable line per item of a status result: runtime header, processes, services, tasks, routes, then URLs. */
+function statusLines(result: Record<string, unknown>): string[] {
+  const named = (items: unknown, label: string, field: string) => (Array.isArray(items) ? items as Array<Record<string, unknown>> : []).map((item) => `${label} ${String(item.name)}: ${String(item[field])}`);
+  const routes = (Array.isArray(result.routes) ? result.routes : []) as Array<{ name: string; hostname: string; health: string; message: string }>;
+  const urls = Object.entries((result.urls ?? {}) as Record<string, string>);
+  const publicUrls = Object.entries((result.publicUrls ?? {}) as Record<string, string>);
+  const oneLine = (value: string) => value.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
+  return [
+    `runtime ${typeof result.runtime === "string" ? result.runtime : "default"}: ${String(result.state)}${typeof result.profile === "string" ? ` (profile ${result.profile})` : ""}`,
+    ...named(result.processes, "process", "state"),
+    ...named(result.services, "service", "state"),
+    ...named(result.tasks, "task", "status"),
+    ...routes.map((route) => `route ${route.name} (${route.hostname}): ${route.health === "not-configured" ? route.message : `${route.health}, ${route.message}`}`),
+    ...urls.map(([name, url]) => `url ${name}: ${url}`),
+    ...publicUrls.map(([name, url]) => `public url ${name}: ${url}${result.publicUrlsChanged === true ? " (changed since start)" : ""}`),
+  ].map(oneLine);
+}
+
+function renderResult(args: ParsedArgs, result: unknown, output: ReturnType<typeof createOutput>, options: CliOptions): void {
+  const safe = redactResult(result, args.command === "tunnel");
+  if (args.json) { output.json(safe); return; }
   if (args.command === "logs" && result && typeof result === "object") {
-    for (const [name, log] of Object.entries(result)) output.info(`${name}\n${log}`);
+    for (const [name, log] of Object.entries((result as { logs: Record<string, string> }).logs)) output.info(`${name}\n${log}`);
     return;
   }
   if (args.command === "url") {
-    const value = result as { url?: string | null; urls?: Record<string, string> };
-    for (const url of value.url ? [value.url] : Object.values(value.urls ?? {})) output.info(url);
+    const value = safe as { url?: string | null; urls?: Record<string, string> };
+    plainLines(value.url ? [value.url] : Object.values(value.urls ?? {}), options);
     return;
   }
+  if (args.command === "status") { plainLines(statusLines(safe as Record<string, unknown>), options); return; }
   if (args.command === "doctor") {
     for (const diagnostic of (result as { diagnostics: Array<{ severity: string; code: string; message: string }> }).diagnostics) output[diagnostic.severity === "error" ? "error" : diagnostic.severity === "warning" ? "warn" : "info"](`${diagnostic.code}: ${diagnostic.message}`);
     return;
   }
   output.success(`${args.command} completed.`, result);
+}
+
+/** This package's manifest, found next to dist/ (or src/) whichever the module runs from. */
+function packageManifest(): { name: string; version: string } {
+  return JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { name: string; version: string };
 }
 
 export async function runCli(argv: readonly string[], options: CliOptions = {}): Promise<number> {
@@ -583,13 +628,29 @@ export async function runCli(argv: readonly string[], options: CliOptions = {}):
       }
       selectRuntime(args.runtime);
     }
+    if (args.command === "version") { const { version } = packageManifest(); if (args.json) output.json({ ok: true, version }); else { const line = `${version}\n`; options.stdout ? options.stdout(line) : process.stdout.write(line); } return 0; }
     if (args.command === "help") { if (args.json) output.json({ ok: true, help: HELP }); else options.stdout ? options.stdout(HELP) : process.stdout.write(HELP); return 0; }
     if (args.command === "init") {
       const result = await initCommand(args, cwd); if (args.json) output.json(result); else { if (!result.written) output.info(String(result.preview)); output.success(result.written ? `Created ${result.manifest}` : String(result.confirmationRequired)); } return 0;
     }
+    if (args.command === "forward-443") {
+      if (args.positionals.length > 1) throw new DevFnError("DEVFN_RUNTIME_INVALID", "forward-443 takes one action: install, check, undo or print.");
+      const { result, exitCode } = await forwardCommand({ action: args.positionals[0], ipv6: args.ipv6, checkHost: args.checkHost, dryRun: args.dryRun, json: args.json, stateDir, env: options.env ?? process.env });
+      if (args.json) output.json(result);
+      else if (typeof result.script === "string" || typeof result.rules === "string") (options.stdout ?? ((text: string) => { process.stdout.write(text); }))(`${String(result.script ?? result.rules).trimEnd()}\n`);
+      else if (args.positionals[0] === "check") {
+        const check = result as unknown as import("./forward-443.js").ForwardCheckResult;
+        for (const probe of check.probes) output.info(`${probe.address}:443 -> https://${check.host}: ${probe.ok ? `HTTP ${probe.status}${probe.trusted === false ? " (certificate not trusted by Node; curl uses the system keychain)" : ""}` : `failed (${probe.error})`}`);
+        output.info(check.listeners.length ? `Listeners on 443: ${check.listeners.map((listener) => `${listener.command} ${listener.address}`).join(", ")}` : "Listeners on 443: none (the redirect is a packet-filter rule, not a listener).");
+        for (const problem of check.problems) output.error(problem);
+        if (check.ok) output.success(`Forward works; try: ${check.curl}`);
+      } else if ((result as { ok?: boolean }).ok) output.success(`forward-443 ${args.positionals[0]} completed.`);
+      else output.error(`forward-443 ${args.positionals[0]} failed.`);
+      return exitCode;
+    }
     const load = () => trustedConfig(args, cwd, stateDir);
     const result = args.command === "oauth-relay" ? await oauthRelayCommand(args, stateDir, load) : await executeCommand(args, cwd, stateDir, await load());
-    renderResult(args, result, output);
+    renderResult(args, result, output, options);
     return args.command === "doctor" && !(result as { ok?: boolean }).ok ? 1 : 0;
   } catch (error) {
     const failure = errorPayload(error);

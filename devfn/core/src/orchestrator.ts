@@ -6,15 +6,16 @@ import { promisify } from "node:util";
 
 import { ComposeController, composeProjectName, createComposeEnvironment, createComposeReadinessEnvironment, effectiveComposeServiceNetworks, fingerprintComposeSource, selectedComposeEndpointReferences, type ComposeServiceDnsNames, type ManagedComposeService } from "@devfn/compose";
 import { CHECKOUT_STATE_ADAPTERS, defaultStateDir, isCredentialKey, loadDevFnPolicy, validateDevFnConfig, type DevFnConfig, type HealthCheck } from "@devfn/config";
-import { FilePortRegistry, inspectContainerRunning, isPortAvailable, PortRegistryError, resolvePolicy, scanListenerState, withFileLock, withRoutingLock, type ListenerInfo, type ListenerScanResult, type PortAllocation, type RegistryInvocation } from "@devfn/ports";
+import { clientListenerPorts, FilePortRegistry, forwardTargetPortFor, installedForwardTarget, inspectContainerRunning, isPortAvailable, PortRegistryError, resolvePolicy, scanListenerState, withFileLock, withRoutingLock, type ListenerInfo, type ListenerScanResult, type PortAllocation, type RegistryInvocation } from "@devfn/ports";
 import { checkReadinessNow, createProcessEnvironment, resolveAdapterCommand, ProcessSupervisor, processExists, type ManagedProcess } from "@devfn/processes";
-import { CaddyProxyController, PUBLIC_ORIGIN_PORT, proxyListenerPorts, readRegisteredDomains, renderCaddyfile, verifyCertificate, verifyLocalDns, type ProxyRoute, type ProxyRouteSnapshot } from "@devfn/proxy";
+import { CaddyProxyController, inspectRouteCertificate, inspectRouteDns, proxyHttpsListenerState, PUBLIC_ORIGIN_PORT, proxyListenerPorts, proxyPreflight, readRegisteredDomains, resolveProxySettings, renderCaddyfile, verifyCertificate, verifyLocalDns, type ProxyRoute, type ProxyRouteSnapshot } from "@devfn/proxy";
 import { OAUTH_RELAY_OWNER_ID, recoverOAuthRelayRoute, relayPaths, STATE_DIR_ENV } from "@devfn/proxy/oauth-relay";
 import { compareNames, tunnelOwners } from "@devfn/proxy/tunnel";
 
-import { DEFAULT_RUNTIME, domainAliases, isNamedRuntime, resolveInstanceIdentity } from "./identity.js";
+import { DEFAULT_RUNTIME, isNamedRuntime, registeredRouteHostnames, resolveInstanceIdentity } from "./identity.js";
 import { resolveEndpointTemplates, resolveLocalHostname, type EndpointResolution, type EndpointResolutionInput } from "./endpoints.js";
 import { createPlan } from "./planner.js";
+import { reportRouteHealth, routeCheckTargets, waitForRouteChecks } from "./route-health.js";
 import { planResources, resourcePlanFingerprint, resourcesNeedComposeNetworks } from "./resources.js";
 import { livePublicUrls, profileTunnel, publicTemplateInputs, publishLifecycleTunnel, selectedPublicRoutes, selectionTemplateInputs, withdrawLifecycleTunnel, type PublicSelection, type TunnelOverrides } from "./tunnel.js";
 import { assertEnvironmentOutputsAvailable, claimEnvironmentOutputs, LIFECYCLE_LOCK, makeStateDirectory, releaseEnvironmentOutputs, withInstanceLifecycleLock, type EnvironmentOutputClaim } from "./outputs.js";
@@ -286,9 +287,8 @@ export function hasRecordedProcessOwner(allocations: readonly PortAllocation[], 
   return allocations.some((allocation) => allocation.projectId === projectId && allocation.instanceId === instanceId && allocation.state === "active" && allocation.process !== undefined && allocation.protocol === protocol && localProcessPorts.get(allocation.service) === protocol);
 }
 
-export function resolveAllocationUrls(allocations: readonly PortAllocation[], routes: readonly ProxyRoute[], httpPorts: ReadonlySet<string>, directUrls: Readonly<Record<string, string>> = {}): Record<string, string> {
+export function resolveAllocationUrls(allocations: readonly PortAllocation[], routes: readonly ProxyRoute[], httpPorts: ReadonlySet<string>, directUrls: Readonly<Record<string, string>> = {}, listenerPorts?: { httpPort: number; httpsPort: number }): Record<string, string> {
   const urls: Record<string, string> = {};
-  const listenerPorts = proxyListenerPorts();
   for (const allocation of allocations) {
     // A service can have several aliases and paths. Prefer a root URL, then
     // choose by stable route ID instead of the persisted route order.
@@ -300,7 +300,8 @@ export function resolveAllocationUrls(allocations: readonly PortAllocation[], ro
         return rootA - rootB || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
       })[0] : undefined;
     if (route) {
-      const port = route.tls === "off" ? listenerPorts.httpPort : listenerPorts.httpsPort;
+      const resolvedPorts = clientListenerPorts(listenerPorts ?? proxyListenerPorts());
+      const port = route.tls === "off" ? resolvedPorts.httpPort : resolvedPorts.httpsPort;
       urls[allocation.service] = `${route.tls === "off" ? "http" : "https"}://${route.hostname}${port === (route.tls === "off" ? 80 : 443) ? "" : `:${port}`}${route.path && route.path !== "/" ? route.path : ""}`;
     }
     else if (allocation.protocol === "tcp" && httpPorts.has(allocation.service)) urls[allocation.service] = directUrls[allocation.service] ?? `http://127.0.0.1:${allocation.port}`;
@@ -324,7 +325,7 @@ async function selectedProxyRoutes(config: DevFnConfig, plan: LifecyclePlan, ide
     const registration = registrations.find((item) => item.domain === spec.domain && item.projectId === config.project.id && item.repositoryIdentity === identity.repositoryIdentity);
     if (!registration) throw new DevFnError("DEVFN_RUNTIME_INVALID", `Domain ${spec.domain} is not registered to this repository and project.`);
     let aliases: string[];
-    try { aliases = domainAliases(spec.host ?? name, spec.domain, identity); }
+    try { aliases = registeredRouteHostnames({ ...spec, domain: spec.domain }, name, identity); }
     catch (error) { throw new DevFnError("DEVFN_RUNTIME_INVALID", `Route ${name}: ${error instanceof Error ? error.message : String(error)}`); }
     for (const [index, hostname] of aliases.entries()) {
       if (verifyActivation) {
@@ -450,7 +451,7 @@ async function receiptIsReady(config: DevFnConfig, root: string, receipt: Lifecy
       if (!publicUrls) return false;
       live.publicUrls = publicUrls;
     }
-    const currentUrls = resolveAllocationUrls(receipt.allocations, receipt.routes, selectedHttpPorts(config, plan), resolved.directUrls);
+    const currentUrls = resolveAllocationUrls(receipt.allocations, receipt.routes, selectedHttpPorts(config, plan), resolved.directUrls, receipt.routes.length ? await resolveProxySettings(receipt.stateDir ?? defaultStateDir()) : undefined);
     if (Object.keys(currentUrls).length !== Object.keys(receipt.urls).length ||
       Object.entries(currentUrls).some(([name, url]) => receipt.urls[name] !== url)) return false;
     // Receipts without startup fingerprints (v0.1) still record the resource
@@ -497,6 +498,57 @@ async function receiptIsReady(config: DevFnConfig, root: string, receipt: Lifecy
     });
   }));
   return processReady.every(Boolean) && serviceReady.every(Boolean);
+}
+
+type Diagnostic = { code: string; severity: "error" | "warning" | "info"; message: string; details?: unknown };
+
+/**
+ * Read-only diagnostics of local HTTPS previews: who holds the proxy's HTTPS
+ * listener, and for each selected route how its name resolves and what
+ * certificate the proxy serves for it. It changes no listener, DNS or trust
+ * setting; a check that cannot run says why.
+ */
+async function routeDiagnostics(config: DevFnConfig, root: string, plan: LifecyclePlan, identity: RoutingIdentity, stateDir: string): Promise<Diagnostic[]> {
+  const diagnostics: Diagnostic[] = [];
+  let settings: Awaited<ReturnType<typeof resolveProxySettings>>;
+  try { settings = await resolveProxySettings(stateDir); }
+  catch { return diagnostics; } // proxyPreflight already reports invalid settings.
+  const listener = await proxyHttpsListenerState(stateDir).catch(() => undefined);
+  if (listener?.state === "owned") diagnostics.push({ code: "DEVFN_PROXY_HTTPS_LISTENER", severity: "info", message: `The HTTPS listener port ${listener.port} is held by DevFn's own Caddy.`, details: listener });
+  else if (listener?.state === "free") diagnostics.push({ code: "DEVFN_PROXY_HTTPS_LISTENER", severity: "info", message: `The HTTPS listener port ${listener.port} is free; DevFn's Caddy binds it when a route needs it.`, details: listener });
+  else if (listener?.state === "foreign") diagnostics.push({ code: "DEVFN_PROXY_HTTPS_LISTENER", severity: "info", message: `The HTTPS listener port ${listener.port} is held by another process; DevFn never takes it over.`, details: listener });
+  else diagnostics.push({ code: "DEVFN_PROXY_HTTPS_LISTENER", severity: "warning", message: `Who holds the HTTPS listener port ${listener?.port ?? settings.httpsPort} could not be verified.`, ...(listener ? { details: listener } : {}) });
+  const forwardTarget = installedForwardTarget();
+  if (forwardTarget !== undefined && forwardTarget === settings.httpsPort) {
+    diagnostics.push({ code: "DEVFN_PROXY_FORWARD_TARGET_UNUSABLE", severity: "info", message: `The port 443 forward is installed. While it is, port ${forwardTarget} is not usable directly (a direct connection to it hangs on macOS); use the 443 address. DevFn's own checks and URLs already do.`, details: { port: forwardTarget } });
+  }
+  let routes: Array<Omit<ProxyRoute, "updatedAt">>;
+  try {
+    const suffix = (await loadDevFnPolicy(root, config.policy))?.policy.hostnameSuffix ?? ".localhost";
+    // Leases do not exist before a start; any port stands in, since only names and TLS are inspected.
+    routes = (await selectedProxyRoutes(config, plan, identity, Object.fromEntries(plan.portNames.map((name) => [name, 1])), suffix, stateDir, false)).filter((route) => route.exposure !== "public");
+  } catch (error) {
+    return [...diagnostics, { code: "DEVFN_ROUTE_UNRESOLVED", severity: "error", message: `Routes of this profile cannot be resolved: ${error instanceof Error ? error.message : String(error)}` }];
+  }
+  for (const route of routes) {
+    const dns = await inspectRouteDns(route.hostname);
+    // A .localhost name need not resolve for a browser, which treats it as loopback itself; command-line clients can differ.
+    const lenient = dns.state === "unresolved" && route.hostname.endsWith(".localhost");
+    diagnostics.push({ code: dns.state === "loopback" ? "DEVFN_ROUTE_DNS_OK" : "DEVFN_ROUTE_DNS_INVALID",
+      severity: dns.state === "loopback" ? "info" : lenient || dns.state === "unavailable" ? "warning" : "error", message: dns.message, details: { hostname: route.hostname, state: dns.state, addresses: dns.addresses } });
+    if (route.tls === "off") continue;
+    const certificate = await inspectRouteCertificate(route.hostname, clientListenerPorts(settings).httpsPort);
+    diagnostics.push({ code: certificate.state === "valid" ? "DEVFN_ROUTE_CERTIFICATE_OK" : certificate.state === "unavailable" ? "DEVFN_ROUTE_CERTIFICATE_UNAVAILABLE" : "DEVFN_ROUTE_CERTIFICATE_INVALID",
+      severity: certificate.state === "valid" ? "info" : certificate.state === "unavailable" || certificate.state === "untrusted" ? "warning" : "error", message: certificate.message, details: { hostname: route.hostname, state: certificate.state } });
+  }
+  return diagnostics;
+}
+
+/** Whether every checked route of a recorded lifecycle still answers as configured, so a running one with a failing route is replaced, not reported as already running. */
+async function routesAnswer(config: DevFnConfig, receipt: LifecycleReceipt): Promise<boolean> {
+  if (!receipt.routes.length) return true;
+  const reports = await reportRouteHealth(config, receipt.profile, receipt.instanceId, receipt.routes, await resolveProxySettings(receipt.stateDir ?? defaultStateDir())).catch(() => []);
+  return reports.every((report) => report.health !== "unhealthy");
 }
 
 /** Hold an instance's lifecycle lock in a state directory; one without hard links for its owner record is refused as for the runtime identity. */
@@ -753,10 +805,14 @@ export class DevFnOrchestrator {
     const registry = new FilePortRegistry(path.join(stateDir, "registry.json"));
     const plan = createPlan(options.config, options.profile);
     const profileHostnames = Object.entries(options.config.hostnames ?? {}).filter(([, spec]) => !spec.profiles || spec.profiles.includes(plan.profile));
-    const listenerPorts = plan.proxy && profileHostnames.length ? [...Object.values(proxyListenerPorts()), ...(profileTunnel(options.config, plan) ? [PUBLIC_ORIGIN_PORT] : [])] : [];
+    const proxyPorts = plan.proxy && profileHostnames.length ? await resolveProxySettings(stateDir) : undefined;
+    const baseListenerPorts = proxyPorts ? [proxyPorts.httpPort, proxyPorts.httpsPort, ...(profileTunnel(options.config, plan) ? [PUBLIC_ORIGIN_PORT] : [])] : [];
     const preflightPorts = Object.fromEntries(plan.portNames.map((name) => [name, 1]));
     const routes = await selectedProxyRoutes(options.config, plan, identity, preflightPorts,
       loadedPolicy?.policy.hostnameSuffix ?? ".localhost", stateDir);
+    // Local TLS routes also bind the forward target listener (macOS), so no lease may take that port.
+    const forwardPort = forwardTargetPortFor();
+    const listenerPorts = forwardPort !== undefined && proxyPorts && routes.some((route) => route.exposure !== "public" && route.tls !== "off") ? [...baseListenerPorts, forwardPort] : baseListenerPorts;
     const publicNodes = plan.nodes.filter((node) => node.kind === "process" && options.config.processes?.[node.name]?.exposure === "public").map((node) => node.name);
     const publicPorts = plan.portNames.filter((name) => options.config.ports?.[name]?.exposure === "public");
     // A selected tunnel binding is an external resource, not consent: public
@@ -937,7 +993,15 @@ export class DevFnOrchestrator {
           const routes = await selectedProxyRoutes(options.config, plan, identity, ports, suffix, stateDir);
           receipt.routes = await proxy.upsert(routes, identity.instanceId);
         } else if (activatedRoutes) receipt.routes = activatedRoutes;
-        receipt.urls = resolveAllocationUrls(allocations, receipt.routes, selectedHttpPorts(options.config, plan), resolved.directUrls);
+        receipt.urls = resolveAllocationUrls(allocations, receipt.routes, selectedHttpPorts(options.config, plan), resolved.directUrls, receipt.routes.length ? await resolveProxySettings(stateDir) : undefined);
+        // Service readiness came first; a configured route check then has to pass through the proxy itself, so a healthy upstream behind a broken route is not ready.
+        const routeChecks = receipt.routes.length ? routeCheckTargets(options.config, plan.profile, identity.instanceId, receipt.routes, await resolveProxySettings(stateDir)) : [];
+        if (routeChecks.length) {
+          const unhealthy = await waitForRouteChecks(routeChecks, options.signal);
+          if (options.signal?.aborted) throw new DevFnError("DEVFN_CANCELLED", "DevFn startup was cancelled.");
+          if (unhealthy) throw new DevFnError("DEVFN_ROUTE_UNHEALTHY", `Route ${unhealthy.target.name} (${unhealthy.target.probe.hostname}) did not become healthy: ${unhealthy.result.message}`,
+            { route: unhealthy.target.name, hostname: unhealthy.target.probe.hostname, state: unhealthy.result.state, ...(unhealthy.result.status === undefined ? {} : { status: unhealthy.result.status }) });
+        }
         // Public exposure starts last, once every node is ready and the
         // public origin routes are active; a profile without a tunnel
         // withdraws any this owner still publishes.
@@ -951,6 +1015,9 @@ export class DevFnOrchestrator {
         if (options.signal?.aborted) throw new DevFnError("DEVFN_CANCELLED", "DevFn startup was cancelled.");
         clearInterval(heartbeat);
         await registry.markActive(invocationId, startupOwners(options.config, receipt));
+        // The receipt records the leases as activated, so status reports them as active, not as the planned snapshot taken before.
+        const activated = new Map((await registry.read()).allocations.filter((item) => item.invocationId === invocationId).map((item) => [item.id, item]));
+        receipt.allocations = receipt.allocations.map((item) => activated.get(item.id) ?? item);
         receipt.state = "ready";
         receipt.updatedAt = new Date().toISOString();
         await save();
@@ -964,6 +1031,7 @@ export class DevFnOrchestrator {
           cleanup,
           causeCode,
           ...(error instanceof PortRegistryError && error.code === "DEVFN_REGISTRY_LOCK_TIMEOUT" ? { causeDetails: error.details } : {}),
+          ...(error instanceof DevFnError && error.code === "DEVFN_ROUTE_UNHEALTHY" ? { causeDetails: error.details } : {}),
         };
         if (!receiptWritten && !oldReady && !cleanup.errors.length) {
           // Nothing started and no receipt recorded this start; its leases
@@ -1009,7 +1077,7 @@ export class DevFnOrchestrator {
       const allRunning = (managedCount > 0 || (existing.tasks?.length ?? 0) > 0) && processStates.every((state) => state === "running") && serviceStates.every((state) => state === "running");
       const live: { publicUrls?: Record<string, string> } = {};
       const allReady = allRunning && existing.profile === (options.profile ?? options.config.defaultProfile ?? "default") &&
-        await receiptIsReady(options.config, options.root, existing, processStates, serviceStates, live);
+        await receiptIsReady(options.config, options.root, existing, processStates, serviceStates, live) && (options.replace || await routesAnswer(options.config, existing));
       if (existing.state === "ready" && allReady && !options.replace) {
         // Public URLs a shared connector restart reassigned are recorded; the lifecycle and every connector are kept.
         if (live.publicUrls && !sameUrls(live.publicUrls, existing.publicUrls)) {
@@ -1177,7 +1245,9 @@ export class DevFnOrchestrator {
       try { await proxy.removeInstance(receipt.instanceId); result.removedProxy = true; } catch (error) { result.errors.push(error instanceof Error ? error.message : String(error)); }
     }
     if (result.errors.length === 0 && !preserveLeases) {
-      try { await registry.release({ invocationId: receipt.invocationId, ...(failed ? { errorCode: receipt.error?.code ?? "DEVFN_START_FAILED" } : {}) }); result.releasedPorts = true; } catch (error) { result.errors.push(error instanceof Error ? error.message : String(error)); }
+      try { await registry.release({ invocationId: receipt.invocationId, ...(failed ? { errorCode: receipt.error?.code ?? "DEVFN_START_FAILED" } : {}) }); result.releasedPorts = true; // Each lease as the registry now holds it: released, or still stale; one already collected is gone, so released.
+        const current = new Map((await registry.read()).allocations.filter((item) => item.invocationId === receipt.invocationId).map((item) => [item.id, item]));
+        receipt.allocations = receipt.allocations.map((item) => current.get(item.id) ?? { ...item, state: "released" }); } catch (error) { result.errors.push(error instanceof Error ? error.message : String(error)); }
     }
     return result;
   }
@@ -1238,7 +1308,7 @@ export class DevFnOrchestrator {
     return receipt;
   }
 
-  public async status(options: { config: DevFnConfig; root: string; runtime?: string }): Promise<Record<string, unknown>> {
+  public async status(options: { config: DevFnConfig; root: string; runtime?: string; probeRoutes?: boolean }): Promise<Record<string, unknown>> {
     const identity = await resolveInstanceIdentity(options.config.project.id, options.root, options.runtime);
     const receipt = await readReceipt(options.config, options.root, identity.instanceId, runtimeOf(identity));
     if (!receipt) return { ok: true, state: "stopped", instanceId: identity.instanceId, runtime: runtimeOf(identity), processes: [], services: [], urls: {} };
@@ -1249,11 +1319,15 @@ export class DevFnOrchestrator {
     const live: { publicUrls?: Record<string, string> } = {};
     const runtimeReady = receipt.state === "ready" && await receiptIsReady(options.config, options.root, receipt, processes.map((item) => item.state), services.map((item) => item.state), live);
     const degraded = receipt.state === "ready" && !runtimeReady;
-    const state = degraded ? "degraded" : receipt.state;
+    // A configured route check is observed through the proxy now; a running process can sit behind an unhealthy route.
+    const routes = options.probeRoutes !== false && receipt.state === "ready" && receipt.routes.length && !degraded
+      ? await reportRouteHealth(options.config, receipt.profile, receipt.instanceId, receipt.routes, await resolveProxySettings(receipt.stateDir ?? defaultStateDir())).catch(() => undefined) : undefined;
+    const routeDegraded = routes?.some((route) => route.health === "unhealthy") === true;
+    const state = degraded || routeDegraded ? "degraded" : receipt.state;
     // Public URLs are the ones served now; publicUrlsChanged marks those reassigned since the receipt recorded them.
     const publicUrls = state === "ready" && live.publicUrls ? { publicUrls: live.publicUrls, ...(sameUrls(live.publicUrls, receipt.publicUrls) ? {} : { publicUrlsChanged: true }) } : {};
     const tasks = receipt.tasks?.map(({ name, kind, status, reason, inputRevision, attempts }) => ({ name, kind, status, reason, inputRevision, attempts: attempts.length }));
-    return { ok: state !== "failed" && state !== "degraded", state, instanceId: identity.instanceId, runtime: runtimeOf(identity), profile: receipt.profile, processes, services, ...(tasks ? { tasks } : {}), allocations: receipt.allocations, urls: state === "ready" ? receipt.urls : {}, ...publicUrls };
+    return { ok: state !== "failed" && state !== "degraded", state, instanceId: identity.instanceId, runtime: runtimeOf(identity), profile: receipt.profile, processes, services, ...(tasks ? { tasks } : {}), ...(routes ? { routes } : {}), allocations: receipt.allocations, urls: state === "ready" || (routeDegraded && !degraded) ? receipt.urls : {}, ...publicUrls };
   }
 
   public async doctor(options: { config: DevFnConfig; root: string; profile?: string; stateDir?: string; runtime?: string }): Promise<{ ok: boolean; diagnostics: Array<{ code: string; severity: "error" | "warning" | "info"; message: string; details?: unknown }> }> {
@@ -1299,6 +1373,7 @@ export class DevFnOrchestrator {
     }
     if (plan.nodes.some((node) => node.kind === "service") && !await new ComposeController().available()) diagnostics.push({ code: "DEVFN_DOCKER_UNAVAILABLE", severity: "error", message: "Docker Compose 2.24.4 or newer is required by this profile." });
     if (plan.proxy && !await new CaddyProxyController(stateDir).available()) diagnostics.push({ code: "DEVFN_CADDY_UNAVAILABLE", severity: "error", message: "Caddy is required by this profile but unavailable." });
+    if (plan.proxy) diagnostics.push(...await proxyPreflight(stateDir, { forwardTarget: Object.values(options.config.hostnames ?? {}).some((spec) => spec.domain !== undefined || (spec.tls ?? "off") !== "off") }));
     const identity = await resolveInstanceIdentity(options.config.project.id, options.root, options.runtime);
     // What up refuses for this runtime before any mutation, doctor reports.
     try {
@@ -1310,6 +1385,7 @@ export class DevFnOrchestrator {
       diagnostics.push({ code: typeof failure.code === "string" && failure.code.startsWith("DEVFN_") ? failure.code : "DEVFN_RUNTIME_INVALID", severity: "error",
         message: error instanceof Error ? error.message : String(error), ...(failure.details === undefined ? {} : { details: failure.details }) });
     }
+    if (plan.proxy) diagnostics.push(...await routeDiagnostics(options.config, options.root, plan, identity, stateDir));
     const registry = await new FilePortRegistry(path.join(stateDir, "registry.json")).reconcile();
     const scan = await scanListenerState(plan.nodes.some((node) => node.kind === "service"));
     const listeners = scan.listeners;

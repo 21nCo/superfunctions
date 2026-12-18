@@ -609,10 +609,26 @@ export interface BillFnVerifyCheckoutInput {
   payload?: Record<string, unknown>;
 }
 
+/**
+ * The signed notice that triggered a read, when it takes access away (a refund or revocation) and names a charge. A
+ * provider whose reads can lag behind its signed notices may refuse a read older than the recorded state with a
+ * retryable provider error, so the delivery or job is retried once the provider catches up.
+ */
+export interface BillFnRevocationNotice {
+  /** The charge the notice names. */
+  providerChargeId: string;
+  /** The charges the subscription replaced (recorded or pending), which a read triggered by the notice must not restore. */
+  replacedChargeIds: readonly string[];
+  /** A partial refund: the charge it names keeps access, so a read showing that charge active is not stale for that reason. */
+  partial?: boolean;
+}
+
 export interface BillFnSyncSubscriptionInput {
   subscription: BillFnSubscription;
   plan: BillFnPlanDefinition;
   price: BillFnPriceDefinition;
+  /** Set when a signed revocation notice triggered the read. */
+  revocationNotice?: BillFnRevocationNotice;
 }
 
 /** A read of an existing provider binding whose catalog price was retired. */
@@ -621,6 +637,8 @@ export interface BillFnLinkedSubscriptionInput {
   priceKind?: BillingPriceKind;
   plan?: undefined;
   price?: undefined;
+  /** Set when a signed revocation notice triggered the read. */
+  revocationNotice?: BillFnRevocationNotice;
 }
 
 export interface BillFnCancelSubscriptionInput {

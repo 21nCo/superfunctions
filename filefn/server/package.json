@@ -1,6 +1,6 @@
 {
   "name": "@filefn/server",
-  "version": "0.7.6",
+  "version": "0.8.2",
   "description": "FileFn server SDK for file upload/download handling",
   "type": "module",
   "main": "./dist/index.js",
@@ -33,7 +33,7 @@
   "publishConfig": { "access": "public" },
   "superfunctions": {
     "initFunction": "createFileFn",
-    "schemaVersion": 1,
+    "schemaVersion": 2,
     "libraryNames": [
       "filefn"
     ]
@@ -41,7 +41,7 @@
   "dependencies": {
     "@superfunctions/storage": "0.2.1",
     "@superfunctions/files": "0.1.1",
-    "@superfunctions/db": "0.4.3",
+    "@superfunctions/db": "0.4.4",
     "@superfunctions/http": "0.2.0",
     "@superfunctions/middleware": "0.4.0",
     "@superfunctions/observability": "0.0.4"

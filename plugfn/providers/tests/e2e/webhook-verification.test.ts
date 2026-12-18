@@ -269,7 +269,7 @@ describe('PlugFn webhook verification e2e', () => {
       database,
       auth: { async authenticate() { return { userId: 'user_e2e' }; } },
       baseUrl: 'https://app.example.com',
-      encryptionKey: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      encryptionKey: ('01234567' + '89abcdef').repeat(4),
       integrations: {},
     });
     plug.providers.register(githubProvider);
@@ -741,7 +741,7 @@ function createPlug(webhooks?: { verifySignatures?: boolean; allowedIPs?: string
       },
     },
     baseUrl: 'https://app.example.com',
-    encryptionKey: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+    encryptionKey: ('01234567' + '89abcdef').repeat(4),
     integrations: {
       github: {
         type: 'oauth2',

@@ -5,6 +5,7 @@
  * stored with the row's id. The row's identity reaches the server's logs only.
  * Runs on the memory adapter and on PostgreSQL through PGlite.
  */
+import { mutationRoutes } from "./helpers/mutation-routes.js";
 import { PGlite } from "@electric-sql/pglite";
 import { Kysely, PostgresDialect, type PostgresPool, type PostgresPoolClient, type PostgresQueryResult } from "kysely";
 import { kyselyAdapter, memoryAdapter } from "@superfunctions/db/adapters";
@@ -99,29 +100,7 @@ async function serve(
     ...(options.rest ? { rest: true } : {}),
     ...(options.logger ? { observability: { logger: options.logger, ...(options.timing ? { timing: true } : {}) } } : {}),
   } as any);
-  let seq = 0;
-  const send = async (route: string, body: unknown): Promise<{ status: number; body: Json }> => {
-    const res = await server.router.handle(
-      new Request(`http://localhost/datafn/${route}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      }),
-    );
-    return { status: res.status, body: (await res.json()) as Json };
-  };
-  const mutation = (fields: Json) => ({ version: 1, clientId: "c", mutationId: `m${++seq}`, ...fields });
-  const remove = (id: string, resource: string) => send("mutation", mutation({ resource, operation: "delete", id }));
-  const transact = (steps: Json[], atomic = true) =>
-    send("transact", { atomic, steps: steps.map((step) => ({ mutation: mutation(step) })) });
-  const push = (mutations: Json[]) => {
-    const clientId = "client:push";
-    return send("push", {
-      clientId,
-      mutations: mutations.map((fields) => ({ version: 1, clientId, mutationId: `p${++seq}`, ...fields })),
-    });
-  };
-  return { server, send, mutation, remove, transact, push };
+  return { server, ...mutationRoutes(server) };
 }
 
 const restrictedScenarios: Array<[string, string, Json[], Record<string, unknown>]> = [

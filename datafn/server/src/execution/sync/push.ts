@@ -29,6 +29,7 @@ import { canReadEveryField, isPrivateShareableResource, resolveAccessLevel } fro
 import {
   applyInactivePropagation,
   applyRelationDeletePolicies,
+  commitEventsWriteMayDelete,
   publicReplayErrors,
   logRelationRefusal,
   collectInactivePropagationSeeds,
@@ -57,6 +58,19 @@ import {
 } from "../mutation/share.js";
 import type { DatafnLogger } from "../../logger.js";
 import type { DatafnMultiRegionRuntimeConfig } from "../../plugins/multi-region.js";
+import {
+  COMMIT_EVENTS_REQUIRE_TRANSACTIONS_MESSAGE,
+  COMMIT_EVENTS_UNAVAILABLE_MESSAGE,
+  commitEventsUnavailable,
+  ensureCommitEventTables,
+  commitEventsLogDiagnostics,
+  isCommitEventsInvalid,
+  isCommitEventsUnavailable,
+  canProtectCommitEventDeletes,
+  runCommitEventTransaction,
+  withCommitEvents,
+  type DatafnCommitEventsConfig,
+} from "../commit-events.js";
 import { validateShareableOperationAccess } from "../../validation/authz.js";
 import type { DatafnPushRevision } from "@datafn/core";
 import {
@@ -277,6 +291,8 @@ export async function executePush(
   logger?: DatafnLogger,
   multiRegionRuntime?: DatafnMultiRegionRuntimeConfig | null,
   postWriteRead?: { read: PostWriteRowReader; concurrency: number },
+  /** DATA-54: commit events installed by the host, if any. */
+  commitEvents: DatafnCommitEventsConfig | null = null,
   kvReadIds?: ReadonlySet<string>,
 ): Promise<PushResult> {
   const readPostWriteRows = postWriteRead?.read;
@@ -374,6 +390,7 @@ export async function executePush(
       }
     }
   }
+  const canTakeCommitEventFence = !!commitEvents && hasTransaction && canProtectCommitEventDeletes(db);
   if (!hasTransaction) {
     logger?.warn("Push operating in non-atomic mode (adapter does not support transactions)", {
       operation: "push",
@@ -1198,32 +1215,68 @@ export async function executePush(
   /**
    * Record a mutation as failed in errors list and idempotency store.
    */
-  async function recordMutationFailure(mut: any, code: string, message: string, path: string) {
-    const retryable = code === "INTERNAL" ||
+  async function recordMutationFailure(
+    mut: any,
+    code: string,
+    message: string,
+    path: string,
+    options: { remember?: boolean; retryable?: boolean } = {},
+  ) {
+    const retryable = options.retryable ?? (code === "INTERNAL" ||
       code === "MUTATION_FAILED" ||
       code === "NOT_FOUND" ||
-      (code === "CONFLICT" && path === "id" && mut.operation === "insert");
+      (code === "CONFLICT" && path === "id" && mut.operation === "insert"));
     errors.push({ mutationId: mut.mutationId, code, message, path, retryable });
     const failResult: MutationResult = {
       ok: false, mutationId: mut.mutationId, affectedIds: [],
       errors: [{ code, message, path, retryable }], deduped: false,
     };
-    await idempotencyStore.set(mut.clientId, mut.mutationId, withRevisionTarget(failResult, mut));
+    if (options.remember !== false) await idempotencyStore.set(mut.clientId, mut.mutationId, withRevisionTarget(failResult, mut));
     batchLocalSeen.set(`${mut.clientId}:${mut.mutationId}`, false);
   }
 
   /**
    * Record a mutation as successfully applied.
    */
-  async function recordMutationSuccess(mut: any, revision?: DatafnPushRevision) {
+  async function recordMutationSuccess(mut: any, revision?: DatafnPushRevision, storedWithWrite = false) {
     applied.push(mut.mutationId);
-    const result: MutationResult = {
+    if (revision) revisions[mut.mutationId] = revision;
+    if (!storedWithWrite) await idempotencyStore.set(mut.clientId, mut.mutationId, successResult(mut, revision));
+    batchLocalSeen.set(`${mut.clientId}:${mut.mutationId}`, true);
+  }
+
+  /** The result stored for a mutation that was applied. */
+  function successResult(mut: any, revision?: DatafnPushRevision): MutationResult {
+    return withRevisionTarget({
       ok: true, mutationId: mut.mutationId, affectedIds: [mut.id], errors: [], deduped: false,
       ...(revision ? { rev: revision.rev, revTarget: { resource: revision.resource, id: revision.id } } : {}),
-    };
-    if (revision) revisions[mut.mutationId] = revision;
-    await idempotencyStore.set(mut.clientId, mut.mutationId, withRevisionTarget(result, mut));
-    batchLocalSeen.set(`${mut.clientId}:${mut.mutationId}`, true);
+    }, mut);
+  }
+
+  /** Whether a stored result settles a replayed mutation without running it again. */
+  function settlesReplay(stored: MutationResult | null): stored is MutationResult {
+    return Boolean(stored && (stored.ok || (stored.errors?.length && !isRetryableMutationResult(stored))));
+  }
+
+  /** Reports a replayed mutation from its stored result. */
+  function replayStoredResult(mut: any, stored: MutationResult) {
+    const batchKey = `${mut.clientId}:${mut.mutationId}`;
+    if (stored.ok) {
+      applied.push(mut.mutationId);
+      // A deduplicated reply carries the stored revision without a row, so
+      // it discloses nothing the caller cannot read now, and only to a
+      // retry of the record that revision belongs to.
+      const replayRev = replayedRevision(stored, mut);
+      if (replayRev !== undefined && issuesRevisions(schema, mut.resource)) {
+        revisions[mut.mutationId] = { resource: mut.resource, id: mut.id, rev: replayRev };
+      }
+      batchLocalSeen.set(batchKey, true);
+      return;
+    }
+    // A refusal stored by an earlier release may name a private row.
+    const [error] = publicReplayErrors(schema, stored.errors);
+    errors.push({ mutationId: mut.mutationId, code: error.code, message: error.message, path: error.path || "$", retryable: false });
+    batchLocalSeen.set(batchKey, false);
   }
 
   // ---- Process each mutation ----
@@ -1315,32 +1368,13 @@ export async function executePush(
 
     // Cross-batch dedup
     const cached = await idempotencyStore.get(mut.clientId, mut.mutationId);
-    if (cached) {
-      if (kvReadIds !== undefined && !receiptMatchesTarget(cached, mut)) {
-        errors.push({ mutationId: mut.mutationId, code: "CONFLICT", message: "Mutation receipt does not match the requested record", path: "mutationId", retryable: false });
-        continue;
-      }
-      if (cached.ok) {
-        applied.push(mut.mutationId);
-        // A deduplicated reply carries the stored revision without a row, so
-        // it discloses nothing the caller cannot read now, and only to a
-        // retry of the record that revision belongs to.
-        const replayRev = replayedRevision(cached, mut);
-        if (replayRev !== undefined && issuesRevisions(schema, mut.resource)) {
-          revisions[mut.mutationId] = { resource: mut.resource, id: mut.id, rev: replayRev };
-        }
-        batchLocalSeen.set(batchKey, true);
-        continue;
-      } else if (
-        cached.errors?.length &&
-        !isRetryableMutationResult(cached)
-      ) {
-        // A refusal stored by an earlier release may name a private row.
-        const [error] = publicReplayErrors(schema, cached.errors);
-        errors.push({ mutationId: mut.mutationId, code: error.code, message: error.message, path: error.path || "$", retryable: false });
-        batchLocalSeen.set(batchKey, false);
-        continue;
-      }
+    if (cached && kvReadIds !== undefined && !receiptMatchesTarget(cached, mut)) {
+      errors.push({ mutationId: mut.mutationId, code: "CONFLICT", message: "Mutation receipt does not match the requested record", path: "mutationId", retryable: false });
+      continue;
+    }
+    if (settlesReplay(cached)) {
+      replayStoredResult(mut, cached);
+      continue;
     }
 
     const shareableAuthz = await validateShareableOperationAccess({
@@ -1391,6 +1425,7 @@ export async function executePush(
       }
     }
 
+    const captureDeletes = !!commitEvents && commitEventsWriteMayDelete(schema, commitEvents, mut);
     const notificationTarget = isKvResource(mut.resource) &&
       (mut.operation === "share" || mut.operation === "unshare")
       ? {
@@ -1415,11 +1450,42 @@ export async function executePush(
       let mutationRevision: DatafnPushRevision | undefined;
       let mutationRecorded: ChangeEntryInput[] = [];
       const mutationResourceSeqs: Record<string, number> = {};
-
+      const pendingChangeEvents: number[] = [];
+      // Settle replays and store their successful results under the same fence as capture.
+      const useCommitEventFence = canTakeCommitEventFence && (mut.operation !== "unrelate" || captureDeletes);
+      const txIdempotency = useCommitEventFence && idempotencyStore.withDb ? idempotencyStore : null;
+      let txReplay: MutationResult | null = null;
+      let txReceiptConflict = false;
+      let storedWithWrite = false;
       try {
-        await (db as any).transaction(async (txAdapter: Adapter) => {
+        if (useCommitEventFence) {
+          // Initialize durable tables before any transaction starts.
+          await ensureCommitEventTables(db, namespace);
+          try {
+            await txIdempotency?.ensureReady?.();
+          } catch (error) {
+            throw commitEventsUnavailable(error);
+          }
+        }
+        const fenceNamespace = useCommitEventFence ? namespace : undefined;
+        await runCommitEventTransaction(db, { captureDeletes, fenceNamespace }, async (txAdapter) => {
+          const txStore = txIdempotency?.withDb!(txAdapter);
+          if (txStore) {
+            let stored: MutationResult | null;
+            try {
+              stored = await txStore.get(mut.clientId, mut.mutationId);
+            } catch (error) {
+              throw commitEventsUnavailable(error);
+            }
+            // A concurrent push may have recorded this receipt key for another record.
+            txReceiptConflict = !!stored && kvReadIds !== undefined && !receiptMatchesTarget(stored, mut);
+            if (txReceiptConflict || settlesReplay(stored)) {
+              txReplay = stored;
+              return;
+            }
+          }
           // DATA-41: the write's own statements decide which revisions it raises.
-          const txDb = withWriteEvidence(txAdapter, true);
+          const txDb = withWriteEvidence(withCommitEvents(txAdapter, commitEvents, namespace, true), true);
           // Execute operation inside transaction
           const opResult = await executeMutationOp(mut, txDb);
           if (!opResult.ok) {
@@ -1461,6 +1527,20 @@ export async function executePush(
           // failure rolls the whole write back (no retry in an aborted one).
           await recordWriteChangesWithRetry(txChangeTracking, recorded, txDb, 2, logger);
           mutationRevision = await postWriteRevision(mut, txDb, recorded, true);
+          if (txStore) {
+            // A store may log and swallow a failed write; the mutation must
+            // not commit without its result, so read it back. Either failure
+            // leaves nothing written: retryable, and not stored.
+            try {
+              await txStore.set(mut.clientId, mut.mutationId, successResult(mut, mutationRevision));
+              if (!(await txStore.get(mut.clientId, mut.mutationId))?.ok) {
+                throw new Error("The mutation result could not be stored with the write");
+              }
+            } catch (error) {
+              throw commitEventsUnavailable(error);
+            }
+            storedWithWrite = true;
+          }
         });
         sequenceAllocation.initialBatchAllocated = txSequenceAllocation.initialBatchAllocated;
         sequenceAllocation.pool = txSequenceAllocation.pool;
@@ -1486,6 +1566,23 @@ export async function executePush(
         try {
           if (err?.__opFailed) {
             await recordMutationFailure(mut, err.code, err.message, err.path);
+          } else if (isCommitEventsUnavailable(err)) {
+            // DATA-54: the commit-event fence could not be taken, so nothing
+            // was written; retryable and not stored for idempotency.
+            logger?.error("Push commit-event fence unavailable", { error: formatUnknownError(err), operation: "push.transaction", resource: mut.resource });
+            await recordMutationFailure(mut, "MUTATION_FAILED", COMMIT_EVENTS_UNAVAILABLE_MESSAGE, `mutations[${mut.mutationId}]`, {
+              remember: false,
+            });
+          } else if (isCommitEventsInvalid(err)) {
+            // DATA-54: a commit-event refusal inside the write (a cascade
+            // the database would finish without events, say) rolled it back.
+            // It holds until the data or deployment changes, so it is not
+            // retryable as it stands and is not stored for idempotency.
+            logger?.error("Push commit-event refusal", { error: formatUnknownError(err), operation: "push.transaction", resource: mut.resource, ...commitEventsLogDiagnostics(err) });
+            await recordMutationFailure(mut, "MUTATION_FAILED", err.message, `mutations[${mut.mutationId}]`, {
+              remember: false,
+              retryable: false,
+            });
           } else {
             logger?.error("Push atomic mutation failed", { error: formatUnknownError(err), operation: "push.transaction", resource: mut.resource });
             await recordMutationFailure(mut, "MUTATION_FAILED", "Mutation failed", `mutations[${mut.mutationId}]`);
@@ -1497,14 +1594,33 @@ export async function executePush(
         }
       }
 
-      if (mutationSucceeded) {
+      if (mutationSucceeded && txReplay && txReceiptConflict) {
+        await reconcilePermissionDirectoryAfterSettlement(true);
+        errors.push({ mutationId: mut.mutationId, code: "CONFLICT", message: "Mutation receipt does not match the requested record", path: "mutationId", retryable: false });
+      } else if (mutationSucceeded && txReplay) {
+        // The transaction wrote nothing but the fence.
+        await reconcilePermissionDirectoryAfterSettlement(true);
+        replayStoredResult(mut, txReplay);
+      } else if (mutationSucceeded) {
         noteBatchRevisions(mutationRecorded);
         await reconcilePermissionDirectoryAfterSettlement(true);
-        await recordMutationSuccess(mut, mutationRevision);
+        await recordMutationSuccess(mut, mutationRevision, storedWithWrite);
       }
     } else {
+      if (captureDeletes) {
+        // DATA-54: the commit events of a write that can remove a watched
+        // row (any delete, or an unrelate of a watched join table) must
+        // commit with it, which needs a transaction. Refuse before any
+        // statement. Not stored for idempotency (as on /mutation): the
+        // adapter or plugin may change before a retry, which must then
+        // apply the write.
+        await recordMutationFailure(mut, "DFQL_UNSUPPORTED", COMMIT_EVENTS_REQUIRE_TRANSACTIONS_MESSAGE, "operation", {
+          remember: false,
+        });
+        continue;
+      }
       // Non-transaction path: execute operation, then record changes separately (best-effort)
-      const writeDb = withWriteEvidence(db, false);
+      const writeDb = withWriteEvidence(withCommitEvents(db, commitEvents, namespace, false), false);
       let opResult: ExecuteMutationResult;
       let failedShareCompensationDeferred = false;
       try {
