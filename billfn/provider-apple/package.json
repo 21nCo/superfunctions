@@ -32,13 +32,11 @@
   "publishConfig": {
     "access": "public"
   },
-  "dependencies": {
-    "@billfn/core": "^0.10.2"
-  },
   "peerDependencies": {
     "@billfn/core": "^0.10.2"
   },
   "devDependencies": {
+    "@billfn/core": "^0.10.2",
     "@superfunctions/db": "0.3.4",
     "@types/node": "^22.0.0",
     "typescript": "^5.6.0",

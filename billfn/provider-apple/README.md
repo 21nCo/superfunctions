@@ -3,10 +3,10 @@
 The Apple provider adapter for BillFn: StoreKit verification, restore and import, App Store Server Notifications v2, notification history and Advanced Commerce cancel and refund. Its built-in App Store Server API token signer and notification verifier run on WebCrypto, so the adapter works on Workers.
 
 ```bash
-npm install @billfn/provider-apple
+npm install @billfn/core @billfn/provider-apple
 ```
 
-If your app also uses the `billfn` package, upgrade it to 0.10.2 or later in the 0.10.x line so it runs the same core as this provider.
+Install `@billfn/core` 0.10.2 or later yourself: it is a peer dependency of this provider, so npm warns or fails when an app pins an older core. If your app uses the `billfn` package, upgrade it to 0.10.2 or later in the 0.10.x line.
 
 ## One app
 
