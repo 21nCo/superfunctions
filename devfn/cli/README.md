@@ -41,4 +41,6 @@ For automation, `devfn up --json` emits one lifecycle receipt object containing 
 
 DevFn v0.1 uses transactional CLI-managed state rather than a daemon. Runtime logic is platform-aware; macOS and Linux are the validated first-release hosts, while Windows process ownership is implemented but requires platform CI before it is declared supported.
 
+`devfn up --name rhombus` serves the profile's local route on exactly `rhombus.localhost` for that start (`--name <route>=<name>` with several local routes; the manifest equivalent is `hostnames.<route>.name`). One running lifecycle holds a name at a time: another worktree or runtime asking for it fails with `DEVFN_LOCAL_NAME_HELD`, naming the holder and the `devfn down` that frees it; a holder verified dead is reclaimed. Without it, routes keep their unique worktree names. See the configuration reference.
+
 Named runtimes let one checkout run several lifecycles at once: `devfn up --runtime review` starts runtime `review` beside the default one, `devfn runtimes` lists them, and `down`, `restart`, `status`, `logs`, `doctor`, `url` and `tunnel urls` act on the runtime `--runtime` selects (the default runtime without it). A named runtime refuses environment outputs without a `{runtime}` file-name token and Wrangler, Xcode or extfn processes without an explicit `artifacts` choice; see the configuration reference.

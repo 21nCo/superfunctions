@@ -1,7 +1,7 @@
 export { DEFAULT_RUNTIME, domainAliases, isNamedRuntime, registeredRouteHostnames, resolveInstanceIdentity, selectRuntime } from "./identity.js";
 export { registerDomain, unregisterDomain, readRegisteredDomains, verifyLocalDns, type RegisteredDomain } from "@devfn/proxy";
 export { oauthRelayStatus, startOAuthRelay, stopOAuthRelay, type OAuthRelayStatus } from "@devfn/proxy/oauth-relay";
-export { DevFnOrchestrator, hasRecordedProcessOwner, recoverOrphanedProxyRoutes, resolveAllocationUrls, selectOwnershipListeners, verifyOwnedLoopbackListeners } from "./orchestrator.js";
+export { DevFnOrchestrator, hasRecordedProcessOwner, recoverOrphanedProxyRoutes, resolveAllocationUrls, selectOwnershipListeners, verifyOwnedLoopbackListeners, withLocalNames } from "./orchestrator.js";
 export { createPlan } from "./planner.js";
 export { lifecycleOwnerMayRun, planPublicUrls, withdrawLifecycleTunnel, type TunnelOverrides } from "./tunnel.js";
 export { ephemeralOriginDomain, readTunnelBindings, recoverTunnel, registerTunnelBinding, resolveTunnelBinding, tunnelCapabilities, tunnelStatus, unregisterTunnelBinding, type TunnelBinding, type TunnelBindingInput, type TunnelCapabilities } from "@devfn/proxy/tunnel";

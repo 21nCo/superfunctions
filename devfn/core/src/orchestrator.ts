@@ -5,7 +5,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 
 import { ComposeController, composeProjectName, createComposeEnvironment, createComposeReadinessEnvironment, effectiveComposeServiceNetworks, fingerprintComposeSource, selectedComposeEndpointReferences, type ComposeServiceDnsNames, type ManagedComposeService } from "@devfn/compose";
-import { CHECKOUT_STATE_ADAPTERS, defaultStateDir, isCredentialKey, loadDevFnPolicy, validateDevFnConfig, type DevFnConfig, type HealthCheck } from "@devfn/config";
+import { CHECKOUT_STATE_ADAPTERS, defaultStateDir, exactLocalName, isCredentialKey, loadDevFnPolicy, validateDevFnConfig, type DevFnConfig, type HealthCheck } from "@devfn/config";
 import { clientListenerPorts, FilePortRegistry, forwardTargetPortFor, installedForwardTarget, inspectContainerRunning, isPortAvailable, PortRegistryError, resolvePolicy, scanListenerState, withFileLock, withRoutingLock, type ListenerInfo, type ListenerScanResult, type PortAllocation, type RegistryInvocation } from "@devfn/ports";
 import { checkReadinessNow, createProcessEnvironment, resolveAdapterCommand, ProcessSupervisor, processExists, type ManagedProcess } from "@devfn/processes";
 import { CaddyProxyController, inspectRouteCertificate, inspectRouteDns, proxyHttpsListenerState, PUBLIC_ORIGIN_PORT, proxyListenerPorts, proxyPreflight, readRegisteredDomains, resolveProxySettings, renderCaddyfile, verifyCertificate, verifyLocalDns, type ProxyRoute, type ProxyRouteSnapshot } from "@devfn/proxy";
@@ -13,7 +13,7 @@ import { OAUTH_RELAY_OWNER_ID, recoverOAuthRelayRoute, relayPaths, STATE_DIR_ENV
 import { compareNames, tunnelOwners } from "@devfn/proxy/tunnel";
 
 import { DEFAULT_RUNTIME, isNamedRuntime, registeredRouteHostnames, resolveInstanceIdentity } from "./identity.js";
-import { resolveEndpointTemplates, resolveLocalHostname, type EndpointResolution, type EndpointResolutionInput } from "./endpoints.js";
+import { localRouteHostname, resolveEndpointTemplates, type EndpointResolution, type EndpointResolutionInput } from "./endpoints.js";
 import { createPlan } from "./planner.js";
 import { reportRouteHealth, routeCheckTargets, waitForRouteChecks } from "./route-health.js";
 import { planResources, resourcePlanFingerprint, resourcesNeedComposeNetworks } from "./resources.js";
@@ -309,7 +309,42 @@ export function resolveAllocationUrls(allocations: readonly PortAllocation[], ro
   return urls;
 }
 
-async function selectedProxyRoutes(config: DevFnConfig, plan: LifecyclePlan, identity: RoutingIdentity, ports: Readonly<Record<string, number>>, suffix: string, stateDir: string, verifyActivation = true): Promise<Array<Omit<ProxyRoute, "updatedAt">>> {
+/**
+ * The manifest with exact `.localhost` names applied to local routes of a
+ * profile, and those names by route. The key "" names the profile's only
+ * local route. A start (strict) refuses an unknown, registered-domain or
+ * ambiguous route and an invalid name; reading a recorded start (lenient)
+ * skips what the manifest no longer has, so that lifecycle shows as changed.
+ */
+export function withLocalNames(config: DevFnConfig, profile: string, names: Readonly<Record<string, string>> | undefined, strict: boolean): { config: DevFnConfig; names: Record<string, string> } {
+  const resolved: Record<string, string> = {};
+  if (!names || !Object.keys(names).length) return { config, names: resolved };
+  const refuse = (message: string) => { if (strict) throw new DevFnError("DEVFN_RUNTIME_INVALID", message); };
+  const local = Object.entries(config.hostnames ?? {}).filter(([, spec]) => !spec.domain && (!spec.profiles || spec.profiles.includes(profile))).map(([name]) => name);
+  for (const [key, value] of Object.entries(names)) {
+    let route = key;
+    if (key === "") {
+      if (local.length !== 1) {
+        refuse(local.length ? `--name <name> needs a profile with one local route; profile ${profile} has ${local.join(", ")}. Use --name <route>=<name>.` : `Profile ${profile} has no local route to name.`);
+        continue;
+      }
+      route = local[0];
+    }
+    if (!local.includes(route)) { refuse(`--name: ${route} is not a local route of profile ${profile}; local routes: ${local.join(", ") || "none"}.`); continue; }
+    if (Object.hasOwn(resolved, route)) { refuse(`--name names route ${route} more than once.`); continue; }
+    try { resolved[route] = exactLocalName(value, `--name ${route}`); }
+    catch (error) { refuse(error instanceof Error ? error.message : String(error)); }
+  }
+  if (!Object.keys(resolved).length) return { config, names: resolved };
+  const hostnames = { ...config.hostnames };
+  for (const [route, name] of Object.entries(resolved)) {
+    const { hostname: _template, ...spec } = hostnames[route]!;
+    hostnames[route] = { ...spec, name };
+  }
+  return { config: { ...config, hostnames }, names: resolved };
+}
+
+async function selectedProxyRoutes(config: DevFnConfig, plan: LifecyclePlan, identity: RoutingIdentity, root: string, ports: Readonly<Record<string, number>>, suffix: string, stateDir: string, verifyActivation = true): Promise<Array<Omit<ProxyRoute, "updatedAt">>> {
   if (!plan.proxy) return [];
   const registrations = Object.values(config.hostnames ?? {}).some((spec) => spec.domain && (!spec.profiles || spec.profiles.includes(plan.profile)))
     ? await readRegisteredDomains(stateDir) : [];
@@ -319,7 +354,9 @@ async function selectedProxyRoutes(config: DevFnConfig, plan: LifecyclePlan, ide
     const common = { instanceId: identity.instanceId, targetHost: "127.0.0.1", targetPort: ports[spec.target],
       ...(spec.path ? { path: spec.path } : {}), ...(spec.match ? { match: spec.match } : {}), ...(spec.stripPrefix ? { stripPrefix: true } : {}) };
     if (!spec.domain) {
-      routes.push({ ...common, id: `${identity.instanceId}:${name}`, hostname: resolveLocalHostname(spec.hostname, name, config.project.id, identity.instanceId, suffix), tls: spec.tls ?? "off" });
+      // An exact name names its holder, so another start asking for it is told whose it is.
+      routes.push({ ...common, id: `${identity.instanceId}:${name}`, hostname: localRouteHostname(spec, name, config.project.id, identity.instanceId, suffix), tls: spec.tls ?? "off",
+        ...(spec.name ? { holder: path.resolve(root), ...(isNamedRuntime(identity.runtime) ? { holderRuntime: identity.runtime } : {}) } : {}) });
       continue;
     }
     const registration = registrations.find((item) => item.domain === spec.domain && item.projectId === config.project.id && item.repositoryIdentity === identity.repositoryIdentity);
@@ -438,7 +475,7 @@ async function receiptIsReady(config: DevFnConfig, root: string, receipt: Lifecy
     identity.runtimeDir = await secureRuntimeDirectory(config, root, identity.instanceId);
     resolved = await resolveWithComposeNetworks(config, plan, root, identity, ports, loadedPolicy?.policy.hostnameSuffix,
       await publicTemplateInputs(config, plan, identity, receipt.stateDir ?? defaultStateDir()));
-    if (!receiptRoutesMatch(receipt, await selectedProxyRoutes(config, plan, identity, ports,
+    if (!receiptRoutesMatch(receipt, await selectedProxyRoutes(config, plan, identity, root, ports,
       loadedPolicy?.policy.hostnameSuffix ?? ".localhost", receipt.stateDir ?? defaultStateDir(), false))) return false;
     // The receipt is only as live as the proxy: a dead Caddy owner, a missing
     // listener or routes switched by an interrupted replacement all mean the
@@ -526,7 +563,7 @@ async function routeDiagnostics(config: DevFnConfig, root: string, plan: Lifecyc
   try {
     const suffix = (await loadDevFnPolicy(root, config.policy))?.policy.hostnameSuffix ?? ".localhost";
     // Leases do not exist before a start; any port stands in, since only names and TLS are inspected.
-    routes = (await selectedProxyRoutes(config, plan, identity, Object.fromEntries(plan.portNames.map((name) => [name, 1])), suffix, stateDir, false)).filter((route) => route.exposure !== "public");
+    routes = (await selectedProxyRoutes(config, plan, identity, root, Object.fromEntries(plan.portNames.map((name) => [name, 1])), suffix, stateDir, false)).filter((route) => route.exposure !== "public");
   } catch (error) {
     return [...diagnostics, { code: "DEVFN_ROUTE_UNRESOLVED", severity: "error", message: `Routes of this profile cannot be resolved: ${error instanceof Error ? error.message : String(error)}` }];
   }
@@ -607,29 +644,69 @@ export async function recoverOrphanedProxyRoutes(requestedStateDir: string, tunn
   }
   for (const instanceId of routed) {
     if (instanceId === OAUTH_RELAY_OWNER_ID) continue;
-    let entered = false;
-    try {
-      await withFileLock(path.join(stateDir, `lifecycle-${instanceId}.lock`), async () => {
-        entered = true;
-        if (await withRoutingLock(stateDir, async () => await registry.instanceMayRun(instanceId))) return;
-        // The held lifecycle lock keeps this instance from starting, so its
-        // public routes are withdrawn, and only then its proxy routes removed,
-        // without holding the shared routing lock across provider calls.
-        // A failed withdrawal keeps this owner's routes and fails only its
-        // recovery; an outstanding part stays journaled and is reported.
-        try { failures.push(...(await withdrawLifecycleTunnel(stateDir, instanceId, tunnelOverrides)).outstanding.map((item) => `${instanceId}: ${item}`)); }
-        catch (error) { failures.push(`${instanceId}: ${error instanceof Error ? error.message : String(error)}`); return; }
-        await withRoutingLock(stateDir, async () => await proxy.removeInstance(instanceId));
-        recovered.push(instanceId);
-      }, ORPHAN_PROBE_LOCK);
-    } catch (error) {
-      // A lifecycle command of this instance is running; it owns its routes.
-      if (!entered && error && typeof error === "object" && "code" in error && error.code === "DEVFN_REGISTRY_LOCK_TIMEOUT") continue;
-      throw error;
-    }
+    if (await recoverOrphanedInstance(stateDir, instanceId, proxy, registry, tunnelOverrides, failures)) recovered.push(instanceId);
   }
   if (failures.length) throw new DevFnError("DEVFN_RUNTIME_INVALID", `Public routes of some orphaned owners are not fully withdrawn; owners whose exposure may continue keep their routes: ${failures.join(" ")}`, { recovered, failures });
   return recovered;
+}
+
+/**
+ * Remove one instance's routes when no lifecycle of it can still run; true
+ * when they were removed. A lifecycle command of the instance in progress, or
+ * a recorded identity that may still run, keeps them.
+ */
+async function recoverOrphanedInstance(stateDir: string, instanceId: string, proxy: CaddyProxyController, registry: FilePortRegistry, tunnelOverrides: TunnelOverrides, failures: string[]): Promise<boolean> {
+  let entered = false;
+  let recovered = false;
+  try {
+    await withFileLock(path.join(stateDir, `lifecycle-${instanceId}.lock`), async () => {
+      entered = true;
+      if (await withRoutingLock(stateDir, async () => await registry.instanceMayRun(instanceId))) return;
+      // The held lifecycle lock keeps this instance from starting, so its
+      // public routes are withdrawn, and only then its proxy routes removed,
+      // without holding the shared routing lock across provider calls.
+      // A failed withdrawal keeps this owner's routes and fails only its
+      // recovery; an outstanding part stays journaled and is reported.
+      try { failures.push(...(await withdrawLifecycleTunnel(stateDir, instanceId, tunnelOverrides)).outstanding.map((item) => `${instanceId}: ${item}`)); }
+      catch (error) { failures.push(`${instanceId}: ${error instanceof Error ? error.message : String(error)}`); return; }
+      await withRoutingLock(stateDir, async () => await proxy.removeInstance(instanceId));
+      recovered = true;
+    }, ORPHAN_PROBE_LOCK);
+  } catch (error) {
+    // A lifecycle command of this instance is running; it owns its routes.
+    if (!entered && error && typeof error === "object" && "code" in error && error.code === "DEVFN_REGISTRY_LOCK_TIMEOUT") return false;
+    throw error;
+  }
+  return recovered;
+}
+
+/**
+ * Before a start reserves anything, an exact `.localhost` name it asks for
+ * must be free. Routes of a holder that can no longer run are reclaimed
+ * first, as devfn ports gc would; a live holder refuses the start with a
+ * message naming where it runs and how to free the name.
+ */
+async function claimLocalNames(stateDir: string, routes: readonly Omit<ProxyRoute, "updatedAt">[], instanceId: string, tunnelOverrides: TunnelOverrides): Promise<void> {
+  const hostnames = [...new Set(routes.filter((route) => route.holder !== undefined).map((route) => route.hostname.toLowerCase()))];
+  if (!hostnames.length) return;
+  const proxy = new CaddyProxyController(stateDir);
+  let holders = await proxy.hostnameHolders(hostnames, instanceId);
+  if (!holders.length) return;
+  const registry = new FilePortRegistry(path.join(stateDir, "registry.json"));
+  const failures: string[] = [];
+  let reclaimed = false;
+  for (const holder of [...new Set(holders.map((route) => route.instanceId))].sort(compareNames)) {
+    if (holder === OAUTH_RELAY_OWNER_ID) continue;
+    if (await recoverOrphanedInstance(stateDir, holder, proxy, registry, tunnelOverrides, failures)) reclaimed = true;
+  }
+  if (reclaimed) holders = await proxy.hostnameHolders(hostnames, instanceId);
+  if (!holders.length) return;
+  const held = holders.sort((a, b) => compareNames(a.hostname.toLowerCase(), b.hostname.toLowerCase()))[0];
+  const where = held.holder
+    ? `the DevFn lifecycle in ${held.holder}${held.holderRuntime ? ` (runtime ${held.holderRuntime})` : ""}. Free it by running devfn down${held.holderRuntime ? ` --runtime ${held.holderRuntime}` : ""} in ${held.holder}`
+    : `DevFn instance ${held.instanceId}. Free it by stopping that lifecycle with devfn down`;
+  throw new DevFnError("DEVFN_LOCAL_NAME_HELD", `${held.hostname} is held by ${where}, or start this one with another --name.`,
+    { hostname: held.hostname, holderInstanceId: held.instanceId, ...(held.holder ? { holder: held.holder } : {}), ...(held.holderRuntime ? { holderRuntime: held.holderRuntime } : {}), ...(failures.length ? { reclaimFailures: failures } : {}) });
 }
 
 /**
@@ -704,6 +781,11 @@ export class DevFnOrchestrator {
 
   public async up(options: UpOptions): Promise<LifecycleReceipt> {
     validateDevFnConfig(options.config);
+    // Exact names given for this start override the manifest's hostnames for every step that follows.
+    const { localNames, ...rest } = options;
+    const named = withLocalNames(options.config, createPlan(options.config, options.profile).profile, localNames, true);
+    options = { ...rest, config: named.config, ...(Object.keys(named.names).length ? { localNames: named.names } : {}) };
+    validateDevFnConfig(options.config);
     const plan = createPlan(options.config, options.profile);
     const publicNodes = plan.nodes.filter((node) => node.kind === "process" && options.config.processes?.[node.name]?.exposure === "public").map((node) => node.name);
     const publicPorts = plan.portNames.filter((name) => options.config.ports?.[name]?.exposure === "public");
@@ -727,7 +809,7 @@ export class DevFnOrchestrator {
     // before state creation. Re-read it under the lifecycle lock after ports
     // are reserved because the Compose source can change between these steps.
     const preflightPorts = Object.fromEntries(plan.portNames.map((name) => [name, 1]));
-    await selectedProxyRoutes(options.config, plan, identity, preflightPorts, loadedPolicy?.policy.hostnameSuffix ?? ".localhost", requestedStateDir);
+    await selectedProxyRoutes(options.config, plan, identity, options.root, preflightPorts, loadedPolicy?.policy.hostnameSuffix ?? ".localhost", requestedStateDir);
     // A reference to a public URL that exists only after start fails here, before any lease, process or connector.
     const publicTemplate = await publicTemplateInputs(options.config, plan, identity, requestedStateDir);
     const resolvePreflight = async () => await needsNetworkPreflight(options.config, plan, options.root, identity, preflightPorts, loadedPolicy?.policy.hostnameSuffix, publicTemplate)
@@ -808,7 +890,7 @@ export class DevFnOrchestrator {
     const proxyPorts = plan.proxy && profileHostnames.length ? await resolveProxySettings(stateDir) : undefined;
     const baseListenerPorts = proxyPorts ? [proxyPorts.httpPort, proxyPorts.httpsPort, ...(profileTunnel(options.config, plan) ? [PUBLIC_ORIGIN_PORT] : [])] : [];
     const preflightPorts = Object.fromEntries(plan.portNames.map((name) => [name, 1]));
-    const routes = await selectedProxyRoutes(options.config, plan, identity, preflightPorts,
+    const routes = await selectedProxyRoutes(options.config, plan, identity, options.root, preflightPorts,
       loadedPolicy?.policy.hostnameSuffix ?? ".localhost", stateDir);
     // Local TLS routes also bind the forward target listener (macOS), so no lease may take that port.
     const forwardPort = forwardTargetPortFor();
@@ -825,7 +907,8 @@ export class DevFnOrchestrator {
     const runtimeDir = await secureRuntimeDirectory(options.config, options.root, identity.instanceId);
     const policy = resolvePolicy(loadedPolicy?.policy ?? null, options.config.project.id);
     const suffix = loadedPolicy?.policy.hostnameSuffix ?? ".localhost";
-    const configuredHostnames = Object.fromEntries(profileHostnames.filter(([, spec]) => !spec.domain).map(([name, spec]) => [spec.target, resolveLocalHostname(spec.hostname, name, options.config.project.id, identity.instanceId, suffix)]));
+    const configuredHostnames = Object.fromEntries(profileHostnames.filter(([, spec]) => !spec.domain).map(([name, spec]) => [spec.target, localRouteHostname(spec, name, options.config.project.id, identity.instanceId, suffix)]));
+    await claimLocalNames(stateDir, routes, identity.instanceId, this.tunnelOverrides);
     const allocations = await withRoutingLock(stateDir, async () => {
       const prior = await readReceipt(options.config, options.root, identity.instanceId, runtimeOf(identity));
       if (prior && prior.state !== "stopped") assertReceiptStateDir(prior, stateDir);
@@ -901,7 +984,7 @@ export class DevFnOrchestrator {
       try {
         // Caddy run/reload can fail after validate. Activate the final routes
         // while the previous ready lifecycle and receipt are still intact.
-        const finalRoutes = await selectedProxyRoutes(options.config, plan, identity, ports, suffix, stateDir);
+        const finalRoutes = await selectedProxyRoutes(options.config, plan, identity, options.root, ports, suffix, stateDir);
         activatedRoutes = await proxy.upsert(finalRoutes, identity.instanceId);
       } catch (error) {
         try { await restorePriorRoutes(); }
@@ -920,6 +1003,7 @@ export class DevFnOrchestrator {
       allocations, processes: [], services: [], startedNodes: [], routes: activatedRoutes ?? [], urls: {}, environmentOutputs: [],
       startupFingerprints: fingerprints,
       portSpecFingerprints: portSpecFingerprints(options.config, plan.portNames),
+      ...(options.localNames ? { localNames: options.localNames } : {}),
       ...(resolved.resources ? { resources: resolved.resources } : {}),
     };
     try {
@@ -990,7 +1074,7 @@ export class DevFnOrchestrator {
         // A cancellation observed as the last task ended still never ends ready.
         if (options.signal?.aborted) throw new DevFnError("DEVFN_CANCELLED", "DevFn startup was cancelled.");
         if (plan.proxy && !activatedRoutes) {
-          const routes = await selectedProxyRoutes(options.config, plan, identity, ports, suffix, stateDir);
+          const routes = await selectedProxyRoutes(options.config, plan, identity, options.root, ports, suffix, stateDir);
           receipt.routes = await proxy.upsert(routes, identity.instanceId);
         } else if (activatedRoutes) receipt.routes = activatedRoutes;
         receipt.urls = resolveAllocationUrls(allocations, receipt.routes, selectedHttpPorts(options.config, plan), resolved.directUrls, receipt.routes.length ? await resolveProxySettings(stateDir) : undefined);
@@ -1312,6 +1396,8 @@ export class DevFnOrchestrator {
     const identity = await resolveInstanceIdentity(options.config.project.id, options.root, options.runtime);
     const receipt = await readReceipt(options.config, options.root, identity.instanceId, runtimeOf(identity));
     if (!receipt) return { ok: true, state: "stopped", instanceId: identity.instanceId, runtime: runtimeOf(identity), processes: [], services: [], urls: {} };
+    // A start given exact names is judged against the manifest as that start applied it.
+    options = { ...options, config: withLocalNames(options.config, receipt.profile, receipt.localNames, false).config };
     const supervisor = new ProcessSupervisor();
     const processes = await Promise.all(receipt.processes.map(async (managed) => ({ name: managed.name, pid: managed.pid, state: await supervisor.status(managed), logPath: managed.logPath })));
     const compose = new ComposeController();
@@ -1327,7 +1413,11 @@ export class DevFnOrchestrator {
     // Public URLs are the ones served now; publicUrlsChanged marks those reassigned since the receipt recorded them.
     const publicUrls = state === "ready" && live.publicUrls ? { publicUrls: live.publicUrls, ...(sameUrls(live.publicUrls, receipt.publicUrls) ? {} : { publicUrlsChanged: true }) } : {};
     const tasks = receipt.tasks?.map(({ name, kind, status, reason, inputRevision, attempts }) => ({ name, kind, status, reason, inputRevision, attempts: attempts.length }));
-    return { ok: state !== "failed" && state !== "degraded", state, instanceId: identity.instanceId, runtime: runtimeOf(identity), profile: receipt.profile, processes, services, ...(tasks ? { tasks } : {}), ...(routes ? { routes } : {}), allocations: receipt.allocations, urls: state === "ready" || (routeDegraded && !degraded) ? receipt.urls : {}, ...publicUrls };
+    // Exact .localhost names this lifecycle holds, by route.
+    const exactNames = Object.fromEntries(receipt.routes.filter((route) => route.holder !== undefined)
+      .map((route) => [route.id.slice(`${receipt.instanceId}:`.length), route.hostname] as const).sort(([a], [b]) => compareNames(a, b)));
+    return { ok: state !== "failed" && state !== "degraded", state, instanceId: identity.instanceId, runtime: runtimeOf(identity), profile: receipt.profile, processes, services, ...(tasks ? { tasks } : {}), ...(routes ? { routes } : {}),
+      ...(Object.keys(exactNames).length ? { names: exactNames } : {}), allocations: receipt.allocations, urls: state === "ready" || (routeDegraded && !degraded) ? receipt.urls : {}, ...publicUrls };
   }
 
   public async doctor(options: { config: DevFnConfig; root: string; profile?: string; stateDir?: string; runtime?: string }): Promise<{ ok: boolean; diagnostics: Array<{ code: string; severity: "error" | "warning" | "info"; message: string; details?: unknown }> }> {
