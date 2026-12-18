@@ -1,10 +1,10 @@
 name: CodeQL
 
 # Mirrors the former code scanning default setup (same languages, default
-# query suite, weekly scan), with one difference: on pull requests the Swift
-# analysis, which needs a macOS runner, only runs when the PR changes files the
-# Swift build reads. Pushes to dev, the weekly scan and manual runs always run
-# the full Swift analysis.
+# query suite, weekly scan), with one difference: on pull requests each
+# language's analysis only starts when the PR changes files that language's
+# extractor reads (the Swift analysis also needs a macOS runner). Pushes to dev
+# and main, the weekly scan and manual runs always analyze every language.
 
 on:
   push:
@@ -26,8 +26,10 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Kept under its original job id: the Analyze runner choice below reads its
+  # `changed` output (true when the Swift analysis runs).
   swift-changes:
-    name: Detect Swift changes
+    name: Detect changed CodeQL languages
     if: github.repository == '21nCo/superfunctions'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -35,6 +37,7 @@ jobs:
       contents: read
     outputs:
       changed: ${{ steps.detect.outputs.changed }}
+      matrix: ${{ steps.detect.outputs.matrix }}
     steps:
       - name: Checkout the pull request merge commit and its base
         if: github.event_name == 'pull_request'
@@ -43,15 +46,28 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
 
-      - name: Check whether the Swift analysis is needed
+      - name: Choose the languages to analyze
         id: detect
         env:
           EVENT_NAME: ${{ github.event_name }}
         run: |
           set -uo pipefail
+          all='actions javascript-typescript python rust swift'
+          emit() {
+            # $1: space-separated languages to analyze.
+            local entries='' lang mode swift=false
+            for lang in $1; do
+              mode=none
+              if [ "$lang" = swift ]; then mode=autobuild; swift=true; fi
+              entries="${entries:+$entries,}{\"language\":\"$lang\",\"build-mode\":\"$mode\"}"
+            done
+            echo "matrix={\"include\":[$entries]}" >> "$GITHUB_OUTPUT"
+            echo "changed=$swift" >> "$GITHUB_OUTPUT"
+            echo "Languages to analyze: ${1:-none}"
+          }
           if [ "$EVENT_NAME" != "pull_request" ]; then
-            echo "Event $EVENT_NAME always runs the Swift analysis."
-            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "Event $EVENT_NAME always analyzes every language."
+            emit "$all"
             exit 0
           fi
           # The checkout is the merge commit this run analyzes; its first
@@ -60,43 +76,86 @@ jobs:
           # --no-renames lists both the old and the new path of a rename.
           # -z prints raw NUL-separated paths (no quoting of unusual names).
           if ! git diff -z --no-renames --name-only HEAD^1 HEAD > "$RUNNER_TEMP/pr-files"; then
-            echo "Could not diff the merge commit; running the Swift analysis."
-            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "Could not diff the merge commit; analyzing every language."
+            emit "$all"
             exit 0
           fi
-          changed=false
+          actions=false js=false python=false rust=false swift=false
           while IFS= read -r -d '' f; do
             [ -n "$f" ] || continue
-            # In case patterns `*` also matches `/`, so these match at any depth.
-            # The two example app folders are Xcode synchronized folders: any
-            # file added there (an asset catalog, a plist) joins the build.
+            # File names are not logged: a crafted name could carry text the
+            # runner reads as a workflow command. In case patterns `*` also
+            # matches `/`, so these match at any depth.
+            # Folders whose files feed a build whatever their type. The two
+            # example app folders are Xcode synchronized folders: any file
+            # added there (an asset catalog, a plist) joins the build.
             # searchfn/swift-package is a symlink a Swift manifest resolves.
-            # Edits to this workflow alone don't count: the push to dev after
-            # merge always runs the full Swift analysis with them.
             case "$f" in
-              *.swift | *Package.resolved | */swift/* | */swift-package | \
-              *.xcodeproj/* | *.xcworkspace/* | *.xcassets/* | *.xcconfig | \
-              *.xcprivacy | *.entitlements | *.modulemap | *.plist | *.storekit | \
-              uifn/examples/swiftui-workbench/* | datafn/examples/apple-webview-host/* | \
-              .swift-version)
-                # File names are not logged: a crafted name could carry text
-                # the runner reads as a workflow command.
-                changed=true
-                break
+              */swift/* | */swift-package | *.xcodeproj/* | *.xcworkspace/* | \
+              *.xcassets/* | uifn/examples/swiftui-workbench/* | \
+              datafn/examples/apple-webview-host/*)
+                swift=true ;;
+            esac
+            case "$f" in
+              .cargo/* | */.cargo/*)
+                rust=true ;;
+            esac
+            # GitHub Actions workflows and actions. Each also goes through the
+            # file-type rules below (YAML starts JavaScript and Python too).
+            case "$f" in
+              .github/workflows/* | .github/actions/* | action.yml | */action.yml | \
+              action.yaml | */action.yaml)
+                actions=true ;;
+            esac
+            # By file type. Only types this list knows narrow the analysis: a
+            # file of any other type (including a file name without an
+            # extension, such as a shebang script) analyzes every language.
+            # Edits to this workflow alone start the analyses that read
+            # workflow YAML: the push to dev after merge always analyzes every
+            # language.
+            case "$f" in
+              # Read by no extractor.
+              *.md | *.mdx | *.txt | *.png | *.jpg | *.jpeg | *.gif | *.webp | \
+              *.ico | *.css | *.scss | *.woff | *.woff2 | *.ttf)
                 ;;
+              # YAML is read by the JavaScript and Python extractors.
+              *.yml | *.yaml)
+                js=true python=true ;;
+              *.swift | *Package.resolved | *.xcconfig | *.xcprivacy | *.entitlements | \
+              *.modulemap | *.plist | *.storekit | .swift-version | */.swift-version)
+                swift=true ;;
+              *.rs | *Cargo.toml | *Cargo.lock | *rust-toolchain | *rust-toolchain.toml)
+                rust=true ;;
+              # A Rust crate manifest, and JSON for the JavaScript extractor.
+              *rust-project.json)
+                rust=true js=true ;;
+              *.py | *.pyi | *.pyw | *.thrift)
+                python=true ;;
+              *.js | *.mjs | *.cjs | *.jsx | *.jsm | *.es | *.es6 | *.ts | *.mts | \
+              *.cts | *.tsx | *.vue | *.svelte | *.astro | *.html | *.htm | \
+              *.xhtml | *.xhtm | *.xht | *.xsjs | *.xsjslib | *.json | *.raml | \
+              *.hbs | *.ejs | *.njk)
+                js=true ;;
+              *)
+                actions=true js=true python=true rust=true swift=true
+                break ;;
             esac
           done < "$RUNNER_TEMP/pr-files"
-          echo "changed=$changed" >> "$GITHUB_OUTPUT"
-          echo "Swift analysis needed: $changed"
+          langs=''
+          [ "$actions" = true ] && langs="$langs actions"
+          [ "$js" = true ] && langs="$langs javascript-typescript"
+          [ "$python" = true ] && langs="$langs python"
+          [ "$rust" = true ] && langs="$langs rust"
+          [ "$swift" = true ] && langs="$langs swift"
+          emit "$langs"
 
   analyze:
     name: Analyze (${{ matrix.language }})
     needs: swift-changes
-    # Runs even when change detection fails or times out: only an explicit
-    # "false" skips the Swift leg, and the other languages never depend on it.
-    if: github.repository == '21nCo/superfunctions' && (!cancelled())
-    # A Swift leg with nothing to analyze takes a Linux runner and skips its
-    # steps, so it finishes green without waiting for a macOS runner.
+    # Runs even when language detection fails or times out (its outputs are
+    # then empty and every language is analyzed); only a detection that found
+    # no language to analyze skips it.
+    if: github.repository == '21nCo/superfunctions' && (!cancelled() && needs.swift-changes.outputs.matrix != '{"include":[]}')
     runs-on: ${{ (matrix.language == 'swift' && needs.swift-changes.outputs.changed != 'false') && 'macos-latest' || 'ubuntu-latest' }}
     timeout-minutes: 120
     permissions:
@@ -104,42 +163,22 @@ jobs:
       contents: read
       packages: read
       security-events: write
-    env:
-      RUN_ANALYSIS: ${{ matrix.language != 'swift' || needs.swift-changes.outputs.changed != 'false' }}
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - language: actions
-            build-mode: none
-          - language: javascript-typescript
-            build-mode: none
-          - language: python
-            build-mode: none
-          - language: rust
-            build-mode: none
-          - language: swift
-            build-mode: autobuild
+      matrix: ${{ fromJSON(needs.swift-changes.outputs.matrix || '{"include":[{"language":"actions","build-mode":"none"},{"language":"javascript-typescript","build-mode":"none"},{"language":"python","build-mode":"none"},{"language":"rust","build-mode":"none"},{"language":"swift","build-mode":"autobuild"}]}') }}
     steps:
-      - name: Skip Swift analysis
-        if: env.RUN_ANALYSIS != 'true'
-        run: echo "This pull request changes no Swift-relevant files; the Swift analysis runs on dev after merge and in the weekly scan."
-
       - name: Checkout repository
-        if: env.RUN_ANALYSIS == 'true'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
 
       - name: Initialize CodeQL
-        if: env.RUN_ANALYSIS == 'true'
         uses: github/codeql-action/init@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
         with:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build-mode }}
 
       - name: Perform CodeQL Analysis
-        if: env.RUN_ANALYSIS == 'true'
         uses: github/codeql-action/analyze@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
         with:
           category: "/language:${{ matrix.language }}"
