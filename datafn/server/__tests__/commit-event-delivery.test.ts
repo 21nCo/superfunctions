@@ -7,6 +7,7 @@ import { pgTable, text } from "drizzle-orm/pg-core";
 import { describe, expect, it, onTestFinished } from "vitest";
 import {
   COMMIT_EVENT_OUTBOX_TABLE,
+  commitEventNamespaceKey,
   datafnCommitEventsPlugin,
   getDatafnCommitEventsConfig,
 } from "../src/execution/commit-events.js";
@@ -431,6 +432,73 @@ describe.each(variants)("commit events changed outside DataFn (%s)", { timeout: 
     const { event: unknown } = await captureOne(db, "attachment:unknown", "object-unknown");
     expect(await drainCommitEvents(db, cleanupOptions(clock, sink, { secret: OTHER_SECRET }))).toMatchObject({ rejected: 1 });
     expect(await outboxRow(db, unknown.id)).toMatchObject({ state: "rejected", payload: '{"objectId":"object-unknown"}' });
+  });
+});
+
+describe("commit event rows that cannot be claimed or isolated normally", () => {
+  it("isolates a row whose counters are missing, so it stops holding the head of the scan", async () => {
+    const db = memoryAdapter();
+    const { event } = await captureOne(db, "attachment:nulls", "object-nulls");
+    const { event: healthy } = await captureOne(db, "attachment:healthy", "object-healthy");
+    await db.internal.update(COMMIT_EVENT_OUTBOX_TABLE, [{ field: "id", op: "eq", value: event.id }], {
+      generation: null,
+      attempts: null,
+      next_attempt_at: "2000-01-01T00:00:00.000Z",
+    });
+    const clock = testClock();
+    const sink: Sink = { deliveries: [], failNext: 0 };
+    expect(await drainCommitEvents(db, cleanupOptions(clock, sink, { limit: 1 }))).toMatchObject({ rejected: 1, claimed: 0 });
+    expect(await outboxRow(db, event.id)).toMatchObject({ state: "rejected", last_error: expect.stringContaining("generation") });
+    expect(await drainCommitEvents(db, cleanupOptions(clock, sink, { limit: 1 }))).toMatchObject({ delivered: 1 });
+    expect(sink.deliveries.map(({ key }) => key)).toEqual([healthy.id]);
+  });
+
+  it("counts a claim another drainer won as lost and a claim the database failed as stalled", async () => {
+    const db = memoryAdapter();
+    await captureOne(db, "attachment:claim-a", "object-claim-a");
+    await captureOne(db, "attachment:claim-b", "object-claim-b");
+    let call = 0;
+    const flaky = new Proxy(db, {
+      get(target, key) {
+        if (key !== "transaction") return Reflect.get(target, key, target);
+        return async (run: (tx: Adapter) => Promise<unknown>, options: unknown) => {
+          call += 1;
+          if (call === 1) {
+            // Another drainer raised the generation first.
+            const [row] = await db.internal.findMany(COMMIT_EVENT_OUTBOX_TABLE, [], { orderBy: "next_attempt_at", limit: 1 });
+            await db.internal.update(COMMIT_EVENT_OUTBOX_TABLE, [{ field: "id", op: "eq", value: row.id }], { generation: 7 });
+          }
+          if (call === 2) throw new Error("Test connection reset");
+          return (target.transaction as (...args: unknown[]) => Promise<unknown>).call(target, run, options);
+        };
+      },
+    });
+    const clock = testClock();
+    const sink: Sink = { deliveries: [], failNext: 0 };
+    expect(await drainCommitEvents(flaky, cleanupOptions(clock, sink))).toMatchObject({ claimed: 0, lost: 1, stalled: 1 });
+  });
+});
+
+describe("commit event outbox created before seals", () => {
+  it("adds the seal columns to an existing PostgreSQL outbox and isolates its unsealed rows", { timeout: 60_000 }, async () => {
+    const db = await makePglite();
+    const legacy = [
+      "id", "namespace", "namespace_key", "type", "resource", "record_id", "payload", "state", "decision",
+      "fence_token", "next_attempt_at", "last_error", "created_at", "updated_at",
+    ];
+    await db.rawSql!.execute(
+      `CREATE TABLE "${COMMIT_EVENT_OUTBOX_TABLE}" (${legacy.map((c) => `"${c}" text${c === "id" ? " primary key" : ""}`).join(", ")}, "generation" integer, "attempts" integer)`,
+    );
+    await db.rawSql!.execute(
+      `INSERT INTO "${COMMIT_EVENT_OUTBOX_TABLE}" (id, namespace, namespace_key, type, resource, record_id, payload, state, decision, generation, attempts, next_attempt_at, last_error) ` +
+        `VALUES ('legacy-event', 'datafn', '${commitEventNamespaceKey("datafn")}', 'old.type', 'attachment', 'attachment:old', '{"objectId":"victim-object"}', 'queued', '', 0, 0, '2000-01-01T00:00:00.000Z', '')`,
+    );
+    const { event } = await captureOne(db, "attachment:upgraded", "object-upgraded");
+    const clock = testClock();
+    const sink: Sink = { deliveries: [], failNext: 0 };
+    expect(await drainCommitEvents(db, cleanupOptions(clock, sink))).toMatchObject({ rejected: 1, delivered: 1 });
+    expect(sink.deliveries.map(({ key }) => key)).toEqual([event.id]);
+    expect(await outboxRow(db, "legacy-event")).toMatchObject({ state: "rejected" });
   });
 });
 

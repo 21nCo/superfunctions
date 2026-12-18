@@ -125,9 +125,15 @@ export interface DrainCommitEventsResult {
   deferred: number;
   /** Failed to resolve or deliver, or a transition was rolled back; the retry was scheduled. */
   retried: number;
-  /** Claim lost to another drainer, or delivered but not acknowledged; another drain settles it. */
+  /**
+   * Claim lost to another drainer (at claim time or later), or delivered but
+   * not acknowledged; another drain settles it.
+   */
   lost: number;
-  /** Failed, and the retry could not be recorded; retried when the lease or due time passes. */
+  /**
+   * Could not be claimed (a database error), or failed and the retry or
+   * isolation could not be recorded; a later drain tries it again.
+   */
   stalled: number;
   /** No longer matched its seals and was isolated; no drain acts on it again. */
   rejected: number;
@@ -155,6 +161,7 @@ interface OutboxRow {
   generation: number;
   attempts: number;
   nextAttemptAt: string;
+  lastError: string;
 }
 
 const COLUMNS: ReadonlyArray<[keyof OutboxRow, string]> = [
@@ -173,6 +180,7 @@ const COLUMNS: ReadonlyArray<[keyof OutboxRow, string]> = [
   ["generation", "generation"],
   ["attempts", "attempts"],
   ["nextAttemptAt", "next_attempt_at"],
+  ["lastError", "last_error"],
 ];
 
 function readRow(raw: Record<string, unknown>): OutboxRow {
@@ -194,6 +202,7 @@ function readRow(raw: Record<string, unknown>): OutboxRow {
     generation: int("generation"),
     attempts: int("attempts"),
     nextAttemptAt: text("next_attempt_at"),
+    lastError: text("last_error"),
   };
 }
 
@@ -221,7 +230,8 @@ class MissingFenceError extends Error {}
 
 function assertSameRow(actual: OutboxRow, expected: OutboxRow): void {
   for (const [field, column] of COLUMNS) {
-    if (actual[field] !== expected[field]) throw new RewrittenRowError(column);
+    // Object.is, so a missing counter (NaN) on both sides reads as unchanged.
+    if (!Object.is(actual[field], expected[field])) throw new RewrittenRowError(column);
   }
 }
 
@@ -382,9 +392,10 @@ async function drainOnce(db: Adapter, options: DrainCommitEventsOptions, setting
     changes: Record<string, unknown>,
     after: OutboxRow,
   ): Promise<void> => {
+    // A row whose generation is missing or invalid (only ever isolated) is matched without it.
     const where = [
       { field: "id", op: "eq" as const, value: before.id },
-      { field: "generation", op: "eq" as const, value: before.generation },
+      ...(nonNegativeInteger(before.generation) ? [{ field: "generation", op: "eq" as const, value: before.generation }] : []),
       ...match.map((field) => ({ field: COLUMNS.find(([name]) => name === field)![1], op: "eq" as const, value: before[field] })),
     ];
     // A fresh token, so drivers that count only changed rows (MySQL) report it.
@@ -443,7 +454,7 @@ async function drainOnce(db: Adapter, options: DrainCommitEventsOptions, setting
     const lastError = `rejected (was ${row.state.slice(0, 40)}): ${String(reason)}`.slice(0, MAX_ERROR_LENGTH);
     try {
       await inTransaction((tx) =>
-        transition(tx, row, ["state", "nextAttemptAt"], { state: "rejected", last_error: lastError }, { ...row, state: "rejected" }),
+        transition(tx, row, ["state", "nextAttemptAt"], { state: "rejected", last_error: lastError }, { ...row, state: "rejected", lastError }),
       );
       return "rejected";
     } catch (error) {
@@ -456,14 +467,15 @@ async function drainOnce(db: Adapter, options: DrainCommitEventsOptions, setting
   /** Records a retry of `row` (the verified row this drainer holds), with the error. */
   const scheduleRetry = async (row: OutboxRow, error: unknown): Promise<"retried" | "lost" | "stalled"> => {
     const nextAttemptAt = at(backoff(row.attempts));
+    const lastError = String(error).slice(0, MAX_ERROR_LENGTH);
     try {
       await inTransaction((tx) =>
         transition(
           tx,
           row,
           ["state", "nextAttemptAt"],
-          { last_error: String(error).slice(0, MAX_ERROR_LENGTH), next_attempt_at: nextAttemptAt },
-          { ...row, nextAttemptAt },
+          { last_error: lastError, next_attempt_at: nextAttemptAt },
+          { ...row, nextAttemptAt, lastError },
         ),
       );
       return "retried";
@@ -548,7 +560,7 @@ async function drainOnce(db: Adapter, options: DrainCommitEventsOptions, setting
       }
       if (decision.action === "defer") {
         const nextAttemptAt = at(decision.delayMs ?? backoff(claimed.attempts));
-        await transition(tx, claimed, ["state"], { next_attempt_at: nextAttemptAt, last_error: "" }, { ...claimed, nextAttemptAt });
+        await transition(tx, claimed, ["state"], { next_attempt_at: nextAttemptAt, last_error: "" }, { ...claimed, nextAttemptAt, lastError: "" });
         return { outcome: "deferred" };
       }
       const authorized: OutboxRow = {
@@ -614,19 +626,22 @@ async function drainOnce(db: Adapter, options: DrainCommitEventsOptions, setting
       // the changed values.
       log("Commit event rejected", error, scanned);
       const outcome = await isolate(scanned, error);
-      if (outcome !== "lost") result[outcome] += 1;
+      result[outcome] += 1;
       continue;
     }
     let claimed: OutboxRow;
     try {
       claimed = await claim(scanned);
     } catch (error) {
-      if (error instanceof LostClaimError) continue;
+      if (error instanceof LostClaimError) {
+        result.lost += 1;
+        continue;
+      }
       log("Commit event could not be claimed", error, scanned);
       // The claim rolled back and the event is unchanged. A rewrite in the
-      // claim is recorded so the event leaves the due scan for a while; a
-      // contested claim is simply left for its next drain.
-      if (error instanceof RewrittenRowError) result[await scheduleRetry(scanned, error)] += 1;
+      // claim is recorded so the event leaves the due scan for a while; any
+      // other failure leaves it for the next drain.
+      result[error instanceof RewrittenRowError ? await scheduleRetry(scanned, error) : "stalled"] += 1;
       continue;
     }
     result.claimed += 1;

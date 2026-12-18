@@ -53,7 +53,11 @@ const server = await createDatafnServer({
 
 The secret is at least 32 characters, kept out of the database, and given to both the plugin and the drainer. Capture seals every event with it: a keyed hash of the event's id, namespace, type, resource, record id, payload and creation time. The drainer seals every cleanup decision it records, bound to the event's seal. A drain acts only on rows whose seals verify, so an outbox row changed outside DataFn (a trigger, a migration, a direct write) is never resolved or delivered with its changed values. See [Rows that no longer match their seals](#rows-that-no-longer-match-their-seals).
 
-To rotate, pass a list with the new value first and the old one after it. The first secret seals new events and decisions; every secret in the list verifies stored rows. Remove the old secret once no event sealed with it remains.
+A list rotates the secret: its first entry seals new events and decisions, and every entry verifies stored rows. A row sealed with a key a drainer does not have is isolated (see below), so rotate in two phases, each deployed to every server and drainer before the next:
+
+1. Add the new value after the current one, so every process can verify it before any process seals with it.
+2. Move the new value first, so new events and decisions are sealed with it.
+3. Remove the old value once no outbox row's event or decision is sealed with it (no row older than your last step 2 deployment remains).
 
 ## Drain events in a worker
 
@@ -125,7 +129,7 @@ Before claiming, a drain verifies every scanned row: its event seal, its namespa
 Checking references and recording the cleanup decision happen in one database transaction, and no DataFn write in the event's namespace can commit in between:
 
 1. DataFn first updates the event row by its claim generation, which holds it until the decision commits.
-2. It then takes the namespace's **commit-event fence**: an update of the namespace's row in `__datafn_commit_event_fences`. While the plugin is installed, every DataFn write transaction in the namespace takes the same fence as its first statement.
+2. It then takes the namespace's **commit-event fence**: an update of the namespace's row in `__datafn_commit_event_fences`. While the plugin is installed, every DataFn write transaction in the namespace that can add a reference takes the same fence as its first statement: every write except an `unrelate` that cannot remove a watched row (an unrelate only removes references).
 3. Only then does `resolve` read, through `ctx.db`, and DataFn writes the decision in the same transaction.
 
 So a write that reattached a reference and committed before the fence was taken is visible to `resolve`, which skips the event. A write that has not committed yet holds the fence, and `resolve` waits for it. A write that reaches the fence while `resolve` runs is ordered after the decision. The drainer uses `READ COMMITTED` on PostgreSQL. Read in `resolve` only through `ctx.db`.

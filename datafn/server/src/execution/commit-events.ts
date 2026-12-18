@@ -470,6 +470,29 @@ async function assertTransactionalEngine(db: Adapter): Promise<void> {
   }
 }
 
+const SEAL_COLUMNS = ["event_seal", "decision_seal"] as const;
+
+/**
+ * Adds the seal columns to a PostgreSQL outbox created before they existed
+ * (CREATE TABLE IF NOT EXISTS keeps an older table as it is). Unsealed rows
+ * left in such a table fail verification and are isolated by the drainer.
+ * Only PostgreSQL and the schemaless memory adapter can capture events.
+ */
+async function addSealColumns(db: Adapter): Promise<void> {
+  const rawSql = db.rawSql;
+  if (rawSql?.dialect !== "postgres") return;
+  for (const column of SEAL_COLUMNS) {
+    const present = await rawSql.query(
+      `SELECT 1 AS present FROM pg_attribute WHERE attrelid = to_regclass('"${COMMIT_EVENT_OUTBOX_TABLE}"') ` +
+        `AND attname = '${column}' AND NOT attisdropped`,
+    );
+    // Only when the catalog lacks it, so later starts never need the ALTER lock.
+    if (present.length === 0) {
+      await rawSql.execute(`ALTER TABLE "${COMMIT_EVENT_OUTBOX_TABLE}" ADD COLUMN IF NOT EXISTS "${column}" text`);
+    }
+  }
+}
+
 async function ensureTablesAndFenceRow(db: Adapter, namespace?: string): Promise<void> {
   const key = adapterIdentity(db);
   let ready = OUTBOX_COLUMNS_READY.get(key);
@@ -486,6 +509,7 @@ async function ensureTablesAndFenceRow(db: Adapter, namespace?: string): Promise
         }
       }
       await assertTransactionalEngine(db);
+      await addSealColumns(db);
     })();
     OUTBOX_COLUMNS_READY.set(key, ready);
     ready.catch(() => {
