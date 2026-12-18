@@ -9,7 +9,7 @@
 /** `shipped`: behavior of a released version. `intended`: an approved fix not yet shipped. `deferred`: accepted as pre-existing or deferred. */
 export type CaseStatus = "shipped" | "intended" | "deferred";
 
-export type Product = "oauth" | "searchfn" | "secfn" | "nos";
+export type Product = "oauth" | "searchfn" | "secfn" | "nos" | "logfn" | "catchfn";
 
 /** Engine entry point or product adapter a case runs through. */
 export type CaseEntry =
@@ -17,7 +17,15 @@ export type CaseEntry =
   | "searchfn.redactSensitive"
   | "searchfn.redactSensitiveString"
   | "secfn.scanner"
-  | "nos.detectSecrets";
+  | "nos.detectSecrets"
+  | "logfn.redactEvent"
+  | "catchfn.redactObject"
+  | "catchfn.redactString"
+  | "catchfn.redactUrl"
+  | "catchfn.redactHeaders";
+
+/** Product policy a case belongs to: masking it is the product's own choice, not a default every product must make. */
+export type OptIn = "payment" | "identity";
 
 export interface CaseOrigin {
   /** Coverage key; every source listed in README.md must have at least one case. */
@@ -74,6 +82,8 @@ export interface RedactionCase {
   group?: "detection-only";
   /** Generator family the case belongs to; variants of one family stay distinct cases. */
   family?: string;
+  /** A product-context opt-in (payment, identity), not a default every product must hide. */
+  optIn?: OptIn;
   context?: CaseContext;
   /** The input value, or a builder for values that cannot be written as literals. */
   input: unknown;
@@ -83,13 +93,19 @@ export interface RedactionCase {
 }
 
 export const STATUSES: readonly CaseStatus[] = ["shipped", "intended", "deferred"];
-export const PRODUCTS: readonly Product[] = ["oauth", "searchfn", "secfn", "nos"];
+export const PRODUCTS: readonly Product[] = ["oauth", "searchfn", "secfn", "nos", "logfn", "catchfn"];
+export const OPT_INS: readonly OptIn[] = ["payment", "identity"];
 export const ENTRIES: Record<CaseEntry, Product> = {
   "oauth.redactOAuthValue": "oauth",
   "searchfn.redactSensitive": "searchfn",
   "searchfn.redactSensitiveString": "searchfn",
   "secfn.scanner": "secfn",
   "nos.detectSecrets": "nos",
+  "logfn.redactEvent": "logfn",
+  "catchfn.redactObject": "catchfn",
+  "catchfn.redactString": "catchfn",
+  "catchfn.redactUrl": "catchfn",
+  "catchfn.redactHeaders": "catchfn",
 };
 
 /** Builder marker for inputs that need runtime construction (Maps, Errors, getters, large strings). */
@@ -127,6 +143,7 @@ export function validateCase(value: unknown): string[] {
   const entryProduct = ENTRIES[testCase.entry as CaseEntry];
   if (!entryProduct) errors.push("entry is unknown");
   else if (entryProduct !== testCase.product) errors.push(`entry ${testCase.entry} does not belong to ${testCase.product}`);
+  if (testCase.optIn !== undefined && !OPT_INS.includes(testCase.optIn)) errors.push("optIn must be payment or identity");
   if (!("input" in testCase)) errors.push("input is required");
   if (!Array.isArray(testCase.hidden)) {
     errors.push("hidden spans are required");
