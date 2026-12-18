@@ -187,6 +187,9 @@ function inBoundNamespace(value: { id: string; slug: string }, scope: SecFnDomai
   return true;
 }
 
+// A slug the vault stores unchanged (its normalizeSlug leaves it as is).
+const CANONICAL_SLUG = /^(?!-)[a-z0-9_-]+(?<!-)$/;
+
 function namespaceBound(scope: SecFnDomainScope): boolean {
   return Boolean(scope.namespaceId || scope.namespace);
 }
@@ -239,7 +242,8 @@ export function createSecFnDomainAdminService(options: SecFnDomainAdminServiceOp
       try {
         const input = json(request.input ?? {});
         const [server, requestedScope] = await Promise.all([options.server(request.context), options.scope(request.context)]);
-        const scopedOperation = request.operationId.startsWith("secfn.namespaces.")
+        const scopedOperation = request.operationId === "secfn.namespaces.list"
+          || request.operationId === "secfn.namespaces.update"
           || request.operationId.startsWith("secfn.environments.")
           || request.operationId.startsWith("secfn.secrets.")
           || request.operationId.startsWith("secfn.secret-sets.")
@@ -259,15 +263,25 @@ export function createSecFnDomainAdminService(options: SecFnDomainAdminServiceOp
           }
           case "secfn.namespaces.create": {
             const slug = text(input.slug, "slug");
+            const label = optionalText(input.label, "label");
             // A namespace-bound caller may only create the namespace it is
-            // bound to (before it exists), never a sibling.
-            if (namespaceBound(scope) && (scope.namespaceId || slug !== scope.namespace)) {
-              throw new AdminError("forbidden", "A namespace-scoped caller can only create its own namespace.");
+            // bound to, by its exact canonical slug, and may not give it a
+            // different label: a label is also a binding, so it could capture
+            // another caller's scope. The scope is not resolved for this
+            // check, since listing an empty tenant provisions its default
+            // namespace.
+            if (namespaceBound(scope) && (
+              scope.namespaceId
+              || slug !== scope.namespace
+              || !CANONICAL_SLUG.test(slug)
+              || (label !== undefined && label !== slug)
+            )) {
+              throw new AdminError("forbidden", "A namespace-scoped caller can only create its own namespace, labelled with its slug.");
             }
             return accepted(await server.vault.createNamespace({
               tenantId: scope.tenantId,
               slug,
-              label: optionalText(input.label, "label"),
+              label,
               description: optionalText(input.description, "description"),
               createdBy: actorId,
               metadata: input.metadata === undefined ? undefined : json(input.metadata, "metadata"),

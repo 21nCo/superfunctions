@@ -15,7 +15,9 @@ from ..types import RateLimitEntry, Role, Secret, SecretAccess, SecurityEvent, U
 T = TypeVar("T")
 
 if sys.platform == "win32":  # pragma: no cover - exercised on Windows only
+    import errno
     import msvcrt
+    import time
 
     def _lock_file(fd: int) -> None:
         os.lseek(fd, 0, os.SEEK_SET)
@@ -23,8 +25,12 @@ if sys.platform == "win32":  # pragma: no cover - exercised on Windows only
             try:
                 msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
                 return
-            except OSError:
-                continue
+            except OSError as error:
+                # LK_LOCK gives up after about ten seconds of contention;
+                # keep waiting then, but raise any other failure.
+                if error.errno not in (errno.EDEADLOCK, errno.EACCES):
+                    raise
+                time.sleep(0.05)
 
     def _unlock_file(fd: int) -> None:
         os.lseek(fd, 0, os.SEEK_SET)
@@ -63,7 +69,7 @@ class FileStorage:
                 "its files are owner-only, but restrict the directory to its owner (0700).",
                 stacklevel=2,
             )
-        self._thread_lock = threading.Lock()
+        self._thread_lock = threading.RLock()
 
     def _get_collection_path(self, collection: str) -> Path:
         """Get path for a collection file.
@@ -83,12 +89,22 @@ class FileStorage:
         fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
         try:
             _lock_file(fd)
-            try:
-                yield
-            finally:
-                _unlock_file(fd)
-        finally:
+        except BaseException:
             os.close(fd)
+            raise
+        try:
+            yield
+        finally:
+            # Closing the descriptor releases the lock too, so a failed
+            # unlock or close must not turn a committed write into an error.
+            try:
+                _unlock_file(fd)
+            except OSError:
+                pass
+            try:
+                os.close(fd)
+            except OSError:
+                pass
 
     def _load_collection(self, collection: str) -> Dict[str, Any]:
         """Load collection from file.
@@ -140,6 +156,8 @@ class FileStorage:
         `update` receives the collection's items, may change them in place, and
         returns `(changed, result)`; the items are written back only when
         `changed` is true. No other writer can interleave with the update.
+        `update` must only change the items it is given: calling storage from
+        it (above all `modify` on the same collection) can deadlock.
         """
         with self._thread_lock, self._locked(collection):
             items = self._load_collection(collection)

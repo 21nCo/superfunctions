@@ -171,6 +171,21 @@ async def test_scan_context_redacts_neighbouring_and_entropy_rejected_matches(
 
 
 @pytest.mark.asyncio
+async def test_scan_context_redacts_a_captured_value_seen_elsewhere(
+    tmp_path: Path, file_storage: FileStorage
+) -> None:
+    key = string.ascii_letters[:36]
+    text = f"API_KEY={key}\nprint('{key}')\n"
+
+    results = await scan_text(tmp_path, file_storage, text)
+
+    assert results
+    for result in results:
+        assert key not in result.context
+        assert key not in repr(result)
+
+
+@pytest.mark.asyncio
 async def test_scan_context_keeps_line_positions(tmp_path: Path, file_storage: FileStorage) -> None:
     text = "".join(f"line {n}\n" for n in range(1, 6)) + f"url={DB_URL}\n" + "line 7\nline 8\n"
 
@@ -187,7 +202,9 @@ async def test_directory_scan_skips_symlinks_out_of_the_root(
 ) -> None:
     outside = tmp_path / "outside"
     outside.mkdir()
-    (outside / "secret.env").write_text(f"DATABASE_URL={DB_URL}\n")
+    # A scheme every revision of the default patterns detects.
+    mysql_url = "mysql" + "://test-user:" + "test-password" + "@db.example.invalid/app"
+    (outside / "secret.env").write_text(f"DATABASE_URL={mysql_url}\n")
     root = tmp_path / "root"
     root.mkdir()
     (root / "linked.env").symlink_to(outside / "secret.env")
@@ -195,6 +212,7 @@ async def test_directory_scan_skips_symlinks_out_of_the_root(
 
     scanner = SecretScanner(SecretScannerConfig(storage=file_storage))
 
+    assert await scanner.scan_directory(str(outside)), "the target itself must be detected"
     assert await scanner.scan_directory(str(root)) == []
     assert await scanner.scan_directory(str(root), recursive=False) == []
 
@@ -206,6 +224,10 @@ async def test_directory_scan_skips_symlinks_out_of_the_root(
     ("label", "text"),
     [
         ("pkcs8 private key", f"{PEM_BEGIN}\ntest-private-key-body\n{PEM_END}\n"),
+        (
+            "pgp private key block",
+            "-----BEGIN PGP " + "PRIVATE KEY BLOCK-----\ntest-private-key-body\n",
+        ),
         ("postgresql url", f"url={DB_URL}\n"),
         ("redis url", "url=" + "redis" + "://test-user:test-password@cache.example.invalid:6379\n"),
         ("uppercase scheme", "url=" + "POSTGRES" + "://test-user:test-password@db.example.invalid\n"),
@@ -405,14 +427,26 @@ async def test_file_storage_keeps_concurrent_writers_updates(tmp_path: Path) -> 
     FileStorage(base)
     context = multiprocessing.get_context("spawn")
     workers = [context.Process(target=_write_many, args=(base, n)) for n in range(4)]
-    for worker in workers:
-        worker.start()
-    for worker in workers:
-        worker.join(timeout=60)
-        assert worker.exitcode == 0
+    try:
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join(timeout=60)
+            assert worker.exitcode == 0
+    finally:
+        _reap(workers)
 
     items = await FileStorage(base).find("events")
     assert len(items) == 4 * 25
+
+
+def _reap(workers: List[Any]) -> None:
+    """Stop any worker still running so a failed test cannot hang pytest."""
+    for worker in workers:
+        if worker.is_alive():
+            worker.terminate()
+        if worker.pid is not None:
+            worker.join(timeout=10)
 
 
 def _write_many(base: str, worker: int) -> None:
@@ -436,12 +470,15 @@ async def test_rate_limit_counts_are_not_lost_across_processes(tmp_path: Path) -
     context = multiprocessing.get_context("spawn")
     queue = context.Queue()
     workers = [context.Process(target=_hit_limit, args=(base, queue)) for _ in range(4)]
-    for worker in workers:
-        worker.start()
-    allowed = sum(queue.get(timeout=60) for _ in workers)
-    for worker in workers:
-        worker.join(timeout=60)
-        assert worker.exitcode == 0
+    try:
+        for worker in workers:
+            worker.start()
+        allowed = sum(queue.get(timeout=60) for _ in workers)
+        for worker in workers:
+            worker.join(timeout=60)
+            assert worker.exitcode == 0
+    finally:
+        _reap(workers)
 
     assert allowed == 10
 

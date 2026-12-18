@@ -107,7 +107,7 @@ describe("@secfn/admin", () => {
       secFnAdminCapability.operations.map((operation) => operation.id).sort(),
     );
     expect(service).not.toHaveProperty("execute");
-    await adapter.execute("secfn.namespaces.create", { slug: "team-a", label: "Team A" }, baseContext);
+    await adapter.execute("secfn.namespaces.create", { slug: "team-a", label: "Team A" }, tenantContext);
     const created = await adapter.execute("secfn.secrets.create", {
       key: "DATABASE_URL",
       value: ("postgres:" + "//secret@example.test/db"),
@@ -252,10 +252,19 @@ describe("@secfn/admin", () => {
   });
 
   it("lets a namespace-bound caller create only its own namespace", async () => {
-    const { adapter } = fixture();
+    const { server, adapter } = fixture();
+    const unnormalized = { ...baseContext, scope: { ...baseContext.scope, namespace: "team-a-" } };
     await expect(adapter.execute("secfn.namespaces.create", { slug: "team-b" }, baseContext))
       .rejects.toMatchObject({ code: "forbidden" });
-    await adapter.execute("secfn.namespaces.create", { slug: "team-a" }, baseContext);
+    // A label is also a binding, so team-a may not take team-b as its label.
+    await expect(adapter.execute("secfn.namespaces.create", { slug: "team-a", label: "team-b" }, baseContext))
+      .rejects.toMatchObject({ code: "forbidden" });
+    await expect(adapter.execute("secfn.namespaces.create", { slug: "team-a-" }, unnormalized))
+      .rejects.toMatchObject({ code: "forbidden" });
+    await adapter.execute("secfn.namespaces.create", { slug: "team-a", label: "team-a" }, baseContext);
+    // Neither the refused creates nor the allowed one provisioned the
+    // tenant's default namespace.
+    expect((await server.vault.listNamespaces({ tenantId: "project_1" })).map((value) => value.slug)).toEqual(["team-a"]);
     const listed = await adapter.execute("secfn.namespaces.list", {}, baseContext);
     expect((listed.data as { items: Array<{ slug: string }> }).items.map((item) => item.slug)).toEqual(["team-a"]);
   });

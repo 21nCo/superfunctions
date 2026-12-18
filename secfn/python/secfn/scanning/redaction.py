@@ -20,6 +20,18 @@ def private_key_spans(content: str) -> List[Span]:
     return [(m.start(), m.end()) for m in PRIVATE_KEY_BLOCK.finditer(content)]
 
 
+def occurrence_spans(content: str, value: str) -> List[Span]:
+    """Return the span of every occurrence of value in content."""
+    spans: List[Span] = []
+    if not value:
+        return spans
+    index = content.find(value)
+    while index != -1:
+        spans.append((index, index + len(value)))
+        index = content.find(value, index + 1)
+    return spans
+
+
 def merge_spans(spans: Iterable[Span]) -> List[Span]:
     """Merge overlapping or touching spans."""
     merged: List[List[int]] = []

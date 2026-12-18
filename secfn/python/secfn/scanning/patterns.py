@@ -19,7 +19,7 @@ DEFAULT_PATTERNS = [
     ),
     SecretPattern(
         name="Private Key",
-        pattern=r"-----BEGIN (?:RSA |OPENSSH |DSA |EC |PGP |ENCRYPTED )?PRIVATE KEY-----",
+        pattern=r"-----BEGIN (?:RSA |OPENSSH |DSA |EC |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----",
         description="Private cryptographic key",
         severity=Severity.CRITICAL,
     ),

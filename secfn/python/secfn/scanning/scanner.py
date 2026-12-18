@@ -4,13 +4,16 @@ import os
 import re
 import time
 from pathlib import Path
-from typing import Iterator, List, Optional, Tuple
+from typing import Iterator, List, Optional, Set, Tuple
 
 from ..storage.file_storage import FileStorage
 from ..types import SecretPattern, SecretScanResult
 from ..utils.helpers import calculate_entropy, generate_id, redact_secret
 from .patterns import DEFAULT_PATTERNS
-from .redaction import private_key_spans, redact_spans
+from .redaction import occurrence_spans, private_key_spans, redact_spans
+
+# Captured groups shorter than this are too generic to redact everywhere.
+MIN_CAPTURED_VALUE = 8
 
 
 class SecretScannerConfig:
@@ -104,10 +107,18 @@ class SecretScanner:
         spans: List[Tuple[int, int]] = []
         found: List[Tuple[SecretPattern, "re.Match[str]", float]] = []
 
+        values: Set[str] = set()
+
         for pattern_def, compiled_pattern in self.compiled_patterns:
             for match in compiled_pattern.finditer(content):
                 if match.end() > match.start():
                     spans.append((match.start(), match.end()))
+                    values.add(match.group(0))
+                # A captured value (such as the key after "api_key=") may
+                # also appear elsewhere without the text around it.
+                values.update(
+                    group for group in match.groups() if group and len(group) >= MIN_CAPTURED_VALUE
+                )
 
                 match_text = match.group(0)
                 entropy = calculate_entropy(match_text)
@@ -121,6 +132,8 @@ class SecretScanner:
         if not found:
             return results
 
+        for value in values:
+            spans.extend(occurrence_spans(content, value))
         redacted_content = redact_spans(content, spans + private_key_spans(content))
 
         for pattern_def, match, entropy in found:
