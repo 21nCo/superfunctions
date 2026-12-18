@@ -79,8 +79,9 @@ it("serves an exact name for one start, refuses it to another checkout naming th
   // Once the holder stopped, the name can be taken; the start replaces the unnamed lifecycle.
   const second = await orchestrator.up({ config: base, root: other, stateDir, localNames: { "": "rhombus" } });
   expect(second.routes).toMatchObject([{ hostname: "rhombus.localhost", holder: await realpath(other) }]);
-  // A start without the name returns the route to the worktree name.
+  // A start without the name returns the route to the worktree name and gives up its claim.
   const back = await orchestrator.up({ config: base, root: other, stateDir });
+  expect(JSON.parse(await readFile(path.join(stateDir, "local-names.json"), "utf8"))).toEqual({ version: 1, claims: [] });
   expect(back.routes[0]!.hostname).toBe(unnamed.routes[0]!.hostname);
   expect(back.invocationId).not.toBe(second.invocationId);
 }, 90_000);

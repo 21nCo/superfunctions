@@ -743,9 +743,17 @@ function parseLocalNameClaims(value: unknown): LocalNameClaim[] {
 async function claimLocalNamesLocked(registry: FilePortRegistry, stateDir: string, routes: readonly Omit<ProxyRoute, "updatedAt">[], instanceId: string, invocationId: string): Promise<() => Promise<void>> {
   const file = path.join(stateDir, "local-names.json");
   const wanted = [...new Map(routes.filter((route) => route.holder !== undefined).map((route) => [route.hostname.toLowerCase(), route])).values()];
-  // A start without exact names never reads the claims; this instance's earlier claims lapse with their invocation.
-  if (!wanted.length) return async () => undefined;
+  const write = async (next: LocalNameClaim[]) => {
+    const temporary = `${file}.${randomUUID()}.tmp`;
+    await writeFile(temporary, `${JSON.stringify({ version: 1, claims: next }, null, 2)}\n`, { mode: 0o600 });
+    await rename(temporary, file).catch(async (error: unknown) => { await rm(temporary, { force: true }); throw error; });
+  };
   let claims: LocalNameClaim[] = [];
+  if (!wanted.length) {
+    // A start without exact names drops this instance's earlier claims with its reservation; an unreadable file never stops it.
+    try { claims = parseLocalNameClaims(JSON.parse(await readFile(file, "utf8"))); } catch { return async () => undefined; }
+    return claims.some((claim) => claim.instanceId === instanceId) ? async () => await write(claims.filter((claim) => claim.instanceId !== instanceId)) : async () => undefined;
+  }
   try { claims = parseLocalNameClaims(JSON.parse(await readFile(file, "utf8"))); }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw new DevFnError("DEVFN_RUNTIME_INVALID", `Local name claims ${file} are unreadable; inspect or remove that file: ${error instanceof Error ? error.message : String(error)}`);
@@ -765,12 +773,7 @@ async function claimLocalNamesLocked(registry: FilePortRegistry, stateDir: strin
     throw new DevFnError("DEVFN_LOCAL_NAME_HELD", `${held.hostname} is held by the DevFn lifecycle in ${held.holder}${held.holderRuntime ? ` (runtime ${held.holderRuntime})` : ""}, which may still be starting. Free it by running devfn down${flags} in ${held.holder}, or start this one with another --name.`,
       { hostname: held.hostname, holderInstanceId: held.instanceId, holder: held.holder, ...(held.holderRuntime ? { holderRuntime: held.holderRuntime } : {}) });
   }
-  return async () => {
-    const next = [...others, ...wanted.map((route) => ({ hostname: route.hostname.toLowerCase(), instanceId, invocationId, holder: route.holder!, ...(route.holderRuntime ? { holderRuntime: route.holderRuntime } : {}) }))];
-    const temporary = `${file}.${randomUUID()}.tmp`;
-    await writeFile(temporary, `${JSON.stringify({ version: 1, claims: next }, null, 2)}\n`, { mode: 0o600 });
-    await rename(temporary, file).catch(async (error: unknown) => { await rm(temporary, { force: true }); throw error; });
-  };
+  return async () => await write([...others, ...wanted.map((route) => ({ hostname: route.hostname.toLowerCase(), instanceId, invocationId, holder: route.holder!, ...(route.holderRuntime ? { holderRuntime: route.holderRuntime } : {}) }))]);
 }
 
 /**
