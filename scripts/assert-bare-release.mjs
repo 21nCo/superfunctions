@@ -228,7 +228,7 @@ function aliasTarget(spec) {
  */
 async function fetchPublished(name, version, { registry = DEFAULT_REGISTRY, fetch = globalThis.fetch } = {}) {
   const base = registry.replace(/\/+$/, '');
-  const url = `${base}/${name.replace('/', '%2f')}/${encodeURIComponent(version)}`;
+  const url = `${base}/${name.replaceAll('/', '%2f')}/${encodeURIComponent(version)}`;
   let response;
   try {
     response = await fetch(url, { headers: { accept: 'application/json' } });
