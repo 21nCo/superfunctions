@@ -116,9 +116,9 @@ export default ${name};
 `;
 }
 
-// The relative-path prefix of a generated import (dot, slash), spelled by code point: the release version-bump check
-// (scripts/verify-uifn-version-bump.mjs) reads every quoted dot-relative path in this file, comments included, as a
-// file this script reaches, and would count the generated import text below as this script reaching its own directory.
+// The relative-path prefix of a generated import (dot, slash), spelled by code point: the repository's UIfn version-bump
+// check reads every quoted dot-relative path in this file, comments included, as a file this script reaches, and would
+// count the generated import text below as this script reaching its own directory.
 const RELATIVE_PREFIX = String.fromCharCode(46, 47);
 
 // A generated index's import of one of its parts.
