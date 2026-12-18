@@ -47,6 +47,12 @@ export interface LifecyclePlan {
 
 export interface CleanupResult { stoppedProcesses: string[]; stoppedServices: string[]; removedProxy: boolean; releasedPorts: boolean; errors: string[]; withdrawnPublicHostnames?: string[]; publicOutstanding?: string[] }
 
+/** Per process: the digest of its startup without inherited allowlisted values and a salted digest per allowlisted name. */
+export interface StartupEnvironmentDigests {
+  salt: string;
+  nodes: Record<string, { base: string; variables: Record<string, string> }>;
+}
+
 export interface LifecycleReceipt {
   version: 1;
   projectId: string;
@@ -70,6 +76,12 @@ export interface LifecycleReceipt {
   environmentOutputs: string[];
   /** Digests of effective startup inputs; no environment values are persisted. */
   startupFingerprints?: Record<string, string>;
+  /**
+   * For processes with an envAllowlist: the digest of their startup without inherited allowlisted values, and one
+   * salted digest per allowlisted name. Lets status name a changed variable without persisting any value; absent in
+   * receipts of earlier releases.
+   */
+  startupEnvironment?: StartupEnvironmentDigests;
   /** Selected non-secret port declarations at startup; absent in legacy receipts. */
   portSpecFingerprints?: Record<string, string>;
   /**
@@ -95,7 +107,11 @@ export interface UpOptions {
   runtime?: string;
   /** Tasks to run on this start although their record would skip or block them. */
   rerunTasks?: string[];
-  /** Aborting stops a running task and the startup, which then rolls back what it started. */
+  /**
+   * Aborting stops a running task and the startup, which then rolls back what it started.
+   * An abort whose reason is a DevFnError coded DEVFN_START_INTERRUPTED or DEVFN_START_TIMEOUT
+   * ends the start with that error and records it in the failed receipt.
+   */
   signal?: AbortSignal;
   /**
    * Wraps each task run, e.g. to route interrupts to signal only while a task
@@ -123,7 +139,9 @@ export class DevFnError extends Error {
       | "DEVFN_ROUTE_UNHEALTHY"
       | "DEVFN_TASK_RERUN_REQUIRED"
       | "DEVFN_TASK_INPUT_CHANGED"
-      | "DEVFN_CANCELLED",
+      | "DEVFN_CANCELLED"
+      | "DEVFN_START_INTERRUPTED"
+      | "DEVFN_START_TIMEOUT",
     message: string,
     public readonly details?: Record<string, unknown>,
   ) { super(message); this.name = "DevFnError"; }

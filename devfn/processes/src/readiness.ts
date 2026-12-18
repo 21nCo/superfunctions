@@ -8,8 +8,23 @@ import type { HealthCheck } from "@devfn/config";
 import { ProcessError } from "./types.js";
 
 const execFileAsync = promisify(execFile);
-const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-export type ReadinessInput = { health?: HealthCheck; ports: Record<string, number>; logPath: string; logOffset?: number; cwd: string; environment: NodeJS.ProcessEnv; isAlive: () => boolean | Promise<boolean>; readLog?: () => Promise<string>; previouslyReady?: boolean };
+/** Resolves after ms, or at once when the signal aborts. */
+const abortableDelay = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve) => {
+  if (signal?.aborted) { resolve(); return; }
+  const done = () => { clearTimeout(timer); signal?.removeEventListener("abort", done); resolve(); };
+  const timer = setTimeout(done, ms);
+  signal?.addEventListener("abort", done, { once: true });
+});
+/** Settles with the promise, or rejects at once when the signal aborts; the promise is left to finish on its own. */
+async function abortable<T>(promise: Promise<T>, signal: AbortSignal | undefined, abortError: () => Error): Promise<T> {
+  if (!signal) return await promise;
+  if (signal.aborted) throw abortError();
+  let onAbort: (() => void) | undefined;
+  try {
+    return await Promise.race([promise, new Promise<never>((_resolve, reject) => { onAbort = () => reject(abortError()); signal.addEventListener("abort", onAbort, { once: true }); })]);
+  } finally { if (onAbort) signal.removeEventListener("abort", onAbort); }
+}
+export type ReadinessInput = { /** Aborting ends the wait at once with DEVFN_PROCESS_NOT_READY. */ signal?: AbortSignal; health?: HealthCheck; ports: Record<string, number>; logPath: string; logOffset?: number; cwd: string; environment: NodeJS.ProcessEnv; isAlive: () => boolean | Promise<boolean>; readLog?: () => Promise<string>; previouslyReady?: boolean };
 const LOG_CHUNK_BYTES = 256 * 1024;
 const LOG_WINDOW_BYTES = 1024 * 1024;
 
@@ -24,11 +39,14 @@ async function withinDeadline<T>(promise: Promise<T>, remainingMs: number): Prom
   } finally { if (timer) clearTimeout(timer); }
 }
 
-async function tcpReady(port: number, timeoutMs = 500): Promise<boolean> {
+async function tcpReady(port: number, timeoutMs = 500, signal?: AbortSignal): Promise<boolean> {
   return await new Promise((resolve) => {
     const socket = net.createConnection({ host: "127.0.0.1", port });
     socket.setTimeout(timeoutMs);
-    const done = (value: boolean) => { socket.destroy(); resolve(value); };
+    const done = (value: boolean) => { signal?.removeEventListener("abort", abort); socket.destroy(); resolve(value); };
+    const abort = () => done(false);
+    signal?.addEventListener("abort", abort, { once: true });
+    if (signal?.aborted) { abort(); return; }
     socket.once("connect", () => done(true));
     socket.once("timeout", () => done(false));
     socket.once("error", () => done(false));
@@ -102,8 +120,11 @@ async function httpReady(health: Extract<HealthCheck, { type: "http" }>, input: 
   const url = resolveHttpReadinessUrl(health, input.ports);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const cancel = () => controller.abort();
+  input.signal?.addEventListener("abort", cancel, { once: true });
+  if (input.signal?.aborted) cancel();
   try { return (await fetch(url, { signal: controller.signal })).status === (health.expectedStatus ?? 200); }
-  finally { clearTimeout(timer); }
+  finally { clearTimeout(timer); input.signal?.removeEventListener("abort", cancel); }
 }
 
 export async function checkReadinessNow(input: ReadinessInput): Promise<boolean> {
@@ -131,19 +152,22 @@ export async function checkReadinessNow(input: ReadinessInput): Promise<boolean>
 
 async function checkReadiness(health: Exclude<HealthCheck, { type: "log" }>, input: ReadinessInput, remainingMs: number): Promise<boolean> {
   switch (health.type) {
-    case "tcp": return await tcpReady(input.ports[health.port], Math.max(1, Math.min(health.timeoutMs ?? 500, remainingMs)));
+    case "tcp": return await tcpReady(input.ports[health.port], Math.max(1, Math.min(health.timeoutMs ?? 500, remainingMs)), input.signal);
     case "http": return await httpReady(health, input, Math.max(1, Math.min(health.timeoutMs ?? 1000, remainingMs)));
     case "command": {
       const [file, ...args] = health.command;
-      await execFileAsync(file, args, { cwd: input.cwd, env: input.environment, timeout: Math.max(1, Math.min(health.timeoutMs ?? 2000, remainingMs)) });
+      await execFileAsync(file, args, { cwd: input.cwd, env: input.environment, timeout: Math.max(1, Math.min(health.timeoutMs ?? 2000, remainingMs)), ...(input.signal ? { signal: input.signal } : {}) });
       return true;
     }
   }
 }
 
 export async function waitForReadiness(input: ReadinessInput): Promise<void> {
+  const aborted = () => new ProcessError("DEVFN_PROCESS_NOT_READY", "Readiness wait was aborted.");
+  if (input.signal?.aborted) throw aborted();
   if (!input.health) {
-    await delay(500);
+    await abortableDelay(500, input.signal);
+    if (input.signal?.aborted) throw aborted();
     if (!await withinDeadline(Promise.resolve(input.isAlive()), 1000)) throw new ProcessError("DEVFN_PROCESS_START_FAILED", "Process exited before startup completed.");
     return;
   }
@@ -165,8 +189,9 @@ export async function waitForReadiness(input: ReadinessInput): Promise<void> {
     catch (error) { throw new ProcessError("DEVFN_PROCESS_NOT_READY", "Invalid HTTP readiness configuration.", { cause: error instanceof Error ? error.message : String(error) }); }
   }
   while (Date.now() < deadline) {
+    if (input.signal?.aborted) throw aborted();
     try {
-      if (!await withinDeadline(Promise.resolve(input.isAlive()), deadline - Date.now())) throw new ProcessError("DEVFN_PROCESS_START_FAILED", "Process exited while waiting for readiness.");
+      if (!await abortable(withinDeadline(Promise.resolve(input.isAlive()), deadline - Date.now()), input.signal, aborted)) throw new ProcessError("DEVFN_PROCESS_START_FAILED", "Process exited while waiting for readiness.");
     } catch (error) {
       if (error instanceof ProcessError) throw error;
       lastError = error;
@@ -175,7 +200,7 @@ export async function waitForReadiness(input: ReadinessInput): Promise<void> {
     if (Date.now() >= deadline) break;
     try {
       if (input.health.type === "log") {
-        if (input.readLog) logWindow = (await withinDeadline(input.readLog(), deadline - Date.now())).slice(-LOG_WINDOW_BYTES);
+        if (input.readLog) logWindow = (await abortable(withinDeadline(input.readLog(), deadline - Date.now()), input.signal, aborted)).slice(-LOG_WINDOW_BYTES);
         else {
           const chunk = await readNewLog(input.logPath, logOffset);
           logOffset = chunk.nextOffset;
@@ -183,9 +208,10 @@ export async function waitForReadiness(input: ReadinessInput): Promise<void> {
           logWindow = `${logWindow}${logDecoder.decode(chunk.bytes, { stream: true })}`.slice(-LOG_WINDOW_BYTES);
         }
         if (logPattern?.test(logWindow) && Date.now() < deadline) return;
-      } else if (await checkReadiness(input.health, input, Math.max(1, deadline - Date.now())) && Date.now() < deadline) return;
-    } catch (error) { lastError = error; }
-    await delay(Math.min(100, Math.max(1, deadline - Date.now())));
+      } else if (await abortable(checkReadiness(input.health, input, Math.max(1, deadline - Date.now())), input.signal, aborted) && Date.now() < deadline) return;
+    } catch (error) { if (input.signal?.aborted) throw aborted(); lastError = error; }
+    await abortableDelay(Math.min(100, Math.max(1, deadline - Date.now())), input.signal);
   }
+  if (input.signal?.aborted) throw aborted();
   throw new ProcessError("DEVFN_PROCESS_NOT_READY", `Readiness check timed out after ${timeoutMs} ms.`, { cause: lastError instanceof Error ? lastError.message : String(lastError ?? "not ready") });
 }
