@@ -292,6 +292,7 @@
     "memoryfn": "public",
     "plugfn": "public",
     "searchfn": "public",
+    "secfn": "public",
     "sendfn": "public",
     "superfunctions-core": "public",
     "superfunctions-fastapi": "public",

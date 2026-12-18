@@ -86,30 +86,18 @@ export class AccessService {
     const cached = this.cache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) return cached.allowed;
 
-    const bindings = await this.findBindings(input);
-    const roles = new Map<string, RoleRecord>();
-    let cacheExpiresAt = Date.now() + this.cacheTtlMs;
-    for (const binding of bindings) {
-      if (binding.expiresAt) {
-        const expiresAt = Date.parse(binding.expiresAt);
-        if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) continue;
-        cacheExpiresAt = Math.min(cacheExpiresAt, expiresAt);
+    const { live, now } = await this.evaluateBindings(await this.findBindings(input));
+    // A cached decision must not outlive the bindings it was derived from, so
+    // cap the entry at the earliest expiry among the bindings still live now.
+    let cacheExpiresAt = now + this.cacheTtlMs;
+    let allowed = false;
+    for (const { binding, permissions } of live) {
+      const expiresAt = bindingExpiresAt(binding);
+      if (Number.isFinite(expiresAt)) cacheExpiresAt = Math.min(cacheExpiresAt, expiresAt);
+      if (Array.from(permissions).some((permission) => matchesPermission(permission, input.action))) {
+        allowed = true;
       }
-      const role = await this.db.findOne<RoleRecord>({
-        model: "secfn_roles",
-        where: [{ field: "id", operator: "eq", value: binding.roleId }],
-      });
-      if (role) roles.set(role.id, role);
     }
-
-    const permissions = new Set<string>();
-    for (const role of roles.values()) {
-      await this.collectPermissions(role, permissions, new Set());
-    }
-
-    const allowed = Array.from(permissions).some((permission) =>
-      matchesPermission(permission, input.action),
-    );
     if (this.cacheTtlMs > 0) {
       while (this.cache.size >= this.cacheMaxEntries) {
         const oldest = this.cache.keys().next().value;
@@ -129,17 +117,44 @@ export class AccessService {
   }
 
   async getUserPermissions(principalId: string, scope: Omit<AccessCheckInput, "principalId" | "action"> = {}): Promise<string[]> {
-    const bindings = await this.findBindings({ ...scope, principalId });
+    const { live } = await this.evaluateBindings(await this.findBindings({ ...scope, principalId }));
     const permissions = new Set<string>();
-    for (const binding of bindings) {
-      if (binding.expiresAt && !(Date.parse(binding.expiresAt) > Date.now())) continue;
-      const role = await this.db.findOne<RoleRecord>({
-        model: "secfn_roles",
-        where: [{ field: "id", operator: "eq", value: binding.roleId }],
-      });
-      if (role) await this.collectPermissions(role, permissions, new Set());
+    for (const entry of live) {
+      for (const permission of entry.permissions) permissions.add(permission);
     }
     return Array.from(permissions);
+  }
+
+  /**
+   * Resolve the permissions each binding grants (including inherited roles),
+   * then judge expiry against the clock taken after every async lookup has
+   * finished. A binding that expires while roles or later bindings load
+   * therefore never contributes permissions. Every role-derived decision
+   * (check() and getUserPermissions()) goes through here.
+   */
+  private async evaluateBindings(
+    bindings: RoleBindingRecord[],
+  ): Promise<{ live: Array<{ binding: RoleBindingRecord; permissions: Set<string> }>; now: number }> {
+    const permissionsByRole = new Map<string, Set<string>>();
+    const resolved: Array<{ binding: RoleBindingRecord; permissions: Set<string> }> = [];
+    for (const binding of bindings) {
+      // Skip bindings already expired before any lookup; the authoritative
+      // expiry check happens below, after all awaits.
+      if (bindingExpiresAt(binding) <= Date.now()) continue;
+      let permissions = permissionsByRole.get(binding.roleId);
+      if (!permissions) {
+        permissions = new Set<string>();
+        const role = await this.db.findOne<RoleRecord>({
+          model: "secfn_roles",
+          where: [{ field: "id", operator: "eq", value: binding.roleId }],
+        });
+        if (role) await this.collectPermissions(role, permissions, new Set());
+        permissionsByRole.set(binding.roleId, permissions);
+      }
+      resolved.push({ binding, permissions });
+    }
+    const now = Date.now();
+    return { live: resolved.filter(({ binding }) => !(bindingExpiresAt(binding) <= now)), now };
   }
 
   private async findBindings(input: Omit<AccessCheckInput, "action">): Promise<RoleBindingRecord[]> {
@@ -174,6 +189,15 @@ export class AccessService {
       if (inherited) await this.collectPermissions(inherited, permissions, seen);
     }
   }
+}
+
+// A binding's expiry in epoch ms; NaN (never expires) when it has none, which
+// compares false against any time so the binding stays live. An expiry that
+// cannot be parsed fails closed and counts as already expired.
+function bindingExpiresAt(binding: RoleBindingRecord): number {
+  if (!binding.expiresAt) return Number.NaN;
+  const parsed = Date.parse(binding.expiresAt);
+  return Number.isNaN(parsed) ? Number.NEGATIVE_INFINITY : parsed;
 }
 
 export function matchesPermission(permission: string, action: string): boolean {
