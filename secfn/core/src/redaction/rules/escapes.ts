@@ -3,7 +3,7 @@
  * `\x70assword`), plus the two case folds that turn a non-ASCII letter into an ASCII key letter (U+017F `ſ` to `s`,
  * U+212A Kelvin sign to `k`). From LogFn's escaped-character mapping (`next:logfn/.../default-redaction.ts`).
  *
- * Escapes of letters, digits, `_` and `-` are decoded, and a once-escaped quote (`\u0022`); an escaped line break or
+ * Escapes of letters, digits, `_` and `-` are decoded, a once-escaped quote (`\u0022`) and an escaped slash (`\/`); an escaped line break or
  * tab becomes a placeholder that separates names. Backslash runs before quotes stay as written, so the escaping
  * levels the value scanners count are unchanged. The view maps each of its offsets back to the input, so every span found on it
  * is a span of the input.
@@ -19,7 +19,7 @@ export interface View {
   origin?: Int32Array;
 }
 
-const ESCAPE = /u([0-9A-Fa-f]{4})|x([0-9A-Fa-f]{2})|([nrt])/y;
+const ESCAPE = /u([0-9A-Fa-f]{4})|x([0-9A-Fa-f]{2})|([nrt])|(\/)/y;
 const KEY_CHAR = /^[A-Za-z0-9_-]$/;
 const FOLDS: Record<string, string> = { "\u017F": "s", "\u212A": "k" };
 /** What an escaped line break or tab reads as: not a key character and not whitespace, so a value runs on through it. */
@@ -50,6 +50,9 @@ export function decodedView(text: string, work: Work): View {
     const match = ESCAPE.exec(text);
     let decoded: string | undefined;
     if (match?.[3]) decoded = ESCAPED_SPACE;
+    // A JSON-escaped slash (`\/`, PHP's default) is read as `/` behind an odd backslash run, so a token holding one is
+    // found whole; behind an even run the backslashes are literal.
+    else if (match?.[4]) decoded = run % 2 === 1 ? "/" : undefined;
     else if (match) {
       const letter = String.fromCharCode(Number.parseInt(match[1] ?? match[2], 16));
       if (KEY_CHAR.test(letter) || (run === 1 && (letter === '"' || letter === "'"))) decoded = letter;

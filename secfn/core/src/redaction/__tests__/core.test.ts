@@ -138,7 +138,8 @@ describe("redaction corpus floor (key names, escapes, provider tokens, private k
 
 describe("adversarial runs", () => {
   const units = ["xoxb-", "ya29.", "eyJa.eyJ", "whsec_+", "sk-", "AKIA", "password=", "password=a&b", "token ", "Bearer ", "--token ",
-    "--token [", "token=[", "code=\"", "\\u0070", "\\\\", "{\"password\":[", BEGIN_KEY, END_KEY, "token: string = ", "x%41", "\"", "ſ"];
+    "--token [", "token=[", "code=\"", "\\u0070", "\\\\", "{\"password\":[", BEGIN_KEY, END_KEY, "token: string = ", "x%41", "\"", "ſ",
+    "password=a}", "password=a\\\"", "password=a\\\\", "\\/", "password: string)"];
 
   it.each(units)("reads a 1 MB run of %j in linear work", (unit) => {
     const text = unit.repeat(Math.ceil(1_000_000 / unit.length));
@@ -147,6 +148,13 @@ describe("adversarial runs", () => {
     context.clean(text);
     expect(context.lastWork).toBeLessThanOrEqual(32 * text.length);
     expect(performance.now() - started).toBeLessThan(5_000);
+  }, 30_000);
+
+  it("reads one long backslash run after a separator in linear work", () => {
+    const text = `password=${"\\".repeat(500_000)}ttest-value`;
+    const context = createRedactionContext();
+    context.clean(text);
+    expect(context.lastWork).toBeLessThanOrEqual(32 * text.length);
   }, 30_000);
 
   it("hides the whole text when the work limit is reached (fail closed), keeping its line count", () => {
@@ -252,6 +260,12 @@ describe("redaction context", () => {
       ["password: string;test-value", `password: ${DEFAULT_MARKER}`],
       ["type T = { password: string; user: string }", "type T = { password: string; user: string }"],
       [`value="${fake("xoxb-", "test0123456789")}\\u002dremaining"`, `value="${DEFAULT_MARKER}"`],
+      ['"{\\"msg\\":\\"login password=test-value-1\\",\\"n\\":1}"', `"{\\"msg\\":\\"login password=${DEFAULT_MARKER}\\",\\"n\\":1}"`],
+      ['password=test-value-\\",tail', `password=${DEFAULT_MARKER}`],
+      ['connect(password=\n    "test-value")', `connect(password=\n    "${DEFAULT_MARKER}`],
+      ["password: string)test-value", `password: ${DEFAULT_MARKER}`],
+      ["f(password: string) => 1", "f(password: string) => 1"],
+      [`value="${fake("whsec_", "TestOnlyABCDEFGHIJK")}\\/restOfTestToken"`, `value="${DEFAULT_MARKER}"`],
     ];
     for (const [text, expected] of cases) expect(redactText(text), text).toBe(expected);
     expect(createRedactionContext({ secretFields: ["tenant"] }).clean("--tenant abc")).toBe(`--tenant ${DEFAULT_MARKER}`);
@@ -261,16 +275,21 @@ describe("redaction context", () => {
     // A marker is written as itself, never as a replacement pattern.
     expect(redactText("password=test-value", { marker: "$&" })).toBe("password=$&");
     expect(() => createRedactionContext({ knownSecrets: ["test-value"], marker: "[test-value]" })).toThrow(TypeError);
+    expect(() => createRedactionContext({ knownSecrets: ["test value"], marker: "test%20value" })).toThrow(TypeError);
+    // The default marker is fixed text, so a one-character secret it happens to hold is still accepted.
+    expect(createRedactionContext({ knownSecrets: ["A"] }).clean("x A y")).toBe(`x ${DEFAULT_MARKER} y`);
   });
 
   it("remembers the unescaped value of an escaped capture, and caller secrets exactly in every spelling", () => {
     const learned = createRedactionContext();
     learned.clean('{"password":"test\\\\path/value-1", "token":"test\\/slash\\/value"}');
     expect(learned.clean("echo test\\path/value-1 test/slash/value")).toBe(`echo ${DEFAULT_MARKER} ${DEFAULT_MARKER}`);
-    learned.clean("password=\\u0041test-value-9 other=x password=test-\\x41lpha-1 --code aB123456");
-    expect(learned.clean("echo Atest-value-9 test-Alpha-1 aB123456")).toBe(`echo ${DEFAULT_MARKER} ${DEFAULT_MARKER} ${DEFAULT_MARKER}`);
+    learned.clean("password=\\u0041test-value-9 other=x password=test-\\x41lpha-1 --code aB123456 otp: 123456");
+    learned.clean("password=test-\\x42\\u002Ffoo");
+    expect(learned.clean("echo Atest-value-9 test-Alpha-1 aB123456 123456 test-B/foo")).toBe(`echo ${Array(5).fill(DEFAULT_MARKER).join(" ")}`);
     const value = "test value!+&<(x)~";
-    const known = createRedactionContext({ knownSecrets: [value, "abc", "123456", "test-café"] });
+    const known = createRedactionContext({ knownSecrets: [value, "abc", "123456", "test-café", "test/path"] });
+    expect(known.clean('echo="test\\/path"')).toBe(`echo="${DEFAULT_MARKER}"`);
     expect(known.clean('{"note":"test-caf\\u00e9"}')).toBe(`{"note":"${DEFAULT_MARKER}"}`);
     const htmlSafe = JSON.stringify(value).slice(1, -1).replace(/[<>&'+]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0").toUpperCase()}`);
     const form = new URLSearchParams([["", value]]).toString().slice(1);

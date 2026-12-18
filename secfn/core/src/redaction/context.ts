@@ -11,7 +11,7 @@ import { decodedView, toInput } from "./rules/escapes.js";
 import { fieldRules, keyFindings, keyKind, type FieldRules, type Finding } from "./rules/keys.js";
 import { privateKeyFindings } from "./rules/private-keys.js";
 import { tokenFindings } from "./rules/tokens.js";
-import { MAX_VALUE_LENGTH, Registry, unescapedForms } from "./registry.js";
+import { MAX_VALUE_LENGTH, Registry, spellingsOf, unescapedForms } from "./registry.js";
 import { render, type Span } from "./render.js";
 import { Work } from "./work.js";
 
@@ -56,6 +56,8 @@ interface State {
   registry: Registry;
   fields: FieldRules;
   marker: string;
+  /** Whether the caller chose the marker (checked against the secrets it adds). */
+  customMarker: boolean;
   maxWork: number | undefined;
   lastWork: number;
   /** A clean could not finish identifying: a value it would have learned may be missing, so every later clean fails closed. */
@@ -98,12 +100,15 @@ function readOption(options: RedactionContextOptions, name: keyof RedactionConte
 }
 
 /**
- * Records a caller's secret: an exact value of 1 to 65,536 characters (an empty one is ignored). A marker holding the
- * secret would write it back into every hidden part, so that is refused.
+ * Records a caller's secret: an exact value of 1 to 65,536 characters (an empty one is ignored). A custom marker
+ * holding the secret in any spelling would write it back into every hidden part, so that is refused; the default
+ * marker is fixed text and never one.
  */
-function addKnown(registry: Registry, value: string, marker: string): void {
+function addKnown(registry: Registry, value: string, marker: string | undefined): void {
   if (value.length > MAX_VALUE_LENGTH) throw new RangeError(`redaction secrets must be at most ${MAX_VALUE_LENGTH} characters`);
-  if (value !== "" && marker.includes(value)) throw new TypeError("redaction marker must not contain a known secret");
+  if (value !== "" && marker !== undefined && spellingsOf(value).some((form) => marker.includes(form))) {
+    throw new TypeError("redaction marker must not contain a known secret");
+  }
   try {
     registry.add(value, new Work(Number.MAX_SAFE_INTEGER), true);
   } catch {
@@ -150,7 +155,11 @@ class Context implements RedactionContext {
         const written = text.slice(span[0], span[1]);
         state.registry.add(written, work);
         for (const form of unescapedForms(written)) state.registry.add(form, work);
-        if (decoded !== undefined && decoded !== written) state.registry.add(decoded, work);
+        if (decoded !== undefined && decoded !== written) {
+          state.registry.add(decoded, work);
+          // A capture mixing escape forms (`\x41\u002F`): the view decodes one, JSON the other.
+          for (const form of unescapedForms(decoded)) state.registry.add(form, work);
+        }
       }
       spans = [...found.map(({ span }) => span), ...state.registry.spans(text, work)];
     } catch {
@@ -166,7 +175,7 @@ class Context implements RedactionContext {
   addSecret(value: string): void {
     const state = stateOf(this);
     if (typeof value !== "string") throw new TypeError("redaction secret must be a string");
-    addKnown(state.registry, value, state.marker);
+    addKnown(state.registry, value, state.customMarker ? state.marker : undefined);
   }
 
   get lastWork(): number {
@@ -206,11 +215,11 @@ export function createRedactionContext(options: RedactionContextOptions = {}): R
   const maxWork = readOption(options, "maxWork");
   if (maxWork !== undefined && !(Number.isSafeInteger(maxWork) && (maxWork as number) > 0)) throw new TypeError("redaction maxWork must be a positive integer");
   const registry = new Registry();
-  for (const secret of secrets) addKnown(registry, secret, marker);
+  for (const secret of secrets) addKnown(registry, secret, markerOption === undefined ? undefined : marker);
   // Known secrets are built into the matcher here, so a clean never pays for them.
   registry.settle();
   const context = new Context();
-  states.set(context, { registry, fields, marker, maxWork: maxWork as number | undefined, lastWork: 0, incomplete: false, discarded: false });
+  states.set(context, { registry, fields, marker, customMarker: markerOption !== undefined, maxWork: maxWork as number | undefined, lastWork: 0, incomplete: false, discarded: false });
   return Object.freeze(context);
 }
 

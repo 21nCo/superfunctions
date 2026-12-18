@@ -64,7 +64,9 @@ export function spellingsOf(text: string): string[] {
   // Python's `json.dumps` writes every non-ASCII character as `\uXXXX`; the HTML-safe encoders do too.
   const asciiOnly = (upper: boolean) =>
     (upper ? htmlSafe(true) : json).replace(/[\u0080-\uffff]/g, (char) => `\\u${upper ? hex4(char).toUpperCase() : hex4(char)}`);
-  forms.push(htmlSafe(true), htmlSafe(false), asciiOnly(false), asciiOnly(true));
+  // PHP's `json_encode` also escapes `/` as `\/` by default.
+  const slashes = (form: string) => form.replace(/\//g, "\\/");
+  forms.push(htmlSafe(true), htmlSafe(false), asciiOnly(false), asciiOnly(true), slashes(json), slashes(asciiOnly(false)));
   const encoded = encodeComponent(text);
   if (encoded !== undefined) {
     const form = new URLSearchParams([["", text]]).toString().slice(1);

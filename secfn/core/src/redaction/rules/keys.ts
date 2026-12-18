@@ -113,6 +113,11 @@ export function keyKind(name: string, fields: FieldRules): KeyKind {
 export const isOpaque = (value: string): boolean =>
   /^[A-Za-z0-9\-._~+/:]{8,}=*$/.test(value) && (/[0-9+/]/.test(value) || (/[a-z]/.test(value) && /[A-Z]/.test(value)));
 
+// One-time codes are short digit strings: remembered under their own names, so a later echo is hidden (as a whole
+// word only), while ambiguous names such as `code` and `state` keep the generated-looking rule.
+const NUMERIC_CODE_KEYS = new Set(["otp", "otps"]);
+const isNumericCode = (name: string, value: string): boolean => NUMERIC_CODE_KEYS.has(normalizeKey(name)) && /^\d{4,12}$/.test(value);
+
 const SPACE_BEFORE = String.raw`[ \t\r\n]*`;
 // After the separator, also escaped whitespace (serialized pretty-printed JSON); at most seven backslashes keep it linear.
 // The view writes an escaped line break or tab as ESCAPED_SPACE.
@@ -128,7 +133,7 @@ const AUTH_SCHEME = /(?:bearer|basic|digest|negotiate)[ \t]+/iy;
 const TYPE_WORD = String.raw`(?:string|number|boolean|bigint|unknown|any|object|null|undefined|Record<[A-Za-z0-9_, ]{0,64}>)(?:\[\])?`;
 // A type ends the annotation only where an initializer, a declaration's end or the end of the line follows it, so
 // `password: string.test-value` is a value, not a type.
-const TYPE_ANNOTATION = new RegExp(String.raw`${TYPE_WORD}(?:[ \t]*\|[ \t]*${TYPE_WORD}){0,8}(?![A-Za-z0-9_$.-])[ \t]*(?:(=(?!=)[ \t]*)|(?=[;,](?:[ \t\r\n]|$)|[)}\]\r\n]|\/\/|$))`, "y");
+const TYPE_ANNOTATION = new RegExp(String.raw`${TYPE_WORD}(?:[ \t]*\|[ \t]*${TYPE_WORD}){0,8}(?![A-Za-z0-9_$.-])[ \t]*(?:(=(?!=)[ \t]*)|(?=[;,)}\]](?:[\s;,)}\]>=:{]|$)|[\r\n]|\/\/|$))`, "y");
 // A command-line flag and its value (`--password value`); a value starting with `-` is the next flag.
 const FLAG = /(?<![A-Za-z0-9_-])--?([A-Za-z][A-Za-z0-9_-]{0,63})([ \t]+)(?=[^\s-])/g;
 // Prose that names a credential before it (`token abc123def`, `Bearer abc123def`, ReviewFn's display patterns): a
@@ -191,8 +196,24 @@ function gluedEnd(input: string, from: number, work: Work): number {
 // where the next parameter's `name=` follows, so a credential holding one (`password=abc;def`) is hidden whole (OAuth's
 // and SearchFn's extent), while `token=x&view=ok` keeps `view=ok`.
 const VALUE_STOP = new Set([" ", "\t", "\n", "\r", "\f", "\v"]);
-const CLOSERS = /["')}\]>]/;
-const ENDS_AFTER_CLOSERS = /[\s\\&;,#?]/;
+const CLOSERS = /["')}\]>\\]/;
+const AFTER_DELIMITER_END = /[\s\\"')}\]>]/;
+
+/** Where a run of closers (escaped quotes too) starting at `index` ends, and whether the value ends before it. */
+function closerRun(input: string, index: number, work: Work): { next: number; ends: boolean } {
+  let next = index;
+  while (next < input.length && CLOSERS.test(input[next])) next += 1;
+  work.step(next - index + 1);
+  const after = input[next];
+  if (after === undefined || /\s/.test(after)) return { next, ends: true };
+  if (!DELIMITERS.has(after)) return { next, ends: false };
+  // After a delimiter, the value ended only where more structure or the next `name=` follows (`\",\"n\":1`), not
+  // where the value runs on (`test-value-\",tail` in a shell assignment).
+  const following = input[next + 1];
+  if (following === undefined || AFTER_DELIMITER_END.test(following)) return { next, ends: true };
+  NEXT_NAME.lastIndex = next + 1;
+  return { next, ends: NEXT_NAME.test(input) };
+}
 const DELIMITERS = new Set(["&", ";", ",", "#", "?"]);
 const NEXT_NAME = /[A-Za-z0-9_.%[\]-]+[=:]/y;
 
@@ -207,12 +228,23 @@ function unquotedValueEnd(input: string, from: number, work: Work): number {
       index += 1;
       continue;
     }
-    if (char === '"' || ((char === "}" || char === "]") && depth === 0)) {
-      // The run of closers is read once: either the value ends before it, or the run is part of the value.
-      let next = index + 1;
-      while (next < input.length && CLOSERS.test(input[next])) next += 1;
-      work.step(next - index);
-      if (next >= input.length || ENDS_AFTER_CLOSERS.test(input[next])) break;
+    let quoteAfterSlashes = false;
+    if (char === "\\") {
+      let run = index;
+      while (input[run] === "\\") run += 1;
+      work.step(run - index);
+      quoteAfterSlashes = input[run] === '"' || input[run] === "'";
+      // Backslashes before anything but a quote are part of the value: read past the run once.
+      if (!quoteAfterSlashes && run - index > 1) {
+        index = run - 2;
+        continue;
+      }
+    }
+    if (char === '"' || quoteAfterSlashes || ((char === "}" || char === "]") && depth === 0)) {
+      // The run of closers (an escaped quote's backslashes too) is read once: either the value ends before it, so
+      // escaped JSON keeps its `\"`, or the run is part of the value.
+      const { next, ends } = closerRun(input, index, work);
+      if (ends) break;
       index = next - 1;
       continue;
     }
@@ -226,6 +258,22 @@ function unquotedValueEnd(input: string, from: number, work: Work): number {
     else if (char === "}" || char === "]") depth -= 1;
   }
   return index;
+}
+
+/**
+ * Whether input[from, to) holds a line break, literal or escaped (`\n`, `\\r`); read in one pass, since the view writes
+ * an escaped tab like an escaped line break.
+ */
+function breaksLine(source: string, from: number, to: number, work: Work): boolean {
+  work.step(to - from);
+  for (let index = from; index < to; index += 1) {
+    const char = source[index];
+    if (char === "\n" || char === "\r") return true;
+    if (char !== "\\") continue;
+    while (index + 1 < to && source[index + 1] === "\\") index += 1;
+    if (source[index + 1] === "n" || source[index + 1] === "r") return true;
+  }
+  return false;
 }
 
 // End of the bracketed value opening at `start`, across lines; quoted strings (escaped ones too) are skipped. A
@@ -332,12 +380,12 @@ export function keyFindings(view: View, fields: FieldRules, work: Work): Finding
           valueFrom = valueStart + typed[0].length;
         }
       }
-      // `password=` with nothing after it on its line has no value: the next line (`user=alice`) is not read as one.
-      // The input is checked, since the view writes an escaped tab (`\t`) like an escaped line break.
+      // `password=` with nothing after it on its line has no value: the next line (`user=alice`, `[INFO] ready`) is
+      // not read as one, unless it opens with a quote (`password=\n  "value"`), which can only be the value.
       const equals = match[3].indexOf("=");
-      if (equals >= 0) {
+      if (equals >= 0 && !/["'\\]/.test(input[valueStart] ?? "")) {
         const [from, to] = toInput(view, valueStart - match[3].length + equals, valueStart);
-        if (/[\r\n]|\\+[nr]/.test(view.source.slice(from, to))) continue;
+        if (breaksLine(view.source, from, to, work)) continue;
       }
       const value = scanValue(input, valueFrom, work, decoded);
       const headerLine = (value === null || !value.quoted) && match[3].includes(":") && LINE_KEYS.has(normalizeKey(match[2]));
@@ -353,7 +401,7 @@ export function keyFindings(view: View, fields: FieldRules, work: Work): Finding
       const opaque = isOpaque(input.slice(value.start, value.end));
       // A short word's value of one to three characters (`state=ok`) is plain data.
       if (kind === "word" && value.end - value.start < 4) continue;
-      add(value.start, value.end, !value.bracketed && (kind === "strong" || opaque));
+      add(value.start, value.end, !value.bracketed && (kind === "strong" || opaque || isNumericCode(match[2], input.slice(value.start, value.end))));
       // Text glued to the value is read again, so a credential key in it takes its value in too.
       separator.lastIndex = Math.max(separator.lastIndex, value.tail < value.end ? value.tail : value.end);
     }
@@ -367,7 +415,8 @@ export function keyFindings(view: View, fields: FieldRules, work: Work): Finding
     const value = scanValue(input, match.index + match[0].length, work, decoded);
     // As for `name=value`, only a short word's value under four characters is plain data (`--code ok`).
     if (!value || value.end <= value.start || (kind === "word" && value.end - value.start < 4)) continue;
-    add(value.start, value.end, !value.bracketed && (kind === "strong" || isOpaque(input.slice(value.start, value.end))));
+    const text = input.slice(value.start, value.end);
+    add(value.start, value.end, !value.bracketed && (kind === "strong" || isOpaque(text) || isNumericCode(match[1], text)));
     // A flag inside the value is part of it: reading on after it keeps the scan linear.
     FLAG.lastIndex = Math.max(FLAG.lastIndex, value.end);
   }
