@@ -593,6 +593,7 @@ describe('Apple refund settlement', () => {
       const receipt = await env.db.findOne<{ processedAt?: string | null }>({
         model: 'webhookReceipts', namespace: 'billfn', where: [{ field: 'providerEventId', operator: 'eq', value: 'notif_refund_a' }]
       });
+      expect(receipt).not.toBeNull();
       expect(receipt?.processedAt ?? null).toBeNull();
 
       // StoreKit catches up and shows a later period start: the same notice now applies.
@@ -696,14 +697,64 @@ describe('Apple refund settlement', () => {
       expect(await row()).toMatchObject({ status: 'canceled', providerChargeId: 'txn_d' });
     });
 
-    it('never restores access a concurrent write removed while StoreKit was read for a refund notice', async () => {
+    it('refuses a read that shows a replaced charge canceled with its older period while a newer renewal is bound', async () => {
+      const clock = { current: Date.parse('2026-11-10T00:00:00.000Z') };
+      const env = await subscribed({ clock, purchasedAt: PERIOD_A });
+      const where = [{ field: 'id', operator: 'eq' as const, value: env.verified.subscription.id }];
+      const row = () => env.db.findOne<Record<string, unknown>>({ model: 'subscriptions', namespace: 'billfn', where });
+      Object.assign(env.live, { transactionId: 'txn_b', status: 1, ...period(PERIOD_B) });
+      clock.current += 1000;
+      expect((await env.deliver('notif_renew_b', 'DID_RENEW', 'txn_b', undefined, {
+        status: 1, signedDate: clock.current, fields: { revocationDate: undefined, ...period(PERIOD_B) }
+      })).ok).toBe(true);
+      expect(await row()).toMatchObject({ status: 'active', providerChargeId: 'txn_b' });
+      clock.current += 1000;
+      const signedDate = clock.current;
+      clock.current += 1000;
+      // StoreKit lags and returns the replaced first charge, canceled by its refund, from the earlier period.
+      Object.assign(env.live, { transactionId: 'txn_refund', status: 5, ...period(PERIOD_A) });
+      const deliver = () => env.deliver('notif_refund_a', 'REFUND', 'txn_refund', undefined, { status: 5, signedDate, fields: period(PERIOD_A) });
+
+      await expect(deliver()).rejects.toMatchObject({ code: 'BILLFN_PROVIDER_ERROR' });
+      expect(await row()).toMatchObject({ status: 'active', providerChargeId: 'txn_b' });
+      expect(await env.billfn.getEntitlements(env.subject)).toMatchObject({ ok: true, data: { entitlements: { status: 'active' } } });
+
+      // StoreKit catches up and shows renewal B: the notice settles and B keeps its access.
+      Object.assign(env.live, { transactionId: 'txn_b', status: 1, ...period(PERIOD_B) });
+      expect((await deliver()).ok).toBe(true);
+      expect(await row()).toMatchObject({ status: 'active', providerChargeId: 'txn_b' });
+    });
+
+    it('refuses a read of an unrecorded earlier renewal shown canceled on a row first verified at a later renewal', async () => {
+      const clock = { current: Date.parse('2026-12-10T00:00:00.000Z') };
+      // First verified at renewal C, so the earlier renewal txn_b was never recorded on the row.
+      const env = await subscribed({ clock, purchasedAt: PERIOD_C });
+      const where = [{ field: 'id', operator: 'eq' as const, value: env.verified.subscription.id }];
+      const row = () => env.db.findOne<Record<string, unknown>>({ model: 'subscriptions', namespace: 'billfn', where });
+      clock.current += 1000;
+      const signedDate = clock.current;
+      clock.current += 1000;
+      // StoreKit lags and returns txn_b, canceled by its refund, from its earlier period.
+      Object.assign(env.live, { transactionId: 'txn_b', status: 5, ...period(PERIOD_B) });
+      const deliver = () => env.deliver('notif_refund_b', 'REFUND', 'txn_b', undefined, { status: 5, signedDate, fields: period(PERIOD_B) });
+
+      await expect(deliver()).rejects.toMatchObject({ code: 'BILLFN_PROVIDER_ERROR' });
+      expect(await row()).toMatchObject({ status: 'active', providerChargeId: 'txn_refund' });
+      expect(await env.billfn.getEntitlements(env.subject)).toMatchObject({ ok: true, data: { entitlements: { status: 'active' } } });
+
+      // StoreKit catches up and shows the current renewal: the notice settles and it keeps its access.
+      Object.assign(env.live, { transactionId: 'txn_refund', status: 1, ...period(PERIOD_C) });
+      expect((await deliver()).ok).toBe(true);
+      expect(await row()).toMatchObject({ status: 'active', providerChargeId: 'txn_refund' });
+    });
+
+    it('never restores access a concurrent write removed while StoreKit was read: the notice is retried, then applies', async () => {
       const clock = { current: Date.parse('2026-11-10T00:00:00.000Z') };
       const env = await subscribed({ clock, purchasedAt: PERIOD_A });
       const where = [{ field: 'id', operator: 'eq' as const, value: env.verified.subscription.id }];
       const row = () => env.db.findOne<Record<string, unknown>>({ model: 'subscriptions', namespace: 'billfn', where });
       const signedDate = clock.current + 1000;
       clock.current += 3000;
-      // StoreKit lags and still shows the stored charge active while a cancellation of it is written.
       env.live.beforeAnswer = async () => {
         env.live.beforeAnswer = undefined;
         const current = await row();
@@ -712,13 +763,24 @@ describe('Apple refund settlement', () => {
           metadata: { ...(current?.metadata as Record<string, unknown>), billfnProviderEventOccurredAt: new Date(signedDate - 500).toISOString() }
         } });
       };
+      const deliver = () => env.deliver('notif_refund_x', 'REFUND', 'txn_unlinked', undefined, { status: 5, signedDate, fields: period(PERIOD_B) });
 
-      await env.deliver('notif_refund_x', 'REFUND', 'txn_unlinked', undefined, { status: 5, signedDate }).catch(() => null);
+      await expect(deliver()).rejects.toMatchObject({ code: 'BILLFN_PROVIDER_ERROR' });
       expect(env.live.beforeAnswer).toBeUndefined();
+      const receipt = await env.db.findOne<{ processedAt?: string | null }>({
+        model: 'webhookReceipts', namespace: 'billfn', where: [{ field: 'providerEventId', operator: 'eq', value: 'notif_refund_x' }]
+      });
+      expect(receipt).not.toBeNull();
+      expect(receipt?.processedAt ?? null).toBeNull();
       expect(await row()).toMatchObject({ status: 'canceled', providerChargeId: 'txn_refund' });
+
+      // StoreKit now shows the refunded renewal: the redelivered notice applies it.
+      Object.assign(env.live, { transactionId: 'txn_unlinked', status: 5, ...period(PERIOD_B) });
+      expect((await deliver()).ok).toBe(true);
+      expect(await row()).toMatchObject({ status: 'canceled', providerChargeId: 'txn_unlinked' });
     });
 
-    it('keeps a renewal bound while a confirmed refund of an unlinked renewal is read, and re-checks it when the write is retried', async () => {
+    it('keeps a renewal bound while a confirmed refund of an unlinked renewal is read', async () => {
       const clock = { current: Date.parse('2026-11-10T00:00:00.000Z') };
       const env = await subscribed({ clock, purchasedAt: PERIOD_A });
       const committedAt = clock.current + 2000;

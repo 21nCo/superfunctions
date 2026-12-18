@@ -9,7 +9,7 @@
 /** `shipped`: behavior of a released version. `intended`: an approved fix not yet shipped. `deferred`: accepted as pre-existing or deferred. */
 export type CaseStatus = "shipped" | "intended" | "deferred";
 
-export type Product = "oauth" | "searchfn" | "secfn" | "nos" | "logfn" | "catchfn";
+export type Product = "oauth" | "searchfn" | "secfn" | "nos" | "logfn" | "catchfn" | "reviewfn" | "probefn" | "nucleum";
 
 /** Engine entry point or product adapter a case runs through. */
 export type CaseEntry =
@@ -22,7 +22,15 @@ export type CaseEntry =
   | "catchfn.redactObject"
   | "catchfn.redactString"
   | "catchfn.redactUrl"
-  | "catchfn.redactHeaders";
+  | "catchfn.redactHeaders"
+  | "reviewfn.redactHarnessOutput"
+  | "reviewfn.redactHarnessEvents"
+  | "reviewfn.redactDisplayText"
+  | "reviewfn.cliTranscript"
+  | "probefn.redactSensitiveData"
+  | "probefn.createCheckpoint"
+  | "probefn.diffSemanticLayouts"
+  | "nucleum.captureEvent";
 
 /** Product policy a case belongs to: masking it is the product's own choice, not a default every product must make. */
 export type OptIn = "payment" | "identity";
@@ -56,9 +64,11 @@ export interface CaseContext {
 /**
  * An expected hidden span: the exact text of the original input that must not
  * appear in the output. `path` names the field holding it for structured input;
- * a path without text means the whole field value.
+ * a path without text means the whole field value. `scoped` checks the span only
+ * in the output at that path, for text that a typed field elsewhere keeps by design
+ * (a credential spelled like an enum value).
  */
-export type HiddenSpec = string | { text?: string; path?: string; occurrence?: number };
+export type HiddenSpec = string | { text?: string; path?: string; occurrence?: number; scoped?: true };
 
 /** Text or typed field that must survive exactly. */
 export type SafeSpec = string | { text?: string; path?: string };
@@ -90,10 +100,15 @@ export interface RedactionCase {
   hidden: HiddenSpec[];
   safe?: SafeSpec[];
   bounds?: CaseBounds;
+  /**
+   * Product-specific facts the output must show besides its text (ProbeFn's redaction count and paths, a
+   * comparator's finding IDs). The driver reports them as `details`; a shipped case must match them exactly.
+   */
+  expect?: Record<string, unknown>;
 }
 
 export const STATUSES: readonly CaseStatus[] = ["shipped", "intended", "deferred"];
-export const PRODUCTS: readonly Product[] = ["oauth", "searchfn", "secfn", "nos", "logfn", "catchfn"];
+export const PRODUCTS: readonly Product[] = ["oauth", "searchfn", "secfn", "nos", "logfn", "catchfn", "reviewfn", "probefn", "nucleum"];
 export const OPT_INS: readonly OptIn[] = ["payment", "identity"];
 export const ENTRIES: Record<CaseEntry, Product> = {
   "oauth.redactOAuthValue": "oauth",
@@ -106,6 +121,14 @@ export const ENTRIES: Record<CaseEntry, Product> = {
   "catchfn.redactString": "catchfn",
   "catchfn.redactUrl": "catchfn",
   "catchfn.redactHeaders": "catchfn",
+  "reviewfn.redactHarnessOutput": "reviewfn",
+  "reviewfn.redactHarnessEvents": "reviewfn",
+  "reviewfn.redactDisplayText": "reviewfn",
+  "reviewfn.cliTranscript": "reviewfn",
+  "probefn.redactSensitiveData": "probefn",
+  "probefn.createCheckpoint": "probefn",
+  "probefn.diffSemanticLayouts": "probefn",
+  "nucleum.captureEvent": "nucleum",
 };
 
 /** Builder marker for inputs that need runtime construction (Maps, Errors, getters, large strings). */
@@ -152,6 +175,7 @@ export function validateCase(value: unknown): string[] {
   } else {
     for (const spec of testCase.hidden) {
       if (typeof spec === "string" ? spec === "" : !spec?.text && !spec?.path) errors.push("hidden span needs text or a path");
+      if (typeof spec === "object" && spec?.scoped && !spec.path) errors.push("a scoped hidden span needs a path");
     }
   }
   if (testCase.safe !== undefined && !Array.isArray(testCase.safe)) errors.push("safe must be a list");

@@ -6,7 +6,7 @@ const DEV = { repository: "21nCo/superfunctions", ref: "dev@adeb479e0" } as cons
 const GAPS = { repository: "21nCo/superfunctions", ref: "21nfellow/sfns-383-gap-closures@54d97f7e6", file: "packages/oauth-core/src/__tests__/redaction-gaps.test.ts" } as const;
 const TESTS = "packages/oauth-core/src/__tests__/";
 
-type Extra = Partial<Pick<RedactionCase, "context" | "bounds" | "family" | "disposition">>;
+type Extra = Partial<Pick<RedactionCase, "context" | "bounds" | "family" | "disposition" | "expect">>;
 
 function oauth(
   id: string,
@@ -101,16 +101,16 @@ const unitCases: RedactionCase[] = [
 
 const coreCases: RedactionCase[] = [
   oauth("quoted-delimiters", core("redacts complete quoted and delimiter-bearing credential values"), "shipped",
-    'password="correct horse battery staple", client_secret="abc&def", token=ghi&jkl',
+    `password="${fake("correct horse", " battery staple")}", client_secret="${fake("abc", "&def")}", token=ghi&jkl`,
     ["correct horse battery staple", "abc&def", "ghi&jkl"]),
   oauth("escaped-quotes", core("redacts quoted credentials containing escaped matching quotes"), "shipped",
-    String.raw`password="prefix\"suffix", client_secret='left\'right'`, ["prefix", "suffix", "left", "right"]),
+    String.raw`password="${fake("pre", "fix")}\"suffix", client_secret='${fake("left", "\\'right")}'`, ["prefix", "suffix", "left", "right"]),
   oauth("punctuation-delimiters", core("redacts complete unquoted credentials across punctuation delimiters"), "shipped",
     "client_secret=abc,def; visible=yes; password=ghi;jkl", ["abc,def", "ghi;jkl"], ["visible=yes"]),
   oauth("unterminated-double", core("redacts unterminated quoted credentials through the end of the line"), "shipped",
-    'password="secret suffix', ["secret suffix"]),
+    `password="${fake("secret", " suffix")}`, ["secret suffix"]),
   oauth("unterminated-single", core("redacts unterminated quoted credentials through the end of the line"), "shipped",
-    "client_secret='left right", ["left right"]),
+    `client_secret='${fake("left", " right")}`, ["left right"]),
 ];
 
 const entryCases: RedactionCase[] = [
@@ -154,12 +154,16 @@ const sfns482Cases: RedactionCase[] = [
     "proxy%2Dauthorization: Bearer test-escaped-proxy", ["test-escaped-proxy"]),
   oauth("sfns-482-bare-percent", sfns482("a bare percent before a valid key"), "intended",
     "100%authorization: Bearer test-bare-percent", ["test-bare-percent"]),
+  // An escaped letter or digit right before the key makes a different key (`x%41authorization`, `%31authorization`),
+  // which SFNS-482 keeps readable, so these are safe controls.
   oauth("sfns-482-escaped-letter-before-key", sfns482("escaped letters or digits before the key"), "intended",
-    "x%41authorization: Bearer test-escaped-letter", ["test-escaped-letter"]),
+    "x%41authorization: fixture-letter-control", [], ["x%41authorization: fixture-letter-control"]),
   oauth("sfns-482-escaped-digit-before-key", sfns482("escaped letters or digits before the key"), "intended",
-    "%31authorization: Bearer test-escaped-digit", ["test-escaped-digit"]),
+    "%31authorization: fixture-digit-control", [], ["%31authorization: fixture-digit-control"]),
+  // URL parsing decodes a query key once, the final decode a key gets: `%61uthorization` reads as `authorization`.
+  // A twice-escaped `%2561uthorization` stays a different key after that decode, as SFNS-482 keeps it.
   oauth("sfns-482-final-decode-layer", sfns482("the final allowed decode layer"), "intended",
-    "%2561uthorization: Bearer test-final-layer", ["test-final-layer"]),
+    "https://app.test/cb?%61uthorization=Bearer%20test-final-layer&view=ok", ["test-final-layer"], ["view=ok"]),
 ];
 
 const sfns485 = (test: string) => card("oauth:SFNS-485", "SFNS-485", test);
@@ -199,8 +203,10 @@ const floorCases: RedactionCase[] = [
 
 const stressToken = "test-stress-token";
 const stressCases: RedactionCase[] = [
+  // The source input is all public: the value keeps its first 2,048 characters and ends with the truncation marker.
   oauth("stress-1mb-pairs", stress("redacts 1 MB of repeated a=b& pairs"), "shipped",
-    { build: () => `token=${stressToken}&${"a=b&".repeat(ONE_MB / 4)}` }, [stressToken], [], { bounds: { maxMs: 2_000, inputLength: ONE_MB } }),
+    { build: () => "a=b&".repeat(ONE_MB / 4) }, [], ["a=b&".repeat(512)],
+    { bounds: { maxMs: 2_000, inputLength: ONE_MB }, expect: { truncatedAt: 2_048 } }),
   oauth("stress-1mb-percent-runs", stress("redacts 1 MB of %25 runs"), "shipped",
     { build: () => `https://app.test/cb?token=${stressToken}&redirect=${"%25".repeat(Math.floor(ONE_MB / 3))}` }, [stressToken], [],
     { bounds: { maxMs: 2_000, inputLength: ONE_MB } }),

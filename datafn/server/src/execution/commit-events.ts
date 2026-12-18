@@ -1,4 +1,10 @@
-/** Internal transactional delete capture. DATA-109 owns activation and delivery. */
+/**
+ * Durable commit events: transactional delete capture. A host installs
+ * `datafnCommitEventsPlugin` to learn about permanent deletes of chosen
+ * resources; its `onDelete` hook runs inside the deleting write's transaction
+ * and enqueues sealed events with it. `drainCommitEvents`
+ * (commit-event-delivery.ts) claims, resolves and delivers them.
+ */
 import { createHash, randomUUID } from "crypto";
 import { endpointList, getRelationJoinTableName } from "@datafn/core";
 import type { Adapter } from "@superfunctions/db";
@@ -6,15 +12,20 @@ import type { Adapter } from "@superfunctions/db";
 import type { DatafnPlugin, DatafnRelationSchema, DatafnSchema } from "../core-types.js";
 import type { DatafnLogger } from "../logger.js";
 import { adapterIdentity, ensureInternalTable, registerAdapterWrapper } from "./internal-tables.js";
+import {
+  commitEventSealKeys,
+  MIN_COMMIT_EVENT_SECRET_LENGTH,
+  sealCommitEvent,
+  type CommitEventSealKeys,
+} from "./commit-event-seal.js";
 
 export const COMMIT_EVENT_OUTBOX_TABLE = "__datafn_commit_events";
 export const COMMIT_EVENT_FENCE_TABLE = "__datafn_commit_event_fences";
 
 /**
  * Marks the commit events plugin among the server's plugins. Deliberately not
- * `Symbol.for`: only this module can mint the plugin, and the package does
- * not export it until the delivery slice (DATA-109) ships the drainer, so a
- * host cannot enable capture of events nothing would deliver.
+ * `Symbol.for`: only `datafnCommitEventsPlugin` mints the plugin, so its
+ * configuration is always validated and its secret never stored on it.
  */
 export const DATAFN_COMMIT_EVENTS_CAPABILITY: unique symbol = Symbol("datafn.commit-events");
 
@@ -75,6 +86,13 @@ export interface DatafnCommitEventsConfig {
    * must not call external services: a throw rolls the write back.
    */
   onDelete(context: CommitDeleteContext): void | Promise<void>;
+  /**
+   * Seals every event, and verifies every cleanup decision, so a drain never
+   * acts on an outbox row changed outside DataFn. At least 32 characters;
+   * the drainer gets the same value. A list rotates: its first secret seals
+   * new events and decisions, and every one of them verifies stored rows.
+   */
+  secret: string | readonly string[];
 }
 
 export type DatafnCommitEventsPlugin = DatafnPlugin & {
@@ -207,6 +225,25 @@ export function invalidCommitEvents(message: string): never {
   throw new DatafnCommitEventsError("DATAFN_COMMIT_EVENTS_INVALID", message);
 }
 
+/** The seal keys of `secret`; throws DATAFN_COMMIT_EVENTS_INVALID (without the secret) when it is unusable. */
+export function requireCommitEventSealKeys(secret: unknown, owner: string): CommitEventSealKeys {
+  const keys = commitEventSealKeys(secret);
+  if (!keys) {
+    invalidCommitEvents(
+      `${owner} needs a secret: a string of at least ${MIN_COMMIT_EVENT_SECRET_LENGTH} characters, or a non-empty list of them`,
+    );
+  }
+  return keys;
+}
+
+const SEAL_KEYS = new WeakMap<DatafnCommitEventsConfig, CommitEventSealKeys>();
+
+function sealKeysOf(config: DatafnCommitEventsConfig): CommitEventSealKeys {
+  const keys = SEAL_KEYS.get(config);
+  if (!keys) invalidCommitEvents("commit events must be installed with datafnCommitEventsPlugin");
+  return keys;
+}
+
 /** Roll back if a column truncates or changes an event's stored identity or payload. */
 function assertStoredRow(row: Record<string, unknown> | null, written: Record<string, string>): void {
   for (const [column, value] of Object.entries(written)) {
@@ -231,10 +268,13 @@ export function datafnCommitEventsPlugin(config: DatafnCommitEventsConfig): Data
   for (const resource of config.resources) {
     if (typeof resource !== "string" || resource.length === 0) invalidCommitEvents("commit event resources must be non-empty strings");
   }
-  const frozen: DatafnCommitEventsConfig = {
+  const keys = requireCommitEventSealKeys(config.secret, "datafnCommitEventsPlugin");
+  // The secret stays out of the plugin object: only the keys map holds it.
+  const frozen = Object.freeze({
     resources: Object.freeze([...config.resources]),
     onDelete: config.onDelete,
-  };
+  }) as DatafnCommitEventsConfig;
+  SEAL_KEYS.set(frozen, keys);
   return {
     name: "datafn-commit-events",
     runsOn: ["server"],
@@ -430,6 +470,29 @@ async function assertTransactionalEngine(db: Adapter): Promise<void> {
   }
 }
 
+const SEAL_COLUMNS = ["event_seal", "decision_seal"] as const;
+
+/**
+ * Adds the seal columns to a PostgreSQL outbox created before they existed
+ * (CREATE TABLE IF NOT EXISTS keeps an older table as it is). Unsealed rows
+ * left in such a table fail verification and are isolated by the drainer.
+ * Only PostgreSQL and the schemaless memory adapter can capture events.
+ */
+async function addSealColumns(db: Adapter): Promise<void> {
+  const rawSql = db.rawSql;
+  if (rawSql?.dialect !== "postgres") return;
+  for (const column of SEAL_COLUMNS) {
+    const present = await rawSql.query(
+      `SELECT 1 AS present FROM pg_attribute WHERE attrelid = to_regclass('"${COMMIT_EVENT_OUTBOX_TABLE}"') ` +
+        `AND attname = '${column}' AND NOT attisdropped`,
+    );
+    // Only when the catalog lacks it, so later starts never need the ALTER lock.
+    if (present.length === 0) {
+      await rawSql.execute(`ALTER TABLE "${COMMIT_EVENT_OUTBOX_TABLE}" ADD COLUMN IF NOT EXISTS "${column}" text`);
+    }
+  }
+}
+
 async function ensureTablesAndFenceRow(db: Adapter, namespace?: string): Promise<void> {
   const key = adapterIdentity(db);
   let ready = OUTBOX_COLUMNS_READY.get(key);
@@ -446,6 +509,7 @@ async function ensureTablesAndFenceRow(db: Adapter, namespace?: string): Promise
         }
       }
       await assertTransactionalEngine(db);
+      await addSealColumns(db);
     })();
     OUTBOX_COLUMNS_READY.set(key, ready);
     ready.catch(() => {
@@ -478,8 +542,16 @@ async function ensureTablesAndFenceRow(db: Adapter, namespace?: string): Promise
   fenceIds.add(fenceId);
 }
 
-/** Lock the namespace's fence until the write settles, for DATA-109 cleanup decisions. */
-async function takeCommitEventFence(tx: Adapter, namespace: string): Promise<void> {
+/**
+ * Takes the namespace's commit-event fence in the transaction `tx`: an update
+ * of its fence row, held locked until `tx` ends. DataFn writes take it first
+ * while commit events are installed, and a drain takes it before calling
+ * `resolve`, so the two never interleave. An application that writes
+ * references outside DataFn calls `ensureCommitEventTables(db, namespace)`
+ * before such a transaction and this as its first statement. A failure throws
+ * DATAFN_COMMIT_EVENTS_UNAVAILABLE; retry the transaction.
+ */
+export async function takeCommitEventFence(tx: Pick<Adapter, "internal">, namespace: string): Promise<void> {
   commitEventNamespaceKey(namespace);
   try {
     await holdOrCreateFence(tx, namespace);
@@ -488,7 +560,7 @@ async function takeCommitEventFence(tx: Adapter, namespace: string): Promise<voi
   }
 }
 
-async function holdOrCreateFence(tx: Adapter, namespace: string): Promise<void> {
+async function holdOrCreateFence(tx: Pick<Adapter, "internal">, namespace: string): Promise<void> {
   const now = new Date().toISOString();
   const fenceId = commitEventNamespaceKey(namespace);
   if (await updateCommitEventFence(tx, fenceId, now)) return;
@@ -505,7 +577,7 @@ async function holdOrCreateFence(tx: Adapter, namespace: string): Promise<void> 
 }
 
 /** Updates the fence row `fenceId` (a namespace key) with a fresh token; false when there is none. */
-async function updateCommitEventFence(tx: Adapter, fenceId: string, now: string): Promise<boolean> {
+export async function updateCommitEventFence(tx: Pick<Adapter, "internal">, fenceId: string, now: string): Promise<boolean> {
   // A fresh token, so drivers that count only changed rows (MySQL) report it.
   const updated = await tx.internal.update(
     COMMIT_EVENT_FENCE_TABLE,
@@ -538,8 +610,14 @@ function validateEventInput(event: CommitEventInput): { type: string; payload: s
   return { type: event.type, payload };
 }
 
+/** Forgets that the fence row `fenceId` exists, so the next ensure checks again. */
+export function forgetCommitEventFenceRow(db: Adapter, fenceId: string): void {
+  FENCE_ROWS_READY.get(adapterIdentity(db))?.delete(fenceId);
+}
+
 async function insertCommitEvent(
   tx: Adapter,
+  keys: CommitEventSealKeys,
   namespace: string,
   resource: string,
   recordId: string,
@@ -547,29 +625,34 @@ async function insertCommitEvent(
 ): Promise<string> {
   const id = randomUUID();
   const now = new Date().toISOString();
-  // The event's identity, which the write commits and later readers select
-  // by; each must be stored exactly.
+  const namespaceKey = commitEventNamespaceKey(namespace);
+  // The event's identity, which the write commits and the drainer verifies
+  // against its seal; each must be stored exactly.
   const identity = {
     id,
     namespace,
-    namespace_key: commitEventNamespaceKey(namespace),
+    namespace_key: namespaceKey,
     type,
     resource,
     record_id: recordId,
     payload,
     state: "queued",
+    created_at: now,
+    event_seal: sealCommitEvent(keys, {
+      id, namespace, namespaceKey, type, resource, recordId, payload, createdAt: now,
+    }),
+    decision: "",
+    decision_seal: "",
   };
   let stored: Record<string, unknown> | null;
   try {
     await tx.internal.create(COMMIT_EVENT_OUTBOX_TABLE, {
       ...identity,
-      decision: "",
       generation: 0,
       fence_token: "",
       attempts: 0,
       next_attempt_at: now,
       last_error: "",
-      created_at: now,
       updated_at: now,
     });
     // Read back in the write's transaction: a column the database cut short
@@ -581,6 +664,16 @@ async function insertCommitEvent(
     throw commitEventsUnavailable(error);
   }
   assertStoredRow(stored, identity);
+  // The initial counters and due time are not sealed: check them as written too.
+  const initial: Record<string, string> = { generation: "0", attempts: "0", next_attempt_at: now };
+  for (const [column, value] of Object.entries(initial)) {
+    if (String(stored?.[column] ?? "") !== value) {
+      throw new DatafnCommitEventsError(
+        "DATAFN_COMMIT_EVENTS_STORAGE_MISMATCH",
+        `The database did not store the commit event's ${column} as written`,
+      );
+    }
+  }
   return id;
 }
 
@@ -604,6 +697,7 @@ export function withCommitEvents(
 ): Adapter {
   if (!config) return db;
   const watched = new Set(config.resources);
+  const keys = sealKeysOf(config);
 
   const report = async (resource: string, id: string, row: Record<string, unknown>) => {
     let open = true;
@@ -634,7 +728,7 @@ export function withCommitEvents(
               const input = validateEventInput(event);
               await chain;
               if (enqueueFailure) throw enqueueFailure.error;
-              return insertCommitEvent(db, namespace, resource, id, input);
+              return insertCommitEvent(db, keys, namespace, resource, id, input);
             })().catch((error: unknown) => {
               enqueueFailure ??= { error };
               throw error;

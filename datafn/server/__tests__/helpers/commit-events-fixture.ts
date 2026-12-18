@@ -8,6 +8,9 @@ export type Json = Record<string, any>;
 
 export const EVENT_TYPE = "attachment.object-unreferenced";
 
+/** An obviously fake commit-event secret for tests. */
+export const TEST_SECRET = "test-commit-event-secret-0000000000000000";
+
 export const cleanupSchema = {
   resources: [
     { name: "note", version: 1, fields: [{ name: "title", type: "string", required: false }] },
@@ -29,6 +32,7 @@ export const cleanupSchema = {
 export function attachmentCleanupPlugin(onDelete?: (record: Record<string, unknown>) => void | Promise<void>) {
   return datafnCommitEventsPlugin({
     resources: ["attachment"],
+    secret: TEST_SECRET,
     async onDelete(ctx) {
       await onDelete?.(ctx.record);
       const objectId = ctx.record.objectId;
