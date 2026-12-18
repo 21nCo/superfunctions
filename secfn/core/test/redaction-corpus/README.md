@@ -10,9 +10,10 @@ The shared case set for the SecFn redaction engine (SEC-6). It holds every exist
 - `drivers/<product>.ts`: one driver per suite, running cases against the shipped implementation; `drivers/vendor/` holds the released oauth-core source, and `drivers/logfn_python.py` runs the Python LogFn redactor.
 - `floor/<product>.json`: the recorded floor, one line per case (`floor/logfn-python.json` for the second LogFn runtime).
 - `floor-suite.ts`: the floor, span and coverage checks every test file shares.
-- `manifest.test.ts`: schema, coverage and floor checks for OAuth, SearchFn, SecFn and nos.
-- `logfn-watchfn-catchfn.test.ts`: the same checks for LogFn (both runtimes) and CatchFn, plus generator determinism and runtime agreement.
-- `reviewfn-probefn-nucleum.test.ts`: the same checks for ReviewFn, ProbeFn and Nucleum, plus family coverage and the ReviewFn typed-field check.
+- `secret-literals.ts`: the check that no case file commits a credential-shaped literal.
+- `manifest.test.ts`: the committed-literal check over every case file, plus schema, coverage and floor checks for OAuth, SearchFn, SecFn and nos.
+- `logfn-watchfn-catchfn.test.ts`: the schema, coverage and floor checks for LogFn (both runtimes) and CatchFn, plus generator determinism and runtime agreement.
+- `reviewfn-probefn-nucleum.test.ts`: the schema, coverage and floor checks for ReviewFn, ProbeFn and Nucleum, plus family coverage and the ReviewFn typed-field check.
 
 ## Case format
 
@@ -28,15 +29,15 @@ A case with an `optIn` (`payment`, `identity`) is a product-context opt-in: the 
 
 Cases in the `detection-only` group are scanner-only negatives (fixtures, templates, paths, identifiers, allow markers). They describe what a detector reports, not output policy.
 
-A hidden span with `scoped: true` is checked only in the output at its `path`: ReviewFn keeps a credential spelled like an enum value (`completed`, `high`) in its typed field by design, while the same text must leave free-text fields. An `expect` object names facts the output must show besides its text (ProbeFn's redaction count and paths, a comparator's finding IDs); the driver reports them as `details`, the floor records them, and a shipped case must match them exactly.
+A hidden span with `scoped: true` is checked only in the output at its `path`: ReviewFn keeps a credential spelled like an enum value (`completed`, `high`) in its typed field by design, while the same text must leave free-text fields. An `expect` object names facts the output must show besides its text (ProbeFn's redaction count and paths, a comparator's finding IDs, where an OAuth value was truncated); the driver reports them as `details`, the floor records them, and a shipped case must match them exactly.
 
-Fixture secrets are obviously fake and assembled at runtime; no committed literal has a real credential format.
+Fixture secrets are obviously fake and assembled at runtime; no committed literal has a real credential format. A made-up value under a credential name (`password`, `token`, `secret`, `key` and the like), as a field or as `name=value` text, either reads as fake (`test-…`) or is assembled at runtime (`fake("pwd-", "private")`, `${…}`), so generic password detectors do not flag it; the case input stays the same. `manifest.test.ts` fails when a case file breaks this, through the `@secfn/core` scanner and a credential-assignment check over every string literal.
 
 ## Drivers and the floor
 
 | Product | Implementation | Hidden means | Safe means |
 | --- | --- | --- | --- |
-| `oauth` | `@superfunctions/oauth-core` 0.2.2: `packages/oauth-core/src/redaction.ts` at tag `superfunctions-oauth-core-v0.2.2`, vendored in `drivers/vendor/` (pinned by SHA-256) because `dev` has unreleased changes | no part of the span (nor a delimiter-separated fragment of three or more characters) is in the redacted value | the text is in the redacted value; a named field keeps its value and type at its path |
+| `oauth` | `@superfunctions/oauth-core` 0.2.2: `packages/oauth-core/src/redaction.ts` at tag `superfunctions-oauth-core-v0.2.2`, vendored in `drivers/vendor/` (pinned by SHA-256, kept LF through `.gitattributes`, and listed as an intentional copy in `.jscpd.json` and `.sonarcloud.properties`) because `dev` has unreleased changes. `details`: where a case naming `expect` truncated a string value | no part of the span (nor a delimiter-separated fragment of three or more characters) is in the redacted value | the text is in the redacted value; a named field keeps its value and type at its path |
 | `searchfn` | `@searchfn/adapter-meilisearch` 0.1.1 and `@searchfn/adapter-postgres` 0.2.0: their shared `src/internal/redaction.ts` on `dev`, unchanged since those tags. The `@searchfn/adapter-contracts` helper on `next` is not released, so cases only it meets are `intended` | as for `oauth` | as for `oauth` |
 | `secfn` | `@secfn/core` 0.0.5 scanner on `dev` | the input is reported and no report (table, JSON, SARIF) prints the span or a fragment of it. A finding's `context` field is not printed by any report, so it is not output here. Spans no single finding covers are also listed under `unflagged` | no finding flags the text |
 | `nos` | `thyaravind/nos` `secret-detectors.mjs` at `0cdbb19e` | a finding's match covers the span | no finding flags the text |
