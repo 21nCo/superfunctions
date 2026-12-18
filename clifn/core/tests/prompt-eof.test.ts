@@ -177,6 +177,14 @@ describe("piped prompt input", () => {
     await expect(readPipedLine(input)).resolves.toBe("");
   });
 
+  it("references the input again while a question waits", async () => {
+    const input = Object.assign(new PassThrough(), { ref: vi.fn() });
+    const pending = readPipedLine(input);
+    expect(input.ref).toHaveBeenCalledTimes(1);
+    input.end("y\n");
+    await expect(pending).resolves.toBe("y");
+  });
+
   it("keeps the injected ask path unchanged", async () => {
     const ask = vi.fn(async () => "yes");
     await expect(createPrompt({ ask }).confirm("Go")).resolves.toBe(true);

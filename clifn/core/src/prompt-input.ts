@@ -196,6 +196,8 @@ function readNextLine(input: NodeJS.ReadableStream, state: PipedInputState): Pro
     input.on("end", onEnd);
     input.on("close", onEnd);
     input.on("error", onError);
+    // A JSON stdin read that overflowed unreferences stdin; a question waiting for an answer must keep the process alive.
+    (input as { ref?: () => void }).ref?.();
     input.resume();
   });
 }
