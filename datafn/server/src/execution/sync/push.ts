@@ -1367,7 +1367,7 @@ export async function executePush(
     }
 
     // Cross-batch dedup
-    const cached = await idempotencyStore.get(mut.clientId, mut.mutationId);
+    const cached = await idempotencyStore.get(mut.clientId, mut.mutationId, mut);
     if (cached && kvReadIds !== undefined && !receiptMatchesTarget(cached, mut)) {
       errors.push({ mutationId: mut.mutationId, code: "CONFLICT", message: "Mutation receipt does not match the requested record", path: "mutationId", retryable: false });
       continue;
@@ -1473,7 +1473,7 @@ export async function executePush(
           if (txStore) {
             let stored: MutationResult | null;
             try {
-              stored = await txStore.get(mut.clientId, mut.mutationId);
+              stored = await txStore.get(mut.clientId, mut.mutationId, mut);
             } catch (error) {
               throw commitEventsUnavailable(error);
             }

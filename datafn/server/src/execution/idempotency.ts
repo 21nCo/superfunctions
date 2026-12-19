@@ -66,7 +66,16 @@ export interface IdempotencyStore {
   /**
    * Get a previously stored mutation result
    */
-  get(clientId: string, mutationId: string): Promise<MutationResult | null>;
+  get(
+    clientId: string,
+    mutationId: string,
+    /**
+     * DATA-168: the record the retried mutation targets. A store with the
+     * legacy receipt transition on consults it on a scoped miss; other stores
+     * ignore it.
+     */
+    target?: { resource?: unknown; id?: unknown; operation?: unknown; record?: unknown },
+  ): Promise<MutationResult | null>;
 
   /**
    * Store a mutation result for deduplication
@@ -86,6 +95,33 @@ export interface IdempotencyStore {
    * `scopeIdempotencyStore`, which qualifies the client id instead.
    */
   scoped?(scope: IdempotencyScope): IdempotencyStore;
+}
+
+/**
+ * DATA-168: the opt-in transition for receipts a 0.2.x worker wrote. Active
+ * while the server clock is before `untilMs` (the option's `until`, exclusive).
+ */
+export interface LegacyReceiptTransition {
+  untilMs: number;
+  now: () => number;
+  /** Names of the schema-declared date fields of a resource (0.2.x logged these as epoch milliseconds). */
+  dateFields?: (resource: string) => readonly string[];
+}
+
+/** The error message of a legacy receipt no evidence in the request's namespace ties to the retried mutation. */
+export const LEGACY_RECEIPT_UNATTRIBUTABLE = "legacy-receipt-unattributable";
+
+/** Whether a result is the refusal of an unattributable legacy receipt (a fresh result, not a replay). */
+export function isLegacyRefusal(result: MutationResult): boolean {
+  return legacyRefusals.has(result);
+}
+
+const legacyRefusals = new WeakSet<MutationResult>();
+
+/** Mark a freshly built result as the refusal of an unattributable legacy receipt. */
+export function markLegacyRefusal(result: MutationResult): MutationResult {
+  legacyRefusals.add(result);
+  return result;
 }
 
 /** The tenant and caller an idempotency record belongs to. */
