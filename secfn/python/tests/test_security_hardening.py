@@ -906,6 +906,15 @@ async def test_text_after_a_database_url_stays_redacted(
     assert result.context.split("\n")[:2] == ["URL=[redacted]", "next line"]
 
 
+@pytest.mark.asyncio
+async def test_a_mongodb_srv_url_is_reported_once(tmp_path: Path, file_storage: FileStorage) -> None:
+    url = "mongodb+srv" + "://test-user:" + "test-password" + "@cluster.example.invalid/app"
+
+    results = await scan_text(tmp_path, file_storage, f"URL={url}\n")
+
+    assert len(results) == 1
+
+
 @pytest.mark.parametrize(
     ("urls", "echo"),
     [

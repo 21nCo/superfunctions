@@ -113,13 +113,20 @@ class SecretScanner:
 
         for pattern_def, compiled_pattern in self.compiled_patterns:
             for match in compiled_pattern.finditer(content):
-                self._learn(match, spans, values)
-                if "secret" in compiled_pattern.groupindex:
-                    # A match can swallow another one inside its span (one
-                    # URL running into the next in a comma-separated list).
-                    # Find those too, so their passwords are learned.
-                    for inner in self._overlapping(compiled_pattern, content, match):
-                        self._learn(inner, spans, values)
+                if match.end() > match.start():
+                    spans.append((match.start(), match.end()))
+                    values.add(match.group(0))
+                # A captured value (such as the key after "api_key=") may
+                # also appear elsewhere without the text around it. A group
+                # named "secret" (a URL's password) counts at any length.
+                values.update(
+                    group for group in match.groups() if group and len(group) >= MIN_CAPTURED_VALUE
+                )
+                secret = match.groupdict().get("secret")
+                if secret:
+                    # A URL password may be percent-encoded; its decoded
+                    # form can appear elsewhere too.
+                    values.update(value for value in (secret, unquote(secret)) if value)
 
                 match_text = match.group(0)
                 entropy = calculate_entropy(match_text)
@@ -173,41 +180,6 @@ class SecretScanner:
             )
 
         return results
-
-    @staticmethod
-    def _learn(match: "re.Match[str]", spans: List[Tuple[int, int]], values: Set[str]) -> None:
-        """Record a match's span and the values it shows, for redaction."""
-        if match.end() > match.start():
-            spans.append((match.start(), match.end()))
-            values.add(match.group(0))
-        # A captured value (such as the key after "api_key=") may also appear
-        # elsewhere without the text around it. A group named "secret" (a
-        # URL's password) counts at any length.
-        values.update(
-            group for group in match.groups() if group and len(group) >= MIN_CAPTURED_VALUE
-        )
-        secret = match.groupdict().get("secret")
-        if secret:
-            # A URL password may be percent-encoded; its decoded form can
-            # appear elsewhere too.
-            values.update(value for value in (secret, unquote(secret)) if value)
-
-    @staticmethod
-    def _overlapping(
-        compiled_pattern: "re.Pattern[str]", content: str, outer: "re.Match[str]"
-    ) -> Iterator["re.Match[str]"]:
-        """Yield every match that starts inside outer's span.
-
-        Such a match may end past outer (a quote can end outer first); its
-        whole span is redacted too.
-        """
-        position = outer.start() + 1
-        while position < outer.end():
-            inner = compiled_pattern.search(content, position)
-            if inner is None or inner.start() >= outer.end():
-                return
-            yield inner
-            position = inner.start() + 1
 
     async def scan_directory(
         self, directory: str, recursive: bool = True

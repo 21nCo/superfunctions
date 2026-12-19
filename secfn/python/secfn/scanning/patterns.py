@@ -46,10 +46,20 @@ DEFAULT_PATTERNS = [
         name="Database Connection String",
         pattern=(
             r"(?i)\b(?:postgres|postgresql|mysql|mongodb|mongodb\+srv|redis|rediss)"
-            # An optional driver suffix, such as postgresql+psycopg2.
-            r"(?:\+[a-z0-9_]+)?://[^:\s/@]*:(?P<secret>[^@\s]+)@[^\s'\"]+"
+            r"://[^:\s/@]*:(?P<secret>[^@\s]+)@[^\s'\"]+"
         ),
         description="Database connection string with credentials",
+        severity=Severity.CRITICAL,
+    ),
+    # Driver-suffixed URLs such as postgresql+psycopg2:// are a separate
+    # pattern, so their matches never take text the pattern above matches.
+    SecretPattern(
+        name="Database Connection String",
+        pattern=(
+            r"(?i)\b(?:postgres|postgresql|mysql|mongodb|redis|rediss)\+(?!srv://)[a-z0-9_]+"
+            r"://[^:\s/@]*:(?P<secret>[^@\s]+)@[^\s'\"]+"
+        ),
+        description="Database connection string with a driver suffix and credentials",
         severity=Severity.CRITICAL,
     ),
 ]
