@@ -72,6 +72,16 @@ test('catalog build emits identical bytes and metadata for every canonical primi
   const badge = metadata.primitives.find(({ id }) => id === 'badge');
   assert.deepEqual(badge.variants, ['default', 'secondary', 'outline', 'destructive', 'success']);
   assert.equal(badge.props.find(({ name }) => name === 'variant').type, badge.variants.map((value) => JSON.stringify(value)).join(' | '));
+  for (const [id, name, type] of [
+    ['button', 'type', '"button" | "submit" | "reset"'],
+    ['checkbox', 'checked', 'boolean | "indeterminate"'],
+    ['checkbox', 'defaultChecked', 'boolean | "indeterminate"'],
+    ['tabs', 'orientation', '"horizontal" | "vertical"'],
+    ['scroll-area', 'orientation', '"horizontal" | "vertical" | "both"'],
+  ]) {
+    const component = metadata.primitives.find((primitive) => primitive.id === id);
+    assert.equal(component.props.find((prop) => prop.name === name).type, type);
+  }
 });
 
 test('registry generation binds metadata bytes to the signed catalog', (t) => {

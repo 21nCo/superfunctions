@@ -24,6 +24,38 @@ const ADDITIONAL_CANVAS_PARENTS = {
   table: { row: ['header', 'footer'] },
   'tree-view': { item: ['branch'] },
 };
+const AXIS_TYPE = '"horizontal" | "vertical"';
+const CHECKED_TYPE = 'boolean | "indeterminate"';
+const OVERLAY_SIDES = ['top', 'right', 'bottom', 'left'];
+const OVERLAY_PLACEMENT_TYPE = literalUnion(OVERLAY_SIDES.flatMap((side) => [side, `${side}-start`, `${side}-end`]));
+const SHARED_CANVAS_PROP_TYPES = {
+  dir: '"ltr" | "rtl"',
+  orientation: AXIS_TYPE,
+};
+// Narrow the broad types in the canonical anatomy where the public component has a literal contract.
+const CANVAS_PROP_TYPES = {
+  button: { type: '"button" | "submit" | "reset"' },
+  checkbox: { checked: CHECKED_TYPE, defaultChecked: CHECKED_TYPE },
+  'color-picker': { colorSpace: '"srgb" | "hsl"' },
+  drawer: { side: literalUnion(OVERLAY_SIDES) },
+  'floating-panel': { placement: OVERLAY_PLACEMENT_TYPE },
+  'hover-card': { placement: OVERLAY_PLACEMENT_TYPE },
+  marquee: { direction: '"left" | "right" | "up" | "down"', reducedMotionBehavior: '"stop" | "slow"' },
+  popover: { placement: OVERLAY_PLACEMENT_TYPE },
+  'qr-code': { errorCorrection: '"L" | "M" | "Q" | "H"' },
+  'scroll-area': { type: '"auto" | "always" | "scroll" | "hover"', orientation: `${AXIS_TYPE} | "both"` },
+  tabs: { activationMode: '"automatic" | "manual"' },
+  textarea: { resize: '"none" | "vertical" | "horizontal" | "both"' },
+  timer: { direction: '"down" | "up"' },
+  toast: { duplicatePolicy: '"ignore" | "replace" | "allow"' },
+  'toggle-group': { type: '"single" | "multiple"' },
+  tooltip: { placement: OVERLAY_PLACEMENT_TYPE },
+  'tree-view': { selectionMode: '"none" | "single" | "multiple"' },
+};
+
+function literalUnion(values) {
+  return values.map((value) => JSON.stringify(value)).join(' | ');
+}
 
 function pascal(value) {
   return value.split(/[-_]/).map((part) => part ? `${part[0].toUpperCase()}${part.slice(1)}` : '').join('');
@@ -646,6 +678,7 @@ export function createCanvasMetadata(primitives, registryPayload) {
     primitives: primitives.map(({ id, name, api, demo }) => {
       const variants = id === 'badge' ? BADGE_VARIANTS : COMPONENT_VARIANTS;
       const additionalParents = ADDITIONAL_CANVAS_PARENTS[id];
+      const propTypes = CANVAS_PROP_TYPES[id];
       const slots = api.parts.map(({ id: name, exportName, element, cardinality, valueProp }) => ({
         name,
         exportName,
@@ -661,7 +694,7 @@ export function createCanvasMetadata(primitives, registryPayload) {
         name,
         props: api.rootProps.map(({ name, type, required }) => ({
           name,
-          type: name === 'variant' ? variants.map((value) => JSON.stringify(value)).join(' | ') : type,
+          type: name === 'variant' ? literalUnion(variants) : propTypes?.[name] ?? SHARED_CANVAS_PROP_TYPES[name] ?? type,
           required,
         })),
         slots,
