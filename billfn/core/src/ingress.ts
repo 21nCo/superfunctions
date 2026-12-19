@@ -176,7 +176,7 @@ export function createWebhookIngress(config: BillFnWebhookIngressConfig): BillFn
     const request = (async () => {
       const response = await fetchImpl(url, {
         method: 'GET',
-        redirect: 'error',
+        redirect: 'manual',
         headers: { authorization: `Bearer ${config.internalToken}` },
         signal: controller.signal
       });

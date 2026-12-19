@@ -604,7 +604,7 @@ describe('ingress owner lookup budget', () => {
     await vi.advanceTimersByTimeAsync(1);
 
     expect((await response).status).toBe(503);
-    expect(fetch.mock.calls.every(([, init]) => init?.redirect === 'error')).toBe(true);
+    expect(fetch.mock.calls.every(([, init]) => init?.redirect === 'manual')).toBe(true);
     expect(forward).not.toHaveBeenCalled();
   });
 
