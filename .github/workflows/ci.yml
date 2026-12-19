@@ -114,6 +114,9 @@ jobs:
       - name: Verify UIFn registry KMS signer
         run: node --test scripts/sign-uifn-registry-kms.test.mjs
 
+      - name: Verify UIFn canvas catalog on Node.js 20
+        run: node --test scripts/uifn-canvas-metadata.test.mjs
+
       - name: Nested package-lock.json files are not tracked
         run: |
           node --test scripts/verify-package-lockfiles.test.mjs
@@ -210,6 +213,9 @@ jobs:
           node-version: "22"
           # Pull requests (Depot) skip the shared npm cache: Depot's is shared across branches.
           cache: ${{ github.event_name != 'pull_request' && 'npm' || '' }}
+
+      - name: Verify UIFn canvas catalog on Node.js 22
+        run: node --test scripts/uifn-canvas-metadata.test.mjs
 
       - name: Verify offline ReviewFn contracts
         run: |

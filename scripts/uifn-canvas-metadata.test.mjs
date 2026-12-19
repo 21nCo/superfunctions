@@ -1,0 +1,115 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHash, generateKeyPairSync, sign } from 'node:crypto';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { CATALOG_SOURCE } from '../uifn/catalog/src/catalog-source.mjs';
+import {
+  REGISTRY_SIGNATURE_DOMAIN,
+  REGISTRY_SIGNATURE_SCHEMA_VERSION,
+  registryKeyId,
+  registrySigningInput,
+  verifyRegistrySignatureEnvelope,
+} from '../uifn/registry/src/trust-verify-core.mjs';
+import { verifyRegistryCanvasMetadata } from '../uifn/registry/trust/canvas-metadata.mjs';
+import { createCanvasMetadata, readCanonicalPrimitives } from './uifn-delivery-generator.mjs';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+const catalogPath = 'uifn/registry/generated/catalog.json';
+const registryGenerator = 'scripts/generate-uifn-registry.mjs';
+const read = (relative) => readFileSync(path.join(root, relative));
+const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
+const run = (cwd, script, ...args) => execFileSync(process.execPath, [script, ...args], { cwd, timeout: 20_000 });
+
+function temporaryDirectory(t) {
+  const directory = mkdtempSync(path.join(tmpdir(), 'uifn-canvas-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  return directory;
+}
+
+test('catalog build emits identical bytes and metadata for every canonical primitive', (t) => {
+  const output = temporaryDirectory(t);
+  const generate = (mode) => run(root, 'scripts/generate-uifn-catalog.mjs', mode, '--canvas-metadata', '--output-dir', output);
+  const file = path.join(output, 'canvas-metadata.json');
+  generate('--write');
+  const first = readFileSync(file);
+  generate('--write');
+  assert.deepEqual(readFileSync(file), first);
+  generate('--check');
+
+  const metadata = JSON.parse(first);
+  assert.equal(metadata.catalogVersion, CATALOG_SOURCE.catalogVersion);
+  assert.deepEqual(metadata.primitives.map(({ id }) => id), CATALOG_SOURCE.primitives.map(({ id }) => id));
+  const accordion = metadata.primitives.find(({ id }) => id === 'accordion');
+  const expected = JSON.parse(read('uifn/catalog/fixtures/accordion-canvas.json'));
+  assert.deepEqual(accordion.props.find(({ name }) => name === expected.prop.name), expected.prop);
+  assert.deepEqual(accordion.slots.find(({ name }) => name === expected.slot.name), expected.slot);
+  assert.ok(accordion.variants.includes(expected.variant));
+  assert.deepEqual(accordion.tokens.find(({ name }) => name === expected.token.name), expected.token);
+});
+
+test('registry generation binds metadata bytes to the signed catalog', (t) => {
+  const directory = temporaryDirectory(t);
+  const recipesPath = 'uifn/recipes/package.json';
+  for (const relative of [
+    registryGenerator,
+    'scripts/generate-uifn-phase-16.mjs',
+    'scripts/uifn-delivery-generator.mjs',
+    'scripts/uifn-component-fixtures.mjs',
+    'uifn/catalog/generated/anatomy-types.json',
+    'uifn/catalog/generated/catalog.json',
+    'uifn/components/src/styles.css',
+    ...['components', 'react', 'svelte', 'solid'].map((name) => `uifn/${name}/package.json`),
+    recipesPath,
+    catalogPath,
+  ]) {
+    const destination = path.join(directory, relative);
+    mkdirSync(path.dirname(destination), { recursive: true });
+    copyFileSync(path.join(root, relative), destination);
+  }
+  const generate = (...args) => run(directory, registryGenerator, ...args);
+  const materializedCatalog = path.join(directory, catalogPath);
+  generate('--write', '--canvas-metadata');
+  generate('--check');
+
+  const bytes = readFileSync(materializedCatalog);
+  const { primitives } = readCanonicalPrimitives(directory);
+  const first = createCanvasMetadata(primitives, JSON.parse(bytes));
+  assert.equal(JSON.parse(bytes).canvasMetadataSha256, sha256(first));
+
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  const signature = {
+    schemaVersion: REGISTRY_SIGNATURE_SCHEMA_VERSION,
+    algorithm: 'Ed25519',
+    domain: REGISTRY_SIGNATURE_DOMAIN,
+    keyId: registryKeyId(publicKey),
+    catalogSha256: sha256(bytes),
+    signatureBase64: sign(null, registrySigningInput(bytes), privateKey).toString('base64'),
+  };
+  const pem = publicKey.export({ format: 'pem', type: 'spki' });
+  const verify = (metadata, payload = bytes) => verifyRegistryCanvasMetadata(metadata, payload, signature, pem);
+  assert.equal(verify(Buffer.from(first)).canvasMetadataSha256, sha256(first));
+  assert.equal(verify(first.trimEnd()).reason, 'metadata-digest-mismatch');
+  assert.equal(verify(first, Buffer.concat([bytes, Buffer.from(' ')])).code, 'UIFN_REGISTRY_SIGNATURE_INVALID');
+
+  const recipes = path.join(directory, recipesPath);
+  writeFileSync(recipes, JSON.stringify({ ...JSON.parse(readFileSync(recipes)), version: '99.0.1' }));
+  generate('--write');
+  const otherCatalog = JSON.parse(readFileSync(materializedCatalog));
+  const otherMetadata = createCanvasMetadata(primitives, otherCatalog);
+  assert.equal(otherCatalog.canvasMetadataSha256, sha256(otherMetadata));
+  assert.equal(verify(otherMetadata).reason, 'metadata-digest-mismatch');
+});
+
+test('the existing KMS-signed catalog remains valid without a canvas digest', () => {
+  const catalog = read(catalogPath);
+  const signature = JSON.parse(read('uifn/registry/generated/catalog-signature.json'));
+  const trustRoot = read('uifn/registry/trust/registry-ed25519-public.pem').toString('utf8');
+  assert.equal(verifyRegistrySignatureEnvelope(catalog, signature, trustRoot).ok, true);
+  if (!Object.hasOwn(JSON.parse(catalog), 'canvasMetadataSha256')) {
+    assert.equal(verifyRegistryCanvasMetadata('{}', catalog, signature, trustRoot).reason, 'metadata-not-listed');
+  }
+});

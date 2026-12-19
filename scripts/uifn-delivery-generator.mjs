@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import {
   catalogComponentRootProps,
@@ -7,6 +8,7 @@ import {
 } from './uifn-component-fixtures.mjs';
 
 export const DELIVERY_GENERATOR_VERSION = '16.6.0';
+const COMPONENT_VARIANTS = ['default', 'primary', 'secondary', 'outline', 'ghost', 'danger', 'danger-outline', 'destructive', 'success', 'link'];
 
 function pascal(value) {
   return value.split(/[-_]/).map((part) => part ? `${part[0].toUpperCase()}${part.slice(1)}` : '').join('');
@@ -612,6 +614,37 @@ export function readCanonicalPrimitives(root) {
   return { anatomy, primitives };
 }
 
+export function createCanvasMetadata(primitives, registryPayload) {
+  const { canvasMetadataSha256, catalogSha256, ...catalogBase } = registryPayload;
+  const catalogIdentity = createHash('sha256').update(JSON.stringify(catalogBase)).digest('hex');
+  const metadata = {
+    schemaVersion: 1,
+    catalogVersion: catalogBase.canonicalVersion,
+    catalogIdentity,
+    primitives: primitives.map(({ id, name, api, demo }) => {
+      const slots = [demo.root, ...demo.parts].map((part, index) => ({
+        name: part.id,
+        exportName: part.exportName,
+        element: part.element,
+        cardinality: part.many ? 'many' : 'one',
+        props: api.parts[index].valueProp
+          ? [{ name: 'value', type: api.parts[index].valueProp.type, required: true }]
+          : [],
+        allowedChildren: demo.parts.filter((child) => child.parentId === part.id).map((child) => child.id),
+      }));
+      return {
+        id,
+        name,
+        props: api.rootProps.map(({ name, type, required }) => ({ name, type, required })),
+        slots,
+        variants: COMPONENT_VARIANTS,
+        tokens: api.cssVariables,
+      };
+    }),
+  };
+  return `${JSON.stringify(metadata, null, 2)}\n`;
+}
+
 export function createStyledDelivery(root) {
   const { anatomy, primitives } = readCanonicalPrimitives(root);
   const outputs = {};
@@ -630,7 +663,7 @@ export const COMPONENT_RECIPES = ${JSON.stringify(Object.fromEntries(primitives.
         part.id,
         `[data-uifn-component="${primitive.id}"][data-uifn-part="${part.id}"]`,
       ])),
-      variants: ['default', 'primary', 'secondary', 'outline', 'ghost', 'danger', 'danger-outline', 'destructive', 'success', 'link'],
+      variants: COMPONENT_VARIANTS,
       sizes: ['sm', 'md', 'lg', 'icon-sm', 'icon-md', 'icon-lg'],
       densities: ['compact', 'comfortable', 'spacious'],
       stylingProps: ['variant', 'size', 'density', 'unstyled', 'className', 'classes', 'style', 'styles'],

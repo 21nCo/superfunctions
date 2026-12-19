@@ -1,0 +1,13 @@
+{
+  "prop": { "name": "multiple", "type": "boolean", "required": false },
+  "slot": {
+    "name": "item",
+    "exportName": "AccordionItem",
+    "element": "div",
+    "cardinality": "many",
+    "props": [{ "name": "value", "type": "string", "required": true }],
+    "allowedChildren": ["header", "content"]
+  },
+  "variant": "outline",
+  "token": { "name": "--uifn-component-border", "scope": "shared" }
+}
