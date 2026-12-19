@@ -18,8 +18,9 @@ Requires `@datafn/core` 0.3.0.
   fence helpers and types are exported; see the Commit Events guide.
 - Two on-demand internal tables, `commit_events` and `commit_event_fences`,
   listed in the namespace storage manifest so a namespace copy includes them.
-  Namespace erase deletes a namespace's commit events and keeps its fence row, a
-  lock row that holds the namespace identifier.
+  Namespace erase deletes the commit events created at or before its cutoff and
+  keeps the namespace's fence row, a lock row that holds the namespace
+  identifier.
 
 ### Fixed
 
