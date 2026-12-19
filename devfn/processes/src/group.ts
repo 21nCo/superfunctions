@@ -1,10 +1,76 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import path from "node:path";
+import { promisify } from "node:util";
 
-import { processExists, processGroupStatus, processIdentityStatus } from "./identity.js";
-import { ProcessError, type ProcessOwnerIdentity } from "./types.js";
+import { classifyLegacyDarwinIdentity, processBirthSignature, processExists, processGroupStatus, processIdentityStatus } from "./identity.js";
+import { ProcessError, type OrphanedProcessGroup, type ProcessOwnerIdentity } from "./types.js";
 
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const execFileAsync = promisify(execFile);
+const MAX_ORPHAN_MEMBERS = 20;
+const ORPHAN_LIST_TIMEOUT_MS = 2_000;
+const PROCESS_ROW = /^\s*(?<pid>\d+)\s+(?<group>\d+)\s+(?<state>\S+)(?:\s+(?<details>.*))?$/;
+const DARWIN_PROCESS_DETAILS = /^(?<start>[A-Za-z]{3} [A-Za-z]{3} +\d{1,2} \d{2}:\d{2}:\d{2} \d{4})(?:\s+(?<program>.*))?$/;
+
+/** Only a program name matching the recorded launch may be displayed. */
+export async function describeOrphanedGroup(owner: ProcessOwnerIdentity, executable?: string): Promise<OrphanedProcessGroup | undefined> {
+  const { pid } = owner;
+  if ((process.platform !== "darwin" && process.platform !== "linux") || !Number.isSafeInteger(pid) || pid <= 1) return;
+  const darwin = process.platform === "darwin";
+  const deadline = performance.now() + ORPHAN_LIST_TIMEOUT_MS;
+  const listingFailure: OrphanedProcessGroup = { processGroup: pid, members: [], truncated: false, listingError: "DEVFN_PROCESS_GROUP_LIST_FAILED" };
+  const ps = async (args: string[]) => {
+    const timeout = Math.ceil(deadline - performance.now());
+    if (timeout <= 0) throw new Error("Process listing timed out");
+    return await execFileAsync("/bin/ps", args, { env: { LC_ALL: "C", TZ: "UTC0" }, timeout, killSignal: "SIGKILL", maxBuffer: 4 * 1024 * 1024 });
+  };
+  if (processExists(pid)) {
+    if (!darwin) return; // processExists already recognizes Linux zombies.
+    try {
+      const { stdout } = await ps(["-p", String(pid), "-o", "stat="]);
+      if (!/^[ZX]/.test(stdout.trim()) && processExists(pid)) return;
+    } catch (error) {
+      if (performance.now() >= deadline || (error instanceof Error && "killed" in error && error.killed === true)) return listingFailure;
+      if (processExists(pid)) return;
+    }
+  }
+  const result: OrphanedProcessGroup = { processGroup: pid, members: [], truncated: false };
+  const program = executable ? path.basename(executable) : "";
+  const showProgram = program && !/[\p{Cc}\p{Cf}\u2028\u2029]/u.test(program);
+  try {
+    const columns = darwin ? "pid=,pgid=,stat=,lstart=,ucomm=" : "pid=,pgid=,stat=,comm=";
+    const { stdout } = await ps(["-Aww", "-o", columns]);
+    for (const line of stdout.trimEnd().split("\n")) {
+      const member = PROCESS_ROW.exec(line.trimEnd())?.groups;
+      if (!member) throw new Error("Unexpected process listing format");
+      const { pid: memberPid, group, state, details = "" } = member;
+      const leader = Number(memberPid) === pid;
+      if (!leader && Number(group) !== pid) continue;
+      const fields = darwin ? DARWIN_PROCESS_DETAILS.exec(details)?.groups : { program: details, start: undefined };
+      if (!fields) throw new Error("Missing start time in process listing");
+      const { program: observedProgram, start } = fields;
+      const exited = /^[ZX]/.test(state);
+      if (leader) {
+        // A reused PID can already be a zombie while its own group lives on.
+        if (!exited) return;
+        const birth = darwin ? `darwin-utc:${start}` : await processBirthSignature(pid);
+        // Linux can reap the zombie between the ps snapshot and the /proc read.
+        if (!birth) return listingFailure;
+        const legacyMatch = darwin && owner.birthSignature?.startsWith("darwin:") && classifyLegacyDarwinIdentity(start, owner.startedAt) === "running";
+        if (!legacyMatch && birth !== owner.birthSignature) return;
+      }
+      if (exited) continue;
+      if (result.members.length < MAX_ORPHAN_MEMBERS) {
+        result.members.push({ pid: Number(memberPid), ...(showProgram && observedProgram === program ? { program } : {}) });
+      }
+      else result.truncated = true;
+    }
+    return result.members.length ? result : { ...result, listingError: "DEVFN_PROCESS_GROUP_NOT_VISIBLE" };
+  } catch {
+    // execFile errors can include raw stdout, so return only a stable code.
+    return listingFailure;
+  }
+}
 
 /** Only an exited leader with an empty group, or a reused leader PID, proves nothing of a group remains. */
 export async function processGroupGone(owner: ProcessOwnerIdentity): Promise<boolean> {
