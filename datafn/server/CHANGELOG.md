@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.9.0
+
+Requires `@datafn/core` 0.3.0.
+
+### Added
+
+- Commit events: `datafnCommitEventsPlugin` records an event in the same
+  transaction as a permanent delete of a watched resource, with the row exactly
+  as the delete removed it (including cascade deletes), so a committed delete
+  always has its event and a rolled-back one has none (DATA-110).
+- `createCommitEventDrainer` and `drainCommitEvents` deliver those events to an
+  idempotent sink. Each event and each cleanup decision is sealed with a host
+  secret, claims use a generation fence and lease, and a row whose seals no
+  longer verify is isolated and never acted on (DATA-109). The plugin, drainer,
+  fence helpers and types are exported; see the Commit Events guide.
+- Two on-demand internal tables, `commit_events` and `commit_event_fences`,
+  listed in the namespace storage manifest, so namespace erase and copy cover
+  them.
+
+### Changed
+
+- The plugin is opt-in: a host that does not install it sees no change. Only
+  the `NamespaceStorageLogicalRole` type widens, by `commit_events` and
+  `commit_event_fences`.
+
 ## 0.8.1
 
 0.8.0 was tagged but never published; this release carries its changes.
