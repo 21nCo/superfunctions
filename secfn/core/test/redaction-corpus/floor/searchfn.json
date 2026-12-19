@@ -1,6 +1,6 @@
 {
   "product": "searchfn",
-  "implementation": "@searchfn/adapter-meilisearch 0.1.1 / @searchfn/adapter-postgres 0.2.0 (src/internal/redaction.ts on dev)",
+  "implementation": "@searchfn/adapter-contracts (src/redaction.ts on dev)",
   "cases": {
     "searchfn/suffixed-connection-keys": {"hidden":["42-56","112-126"],"missed":[],"kept":["146-163","166-170"],"lost":[]},
     "searchfn/nested-credentials": {"hidden":["75-90","107-124","142-158","190-210","265-285"],"missed":[],"kept":["211-228","286-301","27-45"],"lost":[]},
