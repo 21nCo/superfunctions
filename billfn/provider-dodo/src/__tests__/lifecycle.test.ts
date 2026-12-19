@@ -150,32 +150,55 @@ async function subscribed(options: { verify?: boolean; prices?: Array<typeof mon
   return { api, billfn, subject, delivered };
 }
 
+function trialCheckouts(plans: Array<{ planKey: string; family?: string; providerProductId: string }>) {
+  const api = createDodoApi();
+  const billfn = createBillFn({
+    db: memoryAdapter({ debug: false }),
+    catalog: {
+      plans: plans.map(({ planKey, family, providerProductId }) => ({
+        productKey: 'nucleus',
+        planKey,
+        family,
+        displayName: planKey,
+        features: {},
+        limits: {},
+        prices: [{ ...monthlyPrice, priceId: `price_${planKey}`, providerProductId, trialDays: 7 }]
+      }))
+    },
+    providers: { dodo: createDodoProvider({ apiKey: 'test-api-key', fetch: api.fetchMock }) }
+  });
+  return { api, billfn };
+}
+
 describe('Dodo checkout trials', () => {
+  it('credits a restored trial to its verified checkout when two families share a Dodo product', async () => {
+    const { api, billfn } = trialCheckouts(['basic', 'team'].map((planKey) => ({
+      planKey, providerProductId: monthlyPrice.providerProductId
+    })));
+    const subject = { principalId: 'test-restored-trial-account' };
+    const started = await billfn.createCheckout({ subject, planKey: 'basic', provider: 'dodo', interval: 'month' });
+    expect(started.ok && started.data.trialApplied).toBe(true);
+    api.update({ trial_period_days: 7 });
+    const restored = await billfn.restorePurchases({
+      subject, planKey: 'team', provider: 'dodo', purchaseReference: 'sub_dodo_1'
+    });
+    expect(restored.ok && restored.data.subscription.planKey).toBe('team');
+
+    const original = await billfn.createCheckout({ subject, planKey: 'basic', provider: 'dodo', interval: 'month' });
+    expect(original.ok && original.data.trialApplied).toBe(false);
+    const other = await billfn.createCheckout({ subject, planKey: 'team', provider: 'dodo', interval: 'month' });
+    expect(other.ok && other.data.trialApplied).toBe(true);
+  });
+
   it.each([
     { grouping: 'shared family', family: 'nucleus-pro', siblingTrialDays: 0 },
     { grouping: 'plan keys by default', family: undefined, siblingTrialDays: 7 }
   ])('applies a trial once per account with $grouping', async ({ family, siblingTrialDays }) => {
-    const api = createDodoApi();
-    const billfn = createBillFn({
-      db: memoryAdapter({ debug: false }),
-      catalog: {
-        plans: ['basic', 'plus', 'team'].map((planKey) => ({
-          productKey: 'nucleus',
-          planKey,
-          family: planKey === 'team' ? 'nucleus-team' : family,
-          displayName: planKey,
-          features: {},
-          limits: {},
-          prices: [{
-            ...monthlyPrice,
-            priceId: `price_${planKey}`,
-            providerProductId: `pdt_${planKey}`,
-            trialDays: 7
-          }]
-        }))
-      },
-      providers: { dodo: createDodoProvider({ apiKey: 'test-api-key', fetch: api.fetchMock }) }
-    });
+    const { api, billfn } = trialCheckouts(['basic', 'plus', 'team'].map((planKey) => ({
+      planKey,
+      family: planKey === 'team' ? 'nucleus-team' : family,
+      providerProductId: `pdt_${planKey}`
+    })));
     const subject = { principalId: 'test-trial-account' };
     async function checkout(planKey: string, trialDays: number, account = subject) {
       const result = await billfn.createCheckout({ subject: account, planKey, provider: 'dodo', interval: 'month' });

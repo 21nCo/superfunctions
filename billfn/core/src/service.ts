@@ -150,6 +150,7 @@ const UNLINKED_WEBHOOK_EVENT_REPLAY_LEASE_MS = 15 * 60 * 1000;
 const UNLINKED_WEBHOOK_EVENT_REPLAY_MAX_EVENTS = 500;
 /** Provider metadata key naming the billing account that owns a provider record. */
 const BILLING_ACCOUNT_METADATA_KEY = 'billfn_billing_account_id';
+const DODO_CHECKOUT_METADATA_KEY = 'billfn_checkout_session_id';
 /**
  * Subscription metadata key set when an operator imported the subscription:
  * when it was first imported. Its binding to the billing account is the
@@ -3754,6 +3755,46 @@ type TrialObservation = Pick<ApplyVerificationStateInput, 'state' | 'checkoutSes
   price?: BillFnPriceDefinition;
 };
 
+/** Resolve trial evidence independently of the price and plan used to project subscription state. */
+async function resolveDodoTrialOrigin(
+  deps: ServiceDeps,
+  billingAccountId: string,
+  previous: BillFnSubscription | undefined,
+  input: TrialObservation
+): Promise<string | undefined> {
+  const { state, checkoutSession, plan, price } = input;
+  const hasDuration = isPositiveTrialDuration(state.raw?.trial_period_days);
+  const metadata = asRecord(state.raw?.metadata);
+  const metadataAccount = metadata ? readString(metadata, BILLING_ACCOUNT_METADATA_KEY) : null;
+  const reportedCheckoutId = metadata && metadataAccount === billingAccountId
+    ? readString(metadata, DODO_CHECKOUT_METADATA_KEY)
+    : null;
+  if (!hasDuration && !reportedCheckoutId) return undefined;
+
+  let checkout = previous ? await originalTrialCheckout(deps, previous) : undefined;
+  checkout ??= checkoutSession?.billingAccountId === billingAccountId && checkoutSession.provider === 'dodo'
+    ? checkoutSession
+    : undefined;
+  if (!checkout && reportedCheckoutId && state.providerSubscriptionId) {
+    const candidate = await getCheckoutSession(deps, reportedCheckoutId);
+    if (candidate?.billingAccountId === billingAccountId &&
+        checkoutReferenceMatchesSession(deps, 'dodo', state, candidate, metadataAccount)) {
+      checkout = candidate;
+    }
+  }
+  if (checkout) {
+    const offered = await checkoutTrialFamily(deps, checkout);
+    return offered ?? (hasDuration ? planFamily(deps.catalog, checkout.planKey) : undefined);
+  }
+  if (!hasDuration || !plan || !price) return undefined;
+  const products = providerReportedProducts('dodo', state);
+  if (products.length && !products.includes(price.providerProductId) && state.providerProductId !== price.priceId) {
+    // A verified old product can outlive its catalog entry. The current selection is not its trial origin.
+    return undefined;
+  }
+  return plan.family ?? plan.planKey;
+}
+
 async function observedTrialFamilies(
   deps: ServiceDeps,
   billingAccountId: string,
@@ -3771,13 +3812,9 @@ async function observedTrialFamilies(
   if (state.subscriptionStatus === 'trialing' && plan) {
     families.add(plan.family ?? plan.planKey);
   }
-  if (families.size === 0 && input.price?.provider === 'dodo' && isPositiveTrialDuration(state.raw?.trial_period_days)) {
-    // A legacy Dodo read can reveal a trial without a checkout marker or a trialing status.
-    const original = (previous ? await originalTrialCheckout(deps, previous) : undefined) ?? linkedCheckout;
-    if (original) {
-      families.add(planFamily(deps.catalog, original.planKey));
-    } else if (plan) {
-      let family = plan.family ?? plan.planKey;
+  if (families.size === 0 && (input.price?.provider ?? previous?.provider) === 'dodo') {
+    let family = await resolveDodoTrialOrigin(deps, billingAccountId, previous, input);
+    if (family !== undefined) {
       if (historical && previous) {
         // Dodo repeats the original duration even after a plan change.
         // Record its first known attribution without advancing subscription recency.
@@ -3799,7 +3836,7 @@ async function observedTrialFamilies(
 async function recordHistoricalTrial(deps: ServiceDeps, subscription: BillFnSubscription, input: TrialObservation) {
   const { state, checkoutSession } = input;
   if (!checkoutSession && state.subscriptionStatus !== 'trialing' &&
-      !(input.price?.provider === 'dodo' && isPositiveTrialDuration(state.raw?.trial_period_days))) {
+      !(subscription.provider === 'dodo' && isPositiveTrialDuration(state.raw?.trial_period_days))) {
     return;
   }
   // A superseded observation carries trial history, but must leave the
@@ -7221,9 +7258,11 @@ async function applyParsedWebhookEvent(
       (projection.checkoutSession || state.subscriptionStatus === 'trialing' ||
         (providerName === 'dodo' && isPositiveTrialDuration(state.raw?.trial_period_days)))) {
     const selection = await resolveProviderEventPriceReference(deps, providerName, event, subscription, { reportedPriceOnly: true });
+    const namedDodoProduct = providerName === 'dodo' && providerReportedProducts(providerName, state).length > 0;
+    const trialSelection = selection ?? (namedDodoProduct ? undefined : projection);
     await recordHistoricalTrial(deps, subscription, {
-      plan: selection?.plan ?? projection.plan,
-      price: selection?.price ?? projection.price,
+      plan: trialSelection?.plan,
+      price: trialSelection?.price,
       state,
       checkoutSession: projection.checkoutSession ?? undefined
     });
@@ -8350,7 +8389,7 @@ async function withTrustedCheckoutReference<T extends ParsedProviderEvent>(
       where: [{ field: 'checkoutSessionId', operator: 'eq', value: reference }],
       namespace: deps.namespace
     }));
-  if (!session || checkoutReferenceMatchesSession(deps, provider, event, state, session)) {
+  if (!session || checkoutReferenceMatchesSession(deps, provider, state, session, readBillingAccountMetadata(event, state))) {
     return event;
   }
   deps.metrics.track('webhook.checkout_reference.dropped', {
@@ -8363,9 +8402,9 @@ async function withTrustedCheckoutReference<T extends ParsedProviderEvent>(
 function checkoutReferenceMatchesSession(
   deps: ServiceDeps,
   provider: BillingProviderName,
-  event: ParsedProviderEvent,
   state: VerifiedBillingState,
-  session: BillFnCheckoutSession
+  session: BillFnCheckoutSession,
+  metadataBillingAccountId: string | null
 ): boolean {
   if (session.provider !== provider) {
     return false;
@@ -8376,7 +8415,6 @@ function checkoutReferenceMatchesSession(
   if (holdsReference) {
     return true;
   }
-  const metadataBillingAccountId = readBillingAccountMetadata(event, state);
   if (metadataBillingAccountId && metadataBillingAccountId !== session.billingAccountId) {
     return false;
   }
