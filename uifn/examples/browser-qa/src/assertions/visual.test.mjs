@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import path from "node:path";
+import { PNG } from "pngjs";
 import { createPixelMask, inspectVisualDom, matchesShapePixels, readChromeMask, shapeReferencePath } from "./visual.mjs";
 
 // A small stand-in for a full-viewport overlay capture: a topbar strip and a
@@ -232,6 +234,25 @@ test("fixture captures still count one-step differences on flat pixels and large
   assert.equal(matchesShapePixels(stepPixels(reference, fillPoints(65)), reference, true), false);
   assert.equal(matchesShapePixels(stepPixels(reference, borderPoints(6), 2), reference, true), true);
   assert.equal(matchesShapePixels(stepPixels(reference, borderPoints(65), 2), reference, true), false);
+});
+
+function readSwitchEdge(name) {
+  return PNG.sync.read(readFileSync(new URL(`../../baselines/comparator-fixtures/switch-edge-${name}.png`, import.meta.url)));
+}
+
+test("fixture captures accept the six edge coverage changes from the dark desktop switch rerender", () => {
+  // Identical crops of the committed PNG and of GitHub Actions run 49218005218, attempt 2.
+  const reference = readSwitchEdge("reference");
+  const rerendered = readSwitchEdge("rerendered");
+  assert.equal(matchesShapePixels(rerendered, reference, true), true);
+  assert.equal(matchesShapePixels(rerendered, reference, false), false);
+});
+
+test("fixture captures reject a change to the switch's bottom edge color at the same amplitude", () => {
+  const reference = readSwitchEdge("reference");
+  const recolored = readSwitchEdge("reference");
+  for (let x = 12; x < 32; x += 1) recolored.data[(8 * recolored.width + x) * 4] += 12;
+  assert.equal(matchesShapePixels(recolored, reference, true), false);
 });
 
 test("clipping counts overflow before the scroll origin, which scrolling can't reveal", async () => {

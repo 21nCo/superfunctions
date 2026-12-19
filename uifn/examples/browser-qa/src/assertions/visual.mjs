@@ -222,12 +222,53 @@ function isNearReferenceEdge(image, offset) {
 // up to this bound; flat pixels and larger changes keep the ordinary budgets.
 const maxFixtureEdgeRoundingPixels = 256;
 
+// In the archived switch, radio-group and card failures, Chromium changed
+// coverage at rounded edges by up to 19 channel values. Limit the separate
+// allowance to sparse blends of two unchanged neighboring colors.
+const maxFixtureEdgeCoveragePixels = 24;
+
+function isColorBlend(data, offset, first, second, axis) {
+  const amount = (data[offset + axis] - data[first + axis]) / (data[second + axis] - data[first + axis]);
+  if (amount < 0 || amount > 1) return false;
+  for (let channel = 0; channel < 3; channel += 1) {
+    const blended = data[first + channel] + amount * (data[second + channel] - data[first + channel]);
+    if (Math.abs(data[offset + channel] - blended) > 2) return false;
+  }
+  return true;
+}
+
+function hasStableEdgeColors(actual, expected, offset, delta) {
+  if (actual.data[offset + 3] !== 255 || expected.data[offset + 3] !== 255) return false;
+  const stride = expected.width * 4;
+  const column = offset % stride;
+  const stable = [];
+  for (const dy of [-stride, 0, stride]) {
+    for (const dx of [-4, 0, 4]) {
+      if ((dx === 0 && dy === 0) || column + dx < 0 || column + dx >= stride) continue;
+      const neighbor = offset + dy + dx;
+      if (neighbor < 0 || neighbor >= expected.data.length || expected.data[neighbor + 3] !== 255) continue;
+      if (maxChannelDelta(actual.data, neighbor, expected.data, neighbor) === 0) stable.push(neighbor);
+    }
+  }
+  for (const [index, first] of stable.entries()) {
+    for (const second of stable.slice(index + 1)) {
+      const span = [0, 1, 2].map((channel) => Math.abs(expected.data[first + channel] - expected.data[second + channel]));
+      const contrast = Math.max(...span);
+      if (contrast <= Math.max(20, delta * 3)) continue;
+      const axis = span.indexOf(contrast);
+      if (isColorBlend(expected.data, offset, first, second, axis) && isColorBlend(actual.data, offset, first, second, axis)) return true;
+    }
+  }
+  return false;
+}
+
 export function matchesShapePixels(actual, expected, isFixtureCapture, mask) {
   // The full-viewport Chromium captures showed up to 70 changed pixels, all
   // within four channel values. Allow eight extra one-step differences there.
   let changedPixels = 0;
   let roundingPixels = 0;
   let edgeRoundingPixels = 0;
+  let edgeCoveragePixels = 0;
   let edgePixels = 0;
   let maskedPixels = 0;
   let flatMaskedPixels = 0;
@@ -246,8 +287,13 @@ export function matchesShapePixels(actual, expected, isFixtureCapture, mask) {
     }
     // Cropped fixtures can rasterize a handful of edge pixels differently.
     if (maxDelta > 4) {
+      if (!isFixtureCapture || maxDelta > 20) return false;
+      if (hasStableEdgeColors(actual, expected, offset, maxDelta)) {
+        if (++edgeCoveragePixels > maxFixtureEdgeCoveragePixels) return false;
+        continue;
+      }
       edgePixels += 1;
-      if (!isFixtureCapture || maxDelta > 20 || edgePixels > 5 || !hasReferenceEdge(expected, offset)) return false;
+      if (edgePixels > 5 || !hasReferenceEdge(expected, offset)) return false;
     }
     if (isFixtureCapture && maxDelta === 1 && edgeRoundingPixels < maxFixtureEdgeRoundingPixels && hasReferenceEdge(expected, offset)) {
       edgeRoundingPixels += 1;
