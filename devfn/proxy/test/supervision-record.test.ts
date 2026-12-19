@@ -87,10 +87,10 @@ describe("supervisor record of its own end", () => {
     cleanups.push(async () => { try { process.kill(pid!, "SIGKILL"); } catch { /* already gone */ } });
     const record = (await readSupervisorRecord(stateDir))!;
     expect(record).toMatchObject({ pid, state: "watching", launcher: { pid: process.pid, cwd: process.cwd() } });
-    expect(record.launcher!.command).toContain(process.argv[1]!.slice(0, 20));
-    expect(record.launcher!.ppid).toBe(process.ppid);
-    // The supervisor detached: its own process group is not the launcher's.
-    expect(record.launcher!.supervisor?.pgid).toBe(pid);
-    expect(record.launcher!.pgid).not.toBe(pid);
+    // ps may be missing on a minimal image; each fact is recorded only when it was read.
+    if (record.launcher!.ppid !== undefined) expect(record.launcher!.ppid).toBe(process.ppid);
+    if (record.launcher!.pgid !== undefined) expect(record.launcher!.pgid).not.toBe(pid);
+    // Only subcommand words and flag names are kept, never argument values.
+    expect(record.launcher!.command).not.toContain("=");
   });
 });

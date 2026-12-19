@@ -65,11 +65,11 @@ export interface SupervisorLauncher {
   pgid?: number;
   sid?: number;
   tty?: string;
+  /** Executable, script, subcommand words and flag names only. */
   command: string;
-  cwd: string;
+  cwd?: string;
+  /** The parent's executable name only. */
   parentCommand?: string;
-  /** The supervisor's own process group and session after it detached. */
-  supervisor?: { pgid?: number; sid?: number };
 }
 
 export interface ProxySupervisionStatus {
@@ -198,30 +198,38 @@ export function defaultSupervisorCommand(): { command: string; args: string[] } 
  * supervisor only updates its own record afterwards. A supervisor whose
  * identity cannot be read is stopped again and not recorded.
  */
-const PS_TIMEOUT_MS = 2_000;
-async function processFacts(pid: number): Promise<{ ppid?: number; pgid?: number; sid?: number; tty?: string; command?: string }> {
-  const read = async (fields: string): Promise<string[] | undefined> => await new Promise((resolve) => {
-    execFile("ps", ["-o", fields, "-p", String(pid)], { timeout: PS_TIMEOUT_MS, windowsHide: true }, (error, stdout) => resolve(error ? undefined : stdout.trim().split("\n").slice(-1)[0]?.trim().split(/\s+/)));
+const PS_TIMEOUT_MS = 1_000;
+async function ps(fields: string, pid: number): Promise<string | undefined> {
+  return await new Promise((resolve) => {
+    execFile("ps", ["-o", fields, "-p", String(pid)], { timeout: PS_TIMEOUT_MS, windowsHide: true }, (error, stdout) => resolve(error ? undefined : stdout.trim().split("\n").slice(-1)[0]?.trim() || undefined));
   });
-  const number = (value: string | undefined): number | undefined => { const parsed = Number(value); return value !== undefined && Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined; };
-  const base = await read("ppid=,pgid=,tty=");
-  // macOS ps has no session id keyword (sess reads 0); Linux ps does.
-  const sid = number((await read("sid="))?.[0]) ?? number((await read("sess="))?.[0]);
-  const command = await new Promise<string | undefined>((resolve) => {
-    execFile("ps", ["-o", "command=", "-p", String(pid)], { timeout: PS_TIMEOUT_MS, windowsHide: true }, (error, stdout) => resolve(error ? undefined : stdout.trim().slice(0, 500) || undefined));
-  });
-  return { ...(number(base?.[0]) ? { ppid: number(base?.[0])! } : {}), ...(number(base?.[1]) ? { pgid: number(base?.[1])! } : {}), ...(sid ? { sid } : {}), ...(base?.[2] ? { tty: base[2] } : {}), ...(command ? { command } : {}) };
+}
+const positive = (value: string | undefined): number | undefined => { const parsed = Number(value); return value !== undefined && Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined; };
+
+/** Subcommand words and flag names only: values and positional arguments can carry credentials, so they are never recorded. */
+function safeCommand(argv: readonly string[]): string {
+  const [executable, script, ...rest] = argv;
+  const words = rest.map((arg) => arg.startsWith("-") ? arg.split("=")[0]! : /^[a-z][a-z0-9-]{0,30}$/.test(arg) ? arg : "<arg>");
+  return [path.basename(executable ?? ""), path.basename(script ?? ""), ...words].join(" ").slice(0, 300);
 }
 
-/** The launching DevFn process, its parent and the new supervisor's own group and session; never throws. */
-export async function describeSupervisorLauncher(supervisorPid: number): Promise<SupervisorLauncher> {
-  const own = await processFacts(process.pid).catch(() => ({}) as Awaited<ReturnType<typeof processFacts>>);
-  const parent = own.ppid ? await processFacts(own.ppid).catch(() => undefined) : undefined;
-  const child = await processFacts(supervisorPid).catch(() => undefined);
+/**
+ * The launching DevFn process and its parent: pid, parent, process group, session, terminal and a credential-safe command line.
+ * Gathered before the supervisor starts, in parallel and within one short budget; every field is best effort and this never throws.
+ */
+export async function describeSupervisorLauncher(): Promise<SupervisorLauncher> {
+  const [base, sid, sess, parentCommand] = await Promise.all([
+    ps("ppid=,pgid=,tty=", process.pid), ps("sid=", process.pid), ps("sess=", process.pid), process.ppid > 1 ? ps("comm=", process.ppid) : Promise.resolve(undefined),
+  ]).catch(() => [undefined, undefined, undefined, undefined] as const);
+  const fields = base?.split(/\s+/) ?? [];
+  // macOS ps has no sid keyword (sess reads 0); Linux ps does.
+  const session = positive(sid) ?? positive(sess);
+  let cwd: string | undefined;
+  try { cwd = process.cwd(); } catch { /* the working directory was removed */ }
   return {
-    pid: process.pid, ...(own.ppid ? { ppid: own.ppid } : {}), ...(own.pgid ? { pgid: own.pgid } : {}), ...(own.sid ? { sid: own.sid } : {}), ...(own.tty ? { tty: own.tty } : {}),
-    command: process.argv.join(" ").slice(0, 500), cwd: process.cwd(), ...(parent?.command ? { parentCommand: parent.command } : {}),
-    ...(child && (child.pgid || child.sid) ? { supervisor: { ...(child.pgid ? { pgid: child.pgid } : {}), ...(child.sid ? { sid: child.sid } : {}) } } : {}),
+    pid: process.pid, ...(positive(fields[0]) ? { ppid: positive(fields[0])! } : {}), ...(positive(fields[1]) ? { pgid: positive(fields[1])! } : {}),
+    ...(session ? { sid: session } : {}), ...(fields[2] ? { tty: fields[2] } : {}), command: safeCommand(process.argv), ...(cwd ? { cwd } : {}),
+    ...(parentCommand ? { parentCommand: path.basename(parentCommand) } : {}),
   };
 }
 
@@ -229,6 +237,7 @@ export async function ensureProxySupervisor(stateDir: string, command = defaultS
   const directory = path.resolve(stateDir);
   const previous = await readSupervisorRecord(directory);
   if (previous && previous.state !== "stopped" && previous.state !== "gave-up" && await supervisorAlive(previous)) return previous.pid;
+  const launcher = await describeSupervisorLauncher();
   // A Caddy runs and holds the log, so it is not renamed here.
   const log = await openCaddyLog(directory, false);
   let child: ChildProcess;
@@ -248,8 +257,7 @@ export async function ensureProxySupervisor(stateDir: string, command = defaultS
     try { child.kill("SIGTERM"); } catch { /* already exited */ }
     return undefined;
   }
-  const launcher = await describeSupervisorLauncher(child.pid).catch(() => undefined);
-  await writeSupervisorRecord(directory, { pid: child.pid, birthSignature, startedAt, state: "watching", updatedAt: startedAt, ...(launcher ? { launcher } : {}), events: previous?.events ?? [] });
+  await writeSupervisorRecord(directory, { pid: child.pid, birthSignature, startedAt, state: "watching", updatedAt: startedAt, launcher, events: previous?.events ?? [] });
   return child.pid;
 }
 
