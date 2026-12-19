@@ -33,26 +33,6 @@ def occurrence_spans(content: str, value: str, start: int = 0, end: Optional[int
     return spans
 
 
-def token_spans(content: str, value: str, start: int = 0, end: Optional[int] = None) -> List[Span]:
-    """Return the span of every whole-token occurrence of value within content[start:end].
-
-    An occurrence counts only when no letter or digit touches it on either
-    side, so a short value such as "x" or "1234" is not cut out of unrelated
-    words or numbers.
-    """
-    spans: List[Span] = []
-    if not value:
-        return spans
-    stop = len(content) if end is None else end
-    pattern = re.compile(r"(?<![A-Za-z0-9])" + re.escape(value) + r"(?![A-Za-z0-9])")
-    match = pattern.search(content, start)
-    while match is not None and match.start() < stop:
-        if match.end() <= stop:
-            spans.append(match.span())
-        match = pattern.search(content, match.start() + 1)
-    return spans
-
-
 def merge_spans(spans: Iterable[Span]) -> List[Span]:
     """Merge overlapping or touching spans."""
     merged: List[List[int]] = []

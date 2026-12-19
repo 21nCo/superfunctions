@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 from typing import Any, Dict, Tuple
 
 from cryptography.hazmat.backends import default_backend
@@ -23,6 +24,7 @@ MIN_ITERATIONS = LEGACY_ITERATIONS
 MAX_ITERATIONS = 1_000_000
 # Every version 2 record is written with a 16-byte salt.
 SALT_LENGTH = 16
+SALT_HEX = re.compile(r"[0-9a-fA-F]{%d}" % (SALT_LENGTH * 2))
 
 
 class SecretEncryption:
@@ -55,6 +57,12 @@ class SecretEncryption:
             EncryptionError: If encryption fails
         """
         try:
+            # Never write a record that decrypt() would refuse to read.
+            if self.salt_length != SALT_LENGTH or not (
+                MIN_ITERATIONS <= self.iterations <= MAX_ITERATIONS
+            ):
+                raise ValueError("salt length or iteration count outside the readable bounds")
+
             # Derive encryption key from master key with a fresh salt
             salt = os.urandom(self.salt_length)
             key = self._derive_key(master_key, salt, self.iterations)
@@ -131,9 +139,10 @@ class SecretEncryption:
         ):
             raise ValueError("invalid iteration count")
         salt_hex = data["salt"]
-        # Check the length before decoding, so an oversized salt is never
-        # decoded or fed to the key derivation.
-        if not isinstance(salt_hex, str) or len(salt_hex) != SALT_LENGTH * 2:
+        # Check the exact hex form before decoding, so an oversized salt is
+        # never decoded and whitespace (which bytes.fromhex skips) cannot
+        # shorten it.
+        if not isinstance(salt_hex, str) or not SALT_HEX.fullmatch(salt_hex):
             raise ValueError("invalid salt")
         return bytes.fromhex(salt_hex), iterations
 

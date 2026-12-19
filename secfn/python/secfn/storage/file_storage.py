@@ -1,10 +1,13 @@
 """File-based storage for secfn data."""
 
+import errno
 import json
 import os
+import stat
 import sys
 import tempfile
 import threading
+import warnings
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple, TypeVar
@@ -13,12 +16,46 @@ from ..types import RateLimitEntry, Role, Secret, SecretAccess, SecurityEvent, U
 
 T = TypeVar("T")
 
-# Suffixes of the files a storage directory holds: collections, their lock
-# files and the temporary files a collection write renames into place.
-STORAGE_SUFFIXES = (".json", ".lock", ".tmp")
+# The collections this package writes. On start-up their files, lock files
+# and leftover temporary files are made owner-only.
+KNOWN_COLLECTIONS = ("secrets", "secret_access", "events", "roles", "user_roles", "rate_limits")
+
+
+def _is_storage_file(name: str) -> bool:
+    for collection in KNOWN_COLLECTIONS:
+        if name in (f"{collection}.json", f"{collection}.lock"):
+            return True
+        if name.startswith(f".{collection}.") and name.endswith(".tmp"):
+            return True
+    return False
+
+
+def _restrict_file(dir_fd: int, name: str) -> None:
+    """Make one storage file owner-only, failing closed on anything unexpected."""
+    try:
+        # O_NOFOLLOW: a symlink is never followed. O_NONBLOCK: a FIFO put in
+        # the file's place cannot hang start-up.
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+    except FileNotFoundError:
+        return  # renamed away by a concurrent write since the listing
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            return  # a symlink: left alone, its target untouched
+        raise
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            return
+        if info.st_nlink != 1:
+            raise PermissionError(
+                f"secfn storage file {name} has another hard link; refusing to use it"
+            )
+        if stat.S_IMODE(info.st_mode) & 0o077:
+            os.fchmod(fd, 0o600)
+    finally:
+        os.close(fd)
 
 if sys.platform == "win32":  # pragma: no cover - exercised on Windows only
-    import errno
     import msvcrt
     import time
 
@@ -71,27 +108,40 @@ class FileStorage:
         self._thread_lock = threading.RLock()
 
     def _restrict_permissions(self) -> None:
-        """Make the directory and the files already in it owner-only.
+        """Make the storage directory and secfn's own files in it owner-only.
 
         Files written by older versions may still be readable by other users
-        (for example 0644). Only the storage's own files (collections, lock
-        files and temporary files) are changed. A failure to tighten them is
-        raised, so storage never starts on loosely protected files. Symlinks
-        are left alone, and their targets untouched.
+        (for example 0644). Only the collections this package writes, their
+        lock files and leftover temporary files are changed; other files are
+        never touched. A storage file that cannot be tightened, or that has a
+        second hard link, stops start-up, so storage never runs on loosely
+        protected files. The directory is tightened only when the path is the
+        directory itself, not a symlink to it; if that is refused, a warning
+        is given as before.
         """
-        os.chmod(self.base_path, 0o700)
-        for entry in os.scandir(self.base_path):
-            if not entry.name.endswith(STORAGE_SUFFIXES):
-                continue
-            if entry.is_symlink() or not entry.is_file(follow_symlinks=False):
-                continue
-            # O_NOFOLLOW: an entry swapped for a symlink since the scan is
-            # refused instead of followed.
-            fd = os.open(entry.path, os.O_RDONLY | os.O_NOFOLLOW)
+        dir_fd = os.open(self.base_path, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            self._restrict_directory(dir_fd)
+            for name in os.listdir(dir_fd):
+                if _is_storage_file(name):
+                    _restrict_file(dir_fd, name)
+        finally:
+            os.close(dir_fd)
+
+    def _restrict_directory(self, dir_fd: int) -> None:
+        if not stat.S_IMODE(os.fstat(dir_fd).st_mode) & 0o077:
+            return
+        if not self.base_path.is_symlink():
             try:
-                os.fchmod(fd, 0o600)
-            finally:
-                os.close(fd)
+                os.fchmod(dir_fd, 0o700)
+                return
+            except OSError:
+                pass
+        warnings.warn(
+            f"secfn storage directory {self.base_path} is accessible to other users; "
+            "its files are owner-only, but restrict the directory to its owner (0700).",
+            stacklevel=4,
+        )
 
     def _get_collection_path(self, collection: str) -> Path:
         """Get path for a collection file.
@@ -192,7 +242,10 @@ class FileStorage:
         except OSError:
             pass
         finally:
-            os.close(fd)
+            try:
+                os.close(fd)
+            except OSError:
+                pass
 
     def modify(
         self, collection: str, update: Callable[[Dict[str, Any]], Tuple[bool, T]]

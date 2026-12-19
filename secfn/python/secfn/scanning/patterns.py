@@ -47,7 +47,10 @@ DEFAULT_PATTERNS = [
         pattern=(
             r"(?i)\b(?:postgres|postgresql|mysql|mongodb|mongodb\+srv|redis|rediss)"
             # An optional driver suffix, such as postgresql+psycopg2.
-            r"(?:\+[a-z0-9_]+)?://[^:\s/@]*:(?P<secret>[^@\s]+)@[^\s'\"]+"
+            r"(?:\+[a-z0-9_]+)?://[^:\s/@]*:(?P<secret>[^@\s]+)@"
+            # The host part ends where another URL's scheme starts, so each
+            # URL in a list is matched (and its password learned) separately.
+            r"(?:(?![a-z][a-z0-9+.-]{0,30}://)[^\s'\"])+"
         ),
         description="Database connection string with credentials",
         severity=Severity.CRITICAL,

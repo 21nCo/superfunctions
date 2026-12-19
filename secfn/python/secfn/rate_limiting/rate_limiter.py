@@ -209,7 +209,7 @@ class RateLimiter:
                 return entry, RateLimitResult(
                     allowed=False,
                     remaining=0,
-                    resetAt=entry.reset_at,
+                    resetAt=max(entry.reset_at, entry.blocked_until),
                     retryAfter=rule.block_duration,
                     limit=rule.requests,
                 )

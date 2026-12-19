@@ -138,8 +138,10 @@ class SecretsVault:
             stored = items.get(secret.id)
             if stored is None or stored.get("value") != secret.value:
                 return False, None
-            stored["lastAccessed"] = accessed_at
-            stored["accessCount"] = stored.get("accessCount", 0) + 1
+            current = Secret(**stored)
+            current.last_accessed = accessed_at
+            current.access_count += 1
+            items[secret.id] = current.model_dump(by_alias=True)
             return True, None
 
         self.storage.modify("secrets", update)

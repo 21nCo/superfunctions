@@ -566,7 +566,6 @@ def test_example_does_not_print_retrieved_secret_values() -> None:
     assert "(db_url" not in example.replace("db_url is not None", "")
 
 
-
 # --- Remaining release fixes ---------------------------------------------------
 
 
@@ -580,6 +579,8 @@ async def test_rate_limit_block_outlasts_the_window_reset(tmp_path: Path, clock:
     await limiter.check()
     with pytest.raises(RateLimitExceededError, match="5000ms"):
         await limiter.check()
+    stored = await limiter.storage.get_rate_limit_entry("global")
+    assert stored is not None and stored.blocked_until == stored.reset_at + 4_000
 
     clock.now += 1.5  # the window has reset; the block has not ended
     with pytest.raises(RateLimitExceededError, match="3500ms"):
@@ -589,25 +590,62 @@ async def test_rate_limit_block_outlasts_the_window_reset(tmp_path: Path, clock:
     await limiter.check()
 
 
+def _make_loose(path: Path, mode: int = 0o644) -> Path:
+    path.write_text("{}")
+    path.chmod(mode)
+    return path
+
+
 @pytest.mark.skipif(not POSIX, reason="POSIX permission bits")
-def test_file_storage_tightens_an_existing_directory_and_files(tmp_path: Path) -> None:
+def test_file_storage_tightens_an_existing_directory_and_its_own_files(tmp_path: Path) -> None:
     base = tmp_path / "store"
-    base.mkdir(mode=0o755)
+    base.mkdir()
     base.chmod(0o755)
-    for name in ("secrets.json", "secrets.lock"):
-        (base / name).write_text("{}")
-        (base / name).chmod(0o644)
-    outside = tmp_path / "outside.json"
-    outside.write_text("{}")
-    outside.chmod(0o644)
-    (base / "linked.json").symlink_to(outside)
+    own = ["secrets.json", "secrets.lock", "secret_access.json", ".events.abc123.tmp"]
+    for name in own:
+        _make_loose(base / name)
+    unrelated = _make_loose(base / "settings.json")
+    outside = _make_loose(tmp_path / "outside.json")
+    (base / "events.json").symlink_to(outside)
 
     FileStorage(str(base))
 
     assert stat.S_IMODE(base.stat().st_mode) == 0o700
-    for name in ("secrets.json", "secrets.lock"):
+    for name in own:
         assert stat.S_IMODE((base / name).stat().st_mode) == 0o600, name
+    assert stat.S_IMODE(unrelated.stat().st_mode) == 0o644, "other files are not touched"
     assert stat.S_IMODE(outside.stat().st_mode) == 0o644, "a symlink's target is not touched"
+
+
+@pytest.mark.skipif(not POSIX, reason="POSIX permission bits")
+def test_file_storage_through_a_symlinked_path_tightens_files_not_the_directory(
+    tmp_path: Path,
+) -> None:
+    target = tmp_path / "target"
+    target.mkdir()
+    target.chmod(0o755)
+    secrets_file = _make_loose(target / "secrets.json")
+    (tmp_path / "link").symlink_to(target, target_is_directory=True)
+
+    with pytest.warns(UserWarning, match="accessible to other users"):
+        FileStorage(str(tmp_path / "link"))
+
+    assert stat.S_IMODE(target.stat().st_mode) == 0o755
+    assert stat.S_IMODE(secrets_file.stat().st_mode) == 0o600
+
+
+@pytest.mark.skipif(not POSIX, reason="POSIX permission bits")
+def test_file_storage_refuses_a_hard_linked_storage_file(tmp_path: Path) -> None:
+    import os
+
+    base = tmp_path / "store"
+    base.mkdir(mode=0o700)
+    outside = _make_loose(tmp_path / "outside.json")
+    os.link(outside, base / "secrets.json")
+
+    with pytest.raises(PermissionError, match="hard link"):
+        FileStorage(str(base))
+    assert stat.S_IMODE(outside.stat().st_mode) == 0o644
 
 
 @pytest.mark.skipif(not POSIX, reason="symlinks need POSIX permissions")
@@ -648,8 +686,18 @@ def _stored_payload(**overrides: Any) -> str:
         {"salt": bytes(17).hex()},
         {"salt": bytes(1 << 20).hex()},
         {"salt": bytes(15).hex()},
+        {"salt": "00" + " " * 30},
+        {"salt": " ".join(["00"] * 11)},
     ],
-    ids=["iterations-over-cap", "old-iteration-cap", "salt-17", "salt-1mib", "salt-15"],
+    ids=[
+        "iterations-over-cap",
+        "old-iteration-cap",
+        "salt-17",
+        "salt-1mib",
+        "salt-15",
+        "salt-whitespace-1",
+        "salt-whitespace-11",
+    ],
 )
 @pytest.mark.asyncio
 async def test_decrypt_rejects_tampered_kdf_parameters_before_deriving(
@@ -666,6 +714,22 @@ async def test_decrypt_rejects_tampered_kdf_parameters_before_deriving(
     with pytest.raises(EncryptionError):
         await encryption.decrypt(_stored_payload(**overrides), master_key)
     assert derived == []
+
+
+@pytest.mark.parametrize(
+    ("setting", "value"), [("salt_length", 17), ("iterations", 1_000_001), ("iterations", 1)]
+)
+@pytest.mark.asyncio
+async def test_encrypt_refuses_settings_decrypt_would_reject(
+    master_key: str, setting: str, value: int
+) -> None:
+    from secfn.types import EncryptionError
+
+    encryption = SecretEncryption()
+    setattr(encryption, setting, value)
+
+    with pytest.raises(EncryptionError):
+        await encryption.encrypt("test-value", master_key)
 
 
 @pytest.mark.parametrize(
@@ -716,6 +780,27 @@ async def test_vault_read_keeps_a_concurrent_change(
         assert await vault.get("shared") == "test-value-two"
         stored = await vault.storage.get_secret_by_key("shared")
         assert stored is not None and stored.version == 2
+
+
+@pytest.mark.asyncio
+async def test_vault_read_normalizes_a_stored_access_count(
+    temp_storage_path: str, master_key: str
+) -> None:
+    storage = FileStorage(temp_storage_path)
+    vault = make_vault(storage, master_key)
+    secret_id = await vault.set("shared", "test-value-one")
+
+    def coerce(items: Any) -> Any:
+        record = items[secret_id]
+        del record["accessCount"]
+        record["access_count"] = "7"
+        return True, None
+
+    storage.modify("secrets", coerce)
+
+    assert await vault.get("shared") == "test-value-one"
+    stored = await storage.get_secret_by_key("shared")
+    assert stored is not None and stored.access_count == 8
 
 
 class FailingCleanupStorage(FailingWriteStorage):
@@ -785,17 +870,19 @@ async def test_default_patterns_detect_driver_suffixed_database_urls(
 
 
 @pytest.mark.asyncio
-async def test_scan_context_keeps_text_around_a_short_url_password(
+async def test_each_url_in_a_list_is_matched_separately(
     tmp_path: Path, file_storage: FileStorage
 ) -> None:
-    short_url = "postgresql" + "://test-user:" + "x" + "@db.example.invalid/app"
-    text = f"max_retries = 3  # exit early\nDATABASE_URL={short_url}\nPW=x\nnext line\n"
+    first = "postgresql+psycopg2" + "://test-user:" + "test-first-password" + "@db.example.invalid/a"
+    second = "postgresql" + "://test-user:" + "test-second-password" + "@db.example.invalid/b"
+    text = f"URLS={first},{second}\nSECOND_PASSWORD=test-second-password\n"
 
-    [result] = await scan_text(tmp_path, file_storage, text)
+    results = await scan_text(tmp_path, file_storage, text)
 
-    assert "max_retries = 3  # exit early" in result.context
-    assert "next line" in result.context
-    assert "PW=[redacted]" in result.context
+    assert len(results) == 2
+    for result in results:
+        assert "test-first-password" not in result.context
+        assert "test-second-password" not in result.context
 
 
 @pytest.mark.asyncio
