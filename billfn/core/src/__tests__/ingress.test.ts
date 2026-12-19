@@ -1,5 +1,5 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { memoryAdapter } from '@superfunctions/db/testing';
 import { createBillFn, createBillFnError, createWebhookIngress, readRoutingKeys } from '../index.js';
 import type {
@@ -569,6 +569,161 @@ describe('readRoutingKeys', () => {
     expect(readRoutingKeys('apple', appleNotification('otx', 'tx'))).toEqual({ references: ['otx', 'tx'] });
     expect(readRoutingKeys('apple', JSON.stringify({ signedPayload: 'a.%%%.c' }))).toEqual({ references: [] });
     expect(readRoutingKeys('dodo', '[1,2]')).toEqual({ references: [] });
+  });
+});
+
+describe('ingress owner lookup budget', () => {
+  const regions = Array.from({ length: 10 }, (_, index) => ({
+    id: `region-${index}`,
+    url: `https://region-${index}.billfn.test/billfn`
+  }));
+
+  function boundedIngress(fetch: typeof globalThis.fetch, overrides: Partial<BillFnWebhookIngressConfig> = {}) {
+    const forward = vi.fn(async () => new Response(null, { status: 204 }));
+    const ingress = createWebhookIngress({
+      regions, defaultRegion: regions[0].id, internalToken: TOKEN, fetch, forward, ...overrides
+    });
+    return { ingress, forward };
+  }
+
+  afterEach(() => vi.useRealTimers());
+
+  it('uses at most eight lookup requests, with at most four in flight, and retries when ownership is unknown', async () => {
+    vi.useFakeTimers();
+    const fetch = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      return Response.json({ data: { owned: false } });
+    });
+    const { ingress, forward } = boundedIngress(fetch);
+    const response = ingress.handle('dodo', dodoDelivery(dodoEvent('sub_budget')));
+
+    await vi.advanceTimersByTimeAsync(99);
+    expect(fetch).toHaveBeenCalledTimes(4);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(fetch).toHaveBeenCalledTimes(8);
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect((await response).status).toBe(503);
+    expect(fetch.mock.calls.every(([, init]) => init?.redirect === 'manual')).toBe(true);
+    expect(forward).not.toHaveBeenCalled();
+  });
+
+  it('aborts active lookups at the shared deadline and leaves queued lookups unstarted', async () => {
+    vi.useFakeTimers();
+    const fetch = vi.fn((_input: RequestInfo | URL, _init?: RequestInit) => new Promise<Response>(() => {}));
+    // A transport that ignores abort still occupies its slot after the per-lookup timeout.
+    const { ingress, forward } = boundedIngress(fetch);
+    let status: number | undefined;
+    const response = ingress.handle('dodo', dodoDelivery(dodoEvent('sub_deadline'))).then((result) => {
+      status = result.status;
+    });
+
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(status).toBeUndefined();
+    expect(fetch).toHaveBeenCalledTimes(4);
+    await vi.advanceTimersByTimeAsync(1);
+    await response;
+
+    expect(status).toBe(503);
+    expect(fetch).toHaveBeenCalledTimes(4);
+    expect(fetch.mock.calls.every(([, init]) => init?.signal?.aborted === true)).toBe(true);
+    expect(forward).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('stops scheduling and rejects late ownership even before the deadline timer can run', async () => {
+    vi.useFakeTimers();
+    let elapsed = 0;
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => elapsed);
+    const fetch = vi.fn(async () => new Response(new ReadableStream({
+      pull(controller) {
+        elapsed = 2;
+        controller.enqueue(new TextEncoder().encode('{"data":{"owned":true}}'));
+        controller.close();
+      }
+    })));
+    const { ingress, forward } = boundedIngress(fetch, { ownerLookupTimeoutMs: 1, ownerLookupConcurrency: 1 });
+    try {
+      const response = await ingress.handle('dodo', dodoDelivery(dodoEvent('sub_late')));
+
+      expect(response.status).toBe(503);
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(forward).not.toHaveBeenCalled();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it.each([
+    ['sub_priority', 503],
+    ['pay_priority', 204]
+  ] as const)('preserves reference priority when %s has a pending lookup at the deadline', async (pending, expected) => {
+    vi.useFakeTimers();
+    const cancel = vi.fn();
+    const fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      const ref = url.searchParams.get('ref');
+      if (url.hostname === 'region-0.billfn.test' && ref === pending) {
+        return new Response(new ReadableStream({ cancel }));
+      }
+      return Response.json({ data: { owned: url.hostname === 'region-1.billfn.test' && ref !== pending } });
+    });
+    const { ingress, forward } = boundedIngress(fetch, { regions: regions.slice(0, 2), lookupTimeoutMs: 60_000 });
+    const body = JSON.stringify({ data: { subscription_id: 'sub_priority', payment_id: 'pay_priority' } });
+    const response = ingress.handle('dodo', dodoDelivery(body));
+
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    expect((await response).status).toBe(expected);
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(forward).toHaveBeenCalledTimes(expected === 204 ? 1 : 0);
+  });
+
+  it('includes transport setup in the individual lookup timeout', async () => {
+    vi.useFakeTimers();
+    let elapsed = 0;
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => elapsed);
+    const fetch = vi.fn(async () => {
+      elapsed = 21;
+      return Response.json({ data: { owned: true } });
+    });
+    const { ingress, forward } = boundedIngress(fetch, { regions: regions.slice(0, 1), lookupTimeoutMs: 20 });
+    try {
+      const response = await ingress.handle('dodo', dodoDelivery(dodoEvent('sub_transport_setup')));
+
+      expect(response.status).toBe(503);
+      expect(fetch).toHaveBeenCalledOnce();
+      expect(forward).not.toHaveBeenCalled();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it.each([0, Number.NaN])('keeps the existing timer behavior when lookupTimeoutMs is %s', async (lookupTimeoutMs) => {
+    vi.useFakeTimers();
+    const fetch = vi.fn(async () => Response.json({ data: { owned: true } }));
+    const { ingress, forward } = boundedIngress(fetch, { regions: regions.slice(0, 1), lookupTimeoutMs });
+
+    const response = await ingress.handle('dodo', dodoDelivery(dodoEvent('sub_immediate_owner')));
+
+    expect(response.status).toBe(204);
+    expect(forward).toHaveBeenCalledOnce();
+  });
+
+  it('probes the next region without waiting for cancellation of an error response body', async () => {
+    const unavailable = new Response('temporary failure', { status: 502 });
+    const unread = unavailable.clone();
+    const fetch = vi.fn().mockResolvedValueOnce(unavailable).mockResolvedValueOnce(Response.json({ data: { owned: true } }));
+    const { ingress, forward } = boundedIngress(fetch, { regions: regions.slice(0, 2), ownerLookupConcurrency: 1 });
+    try {
+      const response = await ingress.handle('dodo', dodoDelivery(dodoEvent('sub_second_region')));
+
+      expect(response.status).toBe(204);
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(forward).toHaveBeenCalledWith(expect.any(Request), regions[1]);
+    } finally {
+      await unread.body?.cancel();
+    }
   });
 });
 

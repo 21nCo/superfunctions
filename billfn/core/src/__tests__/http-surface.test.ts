@@ -543,6 +543,166 @@ describe('billing accounts', () => {
   });
 });
 
+describe('checkout return URLs and billing contact', () => {
+  const order = { planKey: 'pro', provider: 'dodo', interval: 'month' } as const;
+  const appOrigin = 'https://app.example';
+  const appUrl = `${appOrigin}/done`;
+  const localhostOrigin = 'http://localhost:5173';
+  const urlWithCredentials = new URL(appUrl);
+  urlWithCredentials.username = 'test-user';
+  urlWithCredentials.password = 'test-password';
+  const customer = { email: 'client@example.test', name: 'Client contact', billing: { country: 'US' } };
+  const hostContact = { email: 'host@example.test', name: 'Host contact' };
+
+  async function setupCheckout(config: Pick<BillFnConfig, 'checkout' | 'auth'> = {}) {
+    const createCheckout = vi.fn<NonNullable<BillFnProviderAdapter['createCheckout']>>(async () => ({
+      status: 'requires_action',
+      checkoutUrl: 'https://billing.example.test/checkout'
+    }));
+    const env = await setup({
+      ...config,
+      providers: {
+        dodo: {
+          provider: 'dodo',
+          capabilities: {
+            createCheckout: true,
+            verifyCheckout: false,
+            cancelSubscription: false,
+            syncSubscription: false,
+            restorePurchases: false,
+            webhookIngestion: false
+          },
+          createCheckout
+        }
+      }
+    });
+    const post = (fields: Record<string, unknown>) => env.call('/checkouts', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ...order, ...fields })
+    });
+    return { ...env, createCheckout, post };
+  }
+
+  it.each([
+    ['successUrl', appUrl],
+    ['successUrl', `${localhostOrigin}/x`],
+    ['returnUrl', appUrl],
+    ['cancelUrl', appUrl]
+  ])(
+    'passes an allowed %s (%s) to the provider', async (field, url) => {
+      const { createCheckout, post } = await setupCheckout({
+        checkout: { allowedReturnOrigins: [appOrigin, localhostOrigin] }
+      });
+
+      expect((await post({ [field]: url })).status).toBe(201);
+      expect(createCheckout).toHaveBeenCalledWith(expect.objectContaining({ [field]: url }));
+    }
+  );
+
+  it.each([
+    ['successUrl', 'https://other.example/x'],
+    ['successUrl', 'javascript:alert(1)'],
+    ['successUrl', urlWithCredentials.href],
+    ['successUrl', '//app.example/x'],
+    ['successUrl', 'http://app.example/x'],
+    ['returnUrl', `${localhostOrigin}/x`],
+    ['cancelUrl', null]
+  ])('rejects an invalid or unlisted %s (%s) before creating a billing account or checkout', async (field, url) => {
+    const { accounts, createCheckout, post } = await setupCheckout({
+      checkout: { allowedReturnOrigins: [appOrigin] }
+    });
+
+    const response = await post({ [field]: url });
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({
+      error: { code: 'BILLFN_INVALID_REQUEST', message: expect.stringContaining(field), details: { field } }
+    });
+    expect(await accounts()).toEqual([]);
+    expect(createCheckout).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { checkout: undefined, url: appUrl, status: 400 },
+    { checkout: { allowAnyReturnUrl: true }, url: appUrl, status: 201 },
+    { checkout: { allowAnyReturnUrl: true }, url: 'http://app.example/x', status: 400 },
+    { checkout: { allowAnyReturnUrl: true, allowedReturnOrigins: [] }, url: appUrl, status: 400 }
+  ])('applies the configured policy for $url and returns $status', async ({ checkout, url, status }) => {
+    const { post } = await setupCheckout({ checkout });
+
+    expect((await post({ successUrl: url })).status).toBe(status);
+  });
+
+  it.each([false, true])('forwards the expected contact fields with allowClientCustomer set to %s', async (allowClientCustomer) => {
+    const resolveCustomer = vi.fn(() => ({ ...hostContact, billing: { country: 'CA' } }));
+    const { createCheckout, post } = await setupCheckout({
+      auth: { resolveSubject: () => SUBJECT, resolveCustomer },
+      checkout: { allowClientCustomer }
+    });
+
+    expect((await post({ customer })).status).toBe(201);
+    expect(createCheckout).toHaveBeenCalledWith(expect.objectContaining({ customer: allowClientCustomer ? customer : hostContact }));
+    if (allowClientCustomer) {
+      expect(resolveCustomer).not.toHaveBeenCalled();
+    } else {
+      expect(resolveCustomer).toHaveBeenCalledWith(SUBJECT, expect.any(Request));
+    }
+  });
+
+  it.each([
+    { allowedReturnOrigins: null },
+    { allowedReturnOrigins: 'https://app.example.test' },
+    { allowedReturnOrigins: [appOrigin, 123] }
+  ])(
+    'rejects malformed runtime allowlists even with allowAnyReturnUrl enabled ($allowedReturnOrigins)', async ({ allowedReturnOrigins }) => {
+      const { post, createCheckout } = await setupCheckout({
+        checkout: { allowAnyReturnUrl: true, allowedReturnOrigins: allowedReturnOrigins as string[] }
+      });
+
+      const response = await post({ successUrl: appUrl });
+
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({ error: { code: 'BILLFN_INVALID_REQUEST' } });
+      expect(createCheckout).not.toHaveBeenCalled();
+    }
+  );
+
+  it('rejects a missing billing subject before resolving the checkout contact', async () => {
+    const resolveCustomer = vi.fn(() => hostContact);
+    const { createCheckout, post } = await setupCheckout({ auth: { resolveSubject: () => null, resolveCustomer } });
+
+    const response = await post({});
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: { code: 'BILLFN_VALIDATION_ERROR' } });
+    expect(resolveCustomer).not.toHaveBeenCalled();
+    expect(createCheckout).not.toHaveBeenCalled();
+  });
+
+  it('leaves the adapter free to use its defaults when the router has no contact or URLs', async () => {
+    const { createCheckout, post } = await setupCheckout();
+
+    expect((await post({ customer })).status).toBe(201);
+    expect(createCheckout).toHaveBeenCalledWith(expect.objectContaining({
+      customer: undefined, returnUrl: undefined, successUrl: undefined, cancelUrl: undefined
+    }));
+  });
+
+  it('passes direct service checkout URLs and contact through even with a router policy', async () => {
+    const resolveCustomer = vi.fn(() => hostContact);
+    const { billfn, createCheckout } = await setupCheckout({
+      auth: { resolveCustomer },
+      checkout: { allowedReturnOrigins: [] }
+    });
+    const trusted = { returnUrl: 'my-app://return', successUrl: appUrl, cancelUrl: `${appOrigin}/cancel`, customer };
+
+    expect(await billfn.createCheckout({ subject: SUBJECT, ...order, ...trusted })).toMatchObject({ ok: true });
+    expect(createCheckout).toHaveBeenCalledWith(expect.objectContaining(trusted));
+    expect(resolveCustomer).not.toHaveBeenCalled();
+  });
+});
+
 describe('checkout metadata', () => {
   it.each([
     ['too many keys', Object.fromEntries(Array.from({ length: 21 }, (_, index) => [`key_${index}`, 'value']))],

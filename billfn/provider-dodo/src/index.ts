@@ -74,10 +74,31 @@ const DODO_PAYMENT_ID_PREFIX = 'pay_';
 /** The currency of the catalog price the checkout sold, in which BillFn records the payment's refunds. */
 const DODO_CURRENCY_METADATA_KEY = 'billfn_currency';
 
+/** Creates a signature-only verifier for a Dodo webhook ingress. */
+export function createDodoWebhookVerifier(config: {
+  webhookSecret: string;
+  webhookSignatureHeader?: string;
+}): (input: BillFnParseWebhookInput) => boolean {
+  const { webhookSecret, webhookSignatureHeader } = config;
+  return (input) => verifiedDodoWebhookId(input, webhookSecret, webhookSignatureHeader) !== null;
+}
+
+function verifiedDodoWebhookId(
+  input: BillFnParseWebhookInput,
+  secret: string,
+  signatureHeader = 'webhook-signature'
+): string | null {
+  const id = input.headers.get('webhook-id');
+  const timestamp = input.headers.get('webhook-timestamp');
+  const signature = input.headers.get(signatureHeader);
+  if (!id || !timestamp || !signature) return null;
+  return verifyStandardWebhookSignature(input.rawBody, { id, timestamp, signature }, secret) ? id : null;
+}
+
 export function createDodoProvider(config: DodoProviderConfig): DodoProviderAdapter {
   const fetchImpl = config.fetch ?? fetch;
   const baseUrl = resolveDodoBaseUrl(config);
-  const webhookSignatureHeader = (config.webhookSignatureHeader ?? 'webhook-signature').toLowerCase();
+  const webhookSignatureHeader = config.webhookSignatureHeader;
   const get = (...segments: string[]) =>
     requestJson(fetchImpl, dodoUrl(baseUrl, segments), { method: 'GET', headers: createHeaders(config.apiKey) });
   const getPayment = async (paymentId: string) => {
@@ -749,19 +770,8 @@ export function createDodoProvider(config: DodoProviderConfig): DodoProviderAdap
         });
       }
 
-      const webhookId = input.headers.get('webhook-id');
-      const webhookTimestamp = input.headers.get('webhook-timestamp');
-      const signature = input.headers.get(webhookSignatureHeader);
-      if (
-        !webhookId ||
-        !webhookTimestamp ||
-        !signature ||
-        !verifyStandardWebhookSignature(input.rawBody, {
-          id: webhookId,
-          timestamp: webhookTimestamp,
-          signature
-        }, config.webhookSecret)
-      ) {
+      const eventId = verifiedDodoWebhookId(input, config.webhookSecret, webhookSignatureHeader);
+      if (eventId === null) {
         throw createBillFnError({
           code: 'BILLFN_WEBHOOK_SIGNATURE_INVALID',
           message: 'Dodo webhook signature verification failed'
@@ -778,7 +788,6 @@ export function createDodoProvider(config: DodoProviderConfig): DodoProviderAdap
         });
       }
       const type = readString(payload, ['type', 'event']) ?? 'unknown';
-      const eventId = webhookId;
       const data = asRecord(payload.data) ?? payload;
       const recordKind = dodoWebhookRecordKind(type, data);
       const revocation = recordKind === 'other' ? await readDodoRevocationState(type, data) : undefined;

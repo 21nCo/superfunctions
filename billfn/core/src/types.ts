@@ -733,6 +733,9 @@ export interface BillFnParseWebhookInput {
   rawBody: string;
 }
 
+/** Checks a webhook signature without parsing the event or calling the provider. */
+export type BillFnWebhookVerifier = (input: BillFnParseWebhookInput) => boolean | Promise<boolean>;
+
 export interface BillFnFetchNotificationHistoryInput {
   cursor?: string;
   limit?: number;
@@ -870,6 +873,11 @@ export interface BillFnConfig {
      * field) answers 400; throw `BILLFN_UNAUTHENTICATED` to answer 401.
      */
     resolveSubject?: (request: Request) => Promise<BillableSubject | null> | BillableSubject | null;
+    /** Resolves a checkout's billing contact for the resolved subject using host data. */
+    resolveCustomer?: (subject: BillableSubject, request: Request) =>
+      | BillFnCheckoutContact
+      | undefined
+      | Promise<BillFnCheckoutContact | undefined>;
     /**
      * Lets the router take the subject from the request body or query string
      * when no `resolveSubject` is configured. Any caller can then act for any
@@ -898,6 +906,12 @@ export interface BillFnConfig {
    */
   region?: BillFnRegionConfig;
   checkout?: {
+    /** Exact origins permitted for HTTP checkout return URLs, including the port when nondefault. */
+    allowedReturnOrigins?: string[];
+    /** Permits any valid checkout return origin when `allowedReturnOrigins` is omitted. */
+    allowAnyReturnUrl?: boolean;
+    /** Uses a supplied HTTP checkout customer in place of the host's contact. Only for trusted callers. */
+    allowClientCustomer?: boolean;
     /**
      * Decides whether a price with an `eligibility` tag may be sold to the
      * billing account. Checkout and `changeSubscription` (including the admin
@@ -1084,6 +1098,11 @@ export interface BillFnPriceEligibilityInput {
 
 /** Checkout metadata: at most 20 entries; keys up to 40 characters; string (up to 500 characters), finite number or boolean values. */
 export type BillFnCheckoutMetadata = Record<string, string | number | boolean>;
+
+export interface BillFnCheckoutContact {
+  email?: string;
+  name?: string;
+}
 
 export interface BillFnCheckoutCreateRequest {
   subject?: BillableSubject;

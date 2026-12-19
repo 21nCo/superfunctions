@@ -19,6 +19,8 @@ type BillFnConfig = {
   queue?: QueueAdapter<{ type: "webhook-event"; provider: BillingProviderName; providerEventId: string }>;
   auth?: {
     resolveSubject?: (request: Request) => Promise<BillableSubject | null> | BillableSubject | null;
+    resolveCustomer?: (subject: BillableSubject, request: Request) =>
+      BillFnCheckoutContact | undefined | Promise<BillFnCheckoutContact | undefined>;
     /** Trust a `subject` sent in the request; only for trusted server-to-server callers. */
     allowClientSubject?: boolean;
   };
@@ -27,6 +29,9 @@ type BillFnConfig = {
     authorize?: (input: BillFnRefundAuthorizationInput) => Promise<boolean> | boolean;
   };
   checkout?: {
+    allowedReturnOrigins?: string[];
+    allowAnyReturnUrl?: boolean;
+    allowClientCustomer?: boolean;
     isPriceEligible?: (input: {
       billingAccountId: string;
       planKey: string;
@@ -116,6 +121,35 @@ needs a subject:
   read or change any account, so use it only when every caller that can reach
   the router is trusted, such as a backend-only deployment behind its own
   authentication.
+
+## Checkout Through the Router
+
+Set `checkout.allowedReturnOrigins` to the exact origins that may receive a
+customer after checkout. Use the origin without a path or trailing slash and
+include any nondefault port. URLs must be absolute and free of credentials.
+Use HTTPS, or explicitly list an HTTP loopback origin for local development.
+
+Set `auth.resolveCustomer` to look up the billing contact using the subject
+resolved by the router. Return the contact's `email`, `name`, or both. Return
+`undefined` to let the checkout provider collect the contact if needed.
+
+```ts
+const billfn = createBillFn({
+  // ...
+  checkout: { allowedReturnOrigins: ["https://app.example.com"] },
+  auth: {
+    resolveSubject,
+    resolveCustomer: (subject) => lookupBillingContact(subject),
+  },
+});
+```
+
+To accept caller-chosen origins, omit the allowlist and set
+`checkout.allowAnyReturnUrl: true`. The same URL format and protocol rules
+apply. For trusted callers, `checkout.allowClientCustomer: true` lets a
+supplied request `customer` take precedence over `auth.resolveCustomer`.
+The `customer` object contains any caller-supplied billing address. Host code
+can supply a billing address directly with `billfn.createCheckout()`.
 
 ## Refunds Through the Router
 

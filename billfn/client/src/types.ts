@@ -34,13 +34,17 @@ export interface BillFnClient {
     priceId?: string;
     /** At most 20 entries; keys up to 40 characters; string (up to 500 characters), finite number or boolean values. */
     metadata?: Record<string, string | number | boolean>;
+    /** Used only if the server enables `checkout.allowClientCustomer`. */
     customer?: {
       email?: string;
       name?: string;
       billing?: Record<string, unknown>;
     };
+    /** If supplied, the URL must satisfy the server's checkout return-origin policy. */
     returnUrl?: string;
+    /** If supplied, the URL must satisfy the server's checkout return-origin policy. */
     successUrl?: string;
+    /** If supplied, the URL must satisfy the server's checkout return-origin policy. */
     cancelUrl?: string;
   }): Promise<BillFnCreateCheckoutResponse | BillFnClientErrorEnvelope>;
   verifyCheckout(input: {
