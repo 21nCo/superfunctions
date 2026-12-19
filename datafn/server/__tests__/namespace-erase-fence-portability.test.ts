@@ -172,9 +172,10 @@ describe("namespace fence without database services", () => {
     const transactionView = { ...db, internal: { ...db.internal, update } };
     await expect(tracking.withDb(transactionView, true, true).getNextServerSeq())
       .rejects.toThrow(/sequence/i);
-    expect(update).toHaveBeenCalledExactlyOnceWith("__datafn_meta", expect.arrayContaining([
-      { field: "id", op: "eq", value: `meta:${namespace}` },
-    ]), { next_server_seq: 2 });
+    expect(update).toHaveBeenCalledExactlyOnceWith("__datafn_meta", [
+      { field: "namespace", op: "eq", value: namespace },
+      { field: "next_server_seq", op: "eq", value: 1 },
+    ], { next_server_seq: 2 });
   });
 
   it("keeps change-log revision columns optional on a host-managed Prisma schema", async () => {
