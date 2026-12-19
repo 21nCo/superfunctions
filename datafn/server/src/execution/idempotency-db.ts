@@ -10,17 +10,95 @@ import {
   idempotencyRecordId,
   markIdempotencyScope,
   isRetryableMutationResult,
+  withRevisionTarget,
+  markLegacyRefusal,
+  LEGACY_RECEIPT_UNATTRIBUTABLE,
   type IdempotencyScope,
+  type LegacyReceiptTransition,
   type IdempotencyStore,
   type MutationResult,
 } from "./idempotency.js";
+import { toEpochMs } from "@datafn/core";
 import { ensureInternalTable } from "./internal-tables.js";
+import { isKvValueMerge, mergeKvValue } from "./mutation/kv-merge.js";
 import type { DatafnLogger } from "../logger.js";
 
 /** The idempotency rows of an unfinished namespace erase (see namespace-erase.ts): its plan and its tombstone cursors. */
 export const NAMESPACE_ERASE_PLAN_MARKER = "datafn.namespace-erase.plan";
 export const NAMESPACE_ERASE_CURSOR_MARKER = "datafn.namespace-erase.cursor";
 const NAMESPACE_ERASE_MARKERS = [NAMESPACE_ERASE_PLAN_MARKER, NAMESPACE_ERASE_CURSOR_MARKER];
+
+/**
+ * DATA-168: how far apart a 0.2.x receipt and the change-log row of the write
+ * it acknowledges can be. 0.2.x stored the receipt right after recording the
+ * change (in one transaction, or just after it), so they are seconds apart.
+ */
+export const LEGACY_EVIDENCE_WINDOW_MS = 120_000;
+
+/** Compare JSON values without recursing through nested objects or arrays. */
+function jsonValuesEqual(left: unknown, right: unknown): boolean {
+  const pending: Array<[unknown, unknown]> = [[left, right]];
+  while (pending.length > 0) {
+    const [a, b] = pending.pop()!;
+    // JSON does not distinguish -0 from 0 after serialization.
+    if (a === b) continue;
+    if (a === null || b === null || typeof a !== "object" || typeof b !== "object") return false;
+    if (Array.isArray(a) !== Array.isArray(b)) return false;
+    const keys = Object.keys(a);
+    if (keys.length !== Object.keys(b).length) return false;
+    for (const key of keys) {
+      if (!Object.prototype.hasOwnProperty.call(b, key)) return false;
+      pending.push([(a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key]]);
+    }
+  }
+  return true;
+}
+
+/**
+ * Whether a change-log row can be the write of `mutation`: a delete leaves a
+ * delete row; insert, merge and replace leave a non-delete row holding every
+ * field the mutation sets, with the same value. Other operations are never
+ * matched (fail closed).
+ */
+function changeRowMatchesMutation(
+  row: Record<string, unknown>,
+  mutation: { resource?: unknown; operation?: unknown; record?: unknown; mutationId: string },
+  dateFields: readonly string[] = [],
+): boolean {
+  const op = mutation.operation;
+  if (op === "delete") return row.op === "delete";
+  if (op !== "insert" && op !== "merge" && op !== "replace") return false;
+  if (row.op === "delete" || typeof row.record !== "string") return false;
+  const set = mutation.record;
+  if (typeof set !== "object" || set === null || Array.isArray(set)) return false;
+  let stored: unknown;
+  try {
+    stored = JSON.parse(row.record);
+  } catch {
+    return false;
+  }
+  if (typeof stored !== "object" || stored === null) return false;
+  return Object.entries(set).every(([key, value]) => {
+    const was = (stored as Record<string, unknown>)[key];
+    if (key === "value" && isKvValueMerge(mutation)) {
+      // The legacy log holds the full post-merge value. Applying the patch to
+      // it again must leave every assigned top-level key with the same value.
+      return jsonValuesEqual(was, mergeKvValue(was, value));
+    }
+    if (JSON.stringify(was) === JSON.stringify(value)) return true;
+    // 0.2.x logged a schema-declared date field as epoch milliseconds, parsed
+    // by the write path's own date parser (date-only values included).
+    if (!dateFields.includes(key) || value === null || was === null) return false;
+    try {
+      return toEpochMs(value) === toEpochMs(was);
+    } catch {
+      return false;
+    }
+  });
+}
+
+/** The fixed namespace 0.2.x stored every receipt under. */
+const LEGACY_NAMESPACE = "datafn";
 
 /**
  * Adapter-backed idempotency store for durable deduplication
@@ -39,6 +117,7 @@ export class DbIdempotencyStore implements IdempotencyStore {
     logger?: DatafnLogger,
     ensured: boolean | { ensured: boolean } = false,
     private actorId?: string,
+    private legacyTransition?: LegacyReceiptTransition,
   ) {
     this.logger = logger;
     this.readiness = typeof ensured === "boolean" ? { ensured } : ensured;
@@ -52,7 +131,7 @@ export class DbIdempotencyStore implements IdempotencyStore {
       this,
       // A copy, not the shared state: a transaction-bound view that ensures
       // the table could be rolled back, which must not mark the root ready.
-      new DbIdempotencyStore(db, this.namespace, this.logger, this.readiness.ensured, this.actorId),
+      new DbIdempotencyStore(db, this.namespace, this.logger, this.readiness.ensured, this.actorId, this.legacyTransition),
     );
   }
 
@@ -62,7 +141,7 @@ export class DbIdempotencyStore implements IdempotencyStore {
    */
   scoped(scope: IdempotencyScope): IdempotencyStore {
     return markIdempotencyScope(this, scope, () =>
-      new DbIdempotencyStore(this.db, scope.namespace, this.logger, this.readiness, scope.actorId),
+      new DbIdempotencyStore(this.db, scope.namespace, this.logger, this.readiness, scope.actorId, this.legacyTransition),
     );
   }
 
@@ -80,6 +159,7 @@ export class DbIdempotencyStore implements IdempotencyStore {
   async get(
     clientId: string,
     mutationId: string,
+    target?: { resource?: unknown; id?: unknown },
   ): Promise<MutationResult | null> {
     // EXE-007: DB errors propagate; only swallow JSON parse errors (SyntaxError)
     await this.ensureReady();
@@ -90,6 +170,10 @@ export class DbIdempotencyStore implements IdempotencyStore {
     ]);
 
     if (!record) {
+      // Only a scoped miss consults the transition, and only while it is on.
+      if (target && this.legacyTransition && this.legacyTransition.now() < this.legacyTransition.untilMs) {
+        return this.settleLegacyReceipt(clientId, mutationId, target);
+      }
       return null;
     }
 
@@ -104,6 +188,121 @@ export class DbIdempotencyStore implements IdempotencyStore {
         });
       }
       return null;
+    }
+  }
+
+  /**
+   * DATA-168: a scoped miss with the transition on. Looks for the receipt a
+   * 0.2.x worker wrote for this clientId and mutationId (fixed namespace
+   * "datafn", no tenant or actor), and settles the retry from it only when
+   * evidence in this request's namespace ties the receipt to the mutation:
+   *
+   * - the receipt acknowledged a success for the record this retry targets
+   *   (its `affectedIds` is exactly that record id), and
+   * - this namespace's change log holds a row for that resource and record
+   *   id, written within `LEGACY_EVIDENCE_WINDOW_MS` of the receipt, and
+   * - no other namespace's change log holds a row for that record id in the
+   *   window (the evidence would be ambiguous).
+   *
+   * A legacy receipt carries no actor, so the evidence binds the receipt to a
+   * namespace, not to a caller: another actor of the same namespace reusing
+   * the same clientId and mutationId for the same record is attributed too.
+   *
+   * The receipt's own fields never count: 0.2.x wrote them under one shared
+   * namespace. An attributed hit is answered from this namespace's own data,
+   * never from the stored payload, and stored as a scoped receipt in the same
+   * database handle (so inside the caller's transaction). Anything else is a
+   * non-retryable CONFLICT and writes nothing. No legacy receipt: null (new).
+   */
+  private async settleLegacyReceipt(
+    clientId: string,
+    mutationId: string,
+    target: { resource?: unknown; id?: unknown; operation?: unknown; record?: unknown },
+  ): Promise<MutationResult | null> {
+    const legacy = await this.db.internal.findOne("__datafn_idempotency", [
+      { field: "id", op: "eq", value: `${LEGACY_NAMESPACE}:${clientId}:${mutationId}` },
+    ]);
+    // The id joins unbounded strings, so the row's own columns must agree.
+    if (
+      !legacy ||
+      legacy.namespace !== LEGACY_NAMESPACE ||
+      legacy.client_id !== clientId ||
+      legacy.mutation_id !== mutationId
+    ) {
+      return null;
+    }
+
+    let stored: MutationResult | null = null;
+    try {
+      stored = JSON.parse(legacy.result as string);
+    } catch {
+      stored = null;
+    }
+    // A failure (retryable or not) does not prove the write never committed
+    // (0.2.x could store a retryable receipt after a committed write), so it
+    // is never re-applied here: it falls to the unattributable refusal below.
+
+    const resource = typeof target.resource === "string" ? target.resource : null;
+    const id = typeof target.id === "string" ? target.id : null;
+    const unattributable = (): MutationResult => markLegacyRefusal({
+      ok: false,
+      mutationId,
+      affectedIds: [],
+      errors: [{
+        code: "CONFLICT",
+        message: `Legacy mutation receipt cannot be attributed to this namespace (${LEGACY_RECEIPT_UNATTRIBUTABLE})`,
+        path: "mutationId",
+        retryable: false,
+      }],
+      deduped: false,
+      ...(resource !== null ? { revTarget: { resource, id } } : {}),
+    });
+
+    if (
+      !stored || stored.ok !== true || resource === null || id === null ||
+      !Array.isArray(stored.affectedIds) || stored.affectedIds.length !== 1 || stored.affectedIds[0] !== id
+    ) {
+      return unattributable();
+    }
+    const receiptAt = Date.parse(String(legacy.created_at));
+    if (!Number.isFinite(receiptAt)) return unattributable();
+
+    // One read, compared exactly in code: the database's collation may treat
+    // namespaces, resources or ids that differ only by case as equal. Other
+    // namespaces are matched on the record id alone, whatever the resource.
+    const EVIDENCE_LIMIT = 200;
+    const rows = await this.db.internal.findMany("__datafn_changes", [
+      { field: "record_id", op: "eq", value: id },
+      { field: "created_at", op: "gte", value: new Date(receiptAt - LEGACY_EVIDENCE_WINDOW_MS).toISOString() },
+      { field: "created_at", op: "lte", value: new Date(receiptAt + LEGACY_EVIDENCE_WINDOW_MS).toISOString() },
+    ], { limit: EVIDENCE_LIMIT });
+    // Too many candidates to rule out another namespace: ambiguous.
+    if (rows.length >= EVIDENCE_LIMIT) return unattributable();
+    const exact = rows.filter((row) => row.record_id === id);
+    if (exact.some((row) => row.namespace !== this.namespace)) return unattributable();
+    // The row must also be this mutation's own write: its kind and the fields
+    // the mutation sets. A coincidental change to the same record id (or a
+    // 0.2.x no-op insert, which left no change row) is then never credited.
+    const mutation = { ...target, mutationId };
+    if (!exact.some((row) =>
+      row.namespace === this.namespace && row.resource === resource && changeRowMatchesMutation(row, mutation, this.legacyTransition?.dateFields?.(resource)))
+    ) return unattributable();
+
+    const attributed = withRevisionTarget(
+      { ok: true, mutationId, affectedIds: [id], errors: [], deduped: false },
+      target,
+    );
+    await this.set(clientId, mutationId, attributed);
+    // set() logs and swallows a failed write; never acknowledge without the receipt.
+    const written = await this.db.internal.findOne("__datafn_idempotency", [
+      { field: "id", op: "eq", value: this.recordId(clientId, mutationId) },
+    ]);
+    if (!written) throw new Error("The legacy receipt could not be stored as a scoped receipt");
+    // Answer from the receipt that persisted (a concurrent attribution may have won), so the caller checks its own target against it.
+    try {
+      return JSON.parse(written.result as string) as MutationResult;
+    } catch {
+      throw new Error("The scoped receipt stored for a legacy receipt is unreadable");
     }
   }
 

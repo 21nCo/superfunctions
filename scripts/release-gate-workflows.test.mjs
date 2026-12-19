@@ -138,7 +138,8 @@ for (const workflow of WORKFLOWS) {
     assert.equal(steps[ci].run, `node "\${RUNNER_TEMP}/release-gates/scripts/assert-release-ci.mjs" "\${{ ${workflow.refOutput} }}" --root "\${GITHUB_WORKSPACE}"`);
     assert.deepEqual(steps[owner].env, workflow.kind === 'npm' ? { CHANNEL_ONLY: '${{ inputs.channel_only }}' } : undefined);
     assert.equal(steps[ci].if, workflow.ciCondition);
-    assert.deepEqual(steps[ci].env, { GITHUB_TOKEN: '${{ github.token }}' });
+    // The Depot token reaches only the CI gate step (ci.depot, until January 1, 2027).
+    assert.deepEqual(steps[ci].env, { GITHUB_TOKEN: '${{ github.token }}', DEPOT_RELEASE_CI_TOKEN: '${{ secrets.DEPOT_RELEASE_CI_TOKEN }}' });
     assert.deepEqual(permissions, { contents: 'read', actions: 'read', checks: 'read' });
   });
 }

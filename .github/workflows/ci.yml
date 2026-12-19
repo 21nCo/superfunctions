@@ -624,6 +624,12 @@ jobs:
       - name: Release owner and CI gates (SFNS-124)
         run: node --test scripts/assert-release-owner.test.mjs scripts/assert-release-ci.test.mjs scripts/release-gate-workflows.test.mjs
 
+      # .depot/workflows/ci.yml, the release CI on Depot CI until January 1, 2027, is generated from this file.
+      - name: Release CI on Depot CI matches this workflow
+        run: |
+          node --test scripts/depot-release-ci.test.mjs
+          node scripts/depot-release-ci.mjs check
+
       - name: Python release targets
         run: |
           python -m pip install --only-binary=:all: packaging==25.0

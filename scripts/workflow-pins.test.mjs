@@ -9,6 +9,7 @@ const workflows = [
   '.github/workflows/publish-python.yml',
   '.github/workflows/publish-tag.yml',
   '.depot/workflows/agent-check.yml',
+  '.depot/workflows/ci.yml',
   '.depot/workflows/javascript.yml',
 ];
 

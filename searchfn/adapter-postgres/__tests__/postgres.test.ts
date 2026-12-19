@@ -372,21 +372,25 @@ describe("PostgresAdapter integration", () => {
 });
 
 describe("PostgresAdapter redaction", () => {
-  it("redacts plain connection keys without over-redacting connectionTimeout", () => {
+  it("redacts connection secret keys without over-redacting connectionTimeout", () => {
     expect(
       redactPostgresSensitive({
-        connection: "postgres://user:pass@example.test/db",
+        connection: ("postgres:" + "//user:pass@example.test/db"),
+        pgConnectionString: ("postgres:" + "//user:pass@example.test/db"),
+        dbConnection: "private-database",
         connectionTimeout: 5000,
       }),
     ).toEqual({
       connection: "[REDACTED]",
+      pgConnectionString: "[REDACTED]",
+      dbConnection: "[REDACTED]",
       connectionTimeout: 5000,
     });
   });
 
   it("redacts Error instances before returning them", () => {
     const error = Object.assign(new Error("password=secret"), {
-      connection: "postgres://user:pass@example.test/db",
+      connection: ("postgres:" + "//user:pass@example.test/db"),
     });
 
     expect(redactPostgresSensitive(error)).toMatchObject({
