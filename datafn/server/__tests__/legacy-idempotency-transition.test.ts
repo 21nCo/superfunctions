@@ -23,7 +23,10 @@ const schema: any = {
     {
       name: "notes",
       version: 1,
-      fields: [{ name: "title", type: "string", required: true }],
+      fields: [
+        { name: "title", type: "string", required: true },
+        { name: "due", type: "date", required: false },
+      ],
     },
   ],
 };
@@ -271,6 +274,18 @@ describe.each(Object.keys(adapters))("legacy receipt transition (%s adapter)", (
     expect(res.status).toBe(409);
     expect(JSON.stringify(res.body)).toContain(UNATTRIBUTABLE);
     expect(await h.titleOf("n-f")).toBeUndefined();
+  });
+
+  it("4e. a date sent as an ISO string matches the epoch milliseconds 0.2.x logged", async () => {
+    const h = await harness(FAR_FUTURE);
+    const iso = "2026-12-01T10:00:00.000Z";
+    await h.writeLegacyRow("m-d", CLIENT, { ok: true, mutationId: "m-d", affectedIds: ["n-d"], errors: [], deduped: false });
+    await h.db.internal.create("__datafn_changes", {
+      id: "change:tenant:a:1:notes:n-d", namespace: "tenant:a", server_seq: 1, resource: "notes",
+      record_id: "n-d", op: "upsert", record: JSON.stringify({ id: "n-d", title: "D", due: Date.parse(iso) }), created_at: new Date().toISOString(),
+    });
+    const retry = await h.call("mutation", { ...mutation("insert", "n-d", "D", "m-d"), record: { title: "D", due: iso } });
+    expect(retry.body.result).toMatchObject({ ok: true, deduped: true });
   });
 
   it("4d. an unrelated change by the same namespace, or a 0.2.x no-op insert, is not credited", async () => {
