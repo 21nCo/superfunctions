@@ -10192,12 +10192,12 @@ The Python kernel keeps a package changelog at `authfn/python/CHANGELOG.md`.
 
 ## authfn 0.12.0
 
-- New password hashes use scrypt N=16384, r=8, p=5. Hashes written at the earlier cost (p=1) are still verified, and a successful sign-in upgrades them to the new cost. Password sign-in performs one scrypt derivation at each supported cost for an unknown account, an account with no password set, and a wrong password. The new events `authfn.password.hash_invalid` and `authfn.password.hash_upgrade_failed` report a stored hash AuthFn cannot read and an upgrade that could not be written. Password-plugin users get this with `@authfn/password` 0.3.3, which depends on `authfn` 0.12.1, and its option `passwordHashCost: 'legacy' | 'current'` (default `'current'`).
+- New password hashes use scrypt N=16384, r=8, p=5. Hashes written at the earlier cost (p=1) are still verified, and a successful sign-in tries to rewrite them at the new cost; if that write fails, the user still signs in and AuthFn emits `authfn.password.hash_upgrade_failed`. Password sign-in performs one scrypt derivation at each supported cost for an unknown account, an account with no password set, and a wrong password. The new events `authfn.password.hash_invalid` and `authfn.password.hash_upgrade_failed` report a stored hash AuthFn cannot read and a failed upgrade. Password-plugin users get this with `@authfn/password` 0.3.3, which depends on `authfn` 0.12.1, and its option `passwordHashCost: 'legacy' | 'current'` (default `'current'`).
 
 ### Migration
 
-1. During a rolling deploy, run `authFnPasswordPlugin({ passwordHashCost: 'legacy' })` until every server that reads or writes password credentials runs the new version, then switch it to `'current'` or remove it. Servers on earlier releases cannot verify a new-cost hash, so once one is written, roll back only to a version that can verify it.
-2. If `password_credentials.password_hash` is a column with a length limit, widen it to at least 160 characters (or use `TEXT`) before upgrades start: an upgraded hash is 149 characters. See [Rolling deployments](../plugins/password#rolling-deployments).
+1. If `password_credentials.password_hash` is a column with a length limit, widen it to at least 160 characters (or use `TEXT`) before any server runs with `passwordHashCost: 'current'`: an upgraded hash is 149 characters.
+2. During a rolling deploy, run `authFnPasswordPlugin({ passwordHashCost: 'legacy' })` until every server that reads or writes password credentials runs the new version, then switch it to `'current'` or remove it. Servers on earlier releases cannot verify a new-cost hash, so once one is written, roll back only to a version that can verify it. See [Rolling deployments](../plugins/password#rolling-deployments).
 
 ## authfn 0.10.0
 
