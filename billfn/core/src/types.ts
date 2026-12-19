@@ -733,6 +733,9 @@ export interface BillFnParseWebhookInput {
   rawBody: string;
 }
 
+/** Checks a webhook signature without parsing the event or calling the provider. */
+export type BillFnWebhookVerifier = (input: BillFnParseWebhookInput) => boolean | Promise<boolean>;
+
 export interface BillFnFetchNotificationHistoryInput {
   cursor?: string;
   limit?: number;
