@@ -120,6 +120,20 @@ gitTrustTest("shares approvals from a separate Git directory with a configured p
   }
 });
 
+gitTrustTest("refuses in-worktree approvals when Git cannot verify the checkout", async () => {
+  const { parent, trustFile, invoke } = fixture();
+  const primary = path.join(parent, "primary");
+  const standalone = path.join(parent, "standalone.json");
+  await initRepository(primary, path.join(parent, "metadata"));
+  await writeFile(standalone, original);
+
+  expect(await invoke(primary, "status", "--trust")).toMatchObject({
+    code: 1, value: { error: { message: expect.stringContaining("Unable to verify the Git worktree") } },
+  });
+  await expect(readFile(trustFile)).rejects.toMatchObject({ code: "ENOENT" });
+  expect(await invoke(primary, "status", "--config", standalone, "--trust")).toMatchObject({ code: 0 });
+});
+
 it("keeps the latest location approval outside Git and for out-of-root --config files", async () => {
   const { parent, invoke, trustFile } = fixture();
   const primary = path.join(parent, "primary");

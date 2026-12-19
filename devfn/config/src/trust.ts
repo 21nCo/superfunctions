@@ -45,8 +45,7 @@ function fallbackBinding(record: TrustRecord): FallbackBinding | undefined {
 async function manifestTrust(root: string, configPath: string, worktreeStart: string) {
   const location: LocationTrustKey = { root, configPath };
   const readPath = await realpath(configPath);
-  const repository = await resolveRepositoryManifest(configPath, worktreeStart);
-  if (repository && repository.canonicalPath !== readPath) throw changedManifest(configPath);
+  const repository = await resolveRepositoryManifest(configPath, readPath, worktreeStart);
   const shared: RepositoryTrustKey | undefined = repository && {
     repositoryIdentity: repository.binding.common.path,
     repositoryInstance: repository.binding.common.signature,
