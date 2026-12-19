@@ -518,24 +518,34 @@ const COOKIE_VALUE_END = /[\s",;\\\u0000]/;
  * other parts are attributes such as `Path=/`): its name and the span of its value, without surrounding quotes (escaped
  * ones too) and without text a cookie value cannot hold. A cookie written without a name is its own value.
  */
-function cookieValues(input: string, from: number, to: number, first: boolean, work: Work): { name: string; span: Span }[] {
+function cookieValues(input: string, from: number, to: number, first: boolean, work: Work, breakAt: (index: number) => boolean): { name: string; span: Span }[] {
   const cookies: { name: string; span: Span }[] = [];
   // Each character of the part is read at most twice: once to find its cookie, once inside that cookie's value.
   work.step(2 * (to - from));
   let start = from;
   let equals = -1;
   // Whether the cookie read so far (its value, once it has a `=`) holds more than blanks: a line break (a header folded
-  // onto its next line) then ends it, while a value that only starts on the next line (`sid=\n  …`) runs on.
+  // onto its next line, written or escaped; `breakAt` tells an escaped break from an escaped tab) then ends it, while
+  // a value that only starts on the next line (`sid=\n  …`) runs on, and so does a name whose `=` starts the next
+  // line (`sid\n  =…`).
   let content = false;
   for (let index = from; index <= to; index += 1) {
     const char = input[index];
-    // An escaped line break (or tab) reads as ESCAPED_SPACE.
-    const lineBreak = char === "\n" || char === "\r" || char === "\u0000";
-    if (index < to && char !== ";" && !(lineBreak && content)) {
+    const lineBreak = index < to && breakAt(index);
+    let ends = lineBreak && content;
+    if (ends && equals < 0) {
+      // One line break (CRLF too), then the next line's blanks: each run of blanks follows one break, so it is read
+      // here once.
+      let next = index + (input[index] === "\r" && input[index + 1] === "\n" ? 2 : 1);
+      while (next < to && (input[next] === " " || input[next] === "\t" || (input[next] === ESCAPED_SPACE && !breakAt(next)))) next += 1;
+      work.step(next - index);
+      if (next > index + 1 && input[next] === "=") ends = false;
+    }
+    if (index < to && char !== ";" && !ends) {
       if (char === "=" && equals < 0) {
         equals = index;
         content = false;
-      } else if (!lineBreak && char !== " " && char !== "\t") {
+      } else if (!lineBreak && char !== " " && char !== "\t" && char !== ESCAPED_SPACE) {
         content = true;
       }
       continue;
@@ -699,7 +709,7 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
   // the word `cookie`, which every cookie is; a session cookie (`sid`, `session`, `PHPSESSID`, `connect.sid`) is a
   // credential whatever its value looks like.
   const learnCookies = (from: number, to: number, first: boolean) => {
-    for (const { name, span } of cookieValues(input, from, to, first, work)) {
+    for (const { name, span } of cookieValues(input, from, to, first, work, isBreak)) {
       const value = input.slice(span[0], span[1]);
       const named = name.replace(/cookie/gi, "");
       const session = SESSION_COOKIE.test(normalizeKey(named));
@@ -714,6 +724,14 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
     input[index] === "\n" || input[index] === "\r" || (input[index] === ESCAPED_SPACE && escapedBreak(index));
   const isBlank = (index: number): boolean =>
     input[index] === " " || input[index] === "\t" || (input[index] === ESCAPED_SPACE && !escapedBreak(index));
+  /** Whether the double quote at `index` is unescaped (an even backslash run before it): the end of a JSON string. */
+  const closesString = (index: number): boolean => {
+    if (input[index] !== '"') return false;
+    let slashes = 0;
+    while (input[index - 1 - slashes] === "\\") slashes += 1;
+    work.step(slashes + 1);
+    return slashes % 2 === 0;
+  };
   /**
    * Where the line folded after the line break at `at` starts its content (RFC 7230 obs-fold, written or escaped in a
    * JSON string): blank lines are skipped, and the next line must begin with a blank; -1 when it starts in column 0.
@@ -740,7 +758,25 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
   const learnContinuation = (at: number, header: boolean): number => {
     const content = continuation(at);
     if (content < 0) return at;
-    // A quoted credential (`"…"`, `\"…\"` in a JSON string) is read from inside its quote.
+    // A quoted credential (`"…"`, `\"…\"` in a JSON string) is read from inside its quote, and remembered and hidden
+    // up to its closing quote (spelled with the same escaping) when that is on its line; its words are one credential.
+    let slashes = 0;
+    while (input[content + slashes] === "\\") slashes += 1;
+    const quote = input[content + slashes];
+    if (quote === '"' || quote === "'") {
+      const inner = content + slashes + 1;
+      let close = inner;
+      let run = 0;
+      for (; close < input.length && !isBreak(close); close += 1) {
+        if (input[close] === quote && run === slashes) break;
+        run = input[close] === "\\" ? run + 1 : 0;
+      }
+      work.step(close - inner + 1);
+      if (input[close] === quote && close - slashes > inner) {
+        add(inner, close - slashes, true);
+        return close - slashes;
+      }
+    }
     let start = content;
     while (start < input.length && (input[start] === "\\" || input[start] === '"' || input[start] === "'")) start += 1;
     let end = start;
@@ -750,7 +786,7 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
     let run = end;
     let quoted = -1;
     while (run < input.length && !VALUE_STOP.has(input[run]) && input[run] !== ESCAPED_SPACE) {
-      if (quoted < 0 && input[run] === '"' && input[run - 1] !== "\\") quoted = run;
+      if (quoted < 0 && closesString(run)) quoted = run;
       run += 1;
     }
     work.step(run - content + 1);
@@ -793,14 +829,15 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
           const next = continuation(end);
           if (next < 0) break;
           end = next;
-          while (end < lineTo && !isBreak(end) && input[end] !== '"') end += 1;
+          while (end < lineTo && !isBreak(end) && !closesString(end)) end += 1;
           work.step(end - next + 1);
         }
       } else if (foldTo > lineTo) {
         // Written folds. A Set-Cookie line holds one cookie, whose value may start on the next line; a Cookie line
-        // reads its whole block, once: a Cookie header on a folded line of a block already read reads its own line.
-        if (first) end = Math.max(lineTo, foldedLineEnd(input, lineTo, work));
-        else if (fold.cookies <= lineTo) end = fold.cookies = foldTo;
+        // reads its whole block, once: a Cookie header on a folded line of a block already read reads its own line
+        // and the next folded one (where a value it opens may start), so each line is read a bounded number of times.
+        if (first || fold.cookies > lineTo) end = Math.max(lineTo, foldedLineEnd(input, lineTo, work));
+        else end = fold.cookies = foldTo;
       }
       learnCookies(from, end, first);
       return;

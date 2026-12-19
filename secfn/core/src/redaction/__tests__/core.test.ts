@@ -633,10 +633,23 @@ describe("each secret is hidden whole, in place and when echoed later in the sam
       inPlaceAndEcho(JSON.stringify({ m }), `{"m":"Cookie: ${M}`, "echo test-folded-cred", `echo ${M}`);
     }
     inPlaceAndEcho("Set-Cookie: sid=\n test-sc-cred; Path=/", `Set-Cookie: ${M}\n${M}`, "echo test-sc-cred", `echo ${M}`);
+    // An escaped tab is a blank, not a line break; an escaped cookie quote does not end the JSON string; a nested
+    // cookie header's value may start on its folded line; a cookie name folded before its `=` keeps its value.
+    inPlaceAndEcho(JSON.stringify({ m: "Set-Cookie: PHPSESSID\t=test-folded-cred" }), `{"m":"Set-Cookie: ${M}`, "echo test-folded-cred", `echo ${M}`);
+    inPlaceAndEcho(JSON.stringify({ m: 'Cookie: theme=dark;\n PHPSESSID="test-folded-cred"' }), `{"m":"Cookie: ${M}`, "echo test-folded-cred", `echo ${M}`);
+    inPlaceAndEcho("Cookie: theme=\n Cookie: PHPSESSID=\n  test-folded-cred", `Cookie: ${M}\n${M}\n${M}`, "echo test-folded-cred", `echo ${M}`);
+    inPlaceAndEcho("Cookie: PHPSESSID\r\n =test-folded-cred", `Cookie: ${M}\r\n${M}`, "echo test-folded-cred", `echo ${M}`);
     // A quoted folded credential, a JSON string's closing quote kept out of what is remembered, a scheme the engine
     // does not know, and a whole token after a credential's own name.
     inPlaceAndEcho('api_key=bearer\n "test-folded-cred"', `api_key=${M}\n${M}`, "echo test-folded-cred", `echo ${M}`);
-    inPlaceAndEcho(JSON.stringify({ m: 'api_key=bearer\n "test-folded-cred"' }), `{"m":"api_key=${M}`, "echo test-folded-cred", `echo ${M}`);
+    inPlaceAndEcho(JSON.stringify({ m: 'api_key=bearer\n "test-folded-cred"' }), `{"m":"api_key=${M}\\""}`, "echo test-folded-cred", `echo ${M}`);
+    // A quoted folded credential is one value up to its closing quote, written or escaped, whatever it holds.
+    inPlaceAndEcho('api_key=bearer\n "test-first-part test-second-part"', `api_key=${M}\n${M}`, "echo test-first-part test-second-part", `echo ${M}`);
+    inPlaceAndEcho(JSON.stringify({ m: 'api_key=bearer\n "test-first-part test-second-part"' }), `{"m":"api_key=${M}\\""}`,
+      "echo test-first-part test-second-part", `echo ${M}`);
+    inPlaceAndEcho(JSON.stringify({ m: 'api_key=bearer\n "test-cred:"' }), `{"m":"api_key=${M}\\""}`, "echo test-cred:", `echo ${M}`);
+    // A backslash ending the credential before the JSON string's closing quote is part of it.
+    inPlaceAndEcho(JSON.stringify({ m: "api_key=bearer\n test-folded-cred\\" }), `{"m":"api_key=${M}`, "echo test-folded-cred\\", `echo ${M}`);
     inPlaceAndEcho(JSON.stringify({ m: 'Authorization: Bearer\n test-prefix"test-suffix' }), `{"m":"Authorization: ${M}`, 'echo test-prefix"test-suffix', `echo ${M}`);
     inPlaceAndEcho("Authorization: Custom\n test-folded-cred", `Authorization: ${M}\n${M}`, "echo test-folded-cred", `echo ${M}`);
     inPlaceAndEcho("api_key=basic\n test-prefix=test-tail", `api_key=${M}\n${M}`, "echo test-prefix=test-tail", `echo ${M}`);
@@ -648,7 +661,8 @@ describe("each secret is hidden whole, in place and when echoed later in the sam
   it("reads folded header lines in linear work", () => {
     for (const unit of ["Authorization: Bearer\n ", "Authorization: x\n authorization: y\n", "token=bearer\n token=bearer \n", "Cookie: a=b;\n\n\t",
       "Authorization: x\n Cookie: a=\n ", "Cookie: a=\n\n", "Authorization: Bearer\\n\\n\\t", "token=bearer\\n\\n ", "token=bearer\\n x\\n",
-      "  Set-Cookie: a=\n", " Cookie: a=b;\n Cookie: c=\n", "Cookie: a=b;\\n c=d\\n ", "token=bearer\n \\\"x\\\" "]) {
+      "  Set-Cookie: a=\n", " Cookie: a=b;\n Cookie: c=\n", "Cookie: a=b;\\n c=d\\n ", "token=bearer\n \\\"x\\\" ",
+      "token=bearer\n \"x ", " Cookie: a\n =\n", " Cookie: a=\n Cookie: b=\n"]) {
       const text = unit.repeat(Math.ceil(500_000 / unit.length));
       const context = createRedactionContext();
       context.clean(text);
