@@ -62,16 +62,25 @@ const SPACING_PREFIXES = [
 /** Describe the semantic utilities available for a theme using its resolved CSS values. */
 export function createUtilityManifest(theme: FirstPartyThemeName | DesignTokenTheme = 'uifn-light'): UtilityManifest {
   const resolvedTheme = getTheme(theme);
-  const vars = themeToVars(resolvedTheme);
   const tokens = new Map<string, DesignToken>();
+  const aliasPaths = new Set<string>();
   const seenVariables = new Set<string>();
   const ambiguousVariables = new Set<string>();
   for (const { path, token } of flattenTokens(resolvedTheme.tokens)) {
+    // Reference resolution uses dot-joined paths, which need to be unique even when CSS variables differ.
+    const aliasPath = path.join('.');
+    if (aliasPaths.has(aliasPath)) {
+      throw new UIFnTokenError('UIFN_TOKEN_PUBLIC_NAME_INVALID', 'Multiple token paths share the same reference name.', {
+        tokenPath: aliasPath,
+      });
+    }
+    aliasPaths.add(aliasPath);
     tokens.set(JSON.stringify(path), token);
     const variable = cssVariableName(path);
     if (seenVariables.has(variable)) ambiguousVariables.add(variable);
     seenVariables.add(variable);
   }
+  const vars = themeToVars(resolvedTheme);
 
   function entry<Prefix extends string>(
     name: string, path: string[], prefixes: readonly Prefix[],

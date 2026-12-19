@@ -87,6 +87,18 @@ describe('createUtilityManifest', () => {
     expect(() => createUtilityManifest(collision)).toThrow('Multiple token paths map to the same CSS variable.');
   });
 
+  it('rejects ambiguous token references before resolving their values', () => {
+    const dotted: TokenTree = { 'accent.solid': { $type: 'color', $value: 'red' } };
+    const nested: TokenTree = { accent: {
+      solid: { $type: 'color', $value: 'blue' },
+      hover: { $type: 'color', $value: '{color.accent.solid}', $extensions: { uifn: { fallbackValue: 'black' } } },
+    } };
+    for (const color of [{ ...nested, ...dotted }, { ...dotted, ...nested }]) {
+      expect(() => createUtilityManifest({ name: 'fixture', tokens: { color } }))
+        .toThrow('Multiple token paths share the same reference name.');
+    }
+  });
+
   it('shares semantic color keys and recipe classes with the Tailwind preset', () => {
     const manifest = createUtilityManifest();
     const preset = createTailwindPreset();
