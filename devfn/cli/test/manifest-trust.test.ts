@@ -91,13 +91,18 @@ gitTrustTest("keeps a new clone at an old checkout path separate", async () => {
   const { parent, invoke } = fixture();
   const origin = path.join(parent, "origin");
   const clone = path.join(parent, "clone");
+  const previous = path.join(parent, "previous");
   await initRepository(origin);
   await git(parent, "clone", origin, clone);
   expect(await invoke(clone, "status", "--trust")).toMatchObject({ code: 0 });
-  await rename(clone, path.join(parent, "previous"));
+  await rename(clone, previous);
   await git(parent, "clone", origin, clone);
   expect(await invoke(clone, "status")).toMatchObject(untrusted);
   expect(await invoke(parent, "status", "--config", path.join(clone, filename))).toMatchObject(untrusted);
+  expect(await invoke(clone, "status", "--trust")).toMatchObject({ code: 0 });
+  await rename(clone, path.join(parent, "temporary"));
+  await rename(previous, clone);
+  expect(await invoke(clone, "status")).toMatchObject({ code: 0 });
 });
 
 gitTrustTest("shares approvals from a separate Git directory with a configured primary checkout", async () => {
@@ -158,6 +163,22 @@ gitTrustTest("reads version 1 location approvals and preserves them when writing
     }],
   });
   expect(await invoke(primary, "status")).toMatchObject({ code: 0 });
+  await rename(path.join(primary, ".git"), path.join(parent, "metadata-backup"));
+  expect(await invoke(primary, "status")).toMatchObject({ code: 0 });
+});
+
+gitTrustTest("replaces a prior location approval when trusting different content at that path", async () => {
+  const { parent, invoke, stateDir, trustFile } = fixture();
+  const primary = path.join(parent, "primary");
+  const configPath = path.join(primary, filename);
+  await initRepository(primary);
+  await mkdir(stateDir);
+  const legacy = { root: primary, configPath, digest: await configDigest(configPath), trustedAt: "2000-01-01T00:00:00.000Z" };
+  await writeFile(trustFile, JSON.stringify({ version: 1, records: [legacy] }));
+  await writeFile(configPath, manifest("fixture-edited"));
+  expect(await invoke(primary, "status", "--trust")).toMatchObject({ code: 0 });
+  await writeFile(configPath, original);
+  expect(await invoke(primary, "status")).toMatchObject(untrusted);
 });
 
 gitTrustTest("retains 20 digests per repository and path and serializes independent writes", async () => {

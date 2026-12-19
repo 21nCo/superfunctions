@@ -12,7 +12,9 @@ export interface WorktreeBinding { common: FileIdentity; checkout: FileIdentity 
 
 async function fileIdentity(filePath: string): Promise<FileIdentity> {
   const metadata = await lstat(filePath, { bigint: true });
-  return { path: filePath, signature: `${metadata.ino}:${metadata.birthtimeNs}` };
+  // A linked worktree's .git entry is a file, whose pointer can change in place.
+  const revision = metadata.isFile() ? `:${metadata.ctimeNs}` : "";
+  return { path: filePath, signature: `${metadata.ino}:${metadata.birthtimeNs}${revision}` };
 }
 
 export async function isCurrentWorktree(binding: WorktreeBinding): Promise<boolean> {
@@ -81,6 +83,7 @@ export async function resolveRepositoryManifest(configPath: string, worktreeStar
   try {
     const worktree = await checkoutRoot(await realpath(worktreeStart));
     if (!worktree) return undefined;
+    const checkout = await fileIdentity(path.join(worktree, ".git"));
     const manifestWorktree = await selectedCheckoutRoot(configPath, worktree);
     if (!manifestWorktree) return undefined;
 
@@ -98,7 +101,8 @@ export async function resolveRepositoryManifest(configPath: string, worktreeStar
     const repositoryIdentity = await realpath(path.resolve(worktree, await git("rev-parse", "--git-common-dir")));
     if (!await isRegisteredWorktree(worktree, gitDirectory, repositoryIdentity, git)) return undefined;
 
-    const binding = { common: await fileIdentity(repositoryIdentity), checkout: await fileIdentity(path.join(worktree, ".git")) };
+    const binding = { common: await fileIdentity(repositoryIdentity), checkout };
+    if (!await isCurrentWorktree(binding)) return undefined;
     return { binding, relativePath: path.relative(manifestWorktree, configPath), canonicalPath };
   } catch {
     // Without a verified checkout, trust stays bound to the original path.

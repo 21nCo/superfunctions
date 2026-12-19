@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -9,7 +9,8 @@ import { isCurrentWorktree, resolveRepositoryManifest, type WorktreeBinding } fr
 interface LocationTrustKey { root: string; configPath: string }
 interface RepositoryTrustKey { repositoryIdentity: string; repositoryInstance: string; configPath: string }
 type TrustKey = LocationTrustKey | RepositoryTrustKey;
-type TrustRecord = ((LocationTrustKey & { fallbackBinding?: WorktreeBinding }) | RepositoryTrustKey) & { digest: string; trustedAt: string };
+interface FallbackBinding { worktree: WorktreeBinding; readPath: string }
+type TrustRecord = ((LocationTrustKey & { fallbackBinding?: FallbackBinding }) | RepositoryTrustKey) & { digest: string; trustedAt: string };
 const MAX_REPOSITORY_DIGESTS = 20;
 
 export function defaultStateDir(env: NodeJS.ProcessEnv = process.env): string {
@@ -31,11 +32,13 @@ async function readTrust(filePath: string): Promise<TrustRecord[]> {
 
 function matchesKey(record: TrustRecord, key: TrustKey): boolean {
   if (!record || record.configPath !== key.configPath) return false;
-  if ("repositoryIdentity" in key) return "repositoryIdentity" in record && record.repositoryIdentity === key.repositoryIdentity;
+  if ("repositoryIdentity" in key) {
+    return "repositoryIdentity" in record && record.repositoryIdentity === key.repositoryIdentity && record.repositoryInstance === key.repositoryInstance;
+  }
   return "root" in record && record.root === key.root;
 }
 
-function fallbackBinding(record: TrustRecord): WorktreeBinding | undefined {
+function fallbackBinding(record: TrustRecord): FallbackBinding | undefined {
   return "fallbackBinding" in record ? record.fallbackBinding : undefined;
 }
 
@@ -47,19 +50,27 @@ async function manifestTrust(root: string, configPath: string, worktreeStart: st
     repositoryInstance: repository.binding.common.signature,
     configPath: repository.relativePath,
   };
-  return { location, shared, binding: repository?.binding, readPath: repository?.canonicalPath ?? configPath };
+  return { location, shared, binding: repository?.binding, readPath: repository?.canonicalPath ?? await realpath(configPath) };
 }
 
-async function hasTrust(records: TrustRecord[], digest: string, manifest: Awaited<ReturnType<typeof manifestTrust>>): Promise<boolean> {
-  const { shared, binding } = manifest;
-  const local = records.filter((record) => matchesKey(record, manifest.location) && (!shared || !fallbackBinding(record))).at(-1);
-  if (local?.digest === digest) {
-    const fallback = fallbackBinding(local);
-    if (!fallback || await isCurrentWorktree(fallback)) return true;
+type ManifestTrust = Awaited<ReturnType<typeof manifestTrust>>;
+
+async function isCurrentManifest(manifest: ManifestTrust, binding: WorktreeBinding): Promise<boolean> {
+  return (await realpath(manifest.location.configPath).catch(() => undefined)) === manifest.readPath && await isCurrentWorktree(binding);
+}
+
+async function hasTrust(records: TrustRecord[], digest: string, manifest: ManifestTrust): Promise<boolean> {
+  const { location, shared, binding } = manifest;
+  const local = records.filter((record) => matchesKey(record, location));
+  const unbound = local.find((record) => !fallbackBinding(record));
+  if (unbound?.digest === digest) return true;
+  if (shared && binding) {
+    return records.some((record) => record?.digest === digest && matchesKey(record, shared)) && await isCurrentManifest(manifest, binding);
   }
-  return shared !== undefined && binding !== undefined && records.some((record) =>
-    record?.digest === digest && "repositoryInstance" in record && record.repositoryInstance === shared.repositoryInstance && matchesKey(record, shared)) &&
-    await isCurrentWorktree(binding);
+  const latest = local.at(-1);
+  const fallback = latest && fallbackBinding(latest);
+  if (unbound || latest?.digest !== digest || fallback?.readPath !== manifest.readPath || !fallback.worktree) return false;
+  return isCurrentManifest(manifest, fallback.worktree);
 }
 
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -187,15 +198,14 @@ export async function trustProject(root: string, configPath: string, stateDir = 
       const digest = await configDigest(manifest.readPath);
       const approval = { digest, trustedAt: new Date().toISOString() };
       const { location, shared, binding } = manifest;
-      if (binding && !await isCurrentWorktree(binding)) return false;
+      if (binding && !await isCurrentManifest(manifest, binding)) return false;
       const next = records.filter((record) => {
-        if (matchesKey(record, location)) return shared && !fallbackBinding(record);
+        if (matchesKey(record, location)) return shared && !fallbackBinding(record) && record.digest === digest;
         return !shared || !matchesKey(record, shared);
       });
       if (shared && binding) {
-        const recent = records.filter((record) => matchesKey(record, shared) && record.digest !== digest &&
-          "repositoryInstance" in record && record.repositoryInstance === shared.repositoryInstance).slice(1 - MAX_REPOSITORY_DIGESTS);
-        next.push(...recent, { ...shared, ...approval }, { ...location, ...approval, fallbackBinding: binding });
+        const recent = records.filter((record) => matchesKey(record, shared) && record.digest !== digest).slice(1 - MAX_REPOSITORY_DIGESTS);
+        next.push(...recent, { ...shared, ...approval }, { ...location, ...approval, fallbackBinding: { worktree: binding, readPath: manifest.readPath } });
       } else {
         next.push({ ...location, ...approval });
       }
