@@ -88,6 +88,11 @@ jobs:
           set -o pipefail
           node --test --test-timeout=20000 scripts/architecture/import-boundaries.test.mjs
           node scripts/architecture/import-boundaries.mjs | tee "$RUNNER_TEMP/architecture.log"
+      - name: Inspect function UI layering
+        run: |
+          set -o pipefail
+          node --test --test-timeout=60000 scripts/architecture/function-ui-layering.test.mjs
+          node scripts/architecture/function-ui-layering.mjs | tee -a "$RUNNER_TEMP/architecture.log"
       - name: Summarize report
         if: always()
         run: |
