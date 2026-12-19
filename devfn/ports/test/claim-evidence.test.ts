@@ -30,9 +30,10 @@ vi.mock("../src/listeners.js", async (importOriginal) => {
 });
 
 import { processBirthSignature } from "@devfn/processes";
-import { allocateEphemeralPort, connectionRefused, FilePortRegistry, isPortAvailable, withFileLock } from "../src/index.js";
+import { requestedProxySettings, allocateEphemeralPort, connectionRefused, FilePortRegistry, isPortAvailable, withFileLock } from "../src/index.js";
 import { caddyAdminLockPath } from "../../test-support/shared-locks.mjs";
 
+const { adminPort } = requestedProxySettings();
 const withCaddyAdminPort = async <T>(action: () => Promise<T>): Promise<T> =>
   await withFileLock(caddyAdminLockPath(), action, { timeoutMs: 120_000 });
 
@@ -51,7 +52,7 @@ const sibling = (registry: FilePortRegistry, port: number, id: string, protocol:
 
 async function serveAdminConfig(config: () => unknown): Promise<http.Server> {
   const admin = http.createServer((_request, response) => response.end(JSON.stringify(config())));
-  await new Promise<void>((resolve, reject) => admin.once("error", reject).listen(2019, "127.0.0.1", resolve));
+  await new Promise<void>((resolve, reject) => admin.once("error", reject).listen(adminPort, "127.0.0.1", resolve));
   return admin;
 }
 
@@ -125,7 +126,7 @@ it("keeps a privileged claim whose UDP bind is denied unless a verified owner's 
     await expect(sibling(registry, port, "ownerless", "tcp")).rejects.toMatchObject({ code: "DEVFN_PORT_CONFLICT", details: { instanceId: "abandoned" } });
     const birthSignature = await processBirthSignature(process.pid);
     expect(birthSignature).toBeTruthy();
-    await writeFile(path.join(dir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, birthSignature }));
+    await writeFile(path.join(dir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, birthSignature, ports: requestedProxySettings() }));
     admin = await serveAdminConfig(() => config);
     await expect(sibling(registry, port, "configured", "tcp")).rejects.toMatchObject({ code: "DEVFN_PORT_CONFLICT", details: { instanceId: "abandoned" } });
     expect((await registry.read()).invocations[0].state).toBe("starting");
@@ -170,7 +171,7 @@ it("retains a privileged-port claim while a hidden listener still accepts", asyn
 it("retains a privileged-port claim when a firewall refuses connections to its hidden listener", async ({ skip }) => await withCaddyAdminPort(async () => {
   const port = await privilegedWildcardPort();
   if (port === undefined) skip(NO_PRIVILEGED_WILDCARD);
-  if (!await isPortAvailable(2019, "tcp", "127.0.0.1")) skip("127.0.0.1:2019 is in use, so listener absence cannot be proven on this host.");
+  if (!await isPortAvailable(adminPort, "tcp", "127.0.0.1")) skip(`127.0.0.1:${adminPort} is in use, so listener absence cannot be proven on this host.`);
   const dir = await mkdtemp(path.join(tmpdir(), "devfn-firewalled-claim-"));
   const listener = net.createServer((socket) => socket.destroy());
   scan.hidden = true;
@@ -203,8 +204,8 @@ it("retires a claim under a live verified owner only when its admin configuratio
     const registry = await abandonedClaim(dir, port);
     const birthSignature = await processBirthSignature(process.pid);
     expect(birthSignature).toBeTruthy();
-    await writeFile(path.join(dir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, birthSignature }));
-    await new Promise<void>((resolve, reject) => admin.once("error", reject).listen(2019, "127.0.0.1", resolve));
+    await writeFile(path.join(dir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, birthSignature, ports: requestedProxySettings() }));
+    await new Promise<void>((resolve, reject) => admin.once("error", reject).listen(adminPort, "127.0.0.1", resolve));
     // The owner's configuration still names the port; a listener there may
     // be hidden even when every probe of it looks free.
     await expect(sibling(registry, port, "configured")).rejects.toMatchObject({ code: "DEVFN_PORT_CONFLICT", details: { instanceId: "abandoned" } });

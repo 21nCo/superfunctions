@@ -23,7 +23,7 @@ vi.mock("@devfn/proxy", async (importOriginal) => {
 });
 
 import { validateDevFnConfig } from "@devfn/config";
-import { FilePortRegistry } from "@devfn/ports";
+import { requestedProxySettings, FilePortRegistry } from "@devfn/ports";
 import { processBirthSignature, ProcessSupervisor } from "@devfn/processes";
 import { CaddyProxyController, proxyListenerPorts, registerDomain } from "@devfn/proxy";
 import { DevFnOrchestrator, domainAliases, readReceipt, registeredRouteHostnames, resolveInstanceIdentity, writeReceipt } from "../src/index.js";
@@ -58,7 +58,7 @@ server.listen(Number(process.env.DEVFN_PORT_APP), "127.0.0.1");\n`);
       (async () => [{ address: "127.0.0.1", family: 4 }]) as never);
     const birthSignature = await processBirthSignature(process.pid);
     if (!birthSignature) throw new Error("Fixture process has no birth signature.");
-    await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, birthSignature }));
+    await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, birthSignature, ports: requestedProxySettings() }));
     await writeFile(path.join(toolsDir, "caddy"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
     process.env.PATH = `${toolsDir}${path.delimiter}${originalPath ?? ""}`;
     const receipt = await orchestrator.up({ config, root, stateDir });
@@ -71,7 +71,7 @@ server.listen(Number(process.env.DEVFN_PORT_APP), "127.0.0.1");\n`);
     expect(await orchestrator.status({ config, root })).toMatchObject({ ok: true, state: "ready", urls: receipt.urls });
     await expect(orchestrator.up({ config, root, stateDir })).rejects.toMatchObject({ code: "DEVFN_ALREADY_RUNNING" });
     if (tls === "internal") {
-      receipt.urls.app = `https://${receipt.routes[0].hostname}${port === 443 ? ":8443" : ""}`;
+      receipt.urls.app = `https://${receipt.routes[0].hostname}${port === 443 ? `:${proxyListenerPorts().httpPort}` : ""}`;
       await writeReceipt(receipt);
       expect(await orchestrator.status({ config, root })).toMatchObject({ ok: false, state: "degraded", urls: {} });
       const refreshed = await orchestrator.up({ config, root, stateDir });
@@ -141,7 +141,7 @@ server.listen(Number(process.env.DEVFN_PORT_APP), "127.0.0.1");\n`);
         (async () => [{ address: "127.0.0.1", family: 4 }]) as never);
       const birthSignature = await processBirthSignature(process.pid);
       if (!birthSignature) throw new Error("Fixture process has no birth signature.");
-      await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, birthSignature }));
+      await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, birthSignature, ports: requestedProxySettings() }));
       await writeFile(path.join(toolsDir, "caddy"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
       process.env.PATH = `${toolsDir}${path.delimiter}${originalPath ?? ""}`;
       const first = await orchestrator.up({ config: original, root, stateDir });
@@ -273,7 +273,7 @@ createServer((_request, response) => response.end("ok")).listen(Number(process.e
     const identity = await resolveInstanceIdentity("fixture", root);
     await registerDomain(stateDir, { domain: "local.example.test", projectId: "fixture", repositoryIdentity: identity.repositoryIdentity, tls: "internal" }, (async () => [{ address: "127.0.0.1", family: 4 }]) as never);
     const birthSignature = await processBirthSignature(process.pid);
-    await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, birthSignature }));
+    await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, birthSignature, ports: requestedProxySettings() }));
     await writeFile(path.join(toolsDir, "caddy"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
     process.env.PATH = `${toolsDir}${path.delimiter}${originalPath ?? ""}`;
     const receipt = await orchestrator.up({ config, root, stateDir });
@@ -338,7 +338,7 @@ server.listen(Number(process.env.DEVFN_PORT_APP), "127.0.0.1");\n`);
       (async () => [{ address: "127.0.0.1", family: 4 }]) as never);
     const birthSignature = await processBirthSignature(process.pid);
     if (!birthSignature) throw new Error("Fixture process has no birth signature.");
-    await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, birthSignature }));
+    await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, birthSignature, ports: requestedProxySettings() }));
     await writeFile(path.join(toolsDir, "caddy"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
     process.env.PATH = `${toolsDir}${path.delimiter}${originalPath ?? ""}`;
 

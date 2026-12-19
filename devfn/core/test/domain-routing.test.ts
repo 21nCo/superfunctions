@@ -10,14 +10,13 @@ import { expect, it, vi } from "vitest";
 import { ProcessSupervisor, processBirthSignature } from "@devfn/processes";
 import { CaddyProxyController, proxyListenerPorts, registerDomain } from "@devfn/proxy";
 import { validateDevFnConfig } from "@devfn/config";
-import { allocateEphemeralPort, bindProbe, connectionRefused, FilePortRegistry, isPortAvailable, withFileLock, withRoutingLock } from "@devfn/ports";
+import { requestedProxySettings, allocateEphemeralPort, bindProbe, connectionRefused, FilePortRegistry, isPortAvailable, withFileLock, withRoutingLock } from "@devfn/ports";
 import { DevFnOrchestrator, domainAliases, readReceipt, resolveAllocationUrls, resolveInstanceIdentity, resolveLocalHostname } from "../src/index.js";
 import { caddyAdminLockPath } from "../../test-support/shared-locks.mjs";
 
 const execFileAsync = promisify(execFile);
 
-// Fixtures that need the fixed Caddy admin port 127.0.0.1:2019 free share one
-// machine-wide lock with other DevFn packages' fixtures that bind it.
+const { adminPort } = requestedProxySettings();
 const withCaddyAdminPort = async <T>(action: () => Promise<T>): Promise<T> =>
   await withFileLock(caddyAdminLockPath(), action, { timeoutMs: 120_000 });
 
@@ -113,7 +112,7 @@ it("protects Caddy listener ports for selected proxy routes while preserving no-
           // The failed start's claim ends only when no listener provably
           // remains on its ports: a host process already listening there, or
           // a privileged UDP bind this user is denied (Linux 80/443), keeps it.
-          const absenceUnprovable = Boolean(await foreignProxyListenerNote()) || !await isPortAvailable(2019, "tcp", "127.0.0.1") ||
+          const absenceUnprovable = Boolean(await foreignProxyListenerNote()) || !await isPortAvailable(adminPort, "tcp", "127.0.0.1") ||
             (await Promise.all([httpPort, httpsPort].map((port) => bindProbe(port, "udp", "127.0.0.1")))).some((probe) => probe === "denied");
           if (absenceUnprovable) {
             await expect(laterSibling).rejects.toMatchObject({ code: "DEVFN_PORT_CONFLICT" });
@@ -125,8 +124,8 @@ it("protects Caddy listener ports for selected proxy routes while preserving no-
 })), 150_000);
 
 it("retires a proven abandoned proxy claim before first-start exact-port preflight", async ({ skip }) => await withCaddyAdminPort(async () => {
-  // The fixture serves the live owner's admin configuration on Caddy's fixed admin port.
-  if (!await isPortAvailable(2019, "tcp", "127.0.0.1")) skip("127.0.0.1:2019 is in use, so the owner's admin configuration cannot be served on this host.");
+  // The fixture serves the live owner's admin configuration on the fixture's admin port.
+  if (!await isPortAvailable(adminPort, "tcp", "127.0.0.1")) skip(`127.0.0.1:${adminPort} is in use, so the owner's admin configuration cannot be served on this host.`);
   const root = await mkdtemp(path.join(tmpdir(), "devfn-preflight-abandoned-"));
   const stateDir = path.join(root, "state");
   const port = await allocateEphemeralPort();
@@ -134,16 +133,16 @@ it("retires a proven abandoned proxy claim before first-start exact-port preflig
   const started = path.join(root, "started");
   // The live owner's admin configuration is the evidence that it no longer
   // listens on the claimed port.
-  const admin = http.createServer((_request, response) => response.end(JSON.stringify({ admin: { listen: "127.0.0.1:2019" } })));
+  const admin = http.createServer((_request, response) => response.end(JSON.stringify({ admin: { listen: `127.0.0.1:${adminPort}` } })));
   try {
-    await new Promise<void>((resolve, reject) => admin.once("error", reject).listen(2019, "127.0.0.1", resolve));
+    await new Promise<void>((resolve, reject) => admin.once("error", reject).listen(adminPort, "127.0.0.1", resolve));
     await registry.reserve({ projectId: "old", instanceId: "abandoned", invocationId: "old", profile: "default", requests: [], proxyListenerPorts: [port] });
     const state = await registry.read();
     state.invocations[0].updatedAt = "2020-01-01T00:00:00.000Z";
     await writeFile(registry.filePath, JSON.stringify(state));
     const birthSignature = await processBirthSignature(process.pid);
     expect(birthSignature).toBeTruthy();
-    await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, birthSignature }));
+    await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, birthSignature, ports: requestedProxySettings() }));
     const config = validateDevFnConfig({ version: 1, project: { id: "fixture" }, ports: { app: { preferred: port, exact: true } },
       processes: { app: { adapter: "command", command: [process.execPath, "-e", "require('node:fs').writeFileSync(process.argv[1], 'started'); process.exit(7)", started], ports: ["app"] } },
       profiles: { default: { processes: ["app"], proxy: false } } });
@@ -319,7 +318,7 @@ it("rejects an occupied Caddy listener before stopping a ready replacement", asy
       expect(await fetch(`http://127.0.0.1:${first.allocations[0].port}/`).then((response) => response.text())).toBe("ready");
       await new Promise<void>((resolve) => listener.close(() => resolve()));
     }
-    await new Promise<void>((resolve, reject) => listener.once("error", reject).listen(2019, "127.0.0.1", resolve));
+    await new Promise<void>((resolve, reject) => listener.once("error", reject).listen(adminPort, "127.0.0.1", resolve));
     await expect(orchestrator.up({ config: replacement, root, stateDir })).rejects.toMatchObject({ code: "DEVFN_PROXY_OWNERSHIP_CONFLICT" });
     expect(await fetch(`http://127.0.0.1:${first.allocations[0].port}/`).then((response) => response.text())).toBe("ready");
     await new Promise<void>((resolve) => listener.close(() => resolve()));
@@ -702,7 +701,7 @@ it("keeps registered-domain aliases and routes isolated across two Git worktrees
     await registerDomain(stateDir, { domain: "dev.example.test", projectId: "fixture", repositoryIdentity: main.repositoryIdentity, tls: "internal" }, dns);
     const birthSignature = await processBirthSignature(process.pid);
     if (!birthSignature) throw new Error("Test process has no birth signature.");
-    await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, birthSignature }));
+    await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, birthSignature, ports: requestedProxySettings() }));
     await writeFile(path.join(toolsDir, "caddy"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
     process.env.PATH = `${toolsDir}${path.delimiter}${originalPath ?? ""}`;
     const proxy = new CaddyProxyController(stateDir, dns);
