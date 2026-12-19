@@ -26,7 +26,10 @@ describe("Caddy supervision", () => {
     await waitFor(async () => controller!.children.length === 1 && (await readSupervisorRecord(stateDir))?.state === "watching");
     const first = controller!.children[0]!;
     first.kill("SIGKILL");
-    await waitFor(async () => controller!.children.length === 2 && (await readSupervisorRecord(stateDir))?.events.length === 2);
+    await waitFor(async () => {
+      const second = controller!.children[1];
+      return second !== undefined && (await readSupervisorRecord(stateDir))?.events.at(-1)?.restartedPid === second.pid;
+    });
     const record = (await readSupervisorRecord(stateDir))!;
     expect(record.pid).toBe(process.pid);
     expect(record.events[1]).toMatchObject({ pid: first.pid, code: null, signal: "SIGKILL", restartedPid: controller!.children[1]!.pid });

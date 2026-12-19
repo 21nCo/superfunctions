@@ -2,7 +2,8 @@ import { readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { processBirthSignature } from "@devfn/processes";
+import { PortRegistryError } from "@devfn/ports";
+import { matchesProcessIdentity, processBirthSignature } from "@devfn/processes";
 import { describeSupervisorLauncher, ensureProxySupervisor, proxySupervisionStatus, readSupervisorRecord, runProxySupervisor } from "../src/index.js";
 
 import { route, stopChild, supervisionFixture, waitFor, writeRoutes } from "./supervision-fixture.js";
@@ -62,15 +63,27 @@ describe("supervisor record of its own end", () => {
     await waitFor(async () => (await readSupervisorRecord(stateDir))?.state === "restarting");
     abort.abort();
     await running;
-    expect(await readSupervisorRecord(stateDir)).toMatchObject({ state: "stopped", reason: signalReason });
+    expect(await readSupervisorRecord(stateDir)).toMatchObject({
+      state: "stopped",
+      reason: signalReason,
+      events: [{ detail: "No live DevFn Caddy is recorded." }],
+    });
   });
 
   it("records the launcher ancestry of a supervisor it starts", async () => {
     const stateDir = await stateDirectory();
-    const pid = await ensureProxySupervisor(stateDir, { command: process.execPath, args: ["-e", "setInterval(() => {}, 1000)"] });
-    expect(pid).toBeGreaterThan(0);
-    cleanups.push(async () => { try { process.kill(pid!, "SIGKILL"); } catch { /* already gone */ } });
+    const pid = await ensureProxySupervisor(stateDir, { command: process.execPath, args: ["-e", "setTimeout(() => {}, 15000)"] });
     const record = (await readSupervisorRecord(stateDir))!;
+    if (pid !== undefined && record?.pid === pid) {
+      cleanups.push(async () => {
+        const originalIsRunning = () => matchesProcessIdentity(pid, record.birthSignature, record.startedAt);
+        if (!await originalIsRunning()) return;
+        try { process.kill(pid, "SIGKILL"); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
+        await waitFor(async () => !await originalIsRunning());
+      });
+    }
+    expect(pid).toBeGreaterThan(0);
     expect(record).toMatchObject({ pid, state: "watching", launcher: { pid: process.pid, cwd: process.cwd() } });
     // ps may be missing on a minimal image; each fact is recorded only when it was read.
     if (record.launcher!.ppid !== undefined) expect(record.launcher!.ppid).toBe(process.ppid);
@@ -79,7 +92,7 @@ describe("supervisor record of its own end", () => {
     expect(record.launcher!.command).not.toContain("=");
   });
 
-  it("preserves launcher metadata published while initialization waits for the routing lock", async () => {
+  it.each([false, true])("preserves launcher metadata when the startup lock times out = %s", async (timesOut) => {
     const stateDir = await stateDirectory();
     const launcher = { pid: process.ppid, command: "test-launcher" };
     const startedAt = new Date().toISOString();
@@ -91,6 +104,7 @@ describe("supervisor record of its own end", () => {
             await writeFile(path.join(stateDir, "proxy-supervisor.json"), JSON.stringify({
               pid: process.pid, startedAt, state: "watching", updatedAt: startedAt, launcher, events: [],
             }));
+            if (timesOut) throw new PortRegistryError("DEVFN_REGISTRY_LOCK_TIMEOUT", "test lock timeout");
           }
           return await action();
         },
@@ -148,7 +162,10 @@ describe("supervisor record of its own end", () => {
     expect((await proxySupervisionStatus(stateDir)).reason).toMatch(/last seen unknown/);
   });
 
-  it.each(["before", "after"])("records the signal received %s the no-routes decision", async (timing) => {
+  it.each([
+    ["before", signalReason],
+    ["after", "Every route belongs to a service that has exited; the next devfn up starts Caddy again."],
+  ])("keeps the first stop cause when a signal arrives %s the no-routes decision", async (timing, reason) => {
     const stateDir = await stateDirectory();
     await writeRoutes(stateDir, [route]);
     const { abort, running } = startSupervisor(stateDir, {
@@ -164,6 +181,6 @@ describe("supervisor record of its own end", () => {
       pollMs: 20, backoffBaseMs: 5, abortReason: () => signalReason,
     });
     await running;
-    expect(await readSupervisorRecord(stateDir)).toMatchObject({ state: "stopped", reason: signalReason });
+    expect(await readSupervisorRecord(stateDir)).toMatchObject({ state: "stopped", reason });
   });
 });

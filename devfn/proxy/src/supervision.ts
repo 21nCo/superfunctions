@@ -4,7 +4,7 @@ import { open, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 
-import { parseProxyOwner, proxyOwnerStatus, type ProxyOwner, type ProxySettings } from "@devfn/ports";
+import { parseProxyOwner, PortRegistryError, proxyOwnerStatus, type ProxyOwner, type ProxySettings } from "@devfn/ports";
 import { processBirthSignature, processIdentityStatus } from "@devfn/processes";
 
 /** Caddy's stdout and stderr, and the supervisor's own lines, appended in the state directory. */
@@ -166,6 +166,14 @@ function readOwnSupervisorRecord(stateDir: string): ProxySupervisorRecord | unde
   } catch { return undefined; }
 }
 
+function supervisionEnded(record: ProxySupervisorRecord): boolean {
+  return record.state === "stopped" || record.state === "gave-up";
+}
+
+function routingLockTimedOut(error: unknown): error is PortRegistryError {
+  return error instanceof PortRegistryError && error.code === "DEVFN_REGISTRY_LOCK_TIMEOUT";
+}
+
 // A heartbeat, state transition or fatal handler in this process must finish its
 // read-modify-write before another can run. The rename also keeps external reads atomic.
 function writeSupervisorRecord(stateDir: string, record: ProxySupervisorRecord): void {
@@ -179,7 +187,8 @@ function writeSupervisorRecord(stateDir: string, record: ProxySupervisorRecord):
 export function recordSupervisorCrashSync(stateDir: string, error: string): void {
   try {
     const record = readOwnSupervisorRecord(stateDir);
-    if (!record) return;
+    // Once stopped, a successor may publish its record at any time. The crash log still names this PID.
+    if (!record || supervisionEnded(record)) return;
     writeSupervisorRecord(stateDir, {
       ...record,
       state: "stopped",
@@ -284,7 +293,7 @@ async function describeLauncherFacts(signal: AbortSignal): Promise<SupervisorLau
 export async function ensureProxySupervisor(stateDir: string, command = defaultSupervisorCommand()): Promise<number | undefined> {
   const directory = path.resolve(stateDir);
   const previous = await readSupervisorRecord(directory);
-  if (previous && previous.state !== "stopped" && previous.state !== "gave-up" && await supervisorAlive(previous)) return previous.pid;
+  if (previous && !supervisionEnded(previous) && await supervisorAlive(previous)) return previous.pid;
   const launcher = await describeSupervisorLauncher();
   // A Caddy runs and holds the log, so it is not renamed here.
   const log = await openCaddyLog(directory, false);
@@ -431,36 +440,46 @@ export async function runProxySupervisor(stateDir: string, options: SupervisorOp
   const stopFor = async (reason: string, event?: ProxyExitEvent): Promise<void> => {
     if (update({ state: "stopped", reason }, event)) await logLine(stateDir, "supervision stopped", { reason });
   };
-  let abortRecorded = false;
   const stopForAbort = async (event?: ProxyExitEvent): Promise<void> => {
-    if (abortRecorded) return;
+    const record = readOwnSupervisorRecord(stateDir);
+    // A signal before a stop decision wins. After a terminal write, keep the
+    // original cause and allow activation to publish its successor safely.
+    if (!record || supervisionEnded(record)) return;
     await stopFor(options.abortReason?.() ?? "Supervision was aborted.", event);
-    abortRecorded = true;
   };
   try {
     const controller = options.createController(onSpawned);
-    // A record written by an older start keeps its history; the spawner wrote it for this PID.
-    if (!await own()) {
-      const initialized = await controller.whileRoutingLocked(async () => {
-        // A detached supervisor may start before its launcher publishes the record.
-        // The same locks keep fallback initialization from overwriting that record.
-        const previous = await readSupervisorRecord(stateDir);
-        if (previous?.pid === process.pid) return true;
-        if (previous && previous.state !== "stopped" && previous.state !== "gave-up" && await supervisorAlive(previous)) return false;
-        const birthSignature = await processBirthSignature(process.pid).catch(() => undefined);
-        if (!birthSignature) return false;
-        const now = new Date().toISOString();
-        writeSupervisorRecord(stateDir, { pid: process.pid, birthSignature, startedAt: now, state: "watching", updatedAt: now, events: previous?.events ?? [] });
-        return true;
-      });
-      if (!initialized) return;
+    // A detached supervisor may start before its launcher publishes the record.
+    // Take the same locks before creating a fallback, and recheck after a timeout.
+    while (!await own()) {
+      try {
+        const initialized = await controller.whileRoutingLocked(async () => {
+          const previous = await readSupervisorRecord(stateDir);
+          if (previous?.pid === process.pid) return true;
+          if (previous && !supervisionEnded(previous) && await supervisorAlive(previous)) return false;
+          const birthSignature = await processBirthSignature(process.pid).catch(() => undefined);
+          if (!birthSignature) return false;
+          const now = new Date().toISOString();
+          writeSupervisorRecord(stateDir, { pid: process.pid, birthSignature, startedAt: now, state: "watching", updatedAt: now, events: previous?.events ?? [] });
+          return true;
+        });
+        if (!initialized) return;
+        break;
+      } catch (error) {
+        if (!routingLockTimedOut(error)) throw error;
+        if (await own()) break;
+        if (options.signal?.aborted) return;
+        await logLine(stateDir, "routing lock unavailable during startup; retrying", { error: error.message });
+        await sleep(Math.max(pollMs, 1_000));
+      }
     }
+    if (options.signal?.aborted) return;
     await logLine(stateDir, "supervising Caddy", { pid: process.pid });
     const restarts: number[] = [];
     heartbeat = setInterval(() => {
       try {
         const record = readOwnSupervisorRecord(stateDir);
-        if (!record || record.state === "stopped" || record.state === "gave-up") return;
+        if (!record || supervisionEnded(record)) return;
         const now = new Date().toISOString();
         writeSupervisorRecord(stateDir, { ...record, heartbeatAt: now, updatedAt: now });
       } catch { /* heartbeats are best effort */ }
@@ -561,7 +580,8 @@ export async function runProxySupervisor(stateDir: string, options: SupervisorOp
         return;
       }
       const delay = Math.min(BACKOFF_MAX_MS, backoffBase * 2 ** restarts.length);
-      if (!update({ state: "restarting", reason: `Restarting Caddy in ${Math.round(delay / 100) / 10}s.` })) return;
+      if (!update({ state: "restarting", reason: `Restarting Caddy in ${Math.round(delay / 100) / 10}s.` }, event)) return;
+      outage = true;
       await logLine(stateDir, "Caddy is down; restarting", { exit: event, delayMs: delay });
       await sleep(delay);
       if (options.signal?.aborted) return;
