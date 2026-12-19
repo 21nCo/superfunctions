@@ -1,9 +1,11 @@
 import { createRouter, type Route } from '@superfunctions/http';
+import { checkoutReturnUrl } from './checkout-return-url.js';
 import { createBillFnError } from './errors.js';
 import { errorResponse, jsonResponse, readBoundedBytes, successResponse } from './http.js';
 import { normalizeBasePath, resolveRequestSubject } from './helpers.js';
-import { assertCheckoutMetadata, createBillFnService } from './service.js';
+import { assertCheckoutMetadata, createBillFnService, requireSubject } from './service.js';
 import type {
+  BillFnCheckoutCreateRequest,
   BillFnConfig,
   BillFnRefundAuthorizationInput,
   BillFnReconciliationJobKind,
@@ -285,19 +287,20 @@ export function createBillFnRouter(config: BillFnConfig) {
           interval?: string;
           priceId?: unknown;
           metadata?: Record<string, unknown>;
-          customer?: {
-            email?: string;
-            name?: string;
-            billing?: Record<string, unknown>;
-          };
-          returnUrl?: string;
-          successUrl?: string;
-          cancelUrl?: string;
+          customer?: BillFnCheckoutCreateRequest['customer'];
+          returnUrl?: unknown;
+          successUrl?: unknown;
+          cancelUrl?: unknown;
         }>(request);
         // The request's metadata is unchecked JSON; the check itself narrows it to the type the service takes.
         const metadata: unknown = body.metadata;
         assertCheckoutMetadata(metadata);
-        const subject = await resolveRequestSubject(request, config.auth, body.subject);
+        const subject = requireSubject(await resolveRequestSubject(request, config.auth, body.subject));
+        const returnUrl = checkoutReturnUrl('returnUrl', body.returnUrl, config.checkout);
+        const successUrl = checkoutReturnUrl('successUrl', body.successUrl, config.checkout);
+        const cancelUrl = checkoutReturnUrl('cancelUrl', body.cancelUrl, config.checkout);
+        const clientCustomer = config.checkout?.allowClientCustomer === true ? body.customer : undefined;
+        const customer = clientCustomer ?? (await config.auth?.resolveCustomer?.(subject, request));
         const response = await service.createCheckout({
           subject,
           planKey: body.planKey,
@@ -305,10 +308,10 @@ export function createBillFnRouter(config: BillFnConfig) {
           interval: body.interval as never,
           priceId: body.priceId as string | undefined,
           metadata,
-          customer: body.customer,
-          returnUrl: body.returnUrl,
-          successUrl: body.successUrl,
-          cancelUrl: body.cancelUrl
+          customer,
+          returnUrl,
+          successUrl,
+          cancelUrl
         });
         if (!response.ok) {
           return jsonResponse(response, response.error.status);

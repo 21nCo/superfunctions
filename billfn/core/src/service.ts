@@ -3588,7 +3588,7 @@ async function isReplacedProviderReference(
   return Boolean(replaced && replaced.subscriptionId !== holderId);
 }
 
-function requireSubject(subject: BillableSubject | undefined): BillableSubject {
+export function requireSubject(subject: BillableSubject | undefined): BillableSubject {
   if (!subject) {
     throw createBillFnError({
       code: 'BILLFN_VALIDATION_ERROR',

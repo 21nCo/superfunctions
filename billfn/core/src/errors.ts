@@ -12,6 +12,11 @@ const definitions = [
     retryable: false
   },
   {
+    code: 'BILLFN_INVALID_REQUEST',
+    httpStatus: 400,
+    retryable: false
+  },
+  {
     code: 'BILLFN_NOT_FOUND',
     httpStatus: 404,
     retryable: false
