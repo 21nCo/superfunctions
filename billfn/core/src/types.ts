@@ -72,6 +72,8 @@ export interface BillingAccountResolver {
 export interface BillFnPlanDefinition {
   productKey: string;
   planKey: string;
+  /** Plans sharing this key share checkout trial eligibility. Defaults to planKey. */
+  family?: string;
   displayName: string;
   description?: string;
   features: Record<string, boolean>;
@@ -440,6 +442,8 @@ export interface BillFnClientAction {
 
 export interface BillFnProviderCapabilities {
   createCheckout: boolean;
+  /** Opts into BillFn-managed catalog trials and supports applying or disabling them. */
+  checkoutTrialOverride?: boolean;
   verifyCheckout: boolean;
   cancelSubscription: boolean;
   syncSubscription: boolean;
@@ -590,6 +594,8 @@ export interface BillFnCreateCheckoutInput {
   billingAccount: BillFnBillingAccount;
   plan: BillFnPlanDefinition;
   price: BillFnPriceDefinition;
+  /** Trial decision for adapters that opt into BillFn-managed catalog trials. */
+  applyTrial?: boolean;
   metadata?: Record<string, unknown>;
   customer?: {
     email?: string;
@@ -1344,6 +1350,8 @@ export interface BillFnCreateCheckoutResponseData {
   checkoutSession: BillFnCheckoutSession;
   billingAccount: BillFnBillingAccount;
   plan: Pick<BillFnPlanDefinition, 'planKey' | 'productKey' | 'displayName'>;
+  /** Whether BillFn applied the catalog trial to this checkout. */
+  trialApplied: boolean;
 }
 
 export interface BillFnVerifyCheckoutResponseData {

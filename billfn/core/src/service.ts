@@ -1411,6 +1411,12 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       const price = requireCheckoutPrice(plan, input);
       const provider = requireProvider(deps, input.provider, 'createCheckout');
       await requirePriceEligible(deps, billingAccount.id, plan, price);
+      const family = plan.family ?? plan.planKey;
+      const managesCatalogTrials = price.provider !== 'apple' && provider.capabilities.checkoutTrialOverride === true;
+      const hasCatalogTrial = managesCatalogTrials &&
+        price.kind === 'subscription' &&
+        typeof price.trialDays === 'number' && Number.isSafeInteger(price.trialDays) && price.trialDays > 0;
+      const applyTrial = hasCatalogTrial && !(await hasUsedTrial(deps, billingAccount.id, family));
       const checkoutSessionId = deps.generateId('chk');
       const timestamp = toIsoString(deps.now());
       const metadata = withRegionMetadata(input.metadata, regionId);
@@ -1427,11 +1433,23 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
         updatedAt: timestamp
       });
 
+      if (applyTrial) {
+        // Store the decision separately from checkout metadata, which callers can supply.
+        await recordBillingEvent(deps, {
+          id: `trial_offer_${checkoutSessionId}`,
+          billingAccountId: billingAccount.id,
+          type: 'checkout.trial_offered',
+          payload: { family },
+          createdAt: timestamp
+        });
+      }
+
       const providerResult = await provider.createCheckout({
         checkoutSessionId,
         billingAccount,
         plan,
         price,
+        ...(managesCatalogTrials ? { applyTrial } : {}),
         metadata,
         customer: input.customer,
         returnUrl: input.returnUrl,
@@ -1458,6 +1476,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       const response: BillFnCreateCheckoutResponseData = {
         checkoutSession,
         billingAccount,
+        trialApplied: applyTrial,
         plan: {
           planKey: plan.planKey,
           productKey: plan.productKey,
@@ -3631,6 +3650,46 @@ async function updateCheckoutSession(
     data: patch,
     namespace: deps.namespace
   });
+}
+
+async function hasUsedTrial(deps: ServiceDeps, billingAccountId: string, family: string): Promise<boolean> {
+  const accountFilter = { field: 'billingAccountId', operator: 'eq' as const, value: billingAccountId };
+  const subscriptions = (await deps.db.findMany<BillFnSubscription>({
+    model: TABLES.subscriptions,
+    where: [accountFilter],
+    namespace: deps.namespace
+  })).filter((subscription) => !isImportPending(subscription));
+  if (subscriptions.length === 0) return false;
+
+  if (subscriptions.some((subscription) =>
+    (subscription.status === 'trialing' || subscription.trialEnd) &&
+    (resolvePlan(deps.catalog, subscription.planKey)?.family ?? subscription.planKey) === family
+  )) {
+    return true;
+  }
+
+  const completedCheckouts = await deps.db.findMany<BillFnCheckoutSession>({
+    model: TABLES.checkoutSessions,
+    where: [accountFilter, { field: 'status', operator: 'eq', value: 'succeeded' }],
+    namespace: deps.namespace
+  });
+  for (const checkout of completedCheckouts) {
+    if (!subscriptions.some((subscription) => checkoutMatchesSubscription(checkout, subscription))) continue;
+    const offer = await findBillingEvent(deps.db, deps.namespace, `trial_offer_${checkout.checkoutSessionId}`);
+    if (offer?.type === 'checkout.trial_offered' && offer.billingAccountId === billingAccountId && offer.payload.family === family) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function checkoutMatchesSubscription(checkout: BillFnCheckoutSession, subscription: BillFnSubscription): boolean {
+  if (checkout.provider !== subscription.provider) return false;
+  if (checkout.providerSubscriptionId) return checkout.providerSubscriptionId === subscription.providerSubscriptionId;
+  return Boolean(
+    (checkout.providerCheckoutId && checkout.providerCheckoutId === subscription.providerCheckoutId) ||
+    (checkout.providerChargeId && checkout.providerChargeId === subscription.providerChargeId)
+  );
 }
 
 /**
