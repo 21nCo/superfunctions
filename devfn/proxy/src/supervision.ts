@@ -286,8 +286,8 @@ export async function runProxySupervisor(stateDir: string, options: SupervisorOp
     if (!child.pid) return;
     const pid = child.pid;
     lastSpawned = pid;
-    if (child.exitCode !== null || child.signalCode !== null) { exits.set(pid, { code: child.exitCode, signal: child.signalCode }); void logLine(stateDir, "Caddy process exited", { pid, code: child.exitCode, signal: child.signalCode }); return; }
-    child.once("exit", (code, signal) => { exits.set(pid, { code, signal }); void logLine(stateDir, "Caddy process exited", { pid, code, signal }); wake?.(); });
+    if (child.exitCode !== null || child.signalCode !== null) { exits.set(pid, { code: child.exitCode, signal: child.signalCode }); logSupervisorLineSync(stateDir, "Caddy process exited", { pid, code: child.exitCode, signal: child.signalCode }); return; }
+    child.once("exit", (code, signal) => { exits.set(pid, { code, signal }); logSupervisorLineSync(stateDir, "Caddy process exited", { pid, code, signal }); wake?.(); });
   });
   const sleep = async (ms: number) => await new Promise<void>((resolve) => {
     if (options.signal?.aborted) { resolve(); return; }
