@@ -139,9 +139,10 @@ class SecretsVault:
             if stored is None or stored.get("value") != secret.value:
                 return False, None
             current = Secret(**stored)
-            current.last_accessed = accessed_at
-            current.access_count += 1
-            items[secret.id] = current.model_dump(by_alias=True)
+            stored["lastAccessed"] = accessed_at
+            stored["accessCount"] = current.access_count + 1
+            stored.pop("last_accessed", None)
+            stored.pop("access_count", None)
             return True, None
 
         self.storage.modify("secrets", update)
@@ -298,15 +299,8 @@ class SecretsVault:
         except BaseException:
             try:
                 await self.storage.delete("secret_access", access.id)
-            except Exception as cleanup_error:
-                logger.error(
-                    "secfn could not remove the audit record %s for a failed %s of secret %s; "
-                    "the audit log records an operation that did not happen: %s",
-                    access.id,
-                    action,
-                    secret_id,
-                    type(cleanup_error).__name__,
-                )
+            except Exception:
+                logger.error("secfn could not remove an audit record for a failed operation")
             raise
 
     async def _log_access(

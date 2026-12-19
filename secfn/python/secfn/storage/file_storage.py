@@ -31,18 +31,28 @@ def _is_storage_file(name: str) -> bool:
 
 
 def _restrict_file(dir_fd: int, name: str, attempts: int = 3) -> None:
-    """Make one storage file owner-only, failing closed on anything unexpected."""
+    """Make a regular storage file owner-only, skipping other entries."""
     for _ in range(attempts):
         try:
-            # O_NOFOLLOW: a symlink is never followed. O_NONBLOCK: a FIFO put
-            # in the file's place cannot hang start-up.
+            info = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+            if not stat.S_ISREG(info.st_mode):
+                return
+
+            # The entry can still change before open. Never follow a symlink
+            # or block on a FIFO that replaced the file.
             fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
         except FileNotFoundError:
             return  # renamed away by a concurrent write since the listing
-        except OSError as error:
-            if error.errno == errno.ELOOP:
-                return  # a symlink: left alone, its target untouched
-            raise
+        except OSError:
+            # A socket or symlink may have replaced the file and made open
+            # fail. Keep failing closed when the entry is still regular.
+            try:
+                info = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                return
+            if stat.S_ISREG(info.st_mode):
+                raise
+            return
         try:
             info = os.fstat(fd)
             if not stat.S_ISREG(info.st_mode):
@@ -120,9 +130,9 @@ class FileStorage:
         Files written by older versions may still be readable by other users
         (for example 0644). Only the collections this package writes, their
         lock files and leftover temporary files are changed; other files are
-        never touched. A storage file that cannot be tightened, or that has a
-        second hard link, stops start-up, so storage never runs on loosely
-        protected files. The directory is tightened only when the path is the
+        never touched. Non-regular entries are skipped. A regular storage file
+        that cannot be tightened, or that has a second hard link, stops start-up.
+        The directory is tightened only when the path is the
         directory itself, not a symlink to it; if that is refused, a warning
         is given as before.
         """

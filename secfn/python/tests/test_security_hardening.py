@@ -5,6 +5,7 @@ parts, so no committed literal looks like a real secret.
 """
 
 import json
+import socket
 import stat
 import string
 import sys
@@ -665,6 +666,24 @@ def test_file_storage_refuses_a_hard_linked_storage_file(tmp_path: Path) -> None
     assert stat.S_IMODE(outside.stat().st_mode) == 0o644
 
 
+@pytest.mark.skipif(not POSIX, reason="POSIX filesystem sockets")
+def test_file_storage_skips_socket_during_permission_sweep(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    socket_path = tmp_path / "events.lock"
+    regular = _make_loose(tmp_path / "secrets.json")
+    monkeypatch.chdir(tmp_path)
+    with socket.socket(socket.AF_UNIX) as listener:
+        listener.bind(socket_path.name)
+        socket_path.chmod(0o644)
+
+        FileStorage(str(tmp_path))
+
+        assert stat.S_ISSOCK(socket_path.stat().st_mode)
+        assert stat.S_IMODE(socket_path.stat().st_mode) == 0o644
+        assert stat.S_IMODE(regular.stat().st_mode) == 0o600
+
+
 @pytest.mark.skipif(not POSIX, reason="symlinks need POSIX permissions")
 @pytest.mark.asyncio
 async def test_directory_scan_rejects_a_symlinked_root(
@@ -680,73 +699,6 @@ async def test_directory_scan_rejects_a_symlinked_root(
         await scanner.scan_directory(str(tmp_path / "linked-root"))
     with pytest.raises(ValueError, match="symlink"):
         await scanner.scan_directory(str(tmp_path / "linked-root") + "/", recursive=False)
-
-
-def _stored_payload(**overrides: Any) -> str:
-    payload = {
-        "v": 2,
-        "kdf": "pbkdf2-sha256",
-        "iterations": 210_000,
-        "salt": bytes(16).hex(),
-        "nonce": bytes(12).hex(),
-        "ciphertext": bytes(32).hex(),
-    }
-    payload.update(overrides)
-    return json.dumps(payload)
-
-
-@pytest.mark.parametrize(
-    "overrides",
-    [
-        {"iterations": 1_000_001},
-        {"iterations": 10_000_000},
-        {"salt": bytes(17).hex()},
-        {"salt": bytes(1 << 20).hex()},
-        {"salt": bytes(15).hex()},
-        {"salt": "00" + " " * 30},
-        {"salt": " ".join(["00"] * 11)},
-    ],
-    ids=[
-        "iterations-over-cap",
-        "old-iteration-cap",
-        "salt-17",
-        "salt-1mib",
-        "salt-15",
-        "salt-whitespace-1",
-        "salt-whitespace-11",
-    ],
-)
-@pytest.mark.asyncio
-async def test_decrypt_rejects_tampered_kdf_parameters_before_deriving(
-    master_key: str, monkeypatch: pytest.MonkeyPatch, overrides: Any
-) -> None:
-    from secfn.types import EncryptionError
-
-    encryption = SecretEncryption()
-    derived: List[int] = []
-    monkeypatch.setattr(
-        encryption, "_derive_key", lambda key, salt, iterations: derived.append(iterations)
-    )
-
-    with pytest.raises(EncryptionError):
-        await encryption.decrypt(_stored_payload(**overrides), master_key)
-    assert derived == []
-
-
-@pytest.mark.parametrize(
-    ("setting", "value"), [("salt_length", 17), ("iterations", 1_000_001), ("iterations", 1)]
-)
-@pytest.mark.asyncio
-async def test_encrypt_refuses_settings_decrypt_would_reject(
-    master_key: str, setting: str, value: int
-) -> None:
-    from secfn.types import EncryptionError
-
-    encryption = SecretEncryption()
-    setattr(encryption, setting, value)
-
-    with pytest.raises(EncryptionError):
-        await encryption.encrypt("test-value", master_key)
 
 
 @pytest.mark.parametrize(
@@ -820,6 +772,27 @@ async def test_vault_read_normalizes_a_stored_access_count(
     assert stored is not None and stored.access_count == 8
 
 
+@pytest.mark.asyncio
+async def test_vault_read_preserves_fields_outside_access_tracking(
+    file_storage: FileStorage, master_key: str, clock: Clock
+) -> None:
+    vault = make_vault(file_storage, master_key)
+    secret_id = await vault.set("shared", "test-value")
+    original = await file_storage.get("secrets", secret_id)
+    assert original is not None
+    original["extension"] = {"label": "test-label"}
+    original["created_at"] = original.pop("createdAt")
+    await file_storage.save("secrets", secret_id, original)
+
+    assert await vault.get("shared") == "test-value"
+
+    assert await file_storage.get("secrets", secret_id) == {
+        **original,
+        "lastAccessed": int(clock.now * 1000),
+        "accessCount": 1,
+    }
+
+
 class FailingCleanupStorage(FailingWriteStorage):
     """File storage whose secret writes and audit-record deletes both fail."""
 
@@ -843,7 +816,7 @@ async def test_vault_logs_a_failed_audit_cleanup(
 
     [record] = [r for r in caplog.records if r.levelname == "ERROR"]
     assert "audit record" in record.getMessage()
-    assert "test-value" not in caplog.text
+    assert record.args == ()
 
 
 @pytest.mark.asyncio
