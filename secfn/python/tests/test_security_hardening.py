@@ -7,6 +7,7 @@ parts, so no committed literal looks like a real secret.
 import errno
 import json
 import os
+import re
 import socket
 import stat
 import string
@@ -768,7 +769,8 @@ async def test_directory_scan_checks_local_ancestors_under_macos_temp_paths(
         if linked_ancestor:
             alias = Path(scratch) / "alias"
             alias.symlink_to(tree, target_is_directory=True)
-            with pytest.raises(ValueError, match=f"{alias} is a symlink"):
+            expected = Path(scratch).resolve() / "alias"
+            with pytest.raises(ValueError, match=f"{re.escape(str(expected))} is a symlink"):
                 await scanner.scan_directory(str(alias / "nested"))
         else:
             [finding] = await scanner.scan_directory(str(root))
