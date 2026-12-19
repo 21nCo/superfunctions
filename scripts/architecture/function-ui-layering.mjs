@@ -26,7 +26,7 @@ const blankComments = text => text.replace(/\/\*[\s\S]*?\*\/|<!--[\s\S]*?-->/g, 
   .replace(/(^|[^:])\/\/.*$/gm, (match, lead) => lead + " ".repeat(match.length - lead.length));
 const blank = text => blankComments(text).replace(/url\([^)]*\)/g, match => match.replace(/[^\n]/g, " "));
 const lineOf = (text, index) => text.slice(0, index).split("\n").length;
-const hexColour = /(?<=[:(,\s]|:\s*["'`])#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})(?![-\w])(?!\s*\{)/g;
+const hexColour = /(?<=[:(,\s]|:\s*["'`]|(?:fill|stroke|stop-color|flood-color)=["'])#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})(?![-\w])(?!\s*\{)/g;
 const functionColour = /\b(?:rgb|rgba|hsl|hsla|oklch|oklab|lab|lch|hwb)\(/gi;
 const namedColour = /(?:^|[\s;{"'])(?:color|background(?:-color)?|border(?:-[a-z]+)?-color|fill|stroke|outline-color)\s*:\s*["']?(?:white|black|red|green|blue|gray|grey|orange|yellow|purple|pink|silver|navy|teal)\b/gi;
 const declaration = /([a-zA-Z-]+)\s*:\s*([^;{}]+)/g;
@@ -57,7 +57,8 @@ for (const dir of directories) {
     if (!manifest.peerDependenciesMeta?.[name]?.optional) {
       issues.add(`${label}: ${manifest.name} lists peer ${name} without peerDependenciesMeta optional`);
     }
-    if (range === "*" || range === "" || range === "latest") {
+    const version = typeof range === "string" && range.startsWith("npm:") ? range.slice(range.lastIndexOf("@") + 1) : range;
+    if (version === "*" || version === "" || version === "latest") {
       warnings.add(`${label}: peer ${name} has no explicit range (${JSON.stringify(range)})`);
     }
   }
@@ -94,7 +95,7 @@ for (const dir of directories) {
         ? [[0, stripped]]
         : [...stripped.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/g)].map(m => [m.index + m[0].indexOf(m[1]), m[1]]);
       for (const [offset, block] of css) {
-        for (const match of block.matchAll(/@import\s+(?:url\(\s*)?["']?([^"')\s;]+)/g)) {
+        for (const match of block.matchAll(/@import\s*(?:url\(\s*)?["']?([^"')\s;]+)/gi)) {
           specifiers.push({ specifier: match[1], line: lineOf(stripped, offset + match.index) });
         }
       }

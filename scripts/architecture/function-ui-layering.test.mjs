@@ -125,3 +125,21 @@ test("flags a quoted hex colour in a TSX style object, accepts token mixing, and
   assert.match(out, /^FLAG demofn\/react\/package\.json: @demofn\/react imports @uifn\/sf but does not list it as an optional peer/m);
   assert.match(out, /^WARN demofn\/react\/package\.json: @demofn\/react imports @uifn\/components-react but does not list it in devDependencies/m);
 });
+
+test("flags an SVG fill colour, reads an upper-case @import and warns about an aliased peer with no range", (t) => {
+  const out = run(t, {
+    ...root,
+    "demofn/svelte/package.json": JSON.stringify({
+      name: "@demofn/svelte",
+      exports: { ".": "./dist/index.js", "./ui": "./dist/ui/index.js" },
+      peerDependencies: { kit: "npm:@uifn/components-svelte@*" },
+      peerDependenciesMeta: { kit: { optional: true } },
+      devDependencies: { kit: "npm:@uifn/components-svelte@0.0.33" },
+    }),
+    "demofn/svelte/src/ui/Icon.svelte": '<svg><path fill="#ff0000" /></svg>\n',
+    "demofn/svelte/src/theme.css": '@IMPORT "@uifn/components/styles.css";\n',
+  });
+  assert.match(out, /^FLAG demofn\/svelte\/src\/ui\/Icon\.svelte:1: raw colour literal/m);
+  assert.match(out, /^FLAG demofn\/svelte\/src\/theme\.css:1: imports @uifn\/components\/styles\.css outside src\/ui\//m);
+  assert.match(out, /^WARN demofn\/svelte\/package\.json: peer kit has no explicit range/m);
+});
