@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.2
+
+### Fixed
+
+- On transactional databases, namespace erase and DataFn writes share a
+  database-backed fence across server instances. A superseded erase cannot
+  delete rows or publish changes under the newer erase's generation (DATA-128).
+
 ## 0.9.1
 
 ### Fixed

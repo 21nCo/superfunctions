@@ -87,6 +87,7 @@ import {
   type DatafnNamespaceEraseOptions,
   type DatafnNamespaceEraseResult,
 } from "./namespace-erase.js";
+import { enableNamespaceEraseFence, supportsNamespaceEraseFence } from "./namespace-erase-state.js";
 import {
   DATAFN_ROUTING_ASSERTION_HEADER,
   DatafnRoutingError,
@@ -1209,6 +1210,7 @@ export async function createDatafnServer<TContext = any>(
   const crossNamespaceDb = configuredDatabase;
   let namespaceIsolated = false;
   let namespaceColumn = "__ns";
+  let eraseTransaction: import("./namespace-erase.js").NamespaceEraseInput["transaction"];
   const schemaIsNamespaced = isNamespaced(validatedSchema);
   const adapterHasSchemaConstraints = db?.capabilities?.schema?.constraints === true;
   const hasNamespaceProvider = !!config.namespaceProvider;
@@ -1225,6 +1227,12 @@ export async function createDatafnServer<TContext = any>(
       db = wrapWithRowLevelNamespace(db, rlnConfig);
       namespaceIsolated = true;
       namespaceColumn = rlnConfig.columnName ?? namespaceColumn;
+      if (crossNamespaceDb && supportsNamespaceEraseFence(crossNamespaceDb)) {
+        eraseTransaction = (work) => crossNamespaceDb.transaction((tx) => work(
+          wrapWithRowLevelNamespace(tx, rlnConfig) as unknown as Adapter,
+          tx as unknown as Adapter,
+        ));
+      }
       // Ensure internal is the original unwrapped internal
       (db as any).internal = internal;
     }
@@ -1236,6 +1244,7 @@ export async function createDatafnServer<TContext = any>(
       kind: "db",
     });
   }
+  if (db && eraseTransaction) enableNamespaceEraseFence(db);
   const stores: RuntimeStores = {
     kv: config.stores?.kv && observabilityScope
       ? instrumentKVStore(config.stores.kv, {
@@ -2736,12 +2745,24 @@ export async function createDatafnServer<TContext = any>(
       pluginHooks: plugins.flatMap((plugin) =>
         plugin.eraseNamespace ? [plugin.eraseNamespace.bind(plugin)] : []),
       directories: permissionDirectoryRetryRuntimes,
-      recordDeletes: async (changeNamespace, changes) => {
+      transaction: eraseTransaction,
+      recordDeletes: async (changeNamespace, changes, after, transaction) => {
         const changeTracking = new ChangeTrackingService(db!, changeNamespace, sequenceStore);
-        const seqs = await changeTracking.getNextServerSeqBatch(changes.length);
-        // Counted before the write: a batch that fails part way may have stored some.
-        const last = seqs[seqs.length - 1];
-        if (last !== undefined) {
+        const write = async (tracking: ChangeTrackingService) => {
+          const seqs = await tracking.getNextServerSeqBatch(changes.length);
+          if (!transaction) noteChanges(seqs);
+          await tracking.recordChanges(changes.map((change, index) => ({
+            serverSeq: seqs[index],
+            resource: change.resource,
+            id: change.id,
+            op: "delete" as const,
+            record: change.record,
+          })));
+          return seqs;
+        };
+        const noteChanges = (seqs: number[]) => {
+          const last = seqs[seqs.length - 1];
+          if (last === undefined) return;
           const entry = recorded.get(changeNamespace) ?? { seq: 0, targets: new Map() };
           entry.seq = Math.max(entry.seq, last);
           // What a KV-scoped client may read: each KV key (a KV grant's key, or
@@ -2758,14 +2779,19 @@ export async function createDatafnServer<TContext = any>(
             entry.targets.set(JSON.stringify(target), target);
           }
           recorded.set(changeNamespace, entry);
+        };
+        if (transaction) {
+          await changeTracking.ensureReady();
+          const committed = await transaction(async (tx) => {
+            const seqs = await write(changeTracking.withDb(tx));
+            await after?.(tx);
+            return seqs;
+          });
+          noteChanges(committed);
+        } else {
+          await write(changeTracking);
+          await after?.(db!);
         }
-        await changeTracking.recordChanges(changes.map((change, index) => ({
-          serverSeq: seqs[index],
-          resource: change.resource,
-          id: change.id,
-          op: "delete" as const,
-          record: change.record,
-        })));
       },
       logger,
     }).finally(() => {

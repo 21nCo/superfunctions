@@ -63,6 +63,12 @@ import {
   runCommitEventTransaction,
   withCommitEvents,
 } from "../commit-events.js";
+import {
+  NamespaceEraseWriteConflict,
+  prepareNamespaceWriteFence,
+  withNamespaceWriteFence,
+  type NamespaceWriteFence,
+} from "../../namespace-erase-state.js";
 import type { DatafnMultiRegionRuntimeConfig } from "../../plugins/multi-region.js";
 import {
   ChangeTrackingService,
@@ -1273,6 +1279,7 @@ export async function executeMutation(
   const hasSearchRevisionField = Boolean(versionSearchWrites && schema.resources
     .find((resource) => resource.name === mutation.resource)?.fields?.some((field) => field.name === "revision"));
   let searchSnapshot: ReturnType<typeof captureRevisionSnapshot> | undefined;
+  let eraseFence: NamespaceWriteFence | undefined;
   const trackWrite = (adapter: Adapter, inTransaction: boolean) => {
     const writeDb = withWriteEvidence(adapter, inTransaction);
     if (versionSearchWrites) {
@@ -1282,9 +1289,15 @@ export async function executeMutation(
   };
   const updateSearchAfterCommit = async () => {
     if (searchProvider && !insideTransaction) {
-      await tryUpdateSearchIndex(
-        searchProvider, mutation, db, namespace, searchSnapshot, hasSearchRevisionField, logger, multiRegionRuntime,
-      );
+      try {
+        await withNamespaceWriteFence(db, eraseFence, (tx) => tryUpdateSearchIndex(
+          searchProvider, mutation, tx, namespace, searchSnapshot, hasSearchRevisionField, logger, multiRegionRuntime,
+        ));
+      } catch (error) {
+        if (!(error instanceof NamespaceEraseWriteConflict)) {
+          logger?.error("Search indexing deferred after commit", { error: String(error), resource: mutation.resource });
+        }
+      }
     }
   };
   let permissionDirectoryTaskId: string | null =
@@ -1415,6 +1428,29 @@ export async function executeMutation(
   // clientId and mutationId are optional. When absent, skip idempotency tracking.
   // EXE-009: Use crypto.randomUUID() for unpredictable anonymous mutation IDs
   const effectiveMutationId = mutation.mutationId || randomUUID();
+  const eraseConflict = (error: NamespaceEraseWriteConflict): MutationResult => ({
+    ok: false,
+    mutationId: effectiveMutationId,
+    affectedIds: [],
+    errors: [{ code: "CONFLICT", message: error.message, path: "$", retryable: true }],
+    deduped: false,
+  });
+  if (!insideTransaction) {
+    try {
+      eraseFence = await prepareNamespaceWriteFence(db, namespace);
+    } catch (error) {
+      if (error instanceof NamespaceEraseWriteConflict) return eraseConflict(error);
+      throw error;
+    }
+  }
+  const storeResult = async (clientId: string, mutationId: string, result: MutationResult) => {
+    try {
+      await withNamespaceWriteFence(db, eraseFence, (tx) =>
+        (eraseFence ? idempotencyStore.withDb?.(tx) ?? idempotencyStore : idempotencyStore).set(clientId, mutationId, result));
+    } catch (error) {
+      if (!(error instanceof NamespaceEraseWriteConflict)) throw error;
+    }
+  };
   // DATA-41: a stored revision is issued only while the current server and
   // resource issue revisions, and only to a retry of the record the stored
   // revision belongs to.
@@ -1432,7 +1468,7 @@ export async function executeMutation(
   // Recheck the receipt under the fence and store success before commit, so
   // a retry cannot delete a new row that reused the same id.
   const txIdempotencyStore =
-    useCommitEventFence && mutation.clientId && mutation.mutationId && idempotencyStore.withDb
+    (useCommitEventFence || eraseFence) && mutation.clientId && mutation.mutationId && idempotencyStore.withDb
       ? idempotencyStore
       : null;
   let txReplay: MutationResult | null = null;
@@ -1540,7 +1576,7 @@ export async function executeMutation(
       deduped: false,
     };
     if (mutation.clientId && mutation.mutationId) {
-      await idempotencyStore.set(mutation.clientId, mutation.mutationId, withRevisionTarget(result, mutation));
+      await storeResult(mutation.clientId, mutation.mutationId, withRevisionTarget(result, mutation));
     }
     return result;
   }
@@ -1594,7 +1630,7 @@ export async function executeMutation(
         deduped: false,
       };
       if (mutation.clientId && mutation.mutationId) {
-        await idempotencyStore.set(mutation.clientId, mutation.mutationId, withRevisionTarget(result, mutation));
+        await storeResult(mutation.clientId, mutation.mutationId, withRevisionTarget(result, mutation));
       }
       return result;
     }
@@ -1665,7 +1701,7 @@ export async function executeMutation(
       // No DDL inside the transaction (MySQL commits it implicitly).
       if (txIdempotencyStore) await txIdempotencyStore.ensureReady?.();
       const fenceNamespace = useCommitEventFence ? namespace : undefined;
-      await runCommitEventTransaction(db, { captureDeletes, fenceNamespace }, async (txAdapter) => {
+      await runCommitEventTransaction(db, { captureDeletes, fenceNamespace, eraseFence }, async (txAdapter) => {
         if (await replayInsideTransaction(txAdapter)) return;
         // DATA-41: the write's own statements decide which revisions it raises.
         const txDb = trackWrite(withCommitEvents(txAdapter, commitEvents, namespace, true), true);
@@ -1710,6 +1746,10 @@ export async function executeMutation(
         await storeInsideTransaction(txAdapter, txMutationResult);
       });
     } catch (err: any) {
+      if (err instanceof NamespaceEraseWriteConflict) {
+        await releasePermissionDirectoryTask();
+        return eraseConflict(err);
+      }
       if (err?.__datafnGuardFailed) {
         guardFailed = true;
       } else if (!err?.__datafnMutationFailed) {
@@ -1737,7 +1777,7 @@ export async function executeMutation(
         deduped: false,
       };
       if (mutation.clientId && mutation.mutationId) {
-        await idempotencyStore.set(mutation.clientId, mutation.mutationId, withRevisionTarget(result, mutation));
+        await storeResult(mutation.clientId, mutation.mutationId, withRevisionTarget(result, mutation));
       }
       return result;
     }
@@ -1756,7 +1796,7 @@ export async function executeMutation(
         await updateSearchAfterCommit();
       }
       if (mutation.clientId && mutation.mutationId && !commitEventsUncached && !txIdempotencyStored) {
-        await idempotencyStore.set(mutation.clientId, mutation.mutationId, withRevisionTarget(txMutationResult as MutationResult, mutation));
+        await storeResult(mutation.clientId, mutation.mutationId, withRevisionTarget(txMutationResult as MutationResult, mutation));
       }
       return txMutationResult as MutationResult;
     }
@@ -1791,7 +1831,7 @@ export async function executeMutation(
         deduped: false,
       };
       if (mutation.clientId && mutation.mutationId) {
-        await idempotencyStore.set(
+        await storeResult(
           mutation.clientId,
           mutation.mutationId,
           withRevisionTarget(result, mutation),
@@ -1813,7 +1853,7 @@ export async function executeMutation(
       // No DDL inside the transaction (MySQL commits it implicitly).
       if (txIdempotencyStore) await txIdempotencyStore.ensureReady?.();
       const fenceNamespace = useCommitEventFence ? namespace : undefined;
-      await runCommitEventTransaction(db, { captureDeletes, fenceNamespace }, async (txAdapter) => {
+      await runCommitEventTransaction(db, { captureDeletes, fenceNamespace, eraseFence }, async (txAdapter) => {
         if (await replayInsideTransaction(txAdapter)) return;
         const txDb = trackWrite(withCommitEvents(txAdapter, commitEvents, namespace, true), true);
         txMutationResult = await executeMutationCore(
@@ -1837,6 +1877,10 @@ export async function executeMutation(
         await storeInsideTransaction(txAdapter, txMutationResult);
       });
     } catch (err: any) {
+      if (err instanceof NamespaceEraseWriteConflict) {
+        await releasePermissionDirectoryTask();
+        return eraseConflict(err);
+      }
       if (!err?.__datafnMutationFailed) {
         logger?.error("Mutation transaction failed", {
           error: String(err),
@@ -1860,7 +1904,7 @@ export async function executeMutation(
         await updateSearchAfterCommit();
       }
       if (mutation.clientId && mutation.mutationId && !commitEventsUncached && !txIdempotencyStored) {
-        await idempotencyStore.set(mutation.clientId, mutation.mutationId, withRevisionTarget(txMutationResult as MutationResult, mutation));
+        await storeResult(mutation.clientId, mutation.mutationId, withRevisionTarget(txMutationResult as MutationResult, mutation));
       }
       return txMutationResult as MutationResult;
     }
@@ -1982,7 +2026,7 @@ export async function executeMutation(
     // retryable (nothing was written), as it does a failed store or read.
     const storedWithWrite = useCommitEventFence && insideTransaction && result.ok;
     try {
-      await idempotencyStore.set(mutation.clientId, mutation.mutationId, withRevisionTarget(result, mutation));
+      await storeResult(mutation.clientId, mutation.mutationId, withRevisionTarget(result, mutation));
       if (storedWithWrite) {
         const stored = await idempotencyStore.get(mutation.clientId, mutation.mutationId);
         if (!stored?.ok) throw new Error("The mutation result could not be stored with the write");

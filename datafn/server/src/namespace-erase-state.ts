@@ -8,6 +8,8 @@
  *   it has finished; kept after the erase, like the sequence counter. Each
  *   call takes a generation of its own, so a call another one has superseded
  *   can tell (see assertEraseOwner in namespace-erase.ts).
+ * - `erase-fence:<ns>`: the transaction lock row. Its committed value is 0;
+ *   transactional writers and erase steps update it before reading the generation.
  * - `erase-start:<generation>:<ns>`: the change-log sequence the namespace
  *   stood at when the erase began, carried to each later call's generation
  *   and written before the generation is claimed. It names the erase, so a
@@ -36,8 +38,86 @@ const CHANGES_TABLE = "__datafn_changes";
 const generationId = (namespace: string) => `erase:${namespace}`;
 const startId = (namespace: string, generation: number) => `erase-start:${generation}:${namespace}`;
 const scrubId = (namespace: string, scope: string) => `erase-scrub:${scope}:${namespace}`;
+const fenceId = (namespace: string) => `erase-fence:${namespace}`;
 /** Serializes this process's state transitions (the memory adapter's create replaces a row). */
 const lockKey = (namespace: string) => `\u0000namespace-erase:${namespace}`;
+
+const fencedAdapters = new WeakSet<Adapter>();
+
+export function supportsNamespaceEraseFence(db: Adapter): boolean {
+  // Keep the legacy erase path for isolated, in-process memory databases.
+  return db.id !== "memory" && db.capabilities?.transactions?.supported === true;
+}
+
+export function enableNamespaceEraseFence(db: Adapter): void {
+  if (supportsNamespaceEraseFence(db)) fencedAdapters.add(db);
+}
+
+export interface NamespaceWriteFence {
+  namespace: string;
+  generation: number;
+}
+
+export const NAMESPACE_ERASE_RUNNING_MESSAGE = "The namespace is being erased; retry the write after the erase completes";
+
+export class NamespaceEraseWriteConflict extends Error {
+  constructor() {
+    super(NAMESPACE_ERASE_RUNNING_MESSAGE);
+  }
+}
+
+/** Prepare the lock outside a transaction. A concurrent creator can win the insert. */
+export async function prepareNamespaceEraseFence(db: Adapter, namespace: string): Promise<void> {
+  await ensureInternalTable(db, META_TABLE);
+  const id = fenceId(namespace);
+  if ((await readValue(db, id)) !== undefined) return;
+  try {
+    await db.internal.create(META_TABLE, { id, namespace: null, next_server_seq: 0 });
+  } catch (error) {
+    if ((await readValue(db, id)) === undefined) throw error;
+  }
+}
+
+/** Take a row lock before the transaction establishes the generation it can see. */
+export async function takeNamespaceEraseFence(tx: Adapter, namespace: string): Promise<number> {
+  const where = [{ field: "id", op: "eq" as const, value: fenceId(namespace) }];
+  // Change the value so adapters that report changed rows (MySQL) count the
+  // update. Restoring it in this transaction leaves the lock held until commit.
+  if (await tx.internal.update(META_TABLE, where, { next_server_seq: 1 }) !== 1 ||
+      await tx.internal.update(META_TABLE, where, { next_server_seq: 0 }) !== 1) {
+    throw new Error("Could not lock the DataFn namespace erase fence");
+  }
+  return namespaceEraseGeneration(tx, namespace, true);
+}
+
+/** Observe the generation outside the transaction so an erase that gets in first
+ * (and even completes before the writer gets the lock) can refuse the write. */
+export async function prepareNamespaceWriteFence(db: Adapter, namespace: string): Promise<NamespaceWriteFence | undefined> {
+  if (!fencedAdapters.has(db)) return undefined;
+  await prepareNamespaceEraseFence(db, namespace);
+  const generation = await namespaceEraseGeneration(db, namespace, true);
+  if (generation % 2 === 1) throw new NamespaceEraseWriteConflict();
+  return { namespace, generation };
+}
+
+export async function assertNamespaceWriteFence(tx: Adapter, fence?: NamespaceWriteFence): Promise<void> {
+  if (fence && await takeNamespaceEraseFence(tx, fence.namespace) !== fence.generation) {
+    throw new NamespaceEraseWriteConflict();
+  }
+}
+
+export async function withNamespaceWriteFence<T>(
+  db: Adapter,
+  fence: NamespaceWriteFence | undefined,
+  work: (db: Adapter) => Promise<T>,
+): Promise<T> {
+  if (!fence) return work(db);
+  return db.transaction(async (transaction) => {
+    const tx = transaction as unknown as Adapter;
+    await assertNamespaceWriteFence(tx, fence);
+    return work(tx);
+  });
+}
 
 /** One call's erase of a namespace: its generation and the sequence the erase began at. */
 export interface RunningNamespaceErase {
@@ -69,8 +149,8 @@ export async function namespaceEraseGeneration(db: Adapter, namespace: string, p
 }
 
 /** The namespace's latest change-log sequence (0 without changes). */
-export async function latestChangeSeq(db: Adapter, namespace: string): Promise<number> {
-  await ensureInternalTable(db, CHANGES_TABLE);
+export async function latestChangeSeq(db: Adapter, namespace: string, prepared = false): Promise<number> {
+  if (!prepared) await ensureInternalTable(db, CHANGES_TABLE);
   const [latest] = await db.internal.findMany(CHANGES_TABLE, [{ field: "namespace", op: "eq", value: namespace }], {
     orderBy: "-server_seq",
     limit: 1,
@@ -85,15 +165,15 @@ export async function latestChangeSeq(db: Adapter, namespace: string): Promise<n
  * from the sequence it began at, otherwise a new one begins at the
  * namespace's latest change.
  */
-export async function beginNamespaceErase(db: Adapter, namespace: string): Promise<RunningNamespaceErase> {
-  await ensureInternalTable(db, META_TABLE);
+export async function beginNamespaceErase(db: Adapter, namespace: string, prepared = false): Promise<RunningNamespaceErase> {
+  if (!prepared) await ensureInternalTable(db, META_TABLE);
   return await withAdapterNamespaceLock(db, lockKey(namespace), async () => {
     for (;;) {
       const generation = (await readValue(db, generationId(namespace))) ?? 0;
       // A start row missing (written by no claimant) is replaced by the latest
       // sequence: a later start only re-tombstones, never reads older changes.
       const startSeq = (generation % 2 === 1 ? await readValue(db, startId(namespace, generation)) : undefined) ??
-        await latestChangeSeq(db, namespace);
+        await latestChangeSeq(db, namespace, prepared);
       const next = generation % 2 === 1 ? generation + 2 : generation + 1;
       // The start goes first, so a claimed generation always has one; the
       // first writer's stays (a racing call claims the same generation).

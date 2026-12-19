@@ -866,11 +866,13 @@ Behavior:
   `erase-start:<generation>:<namespace>`, `erase-scrub:<namespace>`, with
   `namespace` NULL), outside idempotency retention; the generation and scrub
   rows stay after the erase, like the sequence counter.
-- Each call takes the erase over. Every delete is bounded by the change-log
-  sequence the call read after its tombstones: a record (or change) written
-  after it stays. A call another one took over fails with
-  `DATAFN_NAMESPACE_ERASE_SUPERSEDED` before its next write; calling again
-  completes the erase.
+- On transactional databases, DataFn mutations, pushes, KV, shares and
+  public-link writes use the same database-backed namespace fence as the
+  erase, including across server instances. Writes already holding the
+  fence commit before the erase starts. Writes refused during the erase
+  return `CONFLICT` and can be retried after it finishes. Each destructive
+  step checks its generation inside the transaction that writes it. A call
+  another one took over fails with `DATAFN_NAMESPACE_ERASE_SUPERSEDED`.
 - The payload scrub of retained delete changes saves its position after each
   page, so a retry (and a later erase) continues it.
 - Public links and grants go first, so an interrupted erase stops serving
@@ -905,10 +907,10 @@ Behavior:
   to it and counted in `pendingDirectoryTasks`; a later call settles it too.
 - Emits `datafn.namespace.erased` with the rows removed per table, the
   tombstones written, the pending directory tasks and the pending plan parts.
-- Stop accepting the namespace's requests first (for example by revoking its
-  sessions), and run one erase of a namespace at a time: a write that commits
-  during the erase can leave rows that a second call removes, and the
-  adapters have no conditional write that would fence an overlapping call.
+- With Drizzle on SQLite, Cloudflare D1, in-memory databases, or another
+  adapter without a database-backed transaction, stop accepting the
+  namespace's writes and run one erase at a time. On all adapters, stop any
+  writes that bypass DataFn before starting the erase.
 - Only a table that does not exist (PostgreSQL, MySQL, SQLite, or a model
   the adapter does not map) counts as empty, and only when a plain read of
   that step's own table fails the same way: a trigger or view that

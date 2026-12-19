@@ -16,6 +16,11 @@ import {
   syncDatafnPermissionGrantAfterCommit,
 } from "../execution/mutation/share.js";
 import type { DataFnAction } from "../events.js";
+import {
+  NamespaceEraseWriteConflict,
+  prepareNamespaceWriteFence,
+  withNamespaceWriteFence,
+} from "../namespace-erase-state.js";
 import type { DatafnMultiRegionRuntimeConfig } from "./multi-region.js";
 import {
   drainPermissionDirectorySync,
@@ -30,6 +35,18 @@ export type DatafnPublicLinkShareScope = "record" | "resource";
 
 export const PUBLIC_LINK_RESOLVE_PATH = "/datafn/public-links/resolve";
 const boundedResolveBodies = new WeakMap<Request, { complete: boolean; rejection: Response | null }>();
+
+async function writePublicLink<T>(
+  db: Adapter,
+  namespace: string,
+  work: (db: Adapter, fenced: boolean) => Promise<T>,
+  hasPermissionDirectory = false,
+): Promise<T> {
+  const fence = await prepareNamespaceWriteFence(db, namespace);
+  if (!fence) return work(db, false);
+  if (hasPermissionDirectory) await ensurePermissionDirectoryOutbox(db);
+  return withNamespaceWriteFence(db, fence, (tx) => work(tx, true));
+}
 
 class ResolveBodyError extends RouterError {
   constructor(private readonly response: Response) {
@@ -393,8 +410,9 @@ export function createDatafnPublicLinksPlugin<TSession = unknown>(
             const body = await readJsonObject(request);
             if (!body.ok) return body.response;
             try {
-              const link = await createDatafnPublicLink({
-                database,
+              const link = await writePublicLink(database, owner.namespace, (tx, fenced) => createDatafnPublicLink({
+                database: tx,
+                fenced,
                 schema,
                 modelName,
                 principalPrefix,
@@ -403,9 +421,12 @@ export function createDatafnPublicLinksPlugin<TSession = unknown>(
                 namespace: owner.namespace,
                 actorId: owner.actorId,
                 input: body.data
-              });
+              }), Boolean(config.directory && config.resourceRegion));
               return okResponse(link);
             } catch (error) {
+              if (error instanceof NamespaceEraseWriteConflict) {
+                return errorResponse({ code: "CONFLICT", message: error.message, details: { retryable: true } }, 409);
+              }
               if (error instanceof DatafnPublicLinkInputError) {
                 return errorResponse(
                   {
@@ -488,14 +509,14 @@ export function createDatafnPublicLinksPlugin<TSession = unknown>(
             try {
               const id =
                 typeof body.data.id === "string" ? body.data.id : "";
-              const revoked = await revokeDatafnPublicLink({
-                database,
+              const revoked = await writePublicLink(database, owner.namespace, (tx) => revokeDatafnPublicLink({
+                database: tx,
                 modelName,
                 directory: config.directory,
                 namespace: owner.namespace,
                 actorId: owner.actorId,
                 id
-              });
+              }));
               if (!revoked) {
                 return errorResponse(
                   { code: "NOT_FOUND", message: "Public link not found" },
@@ -504,6 +525,9 @@ export function createDatafnPublicLinksPlugin<TSession = unknown>(
               }
               return okResponse({ id, revoked: true });
             } catch (error) {
+              if (error instanceof NamespaceEraseWriteConflict) {
+                return errorResponse({ code: "CONFLICT", message: error.message, details: { retryable: true } }, 409);
+              }
               if (error instanceof DatafnPublicLinkInputError) {
                 return errorResponse(
                   {
@@ -827,6 +851,7 @@ export async function resolveDatafnPublicLink(
 
 async function createDatafnPublicLink(input: {
   database: Adapter;
+  fenced: boolean;
   schema: DatafnSchema;
   modelName: string;
   principalPrefix: string;
@@ -843,7 +868,7 @@ async function createDatafnPublicLink(input: {
   const permissionDirectoryRuntime = input.directory && input.resourceRegion
     ? { directory: input.directory, regionId: input.resourceRegion }
     : null;
-  if (permissionDirectoryRuntime) {
+  if (permissionDirectoryRuntime && !input.fenced) {
     await ensurePermissionDirectoryOutbox(input.database);
   }
 
@@ -890,7 +915,7 @@ async function createDatafnPublicLink(input: {
         permissionMutation,
         input.namespace,
         permissionDirectoryRuntime.regionId,
-        { pending: true },
+        { pending: !input.fenced },
       )
     : null;
 

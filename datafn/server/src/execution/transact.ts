@@ -29,6 +29,7 @@ import {
   runCommitEventTransaction,
   supportsCommitEventTransactions,
 } from "./commit-events.js";
+import { NamespaceEraseWriteConflict, prepareNamespaceWriteFence } from "../namespace-erase-state.js";
 import {
   drainPermissionDirectorySync,
   enqueuePermissionDirectorySync,
@@ -305,6 +306,7 @@ export async function executeTransaction(
       }
     };
     try {
+      const eraseFence = hasMutations ? await prepareNamespaceWriteFence(db, namespace) : undefined;
       if (hasMutations) {
         // Initialize durable mutation storage on the outer adapter. Some
         // databases implicitly commit DDL, so table creation must never occur
@@ -317,7 +319,7 @@ export async function executeTransaction(
         if (useCommitEventFence) await ensureCommitEventTables(db, namespace);
       }
       const fenceNamespace = useCommitEventFence ? namespace : undefined;
-      await runCommitEventTransaction(db, { captureDeletes, fenceNamespace }, async (tx) => {
+      await runCommitEventTransaction(db, { captureDeletes, fenceNamespace, eraseFence }, async (tx) => {
         deferredPermissionDirectorySyncs.length = 0;
         for (let i = 0; i < steps.length; i++) {
           const step = steps[i];
@@ -351,6 +353,10 @@ export async function executeTransaction(
       // If we got here, commit happened — TV-REL-006: no rolledBack field
       return { ok: true, result: { ok: true, results } };
     } catch (error: any) {
+      if (error instanceof NamespaceEraseWriteConflict) {
+        await reconcilePermissionDirectoryAfterSettlement();
+        return { ok: false, error: { code: "CONFLICT", message: error.message, details: { retryable: true } } };
+      }
       if (error && error.__transactionFailed) {
         // Unshare invalidates the external directory before deleting the
         // database grant. A rollback restores the database row, so reconcile

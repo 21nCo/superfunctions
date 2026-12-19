@@ -99,6 +99,15 @@ jobs:
           __tests__/revisions-postgres.test.ts
           __tests__/commit-event-delivery-postgres.test.ts
 
+      - name: Verify namespace erase fencing on Postgres 16
+        working-directory: datafn/server
+        env:
+          PGUSER: datafn
+          PGPASSWORD: ${{ format('datafn-ci-{0}-{1}', github.run_id, github.run_attempt) }}
+          DATAFN_TEST_POSTGRES_URL: postgres://localhost:5434/datafn_test
+          DATAFN_TEST_POSTGRES_REQUIRED: "1"
+        run: npx vitest run --maxWorkers=2 --minWorkers=1 __tests__/namespace-erase-fencing.test.ts
+
       - name: Run SQL KV conformance on Postgres 16 and SQLite
         env:
           PGUSER: datafn
