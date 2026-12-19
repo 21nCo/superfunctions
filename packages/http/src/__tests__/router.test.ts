@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { createRouter } from '../router.js';
-import { NotFoundError, UnauthorizedError } from '../errors.js';
+import { MethodNotAllowedError, NotFoundError, RouterError, UnauthorizedError } from '../errors.js';
+import type { RouterOptions } from '../index.js';
 
 describe('createRouter', () => {
   it('should handle GET request', async () => {
@@ -419,6 +420,40 @@ describe('createRouter', () => {
     expect(res.status).toBe(302);
     expect(res.headers.get('location')).toBe('https://example.com/method-error');
     expect(res.headers.get('Allow')).toBe('GET');
+  });
+
+  it('reports dispatch misses separately from errors thrown during lookup', async () => {
+    const missing = new Request('http://localhost/missing');
+    const unsupported = new Request('http://localhost/users', { method: 'POST' });
+    const lookupError = new NotFoundError('Route not found: GET /missing');
+    let failLookup = false;
+    const onError = vi.fn<NonNullable<RouterOptions['onError']>>((error, _request, routeMiss) =>
+      new Response(null, { status: routeMiss && error instanceof RouterError ? error.statusCode : 500 })
+    );
+    const router = createRouter({
+      routes: [{
+        get method(): 'GET' {
+          if (failLookup) throw lookupError;
+          return 'GET';
+        },
+        path: '/users',
+        handler: () => Response.json({}),
+      }],
+      onError,
+    });
+
+    expect((await router.handle(missing)).status).toBe(404);
+    expect(onError).toHaveBeenNthCalledWith(1, expect.any(NotFoundError), missing, 'not-found');
+    expect(onError.mock.calls[0]?.[0].message).toBe(lookupError.message);
+
+    const response = await router.handle(unsupported);
+    expect(response.status).toBe(405);
+    expect(response.headers.get('Allow')).toBe('GET');
+    expect(onError).toHaveBeenNthCalledWith(2, expect.any(MethodNotAllowedError), unsupported, 'method-not-allowed');
+
+    failLookup = true;
+    expect((await router.handle(missing)).status).toBe(500);
+    expect(onError).toHaveBeenNthCalledWith(3, lookupError, missing);
   });
 
   it('maps HTTP-shaped handler errors without exposing unknown exceptions', async () => {
