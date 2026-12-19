@@ -7,10 +7,10 @@ import { fileURLToPath } from "node:url";
 import { resolveContainedPath } from "@devfn/config";
 
 import { createProcessEnvironment, resolveAdapterCommand } from "./adapters.js";
-import { stopProcessGroup } from "./group.js";
+import { describeOrphanedGroup, stopProcessGroup } from "./group.js";
 import { processExists, processGroupStatus, startedProcessBirthSignature } from "./identity.js";
 import { waitForReadiness } from "./readiness.js";
-import { ProcessError, type ManagedProcess, type ProcessRunResult, type RunProcessInput, type StartProcessInput } from "./types.js";
+import { ProcessError, type ManagedProcess, type OrphanedProcessGroup, type ProcessRunResult, type RunProcessInput, type StartProcessInput } from "./types.js";
 
 /** Let the wrapper run its command and wait until it detached from the channel. */
 async function openLaunchGate(child: ChildProcess): Promise<void> {
@@ -328,5 +328,9 @@ export class ProcessSupervisor {
   public async status(managed: ManagedProcess): Promise<"running" | "stopped" | "identity-mismatch" | "unverified"> {
     const status = await processGroupStatus(managed.pid, managed.birthSignature, managed.startedAt);
     return status === "exited" ? "stopped" : status;
+  }
+
+  public async describeOrphan(managed: ManagedProcess): Promise<OrphanedProcessGroup | undefined> {
+    return await describeOrphanedGroup(managed, managed.command?.[0]);
   }
 }
