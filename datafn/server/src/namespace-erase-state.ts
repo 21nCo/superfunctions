@@ -102,13 +102,20 @@ const TRANSIENT_FAILURES = new Set([
   "55P03", "57014", "ER_LOCK_WAIT_TIMEOUT", "1205", "SQLITE_BUSY", "SQLITE_BUSY_SNAPSHOT", "SQLITE_LOCKED",
   "ECONNRESET", "ETIMEDOUT", "P2024",
 ]);
+const PRISMA_TRANSACTION_START_TIMEOUT = "Unable to start a transaction in the given time.";
 
-function fenceFailure(error: unknown): "serialize" | "transient" | undefined {
+function fenceFailure(error: unknown, allowTransactionStartTimeout = false): "serialize" | "transient" | undefined {
   for (let depth = 0; depth < 5 && error && typeof error === "object"; depth++) {
-    const { code, meta, cause } = error as { code?: unknown; meta?: { code?: unknown }; cause?: unknown };
+    const { code, meta, message, cause } = error as {
+      code?: unknown; meta?: { code?: unknown; error?: unknown }; message?: unknown; cause?: unknown;
+    };
     const driverCode = String(code === "P2010" ? meta?.code : code);
     if (SERIALIZATION_FAILURES.has(driverCode)) return "serialize";
     if (TRANSIENT_FAILURES.has(driverCode) || /^08\d{3}$/.test(driverCode)) return "transient";
+    // P2028 also covers failures of already-open transactions.
+    if (allowTransactionStartTimeout && code === "P2028" && (
+      meta?.error === PRISMA_TRANSACTION_START_TIMEOUT || message === `Transaction API error: ${PRISMA_TRANSACTION_START_TIMEOUT}`
+    )) return "transient";
     error = cause;
   }
 }
@@ -223,9 +230,11 @@ export async function runNamespaceFenceTransaction<T>(
   options?: TransactionOptions,
 ): Promise<T> {
   for (let attempt = 1; ; attempt++) {
+    let enteredTransaction = false;
     let enteredWrite = false;
     try {
       return await db.transaction(async (tx) => {
+        enteredTransaction = true;
         if (tx.rawSql?.dialect !== db.rawSql?.dialect) throw unsupportedFence();
         const generation = await takeNamespaceEraseFence(tx, namespace);
         enteredWrite = true;
@@ -233,7 +242,7 @@ export async function runNamespaceFenceTransaction<T>(
       }, options);
     } catch (error) {
       if (enteredWrite || error instanceof NamespaceEraseFenceError) throw error;
-      const failure = fenceFailure(error);
+      const failure = fenceFailure(error, !enteredTransaction);
       if (failure !== "serialize" || attempt === 3) throw fenceAcquisitionError(error, failure !== undefined);
     }
   }

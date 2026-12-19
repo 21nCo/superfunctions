@@ -135,6 +135,31 @@ describe("namespace fence without database services", () => {
     await expectNoMutation(db);
   });
 
+  it.each([
+    { detail: "Unable to start a transaction in the given time.", retryable: true },
+    { detail: "Transaction not found.", retryable: false },
+  ])("classifies Prisma P2028 on push without replaying the transaction ($detail)", async ({ detail, retryable }) => {
+    const error = Object.assign(new Error(`Transaction API error: ${detail}`), {
+      code: "P2028", meta: { error: detail },
+    });
+    let attempts = 0;
+    server = await serve({
+      ...db,
+      id: "prisma",
+      async transaction(work, options) {
+        // Allow the push handler's transaction support probe to succeed.
+        if (++attempts === 1) return db.transaction(work, options);
+        throw error;
+      },
+    });
+
+    expect(await post(server, "push", { clientId: mutation.clientId, mutations: [mutation] })).toMatchObject({
+      result: { applied: [], errors: [{ mutationId: mutation.mutationId, code: "INTERNAL", retryable }] },
+    });
+    expect(attempts).toBe(2);
+    await expectNoMutation(db);
+  });
+
   it.each(["direct", "database", "chained"])("stops %s sequence allocation after a transaction storage failure", async (mode) => {
     const store = new DatabaseSequenceStore(db);
     const unavailable = async () => { throw new Error("test primary unavailable"); };
