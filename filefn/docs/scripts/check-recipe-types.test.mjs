@@ -386,3 +386,101 @@ test("the documented and example CORS allowlists carry every header an upload or
     }
   }
 });
+
+const sveltekitFramework = { file: "filefn/docs/content/docs/frameworks/sveltekit.md" };
+const clientReference = { file: "filefn/docs/content/docs/sdk/client.md" };
+const browserEnvironment = { lib: ["lib.es2022.d.ts", "lib.dom.d.ts", "lib.dom.iterable.d.ts"], types: [] };
+
+for (const [page, paths, stubs] of [
+  [
+    sveltekitFramework,
+    ["src/lib/server/filefn.ts", "src/lib/client/filefn.ts"],
+    `type LocalSession = { userId: string; tenantId?: string; accessToken: string };
+declare module "$app/environment" { export const browser: boolean; }
+declare module "$lib/client/session" { export const localSession: import("svelte/store").Readable<LocalSession | null>; }
+declare module "$lib/server/auth" {
+  export const authFn: { getSession(request: Request): Promise<LocalSession | null> };
+}
+declare module "$lib/server/infrastructure" {
+  export const db: import("@superfunctions/db").Adapter;
+  export const storage: import("@filefn/server").FileFnConfig["storage"];
+}`,
+  ],
+  [
+    clientReference,
+    ["offline-client.ts"],
+    `type LocalSession = { userId: string; tenantId?: string; accessToken: string };
+declare const session: LocalSession;
+declare function readLocalSession(): LocalSession | null;
+declare function getToken(): string;`,
+  ],
+]) {
+  test(`${page.file}: offline setup typechecks against the public FileFn types`, () => {
+    const blocks = extractBlocks(read(page)).filter((block) => paths.includes(block.path));
+    assert.deepEqual(blocks.map((block) => block.path), paths);
+    const examples = blocks.map(({ code }) => `\`\`\`ts\n${code}\`\`\`\n`).join("\n");
+    const recipe = { ...page, environment: browserEnvironment, stubs: { "ambient.d.ts": stubs } };
+    assert.deepEqual(checkRecipe(recipe, examples).diagnostics, []);
+  });
+}
+
+test("the SvelteKit framework starts one account sync and authorizes only mounted proxy previews", async () => {
+  const sessions = { current: { userId: "user-a", tenantId: "tenant-1", accessToken: "test-token-a" } };
+  const calls = [];
+  const fakes = {
+    "$app/environment": "export const browser = true;",
+    "$lib/client/session": "export const localSession = globalThis.sessions;",
+    "svelte/store": "export const get = (store) => store.current;",
+    "@filefn/client": "export const createFileFnClient = (options) => globalThis.makeClient(options);",
+  };
+  const globals = {
+    sessions,
+    location: { origin: "https://app.example" },
+    makeClient: (options) => ({
+      options,
+      createOfflineSync: () => ({ start: () => calls.push("started") }),
+      dispose: () => calls.push("disposed"),
+    }),
+    fetch: async (url, options) => {
+      calls.push([url, options]);
+      return new Response("image");
+    },
+  };
+
+  await withGlobals(globals, async () => {
+    const { getFilefnClient, disposeFilefnClient, loadPreviewSource } = await importBlock(
+      read(sveltekitFramework), "src/lib/client/filefn.ts", fakes,
+    );
+    const first = getFilefnClient(sessions.current);
+    assert.equal(getFilefnClient(sessions.current), first);
+    assert.deepEqual(calls, ["started"]);
+    assert.equal(first.options.offline.implicitReplay, false);
+    assert.equal(first.options.credentials, "omit");
+    assert.deepEqual(first.options.getAuthHeaders(), { Authorization: "Bearer test-token-a" });
+
+    const signal = new AbortController().signal;
+    const proxyUrl = "/proxy/files/file-1/download";
+    for (const url of ["blob:local-image", "https://storage.example/signed"]) {
+      assert.equal(await loadPreviewSource(url, sessions.current, signal), url);
+    }
+    assert.deepEqual(calls, ["started"]);
+    const preview = await loadPreviewSource(proxyUrl, sessions.current, signal);
+    assert.equal(await preview.text(), "image");
+    assert.deepEqual(calls.pop(), [
+      `/filefn${proxyUrl}`,
+      { credentials: "omit", headers: { Authorization: "Bearer test-token-a" }, redirect: "error", signal },
+    ]);
+
+    const previous = sessions.current;
+    sessions.current = { ...previous, tenantId: "tenant-2", accessToken: "test-token-b" };
+    assert.throws(() => first.options.getAuthHeaders(), /account changed/);
+    assert.equal(first.options.offline.getAuthHeaders(first.options.offline.partition.principal), null);
+    await assert.rejects(loadPreviewSource(proxyUrl, previous, signal), /account changed/);
+    assert.notEqual(getFilefnClient(sessions.current), first);
+    assert.deepEqual(calls, ["started", "disposed", "started"]);
+    sessions.current = null;
+    assert.equal(getFilefnClient(sessions.current), null);
+    disposeFilefnClient();
+    assert.deepEqual(calls, ["started", "disposed", "started", "disposed"]);
+  });
+});

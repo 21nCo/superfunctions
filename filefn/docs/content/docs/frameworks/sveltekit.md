@@ -12,6 +12,7 @@ import { authFn } from "$lib/server/auth";
 import { db, storage } from "$lib/server/infrastructure";
 
 export const fileFn = createFileFn({
+  basePath: "/filefn",
   database: db, storage,
   policies: createNucleusPolicies(),
   auth: {
@@ -19,14 +20,12 @@ export const fileFn = createFileFn({
       const session = await authFn.getSession(request);
       return session ? { principalId: session.userId, tenantId: session.tenantId } : null;
     },
-    required: false,
+    required: true,
   },
 });
 ```
 
-With `required: false`, requests without a session are served as the shared `anonymous` principal: they can upload, but nobody owns an anonymous upload, so they cannot read back a private one, share it or delete it. Set `required: true` if every upload should belong to a signed-in user.
-
-Offline replays (below) send only `Authorization: Bearer <accessToken>`, never cookies, so `resolveSession` must accept that token and resolve it to the same `principalId` and `tenantId` the client's partition names. A replay that resolves to no user (`anonymous`) is refused with `401`, and one that resolves to another user or tenant with `409 FILEFN_REPLAY_SCOPE_MISMATCH`.
+The browser examples authenticate FileFn requests with a bearer token. Configure `authFn.getSession(request)` to accept these tokens and resolve them to the same user and tenant the client's partition names. A replay without an authenticated user gets `401`. A replay authenticated as a different user or tenant gets `409 FILEFN_REPLAY_SCOPE_MISMATCH`.
 
 ```ts
 // src/routes/filefn/[...path]/+server.ts
@@ -45,53 +44,106 @@ export const DELETE = handler;
 
 ## Client wiring
 
+Expose your app's current session as a Svelte readable store named `localSession`. Initialize it from the local signed-in session on page load and publish updates for sign-in, sign-out, tenant switches, and changes from other tabs. Its value is `{ userId, tenantId?, accessToken } | null`. The token comes from your server and the tenant matches `resolveSession`. The offline queue reads this store without making a network request.
+
 ```ts
 // src/lib/client/filefn.ts
 import { createFileFnClient, type FileFnClient } from "@filefn/client";
 import { browser } from "$app/environment";
-// Reads the signed-in session your app keeps current locally (updated on
-// sign-in, sign-out and from other tabs), never over the network:
-// { userId, tenantId?, accessToken } | null. `accessToken` is a token your
-// server issued for that user at sign-in; `tenantId` is the one
-// `resolveSession` returns for it.
-import { readLocalSession } from "$lib/client/session";
+import { get } from "svelte/store";
+import { localSession } from "$lib/client/session";
 
+const mount = "/filefn";
 let current: { key: string; client: FileFnClient } | null = null;
 
-/** The client of the signed-in user (null when signed out); a new one after an account switch. */
-export function getFilefnClient(): FileFnClient | null {
-  const session = browser ? readLocalSession() : null;
+function headersFor(userId: string, tenantId?: string): Record<string, string> | null {
+  const live = get(localSession);
+  return live?.userId === userId && live.tenantId === tenantId
+    ? { Authorization: `Bearer ${live.accessToken}` }
+    : null;
+}
+
+function requireHeadersFor(userId: string, tenantId?: string): Record<string, string> {
+  const headers = headersFor(userId, tenantId);
+  if (!headers) throw new Error("The signed-in account changed");
+  return headers;
+}
+
+export function disposeFilefnClient(): void {
+  current?.client.dispose(); // stops the sync and keeps queued work for that account
+  current = null;
+}
+
+export function getFilefnClient(
+  session = browser ? get(localSession) : null,
+): FileFnClient | null {
+  if (!browser) return null;
   const key = session ? JSON.stringify([session.userId, session.tenantId ?? null]) : null;
-  if (current && current.key !== key) {
-    current.client.dispose(); // offline work stays queued for that user
-    current = null;
-  }
-  if (!session || !key) return null;
+  if (current && current.key !== key) disposeFilefnClient();
+  if (!session || key === null) return null;
   if (!current) {
+    const { userId, tenantId } = session;
     const client = createFileFnClient({
-      baseUrl: "/filefn",
+      baseUrl: mount,
+      credentials: "omit",
+      getAuthHeaders: () => requireHeadersFor(userId, tenantId),
       offline: {
         enabled: true,
-        partition: { serviceId: "app", principal: { kind: "user", principalId: session.userId, tenantId: session.tenantId } },
+        implicitReplay: false,
+        partition: { serviceId: "app", principal: { kind: "user", principalId: userId, tenantId } },
         currentPrincipal: () => {
-          const live = readLocalSession();
+          const live = get(localSession);
           return live ? { kind: "user", principalId: live.userId, tenantId: live.tenantId } : null;
         },
-        // Queued replays send no cookies: a token issued for exactly this
-        // user and tenant (null when this device holds none for them).
-        getAuthHeaders: (principal) => {
-          const live = readLocalSession();
-          return principal.kind === "user" && live?.userId === principal.principalId && live.tenantId === principal.tenantId
-            ? { Authorization: `Bearer ${live.accessToken}` }
-            : null;
-        },
+        getAuthHeaders: (principal) =>
+          principal.kind === "user" ? headersFor(principal.principalId, principal.tenantId) : null,
       },
     });
-    client.createOfflineSync().start(); // replays queued uploads, also those from before a reload
+    client.createOfflineSync().start();
     current = { key, client };
   }
   return current.client;
 }
+
+export async function loadPreviewSource(
+  url: string,
+  session: { userId: string; tenantId?: string },
+  signal: AbortSignal,
+): Promise<string | Blob> {
+  if (!url.startsWith("/proxy/files/")) return url; // local blob URL or signed storage URL
+  const target = new URL(`${mount}${url}`, location.origin);
+  if (!target.pathname.startsWith(`${mount}/proxy/files/`)) throw new Error("Invalid FileFn preview URL");
+  const response = await fetch(target.pathname + target.search, {
+    credentials: "omit",
+    headers: requireHeadersFor(session.userId, session.tenantId),
+    redirect: "error",
+    signal,
+  });
+  if (!response.ok) throw new Error(`Preview download failed (${response.status})`);
+  return response.blob();
+}
+```
+
+Call the getter from the root layout so a reload starts replay even on pages without FileFn components. Passing the reactive session value also disposes the old client on sign-out and replaces it on a user or tenant change.
+
+```svelte
+<!-- src/routes/+layout.svelte -->
+<script lang="ts">
+  import { onMount, type Snippet } from "svelte";
+  import { disposeFilefnClient, getFilefnClient } from "$lib/client/filefn";
+  import { localSession } from "$lib/client/session";
+
+  let { children } = $props<{ children: Snippet }>();
+  onMount(() => {
+    const unsubscribe = localSession.subscribe(getFilefnClient);
+    return () => {
+      unsubscribe();
+      disposeFilefnClient();
+    };
+  });
+</script>
+
+{@render children()}
 ```
 
 ## Upload component
@@ -110,7 +162,7 @@ export function getFilefnClient(): FileFnClient | null {
     const filefnClient = getFilefnClient();
     if (!file || !filefnClient) return;
 
-    const handle = filefnClient.uploadFile({ policy: "public-image", file });
+    const handle = filefnClient.uploadFile({ policy: "nucleus-durable-default", file });
     handle.onProgress(({ bytesUploaded, bytesTotal }) => {
       progress = (bytesUploaded / bytesTotal) * 100;
     });
@@ -125,31 +177,54 @@ export function getFilefnClient(): FileFnClient | null {
 
 ## Renderable previews
 
+This component previews files from the image uploader above. It fetches FileFn proxy paths under the mount with the same account-bound bearer headers, then uses a temporary blob URL. A local blob URL or an absolute signed storage URL goes straight to the image.
+
 ```svelte
 <script lang="ts">
-  import { getFilefnClient } from "$lib/client/filefn";
-  import type { RenderDescriptor } from "@filefn/client";
+  import { getFilefnClient, loadPreviewSource } from "$lib/client/filefn";
+  import { localSession } from "$lib/client/session";
 
   let { fileId } = $props<{ fileId: string }>();
-  let descriptor = $state<RenderDescriptor | null>(null);
+  let src = $state<string | null>(null);
+  let message = $state("");
 
   $effect(() => {
-    let current = true;
-    descriptor = null; // nothing from a previous file or account
-    const filefnClient = getFilefnClient();
-    filefnClient?.resolveRenderable({ fileId, intent: "preview", preferLocal: true }).then((next) => {
-      if (current) descriptor = next;
-    });
-    return () => { current = false; };
+    const session = $localSession;
+    const id = fileId;
+    src = null;
+    message = "";
+    const client = getFilefnClient(session);
+    if (!session || !client) return;
+
+    const controller = new AbortController();
+    const { signal } = controller;
+    let objectUrl: string | undefined;
+    void (async () => {
+      try {
+        const { state, source } = await client.resolveRenderable({ fileId: id, intent: "preview", preferLocal: true });
+        if (signal.aborted) return;
+        if ((state === "ready" || state === "pending-local") && source.mode !== "placeholder") {
+          const preview = await loadPreviewSource(source.url, session, signal);
+          if (signal.aborted) return;
+          src = typeof preview === "string" ? preview : (objectUrl = URL.createObjectURL(preview));
+        } else {
+          message = state === "unsupported" ? "Preview not available" : "Processing...";
+        }
+      } catch {
+        if (!signal.aborted) message = "Preview not available";
+      }
+    })();
+    return () => {
+      controller.abort();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
   });
 </script>
 
-{#if (descriptor?.state === "ready" || descriptor?.state === "pending-local") && descriptor.source.mode !== "placeholder"}
-  <img src={descriptor.source.url} alt="" />
-{:else if descriptor?.state === "processing" || (descriptor?.state === "pending-local" && descriptor.source.mode === "placeholder")}
-  <p>Processing...</p>
-{:else if descriptor?.state === "unsupported"}
-  <p>Preview not available</p>
+{#if src}
+  <img {src} alt="" />
+{:else if message}
+  <p>{message}</p>
 {/if}
 ```
 

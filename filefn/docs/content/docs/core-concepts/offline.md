@@ -14,30 +14,41 @@ description: How @filefn/client stages uploads in OPFS, replays on reconnect, an
 
 ## Enabling
 
+Use the tenant from the authenticated session when your FileFn server resolves one. The token lookup must match both the user and tenant. See [SvelteKit](../frameworks/sveltekit#client-wiring) for account-bound browser wiring.
+
 ```ts
 import { createFileFnClient } from "@filefn/client";
 
-const client = createFileFnClient({
-  baseUrl: "/filefn",
-  getAuthHeaders: async () => ({}),
-  offline: {
-    enabled: true,
-    // Trusted: from your own session, never from the URL or user input.
-    partition: { serviceId: "app", principal: { kind: "user", principalId: session.userId } },
-    // Who the credentials act for right now, from local state (it is called
-    // offline too); queued work runs and is shown only while it matches.
-    currentPrincipal: () => (session.userId ? { kind: "user", principalId: session.userId } : null),
-    // A token issued for exactly this principal: queued replays send it and
-    // no cookies (another tab may switch the cookie). Null when there is none.
-    getAuthHeaders: (principal) => {
-      const token = principal.kind === "user" ? readStoredAccessToken(principal.principalId) : null;
-      return token ? { Authorization: `Bearer ${token}` } : null;
-    },
-  },
-});
+type Account = { userId: string; tenantId?: string };
 
-if (!client.getOfflineQueue().capabilities().durable) {
-  // No OPFS or Web Locks here: offline staging is refused, so upload directly instead.
+export function setupFileFn(
+  session: Account,
+  readLocalSession: () => Account | null,
+  readStoredAccessToken: (userId: string, tenantId?: string) => string | null,
+) {
+  const client = createFileFnClient({
+    baseUrl: "/filefn",
+    offline: {
+      enabled: true,
+      // Trusted: from your own session, never from the URL or user input.
+      partition: { serviceId: "app", principal: { kind: "user", principalId: session.userId, tenantId: session.tenantId } },
+      // Who the credentials act for right now, from local state (it is called offline too).
+      currentPrincipal: () => {
+        const live = readLocalSession();
+        return live ? { kind: "user", principalId: live.userId, tenantId: live.tenantId } : null;
+      },
+      // Queued replays send this token and no cookies.
+      getAuthHeaders: (principal) => {
+        const token = principal.kind === "user" ? readStoredAccessToken(principal.principalId, principal.tenantId) : null;
+        return token ? { Authorization: `Bearer ${token}` } : null;
+      },
+    },
+  });
+
+  if (!client.getOfflineQueue().capabilities().durable) {
+    // No OPFS or Web Locks here: offline staging is refused, so upload directly instead.
+  }
+  return client;
 }
 ```
 

@@ -9,27 +9,37 @@ See [Core Concepts › Offline](../core-concepts/offline) for the overview. This
 
 ## Enabling
 
-```ts
-import { createFileFnClient } from "@filefn/client";
+Keep the user and tenant from your local authenticated session in the partition. Look up replay credentials for that exact account.
 
-const client = createFileFnClient({
-  baseUrl: "/filefn",
-  getAuthHeaders,
-  offline: {
-    enabled: true,
-    // Trusted identifiers from your session, never from user input.
-    partition: { serviceId: "notes", principal: { kind: "user", principalId: session.userId } },
-    // Or a guest: { kind: "guest", namespace: guestNamespaceId }
-    // Who the client's credentials act for right now (null when signed out),
-    // from local state: it is called offline too, so no network request.
-    currentPrincipal: () => (session.userId ? { kind: "user", principalId: session.userId } : null),
-    // Headers that act for exactly `principal` (null when there are none).
-    getAuthHeaders: (principal) => headersIssuedFor(principal),
-    // Only when the server's principal IDs differ from the partition's:
-    // replayAccount: (principal) => ({ principalId: serverIdFor(principal), tenantId }),
-    queue: { hooks: { verify, publish } },
-  },
-});
+```ts
+import { createFileFnClient, type OfflineQueueHooks, type OfflineQueuePrincipal } from "@filefn/client";
+
+type Account = { userId: string; tenantId?: string };
+
+export function setupFileFn(
+  session: Account,
+  readLocalSession: () => Account | null,
+  headersIssuedFor: (principal: OfflineQueuePrincipal) => Record<string, string> | null,
+  hooks: OfflineQueueHooks,
+) {
+  return createFileFnClient({
+    baseUrl: "/filefn",
+    offline: {
+      enabled: true,
+      // Trusted identifiers from your session, never from user input.
+      partition: { serviceId: "notes", principal: { kind: "user", principalId: session.userId, tenantId: session.tenantId } },
+      // Or a guest: { kind: "guest", namespace: guestNamespaceId } with a custom uploader.
+      // Called offline too, so read from local state.
+      currentPrincipal: () => {
+        const live = readLocalSession();
+        return live ? { kind: "user", principalId: live.userId, tenantId: live.tenantId } : null;
+      },
+      getAuthHeaders: headersIssuedFor,
+      // Use replayAccount when server-side IDs differ from the partition.
+      queue: { hooks },
+    },
+  });
+}
 ```
 
 Offline `uploadFile(...)` stages the file in the queue under `entryId = fileId` and returns a handle whose `done()` resolves once that generation is **published**. The generation is staged under an admission hold taken in the staging write itself (`queue.stageAdmitted`), so no sync in any tab runs it until the call lets it go. The hold belongs to the call: it is owned by a lock (`navigator.locks` or the coordinator) the call holds, it is not listed among the entry's `holds`, and once that lock is free (the call returned, the queue was disposed, the tab reloaded or crashed, or a principal switch refused the staging after it committed) the next pass drops it and the generation replays under its recorded key for its principal. The call ends the hold in one partition-lock transaction that reads the abort there: aborted by then, the generation is removed without ever being runnable; otherwise the hold is released, and only that committed release announces work. An abort that could not be journaled (the queue was disposed, the principal changed or the ending transaction failed, which rejects `done()` with its error) does not stop the generation: cancel it through the queue. From the committed staging on, an abort requests a cancellation through the partition lock at once (`queue.abortStaged`), also while the staging call is still returning (until it has returned, its final principal check included); it is ordered against the write that admits the generation's first upload request (the upload's `assertPrincipal` guard, called right before the request goes out, marks the generation dispatched in that transaction), in any tab, and the first to commit wins. The built-in transport calls it only once a request is ready to send, after its credentials resolved; its checks around `getAuthHeaders` use the non-admitting `checkPrincipal()`, so an abort while the credentials are still resolving, or while none are available, removes the generation with nothing sent. A custom uploader may call `checkPrincipal()` likewise for checks that do not precede a request. It removes the generation only if no request was admitted yet: a claimed upload step whose guard has not admitted one is stopped, and its guard finds the generation gone and sends nothing. Once a request was admitted, nothing is removed: the journal, replay key and bytes stay, the generation stays provisional and reconcilable, and `done()` rejects with `FILEFN_QUEUE_UPLOAD_STARTED` (`details`: `entryId`, `generation`, `phase`). Before any staging, while the upload's preprocessors still run, an abort rejects `done()` at once with an `AbortError`; a preprocessor result that arrives later stages nothing and sends no request. Without `partition`, an offline upload throws `FILEFN_OFFLINE_PARTITION_REQUIRED` and nothing is listed or replayed; without `currentPrincipal` it throws `FILEFN_OFFLINE_PRINCIPAL_CHECK_REQUIRED`; a user partition replayed by the built-in transport without `offline.getAuthHeaders` throws `FILEFN_OFFLINE_CREDENTIALS_REQUIRED`. `currentPrincipal` is called before every local read and staging, also offline: it must answer from local state (a session store or cookie your app keeps current, across tabs), never from a network request, or offline staging is refused as a principal mismatch. A guest partition also needs `offline.uploader` (`FILEFN_OFFLINE_GUEST_TRANSPORT_REQUIRED`): the server gives anonymous callers no idempotent replay, so the built-in transport could never reconcile a guest upload whose completion response was lost. Your uploader must replay idempotently per `idempotencyKey` (for example by acting for an authenticated guest principal) and call `assertPrincipal()` before each request.
@@ -109,7 +119,8 @@ Each replay is also bound to one account on the server, from its first request o
 
 - If the replayed `upload/init` reports the session `in_progress` with `completionStarted: true` (its completion was decided: a completion claim, or a publication an earlier FileFn left that the server adopted, which may have no part records left), no part is signed again: the completion call finishes it. A status read that reports the session `completed` (another tab finished it after the init answered) is settled by replaying `upload/init` under the same key and reconciling the recorded version, also with no part and no second completion. A status read that reports it `expired` or `aborted` sends nothing more; the next attempt's `upload/init` settles it.
 
-- Every FileFn answer (init, status, part signing, a proxied part upload through FileFn, part completion, completion and the version readback) goes through one decoder. A part PUT to a signed storage URL is answered by storage, not FileFn: only its 2xx status and `ETag` are read. Only a 2xx that was not redirected, whose body is `{ ok: true, data }` with no `error` (or a bare legacy body with neither `ok` nor `error`), and whose payload has the route's shape (well-formed session, file and version IDs; a known status; a completed session naming its file and version) proves anything. A coded refusal is read only from the FileFn route that was called, never from a redirected answer or another URL (a part request to FileFn's route follows no redirect). Anything else is an unknown outcome: the generation stays provisional (`ambiguous`) under the same key, and a 4xx without a trusted FileFn code never fails it. A custom `offline.uploader`'s result passes the same envelope and schema check.
+- Every FileFn answer (init, status, part signing, a proxied part upload through FileFn, part completion, completion and the version readback) goes through one decoder. It accepts a non-redirected 2xx with a body of `{ ok: true, data }` with no `error` (or a bare legacy body with neither `ok` nor `error`) and the expected payload shape (well-formed session, file and version IDs where required, a known status, and a completed session naming its file and version). A coded refusal is read only from the FileFn route that was called, never from a redirected answer or another URL (a part request to FileFn's route follows no redirect). Anything else is an unknown outcome: the generation stays provisional (`ambiguous`) under the same key, and a 4xx without a trusted FileFn code never fails it. A custom `offline.uploader`'s result passes the same envelope and schema check.
+- A part PUT to a signed storage URL with a 2xx response whose content type contains `application/json` goes through the same decoder. It takes the `etag` from the decoded payload. For other content types, a non-redirected 2xx uses the response's `ETag` header. An unsuccessful response is handled as an HTTP error without trusting a FileFn error code from storage.
 - If the server reports the session `completed`, the client records the recorded version without signing any part again. A server 0.8 or later checks, for the session's owner, that the version is still stored under its file and says so with `versionConfirmed: true`; the client settles on that without reading the file, so an uploader with write but no read permission (an inbox or quarantine policy) is not left ambiguous. When a file delete marked the session first, the server answers `409 FILEFN_UPLOAD_ALREADY_COMPLETED` (or `versionConfirmed: false` from a custom server path); either way the client reads nothing back and the generation stays provisional under its key. Without the flag (an older server, or a read the server could not finish) the client reads the version back (`GET /{fileId}/versions/{versionId}`). A version that no longer exists (its file was deleted, even if the ID was reused since) is never confirmed either way: the generation stays provisional. A hold, a principal switch or a disposal that stops the read-back is not an attempt: a held generation returns `held` and, once released, the read-back runs under the same key.
 - A completed session that did not record its own version (completed by a server before 0.8) is not confirmed either: the file's current version may come from a later upload. The generation stays provisional.
 - If the replayed `upload/init` reports the session `expired` or `aborted`, the queue journals a fresh key, then starts again with it. Only a decoded, self-consistent answer confirms that end: an ended session names no `fileId` or `versionId` and carries no `completionStarted` or `versionConfirmed`, `versionConfirmed` comes only with `completed`, `completionStarted` only with `in_progress`, and a stored version (completion, readback or a custom uploader's result) names no status but `completed`; anything else stays ambiguous under the same key. Only the client's own confirmation retires a key: a response or error that merely carries the code `FILEFN_UPLOAD_SESSION_ENDED` does not. A custom `offline.uploader` that confirmed the end itself throws `createUploadSessionEndedError(uploadSessionId, status)`. The server reports a session whose completion is still running (a live completion claim, or a decided publication) as in progress, never expired. A session past its expiry whose completion crashed (its claim is stale) is ended like any unfinished one, by `upload/init` or by a completion call (which records the end before its 410), so a replay always reaches a durable answer instead of looping on the same key. The server reports `expired` only after moving the session to `expired` with a conditional write, which no completion claim can follow, so only a session that can no longer publish gets a new key. An expired session an earlier FileFn left partly published is finished as a publication instead.

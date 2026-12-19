@@ -29,6 +29,14 @@ filefn follows semver. The `@filefn/server` version is the spine of these notes.
 
 - `@filefn/server` matches an exact `contentTypes` pattern against the declared type's media-type essence, ignoring its parameters, so a policy that allows `image/svg+xml` accepts an upload declared `image/svg+xml; charset=utf-8`. Before, an exact pattern had to equal the whole declared type, parameters included. The declared type is stored unchanged. A pattern that names parameters, or a malformed declaration, still needs the whole declared type to match (ignoring case), wildcards are unchanged, and `image/*` still does not admit SVG.
 
+## 0.8.2
+
+### Offline migration for `@filefn/client` 0.5
+
+- For offline uploads using the built-in signed-in transport, configure `offline.partition` with a service ID, principal ID, and the tenant ID when your server resolves one. Supply `offline.currentPrincipal` from live local session state and `offline.getAuthHeaders` with credentials issued for that principal. If the server uses different account identifiers, set `offline.replayAccount` to match them. Guest partitions require a custom `offline.uploader`.
+- Replace `new OfflineSync({ store, client })` with `client.createOfflineSync()`. The old form throws `FILEFN_QUEUE_LEGACY_UNSCOPED` and leaves the old uploads in place. Find them with `queue.listLegacyUploads()` and use `queue.migrateLegacyUpload(uploadSessionId, { ownershipVerified: true })` only after verifying that the upload belongs to the current partition's principal.
+- An offline caller-supplied idempotency key must be 1–200 visible ASCII characters. The queue uses it as a prefix and appends a unique operation ID for each staged generation. See [Features › Offline](../features/offline).
+
 ## 0.7.5
 
 - Completing an upload returns its `uploadSessionId` with `fileId` and `versionId`. After a lost response, a retry returns the version recorded for that session, even if the file has since been replaced. A legacy session without a recorded completion version still returns the file's current version and omits `uploadSessionId`.

@@ -9,22 +9,52 @@ Goal: a flaky-network-friendly upload that persists across tab reloads and resum
 
 ## Enable
 
+Start one client and its sync when your app initializes a signed-in session, including after a reload. `readSession` reads your current local session without a network request, including any account changes from other tabs.
+
 ```ts
-const client = createFileFnClient({
-  baseUrl: "/filefn",
-  offline: {
-    enabled: true,
-    partition: { serviceId: "app", principal: { kind: "user", principalId: session.userId } },
-    // Who the live credentials act for now (another tab may have switched
-    // accounts), read from local state: it is called offline too.
-    currentPrincipal: () => readLocalSessionPrincipal(),
-    // Credentials issued for exactly this principal (null when there are none).
-    getAuthHeaders: (principal) => readHeadersFor(principal),
-  },
-});
+// offline-session.ts
+import { createFileFnClient } from "@filefn/client";
+
+type Session = { userId: string; tenantId?: string; accessToken: string };
+
+export function startOfflineUploads(session: Session, readSession: () => Session | null) {
+  const { userId, tenantId } = session;
+  function headersFor(id: string, tenant?: string): Record<string, string> | null {
+    const live = readSession();
+    return live?.userId === id && live.tenantId === tenant
+      ? { Authorization: `Bearer ${live.accessToken}` }
+      : null;
+  }
+
+  const client = createFileFnClient({
+    baseUrl: "/filefn",
+    credentials: "omit",
+    getAuthHeaders: () => {
+      const headers = headersFor(userId, tenantId);
+      if (!headers) throw new Error("The signed-in account changed");
+      return headers;
+    },
+    offline: {
+      enabled: true,
+      implicitReplay: false,
+      partition: { serviceId: "app", principal: { kind: "user", principalId: userId, tenantId } },
+      currentPrincipal: () => {
+        const live = readSession();
+        return live ? { kind: "user", principalId: live.userId, tenantId: live.tenantId } : null;
+      },
+      getAuthHeaders: (principal) => principal.kind === "user"
+        ? headersFor(principal.principalId, principal.tenantId)
+        : null,
+    },
+  });
+  client.createOfflineSync().start();
+  return client;
+}
 ```
 
-That's it. Every `uploadFile(...)` call made offline:
+Keep the returned client for that user and tenant. Call `client.dispose()` on sign-out, before creating a client for a different account, and when your app tears down the session. Disposal stops the sync and keeps its queued uploads for the next time that account signs in. See the [SvelteKit root layout](../frameworks/sveltekit#client-wiring) for a framework example.
+
+Every `uploadFile(...)` call made offline:
 
 1. Stages the bytes as a new generation in the user's partition of the durable queue.
 2. Returns an `UploadHandle` whose `done()` waits for publication.
@@ -68,7 +98,9 @@ const handle = client.uploadFile({ policy: "user-image", file });
 handle.abort();
 ```
 
-An abort before the first upload request was admitted removes the staged generation and sends nothing. Once a request was admitted nothing is removed: `done()` rejects with `FILEFN_QUEUE_UPLOAD_STARTED` and the generation can still be published, so cancel it through the queue (`client.getOfflineQueue().cancel(...)`) if it must not be. See [Features › Offline](../features/offline).
+For an upload staged offline, aborting before the first upload request is admitted removes the staged generation without sending a request. Once a request has been admitted, `done()` rejects with `FILEFN_QUEUE_UPLOAD_STARTED` and the generation stays in the queue. Use `client.getOfflineQueue().cancel(...)` to request cancellation of that generation. See [Features › Offline](../features/offline) for how cancellation interacts with publication.
+
+For a direct online upload, `abort()` cancels in-flight upload requests. There is no staged generation to cancel or resume.
 
 ## Quota
 
@@ -84,20 +116,15 @@ if (quota - usage < file.size) {
 
 ## Headless mode
 
-If you want full control over when queued work runs (e.g. an Electron app),
-turn implicit replay off and drive the partitioned queue with an explicit
-`OfflineSync`:
+For full control over when queued work runs (e.g. in Electron), use the same
+`implicitReplay: false` configuration. Create one sync with your options in
+`startOfflineUploads` and advance an entry manually when needed:
 
 ```ts
-const client = createFileFnClient({
-  baseUrl: "/filefn",
-  offline: { enabled: true, implicitReplay: false, partition, currentPrincipal, getAuthHeaders },
-});
-
 const sync = client.createOfflineSync({ onSyncError: (error, entryId) => report(error, entryId) });
 sync.start();                               // online events, cross-tab wakeups, idle polls
 await client.getOfflineQueue().process(id); // advance one entry now
-sync.dispose();                             // or client.dispose(), which disposes it too
+client.dispose();                           // at session teardown, stops the sync too
 ```
 
 ## See also
