@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import type { ProxySettings } from "@devfn/ports";
+import { requestedProxySettings, type ProxySettings } from "@devfn/ports";
 import { processBirthSignature } from "@devfn/processes";
 
 export const CADDY_STUB = "#!/bin/sh\ncase \"$1\" in version|validate|reload) exit 0;; esac\nexit 1\n";
@@ -10,10 +10,10 @@ export const SERVER = "import { createServer } from 'node:http'; createServer((_
 
 /**
  * A state directory whose Caddy is a command stub on PATH and whose proxy
- * owner is this live test process (recording `ports` when given). restore() puts PATH back; the caller
+ * owner is this live test process (recording the fixture's ports). restore() puts PATH back; the caller
  * removes root.
  */
-export async function stubbedProxy(prefix: string, ports?: ProxySettings) {
+export async function stubbedProxy(prefix: string, ports: ProxySettings = requestedProxySettings()) {
   const root = await mkdtemp(path.join(tmpdir(), prefix));
   const stateDir = path.join(root, "state");
   const toolsDir = path.join(root, "tools");
@@ -29,7 +29,7 @@ export async function stubbedProxy(prefix: string, ports?: ProxySettings) {
     process.env.PATH = `${toolsDir}${path.delimiter}${originalPath ?? ""}`;
     birthSignature = await processBirthSignature(process.pid);
     if (!birthSignature) throw new Error("Fixture process has no birth signature.");
-    await writeFile(ownerFile, JSON.stringify({ pid: process.pid, birthSignature, ...(ports ? { ports } : {}) }));
+    await writeFile(ownerFile, JSON.stringify({ pid: process.pid, birthSignature, ports }));
   } catch (error) {
     restore();
     await rm(root, { recursive: true, force: true });
