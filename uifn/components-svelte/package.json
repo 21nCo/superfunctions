@@ -1,6 +1,6 @@
 {
   "name": "@uifn/components-svelte",
-  "version": "0.0.32",
+  "version": "0.0.33",
   "description": "Framework-isolated Svelte styled component boundary for uifn",
   "type": "module",
   "main": "dist/index.js",
@@ -11,7 +11,7 @@
   "scripts": {
     "generate": "node ../../scripts/generate-uifn-components.mjs --write",
     "generate:check": "node ../../scripts/generate-uifn-components.mjs --check",
-    "build": "svelte-package -i src -o dist --tsconfig ./tsconfig.json",
+    "build": "svelte-package -i src -o dist --tsconfig ./tsconfig.json && node scripts/declare-generated-props.mjs",
     "dev": "svelte-package -i src -o dist --tsconfig ./tsconfig.json --watch",
     "test": "vitest run --passWithNoTests",
     "lint": "svelte-check --tsconfig ./tsconfig.json",
