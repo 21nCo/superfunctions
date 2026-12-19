@@ -972,21 +972,21 @@ describe('refundCharge -> POST /refunds', () => {
   });
 
   it.each([
-    { scenario: 'fully covered', paid: 'USD', secondAmount: 600, secondCurrency: 'usd', secondId: 'ref_other', blocked: true },
-    { scenario: 'a remaining balance', paid: 'USD', secondAmount: 599, secondCurrency: 'USD', secondId: 'ref_other', blocked: false },
-    { scenario: 'incomparable refund currency', paid: 'USD', secondAmount: 600, secondCurrency: 'EUR', secondId: 'ref_other', blocked: false },
-    { scenario: 'missing refund currency', paid: 'USD', secondAmount: 600, secondCurrency: undefined, secondId: 'ref_other', blocked: false },
-    { scenario: 'missing payment currency', paid: undefined, secondAmount: 600, secondCurrency: 'USD', secondId: 'ref_other', blocked: false },
-    { scenario: 'uncertain duplicate coverage', paid: 'USD', secondAmount: 600, secondCurrency: 'USD', secondId: 'ref_first', blocked: false }
-  ])('uses comparable Dodo payment history after a catalog currency change, $scenario', async (testCase) => {
-    const { paid, secondAmount, secondCurrency, secondId, blocked } = testCase;
+    { scenario: 'fully covered', paid: 'USD', second: { currency: 'usd' }, blocked: true },
+    { scenario: 'a remaining balance', paid: 'USD', second: { amount: 599 }, blocked: false },
+    { scenario: 'incomparable refund currency', paid: 'USD', second: { currency: 'EUR' }, blocked: false },
+    { scenario: 'missing refund currency', paid: 'USD', second: { currency: undefined }, blocked: false },
+    { scenario: 'missing payment currency', paid: undefined, second: {}, blocked: false },
+    { scenario: 'a refund listed twice', paid: 'USD', second: { refund_id: 'ref_first' }, blocked: false },
+    { scenario: 'an incomplete extra summary', paid: 'USD', second: {}, extra: { amount: undefined }, blocked: true },
+    { scenario: 'conflicting comparable summaries', paid: 'USD', second: {}, extra: { amount: 601 }, blocked: false },
+    { scenario: 'another payment', paid: 'USD', second: { payment_id: 'pay_other' }, blocked: false },
+    { scenario: 'an unsettled refund', paid: 'USD', second: { status: 'pending' }, blocked: false }
+  ])('uses comparable Dodo payment history after a catalog currency change, $scenario', async ({ paid, second, extra, blocked }) => {
     const first = { refund_id: 'ref_first', payment_id: PAYMENT_ID, is_partial: true, status: 'succeeded', amount: 600, currency: 'USD' };
+    const refunds = [first, { ...first, refund_id: 'ref_other', ...second }, ...(extra ? [{ ...first, ...extra }] : [])];
     const api = dodoApi({
-      [`GET /payments/${PAYMENT_ID}`]: {
-        ...recorded.getSubscriptionPayment.response,
-        currency: paid,
-        refunds: [first, { ...first, refund_id: secondId, amount: secondAmount, currency: secondCurrency }]
-      },
+      [`GET /payments/${PAYMENT_ID}`]: { ...recorded.getSubscriptionPayment.response, currency: paid, refunds },
       'POST /refunds': recorded.createRefund.response
     });
     const recordChargeTotal = vi.fn(async () => {});

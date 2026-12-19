@@ -6564,8 +6564,8 @@ async function settleRefundOrDefer(
  * its answer window passed), its amount agrees with the event's (`agreesWithRefundSettlement`; a full refund that
  * another refund of the charge may have preceded at the provider is `ambiguous` and stays pending until its own marked
  * event settles it) and the event's provider time (`settlement.occurredAt`) precedes its admission by no more than
- * `REFUND_EVENT_CLOCK_SKEW_MS` for ledger-era refunds. Legacy rows record when the answer was written, so they only
- * require a usable event time. A redelivery names the refunds the event already settled. `defer` while a possible
+ * `REFUND_EVENT_CLOCK_SKEW_MS` for ledger-era refunds. Legacy rows record when the answer was written, so their
+ * window also allows time for the answer. A redelivery names the refunds the event already settled. `defer` while a possible
  * match still awaits the answer that may name the event's refund. Retries end by the event's own `settleBy`
  * (`refundSettleBy`).
  */

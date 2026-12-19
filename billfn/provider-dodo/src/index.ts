@@ -1311,6 +1311,7 @@ function dodoPartialRefundsCoverPayment(payment: Record<string, unknown>, paymen
     const id = readString(record, ['refund_id']);
     if (!id) continue;
     const amount = readDodoComparablePartialAmount(record, currency);
+    if (amount === undefined) continue;
     // Repeated summaries only count once. Conflicting summaries are unusable evidence for that refund.
     amounts.set(id, !amounts.has(id) || amounts.get(id) === amount ? amount : undefined);
   }
