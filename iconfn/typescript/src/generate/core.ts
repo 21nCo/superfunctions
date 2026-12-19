@@ -22,10 +22,10 @@ export async function generate(
   const { config, icons: configured, configDir, file } = readConfigSnapshot(configPath);
   const configName = basename(file);
   const previous = readLock(configDir, configName);
-  const targets = config.targets.map(({ framework, outDir }, index) => {
+  const targets = config.targets.map(({ framework, outDir, extensionlessImports }, index) => {
     const emit = emitters[framework];
     if (!emit) throw new Error(`Unsupported framework "${framework}"`);
-    return { framework, emit, directory: resolveOutputDirectory(configDir, outDir, `${configPath} $/targets/${index}/outDir`) };
+    return { framework, emit, extensionlessImports, directory: resolveOutputDirectory(configDir, outDir, `${configPath} $/targets/${index}/outDir`) };
   });
   const outputDirectories = new Set(targets.map(({ directory }) => directory));
   const custom = config.custom && await loadCustomSets(configDir, config.custom, report, outputDirectories);
@@ -59,7 +59,7 @@ export async function generate(
     { path: "ICON-NOTICES.txt", contents: `# ${generatedBy}\n${renderNotices(manifest)}` },
   ];
   const prepared = new Map<"sprite" | "svg" | "component", PreparedIcon[]>();
-  const outputs = targets.map(({ framework, emit, directory }) => {
+  const outputs = targets.map(({ framework, emit, directory, extensionlessImports }) => {
     const mode = framework === "sprite" || framework === "svg" ? framework : "component";
     let preparedIcons = prepared.get(mode);
     if (!preparedIcons) {
@@ -92,7 +92,7 @@ export async function generate(
       }).sort((left, right) => left.name < right.name ? -1 : Number(left.name > right.name));
       prepared.set(mode, preparedIcons);
     }
-    return { directory, icons: emit(preparedIcons, config), notices };
+    return { directory, icons: emit(preparedIcons, { spriteUrl: config.spriteUrl, extensionlessImports }), notices };
   });
   const update = renderLock(icons, configName, previous?.lock, iconBindings(configured));
   return applyOutputs(outputs, check, {

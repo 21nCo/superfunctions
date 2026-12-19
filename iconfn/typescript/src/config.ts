@@ -17,6 +17,11 @@ export type IconEntry = string | { icon: string; name: string } | IconStyleFamil
 type DeclaredIconEntry = IconEntry | { name: string };
 export type IconMappings = Record<string, string | IconStyleVariants>;
 
+type IconTarget = { outDir: string; importPath?: string } & (
+  | { framework: "react"; extensionlessImports?: boolean }
+  | { framework: "svg" | "svelte" | "sprite"; extensionlessImports?: never }
+);
+
 export function isIconStyleFamily(item: DeclaredIconEntry): item is IconStyleFamily {
   return typeof item === "object" && "variants" in item;
 }
@@ -24,7 +29,7 @@ export function isIconStyleFamily(item: DeclaredIconEntry): item is IconStyleFam
 export interface IconFnConfig {
   $schema?: string;
   icons: IconEntry[];
-  targets: Array<{ framework: "svg" | "react" | "svelte" | "sprite"; outDir: string; importPath?: string }>;
+  targets: IconTarget[];
   allowLicenses?: string[];
   spriteUrl?: string;
   check?: { include?: string[]; stringProps?: string[] };

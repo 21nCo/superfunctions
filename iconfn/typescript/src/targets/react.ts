@@ -19,7 +19,7 @@ const types = [
   "",
 ].join("\n");
 
-function component({ name, icon, license, instanceParts, tokenStroke, revealedParts, family }: PreparedIcon): string {
+function component({ name, icon, license, instanceParts, tokenStroke, revealedParts, family }: PreparedIcon, extension: string): string {
   const styles = family && familyComponentData(family);
   // With a stroke token and no caller style, revealed artwork scopes it to its
   // eligible geometry. A caller style keeps the original artwork and cascade.
@@ -34,8 +34,8 @@ function component({ name, icon, license, instanceParts, tokenStroke, revealedPa
     header,
     ...(styles?.attribution ?? [attribution(license)]).map((detail) => `// ${detail}`),
     'import * as React from "react";',
-    'import type { IconProps } from "./types.js";',
-    ...(styles ? ['import { layoutFlags, renderInlineStates } from "./iconfn-interaction.js";'] : []),
+    `import type { IconProps } from "./types${extension}";`,
+    ...(styles ? [`import { layoutFlags, renderInlineStates } from "./iconfn-interaction${extension}";`] : []),
     "",
     styles?.declaration ?? (withIds || revealed
       ? `const bodyParts = ${JSON.stringify(instanceParts)};`
@@ -99,16 +99,17 @@ function component({ name, icon, license, instanceParts, tokenStroke, revealedPa
   ].join("\n");
 }
 
-export const emitReact: Emitter = (icons) => {
+export const emitReact: Emitter = (icons, { extensionlessImports }) => {
+  const extension = extensionlessImports ? "" : ".js";
   return [
-    ...icons.map((icon) => ({ path: componentFile("react", icon.name), contents: component(icon) })),
+    ...icons.map((icon) => ({ path: componentFile("react", icon.name), contents: component(icon, extension) })),
     ...(icons.some(({ family }) => family) ? interactionFiles(icons) : []),
     { path: "types.ts", contents: types },
     {
       path: "index.ts",
       contents: [
         header,
-        ...icons.map(({ name }) => `export { ${name} } from "./${name}.js";`),
+        ...icons.map(({ name }) => `export { ${name} } from "./${name}${extension}";`),
         `export type IconName = ${icons.map(({ name }) => JSON.stringify(name)).join(" | ") || "never"};`,
         "",
       ].join("\n"),
