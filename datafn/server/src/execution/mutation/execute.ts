@@ -1674,8 +1674,8 @@ export async function executeMutation(
     (db.capabilities?.transactions?.supported !== false) &&
     typeof db.transaction === "function";
 
-  if (hasGuard && hasTransaction) {
-    // Wrap guard evaluation + full operation + change tracking in a single transaction
+  if (hasTransaction) {
+    // Keep guards, relation effects, revisions and change tracking with the write.
     let txMutationResult: MutationResult | null = null;
     let guardFailed = false;
 
@@ -1690,20 +1690,13 @@ export async function executeMutation(
         if (await replayInsideTransaction(txAdapter)) return;
         // DATA-41: the write's own statements decide which revisions it raises.
         const txDb = trackWrite(withCommitEvents(txAdapter, commitEvents, namespace, true), true);
-        // DI-002: Re-read record inside transaction to prevent TOCTOU
-        const guardResult = await evaluateGuard(
-          txDb,
-          mutation.resource,
-          mutation.id,
-          mutation.if!,
-          schema,
-          namespace,
-        );
-
-        if (!guardResult.match) {
-          guardFailed = true;
-          // Signal transaction abort (will be caught below)
-          throw { __datafnGuardFailed: true };
+        if (mutation.if) {
+          // DI-002: Evaluate the guard under the transaction that applies it.
+          const guard = await evaluateGuard(txDb, mutation.resource, mutation.id, mutation.if, schema, namespace);
+          if (!guard.match) {
+            guardFailed = true;
+            throw { __datafnGuardFailed: true };
+          }
         }
 
         // Execute the operation within the transaction
@@ -1735,7 +1728,7 @@ export async function executeMutation(
         await releasePermissionDirectoryTask();
         return eraseFenceFailure(err);
       }
-      if (err?.__datafnGuardFailed) {
+      if (hasGuard && err?.__datafnGuardFailed) {
         guardFailed = true;
       } else if (!err?.__datafnMutationFailed) {
         logger?.error("Mutation transaction failed", {
@@ -1823,75 +1816,6 @@ export async function executeMutation(
         );
       }
       return result;
-    }
-  }
-
-  // Relation delete policies may update or cascade through several records.
-  // Keep those effects, the parent delete, and their change records atomic
-  // even when the caller did not supply a guard.
-  if (!hasGuard && hasTransaction) {
-    let txMutationResult: MutationResult | null = null;
-    try {
-      await changeTracking.ensureReady();
-      await changeTracking.ensureRevisionsReady();
-      if (useCommitEventFence) await ensureCommitEventTables(db, namespace);
-      // No DDL inside the transaction (MySQL commits it implicitly).
-      if (txIdempotencyStore) await txIdempotencyStore.ensureReady?.();
-      const fenceNamespace = useCommitEventFence ? namespace : undefined;
-      await runCommitEventTransaction(db, { captureDeletes, fenceNamespace, eraseFence }, async (txAdapter) => {
-        if (await replayInsideTransaction(txAdapter)) return;
-        const txDb = trackWrite(withCommitEvents(txAdapter, commitEvents, namespace, true), true);
-        txMutationResult = await executeMutationCore(
-          mutation,
-          txDb,
-          schema,
-          namespace,
-          effectiveMutationId,
-          changeTracking.withDb(txDb, true, true),
-          actorId,
-          logger,
-          multiRegionRuntime,
-          true,
-        );
-        if (txMutationResult.ok && shouldQueuePermissionDirectorySync) {
-          await queuePermissionDirectorySync(txDb);
-        }
-        if (!txMutationResult.ok) {
-          throw { __datafnMutationFailed: true };
-        }
-        await storeInsideTransaction(txAdapter, txMutationResult);
-      });
-    } catch (err: any) {
-      if (err instanceof NamespaceEraseFenceError) {
-        await releasePermissionDirectoryTask();
-        return eraseFenceFailure(err);
-      }
-      if (!err?.__datafnMutationFailed) {
-        logger?.error("Mutation transaction failed", {
-          error: String(err),
-          operation: mutation.operation,
-          resource: mutation.resource,
-          ...commitEventsLogDiagnostics(err),
-        });
-        txMutationResult = transactionFailure(err);
-      }
-    }
-
-    if (txReplay) return await settleTxReplay();
-    if (txMutationResult) {
-      await releasePermissionDirectoryTask();
-      if ((txMutationResult as MutationResult).ok) {
-        await reconcilePermissionDirectoryAfterCommit();
-      } else if (mutation.operation === "unshare") {
-        await syncPermissionDirectoryAfterCommit(db);
-      }
-      if ((txMutationResult as MutationResult).ok) {
-        await updateSearchAfterCommit();
-      }
-      if (mutation.clientId && mutation.mutationId && !commitEventsUncached && !txIdempotencyStored) {
-        await idempotencyStore.set(mutation.clientId, mutation.mutationId, withRevisionTarget(txMutationResult as MutationResult, mutation));
-      }
-      return txMutationResult as MutationResult;
     }
   }
 

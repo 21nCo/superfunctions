@@ -1,7 +1,10 @@
 import type { DatafnSchema } from "@datafn/core";
 import type { Adapter } from "@superfunctions/db";
-import { kyselyAdapter } from "@superfunctions/db/adapters";
-import { Kysely, MysqlDialect } from "kysely";
+import { drizzleAdapter, kyselyAdapter } from "@superfunctions/db/adapters";
+import BetterSqlite3 from "better-sqlite3";
+import { drizzle } from "drizzle-orm/mysql2";
+import { mysqlTable, primaryKey, text, varchar } from "drizzle-orm/mysql-core";
+import { Kysely, MysqlDialect, SqliteDialect } from "kysely";
 import mysql from "mysql2";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createDatafnServer, type DatafnServer } from "../src/index.js";
@@ -46,9 +49,89 @@ async function post(server: DatafnServer, path: string, body: unknown = mutation
 
 async function expectNoMutation(db: Adapter) {
   expect(await db.findMany({ model: "note", where: [] })).toEqual([]);
+  await ensureInternalTable(db, "__datafn_changes");
+  expect(await db.internal.findMany("__datafn_changes", [])).toEqual([]);
   await ensureInternalTable(db, "__datafn_idempotency");
   expect(await db.internal.findMany("__datafn_idempotency", [])).toEqual([]);
 }
+
+async function verifyExactResumeState(db: Adapter) {
+  await ensureInternalTable(db, "__datafn_changes");
+  for (const [id, next_server_seq] of [
+    [`erase:${namespace}`, 5], [`erase-start:5:${namespace}`, 42], [`erase-scrub:scope:${namespace}`, 17],
+  ] as const) {
+    await db.internal.create(meta, { id, namespace: null, next_server_seq });
+  }
+
+  expect(await namespaceEraseGeneration(db, otherNamespace)).toBe(0);
+  expect(await namespaceEraseScrubCursor(db, otherNamespace, "scope")).toBe(-1);
+  for (const ns of [namespace, otherNamespace]) await prepareNamespaceEraseFence(db, ns);
+  const start = (ns: string) => runNamespaceFenceTransaction(db, ns, (tx) => beginNamespaceErase(tx, ns, true));
+  const resumed = await start(namespace);
+  expect(resumed).toEqual({ generation: 7, startSeq: 42 });
+  expect(await start(otherNamespace)).toEqual({ generation: 1, startSeq: 0 });
+  expect(await namespaceEraseScrubCursor(db, namespace, "scope")).toBe(17);
+  await saveNamespaceEraseScrubCursor(db, otherNamespace, "scope", 3);
+  expect(await namespaceEraseScrubCursor(db, namespace, "scope")).toBe(17);
+  expect(await namespaceEraseScrubCursor(db, otherNamespace, "scope")).toBe(3);
+  expect(await endNamespaceErase(db, namespace, resumed)).toBe(true);
+  expect(await namespaceEraseGeneration(db, namespace)).toBe(8);
+  expect(await namespaceEraseGeneration(db, otherNamespace)).toBe(1);
+}
+
+describe("namespace fence without database services", () => {
+  let connection: Kysely<any>;
+  let db: Adapter;
+  let server: DatafnServer | undefined;
+
+  beforeEach(async () => {
+    connection = new Kysely({ dialect: new SqliteDialect({ database: new BetterSqlite3(":memory:") }) });
+    db = kyselyAdapter({ db: connection, dialect: "sqlite", schema: { note: "note" } });
+    await db.rawSql!.execute("CREATE TABLE note (id text, __ns text, title text, PRIMARY KEY (__ns, id))");
+    await db.rawSql!.execute(
+      "CREATE TABLE __datafn_meta (id text COLLATE NOCASE PRIMARY KEY, namespace text, next_server_seq integer)",
+    );
+  });
+
+  afterEach(async () => {
+    try {
+      await server?.close();
+    } finally {
+      server = undefined;
+      await connection.destroy();
+    }
+  });
+
+  it("resumes exact legacy state under case-insensitive collation", async () => {
+    await verifyExactResumeState(db);
+  });
+
+  it.each([
+    { code: "55P03", attempts: 1, retryable: true },
+    { code: "40001", attempts: 3, retryable: true },
+    { code: "unexpected", attempts: 1, retryable: false },
+    { code: "unverified", attempts: 1, retryable: false },
+  ])("propagates a pre-write $code fence failure without a receipt", async ({ code, attempts, retryable }) => {
+    let count = 0;
+    server = await serve({
+      ...db,
+      transaction: (work, options) => db.transaction(async (tx) => {
+        count++;
+        if (code === "unverified") return work({ ...tx, rawSql: undefined });
+        return work({
+          ...tx,
+          internal: {
+            ...tx.internal,
+            update: async () => { throw new Error("test driver wrapper", { cause: { code } }); },
+          },
+        });
+      }, options),
+    });
+    expect(await post(server, "mutation")).toMatchObject({ result: { ok: false, errors: [{ code: "INTERNAL", retryable }] } });
+    expect(count).toBe(attempts);
+    await expectNoMutation(db);
+  });
+});
 
 describe.skipIf(!postgresUrl)("namespace fence on PostgreSQL", { timeout: 15_000 }, () => {
   const schemaName = `data175_${process.pid}_${Date.now()}`;
@@ -231,27 +314,40 @@ describe.skipIf(!mysqlUrl)("namespace fence on MySQL", { timeout: 15_000 }, () =
     expect(await post(server, "mutation")).toMatchObject({ ok: true, result: { ok: true } });
   });
 
-  it("keeps case-distinct fence, generation, start and scrub state independent of collation", async () => {
-    await ensureInternalTable(owner, "__datafn_changes");
-    for (const [id, next_server_seq] of [
-      [`erase:${namespace}`, 5], [`erase-start:5:${namespace}`, 42], [`erase-scrub:scope:${namespace}`, 17],
-    ] as const) {
-      await owner.internal.create(meta, { id, namespace: null, next_server_seq });
-    }
+  it("sees a changed generation after an older MySQL snapshot was established", async () => {
+    const writer = connect(uri);
+    await writer.rawSql!.execute("SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+    server = await serve({
+      ...writer,
+      transaction: (work, options) => writer.transaction(async (tx) => {
+        await tx.rawSql!.query("SELECT id FROM __datafn_meta LIMIT 1");
+        await runNamespaceFenceTransaction(owner, namespace, (tx) => beginNamespaceErase(tx, namespace, true));
+        return work(tx);
+      }, options),
+    });
+    expect(await post(server, "mutation"))
+      .toMatchObject({ ok: false, error: { code: "CONFLICT", details: { retryable: true } } });
+    await expectNoMutation(owner);
+  });
 
-    expect(await namespaceEraseGeneration(owner, otherNamespace)).toBe(0);
-    expect(await namespaceEraseScrubCursor(owner, otherNamespace, "scope")).toBe(-1);
-    for (const ns of [namespace, otherNamespace]) await prepareNamespaceEraseFence(owner, ns);
-    const start = (ns: string) => runNamespaceFenceTransaction(owner, ns, (tx) => beginNamespaceErase(tx, ns, true));
-    const resumed = await start(namespace);
-    expect(resumed).toEqual({ generation: 7, startSeq: 42 });
-    expect(await start(otherNamespace)).toEqual({ generation: 1, startSeq: 0 });
-    expect(await namespaceEraseScrubCursor(owner, namespace, "scope")).toBe(17);
-    await saveNamespaceEraseScrubCursor(owner, otherNamespace, "scope", 3);
-    expect(await namespaceEraseScrubCursor(owner, namespace, "scope")).toBe(17);
-    expect(await namespaceEraseScrubCursor(owner, otherNamespace, "scope")).toBe(3);
-    expect(await endNamespaceErase(owner, namespace, resumed)).toBe(true);
-    expect(await namespaceEraseGeneration(owner, namespace)).toBe(8);
-    expect(await namespaceEraseGeneration(owner, otherNamespace)).toBe(1);
+  it("acquires an existing MySQL fence through consecutive Drizzle writes", async () => {
+    const pool = mysql.createPool({ uri, connectionLimit: 1 }).promise();
+    try {
+      const note = mysqlTable("note", {
+        id: varchar("id", { length: 64 }).notNull(),
+        __ns: varchar("__ns", { length: 64 }).notNull(),
+        title: text("title"),
+      }, (table) => ({ key: primaryKey({ columns: [table.__ns, table.id] }) }));
+      server = await serve(drizzleAdapter({ db: drizzle(pool, { schema: { note }, mode: "default" }), dialect: "mysql" }));
+      expect(await post(server, "mutation")).toMatchObject({ ok: true, result: { ok: true } });
+      expect(await post(server, "mutation", { ...mutation, id: "note:second", mutationId: "test-second" }))
+        .toMatchObject({ ok: true, result: { ok: true } });
+    } finally {
+      await pool.end();
+    }
+  });
+
+  it("keeps case-distinct fence, generation, start and scrub state independent of collation", async () => {
+    await verifyExactResumeState(owner);
   });
 });

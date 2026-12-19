@@ -56,7 +56,7 @@ export interface Adapter {
 
   /**
    * Parameterized SQL on the adapter's own connection, for statements the CRUD
-   * API cannot express. Present on SQL adapters (Drizzle, Kysely) only.
+   * API cannot express. Present on SQL adapters.
    */
   readonly rawSql?: RawSqlExecutor;
 

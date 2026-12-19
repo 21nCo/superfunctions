@@ -69,6 +69,12 @@ function buildWhereClause(
   return { fragment: combined, empty: false };
 }
 
+function drizzleResultRows(result: any, dialect: DrizzleDialect): any[] {
+  if (!Array.isArray(result)) return result?.rows ?? [];
+  // mysql2 returns a tuple of row and field arrays.
+  return dialect === 'mysql' && Array.isArray(result[0]) ? result[0] : result;
+}
+
 export function createDrizzleInternalCrud(
   db: any,
   dialect: DrizzleDialect,
@@ -95,11 +101,7 @@ export function createDrizzleInternalCrud(
       // SQLite (better-sqlite3): use db.all()
       return await db.all(query);
     } else {
-      // Postgres/MySQL: use db.execute() which returns rows directly or in .rows property
-      const result = await db.execute(query);
-      // For Postgres, result is an array of rows directly
-      // For MySQL, result might be { rows } or just the array
-      return Array.isArray(result) ? result : (result?.rows ?? []);
+      return drizzleResultRows(await db.execute(query), dialect);
     }
   }
 
@@ -282,13 +284,7 @@ export function createDrizzleRawSql(
         // better-sqlite3, libSQL and D1 all return rows from db.all()
         return await db.all(query);
       }
-      const result = await db.execute(query);
-      if (dialect === 'mysql') {
-        // mysql2 returns [rows, fields]
-        return Array.isArray(result) ? result[0] : (result?.rows ?? []);
-      }
-      // postgres-js returns the rows array; node-postgres and PGlite return { rows }
-      return Array.isArray(result) ? result : (result?.rows ?? []);
+      return drizzleResultRows(await db.execute(query), dialect);
     },
 
     async execute(text, params = []) {
