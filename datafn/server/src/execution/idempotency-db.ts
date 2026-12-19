@@ -33,6 +33,34 @@ const NAMESPACE_ERASE_MARKERS = [NAMESPACE_ERASE_PLAN_MARKER, NAMESPACE_ERASE_CU
  */
 export const LEGACY_EVIDENCE_WINDOW_MS = 120_000;
 
+/**
+ * Whether a change-log row can be the write of `mutation`: a delete leaves a
+ * delete row; insert, merge and replace leave a non-delete row holding every
+ * field the mutation sets, with the same value. Other operations are never
+ * matched (fail closed).
+ */
+function changeRowMatchesMutation(
+  row: Record<string, unknown>,
+  mutation: { operation?: unknown; record?: unknown },
+): boolean {
+  const op = mutation.operation;
+  if (op === "delete") return row.op === "delete";
+  if (op !== "insert" && op !== "merge" && op !== "replace") return false;
+  if (row.op === "delete" || typeof row.record !== "string") return false;
+  const set = mutation.record;
+  if (typeof set !== "object" || set === null || Array.isArray(set)) return false;
+  let stored: unknown;
+  try {
+    stored = JSON.parse(row.record);
+  } catch {
+    return false;
+  }
+  if (typeof stored !== "object" || stored === null) return false;
+  return Object.entries(set).every(
+    ([key, value]) => JSON.stringify((stored as Record<string, unknown>)[key]) === JSON.stringify(value),
+  );
+}
+
 /** The fixed namespace 0.2.x stored every receipt under. */
 const LEGACY_NAMESPACE = "datafn";
 
@@ -153,7 +181,7 @@ export class DbIdempotencyStore implements IdempotencyStore {
   private async settleLegacyReceipt(
     clientId: string,
     mutationId: string,
-    target: { resource?: unknown; id?: unknown },
+    target: { resource?: unknown; id?: unknown; operation?: unknown; record?: unknown },
   ): Promise<MutationResult | null> {
     const legacy = await this.db.internal.findOne("__datafn_idempotency", [
       { field: "id", op: "eq", value: `${LEGACY_NAMESPACE}:${clientId}:${mutationId}` },
@@ -216,7 +244,12 @@ export class DbIdempotencyStore implements IdempotencyStore {
     if (rows.length >= EVIDENCE_LIMIT) return unattributable();
     const exact = rows.filter((row) => row.record_id === id);
     if (exact.some((row) => row.namespace !== this.namespace)) return unattributable();
-    if (!exact.some((row) => row.namespace === this.namespace && row.resource === resource)) return unattributable();
+    // The row must also be this mutation's own write: its kind and the fields
+    // the mutation sets. A coincidental change to the same record id (or a
+    // 0.2.x no-op insert, which left no change row) is then never credited.
+    if (!exact.some((row) =>
+      row.namespace === this.namespace && row.resource === resource && changeRowMatchesMutation(row, target))
+    ) return unattributable();
 
     const attributed = withRevisionTarget(
       { ok: true, mutationId, affectedIds: [id], errors: [], deduped: false },

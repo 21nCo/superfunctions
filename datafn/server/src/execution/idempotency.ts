@@ -74,7 +74,7 @@ export interface IdempotencyStore {
      * legacy receipt transition on consults it on a scoped miss; other stores
      * ignore it.
      */
-    target?: { resource?: unknown; id?: unknown },
+    target?: { resource?: unknown; id?: unknown; operation?: unknown; record?: unknown },
   ): Promise<MutationResult | null>;
 
   /**

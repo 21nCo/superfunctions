@@ -273,6 +273,22 @@ describe.each(Object.keys(adapters))("legacy receipt transition (%s adapter)", (
     expect(await h.titleOf("n-f")).toBeUndefined();
   });
 
+  it("4d. an unrelated change by the same namespace, or a 0.2.x no-op insert, is not credited", async () => {
+    const h = await harness(FAR_FUTURE);
+    // Tenant A's 0.2.x worker acknowledged a no-op insert of n-9: receipt, no change row.
+    await h.writeLegacyRow("m-noop", CLIENT, { ok: true, mutationId: "m-noop", affectedIds: ["n-9"], errors: [], deduped: false });
+    // Tenant B (same ids) has an unrelated change to n-9 inside the window.
+    await h.db.internal.create("__datafn_changes", {
+      id: "change:tenant:b:1:notes:n-9", namespace: "tenant:b", server_seq: 1, resource: "notes",
+      record_id: "n-9", op: "upsert", record: JSON.stringify({ id: "n-9", title: "OTHER" }), created_at: new Date().toISOString(),
+    });
+    const retry = await h.call("mutation", mutation("insert", "n-9", "B-WANTS", "m-noop"), tenantB);
+    expect(retry.status).toBe(409);
+    expect(JSON.stringify(retry.body)).toContain(UNATTRIBUTABLE);
+    expect(await h.titleOf("n-9", "tenant:b")).toBeUndefined();
+    expect((await h.receipts()).filter((r) => String(r.id).startsWith("v2:"))).toHaveLength(0);
+  });
+
   it("4b. a namespace literally named \"datafn\" gets no special match", async () => {
     const h = await harness(FAR_FUTURE);
     await h.writeLegacyRow("m-x", CLIENT, { ok: true, mutationId: "m-x", affectedIds: ["n-x"], errors: [], deduped: false });
