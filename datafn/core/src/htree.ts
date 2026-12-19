@@ -4,7 +4,7 @@ import { relationFkFieldForHtree } from "./relation-fks.js";
 import type { DatafnRelationSchema, DatafnSchema } from "./types.js";
 
 type Row = Record<string, unknown>;
-type Child = { row: Row; id: string; depth: number; key: string };
+type Child = { id: string; row: Row; depth: number; keys: string[] };
 
 export function readHtreePath(value: unknown): string {
   if (Array.isArray(value)) return value.filter(Boolean).join("-");
@@ -72,21 +72,48 @@ export function selectHtreeChildren(
   const fk = relationFkFieldForHtree(relation);
   const definition = schema.resources.find((entry) => entry.name === resource);
   const readable = definition && getReadableRelationFields(schema, definition);
-  const fkField = isSelfHtree(relation, resource) &&
+  const selfTree = isSelfHtree(relation, resource);
+  // Keep existing direct lookups with a stored anchor. Recursive and
+  // missing-anchor lookups need path evidence the client can also read.
+  if (selfTree && readable && !readable.has(pathField) && (deep || anchor[pathField] == null)) return [];
+  const fkField = selfTree &&
     (!readable || (readable.has(pathField) && readable.has(fk))) ? fk : undefined;
   const prefixes = anchorPrefixes(anchor, candidates, anchorId, pathField, fkField);
   const prefixDepths = prefixes.map(segmentCount);
   const depth = prefixDepths[prefixDepths.length - 1];
-  const anchorKey = prefixes[prefixes.length - 1];
-  const hasLegacyParent = fkField && anchor[pathField] == null && Boolean(anchor[fkField]);
+  const competingRoots = new Set<string>();
+  let maxPathLength = 0;
+  if (deep && fkField) {
+    for (const row of candidates) {
+      const path = readHtreePath(row[pathField]);
+      maxPathLength = Math.max(maxPathLength, path.length);
+      // A different root (including a pathless row's relative coordinate)
+      // can start with the same text when IDs contain hyphens.
+      const id = row.id;
+      if (!path && typeof id === "string" && prefixes.some((prefix) => id.startsWith(`${prefix}-`))) {
+        competingRoots.add(id);
+      }
+    }
+  }
+  const hasCompetingRoot = (path: string, prefixLength: number) => {
+    if (competingRoots.size === 0) return false;
+    for (let end = path.length; end > prefixLength; end = path.lastIndexOf("-", end - 1)) {
+      if (competingRoots.has(path.slice(0, end))) return true;
+    }
+    return false;
+  };
 
   const result: Child[] = [];
   const seen = new Set([anchorId]);
-  const add = (row: Row, childDepth: number, parentKey = readHtreePath(row[pathField])) => {
+  const add = (row: Row, childDepth: number, parentKeys: readonly string[]) => {
     if (typeof row.id !== "string" || seen.has(row.id)) return;
     seen.add(row.id);
-    const key = parentKey ? `${parentKey}-${row.id}` : row.id;
-    result.push({ row, id: row.id, depth: childDepth, key });
+    const id = row.id;
+    const keys = parentKeys.flatMap((key) =>
+      key.length + id.length < maxPathLength ? [`${key}-${id}`] : [],
+    );
+    if (row[pathField] == null && id.length <= maxPathLength) keys.push(id);
+    result.push({ row, id, depth: childDepth, keys });
   };
   const byFk = new Map<string, Row[]>();
   const byPath = new Map<string, Row[]>();
@@ -94,11 +121,12 @@ export function selectHtreeChildren(
     const stored = row[pathField];
     const path = readHtreePath(stored);
     if (path) {
-      const index = prefixes.findIndex((prefix, i) =>
-        path === prefix || (i === 0 && deep && !hasLegacyParent && path.startsWith(`${prefix}-`)),
+      const index = prefixes.findIndex((prefix) =>
+        path === prefix || (deep && path.startsWith(`${prefix}-`) && !hasCompetingRoot(path, prefix.length)),
       );
       if (index !== -1) {
-        add(row, depth + segmentCount(path) - prefixDepths[index]);
+        const suffix = path.slice(prefixes[index].length);
+        add(row, depth + segmentCount(path) - prefixDepths[index], prefixes.map((prefix) => prefix + suffix));
       } else if (deep && fkField) {
         const children = byPath.get(path) ?? [];
         children.push(row);
@@ -113,17 +141,16 @@ export function selectHtreeChildren(
     }
   }
 
-  for (const child of byFk.get(anchorId) ?? []) add(child, depth, anchorKey);
+  for (const child of byFk.get(anchorId) ?? []) add(child, depth, prefixes);
   if (deep && fkField) {
     // Walk exact parent keys for the newly reachable subtrees. A prefix ending
     // within a hyphenated ID is insufficient evidence of a legacy edge.
     for (const child of result) {
       const childDepth = child.depth + segmentCount(child.id);
-      for (const row of byPath.get(child.key) ?? []) add(row, childDepth);
-      if (child.row[pathField] == null) {
-        for (const row of byPath.get(child.id) ?? []) add(row, childDepth);
+      for (const key of child.keys) {
+        for (const row of byPath.get(key) ?? []) add(row, childDepth, child.keys);
       }
-      for (const row of byFk.get(child.id) ?? []) add(row, childDepth, child.key);
+      for (const row of byFk.get(child.id) ?? []) add(row, childDepth, child.keys);
     }
   }
 

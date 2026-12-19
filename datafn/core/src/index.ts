@@ -220,7 +220,7 @@ export { isSelfHtree, readHtreePath, selectHtreeChildren } from "./htree.js";
 export { getDefaultFieldAccess, getReadableRelationFields } from "./permissions.js";
 
 // Re-export record read-path normalization
-export { stripNullsForNonNullableFields } from "./records.js";
+export { omitQueryFields, stripNullsForNonNullableFields } from "./records.js";
 
 // Re-export aggregation utilities
 export { calculateAggregation } from "./aggregate.js";

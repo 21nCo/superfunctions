@@ -9,6 +9,7 @@ import {
   findRelationMatch,
   firstEndpoint,
   isSelfHtree,
+  omitQueryFields as applyOmit,
   parseSelectToken,
   relationKeyFor,
   relationTargetEndpoint,
@@ -56,59 +57,6 @@ function filterAncestorInactiveRecords(
     return records;
   }
   return records.filter((record) => record.isAncestorInactive !== true);
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return false;
-  }
-  const prototype = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
-}
-
-function applyOmitToArrayValue(
-  value: unknown,
-  omit: string[] | undefined,
-): unknown {
-  if (Array.isArray(value)) {
-    return value.map((item) => applyOmitToArrayValue(item, omit));
-  }
-  if (isPlainRecord(value)) {
-    return applyOmit(value, omit);
-  }
-  return value;
-}
-
-/**
- * Apply omit to a record, removing specified fields (but never id)
- */
-function applyOmit(
-  record: Record<string, unknown>,
-  omit: string[] | undefined,
-): Record<string, unknown> {
-  if (!omit || omit.length === 0) {
-    return record;
-  }
-
-  const result: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(record)) {
-    // Never omit id
-    if (key === "id" || !omit.includes(key)) {
-      // Recursively apply omit to arrays of records
-      if (Array.isArray(value)) {
-        result[key] = value.map((item) => applyOmitToArrayValue(item, omit));
-      } else if (
-        isPlainRecord(value) &&
-        key !== "$relation_metadata"
-      ) {
-        // Recursively apply omit to nested objects (except metadata)
-        result[key] = applyOmit(value, omit);
-      } else {
-        result[key] = value;
-      }
-    }
-  }
-  return result;
 }
 
 /**

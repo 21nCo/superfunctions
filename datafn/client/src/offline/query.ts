@@ -14,6 +14,8 @@ import {
   findRelationMatch,
   firstEndpoint,
   getJoinStoreKey,
+  isSelfHtree,
+  omitQueryFields,
   parseSortTerms,
   compareRecords,
   getTemporalClauses,
@@ -240,15 +242,23 @@ export async function executeLocalQuery(
 
   // Select / Expansion
   if (query.select) {
+    const select = query.select as string[];
     // materializeSelect normalizes persisted nulls per record already.
     records = await materializeSelect(
       storage,
       schema,
       resource,
       records,
-      query.select as string[],
+      select,
       query.metadata as Record<string, unknown> | undefined,
     );
+    if (Array.isArray(query.omit) && (select.includes("children.*") || select.includes("children.**"))) {
+      const children = findRelationMatch(schema, resource, "children");
+      if (children?.direction === "forward" && isSelfHtree(children.relation, resource)) {
+        const omit = query.omit as string[];
+        records = records.map((record) => omitQueryFields(record, omit));
+      }
+    }
   } else {
     // No select token: normalize once at the boundary so cleared non-nullable
     // fields read as absent, same as the server's materialized output.

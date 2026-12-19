@@ -77,7 +77,13 @@ describe("public htree query parity", () => {
     await server?.close();
   });
 
-  async function expectChildren(id: string, select: string[], expected: string[], includeInactive = false) {
+  async function expectChildren(
+    id: string,
+    select: string[],
+    expected: string[],
+    includeInactive = false,
+    omit?: string[],
+  ) {
     const metadata = { includeAncestorInactive: includeInactive };
     const response = await server.router.handle(new Request(`${baseUrl}/query`, {
       method: "POST",
@@ -87,6 +93,7 @@ describe("public htree query parity", () => {
         filters: { id },
         select,
         metadata,
+        omit,
       }),
     }), {});
     const body = await response.json();
@@ -95,7 +102,14 @@ describe("public htree query parity", () => {
     const [result] = body.result.data;
     expect(result.children.map((child: { id: string }) => child.id)).toEqual(expected);
     expect(result.children.some((child: object) => "privateNote" in child)).toBe(false);
-    expect(await client.table("objective").select(id, { select, metadata })).toEqual(result);
+    const objectives = client.table("objective");
+    const local = omit
+      ? (await objectives.query({ select, filters: { id }, metadata, omit })).data?.[0]
+      : await objectives.select(id, { select, metadata });
+    expect(local).toEqual(result);
+    if (omit?.includes("label")) {
+      expect(result.children.every((child: object) => !("label" in child))).toBe(true);
+    }
   }
 
   async function seedAndClone(rows: Array<{ id: string; createdBy?: string } & Record<string, unknown>>) {
@@ -126,6 +140,9 @@ describe("public htree query parity", () => {
         { id: "objective:legacyStoredGreat", lineage: `${root}-${legacy}-objective:legacyGrand` },
         { id: "objective:shortPath", upperId: legacy, lineage: legacy },
         { id: "objective:fullPath", upperId: legacy, lineage: `${root}-${legacy}` },
+        { id: "objective:absoluteUnderShort", lineage: `${root}-${legacy}-objective:shortPath` },
+        { id: "objective:hiddenIntermediate", lineage: legacy, createdBy: "test-other-reader" },
+        { id: "objective:visibleRelativeLeaf", lineage: `${legacy}-objective:hiddenIntermediate` },
         { id: unrelated, lineage: "" },
         { id: unrelatedPrefix, lineage: "" },
         { id: "objective:unrelatedChild", upperId: unrelatedPrefix, lineage: unrelatedPrefix },
@@ -139,15 +156,18 @@ describe("public htree query parity", () => {
     await expectChildren(root, ["children.*"], [legacy, healthy]);
     await expectChildren(root, ["children.**"], [
       legacy, healthy, "objective:fullPath", "objective:grand",
-      "objective:legacyGrand", "objective:shortPath", "objective:legacyGreat", "objective:legacyStoredGreat",
+      "objective:legacyGrand", "objective:shortPath", "objective:absoluteUnderShort",
+      "objective:legacyGreat", "objective:legacyStoredGreat",
     ]);
     await expectChildren(healthy, ["children.*"], ["objective:grand"]);
     await expectChildren(legacy, ["children.**", "children.*"], [
       "objective:fullPath", "objective:legacyGrand", "objective:shortPath",
     ]);
     await expectChildren(legacy, ["children.*", "children.**"], [
-      "objective:fullPath", "objective:legacyGrand", "objective:shortPath", "objective:legacyGreat", "objective:legacyStoredGreat",
+      "objective:fullPath", "objective:legacyGrand", "objective:shortPath", "objective:absoluteUnderShort",
+      "objective:legacyGreat", "objective:legacyStoredGreat", "objective:visibleRelativeLeaf",
     ]);
+    await expectChildren(root, ["children.*"], [legacy, healthy], false, ["label"]);
     await expectChildren(unrelated, ["children.*"], ["objective:clash"]);
     await expectChildren("objective:legacyGreat", ["children.*"], []);
     await expectChildren("objective:legacyGreat", ["children.**"], []);
@@ -155,21 +175,29 @@ describe("public htree query parity", () => {
     expect(requests).not.toContain("/datafn/query");
   });
 
-  it("uses stored paths without reconstructing children from unreadable foreign keys", async () => {
+  it.each([
+    { hidden: "upperId", expected: [healthy] },
+    { hidden: "lineage", expected: [] },
+  ])("does not infer new edges when $hidden is unreadable", async ({ hidden, expected }) => {
     await startFixture({
       ...schema,
       resources: [{
         ...schema.resources[0],
-        permissions: { read: { fields: ["label", "lineage", "isAncestorInactive"] } },
+        permissions: {
+          read: { fields: ["label", "upperId", "lineage", "isAncestorInactive"].filter((field) => field !== hidden) },
+        },
       }],
     });
     await seedAndClone([
       { id: root, lineage: null },
       { id: healthy, upperId: root, lineage: root },
       { id: legacy, upperId: root },
+      { id: unrelated, lineage: "" },
+      { id: "objective:storedChild", lineage: unrelated },
     ]);
-    await expectChildren(root, ["children.*"], [healthy]);
-    await expectChildren(root, ["children.**"], [healthy]);
+    await expectChildren(root, ["children.*"], expected);
+    await expectChildren(root, ["children.**"], expected);
+    await expectChildren(unrelated, ["children.**"], hidden === "lineage" ? [] : ["objective:storedChild"]);
     expect(requests).not.toContain("/datafn/query");
   });
 });
