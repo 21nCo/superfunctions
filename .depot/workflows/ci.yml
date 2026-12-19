@@ -51,6 +51,8 @@ jobs:
       python_matrix: ${{ steps.plan.outputs.python_matrix }}
       run_mcpfn: ${{ steps.plan.outputs.run_mcpfn }}
       mcpfn_only: ${{ steps.plan.outputs.mcpfn_only }}
+    env:
+      TURBO_CACHE: local:rw
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -319,6 +321,8 @@ jobs:
     needs: plan
     if: github.repository == '21nCo/superfunctions' && needs.plan.outputs.depot_run == 'true' && (needs.plan.outputs.run_devfn == 'true' && needs.plan.outputs.mcpfn_only != 'true')
     runs-on: depot-ubuntu-24.04-4
+    env:
+      TURBO_CACHE: local:rw
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -362,6 +366,8 @@ jobs:
     needs: plan
     if: github.repository == '21nCo/superfunctions' && needs.plan.outputs.depot_run == 'true' && (needs.plan.outputs.run_mcpfn == 'true')
     runs-on: depot-ubuntu-24.04
+    env:
+      TURBO_CACHE: local:rw
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -397,6 +403,8 @@ jobs:
     needs: plan
     if: github.repository == '21nCo/superfunctions' && needs.plan.outputs.depot_run == 'true'
     runs-on: depot-ubuntu-24.04
+    env:
+      TURBO_CACHE: local:rw
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -431,6 +439,8 @@ jobs:
     needs: plan
     if: github.repository == '21nCo/superfunctions' && needs.plan.outputs.depot_run == 'true'
     runs-on: depot-ubuntu-24.04
+    env:
+      TURBO_CACHE: local:rw
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -487,6 +497,8 @@ jobs:
       fail-fast: false
       matrix:
         package: ${{ fromJson(needs.plan.outputs.python_matrix) }}
+    env:
+      TURBO_CACHE: local:rw
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -514,6 +526,8 @@ jobs:
     needs: [plan, python]
     if: github.repository == '21nCo/superfunctions' && needs.plan.outputs.depot_run == 'true' && (always())
     runs-on: depot-ubuntu-24.04
+    env:
+      TURBO_CACHE: local:rw
     steps:
       - name: Require every planned Python package check to pass
         env:
@@ -538,6 +552,8 @@ jobs:
     needs: plan
     if: github.repository == '21nCo/superfunctions' && needs.plan.outputs.depot_run == 'true' && (needs.plan.outputs.run_mcpfn == 'true')
     runs-on: depot-ubuntu-24.04-4
+    env:
+      TURBO_CACHE: local:rw
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -583,6 +599,8 @@ jobs:
     needs: plan
     if: github.repository == '21nCo/superfunctions' && needs.plan.outputs.depot_run == 'true' && (needs.plan.outputs.run_mcpfn == 'true')
     runs-on: depot-ubuntu-24.04
+    env:
+      TURBO_CACHE: local:rw
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -618,6 +636,8 @@ jobs:
     needs: [plan, javascript, devfn, mcpfn-node20, public-boundary, release-scripts, python, python-result, mcpfn, mcpfn-node18-cjs]
     if: github.repository == '21nCo/superfunctions' && needs.plan.outputs.depot_run == 'true'
     runs-on: depot-ubuntu-24.04
+    env:
+      TURBO_CACHE: local:rw
     steps:
       - name: Mark this commit's release CI as passed
         run: echo "${GITHUB_RUN_ID}" > /tmp/depot-release-ci-passed

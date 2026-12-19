@@ -50,6 +50,13 @@ test('the Depot workflow runs only on release tag pushes, with every push job of
   assert.doesNotMatch(text, /ubuntu-latest|latchkey|\n{3}/);
   // A depth-1 fetch of a dev that moved past the tagged commit would break Plan's merge base (no `before` on a tag push).
   assert.doesNotMatch(text, /--depth=1 origin dev|Refresh common target branches/);
+  // No job reads the remote Turbo cache Depot CI shares across the organization: each has TURBO_CACHE=local:rw.
+  const blocks = text.slice(text.indexOf('\njobs:\n')).split(/^ {2}(?=[A-Za-z0-9_-]+:$)/m).slice(1);
+  assert.equal(blocks.length, jobs.length + 1);
+  for (const block of blocks) {
+    assert.equal([...block.matchAll(/^ {4}env:\n(?: {6}.*\n)*? {6}TURBO_CACHE: local:rw$/gm)].length, 1, block.split('\n')[0]);
+    assert.equal([...block.matchAll(/TURBO_CACHE:/g)].length, 1, block.split('\n')[0]);
+  }
   // The steps that test, build and check are all still there.
   for (const step of ['Build', 'Typecheck', 'Test', 'Lint', 'Run McpFn release gate', 'Check package', 'Public tree stays inside the public manifest', 'Release owner and CI gates (SFNS-124)']) {
     assert.ok(text.includes(`      - name: ${step}\n`), step);
@@ -63,6 +70,8 @@ test('generate refuses a ci.yml it cannot port faithfully', () => {
   assert.throws(() => generate(unguarded), /job public-boundary must have a one-line if:/);
   assert.throws(() => generate(source.replace('  uifn-version-bump:', '  uifn-bump:')), /job uifn-bump has no Depot runner|no uifn-version-bump job/);
   assert.throws(() => generate(source.replace(/^jobs:$/m, 'jobs :')), /no top-level jobs|top-level line the Depot workflow does not reproduce: jobs :/);
+  // A job that sets another Turbo cache mode cannot be ported as local-only without a look.
+  assert.throws(() => generate(source.replace('    env:\n      TURBO_CACHE: local:rw\n', '    env:\n      TURBO_CACHE: remote:r\n')), /sets TURBO_CACHE to something other than local:rw/);
   // Top-level settings the port does not carry would make Depot steps run differently, so they refuse.
   for (const extra of ['env:\n  CI_EXTRA: "1"\n', 'defaults:\n  run:\n    shell: bash\n', "'env':\n  CI_EXTRA: '1'\n", 'env :\n  CI_EXTRA: "1"\n', '"defaults": {}\n']) {
     assert.throws(() => generate(source.replace('\njobs:\n', `\n${extra}\njobs:\n`)), /has a top-level line the Depot workflow does not reproduce/, extra);
