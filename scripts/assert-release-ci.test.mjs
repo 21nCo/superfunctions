@@ -441,12 +441,30 @@ test('depot: only a finished push of a release tag, on the release commit, on de
   startedExecution.executions[0].startedAt = '2026-12-19T10:00:00Z';
   const oddAttempts = cancelled();
   oddAttempts.jobs[1].attempts = 'one';
-  for (const workflow of [startedJob, startedExecution, oddAttempts]) {
+  // A cancelled run whose execution reports another or no state is not plainly "never started".
+  const oddExecution = cancelled();
+  oddExecution.executions[0].status = 'paused';
+  const noExecutionState = cancelled();
+  noExecutionState.executions[0].status = '';
+  for (const workflow of [startedJob, startedExecution, oddAttempts, oddExecution, noExecutionState]) {
     await refuses(depotGate(t, depotFetch({ runs: workflowRuns(workflowRun()), workflows: [workflow] }).fetchImpl), 'failed', 'workflow cancelled');
   }
   for (const [workflow, fragment] of cases) {
     // The GitHub run still decides: queued is in progress.
     await refuses(depotGate(t, depotFetch({ runs: queued, workflows: [workflow] }).fetchImpl), 'in-progress', fragment);
+  }
+  // A re-run that skipped jobs (or lacks one) cannot clear an earlier execution's failure.
+  const skippedRerun = depotWorkflow({ jobs: [depotJobs()[0], { jobKey: 'ci.yml:javascript', status: 'skipped' }] });
+  skippedRerun.executions = [{ execution: 1, status: 'failed' }, { execution: 2, status: 'finished' }];
+  await refuses(depotGate(t, depotFetch({ runs: workflowRuns(workflowRun()), workflows: [skippedRerun] }).fetchImpl), 'failed', 'an earlier execution ended failed');
+  const partialRerun = depotWorkflow({ jobs: depotJobs().slice(0, 2) });
+  partialRerun.executions = [{ execution: 1, status: 'cancelled' }, { execution: 2, status: 'finished' }];
+  await refuses(depotGate(t, depotFetch({ runs: workflowRuns(workflowRun()), workflows: [partialRerun] }).fetchImpl), 'failed', 'it has no python job');
+  // Malformed lists refuse.
+  for (const field of ['executions', 'jobs']) {
+    const malformedList = depotWorkflow();
+    malformedList[field] = { 0: 'x' };
+    await refuses(depotGate(t, depotFetch({ runs: workflowRuns(workflowRun()), workflows: [malformedList] }).fetchImpl), 'failed', `its ${field} are malformed`);
   }
   // A green Depot run of a commit that is not on dev does not count: a tag can name any commit.
   for (const compare of [{ status: 'diverged', merge_base_commit: { sha: OTHER_SHA } }, { status: 'behind', merge_base_commit: { sha: OTHER_SHA } }, { status: 'ahead', merge_base_commit: { sha: OTHER_SHA } }]) {

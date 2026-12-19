@@ -127,8 +127,8 @@ jobs:
       - name: Verify next sync notifier workflow
         run: node --test scripts/notify-next-sync-workflow.test.mjs
 
-      # A run of this commit that passed every job saved this marker, holding its run id (the Release CI passed job).
-      # Without the cache service the lookup fails open: this run tests the commit again.
+      # A run of this commit that passed every job saved this marker (the Release CI passed job). Only its presence is
+      # read, never its contents. Without the cache service the lookup fails open: this run tests the commit again.
       - name: Look for an earlier passing release CI run of this commit
         id: passed
         continue-on-error: true
@@ -136,14 +136,14 @@ jobs:
         with:
           path: /tmp/depot-release-ci-passed
           key: depot-release-ci-passed-${{ github.sha }}
+          lookup-only: true
 
       # scripts/depot-release-ci.mjs decide: run=true only while superfunctions.owners.json has ci.depot, before its end
-      # time, on a release tag push, unless another run of this commit passed (a re-run of the passed run runs again).
+      # time, on a release tag push, unless a run of this commit passed; a re-run always runs every job.
       - name: Decide whether this tag push runs the release CI
         id: depot
         env:
           PASSED_BEFORE: ${{ steps.passed.outputs.cache-hit }}
-          PASSED_MARKER: /tmp/depot-release-ci-passed
         run: node scripts/depot-release-ci.mjs decide
 
       # Pull requests build, typecheck and test only the packages they change plus their dependents; pushes to

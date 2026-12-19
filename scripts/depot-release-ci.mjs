@@ -43,7 +43,9 @@ export const RUNNERS = Object.freeze({
 
 /** Jobs a push never runs; generate checks that each still runs only on pull requests. */
 export const DROPPED_JOBS = Object.freeze(['uifn-version-bump']);
-const PULL_REQUEST_ONLY = /^ {4}if: github\.repository == '21nCo\/superfunctions' && \(github\.event_name == 'pull_request' && [^|]+\)$/;
+const PULL_REQUEST_ONLY = Object.freeze({
+  'uifn-version-bump': "    if: github.repository == '21nCo/superfunctions' && (github.event_name == 'pull_request' && github.base_ref == 'dev')",
+});
 
 /**
  * Steps of the cross-run Turbo cache, which a push run never replays from, and Plan's shallow refresh of dev, next and
@@ -70,7 +72,8 @@ const PERMISSIONS = 'permissions:\n  contents: read';
 /** The marker job and its cache key; Plan looks the key up, so a commit whose release CI passed runs it once. */
 export const PASSED_JOB = 'release-ci-passed';
 const PASSED_KEY = 'depot-release-ci-passed-${{ github.sha }}';
-// Outside the checkout, so Plan's checks of the tree never see it; the cache keys on this exact path string.
+// Plan only looks the key up (lookup-only): restoring would extract an archive any run in the organization could have
+// saved under it into Plan's runner. The cache keys on this exact path string.
 const PASSED_PATH = '/tmp/depot-release-ci-passed';
 const CACHE_RESTORE = 'actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0';
 const CACHE_SAVE = 'actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0';
@@ -105,8 +108,8 @@ concurrency:
 
 `;
 
-const PLAN_STEP = `      # A run of this commit that passed every job saved this marker, holding its run id (the Release CI passed job).
-      # Without the cache service the lookup fails open: this run tests the commit again.
+const PLAN_STEP = `      # A run of this commit that passed every job saved this marker (the Release CI passed job). Only its presence is
+      # read, never its contents. Without the cache service the lookup fails open: this run tests the commit again.
       - name: Look for an earlier passing release CI run of this commit
         id: passed
         continue-on-error: true
@@ -114,14 +117,14 @@ const PLAN_STEP = `      # A run of this commit that passed every job saved this
         with:
           path: ${PASSED_PATH}
           key: ${PASSED_KEY}
+          lookup-only: true
 
       # scripts/depot-release-ci.mjs decide: run=true only while superfunctions.owners.json has ci.depot, before its end
-      # time, on a release tag push, unless another run of this commit passed (a re-run of the passed run runs again).
+      # time, on a release tag push, unless a run of this commit passed; a re-run always runs every job.
       - name: Decide whether this tag push runs the release CI
         id: depot
         env:
           PASSED_BEFORE: \${{ steps.passed.outputs.cache-hit }}
-          PASSED_MARKER: ${PASSED_PATH}
         run: node scripts/depot-release-ci.mjs decide
 
 `;
@@ -278,7 +281,8 @@ export function generate(source) {
   checkTopLevel(lines.slice(0, lines.indexOf('jobs:') === -1 ? lines.length : lines.indexOf('jobs:')));
   const { jobs } = splitJobs(lines);
   for (const job of jobs.filter(job => DROPPED_JOBS.includes(job.id))) {
-    if (!job.lines.some(line => PULL_REQUEST_ONLY.test(line))) {
+    // The exact known condition: any edit to it needs a look at whether the job now runs on pushes.
+    if (!job.lines.includes(PULL_REQUEST_ONLY[job.id])) {
       throw new GenerateError(`${SOURCE} job ${job.id} no longer runs only on pull requests, so the Depot workflow cannot drop it`);
     }
   }
@@ -321,30 +325,28 @@ const globRegExp = glob => new RegExp(`^${glob.split('*').map(part => part.repla
 
 /**
  * Whether this push runs the release CI, and why: ci.depot is present and has not ended, the ref is a release tag, and
- * no other run of this commit passed (the Release CI passed job's marker holds that run's id; a re-run of the run that
- * saved it runs again, so the re-run still holds the evidence).
- * @param {{ depot: { until: string } | null | undefined, ref: string, passedBy: string | null, runId: string, now?: Date }} input
+ * no run of this commit passed yet (the Release CI passed job's marker). A re-run (attempt 2 or later) always runs every
+ * job: it may be re-running a failure, or the very run that saved the marker, and its latest execution is what counts.
+ * @param {{ depot: { until: string } | null | undefined, ref: string, passedBefore: boolean, attempt: string, now?: Date }} input
  */
-export function decide({ depot, ref, passedBy, runId, now = new Date() }) {
+export function decide({ depot, ref, passedBefore, attempt, now = new Date() }) {
   if (!depot) return { run: false, why: 'superfunctions.owners.json has no ci.depot section' };
   if (!(now.getTime() < Date.parse(depot.until))) return { run: false, why: `ci.depot ended at ${depot.until}` };
   const tag = ref.startsWith('refs/tags/') ? ref.slice('refs/tags/'.length) : null;
   if (!tag || !TAG_GLOBS.some(glob => globRegExp(glob).test(tag))) return { run: false, why: `${ref || 'this ref'} is not a release tag push` };
-  if (passedBy && passedBy !== runId) return { run: false, why: `run ${passedBy} of this commit passed the release CI` };
+  const rerun = /^\d+$/.test(attempt ?? '') && Number(attempt) > 1;
+  if (passedBefore && !rerun) return { run: false, why: 'a run of this commit already passed the release CI' };
   return { run: true, why: `release tag ${tag} runs the release CI` };
 }
 
 function runDecide() {
   const depot = loadOwners({ root: REPO_ROOT }).publicManifest.ci?.depot ?? null;
-  let passedBy = null;
-  if (process.env.PASSED_BEFORE === 'true' && process.env.PASSED_MARKER) {
-    try {
-      passedBy = readFileSync(process.env.PASSED_MARKER, 'utf8').trim() || null;
-    } catch {
-      passedBy = null; // An unreadable marker tests the commit again.
-    }
-  }
-  const result = decide({ depot, ref: process.env.GITHUB_REF ?? '', passedBy, runId: process.env.GITHUB_RUN_ID ?? '' });
+  const result = decide({
+    depot,
+    ref: process.env.GITHUB_REF ?? '',
+    passedBefore: process.env.PASSED_BEFORE === 'true',
+    attempt: process.env.GITHUB_RUN_ATTEMPT ?? '',
+  });
   console.log(`${result.run ? 'Running' : 'Not running'} the release CI: ${result.why}.`);
   if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `run=${result.run}\n`);
 }

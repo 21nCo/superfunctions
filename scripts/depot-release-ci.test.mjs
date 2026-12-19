@@ -44,9 +44,9 @@ test('the Depot workflow runs only on release tag pushes, with every push job of
   assert.match(marker, new RegExp(`^ {4}needs: \\[${jobs.join(', ')}\\]$`, 'm'));
   assert.match(marker, /^ {4}if: github\.repository == '21nCo\/superfunctions' && needs\.plan\.outputs\.depot_run == 'true'$/m);
   assert.match(text, /PASSED_BEFORE: \$\{\{ steps\.passed\.outputs\.cache-hit \}\}/);
-  // The marker holds the run id and lives outside the checkout, which Plan's tree checks read.
-  assert.match(marker, /echo "\$\{GITHUB_RUN_ID\}" > \/tmp\/depot-release-ci-passed/);
-  assert.doesNotMatch(text, /lookup-only/);
+  // Plan only checks that the marker exists (lookup-only): restoring would extract an archive any org run could save.
+  assert.equal([...text.matchAll(/^ {10}lookup-only: true$/gm)].length, 1);
+  assert.match(text, /uses: actions\/cache\/restore@[0-9a-f]{40} # v6\.1\.0\n {8}with:\n {10}path: \/tmp\/depot-release-ci-passed\n {10}key: depot-release-ci-passed-\$\{\{ github\.sha \}\}\n {10}lookup-only: true\n/);
   assert.doesNotMatch(text, /ubuntu-latest|latchkey|\n{3}/);
   // A depth-1 fetch of a dev that moved past the tagged commit would break Plan's merge base (no `before` on a tag push).
   assert.doesNotMatch(text, /--depth=1 origin dev|Refresh common target branches/);
@@ -74,6 +74,11 @@ test('generate refuses a ci.yml it cannot port faithfully', () => {
   );
   assert.notEqual(pushToo, source);
   assert.throws(() => generate(pushToo), /job uifn-version-bump no longer runs only on pull requests/);
+  const negated = source.replace(
+    "(github.event_name == 'pull_request' && github.base_ref == 'dev')",
+    "(github.event_name == 'pull_request' && github.base_ref == 'dev') == false && (github.event_name == 'push')",
+  );
+  assert.throws(() => generate(negated), /job uifn-version-bump no longer runs only on pull requests/);
   assert.throws(() => generate(source.replace('permissions:\n  contents: read\n', 'permissions:\n  contents: read\n  actions: read\n')), /permissions must be "contents: read"/);
   assert.throws(() => generate(source.replace('\njobs:\n', `\njobs:\n  ${PASSED_JOB}:\n    name: X\n    if: github.repository == '21nCo/superfunctions'\n    runs-on: ubuntu-latest\n    steps:\n      - run: "true"\n\n`)), new RegExp(`job ${PASSED_JOB} has no Depot runner|has a job named ${PASSED_JOB}`));
 });
@@ -106,18 +111,19 @@ test('check reports a stale Depot workflow and a ci.depot that does not match it
   assert.match(check(root).join('\n'), /cannot be read/);
 });
 
-test('decide runs the release CI on a release tag push while ci.depot is on, unless another run of the commit passed it', () => {
-  const run = (ref, passedBy = null, options = {}) =>
-    decide({ depot: 'depot' in options ? options.depot : DEPOT, ref, passedBy, runId: options.runId ?? 'run-2', now: options.now ?? NOW });
+test('decide runs the release CI on a release tag push while ci.depot is on, unless a run of the commit passed it', () => {
+  const run = (ref, passedBefore = false, options = {}) =>
+    decide({ depot: 'depot' in options ? options.depot : DEPOT, ref, passedBefore, attempt: options.attempt ?? '1', now: options.now ?? NOW });
   assert.deepEqual(run('refs/tags/authfn-v0.13.0'), { run: true, why: 'release tag authfn-v0.13.0 runs the release CI' });
   assert.equal(run('refs/tags/python-authfn-v0.2.0').run, true);
   // A later release tag of a commit whose run passed runs only Plan; after a failed run (no marker) it runs again.
-  assert.deepEqual(run('refs/tags/authfn-api-keys-v0.3.4', 'run-1'), { run: false, why: 'run run-1 of this commit passed the release CI' });
-  // A re-run of the run that saved the marker runs every job again, so its latest execution still holds the evidence.
-  assert.equal(run('refs/tags/authfn-v0.13.0', 'run-2').run, true);
+  assert.deepEqual(run('refs/tags/authfn-api-keys-v0.3.4', true), { run: false, why: 'a run of this commit already passed the release CI' });
+  assert.equal(run('refs/tags/authfn-api-keys-v0.3.4', true, { attempt: '' }).run, false);
+  // A re-run always runs every job: it may re-run a failure, or the run that saved the marker.
+  assert.equal(run('refs/tags/authfn-v0.13.0', true, { attempt: '2' }).run, true);
   for (const ref of ['refs/heads/dev', 'refs/tags/nightly', 'refs/tags/v1.2.3', 'refs/pull/1/merge', '']) {
     assert.equal(run(ref).run, false, ref);
   }
-  assert.deepEqual(run('refs/tags/authfn-v0.13.0', null, { depot: null }), { run: false, why: 'superfunctions.owners.json has no ci.depot section' });
-  assert.deepEqual(run('refs/tags/authfn-v0.13.0', null, { now: new Date('2027-01-01T00:00:00Z') }), { run: false, why: 'ci.depot ended at 2027-01-01T00:00:00Z' });
+  assert.deepEqual(run('refs/tags/authfn-v0.13.0', false, { depot: null }), { run: false, why: 'superfunctions.owners.json has no ci.depot section' });
+  assert.deepEqual(run('refs/tags/authfn-v0.13.0', false, { now: new Date('2027-01-01T00:00:00Z') }), { run: false, why: 'ci.depot ended at 2027-01-01T00:00:00Z' });
 });

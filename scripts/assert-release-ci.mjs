@@ -294,31 +294,44 @@ export function evaluateDepotWorkflow({ sha, depot, workflow }) {
   if (trigger !== 'push') return { state: 'not-counted', url, why: `started by ${trigger || 'an unknown trigger'}, not a push` };
   if (!depot.refs.some(pattern => refMatches(pattern, ref))) return { state: 'not-counted', url, why: `a push of ${ref || 'an unknown ref'}` };
   if (text(workflow.sha) !== sha) return { state: 'not-counted', url, why: `its run's commit is ${text(workflow.sha) || 'unknown'}` };
-  const executions = Array.isArray(workflow.executions) ? workflow.executions : [];
+  // Connect JSON leaves out an empty list; a field that is there but not a list is malformed and refuses.
+  if (workflow.executions !== undefined && !Array.isArray(workflow.executions)) return { state: 'failed', url, why: 'its executions are malformed' };
+  if (workflow.jobs !== undefined && !Array.isArray(workflow.jobs)) return { state: 'failed', url, why: 'its jobs are malformed' };
+  const executions = workflow.executions ?? [];
   const latest = executions.reduce((last, execution) => ((execution?.execution ?? 0) > (last?.execution ?? 0) ? execution : last), null);
-  const jobs = Array.isArray(workflow.jobs) ? workflow.jobs : [];
+  const jobs = workflow.jobs ?? [];
   const states = [['workflow', text(workflow.workflowStatus)], ['latest execution', text(latest?.status)]];
   for (const job of jobs) states.push([`job ${text(job?.jobKey) || '(unnamed)'}`, text(job?.status)]);
   const known = ['finished', 'skipped', ...DEPOT_PENDING_STATES];
   const listStates = list => list.map(([what, state]) => `${what} ${state || 'has no state'}`).join(', ');
   // A newer push of the same commit replaces a run still waiting for the one in progress: no job of it ever started.
-  // Any sign of a start (an attempt, a start time, an attempts field that is not a list) keeps the cancellation's veto.
+  // Only a run that is cancelled throughout, with no execution or job showing a start (a start time, an attempt or an
+  // attempts field that is not a list), is that; anything else keeps the cancellation's veto.
   const started =
     executions.some(execution => text(execution?.startedAt) !== '') ||
     jobs.some(job => text(job?.startedAt) !== '' || (job?.attempts !== undefined && (!Array.isArray(job.attempts) || job.attempts.length > 0)));
-  if (text(workflow.workflowStatus) === 'cancelled' && !started && jobs.every(job => ['cancelled', 'skipped', ''].includes(text(job?.status)))) {
-    return { state: 'not-counted', url, why: 'it was cancelled before any job started' };
-  }
+  const cancelledThroughout =
+    text(workflow.workflowStatus) === 'cancelled' &&
+    executions.every(execution => text(execution?.status) === 'cancelled') &&
+    jobs.every(job => ['cancelled', 'skipped'].includes(text(job?.status)));
+  if (cancelledThroughout && !started) return { state: 'not-counted', url, why: 'it was cancelled before any job started' };
   // Only a job may be skipped; a skipped workflow or execution is a state the gate does not expect.
   const bad = states.filter(([what, state], index) => !known.includes(state) || (state === 'skipped' && index < 2));
   if (bad.length > 0) return { state: 'failed', url, why: listStates(bad) };
   const pending = states.filter(([, state]) => DEPOT_PENDING_STATES.includes(state));
   if (pending.length > 0) return { state: 'pending', url, why: listStates(pending) };
+  // A re-run that did not run every job cannot clear an earlier execution's failure.
+  const earlierFailure = executions.filter(execution => execution !== latest && text(execution?.status) !== 'finished');
   const skipped = states.filter(([, state]) => state === 'skipped');
-  if (skipped.length > 0) return { state: 'not-counted', url, why: `it did not run every job (${listStates(skipped)})` };
+  if (skipped.length > 0) {
+    if (earlierFailure.length > 0) {
+      return { state: 'failed', url, why: `an earlier execution ended ${earlierFailure.map(execution => text(execution?.status) || 'without a state').join(', ')} and the latest did not run every job (${listStates(skipped)})` };
+    }
+    return { state: 'not-counted', url, why: `it did not run every job (${listStates(skipped)})` };
+  }
   const prefix = `${depot.workflow}:`;
   const missing = depot.jobs.filter(id => !jobs.some(job => text(job?.jobKey) === `${prefix}${id}` || text(job?.jobKey).startsWith(`${prefix}${id}:`)));
-  if (missing.length > 0) return { state: 'not-counted', url, why: `it has no ${missing.join(', ')} job` };
+  if (missing.length > 0) return { state: earlierFailure.length > 0 ? 'failed' : 'not-counted', url, why: `it has no ${missing.join(', ')} job` };
   return { state: 'success', url, why: '' };
 }
 
