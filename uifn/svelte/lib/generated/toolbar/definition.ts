@@ -10,5 +10,5 @@ export const ToolbarDefinition: SveltePrimitiveDefinition<ToolbarProps> = {
   inputNames: ["orientation","loop","dir","disabled","items"],
   contextKey: Symbol('uifn.Toolbar'),
   createController: createToolbarController as never,
-  domBindings: [/* @__PURE__ */ createUIFnRovingFocusAdapterBinding({"stateKey":"focusedItem","parts":["button","link"],"registerItems":true})],
+  domBindings: [/* @__PURE__ */ createUIFnRovingFocusAdapterBinding({"stateKey":"focusedItem","parts":["button","link"],"collectionParts":["button"]})],
 };

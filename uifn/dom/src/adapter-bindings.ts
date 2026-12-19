@@ -1,4 +1,5 @@
 import type { UIFnController } from '@uifn/core/controller';
+import { isUIFnFocusable } from './focusable';
 import { createUIFnRangeGestureDriverBinding, type UIFnRangeGestureDriver } from './gesture';
 import {
   createUIFnMenuDomBinding,
@@ -168,8 +169,8 @@ export function createUIFnPopupAdapterBinding(parts: UIFnAdapterPopupParts): UIF
 export interface UIFnAdapterRovingParts {
   readonly stateKey: string;
   readonly parts: readonly string[];
-  /** Build the collection from the mounted value-scoped parts. */
-  readonly registerItems?: boolean;
+  /** Mounted value-scoped parts that populate the collection. */
+  readonly collectionParts?: readonly string[];
 }
 
 /** A roving-focus target whose active key or parts depend on more than one state field. */
@@ -195,44 +196,42 @@ export function createUIFnRovingFocusAdapterBinding(
   target: UIFnAdapterRovingParts | UIFnAdapterRovingTarget,
 ): UIFnAdapterDomBinding {
   const roving = rovingTarget(target);
+  const collectionParts = 'collectionParts' in target ? target.collectionParts : undefined;
   return ({ bridge, controller, platform, root, add, lateChildRegistration }) => {
     if (!controller) return;
-    if ('registerItems' in target && target.registerItems) {
+    if (collectionParts) {
       const syncMountedItems = controller.actions.syncMountedItems;
       if (typeof syncMountedItems === 'function') {
         const { scope } = platform;
-        const isDisabled = (element: HTMLElement) => element.matches(':disabled, [disabled], [aria-disabled="true"]');
-        let controls: ReadonlyArray<{ value: string; element: HTMLElement }> = [];
+        const displayCheck = scope.document.documentElement.getClientRects().length === 0 ? 'none' : 'full';
+        const getControls = () => collectionParts.flatMap((part) => bridge.getElementEntries(part))
+          .filter(({ element }) => root.contains(element));
         const syncItems = () => {
-          controls = target.parts.flatMap((part) => bridge.getElementEntries(part))
-            .filter(({ element }) => root.contains(element))
+          const controls = getControls()
             .sort((left, right) => left.element === right.element ? 0
               : (left.element.compareDocumentPosition(right.element) & Node.DOCUMENT_POSITION_FOLLOWING) ? -1 : 1);
-          syncMountedItems(controls.filter(({ element }) => !root.contains(element.closest('[hidden]'))).map(({ value, element }) => ({
+          syncMountedItems(controls.map(({ value, element }) => ({
             id: value,
-            disabled: isDisabled(element),
+            disabled: element.matches('[aria-disabled="true"]') || root.contains(element.closest('[hidden]'))
+              || !isUIFnFocusable(element, { displayCheck }),
           })));
         };
         syncItems();
         const disconnect = scope.observeMutation(root, syncItems, {
           subtree: true,
           childList: true,
-          attributeFilter: ['disabled', 'aria-disabled', 'hidden'],
+          attributeFilter: ['disabled', 'aria-disabled', 'hidden', 'class', 'style'],
         }, true);
         add({ destroy: disconnect });
         for (let ancestor = root.parentElement; ancestor; ancestor = ancestor.parentElement) {
-          if (ancestor.localName === 'fieldset') {
-            add({ destroy: scope.observeMutation(ancestor, syncItems, { attributeFilter: ['disabled'] }, true) });
-          }
+          add({ destroy: scope.observeMutation(ancestor, syncItems, {
+            attributeFilter: ['disabled', 'hidden', 'class', 'style'],
+          }, true) });
         }
-        const preventDisabledActivation = (event: Event) => {
-          const path = event.composedPath();
-          if (!controls.some(({ element }) => path.includes(element) && isDisabled(element))) return;
-          event.preventDefault();
-          event.stopPropagation();
-        };
-        root.addEventListener('click', preventDisabledActivation, true);
-        add({ destroy: () => root.removeEventListener('click', preventDisabledActivation, true) });
+        // A CSS rule can change the box without changing the DOM, such as at a media query breakpoint.
+        for (const { element } of getControls()) {
+          add({ destroy: scope.observeResize(element, syncItems, true) });
+        }
       }
     }
     add(createUIFnRovingFocusDomBinding({

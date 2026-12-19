@@ -23,7 +23,7 @@ const ToolbarDefinition: ReactPrimitiveDefinition<ToolbarProps> = {
   inputNames: ["orientation","loop","dir","disabled","items"],
   context: ToolbarContext,
   createController: createToolbarController as never,
-  domBindings: [/* @__PURE__ */ createUIFnRovingFocusAdapterBinding({"stateKey":"focusedItem","parts":["button","link"],"registerItems":true})],
+  domBindings: [/* @__PURE__ */ createUIFnRovingFocusAdapterBinding({"stateKey":"focusedItem","parts":["button","link"],"collectionParts":["button"]})],
 };
 
 export type ToolbarRootProps = ReactPrimitiveRootProps<ToolbarProps, 'div'>;
