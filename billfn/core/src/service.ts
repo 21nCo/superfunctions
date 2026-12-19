@@ -1412,17 +1412,11 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       const provider = requireProvider(deps, input.provider, 'createCheckout');
       await requirePriceEligible(deps, billingAccount.id, plan, price);
       const family = plan.family ?? plan.planKey;
-      const hasCatalogTrial =
-        price.provider !== 'apple' &&
+      const managesCatalogTrials = price.provider !== 'apple' && provider.capabilities.checkoutTrialOverride === true;
+      const hasCatalogTrial = managesCatalogTrials &&
         price.kind === 'subscription' &&
         typeof price.trialDays === 'number' && Number.isSafeInteger(price.trialDays) && price.trialDays > 0;
       const applyTrial = hasCatalogTrial && !(await hasUsedTrial(deps, billingAccount.id, family));
-      if (hasCatalogTrial && !applyTrial && !provider.capabilities.checkoutTrialOverride) {
-        throw createBillFnError({
-          code: 'BILLFN_PROVIDER_UNSUPPORTED',
-          message: `The ${price.provider} adapter must support disabling trials for ineligible accounts`
-        });
-      }
       const checkoutSessionId = deps.generateId('chk');
       const timestamp = toIsoString(deps.now());
       const metadata = withRegionMetadata(input.metadata, regionId);
@@ -1455,7 +1449,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
         billingAccount,
         plan,
         price,
-        applyTrial,
+        ...(managesCatalogTrials ? { applyTrial } : {}),
         metadata,
         customer: input.customer,
         returnUrl: input.returnUrl,
