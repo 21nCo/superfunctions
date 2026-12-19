@@ -3659,41 +3659,43 @@ async function updateCheckoutSession(
 }
 
 async function hasUsedTrial(deps: ServiceDeps, billingAccountId: string, family: string): Promise<boolean> {
-  const subscriptions = await deps.db.findMany<BillFnSubscription>({
+  const accountFilter = { field: 'billingAccountId', operator: 'eq' as const, value: billingAccountId };
+  const subscriptions = (await deps.db.findMany<BillFnSubscription>({
     model: TABLES.subscriptions,
-    where: [{ field: 'billingAccountId', operator: 'eq', value: billingAccountId }],
+    where: [accountFilter],
+    namespace: deps.namespace
+  })).filter((subscription) => !isImportPending(subscription));
+  if (subscriptions.length === 0) return false;
+
+  if (subscriptions.some((subscription) =>
+    (subscription.status === 'trialing' || subscription.trialEnd) &&
+    (resolvePlan(deps.catalog, subscription.planKey)?.family ?? subscription.planKey) === family
+  )) {
+    return true;
+  }
+
+  const completedCheckouts = await deps.db.findMany<BillFnCheckoutSession>({
+    model: TABLES.checkoutSessions,
+    where: [accountFilter, { field: 'status', operator: 'eq', value: 'succeeded' }],
     namespace: deps.namespace
   });
-  for (const subscription of subscriptions) {
-    if (isImportPending(subscription)) continue;
-    const offeredFamily = await completedCheckoutTrialFamily(deps, subscription);
-    const recordedFamily = offeredFamily ?? (subscription.status === 'trialing' || subscription.trialEnd
-      ? resolvePlan(deps.catalog, subscription.planKey)?.family ?? subscription.planKey
-      : undefined);
-    if (recordedFamily === family) return true;
+  for (const checkout of completedCheckouts) {
+    if (!subscriptions.some((subscription) => checkoutMatchesSubscription(checkout, subscription))) continue;
+    const offer = await findBillingEvent(deps.db, deps.namespace, `trial_offer_${checkout.checkoutSessionId}`);
+    if (offer?.type === 'checkout.trial_offered' && offer.billingAccountId === billingAccountId && offer.payload.family === family) {
+      return true;
+    }
   }
   return false;
 }
 
-async function completedCheckoutTrialFamily(deps: ServiceDeps, subscription: BillFnSubscription) {
-  const checkout = await findCheckoutSessionByProviderRef(
-    deps,
-    subscription.provider,
-    subscription.providerSubscriptionId,
-    subscription.providerChargeId,
-    subscription.providerCheckoutId
+function checkoutMatchesSubscription(checkout: BillFnCheckoutSession, subscription: BillFnSubscription): boolean {
+  if (checkout.provider !== subscription.provider) return false;
+  if (checkout.providerSubscriptionId) return checkout.providerSubscriptionId === subscription.providerSubscriptionId;
+  return Boolean(
+    (checkout.providerCheckoutId && checkout.providerCheckoutId === subscription.providerCheckoutId) ||
+    (checkout.providerChargeId && checkout.providerChargeId === subscription.providerChargeId)
   );
-  if (!checkout || checkout.billingAccountId !== subscription.billingAccountId ||
-      checkout.provider !== subscription.provider || checkout.status !== 'succeeded' ||
-      (checkout.providerSubscriptionId && checkout.providerSubscriptionId !== subscription.providerSubscriptionId)) {
-    return undefined;
-  }
-  const offer = await findBillingEvent(deps.db, deps.namespace, `trial_offer_${checkout.checkoutSessionId}`);
-  if (offer?.type === 'checkout.trial_offered' && offer.billingAccountId === subscription.billingAccountId) {
-    const family = offer.payload.family;
-    if (typeof family === 'string') return family;
-  }
-  return undefined;
 }
 
 /**
