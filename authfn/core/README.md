@@ -10,11 +10,11 @@
 npm install authfn @superfunctions/db@0.3.4
 ```
 
-This installs the core and the database adapter version used by AuthFn 0.13. For password sign-in or email codes, add `@authfn/password` or `@authfn/email-otp` at versions that depend on your installed version of `authfn`. Other optional plugins include `@authfn/social-oauth`, `@authfn/api-keys`, `@authfn/two-factor`, `@authfn/multi-region`, and `@authfn/native-handoff`. Add `@authfn/client` for browsers.
+This quickstart uses the built-in routes and the database adapter version used by AuthFn 0.13. Add `@authfn/password` for password sign-in or `@authfn/email-otp` for email codes when a published plugin version pins your installed version of `authfn`. Other optional plugins include `@authfn/social-oauth`, `@authfn/api-keys`, `@authfn/two-factor`, `@authfn/multi-region`, and `@authfn/native-handoff`. Add `@authfn/client` for browsers.
 
 ## Two-stage API
 
-Declare a side-effect-free app with the built-in routes, then inject an in-memory database to run it locally.
+Declare a side-effect-free app, then inject an in-memory database to run it locally.
 
 ```ts
 import { memoryAdapter } from '@superfunctions/db/adapters/memory';
