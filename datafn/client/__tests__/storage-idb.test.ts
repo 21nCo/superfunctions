@@ -76,6 +76,73 @@ describe("IndexedDbStorageAdapter", () => {
   });
 
   describe("Changelog", () => {
+    it("serializes exclusive writes across connections without Web Locks", async () => {
+      vi.stubGlobal("navigator", {});
+      const other = new IndexedDbStorageAdapter(dbName, ["task"], testSchema);
+      let unlock!: () => void;
+      let entered!: () => void;
+      const blocker = new Promise<void>((resolve) => { unlock = resolve; });
+      const started = new Promise<void>((resolve) => { entered = resolve; });
+      try {
+        const first = storage.withSyncLock("write", async () => {
+          entered();
+          await blocker;
+          await storage.upsertRecord("task", { id: "task:locked", title: "committed" });
+        });
+        await started;
+        const second = other.withSyncLock("write", () =>
+          other.getRecord("task", "task:locked"),
+        );
+        unlock();
+        expect(await second).toMatchObject({ title: "committed" });
+        await first;
+      } finally {
+        unlock();
+        await other.close();
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it("persists applied outcomes behind an unsettled entry across connections", async () => {
+      const clientId = "test-client";
+      const mutation = { operation: "merge" };
+      const outcomeDb = `${dbName}_outcome`;
+      const writer = new IndexedDbStorageAdapter(outcomeDb, ["task"], testSchema);
+      await writer.changelogAppend({ clientId, mutationId: "test-pending", mutation, timestampMs: 100 });
+      const applied = await writer.changelogAppend({
+        clientId, mutationId: "test-applied", mutation, timestampMs: 100,
+      });
+      await writer.changelogUpdate([{ seq: applied.seq, settled: true }]);
+      await writer.close();
+      const reopened = new IndexedDbStorageAdapter(outcomeDb, ["task"], testSchema);
+      try {
+        expect(await reopened.changelogList()).toEqual([
+          expect.objectContaining({ mutationId: "test-pending" }),
+          expect.objectContaining({ mutationId: "test-applied", settled: true }),
+        ]);
+      } finally {
+        await reopened.close();
+      }
+    });
+
+    it("keeps a pending repair when the database is reopened", async () => {
+      const repairDb = `${dbName}_repair`;
+      const original = new IndexedDbStorageAdapter(repairDb, ["task"], testSchema);
+      const staged = await original.changelogAppend({
+        clientId: "test-client", mutationId: "test-refused", mutation: { operation: "merge" }, timestampMs: 100,
+      });
+      await original.changelogUpdate([{ seq: staged.seq, repairPending: true }]);
+      await original.close();
+      const reopened = new IndexedDbStorageAdapter(repairDb, ["task"], testSchema);
+      try {
+        const queued = await reopened.changelogList();
+        expect(queued.find((entry) => entry.seq === staged.seq)).toMatchObject({ repairPending: true });
+        await reopened.changelogAck({ throughSeq: staged.seq });
+      } finally {
+        await reopened.close();
+      }
+    });
+
     it("CLIENT-CHANGELOG-001: Deduplicates entries via unique index", async () => {
       const entry = {
         clientId: "c1",

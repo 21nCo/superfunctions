@@ -4,6 +4,8 @@
  */
 
 import type {
+  ChangelogListOptions,
+  ChangelogUpdate,
   DatafnStorageAdapter,
   DatafnHydrationState,
   DatafnChangelogEntry,
@@ -35,6 +37,7 @@ export class MemoryStorageAdapter implements DatafnStorageAdapter {
   // PER-006: O(1) dedup index keyed by "clientId:mutationId"
   private changelogIndex = new Map<string, DatafnChangelogEntry>();
   private validResources?: Set<string>;
+  private undoOptimisticWrite?: Array<() => void>;
 
   constructor(resources?: string[]) {
     if (resources) {
@@ -88,14 +91,14 @@ export class MemoryStorageAdapter implements DatafnStorageAdapter {
     }
     const id = record.id as string;
     if (!id) throw new Error("Record missing id");
-    this.records.get(resource)!.set(id, record);
+    this.setOptimisticValue(this.records.get(resource)!, id, record);
   }
 
   async deleteRecord(resource: string, id: string): Promise<void> {
     this.validateTableName(resource);
     const table = this.records.get(resource);
     if (table) {
-      table.delete(id);
+      this.setOptimisticValue(table, id);
     }
   }
 
@@ -126,7 +129,7 @@ export class MemoryStorageAdapter implements DatafnStorageAdapter {
       : { ...(options?.ifMissing ?? partial), id };
     
     merged.id = id;
-    table.set(id, merged);
+    this.setOptimisticValue(table, id, merged);
     try {
       options?.onResolved?.({ created: !existing });
     } catch {
@@ -224,7 +227,7 @@ export class MemoryStorageAdapter implements DatafnStorageAdapter {
     }
     // Composite key for storage
     const key = `${row.from}:${row.to}`;
-    this.joinRows.get(relationKey)!.set(key, row);
+    this.setOptimisticValue(this.joinRows.get(relationKey)!, key, row);
   }
 
   async setJoinRows(
@@ -251,7 +254,7 @@ export class MemoryStorageAdapter implements DatafnStorageAdapter {
   ): Promise<void> {
     const table = this.joinRows.get(relationKey);
     if (table) {
-      table.delete(`${from}:${to}`);
+      this.setOptimisticValue(table, `${from}:${to}`);
     }
   }
 
@@ -316,6 +319,7 @@ export class MemoryStorageAdapter implements DatafnStorageAdapter {
 
   async changelogAppend(
     entry: Omit<DatafnChangelogEntry, "seq">,
+    options?: { replaceDeferred?: boolean },
   ): Promise<DatafnChangelogEntry> {
     validateMutation(entry);
     // CLIENT-CHANGELOG-001: Deduplicate by (clientId, mutationId)
@@ -323,6 +327,11 @@ export class MemoryStorageAdapter implements DatafnStorageAdapter {
     const dedupeKey = `${entry.clientId}:${entry.mutationId}`;
     const existing = this.changelogIndex.get(dedupeKey);
     if (existing) {
+      if (options?.replaceDeferred && existing.deferredUntil !== undefined) {
+        const previous = { ...existing };
+        this.undoOptimisticWrite?.push(() => Object.assign(existing, previous));
+        Object.assign(existing, entry, { timestampMs: existing.timestampMs, timestamp: existing.timestamp });
+      }
       return existing;
     }
 
@@ -331,19 +340,73 @@ export class MemoryStorageAdapter implements DatafnStorageAdapter {
       seq: this.changelogSeq++,
     };
     this.changelog.push(newEntry);
-    this.changelogIndex.set(dedupeKey, newEntry);
+    this.undoOptimisticWrite?.push(() => { this.changelog.pop(); });
+    this.setOptimisticValue(this.changelogIndex, dedupeKey, newEntry);
     return newEntry;
   }
 
   async changelogList(
-    options: { limit?: number } = {},
+    options: ChangelogListOptions = {},
   ): Promise<DatafnChangelogEntry[]> {
     const limit = options.limit || 100;
-    return this.changelog.slice(0, limit); // Already sorted by insertion/seq
+    return (options.includeDeferred ? this.changelog : this.changelog.filter((entry) => entry.deferredUntil === undefined))
+      .slice(0, limit);
   }
 
   async changelogLastSeq(): Promise<number | null> {
     return this.changelog.length > 0 ? this.changelog[this.changelog.length - 1].seq : null;
+  }
+
+  async changelogUpdate(updates: readonly ChangelogUpdate[]): Promise<void> {
+    const bySeq = new Map(updates.map((update) => [update.seq, update]));
+    for (const entry of this.changelog) {
+      const update = bySeq.get(entry.seq);
+      if (!update) continue;
+      const { expectedDeferredUntil, ...patch } = update;
+      if (expectedDeferredUntil === undefined || entry.deferredUntil === expectedDeferredUntil) Object.assign(entry, patch);
+    }
+  }
+
+  private setOptimisticValue<T>(map: Map<string, T>, key: string, value?: T) {
+    const previous = map.get(key);
+    if (this.undoOptimisticWrite) {
+      this.undoOptimisticWrite.push(() => previous === undefined ? map.delete(key) : map.set(key, previous));
+    }
+    if (value === undefined) map.delete(key);
+    else map.set(key, value);
+  }
+
+  withOptimisticTransaction<T>(work: (storage: DatafnStorageAdapter) => Promise<T>): Promise<T> {
+    return this.withLock("optimistic", async () => {
+      const scoped: MemoryStorageAdapter = Object.create(this);
+      const undo: Array<() => void> = [];
+      scoped.undoOptimisticWrite = undo;
+      try {
+        const result = await work(scoped);
+        this.changelogSeq = scoped.changelogSeq;
+        return result;
+      } catch (error) {
+        for (const restore of undo.reverse()) restore();
+        throw error;
+      }
+    });
+  }
+
+  private readonly syncLocks = new Map<string, Promise<unknown>>();
+
+  withSyncLock<T>(domain: "write" | "outbox", work: () => Promise<T>): Promise<T> {
+    return this.withLock(domain, work);
+  }
+
+  private async withLock<T>(domain: string, work: () => Promise<T>): Promise<T> {
+    const previous = this.syncLocks.get(domain);
+    const operation = (previous?.catch(() => {}) ?? Promise.resolve()).then(work);
+    this.syncLocks.set(domain, operation);
+    try {
+      return await operation;
+    } finally {
+      if (this.syncLocks.get(domain) === operation) this.syncLocks.delete(domain);
+    }
   }
 
   async changelogAck(options: { throughSeq: number }): Promise<void> {
@@ -381,7 +444,6 @@ export class MemoryStorageAdapter implements DatafnStorageAdapter {
     this.cursors.clear();
     this.hydration.clear();
     this.changelog = [];
-    this.changelogSeq = 1;
     this.changelogIndex.clear();
     // Always recreate KV store (KV-001)
     this.records.set("kv", new Map());

@@ -708,33 +708,30 @@ export async function handleOfflineMutation(
   const id = mutation.id as string;
   const sanitizedMutation = sanitizeCapabilityReadonlyFields(schema, mutation);
 
-  await validateOfflineMutation(storage, schema, sanitizedMutation);
-
-  // 3. Append to changelog (after validation, before apply)
-  // AUD-001: Enrich with timestamp
-  try {
-    await storage.changelogAppend({
-      clientId,
-      mutationId,
-      mutation: sanitizedMutation,
-      timestampMs,
-      timestamp: new Date().toISOString(),
-    });
-  } catch (err) {
-    // If changelog fails, the whole offline mutation fails
-    // Throw as is or wrap (CLIENT-OFFLINE-MUT-002)
-    throw err;
-  }
-
-  // 4. Optimistic local apply
-  // Deterministic implementation
-  await applyOptimisticMutationToStorage(
-    storage,
-    schema,
-    sanitizedMutation,
-    timestampMs,
+  const entry = {
     clientId,
-  );
+    mutationId,
+    mutation: sanitizedMutation,
+    timestampMs,
+    timestamp: new Date(timestampMs).toISOString(),
+  };
+  const apply = async (target: DatafnStorageAdapter) => {
+    await validateOfflineMutation(target, schema, sanitizedMutation);
+    await applyOptimisticMutationToStorage(
+      target, schema, sanitizedMutation, timestampMs, clientId, storage,
+    );
+  };
+  if (storage.withOptimisticTransaction) {
+    await storage.withOptimisticTransaction(async (target) => {
+      await target.changelogAppend(entry);
+      await apply(target);
+    });
+  } else {
+    // Legacy adapters cannot roll back a journal append. Publish it only
+    // after optimistic application succeeds.
+    await apply(storage);
+    await storage.changelogAppend(entry);
+  }
 
   // 5. Return optimistic success result
   return {
@@ -804,6 +801,7 @@ export async function applyOptimisticMutationToStorage(
   mutation: Record<string, unknown>,
   timestampMs: number,
   actorId?: string,
+  mergeOutcomeStorage = storage,
 ): Promise<void> {
   const resource = mutation.resource as string;
   const id = mutation.id as string;
@@ -868,7 +866,7 @@ export async function applyOptimisticMutationToStorage(
           ? {
               onResolved: ({ created }: { created: boolean }) =>
                 rememberMergeCreated(
-                  storage,
+                  mergeOutcomeStorage,
                   actorId ?? mutation.clientId,
                   mutation.mutationId,
                   created,

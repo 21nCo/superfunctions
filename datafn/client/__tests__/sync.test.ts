@@ -199,7 +199,7 @@ describe("@datafn/client sync", () => {
     await storage.changelogAppend({
       clientId: "c1",
       mutationId: "m1",
-      timestampMs: 1,
+      timestampMs: Date.now(),
       mutation: { resource: "task", operation: "merge", id: "t1" },
     });
 
@@ -269,7 +269,7 @@ describe("@datafn/client sync", () => {
       await storage.changelogAppend({
         clientId: "c1",
         mutationId: `m${i}`,
-        timestampMs: 1,
+        timestampMs: Date.now(),
         mutation: { resource: "task", operation: "merge", id: `t${i}` },
       });
     }
@@ -624,7 +624,7 @@ describe("@datafn/client sync", () => {
     await storage.changelogAppend({
       clientId: "c1",
       mutationId: "m1",
-      timestampMs: 1,
+      timestampMs: Date.now(),
       mutation: { resource: "task", operation: "merge", id: "t1" },
     });
     // Pre-set global cursor to "5"; hydration states are "notStarted" (default) so init does clone, not pull
@@ -672,7 +672,7 @@ describe("@datafn/client sync", () => {
     await storage.changelogAppend({
       clientId: "c1",
       mutationId: "m1",
-      timestampMs: 1,
+      timestampMs: Date.now(),
       mutation: { resource: "task", operation: "merge", id: "t1" },
     });
     // Local cursor is "5", but server's cursorBefore is "7" (another client pushed 2 seqs)
@@ -723,7 +723,7 @@ describe("@datafn/client sync", () => {
     await storage.changelogAppend({
       clientId: "c1",
       mutationId: "m1",
-      timestampMs: 1,
+      timestampMs: Date.now(),
       mutation: { resource: "task", operation: "merge", id: "t1" },
     });
     storage.cursors.set("__global_cursor__", "10");
@@ -771,7 +771,7 @@ describe("@datafn/client sync", () => {
     await storage.changelogAppend({
       clientId: "c1",
       mutationId: "m1",
-      timestampMs: 1,
+      timestampMs: Date.now(),
       mutation: { resource: "task", operation: "merge", id: "t1" },
     });
     // hydration states are "notStarted" (default) so init does clone, not pull
@@ -784,7 +784,7 @@ describe("@datafn/client sync", () => {
     });
 
     // Legacy server: no cursorBefore, cursor == storedSeq
-    vi.spyOn(DefaultHttpTransport.prototype, "push").mockResolvedValue({
+    const pushSpy = vi.spyOn(DefaultHttpTransport.prototype, "push").mockResolvedValue({
       ok: true,
       result: { ok: true, applied: ["m1"], cursor: "20", errors: [] }, // no cursorBefore
     });
@@ -805,6 +805,7 @@ describe("@datafn/client sync", () => {
     await vi.advanceTimersByTimeAsync(10);
 
     // Legacy fallback: cursor (20) == storedSeq (20) → no pull
+    expect(pushSpy).toHaveBeenCalledTimes(1);
     expect(pullSpy).not.toHaveBeenCalled();
 
     client.sync.stop();
@@ -816,7 +817,7 @@ describe("@datafn/client sync", () => {
     await storage.changelogAppend({
       clientId: "c1",
       mutationId: "m1",
-      timestampMs: 1,
+      timestampMs: Date.now(),
       mutation: { resource: "task", operation: "merge", id: "t1" },
     });
     // Set per-table cursors
@@ -894,7 +895,7 @@ describe("@datafn/client sync", () => {
     await storage.changelogAppend({
       clientId: "c1",
       mutationId: "m1",
-      timestampMs: 1,
+      timestampMs: Date.now(),
       mutation: { resource: "task", operation: "merge", id: "t1" },
     });
     storage.cursors.set("__global_cursor__", "20");
@@ -1224,7 +1225,7 @@ describe("@datafn/client sync", () => {
     await storage.changelogAppend({
       clientId: "c1",
       mutationId: "m1",
-      timestampMs: 1,
+      timestampMs: Date.now(),
       mutation: { resource: "task", operation: "merge", id: "t1" },
     });
 
@@ -1316,7 +1317,7 @@ describe("@datafn/client sync", () => {
     await storage.changelogAppend({
       clientId: "c1",
       mutationId: "m1",
-      timestampMs: 1,
+      timestampMs: Date.now(),
       mutation: { resource: "task", operation: "merge", id: "t1" },
     });
 
@@ -1392,7 +1393,7 @@ describe("@datafn/client sync", () => {
     await storage.changelogAppend({
       clientId: "c1",
       mutationId: "m1",
-      timestampMs: 1,
+      timestampMs: Date.now(),
       mutation: { resource: "task", operation: "merge", id: "t1" },
     });
 
@@ -1458,7 +1459,7 @@ describe("@datafn/client sync", () => {
     await storage.changelogAppend({
       clientId: "c1",
       mutationId: "m1",
-      timestampMs: 1,
+      timestampMs: Date.now(),
       mutation: { resource: "task", operation: "merge", id: "t1" },
     });
 
@@ -1531,7 +1532,7 @@ describe("@datafn/client sync", () => {
     await storage.changelogAppend({
       clientId: "c1",
       mutationId: "m1",
-      timestampMs: 1,
+      timestampMs: Date.now(),
       mutation: { resource: "task", operation: "merge", id: "t1" },
     });
 
@@ -1599,7 +1600,7 @@ describe("@datafn/client sync", () => {
     await storage.changelogAppend({
       clientId: "c1",
       mutationId: "m2",
-      timestampMs: 2,
+      timestampMs: Date.now() + 1,
       mutation: { resource: "task", operation: "merge", id: "t2" },
     });
     
@@ -1627,7 +1628,7 @@ describe("@datafn/client sync", () => {
     await storage.changelogAppend({
       clientId: "c1",
       mutationId: "m1",
-      timestampMs: 1,
+      timestampMs: Date.now(),
       mutation: { resource: "task", operation: "merge", id: "t1" },
     });
 
@@ -1719,7 +1720,7 @@ describe("@datafn/client sync", () => {
     await storage.changelogAppend({
       clientId: "c1",
       mutationId: "m1",
-      timestampMs: 1,
+      timestampMs: Date.now(),
       mutation: { resource: "task", operation: "merge", id: "t1" },
     });
 
@@ -1808,7 +1809,7 @@ describe("@datafn/client sync", () => {
     await storage.changelogAppend({
       clientId: "c1",
       mutationId: "m2",
-      timestampMs: 2,
+      timestampMs: Date.now() + 1,
       mutation: { resource: "task", operation: "merge", id: "t2" },
     });
 

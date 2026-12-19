@@ -20,6 +20,7 @@ export interface DfqlMutation {
 
 interface PendingMutation {
   timer: ReturnType<typeof setTimeout>;
+  due: number;
   mutation: DfqlMutation;
   executor: (m: DfqlMutation) => Promise<void>;
   resolve: (value: void) => void;
@@ -28,8 +29,19 @@ interface PendingMutation {
 
 export class DebouncerMap {
   private pending = new Map<string, PendingMutation>();
+  private executing = new Set<Promise<void>>();
 
-  private mergeMutation(
+  private execute(mutation: PendingMutation): Promise<void> {
+    const task = Promise.resolve().then(() => mutation.executor(mutation.mutation));
+    this.executing.add(task);
+    void task.then(
+      () => { this.executing.delete(task); mutation.resolve(); },
+      (error) => { this.executing.delete(task); mutation.reject(error); },
+    );
+    return task;
+  }
+
+  mergeMutation(
     existingMutation: DfqlMutation,
     nextMutation: DfqlMutation,
   ): DfqlMutation {
@@ -49,9 +61,13 @@ export class DebouncerMap {
     };
   }
 
-  /** Mutation id of the mutation pending under `key`, if any. */
-  pendingMutationId(key: string): string | undefined {
-    return this.pending.get(key)?.mutation.mutationId;
+  pendingMutation(key: string, now: number): DfqlMutation | undefined {
+    const pending = this.pending.get(key);
+    if (pending && pending.due <= now) {
+      void this.flush(key).catch(() => {});
+      return undefined;
+    }
+    return pending?.mutation;
   }
 
   /**
@@ -82,35 +98,18 @@ export class DebouncerMap {
     }
 
     return new Promise<void>((resolve, reject) => {
-      const mutationToExecute = existing?.mutation || mutation;
-      const executorToUse = executor;
-      
-      const timer = setTimeout(async () => {
-        this.pending.delete(key);
-        try {
-          await executorToUse(mutationToExecute);
-          resolve();
-        } catch (err) {
-          reject(err);
-        }
-      }, delayMs);
-
-      if (existing) {
-        // Update the existing entry with new timer, executor, and resolve/reject
-        existing.timer = timer;
-        existing.executor = executorToUse;
-        existing.resolve = resolve;
-        existing.reject = reject;
-      } else {
-        // Create new entry
-        this.pending.set(key, {
-          timer,
-          mutation: mutationToExecute,
-          executor: executorToUse,
-          resolve,
-          reject,
-        });
-      }
+      const item: PendingMutation = {
+        mutation: existing?.mutation ?? mutation,
+        due: Date.now() + Math.max(1, delayMs),
+        executor,
+        resolve,
+        reject,
+        timer: setTimeout(() => {
+          this.pending.delete(key);
+          void this.execute(item).catch(() => {});
+        }, delayMs),
+      };
+      this.pending.set(key, item);
     });
   }
 
@@ -134,14 +133,7 @@ export class DebouncerMap {
     clearTimeout(pending.timer);
     this.pending.delete(key);
     
-    // Execute immediately
-    try {
-      await pending.executor(pending.mutation);
-      pending.resolve();
-    } catch (err) {
-      pending.reject(err);
-      throw err; // Re-throw so caller knows it failed
-    }
+    await this.execute(pending);
   }
 
   /**
@@ -158,18 +150,8 @@ export class DebouncerMap {
       clearTimeout(pending.timer);
     }
     
-    // Execute all mutations in parallel
-    await Promise.allSettled(
-      entries.map(async ([, pending]) => {
-        try {
-          await pending.executor(pending.mutation);
-          pending.resolve();
-        } catch (err) {
-          pending.reject(err);
-          // Don't re-throw - the promise is already rejected via pending.reject
-        }
-      }),
-    );
+    for (const [, pending] of entries) void this.execute(pending).catch(() => {});
+    await Promise.allSettled(this.executing);
   }
 
   /**

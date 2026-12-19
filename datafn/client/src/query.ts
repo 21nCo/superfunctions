@@ -237,7 +237,8 @@ function queryResultRows(result: unknown): unknown[] | null {
 const ALL_CHANGELOG_ENTRIES = 0xffffffff;
 
 async function listPendingChanges(storage: DatafnStorageAdapter): Promise<DatafnChangelogEntry[]> {
-  return storage.changelogList({ limit: ALL_CHANGELOG_ENTRIES });
+  return (await storage.changelogList({ limit: ALL_CHANGELOG_ENTRIES, includeDeferred: true }))
+    .filter((entry) => !entry.settled && !entry.repairPending);
 }
 
 function pendingIdsForResource(changes: readonly DatafnChangelogEntry[], resource: unknown): Set<string> {

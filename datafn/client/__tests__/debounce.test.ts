@@ -7,6 +7,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { createDatafnClient } from "../src/client.js";
 import { getJoinStoreKey, type DatafnSchema } from "@datafn/core";
+import "fake-indexeddb/auto";
+import { IndexedDbStorageAdapter } from "../src/adapters/indexedDbStorage.js";
+import type { DatafnStorageAdapter } from "../src/storage.js";
 import { MemoryStorageAdapter } from "../src/adapters/memoryStorage.js";
 
 describe("Debounced Mutations (DEB-001)", () => {
@@ -137,6 +140,49 @@ describe("Debounced Mutations (DEB-001)", () => {
         title: "First",
         status: "done",
       });
+    });
+
+    it("preserves a later debounced edit after an intervening immediate write", async () => {
+      const base = { resource: "task", operation: "merge", id: "task:ordered" };
+      const debounce = { debounceKey: base.id, debounceMs: 10_000 };
+      await client.mutate({ ...base, ...debounce, record: { title: "First" } });
+      await client.mutate({ ...base, record: { title: "Second" } });
+      await client.mutate({ ...base, ...debounce, record: { title: "Third" } });
+
+      const journal = await storage.changelogList({ includeDeferred: true });
+      expect(journal.map((entry) => entry.mutation.record)).toEqual([
+        { title: "First" }, { title: "Second" }, { title: "Third" },
+      ]);
+      expect(new Set(journal.map((entry) => entry.mutationId)).size).toBe(3);
+      expect(await storage.getRecord("task", base.id)).toMatchObject({ title: "Third" });
+    });
+
+    it("starts a new entry when a later edit would outlive the previous deadline", async () => {
+      vi.useFakeTimers();
+      try {
+        const shortLived = createDatafnClient({
+          schema, storage, clientId: "test-client",
+          sync: { mode: "sync", offlinability: true, remoteAdapter: mockRemote, pushMaxAgeMs: 1_000 },
+        });
+        const edit = { resource: "task", operation: "merge", id: "task:deadline",
+          debounceKey: "task:deadline", debounceMs: 600 };
+        try {
+          mockRemote.push.mockResolvedValue({ ok: true, result: { ok: true } });
+          await shortLived.mutate({ ...edit, record: { title: "First" } });
+          await vi.advanceTimersByTimeAsync(500);
+          await shortLived.mutate({ ...edit, record: { title: "Second" } });
+          await vi.advanceTimersByTimeAsync(599);
+          expect(mockRemote.push).toHaveBeenCalledTimes(1);
+          expect(mockRemote.push.mock.calls[0][0].mutations).toEqual([expect.objectContaining({ record: { title: "First" } })]);
+          await vi.advanceTimersByTimeAsync(2);
+          expect(mockRemote.push).toHaveBeenCalledTimes(2);
+          expect(mockRemote.push.mock.calls[1][0].mutations).toEqual([expect.objectContaining({ record: { title: "Second" } })]);
+        } finally {
+          await shortLived.destroy();
+        }
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it("should coalesce relation metadata updates with same debounceKey into one changelog entry", async () => {
@@ -451,6 +497,52 @@ describe("Debounced Mutations (DEB-001)", () => {
   });
 
   describe("Error Handling", () => {
+    it.each(["memory", "IndexedDB"] as const)("rolls back a failed coalescing apply in %s", async (adapter) => {
+      const target: DatafnStorageAdapter = adapter === "memory" ? storage
+        : IndexedDbStorageAdapter.create({ dbName: "test-optimistic-outbox-rollback", schema });
+      const failedClient = createDatafnClient({
+        schema, storage: target, clientId: "test-rollback",
+        sync: { mode: "sync", offlinability: true, remoteAdapter: mockRemote },
+      });
+      try {
+        if (adapter === "IndexedDB") {
+          await target.setHydrationState("task", "hydrating");
+          await target.setHydrationState("task", "ready");
+        }
+        const joinStore = getJoinStoreKey("task", "labels", "label");
+        await target.upsertRecord("task", { id: "task:rollback" });
+        await target.upsertRecord("label", { id: "label:one" });
+        await target.upsertRecord("label", { id: "label:two" });
+        const edit = { resource: "task", operation: "relate", id: "task:rollback",
+          debounceKey: "task:rollback", debounceMs: 10_000 };
+        await failedClient.mutate({ ...edit, relations: { labels: [{ $ref: "label:one", value: "first" }] } });
+        const original = target.upsertJoinRow;
+        const intercepted = vi.spyOn(target, "upsertJoinRow").mockImplementation(async function (
+          this: DatafnStorageAdapter, store, row,
+        ) {
+          if (row.to === "label:two") throw new Error("test optimistic apply failure");
+          await original.call(this, store, row);
+        });
+        try {
+          await expect(failedClient.mutate({ ...edit, relations: { labels: [
+            { $ref: "label:one", value: "second" }, { $ref: "label:two", value: "second" },
+          ] } })).rejects.toThrow("test optimistic apply failure");
+        } finally {
+          intercepted.mockRestore();
+        }
+
+        expect(await target.getJoinRows(joinStore, edit.id)).toEqual([
+          expect.objectContaining({ to: "label:one", value: "first" }),
+        ]);
+        await failedClient.flush(edit.debounceKey);
+        expect(await target.changelogList()).toEqual([expect.objectContaining({
+          mutation: expect.objectContaining({ relations: { labels: [{ $ref: "label:one", value: "first" }] } }),
+        })]);
+      } finally {
+        await failedClient.destroy();
+      }
+    });
+
     it("should handle changelog append failures in debounced path", async () => {
       // Create a storage adapter that fails on changelogAppend
       const failingStorage = new MemoryStorageAdapter();
@@ -480,7 +572,7 @@ describe("Debounced Mutations (DEB-001)", () => {
         events.push(event);
       });
 
-      // Mutation should succeed (optimistic)
+      // A failed journal write rejects before applying the optimistic edit.
       const result = await failingClient.mutate({
         resource: "task",
         operation: "merge",
@@ -490,9 +582,9 @@ describe("Debounced Mutations (DEB-001)", () => {
         debounceMs: 50,
       });
 
-      expect(result.ok).toBe(true);
+      expect(result.ok).toBe(false);
 
-      // Wait for debounce (should fail, but we catch it in the debouncer)
+      // Observe the rejection event as well as the returned failure.
       await new Promise((resolve) => setTimeout(resolve, 100));
 
       // Should have a rejection event
