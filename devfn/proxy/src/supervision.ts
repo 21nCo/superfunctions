@@ -224,7 +224,15 @@ export async function describeSupervisorLauncher(budgetMs = 300): Promise<Superv
   let timer: NodeJS.Timeout | undefined;
   // When the budget runs out the outstanding ps probes are aborted and reaped, so none outlives the call.
   const abort = new AbortController();
-  try { return await Promise.race([describeLauncherFacts(abort.signal), new Promise<SupervisorLauncher>((resolve) => { timer = setTimeout(() => { abort.abort(); resolve(minimal()); }, budgetMs); })]); }
+  const facts = describeLauncherFacts(abort.signal);
+  const expired = new Promise<undefined>((resolve) => { timer = setTimeout(() => { abort.abort(); resolve(undefined); }, budgetMs); });
+  try {
+    const result = await Promise.race([facts, expired]);
+    if (result) return result;
+    // The probes were aborted; wait for them to be reaped (a killed ps closes at once) before the caller goes on.
+    await facts.catch(() => undefined);
+    return minimal();
+  }
   catch { return minimal(); }
   finally { if (timer) clearTimeout(timer); abort.abort(); }
 }
@@ -239,7 +247,7 @@ async function describeLauncherFacts(signal: AbortSignal): Promise<SupervisorLau
   let cwd: string | undefined;
   try { cwd = process.cwd(); } catch { /* the working directory was removed */ }
   return {
-    pid: process.pid, ...(positive(fields[0]) ? { ppid: positive(fields[0])! } : {}), ...(positive(fields[1]) ? { pgid: positive(fields[1])! } : {}),
+    pid: process.pid, ...(process.ppid > 0 ? { ppid: process.ppid } : {}), ...(positive(fields[1]) ? { pgid: positive(fields[1])! } : {}),
     ...(session ? { sid: session } : {}), ...(fields[2] ? { tty: fields[2] } : {}), command: safeCommand(process.argv), ...(cwd ? { cwd } : {}),
     ...(parentCommand ? { parentCommand: path.basename(parentCommand) } : {}),
   };
@@ -281,7 +289,7 @@ export async function proxySupervisionStatus(stateDir: string): Promise<ProxySup
   const hourAgo = Date.now() - 60 * 60_000;
   // A supervisor that left no stop in its record was killed by a signal it cannot catch (SIGKILL), or its machine or session went down.
   const vanished = record && !alive && (record.state === "watching" || record.state === "restarting")
-    ? `Supervisor pid ${record.pid} is gone and recorded no stop (last seen ${[record.heartbeatAt, record.updatedAt].filter(Boolean).sort().at(-1)}). It was most likely killed by SIGKILL, which no process can catch, or the machine went down; a crash entry with pid ${record.pid} in caddy.log would name the cause. Run devfn restart.` : undefined;
+    ? `Supervisor pid ${record.pid} is gone and recorded no stop (last seen ${[record.heartbeatAt, record.updatedAt].filter((value): value is string => typeof value === "string").sort().at(-1) ?? "unknown"}). It was most likely killed by SIGKILL, which no process can catch, or the machine went down; a crash entry with pid ${record.pid} in caddy.log would name the cause. Run devfn restart.` : undefined;
   return {
     caddy, ...(owner ? { pid: owner.pid } : {}),
     // A supervisor that died without recording why reads as not running, never as still watching.
@@ -474,11 +482,13 @@ export async function runProxySupervisor(stateDir: string, options: SupervisorOp
       const gaveUp = await locked(async () => {
         const current = await readOwner(stateDir);
         if (current && (await ownerAlive(current)).alive) return false;
-        await update({ state: "gave-up", reason }, event);
+        // A signal that arrived while waiting for the locks is recorded instead of the limit.
+        if (options.signal?.aborted) await stopFor(options.abortReason?.() ?? "Supervision was aborted.", event);
+        else await update({ state: "gave-up", reason }, event);
         return true;
       });
       if (!gaveUp) continue;
-      await logLine(stateDir, "restart limit reached; supervision stopped", { exit: event });
+      await logLine(stateDir, options.signal?.aborted ? "supervision stopped by a signal at the restart limit" : "restart limit reached; supervision stopped", { exit: event });
       return;
     }
     const delay = Math.min(BACKOFF_MAX_MS, backoffBase * 2 ** restarts.length);
@@ -491,8 +501,10 @@ export async function runProxySupervisor(stateDir: string, options: SupervisorOp
     try {
       // The no-routes stop is recorded under the same locks, so a devfn up that follows sees it and starts a new supervisor.
       const result = await controller.restartIfStopped({ ...(lastPorts ? { ports: lastPorts } : {}), proceed: async () => !options.signal?.aborted && await own() !== undefined,
-        onNoRoutes: async () => await stopFor("Every route belongs to a service that has exited; the next devfn up starts Caddy again.",
-          { ...event, detail: `${event.detail} Every route belongs to a service that has exited, so Caddy was not started.` }) });
+        // A signal that arrived while waiting for the locks is the reason the supervisor stops, so it is the one recorded.
+        onNoRoutes: async () => options.signal?.aborted ? await stopFor(options.abortReason?.() ?? "Supervision was aborted.", event)
+          : await stopFor("Every route belongs to a service that has exited; the next devfn up starts Caddy again.",
+            { ...event, detail: `${event.detail} Every route belongs to a service that has exited, so Caddy was not started.` }) });
       if (result.outcome === "cancelled" && options.signal?.aborted) { await stopForAbort(); return; }
       if (result.outcome === "cancelled" || result.outcome === "no-routes") return;
       lastPid = result.pid;

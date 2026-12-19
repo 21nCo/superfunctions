@@ -26,19 +26,24 @@ for (const signal of ["SIGTERM", "SIGINT"] as const) {
 }
 process.on("SIGHUP", () => logSupervisorLineSync(stateDir, "supervisor ignored SIGHUP", { signal: "SIGHUP", pid: process.pid, ppid: process.ppid }));
 /** Mark this supervisor's own record stopped by a crash, so `devfn status` names it instead of guessing a SIGKILL. */
+function errorText(error: unknown): string {
+  try { return error instanceof Error ? error.message : String(error); } catch { return "unprintable error"; }
+}
 function recordCrash(error: unknown): void {
   try {
     const file = path.join(stateDir!, "proxy-supervisor.json");
     const record = JSON.parse(readFileSync(file, "utf8")) as { pid?: number };
     if (record.pid !== process.pid) return;
     const temp = `${file}.${process.pid}.crash.tmp`;
-    writeFileSync(temp, `${JSON.stringify({ ...record, state: "stopped", reason: `Supervisor crashed: ${error instanceof Error ? error.message : String(error)}. See caddy.log. Run devfn restart.`, updatedAt: new Date().toISOString() }, null, 2)}\n`, { mode: 0o600 });
+    writeFileSync(temp, `${JSON.stringify({ ...record, state: "stopped", reason: `Supervisor crashed: ${errorText(error)}. See caddy.log. Run devfn restart.`, updatedAt: new Date().toISOString() }, null, 2)}\n`, { mode: 0o600 });
     renameSync(temp, file);
   } catch { /* best effort */ }
 }
 for (const event of ["uncaughtException", "unhandledRejection"] as const) {
   process.on(event, (error) => {
-    logSupervisorLineSync(stateDir, `supervisor stopped by ${event}`, { pid: process.pid, error: error instanceof Error ? (error.stack ?? error.message) : String(error) });
+    let text = "unprintable error";
+    try { text = error instanceof Error ? (error.stack ?? error.message) : String(error); } catch { /* keep the fallback */ }
+    logSupervisorLineSync(stateDir, `supervisor stopped by ${event}`, { pid: process.pid, error: text });
     recordCrash(error);
     process.exit(1);
   });
