@@ -2,6 +2,8 @@ import { buttonTailwindClasses } from '@uifn/recipes';
 import { PUBLIC_TOKEN_GROUPS } from '@uifn/tokens';
 import selectorParser from 'postcss-selector-parser';
 
+export { themeToTailwind4Css } from './tailwind4';
+
 export type TailwindErrorCode = 'UIFN_TAILWIND_DYNAMIC_CLASS_UNSAFE';
 
 export class UIFnTailwindError extends Error {

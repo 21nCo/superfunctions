@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.18
+
+- Add `themeToTailwind4Css` to expose UIfn tokens as Tailwind v4 utilities backed by runtime CSS variables.
+
 ## 0.0.17
 
 - Update exact UIfn package versions for the new theme color roles.
