@@ -1,5 +1,5 @@
 import { memoryAdapter } from '@superfunctions/db/testing';
-import { NotFoundError } from '@superfunctions/http';
+import { NotFoundError, type Route } from '@superfunctions/http';
 import { toExpress } from '@superfunctions/http-express';
 import express from 'express';
 import supertest from 'supertest';
@@ -59,13 +59,39 @@ describe('AuthFn router errors', () => {
     }
   );
 
+  it('preserves an in-flight handler failure when the route method changes', async () => {
+    const auth = makeServer();
+    const route: Route = {
+      method: 'GET',
+      path: '/test-failure',
+      async handler() {
+        await Promise.resolve();
+        throw new NotFoundError('Test handler resource missing');
+      }
+    };
+    auth.router.addRoute(route);
+
+    const request = new Request('https://example.com/auth/test-failure');
+    const inFlight = auth.router.handle(request);
+    route.method = 'POST';
+    const miss = await auth.router.handler(request);
+    const response = await inFlight;
+
+    expect(miss.status).toBe(405);
+    expect(miss.headers.get('allow')).toBe('POST');
+    expect(response.status).toBe(500);
+    expect(await response.json()).toMatchObject({ error: { code: 'AUTHFN_INTERNAL_ERROR' } });
+  });
+
   it.each([
     { mount: '/', basePath: undefined, url: '/auth/session' },
     { mount: '/api/auth', basePath: '/', url: '/api/auth/session' }
   ])('serves $url from the documented Express mount', async ({ mount, basePath, url }) => {
     const app = express();
-    const auth = makeServer({ basePath });
-    app.use(mount, toExpress(auth.router));
+    const auth = authfn({ ...authApp.config, basePath })
+      .createServer({ database: memoryAdapter({ debug: false }) });
+    const authBody = express.raw({ type: ['application/json', 'application/x-www-form-urlencoded'] });
+    app.use(mount, authBody, toExpress(auth.router));
 
     const response = await supertest(app).get(url).expect(200);
 

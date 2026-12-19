@@ -48,7 +48,13 @@ export function createAuthFnRouter(
         }
       })
     : null;
+  // The HTTP router resolves the route synchronously before running middleware.
+  let resolvingRouteFor: Request | undefined;
   const middleware: Middleware[] = [
+    (_request, _context, next) => {
+      resolvingRouteFor = undefined;
+      return next();
+    },
     ...(config.observability
       ? [
           createObservabilityMiddleware({
@@ -73,10 +79,8 @@ export function createAuthFnRouter(
     middleware: middleware.length > 0 ? middleware : undefined,
     routes,
     onError: async (thrown, request) => {
-      // A matched handler can throw HTTP errors as well. Only routing misses
-      // should bypass the existing error handling for matched routes.
-      if ((thrown instanceof NotFoundError || thrown instanceof MethodNotAllowedError)
-        && !router.match(request.method, new URL(request.url).pathname)) {
+      if (resolvingRouteFor === request
+        && (thrown instanceof NotFoundError || thrown instanceof MethodNotAllowedError)) {
         // The HTTP router adds its Allow header after onError returns.
         return jsonError(request, thrown instanceof MethodNotAllowedError
           ? new AuthFnError('AUTHFN_METHOD_NOT_ALLOWED', 'Method not allowed', { status: 405 })
@@ -108,7 +112,16 @@ export function createAuthFnRouter(
       return response;
     }
   });
-  return router;
+  const handle: Router['handle'] = (request) => {
+    const previous = resolvingRouteFor;
+    resolvingRouteFor = request;
+    try {
+      return router.handle(request);
+    } finally {
+      resolvingRouteFor = previous;
+    }
+  };
+  return { ...router, handle, handler: handle };
 }
 
 
