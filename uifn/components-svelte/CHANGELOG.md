@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.33
+
+- Publish the generated parts' declarations with their styled props optional. `variant`, `size`, `density`, `classes` and `styles` were declared as required `any` in each part's `.svelte.d.ts` and in each primitive's `index.d.ts`, so a Svelte consumer type-checking against the package had to pass all of them. They now carry the recipe types (`variant?: ComponentRecipeVariant` and so on), and a value outside a recipe type is rejected.
+
 ## 0.0.32
 
 - Align exact UIfn dependencies with the @uifn/core editable selection fixes and the @uifn/adapter-kit shared event translation.
