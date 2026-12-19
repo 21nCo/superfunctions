@@ -3,10 +3,10 @@
  * `\x70assword`), plus the two case folds that turn a non-ASCII letter into an ASCII key letter (U+017F `ſ` to `s`,
  * U+212A Kelvin sign to `k`). From LogFn's escaped-character mapping (`next:logfn/.../default-redaction.ts`).
  *
- * Escapes of letters, digits, `_` and `-` are decoded, a once-escaped quote (`\u0022`) and an escaped slash (`\/`); an escaped line break or
- * tab becomes a placeholder that separates names. Backslash runs before quotes stay as written, so the escaping
- * levels the value scanners count are unchanged. The view maps each of its offsets back to the input, so every span found on it
- * is a span of the input.
+ * Escapes of letters, digits, `_` and `-` are decoded (an escaped fold letter too, as its ASCII letter), a
+ * once-escaped quote (`\u0022`) and an escaped slash (`\/`); an escaped line break or tab becomes a placeholder that
+ * separates names. Backslash runs before quotes stay as written, so the escaping levels the value scanners count are
+ * unchanged. The view maps each of its offsets back to the input, so every span found on it is a span of the input.
  */
 
 import type { Work } from "../work.js";
@@ -54,7 +54,9 @@ export function decodedView(text: string, work: Work): View {
     // found whole; behind an even run the backslashes are literal.
     else if (match?.[4]) decoded = run % 2 === 1 ? "/" : undefined;
     else if (match) {
-      const letter = String.fromCharCode(Number.parseInt(match[1] ?? match[2], 16));
+      // An escaped look-alike letter (`\u017F`, `\u212A`) is folded like a written one before it is tested.
+      const written = String.fromCharCode(Number.parseInt(match[1] ?? match[2], 16));
+      const letter = FOLDS[written] ?? written;
       if (KEY_CHAR.test(letter) || (run === 1 && (letter === '"' || letter === "'"))) decoded = letter;
     }
     if (match && decoded !== undefined) {

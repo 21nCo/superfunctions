@@ -1,6 +1,6 @@
 /**
  * The per-operation redaction context. A caller creates one for one report, log event or snapshot, adds the secrets
- * and field rules it knows, and cleans text through it: one pass identifies what to hide (credential-named values,
+ * and field rules it knows, and cleans text through it: each clean identifies what to hide (credential-named values,
  * provider tokens, private keys, known values) and records the values it learned, so a later echo in the same
  * operation is hidden too; rendering then replaces only those parts. The context keeps everything it holds out of
  * its diagnostics (errors, `toString`, `inspect`, JSON), shares nothing with another context, and is discarded after
@@ -148,6 +148,37 @@ function identify(text: string, fields: FieldRules, work: Work, learn = false): 
   return { hidden: found, learned };
 }
 
+/** Comparisons a sort of `n` items takes, at most (n log2 n, rounded up). */
+const sortCost = (n: number): number => (n < 2 ? n : n * Math.ceil(Math.log2(n)));
+
+/**
+ * Each capture to remember, once per text: a value both key scans find, two rules find at the same span, or the same
+ * value written many times is registered once (each registration costs work), keeping `runs` when any finding has it.
+ * Reading each capture's text is charged.
+ */
+function distinctCaptures(text: string, findings: readonly Finding[], work: Work): Finding[] {
+  // First by span (a constant-size key), then each distinct span by its text, which is read once and charged.
+  const bySpan = new Map<string, Finding>();
+  for (const finding of findings) {
+    if (!finding.capture) continue;
+    work.step();
+    const key = `${finding.span[0]}:${finding.span[1]}:${finding.decoded === undefined ? "w" : "d"}`;
+    const first = bySpan.get(key);
+    if (first === undefined) bySpan.set(key, { ...finding });
+    else if (finding.runs) first.runs = true;
+  }
+  const byText = new Map<string, Finding>();
+  for (const finding of bySpan.values()) {
+    const written = text.slice(finding.span[0], finding.span[1]);
+    work.step(written.length + (finding.decoded?.length ?? 0));
+    const key = finding.decoded === undefined ? `w${written}` : `d${written}\u0000${finding.decoded}`;
+    const first = byText.get(key);
+    if (first === undefined) byText.set(key, finding);
+    else if (finding.runs) first.runs = true;
+  }
+  return [...byText.values()];
+}
+
 class Context implements RedactionContext {
   clean(text: string): string {
     const state = stateOf(this);
@@ -157,8 +188,7 @@ class Context implements RedactionContext {
     try {
       if (state.incomplete) throw new Error("incomplete context");
       const { hidden: found, learned } = identify(text, state.fields, work, true);
-      for (const { span, capture, decoded, runs } of [...found, ...learned]) {
-        if (!capture) continue;
+      for (const { span, decoded, runs } of distinctCaptures(text, [...found, ...learned], work)) {
         const written = text.slice(span[0], span[1]);
         state.registry.add(written, work);
         for (const form of unescapedForms(written)) state.registry.add(form, work);
@@ -178,6 +208,9 @@ class Context implements RedactionContext {
         }
       }
       spans = [...found.map(({ span }) => span), ...state.registry.spans(text, work)];
+      // Rendering sorts the spans before merging them: that sort is charged here, so the work count covers it and a
+      // text with too many spans fails closed like any other.
+      work.step(sortCost(spans.length));
     } catch {
       // Fail closed: text the engine cannot finish reading (the work limit, a full registry, anything else) is hidden
       // whole, and so is every later text, since a value this one held may never have been learned.
