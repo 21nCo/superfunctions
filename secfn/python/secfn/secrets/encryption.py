@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 from typing import Any, Dict, Tuple
 
 from cryptography.hazmat.backends import default_backend
@@ -17,9 +18,13 @@ LEGACY_SALT = b"secfn-salt-v1"
 LEGACY_ITERATIONS = 100_000
 PAYLOAD_VERSION = 2
 # Bounds on the iteration count a stored payload may ask for: at least the
-# legacy count, and low enough that a tampered record cannot stall a reader.
+# legacy count, and at most a small multiple of the count used on write, so a
+# tampered record cannot stall a reader.
 MIN_ITERATIONS = LEGACY_ITERATIONS
-MAX_ITERATIONS = 10_000_000
+MAX_ITERATIONS = 1_000_000
+# Every version 2 record is written with a 16-byte salt.
+SALT_LENGTH = 16
+SALT_HEX = re.compile(r"[0-9a-fA-F]{%d}" % (SALT_LENGTH * 2))
 
 
 class SecretEncryption:
@@ -35,7 +40,7 @@ class SecretEncryption:
         self.algorithm = "aes-256-gcm"
         self.key_length = 32  # 256 bits
         self.nonce_length = 12  # 96 bits (recommended for GCM)
-        self.salt_length = 16
+        self.salt_length = SALT_LENGTH
         self.iterations = 210_000
 
     async def encrypt(self, plaintext: str, master_key: str) -> str:
@@ -52,6 +57,12 @@ class SecretEncryption:
             EncryptionError: If encryption fails
         """
         try:
+            # Never write a record that decrypt() would refuse to read.
+            if self.salt_length != SALT_LENGTH or not (
+                MIN_ITERATIONS <= self.iterations <= MAX_ITERATIONS
+            ):
+                raise ValueError("salt length or iteration count outside the readable bounds")
+
             # Derive encryption key from master key with a fresh salt
             salt = os.urandom(self.salt_length)
             key = self._derive_key(master_key, salt, self.iterations)
@@ -127,10 +138,13 @@ class SecretEncryption:
             or not MIN_ITERATIONS <= iterations <= MAX_ITERATIONS
         ):
             raise ValueError("invalid iteration count")
-        salt = bytes.fromhex(data["salt"])
-        if len(salt) < 16:
-            raise ValueError("salt too short")
-        return salt, iterations
+        salt_hex = data["salt"]
+        # Check the exact hex form before decoding, so an oversized salt is
+        # never decoded and whitespace (which bytes.fromhex skips) cannot
+        # shorten it.
+        if not isinstance(salt_hex, str) or not SALT_HEX.fullmatch(salt_hex):
+            raise ValueError("invalid salt")
+        return bytes.fromhex(salt_hex), iterations
 
     def _derive_key(self, master_key: str, salt: bytes, iterations: int) -> bytes:
         """Derive encryption key from master key using PBKDF2.

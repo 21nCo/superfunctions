@@ -192,10 +192,16 @@ class SecretScanner:
 
         Returns:
             List of all scan results
+
+        Raises:
+            ValueError: If the directory itself is a symlink, which would be
+                walked at its target, outside the requested tree
         """
         results: List[SecretScanResult] = []
         dir_path = Path(directory)
 
+        if dir_path.is_symlink():
+            raise ValueError(f"Refusing to scan {directory}: the directory is a symlink")
         if not dir_path.is_dir():
             return results
 
