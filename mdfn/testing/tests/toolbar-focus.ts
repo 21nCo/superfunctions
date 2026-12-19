@@ -5,11 +5,13 @@ import { createMarkdownProjector } from '@mdfn/markdown';
 export function createToolbarFocusFixture() {
   const target = document.body.appendChild(document.createElement('div'));
   const controller = createEditor({ markdown: '# Formatting', projector: createMarkdownProjector() });
-  const groups = [{ id: 'format', label: 'Format', actions: [
-    { id: 'first', label: 'First' },
-    { id: 'unavailable', label: 'Unavailable', disabled: true },
-    { id: 'last', label: 'Last' },
-  ] }];
+  const groups = [
+    { id: 'format', label: 'Format', actions: [
+      { id: 'action', label: 'First' },
+      { id: 'unavailable', label: 'Unavailable', disabled: true },
+    ] },
+    { id: 'additional', label: 'Additional', actions: [{ id: 'action', label: 'Last' }] },
+  ];
   return { target, props: { controller, groups }, cleanup() { controller.destroy(); target.remove(); } };
 }
 
@@ -37,12 +39,13 @@ export async function checkToolbarFocus(
   editor.contentEditable = 'true';
   editor.dataset.mdfnEditor = 'visual';
   editor.tabIndex = 0;
-  target.append(editor);
+  const host = target.appendChild(document.createElement('div'));
+  host.attachShadow({ mode: 'open' }).append(editor);
   await update(() => editor.focus());
   const mousedown = new MouseEvent('mousedown', { button: 0, bubbles: true, cancelable: true });
   first.dispatchEvent(mousedown);
   expect(mousedown.defaultPrevented).toBe(true);
-  expect(document.activeElement).toBe(editor);
+  expect(host.shadowRoot?.activeElement).toBe(editor);
   const secondary = new MouseEvent('mousedown', { button: 2, bubbles: true, cancelable: true });
   first.dispatchEvent(secondary);
   expect(secondary.defaultPrevented).toBe(false);

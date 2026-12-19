@@ -200,23 +200,39 @@ export function createUIFnRovingFocusAdapterBinding(
     if ('registerItems' in target && target.registerItems) {
       const syncMountedItems = controller.actions.syncMountedItems;
       if (typeof syncMountedItems === 'function') {
+        const { scope } = platform;
+        const isDisabled = (element: HTMLElement) => element.matches(':disabled, [disabled], [aria-disabled="true"]');
+        let controls: ReadonlyArray<{ value: string; element: HTMLElement }> = [];
         const syncItems = () => {
-          const entries = target.parts.flatMap((part) => bridge.getElementEntries(part))
-            .filter(({ element }) => root.contains(element) && !element.closest('[hidden]'))
+          controls = target.parts.flatMap((part) => bridge.getElementEntries(part))
+            .filter(({ element }) => root.contains(element))
             .sort((left, right) => left.element === right.element ? 0
               : (left.element.compareDocumentPosition(right.element) & Node.DOCUMENT_POSITION_FOLLOWING) ? -1 : 1);
-          syncMountedItems(entries.map(({ value, element }) => ({
+          syncMountedItems(controls.filter(({ element }) => !root.contains(element.closest('[hidden]'))).map(({ value, element }) => ({
             id: value,
-            disabled: element.hasAttribute('disabled') || element.getAttribute('aria-disabled') === 'true',
+            disabled: isDisabled(element),
           })));
         };
         syncItems();
-        const disconnect = platform.scope.observeMutation(root, syncItems, {
+        const disconnect = scope.observeMutation(root, syncItems, {
           subtree: true,
           childList: true,
           attributeFilter: ['disabled', 'aria-disabled', 'hidden'],
         }, true);
         add({ destroy: disconnect });
+        for (let ancestor = root.parentElement; ancestor; ancestor = ancestor.parentElement) {
+          if (ancestor.localName === 'fieldset') {
+            add({ destroy: scope.observeMutation(ancestor, syncItems, { attributeFilter: ['disabled'] }, true) });
+          }
+        }
+        const preventDisabledActivation = (event: Event) => {
+          const path = event.composedPath();
+          if (!controls.some(({ element }) => path.includes(element) && isDisabled(element))) return;
+          event.preventDefault();
+          event.stopPropagation();
+        };
+        root.addEventListener('click', preventDisabledActivation, true);
+        add({ destroy: () => root.removeEventListener('click', preventDisabledActivation, true) });
       }
     }
     add(createUIFnRovingFocusDomBinding({
