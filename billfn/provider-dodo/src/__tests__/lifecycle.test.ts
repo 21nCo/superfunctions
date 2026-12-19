@@ -150,6 +150,59 @@ async function subscribed(options: { verify?: boolean; prices?: Array<typeof mon
   return { api, billfn, subject, delivered };
 }
 
+describe('Dodo checkout trials', () => {
+  it.each([
+    { grouping: 'shared family', family: 'nucleus-pro', siblingTrialDays: 0 },
+    { grouping: 'plan keys by default', family: undefined, siblingTrialDays: 7 }
+  ])('applies a trial once per account with $grouping', async ({ family, siblingTrialDays }) => {
+    const api = createDodoApi();
+    const billfn = createBillFn({
+      db: memoryAdapter({ debug: false }),
+      catalog: {
+        plans: ['basic', 'plus', 'team'].map((planKey) => ({
+          productKey: 'nucleus',
+          planKey,
+          family: planKey === 'team' ? 'nucleus-team' : family,
+          displayName: planKey,
+          features: {},
+          limits: {},
+          prices: [{
+            ...monthlyPrice,
+            priceId: `price_${planKey}`,
+            providerProductId: `pdt_${planKey}`,
+            trialDays: 7
+          }]
+        }))
+      },
+      providers: { dodo: createDodoProvider({ apiKey: 'test-api-key', fetch: api.fetchMock }) }
+    });
+    const subject = { principalId: 'test-trial-account' };
+    async function checkout(planKey: string, trialDays: number, account = subject) {
+      const result = await billfn.createCheckout({ subject: account, planKey, provider: 'dodo', interval: 'month' });
+      if (!result.ok) throw new Error('expected checkout');
+      expect(result.data.trialApplied).toBe(trialDays > 0);
+      const request = vi.mocked(api.fetchMock).mock.lastCall?.[1];
+      expect(request?.method).toBe('POST');
+      expect(JSON.parse(String(request?.body)).subscription_data).toEqual({ trial_period_days: trialDays });
+      return result.data.checkoutSession.checkoutSessionId;
+    }
+
+    await checkout('basic', 7);
+    // An open checkout without a subscription has not consumed the trial.
+    const checkoutSessionId = await checkout('basic', 7);
+    const verified = await billfn.verifyCheckout({ subject, checkoutSessionId });
+    expect(verified.ok && verified.data.subscription.status).toBe('active');
+    api.update({ status: 'cancelled' });
+    const synced = await billfn.syncSubscription({ subject });
+    expect(synced.ok && synced.data.subscription.status).toBe('canceled');
+
+    await checkout('basic', 0);
+    await checkout('plus', siblingTrialDays);
+    await checkout('team', 7);
+    await checkout('basic', 7, { principalId: 'test-other-account' });
+  });
+});
+
 describe('@billfn/provider-dodo lifecycle events', () => {
   it('a cancel at the next billing date records and delivers subscription.canceled', async () => {
     const { billfn, subject, delivered } = await subscribed();

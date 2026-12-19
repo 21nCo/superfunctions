@@ -564,6 +564,26 @@ Production must set `environment: "live_mode"` with a live mode Dodo key. The
 Dodo adapter calls Dodo's test mode (`https://test.dodopayments.com`) when
 `environment` is not set, where a live key is rejected.
 
+## Checkout trials
+
+Set `trialDays` to a positive whole number on a recurring catalog price to
+offer a BillFn-managed trial. A plan's optional `family` groups its trial
+eligibility with other plans, such as `family: "pro"` for Pro Basic and Pro
+Plus. With no `family`, BillFn uses the plan's `planKey`. Use stable family
+keys across catalog changes.
+
+Once an account has a subscription from a trial checkout or has held a
+subscription in the `trialing` state, it has used that family's trial.
+Cancellation and plan changes keep that history. Opening a checkout alone
+does not consume the trial. Checkouts created before the first trial
+subscription is recorded can each offer it.
+
+For Dodo, keep the product trial disabled if all offers should follow the
+BillFn catalog. For prices with a catalog trial, BillFn explicitly asks Dodo
+to disable the trial when the account has used it. Prices without a catalog
+trial use Dodo's product settings. Apple introductory offers are managed by
+the App Store.
+
 ## Discounted Prices
 
 A catalog price can carry an `eligibility` tag, such as `first-purchase`, to

@@ -203,6 +203,55 @@ function createMockProvider(provider: 'dodo' | 'apple'): BillFnProviderAdapter {
 }
 
 describe('@billfn/core', () => {
+  it('remembers a trialing subscription in its original family after a plan change', async () => {
+    const [pro] = catalog.plans;
+    const firstPlan = {
+      ...pro!,
+      family: 'personal',
+      prices: pro!.prices.map((price) => ({ ...price, trialDays: 7 }))
+    };
+    const targetPlan = {
+      ...firstPlan,
+      planKey: 'team',
+      family: 'team',
+      prices: firstPlan.prices.map((price) => ({
+        ...price,
+        priceId: `team_${price.priceId}`,
+        providerProductId: `team_${price.providerProductId}`
+      }))
+    };
+    const apple = createMockProvider('apple');
+    const verifyCheckout = apple.verifyCheckout!;
+    const billfn = createBillFn({
+      db: memoryAdapter({ debug: false }),
+      catalog: {
+        plans: [firstPlan, targetPlan]
+      },
+      providers: {
+        dodo: createMockProvider('dodo'),
+        apple: {
+          ...apple,
+          async verifyCheckout(input) {
+            return { ...await verifyCheckout(input), subscriptionStatus: 'trialing' };
+          }
+        }
+      }
+    });
+    const subject = { principalId: 'test-trial-account' };
+    // This trial is observed from the provider instead of offered by BillFn.
+    const started = await billfn.createCheckout({ subject, planKey: 'team', provider: 'apple', interval: 'month' });
+    if (!started.ok) throw new Error('expected checkout');
+    expect(started.data.trialApplied).toBe(false);
+    const verified = await billfn.verifyCheckout({ subject, checkoutSessionId: started.data.checkoutSession.checkoutSessionId });
+    expect(verified.ok && verified.data.subscription.status).toBe('trialing');
+    const changed = await billfn.changeSubscription({ subject, targetPriceId: 'price_pro_apple_month' });
+    expect(changed.ok && changed.data.subscription).toMatchObject({ planKey: 'pro', status: 'active' });
+    const next = await billfn.createCheckout({ subject, planKey: 'pro', provider: 'dodo', interval: 'month' });
+    expect(next.ok && next.data.trialApplied).toBe(true);
+    const used = await billfn.createCheckout({ subject, planKey: 'team', provider: 'dodo', interval: 'month' });
+    expect(used.ok && used.data.trialApplied).toBe(false);
+  });
+
   it('keeps schema model names logical for custom namespaces and enforces provider reference uniqueness', () => {
     const schema = getSchema({ namespace: 'custom_billfn' });
     expect(schema.version).toBe(8);

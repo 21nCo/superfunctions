@@ -888,7 +888,8 @@ function createDodoCheckoutSessionBody(input: BillFnCreateCheckoutInput): Record
   }
   const trialDays = input.price.trialDays;
   if (input.price.kind === 'subscription' && typeof trialDays === 'number' && Number.isSafeInteger(trialDays) && trialDays > 0) {
-    body.subscription_data = { trial_period_days: trialDays };
+    // An omitted override uses the Dodo product's configured trial.
+    body.subscription_data = { trial_period_days: input.applyTrial === true ? trialDays : 0 };
   }
   return body;
 }

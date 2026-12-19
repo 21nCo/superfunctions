@@ -61,6 +61,7 @@ import type {
   BillFnImportSubscriptionInput,
   BillFnImportSubscriptionRequest,
   BillFnImportSubscriptionResponse,
+  BillFnPlanDefinition,
   BillFnPriceDefinition,
   BillFnProviderOperationResult,
   BillFnProviderRefundResult,
@@ -135,6 +136,8 @@ const REFUND_SETTLEMENT_METADATA_KEY = 'billfnSettlement';
 const PROVIDER_MUTATION_STARTED_AT_METADATA_KEY = 'billfnProviderMutationStartedAt';
 /** References a committed mutation's write dropped but could not record as replaced (`replacedReferencesPending`). */
 const PENDING_REPLACED_REFERENCES_METADATA_KEY = 'billfnPendingReplacedReferences';
+const CHECKOUT_TRIAL_FAMILY_METADATA_KEY = 'billfnCheckoutTrialFamily';
+const SUBSCRIPTION_TRIAL_FAMILIES_METADATA_KEY = 'billfnSubscriptionTrialFamilies';
 const WEBHOOK_RECEIPT_CLAIM_LEASE_MS = 15 * 60 * 1000;
 const WEBHOOK_RUN_CLAIM_SEPARATOR = ':attempt:';
 const WEBHOOK_DELIVERY_HANDOFF = 'webhookDeliveryHandedOff';
@@ -1411,9 +1414,16 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       const price = requireCheckoutPrice(plan, input);
       const provider = requireProvider(deps, input.provider, 'createCheckout');
       await requirePriceEligible(deps, billingAccount.id, plan, price);
+      const family = plan.family ?? plan.planKey;
+      const applyTrial =
+        price.provider !== 'apple' &&
+        price.kind === 'subscription' &&
+        isPositiveTrialDuration(price.trialDays) &&
+        !(await hasUsedTrial(deps, billingAccount.id, family));
       const checkoutSessionId = deps.generateId('chk');
       const timestamp = toIsoString(deps.now());
-      const metadata = withRegionMetadata(input.metadata, regionId);
+      const metadata = withCheckoutTrialFamily(withRegionMetadata(input.metadata, regionId), undefined);
+      const trialFamily = applyTrial ? family : undefined;
 
       const created = await createCheckoutSessionRecord(deps, {
         checkoutSessionId,
@@ -1422,7 +1432,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
         priceId: price.priceId,
         provider: price.provider,
         status: 'pending',
-        metadata,
+        metadata: withCheckoutTrialFamily(metadata, trialFamily),
         createdAt: timestamp,
         updatedAt: timestamp
       });
@@ -1432,6 +1442,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
         billingAccount,
         plan,
         price,
+        applyTrial,
         metadata,
         customer: input.customer,
         returnUrl: input.returnUrl,
@@ -1446,7 +1457,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
         status: providerResult.status,
         checkoutUrl: providerResult.checkoutUrl,
         clientAction: providerResult.clientAction,
-        metadata: mergeJson(created.metadata, providerResult.raw),
+        metadata: withCheckoutTrialFamily(mergeJson(created.metadata, providerResult.raw), trialFamily),
         updatedAt: timestamp
       });
 
@@ -1458,6 +1469,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       const response: BillFnCreateCheckoutResponseData = {
         checkoutSession,
         billingAccount,
+        trialApplied: applyTrial,
         plan: {
           planKey: plan.planKey,
           productKey: plan.productKey,
@@ -3633,6 +3645,82 @@ async function updateCheckoutSession(
   });
 }
 
+function isPositiveTrialDuration(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+}
+
+function checkoutTrialFamily(session: BillFnCheckoutSession | undefined): string | undefined {
+  const family = session?.metadata?.[CHECKOUT_TRIAL_FAMILY_METADATA_KEY];
+  return typeof family === 'string' ? family : undefined;
+}
+
+function withCheckoutTrialFamily(metadata: Record<string, unknown> | undefined, family: string | undefined) {
+  if (family !== undefined) {
+    return { ...metadata, [CHECKOUT_TRIAL_FAMILY_METADATA_KEY]: family };
+  }
+  if (metadata && Object.hasOwn(metadata, CHECKOUT_TRIAL_FAMILY_METADATA_KEY)) {
+    const { [CHECKOUT_TRIAL_FAMILY_METADATA_KEY]: _untrusted, ...rest } = metadata;
+    return rest;
+  }
+  return metadata;
+}
+
+function storedTrialFamilies(subscription: BillFnSubscription | undefined): string[] {
+  const families: unknown = subscription?.metadata?.[SUBSCRIPTION_TRIAL_FAMILIES_METADATA_KEY];
+  return Array.isArray(families) ? families.filter((family): family is string => typeof family === 'string') : [];
+}
+
+function planFamily(catalog: BillFnCatalog, planKey: string): string {
+  return resolvePlan(catalog, planKey)?.family ?? planKey;
+}
+
+function knownTrialFamilies(catalog: BillFnCatalog, subscription: BillFnSubscription | undefined): string[] {
+  const families = storedTrialFamilies(subscription);
+  // Older rows can still carry a trialing state or Dodo's trial duration from a subscription read.
+  if (families.length === 0 && subscription &&
+      (subscription.status === 'trialing' || subscription.trialEnd ||
+        (subscription.provider === 'dodo' && isPositiveTrialDuration(subscription.metadata?.trial_period_days)))) {
+    return [planFamily(catalog, subscription.planKey)];
+  }
+  return families;
+}
+
+async function hasUsedTrial(deps: ServiceDeps, billingAccountId: string, family: string): Promise<boolean> {
+  const subscriptions = await deps.db.findMany<BillFnSubscription>({
+    model: TABLES.subscriptions,
+    where: [{ field: 'billingAccountId', operator: 'eq', value: billingAccountId }],
+    namespace: deps.namespace
+  });
+  return subscriptions.some((subscription) =>
+    !isImportPending(subscription) && knownTrialFamilies(deps.catalog, subscription).includes(family)
+  );
+}
+
+type TrialObservation = Pick<ApplyVerificationStateInput, 'state' | 'checkoutSession'> & {
+  plan?: BillFnPlanDefinition;
+  price?: BillFnPriceDefinition;
+};
+
+function observedTrialFamilies(catalog: BillFnCatalog, previous: BillFnSubscription | undefined, input: TrialObservation) {
+  const families = new Set(knownTrialFamilies(catalog, previous));
+  const { state, checkoutSession, plan } = input;
+  const offeredFamily = checkoutTrialFamily(checkoutSession);
+  if (offeredFamily !== undefined && (state.providerSubscriptionId || state.checkoutStatus === 'succeeded')) {
+    families.add(offeredFamily);
+  }
+  if (state.subscriptionStatus === 'trialing' && plan) {
+    families.add(plan.family ?? plan.planKey);
+  }
+  if (families.size === 0 && input.price?.provider === 'dodo' && isPositiveTrialDuration(state.raw?.trial_period_days)) {
+    // A legacy Dodo read can reveal a trial without a checkout marker or a trialing status.
+    const originalPlanKey = checkoutSession?.planKey ?? previous?.planKey ?? plan?.planKey;
+    if (originalPlanKey !== undefined) {
+      families.add(planFamily(catalog, originalPlanKey));
+    }
+  }
+  return [...families];
+}
+
 /**
  * Writes provider state to a checkout session. `checkout.completed` commits with the write that moves the session
  * to `succeeded` from a stored status other than `succeeded`, applied only over the status it read, so of racing
@@ -3654,7 +3742,7 @@ async function writeCheckoutSessionState(
       providerSubscriptionId: state.providerSubscriptionId ?? current.providerSubscriptionId,
       providerChargeId: state.providerChargeId ?? current.providerChargeId,
       updatedAt: timestamp,
-      metadata: mergeJson(current.metadata, state.raw)
+      metadata: withCheckoutTrialFamily(mergeJson(current.metadata, state.raw), checkoutTrialFamily(current))
     };
     if (patch.status !== 'succeeded' || current.status === 'succeeded') {
       return updateCheckoutSession(deps, current.checkoutSessionId, patch);
@@ -4338,7 +4426,7 @@ async function applyVerificationState(
     if (baseSubscription && order === 'skip') {
       // The older event's state is skipped, but a reference it adds still belongs to this subscription.
       if (input.price) {
-        await linkSkippedEventReferences(deps, baseSubscription, input.state);
+        await linkSkippedEventReferences(deps, baseSubscription, input.state, { trialObservation: input });
       } else {
         await linkRetiredPriceCharge(deps, baseSubscription, input.state);
       }
@@ -4371,7 +4459,7 @@ async function applyVerificationState(
         : undefined;
     timestamp = nextSubscriptionUpdatedAt(deps.now(), baseSubscription?.updatedAt);
     if (baseSubscription && liveStateSuperseded) {
-      const linked = input.price ? linkLiveReadReferences(baseSubscription, input, timestamp) : null;
+      const linked = input.price ? linkLiveReadReferences(deps.catalog, baseSubscription, input, timestamp) : null;
       if (!linked) {
         subscription = baseSubscription;
         break;
@@ -4396,7 +4484,8 @@ async function applyVerificationState(
     const merged = input.price
       ? mergeJson(mergeJson(input.metadataDefaults, baseSubscription?.metadata), input.state.raw)
       : baseSubscription?.metadata;
-    const mergedMetadata = input.keepMutationWindow ? merged : withoutMutationWindow(merged);
+    const { [SUBSCRIPTION_TRIAL_FAMILIES_METADATA_KEY]: _providerTrialHistory, ...mergedMetadata } =
+      (input.keepMutationWindow ? merged : withoutMutationWindow(merged)) ?? {};
     const providerStateAt = providerStateTimeFor(input.occurredAt, supersededBefore, baseSubscription);
     // Catalog-free revocation keeps the current row's selection, including after a lost write.
     const { planKey, priceId, provider } = input.price
@@ -4408,8 +4497,11 @@ async function applyVerificationState(
       baseSubscription.planKey === planKey
       ? storedPriceKind(baseSubscription)
       : undefined;
+    const trialFamilies = observedTrialFamilies(deps.catalog, baseSubscription ?? undefined, input);
     const metadata = {
       ...mergedMetadata,
+      // Trial history is owned by core and persists across later provider states and plan changes.
+      ...(trialFamilies.length ? { [SUBSCRIPTION_TRIAL_FAMILIES_METADATA_KEY]: trialFamilies } : {}),
       // Provider and checkout metadata cannot override the verified kind, including after a catalog edit.
       [PRICE_KIND_METADATA_KEY]: previousKind ?? input.price?.kind,
       ...(providerStateAt
@@ -4596,23 +4688,31 @@ function providerStateTimeFor(
  * added and every state field is kept. Returns null when the read adds neither.
  */
 function linkLiveReadReferences(
+  catalog: BillFnCatalog,
   subscription: BillFnSubscription,
-  input: Pick<ApplyVerificationStateInput, 'state' | 'checkoutSession' | 'metadataDefaults'>,
+  input: TrialObservation & Pick<ApplyVerificationStateInput, 'metadataDefaults'>,
   timestamp: string
 ): BillFnSubscription | null {
   const providerSubscriptionId = subscription.providerSubscriptionId ?? input.state.providerSubscriptionId;
   const providerCheckoutId = subscription.providerCheckoutId ?? input.checkoutSession?.providerCheckoutId;
   const providerChargeId = subscription.providerChargeId ?? input.state.providerChargeId;
   const addsMetadata = Object.keys(input.metadataDefaults ?? {}).some((key) => subscription.metadata?.[key] === undefined);
+  const trialFamilies = observedTrialFamilies(catalog, subscription, input);
+  const addsTrialHistory = trialFamilies.length > storedTrialFamilies(subscription).length;
   if (
     providerSubscriptionId === subscription.providerSubscriptionId &&
     providerCheckoutId === subscription.providerCheckoutId &&
     providerChargeId === subscription.providerChargeId &&
-    !addsMetadata
+    !addsMetadata &&
+    !addsTrialHistory
   ) {
     return null;
   }
-  const metadata = addsMetadata ? { ...input.metadataDefaults, ...subscription.metadata } : subscription.metadata;
+  const metadata = addsMetadata || addsTrialHistory ? {
+    ...input.metadataDefaults,
+    ...subscription.metadata,
+    ...(addsTrialHistory ? { [SUBSCRIPTION_TRIAL_FAMILIES_METADATA_KEY]: trialFamilies } : {})
+  } : subscription.metadata;
   return { ...subscription, providerSubscriptionId, providerCheckoutId, providerChargeId, metadata, updatedAt: timestamp };
 }
 
@@ -4630,7 +4730,7 @@ async function linkRetiredPriceCharge(
     !matchesProviderStateReference(subscription, state, 'providerSubscriptionId')) {
     return subscription;
   }
-  return linkSkippedEventReferences(deps, subscription, { providerChargeId: state.providerChargeId }, true);
+  return linkSkippedEventReferences(deps, subscription, { providerChargeId: state.providerChargeId }, { requireCurrentWindow: true });
 }
 
 /**
@@ -4638,7 +4738,8 @@ async function linkRetiredPriceCharge(
  * subscription's provider state (the last applied event or a live provider
  * read). The state, entitlements and provider-state time are kept; only a
  * missing provider subscription or charge id is filled, never replaced, and a
- * reference another subscription already holds is left alone. The write is
+ * reference another subscription already holds is left alone. Trial evidence
+ * is kept even when the event's current state is skipped. The write is
  * ordered against the row it was computed from. Returns the subscription after
  * the write, or the current row when nothing was added; the caller replays the
  * events retained for an added reference.
@@ -4647,22 +4748,30 @@ async function linkSkippedEventReferences(
   deps: ServiceDeps,
   subscription: BillFnSubscription,
   state: Pick<VerifiedBillingState, 'providerSubscriptionId' | 'providerChargeId'>,
-  requireCurrentWindow = false
+  options: { requireCurrentWindow?: boolean; trialObservation?: TrialObservation } = {}
 ): Promise<BillFnSubscription> {
   let current = subscription;
   for (let attempt = 0; attempt < 50; attempt += 1) {
-    if (requireCurrentWindow && (
+    if (options.requireCurrentWindow && (
       current.provider !== subscription.provider || current.billingAccountId !== subscription.billingAccountId ||
       current.providerSubscriptionId !== subscription.providerSubscriptionId ||
       readMutationStartedAt(current) !== readMutationStartedAt(subscription)
     )) return current;
     const data = await linkableMissingReferences(deps, current, state);
-    if (Object.keys(data).length === 0) {
+    let metadata = current.metadata;
+    if (options.trialObservation) {
+      const trialFamilies = observedTrialFamilies(deps.catalog, current, options.trialObservation);
+      if (trialFamilies.length > storedTrialFamilies(current).length) {
+        metadata = { ...metadata, [SUBSCRIPTION_TRIAL_FAMILIES_METADATA_KEY]: trialFamilies };
+      }
+    }
+    if (Object.keys(data).length === 0 && metadata === current.metadata) {
       return current;
     }
     const linked: BillFnSubscription = {
       ...current,
       ...data,
+      metadata,
       updatedAt: nextSubscriptionUpdatedAt(deps.now(), current.updatedAt)
     };
     if (await writeOrderedSubscription(deps, current, linked)) {
@@ -7038,7 +7147,11 @@ async function applyParsedWebhookEvent(
     // An earlier delivery of an access-reducing notice may have saved its state before the snapshot write failed.
     if (accessReduced && providerName === 'apple') await projectSubscriptionEntitlements(deps, subscription.billingAccountId);
     if (projection.price) {
-      await linkSkippedEventReferences(deps, subscription, state);
+      const selection = (await resolveProviderEventPriceReference(deps, providerName, event, subscription)) ??
+        requireProjectionSelection(deps, projection);
+      await linkSkippedEventReferences(deps, subscription, state, {
+        trialObservation: { ...selection, state, checkoutSession: projection.checkoutSession ?? undefined }
+      });
     } else if (retired) {
       await linkRetiredPriceCharge(deps, subscription, state);
     }
@@ -8604,7 +8717,7 @@ async function reconcileMutationWindowEvent(
   const linked = input.price
     ? (subscription.provider === 'apple' && input.requiredReference === 'providerChargeId'
       ? subscription
-      : await linkSkippedEventReferences(deps, subscription, input.state))
+      : await linkSkippedEventReferences(deps, subscription, input.state, { trialObservation: input }))
     : await linkRetiredPriceCharge(deps, subscription, input.state);
   const provider = deps.providers[linked.provider];
   const readable = Boolean(deps.reconcileProviderState) && (input.price

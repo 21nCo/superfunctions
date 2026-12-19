@@ -192,6 +192,7 @@ describe('createCheckout -> POST /checkouts', () => {
       billingAccount,
       plan,
       price: discounted,
+      applyTrial: true,
       metadata: { billfn_region: 'euwest', nested: { ignored: true } },
       customer: {
         email: 'ada@example.com',
@@ -226,6 +227,19 @@ describe('createCheckout -> POST /checkouts', () => {
       checkoutUrl: recorded.createCheckoutSession.response.checkout_url,
       raw: recorded.createCheckoutSession.response
     });
+  });
+
+  it('disables the product trial explicitly when BillFn denies a catalog trial', async () => {
+    const api = dodoApi({ 'POST /checkouts': recorded.createCheckoutSession.response });
+    await provider(api.fetchMock).createCheckout?.({
+      checkoutSessionId: 'chk_123',
+      billingAccount,
+      plan,
+      price: { ...monthPrice, trialDays: 7 },
+      applyTrial: false
+    });
+
+    expect(api.calls[0]?.body?.subscription_data).toEqual({ trial_period_days: 0 });
   });
 
   it('sends a one-time price as a cart without subscription data and leaves unknown customer fields out', async () => {
