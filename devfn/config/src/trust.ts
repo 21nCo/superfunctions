@@ -44,33 +44,43 @@ function fallbackBinding(record: TrustRecord): FallbackBinding | undefined {
 
 async function manifestTrust(root: string, configPath: string, worktreeStart: string) {
   const location: LocationTrustKey = { root, configPath };
+  const readPath = await realpath(configPath);
   const repository = await resolveRepositoryManifest(configPath, worktreeStart);
+  if (repository && repository.canonicalPath !== readPath) throw changedManifest(configPath);
   const shared: RepositoryTrustKey | undefined = repository && {
     repositoryIdentity: repository.binding.common.path,
     repositoryInstance: repository.binding.common.signature,
     configPath: repository.relativePath,
   };
-  return { location, shared, binding: repository?.binding, readPath: repository?.canonicalPath ?? await realpath(configPath) };
+  return { location, shared, binding: repository?.binding, readPath };
 }
 
 type ManifestTrust = Awaited<ReturnType<typeof manifestTrust>>;
 
-async function isCurrentManifest(manifest: ManifestTrust, binding: WorktreeBinding): Promise<boolean> {
-  return (await realpath(manifest.location.configPath).catch(() => undefined)) === manifest.readPath && await isCurrentWorktree(binding);
+function changedManifest(configPath: string): Error {
+  return new Error(`The manifest or its Git worktree changed while checking trust: ${configPath}. Review the manifest and rerun with --trust.`);
+}
+
+async function assertCurrentManifest(manifest: ManifestTrust): Promise<void> {
+  if (await realpath(manifest.location.configPath).catch(() => undefined) !== manifest.readPath ||
+    (manifest.binding && !await isCurrentWorktree(manifest.binding))) throw changedManifest(manifest.location.configPath);
 }
 
 async function hasTrust(records: TrustRecord[], digest: string, manifest: ManifestTrust): Promise<boolean> {
-  const { location, shared, binding } = manifest;
+  await assertCurrentManifest(manifest);
+  const { location, shared } = manifest;
   const local = records.filter((record) => matchesKey(record, location));
   const unbound = local.find((record) => !fallbackBinding(record));
   if (unbound?.digest === digest) return true;
-  if (shared && binding) {
-    return records.some((record) => record?.digest === digest && matchesKey(record, shared)) && await isCurrentManifest(manifest, binding);
+  if (shared) {
+    return records.some((record) => record?.digest === digest && matchesKey(record, shared));
   }
   const latest = local.at(-1);
   const fallback = latest && fallbackBinding(latest);
   if (unbound || latest?.digest !== digest || fallback?.readPath !== manifest.readPath || !fallback.worktree) return false;
-  return isCurrentManifest(manifest, fallback.worktree);
+  if (!await isCurrentWorktree(fallback.worktree)) return false;
+  await assertCurrentManifest(manifest);
+  return true;
 }
 
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -189,32 +199,31 @@ export async function isProjectTrusted(root: string, configPath: string, stateDi
 }
 
 export async function trustProject(root: string, configPath: string, stateDir = defaultStateDir(), worktreeStart = root): Promise<void> {
+  const manifest = await manifestTrust(root, configPath, worktreeStart);
   await mkdir(stateDir, { recursive: true, mode: 0o700 });
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const manifest = await manifestTrust(root, configPath, worktreeStart);
-    const written = await withTrustLock(stateDir, async () => {
-      const filePath = path.join(stateDir, "trust.json");
-      const records = await readTrust(filePath);
-      const digest = await configDigest(manifest.readPath);
-      const approval = { digest, trustedAt: new Date().toISOString() };
-      const { location, shared, binding } = manifest;
-      if (binding && !await isCurrentManifest(manifest, binding)) return false;
-      const next = records.filter((record) => {
-        if (matchesKey(record, location)) return shared && !fallbackBinding(record) && record.digest === digest;
-        return !shared || !matchesKey(record, shared);
-      });
-      if (shared && binding) {
-        const recent = records.filter((record) => matchesKey(record, shared) && record.digest !== digest).slice(1 - MAX_REPOSITORY_DIGESTS);
-        next.push(...recent, { ...shared, ...approval }, { ...location, ...approval, fallbackBinding: { worktree: binding, readPath: manifest.readPath } });
-      } else {
-        next.push({ ...location, ...approval });
-      }
-      const temp = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
-      await writeFile(temp, `${JSON.stringify({ version: 2, records: next }, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
-      await rename(temp, filePath);
-      return true;
+  await withTrustLock(stateDir, async () => {
+    const filePath = path.join(stateDir, "trust.json");
+    const records = await readTrust(filePath);
+    const digest = await configDigest(manifest.readPath);
+    const approval = { digest, trustedAt: new Date().toISOString() };
+    const { location, shared, binding } = manifest;
+    const next = records.filter((record) => {
+      if (matchesKey(record, location)) return shared && !fallbackBinding(record) && record.digest === digest;
+      return !shared || !matchesKey(record, shared);
     });
-    if (written) return;
-  }
-  throw new Error(`The Git worktree changed while recording manifest trust: ${root}. Review the manifest and rerun with --trust.`);
+    if (shared && binding) {
+      const recent = records.filter((record) => matchesKey(record, shared) && record.digest !== digest).slice(1 - MAX_REPOSITORY_DIGESTS);
+      next.push(...recent, { ...shared, ...approval }, { ...location, ...approval, fallbackBinding: { worktree: binding, readPath: manifest.readPath } });
+    } else {
+      next.push({ ...location, ...approval });
+    }
+    const temp = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
+    try {
+      await writeFile(temp, `${JSON.stringify({ version: 2, records: next }, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+      await assertCurrentManifest(manifest);
+      await rename(temp, filePath);
+    } finally {
+      await rm(temp, { force: true }).catch(() => undefined);
+    }
+  });
 }

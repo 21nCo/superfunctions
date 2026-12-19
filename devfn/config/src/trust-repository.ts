@@ -18,11 +18,13 @@ async function fileIdentity(filePath: string): Promise<FileIdentity> {
 }
 
 export async function isCurrentWorktree(binding: WorktreeBinding): Promise<boolean> {
-  const current = await Promise.all([binding.common, binding.checkout].map(async (entry) => {
-    if (!entry?.path || !entry.signature) return false;
-    return (await fileIdentity(entry.path).catch(() => undefined))?.signature === entry.signature;
-  }));
+  const current = await Promise.all([binding.common, binding.checkout].map(isCurrentFile));
   return current.every(Boolean);
+}
+
+async function isCurrentFile(entry: FileIdentity): Promise<boolean> {
+  if (!entry?.path || !entry.signature) return false;
+  return (await fileIdentity(entry.path).catch(() => undefined))?.signature === entry.signature;
 }
 
 function isInside(root: string, candidate: string): boolean {
@@ -79,33 +81,36 @@ async function isRegisteredWorktree(
   return await realpath(path.resolve(gitDirectory, backlink)) === entry;
 }
 
+async function discoverManifest(configPath: string, worktree: string, checkout: FileIdentity) {
+  const manifestWorktree = await selectedCheckoutRoot(configPath, worktree);
+  if (!manifestWorktree) return undefined;
+
+  const canonicalPath = await realpath(configPath);
+  if (!isInside(worktree, canonicalPath) || await checkoutRoot(path.dirname(canonicalPath)) !== worktree) return undefined;
+
+  // A checkout cannot supply Git through PATH, and inherited Git overrides do not select the checkout.
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.toUpperCase().startsWith("GIT_")));
+  const executable = await gitExecutable(worktree);
+  if (!executable) return undefined;
+  const git = async (...args: string[]) => withoutNewline((await execFileAsync(executable, ["-C", worktree, ...args], { env, timeout: 5000 })).stdout);
+
+  if (await realpath(await git("rev-parse", "--show-toplevel")) !== worktree) return undefined;
+  const gitDirectory = await realpath(await git("rev-parse", "--absolute-git-dir"));
+  const repositoryIdentity = await realpath(path.resolve(worktree, await git("rev-parse", "--git-common-dir")));
+  if (!await isRegisteredWorktree(worktree, gitDirectory, repositoryIdentity, git)) return undefined;
+
+  const binding = { common: await fileIdentity(repositoryIdentity), checkout };
+  return { binding, relativePath: path.relative(manifestWorktree, configPath), canonicalPath };
+}
+
 export async function resolveRepositoryManifest(configPath: string, worktreeStart: string) {
-  try {
-    const worktree = await checkoutRoot(await realpath(worktreeStart));
-    if (!worktree) return undefined;
-    const checkout = await fileIdentity(path.join(worktree, ".git"));
-    const manifestWorktree = await selectedCheckoutRoot(configPath, worktree);
-    if (!manifestWorktree) return undefined;
-
-    const canonicalPath = await realpath(configPath);
-    if (!isInside(worktree, canonicalPath) || await checkoutRoot(path.dirname(canonicalPath)) !== worktree) return undefined;
-
-    // A checkout cannot supply Git through PATH, and inherited Git overrides do not select the checkout.
-    const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.toUpperCase().startsWith("GIT_")));
-    const executable = await gitExecutable(worktree);
-    if (!executable) return undefined;
-    const git = async (...args: string[]) => withoutNewline((await execFileAsync(executable, ["-C", worktree, ...args], { env, timeout: 5000 })).stdout);
-
-    if (await realpath(await git("rev-parse", "--show-toplevel")) !== worktree) return undefined;
-    const gitDirectory = await realpath(await git("rev-parse", "--absolute-git-dir"));
-    const repositoryIdentity = await realpath(path.resolve(worktree, await git("rev-parse", "--git-common-dir")));
-    if (!await isRegisteredWorktree(worktree, gitDirectory, repositoryIdentity, git)) return undefined;
-
-    const binding = { common: await fileIdentity(repositoryIdentity), checkout };
-    if (!await isCurrentWorktree(binding)) return undefined;
-    return { binding, relativePath: path.relative(manifestWorktree, configPath), canonicalPath };
-  } catch {
-    // Without a verified checkout, trust stays bound to the original path.
-    return undefined;
+  const worktree = await realpath(worktreeStart).then(checkoutRoot).catch(() => undefined);
+  if (!worktree) return undefined;
+  const checkout = await fileIdentity(path.join(worktree, ".git")).catch(() => undefined);
+  const repository = checkout && await discoverManifest(configPath, worktree, checkout).catch(() => undefined);
+  if (!checkout || !await (repository ? isCurrentWorktree(repository.binding) : isCurrentFile(checkout))) {
+    throw new Error(`The Git worktree changed while checking manifest trust: ${worktree}. Review the manifest and rerun with --trust.`);
   }
+  // Git that cannot verify the checkout still permits an exact-path approval.
+  return repository;
 }
