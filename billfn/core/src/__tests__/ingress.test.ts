@@ -631,6 +631,29 @@ describe('ingress owner lookup budget', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('stops scheduling and rejects late ownership even before the deadline timer can run', async () => {
+    vi.useFakeTimers();
+    let elapsed = 0;
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => elapsed);
+    const fetch = vi.fn(async () => new Response(new ReadableStream({
+      pull(controller) {
+        elapsed = 2;
+        controller.enqueue(new TextEncoder().encode('{"data":{"owned":true}}'));
+        controller.close();
+      }
+    })));
+    const { ingress, forward } = boundedIngress(fetch, { ownerLookupTimeoutMs: 1, ownerLookupConcurrency: 1 });
+    try {
+      const response = await ingress.handle('dodo', dodoDelivery(dodoEvent('sub_late')));
+
+      expect(response.status).toBe(503);
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(forward).not.toHaveBeenCalled();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it.each([
     ['sub_priority', 503],
     ['pay_priority', 204]

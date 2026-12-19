@@ -120,6 +120,7 @@ const DEFAULT_OWNER_LOOKUP_TIMEOUT_MS = 5_000;
 const DEFAULT_FORWARD_TIMEOUT_MS = 30_000;
 const MAX_REFERENCE_LENGTH = 512;
 const MAX_OWNER_LOOKUP_BODY_BYTES = 16 * 1024;
+const OWNER_LOOKUP_CHUNKS_PER_TURN = 32;
 /**
  * Hop-by-hop and framing headers a proxy must not copy; the runtime sets them
  * for the new request. `expect` is dropped too: undici `fetch` rejects it.
@@ -138,6 +139,15 @@ const UNFORWARDED_HEADERS = new Set([
 ]);
 
 class TimeoutError extends Error {}
+
+interface OwnerLookupDeadline {
+  signal: AbortSignal;
+  expiresAt: number;
+}
+
+function ownerLookupExpired(deadline: OwnerLookupDeadline): boolean {
+  return deadline.signal.aborted || performance.now() >= deadline.expiresAt;
+}
 
 export function createWebhookIngress(config: BillFnWebhookIngressConfig): BillFnWebhookIngress {
   const regions = validateRegions(config);
@@ -158,7 +168,7 @@ export function createWebhookIngress(config: BillFnWebhookIngressConfig): BillFn
     region: BillFnIngressRegion,
     provider: BillingProviderName,
     reference: string,
-    deadline: AbortSignal,
+    deadline: OwnerLookupDeadline,
     report: (answer: boolean | null) => void
   ): Promise<void> {
     const url = `${region.url}/ops/owner?provider=${encodeURIComponent(provider)}&ref=${encodeURIComponent(reference)}`;
@@ -170,12 +180,13 @@ export function createWebhookIngress(config: BillFnWebhookIngressConfig): BillFn
         headers: { authorization: `Bearer ${config.internalToken}` },
         signal: controller.signal
       });
-      return readOwnerAnswer(response, controller);
+      return readOwnerAnswer(response, controller, deadline);
     })();
     try {
-      report(await withTimeout(lookupTimeoutMs, controller, () => request, deadline));
+      const answer = await withTimeout(lookupTimeoutMs, controller, () => request, deadline.signal);
+      if (!ownerLookupExpired(deadline)) report(answer);
     } catch {
-      if (deadline.aborted) return;
+      if (ownerLookupExpired(deadline)) return;
       report(null);
       // Keep the slot occupied until a custom fetch that ignores abort settles.
       // The shared deadline still stops the ingress from waiting on the pool.
@@ -186,23 +197,24 @@ export function createWebhookIngress(config: BillFnWebhookIngressConfig): BillFn
   async function lookUpOwner(provider: BillingProviderName, references: string[]) {
     const total = references.length * regions.length;
     const limit = Math.min(maxOwnerLookups, total);
-    const deadline = new AbortController();
+    const controller = new AbortController();
+    const deadline = { signal: controller.signal, expiresAt: performance.now() + ownerLookupTimeoutMs };
     const answers: Array<boolean | null | undefined> = new Array(limit);
     let started = 0;
 
     async function probe() {
-      while (started < limit && !deadline.signal.aborted) {
+      while (started < limit && !ownerLookupExpired(deadline)) {
         const index = started++;
         const region = regions[index % regions.length];
         const reference = references[Math.floor(index / regions.length)];
-        await askOwner(region, provider, reference, deadline.signal, (answer) => {
+        await askOwner(region, provider, reference, deadline, (answer) => {
           answers[index] = answer;
         });
       }
     }
 
     try {
-      await withTimeout(ownerLookupTimeoutMs, deadline, () =>
+      await withTimeout(ownerLookupTimeoutMs, controller, () =>
         Promise.all(Array.from({ length: Math.min(ownerLookupConcurrency, limit) }, probe))
       );
     } catch (error) {
@@ -420,10 +432,14 @@ function regionUnavailable(message: string): Response {
   return errorResponse(createBillFnError({ code: 'BILLFN_REGION_UNAVAILABLE', message }));
 }
 
-async function readOwnerAnswer(response: Response, controller: AbortController): Promise<boolean | null> {
+async function readOwnerAnswer(
+  response: Response,
+  controller: AbortController,
+  deadline: OwnerLookupDeadline
+): Promise<boolean | null> {
   const { body, status } = response;
   const { signal } = controller;
-  if (status !== 200 || signal.aborted || !body) {
+  if (status !== 200 || signal.aborted || ownerLookupExpired(deadline) || !body) {
     void body?.cancel().catch(() => {});
     controller.abort();
     return null;
@@ -435,10 +451,10 @@ async function readOwnerAnswer(response: Response, controller: AbortController):
   const decoder = new TextDecoder();
   let text = '';
   let size = 0;
+  let chunks = 0;
   try {
-    for (;;) {
+    while (!signal.aborted && !ownerLookupExpired(deadline)) {
       const { value, done } = await reader.read();
-      if (signal.aborted) return null;
       if (done) break;
       size += value.byteLength;
       if (size > MAX_OWNER_LOOKUP_BODY_BYTES) {
@@ -446,6 +462,15 @@ async function readOwnerAnswer(response: Response, controller: AbortController):
         return null;
       }
       text += decoder.decode(value, { stream: true });
+      chunks++;
+      if (chunks % OWNER_LOOKUP_CHUNKS_PER_TURN === 0) {
+        // Buffered reads can otherwise delay the deadline timer for every probe.
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      }
+    }
+    if (signal.aborted || ownerLookupExpired(deadline)) {
+      controller.abort();
+      return null;
     }
     const owned = asRecord(parseJsonRecord(text + decoder.decode())?.data)?.owned;
     return typeof owned === 'boolean' ? owned : null;
