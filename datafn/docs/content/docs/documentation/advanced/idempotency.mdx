@@ -90,7 +90,9 @@ The lookup order is unchanged: the receipt for the request's namespace and actor
 
 - the receipt acknowledged a success whose `affectedIds` is exactly the record the retry targets (a retry with no record `id` cannot be attributed);
 - the request namespace's change log (`__datafn_changes`) has a row for that resource and record id, written within two minutes of the receipt; and
-- no other namespace's change log has such a row (the evidence would be ambiguous, so the receipt cannot be given to either).
+- no other namespace's change log has a row for that record id in that window (the evidence would be ambiguous, so the receipt cannot be given to either).
+
+A legacy receipt carries no actor, so the evidence binds it to a namespace, not to a caller: another actor of the same namespace that reuses the same `clientId` and `mutationId` for the same record is attributed as well.
 
 | Outcome | What happens |
 | --- | --- |
@@ -98,7 +100,7 @@ The lookup order is unchanged: the receipt for the request's namespace and actor
 | Legacy receipt, not attributed | The mutation is rejected with a non-retryable `CONFLICT` whose message names `legacy-receipt-unattributable`. Nothing is written and no stored result is returned. The rest of a push is still applied; reconcile the row from the server as for any rejected mutation. |
 | No legacy receipt | The mutation is new and is applied. |
 
-A namespace literally named `"datafn"` gets no special match. A legacy receipt that failed with a retryable error is ignored, as a scoped one is. Legacy receipts keep the usual retention pruning: a retry after one was pruned is a new mutation.
+A namespace literally named `"datafn"` gets no special match. A legacy receipt that stored a failure is never re-applied: it is rejected the same way, because 0.2.x could store a failure for a write that had committed. Legacy receipts keep the usual retention pruning: a retry after one was pruned is a new mutation.
 
 Rollback: going back from this release to 0.8.1 is supported, because every receipt it writes, attributed ones included, is in the scoped format 0.8.1 reads. Going back to 0.2.x after any 0.3+ worker has written is not supported. To tell whether that point has passed, look for `__datafn_idempotency` rows whose `id` starts with `v2:`: once any exist, a 0.3+ worker has written. This option does not cover a 0.2.x worker still running after the switch, or writers that bypass DataFn.
 

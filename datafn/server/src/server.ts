@@ -1528,7 +1528,14 @@ export async function createDatafnServer<TContext = any>(
   // Create mutation handler and idempotency store
   const legacyTransitionUntil = config.idempotency?.legacyTransition?.until;
   if (config.idempotency?.legacyTransition !== undefined) {
-    if (typeof legacyTransitionUntil !== "string" || !Number.isFinite(Date.parse(legacyTransitionUntil))) {
+    const day = typeof legacyTransitionUntil === "string"
+      ? /^(\d{4})-(\d{2})-(\d{2})(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2}))?$/.exec(legacyTransitionUntil)
+      : null;
+    const calendar = day ? new Date(Date.UTC(+day[1]!, +day[2]! - 1, +day[3]!)) : null;
+    if (
+      !day || !calendar || calendar.getUTCFullYear() !== +day[1]! || calendar.getUTCMonth() !== +day[2]! - 1 ||
+      calendar.getUTCDate() !== +day[3]! || !Number.isFinite(Date.parse(legacyTransitionUntil!))
+    ) {
       throw new Error("DataFn idempotency.legacyTransition.until must be an ISO date or timestamp");
     }
   }

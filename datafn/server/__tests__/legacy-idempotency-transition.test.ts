@@ -261,6 +261,18 @@ describe.each(Object.keys(adapters))("legacy receipt transition (%s adapter)", (
     expect(await h.titleOf("n-ok2")).toBeUndefined();
   });
 
+  it("4c. a legacy receipt that stored a failure is rejected, never re-applied", async () => {
+    const h = await harness(FAR_FUTURE);
+    await h.writeLegacyRow("m-f", CLIENT, {
+      ok: false, mutationId: "m-f", affectedIds: [], deduped: false,
+      errors: [{ code: "INTERNAL", message: "x", path: "$", retryable: true }],
+    });
+    const res = await h.call("mutation", mutation("insert", "n-f", "F", "m-f"));
+    expect(res.status).toBe(409);
+    expect(JSON.stringify(res.body)).toContain(UNATTRIBUTABLE);
+    expect(await h.titleOf("n-f")).toBeUndefined();
+  });
+
   it("4b. a namespace literally named \"datafn\" gets no special match", async () => {
     const h = await harness(FAR_FUTURE);
     await h.writeLegacyRow("m-x", CLIENT, { ok: true, mutationId: "m-x", affectedIds: ["n-x"], errors: [], deduped: false });
@@ -305,6 +317,8 @@ describe.each(Object.keys(adapters))("legacy receipt transition (%s adapter)", (
 
   it("rejects an invalid until at startup", async () => {
     const h = await harness();
-    await expect(h.start("not-a-date")).rejects.toThrow(/legacyTransition\.until/);
+    for (const bad of ["not-a-date", "2027-02-30", "2027-13-01T00:00:00Z"]) {
+      await expect(h.start(bad)).rejects.toThrow(/legacyTransition\.until/);
+    }
   });
 });

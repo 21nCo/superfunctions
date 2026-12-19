@@ -13,6 +13,7 @@ import {
   withRevisionTarget,
   type IdempotencyStore,
   type MutationResult,
+  isLegacyRefusal,
 } from "../idempotency.js";
 import { type DFQLMutation, buildReplaceRecord } from "./dfql.js";
 import { findSystemFieldWrite, normalizeRelationFkRecord, resolveCapabilities } from "@datafn/core";
@@ -1425,7 +1426,7 @@ export async function executeMutation(
       // A refusal stored by an earlier release may name a private row.
       errors: publicReplayErrors(schema, cached.errors),
       ...(rev !== undefined && issuesRevisions(schema, mutation.resource) ? { rev } : {}),
-      deduped: true,
+      deduped: !isLegacyRefusal(cached),
     };
   };
   // Recheck the receipt under the fence and store success before commit, so

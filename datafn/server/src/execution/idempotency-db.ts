@@ -136,8 +136,12 @@ export class DbIdempotencyStore implements IdempotencyStore {
    *   (its `affectedIds` is exactly that record id), and
    * - this namespace's change log holds a row for that resource and record
    *   id, written within `LEGACY_EVIDENCE_WINDOW_MS` of the receipt, and
-   * - no other namespace's change log holds such a row (the evidence would be
-   *   ambiguous: a receipt cannot be told apart between the two).
+   * - no other namespace's change log holds a row for that record id in the
+   *   window (the evidence would be ambiguous).
+   *
+   * A legacy receipt carries no actor, so the evidence binds the receipt to a
+   * namespace, not to a caller: another actor of the same namespace reusing
+   * the same clientId and mutationId for the same record is attributed too.
    *
    * The receipt's own fields never count: 0.2.x wrote them under one shared
    * namespace. An attributed hit is answered from this namespace's own data,
@@ -169,8 +173,9 @@ export class DbIdempotencyStore implements IdempotencyStore {
     } catch {
       stored = null;
     }
-    // A retryable failure is retried, as for a scoped receipt.
-    if (stored && isRetryableMutationResult(stored)) return null;
+    // A failure (retryable or not) does not prove the write never committed
+    // (0.2.x could store a retryable receipt after a committed write), so it
+    // is never re-applied here: it falls to the unattributable refusal below.
 
     const resource = typeof target.resource === "string" ? target.resource : null;
     const id = typeof target.id === "string" ? target.id : null;
@@ -197,23 +202,31 @@ export class DbIdempotencyStore implements IdempotencyStore {
     const receiptAt = Date.parse(String(legacy.created_at));
     if (!Number.isFinite(receiptAt)) return unattributable();
 
-    const evidence = (namespaceClause: InternalWhereClause): InternalWhereClause[] => [
-      namespaceClause,
-      { field: "resource", op: "eq", value: resource },
+    // One read, compared exactly in code: the database's collation may treat
+    // namespaces, resources or ids that differ only by case as equal. Other
+    // namespaces are matched on the record id alone, whatever the resource.
+    const EVIDENCE_LIMIT = 200;
+    const rows = await this.db.internal.findMany("__datafn_changes", [
       { field: "record_id", op: "eq", value: id },
       { field: "created_at", op: "gte", value: new Date(receiptAt - LEGACY_EVIDENCE_WINDOW_MS).toISOString() },
       { field: "created_at", op: "lte", value: new Date(receiptAt + LEGACY_EVIDENCE_WINDOW_MS).toISOString() },
-    ];
-    const own = await this.db.internal.findMany("__datafn_changes", evidence({ field: "namespace", op: "eq", value: this.namespace }), { limit: 1 });
-    if (own.length === 0) return unattributable();
-    const other = await this.db.internal.findMany("__datafn_changes", evidence({ field: "namespace", op: "ne", value: this.namespace }), { limit: 1 });
-    if (other.length > 0) return unattributable();
+    ], { limit: EVIDENCE_LIMIT });
+    // Too many candidates to rule out another namespace: ambiguous.
+    if (rows.length >= EVIDENCE_LIMIT) return unattributable();
+    const exact = rows.filter((row) => row.record_id === id);
+    if (exact.some((row) => row.namespace !== this.namespace)) return unattributable();
+    if (!exact.some((row) => row.namespace === this.namespace && row.resource === resource)) return unattributable();
 
     const attributed = withRevisionTarget(
       { ok: true, mutationId, affectedIds: [id], errors: [], deduped: false },
       target,
     );
     await this.set(clientId, mutationId, attributed);
+    // set() logs and swallows a failed write; never acknowledge without the receipt.
+    const written = await this.db.internal.findOne("__datafn_idempotency", [
+      { field: "id", op: "eq", value: this.recordId(clientId, mutationId) },
+    ]);
+    if (!written) throw new Error("The legacy receipt could not be stored as a scoped receipt");
     return attributed;
   }
 

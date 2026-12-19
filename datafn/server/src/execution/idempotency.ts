@@ -109,6 +109,11 @@ export interface LegacyReceiptTransition {
 /** The error message of a legacy receipt no evidence in the request's namespace ties to the retried mutation. */
 export const LEGACY_RECEIPT_UNATTRIBUTABLE = "legacy-receipt-unattributable";
 
+/** Whether a result is the refusal of an unattributable legacy receipt (a fresh result, not a replay). */
+export function isLegacyRefusal(result: MutationResult): boolean {
+  return !result.ok && result.errors.some((error) => error.message.includes(LEGACY_RECEIPT_UNATTRIBUTABLE));
+}
+
 /** The tenant and caller an idempotency record belongs to. */
 export interface IdempotencyScope {
   namespace: string;
