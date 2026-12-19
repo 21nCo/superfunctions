@@ -290,6 +290,7 @@ export async function runProxySupervisor(stateDir: string, options: SupervisorOp
     child.once("exit", (code, signal) => { exits.set(pid, { code, signal }); void logLine(stateDir, "Caddy process exited", { pid, code, signal }); wake?.(); });
   });
   const sleep = async (ms: number) => await new Promise<void>((resolve) => {
+    if (options.signal?.aborted) { resolve(); return; }
     const timer = setTimeout(done, ms);
     function done() { clearTimeout(timer); wake = undefined; options.signal?.removeEventListener("abort", done); resolve(); }
     wake = done;

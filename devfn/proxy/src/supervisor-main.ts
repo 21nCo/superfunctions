@@ -17,7 +17,7 @@ let abortedBy: string | undefined;
 // supervisor that vanished without a recorded stop.
 for (const signal of ["SIGTERM", "SIGINT"] as const) {
   process.once(signal, () => {
-    abortedBy = `Supervisor received ${signal} and stopped; Caddy was left running. Run devfn restart to supervise it again.`;
+    abortedBy = `Supervisor received ${signal} and stopped. Check devfn status for Caddy. Run devfn restart to supervise it again.`;
     logSupervisorLineSync(stateDir, "supervisor received signal", { signal, pid: process.pid, ppid: process.ppid });
     abort.abort();
   });
@@ -29,7 +29,7 @@ function recordCrash(error: unknown): void {
     const file = path.join(stateDir!, "proxy-supervisor.json");
     const record = JSON.parse(readFileSync(file, "utf8")) as { pid?: number };
     if (record.pid !== process.pid) return;
-    const temp = `${file}.${process.pid}.tmp`;
+    const temp = `${file}.${process.pid}.crash.tmp`;
     writeFileSync(temp, `${JSON.stringify({ ...record, state: "stopped", reason: `Supervisor crashed: ${error instanceof Error ? error.message : String(error)}. See caddy.log. Run devfn restart.`, updatedAt: new Date().toISOString() }, null, 2)}\n`, { mode: 0o600 });
     renameSync(temp, file);
   } catch { /* best effort */ }
