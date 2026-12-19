@@ -55,7 +55,7 @@ When Express mounts middleware under a prefix, it removes that prefix before cal
 ```ts
 import express from 'express';
 import { authfn } from 'authfn';
-import { memoryAdapter } from '@superfunctions/db/testing';
+import { memoryAdapter } from '@superfunctions/db/adapters/memory';
 import { toExpress } from '@superfunctions/http-express';
 
 const app = express();
@@ -70,7 +70,7 @@ Use the prefix-stripping pattern for apps that use the session and account route
 ```ts
 import { Hono } from 'hono';
 import { authfn } from 'authfn';
-import { memoryAdapter } from '@superfunctions/db/testing';
+import { memoryAdapter } from '@superfunctions/db/adapters/memory';
 
 const app = new Hono();
 const auth = authfn({ namespace: 'authfn', plugins: [], basePath: '/api/auth' })
