@@ -10,6 +10,15 @@ export interface ManagedProcess {
   startedAt: string;
   readyAt?: string;
   shutdownTimeoutMs?: number;
+  /** This launch did not declare secret environment values. Absent in older records. */
+  inspectOrphanArguments?: true;
+}
+
+export interface OrphanedProcessGroup {
+  processGroup: number;
+  members: Array<{ pid: number; command: string }>;
+  truncated: boolean;
+  listingError?: string;
 }
 
 /** A recorded process identity; the birth signature tells a reused PID apart. */

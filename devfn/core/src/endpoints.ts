@@ -199,6 +199,18 @@ function rejectCredentialArgument(value: string, field: string): void {
   rejectCredentialVector([value], field);
 }
 
+/** Use the same credential grammar for observed arguments as for manifest arguments. */
+export function commandHasCredentials(command: string): boolean {
+  try {
+    rejectUrlCredentials(command, "command");
+    rejectCredentialArgument(command, "command");
+    return false;
+  } catch (error) {
+    if (error instanceof DevFnError) return true;
+    throw error;
+  }
+}
+
 interface EmbeddedScanState {
   inTag: boolean;
   tagQuote: string;

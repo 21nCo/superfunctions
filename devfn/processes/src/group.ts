@@ -1,10 +1,42 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import path from "node:path";
+import { promisify } from "node:util";
 
 import { processExists, processGroupStatus, processIdentityStatus } from "./identity.js";
-import { ProcessError, type ProcessOwnerIdentity } from "./types.js";
+import { ProcessError, type OrphanedProcessGroup, type ProcessOwnerIdentity } from "./types.js";
 
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const execFileAsync = promisify(execFile);
+const MAX_ORPHAN_MEMBERS = 20;
+const ORPHAN_LIST_TIMEOUT_MS = 2_000;
+
+/** The caller supplies the display transform so raw argv never leaves this diagnostic. */
+export async function describeOrphanedGroup(owner: ProcessOwnerIdentity, display: (command: string) => string): Promise<OrphanedProcessGroup | undefined> {
+  const { pid } = owner;
+  if ((process.platform !== "darwin" && process.platform !== "linux") || !Number.isSafeInteger(pid) || pid <= 1) return;
+  if (await processIdentityStatus(pid, owner.birthSignature, owner.startedAt) !== "exited") return;
+  const result: OrphanedProcessGroup = { processGroup: pid, members: [], truncated: false };
+  try {
+    const { stdout } = await execFileAsync("/bin/ps", ["-Aww", "-o", "pid=,pgid=,stat=,command="], {
+      env: { LC_ALL: "C" }, timeout: ORPHAN_LIST_TIMEOUT_MS, killSignal: "SIGKILL", maxBuffer: 4 * 1024 * 1024,
+    });
+    for (const line of stdout.trimEnd().split("\n")) {
+      const member = /^\s*(\d+)\s+(\d+)\s+(\S+)(?:\s+(.*))?$/.exec(line);
+      if (!member) throw new Error("Unexpected process listing format");
+      const [, memberPid, group, state, command = ""] = member;
+      if (/^[ZX]/.test(state)) continue;
+      // The PID was reused between the identity check and this snapshot.
+      if (Number(memberPid) === pid) return;
+      if (Number(group) !== pid) continue;
+      if (result.members.length < MAX_ORPHAN_MEMBERS) result.members.push({ pid: Number(memberPid), command: display(command) });
+      else result.truncated = true;
+    }
+    return result.members.length ? result : { ...result, listingError: "DEVFN_PROCESS_GROUP_NOT_VISIBLE" };
+  } catch {
+    // execFile errors can include raw stdout, so return only a stable code.
+    return { processGroup: pid, members: [], truncated: false, listingError: "DEVFN_PROCESS_GROUP_LIST_FAILED" };
+  }
+}
 
 /** Only an exited leader with an empty group, or a reused leader PID, proves nothing of a group remains. */
 export async function processGroupGone(owner: ProcessOwnerIdentity): Promise<boolean> {

@@ -19,6 +19,7 @@ import { reportRouteHealth, routeCheckTargets, waitForRouteChecks } from "./rout
 import { planResources, resourcePlanFingerprint, resourcesNeedComposeNetworks } from "./resources.js";
 import { livePublicUrls, profileTunnel, publicTemplateInputs, publishLifecycleTunnel, selectedPublicRoutes, selectionTemplateInputs, withdrawLifecycleTunnel, type PublicSelection, type TunnelOverrides } from "./tunnel.js";
 import { assertEnvironmentOutputsAvailable, claimEnvironmentOutputs, LIFECYCLE_LOCK, makeStateDirectory, releaseEnvironmentOutputs, withInstanceLifecycleLock, type EnvironmentOutputClaim } from "./outputs.js";
+import { describeOrphan, orphanSummary } from "./orphan.js";
 import { listRuntimeReceipts, newRuntimeId, readReceipt, readRuntimeId, recordRuntimeId, refuseWithoutHardLinks, secureRuntimeDirectory, sharedEnvironmentOutputs, writeEnvironmentOutputs, writeReceipt, type RuntimePath } from "./runtime.js";
 import { preflightTasks, runTask, taskInputRevision, type TaskReceipt } from "./tasks.js";
 import { DevFnError, type CleanupResult, type InstanceIdentity, type RoutingIdentity, type LifecyclePlan, type LifecycleReceipt, type StartupEnvironmentDigests, type UpOptions } from "./types.js";
@@ -849,7 +850,9 @@ async function claimLocalNamesLocked(registry: FilePortRegistry, stateDir: strin
  * cannot complete. A stop refused on identity grounds proves nothing by
  * itself: only a later status of stopped or identity-mismatch does.
  */
-async function stopVerifiedProcess(managed: ManagedProcess, supervisor: ProcessSupervisor, result: CleanupResult): Promise<void> {
+type NoteUnverifiedProcess = (managed: ManagedProcess, errorIndex: number) => void;
+
+async function stopVerifiedProcess(managed: ManagedProcess, supervisor: ProcessSupervisor, result: CleanupResult, noteUnverified?: NoteUnverifiedProcess): Promise<void> {
   const unverified = () => `Process ${managed.name} (PID ${managed.pid}) may still run but its identity cannot be verified; DevFn will not signal it.`;
   const status = await supervisor.status(managed);
   if (status === "stopped" || status === "identity-mismatch") return;
@@ -860,12 +863,17 @@ async function stopVerifiedProcess(managed: ManagedProcess, supervisor: ProcessS
     if (code !== "DEVFN_PROCESS_OWNERSHIP_MISMATCH" && code !== "DEVFN_PROCESS_IDENTITY_UNVERIFIED") throw error;
     const after = await supervisor.status(managed);
     if (after === "running" || after === "unverified") {
+      if (after === "unverified") noteUnverified?.(managed, result.errors.length);
       result.errors.push(`${code === "DEVFN_PROCESS_IDENTITY_UNVERIFIED" && error instanceof Error ? error.message : unverified()} Stop what remains, then rerun devfn down.`);
     }
     return;
   }
   const after = await supervisor.status(managed);
-  if (after === "running" || after === "unverified") { result.errors.push(`Process ${managed.name} (PID ${managed.pid}) did not exit when stopped.`); return; }
+  if (after === "running" || after === "unverified") {
+    if (after === "unverified") noteUnverified?.(managed, result.errors.length);
+    result.errors.push(`Process ${managed.name} (PID ${managed.pid}) did not exit when stopped.`);
+    return;
+  }
   result.stoppedProcesses.push(managed.name);
 }
 
@@ -876,7 +884,7 @@ async function stopVerifiedProcess(managed: ManagedProcess, supervisor: ProcessS
  * once its launcher is verified gone. Each is stopped by verified identity or
  * reported; none is assumed gone.
  */
-async function stopJournaledOwners(receipt: LifecycleReceipt, registry: FilePortRegistry, supervisor: ProcessSupervisor, compose: ComposeController, result: CleanupResult): Promise<void> {
+async function stopJournaledOwners(receipt: LifecycleReceipt, registry: FilePortRegistry, supervisor: ProcessSupervisor, compose: ComposeController, result: CleanupResult, noteUnverified?: NoteUnverifiedProcess): Promise<void> {
   let invocation: RegistryInvocation | undefined;
   try { invocation = (await registry.read()).invocations.find((item) => item.id === receipt.invocationId); }
   catch (error) { result.errors.push(error instanceof Error ? error.message : String(error)); return; }
@@ -889,7 +897,7 @@ async function stopJournaledOwners(receipt: LifecycleReceipt, registry: FilePort
         // The receipt began before this owner started, so only the owner's
         // own record time can judge a legacy signature; without it, none.
         await stopVerifiedProcess({ name: owner.node, pid: owner.process.pid, ...(owner.process.birthSignature ? { birthSignature: owner.process.birthSignature } : {}),
-          command: [], cwd: receipt.root, logPath: "", startedAt: owner.process.recordedAt ?? "" }, supervisor, result);
+          command: [], cwd: receipt.root, logPath: "", startedAt: owner.process.recordedAt ?? "" }, supervisor, result, noteUnverified);
       } else if (owner.container && !listedContainers.has(owner.container.id) && await inspectContainerRunning(owner.container) !== false) {
         result.errors.push(`Container ${owner.container.id} of ${owner.node} is journaled for invocation ${receipt.invocationId} but not in its receipt and may still run; stop it, then rerun devfn down.`);
       }
@@ -1464,7 +1472,7 @@ export class DevFnOrchestrator {
       ...(options.signal ? { signal: options.signal } : {}), name: node.name, spec: { ...spec, env: resolved.nodes[node.name].environment, command: resolved.nodes[node.name].command, script: resolved.nodes[node.name].script, health: resolvedHealth(spec.health, resolved.nodes[node.name].healthCommand, resolved.nodes[node.name].healthUrl) }, root: options.root, runtimeDir, ports,
       environment: lifecycleGeneratedEnvironment(receipt, resolved.generated),
       onStarted: async (started) => {
-        receipt.processes.push(started);
+        receipt.processes.push({ ...started, ...(!spec.secretEnv?.length ? { inspectOrphanArguments: true } : {}) });
         receipt.startedNodes?.push({ name: node.name, kind: node.kind });
         receipt.updatedAt = new Date().toISOString();
         await save();
@@ -1477,7 +1485,7 @@ export class DevFnOrchestrator {
     }
   }
 
-  private async cleanup(receipt: LifecycleReceipt, registry: FilePortRegistry, supervisor: ProcessSupervisor, compose: ComposeController, proxy: CaddyProxyController, failed: boolean, preserveRoutes = false, preserveLeases = false): Promise<CleanupResult> {
+  private async cleanup(receipt: LifecycleReceipt, registry: FilePortRegistry, supervisor: ProcessSupervisor, compose: ComposeController, proxy: CaddyProxyController, failed: boolean, preserveRoutes = false, preserveLeases = false, noteUnverified?: NoteUnverifiedProcess): Promise<CleanupResult> {
     const result: CleanupResult = { stoppedProcesses: [], stoppedServices: [], removedProxy: false, releasedPorts: false, errors: [] };
     // Public exposure ends on every binding before any process stops, also
     // for a replacement, which republishes once it is ready. While it cannot
@@ -1500,13 +1508,13 @@ export class DevFnOrchestrator {
       : historical.sort((a, b) => Date.parse(b.value.startedAt) - Date.parse(a.value.startedAt));
     for (const item of started) {
       try {
-        if (item.kind === "process") await stopVerifiedProcess(item.value, supervisor, result);
+        if (item.kind === "process") await stopVerifiedProcess(item.value, supervisor, result, noteUnverified);
         else { await compose.stop(item.value); result.stoppedServices.push(item.value.name); }
       } catch (error) {
         result.errors.push(error instanceof Error ? error.message : String(error));
       }
     }
-    await stopJournaledOwners(receipt, registry, supervisor, compose, result);
+    await stopJournaledOwners(receipt, registry, supervisor, compose, result, noteUnverified);
     // Routes of an owner that may still run keep pointing at it until a
     // later teardown resolves it.
     if (!preserveRoutes && result.errors.length === 0) {
@@ -1550,8 +1558,13 @@ export class DevFnOrchestrator {
     // interrupted down expires and the next lifecycle command completes it.
     const heartbeat = setInterval(() => { void registry.updateInvocation(receipt.invocationId, {}).catch(() => undefined); }, 60_000);
     heartbeat.unref();
+    const unverified: Array<{ managed: ManagedProcess; errorIndex: number }> = [];
+    const supervisor = new ProcessSupervisor();
     let cleanup: CleanupResult;
-    try { cleanup = await this.cleanup(receipt, registry, new ProcessSupervisor(), new ComposeController(), new CaddyProxyController(stateDir), false); }
+    try {
+      cleanup = await this.cleanup(receipt, registry, supervisor, new ComposeController(), new CaddyProxyController(stateDir), false, false, false,
+        (managed, errorIndex) => unverified.push({ managed, errorIndex }));
+    }
     finally { clearInterval(heartbeat); }
     // The instance lock is held, so any other planning/starting invocation of
     // this worktree belongs to an interrupted command.
@@ -1573,6 +1586,15 @@ export class DevFnOrchestrator {
       }
     }
     await writeReceipt(receipt, released ? { runtimeCopy: false } : {}); // Nothing is written in a released runtime directory.
+    // Observed argv is diagnostics only. Never store it in a receipt.
+    const errors = [...cleanup.errors];
+    const orphans = (await Promise.all(unverified.map(async ({ managed, errorIndex }) => {
+      const orphan = await describeOrphan(supervisor, managed, options.config.processes?.[managed.name]?.secretEnv);
+      if (!orphan) return [];
+      errors[errorIndex] += ` ${orphanSummary(orphan)}`;
+      return [{ name: managed.name, orphan }];
+    }))).flat();
+    if (orphans.length) receipt.cleanup = { ...cleanup, errors, orphans };
     return receipt;
   }
 
@@ -1583,7 +1605,11 @@ export class DevFnOrchestrator {
     // A start given exact names is judged against the manifest as that start applied it.
     options = { ...options, config: withLocalNames(options.config, receipt.profile, receipt.localNames, false).config };
     const supervisor = new ProcessSupervisor();
-    const processes = await Promise.all(receipt.processes.map(async (managed) => ({ name: managed.name, pid: managed.pid, state: await supervisor.status(managed), logPath: managed.logPath })));
+    const processes = await Promise.all(receipt.processes.map(async (managed) => {
+      const state = await supervisor.status(managed);
+      const orphan = state === "unverified" ? await describeOrphan(supervisor, managed, options.config.processes?.[managed.name]?.secretEnv) : undefined;
+      return { name: managed.name, pid: managed.pid, state, logPath: managed.logPath, ...(orphan ? { orphan } : {}) };
+    }));
     const compose = new ComposeController();
     const services = await Promise.all(receipt.services.map(async (managed) => ({ ...managed, state: await compose.status(managed) })));
     const live: { publicUrls?: Record<string, string>; environmentChanged?: Record<string, string[]> } = {};
