@@ -36,16 +36,29 @@ export type DatafnPublicLinkShareScope = "record" | "resource";
 export const PUBLIC_LINK_RESOLVE_PATH = "/datafn/public-links/resolve";
 const boundedResolveBodies = new WeakMap<Request, { complete: boolean; rejection: Response | null }>();
 
+type PublicLinkAfterCommit = (work: (db: Adapter) => Promise<void>) => void;
+
 async function writePublicLink<T>(
   db: Adapter,
   namespace: string,
-  work: (db: Adapter, fenced: boolean) => Promise<T>,
+  work: (db: Adapter, afterCommit?: PublicLinkAfterCommit) => Promise<T>,
   hasPermissionDirectory = false,
 ): Promise<T> {
   const fence = await prepareNamespaceWriteFence(db, namespace);
-  if (!fence) return work(db, false);
+  if (!fence) return work(db);
   if (hasPermissionDirectory) await ensurePermissionDirectoryOutbox(db);
-  return withNamespaceWriteFence(db, fence, (tx) => work(tx, true));
+  const settlements: Array<(db: Adapter) => Promise<void>> = [];
+  const result = await withNamespaceWriteFence(db, fence, (tx) => work(tx, (settle) => settlements.push(settle)));
+  for (const settle of settlements) {
+    try {
+      await withNamespaceWriteFence(db, fence, settle);
+    } catch (error) {
+      // The committed row is now the erase's responsibility. Do not publish
+      // a directory entry for a link that can already have been removed.
+      if (!(error instanceof NamespaceEraseWriteConflict)) throw error;
+    }
+  }
+  return result;
 }
 
 class ResolveBodyError extends RouterError {
@@ -410,9 +423,9 @@ export function createDatafnPublicLinksPlugin<TSession = unknown>(
             const body = await readJsonObject(request);
             if (!body.ok) return body.response;
             try {
-              const link = await writePublicLink(database, owner.namespace, (tx, fenced) => createDatafnPublicLink({
+              const link = await writePublicLink(database, owner.namespace, (tx, afterCommit) => createDatafnPublicLink({
                 database: tx,
-                fenced,
+                afterCommit,
                 schema,
                 modelName,
                 principalPrefix,
@@ -512,7 +525,6 @@ export function createDatafnPublicLinksPlugin<TSession = unknown>(
               const revoked = await writePublicLink(database, owner.namespace, (tx) => revokeDatafnPublicLink({
                 database: tx,
                 modelName,
-                directory: config.directory,
                 namespace: owner.namespace,
                 actorId: owner.actorId,
                 id
@@ -523,6 +535,7 @@ export function createDatafnPublicLinksPlugin<TSession = unknown>(
                   404
                 );
               }
+              await config.directory?.delete(publicLinkDirectoryKey(id.trim()));
               return okResponse({ id, revoked: true });
             } catch (error) {
               if (error instanceof NamespaceEraseWriteConflict) {
@@ -851,7 +864,7 @@ export async function resolveDatafnPublicLink(
 
 async function createDatafnPublicLink(input: {
   database: Adapter;
-  fenced: boolean;
+  afterCommit?: PublicLinkAfterCommit;
   schema: DatafnSchema;
   modelName: string;
   principalPrefix: string;
@@ -868,7 +881,7 @@ async function createDatafnPublicLink(input: {
   const permissionDirectoryRuntime = input.directory && input.resourceRegion
     ? { directory: input.directory, regionId: input.resourceRegion }
     : null;
-  if (permissionDirectoryRuntime && !input.fenced) {
+  if (permissionDirectoryRuntime && !input.afterCommit) {
     await ensurePermissionDirectoryOutbox(input.database);
   }
 
@@ -915,27 +928,23 @@ async function createDatafnPublicLink(input: {
         permissionMutation,
         input.namespace,
         permissionDirectoryRuntime.regionId,
-        { pending: !input.fenced },
+        { pending: !input.afterCommit },
       )
     : null;
 
-  const settlePermissionDirectoryTask = async () => {
+  const settlePermissionDirectoryTask = async (db = input.database) => {
     if (!permissionDirectoryRuntime || !permissionDirectoryTaskId) return;
     try {
-      const release = await markPermissionDirectorySyncReady(
-        input.database,
-        permissionDirectoryTaskId,
-      );
-      if (release === "ownership-lost") {
+      if (!input.afterCommit && await markPermissionDirectorySyncReady(db, permissionDirectoryTaskId) === "ownership-lost") {
         permissionDirectoryTaskId = await enqueuePermissionDirectorySync(
-          input.database,
+          db,
           permissionMutation,
           input.namespace,
           permissionDirectoryRuntime.regionId,
         );
       }
       await drainPermissionDirectorySync(
-        input.database,
+        db,
         permissionDirectoryTaskId,
         permissionDirectoryRuntime,
       );
@@ -976,6 +985,7 @@ async function createDatafnPublicLink(input: {
       permissionDirectoryRuntime,
     );
   } catch (error) {
+    if (input.afterCommit) throw error;
     const failedPermissionRecord = getFailedSharePermissionRecord(error);
     const compensationSnapshot = failedPermissionRecord
       ? {
@@ -1048,6 +1058,7 @@ async function createDatafnPublicLink(input: {
     throw error;
   }
   if (!shareResult.ok) {
+    if (input.afterCommit) throw new DatafnPublicLinkInputError(shareResult.message, shareResult.path);
     try {
       await input.database.delete({
         model: input.modelName,
@@ -1072,6 +1083,7 @@ async function createDatafnPublicLink(input: {
       namespace: input.namespace,
     });
   } catch (activationError) {
+    if (input.afterCommit) throw activationError;
     const compensationSnapshot = {
       ...permissionSnapshot,
       compensationExpectedCanonical: shareResult.permissionRecord,
@@ -1124,7 +1136,12 @@ async function createDatafnPublicLink(input: {
   }
   record.revokedAt = null;
   record.updatedAt = activatedAt;
-  if (permissionDirectoryRuntime) {
+  if (input.afterCommit) {
+    if (input.directory) input.afterCommit(async (db) => {
+      await settlePermissionDirectoryTask(db);
+      await input.directory!.put(publicLinkDirectoryRecord(record));
+    });
+  } else if (permissionDirectoryRuntime) {
     await settlePermissionDirectoryTask();
   } else {
     await syncDatafnPermissionGrantAfterCommit(
@@ -1140,7 +1157,7 @@ async function createDatafnPublicLink(input: {
       null,
     );
   }
-  await input.directory?.put(publicLinkDirectoryRecord(record));
+  if (!input.afterCommit) await input.directory?.put(publicLinkDirectoryRecord(record));
 
   return {
     id,
@@ -1156,7 +1173,6 @@ async function createDatafnPublicLink(input: {
 async function revokeDatafnPublicLink(input: {
   database: Adapter;
   modelName: string;
-  directory?: IndexedDirectoryStoreAdapter;
   namespace: string;
   actorId: string;
   id: string;
@@ -1181,7 +1197,6 @@ async function revokeDatafnPublicLink(input: {
     },
     namespace: input.namespace
   });
-  await input.directory?.delete(publicLinkDirectoryKey(id));
   return true;
 }
 

@@ -1,7 +1,7 @@
-import { kyselyAdapter } from "@superfunctions/db/adapters";
-import type { Adapter, DeleteManyParams } from "@superfunctions/db";
+import { createMemoryIndexedDirectoryStore, kyselyAdapter } from "@superfunctions/db/adapters";
+import type { Adapter, DeleteManyParams, IndexedDirectoryStoreAdapter } from "@superfunctions/db";
 import type { DatafnSchema } from "@datafn/core";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDatafnPublicLinksPlugin, createDatafnServer, type DatafnServer } from "../src/index.js";
 import { READ_CHUNK } from "../src/execution/revisions.js";
 import { mixedSelfReferenceCycle } from "./drizzle-sqlite/fixture.js";
@@ -43,7 +43,9 @@ describe.skipIf(!postgresUrl)("DATA-128 namespace erase fencing on PostgreSQL", 
   const connect = (url?: string) => {
     const kysely = createPostgresKysely(url, 4);
     connections.push(kysely);
-    return kyselyAdapter({ db: kysely, dialect: "postgres", schema: { note: "note", step: "step" } });
+    return kyselyAdapter({
+      db: kysely, dialect: "postgres", schema: { note: "note", step: "step", publicLink: "publicLink" },
+    });
   };
 
   beforeEach(async () => {
@@ -66,11 +68,12 @@ describe.skipIf(!postgresUrl)("DATA-128 namespace erase fencing on PostgreSQL", 
     return connect(url.toString());
   }
 
-  async function serve(schema: DatafnSchema, db: Adapter) {
+  async function serve(schema: DatafnSchema, db: Adapter, directory?: IndexedDirectoryStoreAdapter) {
     const server = await createDatafnServer({
       schema, database: db,
       allowUnknownResources: true,
       publicLinks: createDatafnPublicLinksPlugin({
+        directory,
         authenticateOwner: (request) => request.headers.get("x-namespace"),
         getOwnerNamespace: (actorId) => `user:${actorId}`,
         getOwnerActorId: (namespace) => namespace.slice("user:".length),
@@ -175,6 +178,48 @@ describe.skipIf(!postgresUrl)("DATA-128 namespace erase fencing on PostgreSQL", 
     expect(await base.rawSql!.query('SELECT "__ns" FROM note')).toEqual([{ __ns: bob }]);
     expect(await base.rawSql!.query('SELECT record_id, op FROM __datafn_changes WHERE namespace = ?', [alice]))
       .toEqual([{ record_id: "note:before", op: "delete" }]);
+  });
+
+  it("refuses a write that observed an older generation before opening its transaction", async () => {
+    const base = await notes();
+    const eraser = await serve(noteSchema, base);
+    const db = database();
+    const reached = gate();
+    const resume = gate();
+    const writer = await serve(noteSchema, {
+      ...db,
+      async transaction(work, options) {
+        reached.release();
+        await resume.wait;
+        return db.transaction(work, options);
+      },
+    });
+
+    const writing = post(writer, "mutation", alice, noteInsert("note:late"));
+    try {
+      await Promise.race([reached.wait, writing]);
+      await eraser.eraseNamespace(alice);
+    } finally {
+      resume.release();
+      await writing.catch(() => undefined);
+    }
+    expect(await writing).toMatchObject({ ok: false, error: { code: "CONFLICT" } });
+    expect(await base.rawSql!.query("SELECT id FROM note")).toEqual([]);
+  });
+
+  it("commits a public-link revocation when directory invalidation fails", async () => {
+    const db = database();
+    await db.rawSql!.execute(`CREATE TABLE "publicLink" (id text, "__ns" text,
+      "revokedAt" bigint, "updatedAt" bigint, "updatedBy" text, PRIMARY KEY ("__ns", id))`);
+    const id = "plink:test-link";
+    await db.rawSql!.execute('INSERT INTO "publicLink" (id, "__ns") VALUES (?, ?)', [id, alice]);
+    const directory = createMemoryIndexedDirectoryStore();
+    directory.delete = vi.fn(async () => { throw new Error("test directory outage"); });
+    const writer = await serve(noteSchema, db, directory);
+
+    await post(writer, "public-links/revoke", alice, { id }).catch(() => undefined);
+    expect(directory.delete).toHaveBeenCalledOnce();
+    expect(await db.rawSql!.query('SELECT id FROM "publicLink" WHERE "revokedAt" IS NOT NULL')).toEqual([{ id }]);
   });
 
   it("scopes a bulk deletion of a unique cycle to the fenced namespace", async () => {

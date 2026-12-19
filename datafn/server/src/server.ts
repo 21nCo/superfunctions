@@ -1228,10 +1228,10 @@ export async function createDatafnServer<TContext = any>(
       namespaceIsolated = true;
       namespaceColumn = rlnConfig.columnName ?? namespaceColumn;
       if (crossNamespaceDb && supportsNamespaceEraseFence(crossNamespaceDb)) {
-        eraseTransaction = (work) => crossNamespaceDb.transaction((tx) => work(
+        eraseTransaction = (work, options) => crossNamespaceDb.transaction((tx) => work(
           wrapWithRowLevelNamespace(tx, rlnConfig) as unknown as Adapter,
           tx as unknown as Adapter,
-        ));
+        ), options);
       }
       // Ensure internal is the original unwrapped internal
       (db as any).internal = internal;
@@ -2746,7 +2746,7 @@ export async function createDatafnServer<TContext = any>(
         plugin.eraseNamespace ? [plugin.eraseNamespace.bind(plugin)] : []),
       directories: permissionDirectoryRetryRuntimes,
       transaction: eraseTransaction,
-      recordDeletes: async (changeNamespace, changes, after, transaction) => {
+      recordDeletes: async (changeNamespace, changes, effects, transaction) => {
         const changeTracking = new ChangeTrackingService(db!, changeNamespace, sequenceStore);
         const write = async (tracking: ChangeTrackingService) => {
           const seqs = await tracking.getNextServerSeqBatch(changes.length);
@@ -2783,14 +2783,15 @@ export async function createDatafnServer<TContext = any>(
         if (transaction) {
           await changeTracking.ensureReady();
           const committed = await transaction(async (tx) => {
+            await effects?.before?.();
             const seqs = await write(changeTracking.withDb(tx));
-            await after?.(tx);
+            await effects?.after?.(tx);
             return seqs;
           });
           noteChanges(committed);
         } else {
           await write(changeTracking);
-          await after?.(db!);
+          await effects?.after?.(db!);
         }
       },
       logger,

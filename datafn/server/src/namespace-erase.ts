@@ -33,7 +33,7 @@ import {
   type DatafnRelationSchema,
   type DatafnSchema,
 } from "@datafn/core";
-import type { Adapter, RawSqlExecutor } from "@superfunctions/db";
+import type { Adapter, RawSqlExecutor, TransactionAdapter } from "@superfunctions/db";
 import type { InternalWhereClause } from "@superfunctions/db/types";
 
 import {
@@ -213,22 +213,23 @@ export interface NamespaceEraseInput {
   recordDeletes: (
     namespace: string,
     changes: readonly NamespaceEraseChange[],
-    after?: (db: Adapter) => Promise<unknown>,
+    effects?: { before?: () => Promise<void>; after?: (db: Adapter) => Promise<unknown> },
     transaction?: EraseStep,
   ) => Promise<void>;
   /** Bind both namespace views to one transaction for an erase step. */
-  transaction?: <T>(work: (db: Adapter, crossNamespaceDb: Adapter) => Promise<T>) => Promise<T>;
+  transaction?: EraseStep;
   /** Runs a step with the generation locked, using the unfenced transaction adapters. */
   writeStep?: EraseStep;
   logger?: DatafnLogger;
 }
 
-type EraseStep = <T>(work: (db: Adapter, crossNamespaceDb: Adapter) => Promise<T>) => Promise<T>;
+type TransactionOptions = Parameters<Adapter["transaction"]>[1];
+type EraseStep = <T>(work: (db: Adapter, crossNamespaceDb: Adapter) => Promise<T>, options?: TransactionOptions) => Promise<T>;
 
 /** Route each write through the current erase's transaction, including plugin
  * writes. Probes and preparation stay outside so a missing optional table can
  * fail and roll back a write before its existence is checked. */
-function fencedEraseAdapter(db: Adapter, run: <T>(work: (tx: Adapter) => Promise<T>) => Promise<T>): Adapter {
+function fencedEraseAdapter(db: Adapter, run: <T>(work: (tx: Adapter) => Promise<T>, options?: TransactionOptions) => Promise<T>): Adapter {
   return {
     ...db,
     create: (params) => run((tx) => tx.create(params)),
@@ -238,6 +239,14 @@ function fencedEraseAdapter(db: Adapter, run: <T>(work: (tx: Adapter) => Promise
     delete: (params) => run((tx) => tx.delete(params)),
     deleteMany: (params) => run((tx) => tx.deleteMany(params)),
     upsert: (params) => run((tx) => tx.upsert(params)),
+    transaction: (work, options) => run((tx) => work(tx as unknown as TransactionAdapter), options),
+    ...(db.rawSql && {
+      rawSql: {
+        dialect: db.rawSql.dialect,
+        query: (sql, params) => run((tx) => tx.rawSql!.query(sql, params)),
+        execute: (sql, params) => run((tx) => tx.rawSql!.execute(sql, params)),
+      },
+    }),
     internal: {
       ...db.internal,
       create: (table, data) => run((tx) => tx.internal.create(table, data)),
@@ -532,18 +541,24 @@ async function rawDelete(
   table: string,
   column: string,
   values: readonly string[],
+  writeStep?: EraseStep,
 ): Promise<number> {
   if (values.length === 0) return 0;
-  return whenTargetExists({ probe: () => raw.query(`SELECT 1 FROM ${quoteIdentifier(raw, table)} LIMIT 1`) }, async () => {
+  const remove = async (tx: RawSqlExecutor) => {
     let removed = 0;
     for (const chunk of inChunks(values)) {
       const where = `${quoteIdentifier(raw, column)} IN (${chunk.map(() => "?").join(", ")})`;
-      const [row] = await raw.query(`SELECT count(*) AS n FROM ${quoteIdentifier(raw, table)} WHERE ${where}`, chunk);
-      await raw.execute(`DELETE FROM ${quoteIdentifier(raw, table)} WHERE ${where}`, chunk);
+      const [row] = await tx.query(`SELECT count(*) AS n FROM ${quoteIdentifier(raw, table)} WHERE ${where}`, chunk);
+      await tx.execute(`DELETE FROM ${quoteIdentifier(raw, table)} WHERE ${where}`, chunk);
       removed += Number(row?.n ?? 0);
     }
     return removed;
-  }, 0);
+  };
+  return whenTargetExists(
+    { probe: () => raw.query(`SELECT 1 FROM ${quoteIdentifier(raw, table)} LIMIT 1`) },
+    () => writeStep ? writeStep((_db, crossDb) => remove(crossDb.rawSql!)) : remove(raw),
+    0,
+  );
 }
 
 /** An installed legacy grant table, with its physical holder and namespace columns. */
@@ -620,6 +635,7 @@ export async function eraseDatafnNamespace(
 ): Promise<DatafnNamespaceEraseResult> {
   assertErasableNamespace(input.namespace);
   const outerDb = input.db;
+  const raw = input.crossNamespaceDb.rawSql;
   const superseded = () => new DatafnNamespaceEraseError(
     "DATAFN_NAMESPACE_ERASE_SUPERSEDED", "another call took this erase over; retry to complete it",
   );
@@ -635,16 +651,16 @@ export async function eraseDatafnNamespace(
       return beginNamespaceErase(db, namespace, true);
     });
     const generation = erase.generation;
-    runStep = (work) => transaction(async (db, crossNamespaceDb) => {
+    runStep = (work, options) => transaction(async (db, crossNamespaceDb) => {
       if (await takeNamespaceEraseFence(db, namespace) !== generation) throw superseded();
       return work(db, crossNamespaceDb);
-    });
+    }, options);
     const { crossNamespaceDb, recordDeletes } = input;
     input = {
       ...input,
-      db: fencedEraseAdapter(outerDb, (work) => runStep(work)),
-      crossNamespaceDb: fencedEraseAdapter(crossNamespaceDb, (work) => runStep((_db, tx) => work(tx))),
-      recordDeletes: (changeNamespace, changes, after) => recordDeletes(changeNamespace, changes, after, runStep),
+      db: fencedEraseAdapter(outerDb, runStep),
+      crossNamespaceDb: fencedEraseAdapter(crossNamespaceDb, (work, options) => runStep((_db, tx) => work(tx), options)),
+      recordDeletes: (changeNamespace, changes, effects) => recordDeletes(changeNamespace, changes, effects, runStep),
       writeStep: runStep,
     };
   }
@@ -706,7 +722,7 @@ export async function eraseDatafnNamespace(
     add(table, await whenTableExists(db, table, namespace, () => db.deleteMany({ model: table, where: [], namespace }), 0));
   }
   for (const { table, namespaceColumn } of legacy.raw) {
-    add(table, await runStep((_db, crossDb) => rawDelete(crossDb.rawSql!, table, namespaceColumn, [namespace])));
+    add(table, await rawDelete(raw!, table, namespaceColumn, [namespace], input.writeStep));
   }
 
   // 3. Settle the namespace's other permission-directory work. Tasks another
@@ -736,7 +752,7 @@ export async function eraseDatafnNamespace(
       }
     }
     for (const { table, userColumn } of legacy.raw) {
-      add(table, await runStep((_db, crossDb) => rawDelete(crossDb.rawSql!, table, userColumn, actors)));
+      add(table, await rawDelete(raw!, table, userColumn, actors, input.writeStep));
     }
     await eraseHeldRows(input, principals, actors, unsettled, add);
   }
@@ -1256,7 +1272,7 @@ async function replayPlan(input: NamespaceEraseInput): Promise<void> {
     if (!settled) continue;
     const drop = (db: Adapter) => db.internal.delete(IDEMPOTENCY_TABLE, where);
     if ("changes" in part) {
-      await input.recordDeletes(part.namespace, part.changes, drop);
+      await input.recordDeletes(part.namespace, part.changes, { after: drop });
       continue;
     }
     const { namespace: heldNamespace, actorId, lostGrants } = part;
@@ -1264,7 +1280,7 @@ async function replayPlan(input: NamespaceEraseInput): Promise<void> {
       resource: ACTOR_REVOCATIONS_RESOURCE,
       id: `${input.namespace}:${actorId}`,
       record: { actorId, lostGrants },
-    }], drop);
+    }], { after: drop });
   }
 }
 
@@ -1467,7 +1483,7 @@ async function tombstoneTable(
   for (;;) {
     const page = await table.page(cursor.after);
     if (page === null) return tombstones;
-    if (table.deindex) {
+    if (table.deindex && !(input.writeStep && writeTombstones)) {
       if (input.writeStep) await input.writeStep(() => table.deindex!(page.rows));
       else await table.deindex(page.rows);
     }
@@ -1481,7 +1497,10 @@ async function tombstoneTable(
         const lastBatch = start + TOMBSTONE_BATCH >= page.rows.length;
         cursor.after = lastBatch ? page.next : table.keyOf(batch[batch.length - 1]!);
         cursor.done = lastBatch && page.done;
-        await input.recordDeletes(input.namespace, changes, (db) => saveCursor({ ...input, db }, key, cursor));
+        await input.recordDeletes(input.namespace, changes, {
+          before: table.deindex ? () => table.deindex!(batch) : undefined,
+          after: (db) => saveCursor({ ...input, db }, key, cursor),
+        });
         tombstones += changes.length;
         finalCursorSaved = lastBatch;
         continue;
@@ -1794,6 +1813,7 @@ async function deindexCascades(
   model: string,
   ids: readonly string[],
   seen: Set<string>,
+  remove = (resource: string, children: readonly string[]) => deindexRows(input, resource, children),
 ): Promise<void> {
   if (!input.searchProvider) return;
   const { db, namespace } = input;
@@ -1808,8 +1828,8 @@ async function deindexCascades(
       const children = rows.map((row) => row.id)
         .filter((id): id is string => typeof id === "string" && !seen.has(JSON.stringify([resource, id])));
       for (const id of children) seen.add(JSON.stringify([resource, id]));
-      await deindexRows(input, resource, children);
-      await deindexCascades(input, cascades, resource, children, seen);
+      await remove(resource, children);
+      await deindexCascades(input, cascades, resource, children, seen, remove);
     }
   }
 }
@@ -1929,26 +1949,35 @@ async function deleteResourceRows(
   let deleted = 0;
   const run: EraseStep = input.writeStep ?? ((work) => work(db, input.crossNamespaceDb));
   // De-index, then revisions: an interrupted call leaves the row, so a retry finds both.
-  const clearRows = async (ids: string[], activeDb = db) => {
-    const active = activeDb === db ? input : { ...input, db: activeDb };
-    await deindexRows(active, model, ids);
-    await deindexCascades(active, cascades, model, ids, new Set());
-    await assertEraseOwner();
-    return activeDb.internal.delete(REVISIONS_TABLE, [
-      { field: "namespace", op: "eq", value: namespace },
-      { field: "resource", op: "eq", value: model },
-      { field: "record_id", op: "in", value: ids },
-    ]);
-  };
-  const remove = async (ids: string[]) => {
+  const clearRows = async (ids: string[], deleteRows = false) => {
+    const targets: Array<{ resource: string; ids: readonly string[] }> = [];
+    // PostgreSQL rolls back a transaction on a missing table. Plan these
+    // reads outside, and do no cleanup if another erase takes over meanwhile.
+    if (input.writeStep) await deindexCascades(input, cascades, model, ids, new Set(), async (resource, children) => {
+      targets.push({ resource, ids: children });
+    });
     const removed = await run(async (activeDb) => {
-      const revisions = await clearRows(ids, activeDb);
-      const records = await activeDb.deleteMany({ model, where: [{ field: "id", operator: "in", value: ids }], namespace });
+      await deindexRows(input, model, ids);
+      if (input.writeStep) {
+        for (const target of targets) await deindexRows(input, target.resource, target.ids);
+      } else {
+        await deindexCascades(input, cascades, model, ids, new Set());
+      }
+      await assertEraseOwner();
+      const revisions = await activeDb.internal.delete(REVISIONS_TABLE, [
+        { field: "namespace", op: "eq", value: namespace },
+        { field: "resource", op: "eq", value: model },
+        { field: "record_id", op: "in", value: ids },
+      ]);
+      const records = deleteRows
+        ? await activeDb.deleteMany({ model, where: [{ field: "id", operator: "in", value: ids }], namespace })
+        : 0;
       return { records, revisions };
     });
     add(REVISIONS_TABLE, removed.revisions);
     deleted += removed.records;
   };
+  const remove = (ids: string[]) => clearRows(ids, true);
   const fenced = { rows: 0 };
   if (selfReferences.length > 0) {
     const parents = await selfReferenceGraph(input, model, selfReferences, fence, fenced);
@@ -1996,12 +2025,12 @@ async function deleteResourceRows(
     // More of them than a statement binds go in one namespace-wide statement,
     // only when no row of the resource was written after the fence.
     if (pointable.length < selfReferences.length && parents.size > READ_CHUNK && fenced.rows === 0) {
-      for (const chunk of inChunks([...parents.keys()])) add(REVISIONS_TABLE, await run((activeDb) => clearRows(chunk, activeDb)));
+      for (const chunk of inChunks([...parents.keys()])) await clearRows(chunk);
       return deleted + await deleteCycle();
     }
     if (pointable.length < selfReferences.length && parents.size > 0) {
       const ids = [...parents.keys()];
-      add(REVISIONS_TABLE, await run((activeDb) => clearRows(ids, activeDb)));
+      await clearRows(ids);
       deleted += await deleteCycle(ids);
     }
   }
