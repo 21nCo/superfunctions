@@ -26,7 +26,7 @@ Screens read their look only from UIfn semantic tokens and CSS variables (`--uif
 
 ## Example layout
 
-The JSON shows the fields to merge into an existing manifest. Keep its `version`, `type` and `files` (the release tooling compares `version` with the tag).
+The layout is illustrative: `@authfn/svelte` does not ship `./ui` yet, and the names show the target shape. The JSON shows the fields to merge into an existing manifest. Keep its `version` and `type` (the release tooling compares `version` with the tag), and keep `files` limited to published output, adding an exclusion for test files under `dist` when the build copies them (see the build bullet below).
 
 ```json
 {
