@@ -1,0 +1,434 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import { closeSync, constants as fsConstants, openSync } from "node:fs";
+import { copyFile, open, readFile, rename, stat, truncate, writeFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+import path from "node:path";
+
+import { parseProxyOwner, proxyOwnerStatus, type ProxyOwner, type ProxySettings } from "@devfn/ports";
+import { processBirthSignature, processIdentityStatus } from "@devfn/processes";
+
+/** Caddy's stdout and stderr, and the supervisor's own lines, appended in the state directory. */
+export const CADDY_LOG_FILE = "caddy.log";
+/** The supervisor's record: its process, state and the most recent Caddy exits it saw. */
+export const PROXY_SUPERVISOR_FILE = "proxy-supervisor.json";
+/** Opt-out for supervision; tests that drive Caddy fixtures set it to "off". */
+export const PROXY_SUPERVISOR_ENV = "DEVFN_PROXY_SUPERVISOR";
+
+/** The log is rotated to caddy.log.1 once it passes this size, so it never holds more than about twice this. */
+export const CADDY_LOG_MAX_BYTES = 5 * 1024 * 1024;
+const MAX_EVENTS = 20;
+/** At most this many restarts within RESTART_WINDOW_MS; one more exit stops supervision so a crash loop stays visible. */
+export const RESTART_LIMIT = 5;
+const RESTART_WINDOW_MS = 10 * 60_000;
+const BACKOFF_BASE_MS = 1_000;
+const BACKOFF_MAX_MS = 30_000;
+
+export interface ProxyExitEvent {
+  /** When the supervisor saw Caddy gone. */
+  at: string;
+  /** The Caddy process that exited, when one was recorded. */
+  pid?: number;
+  /** Exit code and signal; both null when the exiting Caddy was not the supervisor's own child, which only its parent can read. */
+  code: number | null;
+  signal: string | null;
+  /** How the exit was observed, or why its status is unknown. */
+  detail: string;
+  /** The last lines Caddy logged before it exited. */
+  lastLog?: string[];
+  /** The Caddy started in its place, when the restart succeeded. */
+  restartedPid?: number;
+  /** Why the restart failed, when it did. */
+  error?: string;
+}
+
+export interface ProxySupervisorRecord {
+  pid: number;
+  birthSignature?: string;
+  startedAt: string;
+  /** watching: Caddy runs; restarting: waiting out a backoff; gave-up: restart limit reached or restart impossible; stopped: no routes left to serve. */
+  state: "watching" | "restarting" | "gave-up" | "stopped";
+  reason?: string;
+  updatedAt: string;
+  /** Newest last, at most 20. */
+  events: ProxyExitEvent[];
+}
+
+export interface ProxySupervisionStatus {
+  /** The recorded DevFn Caddy: running, down (exited or its PID reused), unverified, or none recorded. */
+  caddy: "running" | "down" | "unverified" | "none";
+  pid?: number;
+  /** The supervisor process, or its last recorded state when it no longer runs. */
+  supervisor: "watching" | "restarting" | "gave-up" | "stopped" | "not-running";
+  supervisorPid?: number;
+  reason?: string;
+  /** Restarts the supervisor made in the last hour. */
+  recentRestarts: number;
+  /** The most recent Caddy exits, newest last (at most 5). */
+  exits: ProxyExitEvent[];
+  logPath: string;
+}
+
+export function caddyLogPath(stateDir: string): string { return path.join(stateDir, CADDY_LOG_FILE); }
+function recordPath(stateDir: string): string { return path.join(stateDir, PROXY_SUPERVISOR_FILE); }
+
+export function supervisionEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return !["off", "0", "false"].includes((env[PROXY_SUPERVISOR_ENV] ?? "").trim().toLowerCase());
+}
+
+/** Rotate the log to caddy.log.1 when it is over the cap: renamed when nothing holds it, else copied and truncated in place. */
+async function rotateLog(stateDir: string, inUse: boolean): Promise<void> {
+  const file = caddyLogPath(stateDir);
+  const size = await stat(file).then((item) => item.size, () => 0);
+  if (size <= CADDY_LOG_MAX_BYTES) return;
+  if (!inUse) { await rename(file, `${file}.1`); return; }
+  // Caddy holds the log in append mode, so after truncation its writes continue at the new end.
+  await copyFile(file, `${file}.1`);
+  await truncate(file, 0);
+}
+
+/**
+ * A descriptor for Caddy's stdout and stderr, appending to the state
+ * directory's log. Only a start with no DevFn Caddy running passes
+ * `rotate`, so a rename never leaves a live Caddy writing to caddy.log.1.
+ * The caller closes it once the child holds its own copy.
+ */
+export async function openCaddyLog(stateDir: string, rotate = true): Promise<number> {
+  if (rotate) await rotateLog(stateDir, false).catch(() => undefined);
+  return openSync(caddyLogPath(stateDir), fsConstants.O_WRONLY | fsConstants.O_APPEND | fsConstants.O_CREAT, 0o600);
+}
+
+/** Append one supervisor line to the Caddy log, so the log alone tells the whole story. */
+async function logLine(stateDir: string, message: string, fields: Record<string, unknown> = {}): Promise<void> {
+  const line = `${JSON.stringify({ level: "info", ts: Date.now() / 1000, logger: "devfn.supervisor", msg: message, ...fields })}\n`;
+  await writeFile(caddyLogPath(stateDir), line, { flag: "a", mode: 0o600 }).catch(() => undefined);
+}
+
+/** Caddy's own non-empty lines in the last 64 KiB of one log file. */
+async function caddyLinesOf(file: string): Promise<string[]> {
+  try {
+    const handle = await open(file, "r");
+    try {
+      const { size } = await handle.stat();
+      const length = Math.min(size, 64 * 1024);
+      const buffer = Buffer.alloc(length);
+      await handle.read(buffer, 0, length, size - length);
+      return buffer.toString("utf8").split("\n").filter((line) => line.trim() && !line.includes("\"logger\":\"devfn.supervisor\""));
+    } finally { await handle.close(); }
+  } catch { return []; }
+}
+
+/** The last few lines Caddy itself logged, each cut to 500 characters; a rotation just before the exit is read through caddy.log.1. */
+async function lastCaddyLines(stateDir: string, count = 5): Promise<string[]> {
+  let lines = await caddyLinesOf(caddyLogPath(stateDir));
+  if (lines.length < count) lines = [...await caddyLinesOf(`${caddyLogPath(stateDir)}.1`), ...lines];
+  return lines.slice(-count).map((line) => line.length > 500 ? `${line.slice(0, 500)}…` : line);
+}
+
+export async function readSupervisorRecord(stateDir: string): Promise<ProxySupervisorRecord | undefined> {
+  try {
+    const value = JSON.parse(await readFile(recordPath(stateDir), "utf8")) as ProxySupervisorRecord;
+    if (!value || typeof value !== "object" || !Number.isSafeInteger(value.pid) || !Array.isArray(value.events)) return undefined;
+    return value;
+  } catch { return undefined; }
+}
+
+async function writeSupervisorRecord(stateDir: string, record: ProxySupervisorRecord): Promise<void> {
+  const file = recordPath(stateDir);
+  const temp = `${file}.${process.pid}.tmp`;
+  await writeFile(temp, `${JSON.stringify({ ...record, events: record.events.slice(-MAX_EVENTS) }, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+  await rename(temp, file);
+}
+
+/** A recorded supervisor that still runs; one recorded without a birth signature never counts, so a reused PID cannot pose as it. */
+async function supervisorAlive(record: ProxySupervisorRecord | undefined): Promise<boolean> {
+  if (!record?.birthSignature) return false;
+  const status = await processIdentityStatus(record.pid, record.birthSignature, record.startedAt);
+  return status === "running" || status === "unverified";
+}
+
+async function readOwner(stateDir: string): Promise<ProxyOwner | undefined> {
+  try { return parseProxyOwner(await readFile(path.join(stateDir, "proxy-owner.json"), "utf8")); } catch { return undefined; }
+}
+
+/** Whether committed or pending route state names any route, so a running Caddy is needed. */
+async function hasRoutes(stateDir: string): Promise<boolean> {
+  for (const name of ["proxy-routes.json", "proxy-routes.pending.json"]) {
+    try {
+      const state = JSON.parse(await readFile(path.join(stateDir, name), "utf8")) as { routes?: unknown };
+      if (Array.isArray(state.routes) && state.routes.length) return true;
+    } catch { /* absent or unreadable */ }
+  }
+  return false;
+}
+
+/** The supervisor entry point: compiled next to this module. */
+export function defaultSupervisorCommand(): { command: string; args: string[] } {
+  return { command: process.execPath, args: [fileURLToPath(new URL("./supervisor-main.js", import.meta.url))] };
+}
+
+/**
+ * Start the state directory's Caddy supervisor unless a live one is still
+ * watching. Callers hold the routing and proxy locks, so two starts cannot
+ * race, and a supervisor decides to stop only under the same locks; the
+ * record is written here, before the locks are released, and the
+ * supervisor only updates its own record afterwards. A supervisor whose
+ * identity cannot be read is stopped again and not recorded.
+ */
+export async function ensureProxySupervisor(stateDir: string, command = defaultSupervisorCommand()): Promise<number | undefined> {
+  const directory = path.resolve(stateDir);
+  const previous = await readSupervisorRecord(directory);
+  if (previous && previous.state !== "stopped" && previous.state !== "gave-up" && await supervisorAlive(previous)) return previous.pid;
+  // A Caddy runs and holds the log, so it is not renamed here.
+  const log = await openCaddyLog(directory, false);
+  let child: ChildProcess;
+  try {
+    child = spawn(command.command, [...command.args, directory], { cwd: directory, detached: process.platform !== "win32", stdio: ["ignore", log, log], windowsHide: true, env: process.env });
+  } finally { closeSync(log); }
+  child.once("error", () => undefined);
+  if (!child.pid) return undefined;
+  child.unref();
+  const startedAt = new Date().toISOString();
+  let birthSignature: string | undefined;
+  for (let attempt = 0; attempt < 10 && !birthSignature && child.exitCode === null && child.signalCode === null; attempt += 1) {
+    birthSignature = await processBirthSignature(child.pid);
+    if (!birthSignature) await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  if (!birthSignature) {
+    try { child.kill("SIGTERM"); } catch { /* already exited */ }
+    return undefined;
+  }
+  await writeSupervisorRecord(directory, { pid: child.pid, birthSignature, startedAt, state: "watching", updatedAt: startedAt, events: previous?.events ?? [] });
+  return child.pid;
+}
+
+export async function proxySupervisionStatus(stateDir: string): Promise<ProxySupervisionStatus> {
+  const [owner, record] = await Promise.all([readOwner(stateDir), readSupervisorRecord(stateDir)]);
+  const ownerStatus = owner ? await proxyOwnerStatus(owner) : undefined;
+  const caddy = ownerStatus === undefined ? "none" : ownerStatus === "active" ? "running" : ownerStatus === "unverified" ? "unverified" : "down";
+  const alive = await supervisorAlive(record);
+  const hourAgo = Date.now() - 60 * 60_000;
+  return {
+    caddy, ...(owner ? { pid: owner.pid } : {}),
+    // A supervisor that died without recording why reads as not running, never as still watching.
+    supervisor: record && (alive || record.state === "gave-up" || record.state === "stopped") ? record.state : "not-running",
+    ...(record && alive ? { supervisorPid: record.pid } : {}),
+    ...(record?.reason ? { reason: record.reason } : {}),
+    recentRestarts: record?.events.filter((event) => event.restartedPid !== undefined && Date.parse(event.at) >= hourAgo).length ?? 0,
+    exits: record?.events.slice(-5) ?? [],
+    logPath: caddyLogPath(stateDir),
+  };
+}
+
+/**
+ * started: this call started Caddy; running: a live DevFn Caddy is recorded
+ * (another command started it); no-routes: every route belongs to a service
+ * that has exited; cancelled: `proceed` declined under the locks.
+ */
+export type ProxyRestartOutcome = { outcome: "started"; pid: number } | { outcome: "running"; pid: number } | { outcome: "no-routes" } | { outcome: "cancelled" };
+
+export interface SupervisorController {
+  /**
+   * Under the routing and proxy locks, start Caddy from the committed routes
+   * when no live DevFn Caddy is recorded, on the stopped Caddy's recorded
+   * ports, else `ports`. `proceed` is asked under the locks, just before a
+   * start, so a supervisor told to stop never starts one.
+   */
+  restartIfStopped(options?: { ports?: ProxySettings; proceed?: () => Promise<boolean>; onNoRoutes?: () => Promise<void> }): Promise<ProxyRestartOutcome>;
+  /** Run an action under the routing and proxy locks every route change takes. */
+  whileRoutingLocked<T>(action: () => Promise<T>): Promise<T>;
+}
+
+export interface SupervisorOptions {
+  /** A controller that reports every Caddy it spawns through onSpawned, so the supervisor is their parent and reads their exit status. */
+  createController: (onSpawned: (child: ChildProcess) => void) => SupervisorController;
+  pollMs?: number;
+  backoffBaseMs?: number;
+  signal?: AbortSignal;
+}
+
+/** Polls between full identity checks of a running Caddy; the polls in between only probe its PID. */
+const IDENTITY_RECHECK_POLLS = 30;
+
+/**
+ * Watch the state directory's DevFn Caddy and restart it from the committed
+ * routes when it exits. Each exit is recorded with its code or signal (known
+ * for Caddy processes this supervisor started), the time and Caddy's last
+ * log lines. Restarts back off exponentially; more than RESTART_LIMIT within
+ * ten minutes stops supervision with state gave-up, so a crash loop shows in
+ * devfn status instead of being hidden. Only restarts this supervisor made
+ * count toward that limit. The supervisor exits when another supervisor
+ * replaced its record, the state directory is gone, or no live route is left
+ * (decided under the routing locks, so a concurrent devfn up either sees the
+ * stop and starts a new supervisor or finds its routes seen here).
+ */
+export async function runProxySupervisor(stateDir: string, options: SupervisorOptions): Promise<void> {
+  stateDir = path.resolve(stateDir);
+  const pollMs = options.pollMs ?? 1_000;
+  const backoffBase = options.backoffBaseMs ?? BACKOFF_BASE_MS;
+  const exits = new Map<number, { code: number | null; signal: string | null }>();
+  let lastSpawned: number | undefined;
+  let wake: (() => void) | undefined;
+  const controller = options.createController((child) => {
+    if (!child.pid) return;
+    const pid = child.pid;
+    lastSpawned = pid;
+    if (child.exitCode !== null || child.signalCode !== null) { exits.set(pid, { code: child.exitCode, signal: child.signalCode }); return; }
+    child.once("exit", (code, signal) => { exits.set(pid, { code, signal }); wake?.(); });
+  });
+  const sleep = async (ms: number) => await new Promise<void>((resolve) => {
+    const timer = setTimeout(done, ms);
+    function done() { clearTimeout(timer); wake = undefined; options.signal?.removeEventListener("abort", done); resolve(); }
+    wake = done;
+    options.signal?.addEventListener("abort", done, { once: true });
+  });
+  const own = async (): Promise<ProxySupervisorRecord | undefined> => {
+    const record = await readSupervisorRecord(stateDir);
+    return record?.pid === process.pid ? record : undefined;
+  };
+  // One outage, from a Caddy exit until a Caddy runs again, is one event: failed retries update it rather than add exits.
+  let outage = false;
+  const update = async (change: Partial<ProxySupervisorRecord>, event?: ProxyExitEvent): Promise<boolean> => {
+    const record = await own();
+    if (!record) return false;
+    const events = !event ? record.events : outage && record.events.length ? [...record.events.slice(0, -1), event] : [...record.events, event];
+    await writeSupervisorRecord(stateDir, { ...record, ...change, updatedAt: new Date().toISOString(), events });
+    return true;
+  };
+  const stopFor = async (reason: string, event?: ProxyExitEvent): Promise<void> => {
+    if (await update({ state: "stopped", reason }, event)) await logLine(stateDir, "supervision stopped", { reason });
+  };
+  // A record written by an older start keeps its history; the spawner wrote it for this PID.
+  if (!await own()) {
+    const previous = await readSupervisorRecord(stateDir);
+    if (previous && previous.state !== "stopped" && previous.state !== "gave-up" && await supervisorAlive(previous)) return;
+    const birthSignature = await processBirthSignature(process.pid).catch(() => undefined);
+    if (!birthSignature) return;
+    const now = new Date().toISOString();
+    await writeSupervisorRecord(stateDir, { pid: process.pid, birthSignature, startedAt: now, state: "watching", updatedAt: now, events: previous?.events ?? [] });
+  }
+  await logLine(stateDir, "supervising Caddy", { pid: process.pid });
+  const restarts: number[] = [];
+  let lastPid = (await readOwner(stateDir))?.pid;
+  let lastPorts: ProxySettings | undefined;
+  // The Caddy whose identity was last verified, and the polls since.
+  let verified: { pid: number; birthSignature?: string; polls: number } | undefined;
+  const ownerAlive = async (owner: ProxyOwner | undefined): Promise<{ alive: boolean; status?: string }> => {
+    if (!owner || exits.has(owner.pid)) return { alive: false, ...(owner ? { status: "dead" } : {}) };
+    if (verified?.pid === owner.pid && verified.birthSignature === owner.birthSignature && verified.polls < IDENTITY_RECHECK_POLLS) {
+      try { process.kill(owner.pid, 0); verified.polls += 1; return { alive: true }; }
+      catch (error) { if ((error as NodeJS.ErrnoException).code === "EPERM") { verified.polls += 1; return { alive: true }; } }
+    }
+    const status = await proxyOwnerStatus(owner);
+    if (status === "active" || status === "unverified") {
+      verified = { pid: owner.pid, ...(owner.birthSignature ? { birthSignature: owner.birthSignature } : {}), polls: 0 };
+      return { alive: true, status };
+    }
+    verified = undefined;
+    return { alive: false, status };
+  };
+  // A lock that cannot be taken (a DevFn command holding it past the timeout) is recorded and retried, never fatal.
+  const locked = async <T>(action: () => Promise<T>): Promise<T | undefined> => {
+    try { return await controller.whileRoutingLocked(action); }
+    catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      await update({ reason: `Waiting for the DevFn routing lock: ${message}` });
+      await logLine(stateDir, "routing lock unavailable; retrying", { error: message });
+      await sleep(Math.max(pollMs, 1_000));
+      return undefined;
+    }
+  };
+  while (!options.signal?.aborted) {
+    if (!await stat(stateDir).then(() => true, () => false) || !await own()) return;
+    if (!await hasRoutes(stateDir)) {
+      const stopped = await locked(async () => {
+        if (!await own()) return true;
+        if (await hasRoutes(stateDir)) return false;
+        await stopFor("No routes are left to serve.");
+        return true;
+      });
+      if (stopped) return;
+      continue;
+    }
+    const owner = await readOwner(stateDir);
+    const { alive, status } = await ownerAlive(owner);
+    // The stopped Caddy's own ports come first for its restart, even if it was never seen running.
+    if (owner?.ports) lastPorts = owner.ports;
+    if (owner && alive) {
+      outage = false;
+      lastPid = owner.pid;
+      // A Caddy another command started during an outage ends it in the record too.
+      const record = await own();
+      if (record && (record.state !== "watching" || record.reason !== undefined)) await update({ state: "watching", reason: undefined });
+      await rotateLog(stateDir, true).catch(() => undefined);
+      await sleep(pollMs);
+      continue;
+    }
+    // Caddy is gone. Its exit status is known only when this supervisor started it.
+    const goneDetected = new Date().toISOString();
+    const goneAt = Date.now();
+    const pid = owner?.pid ?? lastPid;
+    if (pid !== undefined && !exits.has(pid) && owner && status === "dead") await sleep(Math.min(pollMs, 200));
+    const exit = pid !== undefined ? exits.get(pid) : undefined;
+    const event: ProxyExitEvent = {
+      at: goneDetected, ...(pid !== undefined ? { pid } : {}), code: exit?.code ?? null, signal: exit?.signal ?? null,
+      detail: exit ? (exit.signal ? `Caddy was stopped by ${exit.signal}.` : `Caddy exited with code ${exit.code}.`)
+        : !owner ? "No live DevFn Caddy is recorded."
+          : status === "identity-mismatch" ? "Caddy exited; its PID now belongs to another process. Its exit status was not observable: it was not started by this supervisor."
+            : "Caddy exited. Its exit status was not observable: it was not started by this supervisor.",
+      lastLog: await lastCaddyLines(stateDir),
+    };
+    if (pid !== undefined) exits.delete(pid);
+    // A retry within the same outage keeps the exit that started it and only refreshes the outcome.
+    if (outage) {
+      const previous = (await own())?.events.at(-1);
+      if (previous) Object.assign(event, { at: previous.at, pid: previous.pid, code: previous.code, signal: previous.signal, detail: previous.detail, ...(previous.lastLog ? { lastLog: previous.lastLog } : {}), ...(previous.error ? { error: previous.error } : {}) });
+    }
+    while (restarts.length && restarts[0]! < goneAt - RESTART_WINDOW_MS) restarts.shift();
+    if (restarts.length >= RESTART_LIMIT) {
+      const reason = `Caddy could not be kept running: ${restarts.length} restarts within ${RESTART_WINDOW_MS / 60_000} minutes; supervision stopped so the crash loop stays visible. Read ${caddyLogPath(stateDir)}, then run devfn up.`;
+      // Decided under the locks activation takes, so a Caddy a foreground command just started keeps its supervisor.
+      const gaveUp = await locked(async () => {
+        const current = await readOwner(stateDir);
+        if (current && (await ownerAlive(current)).alive) return false;
+        await update({ state: "gave-up", reason }, event);
+        return true;
+      });
+      if (!gaveUp) continue;
+      await logLine(stateDir, "restart limit reached; supervision stopped", { exit: event });
+      return;
+    }
+    const delay = Math.min(BACKOFF_MAX_MS, backoffBase * 2 ** restarts.length);
+    if (!await update({ state: "restarting", reason: `Restarting Caddy in ${Math.round(delay / 100) / 10}s.` })) return;
+    await logLine(stateDir, "Caddy is down; restarting", { exit: event, delayMs: delay });
+    await sleep(delay);
+    if (options.signal?.aborted || !await own()) return;
+    lastSpawned = undefined;
+    try {
+      // The no-routes stop is recorded under the same locks, so a devfn up that follows sees it and starts a new supervisor.
+      const result = await controller.restartIfStopped({ ...(lastPorts ? { ports: lastPorts } : {}), proceed: async () => !options.signal?.aborted && await own() !== undefined,
+        onNoRoutes: async () => await stopFor("Every route belongs to a service that has exited; the next devfn up starts Caddy again.",
+          { ...event, detail: `${event.detail} Every route belongs to a service that has exited, so Caddy was not started.` }) });
+      if (result.outcome === "cancelled" || result.outcome === "no-routes") return;
+      lastPid = result.pid;
+      if (result.outcome === "started") {
+        restarts.push(Date.now());
+        await update({ state: "watching", reason: undefined }, { ...event, restartedPid: result.pid });
+        outage = false;
+        await logLine(stateDir, "Caddy restarted", { pid: result.pid });
+      } else {
+        await update({ state: "watching", reason: undefined }, { ...event, detail: `${event.detail} Another DevFn command started Caddy again (pid ${result.pid}).` });
+        outage = false;
+      }
+    } catch (error) {
+      restarts.push(Date.now());
+      const message = error instanceof Error ? error.message : String(error);
+      // A Caddy this attempt spawned that exited during its start leaves its own exit status.
+      const failed = lastSpawned !== undefined ? exits.get(lastSpawned) : undefined;
+      if (lastSpawned !== undefined) exits.delete(lastSpawned);
+      const attempt = failed ? ` The Caddy it started (pid ${lastSpawned}) ${failed.signal ? `was stopped by ${failed.signal}` : `exited with code ${failed.code}`}.` : "";
+      await update({ state: "restarting", reason: `Restarting Caddy failed: ${message}${attempt}` }, { ...event, error: `${message}${attempt}` });
+      outage = true;
+      await logLine(stateDir, "restarting Caddy failed", { error: message, ...(failed ? { attempt: { pid: lastSpawned, ...failed } } : {}) });
+    }
+  }
+}
