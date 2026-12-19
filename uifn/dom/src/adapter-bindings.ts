@@ -220,18 +220,30 @@ export function createUIFnRovingFocusAdapterBinding(
         const disconnect = scope.observeMutation(root, syncItems, {
           subtree: true,
           childList: true,
-          attributeFilter: ['disabled', 'aria-disabled', 'hidden', 'class', 'style'],
+          attributeFilter: ['disabled', 'aria-disabled', 'hidden', 'inert', 'class', 'style'],
         }, true);
         add({ destroy: disconnect });
         for (let ancestor = root.parentElement; ancestor; ancestor = ancestor.parentElement) {
           add({ destroy: scope.observeMutation(ancestor, syncItems, {
-            attributeFilter: ['disabled', 'hidden', 'class', 'style'],
+            attributeFilter: ['disabled', 'hidden', 'inert', 'class', 'style'],
           }, true) });
         }
         // A CSS rule can change the box without changing the DOM, such as at a media query breakpoint.
         for (const { element } of getControls()) {
           add({ destroy: scope.observeResize(element, syncItems, true) });
         }
+        scope.window.addEventListener('resize', syncItems);
+        add({ destroy: scope.track('listener', () => scope.window.removeEventListener('resize', syncItems)) });
+        const blockDisabledButton = (event: Event) => {
+          const path = event.composedPath();
+          if (!path.includes(root) || !getControls().some(({ element }) => (
+            path.includes(element) && element.matches(':disabled, [disabled], [aria-disabled="true"]')
+          ))) return;
+          event.preventDefault();
+          event.stopPropagation();
+        };
+        add({ destroy: scope.on('click', blockDisabledButton, true) });
+        add({ destroy: scope.on('auxclick', blockDisabledButton, true) });
       }
     }
     add(createUIFnRovingFocusDomBinding({

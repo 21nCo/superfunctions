@@ -41,7 +41,36 @@ for (const { framework, description, query } of scenarios) {
     await first.focus();
     await page.keyboard.press('Home');
     await expect(hidden).toBeFocused();
+
+    const viewport = page.viewportSize()!;
+    await page.setViewportSize({ ...viewport, width: 600 });
+    await expect(tabStop).toHaveText('First');
+    await page.setViewportSize({ ...viewport, width: 1000 });
+    await first.focus();
+    await page.keyboard.press('Home');
+    await expect(hidden).toBeFocused();
+
+    await hidden.evaluate((button: HTMLElement) => { button.inert = true; });
+    await expect(tabStop).toHaveText('First');
+    await hidden.evaluate((button: HTMLElement) => { button.inert = false; });
+    await first.focus();
+    await page.keyboard.press('Home');
+    await expect(hidden).toBeFocused();
+
     await hidden.evaluate((button: HTMLElement) => { button.style.display = 'none'; });
     await expect(tabStop).toHaveText('First');
   });
 }
+
+test('a disabled React toolbar button rendered as a link suppresses activation', async ({ page }) => {
+  await page.goto(`${ADAPTER_SCENARIO_ORIGIN}/toolbar.html?framework=react&polymorphic`);
+  await page.locator('#panel').evaluate((panel: HTMLElement) => { panel.hidden = false; });
+  await page.locator('fieldset').evaluate((fieldset: HTMLFieldSetElement) => { fieldset.disabled = false; });
+  await expect(page.getByRole('button', { name: 'First' })).toHaveAttribute('tabindex', '0');
+  const disabled = page.locator('a[aria-label="Unavailable"], a[data-value="unavailable"]');
+  await expect(disabled).toHaveAttribute('href', '#unavailable');
+  await disabled.dispatchEvent('click', { button: 0, cancelable: true });
+  await disabled.dispatchEvent('auxclick', { button: 1, cancelable: true });
+  await expect(page.getByLabel('Activations')).toHaveText('0');
+  await expect(page).not.toHaveURL(/#unavailable$/);
+});

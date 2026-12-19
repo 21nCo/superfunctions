@@ -2,7 +2,10 @@
 <html lang="en">
   <head>
     <meta charset="utf-8"><title>Toolbar keyboard fixture</title>
-    <style>[data-value="hidden"] { display: none; }</style>
+    <style>
+      [data-value="hidden"] { display: none; }
+      @media (max-width: 700px) { [data-value="hidden"] { visibility: hidden; } }
+    </style>
   </head>
   <body>
     <button type="button">Before toolbar</button>
