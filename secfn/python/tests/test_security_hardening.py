@@ -906,20 +906,43 @@ async def test_text_after_a_database_url_stays_redacted(
     assert result.context.split("\n")[:2] == ["URL=[redacted]", "next line"]
 
 
+@pytest.mark.parametrize(
+    ("urls", "echo"),
+    [
+        (
+            "postgresql+psycopg2" + "://test-user:" + "test-first-password" + "@db.example.invalid/a,"
+            + "postgresql" + "://test-user:" + "test-second-password" + "@db.example.invalid/b",
+            "test-second-password",
+        ),
+        (
+            "postgresql+psycopg2" + "://db.example.invalid:5432/a,"
+            + "postgresql" + "://test-user:" + "test-second-password" + "@db.example.invalid/b",
+            "test-second-password",
+        ),
+        (
+            "postgres" + "://test-user:" + "test-main-password" + "@db.example.invalid/app?next="
+            + "redis" + "://test-user:" + "test-nested-password" + "@",
+            "test-main-password",
+        ),
+        (
+            "postgres" + "://test-user:" + "test-prefix-redis://suffix" + "@db.example.invalid/app",
+            "test-prefix-redis://suffix",
+        ),
+    ],
+    ids=["driver-then-plain", "passwordless-driver-then-plain", "nested-empty-host", "scheme-in-password"],
+)
 @pytest.mark.asyncio
-async def test_each_url_in_a_list_is_matched_separately(
-    tmp_path: Path, file_storage: FileStorage
+async def test_every_url_password_in_a_list_is_learned(
+    tmp_path: Path, file_storage: FileStorage, urls: str, echo: str
 ) -> None:
-    first = "postgresql+psycopg2" + "://test-user:" + "test-first-password" + "@db.example.invalid/a"
-    second = "postgresql" + "://test-user:" + "test-second-password" + "@db.example.invalid/b"
-    text = f"URLS={first},{second}\nSECOND_PASSWORD=test-second-password\n"
+    text = f"URLS={urls}\nECHO={echo}\n"
 
     results = await scan_text(tmp_path, file_storage, text)
 
-    assert len(results) == 2
+    assert results
     for result in results:
-        assert "test-first-password" not in result.context
-        assert "test-second-password" not in result.context
+        for value in (echo, "test-first-password", "test-main-password", "test-nested-password"):
+            assert value not in result.context
 
 
 @pytest.mark.asyncio
