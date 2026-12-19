@@ -18,6 +18,7 @@ import {
   type IdempotencyStore,
   type MutationResult,
 } from "./idempotency.js";
+import { toEpochMs } from "@datafn/core";
 import { ensureInternalTable } from "./internal-tables.js";
 import type { DatafnLogger } from "../logger.js";
 
@@ -42,6 +43,7 @@ export const LEGACY_EVIDENCE_WINDOW_MS = 120_000;
 function changeRowMatchesMutation(
   row: Record<string, unknown>,
   mutation: { operation?: unknown; record?: unknown },
+  dateFields: readonly string[] = [],
 ): boolean {
   const op = mutation.operation;
   if (op === "delete") return row.op === "delete";
@@ -56,9 +58,18 @@ function changeRowMatchesMutation(
     return false;
   }
   if (typeof stored !== "object" || stored === null) return false;
-  return Object.entries(set).every(
-    ([key, value]) => JSON.stringify((stored as Record<string, unknown>)[key]) === JSON.stringify(value),
-  );
+  return Object.entries(set).every(([key, value]) => {
+    const was = (stored as Record<string, unknown>)[key];
+    if (JSON.stringify(was) === JSON.stringify(value)) return true;
+    // 0.2.x logged a schema-declared date field as epoch milliseconds, parsed
+    // by the write path's own date parser (date-only values included).
+    if (!dateFields.includes(key) || value === null || was === null) return false;
+    try {
+      return toEpochMs(value) === toEpochMs(was);
+    } catch {
+      return false;
+    }
+  });
 }
 
 /** The fixed namespace 0.2.x stored every receipt under. */
@@ -248,7 +259,7 @@ export class DbIdempotencyStore implements IdempotencyStore {
     // the mutation sets. A coincidental change to the same record id (or a
     // 0.2.x no-op insert, which left no change row) is then never credited.
     if (!exact.some((row) =>
-      row.namespace === this.namespace && row.resource === resource && changeRowMatchesMutation(row, target))
+      row.namespace === this.namespace && row.resource === resource && changeRowMatchesMutation(row, target, this.legacyTransition?.dateFields?.(resource)))
     ) return unattributable();
 
     const attributed = withRevisionTarget(

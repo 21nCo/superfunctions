@@ -104,6 +104,8 @@ export interface IdempotencyStore {
 export interface LegacyReceiptTransition {
   untilMs: number;
   now: () => number;
+  /** Names of the schema-declared date fields of a resource (0.2.x logged these as epoch milliseconds). */
+  dateFields?: (resource: string) => readonly string[];
 }
 
 /** The error message of a legacy receipt no evidence in the request's namespace ties to the retried mutation. */

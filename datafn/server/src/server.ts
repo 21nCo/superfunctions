@@ -1550,7 +1550,13 @@ export async function createDatafnServer<TContext = any>(
       undefined,
       legacyTransitionUntil === undefined
         ? undefined
-        : { untilMs: Date.parse(legacyTransitionUntil), now: () => config.getServerTime?.() ?? Date.now() },
+        : {
+          untilMs: Date.parse(legacyTransitionUntil),
+          now: () => config.getServerTime?.() ?? Date.now(),
+          dateFields: (resource) =>
+            validatedSchema.resources.find((r) => r.name === resource)?.fields
+              .filter((f) => f.type === "date").map((f) => f.name) ?? [],
+        },
     )
     : undefined;
 

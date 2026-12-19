@@ -11,6 +11,7 @@ import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { drizzleAdapter } from "@superfunctions/db/adapters/drizzle";
 import { memoryAdapter } from "@superfunctions/db/adapters";
 import type { Adapter } from "@superfunctions/db";
+import { toEpochMs } from "@datafn/core";
 import { createDatafnServer } from "../src/server.js";
 import { DbIdempotencyStore } from "../src/execution/idempotency-db.js";
 import { idempotencyRecordId } from "../src/execution/idempotency.js";
@@ -286,6 +287,30 @@ describe.each(Object.keys(adapters))("legacy receipt transition (%s adapter)", (
     });
     const retry = await h.call("mutation", { ...mutation("insert", "n-d", "D", "m-d"), record: { title: "D", due: iso } });
     expect(retry.body.result).toMatchObject({ ok: true, deduped: true });
+  });
+
+  it("4f. a date-only value matches the epoch milliseconds the write path stored", async () => {
+    const h = await harness(FAR_FUTURE);
+    await h.writeLegacyRow("m-e", CLIENT, { ok: true, mutationId: "m-e", affectedIds: ["n-e"], errors: [], deduped: false });
+    await h.db.internal.create("__datafn_changes", {
+      id: "change:tenant:a:1:notes:n-e", namespace: "tenant:a", server_seq: 1, resource: "notes",
+      record_id: "n-e", op: "upsert", record: JSON.stringify({ id: "n-e", title: "E", due: toEpochMs("2026-12-01") }), created_at: new Date().toISOString(),
+    });
+    const retry = await h.call("mutation", { ...mutation("insert", "n-e", "E", "m-e"), record: { title: "E", due: "2026-12-01" } });
+    expect(retry.body.result).toMatchObject({ ok: true, deduped: true });
+  });
+
+  it("4g. only schema-declared date fields are converted: a string field never matches a number", async () => {
+    const h = await harness(FAR_FUTURE);
+    const iso = "2026-12-01T10:00:00.000Z";
+    await h.writeLegacyRow("m-g", CLIENT, { ok: true, mutationId: "m-g", affectedIds: ["n-g"], errors: [], deduped: false });
+    await h.db.internal.create("__datafn_changes", {
+      id: "change:tenant:a:1:notes:n-g", namespace: "tenant:a", server_seq: 1, resource: "notes",
+      record_id: "n-g", op: "upsert", record: JSON.stringify({ id: "n-g", title: Date.parse(iso) }), created_at: new Date().toISOString(),
+    });
+    const retry = await h.call("mutation", mutation("insert", "n-g", iso, "m-g"));
+    expect(retry.status).toBe(409);
+    expect(JSON.stringify(retry.body)).toContain("legacy-receipt-unattributable");
   });
 
   it("4d. an unrelated change by the same namespace, or a 0.2.x no-op insert, is not credited", async () => {
