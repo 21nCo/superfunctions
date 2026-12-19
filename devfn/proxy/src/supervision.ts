@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { appendFileSync, closeSync, constants as fsConstants, openSync } from "node:fs";
 import { copyFile, open, readFile, rename, stat, truncate, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
@@ -51,8 +51,25 @@ export interface ProxySupervisorRecord {
   updatedAt: string;
   /** The last time a running supervisor wrote to this record; a supervisor found dead without a stop recorded was last alive then. */
   heartbeatAt?: string;
+  /** Who started this supervisor and where it sits, so a later unexplained loss can be traced to its launcher. */
+  launcher?: SupervisorLauncher;
   /** Newest last, at most 20. */
   events: ProxyExitEvent[];
+}
+
+/** Process ancestry recorded when a supervisor is started; every field is best effort. */
+export interface SupervisorLauncher {
+  /** The DevFn command process that started the supervisor, its parent and their process groups, sessions and terminals. */
+  pid: number;
+  ppid?: number;
+  pgid?: number;
+  sid?: number;
+  tty?: string;
+  command: string;
+  cwd: string;
+  parentCommand?: string;
+  /** The supervisor's own process group and session after it detached. */
+  supervisor?: { pgid?: number; sid?: number };
 }
 
 export interface ProxySupervisionStatus {
@@ -181,6 +198,33 @@ export function defaultSupervisorCommand(): { command: string; args: string[] } 
  * supervisor only updates its own record afterwards. A supervisor whose
  * identity cannot be read is stopped again and not recorded.
  */
+const PS_TIMEOUT_MS = 2_000;
+async function processFacts(pid: number): Promise<{ ppid?: number; pgid?: number; sid?: number; tty?: string; command?: string }> {
+  const read = async (fields: string): Promise<string[] | undefined> => await new Promise((resolve) => {
+    execFile("ps", ["-o", fields, "-p", String(pid)], { timeout: PS_TIMEOUT_MS, windowsHide: true }, (error, stdout) => resolve(error ? undefined : stdout.trim().split("\n").slice(-1)[0]?.trim().split(/\s+/)));
+  });
+  const number = (value: string | undefined): number | undefined => { const parsed = Number(value); return value !== undefined && Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined; };
+  const base = await read("ppid=,pgid=,tty=");
+  // macOS ps has no session id keyword (sess reads 0); Linux ps does.
+  const sid = number((await read("sid="))?.[0]) ?? number((await read("sess="))?.[0]);
+  const command = await new Promise<string | undefined>((resolve) => {
+    execFile("ps", ["-o", "command=", "-p", String(pid)], { timeout: PS_TIMEOUT_MS, windowsHide: true }, (error, stdout) => resolve(error ? undefined : stdout.trim().slice(0, 500) || undefined));
+  });
+  return { ...(number(base?.[0]) ? { ppid: number(base?.[0])! } : {}), ...(number(base?.[1]) ? { pgid: number(base?.[1])! } : {}), ...(sid ? { sid } : {}), ...(base?.[2] ? { tty: base[2] } : {}), ...(command ? { command } : {}) };
+}
+
+/** The launching DevFn process, its parent and the new supervisor's own group and session; never throws. */
+export async function describeSupervisorLauncher(supervisorPid: number, directory: string): Promise<SupervisorLauncher> {
+  const own = await processFacts(process.pid).catch(() => ({}) as Awaited<ReturnType<typeof processFacts>>);
+  const parent = own.ppid ? await processFacts(own.ppid).catch(() => undefined) : undefined;
+  const child = await processFacts(supervisorPid).catch(() => undefined);
+  return {
+    pid: process.pid, ...(own.ppid ? { ppid: own.ppid } : {}), ...(own.pgid ? { pgid: own.pgid } : {}), ...(own.sid ? { sid: own.sid } : {}), ...(own.tty ? { tty: own.tty } : {}),
+    command: process.argv.join(" ").slice(0, 500), cwd: process.cwd(), ...(parent?.command ? { parentCommand: parent.command } : {}),
+    ...(child && (child.pgid || child.sid) ? { supervisor: { ...(child.pgid ? { pgid: child.pgid } : {}), ...(child.sid ? { sid: child.sid } : {}) } } : {}),
+  };
+}
+
 export async function ensureProxySupervisor(stateDir: string, command = defaultSupervisorCommand()): Promise<number | undefined> {
   const directory = path.resolve(stateDir);
   const previous = await readSupervisorRecord(directory);
@@ -204,7 +248,8 @@ export async function ensureProxySupervisor(stateDir: string, command = defaultS
     try { child.kill("SIGTERM"); } catch { /* already exited */ }
     return undefined;
   }
-  await writeSupervisorRecord(directory, { pid: child.pid, birthSignature, startedAt, state: "watching", updatedAt: startedAt, events: previous?.events ?? [] });
+  const launcher = await describeSupervisorLauncher(child.pid, directory).catch(() => undefined);
+  await writeSupervisorRecord(directory, { pid: child.pid, birthSignature, startedAt, state: "watching", updatedAt: startedAt, ...(launcher ? { launcher } : {}), events: previous?.events ?? [] });
   return child.pid;
 }
 
