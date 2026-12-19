@@ -8,7 +8,6 @@
 
 import type { Adapter } from "@superfunctions/db";
 import type { AtomicKVStoreAdapter, RuntimeStores } from "@superfunctions/db";
-import type { InternalWhereClause } from "@superfunctions/db/types";
 import { ensureInternalTable } from "../internal-tables.js";
 import type { DatafnLogger } from "../../logger.js";
 import { withAdapterNamespaceLock } from "./namespace-lock.js";
@@ -141,7 +140,10 @@ export class DatabaseSequenceStore implements SequenceStore {
             if (current < needed) {
               await this.db.internal.update(
                 "__datafn_meta",
-                sequenceValueWhere(namespace, currentMeta, current),
+                [
+                  { field: "namespace", op: "eq", value: namespace },
+                  { field: "next_server_seq", op: "eq", value: current },
+                ],
                 { next_server_seq: needed },
               );
             }
@@ -151,7 +153,10 @@ export class DatabaseSequenceStore implements SequenceStore {
           if (current < needed) {
             await this.db.internal.update(
               "__datafn_meta",
-              sequenceValueWhere(namespace, meta, current),
+              [
+                { field: "namespace", op: "eq", value: namespace },
+                { field: "next_server_seq", op: "eq", value: current },
+              ],
               { next_server_seq: needed },
             );
           }
@@ -182,7 +187,9 @@ export class DatabaseSequenceStore implements SequenceStore {
 
       for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
         try {
-          const meta = await this.db.internal.findOne("__datafn_meta", sequenceRowWhere(namespace, `meta:${namespace}`));
+          const meta = await this.db.internal.findOne("__datafn_meta", [
+            { field: "namespace", op: "eq", value: namespace },
+          ]);
 
           if (!meta) {
             try {
@@ -207,7 +214,10 @@ export class DatabaseSequenceStore implements SequenceStore {
             try {
               const affected = await this.db.internal.update(
                 "__datafn_meta",
-                sequenceValueWhere(namespace, meta, currentSeq),
+                [
+                  { field: "namespace", op: "eq", value: namespace },
+                  { field: "next_server_seq", op: "eq", value: currentSeq },
+                ],
                 { next_server_seq: currentSeq + count },
               );
 
@@ -272,21 +282,6 @@ class TransactionSequenceError extends Error {
   constructor(readonly cause: unknown) {
     super("Sequence allocation failed inside a database transaction");
   }
-}
-
-function sequenceRowWhere(namespace: string, id: unknown): InternalWhereClause[] {
-  return [
-    ...(typeof id === "string" ? [{ field: "id", op: "eq" as const, value: id }] : []),
-    { field: "namespace", op: "eq", value: namespace },
-  ];
-}
-
-/** Use the row's primary key to keep sequence updates off other namespaces' locks. */
-export function sequenceValueWhere(namespace: string, row: Record<string, unknown> | null, value: number): InternalWhereClause[] {
-  return [
-    ...sequenceRowWhere(namespace, row?.id),
-    { field: "next_server_seq", op: "eq", value },
-  ];
 }
 
 /**

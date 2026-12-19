@@ -14,7 +14,7 @@
 
 import type { Adapter } from "@superfunctions/db";
 import type { InternalWhereClause } from "@superfunctions/db/types";
-import { sequenceValueWhere, type SequenceStore } from "./sequence-store.js";
+import type { SequenceStore } from "./sequence-store.js";
 import { adapterIdentity, ensureChangesRevColumn, ensureInternalTable } from "../internal-tables.js";
 import { assignWriteRevisions, ensureRevisionsTable, issuesRevisions, revisionsEnabled } from "../revisions.js";
 import type { DatafnSchema } from "../../core-types.js";
@@ -436,7 +436,10 @@ export class ChangeTrackingService {
             try {
               const affected = await this.db.internal.update(
                 "__datafn_meta",
-                sequenceValueWhere(this.namespace, meta, currentSeq),
+                [
+                  { field: "namespace", op: "eq", value: this.namespace },
+                  { field: "next_server_seq", op: "eq", value: currentSeq },
+                ],
                 { next_server_seq: currentSeq + count },
               );
 
