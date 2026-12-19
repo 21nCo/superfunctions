@@ -26,6 +26,7 @@ Checkout then writes `billfn_region: 'euwest'` into the provider record's metada
 
 ```ts
 import { createWebhookIngress } from '@billfn/core';
+import { createDodoWebhookVerifier } from '@billfn/provider-dodo';
 
 const ingress = createWebhookIngress({
   regions: [
@@ -34,18 +35,23 @@ const ingress = createWebhookIngress({
     { id: 'euwest', url: 'https://euwest.example.com/billfn' }
   ],
   defaultRegion: 'useast',
-  internalToken: env.BILLFN_INTERNAL_TOKEN
+  internalToken: env.BILLFN_INTERNAL_TOKEN,
+  verify: { dodo: createDodoWebhookVerifier({ webhookSecret: env.DODO_WEBHOOK_SECRET }) }
 });
 
 // One public route per provider:
 app.post('/webhooks/:provider', (c) => ingress.handle(c.req.param('provider'), c.req.raw));
 ```
 
-For each delivery the ingress reads only routing keys and never verifies or parses the event further:
+Configure `verify` per provider to check the signature before the ingress reads routing keys, calls `resolveRegion`, or contacts a region. For Dodo, use `createDodoWebhookVerifier` with the signing secret for the public endpoint, also configured in the regional Dodo adapters. An invalid or missing signature returns `401 BILLFN_WEBHOOK_SIGNATURE_INVALID`. If a verifier throws or rejects, the ingress returns a retryable `503`. [Dodo webhook signature documentation](https://docs.dodopayments.com/developer-resources/webhooks#verifying-signatures)
+
+The ingress routes each accepted delivery in this order:
 
 1. A Dodo payload's `data.metadata.billfn_region`, when it names a configured region.
 2. The optional `resolveRegion` hook. If it throws or rejects, the ingress answers `503 BILLFN_REGION_UNAVAILABLE` and forwards nothing, so the provider retries.
-3. Otherwise every region's owner lookup, in parallel, for the event's references (Dodo subscription and payment ids; the original and current transaction ids of an Apple notification). The first region in configured order that owns the most specific reference wins. A region whose lookup fails, answers non-200 or exceeds `lookupTimeoutMs` (default 3000 ms) does not stop another region from claiming the event, but if no region claims it the ownership is inconclusive: the ingress answers `503 BILLFN_REGION_UNAVAILABLE`, forwards nothing, and the provider's retry reaches the owner once it answers again.
+3. Otherwise the ingress checks owner lookups for the event's references (Dodo subscription and payment ids, or Apple's original and current transaction ids). It checks the most specific reference first and uses configured region order for ties. Each delivery can make up to `maxOwnerLookups` requests (default 8), with up to `ownerLookupConcurrency` in flight (default 4), even for providers without a verifier. Each request has `lookupTimeoutMs` (default 3000 ms), and `ownerLookupTimeoutMs` (default 5000 ms) limits the whole lookup phase. A region can claim the event even if another lookup fails. When a request fails or the budget runs out before ownership can be established, the ingress answers `503 BILLFN_REGION_UNAVAILABLE` so the provider retries.
 4. Otherwise (no references, or every region answered that it does not own them) the `defaultRegion`, which stores the verified event as unlinked until its reference is linked.
 
-The request is forwarded to `<region url>/webhooks/<provider>` with its body bytes and signature headers unchanged, so the destination verifies the signature, and the destination's response is returned to the provider: a forged event is rejected there. When the chosen region cannot be reached within `forwardTimeoutMs` (default 30000 ms), the ingress answers `503 BILLFN_REGION_UNAVAILABLE` so the provider retries. Pass `forward` or `fetch` to change the transport, and `onRoute` to observe routing decisions. On Cloudflare Workers with the ingress and the regions in one zone, pass a `fetch` that calls the regions' service bindings: the global `fetch` would reach the zone's origin instead of the regional Workers (see [Multi-region Workers host](/docs/recipes/multi-region-workers#webhook-ingress)).
+Configure routing metadata or `resolveRegion` when the region count exceeds the lookup cap. Each secondary reference can also consume one lookup per region. Apply per-client rate limits at the host's edge, especially for providers without an ingress verifier.
+
+The ingress forwards the original body bytes and signature headers to `<region url>/webhooks/<provider>`. The destination verifies the signature and its response goes back to the provider. When the chosen region cannot be reached within `forwardTimeoutMs` (default 30000 ms), the ingress answers `503 BILLFN_REGION_UNAVAILABLE` so the provider retries. Pass `forward` or `fetch` to change the transport, and `onRoute` to observe routing decisions. On Cloudflare Workers with the ingress and the regions in one zone, pass a `fetch` that calls the regions' service bindings: the global `fetch` would reach the zone's origin instead of the regional Workers (see [Multi-region Workers host](/docs/recipes/multi-region-workers#webhook-ingress)).

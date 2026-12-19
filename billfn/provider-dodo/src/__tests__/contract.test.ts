@@ -1,5 +1,6 @@
 import { createHmac } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createWebhookIngress } from '@billfn/core';
 import type {
   BillFnBillingAccount,
   BillFnCheckoutSession,
@@ -7,7 +8,7 @@ import type {
   BillFnSubscription,
   BillFnVerifyCheckoutInput
 } from '@billfn/core';
-import { DODO_PROVIDER_HTTP_DEADLINE_MS, createDodoProvider, type DodoProviderConfig } from '../index.js';
+import { DODO_PROVIDER_HTTP_DEADLINE_MS, createDodoProvider, createDodoWebhookVerifier, type DodoProviderConfig } from '../index.js';
 import recorded from './fixtures/dodo-api-v1.124.0.json';
 
 /*
@@ -1727,6 +1728,60 @@ describe('parseWebhook with recorded Dodo payloads', () => {
     const fetchMock = dodoReads({});
 
     await expect(parse(refund, fetchMock)).rejects.toMatchObject({ code: 'BILLFN_PROVIDER_ERROR' });
+  });
+});
+
+describe('Dodo ingress signature verification', () => {
+  it.each([
+    ['missing', 401],
+    ['invalid', 401],
+    ['valid', 204]
+  ] as const)('routes a delivery with a %s signature only after verification', async (signature, expectedStatus) => {
+    const keyBytes = Buffer.from('test-dodo-webhook-key');
+    const body = '{ "type": "subscription.active", "data": { "subscription_id": "sub_test_ingress" } }';
+    const id = 'msg_test_ingress';
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const headers = new Headers({ 'webhook-id': id, 'webhook-timestamp': timestamp });
+    if (signature !== 'missing') {
+      const signingKey = signature === 'valid' ? keyBytes : Buffer.from('test-other-webhook-key');
+      const digest = createHmac('sha256', signingKey).update(`${id}.${timestamp}.${body}`).digest('base64');
+      headers.set('webhook-signature', `v1,${digest}`);
+    }
+
+    const fetch = vi.fn(async (input: RequestInfo | URL) =>
+      Response.json({ data: { owned: String(input).startsWith('https://owner.billfn.test/') } })
+    );
+    const resolveRegion = vi.fn(() => undefined);
+    const forward = vi.fn(async (_request: Request) => new Response(null, { status: 204 }));
+    const ingress = createWebhookIngress({
+      regions: [
+        { id: 'default', url: 'https://default.billfn.test/billfn' },
+        { id: 'owner', url: 'https://owner.billfn.test/billfn' }
+      ],
+      defaultRegion: 'default',
+      internalToken: 'test-internal-token',
+      verify: { dodo: createDodoWebhookVerifier({ webhookSecret: keyBytes.toString('base64') }) },
+      fetch,
+      resolveRegion,
+      forward
+    });
+
+    const response = await ingress.handle('dodo', new Request('https://ingress.billfn.test', { method: 'POST', headers, body }));
+
+    expect(response.status).toBe(expectedStatus);
+    if (signature === 'valid') {
+      expect(resolveRegion).toHaveBeenCalledOnce();
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(forward).toHaveBeenCalledOnce();
+      const [[request]] = forward.mock.calls;
+      expect(request.url).toBe('https://owner.billfn.test/billfn/webhooks/dodo');
+      expect(await request.text()).toBe(body);
+      expect(request.headers.get('webhook-signature')).toBe(headers.get('webhook-signature'));
+    } else {
+      expect(resolveRegion).not.toHaveBeenCalled();
+      expect(fetch).not.toHaveBeenCalled();
+      expect(forward).not.toHaveBeenCalled();
+    }
   });
 });
 

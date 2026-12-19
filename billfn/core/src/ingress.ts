@@ -1,6 +1,6 @@
 import { createBillFnError } from './errors.js';
 import { errorResponse, readBoundedBytes } from './http.js';
-import type { BillingProviderName } from './types.js';
+import type { BillFnWebhookVerifier, BillingProviderName } from './types.js';
 
 /**
  * Provider metadata key naming the region whose BillFn owns the provider
@@ -41,7 +41,8 @@ export interface BillFnIngressResolveRegionInput {
  * How the region was chosen: the payload's `billfn_region` metadata, the
  * host's `resolveRegion`, a region's owner lookup, or the default region.
  * `unavailable` means ownership could not be established (a region's owner
- * lookup did not answer and none claimed the event, or `resolveRegion` threw):
+ * lookup did not answer or the budget ran out before an owner was found, or
+ * `resolveRegion` threw):
  * the event is forwarded nowhere and the provider is asked to retry (503).
  */
 export type BillFnIngressRoute = 'metadata' | 'resolver' | 'owner-lookup' | 'default' | 'unavailable';
@@ -66,6 +67,12 @@ export interface BillFnWebhookIngressConfig {
   /** The shared internal token every region's `region.internalToken` is set to. */
   internalToken: string;
   /**
+   * Checks a provider's signature before reading routing keys. A false result
+   * returns 401; a verifier error returns a retryable 503. Regions still verify
+   * signatures on forwarded deliveries.
+   */
+  verify?: Partial<Record<BillingProviderName, BillFnWebhookVerifier>>;
+  /**
    * Chooses the region for an event the `billfn_region` metadata does not
    * route, before the regions are asked. Return a configured region id, or
    * null or undefined to ask the regions' owner lookups. If it throws or
@@ -85,6 +92,12 @@ export interface BillFnWebhookIngressConfig {
    * event going to the default region.
    */
   lookupTimeoutMs?: number;
+  /** Maximum owner lookup requests per delivery, including secondary references. Default 8. */
+  maxOwnerLookups?: number;
+  /** Maximum owner lookup requests in flight per delivery. Default 4. */
+  ownerLookupConcurrency?: number;
+  /** Total deadline for the owner lookup phase, including response bodies. Default 5000 ms. */
+  ownerLookupTimeoutMs?: number;
   /** How long a forwarded delivery may take before the provider is asked to retry (503). Default 30000 ms. */
   forwardTimeoutMs?: number;
   /** Observes each routing decision, for logs and metrics. Errors it throws are ignored. */
@@ -101,6 +114,9 @@ export interface BillFnWebhookIngress {
 }
 
 const DEFAULT_LOOKUP_TIMEOUT_MS = 3_000;
+const DEFAULT_MAX_OWNER_LOOKUPS = 8;
+const DEFAULT_OWNER_LOOKUP_CONCURRENCY = 4;
+const DEFAULT_OWNER_LOOKUP_TIMEOUT_MS = 5_000;
 const DEFAULT_FORWARD_TIMEOUT_MS = 30_000;
 const MAX_REFERENCE_LENGTH = 512;
 /**
@@ -128,52 +144,83 @@ export function createWebhookIngress(config: BillFnWebhookIngressConfig): BillFn
   const fetchImpl = config.fetch ?? ((input: RequestInfo | URL, init?: RequestInit) => fetch(input, init));
   const forward = config.forward ?? ((request: Request) => fetchImpl(request));
   const lookupTimeoutMs = config.lookupTimeoutMs ?? DEFAULT_LOOKUP_TIMEOUT_MS;
+  const maxOwnerLookups = lookupLimit('maxOwnerLookups', config.maxOwnerLookups ?? DEFAULT_MAX_OWNER_LOOKUPS);
+  const ownerLookupConcurrency = lookupLimit(
+    'ownerLookupConcurrency', config.ownerLookupConcurrency ?? DEFAULT_OWNER_LOOKUP_CONCURRENCY
+  );
+  const ownerLookupTimeoutMs = lookupLimit(
+    'ownerLookupTimeoutMs', config.ownerLookupTimeoutMs ?? DEFAULT_OWNER_LOOKUP_TIMEOUT_MS, 2 ** 31 - 1
+  );
   const forwardTimeoutMs = config.forwardTimeoutMs ?? DEFAULT_FORWARD_TIMEOUT_MS;
 
   async function askOwner(
     region: BillFnIngressRegion,
     provider: BillingProviderName,
-    reference: string
+    reference: string,
+    deadline: AbortSignal
   ): Promise<boolean | null> {
     const url = `${region.url}/ops/owner?provider=${encodeURIComponent(provider)}&ref=${encodeURIComponent(reference)}`;
     const controller = new AbortController();
-    try {
-      return await withTimeout(lookupTimeoutMs, controller, async () => {
-        const response = await fetchImpl(url, {
-          method: 'GET',
-          headers: { authorization: `Bearer ${config.internalToken}` },
-          signal: controller.signal
-        });
-        if (response.status !== 200) {
-          return null;
-        }
-        const body = asRecord(await response.json());
-        const owned = asRecord(body?.data)?.owned;
-        return typeof owned === 'boolean' ? owned : null;
+    const request = (async () => {
+      const response = await fetchImpl(url, {
+        method: 'GET',
+        headers: { authorization: `Bearer ${config.internalToken}` },
+        signal: controller.signal
       });
+      if (response.status !== 200) {
+        await response.body?.cancel();
+        return null;
+      }
+      const body = asRecord(await response.json());
+      const owned = asRecord(body?.data)?.owned;
+      return typeof owned === 'boolean' ? owned : null;
+    })();
+    try {
+      return await withTimeout(lookupTimeoutMs, controller, () => request, deadline);
     } catch {
+      // Keep the slot occupied until a custom fetch that ignores abort settles.
+      // The shared deadline still stops the ingress from waiting on the pool.
+      if (!deadline.aborted) await request.catch(() => {});
       return null;
     }
   }
 
   async function lookUpOwner(provider: BillingProviderName, references: string[]) {
-    const unreachable = new Set<string>();
-    const answers = await Promise.all(
-      references.map((reference) => Promise.all(regions.map((region) => askOwner(region, provider, reference))))
-    );
-    let owner: string | undefined;
-    for (const perRegion of answers) {
-      perRegion.forEach((owned, index) => {
-        if (owned === null) {
-          unreachable.add(regions[index].id);
-        }
-      });
-      const ownerIndex = perRegion.indexOf(true);
-      if (owner === undefined && ownerIndex !== -1) {
-        owner = regions[ownerIndex].id;
+    const total = references.length * regions.length;
+    const limit = Math.min(maxOwnerLookups, total);
+    const deadline = new AbortController();
+    const answers: Array<boolean | null | undefined> = new Array(limit);
+    let started = 0;
+
+    async function probe() {
+      while (started < limit && !deadline.signal.aborted) {
+        const index = started++;
+        const region = regions[index % regions.length];
+        const reference = references[Math.floor(index / regions.length)];
+        answers[index] = await askOwner(region, provider, reference, deadline.signal);
       }
     }
-    return { owner, unreachableRegions: [...unreachable] };
+
+    try {
+      await withTimeout(ownerLookupTimeoutMs, deadline, () =>
+        Promise.all(Array.from({ length: Math.min(ownerLookupConcurrency, limit) }, probe))
+      );
+    } catch (error) {
+      if (!(error instanceof TimeoutError)) throw error;
+    }
+
+    // Keep reference and region precedence independent of response order.
+    const unreachable = new Set<string>();
+    let owner: string | undefined;
+    for (let index = 0; index < started; index++) {
+      const region = regions[index % regions.length];
+      if (answers[index] === true) {
+        owner ??= region.id;
+      } else if (answers[index] !== false) {
+        unreachable.add(region.id);
+      }
+    }
+    return { owner, incomplete: started < total, unreachableRegions: [...unreachable] };
   }
 
   async function route(
@@ -197,12 +244,12 @@ export function createWebhookIngress(config: BillFnWebhookIngressConfig): BillFn
       }
     }
     if (keys.references.length > 0) {
-      const { owner, unreachableRegions } = await lookUpOwner(provider, keys.references);
+      const { owner, incomplete, unreachableRegions } = await lookUpOwner(provider, keys.references);
       if (owner) {
         return { provider, region: owner, route: 'owner-lookup', unreachableRegions };
       }
-      if (unreachableRegions.length > 0) {
-        // An unanswered region may own the event: the default region would
+      if (incomplete || unreachableRegions.length > 0) {
+        // An unchecked or unanswered region may own the event: the default region would
         // acknowledge it as unlinked and the provider would stop retrying.
         return { provider, region: null, route: 'unavailable', unreachableRegions };
       }
@@ -270,6 +317,21 @@ export function createWebhookIngress(config: BillFnWebhookIngressConfig): BillFn
       // The exact bytes received are forwarded, so the owning region verifies the provider's signature over them.
       const body = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
       const rawBody = new TextDecoder().decode(bytes);
+      const verify = config.verify;
+      const verifier = verify && Object.hasOwn(verify, provider) ? verify[provider] : undefined;
+      if (verifier) {
+        let verified: boolean;
+        try {
+          verified = await verifier({ headers: new Headers(request.headers), rawBody });
+        } catch {
+          return regionUnavailable('The webhook signature could not be checked; retry the delivery');
+        }
+        if (verified !== true) {
+          return errorResponse(createBillFnError({
+            code: 'BILLFN_WEBHOOK_SIGNATURE_INVALID', message: 'Webhook signature verification failed'
+          }));
+        }
+      }
       const keys = readRoutingKeys(provider, rawBody);
       const decision = await route(provider, keys, request.headers, rawBody);
       try {
@@ -354,6 +416,13 @@ function regionUnavailable(message: string): Response {
   return errorResponse(createBillFnError({ code: 'BILLFN_REGION_UNAVAILABLE', message }));
 }
 
+function lookupLimit(name: string, value: number, maximum = Number.MAX_SAFE_INTEGER): number {
+  if (!Number.isSafeInteger(value) || value < 1 || value > maximum) {
+    throw createBillFnError({ code: 'BILLFN_VALIDATION_ERROR', message: `${name} must be an integer between 1 and ${maximum}` });
+  }
+  return value;
+}
+
 /** Drops trailing `/` characters in one linear pass (no backtracking regex). */
 function trimTrailingSlashes(value: string): string {
   let end = value.length;
@@ -363,18 +432,32 @@ function trimTrailingSlashes(value: string): string {
   return value.slice(0, end);
 }
 
-async function withTimeout<T>(ms: number, controller: AbortController, run: () => Promise<T>): Promise<T> {
+async function withTimeout<T>(
+  ms: number,
+  controller: AbortController,
+  run: () => Promise<T>,
+  abortOn?: AbortSignal
+): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let cancel: (() => void) | undefined;
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
-      controller.abort();
       reject(new TimeoutError(`Timed out after ${ms} ms`));
+      controller.abort();
     }, ms);
+    if (abortOn) {
+      cancel = () => {
+        reject(abortOn.reason);
+        controller.abort();
+      };
+      abortOn.addEventListener('abort', cancel, { once: true });
+    }
   });
   try {
     return await Promise.race([run(), timeout]);
   } finally {
     clearTimeout(timer);
+    if (cancel) abortOn?.removeEventListener('abort', cancel);
   }
 }
 

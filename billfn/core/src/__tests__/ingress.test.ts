@@ -1,5 +1,5 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { memoryAdapter } from '@superfunctions/db/testing';
 import { createBillFn, createBillFnError, createWebhookIngress, readRoutingKeys } from '../index.js';
 import type {
@@ -569,6 +569,65 @@ describe('readRoutingKeys', () => {
     expect(readRoutingKeys('apple', appleNotification('otx', 'tx'))).toEqual({ references: ['otx', 'tx'] });
     expect(readRoutingKeys('apple', JSON.stringify({ signedPayload: 'a.%%%.c' }))).toEqual({ references: [] });
     expect(readRoutingKeys('dodo', '[1,2]')).toEqual({ references: [] });
+  });
+});
+
+describe('ingress owner lookup budget', () => {
+  const regions = Array.from({ length: 10 }, (_, index) => ({
+    id: `region-${index}`,
+    url: `https://region-${index}.billfn.test/billfn`
+  }));
+
+  function boundedIngress(fetch: typeof globalThis.fetch, overrides: Partial<BillFnWebhookIngressConfig> = {}) {
+    const forward = vi.fn(async () => new Response(null, { status: 204 }));
+    const ingress = createWebhookIngress({
+      regions, defaultRegion: regions[0].id, internalToken: TOKEN, fetch, forward, ...overrides
+    });
+    return { ingress, forward };
+  }
+
+  afterEach(() => vi.useRealTimers());
+
+  it('uses at most eight lookup requests, with at most four in flight, and retries when ownership is unknown', async () => {
+    vi.useFakeTimers();
+    const fetch = vi.fn(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      return Response.json({ data: { owned: false } });
+    });
+    const { ingress, forward } = boundedIngress(fetch);
+    const response = ingress.handle('dodo', dodoDelivery(dodoEvent('sub_budget')));
+
+    await vi.advanceTimersByTimeAsync(99);
+    expect(fetch).toHaveBeenCalledTimes(4);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(fetch).toHaveBeenCalledTimes(8);
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect((await response).status).toBe(503);
+    expect(forward).not.toHaveBeenCalled();
+  });
+
+  it('aborts active lookups at the shared deadline and leaves queued lookups unstarted', async () => {
+    vi.useFakeTimers();
+    const fetch = vi.fn((_input: RequestInfo | URL, _init?: RequestInit) => new Promise<Response>(() => {}));
+    // A transport that ignores abort still occupies its slot after the per-lookup timeout.
+    const { ingress, forward } = boundedIngress(fetch);
+    let status: number | undefined;
+    const response = ingress.handle('dodo', dodoDelivery(dodoEvent('sub_deadline'))).then((result) => {
+      status = result.status;
+    });
+
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(status).toBeUndefined();
+    expect(fetch).toHaveBeenCalledTimes(4);
+    await vi.advanceTimersByTimeAsync(1);
+    await response;
+
+    expect(status).toBe(503);
+    expect(fetch).toHaveBeenCalledTimes(4);
+    expect(fetch.mock.calls.every(([, init]) => init?.signal?.aborted === true)).toBe(true);
+    expect(forward).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
 
