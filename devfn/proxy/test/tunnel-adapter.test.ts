@@ -7,7 +7,7 @@ import path from "node:path";
 import tls from "node:tls";
 import { describe, expect, it } from "vitest";
 
-import { parsePersistedProxyRoutes, withFileLock } from "@devfn/ports";
+import { parsePersistedProxyRoutes, requestedProxySettings, withFileLock } from "@devfn/ports";
 import { PUBLIC_ORIGIN_PORT, proxyListenerPortsFor, renderCaddyfile, type ProxyRoute } from "../src/index.js";
 import { CloudflareTunnelProvider, caddyInternalRoot, ownershipMarker, probePublicOrigin } from "../src/tunnel/index.js";
 import { fixtureBinding } from "./fixtures/tunnel.js";
@@ -31,7 +31,7 @@ describe("public origin rendering", () => {
     // A profile without public routes renders exactly as before.
     expect(renderCaddyfile([route({})])).not.toContain(String(PUBLIC_ORIGIN_PORT));
     expect(proxyListenerPortsFor([publicRoute()])).toEqual([PUBLIC_ORIGIN_PORT]);
-    expect(proxyListenerPortsFor([route({ tls: "off" }), publicRoute()])).toEqual([8080, PUBLIC_ORIGIN_PORT].map((port, index) => index === 0 ? (process.platform === "darwin" ? port : 80) : port));
+    expect(proxyListenerPortsFor([route({ tls: "off" }), publicRoute()])).toEqual([requestedProxySettings().httpPort, PUBLIC_ORIGIN_PORT]);
   });
 
   it("refuses public routes that could be served as local or registered routes", () => {
@@ -182,11 +182,13 @@ it.skipIf(process.env.DEVFN_REAL_PROXY !== "1")("denies private routes, forged H
       await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
       return { server, port: (server.address() as net.AddressInfo).port };
     }));
-    const [httpPort, httpsPort, publicPort] = [await freePort(), await freePort(), await freePort()];
+    const ports = requestedProxySettings();
+    const { httpsPort } = ports;
+    const publicPort = await freePort();
     const config = path.join(dir, "Caddyfile");
     const pathOnly = "app-w1-0123456789abcdef0123.tunnel.example.test";
     await writeFile(config, renderCaddyfile([route({ targetPort: upstreams[0].port }), publicRoute({ targetPort: upstreams[1].port }),
-      publicRoute({ id: "w1:public:app", hostname: pathOnly, path: "/app", targetPort: upstreams[1].port })], false, { httpPort, httpsPort }, publicPort));
+      publicRoute({ id: "w1:public:app", hostname: pathOnly, path: "/app", targetPort: upstreams[1].port })], false, ports, publicPort));
     const child = spawn("caddy", ["run", "--config", config, "--adapter", "caddyfile"], { env: { ...process.env, XDG_DATA_HOME: path.join(dir, "data"), XDG_CONFIG_HOME: path.join(dir, "config") }, stdio: "ignore" });
     try {
       let root: string | undefined;

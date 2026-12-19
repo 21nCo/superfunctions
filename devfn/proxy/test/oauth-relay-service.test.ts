@@ -7,7 +7,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
 
-import { allocateEphemeralPort, FilePortRegistry, forwardTargetPortFor, withFileLock } from "@devfn/ports";
+import { requestedProxySettings, allocateEphemeralPort, FilePortRegistry, forwardTargetPortFor, withFileLock } from "@devfn/ports";
 import { processBirthSignature, processExists, processGroupStatus, processIdentityStatus, type ProcessGroupStatus, type ProcessIdentityStatus } from "@devfn/processes";
 import { CaddyProxyController, proxyListenerPorts, registerDomain, type ProxyRoute } from "../src/index.js";
 import {
@@ -464,7 +464,7 @@ it.skipIf(process.platform === "win32")("releases a failed start's relay only af
   // Every reload loads its configuration; the command then fails, as on a timeout, until DEVFN_TEST_RELOAD_FAILURES reloads have failed.
   await writeFile(path.join(toolsDir, "caddy"), `#!/bin/sh\nif [ "$1" = reload ]; then\n  cp "$3" '${live}'\n  n=$(( $(cat '${reloads}' 2>/dev/null || echo 0) + 1 )); echo "$n" > '${reloads}'\n  [ "$n" -gt "$DEVFN_TEST_RELOAD_FAILURES" ] || exit 1\nfi\nexit 0\n`, { mode: 0o700 });
   process.env.PATH = `${toolsDir}${path.delimiter}${originalPath ?? ""}`;
-  await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, birthSignature: await processBirthSignature(process.pid) }));
+  await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, birthSignature: await processBirthSignature(process.pid), ports: requestedProxySettings() }));
   const statePath = path.join(stateDir, "proxy-routes.json");
   const committed = `${JSON.stringify({ version: 1, routes: [{ id: "s", instanceId: "sibling", hostname: "sibling.localhost", targetHost: "127.0.0.1", targetPort: 41234, tls: "off", updatedAt: "before" }] })}\n`;
   await writeFile(statePath, committed);

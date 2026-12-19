@@ -22,7 +22,7 @@ vi.mock("@devfn/proxy", async (importOriginal) => {
 });
 
 import { validateDevFnConfig } from "@devfn/config";
-import { FilePortRegistry } from "@devfn/ports";
+import { requestedProxySettings, FilePortRegistry } from "@devfn/ports";
 import { gatedLauncherStatus, processBirthSignature, processExists, ProcessError, ProcessSupervisor } from "@devfn/processes";
 import { DevFnOrchestrator, readReceipt, recoverOrphanedProxyRoutes, resolveInstanceIdentity } from "../src/index.js";
 import { writeReceipt } from "../src/runtime.js";
@@ -61,7 +61,7 @@ async function withLifecycle(prefix: string, action: (fixture: { root: string; s
     process.env.PATH = `${toolsDir}${path.delimiter}${originalPath ?? ""}`;
     const birthSignature = await processBirthSignature(process.pid);
     if (!birthSignature) throw new Error("Fixture process has no birth signature.");
-    await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, birthSignature }));
+    await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, birthSignature, ports: requestedProxySettings() }));
     const { instanceId } = await resolveInstanceIdentity(config.project.id, root);
     await action({ root, stateDir, toolsDir, registry: new FilePortRegistry(path.join(stateDir, "registry.json")), instanceId });
   } finally {
