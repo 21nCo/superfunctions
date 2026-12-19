@@ -299,8 +299,11 @@ export function createBillFnRouter(config: BillFnConfig) {
         const returnUrl = checkoutReturnUrl('returnUrl', body.returnUrl, config.checkout);
         const successUrl = checkoutReturnUrl('successUrl', body.successUrl, config.checkout);
         const cancelUrl = checkoutReturnUrl('cancelUrl', body.cancelUrl, config.checkout);
-        const clientCustomer = config.checkout?.allowClientCustomer === true ? body.customer : undefined;
-        const customer = clientCustomer ?? (await config.auth?.resolveCustomer?.(subject, request));
+        let customer = config.checkout?.allowClientCustomer === true ? (body.customer ?? undefined) : undefined;
+        if (customer === undefined) {
+          const contact = await config.auth?.resolveCustomer?.(subject, request);
+          customer = contact ? { email: contact.email, name: contact.name } : undefined;
+        }
         const response = await service.createCheckout({
           subject,
           planKey: body.planKey,

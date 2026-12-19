@@ -551,7 +551,7 @@ describe('checkout return URLs and billing contact', () => {
   const urlWithCredentials = new URL(appUrl);
   urlWithCredentials.username = 'test-user';
   urlWithCredentials.password = 'test-password';
-  const customer = { email: 'client@example.test', name: 'Client contact' };
+  const customer = { email: 'client@example.test', name: 'Client contact', billing: { country: 'US' } };
   const hostContact = { email: 'host@example.test', name: 'Host contact' };
 
   async function setupCheckout(config: Pick<BillFnConfig, 'checkout' | 'auth'> = {}) {
@@ -634,8 +634,8 @@ describe('checkout return URLs and billing contact', () => {
     expect((await post({ successUrl: url })).status).toBe(status);
   });
 
-  it.each([false, true])('uses the expected billing contact with allowClientCustomer set to %s', async (allowClientCustomer) => {
-    const resolveCustomer = vi.fn(() => hostContact);
+  it.each([false, true])('forwards the expected contact fields with allowClientCustomer set to %s', async (allowClientCustomer) => {
+    const resolveCustomer = vi.fn(() => ({ ...hostContact, billing: { country: 'CA' } }));
     const { createCheckout, post } = await setupCheckout({
       auth: { resolveSubject: () => SUBJECT, resolveCustomer },
       checkout: { allowClientCustomer }
