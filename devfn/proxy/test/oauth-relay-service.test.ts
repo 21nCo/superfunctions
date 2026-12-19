@@ -102,6 +102,22 @@ it.skipIf(process.platform === "win32")("starts one relay, survives its crash wi
   expect(await oauthRelayStatus(stateDir, proxy)).toMatchObject({ running: false, routeActive: false });
 }, 60_000);
 
+it.skipIf(process.platform === "win32")("omits the standard HTTPS port from the relay origin with a forwarded listener", async () => {
+  const stateDir = await registeredState();
+  const proxy = fakeProxy();
+  const anchor = path.join(stateDir, "forward-anchor");
+  await writeFile(anchor, `rdr on lo0 inet proto tcp from any to 127.0.0.1 port 443 -> 127.0.0.1 port ${proxyListenerPorts().httpsPort}\n`);
+  vi.stubEnv("DEVFN_FORWARD_ANCHOR_FILE", anchor);
+  try {
+    const started = await startOAuthRelay({ stateDir, domain: DOMAIN, projectId: "fixture", repositoryIdentity: stateDir, proxy, command: RELAY_COMMAND });
+    expect(started.origin).toBe(`https://auth.${DOMAIN}`);
+    expect((await readRelayService(stateDir))?.origin).toBe(started.origin);
+    await stopOAuthRelay({ stateDir, proxy });
+  } finally {
+    vi.unstubAllEnvs();
+  }
+}, 30_000);
+
 it.skipIf(process.platform === "win32")("recovers a crashed relay's route only, and refuses to guess when its record is unreadable", async () => {
   const stateDir = await registeredState();
   const proxy = fakeProxy([sibling]);
