@@ -1,16 +1,13 @@
-import { redactSensitive, redactSensitiveString } from "../../../../../searchfn/adapter-meilisearch/src/internal/redaction.js";
+import { redactSensitive, redactSensitiveString } from "../../../../../searchfn/adapter-contracts/src/redaction.js";
 import { flatten, type Driver } from "../evaluate.js";
 
-/**
- * The released SearchFn redactor: `@searchfn/adapter-meilisearch` 0.1.1 and `@searchfn/adapter-postgres` 0.2.0
- * ship the same `src/internal/redaction.ts`, unchanged on `dev` since those release tags. The shared
- * `@searchfn/adapter-contracts` helper on `next` is not released, so its behavior is `intended` here.
- */
+// The adapter wrappers re-export this shared implementation. Read it from source
+// so the corpus can run in affected CI without an adapter build.
 export const searchfnDriver: Driver = {
   product: "searchfn",
   mode: "redact",
   entries: ["searchfn.redactSensitive", "searchfn.redactSensitiveString"],
-  implementation: "@searchfn/adapter-meilisearch 0.1.1 / @searchfn/adapter-postgres 0.2.0 (src/internal/redaction.ts on dev)",
+  implementation: "@searchfn/adapter-contracts (src/redaction.ts on dev)",
   available: async () => true,
   run: async (testCase, input) => {
     const value: unknown = testCase.entry === "searchfn.redactSensitiveString"
