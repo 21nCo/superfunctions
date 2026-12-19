@@ -150,6 +150,11 @@ Put `iconfn.config.json` beside the icon sources and generated directories. The
 | `allowLicenses` | Additional exact SPDX identifiers or expressions your project allows, subject to the [license policy](https://github.com/21nCo/superfunctions/blob/dev/iconfn/docs/content/docs/license-policy.md). |
 | `custom` | Local sets keyed by prefix. Each set has a `dir`, `license`, and `author`, plus optional `monochrome` conversion. |
 
+For a Next.js app using Turbopack, set `"extensionlessImports": true` on the
+`react` target. This lets Turbopack resolve the generated TypeScript source from
+the same named-export barrel. The default `false` emits `.js` specifiers for
+TypeScript projects that compile the files to Node-compatible JavaScript.
+
 Run `npx @iconfn/cli generate` after editing the config. Commit the config, lockfile,
 generated files and attribution notices. In CI, run `npx @iconfn/cli generate --check`
 to detect stale files and `npx @iconfn/cli check` to spot missing icon references.

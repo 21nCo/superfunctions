@@ -3,8 +3,10 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import Ajv from "ajv";
 import { build } from "esbuild";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import schema from "../schema/iconfn.config.schema.json";
 import { generate } from "../src/generate/core.js";
 import { linkFixturePackage, writeFrameworkFixture } from "./fixtures/icon-set.js";
 
@@ -69,4 +71,11 @@ it("rejects the React-only option on a Svelte target", async () => {
     targets: [{ framework: "svelte", outDir: "generated", extensionlessImports: true }],
   }));
   await expect(generate(configFile)).rejects.toThrow("$/targets/0/framework");
+});
+
+it("keeps existing Svelte targets valid when consumers apply schema defaults", () => {
+  const target = { framework: "svelte", outDir: "generated" };
+  const validate = new Ajv({ useDefaults: true }).compile(schema);
+  expect(validate({ icons: ["plain:mark"], targets: [target] })).toBe(true);
+  expect(target).not.toHaveProperty("extensionlessImports");
 });

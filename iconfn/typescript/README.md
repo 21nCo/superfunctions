@@ -211,7 +211,7 @@ eligibility.
 
 ## React imports in Next.js
 
-Set `extensionlessImports: true` on the React target in `iconfn.config.json`
+Set `extensionlessImports` to `true` on the React target in `iconfn.config.json`
 if your app builds the generated TypeScript source with Next.js Turbopack.
 
 ```json

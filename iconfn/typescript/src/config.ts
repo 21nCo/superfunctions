@@ -17,10 +17,13 @@ export type IconEntry = string | { icon: string; name: string } | IconStyleFamil
 type DeclaredIconEntry = IconEntry | { name: string };
 export type IconMappings = Record<string, string | IconStyleVariants>;
 
-type IconTarget = { outDir: string; importPath?: string } & (
-  | { framework: "react"; extensionlessImports?: boolean }
-  | { framework: "svg" | "svelte" | "sprite"; extensionlessImports?: never }
-);
+interface IconTarget {
+  framework: "svg" | "react" | "svelte" | "sprite";
+  outDir: string;
+  importPath?: string;
+  /** Supported on React targets. Omit to emit .js module specifiers. */
+  extensionlessImports?: boolean;
+}
 
 export function isIconStyleFamily(item: DeclaredIconEntry): item is IconStyleFamily {
   return typeof item === "object" && "variants" in item;
