@@ -337,6 +337,7 @@ export function createDodoProvider(config: DodoProviderConfig): DodoProviderAdap
     provider: 'dodo',
     capabilities: {
       createCheckout: true,
+      checkoutTrialOverride: true,
       verifyCheckout: true,
       cancelSubscription: true,
       syncSubscription: true,
@@ -888,8 +889,8 @@ function createDodoCheckoutSessionBody(input: BillFnCreateCheckoutInput): Record
   }
   const trialDays = input.price.trialDays;
   if (input.price.kind === 'subscription' && typeof trialDays === 'number' && Number.isSafeInteger(trialDays) && trialDays > 0) {
-    // An omitted override uses the Dodo product's configured trial.
-    body.subscription_data = { trial_period_days: input.applyTrial === true ? trialDays : 0 };
+    // Old cores do not send a decision. Only an explicit denial overrides the trial with zero.
+    body.subscription_data = { trial_period_days: input.applyTrial === false ? 0 : trialDays };
   }
   return body;
 }

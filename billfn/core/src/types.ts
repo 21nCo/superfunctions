@@ -442,6 +442,8 @@ export interface BillFnClientAction {
 
 export interface BillFnProviderCapabilities {
   createCheckout: boolean;
+  /** The adapter can explicitly disable a catalog trial for an ineligible account. */
+  checkoutTrialOverride?: boolean;
   verifyCheckout: boolean;
   cancelSubscription: boolean;
   syncSubscription: boolean;
@@ -592,8 +594,8 @@ export interface BillFnCreateCheckoutInput {
   billingAccount: BillFnBillingAccount;
   plan: BillFnPlanDefinition;
   price: BillFnPriceDefinition;
-  /** Whether BillFn has approved the configured trial for this checkout. */
-  applyTrial: boolean;
+  /** Core always supplies its trial decision. Older callers may omit it. */
+  applyTrial?: boolean;
   metadata?: Record<string, unknown>;
   customer?: {
     email?: string;
