@@ -50,7 +50,7 @@ Full reference: [authfn docs → SDKs → authfn](https://authfn.superfunctions.
 
 `basePath` is the prefix AuthFn sees on the request passed to its router. It defaults to `/auth`. A root mount such as `app.use(toExpress(auth.router))` keeps the whole path, so the default serves `GET /auth/session`.
 
-When Express mounts middleware under a prefix, it removes that prefix before calling the adapter. Declare the AuthFn app with `basePath: '/'` so `/api/auth/session` reaches its router as `/session`. The Express adapter reads the parsed body from `req.body`; `express.raw()` passes JSON and form bodies through as bytes for AuthFn to parse.
+When Express mounts middleware under a prefix, it removes that prefix before calling the adapter. Declare the AuthFn app with `basePath: '/'` so `/api/auth/session` reaches its router as `/session`. Use `express.raw()` to pass JSON and form bodies through `req.body` as bytes for AuthFn to parse.
 
 ```ts
 import express from 'express';

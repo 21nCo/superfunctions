@@ -48,13 +48,9 @@ export function createAuthFnRouter(
         }
       })
     : null;
-  // The HTTP router resolves the route synchronously before running middleware.
+  // The HTTP router resolves the route synchronously before creating context.
   let resolvingRouteFor: Request | undefined;
   const middleware: Middleware[] = [
-    (_request, _context, next) => {
-      resolvingRouteFor = undefined;
-      return next();
-    },
     ...(config.observability
       ? [
           createObservabilityMiddleware({
@@ -78,6 +74,11 @@ export function createAuthFnRouter(
     basePath: config.basePath ?? '/auth',
     middleware: middleware.length > 0 ? middleware : undefined,
     routes,
+    context: () => {
+      // Context is created after a match and before reading route middleware.
+      resolvingRouteFor = undefined;
+      return {};
+    },
     onError: async (thrown, request) => {
       if (resolvingRouteFor === request
         && (thrown instanceof NotFoundError || thrown instanceof MethodNotAllowedError)) {

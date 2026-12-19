@@ -59,6 +59,22 @@ describe('AuthFn router errors', () => {
     }
   );
 
+  it('preserves the 500 response and event when matched route setup throws', async () => {
+    const emit = vi.fn();
+    const auth = makeServer({ observability: { events: { emit } } });
+    auth.router.addRoute({
+      method: 'GET',
+      path: '/test-setup-failure',
+      get middleware(): never { throw new NotFoundError('Test middleware setup failed'); },
+      handler: () => new Response()
+    });
+
+    const response = await auth.router.handler(new Request('https://example.com/auth/test-setup-failure'));
+
+    expect(response.status).toBe(500);
+    expect(emit).toHaveBeenCalledWith(expect.objectContaining({ type: 'authfn.request.failed', outcome: 'error' }));
+  });
+
   it('preserves an in-flight handler failure when the route method changes', async () => {
     const auth = makeServer();
     const route: Route = {
