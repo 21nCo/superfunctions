@@ -201,7 +201,10 @@ export function defaultSupervisorCommand(): { command: string; args: string[] } 
 const PS_TIMEOUT_MS = 1_000;
 async function ps(fields: string, pid: number, signal?: AbortSignal): Promise<string | undefined> {
   return await new Promise((resolve) => {
-    execFile("ps", ["-o", fields, "-p", String(pid)], { timeout: PS_TIMEOUT_MS, killSignal: "SIGKILL", windowsHide: true, ...(signal ? { signal } : {}) }, (error, stdout) => resolve(error ? undefined : stdout.trim().split("\n").slice(-1)[0]?.trim() || undefined));
+    // Aborting kills with SIGKILL by hand: execFile's own abort sends SIGTERM and calls back before the process is gone.
+    const child = execFile("ps", ["-o", fields, "-p", String(pid)], { timeout: PS_TIMEOUT_MS, killSignal: "SIGKILL", windowsHide: true }, (error, stdout) => resolve(error ? undefined : stdout.trim().split("\n").slice(-1)[0]?.trim() || undefined));
+    if (signal?.aborted) child.kill("SIGKILL");
+    else signal?.addEventListener("abort", () => child.kill("SIGKILL"), { once: true });
   });
 }
 const positive = (value: string | undefined): number | undefined => { const parsed = Number(value); return value !== undefined && Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined; };
@@ -238,8 +241,10 @@ export async function describeSupervisorLauncher(budgetMs = 300): Promise<Superv
 }
 
 async function describeLauncherFacts(signal: AbortSignal): Promise<SupervisorLauncher> {
+  // One parent pid for both the command lookup and the record, so a reparenting cannot pair them wrongly.
+  const parentPid = process.ppid;
   const [base, sid, sess, parentCommand] = await Promise.all([
-    ps("ppid=,pgid=,tty=", process.pid, signal), ps("sid=", process.pid, signal), ps("sess=", process.pid, signal), process.ppid > 1 ? ps("comm=", process.ppid, signal) : Promise.resolve(undefined),
+    ps("ppid=,pgid=,tty=", process.pid, signal), ps("sid=", process.pid, signal), ps("sess=", process.pid, signal), parentPid > 1 ? ps("comm=", parentPid, signal) : Promise.resolve(undefined),
   ]).catch(() => [undefined, undefined, undefined, undefined] as const);
   const fields = base?.split(/\s+/) ?? [];
   // macOS ps has no sid keyword (sess reads 0); Linux ps does.
@@ -247,7 +252,7 @@ async function describeLauncherFacts(signal: AbortSignal): Promise<SupervisorLau
   let cwd: string | undefined;
   try { cwd = process.cwd(); } catch { /* the working directory was removed */ }
   return {
-    pid: process.pid, ...(process.ppid > 0 ? { ppid: process.ppid } : {}), ...(positive(fields[1]) ? { pgid: positive(fields[1])! } : {}),
+    pid: process.pid, ...(parentPid > 0 ? { ppid: parentPid } : {}), ...(positive(fields[1]) ? { pgid: positive(fields[1])! } : {}),
     ...(session ? { sid: session } : {}), ...(fields[2] ? { tty: fields[2] } : {}), command: safeCommand(process.argv), ...(cwd ? { cwd } : {}),
     ...(parentCommand ? { parentCommand: path.basename(parentCommand) } : {}),
   };
@@ -281,6 +286,12 @@ export async function ensureProxySupervisor(stateDir: string, command = defaultS
   return child.pid;
 }
 
+/** The later of the record's heartbeat and update times, ignoring any that is not a valid timestamp. */
+function lastSeen(record: ProxySupervisorRecord): string {
+  const valid = [record.heartbeatAt, record.updatedAt].filter((value): value is string => typeof value === "string" && Number.isFinite(Date.parse(value)));
+  return valid.sort((a, b) => Date.parse(a) - Date.parse(b)).at(-1) ?? "unknown";
+}
+
 export async function proxySupervisionStatus(stateDir: string): Promise<ProxySupervisionStatus> {
   const [owner, record] = await Promise.all([readOwner(stateDir), readSupervisorRecord(stateDir)]);
   const ownerStatus = owner ? await proxyOwnerStatus(owner) : undefined;
@@ -289,7 +300,7 @@ export async function proxySupervisionStatus(stateDir: string): Promise<ProxySup
   const hourAgo = Date.now() - 60 * 60_000;
   // A supervisor that left no stop in its record was killed by a signal it cannot catch (SIGKILL), or its machine or session went down.
   const vanished = record && !alive && (record.state === "watching" || record.state === "restarting")
-    ? `Supervisor pid ${record.pid} is gone and recorded no stop (last seen ${[record.heartbeatAt, record.updatedAt].filter((value): value is string => typeof value === "string").sort().at(-1) ?? "unknown"}). It was most likely killed by SIGKILL, which no process can catch, or the machine went down; a crash entry with pid ${record.pid} in caddy.log would name the cause. Run devfn restart.` : undefined;
+    ? `Supervisor pid ${record.pid} is gone and recorded no stop (last seen ${lastSeen(record)}). It was most likely killed by SIGKILL, which no process can catch, or the machine went down; a crash entry with pid ${record.pid} in caddy.log would name the cause. Run devfn restart.` : undefined;
   return {
     caddy, ...(owner ? { pid: owner.pid } : {}),
     // A supervisor that died without recording why reads as not running, never as still watching.
@@ -479,16 +490,18 @@ export async function runProxySupervisor(stateDir: string, options: SupervisorOp
     if (restarts.length >= RESTART_LIMIT) {
       const reason = `Caddy could not be kept running: ${restarts.length} restarts within ${RESTART_WINDOW_MS / 60_000} minutes; supervision stopped so the crash loop stays visible. Read ${caddyLogPath(stateDir)}, then run devfn up.`;
       // Decided under the locks activation takes, so a Caddy a foreground command just started keeps its supervisor.
+      let bySignal = false;
       const gaveUp = await locked(async () => {
         const current = await readOwner(stateDir);
         if (current && (await ownerAlive(current)).alive) return false;
-        // A signal that arrived while waiting for the locks is recorded instead of the limit.
-        if (options.signal?.aborted) await stopFor(options.abortReason?.() ?? "Supervision was aborted.", event);
+        // A signal that arrived while waiting for the locks is recorded instead of the limit, and logged as such below.
+        bySignal = options.signal?.aborted === true;
+        if (bySignal) await stopFor(options.abortReason?.() ?? "Supervision was aborted.", event);
         else await update({ state: "gave-up", reason }, event);
         return true;
       });
       if (!gaveUp) continue;
-      await logLine(stateDir, options.signal?.aborted ? "supervision stopped by a signal at the restart limit" : "restart limit reached; supervision stopped", { exit: event });
+      await logLine(stateDir, bySignal ? "supervision stopped by a signal at the restart limit" : "restart limit reached; supervision stopped", { exit: event });
       return;
     }
     const delay = Math.min(BACKOFF_MAX_MS, backoffBase * 2 ** restarts.length);
