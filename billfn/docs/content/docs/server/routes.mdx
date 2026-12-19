@@ -77,6 +77,11 @@ BillFn gets the contact from `auth.resolveCustomer` by default. See
 }
 ```
 
+The checkout response includes `data.trialApplied`. A value of `true` means
+BillFn applied the catalog trial to the checkout. A value of `false` means
+BillFn did not apply a catalog trial. See [checkout trial setup](/docs/server/setup#checkout-trials)
+for family eligibility and provider-managed offers.
+
 ## Requests
 
 Routes that take a JSON body require a single `content-type` of `application/json` (or another `type/subtype+json`); anything else, such as a cross-site form post sent as `text/plain`, answers `400 BILLFN_VALIDATION_ERROR` before the route acts. Routes without a body, such as `POST /ops/reconciliation/jobs/:jobId/run`, and the provider webhook routes do not check it. A body that middleware already started reading is refused too. Request bodies, webhook deliveries included, are limited to 256 KiB; the webhook ingress applies the same limit before any owner lookup. Checkout `metadata` is an object of at most 20 keys (up to 40 characters each) with string (up to 500 characters), number or boolean values. The host remains responsible for CSRF protection of cookie sessions (see [Server setup](/docs/server/setup#recommended-production-wiring)).
@@ -91,7 +96,8 @@ Successful responses use the shared envelope shape:
   "data": {
     "checkoutSession": {
       "checkoutSessionId": "chk_123"
-    }
+    },
+    "trialApplied": false
   },
   "meta": {
     "timestamp": "2026-04-20T00:00:00.000Z"
