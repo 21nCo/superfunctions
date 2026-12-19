@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.9.0
+
+Requires `@datafn/core` 0.3.0.
+
+### Added
+
+- Commit events: `datafnCommitEventsPlugin` calls your `onDelete` hook inside
+  the transaction of a permanent delete of a watched resource (including cascade
+  deletes), with the row exactly as the delete removed it. An event the hook
+  enqueues with `enqueueCommitEvent` is stored in that same transaction, so a
+  committed delete keeps it and a rolled-back one leaves none (DATA-110).
+- `createCommitEventDrainer` and `drainCommitEvents` deliver those events to an
+  idempotent sink. Each event and each cleanup decision is sealed with a host
+  secret, claims use a generation fence and lease, and a row whose seals no
+  longer verify is isolated and never acted on (DATA-109). The plugin, drainer,
+  fence helpers and types are exported; see the Commit Events guide.
+- Two on-demand internal tables, `commit_events` and `commit_event_fences`,
+  listed in the namespace storage manifest so a namespace copy includes them.
+  Namespace erase deletes the commit events created at or before its cutoff and
+  keeps the namespace's fence row, a lock row that holds the namespace
+  identifier.
+
+### Fixed
+
+- `DbIdempotencyStore` overwrites a retryable result only while the stored
+  result is still the one it read, so a stale overwrite cannot replace a result
+  another retry stored.
+- Delete traversal keys records by resource and id together, so resources whose
+  names contain `:` no longer collide when relation delete policies are checked
+  and applied.
+
+### Changed
+
+- Commit-event capture is opt-in: a host that does not install the plugin
+  records no events. Namespace erase may create the empty `commit_events`
+  table if it is missing. The `NamespaceStorageLogicalRole` type widens by
+  `commit_events` and `commit_event_fences`.
+
 ## 0.8.1
 
 0.8.0 was tagged but never published; this release carries its changes.
