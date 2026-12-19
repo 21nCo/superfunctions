@@ -15,9 +15,17 @@ switch (query.get('framework')) {
     const { createElement } = await import('react');
     const { createRoot } = await import('react-dom/client');
     const { ToolbarRoot, ToolbarButton } = await import('@uifn/react/toolbar');
-    createRoot(target).render(createElement(ToolbarRoot, { items }, controls.map(({ label, ...control }) => (
-      createElement(ToolbarButton, { key: label, ...control, onClick: onActivate }, label)
-    ))));
+    createRoot(target).render(createElement(ToolbarRoot, { items }, controls.map(({ label, ...control }) => {
+      const polymorphic = control.disabled && query.has('polymorphic');
+      return createElement(ToolbarButton, {
+        key: label,
+        ...control,
+        onClick: onActivate,
+        onClickCapture: polymorphic ? onActivate : undefined,
+        onAuxClick: polymorphic ? onActivate : undefined,
+        render: polymorphic ? ({ props }) => createElement('a', { ...props, href: '#unavailable' }) : undefined,
+      }, label);
+    })));
     break;
   }
   case 'solid': {
