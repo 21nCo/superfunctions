@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -297,14 +297,80 @@ createServer((_request, response) => response.end("ok")).listen(Number(process.e
   }
 }, 30_000);
 
-it("uses generated aliases for an exact hostname outside the default runtime of the primary worktree", () => {
+it("serves an exact hostname from the default runtime of any worktree and generated aliases for a named runtime", () => {
   const identity = { isPrimaryWorktree: true, readableWorktreeLabel: `main-${"a".repeat(20)}` } as never;
   const spec = { domain: "local.example.test", exact: true };
   expect(registeredRouteHostnames(spec, "app", identity)).toEqual(["local.example.test"]);
+  expect(registeredRouteHostnames(spec, "app", { ...(identity as object), isPrimaryWorktree: false } as never)).toEqual(["local.example.test"]);
   expect(registeredRouteHostnames({ domain: "example.test" }, "app", identity)).toHaveLength(2);
-  for (const other of [{ isPrimaryWorktree: false }, { runtime: "review" }]) {
-    const aliases = registeredRouteHostnames(spec, "app", { ...(identity as object), ...other } as never);
-    expect(aliases).not.toContain("local.example.test");
-    expect(aliases.every((alias) => alias.startsWith("app-") && alias.endsWith(".local.example.test"))).toBe(true);
-  }
+  expect(registeredRouteHostnames({ domain: "example.test" }, "app", { ...(identity as object), isPrimaryWorktree: false } as never)).toHaveLength(1);
+  const aliases = registeredRouteHostnames(spec, "app", { ...(identity as object), runtime: "review" } as never);
+  expect(aliases).not.toContain("local.example.test");
+  expect(aliases.every((alias) => alias.startsWith("app-") && alias.endsWith(".local.example.test"))).toBe(true);
 });
+
+it("serves an exact registered domain from a linked worktree, one worktree at a time, naming the holder to the other", async () => {
+  const parent = await mkdtemp(path.join(tmpdir(), "devfn-exact-linked-"));
+  const primary = path.join(parent, "repo");
+  const linked = path.join(parent, "review");
+  const second = path.join(parent, "review-two");
+  const stateDir = path.join(parent, "state");
+  const toolsDir = path.join(parent, "tools");
+  const originalPath = process.env.PATH;
+  const orchestrator = new DevFnOrchestrator();
+  const config = serverConfig({ app: { target: "app", domain: "local.example.test", exact: true } });
+  const roots = [primary, linked, second];
+  try {
+    execFileSync("git", ["init", primary], { stdio: "ignore" });
+    await writeFile(path.join(primary, "server.mjs"), `import { createServer } from "node:http";
+const server = createServer((_request, response) => response.end("ok"));
+server.listen(Number(process.env.DEVFN_PORT_APP), "127.0.0.1");\n`);
+    const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.test", "-c", "commit.gpgsign=false", ...args], { cwd, stdio: "ignore" });
+    git(primary, "add", "server.mjs");
+    git(primary, "commit", "-m", "fixture");
+    git(primary, "worktree", "add", "-q", linked);
+    git(primary, "worktree", "add", "-q", second);
+    await Promise.all([mkdir(stateDir), mkdir(toolsDir)]);
+    const identity = await resolveInstanceIdentity("fixture", linked);
+    expect(identity.isPrimaryWorktree).toBe(false);
+    expect((await resolveInstanceIdentity("fixture", primary)).repositoryIdentity).toBe(identity.repositoryIdentity);
+    await registerDomain(stateDir, { domain: "local.example.test", projectId: "fixture", repositoryIdentity: identity.repositoryIdentity, tls: "internal" },
+      (async () => [{ address: "127.0.0.1", family: 4 }]) as never);
+    const birthSignature = await processBirthSignature(process.pid);
+    if (!birthSignature) throw new Error("Fixture process has no birth signature.");
+    await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, birthSignature }));
+    await writeFile(path.join(toolsDir, "caddy"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+    process.env.PATH = `${toolsDir}${path.delimiter}${originalPath ?? ""}`;
+
+    // A linked worktree serves the exact domain and holds it.
+    const fromLinked = await orchestrator.up({ config, root: linked, stateDir });
+    expect(fromLinked.state).toBe("ready");
+    expect(fromLinked.routes).toMatchObject([{ hostname: "local.example.test", registeredDomain: "local.example.test", holder: await realpath(linked) }]);
+    expect(new URL(fromLinked.urls.app!).hostname).toBe("local.example.test");
+    expect(await orchestrator.status({ config, root: linked })).toMatchObject({ ok: true, state: "ready", names: { app: "local.example.test" } });
+
+    // The primary and another linked worktree asking for it are told which worktree holds it.
+    for (const root of [primary, second]) {
+      const refused = orchestrator.up({ config, root, stateDir });
+      await expect(refused).rejects.toMatchObject({ code: "DEVFN_LOCAL_NAME_HELD", details: { hostname: "local.example.test", holder: await realpath(linked) } });
+      await expect(refused).rejects.toMatchObject({ message: expect.stringContaining(`devfn down --state-dir ${JSON.stringify(await realpath(stateDir))} in ${await realpath(linked)}, or start this one as a named runtime`) });
+    }
+    // A named runtime of another worktree still runs beside the holder on its generated alias.
+    const named = await orchestrator.up({ config, root: second, stateDir, runtime: "review" });
+    expect(named.routes.map((route) => route.hostname)).not.toContain("local.example.test");
+    expect(named.routes.every((route) => route.holder === undefined)).toBe(true);
+    expect((await orchestrator.down({ config, root: second, stateDir, runtime: "review" })).state).toBe("stopped");
+
+    // Once the linked worktree stops, the primary takes the name back unchanged and refuses the linked worktree in turn.
+    expect((await orchestrator.down({ config, root: linked, stateDir })).state).toBe("stopped");
+    const fromPrimary = await orchestrator.up({ config, root: primary, stateDir });
+    expect(fromPrimary.routes).toMatchObject([{ hostname: "local.example.test", holder: await realpath(primary) }]);
+    await expect(orchestrator.up({ config, root: linked, stateDir })).rejects.toMatchObject({ code: "DEVFN_LOCAL_NAME_HELD", details: { holder: await realpath(primary) } });
+    expect((await orchestrator.down({ config, root: primary, stateDir })).state).toBe("stopped");
+  } finally {
+    for (const root of roots) await orchestrator.down({ config, root, stateDir }).catch(() => undefined);
+    await orchestrator.down({ config, root: second, stateDir, runtime: "review" }).catch(() => undefined);
+    if (originalPath === undefined) delete process.env.PATH; else process.env.PATH = originalPath;
+    await rm(parent, { recursive: true, force: true });
+  }
+}, 60_000);
