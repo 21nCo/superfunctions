@@ -1442,7 +1442,7 @@ export async function executeMutation(
     if (!txIdempotencyStore) return false;
     let stored: MutationResult | null;
     try {
-      stored = await txIdempotencyStore.withDb!(txAdapter).get(mutation.clientId!, mutation.mutationId!);
+      stored = await txIdempotencyStore.withDb!(txAdapter).get(mutation.clientId!, mutation.mutationId!, mutation);
     } catch (error) {
       throw commitEventsUnavailable(error);
     }
@@ -1491,6 +1491,7 @@ export async function executeMutation(
     const cached = await idempotencyStore.get(
       mutation.clientId,
       mutation.mutationId,
+      mutation,
     );
     if (cached && scopedKv && !receiptMatchesTarget(cached, mutation)) {
       return {

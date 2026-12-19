@@ -390,6 +390,20 @@ export interface DatafnServerConfig<TContext = any> {
   /** Retention policy for __datafn_changes and __datafn_idempotency internal tables. */
   retention?: RetentionConfig;
 
+  /**
+   * Mutation receipt options.
+   *
+   * `legacyTransition` carries receipts written by `@datafn/server` 0.2.x
+   * across an upgrade: until `until` (an ISO date or timestamp, exclusive), a
+   * retried mutation that finds no receipt for its namespace and actor
+   * consults the 0.2.x receipt for the same `clientId` and `mutationId`, and
+   * is deduplicated only when this namespace's change log ties the receipt
+   * to the mutation; otherwise it is rejected with a non-retryable CONFLICT
+   * (`legacy-receipt-unattributable`). Absent or past `until`, receipts behave
+   * as without it. See the idempotency guide, "Upgrading from 0.2.x".
+   */
+  idempotency?: { legacyTransition?: { until: string } };
+
   /** Rate-limit policy for DataFn HTTP endpoints. */
   rateLimit?: RateLimitConfig<TContext>;
 
@@ -1512,8 +1526,23 @@ export async function createDatafnServer<TContext = any>(
   );
 
   // Create mutation handler and idempotency store
+  const legacyTransitionUntil = config.idempotency?.legacyTransition?.until;
+  if (config.idempotency?.legacyTransition !== undefined) {
+    if (typeof legacyTransitionUntil !== "string" || !Number.isFinite(Date.parse(legacyTransitionUntil))) {
+      throw new Error("DataFn idempotency.legacyTransition.until must be an ISO date or timestamp");
+    }
+  }
   const idempotencyStore = db
-    ? new DbIdempotencyStore(db, "datafn", logger)
+    ? new DbIdempotencyStore(
+      db,
+      "datafn",
+      logger,
+      false,
+      undefined,
+      legacyTransitionUntil === undefined
+        ? undefined
+        : { untilMs: Date.parse(legacyTransitionUntil), now: () => config.getServerTime?.() ?? Date.now() },
+    )
     : undefined;
 
   const mutationHandler = createMutationHandler(

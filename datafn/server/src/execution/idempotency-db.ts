@@ -10,7 +10,10 @@ import {
   idempotencyRecordId,
   markIdempotencyScope,
   isRetryableMutationResult,
+  withRevisionTarget,
+  LEGACY_RECEIPT_UNATTRIBUTABLE,
   type IdempotencyScope,
+  type LegacyReceiptTransition,
   type IdempotencyStore,
   type MutationResult,
 } from "./idempotency.js";
@@ -21,6 +24,16 @@ import type { DatafnLogger } from "../logger.js";
 export const NAMESPACE_ERASE_PLAN_MARKER = "datafn.namespace-erase.plan";
 export const NAMESPACE_ERASE_CURSOR_MARKER = "datafn.namespace-erase.cursor";
 const NAMESPACE_ERASE_MARKERS = [NAMESPACE_ERASE_PLAN_MARKER, NAMESPACE_ERASE_CURSOR_MARKER];
+
+/**
+ * DATA-168: how far apart a 0.2.x receipt and the change-log row of the write
+ * it acknowledges can be. 0.2.x stored the receipt right after recording the
+ * change (in one transaction, or just after it), so they are seconds apart.
+ */
+export const LEGACY_EVIDENCE_WINDOW_MS = 120_000;
+
+/** The fixed namespace 0.2.x stored every receipt under. */
+const LEGACY_NAMESPACE = "datafn";
 
 /**
  * Adapter-backed idempotency store for durable deduplication
@@ -39,6 +52,7 @@ export class DbIdempotencyStore implements IdempotencyStore {
     logger?: DatafnLogger,
     ensured: boolean | { ensured: boolean } = false,
     private actorId?: string,
+    private legacyTransition?: LegacyReceiptTransition,
   ) {
     this.logger = logger;
     this.readiness = typeof ensured === "boolean" ? { ensured } : ensured;
@@ -52,7 +66,7 @@ export class DbIdempotencyStore implements IdempotencyStore {
       this,
       // A copy, not the shared state: a transaction-bound view that ensures
       // the table could be rolled back, which must not mark the root ready.
-      new DbIdempotencyStore(db, this.namespace, this.logger, this.readiness.ensured, this.actorId),
+      new DbIdempotencyStore(db, this.namespace, this.logger, this.readiness.ensured, this.actorId, this.legacyTransition),
     );
   }
 
@@ -62,7 +76,7 @@ export class DbIdempotencyStore implements IdempotencyStore {
    */
   scoped(scope: IdempotencyScope): IdempotencyStore {
     return markIdempotencyScope(this, scope, () =>
-      new DbIdempotencyStore(this.db, scope.namespace, this.logger, this.readiness, scope.actorId),
+      new DbIdempotencyStore(this.db, scope.namespace, this.logger, this.readiness, scope.actorId, this.legacyTransition),
     );
   }
 
@@ -80,6 +94,7 @@ export class DbIdempotencyStore implements IdempotencyStore {
   async get(
     clientId: string,
     mutationId: string,
+    target?: { resource?: unknown; id?: unknown },
   ): Promise<MutationResult | null> {
     // EXE-007: DB errors propagate; only swallow JSON parse errors (SyntaxError)
     await this.ensureReady();
@@ -90,6 +105,10 @@ export class DbIdempotencyStore implements IdempotencyStore {
     ]);
 
     if (!record) {
+      // Only a scoped miss consults the transition, and only while it is on.
+      if (target && this.legacyTransition && this.legacyTransition.now() < this.legacyTransition.untilMs) {
+        return this.settleLegacyReceipt(clientId, mutationId, target);
+      }
       return null;
     }
 
@@ -105,6 +124,97 @@ export class DbIdempotencyStore implements IdempotencyStore {
       }
       return null;
     }
+  }
+
+  /**
+   * DATA-168: a scoped miss with the transition on. Looks for the receipt a
+   * 0.2.x worker wrote for this clientId and mutationId (fixed namespace
+   * "datafn", no tenant or actor), and settles the retry from it only when
+   * evidence in this request's namespace ties the receipt to the mutation:
+   *
+   * - the receipt acknowledged a success for the record this retry targets
+   *   (its `affectedIds` is exactly that record id), and
+   * - this namespace's change log holds a row for that resource and record
+   *   id, written within `LEGACY_EVIDENCE_WINDOW_MS` of the receipt, and
+   * - no other namespace's change log holds such a row (the evidence would be
+   *   ambiguous: a receipt cannot be told apart between the two).
+   *
+   * The receipt's own fields never count: 0.2.x wrote them under one shared
+   * namespace. An attributed hit is answered from this namespace's own data,
+   * never from the stored payload, and stored as a scoped receipt in the same
+   * database handle (so inside the caller's transaction). Anything else is a
+   * non-retryable CONFLICT and writes nothing. No legacy receipt: null (new).
+   */
+  private async settleLegacyReceipt(
+    clientId: string,
+    mutationId: string,
+    target: { resource?: unknown; id?: unknown },
+  ): Promise<MutationResult | null> {
+    const legacy = await this.db.internal.findOne("__datafn_idempotency", [
+      { field: "id", op: "eq", value: `${LEGACY_NAMESPACE}:${clientId}:${mutationId}` },
+    ]);
+    // The id joins unbounded strings, so the row's own columns must agree.
+    if (
+      !legacy ||
+      legacy.namespace !== LEGACY_NAMESPACE ||
+      legacy.client_id !== clientId ||
+      legacy.mutation_id !== mutationId
+    ) {
+      return null;
+    }
+
+    let stored: MutationResult | null = null;
+    try {
+      stored = JSON.parse(legacy.result as string);
+    } catch {
+      stored = null;
+    }
+    // A retryable failure is retried, as for a scoped receipt.
+    if (stored && isRetryableMutationResult(stored)) return null;
+
+    const resource = typeof target.resource === "string" ? target.resource : null;
+    const id = typeof target.id === "string" ? target.id : null;
+    const unattributable = (): MutationResult => ({
+      ok: false,
+      mutationId,
+      affectedIds: [],
+      errors: [{
+        code: "CONFLICT",
+        message: `Legacy mutation receipt cannot be attributed to this namespace (${LEGACY_RECEIPT_UNATTRIBUTABLE})`,
+        path: "mutationId",
+        retryable: false,
+      }],
+      deduped: false,
+      ...(resource !== null ? { revTarget: { resource, id } } : {}),
+    });
+
+    if (
+      !stored || stored.ok !== true || resource === null || id === null ||
+      !Array.isArray(stored.affectedIds) || stored.affectedIds.length !== 1 || stored.affectedIds[0] !== id
+    ) {
+      return unattributable();
+    }
+    const receiptAt = Date.parse(String(legacy.created_at));
+    if (!Number.isFinite(receiptAt)) return unattributable();
+
+    const evidence = (namespaceClause: InternalWhereClause): InternalWhereClause[] => [
+      namespaceClause,
+      { field: "resource", op: "eq", value: resource },
+      { field: "record_id", op: "eq", value: id },
+      { field: "created_at", op: "gte", value: new Date(receiptAt - LEGACY_EVIDENCE_WINDOW_MS).toISOString() },
+      { field: "created_at", op: "lte", value: new Date(receiptAt + LEGACY_EVIDENCE_WINDOW_MS).toISOString() },
+    ];
+    const own = await this.db.internal.findMany("__datafn_changes", evidence({ field: "namespace", op: "eq", value: this.namespace }), { limit: 1 });
+    if (own.length === 0) return unattributable();
+    const other = await this.db.internal.findMany("__datafn_changes", evidence({ field: "namespace", op: "ne", value: this.namespace }), { limit: 1 });
+    if (other.length > 0) return unattributable();
+
+    const attributed = withRevisionTarget(
+      { ok: true, mutationId, affectedIds: [id], errors: [], deduped: false },
+      target,
+    );
+    await this.set(clientId, mutationId, attributed);
+    return attributed;
   }
 
   /**
