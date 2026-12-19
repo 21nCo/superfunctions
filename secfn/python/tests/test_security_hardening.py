@@ -11,6 +11,7 @@ import socket
 import stat
 import string
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Any, List
@@ -685,8 +686,22 @@ def test_file_storage_skips_socket_during_permission_sweep(
 
 
 @pytest.mark.skipif(not POSIX, reason="POSIX no-follow opens")
-def test_file_storage_retries_after_a_transient_no_follow_error(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("open_errno", "failures", "expected_attempts", "error_message"),
+    [
+        (errno.ELOOP, 1, 2, None),
+        (errno.ELOOP, 3, 3, "kept changing"),
+        (errno.EACCES, 1, 1, "test entry open failure"),
+    ],
+    ids=["retry-succeeds", "retry-exhausted", "permission-denied"],
+)
+def test_file_storage_handles_permission_sweep_open_errors(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    open_errno: int,
+    failures: int,
+    expected_attempts: int,
+    error_message: str | None,
 ) -> None:
     regular = _make_loose(tmp_path / "events.json")
     real_open = os.open
@@ -698,16 +713,23 @@ def test_file_storage_retries_after_a_transient_no_follow_error(
         nonlocal attempts
         if path == regular.name and dir_fd is not None:
             attempts += 1
-            if attempts == 1:
-                raise OSError(errno.ELOOP, "transient no-follow error")
+            if attempts <= failures:
+                raise OSError(open_errno, "test entry open failure")
         return real_open(path, flags, mode, dir_fd=dir_fd)
 
     monkeypatch.setattr(os, "open", open_entry)
 
-    FileStorage(str(tmp_path))
+    if error_message is None:
+        FileStorage(str(tmp_path))
+        assert stat.S_IMODE(regular.stat().st_mode) == 0o600
+    else:
+        with pytest.raises(PermissionError, match=error_message) as error:
+            FileStorage(str(tmp_path))
+        if open_errno == errno.EACCES:
+            assert error.value.errno == errno.EACCES
+        assert stat.S_IMODE(regular.stat().st_mode) == 0o644
 
-    assert attempts == 2
-    assert stat.S_IMODE(regular.stat().st_mode) == 0o600
+    assert attempts == expected_attempts
 
 
 @pytest.mark.skipif(not POSIX, reason="symlinks need POSIX permissions")
@@ -726,6 +748,31 @@ async def test_directory_scan_rejects_symlinks_in_the_root_path(
 
     with pytest.raises(ValueError, match="symlink"):
         await scanner.scan_directory(str(link) + suffix, recursive=recursive)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS system directory aliases")
+@pytest.mark.parametrize("temp_parent", ["/tmp", "/var/tmp"])
+@pytest.mark.parametrize("linked_ancestor", [False, True])
+@pytest.mark.asyncio
+async def test_directory_scan_checks_local_ancestors_under_macos_temp_paths(
+    file_storage: FileStorage, temp_parent: str, linked_ancestor: bool
+) -> None:
+    scanner = SecretScanner(SecretScannerConfig(storage=file_storage))
+    with tempfile.TemporaryDirectory(prefix="secfn-scan-", dir=temp_parent) as scratch:
+        tree = Path(scratch) / "tree"
+        root = tree / "nested"
+        root.mkdir(parents=True)
+        source = root / "config.txt"
+        source.write_text(f"DATABASE_URL={DB_URL}\n")
+
+        if linked_ancestor:
+            alias = Path(scratch) / "alias"
+            alias.symlink_to(tree, target_is_directory=True)
+            with pytest.raises(ValueError, match=f"{alias} is a symlink"):
+                await scanner.scan_directory(str(alias / "nested"))
+        else:
+            [finding] = await scanner.scan_directory(str(root))
+            assert finding.file == str(source)
 
 
 @pytest.mark.parametrize(
