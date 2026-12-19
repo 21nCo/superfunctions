@@ -17,10 +17,12 @@
 // API as that organization, never from GitHub check runs: the run must be a push of a listed ref (the release tag
 // push, refs/tags/*-v*.*.*), of .depot/workflows/<file>, on exactly the release commit, finished, with every job
 // finished and every listed job present; a re-run of that workflow counts as the same push run. A tag can name any
-// commit, so the gate also asks GitHub that the release commit is on the manifest's branch (dev), as a GitHub push run
-// of dev implies. A Depot run that failed or was cancelled refuses the release like a failed GitHub run, and any
-// Depot or GitHub API error refuses it. Without the token, after `until`, or without the section, only the GitHub
-// Actions run counts, as before. Removing `ci.depot` from superfunctions.owners.json switches this off.
+// commit, so the gate also asks GitHub that the release commit is on dev, as a GitHub push run of dev implies. A Depot
+// run that failed or was cancelled refuses the release like a failed GitHub run (one cancelled before any job started
+// tested nothing and does not count), and any Depot or GitHub API error refuses it. Without the token, after `until`,
+// or without the section, only the GitHub Actions run counts, as before. The section comes from the tag commit, so
+// removing it on dev affects only later commits; deleting the DEPOT_RELEASE_CI_TOKEN secret switches this off for every
+// release at once.
 //
 // On next, CI runs on Depot and the synced GitHub Actions CI skips every job. A Depot check run carries no trigger
 // event, and GitHub puts every run of one app on a commit into one check suite, so nothing GitHub reports shows that a
@@ -49,6 +51,8 @@ const DEPOT_PAGE_SIZE = 200;
 const DEPOT_TIMEOUT_MS = 30_000;
 /** Depot workflow and job states that are still going; every other state but `finished` is a failure. */
 const DEPOT_PENDING_STATES = Object.freeze(['queued', 'waiting', 'pending', 'running', 'starting']);
+/** The branch a release commit must be on for its Depot CI run to count, as a GitHub push run of dev shows. */
+export const RELEASE_BRANCH = 'dev';
 
 export class ReleaseCiError extends Error {
   /**
@@ -166,6 +170,8 @@ export function activeDepotCi(ci, { token, now = new Date() }) {
 
 const depotUrl = (org, workflowId) => `https://depot.dev/orgs/${encodeURIComponent(org)}/workflows/${encodeURIComponent(workflowId)}`;
 const describeDepot = depot => `Depot CI workflow .depot/workflows/${depot.workflow} (push of ${depot.refs.join(' or ')})`;
+/** Depot names a workflow by its file under .depot/workflows; accept the repository-relative path as the same file. */
+const isDepotWorkflow = (value, depot) => value === depot.workflow || value === `.depot/workflows/${depot.workflow}`;
 
 /** Whether a ref matches a manifest ref pattern, in which `*` matches any characters but "/". */
 export function refMatches(pattern, ref) {
@@ -239,13 +245,17 @@ export async function fetchDepotWorkflows({ sha, depot, repository, token, apiBa
     apiBase,
     fetchImpl,
   });
-  const items = listed?.workflows ?? [];
+  // An empty list is an object without the field (Connect JSON leaves out empty repeated fields); anything else refuses.
+  if (listed === null || typeof listed !== 'object' || Array.isArray(listed)) {
+    throw new ReleaseCiError('api-error', "Refusing to publish: Depot CI's ListWorkflows answer is not an object");
+  }
+  const items = listed.workflows ?? [];
   if (!Array.isArray(items)) throw new ReleaseCiError('api-error', "Refusing to publish: Depot CI's ListWorkflows answer has no workflows list");
   if (items.length >= DEPOT_PAGE_SIZE) {
     throw new ReleaseCiError('api-error', `Refusing to publish: Depot CI listed ${items.length} workflows for ${sha}, the most it returns, so the gate cannot read them all.`);
   }
   const candidates = items.filter(
-    item => text(item?.repo) === repository && text(item?.workflowPath) === depot.workflow && text(item?.headSha) === sha,
+    item => text(item?.repo) === repository && isDepotWorkflow(text(item?.workflowPath), depot) && text(item?.headSha) === sha,
   );
   const workflows = [];
   for (const item of candidates) {
@@ -253,8 +263,11 @@ export async function fetchDepotWorkflows({ sha, depot, repository, token, apiBa
     if (!/^[A-Za-z0-9_-]+$/.test(id)) throw new ReleaseCiError('api-error', `Refusing to publish: Depot CI listed a workflow with id ${JSON.stringify(id)}`);
     const detail = await depotCall({ method: 'GetWorkflow', body: { workflowId: id }, depot, token, apiBase, fetchImpl });
     // The detail decides; it must be the workflow asked for, in this organization and repository, on this commit.
-    for (const [field, want] of [['orgId', depot.org], ['workflowId', id], ['repo', repository], ['workflowPath', depot.workflow], ['headSha', sha]]) {
-      if (text(detail?.[field]) !== want) {
+    if (detail === null || typeof detail !== 'object' || !isDepotWorkflow(text(detail.workflowPath), depot)) {
+      throw new ReleaseCiError('api-error', `Refusing to publish: Depot CI workflow ${id} reports workflowPath ${JSON.stringify(text(detail?.workflowPath))}, not ${JSON.stringify(depot.workflow)}.`);
+    }
+    for (const [field, want] of [['orgId', depot.org], ['workflowId', id], ['repo', repository], ['headSha', sha]]) {
+      if (text(detail[field]) !== want) {
         throw new ReleaseCiError(
           'api-error',
           `Refusing to publish: Depot CI workflow ${id} reports ${field} ${JSON.stringify(text(detail?.[field]))}, not ${JSON.stringify(want)}.`,
@@ -288,6 +301,11 @@ export function evaluateDepotWorkflow({ sha, depot, workflow }) {
   for (const job of jobs) states.push([`job ${text(job?.jobKey) || '(unnamed)'}`, text(job?.status)]);
   const known = ['finished', 'skipped', ...DEPOT_PENDING_STATES];
   const listStates = list => list.map(([what, state]) => `${what} ${state || 'has no state'}`).join(', ');
+  // A newer push of the same commit replaces a run still waiting for the one in progress: no job of it ever started.
+  const started = jobs.some(job => Array.isArray(job?.attempts) && job.attempts.length > 0);
+  if (text(workflow.workflowStatus) === 'cancelled' && !started && jobs.every(job => ['cancelled', 'skipped', ''].includes(text(job?.status)))) {
+    return { state: 'not-counted', url, why: 'it was cancelled before any job started' };
+  }
   // Only a job may be skipped; a skipped workflow or execution is a state the gate does not expect.
   const bad = states.filter(([what, state], index) => !known.includes(state) || (state === 'skipped' && index < 2));
   if (bad.length > 0) return { state: 'failed', url, why: listStates(bad) };
@@ -331,7 +349,7 @@ export function evaluateReleaseCi({ sha, ci, runs, depot = null, depotWorkflows 
   if (!onBranch) {
     for (const result of decided.filter(result => result.state === 'success')) {
       result.state = 'not-counted';
-      result.why = `it passed, but ${sha} is not on ${depot.branch}`;
+      result.why = `it passed, but ${sha} is not on ${RELEASE_BRANCH}`;
     }
   }
   if (passed.length > 0) {
@@ -431,7 +449,7 @@ export async function assertReleaseCi({ sha, repository, token, apiBase, root = 
     ? await fetchDepotWorkflows({ sha, depot, repository: PUBLISHING_REPOSITORIES[repo], token: depotToken, apiBase: depotApiBase, fetchImpl })
     : [];
   const onBranch = depotWorkflows.length > 0
-    ? await fetchOnBranch({ sha, branch: depot.branch, repository: PUBLISHING_REPOSITORIES[repo], token, apiBase, fetchImpl })
+    ? await fetchOnBranch({ sha, branch: RELEASE_BRANCH, repository: PUBLISHING_REPOSITORIES[repo], token, apiBase, fetchImpl })
     : false;
   return { ci, ...evaluateReleaseCi({ sha, ci, runs, depot, depotWorkflows, onBranch, note }) };
 }

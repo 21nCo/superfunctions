@@ -159,7 +159,6 @@ test("a workflow ci section may add the Depot CI run the release gate also accep
     org: "g1lj9jmwqj",
     workflow: "ci.yml",
     refs: ["refs/tags/*-v*.*.*", "refs/tags/python-*-v*"],
-    branch: "dev",
     jobs: ["plan", "javascript"],
     until: "2027-01-01T00:00:00Z",
   };
@@ -184,9 +183,7 @@ test("a workflow ci section may add the Depot CI run the release gate also accep
     { ...depot, refs: ["refs/pull/1/merge"] },
     { ...depot, refs: ["refs/tags/a/b-v1"] },
     { ...depot, refs: ["refs/heads/dev", "refs/heads/dev"] },
-    { ...depot, branch: "" },
-    { ...depot, branch: "dev..main" },
-    { ...depot, branch: 1 },
+    { ...depot, branch: "dev" },
     { ...depot, jobs: [] },
     { ...depot, jobs: ["plan", "plan"] },
     { ...depot, jobs: ["ci.yml:plan"] },

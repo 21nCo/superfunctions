@@ -2,10 +2,11 @@
 # `node scripts/depot-release-ci.mjs generate` (the Release scripts job fails while the two differ).
 #
 # Temporary, until January 1, 2027 (Orca item 1099): CI on Depot CI for release commits, so a release does not wait
-# for GitHub-hosted runners. It runs on release tag pushes. The first release tag of a commit, by name, runs every job;
-# a later tag of the same commit runs only Plan. While superfunctions.owners.json has a ci.depot section, the release
-# CI gate (scripts/assert-release-ci.mjs) accepts a successful run, read from Depot's API; removing that section
-# switches off both the gate's use of it and every job after Plan here.
+# for GitHub-hosted runners. It runs on release tag pushes, one run per commit at a time. Once a run of a commit passes
+# every job, its last job saves a marker, and later release tags of that commit run only Plan. While
+# superfunctions.owners.json has a ci.depot section (and until its end time), the release CI gate
+# (scripts/assert-release-ci.mjs) accepts a successful run, read from Depot's API. Removing that section stops the jobs
+# here for commits made after it; deleting the DEPOT_RELEASE_CI_TOKEN secret stops the gate reading Depot at once.
 
 name: CI
 
@@ -17,6 +18,11 @@ on:
 
 permissions:
   contents: read
+
+# A newer tag push of the same commit waits for the running one, then finds its marker.
+concurrency:
+  group: release-ci-${{ github.sha }}
+  cancel-in-progress: false
 
 jobs:
   plan:
@@ -121,13 +127,24 @@ jobs:
       - name: Verify next sync notifier workflow
         run: node --test scripts/notify-next-sync-workflow.test.mjs
 
+      # An earlier run of this commit that passed every job saved this marker (the Release CI passed job). Without the
+      # cache service the lookup fails open: this run tests the commit again.
+      - name: Look for an earlier passing release CI run of this commit
+        id: passed
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .depot-release-ci-passed
+          key: depot-release-ci-passed-${{ github.sha }}
+          lookup-only: true
+
       # scripts/depot-release-ci.mjs decide: run=true only while superfunctions.owners.json has ci.depot, before its end
-      # time, on a release tag push, for the first release tag of this commit by name.
+      # time, on a release tag push, when no earlier run of this commit passed.
       - name: Decide whether this tag push runs the release CI
         id: depot
-        run: |
-          git fetch --no-tags --force origin '+refs/tags/*:refs/tags/*' || echo "::warning::could not refresh tags"
-          node scripts/depot-release-ci.mjs decide
+        env:
+          PASSED_BEFORE: ${{ steps.passed.outputs.cache-hit }}
+        run: node scripts/depot-release-ci.mjs decide
 
       # Pull requests build, typecheck and test only the packages they change plus their dependents; pushes to
       # dev/next/main (which the release CI gate reads), the nightly run and manual runs plan every job.
@@ -595,3 +612,19 @@ jobs:
 
       - name: Require supported CommonJS entry points
         run: node -e 'for (const name of ["@superfunctions/oauth-core", "@mcpfn/core", "@mcpfn/client"]) { const loaded = require(name); if (!Object.keys(loaded).length) throw new Error(name + " has no CommonJS exports"); }'
+
+  release-ci-passed:
+    name: Release CI passed
+    needs: [plan, javascript, devfn, mcpfn-node20, public-boundary, release-scripts, python, python-result, mcpfn, mcpfn-node18-cjs]
+    if: github.repository == '21nCo/superfunctions' && needs.plan.outputs.depot_run == 'true'
+    runs-on: depot-ubuntu-24.04
+    steps:
+      - name: Mark this commit's release CI as passed
+        run: echo "${GITHUB_SHA}" > .depot-release-ci-passed
+
+      - name: Save the marker
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .depot-release-ci-passed
+          key: depot-release-ci-passed-${{ github.sha }}

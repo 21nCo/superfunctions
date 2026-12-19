@@ -307,7 +307,6 @@ const DEPOT = {
   org: DEPOT_ORG,
   workflow: 'ci.yml',
   refs: ['refs/tags/*-v*.*.*', 'refs/tags/python-*-v*'],
-  branch: 'dev',
   jobs: ['plan', 'javascript', 'python'],
   until: '2027-01-01T00:00:00Z',
 };
@@ -349,7 +348,7 @@ function depotFetch({ runs = workflowRuns(), workflows = [], compare = { status:
     requests.push({ url: parsed, method: init.method ?? 'GET', headers: init.headers, body });
     if (parsed.pathname === RUNS_PATH) return Response.json(runs);
     if (parsed.pathname === COMPARE_PATH) return Response.json(compare);
-    if (parsed.origin === DEPOT_API && parsed.pathname === LIST_PATH) return Response.json(listBody ?? { workflows: workflows.map(listed) });
+    if (parsed.origin === DEPOT_API && parsed.pathname === LIST_PATH) return Response.json(listBody !== undefined ? listBody : { workflows: workflows.map(listed) });
     if (parsed.origin === DEPOT_API && parsed.pathname === GET_PATH) {
       const found = workflows.find(workflow => workflow.workflowId === body?.workflowId);
       return found ? Response.json(found) : Response.json({ code: 'not_found' }, { status: 404 });
@@ -391,13 +390,20 @@ test('depot: a successful release tag push run on Depot CI passes while the GitH
   const rerun = depotWorkflow({ ref: 'refs/tags/python-authfn-v0.2.0' });
   rerun.executions = [{ execution: 1, status: 'failed' }, { execution: 2, status: 'finished' }];
   assert.match((await depotGate(t, depotFetch({ workflows: [rerun] }).fetchImpl)).message, /succeeded on a{40}/);
+  // Depot may name the workflow by its repository-relative path as well as by its file under .depot/workflows.
+  assert.match((await depotGate(t, depotFetch({ workflows: [depotWorkflow({ path: '.depot/workflows/ci.yml' })] }).fetchImpl)).message, /succeeded on a{40}/);
+  // A later release tag's run that only ran Plan, or a run replaced before it started, sits beside the counted one.
+  const planOnly = depotWorkflow({ id: 'wf2', jobs: [depotJobs()[0], { jobKey: 'ci.yml:javascript', status: 'skipped' }] });
+  const replaced = depotWorkflow({ id: 'wf3', status: 'cancelled', jobs: depotJobs('cancelled').map(job => ({ ...job, status: 'cancelled' })) });
+  assert.match((await depotGate(t, depotFetch({ workflows: [planOnly, replaced, depotWorkflow()] }).fetchImpl)).message, /succeeded on a{40} \(https:\/\/depot\.dev\/orgs\/g1lj9jmwqj\/workflows\/wf1\)/);
 });
 
 test('depot: a failed or cancelled Depot CI run refuses the release, even next to a green GitHub run', async t => {
   const green = workflowRuns(workflowRun());
   for (const [workflow, fragment] of [
     [depotWorkflow({ status: 'failed', jobs: depotJobs('failed') }), 'workflow failed, latest execution failed, job ci.yml:javascript failed'],
-    [depotWorkflow({ status: 'cancelled', jobs: depotJobs('cancelled') }), 'workflow cancelled'],
+    // Cancelled after a job started (a job has an attempt): it may have hidden a failure.
+    [{ ...depotWorkflow({ status: 'cancelled', jobs: depotJobs('cancelled') }), jobs: depotJobs('cancelled').map(job => ({ ...job, attempts: [{ attempt: 1, status: job.status }] })) }, 'workflow cancelled'],
     // A state the gate does not know refuses rather than passes.
     [depotWorkflow({ jobs: depotJobs('errored') }), 'job ci.yml:javascript errored'],
     [depotWorkflow({ status: 'skipped' }), 'workflow skipped'],
@@ -425,6 +431,7 @@ test('depot: only a finished push of a release tag, on the release commit, on de
     // A later release tag of the same commit runs only Plan.
     [depotWorkflow({ jobs: [depotJobs()[0], { jobKey: 'ci.yml:javascript', status: 'skipped' }] }), 'it did not run every job (job ci.yml:javascript skipped)'],
     [depotWorkflow({ jobs: depotJobs().slice(0, 2) }), 'it has no python job'],
+    [depotWorkflow({ status: 'cancelled', execution: 'cancelled', jobs: depotJobs('cancelled').map(job => ({ ...job, status: 'cancelled' })) }), 'it was cancelled before any job started'],
   ];
   for (const [workflow, fragment] of cases) {
     // The GitHub run still decides: queued is in progress.
@@ -467,12 +474,17 @@ test('depot: any Depot or comparison API trouble refuses', async t => {
   };
   await refuses(depotGate(t, offline), 'api-error', 'ENOTFOUND');
   await refuses(depotGate(t, depotFetch({ listBody: { workflows: 'none' } }).fetchImpl), 'api-error', 'no workflows list');
+  // An answer that is not an object is not an empty list: it could hide a failed run.
+  for (const listBody of [null, [], 'workflows']) {
+    await refuses(depotGate(t, depotFetch({ listBody }).fetchImpl), 'api-error', 'is not an object');
+  }
   const full = Array.from({ length: 200 }, (_, index) => ({ workflowId: `w${index}`, workflowPath: 'ci.yml', repo: PUBLIC_REPO, headSha: RELEASE_SHA }));
   await refuses(depotGate(t, depotFetch({ listBody: { workflows: full } }).fetchImpl), 'api-error', 'the most it returns');
   // The detail must be the listed workflow, in the configured organization and repository, on the release commit.
   for (const [override, fragment] of [
     [{ org: 'otherorg' }, 'orgId "otherorg"'],
     [{ path: 'agent-check.yml' }, 'workflowPath "agent-check.yml"'],
+    [{ path: '.github/workflows/ci.yml' }, 'workflowPath ".github/workflows/ci.yml"'],
     [{ headSha: OTHER_SHA }, `headSha "${OTHER_SHA}"`],
   ]) {
     const detail = depotWorkflow(override);

@@ -130,15 +130,15 @@ function releaseCi(file, value) {
 /**
  * `ci.depot`: a Depot CI run the release CI gate accepts until `until`, read from Depot's API as organization `org`.
  * The run must be a push of a ref matching one of `refs` (`*` matches any characters but "/"), of
- * `.depot/workflows/<workflow>`, on the release commit, which must be on `branch`; every job must have finished
+ * `.depot/workflows/<workflow>`, on the release commit, which must be on dev; every job must have finished
  * successfully, including each job id in `jobs` (a matrix job counts through its entries).
- *   {"org": "<Depot organization id>", "workflow": "ci.yml", "refs": ["refs/tags/*-v*.*.*"], "branch": "dev",
- *    "jobs": ["plan", ...], "until": "2027-01-01T00:00:00Z"}
+ *   {"org": "<Depot organization id>", "workflow": "ci.yml", "refs": ["refs/tags/*-v*.*.*"], "jobs": ["plan", ...],
+ *    "until": "2027-01-01T00:00:00Z"}
  */
 function releaseDepotCi(file, value) {
   if (!isPlainObject(value)) throw malformed(file, "ci.depot must be an object");
-  checkKeys(file, "ci.depot", value, ["org", "workflow", "refs", "branch", "jobs", "until"]);
-  for (const key of ["org", "workflow", "refs", "branch", "jobs", "until"]) {
+  checkKeys(file, "ci.depot", value, ["org", "workflow", "refs", "jobs", "until"]);
+  for (const key of ["org", "workflow", "refs", "jobs", "until"]) {
     if (value[key] === undefined) throw malformed(file, `ci.depot.${key} is required`);
   }
   if (typeof value.org !== "string" || !/^[a-z0-9]+$/.test(value.org)) throw malformed(file, "ci.depot.org must be a Depot organization id");
@@ -155,16 +155,13 @@ function releaseDepotCi(file, value) {
     return Object.freeze([...items]);
   };
   const refs = list("refs", /^refs\/(heads\/[A-Za-z0-9._/-]+|tags\/[A-Za-z0-9._*+-]+)$/, "a branch ref or tag ref pattern such as refs/tags/*-v*.*.*");
-  if (typeof value.branch !== "string" || !/^[A-Za-z0-9._/-]+$/.test(value.branch) || value.branch.includes("..")) {
-    throw malformed(file, "ci.depot.branch must be a branch name such as dev");
-  }
   const jobs = list("jobs", /^[A-Za-z0-9_-]+$/, "a workflow job id");
   const until = value.until;
   if (typeof until !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(until) || Number.isNaN(Date.parse(until)) ||
       new Date(until).toISOString() !== until.replace("Z", ".000Z")) {
     throw malformed(file, "ci.depot.until must be a UTC time such as 2027-01-01T00:00:00Z");
   }
-  return Object.freeze({ org: value.org, workflow: value.workflow, refs, branch: value.branch, jobs, until });
+  return Object.freeze({ org: value.org, workflow: value.workflow, refs, jobs, until });
 }
 
 /**
