@@ -3,7 +3,6 @@
  * Provides durable mutation deduplication using adapter storage
  */
 
-import { isDeepStrictEqual } from "node:util";
 import type { Adapter } from "@superfunctions/db";
 import type { InternalWhereClause } from "@superfunctions/db/types";
 import {
@@ -36,6 +35,25 @@ const NAMESPACE_ERASE_MARKERS = [NAMESPACE_ERASE_PLAN_MARKER, NAMESPACE_ERASE_CU
  */
 export const LEGACY_EVIDENCE_WINDOW_MS = 120_000;
 
+/** Compare JSON values without recursing through nested objects or arrays. */
+function jsonValuesEqual(left: unknown, right: unknown): boolean {
+  const pending: Array<[unknown, unknown]> = [[left, right]];
+  while (pending.length > 0) {
+    const [a, b] = pending.pop()!;
+    // JSON does not distinguish -0 from 0 after serialization.
+    if (a === b) continue;
+    if (a === null || b === null || typeof a !== "object" || typeof b !== "object") return false;
+    if (Array.isArray(a) !== Array.isArray(b)) return false;
+    const keys = Object.keys(a);
+    if (keys.length !== Object.keys(b).length) return false;
+    for (const key of keys) {
+      if (!Object.prototype.hasOwnProperty.call(b, key)) return false;
+      pending.push([(a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key]]);
+    }
+  }
+  return true;
+}
+
 /**
  * Whether a change-log row can be the write of `mutation`: a delete leaves a
  * delete row; insert, merge and replace leave a non-delete row holding every
@@ -62,12 +80,12 @@ function changeRowMatchesMutation(
   if (typeof stored !== "object" || stored === null) return false;
   return Object.entries(set).every(([key, value]) => {
     const was = (stored as Record<string, unknown>)[key];
-    if (JSON.stringify(was) === JSON.stringify(value)) return true;
     if (key === "value" && isKvValueMerge(mutation)) {
       // The legacy log holds the full post-merge value. Applying the patch to
       // it again must leave every assigned top-level key with the same value.
-      return isDeepStrictEqual(was, mergeKvValue(was, value));
+      return jsonValuesEqual(was, mergeKvValue(was, value));
     }
+    if (JSON.stringify(was) === JSON.stringify(value)) return true;
     // 0.2.x logged a schema-declared date field as epoch milliseconds, parsed
     // by the write path's own date parser (date-only values included).
     if (!dateFields.includes(key) || value === null || was === null) return false;

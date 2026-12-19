@@ -241,6 +241,42 @@ describe.each(Object.keys(adapters))("legacy receipt transition (%s adapter)", (
     expect(query.body.result.data).toEqual([{ value: later }]);
   });
 
+  function nestedValue(leaf: number): unknown {
+    let value: unknown = leaf;
+    for (let depth = 0; depth < 2_000; depth += 1) value = { child: value };
+    return value;
+  }
+
+  it.each([
+    { name: "matches signed zero after JSON serialization", logged: () => 0, resent: () => -0, matches: true },
+    { name: "rejects unequal deeply nested values", logged: () => nestedValue(16), resent: () => nestedValue(20), matches: false },
+  ])("$name in a legacy KV merge", async ({ logged, resent, matches }) => {
+    const h = await harness(FAR_FUTURE);
+    const id = kvId("legacy-prefs");
+    const mutationId = "kv-merge-legacy-prefs";
+    const createdAt = new Date().toISOString();
+    await h.writeLegacyRow(mutationId, CLIENT, { ok: true, affectedIds: [id] }, createdAt);
+    await h.db.internal.create("__datafn_changes", {
+      id: "change-legacy-prefs", namespace: "tenant:a", server_seq: 1, resource: KV_RESOURCE_NAME,
+      record_id: id, op: "merge", created_at: createdAt,
+      record: JSON.stringify({ id, value: { theme: "dark", font: logged() } }),
+    });
+    const store = new DbIdempotencyStore(h.db, "datafn", undefined, false, undefined, {
+      untilMs: Date.parse(FAR_FUTURE), now: Date.now,
+    }).scoped({ namespace: "tenant:a", actorId: "alice" });
+    const result = await store.get(CLIENT, mutationId, {
+      resource: KV_RESOURCE_NAME, id, operation: "merge", record: { value: { font: resent() } },
+    });
+    if (matches) {
+      expect(result).toMatchObject({ ok: true, affectedIds: [id] });
+    } else {
+      expect(result).toMatchObject({ ok: false, errors: [{ code: "CONFLICT", retryable: false }] });
+      expect(result?.errors[0]?.message).toContain(UNATTRIBUTABLE);
+    }
+    const scopedId = idempotencyRecordId("tenant:a", "alice", CLIENT, mutationId);
+    expect((await h.receipts()).some((row) => row.id === scopedId)).toBe(matches);
+  });
+
   it("3. evidence only in another namespace is rejected and writes nothing", async () => {
     for (const path of ["mutation", "push"] as const) {
       const h = await harness(FAR_FUTURE);
