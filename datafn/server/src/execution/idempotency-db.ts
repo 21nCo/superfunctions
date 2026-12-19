@@ -3,6 +3,7 @@
  * Provides durable mutation deduplication using adapter storage
  */
 
+import { isDeepStrictEqual } from "node:util";
 import type { Adapter } from "@superfunctions/db";
 import type { InternalWhereClause } from "@superfunctions/db/types";
 import {
@@ -20,6 +21,7 @@ import {
 } from "./idempotency.js";
 import { toEpochMs } from "@datafn/core";
 import { ensureInternalTable } from "./internal-tables.js";
+import { isKvValueMerge, mergeKvValue } from "./mutation/kv-merge.js";
 import type { DatafnLogger } from "../logger.js";
 
 /** The idempotency rows of an unfinished namespace erase (see namespace-erase.ts): its plan and its tombstone cursors. */
@@ -42,7 +44,7 @@ export const LEGACY_EVIDENCE_WINDOW_MS = 120_000;
  */
 function changeRowMatchesMutation(
   row: Record<string, unknown>,
-  mutation: { operation?: unknown; record?: unknown },
+  mutation: { resource?: unknown; operation?: unknown; record?: unknown; mutationId: string },
   dateFields: readonly string[] = [],
 ): boolean {
   const op = mutation.operation;
@@ -61,6 +63,11 @@ function changeRowMatchesMutation(
   return Object.entries(set).every(([key, value]) => {
     const was = (stored as Record<string, unknown>)[key];
     if (JSON.stringify(was) === JSON.stringify(value)) return true;
+    if (key === "value" && isKvValueMerge(mutation)) {
+      // The legacy log holds the full post-merge value. Applying the patch to
+      // it again must leave every assigned top-level key with the same value.
+      return isDeepStrictEqual(was, mergeKvValue(was, value));
+    }
     // 0.2.x logged a schema-declared date field as epoch milliseconds, parsed
     // by the write path's own date parser (date-only values included).
     if (!dateFields.includes(key) || value === null || was === null) return false;
@@ -258,8 +265,9 @@ export class DbIdempotencyStore implements IdempotencyStore {
     // The row must also be this mutation's own write: its kind and the fields
     // the mutation sets. A coincidental change to the same record id (or a
     // 0.2.x no-op insert, which left no change row) is then never credited.
+    const mutation = { ...target, mutationId };
     if (!exact.some((row) =>
-      row.namespace === this.namespace && row.resource === resource && changeRowMatchesMutation(row, target, this.legacyTransition?.dateFields?.(resource)))
+      row.namespace === this.namespace && row.resource === resource && changeRowMatchesMutation(row, mutation, this.legacyTransition?.dateFields?.(resource)))
     ) return unattributable();
 
     const attributed = withRevisionTarget(

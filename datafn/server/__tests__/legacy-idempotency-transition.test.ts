@@ -11,11 +11,12 @@ import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { drizzleAdapter } from "@superfunctions/db/adapters/drizzle";
 import { memoryAdapter } from "@superfunctions/db/adapters";
 import type { Adapter } from "@superfunctions/db";
-import { toEpochMs } from "@datafn/core";
+import { KV_RESOURCE_NAME, kvId, toEpochMs } from "@datafn/core";
 import { createDatafnServer } from "../src/server.js";
 import { DbIdempotencyStore } from "../src/execution/idempotency-db.js";
 import { idempotencyRecordId } from "../src/execution/idempotency.js";
 import { ensureInternalTable } from "../src/execution/internal-tables.js";
+import { createTableStatements, kv } from "./drizzle-sqlite/fixture.js";
 
 type Ctx = { ns: string; actor?: string };
 
@@ -53,7 +54,8 @@ const adapters: Record<string, () => Promise<Adapter>> = {
   sqlite: async () => {
     const sqlite = new Database(":memory:");
     sqlite.exec("CREATE TABLE notes (id TEXT PRIMARY KEY, __ns TEXT NOT NULL, title TEXT NOT NULL);");
-    return drizzleAdapter({ db: drizzle(sqlite, { schema: { notes: notesTable } }), dialect: "sqlite", debug: false });
+    for (const statement of createTableStatements([kv])) sqlite.exec(statement);
+    return drizzleAdapter({ db: drizzle(sqlite, { schema: { notes: notesTable, kv } }), dialect: "sqlite", debug: false });
   },
 };
 
@@ -189,6 +191,54 @@ describe.each(Object.keys(adapters))("legacy receipt transition (%s adapter)", (
       expect(again.body.result).toMatchObject({ ok: true, deduped: true });
       expect(await h.titleOf("n-1")).toBe("EDIT");
     }
+  });
+
+  it.each(["mutation", "push"] as const)("matches a legacy partial KV merge on /%s", async (path) => {
+    const h = await harness(FAR_FUTURE);
+    const id = kvId("preferences");
+    const merge = {
+      resource: KV_RESOURCE_NAME, version: 1, operation: "merge", id,
+      clientId: CLIENT, mutationId: "kv-merge-legacy-prefs",
+      record: { value: { font: { size: 16, family: "serif" } } },
+    };
+    // The 0.2.x writer logs the complete post-merge value, including theme.
+    expect((await h.call("mutation", {
+      ...merge, mutationId: "kv-set-initial-prefs", record: { value: { theme: "dark" } },
+    })).body.result.ok).toBe(true);
+    expect((await h.call("mutation", merge)).body.result.ok).toBe(true);
+    await h.makeLegacy("tenant:a", "alice", merge.mutationId);
+    const later = { theme: "dark", font: { size: 20, family: "serif" } };
+    expect((await h.call("mutation", {
+      ...merge, mutationId: "kv-set-later-prefs", record: { value: later },
+    })).body.result.ok).toBe(true);
+
+    const resend = (value: unknown) => {
+      const mutation = { ...merge, record: { value } };
+      return h.call(path, path === "push" ? push(mutation) : mutation);
+    };
+    // A nested value is replaced whole. Matching just its size is insufficient.
+    const different = await resend({ font: { size: 16 } });
+    if (path === "mutation") {
+      expect(different.status).toBe(409);
+      expect(different.body.error.code).toBe("CONFLICT");
+    } else {
+      expect(different.body.result.applied).toEqual([]);
+      expect(different.body.result.errors[0]).toMatchObject({ code: "CONFLICT", retryable: false });
+    }
+    expect(JSON.stringify(different.body)).toContain(UNATTRIBUTABLE);
+    const scopedId = idempotencyRecordId("tenant:a", "alice", CLIENT, merge.mutationId);
+    expect((await h.receipts()).some((row) => row.id === scopedId)).toBe(false);
+
+    const retry = await resend({ font: { family: "serif", size: 16 } });
+    if (path === "mutation") {
+      expect(retry.body.result).toMatchObject({ ok: true, deduped: true, affectedIds: [id] });
+    } else {
+      expect(retry.body.result.applied).toEqual([merge.mutationId]);
+      expect(retry.body.result.errors ?? []).toEqual([]);
+    }
+    expect((await h.receipts()).some((row) => row.id === scopedId)).toBe(true);
+    const query = await h.call("query", { resource: KV_RESOURCE_NAME, version: 1, select: ["value"] });
+    expect(query.body.result.data).toEqual([{ value: later }]);
   });
 
   it("3. evidence only in another namespace is rejected and writes nothing", async () => {
