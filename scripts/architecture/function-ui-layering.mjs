@@ -22,11 +22,12 @@ const aliasTarget = range => (typeof range === "string" && range.startsWith("npm
 const styleSource = /\.(?:svelte|css|tsx|jsx)$/;
 
 // Blank out comments and url(...) contents, keeping every newline so line numbers stay right.
-const blank = text => text.replace(/\/\*[\s\S]*?\*\/|<!--[\s\S]*?-->|url\([^)]*\)/g, match => match.replace(/[^\n]/g, " "))
+const blankComments = text => text.replace(/\/\*[\s\S]*?\*\/|<!--[\s\S]*?-->/g, match => match.replace(/[^\n]/g, " "))
   .replace(/(^|[^:])\/\/.*$/gm, (match, lead) => lead + " ".repeat(match.length - lead.length));
+const blank = text => blankComments(text).replace(/url\([^)]*\)/g, match => match.replace(/[^\n]/g, " "));
 const lineOf = (text, index) => text.slice(0, index).split("\n").length;
-const hexColour = /(?<=[:(,\s])#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})(?![-\w])(?!\s*[{,])/g;
-const functionColour = /\b(?:rgb|rgba|hsl|hsla|oklch|oklab|lab|lch|hwb|color-mix)\(/gi;
+const hexColour = /(?<=[:(,\s]|(?<!href=|to=|id=)["'`])#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})(?![-\w])(?!\s*[{,])/g;
+const functionColour = /\b(?:rgb|rgba|hsl|hsla|oklch|oklab|lab|lch|hwb)\(/gi;
 const namedColour = /(?:^|[\s;{"'])(?:color|background(?:-color)?|border(?:-[a-z]+)?-color|fill|stroke|outline-color)\s*:\s*["']?(?:white|black|red|green|blue|gray|grey|orange|yellow|purple|pink|silver|navy|teal)\b/gi;
 const declaration = /([a-zA-Z-]+)\s*:\s*([^;{}]+)/g;
 const sizeLiteral = /(?<![\w#.-])-?\d*\.?\d+(?:px|rem|em)\b/;
@@ -64,6 +65,7 @@ for (const dir of directories) {
   const prefix = `${dir}/`;
   const uiRoot = `${dir}/src/ui`;
   let usesUifn = false;
+  const uifnImports = new Set();
   for (const file of files) {
     if (!file.startsWith(prefix) || !["100644", "100755"].includes(tracked.get(file))) continue;
     const relative = file.slice(prefix.length);
@@ -80,7 +82,7 @@ for (const dir of directories) {
       }
     }
     if (/\.(?:css|svelte)$/.test(file)) {
-      const stripped = blank(text);
+      const stripped = blankComments(text);
       for (const match of stripped.matchAll(/@import\s+(?:url\(\s*)?["']([^"']+)["']/g)) {
         specifiers.push({ specifier: match[1], line: lineOf(stripped, match.index) });
       }
@@ -88,6 +90,7 @@ for (const dir of directories) {
     for (const { specifier, line } of specifiers) {
       if (isUifn(packageNameOf(specifier))) {
         usesUifn = true;
+        uifnImports.add(packageNameOf(specifier));
         if (!underUi) issues.add(`${file}:${line}: imports ${specifier} outside src/ui/`);
       } else if (!underUi && (specifier.startsWith("./") || specifier.startsWith("../"))) {
         const target = path.posix.join(path.posix.dirname(file), specifier);
@@ -108,6 +111,14 @@ for (const dir of directories) {
           warnings.add(`${file}:${lineOf(code, match.index)}: raw size literal in a screen; use a --uifn-* token where one exists`);
         }
       }
+    }
+  }
+  for (const name of uifnImports) {
+    if (!manifest.peerDependencies?.[name] || !manifest.peerDependenciesMeta?.[name]?.optional) {
+      issues.add(`${label}: ${manifest.name} imports ${name} but does not list it as an optional peer`);
+    }
+    if (!manifest.devDependencies?.[name]) {
+      warnings.add(`${label}: ${manifest.name} imports ${name} but does not list it in devDependencies`);
     }
   }
   if (usesUifn && !hasTarget(manifest.exports?.["./ui"])) {

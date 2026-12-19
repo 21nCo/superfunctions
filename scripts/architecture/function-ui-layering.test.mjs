@@ -51,6 +51,7 @@ test("passes a package that follows the layering", (t) => {
       exports: { ".": "./dist/index.js", "./ui": "./dist/ui/index.js" },
       peerDependencies: { "@uifn/components-svelte": ">=0.0.33 <0.1.0" },
       peerDependenciesMeta: { "@uifn/components-svelte": { optional: true } },
+      devDependencies: { "@uifn/components-svelte": "0.0.33" },
     }),
     "demofn/svelte/src/index.ts": "export const client = 1;\n",
     "demofn/svelte/src/ui/Screen.svelte": '<script>import { Card } from "@uifn/components-svelte";</script>\n<Card style="color: var(--uifn-color-text)" />\n',
@@ -101,4 +102,25 @@ test("finds a UIfn import that sits only in a Svelte file, and ignores colour-li
   assert.match(out, /^FLAG demofn\/svelte\/package\.json: @demofn\/svelte imports UIfn but has no \.\/ui export/m);
   assert.doesNotMatch(out, /raw colour literal/);
   assert.match(out, /^WARN demofn\/svelte\/src\/ui\/Screen\.svelte:9: raw size literal/m);
+});
+
+test("flags a quoted hex colour in a TSX style object, accepts token mixing, and flags an undeclared UIfn peer", (t) => {
+  const out = run(t, {
+    ...root,
+    "demofn/react/package.json": JSON.stringify({
+      name: "@demofn/react",
+      exports: { ".": "./dist/index.js", "./ui": "./dist/ui/index.js" },
+      peerDependencies: { "@uifn/components-react": ">=0.0.1 <0.1.0" },
+      peerDependenciesMeta: { "@uifn/components-react": { optional: true } },
+    }),
+    "demofn/react/src/ui/Screen.tsx": [
+      'import { Card } from "@uifn/components-react";',
+      'import { pattern } from "@uifn/sf";',
+      'export const a = <Card style={{ color: "#ff0000", background: "color-mix(in srgb, var(--uifn-color-accent) 20%, transparent)" }} />;',
+    ].join("\n"),
+  });
+  assert.match(out, /^FLAG demofn\/react\/src\/ui\/Screen\.tsx:3: raw colour literal/m);
+  assert.doesNotMatch(out, /^FLAG demofn\/react\/src\/ui\/Screen\.tsx:3.*color-mix/m);
+  assert.match(out, /^FLAG demofn\/react\/package\.json: @demofn\/react imports @uifn\/sf but does not list it as an optional peer/m);
+  assert.match(out, /^WARN demofn\/react\/package\.json: @demofn\/react imports @uifn\/components-react but does not list it in devDependencies/m);
 });
