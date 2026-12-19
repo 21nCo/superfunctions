@@ -843,7 +843,7 @@ describe("devfn CLI", () => {
     // A tunnel's public URLs need a running connector, which the core suites provide; here status reports fixture URLs for the same routes.
     const status = DevFnOrchestrator.prototype.status;
     const spy = vi.spyOn(DevFnOrchestrator.prototype, "status").mockImplementation(async function (this: DevFnOrchestrator, input) {
-      return { ...await status.call(this, input), publicUrls: { "session-id": "https://assigned-1-0.ngrok-free.app", web: "https://assigned-1-1.ngrok-free.app" }, publicUrlsChanged: true, sessionToken: "fixture-secret" } as never;
+      return { ...await status.call(this, input), publicUrls: { "session-id": "https://assigned-1-0.ngrok-free.app", web: "https://assigned-1-1.ngrok-free.app" }, publicUrlsChanged: true, names: { "session-id": "local.example.test" }, sessionToken: "fixture-secret" } as never;
     });
     try {
       const up = await invoke("up");
@@ -851,7 +851,7 @@ describe("devfn CLI", () => {
       expect(up.value.urls).toEqual({ "session-id": expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+$/) });
       const result = await invoke("status");
       expect(result.value).toMatchObject({ state: "ready", urls: up.value.urls, publicUrlsChanged: true,
-        publicUrls: { "session-id": "https://assigned-1-0.ngrok-free.app", web: "https://assigned-1-1.ngrok-free.app" } });
+        publicUrls: { "session-id": "https://assigned-1-0.ngrok-free.app", web: "https://assigned-1-1.ngrok-free.app" }, names: { "session-id": "local.example.test" } });
       // Only map keys are data: secret-named fields elsewhere stay redacted.
       expect(result.value.sessionToken).toBe("[REDACTED]");
     } finally {
