@@ -203,12 +203,18 @@ function createMockProvider(provider: 'dodo' | 'apple'): BillFnProviderAdapter {
 }
 
 describe('@billfn/core', () => {
-  it.each([true, false])('remembers a trial after a plan change with Dodo trial override support %s', async (supportsTrialOverride) => {
+  it.each([
+    { provider: 'dodo', supportsTrialOverride: true },
+    { provider: 'dodo', supportsTrialOverride: false },
+    { provider: 'stripe', supportsTrialOverride: false }
+  ] as const)('remembers a trial after a plan change with $provider override support $supportsTrialOverride', async ({ provider, supportsTrialOverride }) => {
     const [pro] = catalog.plans;
     const firstPlan = {
       ...pro!,
       family: 'personal',
-      prices: pro!.prices.map((price) => ({ ...price, trialDays: 7 }))
+      prices: pro!.prices.map((price) => ({
+        ...price, provider: price.provider === 'dodo' ? provider : price.provider, trialDays: 7
+      }))
     };
     const targetPlan = {
       ...firstPlan,
@@ -229,8 +235,9 @@ describe('@billfn/core', () => {
         plans: [firstPlan, targetPlan]
       },
       providers: {
-        dodo: {
+        [provider]: {
           ...dodo,
+          provider,
           capabilities: { ...dodo.capabilities, checkoutTrialOverride: supportsTrialOverride }
         },
         apple: {
@@ -250,9 +257,9 @@ describe('@billfn/core', () => {
     expect(verified.ok && verified.data.subscription.status).toBe('trialing');
     const changed = await billfn.changeSubscription({ subject, targetPriceId: 'price_pro_apple_month' });
     expect(changed.ok && changed.data.subscription).toMatchObject({ planKey: 'pro', status: 'active' });
-    const next = await billfn.createCheckout({ subject, planKey: 'pro', provider: 'dodo', interval: 'month' });
+    const next = await billfn.createCheckout({ subject, planKey: 'pro', provider, interval: 'month' });
     expect(next.ok && next.data.trialApplied).toBe(true);
-    const used = billfn.createCheckout({ subject, planKey: 'team', provider: 'dodo', interval: 'month' });
+    const used = billfn.createCheckout({ subject, planKey: 'team', provider, interval: 'month' });
     if (supportsTrialOverride) {
       await expect(used).resolves.toMatchObject({ ok: true, data: { trialApplied: false } });
     } else {
@@ -260,7 +267,11 @@ describe('@billfn/core', () => {
     }
   });
 
-  it('records a historical trial for a retired subscription without changing its recency', async () => {
+  it.each([
+    { observation: 'stale trialing event', eventStatus: 'trialing' },
+    { observation: 'stale canceled event', eventStatus: 'canceled' },
+    { observation: 'live sync after a plan change', eventStatus: undefined }
+  ] as const)('keeps the trial on its original plan when first seen in a $observation', async ({ eventStatus }) => {
     const db = memoryAdapter({ debug: false });
     const subject = { principalId: 'test-past-trial-account' };
     const baseProvider = createMockProvider('dodo');
@@ -271,21 +282,27 @@ describe('@billfn/core', () => {
     if (!verified.ok) throw new Error('expected subscription');
     const subscription = verified.data.subscription;
     const where = [{ field: 'id', operator: 'eq' as const, value: subscription.id }];
+    const pro = catalog.plans[0]!;
+    const team = { ...pro, planKey: 'team', prices: [{ ...pro.prices[0]!, priceId: 'price_team', providerProductId: 'pdt_team' }] };
     await db.update({
       model: 'subscriptions',
       namespace: 'billfn',
       where,
-      data: { planKey: 'retired', priceId: 'price_retired' }
+      data: eventStatus ? { planKey: 'retired', priceId: 'price_retired' } : { planKey: 'team', priceId: 'price_team' }
     });
 
     const billfn = createBillFn({
       db,
-      catalog: { plans: catalog.plans.map((plan) => ({ ...plan, prices: plan.prices.map((price) => ({ ...price, trialDays: 7 })) })) },
+      catalog: { plans: [pro, team].map((plan) => ({ ...plan, prices: plan.prices.map((price) => ({ ...price, trialDays: 7 })) })) },
       now: () => new Date('2026-11-21'),
       providers: {
         dodo: {
           ...baseProvider,
           capabilities: { ...baseProvider.capabilities, checkoutTrialOverride: true },
+          async fetchSubscription(input) {
+            const state = await baseProvider.fetchSubscription!(input);
+            return { ...state, raw: { trial_period_days: 7 } };
+          },
           async parseWebhook() {
             return [{
               providerEventId: 'test-historical-trial',
@@ -295,8 +312,9 @@ describe('@billfn/core', () => {
               billingState: {
                 providerSubscriptionId: subscription.providerSubscriptionId,
                 providerProductId: 'pdt_pro_month',
-                subscriptionStatus: 'trialing',
-                checkoutStatus: 'succeeded'
+                subscriptionStatus: eventStatus ?? 'active',
+                checkoutStatus: 'succeeded',
+                raw: { trial_period_days: 7 }
               },
               raw: {}
             }];
@@ -304,13 +322,20 @@ describe('@billfn/core', () => {
         }
       }
     });
-    const delivered = await billfn.handleWebhook({ provider: 'dodo', rawBody: '{}', headers: new Headers() });
-    expect(delivered.ok).toBe(true);
-    expect(await db.findOne({ model: 'subscriptions', namespace: 'billfn', where })).toMatchObject({
-      status: 'active',
-      planKey: 'retired',
-      updatedAt: subscription.updatedAt
-    });
+    if (eventStatus) {
+      const delivered = await billfn.handleWebhook({ provider: 'dodo', rawBody: '{}', headers: new Headers() });
+      expect(delivered.ok).toBe(true);
+      expect(await db.findOne({ model: 'subscriptions', namespace: 'billfn', where })).toMatchObject({
+        status: 'active',
+        planKey: 'retired',
+        updatedAt: subscription.updatedAt
+      });
+    } else {
+      const synced = await billfn.syncSubscription({ subject });
+      expect(synced.ok && synced.data.subscription.planKey).toBe('team');
+      const unrelated = await billfn.createCheckout({ subject, planKey: 'team', provider: 'dodo', interval: 'month' });
+      expect(unrelated.ok && unrelated.data.trialApplied).toBe(true);
+    }
     const returned = await billfn.createCheckout({ subject, planKey: 'pro', provider: 'dodo', interval: 'month' });
     expect(returned.ok && returned.data.trialApplied).toBe(false);
   });

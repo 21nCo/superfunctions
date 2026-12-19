@@ -1419,10 +1419,10 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
         price.kind === 'subscription' &&
         isPositiveTrialDuration(price.trialDays);
       const applyTrial = hasCatalogTrial && !(await hasUsedTrial(deps, billingAccount.id, family));
-      if (price.provider === 'dodo' && hasCatalogTrial && !applyTrial && !provider.capabilities.checkoutTrialOverride) {
+      if (hasCatalogTrial && !applyTrial && !provider.capabilities.checkoutTrialOverride) {
         throw createBillFnError({
           code: 'BILLFN_PROVIDER_UNSUPPORTED',
-          message: 'Upgrade the Dodo adapter to support disabling trials for ineligible accounts'
+          message: `The ${price.provider} adapter must support disabling trials for ineligible accounts`
         });
       }
       const checkoutSessionId = deps.generateId('chk');
@@ -3683,21 +3683,43 @@ function planFamily(catalog: BillFnCatalog, planKey: string): string {
   return resolvePlan(catalog, planKey)?.family ?? planKey;
 }
 
+async function originalTrialCheckout(deps: ServiceDeps, subscription: BillFnSubscription) {
+  const checkout = await findCheckoutSessionByProviderRef(
+    deps,
+    subscription.provider,
+    subscription.providerSubscriptionId,
+    subscription.providerChargeId,
+    subscription.providerCheckoutId
+  );
+  if (checkout?.billingAccountId === subscription.billingAccountId && checkout.provider === subscription.provider) {
+    return checkout;
+  }
+  return undefined;
+}
+
+function historicalDodoTrialId(subscription: BillFnSubscription) {
+  return `dodo_trial_origin_${subscription.id}`;
+}
+
+async function knownDodoTrialOrigin(deps: ServiceDeps, subscription: BillFnSubscription) {
+  const event = await findBillingEvent(deps.db, deps.namespace, historicalDodoTrialId(subscription));
+  if (event?.type === 'subscription.dodo_trial_origin' && event.billingAccountId === subscription.billingAccountId) {
+    return typeof event.payload.family === 'string' ? event.payload.family : undefined;
+  }
+  return undefined;
+}
+
 async function knownTrialFamilies(deps: ServiceDeps, subscription: BillFnSubscription | undefined): Promise<string[]> {
   const families = storedTrialFamilies(subscription);
-  if (families.length !== 0 || !subscription) return families;
+  if (!subscription) return families;
+  const storedOrigin = subscription.provider === 'dodo' ? await knownDodoTrialOrigin(deps, subscription) : undefined;
+  if (storedOrigin !== undefined && !families.includes(storedOrigin)) families.push(storedOrigin);
+  if (families.length !== 0) return families;
   // Dodo's older subscription reads can retain the original trial duration
   // even when the subscription has since moved to another plan.
   if (subscription.provider === 'dodo' && isPositiveTrialDuration(subscription.metadata?.trial_period_days)) {
-    const checkout = await findCheckoutSessionByProviderRef(
-      deps, subscription.provider, subscription.providerSubscriptionId,
-      subscription.providerChargeId, subscription.providerCheckoutId
-    );
-    if (checkout?.billingAccountId === subscription.billingAccountId && checkout.provider === subscription.provider) {
-      families.push(planFamily(deps.catalog, checkout.planKey));
-    } else {
-      families.push(planFamily(deps.catalog, subscription.planKey));
-    }
+    const checkout = await originalTrialCheckout(deps, subscription);
+    families.push(planFamily(deps.catalog, checkout?.planKey ?? subscription.planKey));
   } else if (subscription.trialEnd) {
     families.push(planFamily(deps.catalog, subscription.planKey));
   }
@@ -3749,11 +3771,26 @@ async function observedTrialFamilies(
   if (state.subscriptionStatus === 'trialing' && plan) {
     families.add(plan.family ?? plan.planKey);
   }
-  if ((historical || families.size === 0) && input.price?.provider === 'dodo' && isPositiveTrialDuration(state.raw?.trial_period_days)) {
+  if (families.size === 0 && input.price?.provider === 'dodo' && isPositiveTrialDuration(state.raw?.trial_period_days)) {
     // A legacy Dodo read can reveal a trial without a checkout marker or a trialing status.
-    const originalPlanKey = linkedCheckout?.planKey ?? (historical ? plan?.planKey : previous?.planKey ?? plan?.planKey);
-    if (originalPlanKey !== undefined) {
-      families.add(planFamily(deps.catalog, originalPlanKey));
+    const original = (previous ? await originalTrialCheckout(deps, previous) : undefined) ?? linkedCheckout;
+    if (original) {
+      families.add(planFamily(deps.catalog, original.planKey));
+    } else if (plan) {
+      let family = plan.family ?? plan.planKey;
+      if (historical && previous) {
+        // Dodo repeats the original duration even after a plan change.
+        // Record its first known attribution without advancing subscription recency.
+        await recordBillingEvent(deps, {
+          id: historicalDodoTrialId(previous),
+          billingAccountId,
+          type: 'subscription.dodo_trial_origin',
+          payload: { family },
+          createdAt: toIsoString(deps.now())
+        });
+        family = (await knownDodoTrialOrigin(deps, previous)) ?? family;
+      }
+      families.add(family);
     }
   }
   return [...families];
@@ -7180,6 +7217,17 @@ async function applyParsedWebhookEvent(
     if (providerName === 'apple' && accessReduced) await projectSubscriptionEntitlements(deps, subscription.billingAccountId);
     return null;
   }
+  if (subscription && (order === 'skip' || (retired && requiredReference)) &&
+      (projection.checkoutSession || state.subscriptionStatus === 'trialing' ||
+        (providerName === 'dodo' && isPositiveTrialDuration(state.raw?.trial_period_days)))) {
+    const selection = await resolveProviderEventPriceReference(deps, providerName, event, subscription, { reportedPriceOnly: true });
+    await recordHistoricalTrial(deps, subscription, {
+      plan: selection?.plan ?? projection.plan,
+      price: selection?.price ?? projection.price,
+      state,
+      checkoutSession: projection.checkoutSession ?? undefined
+    });
+  }
   if (subscription && retired && requiredReference) {
     const applied = await applyVerificationState(deps, {
       billingAccount, subscription, state, requiredReference, occurredAt: event.occurredAt, providerEventId: event.providerEventId, partialRevocation
@@ -7191,16 +7239,6 @@ async function applyParsedWebhookEvent(
   if (subscription && order === 'skip') {
     // An earlier delivery of an access-reducing notice may have saved its state before the snapshot write failed.
     if (accessReduced && providerName === 'apple') await projectSubscriptionEntitlements(deps, subscription.billingAccountId);
-    if (projection.checkoutSession || state.subscriptionStatus === 'trialing' ||
-        (providerName === 'dodo' && isPositiveTrialDuration(state.raw?.trial_period_days))) {
-      const selection = await resolveProviderEventPriceReference(deps, providerName, event, subscription, { reportedPriceOnly: true });
-      await recordHistoricalTrial(deps, subscription, {
-        plan: selection?.plan ?? projection.plan,
-        price: selection?.price ?? projection.price,
-        state,
-        checkoutSession: projection.checkoutSession ?? undefined
-      });
-    }
     if (projection.price) {
       await linkSkippedEventReferences(deps, subscription, state);
     } else if (retired) {
