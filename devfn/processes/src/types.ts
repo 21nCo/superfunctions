@@ -12,6 +12,13 @@ export interface ManagedProcess {
   shutdownTimeoutMs?: number;
 }
 
+export interface OrphanedProcessGroup {
+  processGroup: number;
+  members: Array<{ pid: number; program?: string }>;
+  truncated: boolean;
+  listingError?: string;
+}
+
 /** A recorded process identity; the birth signature tells a reused PID apart. */
 export interface ProcessOwnerIdentity {
   pid: number;
