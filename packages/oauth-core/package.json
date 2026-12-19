@@ -1,6 +1,6 @@
 {
   "name": "@superfunctions/oauth-core",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Core OAuth types and service contracts for Superfunctions",
   "type": "module",
   "main": "./dist/index.cjs",
