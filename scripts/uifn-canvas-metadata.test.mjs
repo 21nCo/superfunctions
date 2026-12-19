@@ -52,11 +52,22 @@ test('catalog build emits identical bytes and metadata for every canonical primi
   assert.deepEqual(accordion.tokens.find(({ name }) => name === expected.token.name), expected.token);
 
   const slots = (id) => metadata.primitives.find((primitive) => primitive.id === id).slots;
-  const allowedChildren = (id, slot) => slots(id).find(({ name }) => name === slot).allowedChildren;
-  for (const section of ['header', 'body', 'footer']) {
-    assert.ok(allowedChildren('table', section).includes('row'));
+  const slot = (id, wanted) => slots(id).find(({ name }) => name === wanted);
+  for (const [id, parent, child] of [
+    ['table', 'header', 'row'],
+    ['table', 'body', 'row'],
+    ['table', 'footer', 'row'],
+    ['tree-view', 'branch', 'item'],
+    ['select', 'group', 'item'],
+    ['pagination', 'list', 'ellipsis'],
+    ['menu', 'group', 'item'],
+    ['context-menu', 'submenuContent', 'item'],
+  ]) {
+    assert.ok(slot(id, parent).allowedChildren.includes(child), `${id}.${parent} accepts ${child}`);
   }
-  assert.ok(allowedChildren('tree-view', 'branch').includes('item'));
+  for (const [id, name] of [['pagination', 'pageTrigger'], ['carousel', 'item'], ['carousel', 'indicator']]) {
+    assert.deepEqual(slot(id, name).props, [{ name: 'value', type: 'number', required: true }]);
+  }
 
   const badge = metadata.primitives.find(({ id }) => id === 'badge');
   assert.deepEqual(badge.variants, ['default', 'secondary', 'outline', 'destructive', 'success']);

@@ -4,6 +4,7 @@ import path from 'node:path';
 import {
   catalogComponentRootProps,
   componentPartRecords,
+  componentPartValue,
   UIFN_COMPONENT_FIXTURE_VERSION,
 } from './uifn-component-fixtures.mjs';
 
@@ -13,6 +14,13 @@ const COMPONENT_VARIANTS = ['default', 'primary', 'secondary', 'outline', 'ghost
 const BADGE_VARIANTS = ['default', 'secondary', 'outline', 'destructive', 'success'];
 // Fixture composition picks one parent. These additional compound paths are supported by the adapters.
 const ADDITIONAL_CANVAS_PARENTS = {
+  command: { item: ['list'] },
+  'context-menu': { item: ['group', 'submenuContent'] },
+  listbox: { item: ['group'] },
+  menu: { groupLabel: ['content'], item: ['group', 'submenuContent'] },
+  menubar: { item: ['submenuContent'] },
+  pagination: { ellipsis: ['list'] },
+  select: { item: ['group'] },
   table: { row: ['header', 'footer'] },
   'tree-view': { item: ['branch'] },
 };
@@ -621,6 +629,13 @@ export function readCanonicalPrimitives(root) {
   return { anatomy, primitives };
 }
 
+function canvasSlotProps(primitive, part, valueProp) {
+  if (!valueProp) return [];
+  const { required } = valueProp;
+  const type = valueProp.type === 'string' ? typeof componentPartValue(primitive, part) : valueProp.type;
+  return [{ name: 'value', type, required }];
+}
+
 export function createCanvasMetadata(primitives, registryPayload) {
   const { canvasMetadataSha256, catalogSha256, ...catalogBase } = registryPayload;
   const catalogIdentity = createHash('sha256').update(JSON.stringify(catalogBase)).digest('hex');
@@ -636,7 +651,7 @@ export function createCanvasMetadata(primitives, registryPayload) {
         exportName,
         element,
         cardinality,
-        props: valueProp ? [{ name: 'value', type: valueProp.type, required: valueProp.required }] : [],
+        props: canvasSlotProps(id, name, valueProp),
         allowedChildren: demo.parts
           .filter((child) => child.parentId === name || additionalParents?.[child.id]?.includes(name))
           .map((child) => child.id),
