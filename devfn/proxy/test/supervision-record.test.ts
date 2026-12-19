@@ -97,9 +97,12 @@ describe("supervisor record of its own end", () => {
   it("never records argument values in the launcher command", async () => {
     const original = process.argv;
     process.argv = ["node", "/path/devfn.js", "up", "--token", "hunter2", "--password=abc", "-psecret", "positional"];
+    const wrapper = ["node", "/path/wrapper.js", "hunter2"];
     try {
       const launcher = await describeSupervisorLauncher(0);
       expect(launcher.command).toBe("node devfn.js up --token <arg> --password -p <arg>");
+      process.argv = wrapper;
+      expect((await describeSupervisorLauncher(0)).command).toBe("node wrapper.js <arg>");
     } finally { process.argv = original; }
   });
 });
