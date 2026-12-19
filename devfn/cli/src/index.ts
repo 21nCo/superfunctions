@@ -556,8 +556,8 @@ const RUNTIME_COMMANDS = new Set(["up", "down", "restart", "status", "logs", "do
 /** Tunnel binding fields that name the environment variable holding a credential, never the credential. */
 const CREDENTIAL_REFERENCES = new Set(["apiTokenEnv", "authtokenEnv", "apiKeyEnv"]);
 
-/** Result maps keyed by route names or hostnames, which carry worktree labels, not field names. */
-const URL_MAPS = new Set(["urls", "publicUrls"]);
+/** Result maps keyed by route names or hostnames, which carry worktree labels, not field names (names holds each route's exact hostname). */
+const URL_MAPS = new Set(["urls", "publicUrls", "names"]);
 
 /** A receipt's resource plan (ResourcePlan): its keys name resources, services and variables. */
 function isResourcePlan(value: unknown): boolean {
@@ -569,7 +569,7 @@ function isResourcePlan(value: unknown): boolean {
 
 /**
  * JSON output under the shared redaction, with three exceptions. The keys of
- * a `urls` or `publicUrls` map are data: only their values go through the
+ * a `urls`, `publicUrls` or `names` map are data: only their values go through the
  * redaction, so a route named like a secret field still shows its URL. A
  * receipt's resource plan is shown as planned: it is credential-free by
  * construction (target URLs reject userinfo and encoded data, secrets are
