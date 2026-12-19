@@ -6,6 +6,9 @@ on:
       - dev
       - next
       - main
+      # Release branches cut from an earlier release commit need a push run of the exact commit for the release CI gate.
+      # GitHub reads this trigger from the pushed commit, so such a branch must carry this line itself (cherry-pick it).
+      - release/**
   pull_request:
     branches:
       - dev
