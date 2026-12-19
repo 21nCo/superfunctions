@@ -48,6 +48,8 @@ describe('loadProviderSdk', () => {
     const { SendFnProviderDependencyError } = await import('../src/errors');
     const error = Object.assign(new Error('Package subpath \'./app\' is not defined by "exports" in /tmp/node_modules/firebase-admin/package.json'), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' });
     expect(() => loadProviderSdk('firebase-admin', (onError) => onError(error))).toThrow(SendFnProviderDependencyError);
+    const windows = Object.assign(new Error('Package subpath \'./app\' is not defined by "exports" in C:\\app\\node_modules\\firebase-admin\\package.json'), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' });
+    expect(() => loadProviderSdk('firebase-admin', (onError) => onError(windows))).toThrow(SendFnProviderDependencyError);
     expect(() => loadProviderSdk('apns2', (onError) => onError(error))).toThrow(error);
   });
 });

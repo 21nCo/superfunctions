@@ -12,7 +12,7 @@ export function loadProviderSdk<Sdk>(
         error.message.startsWith(`Cannot find module '${packageName}/`));
     // An installed package whose exports map lacks a modular entry point is also unusable.
     const missingExport = code === 'ERR_PACKAGE_PATH_NOT_EXPORTED' &&
-      error.message.includes(`/${packageName}/package.json`);
+      error.message.replace(/\\/g, '/').includes(`/${packageName}/package.json`);
     if (!missingModule && !missingExport) throw error;
     throw new SendFnProviderDependencyError(packageName, error);
   });
