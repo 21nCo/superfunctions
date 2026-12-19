@@ -12,7 +12,11 @@ export const MdfnToolbar: Component<{ controller: EditorController; groups?: rea
   return <ToolbarRoot class={props.class} data-mdfn-component="toolbar" aria-label={model().ariaLabel}>
     <Index each={model().groups}>{(group) => <span role="group" aria-label={group().label} data-mdfn-toolbar-group={group().id}>
       <Index each={group().actions}>{(action) => <ToolbarButton value={action().id} type="button" disabled={action().disabled} aria-label={action().label} aria-pressed={action().pressed} title={action().shortcut ? `${action().label} (${action().shortcut})` : action().label}
-        onMouseDown={(event) => { if (event.button === 0) event.preventDefault(); }}
+        onMouseDown={(event) => {
+          if (event.button === 0 && event.currentTarget.ownerDocument.activeElement?.closest('[data-mdfn-editor]')) {
+            event.preventDefault();
+          }
+        }}
         onClick={() => runToolbarAction(props.controller, action(), props.commandTarget)}>{action().label}</ToolbarButton>}</Index>
     </span>}</Index>
   </ToolbarRoot>;

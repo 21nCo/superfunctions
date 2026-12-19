@@ -90,19 +90,29 @@
   const childlessElement = $derived(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'textarea', 'track', 'wbr'].includes(element));
   const partBehavior = untrack(() => behavior);
   let mountedNode: HTMLElement | null = null;
+  let registeredValue: unknown;
+  let registeredContainer: Props['container'];
   let detachBehavior: (() => void) | undefined;
   const action = createSveltePartAction((node) => {
     detachBehavior?.();
     detachBehavior = undefined;
+    if (mountedNode) bridge.registerElement(initialPart, registeredValue, null, registeredContainer);
     mountedNode = node as HTMLElement | null;
-    bridge.registerElement(
-      part,
-      many ? value : undefined,
-      mountedNode,
-      part === 'portal' ? container : undefined,
-    );
+    if (!mountedNode) return;
+    registeredValue = many ? value : undefined;
+    registeredContainer = initialPart === 'portal' ? container : undefined;
+    bridge.registerElement(initialPart, registeredValue, mountedNode, registeredContainer);
     if (partBehavior && mountedNode) detachBehavior = partBehavior.attach(mountedNode, bridge);
   }, () => bridge.notifyDomCommit());
+  $effect(() => {
+    const nextValue = many ? value : undefined;
+    const nextContainer = initialPart === 'portal' ? container : undefined;
+    if (!mountedNode || (Object.is(nextValue, registeredValue) && Object.is(nextContainer, registeredContainer))) return;
+    bridge.registerElement(initialPart, registeredValue, null, registeredContainer);
+    registeredValue = nextValue;
+    registeredContainer = nextContainer;
+    bridge.registerElement(initialPart, registeredValue, mountedNode, registeredContainer);
+  });
   $effect(() => {
     epoch;
     fallbackContent;

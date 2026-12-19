@@ -35,6 +35,7 @@ export async function checkToolbarFocus(
 
   const editor = document.createElement('div');
   editor.contentEditable = 'true';
+  editor.dataset.mdfnEditor = 'visual';
   editor.tabIndex = 0;
   target.append(editor);
   await update(() => editor.focus());

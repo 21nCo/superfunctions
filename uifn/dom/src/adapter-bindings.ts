@@ -202,19 +202,19 @@ export function createUIFnRovingFocusAdapterBinding(
       if (typeof syncMountedItems === 'function') {
         const syncItems = () => {
           const entries = target.parts.flatMap((part) => bridge.getElementEntries(part))
-            .filter(({ element }) => root.contains(element))
+            .filter(({ element }) => root.contains(element) && !element.closest('[hidden]'))
             .sort((left, right) => left.element === right.element ? 0
               : (left.element.compareDocumentPosition(right.element) & Node.DOCUMENT_POSITION_FOLLOWING) ? -1 : 1);
           syncMountedItems(entries.map(({ value, element }) => ({
             id: value,
-            disabled: element.matches(':disabled') || element.getAttribute('aria-disabled') === 'true',
+            disabled: element.hasAttribute('disabled') || element.getAttribute('aria-disabled') === 'true',
           })));
         };
         syncItems();
         const disconnect = platform.scope.observeMutation(root, syncItems, {
           subtree: true,
           childList: true,
-          attributeFilter: ['disabled', 'aria-disabled'],
+          attributeFilter: ['disabled', 'aria-disabled', 'hidden'],
         }, true);
         add({ destroy: disconnect });
       }
