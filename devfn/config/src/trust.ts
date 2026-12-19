@@ -4,12 +4,12 @@ import os from "node:os";
 import path from "node:path";
 
 import { processBirthSignature, processIdentityStatus } from "./process-identity.js";
-import { resolveRepositoryManifest } from "./trust-repository.js";
+import { isCurrentWorktree, resolveRepositoryManifest, type WorktreeBinding } from "./trust-repository.js";
 
 interface LocationTrustKey { root: string; configPath: string }
 interface RepositoryTrustKey { repositoryIdentity: string; repositoryInstance: string; configPath: string }
 type TrustKey = LocationTrustKey | RepositoryTrustKey;
-type TrustRecord = ((LocationTrustKey & { fallbackOnly?: true }) | RepositoryTrustKey) & { digest: string; trustedAt: string };
+type TrustRecord = ((LocationTrustKey & { fallbackBinding?: WorktreeBinding }) | RepositoryTrustKey) & { digest: string; trustedAt: string };
 const MAX_REPOSITORY_DIGESTS = 20;
 
 export function defaultStateDir(env: NodeJS.ProcessEnv = process.env): string {
@@ -35,26 +35,31 @@ function matchesKey(record: TrustRecord, key: TrustKey): boolean {
   return "root" in record && record.root === key.root;
 }
 
-function isFallbackOnly(record: TrustRecord): boolean {
-  return "fallbackOnly" in record && record.fallbackOnly === true;
+function fallbackBinding(record: TrustRecord): WorktreeBinding | undefined {
+  return "fallbackBinding" in record ? record.fallbackBinding : undefined;
 }
 
 async function manifestTrust(root: string, configPath: string, worktreeStart: string) {
   const location: LocationTrustKey = { root, configPath };
   const repository = await resolveRepositoryManifest(configPath, worktreeStart);
   const shared: RepositoryTrustKey | undefined = repository && {
-    repositoryIdentity: repository.repositoryIdentity,
-    repositoryInstance: repository.repositoryInstance,
+    repositoryIdentity: repository.binding.common.path,
+    repositoryInstance: repository.binding.common.signature,
     configPath: repository.relativePath,
   };
-  return { location, shared, readPath: repository?.canonicalPath ?? configPath };
+  return { location, shared, binding: repository?.binding, readPath: repository?.canonicalPath ?? configPath };
 }
 
-function hasTrust(records: TrustRecord[], digest: string, manifest: Awaited<ReturnType<typeof manifestTrust>>): boolean {
-  const shared = manifest.shared;
-  const local = records.filter((record) => matchesKey(record, manifest.location) && (!shared || !isFallbackOnly(record))).at(-1);
-  return local?.digest === digest || (shared !== undefined && records.some((record) =>
-    record?.digest === digest && "repositoryInstance" in record && record.repositoryInstance === shared.repositoryInstance && matchesKey(record, shared)));
+async function hasTrust(records: TrustRecord[], digest: string, manifest: Awaited<ReturnType<typeof manifestTrust>>): Promise<boolean> {
+  const { shared, binding } = manifest;
+  const local = records.filter((record) => matchesKey(record, manifest.location) && (!shared || !fallbackBinding(record))).at(-1);
+  if (local?.digest === digest) {
+    const fallback = fallbackBinding(local);
+    if (!fallback || await isCurrentWorktree(fallback)) return true;
+  }
+  return shared !== undefined && binding !== undefined && records.some((record) =>
+    record?.digest === digest && "repositoryInstance" in record && record.repositoryInstance === shared.repositoryInstance && matchesKey(record, shared)) &&
+    await isCurrentWorktree(binding);
 }
 
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -159,7 +164,7 @@ export async function readTrustedManifest(root: string, configPath: string, stat
   const bytes = await readFile(manifest.readPath);
   const digest = createHash("sha256").update(bytes).digest("hex");
   const records = await readTrust(path.join(stateDir, "trust.json"));
-  if (!hasTrust(records, digest, manifest)) {
+  if (!await hasTrust(records, digest, manifest)) {
     throw new Error(`DevFn manifest is not trusted: ${configPath}`);
   }
   return { bytes, digest };
@@ -173,27 +178,33 @@ export async function isProjectTrusted(root: string, configPath: string, stateDi
 }
 
 export async function trustProject(root: string, configPath: string, stateDir = defaultStateDir(), worktreeStart = root): Promise<void> {
-  const manifest = await manifestTrust(root, configPath, worktreeStart);
   await mkdir(stateDir, { recursive: true, mode: 0o700 });
-  await withTrustLock(stateDir, async () => {
-    const filePath = path.join(stateDir, "trust.json");
-    const records = await readTrust(filePath);
-    const digest = await configDigest(manifest.readPath);
-    const approval = { digest, trustedAt: new Date().toISOString() };
-    const { location, shared } = manifest;
-    const next = records.filter((record) => {
-      if (matchesKey(record, location)) return shared && !isFallbackOnly(record);
-      return !shared || !matchesKey(record, shared);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const manifest = await manifestTrust(root, configPath, worktreeStart);
+    const written = await withTrustLock(stateDir, async () => {
+      const filePath = path.join(stateDir, "trust.json");
+      const records = await readTrust(filePath);
+      const digest = await configDigest(manifest.readPath);
+      const approval = { digest, trustedAt: new Date().toISOString() };
+      const { location, shared, binding } = manifest;
+      if (binding && !await isCurrentWorktree(binding)) return false;
+      const next = records.filter((record) => {
+        if (matchesKey(record, location)) return shared && !fallbackBinding(record);
+        return !shared || !matchesKey(record, shared);
+      });
+      if (shared && binding) {
+        const recent = records.filter((record) => matchesKey(record, shared) && record.digest !== digest &&
+          "repositoryInstance" in record && record.repositoryInstance === shared.repositoryInstance).slice(1 - MAX_REPOSITORY_DIGESTS);
+        next.push(...recent, { ...shared, ...approval }, { ...location, ...approval, fallbackBinding: binding });
+      } else {
+        next.push({ ...location, ...approval });
+      }
+      const temp = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
+      await writeFile(temp, `${JSON.stringify({ version: 2, records: next }, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+      await rename(temp, filePath);
+      return true;
     });
-    if (shared) {
-      const recent = records.filter((record) => matchesKey(record, shared) && record.digest !== digest &&
-        "repositoryInstance" in record && record.repositoryInstance === shared.repositoryInstance).slice(1 - MAX_REPOSITORY_DIGESTS);
-      next.push(...recent, { ...shared, ...approval }, { ...location, ...approval, fallbackOnly: true });
-    } else {
-      next.push({ ...location, ...approval });
-    }
-    const temp = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
-    await writeFile(temp, `${JSON.stringify({ version: 2, records: next }, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
-    await rename(temp, filePath);
-  });
+    if (written) return;
+  }
+  throw new Error(`The Git worktree changed while recording manifest trust: ${root}. Review the manifest and rerun with --trust.`);
 }

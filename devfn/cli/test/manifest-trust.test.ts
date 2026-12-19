@@ -79,6 +79,9 @@ gitTrustTest("shares exact CLI approvals across real worktrees and keeps a secon
     await copyFile(linkedManifest, path.join(subdirectory, filename));
     expect(await invoke(linked, "status", "--config", path.join(subdirectory, filename), "--trust")).toMatchObject({ code: 0 });
     expect(await invoke(linked, "status", "--config", path.join(alternateDirectory, filename))).toMatchObject(untrusted);
+    const internalRootAlias = path.join(linked, "checkout-alias");
+    await symlink(linked, internalRootAlias, "junction");
+    expect(await invoke(linked, "status", "--config", path.join(internalRootAlias, filename))).toMatchObject(untrusted);
   } finally {
     await git(primary, "worktree", "remove", "--force", linked);
   }
@@ -94,6 +97,7 @@ gitTrustTest("keeps a new clone at an old checkout path separate", async () => {
   await rename(clone, path.join(parent, "previous"));
   await git(parent, "clone", origin, clone);
   expect(await invoke(clone, "status")).toMatchObject(untrusted);
+  expect(await invoke(parent, "status", "--config", path.join(clone, filename))).toMatchObject(untrusted);
 });
 
 gitTrustTest("shares approvals from a separate Git directory with a configured primary checkout", async () => {
@@ -149,7 +153,9 @@ gitTrustTest("reads version 1 location approvals and preserves them when writing
   expect(await invoke(primary, "status", "--trust")).toMatchObject({ code: 0 });
   expect(JSON.parse(await readFile(trustFile, "utf8"))).toMatchObject({
     version: 2,
-    records: [previous, { repositoryIdentity: expect.any(String), configPath: filename, digest: previous.digest }, { ...previous, trustedAt: expect.any(String), fallbackOnly: true }],
+    records: [previous, { repositoryIdentity: expect.any(String), configPath: filename, digest: previous.digest }, {
+      ...previous, trustedAt: expect.any(String), fallbackBinding: expect.any(Object),
+    }],
   });
   expect(await invoke(primary, "status")).toMatchObject({ code: 0 });
 });

@@ -7,6 +7,22 @@ import { promisify } from "node:util";
 const execFileAsync = promisify(execFile);
 const withoutNewline = (value: string) => value.replace(/\n$/, "");
 
+interface FileIdentity { path: string; signature: string }
+export interface WorktreeBinding { common: FileIdentity; checkout: FileIdentity }
+
+async function fileIdentity(filePath: string): Promise<FileIdentity> {
+  const metadata = await lstat(filePath, { bigint: true });
+  return { path: filePath, signature: `${metadata.ino}:${metadata.birthtimeNs}` };
+}
+
+export async function isCurrentWorktree(binding: WorktreeBinding): Promise<boolean> {
+  const current = await Promise.all([binding.common, binding.checkout].map(async (entry) => {
+    if (!entry?.path || !entry.signature) return false;
+    return (await fileIdentity(entry.path).catch(() => undefined))?.signature === entry.signature;
+  }));
+  return current.every(Boolean);
+}
+
 function isInside(root: string, candidate: string): boolean {
   const relative = path.relative(root, candidate);
   return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
@@ -18,6 +34,17 @@ async function checkoutRoot(start: string): Promise<string | undefined> {
     if (await lstat(path.join(current, ".git")).then(() => true, () => false)) return current;
     const parent = path.dirname(current);
     if (parent === current) return undefined;
+    current = parent;
+  }
+}
+
+async function selectedCheckoutRoot(configPath: string, worktree: string): Promise<string | undefined> {
+  let current = path.dirname(path.resolve(configPath));
+  let selected: string | undefined;
+  while (true) {
+    if (await realpath(current) === worktree) selected = current;
+    const parent = path.dirname(current);
+    if (parent === current) return selected;
     current = parent;
   }
 }
@@ -53,8 +80,9 @@ async function isRegisteredWorktree(
 export async function resolveRepositoryManifest(configPath: string, worktreeStart: string) {
   try {
     const worktree = await checkoutRoot(await realpath(worktreeStart));
-    const manifestWorktree = await checkoutRoot(path.dirname(configPath));
-    if (!worktree || !manifestWorktree || await realpath(manifestWorktree) !== worktree) return undefined;
+    if (!worktree) return undefined;
+    const manifestWorktree = await selectedCheckoutRoot(configPath, worktree);
+    if (!manifestWorktree) return undefined;
 
     const canonicalPath = await realpath(configPath);
     if (!isInside(worktree, canonicalPath) || await checkoutRoot(path.dirname(canonicalPath)) !== worktree) return undefined;
@@ -70,9 +98,8 @@ export async function resolveRepositoryManifest(configPath: string, worktreeStar
     const repositoryIdentity = await realpath(path.resolve(worktree, await git("rev-parse", "--git-common-dir")));
     if (!await isRegisteredWorktree(worktree, gitDirectory, repositoryIdentity, git)) return undefined;
 
-    const metadata = await stat(repositoryIdentity, { bigint: true });
-    const repositoryInstance = `${metadata.dev}:${metadata.ino}:${metadata.birthtimeNs}`;
-    return { repositoryIdentity, repositoryInstance, relativePath: path.relative(manifestWorktree, configPath), canonicalPath };
+    const binding = { common: await fileIdentity(repositoryIdentity), checkout: await fileIdentity(path.join(worktree, ".git")) };
+    return { binding, relativePath: path.relative(manifestWorktree, configPath), canonicalPath };
   } catch {
     // Without a verified checkout, trust stays bound to the original path.
     return undefined;
