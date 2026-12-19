@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { createRouter } from '../router.js';
-import { NotFoundError, UnauthorizedError } from '../errors.js';
+import { MethodNotAllowedError, NotFoundError, RouterError, UnauthorizedError } from '../errors.js';
+import type { RouterOptions } from '../index.js';
 
 describe('createRouter', () => {
   it('should handle GET request', async () => {
@@ -419,6 +420,57 @@ describe('createRouter', () => {
     expect(res.status).toBe(302);
     expect(res.headers.get('location')).toBe('https://example.com/method-error');
     expect(res.headers.get('Allow')).toBe('GET');
+  });
+
+  it('reports dispatch misses separately from errors thrown during lookup', async () => {
+    const missing = new Request('http://localhost/missing');
+    const unsupported = new Request('http://localhost/users', { method: 'POST' });
+    const lookupError = new NotFoundError('Route not found: GET /missing');
+    let failLookup = false;
+    const onError = vi.fn(() => new Response(null, { status: 500 }));
+    const onRouteMiss = vi.fn<NonNullable<RouterOptions['onRouteMiss']>>((error) =>
+      new Response(null, { status: error instanceof RouterError ? error.statusCode : 500 })
+    );
+    const router = createRouter({
+      routes: [{
+        get method(): 'GET' {
+          if (failLookup) throw lookupError;
+          return 'GET';
+        },
+        path: '/users',
+        handler: () => Response.json({}),
+      }],
+      onError,
+      onRouteMiss,
+    });
+
+    expect((await router.handle(missing)).status).toBe(404);
+    expect(onRouteMiss).toHaveBeenNthCalledWith(1, expect.any(NotFoundError), missing, 'not-found');
+    expect(onRouteMiss.mock.calls[0]?.[0].message).toBe(lookupError.message);
+
+    const response = await router.handle(unsupported);
+    expect(response.status).toBe(405);
+    expect(response.headers.get('Allow')).toBe('GET');
+    expect(onRouteMiss).toHaveBeenNthCalledWith(2, expect.any(MethodNotAllowedError), unsupported, 'method-not-allowed');
+    expect(onError).not.toHaveBeenCalled();
+
+    failLookup = true;
+    expect((await router.handle(missing)).status).toBe(500);
+    expect(onError).toHaveBeenCalledExactlyOnceWith(lookupError, missing);
+    expect(onRouteMiss).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the two-argument onError contract for misses when onRouteMiss is absent', async () => {
+    const onError = vi.fn((error: Error, _request: Request, status = 404) =>
+      Response.json({ error: error.message }, { status })
+    );
+    const router = createRouter({ routes: [], onError });
+    const request = new Request('http://localhost/missing');
+
+    const response = await router.handle(request);
+    expect(response.status).toBe(404);
+    await expect(response.json()).resolves.toEqual({ error: 'Route not found: GET /missing' });
+    expect(onError).toHaveBeenCalledExactlyOnceWith(expect.any(NotFoundError), request);
   });
 
   it('maps HTTP-shaped handler errors without exposing unknown exceptions', async () => {
