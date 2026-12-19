@@ -36,7 +36,7 @@ concurrency:
 jobs:
   test-node-18:
     if: github.repository == '21nCo/superfunctions'
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) && 'depot-ubuntu-24.04' || 'ubuntu-latest' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

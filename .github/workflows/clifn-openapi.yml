@@ -48,7 +48,7 @@ jobs:
   inputs:
     name: Check compatibility inputs
     if: github.repository == '21nCo/superfunctions'
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) && 'depot-ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 5
     outputs:
       run: ${{ steps.inputs.outputs.run }}
