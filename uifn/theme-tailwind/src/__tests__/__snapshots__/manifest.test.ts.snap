@@ -84,6 +84,9 @@ exports[`createUtilityManifest > serializes the default uifn-light manifest in a
     ],
   },
   "manifestVersion": 1,
+  "presetUtilityCategories": [
+    "color",
+  ],
   "recipeClasses": [
     "uifn-button",
     "uifn-button--danger",

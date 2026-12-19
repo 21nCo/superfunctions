@@ -1,5 +1,5 @@
 import { getTheme, themeToVars, type FirstPartyThemeName } from '@uifn/theme';
-import { cssVariableName, flattenTokens, PUBLIC_TOKEN_GROUPS, type DesignTokenTheme } from '@uifn/tokens';
+import { cssVariableName, flattenTokens, PUBLIC_TOKEN_GROUPS, UIFnTokenError, type DesignToken, type DesignTokenTheme } from '@uifn/tokens';
 import { semanticColorTokens, tailwindRecipeClasses, type ColorRole } from './contract';
 
 export type { ColorRole } from './contract';
@@ -23,7 +23,7 @@ const COLOR_ROLE_PREFIXES = {
 } as const satisfies Record<ColorRole, readonly ColorUtilityPrefix[]>;
 
 export interface UtilityManifestEntry<Prefix extends string = string> {
-  /** Tailwind theme key. Combine a prefix with this name to form a class. */
+  /** Theme key. Once registered in Tailwind, combine a prefix with this name to form a class. */
   name: string;
   tokenPath: string;
   cssVariable: `--uifn-${string}`;
@@ -48,6 +48,8 @@ export interface UtilityManifest {
     spacing: UtilityManifestEntry[];
     shadow: UtilityManifestEntry[];
   };
+  /** Categories that createTailwindPreset() registers. Other categories describe token-backed candidates. */
+  presetUtilityCategories: Array<keyof UtilityManifest['utilities']>;
   recipeClasses: string[];
   colorRolePrefixes: Record<ColorRole, ColorUtilityPrefix[]>;
 }
@@ -61,17 +63,28 @@ const SPACING_PREFIXES = [
 export function createUtilityManifest(theme: FirstPartyThemeName | DesignTokenTheme = 'uifn-light'): UtilityManifest {
   const resolvedTheme = getTheme(theme);
   const vars = themeToVars(resolvedTheme);
-  const decorativePaths = new Set(flattenTokens(resolvedTheme.tokens)
-    .filter(({ token }) => token.$extensions?.uifn?.decorativeOnly)
-    .map(({ path }) => path.join('.')));
+  const tokens = new Map<string, DesignToken>();
+  const seenVariables = new Set<string>();
+  const ambiguousVariables = new Set<string>();
+  for (const { path, token } of flattenTokens(resolvedTheme.tokens)) {
+    tokens.set(JSON.stringify(path), token);
+    const variable = cssVariableName(path);
+    if (seenVariables.has(variable)) ambiguousVariables.add(variable);
+    seenVariables.add(variable);
+  }
 
   function entry<Prefix extends string>(
     name: string, path: string[], prefixes: readonly Prefix[],
   ): UtilityManifestEntry<Prefix> | undefined {
+    if (!tokens.has(JSON.stringify(path))) return undefined;
     const cssVariable = cssVariableName(path);
-    const value = vars[cssVariable];
-    if (value === undefined) return undefined;
-    return { name, tokenPath: path.join('.'), cssVariable, value, prefixes: [...prefixes] };
+    if (ambiguousVariables.has(cssVariable)) {
+      throw new UIFnTokenError('UIFN_TOKEN_PUBLIC_NAME_INVALID', 'Multiple token paths map to the same CSS variable.', {
+        cssVariable,
+        tokenPath: path.join('.'),
+      });
+    }
+    return { name, tokenPath: path.join('.'), cssVariable, value: vars[cssVariable], prefixes: [...prefixes] };
   }
 
   function group(path: string[], names: readonly string[], prefixes: readonly string[]): UtilityManifestEntry[] {
@@ -86,7 +99,11 @@ export function createUtilityManifest(theme: FirstPartyThemeName | DesignTokenTh
     roles.map((role): [ColorRole, ColorUtilityManifestEntry[]] => [role, []]),
   ) as UtilityManifest['utilities']['color'];
   for (const { role, name, path } of semanticColorTokens) {
-    const decorativeOnly = decorativePaths.has(path.join('.'));
+    const token = tokens.get(JSON.stringify(path));
+    const roleTokens: readonly string[] = PUBLIC_TOKEN_GROUPS.color[role];
+    // Match the contrast validator's default for tone steps.
+    const toneStep = roleTokens.includes('emphasis') && (path[2] === 'emphasis' || path[2] === 'border');
+    const decorativeOnly = token?.$extensions?.uifn?.decorativeOnly ?? toneStep;
     const prefixes = colorRolePrefixes[role].filter((prefix) => !decorativeOnly || prefix !== 'text-');
     const utility = entry(name, path, prefixes);
     if (utility) color[role].push({ ...utility, decorativeOnly });
@@ -109,6 +126,7 @@ export function createUtilityManifest(theme: FirstPartyThemeName | DesignTokenTh
       spacing: group(['space'], space.value, SPACING_PREFIXES),
       shadow: group(['elevation', 'shadow'], elevation.shadow, ['shadow-']),
     },
+    presetUtilityCategories: ['color'],
     recipeClasses: tailwindRecipeClasses().sort(),
     colorRolePrefixes,
   };

@@ -60,9 +60,39 @@ describe('createUtilityManifest', () => {
     });
   });
 
+  it.each([
+    { metadata: undefined, decorativeOnly: true },
+    { metadata: { decorativeOnly: false }, decorativeOnly: false },
+  ])('uses the contrast validator default for tone steps with metadata $metadata', ({ metadata, decorativeOnly }) => {
+    const theme = {
+      name: 'fixture',
+      tokens: { color: { accent: {
+        emphasis: { $type: 'color', $value: 'oklch(69.8% 0.128 250)', $extensions: { uifn: metadata } },
+      } } },
+    } as const;
+    const [entry] = createUtilityManifest(theme).utilities.color.accent;
+    expect(entry.decorativeOnly).toBe(decorativeOnly);
+    expect(entry.prefixes.includes('text-')).toBe(!decorativeOnly);
+  });
+
+  it('uses exact token paths and rejects ambiguous CSS variable mappings', () => {
+    const token = { $type: 'color', $value: 'oklch(55% 0.18 250)' } as const;
+    const fixture = { name: 'fixture', tokens: { color: { 'accent-solid': token } } };
+    expect(createUtilityManifest(fixture).utilities.color.accent).toEqual([]);
+
+    const collision = {
+      ...fixture,
+      tokens: { color: { ...fixture.tokens.color, accent: { solid: token } } },
+    };
+    expect(() => createUtilityManifest(collision)).toThrow('Multiple token paths map to the same CSS variable.');
+  });
+
   it('shares semantic color keys and recipe classes with the Tailwind preset', () => {
     const manifest = createUtilityManifest();
     const preset = createTailwindPreset();
+    expect(manifest.presetUtilityCategories).toEqual(
+      Object.keys(preset.theme.extend).map((key) => key === 'colors' ? 'color' : key),
+    );
     for (const { name } of Object.values(manifest.utilities.color).flat()) {
       expect(preset.theme.extend.colors).toHaveProperty(name);
     }
