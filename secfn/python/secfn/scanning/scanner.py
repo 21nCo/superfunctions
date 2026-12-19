@@ -194,14 +194,15 @@ class SecretScanner:
             List of all scan results
 
         Raises:
-            ValueError: If the directory itself is a symlink, which would be
-                walked at its target, outside the requested tree
+            ValueError: If any component of the scan root is a symlink
         """
         results: List[SecretScanResult] = []
         dir_path = Path(directory)
 
-        if dir_path.is_symlink():
-            raise ValueError(f"Refusing to scan {directory}: the directory is a symlink")
+        absolute_root = dir_path.absolute()
+        for component in (*reversed(absolute_root.parents), absolute_root):
+            if component.is_symlink():
+                raise ValueError(f"Refusing to scan {directory}: {component} is a symlink")
         if not dir_path.is_dir():
             return results
 

@@ -4,7 +4,9 @@ Every credential-shaped value here is assembled at runtime from plainly fake
 parts, so no committed literal looks like a real secret.
 """
 
+import errno
 import json
+import os
 import socket
 import stat
 import string
@@ -654,8 +656,6 @@ def test_file_storage_through_a_symlinked_path_tightens_files_not_the_directory(
 
 @pytest.mark.skipif(not POSIX, reason="POSIX permission bits")
 def test_file_storage_refuses_a_hard_linked_storage_file(tmp_path: Path) -> None:
-    import os
-
     base = tmp_path / "store"
     base.mkdir(mode=0o700)
     outside = _make_loose(tmp_path / "outside.json")
@@ -684,21 +684,48 @@ def test_file_storage_skips_socket_during_permission_sweep(
         assert stat.S_IMODE(regular.stat().st_mode) == 0o600
 
 
-@pytest.mark.skipif(not POSIX, reason="symlinks need POSIX permissions")
-@pytest.mark.asyncio
-async def test_directory_scan_rejects_a_symlinked_root(
-    tmp_path: Path, file_storage: FileStorage
+@pytest.mark.skipif(not POSIX, reason="POSIX no-follow opens")
+def test_file_storage_retries_after_a_transient_no_follow_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    outside = tmp_path / "outside"
-    outside.mkdir()
-    (outside / "secret.env").write_text(f"DATABASE_URL={DB_URL}\n")
-    (tmp_path / "linked-root").symlink_to(outside, target_is_directory=True)
+    regular = _make_loose(tmp_path / "events.json")
+    real_open = os.open
+    attempts = 0
+
+    def open_entry(
+        path: Any, flags: int, mode: int = 0o777, *, dir_fd: int | None = None
+    ) -> int:
+        nonlocal attempts
+        if path == regular.name and dir_fd is not None:
+            attempts += 1
+            if attempts == 1:
+                raise OSError(errno.ELOOP, "transient no-follow error")
+        return real_open(path, flags, mode, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, "open", open_entry)
+
+    FileStorage(str(tmp_path))
+
+    assert attempts == 2
+    assert stat.S_IMODE(regular.stat().st_mode) == 0o600
+
+
+@pytest.mark.skipif(not POSIX, reason="symlinks need POSIX permissions")
+@pytest.mark.parametrize(
+    ("suffix", "recursive"), [("", True), ("/", False), ("/nested", True), ("/nested", False)]
+)
+@pytest.mark.asyncio
+async def test_directory_scan_rejects_symlinks_in_the_root_path(
+    tmp_path: Path, file_storage: FileStorage, suffix: str, recursive: bool
+) -> None:
+    target = tmp_path / "target"
+    (target / "nested").mkdir(parents=True)
+    link = tmp_path / "linked-root"
+    link.symlink_to(target, target_is_directory=True)
     scanner = SecretScanner(SecretScannerConfig(storage=file_storage))
 
     with pytest.raises(ValueError, match="symlink"):
-        await scanner.scan_directory(str(tmp_path / "linked-root"))
-    with pytest.raises(ValueError, match="symlink"):
-        await scanner.scan_directory(str(tmp_path / "linked-root") + "/", recursive=False)
+        await scanner.scan_directory(str(link) + suffix, recursive=recursive)
 
 
 @pytest.mark.parametrize(
@@ -793,6 +820,24 @@ async def test_vault_read_preserves_fields_outside_access_tracking(
     }
 
 
+@pytest.mark.asyncio
+async def test_vault_keeps_the_latest_access_timestamp(
+    file_storage: FileStorage, master_key: str, clock: Clock
+) -> None:
+    vault = make_vault(file_storage, master_key)
+    await vault.set("shared", "test-value")
+    await vault.get("shared")
+    latest = int(clock.now * 1000)
+
+    clock.now -= 1
+    await vault.get("shared")
+
+    stored = await file_storage.get_secret_by_key("shared")
+    assert stored is not None
+    assert stored.last_accessed == latest
+    assert stored.access_count == 2
+
+
 class FailingCleanupStorage(FailingWriteStorage):
     """File storage whose secret writes and audit-record deletes both fail."""
 
@@ -823,8 +868,6 @@ async def test_vault_logs_a_failed_audit_cleanup(
 async def test_file_storage_syncs_data_before_replacing_a_collection(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import os
-
     storage = FileStorage(str(tmp_path / "store"))
     calls: List[str] = []
     real_fsync, real_replace = os.fsync, os.replace
@@ -844,6 +887,33 @@ async def test_file_storage_syncs_data_before_replacing_a_collection(
 
     assert "replace" in calls
     assert "fsync" in calls[: calls.index("replace")]
+
+
+@pytest.mark.skipif(not POSIX, reason="POSIX directory sync")
+@pytest.mark.parametrize("operation", ["fsync", "close"])
+@pytest.mark.asyncio
+async def test_file_storage_keeps_committed_write_after_directory_sync_error(
+    file_storage: FileStorage, monkeypatch: pytest.MonkeyPatch, operation: str
+) -> None:
+    original = getattr(os, operation)
+    failed = False
+
+    def fail_on_directory(fd: int) -> None:
+        nonlocal failed
+        if not stat.S_ISDIR(os.fstat(fd).st_mode):
+            original(fd)
+            return
+        if operation == "close":
+            original(fd)
+        failed = True
+        raise OSError("test directory descriptor failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, operation, fail_on_directory)
+        await file_storage.save("events", "id-1", {"n": 1})
+
+    assert failed
+    assert await file_storage.get("events", "id-1") == {"n": 1}
 
 
 @pytest.mark.asyncio

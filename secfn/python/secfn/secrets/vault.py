@@ -139,7 +139,10 @@ class SecretsVault:
             if stored is None or stored.get("value") != secret.value:
                 return False, None
             current = Secret(**stored)
-            stored["lastAccessed"] = accessed_at
+            last_accessed = current.last_accessed
+            if last_accessed is None or accessed_at > last_accessed:
+                last_accessed = accessed_at
+            stored["lastAccessed"] = last_accessed
             stored["accessCount"] = current.access_count + 1
             stored.pop("last_accessed", None)
             stored.pop("access_count", None)

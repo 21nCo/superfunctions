@@ -43,16 +43,19 @@ def _restrict_file(dir_fd: int, name: str, attempts: int = 3) -> None:
             fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
         except FileNotFoundError:
             return  # renamed away by a concurrent write since the listing
-        except OSError:
+        except OSError as error:
             # A socket or symlink may have replaced the file and made open
             # fail. Keep failing closed when the entry is still regular.
             try:
                 info = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
             except FileNotFoundError:
                 return
-            if stat.S_ISREG(info.st_mode):
-                raise
-            return
+            if not stat.S_ISREG(info.st_mode):
+                return
+            if error.errno == errno.ELOOP:
+                # A regular file is back after a refused symlink.
+                continue
+            raise
         try:
             info = os.fstat(fd)
             if not stat.S_ISREG(info.st_mode):
@@ -269,11 +272,13 @@ class FileStorage:
         try:
             os.fsync(fd)
         except OSError:
+            # Directory sync is unsupported on some filesystems. The rename succeeded.
             pass
         finally:
             try:
                 os.close(fd)
             except OSError:
+                # Closing the directory descriptor cannot undo the rename.
                 pass
 
     def modify(
