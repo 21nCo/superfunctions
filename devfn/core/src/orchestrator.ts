@@ -8,7 +8,7 @@ import { ComposeController, composeProjectName, createComposeEnvironment, create
 import { CHECKOUT_STATE_ADAPTERS, defaultStateDir, exactLocalName, isCredentialKey, loadDevFnPolicy, validateDevFnConfig, type DevFnConfig, type HealthCheck } from "@devfn/config";
 import { clientListenerPorts, FilePortRegistry, forwardTargetPortFor, installedForwardTarget, inspectContainerRunning, isPortAvailable, PortRegistryError, resolvePolicy, scanListenerState, withFileLock, withRoutingLock, type ListenerInfo, type ListenerScanResult, type PortAllocation, type RegistryInvocation } from "@devfn/ports";
 import { checkReadinessNow, createProcessEnvironment, resolveAdapterCommand, ProcessSupervisor, processExists, type ManagedProcess } from "@devfn/processes";
-import { CaddyProxyController, inspectRouteCertificate, inspectRouteDns, proxyHttpsListenerState, PUBLIC_ORIGIN_PORT, proxyListenerPorts, proxyPreflight, readRegisteredDomains, resolveProxySettings, renderCaddyfile, verifyCertificate, verifyLocalDns, type ProxyRoute, type ProxyRouteSnapshot } from "@devfn/proxy";
+import { CaddyProxyController, inspectRouteCertificate, proxySupervisionStatus, inspectRouteDns, proxyHttpsListenerState, PUBLIC_ORIGIN_PORT, proxyListenerPorts, proxyPreflight, readRegisteredDomains, resolveProxySettings, renderCaddyfile, verifyCertificate, verifyLocalDns, type ProxyRoute, type ProxyRouteSnapshot } from "@devfn/proxy";
 import { OAUTH_RELAY_OWNER_ID, recoverOAuthRelayRoute, relayPaths, STATE_DIR_ENV } from "@devfn/proxy/oauth-relay";
 import { compareNames, tunnelOwners } from "@devfn/proxy/tunnel";
 
@@ -1579,6 +1579,8 @@ export class DevFnOrchestrator {
       ? await reportRouteHealth(options.config, receipt.profile, receipt.instanceId, receipt.routes, await resolveProxySettings(receipt.stateDir ?? defaultStateDir())).catch(() => undefined) : undefined;
     const routeDegraded = routes?.some((route) => route.health === "unhealthy") === true;
     const state = degraded || routeDegraded ? "degraded" : receipt.state;
+    // The shared Caddy behind this lifecycle's routes: whether it runs, its supervisor and its recent exits and restarts.
+    const proxy = receipt.routes.length ? await proxySupervisionStatus(receipt.stateDir ?? defaultStateDir()).catch(() => undefined) : undefined;
     // Public URLs are the ones served now; publicUrlsChanged marks those reassigned since the receipt recorded them.
     const publicUrls = state === "ready" && live.publicUrls ? { publicUrls: live.publicUrls, ...(sameUrls(live.publicUrls, receipt.publicUrls) ? {} : { publicUrlsChanged: true }) } : {};
     const tasks = receipt.tasks?.map(({ name, kind, status, reason, inputRevision, attempts }) => ({ name, kind, status, reason, inputRevision, attempts: attempts.length }));
@@ -1588,7 +1590,7 @@ export class DevFnOrchestrator {
     // Names only: this shell's allowlisted values differ from those the running processes started with.
     const environmentChanged = runtimeReady && live.environmentChanged
       ? { environmentChanged: Object.entries(live.environmentChanged).sort(([a], [b]) => compareCodepoint(a, b)).map(([name, variables]) => ({ name, variables })) } : {};
-    return { ok: state !== "failed" && state !== "degraded", state, instanceId: identity.instanceId, runtime: runtimeOf(identity), profile: receipt.profile, processes, services, ...(tasks ? { tasks } : {}), ...(routes ? { routes } : {}), ...(Object.keys(exactNames).length ? { names: exactNames } : {}), allocations: receipt.allocations, urls: state === "ready" || (routeDegraded && !degraded) ? receipt.urls : {}, ...publicUrls, ...environmentChanged };
+    return { ok: state !== "failed" && state !== "degraded", state, instanceId: identity.instanceId, runtime: runtimeOf(identity), profile: receipt.profile, processes, services, ...(tasks ? { tasks } : {}), ...(routes ? { routes } : {}), ...(Object.keys(exactNames).length ? { names: exactNames } : {}), ...(proxy ? { proxy } : {}), allocations: receipt.allocations, urls: state === "ready" || (routeDegraded && !degraded) ? receipt.urls : {}, ...publicUrls, ...environmentChanged };
   }
 
   public async doctor(options: { config: DevFnConfig; root: string; profile?: string; stateDir?: string; runtime?: string }): Promise<{ ok: boolean; diagnostics: Array<{ code: string; severity: "error" | "warning" | "info"; message: string; details?: unknown }> }> {

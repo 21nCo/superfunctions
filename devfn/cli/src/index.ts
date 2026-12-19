@@ -600,6 +600,20 @@ function plainLines(lines: readonly string[], options: CliOptions): void {
   if (options.stdout) options.stdout(text); else process.stdout.write(text);
 }
 
+/** The shared Caddy's state, its supervisor, restarts in the last hour and its most recent exit, with the log to read. */
+export function proxyLines(value: unknown): string[] {
+  if (!value || typeof value !== "object") return [];
+  const proxy = value as { caddy?: string; pid?: number; supervisor?: string; reason?: string; recentRestarts?: number; exits?: Array<{ at?: string; detail?: string; restartedPid?: number; error?: string }>; logPath?: string };
+  const caddy = proxy.caddy === "running" ? `running (pid ${proxy.pid})` : proxy.caddy === "none" ? "not started" : String(proxy.caddy);
+  const supervisor = proxy.supervisor === "not-running" ? "not supervised" : `supervisor ${String(proxy.supervisor)}`;
+  const restarts = proxy.recentRestarts ? `, ${proxy.recentRestarts} restart${proxy.recentRestarts === 1 ? "" : "s"} in the last hour` : "";
+  const lines = [`proxy caddy: ${caddy}, ${supervisor}${restarts}${proxy.reason ? `; ${proxy.reason}` : ""}`];
+  const last = proxy.exits?.at(-1);
+  if (last) lines.push(`proxy last exit: ${String(last.at)}: ${String(last.detail)}${last.restartedPid !== undefined ? ` Restarted as pid ${last.restartedPid}.` : ""}${last.error ? ` Restart failed: ${last.error}` : ""}`);
+  if (proxy.caddy !== "running" || last) lines.push(`proxy log: ${String(proxy.logPath)}`);
+  return lines;
+}
+
 /** One readable line per item of a status result: runtime header, processes, services, tasks, routes, then URLs. */
 function statusLines(result: Record<string, unknown>): string[] {
   const named = (items: unknown, label: string, field: string) => (Array.isArray(items) ? items as Array<Record<string, unknown>> : []).map((item) => `${label} ${String(item.name)}: ${String(item[field])}`);
@@ -617,6 +631,7 @@ function statusLines(result: Record<string, unknown>): string[] {
     ...named(result.tasks, "task", "status"),
     ...routes.map((route) => `route ${route.name} (${route.hostname}): ${route.health === "not-configured" ? route.message : `${route.health}, ${route.message}`}`),
     ...names.map(([route, hostname]) => `name ${route}: ${hostname}`),
+    ...proxyLines(result.proxy),
     ...urls.map(([name, url]) => `url ${name}: ${url}`),
     ...publicUrls.map(([name, url]) => `public url ${name}: ${url}${result.publicUrlsChanged === true ? " (changed since start)" : ""}`),
   ].map(oneLine);
