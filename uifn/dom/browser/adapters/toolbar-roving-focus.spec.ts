@@ -45,7 +45,13 @@ for (const { framework, description, query } of scenarios) {
     const viewport = page.viewportSize()!;
     await page.setViewportSize({ ...viewport, width: 600 });
     await expect(tabStop).toHaveText('First');
+    // Resizing the viewport can return before the window dispatches its resize event.
+    const resize = await page.evaluateHandle(() => ({
+      finished: new Promise<void>((resolve) => window.addEventListener('resize', () => resolve(), { once: true })),
+    }));
     await page.setViewportSize({ ...viewport, width: 1000 });
+    await resize.evaluate(({ finished }) => finished);
+    await resize.dispose();
     await first.focus();
     await page.keyboard.press('Home');
     await expect(hidden).toBeFocused();
