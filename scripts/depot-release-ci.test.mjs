@@ -79,6 +79,13 @@ test('generate refuses a ci.yml it cannot port faithfully', () => {
     "(github.event_name == 'pull_request' && github.base_ref == 'dev') == false && (github.event_name == 'push')",
   );
   assert.throws(() => generate(negated), /job uifn-version-bump no longer runs only on pull requests/);
+  // A dropped step that changes (a check added to it) or disappears needs a fresh look at the port.
+  const refreshed = source.replace('          git fetch --no-tags --depth=1 origin main || true\n', '          git fetch --no-tags --depth=1 origin main || true\n          node scripts/some-new-check.mjs\n');
+  assert.notEqual(refreshed, source);
+  assert.throws(() => generate(refreshed), /step plan\/Refresh common target branches changed since the Depot port dropped it/);
+  const renamed = source.replace('      - name: Refresh common target branches\n', '      - name: Refresh target branches\n');
+  assert.notEqual(renamed, source);
+  assert.throws(() => generate(renamed), /no longer has step plan\/Refresh common target branches/);
   for (const permissions of ['permissions:\n  contents: read\n  actions: read\n', 'permissions:\n  contents: read\n\n  actions: write\n', 'permissions:\n  contents: read\n  # note\n  actions: write\n', 'permissions: read-all\n']) {
     assert.throws(() => generate(source.replace('permissions:\n  contents: read\n', permissions)), /permissions must be "contents: read"/, permissions);
   }

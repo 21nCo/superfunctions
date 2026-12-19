@@ -503,6 +503,15 @@ test('depot: only a finished push of a release tag, on the release commit, on de
   });
   await refuses(depotGate(t, fetchImpl), 'missing');
   assert.equal(requests.filter(request => request.url.pathname === GET_PATH).length, 0);
+  // A row that leaves out its commit, file or repository is read in full, so a failure behind it is still seen.
+  for (const field of ['headSha', 'workflowPath', 'repo']) {
+    const failed = depotWorkflow({ status: 'failed', jobs: depotJobs('failed') });
+    const row = listed(failed);
+    delete row[field];
+    await refuses(depotGate(t, depotFetch({ runs: workflowRuns(workflowRun()), workflows: [failed], listBody: { workflows: [row] } }).fetchImpl), 'failed', 'job ci.yml:javascript failed');
+  }
+  // A row that is not an object refuses.
+  await refuses(depotGate(t, depotFetch({ runs: workflowRuns(workflowRun()), listBody: { workflows: [null] } }).fetchImpl), 'api-error', 'listed a workflow with id ""');
 });
 
 test('depot: a Depot CI run still going holds the release when no GitHub run decides it', async t => {

@@ -18,6 +18,7 @@
 // marker for the commit once every job passed, so a later release tag of the same commit runs only Plan. ci.yml's
 // top level must stay what this port reproduces (TOP_LEVEL): generate refuses anything else.
 
+import { createHash } from 'node:crypto';
 import { appendFileSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
@@ -200,15 +201,39 @@ function splitJobs(lines) {
   return { head: lines.slice(0, start), jobs };
 }
 
-/** Drops the named steps of a job, with the comment lines directly above each. */
-function dropSteps(lines) {
+/**
+ * The SHA-256 of each dropped step's text (`<job>/<step name>`), so a change to a dropped step (a check added to it,
+ * say) fails generation until the port is reviewed and this list updated: the drift check alone could not see it.
+ */
+export const DROPPED_STEP_HASHES = Object.freeze({
+  'plan/Refresh common target branches': '5140958c15f23b57b59a2aa869b83d949022db0a7b6a656a09b2b512bba4d7c8',
+  'javascript/Turbo cache key': 'e56aedfe4f8dbd4251866f3cf29abe145b1e5342eb2a208638a53711d98e3194',
+  'javascript/Restore Turbo cache': '5f81479772b99d86a396ad1ce5874c97972c04205393c653e4f1746f6d0de47d',
+  'javascript/Set the restored Turbo cache aside': '7aace89b8adaa8880dbdc95a28e121a08de73d973823c7d4134dd104ba01f1c9',
+  'javascript/Record the Turbo task hashes and the restored cache': 'e4401d070446aee0b60f8d1fff06e29f3731a721f29e9a1d3509bd985f25092d',
+  'javascript/Merge and prune the Turbo cache': '51a4dccdd2da4781f149058233f517e0a2375ff62030c047f35f80e359e75f52',
+  'javascript/Save Turbo cache': 'ebd55c5a6052b0db36e4efe30af870bdf480c4db36fcb4721452ba68f0685610',
+  'devfn/Turbo cache key': 'e4c1102151b878ec97a3f1df4a54b45ec7952b666b0ca319d22a11f8f409a7ae',
+  'devfn/Restore Turbo cache': '47ce340e76444017c713c024f57d7bf62e70c8c2862a6874bf87e0248c7b62dd',
+  'devfn/Set the restored Turbo cache aside': '7aace89b8adaa8880dbdc95a28e121a08de73d973823c7d4134dd104ba01f1c9',
+  'devfn/Record the Turbo task hashes and the restored cache': '3a0741ee8598aaf719d9c1ba9a67d373323a912654943d60712dcbb9ae7e4ebd',
+  'devfn/Merge and prune the Turbo cache': '51a4dccdd2da4781f149058233f517e0a2375ff62030c047f35f80e359e75f52',
+  'devfn/Save Turbo cache': '4de9a2e9f658104a0be2711c81fee67f60c03a3a115f030f3f9f71ec55a47844',
+});
+
+const stepHash = text => createHash('sha256').update(text).digest('hex');
+
+/** Drops the named steps of a job, with the comment lines directly above each, and records what it dropped. */
+function dropSteps(lines, jobId, dropped) {
   const out = [];
   for (let i = 0; i < lines.length; i += 1) {
     const step = /^ {6}- name: (.+)$/.exec(lines[i]);
     if (step && DROPPED_STEPS.includes(step[1])) {
       while (out.length > 0 && /^ {6}#/.test(out.at(-1))) out.pop();
+      const start = i;
       i += 1;
       while (i < lines.length && (lines[i].trim() === '' || indentOf(lines[i]) > 6)) i += 1;
+      dropped.push({ key: `${jobId}/${step[1]}`, text: lines.slice(start, i).join('\n').replace(/\n+$/, '') });
       // Keep one blank line between the steps around the dropped one.
       if (out.at(-1)?.trim() !== '') out.push('');
       i -= 1;
@@ -236,10 +261,10 @@ function dropCaches(lines) {
   return out;
 }
 
-function portJob({ id, lines }) {
+function portJob({ id, lines }, dropped) {
   const runner = RUNNERS[id];
   if (!runner) throw new GenerateError(`${SOURCE} job ${id} has no Depot runner in RUNNERS (scripts/depot-release-ci.mjs)`);
-  let out = dropCaches(dropSteps(lines));
+  let out = dropCaches(dropSteps(lines, id, dropped));
   const runsOn = out.filter(line => /^ {4}runs-on:/.test(line));
   if (runsOn.length !== 1) throw new GenerateError(`${SOURCE} job ${id} needs exactly one runs-on line`);
   // The comments on ci.yml's runner choice (directly above runs-on, or after it) describe GitHub-hosted runners.
@@ -283,6 +308,19 @@ function portJob({ id, lines }) {
   return out;
 }
 
+/** Refuses dropped steps that differ from the reviewed ones in DROPPED_STEP_HASHES, or a reviewed step that is gone. */
+function checkDroppedSteps(dropped, expected = DROPPED_STEP_HASHES) {
+  const seen = new Map(dropped.map(step => [step.key, stepHash(step.text)]));
+  for (const [key, hash] of seen) {
+    if (expected[key] !== hash) {
+      throw new GenerateError(`${SOURCE} step ${key} changed since the Depot port dropped it: review it, then update DROPPED_STEP_HASHES (${hash})`);
+    }
+  }
+  for (const key of Object.keys(expected)) {
+    if (!seen.has(key)) throw new GenerateError(`${SOURCE} no longer has step ${key}: review the Depot port, then update DROPPED_STEP_HASHES`);
+  }
+}
+
 /** The Depot workflow text for a ci.yml text, and its job ids. */
 export function generate(source) {
   const lines = source.replace(/\n$/, '').split('\n');
@@ -298,7 +336,9 @@ export function generate(source) {
   const missing = DROPPED_JOBS.filter(id => !jobs.some(job => job.id === id));
   if (missing.length > 0) throw new GenerateError(`${SOURCE} has no ${missing.join(', ')} job to drop`);
   if (kept.some(job => job.id === PASSED_JOB)) throw new GenerateError(`${SOURCE} has a job named ${PASSED_JOB}, the Depot workflow's own`);
-  const body = kept.flatMap(portJob).join('\n').replace(/\n{3,}/g, '\n\n').replace(/\n+$/, '');
+  const dropped = [];
+  const body = kept.flatMap(job => portJob(job, dropped)).join('\n').replace(/\n{3,}/g, '\n\n').replace(/\n+$/, '');
+  checkDroppedSteps(dropped);
   const ids = kept.map(job => job.id);
   return { text: `${HEADER}jobs:\n${body}\n\n${passedJob(ids)}`, jobs: ids };
 }

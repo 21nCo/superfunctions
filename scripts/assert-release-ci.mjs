@@ -254,12 +254,20 @@ export async function fetchDepotWorkflows({ sha, depot, repository, token, apiBa
   if (items.length >= DEPOT_PAGE_SIZE) {
     throw new ReleaseCiError('api-error', `Refusing to publish: Depot CI listed ${items.length} workflows for ${sha}, the most it returns, so the gate cannot read them all.`);
   }
-  const candidates = items.filter(
-    item => text(item?.repo) === repository && isDepotWorkflow(text(item?.workflowPath), depot) && text(item?.headSha) === sha,
-  );
+  // A row is set aside only when a field it reports shows another repository, workflow or commit; a row missing one of
+  // them is read in full, and its detail must then match exactly.
+  const shows = (value, matches) => value !== '' && !matches(value);
+  const candidates = items.filter(item => {
+    if (item === null || typeof item !== 'object') return true;
+    return !(
+      shows(text(item.repo), value => value === repository) ||
+      shows(text(item.workflowPath), value => isDepotWorkflow(value, depot)) ||
+      shows(text(item.headSha), value => value === sha)
+    );
+  });
   const workflows = [];
   for (const item of candidates) {
-    const id = text(item.workflowId);
+    const id = text(item?.workflowId);
     if (!/^[A-Za-z0-9_-]+$/.test(id)) throw new ReleaseCiError('api-error', `Refusing to publish: Depot CI listed a workflow with id ${JSON.stringify(id)}`);
     const detail = await depotCall({ method: 'GetWorkflow', body: { workflowId: id }, depot, token, apiBase, fetchImpl });
     // The detail decides; it must be the workflow asked for, in this organization and repository, on this commit.
@@ -268,10 +276,10 @@ export async function fetchDepotWorkflows({ sha, depot, repository, token, apiBa
     }
     // Identity must agree with the list too: a detail that drops or changes the trigger or commit is not trusted.
     for (const field of ['trigger', 'sha']) {
-      if (text(item[field]) === '' || text(detail[field]) !== text(item[field])) {
+      if (text(item?.[field]) === '' || text(detail[field]) !== text(item?.[field])) {
         throw new ReleaseCiError(
           'api-error',
-          `Refusing to publish: Depot CI workflow ${id} reports ${field} ${JSON.stringify(text(detail[field]))} in its detail and ${JSON.stringify(text(item[field]))} in the list.`,
+          `Refusing to publish: Depot CI workflow ${id} reports ${field} ${JSON.stringify(text(detail[field]))} in its detail and ${JSON.stringify(text(item?.[field]))} in the list.`,
         );
       }
     }
