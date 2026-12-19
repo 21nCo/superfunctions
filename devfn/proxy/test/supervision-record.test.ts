@@ -101,6 +101,8 @@ describe("supervisor record of its own end", () => {
     try {
       const launcher = await describeSupervisorLauncher(0);
       expect(launcher.command).toBe("node devfn.js");
+      process.argv = ["node", "hunter2", "up"];
+      expect((await describeSupervisorLauncher(0)).command).toBe("node");
       process.argv = wrapper;
       expect((await describeSupervisorLauncher(0)).command).toBe("node wrapper.js");
     } finally { process.argv = original; }

@@ -208,7 +208,9 @@ const positive = (value: string | undefined): number | undefined => { const pars
 
 /** Executable and script names only: every argument could be a credential passed by a wrapper, so none is recorded. */
 function safeCommand(argv: readonly string[]): string {
-  return [path.basename(argv[0] ?? ""), path.basename(argv[1] ?? "")].filter(Boolean).join(" ").slice(0, 200);
+  // An inline `node -e` wrapper puts its first argument in argv[1], so only a script file name is kept.
+  const script = path.basename(argv[1] ?? "");
+  return [path.basename(argv[0] ?? ""), /^[\w.-]+\.[cm]?[jt]s$/.test(script) ? script : ""].filter(Boolean).join(" ").slice(0, 200);
 }
 
 /**
