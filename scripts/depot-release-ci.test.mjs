@@ -79,7 +79,9 @@ test('generate refuses a ci.yml it cannot port faithfully', () => {
     "(github.event_name == 'pull_request' && github.base_ref == 'dev') == false && (github.event_name == 'push')",
   );
   assert.throws(() => generate(negated), /job uifn-version-bump no longer runs only on pull requests/);
-  assert.throws(() => generate(source.replace('permissions:\n  contents: read\n', 'permissions:\n  contents: read\n  actions: read\n')), /permissions must be "contents: read"/);
+  for (const permissions of ['permissions:\n  contents: read\n  actions: read\n', 'permissions:\n  contents: read\n\n  actions: write\n', 'permissions:\n  contents: read\n  # note\n  actions: write\n', 'permissions: read-all\n']) {
+    assert.throws(() => generate(source.replace('permissions:\n  contents: read\n', permissions)), /permissions must be "contents: read"/, permissions);
+  }
   assert.throws(() => generate(source.replace('\njobs:\n', `\njobs:\n  ${PASSED_JOB}:\n    name: X\n    if: github.repository == '21nCo/superfunctions'\n    runs-on: ubuntu-latest\n    steps:\n      - run: "true"\n\n`)), new RegExp(`job ${PASSED_JOB} has no Depot runner|has a job named ${PASSED_JOB}`));
 });
 

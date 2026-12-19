@@ -460,6 +460,16 @@ test('depot: only a finished push of a release tag, on the release commit, on de
   const partialRerun = depotWorkflow({ jobs: depotJobs().slice(0, 2) });
   partialRerun.executions = [{ execution: 1, status: 'cancelled' }, { execution: 2, status: 'finished' }];
   await refuses(depotGate(t, depotFetch({ runs: workflowRuns(workflowRun()), workflows: [partialRerun] }).fetchImpl), 'failed', 'it has no python job');
+  // A re-run still going cannot lift an earlier failure's veto, even next to a green GitHub run.
+  const runningRerun = depotWorkflow({ status: 'running', execution: 'running', jobs: depotJobs('running') });
+  runningRerun.executions = [{ execution: 1, status: 'failed' }, { execution: 2, status: 'running' }];
+  await refuses(depotGate(t, depotFetch({ runs: workflowRuns(workflowRun()), workflows: [runningRerun] }).fetchImpl), 'failed', 'the re-run has not finished');
+  // Executions must be numbered 1, 2, ... without repeats: an unnumbered failure cannot be outranked.
+  for (const executions of [[{ status: 'failed' }, { execution: 1, status: 'finished' }], [{ execution: 1, status: 'failed' }, { execution: 1, status: 'finished' }], [{ execution: 0, status: 'finished' }], [{ execution: '2', status: 'finished' }]]) {
+    const odd = depotWorkflow();
+    odd.executions = executions;
+    await refuses(depotGate(t, depotFetch({ runs: workflowRuns(workflowRun()), workflows: [odd] }).fetchImpl), 'failed', 'not numbered');
+  }
   // Malformed lists refuse.
   for (const field of ['executions', 'jobs']) {
     const malformedList = depotWorkflow();
@@ -514,6 +524,10 @@ test('depot: any Depot or comparison API trouble refuses', async t => {
     [{ org: 'otherorg' }, 'orgId "otherorg"'],
     [{ path: 'agent-check.yml' }, 'workflowPath "agent-check.yml"'],
     [{ path: '.github/workflows/ci.yml' }, 'workflowPath ".github/workflows/ci.yml"'],
+    // The detail must agree with the list on the trigger and commit; a dropped trigger refuses.
+    [{ trigger: '' }, 'reports trigger "" in its detail and "push" in the list'],
+    [{ trigger: 'workflow_dispatch' }, 'reports trigger "workflow_dispatch"'],
+    [{ sha: OTHER_SHA }, `reports sha "${OTHER_SHA}"`],
     [{ headSha: OTHER_SHA }, `headSha "${OTHER_SHA}"`],
   ]) {
     const detail = depotWorkflow(override);

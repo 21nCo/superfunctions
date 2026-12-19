@@ -266,6 +266,15 @@ export async function fetchDepotWorkflows({ sha, depot, repository, token, apiBa
     if (detail === null || typeof detail !== 'object' || !isDepotWorkflow(text(detail.workflowPath), depot)) {
       throw new ReleaseCiError('api-error', `Refusing to publish: Depot CI workflow ${id} reports workflowPath ${JSON.stringify(text(detail?.workflowPath))}, not ${JSON.stringify(depot.workflow)}.`);
     }
+    // Identity must agree with the list too: a detail that drops or changes the trigger or commit is not trusted.
+    for (const field of ['trigger', 'sha']) {
+      if (text(item[field]) === '' || text(detail[field]) !== text(item[field])) {
+        throw new ReleaseCiError(
+          'api-error',
+          `Refusing to publish: Depot CI workflow ${id} reports ${field} ${JSON.stringify(text(detail[field]))} in its detail and ${JSON.stringify(text(item[field]))} in the list.`,
+        );
+      }
+    }
     for (const [field, want] of [['orgId', depot.org], ['workflowId', id], ['repo', repository], ['headSha', sha]]) {
       if (text(detail[field]) !== want) {
         throw new ReleaseCiError(
@@ -298,7 +307,11 @@ export function evaluateDepotWorkflow({ sha, depot, workflow }) {
   if (workflow.executions !== undefined && !Array.isArray(workflow.executions)) return { state: 'failed', url, why: 'its executions are malformed' };
   if (workflow.jobs !== undefined && !Array.isArray(workflow.jobs)) return { state: 'failed', url, why: 'its jobs are malformed' };
   const executions = workflow.executions ?? [];
-  const latest = executions.reduce((last, execution) => ((execution?.execution ?? 0) > (last?.execution ?? 0) ? execution : last), null);
+  const numbers = executions.map(execution => execution?.execution);
+  if (!numbers.every(number => Number.isInteger(number) && number > 0) || new Set(numbers).size !== numbers.length) {
+    return { state: 'failed', url, why: 'its executions are not numbered 1, 2, ... without repeats' };
+  }
+  const latest = executions.reduce((last, execution) => (execution.execution > (last?.execution ?? 0) ? execution : last), null);
   const jobs = workflow.jobs ?? [];
   const states = [['workflow', text(workflow.workflowStatus)], ['latest execution', text(latest?.status)]];
   for (const job of jobs) states.push([`job ${text(job?.jobKey) || '(unnamed)'}`, text(job?.status)]);
@@ -318,10 +331,16 @@ export function evaluateDepotWorkflow({ sha, depot, workflow }) {
   // Only a job may be skipped; a skipped workflow or execution is a state the gate does not expect.
   const bad = states.filter(([what, state], index) => !known.includes(state) || (state === 'skipped' && index < 2));
   if (bad.length > 0) return { state: 'failed', url, why: listStates(bad) };
-  const pending = states.filter(([, state]) => DEPOT_PENDING_STATES.includes(state));
-  if (pending.length > 0) return { state: 'pending', url, why: listStates(pending) };
-  // A re-run that did not run every job cannot clear an earlier execution's failure.
+  // An earlier execution that did not finish keeps its veto until the latest execution runs every job successfully: a
+  // re-run still going, or one that skipped or lacks a job, cannot clear it.
   const earlierFailure = executions.filter(execution => execution !== latest && text(execution?.status) !== 'finished');
+  const pending = states.filter(([, state]) => DEPOT_PENDING_STATES.includes(state));
+  if (pending.length > 0) {
+    if (earlierFailure.length > 0) {
+      return { state: 'failed', url, why: `an earlier execution ended ${earlierFailure.map(execution => text(execution?.status) || 'without a state').join(', ')} and the re-run has not finished (${listStates(pending)})` };
+    }
+    return { state: 'pending', url, why: listStates(pending) };
+  }
   const skipped = states.filter(([, state]) => state === 'skipped');
   if (skipped.length > 0) {
     if (earlierFailure.length > 0) {

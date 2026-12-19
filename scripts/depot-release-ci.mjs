@@ -161,9 +161,17 @@ function checkTopLevel(lines) {
       throw new GenerateError(`${SOURCE} has a top-level line the Depot workflow does not reproduce: ${line} (see TOP_LEVEL in scripts/depot-release-ci.mjs)`);
     }
   }
+  // The whole permissions mapping, across blank and comment lines, up to the next top-level line.
   const at = lines.indexOf('permissions:');
-  const block = at === -1 ? [] : lines.slice(at, at + 1 + lines.slice(at + 1).findIndex(line => !/^\s/.test(line) || line.trim() === ''));
-  if (block.join('\n') !== PERMISSIONS) throw new GenerateError(`${SOURCE} permissions must be "contents: read" for the Depot workflow to match`);
+  const block = [];
+  for (const line of at === -1 ? [] : lines.slice(at + 1)) {
+    if (line.trim() === '' || /^\s*#/.test(line)) continue;
+    if (!/^\s/.test(line)) break;
+    block.push(line);
+  }
+  if (at === -1 || ['permissions:', ...block].join('\n') !== PERMISSIONS) {
+    throw new GenerateError(`${SOURCE} permissions must be "contents: read" for the Depot workflow to match`);
+  }
 }
 
 /**
