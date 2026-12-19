@@ -320,5 +320,6 @@ describe.each(Object.keys(adapters))("legacy receipt transition (%s adapter)", (
     for (const bad of ["not-a-date", "2027-02-30", "2027-13-01T00:00:00Z"]) {
       await expect(h.start(bad)).rejects.toThrow(/legacyTransition\.until/);
     }
+    await expect(h.start("0099-12-31")).resolves.toBeTruthy();
   });
 });

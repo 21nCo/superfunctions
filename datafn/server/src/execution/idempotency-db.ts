@@ -11,6 +11,7 @@ import {
   markIdempotencyScope,
   isRetryableMutationResult,
   withRevisionTarget,
+  markLegacyRefusal,
   LEGACY_RECEIPT_UNATTRIBUTABLE,
   type IdempotencyScope,
   type LegacyReceiptTransition,
@@ -179,7 +180,7 @@ export class DbIdempotencyStore implements IdempotencyStore {
 
     const resource = typeof target.resource === "string" ? target.resource : null;
     const id = typeof target.id === "string" ? target.id : null;
-    const unattributable = (): MutationResult => ({
+    const unattributable = (): MutationResult => markLegacyRefusal({
       ok: false,
       mutationId,
       affectedIds: [],
@@ -227,7 +228,12 @@ export class DbIdempotencyStore implements IdempotencyStore {
       { field: "id", op: "eq", value: this.recordId(clientId, mutationId) },
     ]);
     if (!written) throw new Error("The legacy receipt could not be stored as a scoped receipt");
-    return attributed;
+    // Answer from the receipt that persisted (a concurrent attribution may have won), so the caller checks its own target against it.
+    try {
+      return JSON.parse(written.result as string) as MutationResult;
+    } catch {
+      throw new Error("The scoped receipt stored for a legacy receipt is unreadable");
+    }
   }
 
   /**

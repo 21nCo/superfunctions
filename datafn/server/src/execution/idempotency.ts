@@ -111,7 +111,15 @@ export const LEGACY_RECEIPT_UNATTRIBUTABLE = "legacy-receipt-unattributable";
 
 /** Whether a result is the refusal of an unattributable legacy receipt (a fresh result, not a replay). */
 export function isLegacyRefusal(result: MutationResult): boolean {
-  return !result.ok && result.errors.some((error) => error.message.includes(LEGACY_RECEIPT_UNATTRIBUTABLE));
+  return legacyRefusals.has(result);
+}
+
+const legacyRefusals = new WeakSet<MutationResult>();
+
+/** Mark a freshly built result as the refusal of an unattributable legacy receipt. */
+export function markLegacyRefusal(result: MutationResult): MutationResult {
+  legacyRefusals.add(result);
+  return result;
 }
 
 /** The tenant and caller an idempotency record belongs to. */
