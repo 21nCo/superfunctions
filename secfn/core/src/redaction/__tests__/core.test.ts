@@ -45,8 +45,6 @@ const DEFERRED: Record<string, readonly string[]> = {
   ],
   // Identity: LogFn's email pattern after adversarial runs.
   "SEC-7": ["0", "9", "10", "16", "19", "21", "28"].map((n) => `logfn/no-at-sign/${n}`),
-  // A folded Authorization header continued onto the next line, and a sensitive key with four bracket segments.
-  "SEC-41": ["searchfn/sfns-319-folded-continuation", "searchfn/sfns-319-bracket-four-segments"],
 };
 const deferred = new Map(Object.entries(DEFERRED).flatMap(([issue, ids]) => ids.map((id) => [id, issue] as const)));
 
@@ -584,6 +582,121 @@ describe("each secret is hidden whole, in place and when echoed later in the sam
     inPlaceAndEcho("Set-Cookie: sid=testingword; Path=/", `Set-Cookie: ${DEFAULT_MARKER}`, "echo testingword", `echo ${DEFAULT_MARKER}`);
     inPlaceAndEcho("Cookie: PHPSESSID=plainsession", `Cookie: ${DEFAULT_MARKER}`, "echo plainsession", `echo ${DEFAULT_MARKER}`);
   });
+
+  it("hides a header folded onto the lines after it, and remembers the credential there", () => {
+    const M = DEFAULT_MARKER;
+    inPlaceAndEcho("authorization: Bearer\n test-folded-cred", `authorization: ${M}\n${M}`, "echo test-folded-cred", `echo ${M}`);
+    inPlaceAndEcho("Authorization: Bearer\r\n\ttest-folded-cred\r\nHost: api", `Authorization: ${M}\r\n${M}\r\nHost: api`, "echo test-folded-cred", `echo ${M}`);
+    // Blank lines are skipped; the first line starting in column 0 ends the header and stays readable.
+    inPlaceAndEcho("Authorization: Bearer\n\n   test-folded-cred\nnext line ok", `Authorization: ${M}\n\n${M}\nnext line ok`, "echo test-folded-cred", `echo ${M}`);
+    inPlaceAndEcho("Authorization: Bearer test-first-cred\n  test-folded-more\nok", `Authorization: Bearer ${M}\n${M}\nok`, "echo test-first-cred", `echo ${M}`);
+    inPlaceAndEcho("Proxy-Authorization:\tBasic\n\ttest-folded-basic", `Proxy-Authorization:\t${M}\n${M}`, "echo test-folded-basic", `echo ${M}`);
+    inPlaceAndEcho("Cookie: theme=dark;\n session=test-folded-cookie", `Cookie: ${M}\n${M}`, "echo test-folded-cookie", `echo ${M}`);
+    // A key on a folded line is still read, so its value is remembered too.
+    inPlaceAndEcho("Authorization: Bearer test-first-cred\n  password=test-folded-pass\nok", `Authorization: Bearer ${M}\n${M}\nok`, "echo test-folded-pass", `echo ${M}`);
+    // In a JSON string the fold is an escaped line break followed by a blank.
+    inPlaceAndEcho(JSON.stringify({ msg: "authorization: Bearer\n test-folded-cred", n: 1 }), `{"msg":"authorization: ${M}`, "echo test-folded-cred", `echo ${M}`);
+    // A scheme word alone at the end of a credential's line labels the credential folded onto the next one.
+    inPlaceAndEcho("api_key=bearer\n test-folded-cred\nok", `api_key=${M}\n${M}\nok`, "echo test-folded-cred", `echo ${M}`);
+    inPlaceAndEcho("token: Basic  \n\ttest-folded-basic", `token: ${M}\n${M}`, "echo test-folded-basic", `echo ${M}`);
+    // A blank after the scheme, a written or escaped CRLF, and escaped blank lines still fold.
+    inPlaceAndEcho("Authorization: Bearer \n test-folded-cred", `Authorization: Bearer \n${M}`, "echo test-folded-cred", `echo ${M}`);
+    inPlaceAndEcho("Authorization: Basic\t\r\n\ttest-folded-cred\r\nHost: x", `Authorization: Basic\t\r\n${M}\r\nHost: x`, "echo test-folded-cred", `echo ${M}`);
+    for (const msg of ["Authorization: Bearer\r\n test-folded-cred", "Authorization: Bearer\n\n test-folded-cred", "Authorization: Bearer \n\ttest-folded-cred"]) {
+      inPlaceAndEcho(JSON.stringify({ msg }), `{"msg":"Authorization: ${msg.includes("Bearer ") ? "Bearer " : ""}${M}`, "echo test-folded-cred", `echo ${M}`);
+    }
+    inPlaceAndEcho(JSON.stringify({ m: "api_key=bearer\n test-esc-cred" }), `{"m":"api_key=${M}`, "echo test-esc-cred", `echo ${M}`);
+    // A quote inside the folded credential cannot cut what is remembered.
+    inPlaceAndEcho('Authorization: Bearer\n test-prefix"test-suffix', `Authorization: ${M}\n${M}`, 'echo test-prefix"test-suffix', `echo ${M}`);
+    inPlaceAndEcho('api_key=basic\n test-prefix"test-suffix', `api_key=${M}\n${M}`, 'echo test-prefix"test-suffix', `echo ${M}`);
+    // A one-word credential on the header's own line is remembered whatever the indented line after it holds, and a
+    // header name there is not taken for a credential.
+    inPlaceAndEcho("headers:\n  Authorization: test-yaml-cred\n  Content-Type: application/json", `headers:\n  Authorization: ${M}\n${M}`,
+      "echo test-yaml-cred Content-Type: x", `echo ${M} Content-Type: x`);
+    inPlaceAndEcho("Proxy-Authorization: test-proxy-cred\n\tat handler (x.js:1)", `Proxy-Authorization: ${M}\n${M}`, "echo test-proxy-cred at", `echo ${M} at`);
+    inPlaceAndEcho('{"m":"Authorization: test-json-cred\\n  Host: y"}', `{"m":"Authorization: ${M}`, "echo test-json-cred Host:", `echo ${M} Host:`);
+    inPlaceAndEcho(" auth: basic\n username: alice\n realm: x", ` auth: ${M}\n${M}\n${M}`, "echo username: alice", "echo username: alice");
+    // Cookies: a value that starts on the folded line, a first-line cookie kept apart from the next line's, and a
+    // cookie header on a folded line of another header.
+    inPlaceAndEcho("Cookie: PHPSESSID=\r\n test-folded-cred", `Cookie: ${M}\r\n${M}`, "echo test-folded-cred", `echo ${M}`);
+    inPlaceAndEcho("Cookie: testCookieValue123\n  theme=dark", `Cookie: ${M}\n${M}`, "echo testCookieValue123 dark", `echo ${M} dark`);
+    inPlaceAndEcho("Authorization: Bearer test-outer-value\n Cookie: theme=light;\n  foo=bar;\n  PHPSESSID=test-folded-cred", `Authorization: Bearer ${M}\n${M}\n${M}\n${M}`,
+      "echo test-folded-cred test-outer-value", `echo ${M} ${M}`);
+    // Set-Cookie reads its one cookie; a cookie header on its folded line still learns its own; cookies folded in a
+    // JSON string; a cookie value starting on a Set-Cookie line's folded line.
+    inPlaceAndEcho("  Set-Cookie: theme=dark; Path=/\n  Cookie: session_token=test-sess-val", `  Set-Cookie: ${M}\n${M}`, "echo test-sess-val", `echo ${M}`);
+    inPlaceAndEcho("  Set-Cookie: theme=dark; Path=/\n  Set-Cookie: sid=test-sid-val; Path=/", `  Set-Cookie: ${M}\n${M}`, "echo test-sid-val", `echo ${M}`);
+    inPlaceAndEcho("Set-Cookie: sid=test-first-cred; Path=/\n Cookie: PHPSESSID=test-folded-cred", `Set-Cookie: ${M}\n${M}`,
+      "echo test-folded-cred test-first-cred", `echo ${M} ${M}`);
+    for (const m of ["Cookie: theme=dark;\n PHPSESSID=test-folded-cred", "Cookie: PHPSESSID=\n test-folded-cred"]) {
+      inPlaceAndEcho(JSON.stringify({ m }), `{"m":"Cookie: ${M}`, "echo test-folded-cred", `echo ${M}`);
+    }
+    inPlaceAndEcho("Set-Cookie: sid=\n test-sc-cred; Path=/", `Set-Cookie: ${M}\n${M}`, "echo test-sc-cred", `echo ${M}`);
+    // An escaped tab is a blank, not a line break; an escaped cookie quote does not end the JSON string; a nested
+    // cookie header's value may start on its folded line; a cookie name folded before its `=` keeps its value.
+    inPlaceAndEcho(JSON.stringify({ m: "Set-Cookie: PHPSESSID\t=test-folded-cred" }), `{"m":"Set-Cookie: ${M}`, "echo test-folded-cred", `echo ${M}`);
+    inPlaceAndEcho(JSON.stringify({ m: 'Cookie: theme=dark;\n PHPSESSID="test-folded-cred"' }), `{"m":"Cookie: ${M}`, "echo test-folded-cred", `echo ${M}`);
+    inPlaceAndEcho("Cookie: theme=\n Cookie: PHPSESSID=\n  test-folded-cred", `Cookie: ${M}\n${M}\n${M}`, "echo test-folded-cred", `echo ${M}`);
+    inPlaceAndEcho("Cookie: PHPSESSID\r\n =test-folded-cred", `Cookie: ${M}\r\n${M}`, "echo test-folded-cred", `echo ${M}`);
+    // A cookie written without a name stays remembered when the folded line after it starts with `=`.
+    inPlaceAndEcho("Cookie: testCookieValue123\n =next", `Cookie: ${M}\n${M}`, "echo testCookieValue123", `echo ${M}`);
+    // A quoted folded credential, a JSON string's closing quote kept out of what is remembered, a scheme the engine
+    // does not know, and a whole token after a credential's own name.
+    inPlaceAndEcho('api_key=bearer\n "test-folded-cred"', `api_key=${M}\n${M}`, "echo test-folded-cred", `echo ${M}`);
+    inPlaceAndEcho(JSON.stringify({ m: 'api_key=bearer\n "test-folded-cred"' }), `{"m":"api_key=${M}`, "echo test-folded-cred", `echo ${M}`);
+    // A quoted folded credential is one value up to its closing quote, written or escaped, whatever it holds.
+    inPlaceAndEcho('api_key=bearer\n "test-first-part test-second-part"', `api_key=${M}\n${M}`, "echo test-first-part test-second-part", `echo ${M}`);
+    inPlaceAndEcho(JSON.stringify({ m: 'api_key=bearer\n "test-first-part test-second-part"' }), `{"m":"api_key=${M}""}`,
+      "echo test-first-part test-second-part", `echo ${M}`);
+    inPlaceAndEcho(JSON.stringify({ m: 'api_key=bearer\n "test-cred:"' }), `{"m":"api_key=${M}""}`, "echo test-cred:", `echo ${M}`);
+    // A quoted folded credential holding its own quote mark is hidden and remembered whole, and so is text glued after
+    // a closing quote.
+    inPlaceAndEcho(`{"m":"api_key=bearer\\n 'test-ab'cd-cred'"}`, `{"m":"api_key=${M}`, "echo test-ab'cd-cred", `echo ${M}`);
+    inPlaceAndEcho("Authorization: Bearer\n 'test-ab'cd-cred'", `Authorization: ${M}\n${M}`, "echo test-ab'cd-cred", `echo ${M}`);
+    inPlaceAndEcho('Authorization: Bearer\n "test-ab"cd-cred"', `Authorization: ${M}\n${M}`, 'echo test-ab"cd-cred', `echo ${M}`);
+    inPlaceAndEcho(JSON.stringify({ m: 'api_key=bearer\n "test-prefix"test-suffix' }), `{"m":"api_key=${M}`, 'echo test-prefix"test-suffix', `echo ${M}`);
+    // A backslash ending the credential before the JSON string's closing quote is part of it.
+    inPlaceAndEcho(JSON.stringify({ m: "api_key=bearer\n test-folded-cred\\" }), `{"m":"api_key=${M}`, "echo test-folded-cred\\", `echo ${M}`);
+    inPlaceAndEcho(JSON.stringify({ m: 'Authorization: Bearer\n test-prefix"test-suffix' }), `{"m":"Authorization: ${M}`, 'echo test-prefix"test-suffix', `echo ${M}`);
+    inPlaceAndEcho("Authorization: Custom\n test-folded-cred", `Authorization: ${M}\n${M}`, "echo test-folded-cred", `echo ${M}`);
+    inPlaceAndEcho("api_key=basic\n test-prefix=test-tail", `api_key=${M}\n${M}`, "echo test-prefix=test-tail", `echo ${M}`);
+    // Without a fold, the next line is not part of the header.
+    inPlaceAndEcho("Authorization: Bearer\nnext line ok", `Authorization: ${M}\nnext line ok`, "echo next line ok", "echo next line ok");
+    inPlaceAndEcho("api_key=bearer\nstatus ok", `api_key=${M}\nstatus ok`, "echo status ok", "echo status ok");
+  });
+
+  it("reads folded header lines in linear work", () => {
+    for (const unit of ["Authorization: Bearer\n ", "Authorization: x\n authorization: y\n", "token=bearer\n token=bearer \n", "Cookie: a=b;\n\n\t",
+      "Authorization: x\n Cookie: a=\n ", "Cookie: a=\n\n", "Authorization: Bearer\\n\\n\\t", "token=bearer\\n\\n ", "token=bearer\\n x\\n",
+      "  Set-Cookie: a=\n", " Cookie: a=b;\n Cookie: c=\n", "Cookie: a=b;\\n c=d\\n ", "token=bearer\n \\\"x\\\" ",
+      "token=bearer\n \"x ", " Cookie: a\n =\n", " Cookie: a=\n Cookie: b=\n", "token=bearer\n 'a'a'a ", "Cookie: a\n =b;"]) {
+      const text = unit.repeat(Math.ceil(500_000 / unit.length));
+      const context = createRedactionContext();
+      context.clean(text);
+      expect(context.lastWork, unit).toBeLessThanOrEqual(48 * text.length);
+    }
+  }, 30_000);
+
+  it("reads a credential name followed by bracketed segments as that credential", () => {
+    const M = DEFAULT_MARKER;
+    for (const name of ["token[a]", "token[a][b][c][d]", "token[a][b][c][d][e][f]", "token%5Ba%5D%5Bb%5D%5Bc%5D%5Bd%5D", "user[token][0][x]", "client_secret[key][0]", "id_token[]", "user%5B%61%5D%5Btoken%5D%5B0%5D", "user[%78password][password][0]"]) {
+      inPlaceAndEcho(`https://search.test/?${name}=test-bracket-value`, `https://search.test/?${name}=${M}`, "echo test-bracket-value", `echo ${M}`);
+    }
+    inPlaceAndEcho("https://search.test/?token[a][b][c][d]=test-bracket-i&q=1", `https://search.test/?token[a][b][c][d]=${M}`, "echo test-bracket-i", `echo ${M}`);
+    // Names that only hold a credential word inside a segment's name stay readable, as do plain bracketed keys.
+    const plain = createRedactionContext();
+    expect(plain.clean("items[0]=a&tokens[count]=3&maxTokens[0]=4096&session[page]=2")).toBe("items[0]=a&tokens[count]=3&maxTokens[0]=4096&session[page]=2");
+    // A name with many segments is classified in linear work, escaped segments too.
+    const text = `token${"[a]".repeat(200_000)}=test-deep-value`;
+    const context = createRedactionContext();
+    expect(context.clean(text)).toBe(`token${"[a]".repeat(200_000)}=${M}`);
+    expect(context.lastWork).toBeLessThanOrEqual(48 * text.length);
+    const escaped = `user${"[%78token]".repeat(64_000)}=x`;
+    const started = performance.now();
+    context.clean(escaped);
+    expect(context.lastWork).toBeLessThanOrEqual(48 * escaped.length);
+    expect(performance.now() - started).toBeLessThan(10_000);
+  }, 30_000);
 
   it("classifies a key once for every element of the array under it", () => {
     const name = "k".repeat(20_000);
