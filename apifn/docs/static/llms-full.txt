@@ -204,14 +204,16 @@ Use `introspectRouter` when you need route descriptions before generation; `gene
 > The Python helpers for OpenAPI generation, diffing, collections, FastAPI and Flask. Not published yet.
 
 
-**Not published yet.** There is no `apifn` package on PyPI from this project, so `pip install apifn` won't find it. The source is in [`apifn/python`](https://github.com/21nCo/superfunctions/tree/dev/apifn/python), at version 0.0.1. To try it, install it from a checkout:
+**Not published yet.** The source is in [`apifn/python`](https://github.com/21nCo/superfunctions/tree/dev/apifn/python). To try it, install it from a checkout:
 
 ```sh
 git clone https://github.com/21nCo/superfunctions.git
 pip install ./superfunctions/apifn/python
 ```
 
-It needs Python 3.10 or newer. Its modules cover OpenAPI generation (`apifn.openapi`), spec diffing (`apifn.diff`), collections (`apifn.collections`), configuration (`apifn.config`), and FastAPI and Flask integrations (`apifn.fastapi`, `apifn.flask`).
+The base package and Flask extra need Python 3.10 or newer. The FastAPI extra needs Python 3.11 or newer. See the [package README](https://github.com/21nCo/superfunctions/blob/dev/apifn/python/README.md) for extra installation commands.
+
+The modules cover OpenAPI generation (`apifn.openapi`), spec diffing (`apifn.diff`), collections (`apifn.collections`), configuration (`apifn.config`), and FastAPI and Flask integrations (`apifn.fastapi`, `apifn.flask`).
 
 The Python package has its own versions, separate from the npm packages. Both read the same OpenAPI contract, but don't assume their release numbers match.
 
@@ -1650,7 +1652,7 @@ Your router is the source of truth: introspect it into OpenAPI 3.1, then drive v
 
 ## Python SDK
 
-[`apifn`](https://github.com/21nCo/superfunctions/tree/dev/apifn/python) provides Python helpers for OpenAPI generation, diffing, collections, FastAPI, and Flask. It requires Python 3.10 or newer and is versioned separately from the npm packages. It is not on PyPI yet; see [Python package](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/python.md) to install it from source.
+[`apifn`](https://github.com/21nCo/superfunctions/tree/dev/apifn/python) provides Python helpers for OpenAPI generation, diffing, collections, FastAPI, and Flask. The base package and Flask extra require Python 3.10 or newer. The FastAPI extra requires Python 3.11 or newer. The Python package is versioned separately from the npm packages. See [Python package](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/python.md) to install it from source.
 
 ## Quick Start
 
