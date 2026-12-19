@@ -8,6 +8,7 @@ import {
   endpointList,
   findRelationMatch,
   firstEndpoint,
+  getReadableRelationFields,
   relationFkFieldForManyOne,
   getJoinStoreKey,
   relationTargetEndpoint,
@@ -143,7 +144,7 @@ export async function expandRelation(
         relation,
         schema,
         resource,
-        subSelect.includes("**"),
+        subSelect.lastIndexOf("**") > subSelect.lastIndexOf("*"),
       );
       targets = filterAncestorInactiveRecords(
         targets,
@@ -165,13 +166,19 @@ export async function expandRelation(
     }
 
     const select = subSelect.filter((token) => token !== "**");
-    return materializeSelect(
+    const result = await materializeSelect(
       storage,
       schema,
       targetResource,
       targets,
       select.length > 0 ? select : ["*"],
       metadata,
+    );
+    const target = schema.resources.find((entry) => entry.name === targetResource);
+    const fields = isForward && target && getReadableRelationFields(schema, target);
+    if (!fields || !subSelect.every((token) => token === "*" || token === "**")) return result;
+    return result.map((row) =>
+      Object.fromEntries(Object.entries(row).filter(([key]) => fields.has(key))),
     );
   } else if (relation.type === "many-one") {
     if (isForward) {

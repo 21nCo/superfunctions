@@ -8,6 +8,7 @@ import {
   endpointList,
   findRelationMatch,
   firstEndpoint,
+  isSelfHtree,
   parseSelectToken,
   relationKeyFor,
   relationTargetEndpoint,
@@ -388,6 +389,7 @@ export function materializeSelect(
     const htreeRelation = findRelation(schema, resource, parsed.baseName);
     if (htreeRelation?.relation.type === "htree") {
       if (parsed.baseName === "children") {
+        if (!isSelfHtree(htreeRelation.relation, resource) && !hasHtreePath(record, htreeRelation.relation)) continue;
         if (parsed.directive === "*" || parsed.directive === "**") {
           const fields = getReadableRelationFields(schema, resourceSchema);
           result[parsed.baseName] = filterAncestorInactiveRecords(

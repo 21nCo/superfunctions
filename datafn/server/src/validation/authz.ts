@@ -4,7 +4,6 @@
  */
 
 import type {
-  DatafnDefaultPermissionsFieldMode,
   DatafnDefaultPermissionsPolicy,
   DatafnSchema,
   DatafnResourceSchema,
@@ -17,14 +16,17 @@ import {
   findRelationMatch,
   firstEndpoint,
   getCapabilityFields,
+  getDefaultFieldAccess,
   getTemporalClauses,
   getTemporalGroupAliases,
+  isSelfHtree,
   parseSortTerm,
   relationFkFieldForManyOne,
   relationFkFieldForOneMany,
   relationTargetEndpoint,
   resolveCapabilities,
 } from "@datafn/core";
+export { getReadableRelationFields } from "@datafn/core";
 import type { CapabilityEntry, ShareableCapability } from "@datafn/core";
 import { canonicalizeActorPrincipal, resolveEffectivePrincipals } from "../execution/auth/principal-resolver.js";
 import { resolveEffectiveLevel, type AccessGrant } from "../execution/auth/access-resolver.js";
@@ -88,12 +90,6 @@ function getReadFields(policy: DatafnPermissionsPolicy | undefined): readonly st
   return policy?.read?.fields || [];
 }
 
-function defaultPermissionModeEnabled(
-  value: unknown,
-): value is DatafnDefaultPermissionsFieldMode {
-  return value === "allResourceFields";
-}
-
 function relationWriteModeEnabled(
   value: DatafnDefaultPermissionsPolicy,
 ): boolean {
@@ -121,30 +117,21 @@ function resolveDefaultPermissions(
   schema: DatafnSchema,
   resource: DatafnResourceSchema,
 ): DatafnPermissionsPolicy | undefined {
-  if (resource.defaultPermissions === false) {
-    return undefined;
-  }
-
+  const access = getDefaultFieldAccess(schema, resource);
   const defaults = schema.defaultPermissions;
-  if (!defaults) {
+  if (!access || !defaults) {
     return undefined;
   }
 
   const fields = resourceFieldNames(resource);
-  const readDefault = typeof defaults === "string" ? defaults : defaults.read;
-  const writeDefault = typeof defaults === "string" ? defaults : defaults.write;
-  const readFields = defaultPermissionModeEnabled(readDefault) ? fields : undefined;
-  const writeFields = defaultPermissionModeEnabled(writeDefault)
+  const readFields = access.read ? fields : undefined;
+  const writeFields = access.write
     ? fields.concat(
         relationWriteModeEnabled(defaults)
           ? relationWriteFields(schema, resource.name)
           : [],
       )
     : undefined;
-
-  if (!readFields && !writeFields) {
-    return undefined;
-  }
 
   return {
     ...(readFields ? { read: { fields: readFields } } : {}),
@@ -179,16 +166,6 @@ function canReadField(
     return true;
   }
   return getReadFields(resolvePermissions(schema, resource)).includes(field);
-}
-
-export function getReadableRelationFields(
-  schema: DatafnSchema,
-  resource: DatafnResourceSchema,
-): ReadonlySet<string> | undefined {
-  const policy = resolvePermissions(schema, resource);
-  if (!policy) return undefined;
-  const { capabilityFields } = getCapabilityFieldSets(schema, resource);
-  return new Set(["id", ...capabilityFields, ...getReadFields(policy)]);
 }
 
 export function hasResourceReadPolicy(schema: DatafnSchema, resourceName: string): boolean {
@@ -378,8 +355,10 @@ export function validateQueryAuthz(
       for (let segmentIndex = 0; segmentIndex < parts.length; segmentIndex++) {
         const segment = parts[segmentIndex];
         const isLastSegment = segmentIndex === parts.length - 1;
-        const isHtreeDescendants = token === "children.**" && segment === "**" &&
-          findRelationMatch(schema, resource.name, "children")?.relation.type === "htree";
+        const htree = token === "children.**" && segment === "**" && query.relation === undefined
+          ? findRelationMatch(schema, resource.name, "children")
+          : undefined;
+        const isHtreeDescendants = htree?.direction === "forward" && isSelfHtree(htree.relation, resource.name);
         const isDirective = segment === "*" || segment === "#" || segment === "*#" || isHtreeDescendants;
 
         if (isDirective && isLastSegment) {
