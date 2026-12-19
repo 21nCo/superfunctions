@@ -1,67 +1,52 @@
-import { spawn } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import os from "node:os";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import { processBirthSignature } from "@devfn/processes";
-import { describeSupervisorLauncher, ensureProxySupervisor, proxySupervisionStatus, readSupervisorRecord, runProxySupervisor, type SupervisorController } from "../src/index.js";
+import { describeSupervisorLauncher, ensureProxySupervisor, proxySupervisionStatus, readSupervisorRecord, runProxySupervisor } from "../src/index.js";
 
-const cleanups: Array<() => Promise<void>> = [];
-afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
-async function stateDirectory(): Promise<string> {
-  const dir = await mkdtemp(path.join(os.tmpdir(), "devfn-supervision-record-"));
-  cleanups.push(async () => { await rm(dir, { recursive: true, force: true }); });
-  return dir;
-}
-const route = { id: "web", instanceId: "fixture", hostname: "web.localhost", targetHost: "127.0.0.1", targetPort: 1, tls: "off", updatedAt: "test" };
+import { route, stopChild, supervisionFixture, waitFor, writeRoutes } from "./supervision-fixture.js";
+
+const { cleanups, stateDirectory, spawnFixture, startSupervisor, fakeController } = supervisionFixture();
+const signalReason = "Supervisor received SIGTERM and stopped.";
 
 describe("supervisor record of its own end", () => {
   it("logs each Caddy process exit and records the signal that stopped the supervisor", async () => {
     const stateDir = await stateDirectory();
-    await writeFile(path.join(stateDir, "proxy-routes.json"), JSON.stringify({ version: 1, routes: [route] }));
-    const abort = new AbortController();
-    const children: ReturnType<typeof spawn>[] = [];
-    cleanups.push(async () => { for (const child of children) if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); });
-    const createController = (onStarted: (child: ReturnType<typeof spawn>) => void): SupervisorController => ({
-      async restartIfStopped() {
-        const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
-        children.push(child);
-        onStarted(child);
-        const birthSignature = await processBirthSignature(child.pid!);
-        await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ pid: child.pid, ...(birthSignature ? { birthSignature } : {}), startedAt: new Date().toISOString() }));
-        return { outcome: "started" as const, pid: child.pid! };
-      },
-      async whileRoutingLocked<T>(action: () => Promise<T>) { return await action(); },
+    await writeRoutes(stateDir, [route]);
+    let controller: ReturnType<ReturnType<typeof fakeController>> | undefined;
+    const create = fakeController(stateDir);
+    const { abort, running } = startSupervisor(stateDir, {
+      createController: (onStarted) => (controller = create(onStarted)),
+      pollMs: 20, backoffBaseMs: 10, abortReason: () => signalReason,
     });
-    const running = runProxySupervisor(stateDir, { createController, pollMs: 20, backoffBaseMs: 10, abortReason: () => "Supervisor received SIGTERM and stopped.", signal: abort.signal });
-    // Registered at once, so a failed wait still stops the supervisor before the fixtures are killed and the directory removed.
-    cleanups.push(async () => { abort.abort(); await running; });
-    const waitFor = async (check: () => Promise<boolean>) => { const end = Date.now() + 10_000; while (!await check()) { if (Date.now() > end) throw new Error("condition not met in time"); await new Promise((resolve) => setTimeout(resolve, 20)); } };
-    await waitFor(async () => children.length === 1 && (await readSupervisorRecord(stateDir))?.state === "watching");
-    children[0]!.kill("SIGKILL");
-    await waitFor(async () => (await readFile(path.join(stateDir, "caddy.log"), "utf8").catch(() => "")).includes("Caddy process exited"));
-    await waitFor(async () => children.length === 2 && (await readSupervisorRecord(stateDir))?.state === "watching");
+    await waitFor(async () => controller!.children.length === 1 && (await readSupervisorRecord(stateDir))?.state === "watching");
+    const first = controller!.children[0]!;
+    await stopChild(first);
+    const logPath = path.join(stateDir, "caddy.log");
+    expect(await readFile(logPath, "utf8")).toContain(`"msg":"Caddy process exited","pid":${first.pid},"code":null,"signal":"SIGKILL"`);
+    await waitFor(async () => controller!.children.length === 2 && (await readSupervisorRecord(stateDir))?.state === "watching");
     abort.abort();
     await running;
-    // A Caddy exit is logged as it happens, so stop the fixtures before the state directory is removed.
-    for (const child of children) if (child.exitCode === null && child.signalCode === null) { child.kill("SIGKILL"); await new Promise((resolve) => child.once("exit", resolve)); }
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    const log = await readFile(path.join(stateDir, "caddy.log"), "utf8");
-    expect(log).toMatch(/"msg":"Caddy process exited","pid":\d+,"code":null,"signal":"SIGKILL"/);
-    expect(await readSupervisorRecord(stateDir)).toMatchObject({ state: "stopped", reason: "Supervisor received SIGTERM and stopped." });
+    expect(await readSupervisorRecord(stateDir)).toMatchObject({ state: "stopped", reason: signalReason });
+
+    // Caddy is left running when the supervisor stops. A later exit cannot recreate the log.
+    const remaining = controller!.children[1]!;
+    expect(remaining.exitCode).toBeNull();
+    expect(remaining.signalCode).toBeNull();
+    await rm(logPath);
+    await stopChild(remaining);
+    await expect(readFile(logPath)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it("reports a supervisor that died without recording a stop", async () => {
     const stateDir = await stateDirectory();
-    const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
-    cleanups.push(async () => { if (child.exitCode === null && child.signalCode === null) { child.kill("SIGKILL"); await new Promise((resolve) => child.once("exit", resolve)); } });
+    const child = spawnFixture();
     const birthSignature = await processBirthSignature(child.pid!);
     const startedAt = new Date().toISOString();
     await writeFile(path.join(stateDir, "proxy-supervisor.json"), JSON.stringify({ pid: child.pid, birthSignature, startedAt, state: "watching", updatedAt: startedAt, heartbeatAt: startedAt, events: [] }));
     expect((await proxySupervisionStatus(stateDir)).supervisor).toBe("watching");
-    child.kill("SIGKILL");
-    await new Promise((resolve) => child.once("exit", resolve));
+    await stopChild(child);
     const status = await proxySupervisionStatus(stateDir);
     expect(status.supervisor).toBe("not-running");
     expect(status.reason).toMatch(new RegExp(`pid ${child.pid} is gone and recorded no stop.*SIGKILL`));
@@ -69,17 +54,15 @@ describe("supervisor record of its own end", () => {
 
   it("records an abort that arrives during the restart backoff", async () => {
     const stateDir = await stateDirectory();
-    await writeFile(path.join(stateDir, "proxy-routes.json"), JSON.stringify({ version: 1, routes: [route] }));
-    const abort = new AbortController();
-    const running = runProxySupervisor(stateDir, {
+    await writeRoutes(stateDir, [route]);
+    const { abort, running } = startSupervisor(stateDir, {
       createController: () => ({ async restartIfStopped() { throw new Error("no Caddy"); }, async whileRoutingLocked<T>(action: () => Promise<T>) { return await action(); } }),
-      pollMs: 20, backoffBaseMs: 60_000, abortReason: () => "Supervisor received SIGTERM and stopped.", signal: abort.signal,
+      pollMs: 20, backoffBaseMs: 60_000, abortReason: () => signalReason,
     });
-    const end = Date.now() + 10_000;
-    while ((await readSupervisorRecord(stateDir))?.state !== "restarting") { if (Date.now() > end) throw new Error("no restart backoff"); await new Promise((resolve) => setTimeout(resolve, 20)); }
+    await waitFor(async () => (await readSupervisorRecord(stateDir))?.state === "restarting");
     abort.abort();
     await running;
-    expect(await readSupervisorRecord(stateDir)).toMatchObject({ state: "stopped", reason: "Supervisor received SIGTERM and stopped." });
+    expect(await readSupervisorRecord(stateDir)).toMatchObject({ state: "stopped", reason: signalReason });
   });
 
   it("records the launcher ancestry of a supervisor it starts", async () => {
@@ -94,6 +77,51 @@ describe("supervisor record of its own end", () => {
     if (record.launcher!.pgid !== undefined) expect(record.launcher!.pgid).not.toBe(pid);
     // Only the executable name is kept, never an argument.
     expect(record.launcher!.command).not.toContain("=");
+  });
+
+  it("preserves launcher metadata published while initialization waits for the routing lock", async () => {
+    const stateDir = await stateDirectory();
+    const launcher = { pid: process.ppid, command: "test-launcher" };
+    const startedAt = new Date().toISOString();
+    await runProxySupervisor(stateDir, {
+      createController: () => ({
+        async restartIfStopped() { throw new Error("no Caddy"); },
+        async whileRoutingLocked<T>(action: () => Promise<T>) {
+          if (!await readSupervisorRecord(stateDir)) {
+            await writeFile(path.join(stateDir, "proxy-supervisor.json"), JSON.stringify({
+              pid: process.pid, startedAt, state: "watching", updatedAt: startedAt, launcher, events: [],
+            }));
+          }
+          return await action();
+        },
+      }),
+    });
+    expect(await readSupervisorRecord(stateDir)).toMatchObject({ state: "stopped", launcher });
+  });
+
+  it("keeps writing heartbeats while the Caddy restart waits for the routing lock", async () => {
+    const stateDir = await stateDirectory();
+    await writeRoutes(stateDir, [route]);
+    let waiting = false;
+    const { abort, running } = startSupervisor(stateDir, {
+      createController: () => ({
+        async restartIfStopped() {
+          waiting = true;
+          if (!abort.signal.aborted) {
+            await new Promise<void>((resolve) => abort.signal.addEventListener("abort", () => resolve(), { once: true }));
+          }
+          return { outcome: "cancelled" };
+        },
+        async whileRoutingLocked<T>(action: () => Promise<T>) { return await action(); },
+      }),
+      backoffBaseMs: 5, heartbeatMs: 20,
+    });
+    await waitFor(async () => waiting);
+    const heartbeat = (await readSupervisorRecord(stateDir))?.heartbeatAt;
+    await waitFor(async () => (await readSupervisorRecord(stateDir))?.heartbeatAt !== heartbeat);
+    expect(await readSupervisorRecord(stateDir)).toMatchObject({ state: "restarting" });
+    abort.abort();
+    await running;
   });
 
   it("records only the executable name in the launcher command", async () => {
@@ -112,29 +140,30 @@ describe("supervisor record of its own end", () => {
 
   it("reports a vanished supervisor even when a recorded timestamp is malformed", async () => {
     const stateDir = await stateDirectory();
-    const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
-    cleanups.push(async () => { if (child.exitCode === null && child.signalCode === null) { child.kill("SIGKILL"); await new Promise((resolve) => child.once("exit", resolve)); } });
+    const child = spawnFixture();
     const birthSignature = await processBirthSignature(child.pid!);
     const startedAt = new Date().toISOString();
     await writeFile(path.join(stateDir, "proxy-supervisor.json"), JSON.stringify({ pid: child.pid, birthSignature, startedAt, state: "watching", updatedAt: {}, heartbeatAt: 5, events: [] }));
-    child.kill("SIGKILL");
-    await new Promise((resolve) => child.once("exit", resolve));
+    await stopChild(child);
     expect((await proxySupervisionStatus(stateDir)).reason).toMatch(/last seen unknown/);
   });
 
-  it("records the signal, not the no-routes reason, when a signal arrives while the restart waits for the locks", async () => {
+  it.each(["before", "after"])("records the signal received %s the no-routes decision", async (timing) => {
     const stateDir = await stateDirectory();
-    await writeFile(path.join(stateDir, "proxy-routes.json"), JSON.stringify({ version: 1, routes: [route] }));
-    const abort = new AbortController();
-    const running = runProxySupervisor(stateDir, {
+    await writeRoutes(stateDir, [route]);
+    const { abort, running } = startSupervisor(stateDir, {
       createController: () => ({
-        async restartIfStopped(options?: { onNoRoutes?: () => Promise<void> }) { abort.abort(); await options?.onNoRoutes?.(); return { outcome: "no-routes" as const }; },
+        async restartIfStopped(options) {
+          if (timing === "before") abort.abort();
+          await options?.onNoRoutes?.();
+          if (timing === "after") abort.abort();
+          return { outcome: "no-routes" };
+        },
         async whileRoutingLocked<T>(action: () => Promise<T>) { return await action(); },
       }),
-      pollMs: 20, backoffBaseMs: 5, abortReason: () => "Supervisor received SIGTERM and stopped.", signal: abort.signal,
+      pollMs: 20, backoffBaseMs: 5, abortReason: () => signalReason,
     });
-    cleanups.push(async () => { abort.abort(); await running; });
     await running;
-    expect(await readSupervisorRecord(stateDir)).toMatchObject({ state: "stopped", reason: "Supervisor received SIGTERM and stopped." });
+    expect(await readSupervisorRecord(stateDir)).toMatchObject({ state: "stopped", reason: signalReason });
   });
 });
