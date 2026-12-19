@@ -17,7 +17,7 @@ export default defineConfig({
   format: ["cjs", "esm"],
   dts: true,
   // Keep tsup's barrel and utility outputs reproducible. The per-primitive ESM
-  // entries share chunks in the separate esbuild pass in scripts/build.mjs.
+  // entries use private runtime modules built in scripts/build.mjs.
   splitting: false,
   sourcemap: true,
   clean: process.env.UIFN_CORE_DEV_WATCH !== "1",

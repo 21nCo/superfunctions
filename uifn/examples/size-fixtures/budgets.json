@@ -28,8 +28,8 @@
       "budgetGzipBytes": 61899
     },
     "core/multi-primitive": {
-      "measuredGzipBytes": 27551,
-      "budgetGzipBytes": 30307
+      "measuredGzipBytes": 28220,
+      "budgetGzipBytes": 31043
     }
   }
 }

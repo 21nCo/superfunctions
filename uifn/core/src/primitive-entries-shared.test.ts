@@ -1,8 +1,20 @@
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import ts from 'typescript';
 import { expect, test } from 'vitest';
 import { writePrimitiveEntries } from '../scripts/build.mjs';
+
+function esmDependencyCode(file: string, visited = new Set<string>()): string {
+  if (visited.has(file)) return '';
+  visited.add(file);
+  const code = readFileSync(file, 'utf8');
+  const imports = ts.preProcessFile(code, true).importedFiles;
+  const dependencies = imports.filter(({ fileName }) => fileName.startsWith('.'));
+  return [code, ...dependencies.map(({ fileName }) =>
+    esmDependencyCode(path.resolve(path.dirname(file), fileName), visited))].join('\n');
+}
 
 test('primitive entry builds produce identical bytes in independent output directories', async () => {
   const root = mkdtempSync(path.join(tmpdir(), 'uifn-core-entry-test-'));
@@ -12,9 +24,10 @@ test('primitive entry builds produce identical bytes in independent output direc
     await writePrimitiveEntries(first);
     await writePrimitiveEntries(second);
 
-    const files = (directory: string) => readdirSync(directory, { recursive: true, withFileTypes: true })
-      .filter((entry) => entry.isFile())
-      .map((entry) => path.relative(directory, path.join(entry.parentPath, entry.name)))
+    const files = (directory: string): string[] => readdirSync(directory, { withFileTypes: true })
+      .flatMap((entry) => entry.isDirectory()
+        ? files(path.join(directory, entry.name)).map((file) => `${entry.name}/${file}`)
+        : [entry.name])
       .sort();
     const expected = files(first);
     expect(expected).toContain('primitive-entries/dialog.mjs');
@@ -31,6 +44,12 @@ test('primitive entry builds produce identical bytes in independent output direc
       }
     }
     expect(errorTables).toBe(1);
+    expect(esmDependencyCode(path.join(first, 'primitive-entries/meter.mjs')))
+      .not.toMatch(/createStepsController|createToastController/);
+
+    const require = createRequire(import.meta.url);
+    const dialog = require(path.join(first, 'primitive-entries/dialog.js'));
+    expect(Object.getOwnPropertyDescriptor(dialog, 'createDialogController')?.writable).toBe(true);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
