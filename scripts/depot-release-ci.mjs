@@ -310,6 +310,7 @@ function portJob({ id, lines }, dropped) {
     if (stepsAt === -1) throw new GenerateError(`${SOURCE} job ${id} has no steps`);
     out.splice(stepsAt, 0, '    env:', `      ${LOCAL_TURBO}`);
   }
+  checkLocalTurbo(id, out);
   const ifIndex = out.findIndex(line => /^ {4}if:/.test(line));
   const guard = ifIndex === -1 ? null : /^ {4}if: (.+)$/.exec(out[ifIndex])[1];
   if (!guard || !(guard === REPO_GUARD || guard.startsWith(`${REPO_GUARD} && (`))) {
@@ -338,6 +339,28 @@ function portJob({ id, lines }, dropped) {
     throw new GenerateError(`${SOURCE} job ${id} has needs: that does not start with plan: ${out[needs]}`);
   }
   return out;
+}
+
+/**
+ * Refuses a kept line that could turn the shared remote cache back on despite the job's TURBO_CACHE=local:rw: a Turbo
+ * --cache flag with anything but a local-only value (the flag takes precedence over the variable), Turbo's remote-only
+ * flags and variables, or a second TURBO_CACHE (a step's env overrides the job's).
+ */
+function checkLocalTurbo(id, lines) {
+  let turboCache = 0;
+  for (const line of lines) {
+    if (/^\s*#/.test(line)) continue;
+    if (/\bTURBO_CACHE\b/.test(line)) turboCache += 1;
+    for (const match of line.matchAll(/--cache(?![-\w])(?:=|\s+)?(\S*)/g)) {
+      if (!/^["']?local:(r|w|rw)["']?$/.test(match[1])) {
+        throw new GenerateError(`${SOURCE} job ${id} passes Turbo a cache setting the Depot port cannot keep local-only: ${line.trim()}`);
+      }
+    }
+    if (/--remote-only|--remote-cache-read-only|TURBO_REMOTE_ONLY|TURBO_REMOTE_CACHE_READ_ONLY|TURBO_PREFLIGHT/.test(line)) {
+      throw new GenerateError(`${SOURCE} job ${id} configures Turbo remote caching: ${line.trim()}`);
+    }
+  }
+  if (turboCache !== 1) throw new GenerateError(`${SOURCE} job ${id} must set TURBO_CACHE only in its job env (found ${turboCache})`);
 }
 
 /** Refuses dropped steps that differ from the reviewed ones in DROPPED_STEP_HASHES, or a reviewed step that is gone. */

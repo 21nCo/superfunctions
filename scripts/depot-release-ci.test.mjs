@@ -72,6 +72,20 @@ test('generate refuses a ci.yml it cannot port faithfully', () => {
   assert.throws(() => generate(source.replace(/^jobs:$/m, 'jobs :')), /no top-level jobs|top-level line the Depot workflow does not reproduce: jobs :/);
   // A job that sets another Turbo cache mode cannot be ported as local-only without a look.
   assert.throws(() => generate(source.replace('    env:\n      TURBO_CACHE: local:rw\n', '    env:\n      TURBO_CACHE: remote:r\n')), /sets TURBO_CACHE to something other than local:rw/);
+  // Nothing on a kept line may turn the shared remote cache back on: a --cache flag outranks TURBO_CACHE.
+  const build = './node_modules/.bin/turbo run build --concurrency=100% --summarize || status=$?';
+  assert.ok(source.includes(build));
+  for (const flag of ['--cache=local:rw,remote:r', '--cache remote:rw', '--cache="remote:r"', '--remote-only', '--remote-cache-read-only']) {
+    assert.throws(() => generate(source.replace(build, build.replace('--summarize', `--summarize ${flag}`))), /cache setting the Depot port cannot keep local-only|configures Turbo remote caching/, flag);
+  }
+  // A local-only --cache flag is kept.
+  assert.doesNotThrow(() => generate(source.replace(build, build.replace('--summarize', '--summarize --cache=local:rw'))));
+  // A step's own TURBO_CACHE (or a remote-only variable) would override the job's.
+  const stepEnv = '        env:\n          NODE_OPTIONS: --import=${{ github.workspace }}/scripts/ci-vitest-junit.mjs\n';
+  assert.ok(source.includes(stepEnv));
+  for (const extra of ['          TURBO_CACHE: remote:rw\n', '          TURBO_REMOTE_ONLY: "true"\n']) {
+    assert.throws(() => generate(source.replace(stepEnv, stepEnv + extra)), /must set TURBO_CACHE only in its job env|configures Turbo remote caching/, extra);
+  }
   // Top-level settings the port does not carry would make Depot steps run differently, so they refuse.
   for (const extra of ['env:\n  CI_EXTRA: "1"\n', 'defaults:\n  run:\n    shell: bash\n', "'env':\n  CI_EXTRA: '1'\n", 'env :\n  CI_EXTRA: "1"\n', '"defaults": {}\n']) {
     assert.throws(() => generate(source.replace('\njobs:\n', `\n${extra}\njobs:\n`)), /has a top-level line the Depot workflow does not reproduce/, extra);
