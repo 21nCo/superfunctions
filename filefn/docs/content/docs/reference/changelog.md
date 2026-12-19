@@ -21,6 +21,10 @@ filefn follows semver. The `@filefn/server` version is the spine of these notes.
 - A metric sink passed directly in the `observability` configuration receives upload failures (`filefn.upload` / `failure`, with `labels.reason` of `size_unverified`, `parts_missing`, or `size_mismatch`), quota denials (`filefn.quota` / `denied`), and processing duration (`filefn.processing` / `complete`, with `durationMs`). Those labels are a closed set: no file id, session id, error text, or usage figure.
 - A processing service built on its own with `createProcessingService` never serves an artifact whose parent file row is missing. `getArtifactDownloadUrl` answers `404 FILEFN_NOT_FOUND` (`Artifact not found`) for it with or without a `readChecker`; before, a service without a `readChecker` signed a URL for it. An artifact whose file row exists is served as before. `createFileFn` always configured a `readChecker`, so it already behaved this way. Standalone hosts that create artifact rows without a `files` row must create the file row first.
 
+## 0.8.3
+
+- `@filefn/server` matches an exact `contentTypes` pattern against the declared type's media-type essence, ignoring its parameters, so a policy that allows `image/svg+xml` accepts an upload declared `image/svg+xml; charset=utf-8`. Before, an exact pattern had to equal the whole declared type, parameters included. The declared type is stored unchanged. A pattern that names parameters, or a malformed declaration, still needs the whole declared type to match (ignoring case), wildcards are unchanged, and `image/*` still does not admit SVG.
+
 ## 0.7.5
 
 - Completing an upload returns its `uploadSessionId` with `fileId` and `versionId`. After a lost response, a retry returns the version recorded for that session, even if the file has since been replaced. A legacy session without a recorded completion version still returns the file's current version and omits `uploadSessionId`.

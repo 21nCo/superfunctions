@@ -1,6 +1,6 @@
 {
   "name": "@mcpfn/datafn",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Explicit, deny-by-default DataFn resource exposure for McpFn",
   "type": "module",
   "main": "dist/index.cjs",
@@ -34,6 +34,7 @@
     "@mcpfn/testing": "0.1.0",
     "@types/node": "^20.0.0",
     "esbuild": "0.21.5",
+    "kysely": "0.28.14",
     "miniflare": "4.20251113.0",
     "tsup": "^8.5.0",
     "typescript": "^5.9.3",
