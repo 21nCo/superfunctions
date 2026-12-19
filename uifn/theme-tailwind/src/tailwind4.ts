@@ -12,15 +12,15 @@ const themeNamespaces = [
 
 /** Emit Tailwind v4 utility aliases for the supported public tokens in a theme. */
 export function themeToTailwind4Css(theme: DesignTokenTheme): string {
-  const variables = new Set(flattenTokens(theme.tokens).map(({ path }) => cssVariableName(path)));
+  const tokenPaths = new Set(flattenTokens(theme.tokens).map(({ path }) => JSON.stringify(path)));
   const lines = ['@theme inline {'];
 
   for (const [namespace, prefix, names] of themeNamespaces) {
     for (const name of names) {
-      const variable = cssVariableName([...prefix, name]);
-      if (!variables.has(variable)) continue;
+      const path = [...prefix, name];
+      if (!tokenPaths.has(JSON.stringify(path))) continue;
       const suffix = namespace === 'color' ? `${prefix[1]}-${name}` : name;
-      lines.push(`  --${namespace}-uifn-${suffix}: var(${variable});`);
+      lines.push(`  --${namespace}-uifn-${suffix}: var(${cssVariableName(path)});`);
     }
   }
 

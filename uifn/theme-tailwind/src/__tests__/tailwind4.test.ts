@@ -13,7 +13,11 @@ describe('themeToTailwind4Css', () => {
     const css = themeToTailwind4Css({
       name: 'test-theme',
       tokens: {
-        color: { surface: { raised: { $type: 'color', $value: '#ffffff' } } },
+        color: {
+          surface: { raised: { $type: 'color', $value: '#ffffff' } },
+          'surface-canvas': { $type: 'color', $value: '#ffffff' },
+          'surface.sunken': { $type: 'color', $value: '#ffffff' },
+        },
         control: { size: { md: { $type: 'dimension', $value: '2rem' } } },
       },
     });

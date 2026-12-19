@@ -22,6 +22,10 @@ Mount the UIfn theme or include its CSS from `themeToCSS` to define those
 variables. The same compiled utilities follow runtime theme changes when the
 active theme provides the referenced tokens.
 
+Tailwind combines elevation and rings in one `box-shadow` list. For a custom
+theme with no elevation at a given level, set the shadow token to
+`0 0 transparent` so Tailwind can combine it with ring utilities.
+
 ## Recipe preset
 
 The preset emits statically discoverable recipe utilities such as `uifn-button`, `uifn-surface`, and `uifn-hover--stripe`; dynamic class fragments are rejected.
