@@ -15,7 +15,7 @@
     { "name": "@mdfn/solid", "path": "mdfn/solid", "layer": "adapter", "dependencies": ["@mdfn/core", "@mdfn/dom", "@mdfn/source", "@mdfn/adapter-kit"] },
     { "name": "@mdfn/components", "path": "mdfn/components", "layer": "components", "dependencies": ["@mdfn/core"] },
     { "name": "@mdfn/components-react", "path": "mdfn/components-react", "layer": "components-adapter", "dependencies": ["@mdfn/core", "@mdfn/react", "@mdfn/components"] },
-    { "name": "@mdfn/components-svelte", "path": "mdfn/components-svelte", "layer": "components-adapter", "dependencies": ["@mdfn/core", "@mdfn/svelte", "@mdfn/components"] },
+    { "name": "@mdfn/components-svelte", "path": "mdfn/components-svelte", "layer": "components-adapter", "version": "0.1.4", "dependencies": ["@mdfn/core", "@mdfn/svelte", "@mdfn/components"] },
     { "name": "@mdfn/components-solid", "path": "mdfn/components-solid", "layer": "components-adapter", "dependencies": ["@mdfn/core", "@mdfn/solid", "@mdfn/components"] },
     { "name": "@mdfn/testing", "path": "mdfn/testing", "layer": "testing", "dependencies": ["@mdfn/core", "@mdfn/markdown", "@mdfn/render"] },
     { "name": "@mdfn/registry", "path": "mdfn/registry", "layer": "registry", "dependencies": ["@mdfn/core"] },
