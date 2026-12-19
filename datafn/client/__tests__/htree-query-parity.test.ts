@@ -46,11 +46,12 @@ describe("public htree query parity", () => {
   let client: ReturnType<typeof createDatafnClient>;
   let requests: string[];
 
-  async function startFixture(treeSchema: DatafnSchema) {
+  async function startFixture(treeSchema: DatafnSchema, versioned = false) {
     database = memoryAdapter();
     server = await createDatafnServer({
       database,
       schema: treeSchema,
+      revisions: { enabled: versioned },
       namespaceProvider: { getNamespace: () => "datafn", getActorId: () => reader },
     });
     requests = [];
@@ -157,7 +158,7 @@ describe("public htree query parity", () => {
     await expectChildren(root, ["children.**"], [
       legacy, healthy, "objective:fullPath", "objective:grand",
       "objective:legacyGrand", "objective:shortPath", "objective:absoluteUnderShort",
-      "objective:legacyGreat", "objective:legacyStoredGreat",
+      "objective:legacyGreat", "objective:legacyStoredGreat", "objective:visibleRelativeLeaf",
     ]);
     await expectChildren(healthy, ["children.*"], ["objective:grand"]);
     await expectChildren(legacy, ["children.**", "children.*"], [
@@ -199,5 +200,69 @@ describe("public htree query parity", () => {
     await expectChildren(root, ["children.**"], expected);
     await expectChildren(unrelated, ["children.**"], hidden === "lineage" ? [] : ["objective:storedChild"]);
     expect(requests).not.toContain("/datafn/query");
+  });
+
+  it("keeps a readable relative descendant behind a hidden intermediate in an FK branch", async () => {
+    await startFixture(schema);
+    const hidden = "objective:hidden";
+    const leaf = "objective:leaf";
+    await seedAndClone([
+      { id: root, lineage: null },
+      { id: legacy, upperId: root },
+      { id: hidden, lineage: legacy, createdBy: "test-other-reader" },
+      { id: leaf, lineage: `${legacy}-${hidden}`, upperId: hidden },
+    ]);
+    await expectChildren(root, ["children.**"], [legacy, leaf]);
+    await expectChildren(legacy, ["children.**"], [leaf]);
+  });
+
+  it("uses the readable FK when an inferred coordinate also names a separate root", async () => {
+    await startFixture(schema);
+    const competing = `${root}-${legacy}`;
+    const ownChild = "objective:ownChild";
+    await seedAndClone([
+      { id: root, lineage: null },
+      { id: legacy, upperId: root },
+      { id: competing, lineage: "" },
+      { id: ownChild, lineage: competing, upperId: legacy },
+      { id: "objective:otherChild", lineage: competing, upperId: competing },
+    ]);
+    await expectChildren(legacy, ["children.*"], [ownChild]);
+    await expectChildren(root, ["children.**"], [legacy, ownChild]);
+    await expectChildren(competing, ["children.*"], ["objective:otherChild"]);
+  });
+
+  it("keeps new expansion conservative when clone withholds the inactivity flag", async () => {
+    await startFixture({
+      ...schema,
+      resources: [{
+        ...schema.resources[0],
+        permissions: { read: { fields: ["label", "upperId", "lineage", "sortOrder"] } },
+      }],
+    }, true);
+    await seedAndClone([
+      { id: root, lineage: null },
+      { id: legacy, upperId: root, isAncestorInactive: true },
+    ]);
+    await expectChildren(root, ["children.*"], []);
+    await expectChildren(root, ["children.**"], []);
+    await expectChildren(root, ["children.**"], [legacy], true);
+  });
+
+  it("uses the same order when clone withholds sortOrder", async () => {
+    await startFixture({
+      ...schema,
+      resources: [{
+        ...schema.resources[0],
+        permissions: { read: { fields: ["label", "upperId", "lineage", "isAncestorInactive"] } },
+      }],
+    }, true);
+    const last = "objective:z";
+    await seedAndClone([
+      { id: root, lineage: null },
+      { id: healthy, lineage: root },
+      { id: last, upperId: root, sortOrder: 1 },
+    ]);
+    await expectChildren(root, ["children.**"], [healthy, last]);
   });
 });

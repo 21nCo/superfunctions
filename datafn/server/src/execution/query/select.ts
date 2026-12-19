@@ -348,6 +348,7 @@ export function materializeSelect(
               schema,
               resource,
               parsed.directive === "**",
+              metadata?.includeAncestorInactive,
             ),
             htreeRelation,
             metadata,
@@ -611,6 +612,7 @@ function getRelationIds(
       return filterAncestorInactiveRecords(
         selectHtreeChildren(
           record, store.getRecords(firstEndpoint(targetEndpointFor(match))), relation, schema, resource, false,
+          metadata?.includeAncestorInactive,
         ),
         match,
         metadata,

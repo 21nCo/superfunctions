@@ -145,6 +145,7 @@ export async function expandRelation(
         schema,
         resource,
         subSelect.lastIndexOf("**") > subSelect.lastIndexOf("*"),
+        metadata?.includeAncestorInactive,
       );
       targets = filterAncestorInactiveRecords(
         targets,
