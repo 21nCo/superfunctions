@@ -9,14 +9,15 @@ const scenarios = ADAPTER_FRAMEWORKS.flatMap((framework) => [
 for (const { framework, description, query } of scenarios) {
   test(`${framework} Toolbar has one Tab stop and keyboard-operated buttons with ${description}`, async ({ page }) => {
     await page.goto(`${ADAPTER_SCENARIO_ORIGIN}/toolbar.html?${query}`);
-    const toolbar = page.getByRole('toolbar');
+    const toolbar = page.getByRole('toolbar', { includeHidden: true });
     const first = toolbar.getByRole('button', { name: 'First' });
     const last = toolbar.getByRole('button', { name: 'Last' });
     const tabStop = toolbar.locator('button[tabindex="0"]');
-    await expect(toolbar.getByRole('button')).toHaveCount(3);
-    await expect(tabStop).toHaveText('First');
-    await expect(first).toBeDisabled();
+    await expect(toolbar.getByRole('button', { name: 'First', includeHidden: true })).toBeDisabled();
     await page.locator('fieldset').evaluate((fieldset: HTMLFieldSetElement) => { fieldset.disabled = false; });
+    await expect(tabStop).toHaveText('First');
+    await page.locator('#panel').evaluate((panel: HTMLElement) => { panel.hidden = false; });
+    await expect(toolbar.getByRole('button')).toHaveCount(3);
     await page.getByRole('button', { name: 'Before toolbar' }).focus();
     await page.keyboard.press('Tab');
     await expect(first).toBeFocused();

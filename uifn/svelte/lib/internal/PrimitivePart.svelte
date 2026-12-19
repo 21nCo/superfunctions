@@ -93,10 +93,15 @@
   let registeredValue: unknown;
   let registeredContainer: Props['container'];
   let detachBehavior: (() => void) | undefined;
+  function unregister(node: HTMLElement) {
+    if (bridge?.getElement(initialPart, registeredValue) === node) {
+      bridge.registerElement(initialPart, registeredValue, null, registeredContainer);
+    }
+  }
   const action = createSveltePartAction((node) => {
     detachBehavior?.();
     detachBehavior = undefined;
-    if (mountedNode) bridge.registerElement(initialPart, registeredValue, null, registeredContainer);
+    if (mountedNode) unregister(mountedNode);
     mountedNode = node as HTMLElement | null;
     if (!mountedNode) return;
     registeredValue = many ? value : undefined;
@@ -108,7 +113,7 @@
     const nextValue = many ? value : undefined;
     const nextContainer = initialPart === 'portal' ? container : undefined;
     if (!mountedNode || (Object.is(nextValue, registeredValue) && Object.is(nextContainer, registeredContainer))) return;
-    bridge.registerElement(initialPart, registeredValue, null, registeredContainer);
+    unregister(mountedNode);
     registeredValue = nextValue;
     registeredContainer = nextContainer;
     bridge.registerElement(initialPart, registeredValue, mountedNode, registeredContainer);

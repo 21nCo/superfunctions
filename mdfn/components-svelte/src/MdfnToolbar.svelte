@@ -16,11 +16,13 @@
   {#each model.groups as group (group.id)}
     <span role="group" aria-label={group.label} data-mdfn-toolbar-group={group.id}>
       {#each group.actions as action (action.id)}
-        <ToolbarButton value={action.id} type="button" disabled={action.disabled} aria-label={action.label} aria-pressed={action.pressed} title={action.shortcut ? `${action.label} (${action.shortcut})` : action.label}
+        <ToolbarButton value={JSON.stringify([group.id, action.id])} type="button" disabled={action.disabled} aria-label={action.label} aria-pressed={action.pressed} title={action.shortcut ? `${action.label} (${action.shortcut})` : action.label}
           onmousedown={(event) => {
-            if (event.button === 0 && event.currentTarget.ownerDocument.activeElement?.closest('[data-mdfn-editor]')) {
-              event.preventDefault();
-            }
+            if (event.button !== 0) return;
+            const root = event.currentTarget.getRootNode() as Document | ShadowRoot;
+            let active = root.activeElement;
+            while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+            if (active?.closest('[data-mdfn-editor]')) event.preventDefault();
           }}
           onclick={() => runToolbarAction(controller, action, commandTarget)}>{action.label}</ToolbarButton>
       {/each}
