@@ -112,7 +112,7 @@ it.skipIf(process.platform === "win32")("omits the standard HTTPS port from the 
     const started = await startOAuthRelay({ stateDir, domain: DOMAIN, projectId: "fixture", repositoryIdentity: stateDir, proxy, command: RELAY_COMMAND });
     expect(started.origin).toBe(`https://auth.${DOMAIN}`);
     expect((await readRelayService(stateDir))?.origin).toBe(started.origin);
-    await stopOAuthRelay({ stateDir, proxy });
+    expect(await stopOAuthRelay(stateDir, proxy)).toEqual({ stopped: true, routeRemoved: true });
   } finally {
     vi.unstubAllEnvs();
   }
