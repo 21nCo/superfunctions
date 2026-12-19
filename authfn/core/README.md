@@ -7,17 +7,17 @@
 ## Install
 
 ```bash
-npm install authfn
+npm install authfn @superfunctions/db @authfn/password @authfn/email-otp
 ```
 
-Install only the plugin packages you use (`@authfn/password`, `@authfn/email-otp`, `@authfn/social-oauth`, `@authfn/api-keys`, `@authfn/two-factor`, `@authfn/multi-region`, `@authfn/native-handoff`) plus `@authfn/client` for browsers.
+This installs the database adapter and both plugins used below. In your app, install only the plugin packages you use (`@authfn/password`, `@authfn/email-otp`, `@authfn/social-oauth`, `@authfn/api-keys`, `@authfn/two-factor`, `@authfn/multi-region`, `@authfn/native-handoff`) and add `@authfn/client` for browsers.
 
 ## Two-stage API
 
 Declare a side-effect-free app, then inject runtime dependencies:
 
 ```ts
-import { memoryAdapter } from '@superfunctions/db/testing';
+import { memoryAdapter } from '@superfunctions/db/adapters';
 import { authFnPlugins, authfn } from 'authfn';
 import { authFnPasswordPlugin } from '@authfn/password';
 import { authFnEmailOtpPlugin } from '@authfn/email-otp';
@@ -46,7 +46,7 @@ const auth = authApp.createServer({
 
 Mount `auth.router` with a `@superfunctions/http-*` adapter and use `auth.provider` anywhere an `@superfunctions/auth` provider is expected. `authApp.getSchema()` works without creating a server.
 
-Full reference: [authfn docs → SDKs → authfn](https://authfn.superfunctions.dev/docs/sdk/core).
+See the [AuthFn SDK reference](https://authfn.com/docs/sdk/core) and the [HTTP route reference](https://authfn.com/docs/api/authfn) for methods and paths under the default `/auth` base path. The routes available on your server depend on the plugins you enable.
 
 ## Mounting
 
@@ -117,9 +117,9 @@ When rate limiting is enabled (`rateLimit.enabled: true`), `rateLimit.policies.<
 
 `@authfn/api-keys` 0.2.2, `@authfn/email-otp` 0.1.6, `@authfn/multi-region` 0.2.2, `@authfn/native-handoff` 0.1.6, `@authfn/oauth-provider` 0.3.3, `@authfn/password` 0.1.7, `@authfn/social-oauth` 0.1.6 and `@authfn/two-factor` 0.1.6 depend on `authfn` 0.6.2; upgrade them together so only one copy of `authfn` is installed.
 
-### 0.6.1 release
+### 0.6.1 release (historical)
 
-The email OTP attempt limit (`maxAttempts`, default 5) now holds when wrong codes for one challenge are submitted concurrently. Each verification reserves an attempt with a conditional write before it compares the code, so a challenge is compared at most `maxAttempts` times for wrong codes; before, parallel requests that read the same attempt count were all compared while the stored count rose by one. A request that cannot reserve an attempt gets `400 AUTHFN_OTP_INVALID`, except when it finds the challenge already consumed, which gives `409 AUTHFN_OTP_REPLAYED`. A correct code that is rejected without consuming the challenge (for example, sign-in for an email with no user) hands its attempt back only when no other request reserved an attempt or consumed the challenge in between and that write succeeds; otherwise the attempt stays counted. Before, such a code never counted. The write is acknowledged by the row `update` returns on adapters that support `RETURNING` (memory, and Drizzle or Kysely on SQLite, D1 and Postgres) and by the affected-row count of `updateMany` on the others (Prisma, and Drizzle on MySQL). On MySQL, OTP verification therefore needs Drizzle with `@superfunctions/db` 0.3.0 or newer: with 0.2.x (including the 0.2.0 that `authfn` depends on) the Drizzle MySQL adapter reports no affected-row count, and Kysely on MySQL reports no rows from `updateMany` in every version through 0.3.2, so verification is rejected with `400 AUTHFN_OTP_INVALID` there. OTP verification did not succeed on either of those before this release (correct codes came back as `AUTHFN_OTP_REPLAYED`). `POST /auth/otp/verify` and password reset completion get the fix through `@authfn/email-otp` 0.1.5 and `@authfn/password` 0.1.6. Those, `@authfn/api-keys` 0.2.1, `@authfn/multi-region` 0.2.1, `@authfn/oauth-provider` 0.3.2, and `@authfn/native-handoff`, `@authfn/social-oauth` and `@authfn/two-factor` 0.1.5 depend on `authfn` 0.6.1; upgrade them together so only one copy of `authfn` is installed.
+The email OTP attempt limit (`maxAttempts`, default 5) now holds when wrong codes for one challenge are submitted concurrently. Each verification reserves an attempt with a conditional write before it compares the code, so a challenge is compared at most `maxAttempts` times for wrong codes; before, parallel requests that read the same attempt count were all compared while the stored count rose by one. A request that cannot reserve an attempt gets `400 AUTHFN_OTP_INVALID`, except when it finds the challenge already consumed, which gives `409 AUTHFN_OTP_REPLAYED`. A correct code that is rejected without consuming the challenge (for example, sign-in for an email with no user) hands its attempt back only when no other request reserved an attempt or consumed the challenge in between and that write succeeds; otherwise the attempt stays counted. Before, such a code never counted. The write is acknowledged by the row `update` returns on adapters that support `RETURNING` (memory, and Drizzle or Kysely on SQLite, D1 and Postgres) and by the affected-row count of `updateMany` on the others (Prisma, and Drizzle on MySQL). On MySQL, OTP verification therefore needs Drizzle with `@superfunctions/db` 0.3.0 or newer: with 0.2.x (including the 0.2.0 pinned by `authfn` 0.6.1) the Drizzle MySQL adapter reports no affected-row count, and Kysely on MySQL reports no rows from `updateMany` in every version through 0.3.2, so verification is rejected with `400 AUTHFN_OTP_INVALID` there. OTP verification did not succeed on either of those before this release (correct codes came back as `AUTHFN_OTP_REPLAYED`). `POST /auth/otp/verify` and password reset completion get the fix through `@authfn/email-otp` 0.1.5 and `@authfn/password` 0.1.6. Those, `@authfn/api-keys` 0.2.1, `@authfn/multi-region` 0.2.1, `@authfn/oauth-provider` 0.3.2, and `@authfn/native-handoff`, `@authfn/social-oauth` and `@authfn/two-factor` 0.1.5 depend on `authfn` 0.6.1; upgrade them together so only one copy of `authfn` is installed.
 
 ### 0.6.0 release
 
