@@ -2,7 +2,7 @@ import { connect } from "node:net";
 
 export const loopback = "127.0.0.1";
 
-export async function loopbackOccupied(port, host = loopback) {
+async function loopbackOccupied(port, host) {
   return await new Promise((resolve) => {
     const socket = connect({ port, host });
     const finish = (occupied) => {
@@ -11,19 +11,21 @@ export async function loopbackOccupied(port, host = loopback) {
     };
     socket.setTimeout(250, () => finish(true));
     socket.once("connect", () => finish(true));
-    socket.once("error", (error) => finish(!["ECONNREFUSED", "EADDRNOTAVAIL", "EAFNOSUPPORT"].includes(error.code)));
+    socket.once("error", (error) => finish(error.code !== "ECONNREFUSED" && !unsupportedAddress(error)));
   });
 }
 
-export async function tryListen(server, port) {
+export const unsupportedAddress = (error) => ["EADDRNOTAVAIL", "EAFNOSUPPORT", "ENETUNREACH", "EPROTONOSUPPORT"].includes(error.code);
+
+export async function tryListen(server, port, host = loopback) {
   // On macOS a successful loopback bind can shadow a wildcard listener.
-  if (await loopbackOccupied(port)) return false;
+  if (port !== 0 && process.platform === "darwin" && await loopbackOccupied(port, host)) return false;
   return await new Promise((resolve, reject) => {
     server.once("error", (error) => {
-      if (error.code === "EADDRINUSE") resolve(false);
+      if (error.code === "EADDRINUSE" || error.code === "EACCES") resolve(false);
       else reject(error);
     });
-    server.listen(port, loopback, () => resolve(true));
+    server.listen(port, host, () => resolve(true));
   });
 }
 
