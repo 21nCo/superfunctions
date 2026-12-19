@@ -182,9 +182,7 @@ export class DatabaseSequenceStore implements SequenceStore {
 
       for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
         try {
-          const meta = await this.db.internal.findOne("__datafn_meta", [
-            { field: "namespace", op: "eq", value: namespace },
-          ]);
+          const meta = await this.db.internal.findOne("__datafn_meta", sequenceRowWhere(namespace, `meta:${namespace}`));
 
           if (!meta) {
             try {
@@ -276,11 +274,17 @@ class TransactionSequenceError extends Error {
   }
 }
 
+function sequenceRowWhere(namespace: string, id: unknown): InternalWhereClause[] {
+  return [
+    ...(typeof id === "string" ? [{ field: "id", op: "eq" as const, value: id }] : []),
+    { field: "namespace", op: "eq", value: namespace },
+  ];
+}
+
 /** Use the row's primary key to keep sequence updates off other namespaces' locks. */
 export function sequenceValueWhere(namespace: string, row: Record<string, unknown> | null, value: number): InternalWhereClause[] {
   return [
-    ...(typeof row?.id === "string" ? [{ field: "id", op: "eq" as const, value: row.id }] : []),
-    { field: "namespace", op: "eq", value: namespace },
+    ...sequenceRowWhere(namespace, row?.id),
     { field: "next_server_seq", op: "eq", value },
   ];
 }
