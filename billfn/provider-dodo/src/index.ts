@@ -1304,30 +1304,33 @@ function readDodoPositiveAmount(value: unknown): number | undefined {
 /** The original payment lists its refunds. Count only distinct, comparable, succeeded partial refunds. */
 function dodoPartialRefundsCoverPayment(payment: Record<string, unknown>, paymentId: string, currency: string, total: number): boolean {
   const refunds = Array.isArray(payment.refunds) ? payment.refunds : [];
-  const amounts = new Map<string, number | undefined>();
+  const amounts = new Map<string, { amount: number; currency: string } | null>();
   for (const refund of refunds) {
-    const record = asPlainRecord(refund);
-    if (!record || readString(record, ['payment_id']) !== paymentId) continue;
-    const id = readString(record, ['refund_id']);
-    if (!id) continue;
-    const amount = readDodoComparablePartialAmount(record, currency);
-    if (amount === undefined) continue;
-    // Repeated summaries only count once. Conflicting summaries are unusable evidence for that refund.
-    amounts.set(id, !amounts.has(id) || amounts.get(id) === amount ? amount : undefined);
+    const summary = readDodoPartialAmount(refund, paymentId);
+    if (!summary) continue;
+    const previous = amounts.get(summary.id);
+    if (previous === undefined) {
+      amounts.set(summary.id, summary);
+    } else if (previous && (previous.amount !== summary.amount || previous.currency !== summary.currency)) {
+      amounts.set(summary.id, null);
+    }
   }
   let remainder = total;
-  for (const amount of amounts.values()) {
-    remainder -= amount ?? 0;
+  for (const summary of amounts.values()) {
+    if (summary?.currency !== currency) continue;
+    remainder -= summary.amount;
     if (remainder <= 0) return true;
   }
   return false;
 }
 
-function readDodoComparablePartialAmount(refund: Record<string, unknown>, currency: string): number | undefined {
-  if (refund.is_partial === true && refund.status === 'succeeded' && readString(refund, ['currency'])?.toUpperCase() === currency) {
-    return readDodoPositiveAmount(refund.amount);
-  }
-  return undefined;
+function readDodoPartialAmount(value: unknown, paymentId: string) {
+  const refund = asPlainRecord(value);
+  if (!refund || refund.is_partial !== true || refund.status !== 'succeeded' || refund.payment_id !== paymentId) return undefined;
+  const id = readString(refund, ['refund_id']);
+  const currency = readString(refund, ['currency'])?.toUpperCase();
+  const amount = readDodoPositiveAmount(refund.amount);
+  return id && currency && amount !== undefined ? { id, amount, currency } : undefined;
 }
 
 /** Dodo's `SubscriptionStatus` values (and `paused`, which older answers report for a held subscription). */

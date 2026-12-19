@@ -980,6 +980,7 @@ describe('refundCharge -> POST /refunds', () => {
     { scenario: 'a refund listed twice', paid: 'USD', second: { refund_id: 'ref_first' }, blocked: false },
     { scenario: 'an incomplete extra summary', paid: 'USD', second: {}, extra: { amount: undefined }, blocked: true },
     { scenario: 'conflicting comparable summaries', paid: 'USD', second: {}, extra: { amount: 601 }, blocked: false },
+    { scenario: 'conflicting currencies for the same refund', paid: 'USD', second: {}, extra: { currency: 'EUR' }, blocked: false },
     { scenario: 'another payment', paid: 'USD', second: { payment_id: 'pay_other' }, blocked: false },
     { scenario: 'an unsettled refund', paid: 'USD', second: { status: 'pending' }, blocked: false }
   ])('uses comparable Dodo payment history after a catalog currency change, $scenario', async ({ paid, second, extra, blocked }) => {

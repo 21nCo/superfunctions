@@ -5,7 +5,6 @@ import { createNamespacedEmitter, createMetricsEmitter, type MetricsEmitter } fr
 import { compareCodeUnits, entitlementStatus, PRICE_KIND_METADATA_KEY, selectEntitlementSource, storedPriceKind } from './entitlement-source.js';
 import { createBillFnError } from './errors.js';
 import { BILLFN_REGION_METADATA_KEY } from './ingress.js';
-import { admittedByRefundEvent, canSettleUnnamedRefundAt, REFUND_EVENT_CLOCK_SKEW_MS } from './refund-settlement-timestamps.js';
 import {
   applyGrants,
   insertGrant,
@@ -6548,6 +6547,12 @@ async function settleRefundOrDefer(
 }
 
 /**
+ * How much earlier than a refund's admission (on BillFn's clock) the provider may date the event of that refund (on
+ * its clock): an event dated earlier than this is another refund's.
+ */
+const REFUND_EVENT_CLOCK_SKEW_MS = 60_000;
+
+/**
  * The refunds of a ledger a verified refund event settles: the one holding the event's provider refund id, or else the
  * BillFn refund the provider's refund record names (`billfnRefundId`) when it is in this charge's ledger and holds no
  * other provider refund id (otherwise the event settles nothing; a record naming another refund than the one holding
@@ -6564,10 +6569,10 @@ async function settleRefundOrDefer(
  * its answer window passed), its amount agrees with the event's (`agreesWithRefundSettlement`; a full refund that
  * another refund of the charge may have preceded at the provider is `ambiguous` and stays pending until its own marked
  * event settles it) and the event's provider time (`settlement.occurredAt`) precedes its admission by no more than
- * `REFUND_EVENT_CLOCK_SKEW_MS` for ledger-era refunds. Legacy rows record when the answer was written, so their
- * window also allows time for the answer. A redelivery names the refunds the event already settled. `defer` while a possible
- * match still awaits the answer that may name the event's refund. Retries end by the event's own `settleBy`
- * (`refundSettleBy`).
+ * `REFUND_EVENT_CLOCK_SKEW_MS` (a refund admitted later is never the event's, and is not counted among those it may
+ * be). A redelivery names the refunds the event already settled. `defer` while a refund the event may be still awaits
+ * the answer that may name the event's refund: only those, so a refund admitted after the event never defers it, and its
+ * retries end by the event's own `settleBy` (`refundSettleBy`).
  */
 function correlateRefundSettlement(
   ledger: RefundLedger,
@@ -6625,7 +6630,8 @@ function correlateRefundSettlement(
     return unnamed.length === 0 ? 'unmatched' : 'ambiguous';
   }
   const [id, entry] = unnamed[0]!;
-  if (!canSettleUnnamedRefundAt(entry, refundEventTime(settlement))) {
+  const eventTime = refundEventTime(settlement);
+  if (eventTime === null || eventTime < (Date.parse(entry.sentAt) || 0) - REFUND_EVENT_CLOCK_SKEW_MS) {
     return 'unmatched';
   }
   const agrees = agreesWithRefundSettlement(ledger, id, entry, settlement, bound);
@@ -6633,6 +6639,15 @@ function correlateRefundSettlement(
     return 'ambiguous';
   }
   return agrees ? [id] : 'unmatched';
+}
+
+/**
+ * Whether a refund was admitted by an unknown-id event's `refundEventBound` (plus `REFUND_EVENT_CLOCK_SKEW_MS`), so it
+ * may be that event's refund or have preceded it at the provider. A legacy refund's time is when its row was written,
+ * after its answer, so it always counts. One admitted later never does.
+ */
+function admittedByRefundEvent(entry: RefundLedgerEntry, bound: number) {
+  return entry.legacy === true || (Date.parse(entry.sentAt) || 0) - REFUND_EVENT_CLOCK_SKEW_MS <= bound;
 }
 
 /**

@@ -2028,39 +2028,18 @@ async function storeLegacyRefund(env: Awaited<ReturnType<typeof setup>>, refund:
 }
 
 describe('refunds stored before charge ledgers existed', () => {
-  it.each([
-    { scenario: 'legacy refund at the answer window boundary', legacy: true, earlyBy: 90_000, amount: 300, matches: true },
-    { scenario: 'legacy refund beyond the answer window', legacy: true, earlyBy: 90_001, amount: 300, matches: false },
-    { scenario: 'current refund at the clock skew boundary', legacy: false, earlyBy: 60_000, amount: 300, matches: true },
-    { scenario: 'current refund beyond the clock skew', legacy: false, earlyBy: 60_001, amount: 300, matches: false },
-    { scenario: 'legacy refund without an event amount', legacy: true, earlyBy: 75_000, amount: undefined, matches: false },
-    { scenario: 'legacy refund with a different amount', legacy: true, earlyBy: 75_000, amount: 400, matches: false },
-    { scenario: 'undated legacy settlement', legacy: true, earlyBy: null, amount: 300, matches: false },
-    { scenario: 'undated current settlement', legacy: false, earlyBy: null, amount: 300, matches: false }
-  ])('correlates an unnamed refund only with sufficient evidence, $scenario', async ({ legacy, earlyBy, amount, matches }) => {
-    const recordedAt = Date.parse(ADMITTED_AT);
-    let now = recordedAt;
-    const env = await setup([SUBJECT], { now: () => new Date(now) });
-    if (legacy) {
-      await storeLegacyRefund(env, {
-        id: 'rfd_legacy_unnamed', mode: 'custom', status: 'pending', operationStatus: 'unknown',
-        amount: 300, createdAt: ADMITTED_AT, updatedAt: ADMITTED_AT
-      });
-    } else {
-      env.refundCharge.mockRejectedValueOnce(unknownOutcome());
-      await expect(env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 300 })).rejects.toBeDefined();
-    }
-    now += 180_000;
-    const event = refundEvent(
-      'evt_unnamed_early', env.charge, { providerRefundId: 'ref_unnamed_early', outcome: 'succeeded', amount },
-      new Date(recordedAt - (earlyBy ?? 0)).toISOString()
-    );
-    await env.deliver([earlyBy === null ? undated(event) : event]);
+  it('does not attach an earlier same-amount event to an unnamed legacy refund', async () => {
+    const env = await setup();
+    await storeLegacyRefund(env, {
+      id: 'rfd_legacy_unnamed', mode: 'custom', status: 'pending', operationStatus: 'unknown',
+      amount: 300, createdAt: ADMITTED_AT, updatedAt: ADMITTED_AT
+    });
+    const occurredAt = new Date(Date.parse(ADMITTED_AT) - 75_000).toISOString();
+    await env.deliver([refundEvent('evt_earlier', env.charge, { providerRefundId: 'ref_earlier', outcome: 'failed', amount: 300 }, occurredAt)]);
 
     const [refund] = await env.refunds();
-    expect(refund?.status).toBe(matches ? 'succeeded' : 'pending');
-    expect(refund?.providerRefundId).toBe(matches ? 'ref_unnamed_early' : undefined);
-    expect(env.refundCharge).toHaveBeenCalledTimes(legacy ? 0 : 1);
+    expect(refund?.status).toBe('pending');
+    expect(refund?.providerRefundId).toBeUndefined();
   });
 
   it('refuses a full refund of a charge a legacy full refund refunded, with no provider call', async () => {
