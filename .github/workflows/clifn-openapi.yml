@@ -26,6 +26,9 @@ on:
       - "devfn/proxy/src/**"
       - "devfn/test-support/leak-guard.mjs"
       - "devfn/test-support/leak-guard-preload.mjs"
+      - "devfn/test-support/occupy-default-proxy-ports.mjs"
+      - "devfn/test-support/proxy-ports.setup.mjs"
+      - "devfn/test-support/proxy-test-listeners.mjs"
       - "devfn/test-support/temp-directories.mjs"
       - ".github/workflows/clifn-openapi.yml"
       - "package.json"
@@ -73,7 +76,7 @@ jobs:
               or startswith("clifn/core/")
               or test("^devfn/(cli|compose|config|core|ports|processes|proxy)/(src/|[^/]+\\.json$)")
               or test("^devfn/cli/(scripts/postbuild\\.mjs|test/(cli\\.test|leak-guard\\.setup)\\.ts|vitest\\.config\\.ts)$")
-              or test("^devfn/test-support/(leak-guard(-preload)?|temp-directories)\\.mjs$");
+              or test("^devfn/test-support/(leak-guard(-preload)?|occupy-default-proxy-ports|proxy-ports\\.setup|proxy-test-listeners|temp-directories)\\.mjs$");
             (any(.changedFiles[]; direct_input)
               or .lockfile.global == true
               or any(.lockfile.workspaceDirs[]?; . == "clifn/core" or fixture_workspace)) | tostring
