@@ -264,6 +264,10 @@ export class Sendfn implements SendfnClient {
         }
     }
 
+    // Create FCM last: it registers a global Firebase app that a later constructor failure would leave behind.
+    if (!pushProvidersToInitialize.has('ios') && config.push?.providers.apns) {
+        pushProvidersToInitialize.set('ios', new ApnsProvider(config.push.providers.apns));
+    }
     if (config.push?.providers.fcm && (!pushProvidersToInitialize.has('android') || !pushProvidersToInitialize.has('web'))) {
         const fcmProvider = new FcmProvider(config.push.providers.fcm);
         if (!pushProvidersToInitialize.has('android')) {
@@ -272,9 +276,6 @@ export class Sendfn implements SendfnClient {
         if (!pushProvidersToInitialize.has('web')) {
           pushProvidersToInitialize.set('web', fcmProvider);
         }
-    }
-    if (!pushProvidersToInitialize.has('ios') && config.push?.providers.apns) {
-        pushProvidersToInitialize.set('ios', new ApnsProvider(config.push.providers.apns));
     }
 
     for (const [platform, provider] of pushProvidersToInitialize) {

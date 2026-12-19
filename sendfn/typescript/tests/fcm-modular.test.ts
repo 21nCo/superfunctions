@@ -27,7 +27,7 @@ describe('FCM provider with the modular Firebase Admin API', () => {
     const response = await provider.sendPush({ deviceTokens: ['tok-1', 'tok-2'], title: 'Hello', body: 'World' });
     expect(response.successCount).toBe(2);
     expect(sdk.app.cert).toHaveBeenCalledWith({ project_id: 'test-project' });
-    await provider.close();
+    await Promise.all([provider.close(), provider.close()]);
     await provider.close();
     expect(calls.filter((call) => call === 'delete')).toHaveLength(1);
   });
@@ -39,5 +39,15 @@ describe('FCM provider with the modular Firebase Admin API', () => {
     expect(() => new FcmProvider({ serviceAccountKey: {} } as any)).toThrow('no messaging');
     await Promise.resolve();
     expect(calls).toContain('delete');
+  });
+});
+
+describe('loadProviderSdk', () => {
+  it('reports a missing modular export as a missing provider SDK', async () => {
+    const { loadProviderSdk } = await import('../src/utils/provider-dependency');
+    const { SendFnProviderDependencyError } = await import('../src/errors');
+    const error = Object.assign(new Error('Package subpath \'./app\' is not defined by "exports" in /tmp/node_modules/firebase-admin/package.json'), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' });
+    expect(() => loadProviderSdk('firebase-admin', (onError) => onError(error))).toThrow(SendFnProviderDependencyError);
+    expect(() => loadProviderSdk('apns2', (onError) => onError(error))).toThrow(error);
   });
 });

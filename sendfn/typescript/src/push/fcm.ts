@@ -38,7 +38,7 @@ export class FcmProvider implements PushProvider {
 
   // A small facade over the modular Firebase Admin API, which exists in versions 12 and 14.
   private app: { messaging(): Messaging; delete(): Promise<void> };
-  private closed = false;
+  private closing: Promise<void> | undefined;
 
   constructor(private config: FcmConfig) {
     const sdk = loadProviderSdk('firebase-admin', loadSdk);
@@ -161,9 +161,9 @@ export class FcmProvider implements PushProvider {
   }
 
   async close(): Promise<void> {
-    if (this.closed) return;
-    await this.app.delete();
-    this.closed = true;
+    // Firebase Admin 12 rejects a second delete of the same app, so share one deletion.
+    this.closing ??= this.app.delete();
+    await this.closing;
   }
 }
 
