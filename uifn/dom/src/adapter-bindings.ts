@@ -168,6 +168,8 @@ export function createUIFnPopupAdapterBinding(parts: UIFnAdapterPopupParts): UIF
 export interface UIFnAdapterRovingParts {
   readonly stateKey: string;
   readonly parts: readonly string[];
+  /** Build the collection from the mounted value-scoped parts. */
+  readonly registerItems?: boolean;
 }
 
 /** A roving-focus target whose active key or parts depend on more than one state field. */
@@ -193,8 +195,30 @@ export function createUIFnRovingFocusAdapterBinding(
   target: UIFnAdapterRovingParts | UIFnAdapterRovingTarget,
 ): UIFnAdapterDomBinding {
   const roving = rovingTarget(target);
-  return ({ bridge, controller, platform, add, lateChildRegistration }) => {
+  return ({ bridge, controller, platform, root, add, lateChildRegistration }) => {
     if (!controller) return;
+    if ('registerItems' in target && target.registerItems) {
+      const syncMountedItems = controller.actions.syncMountedItems;
+      if (typeof syncMountedItems === 'function') {
+        const syncItems = () => {
+          const entries = target.parts.flatMap((part) => bridge.getElementEntries(part))
+            .filter(({ element }) => root.contains(element))
+            .sort((left, right) => left.element === right.element ? 0
+              : (left.element.compareDocumentPosition(right.element) & Node.DOCUMENT_POSITION_FOLLOWING) ? -1 : 1);
+          syncMountedItems(entries.map(({ value, element }) => ({
+            id: value,
+            disabled: element.matches(':disabled') || element.getAttribute('aria-disabled') === 'true',
+          })));
+        };
+        syncItems();
+        const disconnect = platform.scope.observeMutation(root, syncItems, {
+          subtree: true,
+          childList: true,
+          attributeFilter: ['disabled', 'aria-disabled'],
+        }, true);
+        add({ destroy: disconnect });
+      }
+    }
     add(createUIFnRovingFocusDomBinding({
       platform,
       controller,

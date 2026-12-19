@@ -17,10 +17,10 @@ export const ToolbarDefinition: SolidPrimitiveDefinition<ToolbarProps> = {
   family: 'menu-navigation',
   kind: 'interactive-controller',
   rootPart: 'root',
-  inputNames: ["orientation","loop","dir","disabled"],
+  inputNames: ["orientation","loop","dir","disabled","items"],
   context: ToolbarContext,
   createController: createToolbarController as never,
-  domBindings: [/* @__PURE__ */ createUIFnRovingFocusAdapterBinding({"stateKey":"focusedItem","parts":["button","link"]})],
+  domBindings: [/* @__PURE__ */ createUIFnRovingFocusAdapterBinding({"stateKey":"focusedItem","parts":["button","link"],"registerItems":true})],
 };
 
 function ToolbarRootElement(props: JSX.IntrinsicElements['div']): JSX.Element {

@@ -1,0 +1,48 @@
+import { expect, vi } from 'vitest';
+import { createEditor } from '@mdfn/core';
+import { createMarkdownProjector } from '@mdfn/markdown';
+
+export function createToolbarFocusFixture() {
+  const target = document.body.appendChild(document.createElement('div'));
+  const controller = createEditor({ markdown: '# Formatting', projector: createMarkdownProjector() });
+  const groups = [{ id: 'format', label: 'Format', actions: [
+    { id: 'first', label: 'First' },
+    { id: 'unavailable', label: 'Unavailable', disabled: true },
+    { id: 'last', label: 'Last' },
+  ] }];
+  return { target, props: { controller, groups }, cleanup() { controller.destroy(); target.remove(); } };
+}
+
+export async function checkToolbarFocus(
+  target: HTMLElement,
+  update: (action: () => void) => PromiseLike<unknown> = async (action) => action(),
+): Promise<void> {
+  const toolbar = target.querySelector('[role="toolbar"]')!;
+  const [first, unavailable, last] = Array.from(toolbar.querySelectorAll('button'));
+  expect(toolbar.querySelectorAll('button')).toHaveLength(3);
+  expect(unavailable.disabled).toBe(true);
+  await vi.waitFor(() => expect([first.tabIndex, unavailable.tabIndex, last.tabIndex]).toEqual([0, -1, -1]));
+
+  await update(() => first.focus());
+  const moves = [['ArrowRight', last], ['ArrowLeft', first], ['End', last], ['Home', first]] as const;
+  for (const [key, next] of moves) {
+    const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+    await update(() => { document.activeElement!.dispatchEvent(event); });
+    expect(event.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(next);
+    await vi.waitFor(() => expect(toolbar.querySelectorAll('button[tabindex="0"]')[0]).toBe(next));
+  }
+
+  const editor = document.createElement('div');
+  editor.contentEditable = 'true';
+  editor.tabIndex = 0;
+  target.append(editor);
+  await update(() => editor.focus());
+  const mousedown = new MouseEvent('mousedown', { button: 0, bubbles: true, cancelable: true });
+  first.dispatchEvent(mousedown);
+  expect(mousedown.defaultPrevented).toBe(true);
+  expect(document.activeElement).toBe(editor);
+  const secondary = new MouseEvent('mousedown', { button: 2, bubbles: true, cancelable: true });
+  first.dispatchEvent(secondary);
+  expect(secondary.defaultPrevented).toBe(false);
+}

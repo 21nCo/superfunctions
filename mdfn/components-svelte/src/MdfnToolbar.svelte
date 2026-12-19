@@ -16,7 +16,9 @@
   {#each model.groups as group (group.id)}
     <span role="group" aria-label={group.label} data-mdfn-toolbar-group={group.id}>
       {#each group.actions as action (action.id)}
-        <ToolbarButton value={action.id} type="button" disabled={action.disabled} aria-label={action.label} aria-pressed={action.pressed} title={action.shortcut ? `${action.label} (${action.shortcut})` : action.label} onclick={() => runToolbarAction(controller, action, commandTarget)}>{action.label}</ToolbarButton>
+        <ToolbarButton value={action.id} type="button" disabled={action.disabled} aria-label={action.label} aria-pressed={action.pressed} title={action.shortcut ? `${action.label} (${action.shortcut})` : action.label}
+          onmousedown={(event) => { if (event.button === 0) event.preventDefault(); }}
+          onclick={() => runToolbarAction(controller, action, commandTarget)}>{action.label}</ToolbarButton>
       {/each}
     </span>
   {/each}

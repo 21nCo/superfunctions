@@ -5,7 +5,7 @@ import {
   normalizeUIFnIdToken,
   type UIFnEnvironment,
 } from '../environment';
-import { mergePartProps, type UIFnPartProps, type UIFnRequiredPartProps } from '../parts';
+import { mergePartProps, type UIFnPartEvent, type UIFnPartProps, type UIFnRequiredPartProps } from '../parts';
 import { focusUIFnPart } from '../internal/runtime/focus';
 import {
   createAccordionRuntime,
@@ -644,6 +644,14 @@ export function createToolbarController(
 ): ToolbarController {
   const machine = createToolbarRuntime(props);
   const { ids } = createControllerIds('Toolbar', 'toolbar', ['root', 'separator'] as const, env);
+  function onKeyDown(event: UIFnPartEvent | undefined, value: string) {
+    const next = machine.actions.handleKeyDown(keyFromEvent(event?.key), value);
+    if (next === null) return;
+    event?.preventDefault?.();
+    if (next !== value) {
+      focusUIFnPart(event, [itemId(ids.root, 'button', next), itemId(ids.root, 'link', next)]);
+    }
+  }
   const parts: ToolbarControllerParts = {
     root: staticPart(
       'Toolbar',
@@ -668,8 +676,7 @@ export function createToolbarController(
       name: 'button',
       getProps(value, userProps) {
         const state = machine.getState();
-        const item = state.items.find((entry) => entry.id === value);
-        const disabled = item?.disabled ?? false;
+        const disabled = state.disabled || machine.isConfiguredDisabled(value) || Boolean(userProps?.disabled);
         return mergePartProps(
           {
             role: 'button',
@@ -687,12 +694,7 @@ export function createToolbarController(
             disabled,
             on: {
               focus: () => machine.actions.focusItem(value),
-              keydown: (event) => {
-                const next = machine.actions.handleKeyDown(keyFromEvent(event?.key), value);
-                if (next && next !== value) {
-                  focusUIFnPart(event, [itemId(ids.root, 'button', next), itemId(ids.root, 'link', next)]);
-                }
-              },
+              keydown: (event) => onKeyDown(event, value),
             },
           },
           userProps,
@@ -708,8 +710,7 @@ export function createToolbarController(
       name: 'link',
       getProps(value, userProps) {
         const state = machine.getState();
-        const item = state.items.find((entry) => entry.id === value);
-        const disabled = item?.disabled ?? false;
+        const disabled = state.disabled || machine.isConfiguredDisabled(value) || Boolean(userProps?.disabled);
         return mergePartProps(
           {
             id: itemId(ids.root, 'link', value),
@@ -722,7 +723,7 @@ export function createToolbarController(
             },
             on: {
               focus: () => machine.actions.focusItem(value),
-              keydown: (event) => machine.actions.handleKeyDown(keyFromEvent(event?.key), value),
+              keydown: (event) => onKeyDown(event, value),
             },
           },
           userProps,
@@ -769,8 +770,5 @@ export function createToolbarController(
     },
   };
 
-  return createControllerFromRuntime(machine, parts, (inputs) => {
-    const items = inputs.items as ToolbarProps['items'];
-    if (items !== undefined) machine.actions.setItems(items);
-  });
+  return createControllerFromRuntime(machine, parts, machine.update);
 }
