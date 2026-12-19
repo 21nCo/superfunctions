@@ -19,8 +19,9 @@ const key = process.env.FIXTURE_PRIVATE_VALUE;
 const protectedChild = spawn(process.execPath, ["hold.mjs", key ?? "--api-key=test-flag-value"], { stdio: "ignore" });
 const longChild = spawn(process.execPath, ["hold.mjs", "x".repeat(350)], { stdio: "ignore" });
 const argumentChild = spawn(process.execPath, ["hold.mjs", "-u", "fixture user:test-flattened-value"], { stdio: "ignore" });
+const shortOptionChild = spawn(process.execPath, ["hold.mjs", "-a", "test-short-option-value", "SUBSCRIBE", "fixture-channel"], { stdio: "ignore" });
 const sleepers = Array.from({ length: Number(process.env.FIXTURE_SLEEPERS) }, () => spawn("/bin/sleep", ["90"], { stdio: "ignore" }));
-writeFileSync("pid-" + process.env.PORT + ".json", JSON.stringify([process.pid, protectedChild.pid, longChild.pid, argumentChild.pid, ...sleepers.map(({ pid }) => pid)]));
+writeFileSync("pid-" + process.env.PORT + ".json", JSON.stringify([process.pid, protectedChild.pid, longChild.pid, argumentChild.pid, shortOptionChild.pid, ...sleepers.map(({ pid }) => pid)]));
 createServer((socket) => socket.end()).listen(Number(process.env.PORT), "127.0.0.1");
 `;
 
@@ -84,22 +85,27 @@ it.skipIf(process.platform !== "darwin" && process.platform !== "linux").each([
     if (!sleepers && !useSecretEnv) {
       expect(orphan.members).toContainEqual({ pid: pids[0], command: expect.stringContaining("app.mjs") });
       expect(orphan.members.find(({ pid }) => pid === pids[2])?.command).toHaveLength(200);
+      expect(orphan.members).toContainEqual({ pid: pids[4], command: expect.stringContaining("[REDACTED]") });
       expect((await run("status", "b")).value).toMatchObject({ runtime: "b", state: "ready" });
       expect((await run("status", "b")).output).not.toContain("processGroup");
-      expect((await run("status", "a", false)).output).toContain(`process app: unverified (process group ${wrapper.pid})`);
+      const statusText = (await run("status", "a", false)).output;
+      expect(statusText).toContain(`process app: unverified (process group ${wrapper.pid})`);
+      expect(statusText).toContain("then rerun devfn down --runtime a.");
+      expect(statusText).not.toContain("test-short-option-value");
     }
     const down = await run("down");
     expect(down.value).toMatchObject({ ok: false, state: "degraded", cleanup: {
       releasedPorts: false, orphans: [{ name: "app", orphan: { processGroup: wrapper.pid, truncated: sleepers > 0 } }],
       errors: [expect.stringContaining(`Process group ${wrapper.pid}:`)],
     } });
+    expect(down.value.cleanup.errors[0]).toContain("then rerun devfn down --runtime a.");
     expect(processExists(pids[0])).toBe(true);
     const persisted = await readFile(receiptPath, "utf8");
     expect(JSON.parse(persisted).cleanup.orphans).toBeUndefined();
     const registry = await new FilePortRegistry(path.join(stateDir, "registry.json")).read();
     expect(registry.allocations).toContainEqual(expect.objectContaining({ invocationId: up.value.invocationId, port, state: "active" }));
     const output = status.output + down.output;
-    for (const value of ["test-original-private-value", "test-replacement-private-value", "test-flag-value", "test-flattened-value"]) expect(output).not.toContain(value);
+    for (const value of ["test-original-private-value", "test-replacement-private-value", "test-flag-value", "test-flattened-value", "test-short-option-value"]) expect(output).not.toContain(value);
     if (!sleepers) expect(output).toContain("[REDACTED]");
 
     await stopMembers();

@@ -205,10 +205,11 @@ export function commandHasCredentials(command: string): boolean {
     for (const text of decodedVariants(command)) {
       for (const part of text.split(/\s+/)) {
         const token = part.replace(/^["'`]+/, "");
-        const short = curlShortValueOption(token);
-        // ps flattens argv into text. An option's operand may include spaces,
-        // so a credential-taking option is enough to withhold the arguments.
-        if ((short && "HuUdFbE".includes(short.option)) || FLATTENED_ARGV_CREDENTIAL_OPTION.test(token)) return true;
+        // ps flattens argv into text. Short options have application-specific
+        // meanings, and a credential operand may include spaces. Withhold
+        // arguments whenever a short option or a credential-taking long
+        // option makes those boundaries relevant.
+        if (/^-[A-Za-z0-9]/.test(token) || FLATTENED_ARGV_CREDENTIAL_OPTION.test(token)) return true;
       }
     }
     rejectUrlCredentials(command, "command");

@@ -852,7 +852,7 @@ type NoteUnverifiedProcess = (managed: ManagedProcess, errorIndex: number) => vo
  * cannot complete. A stop refused on identity grounds proves nothing by
  * itself: only a later status of stopped or identity-mismatch does.
  */
-async function stopVerifiedProcess(managed: ManagedProcess, supervisor: ProcessSupervisor, result: CleanupResult, noteUnverified?: NoteUnverifiedProcess): Promise<void> {
+async function stopVerifiedProcess(managed: ManagedProcess, supervisor: ProcessSupervisor, result: CleanupResult, runtime: string | undefined, noteUnverified?: NoteUnverifiedProcess): Promise<void> {
   const unverified = () => `Process ${managed.name} (PID ${managed.pid}) may still run but its identity cannot be verified; DevFn will not signal it.`;
   const status = await supervisor.status(managed);
   if (status === "stopped" || status === "identity-mismatch") return;
@@ -865,7 +865,8 @@ async function stopVerifiedProcess(managed: ManagedProcess, supervisor: ProcessS
     const after = await supervisor.status(managed);
     if (after === "running" || after === "unverified") {
       if (after === "unverified") noteUnverified?.(managed, result.errors.length);
-      result.errors.push(`${code === "DEVFN_PROCESS_IDENTITY_UNVERIFIED" && error instanceof Error ? error.message : unverified()} Stop what remains, then rerun devfn down.`);
+      const down = isNamedRuntime(runtime) ? `devfn down --runtime ${runtime}` : "devfn down";
+      result.errors.push(`${code === "DEVFN_PROCESS_IDENTITY_UNVERIFIED" && error instanceof Error ? error.message : unverified()} Stop what remains, then rerun ${down}.`);
     }
     return;
   }
@@ -898,7 +899,7 @@ async function stopJournaledOwners(receipt: LifecycleReceipt, registry: FilePort
         // The receipt began before this owner started, so only the owner's
         // own record time can judge a legacy signature; without it, none.
         await stopVerifiedProcess({ name: owner.node, pid: owner.process.pid, ...(owner.process.birthSignature ? { birthSignature: owner.process.birthSignature } : {}),
-          command: [], cwd: receipt.root, logPath: "", startedAt: owner.process.recordedAt ?? "" }, supervisor, result, noteUnverified);
+          command: [], cwd: receipt.root, logPath: "", startedAt: owner.process.recordedAt ?? "" }, supervisor, result, receipt.runtime, noteUnverified);
       } else if (owner.container && !listedContainers.has(owner.container.id) && await inspectContainerRunning(owner.container) !== false) {
         result.errors.push(`Container ${owner.container.id} of ${owner.node} is journaled for invocation ${receipt.invocationId} but not in its receipt and may still run; stop it, then rerun devfn down.`);
       }
@@ -1510,7 +1511,7 @@ export class DevFnOrchestrator {
       : historical.sort((a, b) => Date.parse(b.value.startedAt) - Date.parse(a.value.startedAt));
     for (const item of started) {
       try {
-        if (item.kind === "process") await stopVerifiedProcess(item.value, supervisor, result, noteUnverified);
+        if (item.kind === "process") await stopVerifiedProcess(item.value, supervisor, result, receipt.runtime, noteUnverified);
         else { await compose.stop(item.value); result.stoppedServices.push(item.value.name); }
       } catch (error) {
         result.errors.push(error instanceof Error ? error.message : String(error));

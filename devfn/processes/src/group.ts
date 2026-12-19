@@ -16,14 +16,26 @@ const DARWIN_PROCESS_DETAILS = /^(?<start>[A-Za-z]{3} [A-Za-z]{3} +\d{1,2} \d{2}
 export async function describeOrphanedGroup(owner: ProcessOwnerIdentity, display: (command: string) => string): Promise<OrphanedProcessGroup | undefined> {
   const { pid } = owner;
   if ((process.platform !== "darwin" && process.platform !== "linux") || !Number.isSafeInteger(pid) || pid <= 1) return;
-  if (await processIdentityStatus(pid, owner.birthSignature, owner.startedAt) !== "exited") return;
+  const darwin = process.platform === "darwin";
+  const deadline = performance.now() + ORPHAN_LIST_TIMEOUT_MS;
+  const ps = async (args: string[]) => {
+    const timeout = Math.ceil(deadline - performance.now());
+    if (timeout <= 0) throw new Error("Process listing timed out");
+    return await execFileAsync("/bin/ps", args, { env: { LC_ALL: "C", TZ: "UTC0" }, timeout, killSignal: "SIGKILL", maxBuffer: 4 * 1024 * 1024 });
+  };
+  if (processExists(pid)) {
+    if (!darwin) return; // processExists already recognizes Linux zombies.
+    try {
+      const { stdout } = await ps(["-p", String(pid), "-o", "stat="]);
+      if (!/^[ZX]/.test(stdout.trim()) && processExists(pid)) return;
+    } catch {
+      if (processExists(pid)) return;
+    }
+  }
   const result: OrphanedProcessGroup = { processGroup: pid, members: [], truncated: false };
   try {
-    const darwin = process.platform === "darwin";
     const columns = darwin ? "pid=,pgid=,stat=,lstart=,command=" : "pid=,pgid=,stat=,command=";
-    const { stdout } = await execFileAsync("/bin/ps", ["-Aww", "-o", columns], {
-      env: { LC_ALL: "C", TZ: "UTC0" }, timeout: ORPHAN_LIST_TIMEOUT_MS, killSignal: "SIGKILL", maxBuffer: 4 * 1024 * 1024,
-    });
+    const { stdout } = await ps(["-Aww", "-o", columns]);
     for (const line of stdout.trimEnd().split("\n")) {
       const member = PROCESS_ROW.exec(line)?.groups;
       if (!member) throw new Error("Unexpected process listing format");

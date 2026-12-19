@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 
-const fixture = vi.hoisted(() => ({ ps: vi.fn(), birth: vi.fn(), identity: vi.fn() }));
+const fixture = vi.hoisted(() => ({ ps: vi.fn(), birth: vi.fn(), exists: vi.fn() }));
 
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
@@ -9,8 +9,8 @@ vi.mock("node:child_process", async (importOriginal) => {
 });
 
 vi.mock("../src/identity.js", () => ({
-  processBirthSignature: fixture.birth, processIdentityStatus: fixture.identity, classifyLegacyDarwinIdentity: vi.fn(),
-  processExists: vi.fn(), processGroupStatus: vi.fn(),
+  processBirthSignature: fixture.birth, processExists: fixture.exists, classifyLegacyDarwinIdentity: vi.fn(),
+  processIdentityStatus: vi.fn(), processGroupStatus: vi.fn(),
 }));
 
 import { describeOrphanedGroup } from "../src/group.js";
@@ -24,7 +24,7 @@ const later = "Sat Dec 19 21:01:00 2026";
 const owner = { pid: 120, birthSignature: darwin ? `darwin-utc:${start}` : "linux:1020" };
 
 it.skipIf(!supported).each([false, true])("checks the identity of a visible zombie leader (PID reused: %s)", async (reused) => {
-  fixture.identity.mockResolvedValue("exited");
+  fixture.exists.mockReturnValue(false);
   fixture.birth.mockResolvedValue(reused ? "linux:1030" : owner.birthSignature);
   fixture.ps.mockResolvedValue({ stdout: `121 120 S ${darwin ? `${later} ` : ""}test-member\n120 120 Z ${darwin ? `${reused ? later : start} ` : ""}<defunct>\n` });
   const result = await describeOrphanedGroup(owner, (command) => command);
@@ -33,9 +33,23 @@ it.skipIf(!supported).each([false, true])("checks the identity of a visible zomb
 });
 
 it.skipIf(!supported)("returns an opaque listing error when ps fails", async () => {
-  fixture.identity.mockResolvedValue("exited");
+  fixture.exists.mockReturnValue(false);
   fixture.ps.mockRejectedValue(new Error("test-unprinted-ps-output"));
   await expect(describeOrphanedGroup(owner, (command) => command)).resolves.toEqual({
     processGroup: owner.pid, members: [], truncated: false, listingError: "DEVFN_PROCESS_GROUP_LIST_FAILED",
   });
+});
+
+it.skipIf(!darwin)("shares a time budget between checking a possible zombie and listing its group", async () => {
+  fixture.exists.mockReturnValue(true);
+  fixture.ps.mockImplementationOnce(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    return { stdout: "Z\n" };
+  });
+  fixture.ps.mockResolvedValueOnce({ stdout: `121 120 S ${later} test-member\n120 120 Z ${start} <defunct>\n` });
+  await expect(describeOrphanedGroup(owner, (command) => command)).resolves.toMatchObject({ members: [{ pid: 121 }] });
+  const first = fixture.ps.mock.calls[0][2];
+  const second = fixture.ps.mock.calls[1][2];
+  expect(first.timeout).toBeLessThanOrEqual(2_000);
+  expect(second.timeout).toBeLessThan(first.timeout);
 });
