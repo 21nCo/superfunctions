@@ -2,8 +2,8 @@
 
 ## 0.2.3
 
-Redaction masks more; nothing 0.2.2 masked becomes visible. The exact rules
-are in the README under "Browser-safe redaction".
+Redaction masks more; nothing 0.2.2 masked becomes visible. The README
+section "Browser-safe redaction" gives an overview.
 
 - More credential key names: `oauthCode`/`oauth_code`, `oAuthCode`,
   `authCode`/`auth_code` and `oAuthState` wherever keys are checked, and
