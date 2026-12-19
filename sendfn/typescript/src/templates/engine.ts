@@ -1,5 +1,5 @@
 import { EmailTemplate } from '../types';
-import { TemplateError } from '../errors';
+import { TemplateError } from 'sendfn/errors';
 
 type TemplateNode =
   | { type: 'text'; value: string }
