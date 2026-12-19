@@ -30,30 +30,37 @@ def _is_storage_file(name: str) -> bool:
     return False
 
 
-def _restrict_file(dir_fd: int, name: str) -> None:
+def _restrict_file(dir_fd: int, name: str, attempts: int = 3) -> None:
     """Make one storage file owner-only, failing closed on anything unexpected."""
-    try:
-        # O_NOFOLLOW: a symlink is never followed. O_NONBLOCK: a FIFO put in
-        # the file's place cannot hang start-up.
-        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
-    except FileNotFoundError:
-        return  # renamed away by a concurrent write since the listing
-    except OSError as error:
-        if error.errno == errno.ELOOP:
-            return  # a symlink: left alone, its target untouched
-        raise
-    try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode):
+    for _ in range(attempts):
+        try:
+            # O_NOFOLLOW: a symlink is never followed. O_NONBLOCK: a FIFO put
+            # in the file's place cannot hang start-up.
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+        except FileNotFoundError:
+            return  # renamed away by a concurrent write since the listing
+        except OSError as error:
+            if error.errno == errno.ELOOP:
+                return  # a symlink: left alone, its target untouched
+            raise
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                return
+            if info.st_nlink == 0:
+                # A concurrent write replaced the file after it was opened;
+                # check the new one.
+                continue
+            if info.st_nlink > 1:
+                raise PermissionError(
+                    f"secfn storage file {name} has another hard link; refusing to use it"
+                )
+            if stat.S_IMODE(info.st_mode) & 0o077:
+                os.fchmod(fd, 0o600)
             return
-        if info.st_nlink != 1:
-            raise PermissionError(
-                f"secfn storage file {name} has another hard link; refusing to use it"
-            )
-        if stat.S_IMODE(info.st_mode) & 0o077:
-            os.fchmod(fd, 0o600)
-    finally:
-        os.close(fd)
+        finally:
+            os.close(fd)
+    raise PermissionError(f"secfn storage file {name} kept changing; could not check it")
 
 if sys.platform == "win32":  # pragma: no cover - exercised on Windows only
     import msvcrt
@@ -119,19 +126,29 @@ class FileStorage:
         directory itself, not a symlink to it; if that is refused, a warning
         is given as before.
         """
-        dir_fd = os.open(self.base_path, os.O_RDONLY | os.O_DIRECTORY)
         try:
-            self._restrict_directory(dir_fd)
+            dir_fd = os.open(self.base_path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            is_symlink = False
+        except OSError as error:
+            # A refused symlink shows as ELOOP or (on macOS) ENOTDIR.
+            if error.errno not in (errno.ELOOP, errno.ENOTDIR) or not self.base_path.is_symlink():
+                raise
+            # A symlink to the storage directory: its files are tightened
+            # through it, but the directory is only warned about.
+            dir_fd = os.open(self.base_path, os.O_RDONLY | os.O_DIRECTORY)
+            is_symlink = True
+        try:
+            self._restrict_directory(dir_fd, is_symlink)
             for name in os.listdir(dir_fd):
                 if _is_storage_file(name):
                     _restrict_file(dir_fd, name)
         finally:
             os.close(dir_fd)
 
-    def _restrict_directory(self, dir_fd: int) -> None:
+    def _restrict_directory(self, dir_fd: int, is_symlink: bool) -> None:
         if not stat.S_IMODE(os.fstat(dir_fd).st_mode) & 0o077:
             return
-        if not self.base_path.is_symlink():
+        if not is_symlink:
             try:
                 os.fchmod(dir_fd, 0o700)
                 return
@@ -234,7 +251,9 @@ class FileStorage:
         if os.name != "posix":
             return
         try:
-            fd = os.open(self.base_path, os.O_RDONLY)
+            # O_DIRECTORY | O_NONBLOCK: never blocks on something else put in
+            # the directory's place.
+            fd = os.open(self.base_path, os.O_RDONLY | os.O_DIRECTORY | os.O_NONBLOCK)
         except OSError:
             return
         try:

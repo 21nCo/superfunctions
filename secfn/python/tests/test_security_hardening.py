@@ -596,6 +596,23 @@ def _make_loose(path: Path, mode: int = 0o644) -> Path:
     return path
 
 
+def test_rate_limit_results_report_the_block_end_as_reset() -> None:
+    from secfn.types import RateLimitEntry
+
+    rule = RateLimitRule(requests=1, window=1_000, blockDuration=5_000)
+    entry = RateLimitEntry(key="global", count=1, resetAt=1_000, blocked=False)
+
+    stored, starting = RateLimiter._decide("global", rule, 0, entry)
+    assert stored is not None and stored.blocked_until == 5_000
+    assert (starting.allowed, starting.reset_at, starting.retry_after) == (False, 5_000, 5_000)
+
+    _, during = RateLimiter._decide("global", rule, 1_500, stored)
+    assert (during.allowed, during.reset_at, during.retry_after) == (False, 5_000, 3_500)
+
+    fresh, after = RateLimiter._decide("global", rule, 5_000, stored)
+    assert after.allowed and fresh is not None and not fresh.blocked
+
+
 @pytest.mark.skipif(not POSIX, reason="POSIX permission bits")
 def test_file_storage_tightens_an_existing_directory_and_its_own_files(tmp_path: Path) -> None:
     base = tmp_path / "store"
@@ -867,6 +884,26 @@ async def test_default_patterns_detect_driver_suffixed_database_urls(
 
     assert results
     assert all("test-password" not in result.context for result in results)
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "," + "amqp" + "://test-user:" + "test-queue-password" + "@rabbit.example.invalid//",
+        "?callback=" + "https" + "://test-user:" + "test-queue-password" + "@svc.example.invalid",
+    ],
+    ids=["amqp-after", "https-in-query"],
+)
+@pytest.mark.asyncio
+async def test_text_after_a_database_url_stays_redacted(
+    tmp_path: Path, file_storage: FileStorage, tail: str
+) -> None:
+    url = "postgresql+psycopg2" + "://test-user:" + "test-password" + "@db.example.invalid/app"
+
+    [result] = await scan_text(tmp_path, file_storage, f"URL={url}{tail}\nnext line\n")
+
+    assert "test-queue-password" not in result.context
+    assert result.context.split("\n")[:2] == ["URL=[redacted]", "next line"]
 
 
 @pytest.mark.asyncio

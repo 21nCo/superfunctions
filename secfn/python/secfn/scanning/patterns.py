@@ -2,6 +2,14 @@
 
 from ..types import SecretPattern, Severity
 
+# A database URL scheme, with an optional driver suffix such as
+# postgresql+psycopg2.
+_DB_SCHEME = (
+    r"\b(?:postgres|postgresql|mysql|mongodb|mongodb\+srv|redis|rediss)(?:\+[a-z0-9_]+)?://"
+)
+# The start of another database URL with credentials.
+_NEXT_DB_URL = _DB_SCHEME + r"[^:\s/@]*:(?:(?!" + _DB_SCHEME + r")[^@\s])+@"
+
 DEFAULT_PATTERNS = [
     SecretPattern(
         name="AWS Access Key",
@@ -45,12 +53,13 @@ DEFAULT_PATTERNS = [
     SecretPattern(
         name="Database Connection String",
         pattern=(
-            r"(?i)\b(?:postgres|postgresql|mysql|mongodb|mongodb\+srv|redis|rediss)"
-            # An optional driver suffix, such as postgresql+psycopg2.
-            r"(?:\+[a-z0-9_]+)?://[^:\s/@]*:(?P<secret>[^@\s]+)@"
-            # The host part ends where another URL's scheme starts, so each
-            # URL in a list is matched (and its password learned) separately.
-            r"(?:(?![a-z][a-z0-9+.-]{0,30}://)[^\s'\"])+"
+            r"(?i)" + _DB_SCHEME + r"[^:\s/@]*:"
+            # The password and the host part end where another credentialed
+            # database URL starts, so each URL in a list is matched (and its
+            # password learned) separately. Anything else, including other
+            # URLs, stays inside the span up to whitespace or a quote.
+            r"(?P<secret>(?:(?!" + _DB_SCHEME + r")[^@\s])+)@"
+            r"(?:(?!" + _NEXT_DB_URL + r")[^\s'\"])+"
         ),
         description="Database connection string with credentials",
         severity=Severity.CRITICAL,
