@@ -330,7 +330,7 @@ export class ProcessSupervisor {
     return status === "exited" ? "stopped" : status;
   }
 
-  public async describeOrphan(managed: ManagedProcess, display: (command: string) => string): Promise<OrphanedProcessGroup | undefined> {
-    return await describeOrphanedGroup(managed, display);
+  public async describeOrphan(managed: ManagedProcess): Promise<OrphanedProcessGroup | undefined> {
+    return await describeOrphanedGroup(managed, managed.command?.[0]);
   }
 }

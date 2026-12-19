@@ -19,7 +19,7 @@ import { reportRouteHealth, routeCheckTargets, waitForRouteChecks } from "./rout
 import { planResources, resourcePlanFingerprint, resourcesNeedComposeNetworks } from "./resources.js";
 import { livePublicUrls, profileTunnel, publicTemplateInputs, publishLifecycleTunnel, selectedPublicRoutes, selectionTemplateInputs, withdrawLifecycleTunnel, type PublicSelection, type TunnelOverrides } from "./tunnel.js";
 import { assertEnvironmentOutputsAvailable, claimEnvironmentOutputs, LIFECYCLE_LOCK, makeStateDirectory, releaseEnvironmentOutputs, withInstanceLifecycleLock, type EnvironmentOutputClaim } from "./outputs.js";
-import { describeOrphan, orphanSummary } from "./orphan.js";
+import { orphanSummary } from "./orphan.js";
 import { listRuntimeReceipts, newRuntimeId, readReceipt, readRuntimeId, recordRuntimeId, refuseWithoutHardLinks, secureRuntimeDirectory, sharedEnvironmentOutputs, writeEnvironmentOutputs, writeReceipt, type RuntimePath } from "./runtime.js";
 import { preflightTasks, runTask, taskInputRevision, type TaskReceipt } from "./tasks.js";
 import { DevFnError, type CleanupResult, type InstanceIdentity, type RoutingIdentity, type LifecyclePlan, type LifecycleReceipt, type StartupEnvironmentDigests, type UpOptions } from "./types.js";
@@ -856,17 +856,22 @@ async function stopVerifiedProcess(managed: ManagedProcess, supervisor: ProcessS
   const unverified = () => `Process ${managed.name} (PID ${managed.pid}) may still run but its identity cannot be verified; DevFn will not signal it.`;
   const status = await supervisor.status(managed);
   if (status === "stopped" || status === "identity-mismatch") return;
+  const repeatDown = "repeat this devfn down invocation with the same options";
   try {
     await supervisor.stop(managed);
   } catch (error) {
     const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
-    if (code === "DEVFN_PROCESS_STOP_FAILED") noteUnverified?.(managed, result.errors.length);
+    if (code === "DEVFN_PROCESS_STOP_FAILED" && noteUnverified && error instanceof Error) {
+      noteUnverified(managed, result.errors.length);
+      result.errors.push(`${error.message} After the processes stop, ${repeatDown}.`);
+      return;
+    }
     if (code !== "DEVFN_PROCESS_OWNERSHIP_MISMATCH" && code !== "DEVFN_PROCESS_IDENTITY_UNVERIFIED") throw error;
     const after = await supervisor.status(managed);
     if (after === "running" || after === "unverified") {
       if (after === "unverified") noteUnverified?.(managed, result.errors.length);
       const down = isNamedRuntime(runtime) ? `devfn down --runtime ${runtime}` : "devfn down";
-      const retry = noteUnverified ? "repeat this devfn down invocation with the same options" : `rerun ${down}`;
+      const retry = noteUnverified ? repeatDown : `rerun ${down}`;
       result.errors.push(`${code === "DEVFN_PROCESS_IDENTITY_UNVERIFIED" && error instanceof Error ? error.message : unverified()} Stop what remains, then ${retry}.`);
     }
     return;
@@ -1475,7 +1480,6 @@ export class DevFnOrchestrator {
       ...(options.signal ? { signal: options.signal } : {}), name: node.name, spec: { ...spec, env: resolved.nodes[node.name].environment, command: resolved.nodes[node.name].command, script: resolved.nodes[node.name].script, health: resolvedHealth(spec.health, resolved.nodes[node.name].healthCommand, resolved.nodes[node.name].healthUrl) }, root: options.root, runtimeDir, ports,
       environment: lifecycleGeneratedEnvironment(receipt, resolved.generated),
       onStarted: async (started) => {
-        if (!spec.secretEnv?.length) started.inspectOrphanArguments = true;
         receipt.processes.push(started);
         receipt.startedNodes?.push({ name: node.name, kind: node.kind });
         receipt.updatedAt = new Date().toISOString();
@@ -1590,10 +1594,10 @@ export class DevFnOrchestrator {
       }
     }
     await writeReceipt(receipt, released ? { runtimeCopy: false } : {}); // Nothing is written in a released runtime directory.
-    // Observed argv is diagnostics only. Never store it in a receipt.
+    // Group membership is a snapshot for this invocation only.
     const errors = [...cleanup.errors];
     const orphans = (await Promise.all(unverified.map(async ({ managed, errorIndex }) => {
-      const orphan = await describeOrphan(supervisor, managed, options.config.processes?.[managed.name]?.secretEnv);
+      const orphan = await supervisor.describeOrphan(managed);
       if (!orphan) return [];
       errors[errorIndex] += ` ${orphanSummary(orphan)}`;
       return [{ name: managed.name, orphan }];
@@ -1611,7 +1615,7 @@ export class DevFnOrchestrator {
     const supervisor = new ProcessSupervisor();
     const processes = await Promise.all(receipt.processes.map(async (managed) => {
       const state = await supervisor.status(managed);
-      const orphan = state === "unverified" ? await describeOrphan(supervisor, managed, options.config.processes?.[managed.name]?.secretEnv) : undefined;
+      const orphan = state === "unverified" ? await supervisor.describeOrphan(managed) : undefined;
       return { name: managed.name, pid: managed.pid, state, logPath: managed.logPath, ...(orphan ? { orphan } : {}) };
     }));
     const compose = new ComposeController();

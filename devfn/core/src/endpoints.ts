@@ -199,28 +199,6 @@ function rejectCredentialArgument(value: string, field: string): void {
   rejectCredentialVector([value], field);
 }
 
-/** Use the same credential grammar for observed arguments as for manifest arguments. */
-export function commandHasCredentials(command: string): boolean {
-  try {
-    for (const text of decodedVariants(command)) {
-      for (const part of text.split(/\s+/)) {
-        const token = part.replace(/^["'`]+/, "");
-        // ps flattens argv into text. Short options have application-specific
-        // meanings, and a credential operand may include spaces. Withhold
-        // arguments whenever a short option or a credential-taking long
-        // option makes those boundaries relevant.
-        if (/^-[A-Za-z0-9]/.test(token) || FLATTENED_ARGV_CREDENTIAL_OPTION.test(token)) return true;
-      }
-    }
-    rejectUrlCredentials(command, "command");
-    rejectCredentialArgument(command, "command");
-    return false;
-  } catch (error) {
-    if (error instanceof DevFnError) return true;
-    throw error;
-  }
-}
-
 interface EmbeddedScanState {
   inTag: boolean;
   tagQuote: string;
@@ -526,7 +504,6 @@ function decodedVariants(value: string): string[] {
 }
 
 const CURL_OTHER_SHORT_VALUE_OPTIONS = new Set("E K C c D P h m o x Q r e X Y y t z T A w".split(" "));
-const FLATTENED_ARGV_CREDENTIAL_OPTION = /^--(?:proxy-)?(?:user(?:name)?|header|cert|cookie|data(?:-ascii|-binary|-raw|-urlencode)?|form(?:-string)?|url-query|env|build-arg)(?:=|$)/i;
 
 /** Curl permits no-value switches before a value-taking short option. */
 function curlShortValueOption(token: string): { option: string; attached: string } | undefined {

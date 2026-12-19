@@ -17,7 +17,7 @@ import { createServer } from "node:net";
 
 const key = process.env.FIXTURE_PRIVATE_VALUE;
 const protectedChild = spawn(process.execPath, ["hold.mjs", key ?? "--api-key=test-flag-value"], { stdio: "ignore" });
-const longChild = spawn(process.execPath, ["hold.mjs", "x".repeat(350)], { stdio: "ignore" });
+const longChild = spawn(process.execPath, ["hold.mjs", "test-positional-value", "x".repeat(350)], { stdio: "ignore" });
 const argumentChild = spawn(process.execPath, ["hold.mjs", "-u", "fixture user:test-flattened-value"], { stdio: "ignore" });
 const shortOptionChild = spawn(process.execPath, ["hold.mjs", "-a", "test-short-option-value", "SUBSCRIBE", "fixture-channel"], { stdio: "ignore" });
 const sleepers = Array.from({ length: Number(process.env.FIXTURE_SLEEPERS) }, () => spawn("/bin/sleep", ["90"], { stdio: "ignore" }));
@@ -27,12 +27,12 @@ createServer((socket) => socket.end()).listen(Number(process.env.PORT), "127.0.0
 
 interface Orphan {
   processGroup: number;
-  members: Array<{ pid: number; command: string }>;
+  members: Array<{ pid: number; program?: string }>;
   truncated: boolean;
 }
 
 it.skipIf(process.platform !== "darwin" && process.platform !== "linux").each([
-  { label: "reports live commands and redacts credential arguments", useSecretEnv: false, sleepers: 0 },
+  { label: "reports live PIDs without command arguments", useSecretEnv: false, sleepers: 0 },
   { label: "keeps declared secret values private after the environment changes", useSecretEnv: true, sleepers: 0 },
   { label: "limits the listing to twenty live members", useSecretEnv: false, sleepers: 20 },
 ])("$label after a named runtime loses its wrapper", async ({ useSecretEnv, sleepers }) => {
@@ -83,15 +83,13 @@ it.skipIf(process.platform !== "darwin" && process.platform !== "linux").each([
     expect(orphan.members).toHaveLength(Math.min(20, pids.length));
     expect(orphan.members.every(({ pid }) => pids.includes(pid))).toBe(true);
     if (!sleepers && !useSecretEnv) {
-      expect(orphan.members).toContainEqual({ pid: pids[0], command: expect.stringContaining("app.mjs") });
-      expect(orphan.members.find(({ pid }) => pid === pids[2])?.command).toHaveLength(200);
-      expect(orphan.members).toContainEqual({ pid: pids[4], command: expect.stringContaining("[REDACTED]") });
+      expect(orphan.members).toContainEqual({ pid: pids[0], program: path.basename(process.execPath) });
       expect((await run("status", "b")).value).toMatchObject({ runtime: "b", state: "ready" });
       expect((await run("status", "b")).output).not.toContain("processGroup");
       const statusText = (await run("status", "a", false)).output;
       expect(statusText).toContain(`process app: unverified (process group ${wrapper.pid})`);
       expect(statusText).toContain("repeat this invocation with down in place of status and all options preserved.");
-      expect(statusText).not.toContain("test-short-option-value");
+      expect(statusText).not.toMatch(/app\.mjs|hold\.mjs|test-positional-value|test-short-option-value/);
     }
     const down = await run("down");
     expect(down.value).toMatchObject({ ok: false, state: "degraded", cleanup: {
@@ -106,7 +104,7 @@ it.skipIf(process.platform !== "darwin" && process.platform !== "linux").each([
     expect(registry.allocations).toContainEqual(expect.objectContaining({ invocationId: up.value.invocationId, port, state: "active" }));
     const output = status.output + down.output;
     for (const value of ["test-original-private-value", "test-replacement-private-value", "test-flag-value", "test-flattened-value", "test-short-option-value"]) expect(output).not.toContain(value);
-    if (!sleepers) expect(output).toContain("[REDACTED]");
+    expect(status.output + JSON.stringify(down.value.cleanup)).not.toMatch(/"command"|app\.mjs|hold\.mjs|test-positional-value|\[REDACTED\]/);
 
     await stopMembers();
     await expect.poll(() => members.some(({ pid }) => processExists(pid))).toBe(false);

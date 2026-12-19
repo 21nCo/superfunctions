@@ -619,7 +619,7 @@ function statusLines(result: Record<string, unknown>): string[] {
   const runtime = typeof result.runtime === "string" ? result.runtime : "default";
   const named = (items: unknown, label: string, field: string) => (Array.isArray(items) ? items as Array<Record<string, unknown>> : []).map((item) => `${label} ${String(item.name)}: ${String(item[field])}`);
   const processes = (Array.isArray(result.processes) ? result.processes : []) as Array<{ name: string; state: string; orphan?: {
-    processGroup: number; members: Array<{ pid: number; command: string }>; truncated: boolean; listingError?: string;
+    processGroup: number; members: Array<{ pid: number; program?: string }>; truncated: boolean; listingError?: string;
   } }>;
   const routes = (Array.isArray(result.routes) ? result.routes : []) as Array<{ name: string; hostname: string; health: string; message: string }>;
   const urls = Object.entries((result.urls ?? {}) as Record<string, string>);
@@ -631,7 +631,7 @@ function statusLines(result: Record<string, unknown>): string[] {
     `runtime ${runtime}: ${String(result.state)}${typeof result.profile === "string" ? ` (profile ${result.profile})` : ""}`,
     ...processes.flatMap(({ name, state, orphan }) => [
       `process ${name}: ${state}${orphan ? ` (process group ${orphan.processGroup})` : ""}`,
-      ...(orphan?.members.map(({ pid, command }) => `  PID ${pid}: ${command}`) ?? []),
+      ...(orphan?.members.map(({ pid, program }) => `  PID ${pid}${program ? `: ${program}` : ""}`) ?? []),
       ...(orphan?.listingError ? [`  Member listing unavailable (${orphan.listingError}).`] : []),
       ...(orphan?.truncated ? ["  More group members omitted."] : []),
       ...(orphan ? ["  Verify the listed PIDs still belong to this runtime before stopping them, then repeat this invocation with down in place of status and all options preserved."] : []),

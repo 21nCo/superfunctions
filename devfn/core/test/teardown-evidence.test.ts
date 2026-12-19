@@ -119,6 +119,7 @@ it.skipIf(process.platform !== "darwin" && process.platform !== "linux")("report
         releasedPorts: false, errors: [expect.stringContaining("Fixture process stop failed.")],
         orphans: [{ orphan: { processGroup: wrapper.pid, members: [expect.objectContaining({ pid: application })] } }],
       } });
+      expect(stopped.cleanup?.errors[0]).toContain("repeat this devfn down invocation with the same options.");
       expect(processExists(application)).toBe(true);
     } finally {
       stop.mockRestore();
