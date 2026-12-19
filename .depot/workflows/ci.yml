@@ -56,12 +56,6 @@ jobs:
         with:
           node-version: "20"
 
-      - name: Refresh common target branches
-        run: |
-          git fetch --no-tags --depth=1 origin dev || true
-          git fetch --no-tags --depth=1 origin next || true
-          git fetch --no-tags --depth=1 origin main || true
-
       - name: Verify CI planner
         run: node --test scripts/ci-plan.test.mjs
 

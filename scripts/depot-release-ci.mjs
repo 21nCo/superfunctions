@@ -13,7 +13,8 @@
 // The generated workflow differs from ci.yml only in these ways: it runs on release tag pushes alone; it drops the
 // pull-request-only job; every job runs on a Depot runner of the size listed in RUNNERS; it drops the cross-run Turbo
 // and npm/pip caches (a push run replays no cached task anyway, and setup-node's cache cannot reach Depot CI's cache
-// service); and every job after Plan runs only when Plan decides this tag push runs the release CI (`decide`).
+// service) and Plan's shallow branch refresh (see DROPPED_STEPS); and every job after Plan runs only when Plan decides
+// this tag push runs the release CI (`decide`).
 
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
@@ -42,8 +43,13 @@ export const RUNNERS = Object.freeze({
 /** Jobs a push never runs. */
 export const DROPPED_JOBS = Object.freeze(['uifn-version-bump']);
 
-/** Steps of the cross-run Turbo cache, which a push run never replays from. */
+/**
+ * Steps of the cross-run Turbo cache, which a push run never replays from, and Plan's shallow refresh of dev, next and
+ * main: the checkout already has their full history, and a depth-1 fetch of a dev that has moved past the tagged commit
+ * would cut the history `git merge-base HEAD origin/dev` needs (a tag push has no `before` commit to diff from).
+ */
 const DROPPED_STEPS = Object.freeze([
+  'Refresh common target branches',
   'Turbo cache key',
   'Restore Turbo cache',
   'Set the restored Turbo cache aside',

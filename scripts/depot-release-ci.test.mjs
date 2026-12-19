@@ -37,6 +37,8 @@ test('the Depot workflow runs only on release tag pushes, with every push job of
   // No cross-run cache: a push run replays nothing, and setup-node's cache cannot reach Depot CI's cache service.
   assert.doesNotMatch(text, /actions\/cache|^\s+cache(-dependency-path)?:|turbo-cache-merge\.mjs --(record|merge)|uifn-version-bump/m);
   assert.doesNotMatch(text, /ubuntu-latest|latchkey|\n{3}/);
+  // A depth-1 fetch of a dev that moved past the tagged commit would break Plan's merge base (no `before` on a tag push).
+  assert.doesNotMatch(text, /--depth=1 origin dev|Refresh common target branches/);
   // The steps that test, build and check are all still there.
   for (const step of ['Build', 'Typecheck', 'Test', 'Lint', 'Run McpFn release gate', 'Check package', 'Public tree stays inside the public manifest', 'Release owner and CI gates (SFNS-124)']) {
     assert.ok(text.includes(`      - name: ${step}\n`), step);
