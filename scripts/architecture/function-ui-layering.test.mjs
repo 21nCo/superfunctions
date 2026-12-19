@@ -116,11 +116,12 @@ test("flags a quoted hex colour in a TSX style object, accepts token mixing, and
     "demofn/react/src/ui/Screen.tsx": [
       'import { Card } from "@uifn/components-react";',
       'import { pattern } from "@uifn/sf";',
-      'export const a = <Card style={{ color: "#ff0000", background: "color-mix(in srgb, var(--uifn-color-accent) 20%, transparent)" }} />;',
+      'export const a = <Card style={{ color: "#ff0000" }} />;',
+      'export const b = <Card style={{ background: "color-mix(in srgb, var(--uifn-color-accent) 20%, transparent)" }} />;',
     ].join("\n"),
   });
   assert.match(out, /^FLAG demofn\/react\/src\/ui\/Screen\.tsx:3: raw colour literal/m);
-  assert.doesNotMatch(out, /^FLAG demofn\/react\/src\/ui\/Screen\.tsx:3.*color-mix/m);
+  assert.doesNotMatch(out, /^FLAG demofn\/react\/src\/ui\/Screen\.tsx:4: raw colour literal/m);
   assert.match(out, /^FLAG demofn\/react\/package\.json: @demofn\/react imports @uifn\/sf but does not list it as an optional peer/m);
   assert.match(out, /^WARN demofn\/react\/package\.json: @demofn\/react imports @uifn\/components-react but does not list it in devDependencies/m);
 });

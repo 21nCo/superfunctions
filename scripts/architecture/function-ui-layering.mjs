@@ -16,7 +16,7 @@ const parsers = await loadParsers();
 
 const frameworkPackage = /^(?!uifn\/)[a-z0-9-]+fn\/(?:svelte|react|solid)$/;
 const testSource = /(?:^|\/)(?:__tests__|__fixtures__|__mocks__|tests?|type-tests?|e2e|fixtures|stories)\/|\.(?:test|spec|stories)\.[^.]+$/;
-const toolConfig = /(?:^|\/)[^/]*\.config\.[^/]+$/;
+const toolConfig = /(?:^|\/)(?:vitest|vite|tsup|svelte|eslint|playwright|jest|rollup|tailwind|postcss|tsdown|unbuild)\.config\.[^/]+$/;
 const isUifn = name => name === "@uifn" || name?.startsWith("@uifn/");
 const aliasTarget = range => (typeof range === "string" && range.startsWith("npm:") ? packageNameOf(range.slice(4).replace(/@[^@/]+$/, "")) : null);
 const styleSource = /\.(?:svelte|css|tsx|jsx)$/;
@@ -26,7 +26,7 @@ const blankComments = text => text.replace(/\/\*[\s\S]*?\*\/|<!--[\s\S]*?-->/g, 
   .replace(/(^|[^:])\/\/.*$/gm, (match, lead) => lead + " ".repeat(match.length - lead.length));
 const blank = text => blankComments(text).replace(/url\([^)]*\)/g, match => match.replace(/[^\n]/g, " "));
 const lineOf = (text, index) => text.slice(0, index).split("\n").length;
-const hexColour = /(?<=[:(,\s]|(?<!href=|to=|id=)["'`])#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})(?![-\w])(?!\s*[{,])/g;
+const hexColour = /(?<=[:(,\s]|:\s*["'`])#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})(?![-\w])(?!\s*\{)/g;
 const functionColour = /\b(?:rgb|rgba|hsl|hsla|oklch|oklab|lab|lch|hwb)\(/gi;
 const namedColour = /(?:^|[\s;{"'])(?:color|background(?:-color)?|border(?:-[a-z]+)?-color|fill|stroke|outline-color)\s*:\s*["']?(?:white|black|red|green|blue|gray|grey|orange|yellow|purple|pink|silver|navy|teal)\b/gi;
 const declaration = /([a-zA-Z-]+)\s*:\s*([^;{}]+)/g;
@@ -66,6 +66,12 @@ for (const dir of directories) {
   const uiRoot = `${dir}/src/ui`;
   let usesUifn = false;
   const uifnImports = new Set();
+  const aliases = new Map();
+  for (const field of ["dependencies", "optionalDependencies", "peerDependencies", "devDependencies"]) {
+    for (const [name, range] of Object.entries(manifest[field] ?? {})) {
+      if (isUifn(aliasTarget(range))) aliases.set(name, aliasTarget(range));
+    }
+  }
   for (const file of files) {
     if (!file.startsWith(prefix) || !["100644", "100755"].includes(tracked.get(file))) continue;
     const relative = file.slice(prefix.length);
@@ -83,14 +89,21 @@ for (const dir of directories) {
     }
     if (/\.(?:css|svelte)$/.test(file)) {
       const stripped = blankComments(text);
-      for (const match of stripped.matchAll(/@import\s+(?:url\(\s*)?["']([^"']+)["']/g)) {
-        specifiers.push({ specifier: match[1], line: lineOf(stripped, match.index) });
+      // Only CSS counts: a whole stylesheet, or the <style> blocks of a Svelte file.
+      const css = file.endsWith(".css")
+        ? [[0, stripped]]
+        : [...stripped.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/g)].map(m => [m.index + m[0].indexOf(m[1]), m[1]]);
+      for (const [offset, block] of css) {
+        for (const match of block.matchAll(/@import\s+(?:url\(\s*)?["']?([^"')\s;]+)/g)) {
+          specifiers.push({ specifier: match[1], line: lineOf(stripped, offset + match.index) });
+        }
       }
     }
     for (const { specifier, line } of specifiers) {
-      if (isUifn(packageNameOf(specifier))) {
+      const imported = aliases.get(packageNameOf(specifier)) ?? packageNameOf(specifier);
+      if (isUifn(imported)) {
         usesUifn = true;
-        uifnImports.add(packageNameOf(specifier));
+        uifnImports.add(aliases.has(packageNameOf(specifier)) ? packageNameOf(specifier) : imported);
         if (!underUi) issues.add(`${file}:${line}: imports ${specifier} outside src/ui/`);
       } else if (!underUi && (specifier.startsWith("./") || specifier.startsWith("../"))) {
         const target = path.posix.join(path.posix.dirname(file), specifier);
