@@ -433,6 +433,17 @@ test('depot: only a finished push of a release tag, on the release commit, on de
     [depotWorkflow({ jobs: depotJobs().slice(0, 2) }), 'it has no python job'],
     [depotWorkflow({ status: 'cancelled', execution: 'cancelled', jobs: depotJobs('cancelled').map(job => ({ ...job, status: 'cancelled' })) }), 'it was cancelled before any job started'],
   ];
+  // A cancelled run with any sign that something started keeps its veto, even with a green GitHub run.
+  const cancelled = () => depotWorkflow({ status: 'cancelled', execution: 'cancelled', jobs: depotJobs('cancelled').map(job => ({ ...job, status: 'cancelled' })) });
+  const startedJob = cancelled();
+  startedJob.jobs[1].startedAt = '2026-12-19T10:00:00Z';
+  const startedExecution = cancelled();
+  startedExecution.executions[0].startedAt = '2026-12-19T10:00:00Z';
+  const oddAttempts = cancelled();
+  oddAttempts.jobs[1].attempts = 'one';
+  for (const workflow of [startedJob, startedExecution, oddAttempts]) {
+    await refuses(depotGate(t, depotFetch({ runs: workflowRuns(workflowRun()), workflows: [workflow] }).fetchImpl), 'failed', 'workflow cancelled');
+  }
   for (const [workflow, fragment] of cases) {
     // The GitHub run still decides: queued is in progress.
     await refuses(depotGate(t, depotFetch({ runs: queued, workflows: [workflow] }).fetchImpl), 'in-progress', fragment);

@@ -41,8 +41,9 @@ export const RUNNERS = Object.freeze({
   'mcpfn-node18-cjs': 'depot-ubuntu-24.04',
 });
 
-/** Jobs a push never runs. */
+/** Jobs a push never runs; generate checks that each still runs only on pull requests. */
 export const DROPPED_JOBS = Object.freeze(['uifn-version-bump']);
+const PULL_REQUEST_ONLY = /^ {4}if: github\.repository == '21nCo\/superfunctions' && \(github\.event_name == 'pull_request' && [^|]+\)$/;
 
 /**
  * Steps of the cross-run Turbo cache, which a push run never replays from, and Plan's shallow refresh of dev, next and
@@ -69,7 +70,8 @@ const PERMISSIONS = 'permissions:\n  contents: read';
 /** The marker job and its cache key; Plan looks the key up, so a commit whose release CI passed runs it once. */
 export const PASSED_JOB = 'release-ci-passed';
 const PASSED_KEY = 'depot-release-ci-passed-${{ github.sha }}';
-const PASSED_PATH = '.depot-release-ci-passed';
+// Outside the checkout, so Plan's checks of the tree never see it; the cache keys on this exact path string.
+const PASSED_PATH = '/tmp/depot-release-ci-passed';
 const CACHE_RESTORE = 'actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0';
 const CACHE_SAVE = 'actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0';
 
@@ -103,8 +105,8 @@ concurrency:
 
 `;
 
-const PLAN_STEP = `      # An earlier run of this commit that passed every job saved this marker (the Release CI passed job). Without the
-      # cache service the lookup fails open: this run tests the commit again.
+const PLAN_STEP = `      # A run of this commit that passed every job saved this marker, holding its run id (the Release CI passed job).
+      # Without the cache service the lookup fails open: this run tests the commit again.
       - name: Look for an earlier passing release CI run of this commit
         id: passed
         continue-on-error: true
@@ -112,14 +114,14 @@ const PLAN_STEP = `      # An earlier run of this commit that passed every job s
         with:
           path: ${PASSED_PATH}
           key: ${PASSED_KEY}
-          lookup-only: true
 
       # scripts/depot-release-ci.mjs decide: run=true only while superfunctions.owners.json has ci.depot, before its end
-      # time, on a release tag push, when no earlier run of this commit passed.
+      # time, on a release tag push, unless another run of this commit passed (a re-run of the passed run runs again).
       - name: Decide whether this tag push runs the release CI
         id: depot
         env:
           PASSED_BEFORE: \${{ steps.passed.outputs.cache-hit }}
+          PASSED_MARKER: ${PASSED_PATH}
         run: node scripts/depot-release-ci.mjs decide
 
 `;
@@ -132,7 +134,7 @@ const passedJob = jobs => `  ${PASSED_JOB}:
     runs-on: ${RUNNERS.plan}
     steps:
       - name: Mark this commit's release CI as passed
-        run: echo "\${GITHUB_SHA}" > ${PASSED_PATH}
+        run: echo "\${GITHUB_RUN_ID}" > ${PASSED_PATH}
 
       - name: Save the marker
         continue-on-error: true
@@ -148,10 +150,12 @@ const indentOf = line => line.length - line.trimStart().length;
 
 /** Refuses a ci.yml top level this port does not reproduce: a key other than TOP_LEVEL, or other permissions. */
 function checkTopLevel(lines) {
+  // Every unindented line is a comment or one of TOP_LEVEL written plainly: a quoted or spaced key could hide another.
   for (const line of lines) {
-    const key = /^([A-Za-z0-9_-]+):/.exec(line);
-    if (key && !TOP_LEVEL.includes(key[1])) {
-      throw new GenerateError(`${SOURCE} has a top-level ${key[1]}: that the Depot workflow does not reproduce (see TOP_LEVEL in scripts/depot-release-ci.mjs)`);
+    if (line === '' || /^\s/.test(line) || line.startsWith('#')) continue;
+    const key = /^([a-z]+):(?: |$)/.exec(line);
+    if (!key || !TOP_LEVEL.includes(key[1])) {
+      throw new GenerateError(`${SOURCE} has a top-level line the Depot workflow does not reproduce: ${line} (see TOP_LEVEL in scripts/depot-release-ci.mjs)`);
     }
   }
   const at = lines.indexOf('permissions:');
@@ -273,6 +277,11 @@ export function generate(source) {
   const lines = source.replace(/\n$/, '').split('\n');
   checkTopLevel(lines.slice(0, lines.indexOf('jobs:') === -1 ? lines.length : lines.indexOf('jobs:')));
   const { jobs } = splitJobs(lines);
+  for (const job of jobs.filter(job => DROPPED_JOBS.includes(job.id))) {
+    if (!job.lines.some(line => PULL_REQUEST_ONLY.test(line))) {
+      throw new GenerateError(`${SOURCE} job ${job.id} no longer runs only on pull requests, so the Depot workflow cannot drop it`);
+    }
+  }
   const kept = jobs.filter(job => !DROPPED_JOBS.includes(job.id));
   const missing = DROPPED_JOBS.filter(id => !jobs.some(job => job.id === id));
   if (missing.length > 0) throw new GenerateError(`${SOURCE} has no ${missing.join(', ')} job to drop`);
@@ -312,21 +321,30 @@ const globRegExp = glob => new RegExp(`^${glob.split('*').map(part => part.repla
 
 /**
  * Whether this push runs the release CI, and why: ci.depot is present and has not ended, the ref is a release tag, and
- * no earlier run of this commit passed (the Release CI passed job's marker).
- * @param {{ depot: { until: string } | null | undefined, ref: string, passedBefore: boolean, now?: Date }} input
+ * no other run of this commit passed (the Release CI passed job's marker holds that run's id; a re-run of the run that
+ * saved it runs again, so the re-run still holds the evidence).
+ * @param {{ depot: { until: string } | null | undefined, ref: string, passedBy: string | null, runId: string, now?: Date }} input
  */
-export function decide({ depot, ref, passedBefore, now = new Date() }) {
+export function decide({ depot, ref, passedBy, runId, now = new Date() }) {
   if (!depot) return { run: false, why: 'superfunctions.owners.json has no ci.depot section' };
   if (!(now.getTime() < Date.parse(depot.until))) return { run: false, why: `ci.depot ended at ${depot.until}` };
   const tag = ref.startsWith('refs/tags/') ? ref.slice('refs/tags/'.length) : null;
   if (!tag || !TAG_GLOBS.some(glob => globRegExp(glob).test(tag))) return { run: false, why: `${ref || 'this ref'} is not a release tag push` };
-  if (passedBefore) return { run: false, why: 'an earlier run of this commit passed the release CI' };
+  if (passedBy && passedBy !== runId) return { run: false, why: `run ${passedBy} of this commit passed the release CI` };
   return { run: true, why: `release tag ${tag} runs the release CI` };
 }
 
 function runDecide() {
   const depot = loadOwners({ root: REPO_ROOT }).publicManifest.ci?.depot ?? null;
-  const result = decide({ depot, ref: process.env.GITHUB_REF ?? '', passedBefore: process.env.PASSED_BEFORE === 'true' });
+  let passedBy = null;
+  if (process.env.PASSED_BEFORE === 'true' && process.env.PASSED_MARKER) {
+    try {
+      passedBy = readFileSync(process.env.PASSED_MARKER, 'utf8').trim() || null;
+    } catch {
+      passedBy = null; // An unreadable marker tests the commit again.
+    }
+  }
+  const result = decide({ depot, ref: process.env.GITHUB_REF ?? '', passedBy, runId: process.env.GITHUB_RUN_ID ?? '' });
   console.log(`${result.run ? 'Running' : 'Not running'} the release CI: ${result.why}.`);
   if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `run=${result.run}\n`);
 }

@@ -127,23 +127,23 @@ jobs:
       - name: Verify next sync notifier workflow
         run: node --test scripts/notify-next-sync-workflow.test.mjs
 
-      # An earlier run of this commit that passed every job saved this marker (the Release CI passed job). Without the
-      # cache service the lookup fails open: this run tests the commit again.
+      # A run of this commit that passed every job saved this marker, holding its run id (the Release CI passed job).
+      # Without the cache service the lookup fails open: this run tests the commit again.
       - name: Look for an earlier passing release CI run of this commit
         id: passed
         continue-on-error: true
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: .depot-release-ci-passed
+          path: /tmp/depot-release-ci-passed
           key: depot-release-ci-passed-${{ github.sha }}
-          lookup-only: true
 
       # scripts/depot-release-ci.mjs decide: run=true only while superfunctions.owners.json has ci.depot, before its end
-      # time, on a release tag push, when no earlier run of this commit passed.
+      # time, on a release tag push, unless another run of this commit passed (a re-run of the passed run runs again).
       - name: Decide whether this tag push runs the release CI
         id: depot
         env:
           PASSED_BEFORE: ${{ steps.passed.outputs.cache-hit }}
+          PASSED_MARKER: /tmp/depot-release-ci-passed
         run: node scripts/depot-release-ci.mjs decide
 
       # Pull requests build, typecheck and test only the packages they change plus their dependents; pushes to
@@ -620,11 +620,11 @@ jobs:
     runs-on: depot-ubuntu-24.04
     steps:
       - name: Mark this commit's release CI as passed
-        run: echo "${GITHUB_SHA}" > .depot-release-ci-passed
+        run: echo "${GITHUB_RUN_ID}" > /tmp/depot-release-ci-passed
 
       - name: Save the marker
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: .depot-release-ci-passed
+          path: /tmp/depot-release-ci-passed
           key: depot-release-ci-passed-${{ github.sha }}

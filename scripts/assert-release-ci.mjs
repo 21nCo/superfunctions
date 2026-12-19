@@ -302,7 +302,10 @@ export function evaluateDepotWorkflow({ sha, depot, workflow }) {
   const known = ['finished', 'skipped', ...DEPOT_PENDING_STATES];
   const listStates = list => list.map(([what, state]) => `${what} ${state || 'has no state'}`).join(', ');
   // A newer push of the same commit replaces a run still waiting for the one in progress: no job of it ever started.
-  const started = jobs.some(job => Array.isArray(job?.attempts) && job.attempts.length > 0);
+  // Any sign of a start (an attempt, a start time, an attempts field that is not a list) keeps the cancellation's veto.
+  const started =
+    executions.some(execution => text(execution?.startedAt) !== '') ||
+    jobs.some(job => text(job?.startedAt) !== '' || (job?.attempts !== undefined && (!Array.isArray(job.attempts) || job.attempts.length > 0)));
   if (text(workflow.workflowStatus) === 'cancelled' && !started && jobs.every(job => ['cancelled', 'skipped', ''].includes(text(job?.status)))) {
     return { state: 'not-counted', url, why: 'it was cancelled before any job started' };
   }
