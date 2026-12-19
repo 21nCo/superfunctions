@@ -7,40 +7,26 @@
 ## Install
 
 ```bash
-npm install authfn @superfunctions/db @authfn/password @authfn/email-otp
+npm install authfn @superfunctions/db@0.3.4
 ```
 
-This installs the database adapter and both plugins used below. In your app, install only the plugin packages you use (`@authfn/password`, `@authfn/email-otp`, `@authfn/social-oauth`, `@authfn/api-keys`, `@authfn/two-factor`, `@authfn/multi-region`, `@authfn/native-handoff`) and add `@authfn/client` for browsers.
+This installs the core and the database adapter version used by AuthFn 0.13. For password sign-in or email codes, add `@authfn/password` or `@authfn/email-otp` at versions that depend on your installed version of `authfn`. Other optional plugins include `@authfn/social-oauth`, `@authfn/api-keys`, `@authfn/two-factor`, `@authfn/multi-region`, and `@authfn/native-handoff`. Add `@authfn/client` for browsers.
 
 ## Two-stage API
 
-Declare a side-effect-free app, then inject runtime dependencies:
+Declare a side-effect-free app with the built-in routes, then inject an in-memory database to run it locally.
 
 ```ts
-import { memoryAdapter } from '@superfunctions/db/adapters';
-import { authFnPlugins, authfn } from 'authfn';
-import { authFnPasswordPlugin } from '@authfn/password';
-import { authFnEmailOtpPlugin } from '@authfn/email-otp';
+import { memoryAdapter } from '@superfunctions/db/adapters/memory';
+import { authfn } from 'authfn';
 
 const authApp = authfn({
   namespace: 'authfn',
-  plugins: authFnPlugins(
-    authFnPasswordPlugin(),
-    authFnEmailOtpPlugin()
-  )
+  plugins: []
 });
 
 const auth = authApp.createServer({
-  database: memoryAdapter({ debug: false }),
-  pluginRuntime: {
-    emailOtp: {
-      delivery: {
-        async send(input) {
-          return { sent: true, metadata: { channel: input.channel } };
-        }
-      }
-    }
-  }
+  database: memoryAdapter({ debug: false })
 });
 ```
 
