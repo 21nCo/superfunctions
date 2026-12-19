@@ -423,7 +423,9 @@ function receiptRoutesMatch(receipt: LifecycleReceipt, expected: readonly Omit<P
     const saved = actual.get(route.id);
     if (!saved) return false;
     const current = saved as unknown as Record<string, unknown>;
-    const planned = route as unknown as Record<string, unknown>;
+    // An exact registered route started by a release that recorded no holder still serves the same name; it records one on its next replacement.
+    const { holder: _holder, holderRuntime: _holderRuntime, ...unheld } = route;
+    const planned = (route.registeredDomain !== undefined && saved.holder === undefined && saved.holderRuntime === undefined ? unheld : route) as unknown as Record<string, unknown>;
     if (current.certificateDigest !== undefined &&
       (route.tls !== "certificate" || typeof current.certificateDigest !== "string" || !/^[a-f0-9]{64}$/.test(current.certificateDigest))) return false;
     return new Set([...Object.keys(current).filter((key) => key !== "updatedAt" && key !== "certificateDigest"), ...Object.keys(planned)]).size === Object.keys(planned).length &&
@@ -773,7 +775,7 @@ async function claimLocalNames(stateDir: string, routes: readonly Omit<ProxyRout
  */
 function otherNameHint(routes: readonly Omit<ProxyRoute, "updatedAt">[], hostname: string): string {
   const route = routes.find((item) => item.holder !== undefined && item.hostname.toLowerCase() === hostname.toLowerCase());
-  return route?.registeredDomain ? ", or start this one as a named runtime (--runtime <name>), which serves its generated alias" : ", or start this one with another --name";
+  return route?.registeredDomain ? ", or start this one as a named runtime (--runtime <name>), which serves its generated alias if that alias also resolves to loopback (and, with certificate TLS, the certificate covers it)" : ", or start this one with another --name";
 }
 
 /** The --state-dir a suggested command needs: none for the default state directory. */

@@ -154,7 +154,8 @@ export interface HostnameSpec {
   /**
    * Serve the registered domain itself as the one literal route hostname,
    * with no host label or worktree alias. Requires domain; excludes host.
-   * Only the default runtime of the primary worktree may serve it.
+   * The default runtime of any worktree, primary or linked, may serve it,
+   * one lifecycle at a time; a named runtime gets its generated alias.
    */
   exact?: boolean;
   /**

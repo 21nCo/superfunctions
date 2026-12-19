@@ -328,8 +328,8 @@ server.listen(Number(process.env.DEVFN_PORT_APP), "127.0.0.1");\n`);
     const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.test", "-c", "commit.gpgsign=false", ...args], { cwd, stdio: "ignore" });
     git(primary, "add", "server.mjs");
     git(primary, "commit", "-m", "fixture");
-    git(primary, "worktree", "add", "-q", linked);
-    git(primary, "worktree", "add", "-q", second);
+    git(primary, "worktree", "add", "-q", "--detach", linked, "HEAD");
+    git(primary, "worktree", "add", "-q", "--detach", second, "HEAD");
     await Promise.all([mkdir(stateDir), mkdir(toolsDir)]);
     const identity = await resolveInstanceIdentity("fixture", linked);
     expect(identity.isPrimaryWorktree).toBe(false);
@@ -366,6 +366,14 @@ server.listen(Number(process.env.DEVFN_PORT_APP), "127.0.0.1");\n`);
     const fromPrimary = await orchestrator.up({ config, root: primary, stateDir });
     expect(fromPrimary.routes).toMatchObject([{ hostname: "local.example.test", holder: await realpath(primary) }]);
     await expect(orchestrator.up({ config, root: linked, stateDir })).rejects.toMatchObject({ code: "DEVFN_LOCAL_NAME_HELD", details: { holder: await realpath(primary) } });
+    // A primary lifecycle whose receipt predates holders on exact registered routes stays ready rather than being replaced.
+    const legacy = (await readReceipt(config, primary, fromPrimary.instanceId))!;
+    await writeReceipt({ ...legacy, routes: legacy.routes.map(({ holder: _holder, ...route }) => route) });
+    const routesFile = path.join(stateDir, "proxy-routes.json");
+    const routeState = JSON.parse(await readFile(routesFile, "utf8")) as { routes: Array<Record<string, unknown>> };
+    await writeFile(routesFile, JSON.stringify({ ...routeState, routes: routeState.routes.map(({ holder: _holder, ...route }) => route) }));
+    expect(await orchestrator.status({ config, root: primary })).toMatchObject({ ok: true, state: "ready", urls: fromPrimary.urls });
+    await expect(orchestrator.up({ config, root: primary, stateDir })).rejects.toMatchObject({ code: "DEVFN_ALREADY_RUNNING" });
     expect((await orchestrator.down({ config, root: primary, stateDir })).state).toBe("stopped");
   } finally {
     for (const root of roots) await orchestrator.down({ config, root, stateDir }).catch(() => undefined);
