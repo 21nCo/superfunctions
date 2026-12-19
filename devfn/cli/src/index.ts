@@ -204,7 +204,7 @@ async function trustedConfig(args: ParsedArgs, cwd: string, stateDir: string) {
   catch (error) {
     if (error instanceof DevFnConfigError) throw error;
     if (error instanceof Error && error.message.startsWith("DevFn manifest is not trusted:")) {
-      throw new DevFnError("DEVFN_MANIFEST_UNTRUSTED", `Manifest ${manifest.path} can define lifecycle commands and is not trusted. Review it, then rerun with --trust. When the manifest is inside your Git worktree, trust for this path and exact content applies to every worktree of the repository.`);
+      throw new DevFnError("DEVFN_MANIFEST_UNTRUSTED", `Manifest ${manifest.path} can define lifecycle commands and is not trusted. Review it, then rerun with --trust. In a verified Git worktree, trust for this path and exact content applies across the repository's worktrees.`);
     }
     throw error;
   }

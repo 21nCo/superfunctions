@@ -7,9 +7,9 @@ import { processBirthSignature, processIdentityStatus } from "./process-identity
 import { resolveRepositoryManifest } from "./trust-repository.js";
 
 interface LocationTrustKey { root: string; configPath: string }
-interface RepositoryTrustKey { repositoryIdentity: string; configPath: string }
+interface RepositoryTrustKey { repositoryIdentity: string; repositoryInstance: string; configPath: string }
 type TrustKey = LocationTrustKey | RepositoryTrustKey;
-type TrustRecord = TrustKey & { digest: string; trustedAt: string };
+type TrustRecord = ((LocationTrustKey & { fallbackOnly?: true }) | RepositoryTrustKey) & { digest: string; trustedAt: string };
 const MAX_REPOSITORY_DIGESTS = 20;
 
 export function defaultStateDir(env: NodeJS.ProcessEnv = process.env): string {
@@ -35,19 +35,26 @@ function matchesKey(record: TrustRecord, key: TrustKey): boolean {
   return "root" in record && record.root === key.root;
 }
 
+function isFallbackOnly(record: TrustRecord): boolean {
+  return "fallbackOnly" in record && record.fallbackOnly === true;
+}
+
 async function manifestTrust(root: string, configPath: string, worktreeStart: string) {
   const location: LocationTrustKey = { root, configPath };
   const repository = await resolveRepositoryManifest(configPath, worktreeStart);
   const shared: RepositoryTrustKey | undefined = repository && {
     repositoryIdentity: repository.repositoryIdentity,
+    repositoryInstance: repository.repositoryInstance,
     configPath: repository.relativePath,
   };
   return { location, shared, readPath: repository?.canonicalPath ?? configPath };
 }
 
 function hasTrust(records: TrustRecord[], digest: string, manifest: Awaited<ReturnType<typeof manifestTrust>>): boolean {
-  return records.some((record) => record?.digest === digest &&
-    (matchesKey(record, manifest.location) || (manifest.shared && matchesKey(record, manifest.shared))));
+  const shared = manifest.shared;
+  const local = records.filter((record) => matchesKey(record, manifest.location) && (!shared || !isFallbackOnly(record))).at(-1);
+  return local?.digest === digest || (shared !== undefined && records.some((record) =>
+    record?.digest === digest && "repositoryInstance" in record && record.repositoryInstance === shared.repositoryInstance && matchesKey(record, shared)));
 }
 
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -166,19 +173,27 @@ export async function isProjectTrusted(root: string, configPath: string, stateDi
 }
 
 export async function trustProject(root: string, configPath: string, stateDir = defaultStateDir(), worktreeStart = root): Promise<void> {
+  const manifest = await manifestTrust(root, configPath, worktreeStart);
   await mkdir(stateDir, { recursive: true, mode: 0o700 });
   await withTrustLock(stateDir, async () => {
     const filePath = path.join(stateDir, "trust.json");
     const records = await readTrust(filePath);
-    const manifest = await manifestTrust(root, configPath, worktreeStart);
     const digest = await configDigest(manifest.readPath);
-    const key = manifest.shared ?? manifest.location;
-    const retained = records.filter((record) => !matchesKey(record, key));
-    const recent = manifest.shared ? records.filter((record) => matchesKey(record, key) && record.digest !== digest)
-      .slice(1 - MAX_REPOSITORY_DIGESTS) : [];
-    const next = { version: 2, records: [...retained, ...recent, { ...key, digest, trustedAt: new Date().toISOString() }] };
+    const approval = { digest, trustedAt: new Date().toISOString() };
+    const { location, shared } = manifest;
+    const next = records.filter((record) => {
+      if (matchesKey(record, location)) return shared && !isFallbackOnly(record);
+      return !shared || !matchesKey(record, shared);
+    });
+    if (shared) {
+      const recent = records.filter((record) => matchesKey(record, shared) && record.digest !== digest &&
+        "repositoryInstance" in record && record.repositoryInstance === shared.repositoryInstance).slice(1 - MAX_REPOSITORY_DIGESTS);
+      next.push(...recent, { ...shared, ...approval }, { ...location, ...approval, fallbackOnly: true });
+    } else {
+      next.push({ ...location, ...approval });
+    }
     const temp = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
-    await writeFile(temp, `${JSON.stringify(next, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+    await writeFile(temp, `${JSON.stringify({ version: 2, records: next }, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
     await rename(temp, filePath);
   });
 }

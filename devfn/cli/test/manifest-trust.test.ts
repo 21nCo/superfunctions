@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { copyFile, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, rename, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { configDigest, isProjectTrusted, trustProject } from "@devfn/config";
@@ -8,6 +8,7 @@ import { temporaryDirectories } from "../../test-support/temp-directories.mjs";
 import { runCli } from "../src/index.js";
 
 const tempDir = temporaryDirectories(afterEach);
+const gitTrustTest = it.skipIf(process.platform === "win32");
 const execFileAsync = promisify(execFile);
 const git = (cwd: string, ...args: string[]) => execFileAsync("git", ["-C", cwd, ...args], { timeout: 5000 });
 const filename = "devfn.config.json";
@@ -31,15 +32,15 @@ function fixture() {
   return { parent, stateDir, trustFile, invoke };
 }
 
-async function initRepository(root: string) {
+async function initRepository(root: string, metadata?: string) {
   await mkdir(root);
-  await git(root, "init");
+  await git(root, "init", ...(metadata ? [`--separate-git-dir=${metadata}`] : []));
   await writeFile(path.join(root, filename), original);
   await git(root, "add", filename);
   await git(root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "-c", "commit.gpgsign=false", "commit", "-m", "Add fixture manifest");
 }
 
-it("shares exact CLI approvals across real worktrees and keeps a second clone separate", async () => {
+gitTrustTest("shares exact CLI approvals across real worktrees and keeps a second clone separate", async () => {
   const { parent, invoke } = fixture();
   const origin = path.join(parent, "origin");
   const primary = path.join(parent, "primary");
@@ -52,6 +53,7 @@ it("shares exact CLI approvals across real worktrees and keeps a second clone se
   await git(primary, "worktree", "add", "--detach", linked);
   try {
     expect(await invoke(primary, "status", "--trust")).toMatchObject({ code: 0 });
+    expect(await invoke(parent, "status", "--config", path.join(primary, filename))).toMatchObject({ code: 0 });
     expect(await invoke(linked, "up")).toMatchObject({ code: 0, value: { state: "ready" } });
     expect(await invoke(linked, "down")).toMatchObject({ code: 0 });
     await symlink(linked, alias, "junction");
@@ -71,10 +73,43 @@ it("shares exact CLI approvals across real worktrees and keeps a second clone se
     const differentPath = path.join(linked, "alternate.json");
     await copyFile(linkedManifest, differentPath);
     expect(await invoke(linked, "status", "--config", differentPath)).toMatchObject(untrusted);
+
+    const alternateDirectory = path.join(linked, "src-alias");
+    await symlink(subdirectory, alternateDirectory, "junction");
+    await copyFile(linkedManifest, path.join(subdirectory, filename));
+    expect(await invoke(linked, "status", "--config", path.join(subdirectory, filename), "--trust")).toMatchObject({ code: 0 });
+    expect(await invoke(linked, "status", "--config", path.join(alternateDirectory, filename))).toMatchObject(untrusted);
   } finally {
     await git(primary, "worktree", "remove", "--force", linked);
   }
 }, 30_000);
+
+gitTrustTest("keeps a new clone at an old checkout path separate", async () => {
+  const { parent, invoke } = fixture();
+  const origin = path.join(parent, "origin");
+  const clone = path.join(parent, "clone");
+  await initRepository(origin);
+  await git(parent, "clone", origin, clone);
+  expect(await invoke(clone, "status", "--trust")).toMatchObject({ code: 0 });
+  await rename(clone, path.join(parent, "previous"));
+  await git(parent, "clone", origin, clone);
+  expect(await invoke(clone, "status")).toMatchObject(untrusted);
+});
+
+gitTrustTest("shares approvals from a separate Git directory with a configured primary checkout", async () => {
+  const { parent, invoke } = fixture();
+  const primary = path.join(parent, "primary");
+  const linked = path.join(parent, "linked");
+  await initRepository(primary, path.join(parent, "metadata"));
+  await git(primary, "config", "--local", "core.worktree", primary);
+  await git(primary, "worktree", "add", "--detach", linked);
+  try {
+    expect(await invoke(primary, "status", "--trust")).toMatchObject({ code: 0 });
+    expect(await invoke(linked, "status")).toMatchObject({ code: 0 });
+  } finally {
+    await git(primary, "worktree", "remove", "--force", linked);
+  }
+});
 
 it("keeps the latest location approval outside Git and for out-of-root --config files", async () => {
   const { parent, invoke, trustFile } = fixture();
@@ -102,7 +137,7 @@ it("keeps the latest location approval outside Git and for out-of-root --config 
   expect(records.every((record: object) => !Object.hasOwn(record, "repositoryIdentity"))).toBe(true);
 });
 
-it("reads version 1 location approvals and preserves them when writing version 2", async () => {
+gitTrustTest("reads version 1 location approvals and preserves them when writing version 2", async () => {
   const { parent, invoke, stateDir, trustFile } = fixture();
   const primary = path.join(parent, "primary");
   const configPath = path.join(primary, filename);
@@ -114,12 +149,12 @@ it("reads version 1 location approvals and preserves them when writing version 2
   expect(await invoke(primary, "status", "--trust")).toMatchObject({ code: 0 });
   expect(JSON.parse(await readFile(trustFile, "utf8"))).toMatchObject({
     version: 2,
-    records: [previous, { repositoryIdentity: expect.any(String), configPath: filename, digest: previous.digest }],
+    records: [previous, { repositoryIdentity: expect.any(String), configPath: filename, digest: previous.digest }, { ...previous, trustedAt: expect.any(String), fallbackOnly: true }],
   });
   expect(await invoke(primary, "status")).toMatchObject({ code: 0 });
 });
 
-it("retains 20 digests per repository and path and serializes independent writes", async () => {
+gitTrustTest("retains 20 digests per repository and path and serializes independent writes", async () => {
   const { parent, stateDir } = fixture();
   const primary = path.join(parent, "primary");
   const clone = path.join(parent, "clone");
