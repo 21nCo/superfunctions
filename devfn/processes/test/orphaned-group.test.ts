@@ -53,3 +53,14 @@ it.skipIf(!darwin)("shares a time budget between checking a possible zombie and 
   expect(first.timeout).toBeLessThanOrEqual(2_000);
   expect(second.timeout).toBeLessThan(first.timeout);
 });
+
+it.skipIf(!darwin)("reports the candidate group without members when the zombie probe times out", async () => {
+  fixture.exists.mockReturnValue(true);
+  fixture.ps.mockRejectedValueOnce(Object.assign(new Error("fixture probe timed out"), { killed: true, signal: "SIGKILL" }));
+  const display = vi.fn();
+  await expect(describeOrphanedGroup(owner, display)).resolves.toEqual({
+    processGroup: owner.pid, members: [], truncated: false, listingError: "DEVFN_PROCESS_GROUP_LIST_FAILED",
+  });
+  expect(fixture.ps).toHaveBeenCalledTimes(1);
+  expect(display).not.toHaveBeenCalled();
+});

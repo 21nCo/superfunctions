@@ -866,7 +866,8 @@ async function stopVerifiedProcess(managed: ManagedProcess, supervisor: ProcessS
     if (after === "running" || after === "unverified") {
       if (after === "unverified") noteUnverified?.(managed, result.errors.length);
       const down = isNamedRuntime(runtime) ? `devfn down --runtime ${runtime}` : "devfn down";
-      result.errors.push(`${code === "DEVFN_PROCESS_IDENTITY_UNVERIFIED" && error instanceof Error ? error.message : unverified()} Stop what remains, then rerun ${down}.`);
+      const retry = noteUnverified ? "repeat this devfn down invocation with the same options" : `rerun ${down}`;
+      result.errors.push(`${code === "DEVFN_PROCESS_IDENTITY_UNVERIFIED" && error instanceof Error ? error.message : unverified()} Stop what remains, then ${retry}.`);
     }
     return;
   }

@@ -42,7 +42,7 @@ it.skipIf(process.platform !== "darwin" && process.platform !== "linux").each([
   if (useSecretEnv) vi.stubEnv(envKey, "test-original-private-value");
   await writeFile(path.join(cwd, "app.mjs"), APP);
   await writeFile(path.join(cwd, "hold.mjs"), "setInterval(() => {}, 1000);\n");
-  await writeFile(path.join(cwd, "devfn.config.json"), JSON.stringify({
+  await writeFile(path.join(cwd, "alternate.json"), JSON.stringify({
     version: 1, project: { id: "orphan-diagnostics" }, ports: { app: { range: [45100, 45499], env: "PORT" } },
     processes: { app: { adapter: "command", command: [process.execPath, "app.mjs"], ports: ["app"],
       health: { type: "tcp", port: "app", timeoutMs: 10_000 }, env: { FIXTURE_SLEEPERS: String(sleepers) },
@@ -51,7 +51,7 @@ it.skipIf(process.platform !== "darwin" && process.platform !== "linux").each([
   }));
   const run = async (command: string, runtime = "a", json = true) => {
     let output = "";
-    const args = [command, "--runtime", runtime, "--state-dir", stateDir, "--trust", ...(json ? ["--json"] : [])];
+    const args = [command, "--config", "alternate.json", "--runtime", runtime, "--state-dir", stateDir, "--trust", ...(json ? ["--json"] : [])];
     const code = await runCli(args, { cwd, stdout: (text) => { output += text; }, stderr: (text) => { output += text; } });
     return { code, output, value: json ? JSON.parse(output) : undefined };
   };
@@ -90,7 +90,7 @@ it.skipIf(process.platform !== "darwin" && process.platform !== "linux").each([
       expect((await run("status", "b")).output).not.toContain("processGroup");
       const statusText = (await run("status", "a", false)).output;
       expect(statusText).toContain(`process app: unverified (process group ${wrapper.pid})`);
-      expect(statusText).toContain("then rerun devfn down --runtime a.");
+      expect(statusText).toContain("repeat this invocation with down in place of status and all options preserved.");
       expect(statusText).not.toContain("test-short-option-value");
     }
     const down = await run("down");
@@ -98,7 +98,7 @@ it.skipIf(process.platform !== "darwin" && process.platform !== "linux").each([
       releasedPorts: false, orphans: [{ name: "app", orphan: { processGroup: wrapper.pid, truncated: sleepers > 0 } }],
       errors: [expect.stringContaining(`Process group ${wrapper.pid}:`)],
     } });
-    expect(down.value.cleanup.errors[0]).toContain("then rerun devfn down --runtime a.");
+    expect(down.value.cleanup.errors[0]).toContain("repeat this devfn down invocation with the same options.");
     expect(processExists(pids[0])).toBe(true);
     const persisted = await readFile(receiptPath, "utf8");
     expect(JSON.parse(persisted).cleanup.orphans).toBeUndefined();

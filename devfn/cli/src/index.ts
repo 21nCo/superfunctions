@@ -617,7 +617,6 @@ export function proxyLines(value: unknown): string[] {
 /** One readable line per item of a status result: runtime header, processes, services, tasks, routes, then URLs. */
 function statusLines(result: Record<string, unknown>): string[] {
   const runtime = typeof result.runtime === "string" ? result.runtime : "default";
-  const down = runtime === "default" ? "devfn down" : `devfn down --runtime ${runtime}`;
   const named = (items: unknown, label: string, field: string) => (Array.isArray(items) ? items as Array<Record<string, unknown>> : []).map((item) => `${label} ${String(item.name)}: ${String(item[field])}`);
   const processes = (Array.isArray(result.processes) ? result.processes : []) as Array<{ name: string; state: string; orphan?: {
     processGroup: number; members: Array<{ pid: number; command: string }>; truncated: boolean; listingError?: string;
@@ -635,7 +634,7 @@ function statusLines(result: Record<string, unknown>): string[] {
       ...(orphan?.members.map(({ pid, command }) => `  PID ${pid}: ${command}`) ?? []),
       ...(orphan?.listingError ? [`  Member listing unavailable (${orphan.listingError}).`] : []),
       ...(orphan?.truncated ? ["  More group members omitted."] : []),
-      ...(orphan ? [`  Verify the listed PIDs still belong to this runtime before stopping them, then rerun ${down}.`] : []),
+      ...(orphan ? ["  Verify the listed PIDs still belong to this runtime before stopping them, then repeat this invocation with down in place of status and all options preserved."] : []),
     ]),
     ...environmentChanged.map((item) => `process ${item.name}: environment differs from start (${item.variables.join(", ")}); restarting this runtime applies this shell's values`),
     ...named(result.services, "service", "state"),

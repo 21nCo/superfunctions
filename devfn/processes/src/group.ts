@@ -18,6 +18,7 @@ export async function describeOrphanedGroup(owner: ProcessOwnerIdentity, display
   if ((process.platform !== "darwin" && process.platform !== "linux") || !Number.isSafeInteger(pid) || pid <= 1) return;
   const darwin = process.platform === "darwin";
   const deadline = performance.now() + ORPHAN_LIST_TIMEOUT_MS;
+  const listingFailure: OrphanedProcessGroup = { processGroup: pid, members: [], truncated: false, listingError: "DEVFN_PROCESS_GROUP_LIST_FAILED" };
   const ps = async (args: string[]) => {
     const timeout = Math.ceil(deadline - performance.now());
     if (timeout <= 0) throw new Error("Process listing timed out");
@@ -28,7 +29,8 @@ export async function describeOrphanedGroup(owner: ProcessOwnerIdentity, display
     try {
       const { stdout } = await ps(["-p", String(pid), "-o", "stat="]);
       if (!/^[ZX]/.test(stdout.trim()) && processExists(pid)) return;
-    } catch {
+    } catch (error) {
+      if (performance.now() >= deadline || (error instanceof Error && "killed" in error && error.killed === true)) return listingFailure;
       if (processExists(pid)) return;
     }
   }
@@ -60,7 +62,7 @@ export async function describeOrphanedGroup(owner: ProcessOwnerIdentity, display
     return result.members.length ? result : { ...result, listingError: "DEVFN_PROCESS_GROUP_NOT_VISIBLE" };
   } catch {
     // execFile errors can include raw stdout, so return only a stable code.
-    return { processGroup: pid, members: [], truncated: false, listingError: "DEVFN_PROCESS_GROUP_LIST_FAILED" };
+    return listingFailure;
   }
 }
 
