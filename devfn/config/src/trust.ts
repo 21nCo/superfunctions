@@ -4,9 +4,13 @@ import os from "node:os";
 import path from "node:path";
 
 import { processBirthSignature, processIdentityStatus } from "./process-identity.js";
+import { resolveRepositoryManifest } from "./trust-repository.js";
 
-interface TrustRecord { root: string; configPath: string; digest: string; trustedAt: string }
-interface TrustState { version: 1; records: TrustRecord[] }
+interface LocationTrustKey { root: string; configPath: string }
+interface RepositoryTrustKey { repositoryIdentity: string; configPath: string }
+type TrustKey = LocationTrustKey | RepositoryTrustKey;
+type TrustRecord = TrustKey & { digest: string; trustedAt: string };
+const MAX_REPOSITORY_DIGESTS = 20;
 
 export function defaultStateDir(env: NodeJS.ProcessEnv = process.env): string {
   return env.XDG_STATE_HOME ? path.join(env.XDG_STATE_HOME, "devfn") : path.join(os.homedir(), ".local", "state", "devfn");
@@ -16,11 +20,34 @@ export async function configDigest(configPath: string): Promise<string> {
   return createHash("sha256").update(await readFile(configPath)).digest("hex");
 }
 
-async function readTrust(filePath: string): Promise<TrustState> {
+async function readTrust(filePath: string): Promise<TrustRecord[]> {
   try {
-    const value = JSON.parse(await readFile(filePath, "utf8")) as TrustState;
-    return value.version === 1 && Array.isArray(value.records) ? value : { version: 1, records: [] };
-  } catch { return { version: 1, records: [] }; }
+    const value = JSON.parse(await readFile(filePath, "utf8")) as { version: number; records: TrustRecord[] };
+    if (!Array.isArray(value.records)) return [];
+    if (value.version === 1) return value.records.filter((record) => record && "root" in record && !("repositoryIdentity" in record));
+    return value.version === 2 ? value.records : [];
+  } catch { return []; }
+}
+
+function matchesKey(record: TrustRecord, key: TrustKey): boolean {
+  if (!record || record.configPath !== key.configPath) return false;
+  if ("repositoryIdentity" in key) return "repositoryIdentity" in record && record.repositoryIdentity === key.repositoryIdentity;
+  return "root" in record && record.root === key.root;
+}
+
+async function manifestTrust(root: string, configPath: string, worktreeStart: string) {
+  const location: LocationTrustKey = { root, configPath };
+  const repository = await resolveRepositoryManifest(configPath, worktreeStart);
+  const shared: RepositoryTrustKey | undefined = repository && {
+    repositoryIdentity: repository.repositoryIdentity,
+    configPath: repository.relativePath,
+  };
+  return { location, shared, readPath: repository?.canonicalPath ?? configPath };
+}
+
+function hasTrust(records: TrustRecord[], digest: string, manifest: Awaited<ReturnType<typeof manifestTrust>>): boolean {
+  return records.some((record) => record?.digest === digest &&
+    (matchesKey(record, manifest.location) || (manifest.shared && matchesKey(record, manifest.shared))));
 }
 
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -120,35 +147,36 @@ async function withTrustLock<T>(stateDir: string, action: () => Promise<T>): Pro
   }
 }
 
-export async function readTrustedManifest(root: string, configPath: string, stateDir = defaultStateDir()): Promise<{ bytes: Buffer; digest: string }> {
-  const bytes = await readFile(configPath);
+export async function readTrustedManifest(root: string, configPath: string, stateDir = defaultStateDir(), worktreeStart = root): Promise<{ bytes: Buffer; digest: string }> {
+  const manifest = await manifestTrust(root, configPath, worktreeStart);
+  const bytes = await readFile(manifest.readPath);
   const digest = createHash("sha256").update(bytes).digest("hex");
-  const state = await readTrust(path.join(stateDir, "trust.json"));
-  if (!state.records.some((record) => record.root === root && record.configPath === configPath && record.digest === digest)) {
+  const records = await readTrust(path.join(stateDir, "trust.json"));
+  if (!hasTrust(records, digest, manifest)) {
     throw new Error(`DevFn manifest is not trusted: ${configPath}`);
   }
   return { bytes, digest };
 }
 
 export async function isProjectTrusted(root: string, configPath: string, stateDir = defaultStateDir()): Promise<boolean> {
-  const digest = await configDigest(configPath);
-  const state = await readTrust(path.join(stateDir, "trust.json"));
-  return state.records.some((record) => record.root === root && record.configPath === configPath && record.digest === digest);
+  const manifest = await manifestTrust(root, configPath, root);
+  const digest = await configDigest(manifest.readPath);
+  const records = await readTrust(path.join(stateDir, "trust.json"));
+  return hasTrust(records, digest, manifest);
 }
 
-export async function trustProject(root: string, configPath: string, stateDir = defaultStateDir()): Promise<void> {
+export async function trustProject(root: string, configPath: string, stateDir = defaultStateDir(), worktreeStart = root): Promise<void> {
   await mkdir(stateDir, { recursive: true, mode: 0o700 });
   await withTrustLock(stateDir, async () => {
     const filePath = path.join(stateDir, "trust.json");
-    const state = await readTrust(filePath);
-    const digest = await configDigest(configPath);
-    const next: TrustState = {
-      version: 1,
-      records: [
-        ...state.records.filter((record) => !(record.root === root && record.configPath === configPath)),
-        { root, configPath, digest, trustedAt: new Date().toISOString() },
-      ],
-    };
+    const records = await readTrust(filePath);
+    const manifest = await manifestTrust(root, configPath, worktreeStart);
+    const digest = await configDigest(manifest.readPath);
+    const key = manifest.shared ?? manifest.location;
+    const retained = records.filter((record) => !matchesKey(record, key));
+    const recent = manifest.shared ? records.filter((record) => matchesKey(record, key) && record.digest !== digest)
+      .slice(1 - MAX_REPOSITORY_DIGESTS) : [];
+    const next = { version: 2, records: [...retained, ...recent, { ...key, digest, trustedAt: new Date().toISOString() }] };
     const temp = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
     await writeFile(temp, `${JSON.stringify(next, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
     await rename(temp, filePath);

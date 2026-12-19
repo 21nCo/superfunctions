@@ -198,12 +198,13 @@ function errorPayload(error: unknown): { code: string; message: string; details?
 
 async function trustedConfig(args: ParsedArgs, cwd: string, stateDir: string) {
   const manifest = await resolveDevFnManifestPath({ cwd, configPath: args.configPath });
-  if (args.trust) await trustProject(manifest.root, manifest.path, stateDir);
-  try { return await loadTrustedDevFnConfig({ cwd, configPath: manifest.path, stateDir }); }
+  const worktreeStart = args.configPath ? cwd : manifest.root;
+  if (args.trust) await trustProject(manifest.root, manifest.path, stateDir, worktreeStart);
+  try { return await loadTrustedDevFnConfig({ cwd: worktreeStart, configPath: manifest.path, stateDir }); }
   catch (error) {
     if (error instanceof DevFnConfigError) throw error;
     if (error instanceof Error && error.message.startsWith("DevFn manifest is not trusted:")) {
-      throw new DevFnError("DEVFN_MANIFEST_UNTRUSTED", `Manifest ${manifest.path} can define lifecycle commands and is not trusted. Review it, then rerun with --trust.`);
+      throw new DevFnError("DEVFN_MANIFEST_UNTRUSTED", `Manifest ${manifest.path} can define lifecycle commands and is not trusted. Review it, then rerun with --trust. When the manifest is inside your Git worktree, trust for this path and exact content applies to every worktree of the repository.`);
     }
     throw error;
   }

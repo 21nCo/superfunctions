@@ -3,7 +3,7 @@ title: Trust and secret handling
 description: Review manifests, isolate secrets, and confirm public exposure.
 ---
 
-Every manifest can declare lifecycle commands. DevFn requires explicit trust for its exact digest before first load and after edits, including JSON manifests. Executable manifests run from a private verified copy and cannot import other files, closing a dependency escape around the digest check.
+Every manifest can declare lifecycle commands. DevFn requires `--trust` for each new digest, including JSON manifests. Approval for a repository-relative manifest path and exact content is shared by worktrees of the same Git repository. A separate clone needs its own approval. Switching back to a previously approved digest works while it remains among the 20 retained for that path. Standalone manifests and `--config` files outside the current worktree retain the latest approval at their original paths. Executable manifests are evaluated from the verified bytes and cannot import other files.
 
 Runtime children inherit a small base environment plus named `envAllowlist` entries. Sensitive-looking names must also appear in `secretEnv` so effective values are redacted before native logs persist. Credentials are also rejected in resolved literals and command argv, including URL userinfo, `Authorization` headers, credential-named flags, form fields, and JSON keys. These checks are not full secret detection; inspect all manifest literals. Compose services with `secretEnv` use Docker's `none` logging driver. Runtime directories and files default to owner-only modes.
 

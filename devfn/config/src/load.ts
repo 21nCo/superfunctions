@@ -82,7 +82,8 @@ export async function loadDevFnConfig(options: { cwd?: string; configPath?: stri
 
 export async function loadTrustedDevFnConfig(options: { cwd?: string; configPath?: string; stateDir?: string } = {}): Promise<{ config: DevFnConfig; path: string; root: string }> {
   const resolved = await resolveDevFnManifestPath(options);
-  const snapshot = await readTrustedManifest(resolved.root, resolved.path, options.stateDir ?? defaultStateDir());
+  const worktreeStart = options.configPath ? options.cwd ?? process.cwd() : resolved.root;
+  const snapshot = await readTrustedManifest(resolved.root, resolved.path, options.stateDir ?? defaultStateDir(), worktreeStart);
   const source = snapshot.bytes.toString("utf8");
   if (resolved.path.endsWith(".json")) {
     try { return { config: validateDevFnConfig(JSON.parse(source)), path: resolved.path, root: resolved.root }; }
