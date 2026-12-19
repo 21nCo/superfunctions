@@ -181,6 +181,7 @@ export async function writePrimitiveEntries(destination = outputRoot) {
       tsconfig: path.join(packageRoot, 'tsconfig.json'),
       outDir: destination,
       format: ['cjs'],
+      outExtension: () => ({ js: '.js' }),
       dts: false,
       clean: false,
       splitting: false,
