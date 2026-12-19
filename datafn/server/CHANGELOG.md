@@ -18,13 +18,14 @@ Requires `@datafn/core` 0.3.0.
   fence helpers and types are exported; see the Commit Events guide.
 - Two on-demand internal tables, `commit_events` and `commit_event_fences`,
   listed in the namespace storage manifest so a namespace copy includes them.
-  Namespace erase deletes a namespace's commit events and keeps its fence row,
-  a data-free lock row.
+  Namespace erase deletes a namespace's commit events and keeps its fence row, a
+  lock row that holds the namespace identifier.
 
 ### Fixed
 
 - `DbIdempotencyStore` overwrites a retryable result only while the stored
-  result is still the one it read, so concurrent retries settle on one result.
+  result is still the one it read, so a stale overwrite cannot replace a result
+  another retry stored.
 - Delete traversal keys records by resource and id together, so resources whose
   names contain `:` no longer collide when relation delete policies are checked
   and applied.
