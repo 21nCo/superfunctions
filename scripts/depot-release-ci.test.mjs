@@ -86,6 +86,15 @@ test('generate refuses a ci.yml it cannot port faithfully', () => {
   const renamed = source.replace('      - name: Refresh common target branches\n', '      - name: Refresh target branches\n');
   assert.notEqual(renamed, source);
   assert.throws(() => generate(renamed), /no longer has step plan\/Refresh common target branches/);
+  // A second step with a dropped step's name cannot hide behind the pinned one.
+  const twice = source.replace('      - name: Refresh common target branches\n', '      - name: Refresh common target branches\n        run: node scripts/some-new-check.mjs\n\n      - name: Refresh common target branches\n');
+  assert.throws(() => generate(twice), /has two steps plan\/Refresh common target branches/);
+  // Only the exact cache bookkeeping line goes; anything more on it, or another use of the merge, refuses.
+  const line = '          node scripts/turbo-cache-merge.mjs --record build --steps-dir "$RUNNER_TEMP/turbo-steps" || true';
+  assert.ok(source.includes(`${line}\n`));
+  for (const changed of [`${line}; node scripts/check-x.mjs`, line.replace('|| true', '|| status=$?')]) {
+    assert.throws(() => generate(source.replace(`${line}\n`, `${changed}\n`)), /not one the Depot port knows how to drop/, changed);
+  }
   for (const permissions of ['permissions:\n  contents: read\n  actions: read\n', 'permissions:\n  contents: read\n\n  actions: write\n', 'permissions:\n  contents: read\n  # note\n  actions: write\n', 'permissions: read-all\n']) {
     assert.throws(() => generate(source.replace('permissions:\n  contents: read\n', permissions)), /permissions must be "contents: read"/, permissions);
   }

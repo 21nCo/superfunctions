@@ -223,6 +223,9 @@ export const DROPPED_STEP_HASHES = Object.freeze({
 
 const stepHash = text => createHash('sha256').update(text).digest('hex');
 
+/** The Turbo cache bookkeeping line in a kept check step, which never changes the step's result. */
+const RECORD_LINE = /^ {10}node scripts\/turbo-cache-merge\.mjs --record (build|typecheck|test|lint) --steps-dir "\$RUNNER_TEMP\/turbo-steps" \|\| true$/;
+
 /** Drops the named steps of a job, with the comment lines directly above each, and records what it dropped. */
 function dropSteps(lines, jobId, dropped) {
   const out = [];
@@ -255,7 +258,12 @@ function dropCaches(lines) {
       while (i + 1 < lines.length && lines[i + 1].trim() !== '' && indentOf(lines[i + 1]) > indent) i += 1;
       continue;
     }
-    if (/^\s*node scripts\/turbo-cache-merge\.mjs --record /.test(lines[i])) continue;
+    // Only the exact bookkeeping line of a kept check step goes; any other mention of the cache merge (a command added
+    // to that line, say) would be lost silently, so it refuses.
+    if (RECORD_LINE.test(lines[i])) continue;
+    if (lines[i].includes('turbo-cache-merge.mjs') && !/^\s*#/.test(lines[i])) {
+      throw new GenerateError(`${SOURCE} line is not one the Depot port knows how to drop: ${lines[i].trim()}`);
+    }
     out.push(lines[i]);
   }
   return out;
@@ -310,7 +318,11 @@ function portJob({ id, lines }, dropped) {
 
 /** Refuses dropped steps that differ from the reviewed ones in DROPPED_STEP_HASHES, or a reviewed step that is gone. */
 function checkDroppedSteps(dropped, expected = DROPPED_STEP_HASHES) {
-  const seen = new Map(dropped.map(step => [step.key, stepHash(step.text)]));
+  const seen = new Map();
+  for (const step of dropped) {
+    if (seen.has(step.key)) throw new GenerateError(`${SOURCE} has two steps ${step.key}: the Depot port drops steps by name, so names must be unique`);
+    seen.set(step.key, stepHash(step.text));
+  }
   for (const [key, hash] of seen) {
     if (expected[key] !== hash) {
       throw new GenerateError(`${SOURCE} step ${key} changed since the Depot port dropped it: review it, then update DROPPED_STEP_HASHES (${hash})`);
