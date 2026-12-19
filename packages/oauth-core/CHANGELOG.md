@@ -8,8 +8,8 @@ section "Browser-safe redaction" gives an overview.
 - More credential key names: `oauthCode`/`oauth_code`, `oAuthCode`,
   `authCode`/`auth_code` and `oAuthState` wherever keys are checked, and
   `code` now also as an object field or Map key (it was already masked in URL
-  query parameters and `key=value` text). Look-alikes such as `statusCode`
-  stay visible (#823).
+  query parameters and `key=value` text). Look-alike names such as
+  `statusCode` are not treated as credential keys (#823).
 - Percent-escaped spellings of the `Authorization` and `Proxy-Authorization`
   keys in text, such as `%61uthorization` (#823).
 - A final pass over strings that masks credential spans in free text, such as
