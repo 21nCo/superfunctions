@@ -7,6 +7,10 @@ description: Notable filefn releases and migration notes.
 
 filefn follows semver. The `@filefn/server` version is the spine of these notes. Breaking changes are flagged.
 
+## 0.8.4
+
+- `@filefn/server` matches only the exact `contentTypes` pattern `image/svg+xml` against the declared type's media-type essence. In 0.8.3 every exact pattern without parameters matched the essence of a well-formed declaration, so a policy listing `application/pdf`, `text/plain` or `text/markdown` also accepted those types with a `charset` parameter, which render and processing do not treat as PDF or text (no preview or text extraction). Every other exact pattern again needs the whole declared type to match (ignoring case), as in 0.8.2. `image/svg+xml; charset=utf-8` is still accepted by a policy listing `image/svg+xml`, wildcards are unchanged, and `image/*` still does not admit SVG.
+
 ## 0.8.3
 
 - `@filefn/server` matches an exact `contentTypes` pattern against the declared type's media-type essence, ignoring its parameters, so a policy that allows `image/svg+xml` accepts an upload declared `image/svg+xml; charset=utf-8`. Before, an exact pattern had to equal the whole declared type, parameters included. The declared type is stored unchanged. A pattern that names parameters, or a malformed declaration, still needs the whole declared type to match (ignoring case), wildcards are unchanged, and `image/*` still does not admit SVG.

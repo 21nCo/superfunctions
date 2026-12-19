@@ -2343,7 +2343,7 @@ When a client calls `POST /upload/init` with `policy: "public-image"`:
 - If `size > maxSizeBytes` → `FILEFN_POLICY_MAX_SIZE_EXCEEDED`.
 - If a `quota` is configured and would be exceeded → `FILEFN_QUOTA_EXCEEDED`.
 
-`contentTypes` accepts wildcards: `"image/*"`, `"video/*"`. The matcher is the same `matchesContentType` you can call yourself from `@filefn/server`. `"image/*"` does not match `image/svg+xml`, because an SVG can run script; list `"image/svg+xml"` explicitly to accept SVG uploads. An exact pattern such as `"image/svg+xml"` matches a well-formed declared type without its parameters, so it also accepts `image/svg+xml; charset=utf-8`. A pattern that names parameters must match the whole declared type, compared without regard to case. `POST /upload/init` rejects a malformed declaration (for example `image/png; invalid`) before any policy check; `matchesContentType` does not validate the declaration itself: an exact pattern matches a malformed declaration only when it equals the whole declared type, while wildcards still match by prefix, so validate declarations before calling it yourself.
+`contentTypes` accepts wildcards: `"image/*"`, `"video/*"`. The matcher is the same `matchesContentType` you can call yourself from `@filefn/server`. `"image/*"` does not match `image/svg+xml`, because an SVG can run script; list `"image/svg+xml"` explicitly to accept SVG uploads. The exact pattern `"image/svg+xml"` matches a well-formed declared type without its parameters, so it also accepts `image/svg+xml; charset=utf-8`. Every other exact pattern must match the whole declared type, compared without regard to case: `"application/pdf"` does not accept `application/pdf; charset=utf-8`, so list a parameterized type explicitly if you want to accept it. `POST /upload/init` rejects a malformed declaration (for example `image/png; invalid`) before any policy check; `matchesContentType` does not validate the declaration itself: an exact pattern matches a malformed declaration only when it equals the whole declared type, while wildcards still match by prefix, so validate declarations before calling it yourself.
 
 ## Storage path layout
 
@@ -8508,6 +8508,10 @@ Notable filefn releases and migration notes.
 # Changelog
 
 filefn follows semver. The `@filefn/server` version is the spine of these notes. Breaking changes are flagged.
+
+## 0.8.4
+
+- `@filefn/server` matches only the exact `contentTypes` pattern `image/svg+xml` against the declared type's media-type essence. In 0.8.3 every exact pattern without parameters matched the essence of a well-formed declaration, so a policy listing `application/pdf`, `text/plain` or `text/markdown` also accepted those types with a `charset` parameter, which render and processing do not treat as PDF or text (no preview or text extraction). Every other exact pattern again needs the whole declared type to match (ignoring case), as in 0.8.2. `image/svg+xml; charset=utf-8` is still accepted by a policy listing `image/svg+xml`, wildcards are unchanged, and `image/*` still does not admit SVG.
 
 ## 0.8.3
 
