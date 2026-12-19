@@ -22,7 +22,7 @@ Screens read their look only from UIfn semantic tokens and CSS variables (`--uif
 
 - Peer ranges are explicit (for example `"@uifn/components-svelte": ">=0.0.33 <0.1.0"`), not `*`.
 - `./ui` is marked experimental in the package README and the function's docs until the UIfn proof gate (21N-19) passes.
-- Reuse the `@uifn/sf` contracts for function-backed patterns instead of defining new ones.
+- Reuse the `@uifn/sf` contracts for function-backed patterns instead of defining new ones. Every `@uifn/*` package a screen imports directly, `@uifn/sf` included, is both an optional peer with an explicit range (a prerelease-compatible one for `@uifn/sf`, which is `0.1.0-experimental.x`) and a dev dependency, like `@uifn/components-svelte` in the example.
 
 ## Example layout
 
@@ -55,7 +55,7 @@ The JSON shows the fields to merge into an existing manifest. Keep its `version`
 }
 ```
 
-- A Svelte package that gains `./ui` switches its build from `tsc` to `svelte-package` and its typecheck to `svelte-check`, as `@uifn/components-svelte` does, because `tsc` neither compiles nor copies `.svelte` files. Add `@sveltejs/package` and `svelte-check` as dev dependencies with the switch, and keep tests and stories out of the packaging input (or exclude their `dist` paths in `files`), because `svelte-package` processes the whole input tree.
+- A Svelte package that gains `./ui` switches its build from `tsc` to `svelte-package` and its typecheck to `svelte-check`, as `@uifn/components-svelte` does, because `tsc` neither compiles nor copies `.svelte` files. Add `@sveltejs/package` and `svelte-check` as dev dependencies with the switch, and keep tests and stories out of the published package, because `svelte-package` processes the whole input tree: either exclude their `dist` paths in `files` (for example `"!dist/**/__tests__/**"`), or move them and update the test runner's discovery to match.
 - UIfn's Svelte components need Svelte `>=5.20 <6`. Keep the package's existing `svelte` peer range for headless consumers and document the higher minimum for `./ui`.
 - `dependencies` never lists any `@uifn/*` package.
 - Every import of `@uifn/*` sits under `src/ui/`; the root entry never reaches it.
