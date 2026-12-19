@@ -216,6 +216,8 @@ export {
   normalizeRelationPayload,
 } from "./relations.js";
 
+export { readHtreePath, selectHtreeChildren } from "./htree.js";
+
 // Re-export record read-path normalization
 export { stripNullsForNonNullableFields } from "./records.js";
 

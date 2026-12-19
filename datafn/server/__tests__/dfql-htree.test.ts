@@ -116,6 +116,28 @@ describe("DFQL Htree (Phase 13)", () => {
     expect(g1.children[1].id).toBe("goal:g3");
   });
 
+  it("returns each descendant once when a legacy FK points back to the anchor", async () => {
+    await seedFixture(adapter, { records: { goal: [
+      { id: "goal:cycle", label: "Anchor", ancestry: null, parentId: "goal:legacy" },
+      { id: "goal:legacy", label: "Child", parentId: "goal:cycle" },
+      { id: "goal:relative", label: "Grandchild", ancestry: "goal:legacy", parentId: "goal:legacy" },
+    ] } });
+    const response = await router.handle(new Request("http://localhost/datafn/query", {
+      method: "POST",
+      body: JSON.stringify({
+        resource: "goal",
+        version: 1,
+        filters: { id: "goal:cycle" },
+        select: ["children.**"],
+      }),
+    }), {});
+    const body = await response.json();
+    expect(body).toMatchObject({ ok: true, result: { data: [{ children: [
+      { id: "goal:legacy" },
+      { id: "goal:relative" },
+    ] }] } });
+  });
+
   // TV-HTREE-002: Unsupported htree token forms are rejected
   it("TV-HTREE-002: Rejects parent.**", async () => {
     const req = new Request("http://localhost/datafn/query", {

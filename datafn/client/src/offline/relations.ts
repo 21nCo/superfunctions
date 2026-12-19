@@ -11,8 +11,10 @@ import {
   relationFkFieldForManyOne,
   getJoinStoreKey,
   relationTargetEndpoint,
+  readHtreePath,
   resolveEndpointResource,
   resourceNameFromId,
+  selectHtreeChildren,
   stripNullsForNonNullableFields,
 } from "@datafn/core";
 import type { DatafnStorageAdapter } from "../storage.js";
@@ -25,10 +27,6 @@ export { normalizeRelationPayload } from "@datafn/core";
 type QueryMetadata = {
   includeAncestorInactive?: boolean;
 };
-
-function pathFieldForHtree(relation: DatafnRelationSchema): string {
-  return relation.pathField || "parentPath";
-}
 
 function relationInheritsInactiveToTarget(
   relation: DatafnRelationSchema,
@@ -102,35 +100,6 @@ async function materializeMixedRecords(
     .filter((record): record is Record<string, unknown> => Boolean(record));
 }
 
-function htreePath(record: Record<string, unknown>, relation: DatafnRelationSchema): string {
-  const value = record[pathFieldForHtree(relation)];
-  if (Array.isArray(value)) return value.filter(Boolean).join("-");
-  return (value as string | undefined) || "";
-}
-
-function sortHtreeRecords(
-  records: Record<string, unknown>[],
-  relation: DatafnRelationSchema,
-  deep: boolean,
-): Record<string, unknown>[] {
-  return records.sort((a, b) => {
-    const aOrder = typeof a.sortOrder === "number" ? a.sortOrder : undefined;
-    const bOrder = typeof b.sortOrder === "number" ? b.sortOrder : undefined;
-    if (aOrder !== undefined || bOrder !== undefined) {
-      if (aOrder === undefined) return 1;
-      if (bOrder === undefined) return -1;
-      if (aOrder !== bOrder) return aOrder - bOrder;
-    }
-    if (!deep) return String(a.id || "").localeCompare(String(b.id || ""));
-    const aPath = htreePath(a, relation);
-    const bPath = htreePath(b, relation);
-    const aLen = aPath ? aPath.split("-").length : 0;
-    const bLen = bPath ? bPath.split("-").length : 0;
-    if (aLen !== bLen) return aLen - bLen;
-    return String(a.id || "").localeCompare(String(b.id || ""));
-  });
-}
-
 /**
  * Expand a relation for a record with sub-selection
  */
@@ -165,22 +134,16 @@ export async function expandRelation(
 
   if (relation.type === "htree") {
     const targetResource = firstEndpoint(targetEndpoint);
-    const path = htreePath(record, relation);
     let targets: Record<string, unknown>[] = [];
 
     if (isForward) {
-      const currentId = record.id as string;
-      const prefix = path ? `${path}-${currentId}` : currentId;
-      const deep = subSelect.includes("**");
-      targets = sortHtreeRecords(
-        (await storage.listRecords(targetResource)).filter((candidate) => {
-          const candidatePath = htreePath(candidate, relation);
-          return deep
-            ? candidatePath === prefix || candidatePath.startsWith(`${prefix}-`)
-            : candidatePath === prefix;
-        }),
+      targets = selectHtreeChildren(
+        record,
+        await storage.listRecords(targetResource),
         relation,
-        deep,
+        schema,
+        resource,
+        subSelect.includes("**"),
       );
       targets = filterAncestorInactiveRecords(
         targets,
@@ -189,6 +152,7 @@ export async function expandRelation(
         metadata,
       );
     } else {
+      const path = readHtreePath(record[relation.pathField || "parentPath"]);
       const ancestorIds = path ? path.split("-") : [];
       for (const ancestorId of ancestorIds) {
         const ancestor = await storage.getRecord(targetResource, ancestorId);

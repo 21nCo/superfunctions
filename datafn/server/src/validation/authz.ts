@@ -378,7 +378,9 @@ export function validateQueryAuthz(
       for (let segmentIndex = 0; segmentIndex < parts.length; segmentIndex++) {
         const segment = parts[segmentIndex];
         const isLastSegment = segmentIndex === parts.length - 1;
-        const isDirective = segment === "*" || segment === "#" || segment === "*#";
+        const isHtreeDescendants = token === "children.**" && segment === "**" &&
+          findRelationMatch(schema, resource.name, "children")?.relation.type === "htree";
+        const isDirective = segment === "*" || segment === "#" || segment === "*#" || isHtreeDescendants;
 
         if (isDirective && isLastSegment) {
           break;

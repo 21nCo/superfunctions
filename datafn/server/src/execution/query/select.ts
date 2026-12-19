@@ -14,6 +14,7 @@ import {
   relationFkFieldForManyOne,
   resolveEndpointResource,
   resourceNameFromId,
+  selectHtreeChildren,
   stripNullsForNonNullableFields,
   type DatafnRelationEndpoint,
   type DatafnRelationMatch,
@@ -190,41 +191,6 @@ function htreeAncestors(
     .filter(isMaterializedRecord);
 }
 
-function htreeChildren(
-  record: Record<string, unknown>,
-  resource: string,
-  relation: DatafnRelationSchema,
-  store: DataStore,
-  deep: boolean,
-): Record<string, unknown>[] {
-  const allRecords = store.getRecords(resource);
-  const currentId = record.id as string;
-  const currentPath = htreePath(record, relation);
-  const prefix = currentPath ? `${currentPath}-${currentId}` : currentId;
-  const records = allRecords.filter((candidate) => {
-    const candidatePath = htreePath(candidate, relation);
-    return deep
-      ? candidatePath === prefix || candidatePath.startsWith(`${prefix}-`)
-      : candidatePath === prefix;
-  });
-  return records.sort((a, b) => {
-    const aOrder = typeof a.sortOrder === "number" ? a.sortOrder : undefined;
-    const bOrder = typeof b.sortOrder === "number" ? b.sortOrder : undefined;
-    if (aOrder !== undefined || bOrder !== undefined) {
-      if (aOrder === undefined) return 1;
-      if (bOrder === undefined) return -1;
-      if (aOrder !== bOrder) return aOrder - bOrder;
-    }
-    if (!deep) return String(a.id || "").localeCompare(String(b.id || ""));
-    const aPath = htreePath(a, relation);
-    const bPath = htreePath(b, relation);
-    const aLen = aPath ? aPath.split("-").length : 0;
-    const bLen = bPath ? bPath.split("-").length : 0;
-    if (aLen !== bLen) return aLen - bLen;
-    return String(a.id || "").localeCompare(String(b.id || ""));
-  });
-}
-
 /**
  * EXE-014: Compute FK fields to omit for a target resource, cached per (schema, targetResource) pair.
  * Avoids O(N) recomputation inside per-record loops.
@@ -276,11 +242,14 @@ export function materializeSelect(
   const canProjectField = (field: string) => !readableRelationFields || readableRelationFields.has(field);
   const hidesRelationField = (field: string) => !canProjectField(field) &&
     hasPredicateField(schema, resourceSchema, field);
-  const projectHtreeRecord = (child: Record<string, unknown>) => {
+  const projectHtreeRecord = (
+    child: Record<string, unknown>,
+    fields = readableRelationFields,
+  ) => {
     const normalized = stripNullsForNonNullableFields(child, resourceSchema);
-    if (!readableRelationFields) return applyOmit(normalized, omit);
+    if (!fields) return applyOmit(normalized, omit);
     const readable = Object.fromEntries(Object.entries(normalized).filter(([field]) =>
-      canProjectField(field),
+      fields.has(field),
     ));
     return applyOmit(readable, omit);
   };
@@ -418,41 +387,31 @@ export function materializeSelect(
 
     const htreeRelation = findRelation(schema, resource, parsed.baseName);
     if (htreeRelation?.relation.type === "htree") {
-      if (!hasHtreePath(record, htreeRelation.relation)) continue;
       if (parsed.baseName === "children") {
-        if (parsed.directive === "*") {
+        if (parsed.directive === "*" || parsed.directive === "**") {
+          const fields = getReadableRelationFields(schema, resourceSchema);
           result[parsed.baseName] = filterAncestorInactiveRecords(
-            htreeChildren(
+            selectHtreeChildren(
               record,
-              resource,
+              store.getRecords(resource),
               htreeRelation.relation,
-              store,
-              false,
+              schema,
+              resource,
+              parsed.directive === "**",
             ),
             htreeRelation,
             metadata,
-          ).map(projectHtreeRecord);
-        } else if (parsed.directive === "**") {
-          result[parsed.baseName] = filterAncestorInactiveRecords(
-            htreeChildren(
-              record,
-              resource,
-              htreeRelation.relation,
-              store,
-              true,
-            ),
-            htreeRelation,
-            metadata,
-          ).map(projectHtreeRecord);
+          ).map((child) => projectHtreeRecord(child, fields));
         }
         includedFields.add(parsed.baseName);
       } else if (parsed.baseName === "parent") {
+        if (!hasHtreePath(record, htreeRelation.relation)) continue;
         result[parsed.baseName] = htreeAncestors(
           record,
           resource,
           htreeRelation.relation,
           store,
-        ).map(projectHtreeRecord);
+        ).map((ancestor) => projectHtreeRecord(ancestor));
         includedFields.add(parsed.baseName);
       }
       continue;
@@ -700,7 +659,9 @@ function getRelationIds(
   if (relation.type === "htree") {
     if (relation.relation === "children") {
       return filterAncestorInactiveRecords(
-        htreeChildren(record, firstEndpoint(targetEndpointFor(match)), relation, store, false),
+        selectHtreeChildren(
+          record, store.getRecords(firstEndpoint(targetEndpointFor(match))), relation, schema, resource, false,
+        ),
         match,
         metadata,
       );
