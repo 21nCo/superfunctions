@@ -43,6 +43,7 @@ export interface ToolbarRuntime {
   readonly actions: ToolbarActions;
   update: (inputs: Partial<ToolbarProps>) => void;
   isConfiguredDisabled: (id: string) => boolean;
+  getTabStop: () => string | null;
   getState: () => ToolbarState;
   subscribe: (callback: (state: ToolbarState) => void) => () => void;
   destroy: () => void;
@@ -73,13 +74,18 @@ export function createToolbarRuntime(props: ToolbarProps): ToolbarRuntime {
   const initialCollection = collection(props.items, props.disabled);
   const items = [...initialCollection.items];
   const enabledItems = [...initialCollection.enabledKeys];
-  const store = createStateChannel<ToolbarState>({
+  const store = createStateChannel<ToolbarState & {
+    tabStop: string | null;
+    mountedItemCount: number | undefined;
+  }>({
     orientation: props.orientation ?? 'horizontal',
     loop: props.loop ?? true,
     dir: props.dir ?? 'ltr',
     disabled: props.disabled ?? false,
     items,
     focusedItem: enabledItems[0] ?? null,
+    tabStop: enabledItems[0] ?? null,
+    mountedItemCount: undefined,
     groups: resolveGroups(items),
     lastError: null,
   });
@@ -90,17 +96,29 @@ export function createToolbarRuntime(props: ToolbarProps): ToolbarRuntime {
     const state = store.getQueuedState();
     const disabled = inputs.disabled ?? state.disabled;
     const configuredById = new Map(configuredItems?.map((item) => [item.id, item]));
-    const candidates = mountedItems?.map((item) => {
+    const mounted = mountedItems?.map((item) => {
       const configured = configuredById.get(item.id);
+      configuredById.delete(item.id);
       return { ...configured, ...item, disabled: Boolean(configured?.disabled || item.disabled) };
-    }) ?? configuredItems;
-    const nextCollection = collection(candidates, disabled);
+    });
+    // Configured items can be focused programmatically even while unmounted.
+    const nextCollection = collection([...(mounted ?? []), ...configuredById.values()], disabled);
     const nextItems = [...nextCollection.items];
     const itemsChanged = configurationChanged || nextItems.length !== state.items.length || nextItems.some((item, index) => {
       const previous = state.items[index];
       return item.id !== previous?.id || item.group !== previous.group || Boolean(item.disabled) !== Boolean(previous.disabled);
     });
-    const previousIndex = state.items.findIndex((item) => item.id === state.focusedItem);
+    const roving = mounted ? collection(mounted, disabled) : nextCollection;
+    const focusedItem = itemsChanged || disabled !== state.disabled
+      ? reconcileCollectionKey(nextCollection, {
+        previousKey: state.focusedItem,
+        previousIndex: state.items.findIndex((item) => item.id === state.focusedItem),
+      })
+      : state.focusedItem;
+    const tabStop = mounted ? reconcileCollectionKey(roving, {
+      previousKey: focusedItem !== null && roving.enabledKeys.includes(focusedItem) ? focusedItem : state.tabStop,
+      previousIndex: state.items.findIndex((item) => item.id === state.tabStop),
+    }) : focusedItem;
     store.patchState({
       orientation: inputs.orientation ?? state.orientation,
       loop: inputs.loop ?? state.loop,
@@ -108,9 +126,9 @@ export function createToolbarRuntime(props: ToolbarProps): ToolbarRuntime {
       disabled,
       items: itemsChanged ? nextItems : state.items,
       groups: itemsChanged ? resolveGroups(nextItems) : state.groups,
-      focusedItem: itemsChanged || disabled !== state.disabled
-        ? reconcileCollectionKey(nextCollection, { previousKey: state.focusedItem, previousIndex })
-        : state.focusedItem,
+      focusedItem,
+      tabStop,
+      mountedItemCount: mounted?.length,
     });
   }
 
@@ -128,31 +146,26 @@ export function createToolbarRuntime(props: ToolbarProps): ToolbarRuntime {
       syncItems();
     },
     focusItem(itemId) {
-      const state = store.getState();
-      if (itemId === null) {
-        store.patchState({
-          focusedItem: null,
-        });
-        return;
-      }
+      const state = store.getQueuedState();
+      if (itemId !== null && !collection(state.items, state.disabled).enabledKeys.includes(itemId)) return;
 
-      if (!collection(state.items, state.disabled).enabledKeys.includes(itemId)) {
-        return;
-      }
-
+      const isMounted = itemId !== null && state.items
+        .slice(0, state.mountedItemCount)
+        .some((item) => item.id === itemId);
       store.patchState({
         focusedItem: itemId,
+        tabStop: state.mountedItemCount === undefined || isMounted ? itemId : state.tabStop,
       });
     },
     handleKeyDown(key, currentItem) {
       const state = store.getState();
       const arrows = state.orientation === 'vertical' ? ['ArrowUp', 'ArrowDown'] : ['ArrowLeft', 'ArrowRight'];
       if (key !== 'Home' && key !== 'End' && !arrows.includes(key)) return null;
-      const currentCollection = collection(state.items, state.disabled);
+      const currentCollection = collection(state.items.slice(0, state.mountedItemCount), state.disabled);
       if (currentCollection.enabledKeys.length === 0) {
         return null;
       }
-      const current = currentItem ?? state.focusedItem ?? currentCollection.enabledKeys[0] ?? null;
+      const current = currentItem ?? state.tabStop ?? currentCollection.enabledKeys[0] ?? null;
       const nextItem = getNextCollectionKey({
         collection: currentCollection,
         key,
@@ -167,6 +180,7 @@ export function createToolbarRuntime(props: ToolbarProps): ToolbarRuntime {
 
       store.patchState({
         focusedItem: nextItem,
+        tabStop: nextItem,
       });
       return nextItem;
     },
@@ -208,6 +222,7 @@ export function createToolbarRuntime(props: ToolbarProps): ToolbarRuntime {
       }, 'items' in inputs);
     },
     isConfiguredDisabled: (id) => Boolean(configuredItems?.find((item) => item.id === id)?.disabled),
+    getTabStop: () => store.getState().tabStop,
     getState: store.getState,
     subscribe: store.subscribe,
     destroy: store.destroy,

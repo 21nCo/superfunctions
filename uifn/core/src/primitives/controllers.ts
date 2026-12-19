@@ -690,7 +690,7 @@ export function createToolbarController(
             role: 'button',
             id: buttonId(value),
             attributes: { type: 'button' },
-            tabIndex: state.focusedItem === value ? 0 : -1,
+            tabIndex: machine.getTabStop() === value ? 0 : -1,
             aria: {
               disabled: disabled || undefined,
             },
