@@ -5,7 +5,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { processBirthSignature } from "@devfn/processes";
-import { proxySupervisionStatus, readSupervisorRecord, runProxySupervisor, type SupervisorController } from "../src/index.js";
+import { ensureProxySupervisor, proxySupervisionStatus, readSupervisorRecord, runProxySupervisor, type SupervisorController } from "../src/index.js";
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
@@ -75,5 +75,19 @@ describe("supervisor record of its own end", () => {
     abort.abort();
     await running;
     expect(await readSupervisorRecord(stateDir)).toMatchObject({ state: "stopped", reason: "Supervisor received SIGTERM and stopped." });
+  });
+
+  it("records the launcher ancestry of a supervisor it starts", async () => {
+    const stateDir = await stateDirectory();
+    const pid = await ensureProxySupervisor(stateDir, { command: process.execPath, args: ["-e", "setInterval(() => {}, 1000)"] });
+    expect(pid).toBeGreaterThan(0);
+    cleanups.push(async () => { try { process.kill(pid!, "SIGKILL"); } catch { /* already gone */ } });
+    const record = (await readSupervisorRecord(stateDir))!;
+    expect(record).toMatchObject({ pid, state: "watching", launcher: { pid: process.pid, cwd: process.cwd() } });
+    expect(record.launcher!.command).toContain(process.argv[1]!.slice(0, 20));
+    expect(record.launcher!.ppid).toBe(process.ppid);
+    // The supervisor detached: its own process group is not the launcher's.
+    expect(record.launcher!.supervisor?.pgid).toBe(pid);
+    expect(record.launcher!.pgid).not.toBe(pid);
   });
 });

@@ -214,7 +214,7 @@ async function processFacts(pid: number): Promise<{ ppid?: number; pgid?: number
 }
 
 /** The launching DevFn process, its parent and the new supervisor's own group and session; never throws. */
-export async function describeSupervisorLauncher(supervisorPid: number, directory: string): Promise<SupervisorLauncher> {
+export async function describeSupervisorLauncher(supervisorPid: number): Promise<SupervisorLauncher> {
   const own = await processFacts(process.pid).catch(() => ({}) as Awaited<ReturnType<typeof processFacts>>);
   const parent = own.ppid ? await processFacts(own.ppid).catch(() => undefined) : undefined;
   const child = await processFacts(supervisorPid).catch(() => undefined);
@@ -248,7 +248,7 @@ export async function ensureProxySupervisor(stateDir: string, command = defaultS
     try { child.kill("SIGTERM"); } catch { /* already exited */ }
     return undefined;
   }
-  const launcher = await describeSupervisorLauncher(child.pid, directory).catch(() => undefined);
+  const launcher = await describeSupervisorLauncher(child.pid).catch(() => undefined);
   await writeSupervisorRecord(directory, { pid: child.pid, birthSignature, startedAt, state: "watching", updatedAt: startedAt, ...(launcher ? { launcher } : {}), events: previous?.events ?? [] });
   return child.pid;
 }
