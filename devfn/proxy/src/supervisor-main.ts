@@ -15,10 +15,12 @@ let abortedBy: string | undefined;
 // SIGTERM and SIGINT stop supervision and are recorded. SIGHUP is how a closing terminal or session reaches its processes: the
 // supervisor outlives it, so previews survive, and logs that it was sent. SIGKILL cannot be caught; `devfn status` reports a
 // supervisor that vanished without a recorded stop.
+// Kept installed, so a repeated signal cannot kill the supervisor while it writes its stop record; the first signal is the reason.
 for (const signal of ["SIGTERM", "SIGINT"] as const) {
-  process.once(signal, () => {
-    abortedBy = `Supervisor received ${signal} and stopped. Check devfn status for Caddy. Run devfn restart to supervise it again.`;
+  process.on(signal, () => {
     logSupervisorLineSync(stateDir, "supervisor received signal", { signal, pid: process.pid, ppid: process.ppid });
+    if (abortedBy) return;
+    abortedBy = `Supervisor received ${signal} and stopped. Check devfn status for Caddy. Run devfn restart to supervise it again.`;
     abort.abort();
   });
 }
