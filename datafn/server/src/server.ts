@@ -87,6 +87,7 @@ import {
   type DatafnNamespaceEraseOptions,
   type DatafnNamespaceEraseResult,
 } from "./namespace-erase.js";
+import { enableNamespaceEraseFence } from "./namespace-erase-state.js";
 import {
   DATAFN_ROUTING_ASSERTION_HEADER,
   DatafnRoutingError,
@@ -1236,6 +1237,7 @@ export async function createDatafnServer<TContext = any>(
       kind: "db",
     });
   }
+  if (db && namespaceIsolated) enableNamespaceEraseFence(db);
   const stores: RuntimeStores = {
     kv: config.stores?.kv && observabilityScope
       ? instrumentKVStore(config.stores.kv, {

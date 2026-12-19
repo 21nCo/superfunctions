@@ -11,6 +11,7 @@ import type { Adapter } from "@superfunctions/db";
 
 import type { DatafnPlugin, DatafnRelationSchema, DatafnSchema } from "../core-types.js";
 import type { DatafnLogger } from "../logger.js";
+import { runNamespaceWriteTransaction, type NamespaceWriteFence } from "../namespace-erase-state.js";
 import { adapterIdentity, ensureInternalTable, registerAdapterWrapper } from "./internal-tables.js";
 import {
   commitEventSealKeys,
@@ -381,15 +382,18 @@ type DeleteReturningAdapter = Adapter & {
 
 export async function runCommitEventTransaction<T>(
   db: Adapter,
-  { captureDeletes, fenceNamespace }: { captureDeletes: boolean; fenceNamespace?: string },
+  { captureDeletes, fenceNamespace, eraseFence }: {
+    captureDeletes: boolean;
+    fenceNamespace?: string;
+    eraseFence?: NamespaceWriteFence;
+  },
   run: (tx: Adapter) => Promise<T>,
 ): Promise<T> {
   if (captureDeletes) assertCommitEventDeleteSupport(db);
   const postgres = captureDeletes && db.rawSql?.dialect === "postgres";
   // READ COMMITTED: each delete is one statement that returns the rows it removed.
   const options = postgres ? { isolationLevel: "read_committed" as const } : undefined;
-  return db.transaction(async (transaction) => {
-    const tx = transaction as unknown as Adapter;
+  return runNamespaceWriteTransaction(db, eraseFence, async (tx) => {
     if (captureDeletes) verifyCommitEventDeleteTransaction(db, tx);
     if (fenceNamespace !== undefined) await takeCommitEventFence(tx, fenceNamespace);
     if (!captureDeletes) return run(tx);

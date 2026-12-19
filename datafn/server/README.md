@@ -862,10 +862,17 @@ Behavior:
   and so is a clone during which an erase ran: it would hold a tombstoned
   record past its tombstone. An interrupted erase keeps refusing clones until
   a retry completes; pulls keep working and return the deletes. The erase
-  state lives in reserved `__datafn_meta` rows (`erase:<namespace>`,
-  `erase-start:<generation>:<namespace>`, `erase-scrub:<namespace>`, with
-  `namespace` NULL), outside idempotency retention; the generation and scrub
-  rows stay after the erase, like the sequence counter.
+  state lives in reserved `__datafn_meta` rows with `namespace` NULL, outside
+  idempotency retention. The generation and scrub rows stay after the erase,
+  like the sequence counter. Transactional adapters use case-independent
+  encodings of exact namespace keys and read matching legacy rows so an
+  interrupted erase can resume after an upgrade.
+- Transactional mutations, pushes and atomic transacts take the namespace
+  fence before applying changes. A lock timeout or exhausted serialization
+  retry before the write is retryable and leaves no mutation receipt. An
+  erase generation change returns `CONFLICT`. These transactions and the
+  transactional erase require a SQL adapter that exposes its dialect. On
+  MySQL, `__datafn_meta` must use InnoDB.
 - Each call takes the erase over. Every delete is bounded by the change-log
   sequence the call read after its tombstones: a record (or change) written
   after it stays. A call another one took over fails with

@@ -63,6 +63,11 @@ import {
   runCommitEventTransaction,
   withCommitEvents,
 } from "../commit-events.js";
+import {
+  NamespaceEraseFenceError,
+  prepareNamespaceWriteFence,
+  type NamespaceWriteFence,
+} from "../../namespace-erase-state.js";
 import type { DatafnMultiRegionRuntimeConfig } from "../../plugins/multi-region.js";
 import {
   ChangeTrackingService,
@@ -1415,6 +1420,22 @@ export async function executeMutation(
   // clientId and mutationId are optional. When absent, skip idempotency tracking.
   // EXE-009: Use crypto.randomUUID() for unpredictable anonymous mutation IDs
   const effectiveMutationId = mutation.mutationId || randomUUID();
+  const eraseFenceFailure = (error: NamespaceEraseFenceError): MutationResult => ({
+    ok: false,
+    mutationId: effectiveMutationId,
+    affectedIds: [],
+    errors: [{ code: error.code, message: error.message, path: "$", retryable: error.retryable }],
+    deduped: false,
+  });
+  let eraseFence: NamespaceWriteFence | undefined;
+  if (!insideTransaction) {
+    try {
+      eraseFence = await prepareNamespaceWriteFence(db, namespace);
+    } catch (error) {
+      if (error instanceof NamespaceEraseFenceError) return eraseFenceFailure(error);
+      throw error;
+    }
+  }
   // DATA-41: a stored revision is issued only while the current server and
   // resource issue revisions, and only to a retry of the record the stored
   // revision belongs to.
@@ -1432,7 +1453,7 @@ export async function executeMutation(
   // Recheck the receipt under the fence and store success before commit, so
   // a retry cannot delete a new row that reused the same id.
   const txIdempotencyStore =
-    useCommitEventFence && mutation.clientId && mutation.mutationId && idempotencyStore.withDb
+    (useCommitEventFence || eraseFence) && mutation.clientId && mutation.mutationId && idempotencyStore.withDb
       ? idempotencyStore
       : null;
   let txReplay: MutationResult | null = null;
@@ -1665,7 +1686,7 @@ export async function executeMutation(
       // No DDL inside the transaction (MySQL commits it implicitly).
       if (txIdempotencyStore) await txIdempotencyStore.ensureReady?.();
       const fenceNamespace = useCommitEventFence ? namespace : undefined;
-      await runCommitEventTransaction(db, { captureDeletes, fenceNamespace }, async (txAdapter) => {
+      await runCommitEventTransaction(db, { captureDeletes, fenceNamespace, eraseFence }, async (txAdapter) => {
         if (await replayInsideTransaction(txAdapter)) return;
         // DATA-41: the write's own statements decide which revisions it raises.
         const txDb = trackWrite(withCommitEvents(txAdapter, commitEvents, namespace, true), true);
@@ -1710,6 +1731,10 @@ export async function executeMutation(
         await storeInsideTransaction(txAdapter, txMutationResult);
       });
     } catch (err: any) {
+      if (err instanceof NamespaceEraseFenceError) {
+        await releasePermissionDirectoryTask();
+        return eraseFenceFailure(err);
+      }
       if (err?.__datafnGuardFailed) {
         guardFailed = true;
       } else if (!err?.__datafnMutationFailed) {
@@ -1813,7 +1838,7 @@ export async function executeMutation(
       // No DDL inside the transaction (MySQL commits it implicitly).
       if (txIdempotencyStore) await txIdempotencyStore.ensureReady?.();
       const fenceNamespace = useCommitEventFence ? namespace : undefined;
-      await runCommitEventTransaction(db, { captureDeletes, fenceNamespace }, async (txAdapter) => {
+      await runCommitEventTransaction(db, { captureDeletes, fenceNamespace, eraseFence }, async (txAdapter) => {
         if (await replayInsideTransaction(txAdapter)) return;
         const txDb = trackWrite(withCommitEvents(txAdapter, commitEvents, namespace, true), true);
         txMutationResult = await executeMutationCore(
@@ -1837,6 +1862,10 @@ export async function executeMutation(
         await storeInsideTransaction(txAdapter, txMutationResult);
       });
     } catch (err: any) {
+      if (err instanceof NamespaceEraseFenceError) {
+        await releasePermissionDirectoryTask();
+        return eraseFenceFailure(err);
+      }
       if (!err?.__datafnMutationFailed) {
         logger?.error("Mutation transaction failed", {
           error: String(err),
