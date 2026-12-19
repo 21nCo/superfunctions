@@ -56,7 +56,6 @@ const deferred = new Map(Object.entries(DEFERRED).flatMap(([issue, ids]) => ids.
 const OVER_HIDDEN: Record<string, readonly string[]> = {
   "SEC-38": [
     "oauth/query-and-fragment", "oauth/app-scheme-query", "oauth/sfns-482-final-decode-layer",
-    ...["empty-bracket", "index-bracket", "encoded-index", "encoded-word", "lower-encoded", "nested", "scheme", "four-segments"].map((name) => `searchfn/sfns-319-bracket-${name}`),
     "searchfn/sfns-133-searchfn-url-redaction-rewrites-fragment-routes",
   ],
 };
