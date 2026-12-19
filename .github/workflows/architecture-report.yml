@@ -27,7 +27,7 @@ jobs:
   changes:
     name: Architecture report / Detect changes
     if: github.repository == '21nCo/superfunctions'
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) && 'depot-ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 10
     outputs:
       run: ${{ steps.detect.outputs.run }}
@@ -71,7 +71,7 @@ jobs:
     needs: changes
     # Only an explicit "false" skips: a failed detection still runs the report.
     if: github.repository == '21nCo/superfunctions' && (!cancelled() && needs.changes.outputs.run != 'false')
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) && 'depot-ubuntu-24.04' || 'ubuntu-latest' }}
     continue-on-error: true
     timeout-minutes: 15
     steps:
@@ -110,7 +110,7 @@ jobs:
     name: Architecture report / Public API (${{ matrix.shard }})
     needs: changes
     if: github.repository == '21nCo/superfunctions' && (!cancelled() && needs.changes.outputs.run != 'false')
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) && 'depot-ubuntu-24.04' || 'ubuntu-latest' }}
     continue-on-error: true
     timeout-minutes: 50
     strategy:
