@@ -20,6 +20,7 @@ import { createCanvasMetadata, readCanonicalPrimitives } from './uifn-delivery-g
 const root = fileURLToPath(new URL('../', import.meta.url));
 const catalogPath = 'uifn/registry/generated/catalog.json';
 const registryGenerator = 'scripts/generate-uifn-registry.mjs';
+const deliveryGenerator = 'scripts/generate-uifn-phase-16.mjs';
 const read = (relative) => readFileSync(path.join(root, relative));
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const run = (cwd, script, ...args) => execFileSync(process.execPath, [script, ...args], { cwd, timeout: 20_000 });
@@ -49,6 +50,17 @@ test('catalog build emits identical bytes and metadata for every canonical primi
   assert.deepEqual(accordion.slots.find(({ name }) => name === expected.slot.name), expected.slot);
   assert.ok(accordion.variants.includes(expected.variant));
   assert.deepEqual(accordion.tokens.find(({ name }) => name === expected.token.name), expected.token);
+
+  const slots = (id) => metadata.primitives.find((primitive) => primitive.id === id).slots;
+  const allowedChildren = (id, slot) => slots(id).find(({ name }) => name === slot).allowedChildren;
+  for (const section of ['header', 'body', 'footer']) {
+    assert.ok(allowedChildren('table', section).includes('row'));
+  }
+  assert.ok(allowedChildren('tree-view', 'branch').includes('item'));
+
+  const badge = metadata.primitives.find(({ id }) => id === 'badge');
+  assert.deepEqual(badge.variants, ['default', 'secondary', 'outline', 'destructive', 'success']);
+  assert.equal(badge.props.find(({ name }) => name === 'variant').type, badge.variants.map((value) => JSON.stringify(value)).join(' | '));
 });
 
 test('registry generation binds metadata bytes to the signed catalog', (t) => {
@@ -56,7 +68,7 @@ test('registry generation binds metadata bytes to the signed catalog', (t) => {
   const recipesPath = 'uifn/recipes/package.json';
   for (const relative of [
     registryGenerator,
-    'scripts/generate-uifn-phase-16.mjs',
+    deliveryGenerator,
     'scripts/uifn-delivery-generator.mjs',
     'scripts/uifn-component-fixtures.mjs',
     'uifn/catalog/generated/anatomy-types.json',
@@ -77,8 +89,21 @@ test('registry generation binds metadata bytes to the signed catalog', (t) => {
 
   const bytes = readFileSync(materializedCatalog);
   const { primitives } = readCanonicalPrimitives(directory);
-  const first = createCanvasMetadata(primitives, JSON.parse(bytes));
-  assert.equal(JSON.parse(bytes).canvasMetadataSha256, sha256(first));
+  const catalog = JSON.parse(bytes);
+  const first = createCanvasMetadata(primitives, catalog);
+  assert.equal(catalog.canvasMetadataSha256, sha256(first));
+  writeFileSync(materializedCatalog, '{');
+  generate('--write', '--canvas-metadata');
+  assert.deepEqual(readFileSync(materializedCatalog), bytes);
+
+  // Simulate preserving this exact payload while landing a generator revision ahead of the next signing run.
+  const generator = path.join(directory, deliveryGenerator);
+  const pin = JSON.stringify([sha256(bytes), catalog.generatorSha256]);
+  const revisedSource = readFileSync(generator, 'utf8').replace('const signedCatalogs = [', `const signedCatalogs = [
+  ${pin},`);
+  writeFileSync(generator, revisedSource);
+  generate('--write');
+  assert.deepEqual(readFileSync(materializedCatalog), bytes);
 
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');
   const signature = {

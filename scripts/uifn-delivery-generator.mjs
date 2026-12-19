@@ -9,6 +9,13 @@ import {
 
 export const DELIVERY_GENERATOR_VERSION = '16.6.0';
 const COMPONENT_VARIANTS = ['default', 'primary', 'secondary', 'outline', 'ghost', 'danger', 'danger-outline', 'destructive', 'success', 'link'];
+// Badge's styled root also forwards this prop to the narrower core BadgeProps contract.
+const BADGE_VARIANTS = ['default', 'secondary', 'outline', 'destructive', 'success'];
+// Fixture composition picks one parent. These additional compound paths are supported by the adapters.
+const ADDITIONAL_CANVAS_PARENTS = {
+  table: { row: ['header', 'footer'] },
+  'tree-view': { item: ['branch'] },
+};
 
 function pascal(value) {
   return value.split(/[-_]/).map((part) => part ? `${part[0].toUpperCase()}${part.slice(1)}` : '').join('');
@@ -622,22 +629,28 @@ export function createCanvasMetadata(primitives, registryPayload) {
     catalogVersion: catalogBase.canonicalVersion,
     catalogIdentity,
     primitives: primitives.map(({ id, name, api, demo }) => {
-      const slots = [demo.root, ...demo.parts].map((part, index) => ({
-        name: part.id,
-        exportName: part.exportName,
-        element: part.element,
-        cardinality: part.many ? 'many' : 'one',
-        props: api.parts[index].valueProp
-          ? [{ name: 'value', type: api.parts[index].valueProp.type, required: true }]
-          : [],
-        allowedChildren: demo.parts.filter((child) => child.parentId === part.id).map((child) => child.id),
+      const variants = id === 'badge' ? BADGE_VARIANTS : COMPONENT_VARIANTS;
+      const additionalParents = ADDITIONAL_CANVAS_PARENTS[id];
+      const slots = api.parts.map(({ id: name, exportName, element, cardinality, valueProp }) => ({
+        name,
+        exportName,
+        element,
+        cardinality,
+        props: valueProp ? [{ name: 'value', type: valueProp.type, required: valueProp.required }] : [],
+        allowedChildren: demo.parts
+          .filter((child) => child.parentId === name || additionalParents?.[child.id]?.includes(name))
+          .map((child) => child.id),
       }));
       return {
         id,
         name,
-        props: api.rootProps.map(({ name, type, required }) => ({ name, type, required })),
+        props: api.rootProps.map(({ name, type, required }) => ({
+          name,
+          type: name === 'variant' ? variants.map((value) => JSON.stringify(value)).join(' | ') : type,
+          required,
+        })),
         slots,
-        variants: COMPONENT_VARIANTS,
+        variants,
         tokens: api.cssVariables,
       };
     }),

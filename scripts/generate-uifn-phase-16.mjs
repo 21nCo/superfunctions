@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -89,9 +89,16 @@ const generatorSources = [
 ].join('\n');
 const currentGeneratorSha256 = sha256(generatorSources);
 const catalogPath = 'uifn/registry/generated/catalog.json';
-const existingCatalogPath = path.join(root, catalogPath);
-const existingCatalog = existsSync(existingCatalogPath) ? JSON.parse(readFileSync(existingCatalogPath, 'utf8')) : {};
-const includeCanvasMetadata = process.argv.includes('--canvas-metadata') || Object.hasOwn(existingCatalog, 'canvasMetadataSha256');
+const includeCanvasMetadata = process.argv.includes('--canvas-metadata') || existingCatalogHasCanvasMetadata();
+function existingCatalogHasCanvasMetadata() {
+  try {
+    const previous = JSON.parse(readFileSync(path.join(root, catalogPath), 'utf8'));
+    return Object.hasOwn(previous ?? {}, 'canvasMetadataSha256');
+  } catch (error) {
+    if (error.code === 'ENOENT' || error instanceof SyntaxError) return false;
+    throw error;
+  }
+}
 const definitionSha256 = sha256(definitionSource);
 const frameworks = ['react', 'svelte', 'solid'];
 const sharedDependencies = ['components', 'recipes'].map(runtimeDependency);
@@ -182,21 +189,23 @@ function withProvenance(generatorSha256) {
   };
 }
 
-function createPayload() {
-  if (!includeCanvasMetadata) {
-    for (const [catalogDigest, generatorDigest] of signedCatalogs) {
-      const candidate = withCatalogDigest(withProvenance(generatorDigest));
-      if (sha256(stable(candidate)) === catalogDigest) return candidate;
-    }
-    return withCatalogDigest(payloadBase);
-  }
+function createPayload(base) {
+  if (!includeCanvasMetadata) return withCatalogDigest(base);
   return withCatalogDigest({
-    ...payloadBase,
-    canvasMetadataSha256: sha256(createCanvasMetadata(delivery.primitives, payloadBase)),
+    ...base,
+    canvasMetadataSha256: sha256(createCanvasMetadata(delivery.primitives, base)),
   });
 }
 
-const payload = createPayload();
+function selectPayload() {
+  for (const [catalogDigest, generatorDigest] of signedCatalogs) {
+    const candidate = createPayload(withProvenance(generatorDigest));
+    if (sha256(stable(candidate)) === catalogDigest) return candidate;
+  }
+  return createPayload(payloadBase);
+}
+
+const payload = selectPayload();
 const { catalogSha256, generatorSha256 } = payload;
 const payloadJson = stable(payload);
 const catalogType = includeCanvasMetadata ? 'RegistryCatalogPayload & { canvasMetadataSha256: string }' : 'RegistryCatalogPayload';
