@@ -8,7 +8,7 @@ import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { processBirthSignature } from "@devfn/processes";
-import { allocateEphemeralPort, FilePortRegistry, isFetchBlockedPort, isPortAvailable, renderPolicyInventory, resolvePolicy, withFileLock } from "../src/index.js";
+import { requestedProxySettings, allocateEphemeralPort, FilePortRegistry, isFetchBlockedPort, isPortAvailable, renderPolicyInventory, resolvePolicy, withFileLock } from "../src/index.js";
 import { inspectContainerRunning } from "../src/registry.js";
 import { temporaryDirectories } from "../../test-support/temp-directories.mjs";
 import { caddyAdminLockPath } from "../../test-support/shared-locks.mjs";
@@ -16,8 +16,7 @@ import { caddyAdminLockPath } from "../../test-support/shared-locks.mjs";
 // Removed after each test, whether it passes, fails or times out.
 const tempDir = temporaryDirectories(afterEach);
 
-// Fixtures that need the fixed Caddy admin port 127.0.0.1:2019 free share one
-// machine-wide lock with other DevFn packages' fixtures that bind it.
+const { adminPort } = requestedProxySettings();
 const withCaddyAdminPort = async <T>(action: () => Promise<T>): Promise<T> =>
   await withFileLock(caddyAdminLockPath(), action, { timeoutMs: 120_000 });
 
@@ -47,7 +46,7 @@ describe("FilePortRegistry", () => {
   }
   it("retains an expired cross-protocol proxy claim when an IPv6 listener is hidden from OS inspection", async ({ skip }) => await withCaddyAdminPort(async () => {
     // The claim retires at the end only when the admin port is provably free.
-    if (!await isPortAvailable(2019, "tcp", "127.0.0.1")) skip("127.0.0.1:2019 is in use, so listener absence cannot be proven on this host.");
+    if (!await isPortAvailable(adminPort, "tcp", "127.0.0.1")) skip(`127.0.0.1:${adminPort} is in use, so listener absence cannot be proven on this host.`);
     const dir = await mkdtemp(path.join(tmpdir(), "devfn-ipv6-claim-"));
     const port = await allocateEphemeralPort();
     const registry = new FilePortRegistry(path.join(dir, "registry.json"));
@@ -61,7 +60,7 @@ describe("FilePortRegistry", () => {
       await writeFile(registry.filePath, JSON.stringify(state));
       const birthSignature = await processBirthSignature(process.pid);
       expect(birthSignature).toBeTruthy();
-      await writeFile(path.join(dir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, birthSignature }));
+      await writeFile(path.join(dir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, birthSignature, ports: requestedProxySettings() }));
       const toolsDir = path.join(dir, "tools");
       await mkdir(toolsDir);
       await symlink("/bin/ps", path.join(toolsDir, "ps"));
@@ -100,7 +99,7 @@ describe("FilePortRegistry", () => {
         await registry.reserve({ projectId: "app", instanceId: "abandoned", invocationId: "old", profile: "default",
           requests: [], proxyListenerPorts: [port] });
         await registry.updateInvocation("old", { state: invocationState });
-        await writeFile(path.join(dir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, birthSignature: `${(await processBirthSignature(process.pid))!.split(":")[0]}:reused-pid` }));
+        await writeFile(path.join(dir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, birthSignature: `${(await processBirthSignature(process.pid))!.split(":")[0]}:reused-pid`, ports: requestedProxySettings() }));
         const state = await registry.read();
         state.invocations[0].updatedAt = "2020-01-01T00:00:00.000Z";
         await writeFile(registry.filePath, JSON.stringify(state));
@@ -925,7 +924,7 @@ esac
 
   it("keeps the last listener claim through a route-free release while a listener remains on a claimed port", async ({ skip }) => await withCaddyAdminPort(async () => {
     // Retirement needs conclusive listener evidence, which a busy Caddy admin port denies.
-    if (!await isPortAvailable(2019, "tcp", "127.0.0.1")) skip("127.0.0.1:2019 is in use, so listener absence cannot be proven on this host.");
+    if (!await isPortAvailable(adminPort, "tcp", "127.0.0.1")) skip(`127.0.0.1:${adminPort} is in use, so listener absence cannot be proven on this host.`);
     const dir = await mkdtemp(path.join(tmpdir(), "devfn-release-listener-"));
     const registry = new FilePortRegistry(path.join(dir, "registry.json"));
     const port = await allocateEphemeralPort();
@@ -948,7 +947,7 @@ esac
   }));
 
   it("retires a verified-dead lifecycle's listener claim although a foreign process took its leased port", async ({ skip }) => await withCaddyAdminPort(async () => {
-    if (!await isPortAvailable(2019, "tcp", "127.0.0.1")) skip("127.0.0.1:2019 is in use, so listener absence cannot be proven on this host.");
+    if (!await isPortAvailable(adminPort, "tcp", "127.0.0.1")) skip(`127.0.0.1:${adminPort} is in use, so listener absence cannot be proven on this host.`);
     const dir = await mkdtemp(path.join(tmpdir(), "devfn-dead-claim-foreign-"));
     const registry = new FilePortRegistry(path.join(dir, "registry.json"));
     const foreign = net.createServer();

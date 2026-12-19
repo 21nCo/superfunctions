@@ -19,6 +19,7 @@ vi.mock("@devfn/proxy", async (importOriginal) => {
 });
 
 import { validateDevFnConfig, type DevFnConfig } from "@devfn/config";
+import { requestedProxySettings } from "@devfn/ports";
 import { processBirthSignature, processGroupStatus } from "@devfn/processes";
 import { publishTunnelRoutes, readTunnelBindings, readTunnelState, recoverTunnel, registerTunnelBinding, tunnelPaths, withdrawTunnelRoutes, type TunnelBinding } from "@devfn/proxy/tunnel";
 import { DevFnOrchestrator, planPublicUrls, readReceipt, registerDomain, resolveInstanceIdentity, writeReceipt, type TunnelOverrides } from "../src/index.js";
@@ -76,7 +77,7 @@ async function stubLifecycleHost(): Promise<void> {
   await writeFile(path.join(root, "server.mjs"), SERVER);
   await writeFile(path.join(toolsDir, "caddy"), CADDY_STUB, { mode: 0o700 });
   process.env.PATH = `${toolsDir}${path.delimiter}${originalPath ?? ""}`;
-  await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, birthSignature: await processBirthSignature(process.pid) }));
+  await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, birthSignature: await processBirthSignature(process.pid), ports: requestedProxySettings() }));
 }
 
 it("gives consumers a reserved ngrok endpoint's deterministic public URL before start, and records the same URL", async () => {

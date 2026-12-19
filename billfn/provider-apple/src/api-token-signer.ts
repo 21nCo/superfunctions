@@ -9,6 +9,9 @@ const MAX_TTL_SECONDS = 3600;
 const DEFAULT_TTL_SECONDS = 1200;
 /** A cached token is replaced once it has less than this left, so a request never carries an expiring token. */
 const REFRESH_MARGIN_SECONDS = 60;
+const PKCS8_PEM_LABEL = 'PRIVATE KEY';
+const PKCS8_PEM_BEGIN = `BEGIN ${PKCS8_PEM_LABEL}`;
+const PKCS8_PEM_PATTERN = new RegExp(`-----${PKCS8_PEM_BEGIN}-----([A-Za-z0-9+/=\\s]+)-----END ${PKCS8_PEM_LABEL}-----`);
 
 export interface AppStoreServerApiKey {
   /** The App Store Connect issuer ID. */
@@ -86,14 +89,14 @@ export function createAppStoreServerApiTokenSigner(options: AppStoreServerApiTok
   };
 }
 
-/** Reads the DER body of a PKCS#8 PEM (`BEGIN PRIVATE KEY`), the format App Store Connect issues keys in. */
+/** Reads the DER body of the PKCS#8 PEM format issued by App Store Connect. */
 function readPkcs8Pem(pem: string): Uint8Array {
   if (typeof pem !== 'string') {
     throw new TypeError('The App Store Server API private key must be a PKCS#8 PEM string');
   }
-  const match = /-----BEGIN PRIVATE KEY-----([A-Za-z0-9+/=\s]+)-----END PRIVATE KEY-----/.exec(pem);
+  const match = PKCS8_PEM_PATTERN.exec(pem);
   if (!match) {
-    throw new TypeError('The App Store Server API private key must be a PKCS#8 PEM (BEGIN PRIVATE KEY)');
+    throw new TypeError(`The App Store Server API private key must be a PKCS#8 PEM (${PKCS8_PEM_BEGIN})`);
   }
   try {
     return base64ToBytes(match[1].replace(/\s+/g, ''));

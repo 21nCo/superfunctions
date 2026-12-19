@@ -1,6 +1,6 @@
-import { createObservabilityMiddleware, createRouter, type Middleware, type Route, type Router } from '@superfunctions/http';
+import { createObservabilityMiddleware, createRouter, MethodNotAllowedError, NotFoundError, type Middleware, type Route, type Router } from '@superfunctions/http';
 import type { AuthFnRuntimeConfig, AuthFnHooks } from '../types.js';
-import { AuthFnNotImplementedError, AuthFnUnauthenticatedError } from '../core/errors.js';
+import { AuthFnError, AuthFnNotFoundError, AuthFnNotImplementedError, AuthFnUnauthenticatedError } from '../core/errors.js';
 import { AuthFnValidationError, isAuthFnErrorWithCookies } from '../core/errors.js';
 import { clearSessionCookies, issueSessionCookies } from '../core/cookies.js';
 import {
@@ -48,6 +48,8 @@ export function createAuthFnRouter(
         }
       })
     : null;
+  // The HTTP router resolves the route synchronously before creating context.
+  let resolvingRouteFor: Request | undefined;
   const middleware: Middleware[] = [
     ...(config.observability
       ? [
@@ -72,7 +74,20 @@ export function createAuthFnRouter(
     basePath: config.basePath ?? '/auth',
     middleware: middleware.length > 0 ? middleware : undefined,
     routes,
+    context: () => {
+      // Context is created after a match and before reading route middleware.
+      resolvingRouteFor = undefined;
+      return {};
+    },
     onError: async (thrown, request) => {
+      if (resolvingRouteFor === request
+        && (thrown instanceof NotFoundError || thrown instanceof MethodNotAllowedError)) {
+        // The HTTP router adds its Allow header after onError returns.
+        return jsonError(request, thrown instanceof MethodNotAllowedError
+          ? new AuthFnError('AUTHFN_METHOD_NOT_ALLOWED', 'Method not allowed', { status: 405 })
+          : new AuthFnNotFoundError('Route not found'));
+      }
+
       const error = isAuthFnErrorWithCookies(thrown) ? thrown.original : thrown;
       const metadata = sanitizeErrorMetadata(describeRouteError(error, request));
       if (isDebugErrorLoggingEnabled()) {
@@ -98,7 +113,16 @@ export function createAuthFnRouter(
       return response;
     }
   });
-  return router;
+  const handle: Router['handle'] = (request) => {
+    const previous = resolvingRouteFor;
+    resolvingRouteFor = request;
+    try {
+      return router.handle(request);
+    } finally {
+      resolvingRouteFor = previous;
+    }
+  };
+  return { ...router, handle, handler: handle };
 }
 
 

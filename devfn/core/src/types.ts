@@ -1,7 +1,7 @@
 import type { DevFnConfig } from "@devfn/config";
 import type { ManagedComposeService } from "@devfn/compose";
 import type { PortAllocation } from "@devfn/ports";
-import type { ManagedProcess } from "@devfn/processes";
+import type { ManagedProcess, OrphanedProcessGroup } from "@devfn/processes";
 import type { ProxyRoute } from "@devfn/proxy";
 
 import type { ResourcePlan } from "./resources.js";
@@ -45,7 +45,7 @@ export interface LifecyclePlan {
   proxy: boolean;
 }
 
-export interface CleanupResult { stoppedProcesses: string[]; stoppedServices: string[]; removedProxy: boolean; releasedPorts: boolean; errors: string[]; withdrawnPublicHostnames?: string[]; publicOutstanding?: string[] }
+export interface CleanupResult { stoppedProcesses: string[]; stoppedServices: string[]; removedProxy: boolean; releasedPorts: boolean; errors: string[]; withdrawnPublicHostnames?: string[]; publicOutstanding?: string[]; orphans?: Array<{ name: string; orphan: OrphanedProcessGroup }> }
 
 /** Per process: the digest of its startup without inherited allowlisted values and a salted digest per allowlisted name. */
 export interface StartupEnvironmentDigests {

@@ -2,6 +2,7 @@
 
 import os
 import re
+import sys
 import time
 from pathlib import Path
 from typing import Iterator, List, Optional, Set, Tuple
@@ -192,10 +193,27 @@ class SecretScanner:
 
         Returns:
             List of all scan results
+
+        Raises:
+            ValueError: If the scan root uses a symlink other than a standard
+                macOS system ancestor
         """
         results: List[SecretScanResult] = []
         dir_path = Path(directory)
 
+        absolute_root = dir_path.absolute()
+        if sys.platform == "darwin" and len(absolute_root.parts) > 2:
+            anchor, first, *remaining = absolute_root.parts
+            if first in ("etc", "tmp", "var"):
+                # Expand only the standard root aliases with their system targets.
+                alias = Path(anchor, first)
+                target = Path("private", first)
+                system_path = Path("/") / target
+                if alias.is_symlink() and alias.readlink() in (target, system_path):
+                    absolute_root = system_path.joinpath(*remaining)
+        for component in (*reversed(absolute_root.parents), absolute_root):
+            if component.is_symlink():
+                raise ValueError(f"Refusing to scan {directory}: {component} is a symlink")
         if not dir_path.is_dir():
             return results
 
