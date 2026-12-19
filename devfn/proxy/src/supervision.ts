@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { closeSync, constants as fsConstants, openSync } from "node:fs";
+import { appendFileSync, closeSync, constants as fsConstants, openSync } from "node:fs";
 import { copyFile, open, readFile, rename, stat, truncate, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
@@ -49,6 +49,8 @@ export interface ProxySupervisorRecord {
   state: "watching" | "restarting" | "gave-up" | "stopped";
   reason?: string;
   updatedAt: string;
+  /** The last time a running supervisor wrote to this record; a supervisor found dead without a stop recorded was last alive then. */
+  heartbeatAt?: string;
   /** Newest last, at most 20. */
   events: ProxyExitEvent[];
 }
@@ -95,6 +97,11 @@ async function rotateLog(stateDir: string, inUse: boolean): Promise<void> {
 export async function openCaddyLog(stateDir: string, rotate = true): Promise<number> {
   if (rotate) await rotateLog(stateDir, false).catch(() => undefined);
   return openSync(caddyLogPath(stateDir), fsConstants.O_WRONLY | fsConstants.O_APPEND | fsConstants.O_CREAT, 0o600);
+}
+
+/** One supervisor line, synchronously: for a process 'exit' handler, where nothing asynchronous runs. */
+export function logSupervisorLineSync(stateDir: string, message: string, fields: Record<string, unknown> = {}): void {
+  try { appendFileSync(caddyLogPath(stateDir), `${JSON.stringify({ level: "info", ts: Date.now() / 1000, logger: "devfn.supervisor", msg: message, ...fields })}\n`, { mode: 0o600 }); } catch { /* the log is best effort */ }
 }
 
 /** Append one supervisor line to the Caddy log, so the log alone tells the whole story. */
@@ -207,12 +214,15 @@ export async function proxySupervisionStatus(stateDir: string): Promise<ProxySup
   const caddy = ownerStatus === undefined ? "none" : ownerStatus === "active" ? "running" : ownerStatus === "unverified" ? "unverified" : "down";
   const alive = await supervisorAlive(record);
   const hourAgo = Date.now() - 60 * 60_000;
+  // A supervisor that left no stop in its record was killed by a signal it cannot catch (SIGKILL), or its machine or session went down.
+  const vanished = record && !alive && (record.state === "watching" || record.state === "restarting")
+    ? `Supervisor pid ${record.pid} is gone and recorded no stop (last seen ${record.heartbeatAt ?? record.updatedAt}). It was most likely killed by SIGKILL, which no process can catch, or the machine went down. Run devfn up.` : undefined;
   return {
     caddy, ...(owner ? { pid: owner.pid } : {}),
     // A supervisor that died without recording why reads as not running, never as still watching.
     supervisor: record && (alive || record.state === "gave-up" || record.state === "stopped") ? record.state : "not-running",
     ...(record && alive ? { supervisorPid: record.pid } : {}),
-    ...(record?.reason ? { reason: record.reason } : {}),
+    ...(vanished ? { reason: vanished } : record?.reason ? { reason: record.reason } : {}),
     recentRestarts: record?.events.filter((event) => event.restartedPid !== undefined && Date.parse(event.at) >= hourAgo).length ?? 0,
     exits: record?.events.slice(-5) ?? [],
     logPath: caddyLogPath(stateDir),
@@ -244,6 +254,10 @@ export interface SupervisorOptions {
   pollMs?: number;
   backoffBaseMs?: number;
   signal?: AbortSignal;
+  /** Why the signal aborted, such as the signal received; recorded and logged when the supervisor stops because of it. */
+  abortReason?: () => string | undefined;
+  /** Milliseconds between heartbeat writes to the record. */
+  heartbeatMs?: number;
 }
 
 /** Polls between full identity checks of a running Caddy; the polls in between only probe its PID. */
@@ -272,8 +286,8 @@ export async function runProxySupervisor(stateDir: string, options: SupervisorOp
     if (!child.pid) return;
     const pid = child.pid;
     lastSpawned = pid;
-    if (child.exitCode !== null || child.signalCode !== null) { exits.set(pid, { code: child.exitCode, signal: child.signalCode }); return; }
-    child.once("exit", (code, signal) => { exits.set(pid, { code, signal }); wake?.(); });
+    if (child.exitCode !== null || child.signalCode !== null) { exits.set(pid, { code: child.exitCode, signal: child.signalCode }); void logLine(stateDir, "Caddy process exited", { pid, code: child.exitCode, signal: child.signalCode }); return; }
+    child.once("exit", (code, signal) => { exits.set(pid, { code, signal }); void logLine(stateDir, "Caddy process exited", { pid, code, signal }); wake?.(); });
   });
   const sleep = async (ms: number) => await new Promise<void>((resolve) => {
     const timer = setTimeout(done, ms);
@@ -308,6 +322,8 @@ export async function runProxySupervisor(stateDir: string, options: SupervisorOp
   }
   await logLine(stateDir, "supervising Caddy", { pid: process.pid });
   const restarts: number[] = [];
+  const heartbeatMs = options.heartbeatMs ?? 30_000;
+  let lastHeartbeat = 0;
   let lastPid = (await readOwner(stateDir))?.pid;
   let lastPorts: ProxySettings | undefined;
   // The Caddy whose identity was last verified, and the polls since.
@@ -360,6 +376,7 @@ export async function runProxySupervisor(stateDir: string, options: SupervisorOp
       const record = await own();
       if (record && (record.state !== "watching" || record.reason !== undefined)) await update({ state: "watching", reason: undefined });
       await rotateLog(stateDir, true).catch(() => undefined);
+      if (Date.now() - lastHeartbeat >= heartbeatMs) { lastHeartbeat = Date.now(); await update({ heartbeatAt: new Date().toISOString() }); }
       await sleep(pollMs);
       continue;
     }
@@ -431,4 +448,6 @@ export async function runProxySupervisor(stateDir: string, options: SupervisorOp
       await logLine(stateDir, "restarting Caddy failed", { error: message, ...(failed ? { attempt: { pid: lastSpawned, ...failed } } : {}) });
     }
   }
+  // Left by a signal: record it, so a stop is never silent. Caddy keeps running; the next devfn up starts a supervisor again.
+  if (options.signal?.aborted) await stopFor(options.abortReason?.() ?? "Supervision was aborted.");
 }
