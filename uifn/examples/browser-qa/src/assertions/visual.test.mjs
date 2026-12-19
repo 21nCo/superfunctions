@@ -241,7 +241,7 @@ function readSwitchEdge(name) {
 }
 
 test("fixture captures accept the six edge coverage changes from the dark desktop switch rerender", () => {
-  // Identical crops of the committed PNG and of GitHub Actions run 49218005218, attempt 2.
+  // Both PNGs crop x=29, y=117 from the reference and GitHub Actions run 49218005218, attempt 2.
   const reference = readSwitchEdge("reference");
   const rerendered = readSwitchEdge("rerendered");
   assert.equal(matchesShapePixels(rerendered, reference, true), true);
@@ -251,7 +251,8 @@ test("fixture captures accept the six edge coverage changes from the dark deskto
 test("fixture captures reject a change to the switch's bottom edge color at the same amplitude", () => {
   const reference = readSwitchEdge("reference");
   const recolored = readSwitchEdge("reference");
-  for (let x = 12; x < 32; x += 1) recolored.data[(8 * recolored.width + x) * 4] += 12;
+  const darkerBorder = [64, 156, 241];
+  for (let x = 12; x < 32; x += 1) recolored.data.set(darkerBorder, (8 * recolored.width + x) * 4);
   assert.equal(matchesShapePixels(recolored, reference, true), false);
 });
 

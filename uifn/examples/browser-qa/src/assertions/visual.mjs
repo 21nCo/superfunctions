@@ -256,6 +256,8 @@ function hasStableEdgeColors(actual, expected, offset, delta) {
       const contrast = Math.max(...span);
       if (contrast <= Math.max(20, delta * 3)) continue;
       const axis = span.indexOf(contrast);
+      const referenceChannel = expected.data[offset + axis];
+      if (referenceChannel === expected.data[first + axis] || referenceChannel === expected.data[second + axis]) continue;
       if (isColorBlend(expected.data, offset, first, second, axis) && isColorBlend(actual.data, offset, first, second, axis)) return true;
     }
   }
