@@ -173,24 +173,29 @@ export function createWebhookIngress(config: BillFnWebhookIngressConfig): BillFn
   ): Promise<void> {
     const url = `${region.url}/ops/owner?provider=${encodeURIComponent(provider)}&ref=${encodeURIComponent(reference)}`;
     const controller = new AbortController();
-    const request = (async () => {
-      const response = await fetchImpl(url, {
-        method: 'GET',
-        redirect: 'manual',
-        headers: { authorization: `Bearer ${config.internalToken}` },
-        signal: controller.signal
-      });
-      return readOwnerAnswer(response, controller, deadline);
-    })();
+    const expiresAt = performance.now() + lookupTimeoutMs;
+    const readDeadline = { signal: controller.signal, expiresAt: Math.min(expiresAt, deadline.expiresAt) };
+    let request: Promise<boolean | null> | undefined;
     try {
-      const answer = await withTimeout(lookupTimeoutMs, controller, () => request, deadline.signal);
-      if (!ownerLookupExpired(deadline)) report(answer);
+      const answer = await withTimeout(lookupTimeoutMs, controller, () => {
+        request = (async () => {
+          const response = await fetchImpl(url, {
+            method: 'GET',
+            redirect: 'manual',
+            headers: { authorization: `Bearer ${config.internalToken}` },
+            signal: controller.signal
+          });
+          return readOwnerAnswer(response, controller, readDeadline);
+        })();
+        return request;
+      }, deadline.signal);
+      if (!ownerLookupExpired(deadline)) report(performance.now() < expiresAt ? answer : null);
     } catch {
       if (ownerLookupExpired(deadline)) return;
       report(null);
       // Keep the slot occupied until a custom fetch that ignores abort settles.
       // The shared deadline still stops the ingress from waiting on the pool.
-      await request.catch(() => {});
+      await request?.catch(() => {});
     }
   }
 

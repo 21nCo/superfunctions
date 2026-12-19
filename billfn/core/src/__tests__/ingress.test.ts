@@ -679,6 +679,26 @@ describe('ingress owner lookup budget', () => {
     expect(forward).toHaveBeenCalledTimes(expected === 204 ? 1 : 0);
   });
 
+  it('includes transport setup in the individual lookup timeout', async () => {
+    vi.useFakeTimers();
+    let elapsed = 0;
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => elapsed);
+    const fetch = vi.fn(async () => {
+      elapsed = 21;
+      return Response.json({ data: { owned: true } });
+    });
+    const { ingress, forward } = boundedIngress(fetch, { regions: regions.slice(0, 1), lookupTimeoutMs: 20 });
+    try {
+      const response = await ingress.handle('dodo', dodoDelivery(dodoEvent('sub_transport_setup')));
+
+      expect(response.status).toBe(503);
+      expect(fetch).toHaveBeenCalledOnce();
+      expect(forward).not.toHaveBeenCalled();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('probes the next region without waiting for cancellation of an error response body', async () => {
     const unavailable = new Response('temporary failure', { status: 502 });
     const unread = unavailable.clone();
