@@ -520,8 +520,9 @@ const COOKIE_VALUE_END = /[\s",;\\\u0000]/;
  */
 function cookieValues(input: string, from: number, to: number, first: boolean, work: Work, breakAt: (index: number) => boolean): { name: string; span: Span }[] {
   const cookies: { name: string; span: Span }[] = [];
-  // Each character of the part is read at most twice: once to find its cookie, once inside that cookie's value.
-  work.step(2 * (to - from));
+  // Each character of the part is read at most three times: once to find its cookie, once inside that cookie's value,
+  // and once more when a folded `=` makes the line before it both a nameless cookie and a name (once per cookie).
+  work.step(3 * (to - from));
   let start = from;
   let equals = -1;
   // Whether the cookie read so far (its value, once it has a `=`) holds more than blanks: a line break (a header folded
@@ -529,6 +530,15 @@ function cookieValues(input: string, from: number, to: number, first: boolean, w
   // a value that only starts on the next line (`sid=\n  …`) runs on, and so does a name whose `=` starts the next
   // line (`sid\n  =…`).
   let content = false;
+  // The cookie in input[part, index), its value after `equals` (or the whole part, a cookie written without a name).
+  const emit = (part: number, equalsAt: number, index: number) => {
+    let valueFrom = equalsAt < 0 ? part : equalsAt + 1;
+    while (valueFrom < index && /[ \t\r\n\\\u0000]/.test(input[valueFrom])) valueFrom += 1;
+    if (input[valueFrom] === '"') valueFrom += 1;
+    let valueTo = valueFrom;
+    while (valueTo < index && !COOKIE_VALUE_END.test(input[valueTo])) valueTo += 1;
+    if (valueTo > valueFrom) cookies.push({ name: equalsAt < 0 ? "" : input.slice(part, equalsAt).trim(), span: [valueFrom, valueTo] });
+  };
   for (let index = from; index <= to; index += 1) {
     const char = input[index];
     const lineBreak = index < to && breakAt(index);
@@ -539,7 +549,11 @@ function cookieValues(input: string, from: number, to: number, first: boolean, w
       let next = index + (input[index] === "\r" && input[index + 1] === "\n" ? 2 : 1);
       while (next < to && (input[next] === " " || input[next] === "\t" || (input[next] === ESCAPED_SPACE && !breakAt(next)))) next += 1;
       work.step(next - index);
-      if (next > index + 1 && input[next] === "=") ends = false;
+      if (next > index + 1 && input[next] === "=") {
+        // Read either way: the line so far may be a cookie written without a name (its own value), or the name.
+        ends = false;
+        emit(start, -1, index);
+      }
     }
     if (index < to && char !== ";" && !ends) {
       if (char === "=" && equals < 0) {
@@ -550,12 +564,7 @@ function cookieValues(input: string, from: number, to: number, first: boolean, w
       }
       continue;
     }
-    let valueFrom = equals < 0 ? start : equals + 1;
-    while (valueFrom < index && /[ \t\r\n\\\u0000]/.test(input[valueFrom])) valueFrom += 1;
-    if (input[valueFrom] === '"') valueFrom += 1;
-    let valueTo = valueFrom;
-    while (valueTo < index && !COOKIE_VALUE_END.test(input[valueTo])) valueTo += 1;
-    if (valueTo > valueFrom) cookies.push({ name: equals < 0 ? "" : input.slice(start, equals).trim(), span: [valueFrom, valueTo] });
+    emit(start, equals, index);
     if (first) break;
     start = index + 1;
     equals = -1;
@@ -758,8 +767,10 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
   const learnContinuation = (at: number, header: boolean): number => {
     const content = continuation(at);
     if (content < 0) return at;
-    // A quoted credential (`"…"`, `\"…\"` in a JSON string) is read from inside its quote, and remembered and hidden
-    // up to its closing quote (spelled with the same escaping) when that is on its line; its words are one credential.
+    // A quoted credential (`"…"`, `\"…\"` in a JSON string) is read from inside its quote. Its words up to the closing
+    // quote (spelled with the same escaping, on its line) are one credential; since that quote mark may as well be part
+    // of the credential (`'ab'cd'`, `"ab"cd`), the token read without it below is remembered and hidden too.
+    let quotedEnd = at;
     let slashes = 0;
     while (input[content + slashes] === "\\") slashes += 1;
     const quote = input[content + slashes];
@@ -771,10 +782,17 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
         if (input[close] === quote && run === slashes) break;
         run = input[close] === "\\" ? run + 1 : 0;
       }
-      work.step(close - inner + 1);
+      // The last such quote before the next blank, so a credential holding the quote mark is remembered whole too.
+      let last = close;
+      for (let index = close + 1; input[close] === quote && index < input.length && !VALUE_STOP.has(input[index]) && input[index] !== ESCAPED_SPACE; index += 1) {
+        if (input[index] === quote && run === slashes) last = index;
+        run = input[index] === "\\" ? run + 1 : 0;
+      }
+      work.step(Math.max(close, last) - inner + 1);
       if (input[close] === quote && close - slashes > inner) {
         add(inner, close - slashes, true);
-        return close - slashes;
+        if (last > close) add(inner, last - slashes, true);
+        quotedEnd = last - slashes;
       }
     }
     let start = content;
@@ -790,14 +808,14 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
       run += 1;
     }
     work.step(run - content + 1);
-    if (end === start || HEADER_NAME.test(input.slice(start, end))) return at;
+    if (end === start || HEADER_NAME.test(input.slice(start, end))) return quotedEnd;
     // On an authorization header a parameter (`username="…"`) is not one credential; after a credential's own name
     // (`api_key=basic\n  …`) the whole token is.
     if (header) learnCredential(-1, start, end);
     else add(start, end, true);
     if (run > end) add(start, run, true);
     if (quoted > end) add(start, quoted, true);
-    return Math.max(end, quoted < 0 ? end : quoted);
+    return Math.max(end, quoted, quotedEnd);
   };
   /** Whether input[from, to) is one word (`Bearer`, a scheme of the caller's own), alone between blanks. */
   const wordAlone = (from: number, to: number): boolean => {
