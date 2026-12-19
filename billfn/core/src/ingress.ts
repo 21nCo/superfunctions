@@ -68,7 +68,7 @@ export interface BillFnWebhookIngressConfig {
   internalToken: string;
   /**
    * Checks a provider's signature before reading routing keys. A false result
-   * returns 401; a verifier error returns a retryable 503. Regions still verify
+   * returns 401. A verifier error returns a retryable 503. Regions still verify
    * signatures on forwarded deliveries.
    */
   verify?: Partial<Record<BillingProviderName, BillFnWebhookVerifier>>;
@@ -119,6 +119,7 @@ const DEFAULT_OWNER_LOOKUP_CONCURRENCY = 4;
 const DEFAULT_OWNER_LOOKUP_TIMEOUT_MS = 5_000;
 const DEFAULT_FORWARD_TIMEOUT_MS = 30_000;
 const MAX_REFERENCE_LENGTH = 512;
+const MAX_OWNER_LOOKUP_BODY_BYTES = 16 * 1024;
 /**
  * Hop-by-hop and framing headers a proxy must not copy; the runtime sets them
  * for the new request. `expect` is dropped too: undici `fetch` rejects it.
@@ -157,31 +158,28 @@ export function createWebhookIngress(config: BillFnWebhookIngressConfig): BillFn
     region: BillFnIngressRegion,
     provider: BillingProviderName,
     reference: string,
-    deadline: AbortSignal
-  ): Promise<boolean | null> {
+    deadline: AbortSignal,
+    report: (answer: boolean | null) => void
+  ): Promise<void> {
     const url = `${region.url}/ops/owner?provider=${encodeURIComponent(provider)}&ref=${encodeURIComponent(reference)}`;
     const controller = new AbortController();
     const request = (async () => {
       const response = await fetchImpl(url, {
         method: 'GET',
+        redirect: 'error',
         headers: { authorization: `Bearer ${config.internalToken}` },
         signal: controller.signal
       });
-      if (response.status !== 200) {
-        await response.body?.cancel();
-        return null;
-      }
-      const body = asRecord(await response.json());
-      const owned = asRecord(body?.data)?.owned;
-      return typeof owned === 'boolean' ? owned : null;
+      return readOwnerAnswer(response, controller);
     })();
     try {
-      return await withTimeout(lookupTimeoutMs, controller, () => request, deadline);
+      report(await withTimeout(lookupTimeoutMs, controller, () => request, deadline));
     } catch {
+      if (deadline.aborted) return;
+      report(null);
       // Keep the slot occupied until a custom fetch that ignores abort settles.
       // The shared deadline still stops the ingress from waiting on the pool.
-      if (!deadline.aborted) await request.catch(() => {});
-      return null;
+      await request.catch(() => {});
     }
   }
 
@@ -197,7 +195,9 @@ export function createWebhookIngress(config: BillFnWebhookIngressConfig): BillFn
         const index = started++;
         const region = regions[index % regions.length];
         const reference = references[Math.floor(index / regions.length)];
-        answers[index] = await askOwner(region, provider, reference, deadline.signal);
+        await askOwner(region, provider, reference, deadline.signal, (answer) => {
+          answers[index] = answer;
+        });
       }
     }
 
@@ -212,12 +212,16 @@ export function createWebhookIngress(config: BillFnWebhookIngressConfig): BillFn
     // Keep reference and region precedence independent of response order.
     const unreachable = new Set<string>();
     let owner: string | undefined;
+    let higherPriorityPending = false;
     for (let index = 0; index < started; index++) {
       const region = regions[index % regions.length];
-      if (answers[index] === true) {
-        owner ??= region.id;
-      } else if (answers[index] !== false) {
+      const answer = answers[index];
+      if (answer === true) {
+        if (!higherPriorityPending) owner ??= region.id;
+      } else if (answer !== false) {
         unreachable.add(region.id);
+        // A probe cut short by the shared deadline might still outrank a later claim.
+        higherPriorityPending ||= answer === undefined;
       }
     }
     return { owner, incomplete: started < total, unreachableRegions: [...unreachable] };
@@ -414,6 +418,41 @@ function validateRegions(config: BillFnWebhookIngressConfig): BillFnIngressRegio
 
 function regionUnavailable(message: string): Response {
   return errorResponse(createBillFnError({ code: 'BILLFN_REGION_UNAVAILABLE', message }));
+}
+
+async function readOwnerAnswer(response: Response, controller: AbortController): Promise<boolean | null> {
+  const { body, status } = response;
+  const { signal } = controller;
+  if (status !== 200 || signal.aborted || !body) {
+    void body?.cancel().catch(() => {});
+    controller.abort();
+    return null;
+  }
+
+  const reader = body.getReader();
+  const cancel = () => { void reader.cancel().catch(() => {}); };
+  signal.addEventListener('abort', cancel, { once: true });
+  const decoder = new TextDecoder();
+  let text = '';
+  let size = 0;
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (signal.aborted) return null;
+      if (done) break;
+      size += value.byteLength;
+      if (size > MAX_OWNER_LOOKUP_BODY_BYTES) {
+        controller.abort();
+        return null;
+      }
+      text += decoder.decode(value, { stream: true });
+    }
+    const owned = asRecord(parseJsonRecord(text + decoder.decode())?.data)?.owned;
+    return typeof owned === 'boolean' ? owned : null;
+  } finally {
+    signal.removeEventListener('abort', cancel);
+    reader.releaseLock();
+  }
 }
 
 function lookupLimit(name: string, value: number, maximum = Number.MAX_SAFE_INTEGER): number {

@@ -590,7 +590,7 @@ describe('ingress owner lookup budget', () => {
 
   it('uses at most eight lookup requests, with at most four in flight, and retries when ownership is unknown', async () => {
     vi.useFakeTimers();
-    const fetch = vi.fn(async () => {
+    const fetch = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => {
       await new Promise((resolve) => setTimeout(resolve, 100));
       return Response.json({ data: { owned: false } });
     });
@@ -604,6 +604,7 @@ describe('ingress owner lookup budget', () => {
     await vi.advanceTimersByTimeAsync(1);
 
     expect((await response).status).toBe(503);
+    expect(fetch.mock.calls.every(([, init]) => init?.redirect === 'error')).toBe(true);
     expect(forward).not.toHaveBeenCalled();
   });
 
@@ -628,6 +629,47 @@ describe('ingress owner lookup budget', () => {
     expect(fetch.mock.calls.every(([, init]) => init?.signal?.aborted === true)).toBe(true);
     expect(forward).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([
+    ['sub_priority', 503],
+    ['pay_priority', 204]
+  ] as const)('preserves reference priority when %s has a pending lookup at the deadline', async (pending, expected) => {
+    vi.useFakeTimers();
+    const cancel = vi.fn();
+    const fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      const ref = url.searchParams.get('ref');
+      if (url.hostname === 'region-0.billfn.test' && ref === pending) {
+        return new Response(new ReadableStream({ cancel }));
+      }
+      return Response.json({ data: { owned: url.hostname === 'region-1.billfn.test' && ref !== pending } });
+    });
+    const { ingress, forward } = boundedIngress(fetch, { regions: regions.slice(0, 2), lookupTimeoutMs: 60_000 });
+    const body = JSON.stringify({ data: { subscription_id: 'sub_priority', payment_id: 'pay_priority' } });
+    const response = ingress.handle('dodo', dodoDelivery(body));
+
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    expect((await response).status).toBe(expected);
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(forward).toHaveBeenCalledTimes(expected === 204 ? 1 : 0);
+  });
+
+  it('probes the next region without waiting for cancellation of an error response body', async () => {
+    const unavailable = new Response('temporary failure', { status: 502 });
+    const unread = unavailable.clone();
+    const fetch = vi.fn().mockResolvedValueOnce(unavailable).mockResolvedValueOnce(Response.json({ data: { owned: true } }));
+    const { ingress, forward } = boundedIngress(fetch, { regions: regions.slice(0, 2), ownerLookupConcurrency: 1 });
+    try {
+      const response = await ingress.handle('dodo', dodoDelivery(dodoEvent('sub_second_region')));
+
+      expect(response.status).toBe(204);
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(forward).toHaveBeenCalledWith(expect.any(Request), regions[1]);
+    } finally {
+      await unread.body?.cancel();
+    }
   });
 });
 

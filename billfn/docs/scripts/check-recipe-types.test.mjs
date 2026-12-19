@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
-import { generateKeyPairSync } from "node:crypto";
+import { createHmac, generateKeyPairSync } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { createBillFn } from "@billfn/core";
+import { createBillFn, createWebhookIngress } from "@billfn/core";
+import { createDodoWebhookVerifier } from "@billfn/provider-dodo";
 import { memoryAdapter } from "@superfunctions/db/adapters/memory";
 import { RECIPES, checkRecipe, extractBlocks } from "./check-recipe-types.mjs";
 
@@ -16,6 +17,54 @@ const repoRoot = resolve(import.meta.dirname, "../../..");
 const [recipe] = RECIPES;
 const markdown = readFileSync(resolve(repoRoot, recipe.file), "utf8");
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+test("the Dodo ingress checks signatures before calling its resolver or regions", async (t) => {
+  const key = Buffer.from("test-dodo-webhook-key");
+  const verify = { dodo: createDodoWebhookVerifier({ webhookSecret: key.toString("base64") }) };
+  const regions = [
+    { id: "default", url: "https://default.billfn.test/billfn" },
+    { id: "owner", url: "https://owner.billfn.test/billfn" },
+  ];
+  const body = '{ "type": "subscription.active", "data": { "subscription_id": "sub_test_ingress" } }';
+  const id = "msg_test_ingress";
+  const timestamp = String(Math.floor(Date.now() / 1000));
+
+  for (const signature of ["missing", "invalid", "valid"]) {
+    await t.test(signature, async (subtest) => {
+      const headers = new Headers({ "webhook-id": id, "webhook-timestamp": timestamp });
+      if (signature !== "missing") {
+        const signingKey = signature === "valid" ? key : Buffer.from("test-other-webhook-key");
+        const digest = createHmac("sha256", signingKey).update(`${id}.${timestamp}.${body}`).digest("base64");
+        headers.set("webhook-signature", `v1,${digest}`);
+      }
+      const fetch = subtest.mock.fn(async (input) =>
+        Response.json({ data: { owned: input.startsWith(`${regions[1].url}/`) } })
+      );
+      const resolveRegion = subtest.mock.fn(() => undefined);
+      const forward = subtest.mock.fn(async () => new Response(null, { status: 204 }));
+      const ingress = createWebhookIngress({
+        regions, defaultRegion: regions[0].id, internalToken: "test-internal-token", verify, fetch, resolveRegion, forward,
+      });
+      const delivery = new Request("https://ingress.billfn.test", { method: "POST", headers, body });
+      const response = await ingress.handle("dodo", delivery);
+
+      if (signature !== "valid") {
+        assert.equal(response.status, 401);
+        for (const operation of [resolveRegion, fetch, forward]) assert.equal(operation.mock.callCount(), 0);
+        return;
+      }
+
+      assert.equal(response.status, 204);
+      assert.equal(resolveRegion.mock.callCount(), 1);
+      assert.equal(fetch.mock.callCount(), 2);
+      assert.equal(forward.mock.callCount(), 1);
+      const [request] = forward.mock.calls[0].arguments;
+      assert.equal(request.url, `${regions[1].url}/webhooks/dodo`);
+      assert.equal(await request.text(), body);
+      assert.equal(request.headers.get("webhook-signature"), headers.get("webhook-signature"));
+    });
+  }
+});
 
 /**
  * Imports a recipe block as a module, with the page's blocks it imports. `fakes`
