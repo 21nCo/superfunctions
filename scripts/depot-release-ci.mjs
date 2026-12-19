@@ -215,18 +215,18 @@ function splitJobs(lines) {
  */
 export const DROPPED_STEP_HASHES = Object.freeze({
   'plan/Refresh common target branches': '5140958c15f23b57b59a2aa869b83d949022db0a7b6a656a09b2b512bba4d7c8',
-  'javascript/Turbo cache key': 'e56aedfe4f8dbd4251866f3cf29abe145b1e5342eb2a208638a53711d98e3194',
-  'javascript/Restore Turbo cache': '5f81479772b99d86a396ad1ce5874c97972c04205393c653e4f1746f6d0de47d',
+  'javascript/Turbo cache key': '7c3d6a3fb9337a258aca9709a99c6760a9ad1aae04a7ac44fdc6485b250bccbf',
+  'javascript/Restore Turbo cache': '3c405df0df35a2a6e5f6930d8d261fd51a39cc80d04e158ec390a7a0ef94a5ca',
   'javascript/Set the restored Turbo cache aside': '7aace89b8adaa8880dbdc95a28e121a08de73d973823c7d4134dd104ba01f1c9',
   'javascript/Record the Turbo task hashes and the restored cache': 'e4401d070446aee0b60f8d1fff06e29f3731a721f29e9a1d3509bd985f25092d',
   'javascript/Merge and prune the Turbo cache': '51a4dccdd2da4781f149058233f517e0a2375ff62030c047f35f80e359e75f52',
-  'javascript/Save Turbo cache': 'ebd55c5a6052b0db36e4efe30af870bdf480c4db36fcb4721452ba68f0685610',
-  'devfn/Turbo cache key': 'e4c1102151b878ec97a3f1df4a54b45ec7952b666b0ca319d22a11f8f409a7ae',
-  'devfn/Restore Turbo cache': '47ce340e76444017c713c024f57d7bf62e70c8c2862a6874bf87e0248c7b62dd',
+  'javascript/Save Turbo cache': '04bc10f9ee84c64653787c275a7a2f41920c5465afd030042d2f6bd84dbb208d',
+  'devfn/Turbo cache key': '7c3d6a3fb9337a258aca9709a99c6760a9ad1aae04a7ac44fdc6485b250bccbf',
+  'devfn/Restore Turbo cache': '3c405df0df35a2a6e5f6930d8d261fd51a39cc80d04e158ec390a7a0ef94a5ca',
   'devfn/Set the restored Turbo cache aside': '7aace89b8adaa8880dbdc95a28e121a08de73d973823c7d4134dd104ba01f1c9',
   'devfn/Record the Turbo task hashes and the restored cache': '3a0741ee8598aaf719d9c1ba9a67d373323a912654943d60712dcbb9ae7e4ebd',
   'devfn/Merge and prune the Turbo cache': '51a4dccdd2da4781f149058233f517e0a2375ff62030c047f35f80e359e75f52',
-  'devfn/Save Turbo cache': '4de9a2e9f658104a0be2711c81fee67f60c03a3a115f030f3f9f71ec55a47844',
+  'devfn/Save Turbo cache': '04bc10f9ee84c64653787c275a7a2f41920c5465afd030042d2f6bd84dbb208d',
 });
 
 const stepHash = text => createHash('sha256').update(text).digest('hex');
