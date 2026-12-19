@@ -90,21 +90,21 @@ describe("supervisor record of its own end", () => {
     // ps may be missing on a minimal image; each fact is recorded only when it was read.
     if (record.launcher!.ppid !== undefined) expect(record.launcher!.ppid).toBe(process.ppid);
     if (record.launcher!.pgid !== undefined) expect(record.launcher!.pgid).not.toBe(pid);
-    // Only the executable and script names are kept, never arguments.
+    // Only the executable name is kept, never an argument.
     expect(record.launcher!.command).not.toContain("=");
   });
 
-  it("never records arguments in the launcher command", async () => {
+  it("records only the executable name in the launcher command", async () => {
     const original = process.argv;
     process.argv = ["node", "/path/devfn.js", "up", "--token", "hunter2", "--password=abc", "-psecret", "positional"];
     const wrapper = ["node", "/path/wrapper.js", "hunter2"];
     try {
       const launcher = await describeSupervisorLauncher(0);
-      expect(launcher.command).toBe("node devfn.js");
-      process.argv = ["node", "hunter2", "up"];
+      expect(launcher.command).toBe("node");
+      process.argv = ["node", "test-secret.js", "up"];
       expect((await describeSupervisorLauncher(0)).command).toBe("node");
       process.argv = wrapper;
-      expect((await describeSupervisorLauncher(0)).command).toBe("node wrapper.js");
+      expect((await describeSupervisorLauncher(0)).command).toBe("node");
     } finally { process.argv = original; }
   });
 });
