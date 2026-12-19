@@ -465,7 +465,15 @@ test('depot: only a finished push of a release tag, on the release commit, on de
   runningRerun.executions = [{ execution: 1, status: 'failed' }, { execution: 2, status: 'running' }];
   await refuses(depotGate(t, depotFetch({ runs: workflowRuns(workflowRun()), workflows: [runningRerun] }).fetchImpl), 'failed', 'the re-run has not finished');
   // Executions must be numbered 1, 2, ... without repeats: an unnumbered failure cannot be outranked.
-  for (const executions of [[{ status: 'failed' }, { execution: 1, status: 'finished' }], [{ execution: 1, status: 'failed' }, { execution: 1, status: 'finished' }], [{ execution: 0, status: 'finished' }], [{ execution: '2', status: 'finished' }]]) {
+  for (const executions of [
+    [{ status: 'failed' }, { execution: 1, status: 'finished' }],
+    [{ execution: 1, status: 'failed' }, { execution: 1, status: 'finished' }],
+    [{ execution: 0, status: 'finished' }],
+    [{ execution: '2', status: 'finished' }],
+    // A history missing execution 1 (say, a failure) cannot clear it.
+    [{ execution: 2, status: 'finished' }],
+    [{ execution: 1, status: 'finished' }, { execution: 3, status: 'finished' }],
+  ]) {
     const odd = depotWorkflow();
     odd.executions = executions;
     await refuses(depotGate(t, depotFetch({ runs: workflowRuns(workflowRun()), workflows: [odd] }).fetchImpl), 'failed', 'not numbered');
@@ -528,6 +536,9 @@ test('depot: any Depot or comparison API trouble refuses', async t => {
     [{ trigger: '' }, 'reports trigger "" in its detail and "push" in the list'],
     [{ trigger: 'workflow_dispatch' }, 'reports trigger "workflow_dispatch"'],
     [{ sha: OTHER_SHA }, `reports sha "${OTHER_SHA}"`],
+    // A push detail without a well-formed ref cannot be placed, so it refuses rather than being set aside.
+    [{ ref: '' }, 'reports ref "", not a branch or tag ref'],
+    [{ ref: 'authfn-v0.13.0' }, 'reports ref "authfn-v0.13.0"'],
     [{ headSha: OTHER_SHA }, `headSha "${OTHER_SHA}"`],
   ]) {
     const detail = depotWorkflow(override);

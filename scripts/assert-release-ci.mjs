@@ -275,6 +275,10 @@ export async function fetchDepotWorkflows({ sha, depot, repository, token, apiBa
         );
       }
     }
+    // Depot reports the pushed ref of a push run; without a well-formed one the run cannot be placed, so it refuses.
+    if (!/^refs\/(heads|tags)\/[^\s]+$/.test(text(detail.ref))) {
+      throw new ReleaseCiError('api-error', `Refusing to publish: Depot CI workflow ${id} reports ref ${JSON.stringify(text(detail.ref))}, not a branch or tag ref.`);
+    }
     for (const [field, want] of [['orgId', depot.org], ['workflowId', id], ['repo', repository], ['headSha', sha]]) {
       if (text(detail[field]) !== want) {
         throw new ReleaseCiError(
@@ -308,8 +312,10 @@ export function evaluateDepotWorkflow({ sha, depot, workflow }) {
   if (workflow.jobs !== undefined && !Array.isArray(workflow.jobs)) return { state: 'failed', url, why: 'its jobs are malformed' };
   const executions = workflow.executions ?? [];
   const numbers = executions.map(execution => execution?.execution);
-  if (!numbers.every(number => Number.isInteger(number) && number > 0) || new Set(numbers).size !== numbers.length) {
-    return { state: 'failed', url, why: 'its executions are not numbered 1, 2, ... without repeats' };
+  // The whole history, 1 to n: a gap could hide an earlier failure whose veto still holds.
+  const sorted = [...numbers].sort((a, b) => a - b);
+  if (!sorted.every((number, index) => number === index + 1)) {
+    return { state: 'failed', url, why: 'its executions are not numbered 1, 2, ... without gaps or repeats' };
   }
   const latest = executions.reduce((last, execution) => (execution.execution > (last?.execution ?? 0) ? execution : last), null);
   const jobs = workflow.jobs ?? [];
