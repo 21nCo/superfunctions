@@ -1,6 +1,6 @@
-import { createObservabilityMiddleware, createRouter, type Middleware, type Route, type Router } from '@superfunctions/http';
+import { createObservabilityMiddleware, createRouter, MethodNotAllowedError, NotFoundError, type Middleware, type Route, type Router } from '@superfunctions/http';
 import type { AuthFnRuntimeConfig, AuthFnHooks } from '../types.js';
-import { AuthFnNotImplementedError, AuthFnUnauthenticatedError } from '../core/errors.js';
+import { AuthFnError, AuthFnNotFoundError, AuthFnNotImplementedError, AuthFnUnauthenticatedError } from '../core/errors.js';
 import { AuthFnValidationError, isAuthFnErrorWithCookies } from '../core/errors.js';
 import { clearSessionCookies, issueSessionCookies } from '../core/cookies.js';
 import {
@@ -73,6 +73,16 @@ export function createAuthFnRouter(
     middleware: middleware.length > 0 ? middleware : undefined,
     routes,
     onError: async (thrown, request) => {
+      // A matched handler can throw HTTP errors as well. Only routing misses
+      // should bypass the existing error handling for matched routes.
+      if ((thrown instanceof NotFoundError || thrown instanceof MethodNotAllowedError)
+        && !router.match(request.method, new URL(request.url).pathname)) {
+        // The HTTP router adds its Allow header after onError returns.
+        return jsonError(request, thrown instanceof MethodNotAllowedError
+          ? new AuthFnError('AUTHFN_METHOD_NOT_ALLOWED', 'Method not allowed', { status: 405 })
+          : new AuthFnNotFoundError('Route not found'));
+      }
+
       const error = isAuthFnErrorWithCookies(thrown) ? thrown.original : thrown;
       const metadata = sanitizeErrorMetadata(describeRouteError(error, request));
       if (isDebugErrorLoggingEnabled()) {

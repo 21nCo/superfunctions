@@ -46,6 +46,33 @@ Mount `auth.router` with a `@superfunctions/http-*` adapter and use `auth.provid
 
 Full reference: [authfn docs → SDKs → authfn](https://authfn.superfunctions.dev/docs/sdk/core).
 
+## Mounting
+
+`basePath` is the prefix AuthFn sees on the request passed to its router. It defaults to `/auth`. A root mount such as `app.use(toExpress(auth.router))` keeps the whole path, so the default serves `GET /auth/session`.
+
+When Express mounts middleware under a prefix, it removes that prefix before calling the adapter. Set `basePath: '/'` so `/api/auth/session` reaches AuthFn as `/session`. In these examples, `runtime` is the server options from the two-stage setup above.
+
+```ts
+import express from 'express';
+import { toExpress } from '@superfunctions/http-express';
+
+const app = express();
+const auth = authApp.createServer({ ...runtime, basePath: '/' });
+app.use('/api/auth', toExpress(auth.router));
+```
+
+If you forward the original request, set `basePath` to the full prefix. This Hono handler passes `/api/auth/session` through unchanged.
+
+```ts
+import { Hono } from 'hono';
+
+const app = new Hono();
+const auth = authApp.createServer({ ...runtime, basePath: '/api/auth' });
+app.all('/api/auth/*', (context) => auth.router.handler(context.req.raw));
+```
+
+An AuthFn gateway configured with resource routes requires an absolute, non-root `basePath` such as `/api/auth`. Preserve that prefix when passing requests to the gateway.
+
 ## Release notes
 
 Upgrade notes for releases that change behavior or need a migration; every release is listed on
