@@ -206,18 +206,38 @@ async function ps(fields: string, pid: number): Promise<string | undefined> {
 }
 const positive = (value: string | undefined): number | undefined => { const parsed = Number(value); return value !== undefined && Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined; };
 
-/** Subcommand words and flag names only: values and positional arguments can carry credentials, so they are never recorded. */
+/**
+ * Executable, script, leading subcommand words and flag names only. A word counts as a subcommand only before the first flag;
+ * everything else (flag values, positional arguments) can carry credentials and is never recorded. A short flag keeps its letter only.
+ */
 function safeCommand(argv: readonly string[]): string {
   const [executable, script, ...rest] = argv;
-  const words = rest.map((arg) => arg.startsWith("-") ? arg.split("=")[0]! : /^[a-z][a-z0-9-]{0,30}$/.test(arg) ? arg : "<arg>");
+  let flags = false;
+  const words = rest.map((arg) => {
+    if (arg.startsWith("--")) { flags = true; return arg.split("=")[0]!.slice(0, 40); }
+    if (arg.startsWith("-")) { flags = true; return arg.slice(0, 2); }
+    return !flags && /^[a-z][a-z0-9-]{0,30}$/.test(arg) ? arg : "<arg>";
+  });
   return [path.basename(executable ?? ""), path.basename(script ?? ""), ...words].join(" ").slice(0, 300);
 }
 
 /**
  * The launching DevFn process and its parent: pid, parent, process group, session, terminal and a credential-safe command line.
- * Gathered before the supervisor starts, in parallel and within one short budget; every field is best effort and this never throws.
+ * Gathered before the supervisor starts (while the caller holds the activation locks), in parallel and within one short overall budget, after which only the pid, command and directory are recorded; every field is best effort and this never throws.
  */
-export async function describeSupervisorLauncher(): Promise<SupervisorLauncher> {
+export async function describeSupervisorLauncher(budgetMs = 300): Promise<SupervisorLauncher> {
+  const minimal = (): SupervisorLauncher => {
+    let cwd: string | undefined;
+    try { cwd = process.cwd(); } catch { /* the working directory was removed */ }
+    return { pid: process.pid, command: safeCommand(process.argv), ...(cwd ? { cwd } : {}) };
+  };
+  let timer: NodeJS.Timeout | undefined;
+  try { return await Promise.race([describeLauncherFacts(), new Promise<SupervisorLauncher>((resolve) => { timer = setTimeout(() => resolve(minimal()), budgetMs); })]); }
+  catch { return minimal(); }
+  finally { if (timer) clearTimeout(timer); }
+}
+
+async function describeLauncherFacts(): Promise<SupervisorLauncher> {
   const [base, sid, sess, parentCommand] = await Promise.all([
     ps("ppid=,pgid=,tty=", process.pid), ps("sid=", process.pid), ps("sess=", process.pid), process.ppid > 1 ? ps("comm=", process.ppid) : Promise.resolve(undefined),
   ]).catch(() => [undefined, undefined, undefined, undefined] as const);

@@ -5,7 +5,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { processBirthSignature } from "@devfn/processes";
-import { ensureProxySupervisor, proxySupervisionStatus, readSupervisorRecord, runProxySupervisor, type SupervisorController } from "../src/index.js";
+import { describeSupervisorLauncher, ensureProxySupervisor, proxySupervisionStatus, readSupervisorRecord, runProxySupervisor, type SupervisorController } from "../src/index.js";
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
@@ -92,5 +92,14 @@ describe("supervisor record of its own end", () => {
     if (record.launcher!.pgid !== undefined) expect(record.launcher!.pgid).not.toBe(pid);
     // Only subcommand words and flag names are kept, never argument values.
     expect(record.launcher!.command).not.toContain("=");
+  });
+
+  it("never records argument values in the launcher command", async () => {
+    const original = process.argv;
+    process.argv = ["node", "/path/devfn.js", "up", "--token", "hunter2", "--password=abc", "-psecret", "positional"];
+    try {
+      const launcher = await describeSupervisorLauncher(0);
+      expect(launcher.command).toBe("node devfn.js up --token <arg> --password -p <arg>");
+    } finally { process.argv = original; }
   });
 });
