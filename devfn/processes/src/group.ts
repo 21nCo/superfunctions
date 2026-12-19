@@ -2,13 +2,15 @@ import { execFile, spawn } from "node:child_process";
 import path from "node:path";
 import { promisify } from "node:util";
 
-import { processExists, processGroupStatus, processIdentityStatus } from "./identity.js";
+import { classifyLegacyDarwinIdentity, processBirthSignature, processExists, processGroupStatus, processIdentityStatus } from "./identity.js";
 import { ProcessError, type OrphanedProcessGroup, type ProcessOwnerIdentity } from "./types.js";
 
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const execFileAsync = promisify(execFile);
 const MAX_ORPHAN_MEMBERS = 20;
 const ORPHAN_LIST_TIMEOUT_MS = 2_000;
+const PROCESS_ROW = /^\s*(?<pid>\d+)\s+(?<group>\d+)\s+(?<state>\S+)(?:\s+(?<details>.*))?$/;
+const DARWIN_PROCESS_DETAILS = /^(?<start>[A-Za-z]{3} [A-Za-z]{3} +\d{1,2} \d{2}:\d{2}:\d{2} \d{4})(?:\s+(?<command>.*))?$/;
 
 /** The caller supplies the display transform so raw argv never leaves this diagnostic. */
 export async function describeOrphanedGroup(owner: ProcessOwnerIdentity, display: (command: string) => string): Promise<OrphanedProcessGroup | undefined> {
@@ -17,17 +19,29 @@ export async function describeOrphanedGroup(owner: ProcessOwnerIdentity, display
   if (await processIdentityStatus(pid, owner.birthSignature, owner.startedAt) !== "exited") return;
   const result: OrphanedProcessGroup = { processGroup: pid, members: [], truncated: false };
   try {
-    const { stdout } = await execFileAsync("/bin/ps", ["-Aww", "-o", "pid=,pgid=,stat=,command="], {
-      env: { LC_ALL: "C" }, timeout: ORPHAN_LIST_TIMEOUT_MS, killSignal: "SIGKILL", maxBuffer: 4 * 1024 * 1024,
+    const darwin = process.platform === "darwin";
+    const columns = darwin ? "pid=,pgid=,stat=,lstart=,command=" : "pid=,pgid=,stat=,command=";
+    const { stdout } = await execFileAsync("/bin/ps", ["-Aww", "-o", columns], {
+      env: { LC_ALL: "C", TZ: "UTC0" }, timeout: ORPHAN_LIST_TIMEOUT_MS, killSignal: "SIGKILL", maxBuffer: 4 * 1024 * 1024,
     });
     for (const line of stdout.trimEnd().split("\n")) {
-      const member = /^\s*(\d+)\s+(\d+)\s+(\S+)(?:\s+(.*))?$/.exec(line);
+      const member = PROCESS_ROW.exec(line)?.groups;
       if (!member) throw new Error("Unexpected process listing format");
-      const [, memberPid, group, state, command = ""] = member;
-      if (/^[ZX]/.test(state)) continue;
-      // The PID was reused between the identity check and this snapshot.
-      if (Number(memberPid) === pid) return;
-      if (Number(group) !== pid) continue;
+      const { pid: memberPid, group, state, details = "" } = member;
+      const leader = Number(memberPid) === pid;
+      if (!leader && Number(group) !== pid) continue;
+      const fields = darwin ? DARWIN_PROCESS_DETAILS.exec(details)?.groups : { command: details, start: undefined };
+      if (!fields) throw new Error("Missing start time in process listing");
+      const { command = "", start } = fields;
+      const exited = /^[ZX]/.test(state);
+      if (leader) {
+        // A reused PID can already be a zombie while its own group lives on.
+        if (!exited) return;
+        const birth = darwin ? `darwin-utc:${start}` : await processBirthSignature(pid);
+        const legacyMatch = darwin && owner.birthSignature?.startsWith("darwin:") && classifyLegacyDarwinIdentity(start, owner.startedAt) === "running";
+        if (!legacyMatch && (!birth || birth !== owner.birthSignature)) return;
+      }
+      if (exited) continue;
       if (result.members.length < MAX_ORPHAN_MEMBERS) result.members.push({ pid: Number(memberPid), command: display(command) });
       else result.truncated = true;
     }

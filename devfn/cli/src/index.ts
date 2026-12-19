@@ -633,7 +633,7 @@ function statusLines(result: Record<string, unknown>): string[] {
       ...(orphan?.members.map(({ pid, command }) => `  PID ${pid}: ${command}`) ?? []),
       ...(orphan?.listingError ? [`  Member listing unavailable (${orphan.listingError}).`] : []),
       ...(orphan?.truncated ? ["  More group members omitted."] : []),
-      ...(orphan ? ["  Stop the remaining processes, then rerun devfn down for this runtime."] : []),
+      ...(orphan ? ["  Verify the listed PIDs still belong to this runtime before stopping them, then rerun devfn down."] : []),
     ]),
     ...environmentChanged.map((item) => `process ${item.name}: environment differs from start (${item.variables.join(", ")}); restarting this runtime applies this shell's values`),
     ...named(result.services, "service", "state"),

@@ -842,6 +842,8 @@ async function claimLocalNamesLocked(registry: FilePortRegistry, stateDir: strin
   return async () => await write([...others, ...wanted.map((route) => ({ hostname: route.hostname.toLowerCase(), instanceId, invocationId, holder: route.holder!, ...(route.holderRuntime ? { holderRuntime: route.holderRuntime } : {}) }))]);
 }
 
+type NoteUnverifiedProcess = (managed: ManagedProcess, errorIndex: number) => void;
+
 /**
  * Stop a recorded process and its group only through its verified identity.
  * An exited wrapper with an empty group, or a readable different birth
@@ -850,8 +852,6 @@ async function claimLocalNamesLocked(registry: FilePortRegistry, stateDir: strin
  * cannot complete. A stop refused on identity grounds proves nothing by
  * itself: only a later status of stopped or identity-mismatch does.
  */
-type NoteUnverifiedProcess = (managed: ManagedProcess, errorIndex: number) => void;
-
 async function stopVerifiedProcess(managed: ManagedProcess, supervisor: ProcessSupervisor, result: CleanupResult, noteUnverified?: NoteUnverifiedProcess): Promise<void> {
   const unverified = () => `Process ${managed.name} (PID ${managed.pid}) may still run but its identity cannot be verified; DevFn will not signal it.`;
   const status = await supervisor.status(managed);
@@ -860,6 +860,7 @@ async function stopVerifiedProcess(managed: ManagedProcess, supervisor: ProcessS
     await supervisor.stop(managed);
   } catch (error) {
     const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
+    if (code === "DEVFN_PROCESS_STOP_FAILED") noteUnverified?.(managed, result.errors.length);
     if (code !== "DEVFN_PROCESS_OWNERSHIP_MISMATCH" && code !== "DEVFN_PROCESS_IDENTITY_UNVERIFIED") throw error;
     const after = await supervisor.status(managed);
     if (after === "running" || after === "unverified") {
@@ -1472,7 +1473,8 @@ export class DevFnOrchestrator {
       ...(options.signal ? { signal: options.signal } : {}), name: node.name, spec: { ...spec, env: resolved.nodes[node.name].environment, command: resolved.nodes[node.name].command, script: resolved.nodes[node.name].script, health: resolvedHealth(spec.health, resolved.nodes[node.name].healthCommand, resolved.nodes[node.name].healthUrl) }, root: options.root, runtimeDir, ports,
       environment: lifecycleGeneratedEnvironment(receipt, resolved.generated),
       onStarted: async (started) => {
-        receipt.processes.push({ ...started, ...(!spec.secretEnv?.length ? { inspectOrphanArguments: true } : {}) });
+        if (!spec.secretEnv?.length) started.inspectOrphanArguments = true;
+        receipt.processes.push(started);
         receipt.startedNodes?.push({ name: node.name, kind: node.kind });
         receipt.updatedAt = new Date().toISOString();
         await save();

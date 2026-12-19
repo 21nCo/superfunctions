@@ -18,8 +18,9 @@ import { createServer } from "node:net";
 const key = process.env.FIXTURE_PRIVATE_VALUE;
 const protectedChild = spawn(process.execPath, ["hold.mjs", key ?? "--api-key=test-flag-value"], { stdio: "ignore" });
 const longChild = spawn(process.execPath, ["hold.mjs", "x".repeat(350)], { stdio: "ignore" });
+const argumentChild = spawn(process.execPath, ["hold.mjs", "-u", "fixture user:test-flattened-value"], { stdio: "ignore" });
 const sleepers = Array.from({ length: Number(process.env.FIXTURE_SLEEPERS) }, () => spawn("/bin/sleep", ["90"], { stdio: "ignore" }));
-writeFileSync("pid-" + process.env.PORT + ".json", JSON.stringify([process.pid, protectedChild.pid, longChild.pid, ...sleepers.map(({ pid }) => pid)]));
+writeFileSync("pid-" + process.env.PORT + ".json", JSON.stringify([process.pid, protectedChild.pid, longChild.pid, argumentChild.pid, ...sleepers.map(({ pid }) => pid)]));
 createServer((socket) => socket.end()).listen(Number(process.env.PORT), "127.0.0.1");
 `;
 
@@ -61,6 +62,9 @@ it.skipIf(process.platform !== "darwin" && process.platform !== "linux").each([
     const up = await run("up");
     expect(up.value).toMatchObject({ ok: true, state: "ready" });
     const wrapper = up.value.processes[0];
+    expect(wrapper.readyAt).toEqual(expect.any(String));
+    const receiptPath = path.join(up.value.runtimeDir, "receipt.json");
+    expect(JSON.parse(await readFile(receiptPath, "utf8")).processes[0].readyAt).toBe(wrapper.readyAt);
     const port = up.value.allocations[0].port;
     const pids: number[] = JSON.parse(await readFile(path.join(cwd, `pid-${port}.json`), "utf8"));
     members = await Promise.all(pids.map(async (pid) => ({ pid, birth: await processBirthSignature(pid) })));
@@ -90,12 +94,12 @@ it.skipIf(process.platform !== "darwin" && process.platform !== "linux").each([
       errors: [expect.stringContaining(`Process group ${wrapper.pid}:`)],
     } });
     expect(processExists(pids[0])).toBe(true);
-    const persisted = await readFile(path.join(up.value.runtimeDir, "receipt.json"), "utf8");
+    const persisted = await readFile(receiptPath, "utf8");
     expect(JSON.parse(persisted).cleanup.orphans).toBeUndefined();
     const registry = await new FilePortRegistry(path.join(stateDir, "registry.json")).read();
     expect(registry.allocations).toContainEqual(expect.objectContaining({ invocationId: up.value.invocationId, port, state: "active" }));
     const output = status.output + down.output;
-    for (const value of ["test-original-private-value", "test-replacement-private-value", "test-flag-value"]) expect(output).not.toContain(value);
+    for (const value of ["test-original-private-value", "test-replacement-private-value", "test-flag-value", "test-flattened-value"]) expect(output).not.toContain(value);
     if (!sleepers) expect(output).toContain("[REDACTED]");
 
     await stopMembers();

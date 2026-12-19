@@ -34,5 +34,5 @@ export function orphanSummary(orphan: OrphanedProcessGroup): string {
   const group = `Process group ${orphan.processGroup}`;
   if (orphan.listingError) return `${group}: member listing unavailable (${orphan.listingError}).`;
   const members = orphan.members.map(({ pid, command }) => `${pid} ${command}`).join(", ");
-  return `${group}: ${members}${orphan.truncated ? ", more members omitted" : ""}.`;
+  return `${group}: ${members}${orphan.truncated ? ", more members omitted" : ""}. Verify each PID still belongs to this runtime before stopping it.`;
 }
