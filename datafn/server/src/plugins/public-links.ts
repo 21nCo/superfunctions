@@ -18,6 +18,7 @@ import {
 import type { DataFnAction } from "../events.js";
 import {
   NamespaceEraseWriteConflict,
+  namespaceEraseGeneration,
   prepareNamespaceWriteFence,
   withNamespaceWriteFence,
 } from "../namespace-erase-state.js";
@@ -50,13 +51,10 @@ async function writePublicLink<T>(
   const settlements: Array<(db: Adapter) => Promise<void>> = [];
   const result = await withNamespaceWriteFence(db, fence, (tx) => work(tx, (settle) => settlements.push(settle)));
   for (const settle of settlements) {
-    try {
-      await withNamespaceWriteFence(db, fence, settle);
-    } catch (error) {
-      // The committed row is now the erase's responsibility. Do not publish
-      // a directory entry for a link that can already have been removed.
-      if (!(error instanceof NamespaceEraseWriteConflict)) throw error;
-    }
+    // The directory adapter may use the same connection pool. This work
+    // observes committed rows and must never hold the write's SQL connection.
+    if (await namespaceEraseGeneration(db, namespace, true) !== fence.generation) break;
+    await settle(db);
   }
   return result;
 }

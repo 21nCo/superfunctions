@@ -213,13 +213,15 @@ export interface NamespaceEraseInput {
   recordDeletes: (
     namespace: string,
     changes: readonly NamespaceEraseChange[],
-    effects?: { before?: () => Promise<void>; after?: (db: Adapter) => Promise<unknown> },
+    effects?: { after?: (db: Adapter) => Promise<unknown> },
     transaction?: EraseStep,
   ) => Promise<void>;
   /** Bind both namespace views to one transaction for an erase step. */
   transaction?: EraseStep;
   /** Runs a step with the generation locked, using the unfenced transaction adapters. */
   writeStep?: EraseStep;
+  /** Recheck ownership before a search call, which may need the database pool. */
+  beforeSearchWrite?: () => Promise<void>;
   logger?: DatafnLogger;
 }
 
@@ -662,6 +664,9 @@ export async function eraseDatafnNamespace(
       crossNamespaceDb: fencedEraseAdapter(crossNamespaceDb, (work, options) => runStep((_db, tx) => work(tx), options)),
       recordDeletes: (changeNamespace, changes, effects) => recordDeletes(changeNamespace, changes, effects, runStep),
       writeStep: runStep,
+      beforeSearchWrite: async () => {
+        if (await namespaceEraseGeneration(outerDb, namespace, true) !== generation) throw superseded();
+      },
     };
   }
   const { namespace, db, crossNamespaceDb, schema } = input;
@@ -1483,10 +1488,7 @@ async function tombstoneTable(
   for (;;) {
     const page = await table.page(cursor.after);
     if (page === null) return tombstones;
-    if (table.deindex && !(input.writeStep && writeTombstones)) {
-      if (input.writeStep) await input.writeStep(() => table.deindex!(page.rows));
-      else await table.deindex(page.rows);
-    }
+    await table.deindex?.(page.rows);
     // An adapter without createMany writes a change per statement: the
     // cursor moves after each batch.
     let finalCursorSaved = false;
@@ -1498,7 +1500,6 @@ async function tombstoneTable(
         cursor.after = lastBatch ? page.next : table.keyOf(batch[batch.length - 1]!);
         cursor.done = lastBatch && page.done;
         await input.recordDeletes(input.namespace, changes, {
-          before: table.deindex ? () => table.deindex!(batch) : undefined,
           after: (db) => saveCursor({ ...input, db }, key, cursor),
         });
         tombstones += changes.length;
@@ -1790,6 +1791,7 @@ function joinEdge(record: unknown): string | null {
  */
 async function deindexRows(input: NamespaceEraseInput, model: string, ids: readonly string[]): Promise<void> {
   if (!input.searchProvider || ids.length === 0) return;
+  await input.beforeSearchWrite?.();
   await input.searchProvider.updateIndices({
     resource: model,
     records: ids.map((id) => ({
@@ -1813,7 +1815,6 @@ async function deindexCascades(
   model: string,
   ids: readonly string[],
   seen: Set<string>,
-  remove = (resource: string, children: readonly string[]) => deindexRows(input, resource, children),
 ): Promise<void> {
   if (!input.searchProvider) return;
   const { db, namespace } = input;
@@ -1828,8 +1829,8 @@ async function deindexCascades(
       const children = rows.map((row) => row.id)
         .filter((id): id is string => typeof id === "string" && !seen.has(JSON.stringify([resource, id])));
       for (const id of children) seen.add(JSON.stringify([resource, id]));
-      await remove(resource, children);
-      await deindexCascades(input, cascades, resource, children, seen, remove);
+      await deindexRows(input, resource, children);
+      await deindexCascades(input, cascades, resource, children, seen);
     }
   }
 }
@@ -1950,19 +1951,11 @@ async function deleteResourceRows(
   const run: EraseStep = input.writeStep ?? ((work) => work(db, input.crossNamespaceDb));
   // De-index, then revisions: an interrupted call leaves the row, so a retry finds both.
   const clearRows = async (ids: string[], deleteRows = false) => {
-    const targets: Array<{ resource: string; ids: readonly string[] }> = [];
-    // PostgreSQL rolls back a transaction on a missing table. Plan these
-    // reads outside, and do no cleanup if another erase takes over meanwhile.
-    if (input.writeStep) await deindexCascades(input, cascades, model, ids, new Set(), async (resource, children) => {
-      targets.push({ resource, ids: children });
-    });
+    // The provider may use this database's pool. The search calls and the
+    // optional-table probes must finish before the fenced SQL step begins.
+    await deindexRows(input, model, ids);
+    await deindexCascades(input, cascades, model, ids, new Set());
     const removed = await run(async (activeDb) => {
-      await deindexRows(input, model, ids);
-      if (input.writeStep) {
-        for (const target of targets) await deindexRows(input, target.resource, target.ids);
-      } else {
-        await deindexCascades(input, cascades, model, ids, new Set());
-      }
       await assertEraseOwner();
       const revisions = await activeDb.internal.delete(REVISIONS_TABLE, [
         { field: "namespace", op: "eq", value: namespace },

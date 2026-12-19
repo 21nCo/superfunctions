@@ -65,8 +65,8 @@ import {
 } from "../commit-events.js";
 import {
   NamespaceEraseWriteConflict,
+  namespaceEraseGeneration,
   prepareNamespaceWriteFence,
-  takeNamespaceEraseFence,
   withNamespaceWriteFence,
   type NamespaceWriteFence,
 } from "../../namespace-erase-state.js";
@@ -131,6 +131,7 @@ async function tryUpdateSearchIndex(
   hasRevisionField = false,
   logger?: DatafnLogger,
   multiRegionRuntime?: DatafnMultiRegionRuntimeConfig | null,
+  eraseFence?: NamespaceWriteFence,
 ): Promise<void> {
   let op: "delete" | "upsert" = mutation.operation === "delete" ? "delete" : "upsert";
   if (!updatesSearchIndex(mutation)) return;
@@ -145,7 +146,12 @@ async function tryUpdateSearchIndex(
     });
     let stored = snapshot?.record;
     let revision = snapshot?.revision;
-    if (!snapshot) {
+    if (eraseFence && await namespaceEraseGeneration(db, namespace, true) !== eraseFence.generation) {
+      // A committed delete still needs de-indexing: erase scans live rows.
+      // Keep its confirmed revision and use only the id whose absence we checked.
+      if (op !== "delete" || await readRecord()) return;
+      stored = { id };
+    } else if (!snapshot) {
       if (op === "upsert") stored = await readRecord();
     } else {
       const readRevision = async () => (await readRevisions(db, namespace, resource, [id])).get(id);
@@ -1289,28 +1295,10 @@ export async function executeMutation(
     return writeDb;
   };
   const updateSearchAfterCommit = async () => {
-    if (!searchProvider || insideTransaction || !updatesSearchIndex(mutation)) return;
-    try {
-      try {
-        await withNamespaceWriteFence(db, eraseFence, (tx) => tryUpdateSearchIndex(
-          searchProvider, mutation, tx, namespace, searchSnapshot, hasSearchRevisionField, logger, multiRegionRuntime,
-        ));
-      } catch (error) {
-        if (!(error instanceof NamespaceEraseWriteConflict)) throw error;
-        if (mutation.operation !== "delete") return;
-        // The erase only walks live rows. A committed delete still needs to
-        // remove its document if no newer writer has reused the id.
-        await db.transaction(async (transaction) => {
-          const tx = transaction as unknown as Adapter;
-          await takeNamespaceEraseFence(tx, namespace);
-          const live = await tx.findOne({
-            model: mutation.resource, where: [{ field: "id", operator: "eq", value: mutation.id }], namespace,
-          });
-          if (!live) await tryUpdateSearchIndex(searchProvider, mutation, tx, namespace, undefined, false, logger, multiRegionRuntime);
-        });
-      }
-    } catch (error) {
-      logger?.error("Search indexing failed after commit", { error: String(error), resource: mutation.resource });
+    if (searchProvider && !insideTransaction) {
+      await tryUpdateSearchIndex(
+        searchProvider, mutation, db, namespace, searchSnapshot, hasSearchRevisionField, logger, multiRegionRuntime, eraseFence,
+      );
     }
   };
   let permissionDirectoryTaskId: string | null =

@@ -106,17 +106,52 @@ export async function assertNamespaceWriteFence(tx: Adapter, fence?: NamespaceWr
   }
 }
 
+/** Prefer a fresh snapshot after waiting for the fence row on PostgreSQL. */
+export function namespaceEraseTransactionOptions(db: Adapter): Parameters<Adapter["transaction"]>[1] {
+  if (db.rawSql?.dialect === "postgres" && db.capabilities.transactions.configurableIsolation) {
+    return { isolationLevel: "read_committed" };
+  }
+}
+
 export async function withNamespaceWriteFence<T>(
   db: Adapter,
   fence: NamespaceWriteFence | undefined,
   work: (db: Adapter) => Promise<T>,
 ): Promise<T> {
   if (!fence) return work(db);
-  return db.transaction(async (transaction) => {
-    const tx = transaction as unknown as Adapter;
-    await assertNamespaceWriteFence(tx, fence);
-    return work(tx);
-  });
+  return runNamespaceWriteTransaction(db, fence, work);
+}
+
+export async function runNamespaceWriteTransaction<T>(
+  db: Adapter,
+  fence: NamespaceWriteFence | undefined,
+  work: (db: Adapter) => Promise<T>,
+  options?: Parameters<Adapter["transaction"]>[1],
+): Promise<T> {
+  // Under repeatable read a waiting fence update can fail serialization.
+  // Retry only while acquiring the fence, with the original generation.
+  for (let attempt = 0; ; attempt++) {
+    let enteredWrite = false;
+    try {
+      return await db.transaction(async (transaction) => {
+        const tx = transaction as unknown as Adapter;
+        await assertNamespaceWriteFence(tx, fence);
+        enteredWrite = true;
+        return work(tx);
+      }, options);
+    } catch (error) {
+      if (!fence || enteredWrite || attempt === 2 || !isFenceSerializationFailure(error)) throw error;
+    }
+  }
+}
+
+function isFenceSerializationFailure(error: unknown): boolean {
+  for (let depth = 0; depth < 4 && typeof error === "object" && error !== null; depth++) {
+    const failure = error as { code?: string; cause?: unknown };
+    if (failure.code === "40001" || failure.code === "P2034") return true;
+    error = failure.cause;
+  }
+  return false;
 }
 
 /** One call's erase of a namespace: its generation and the sequence the erase began at. */

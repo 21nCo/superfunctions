@@ -87,7 +87,7 @@ import {
   type DatafnNamespaceEraseOptions,
   type DatafnNamespaceEraseResult,
 } from "./namespace-erase.js";
-import { enableNamespaceEraseFence, supportsNamespaceEraseFence } from "./namespace-erase-state.js";
+import { enableNamespaceEraseFence, namespaceEraseTransactionOptions, supportsNamespaceEraseFence } from "./namespace-erase-state.js";
 import {
   DATAFN_ROUTING_ASSERTION_HEADER,
   DatafnRoutingError,
@@ -1231,7 +1231,7 @@ export async function createDatafnServer<TContext = any>(
         eraseTransaction = (work, options) => crossNamespaceDb.transaction((tx) => work(
           wrapWithRowLevelNamespace(tx, rlnConfig) as unknown as Adapter,
           tx as unknown as Adapter,
-        ), options);
+        ), options ?? namespaceEraseTransactionOptions(crossNamespaceDb));
       }
       // Ensure internal is the original unwrapped internal
       (db as any).internal = internal;
@@ -2783,7 +2783,6 @@ export async function createDatafnServer<TContext = any>(
         if (transaction) {
           await changeTracking.ensureReady();
           const committed = await transaction(async (tx) => {
-            await effects?.before?.();
             const seqs = await write(changeTracking.withDb(tx));
             await effects?.after?.(tx);
             return seqs;

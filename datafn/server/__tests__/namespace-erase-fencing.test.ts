@@ -4,6 +4,7 @@ import type { DatafnSchema } from "@datafn/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDatafnPublicLinksPlugin, createDatafnServer, type DatafnServer } from "../src/index.js";
 import { READ_CHUNK } from "../src/execution/revisions.js";
+import type { SearchProvider } from "../src/search-provider.js";
 import { mixedSelfReferenceCycle } from "./drizzle-sqlite/fixture.js";
 import { createPostgresKysely, postgresUrl } from "./helpers/postgres.js";
 
@@ -40,8 +41,8 @@ describe.skipIf(!postgresUrl)("DATA-128 namespace erase fencing on PostgreSQL", 
   const servers: DatafnServer[] = [];
   let admin: Adapter;
 
-  const connect = (url?: string) => {
-    const kysely = createPostgresKysely(url, 4);
+  const connect = (url?: string, poolSize = 4) => {
+    const kysely = createPostgresKysely(url, poolSize);
     connections.push(kysely);
     return kyselyAdapter({
       db: kysely, dialect: "postgres", schema: { note: "note", step: "step", publicLink: "publicLink" },
@@ -62,18 +63,23 @@ describe.skipIf(!postgresUrl)("DATA-128 namespace erase fencing on PostgreSQL", 
     }
   });
 
-  function database() {
+  function database(maxConnections = 4) {
     const url = new URL(postgresUrl!);
     url.searchParams.set("options", `-c search_path=${schemaName}`);
-    return connect(url.toString());
+    return connect(url.toString(), maxConnections);
   }
 
-  async function serve(schema: DatafnSchema, db: Adapter, directory?: IndexedDirectoryStoreAdapter) {
+  async function serve(
+    schema: DatafnSchema,
+    db: Adapter,
+    options: { directory?: IndexedDirectoryStoreAdapter; searchProvider?: SearchProvider } = {},
+  ) {
     const server = await createDatafnServer({
       schema, database: db,
       allowUnknownResources: true,
+      searchProvider: options.searchProvider,
       publicLinks: createDatafnPublicLinksPlugin({
-        directory,
+        directory: options.directory,
         authenticateOwner: (request) => request.headers.get("x-namespace"),
         getOwnerNamespace: (actorId) => `user:${actorId}`,
         getOwnerActorId: (namespace) => namespace.slice("user:".length),
@@ -113,8 +119,8 @@ describe.skipIf(!postgresUrl)("DATA-128 namespace erase fencing on PostgreSQL", 
     return { db, reached: reached.wait, resume: resume.release };
   }
 
-  async function notes() {
-    const db = database();
+  async function notes(maxConnections?: number) {
+    const db = database(maxConnections);
     await db.rawSql!.execute(`CREATE TABLE note (id text, "__ns" text, title text,
       "createdAt" bigint, "updatedAt" bigint, "createdBy" text, "updatedBy" text, PRIMARY KEY ("__ns", id))`);
     return db;
@@ -215,11 +221,24 @@ describe.skipIf(!postgresUrl)("DATA-128 namespace erase fencing on PostgreSQL", 
     await db.rawSql!.execute('INSERT INTO "publicLink" (id, "__ns") VALUES (?, ?)', [id, alice]);
     const directory = createMemoryIndexedDirectoryStore();
     directory.delete = vi.fn(async () => { throw new Error("test directory outage"); });
-    const writer = await serve(noteSchema, db, directory);
+    const writer = await serve(noteSchema, db, { directory });
 
     await post(writer, "public-links/revoke", alice, { id }).catch(() => undefined);
     expect(directory.delete).toHaveBeenCalledOnce();
     expect(await db.rawSql!.query('SELECT id FROM "publicLink" WHERE "revokedAt" IS NOT NULL')).toEqual([{ id }]);
+  });
+
+  it("lets a search provider reuse the only connection during writes and erase", async () => {
+    const db = await notes(1);
+    const updateIndices = vi.fn(async () => { await db.rawSql!.query("SELECT id FROM note"); });
+    const server = await serve(noteSchema, db, {
+      searchProvider: { name: "test-search", search: async () => [], updateIndices },
+    });
+
+    expect(await post(server, "mutation", alice, noteInsert("note:before"))).toMatchObject({ result: { ok: true } });
+    expect(await server.eraseNamespace(alice)).toMatchObject({ deleted: { note: 1 } });
+    expect(updateIndices).toHaveBeenCalledWith(expect.objectContaining({ operation: "upsert" }));
+    expect(updateIndices).toHaveBeenCalledWith(expect.objectContaining({ operation: "delete" }));
   });
 
   it("scopes a bulk deletion of a unique cycle to the fenced namespace", async () => {

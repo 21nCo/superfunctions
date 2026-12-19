@@ -871,7 +871,7 @@ Behavior:
   erase, including across server instances. Writes already holding the
   fence commit before the erase starts. Writes refused during the erase
   return `CONFLICT` and can be retried after it finishes. Each destructive
-  step checks its generation inside the transaction that writes it. A call
+  database step checks its generation inside the transaction that writes it. A call
   another one took over fails with `DATAFN_NAMESPACE_ERASE_SUPERSEDED`.
 - The payload scrub of retained delete changes saves its position after each
   page, so a retry (and a later erase) continues it.
