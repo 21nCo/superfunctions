@@ -44,8 +44,11 @@ test('primitive entry builds produce identical bytes in independent output direc
       }
     }
     expect(errorTables).toBe(1);
-    expect(esmDependencyCode(path.join(first, 'primitive-entries/meter.mjs')))
-      .not.toMatch(/createStepsController|createToastController/);
+    const meterGraph = esmDependencyCode(path.join(first, 'primitive-entries/meter.mjs'));
+    expect(/createStepsController|createToastController/.test(meterGraph)).toBe(false);
+    const dialogGraph = esmDependencyCode(path.join(first, 'primitive-entries/dialog.mjs'));
+    expect(dialogGraph.match(/\bfunction createRuntimeService\w*\(/g)).toHaveLength(1);
+    expect(dialogGraph.includes('[REDACTED]')).toBe(false);
 
     const require = createRequire(import.meta.url);
     const dialog = require(path.join(first, 'primitive-entries/dialog.js'));

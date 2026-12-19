@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { build } from 'esbuild';
+import { build, transform } from 'esbuild';
 import { build as buildWithTsup } from 'tsup';
 import ts from 'typescript';
 
@@ -47,6 +48,9 @@ const sharedRuntime = {
   parts: 'src/parts.ts',
   immutable: 'src/internal/runtime/immutable.ts',
   controlled: 'src/internal/runtime/controlled.ts',
+  focus: 'src/internal/runtime/focus.ts',
+  scope: 'src/internal/runtime/scope.ts',
+  service: 'src/internal/runtime/service.ts',
   'state-channel': 'src/internal/runtime/state-channel.ts',
   overlay: 'src/primitives/overlay.ts',
 };
@@ -112,9 +116,10 @@ export async function writePrimitiveEntries(destination = outputRoot) {
     write: false,
     format: 'esm',
     outExtension: { '.js': '.mjs' },
-    sourcemap: true,
+    sourcemap: 'inline',
     bundle: true,
     treeShaking: true,
+    minifySyntax: true,
     packages: 'external',
     platform: 'neutral',
     target: 'es2020',
@@ -148,8 +153,17 @@ export async function writePrimitiveEntries(destination = outputRoot) {
   });
   for (const file of outputFiles) {
     const target = path.join(destination, path.relative(outputRoot, file.path));
+    const filename = path.basename(target);
+    // Shake again after the production trace branches have been folded.
+    const { code, map } = await transform(file.text, {
+      sourcefile: filename,
+      format: 'esm',
+      treeShaking: true,
+      sourcemap: 'external',
+    });
     mkdirSync(path.dirname(target), { recursive: true });
-    writeFileSync(target, file.contents);
+    writeFileSync(target, `${code}//# sourceMappingURL=${filename}.map\n`);
+    writeFileSync(`${target}.map`, map);
   }
 
   // The independent CJS bundles retain tsup's original CommonJS export descriptors.
@@ -163,6 +177,8 @@ export async function writePrimitiveEntries(destination = outputRoot) {
     }
     await buildWithTsup({
       entry,
+      config: false,
+      tsconfig: path.join(packageRoot, 'tsconfig.json'),
       outDir: destination,
       format: ['cjs'],
       dts: false,
@@ -183,14 +199,18 @@ export async function writePrimitiveEntries(destination = outputRoot) {
   return primitives.length;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const localTsup = path.join(packageRoot, 'node_modules', '.bin', 'tsup');
-  const command = existsSync(localTsup) && statSync(localTsup).isFile() ? localTsup : 'tsup';
-  const bundled = spawnSync(command, ['--config', path.join(packageRoot, 'tsup.config.ts')], {
+const invokedPath = process.argv[1];
+if (invokedPath && existsSync(invokedPath) && realpathSync(invokedPath) === realpathSync(fileURLToPath(import.meta.url))) {
+  const require = createRequire(import.meta.url);
+  const manifest = require.resolve('tsup/package.json');
+  const { bin } = JSON.parse(readFileSync(manifest, 'utf8'));
+  const cli = path.join(path.dirname(manifest), bin.tsup);
+  const bundled = spawnSync(process.execPath, [cli, '--config', path.join(packageRoot, 'tsup.config.ts')], {
     cwd: packageRoot,
     encoding: 'utf8',
     stdio: 'inherit',
   });
+  if (bundled.error) throw bundled.error;
   if (bundled.status !== 0) process.exit(bundled.status ?? 1);
   const primitiveCount = await writePrimitiveEntries();
   console.log(`Built ${primitiveCount} public primitive entrypoints.`);
