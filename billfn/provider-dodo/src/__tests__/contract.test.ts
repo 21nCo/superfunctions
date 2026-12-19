@@ -972,6 +972,38 @@ describe('refundCharge -> POST /refunds', () => {
   });
 
   it.each([
+    { scenario: 'fully covered', paid: 'USD', secondAmount: 600, secondCurrency: 'usd', secondId: 'ref_other', blocked: true },
+    { scenario: 'a remaining balance', paid: 'USD', secondAmount: 599, secondCurrency: 'USD', secondId: 'ref_other', blocked: false },
+    { scenario: 'incomparable refund currency', paid: 'USD', secondAmount: 600, secondCurrency: 'EUR', secondId: 'ref_other', blocked: false },
+    { scenario: 'missing refund currency', paid: 'USD', secondAmount: 600, secondCurrency: undefined, secondId: 'ref_other', blocked: false },
+    { scenario: 'missing payment currency', paid: undefined, secondAmount: 600, secondCurrency: 'USD', secondId: 'ref_other', blocked: false },
+    { scenario: 'uncertain duplicate coverage', paid: 'USD', secondAmount: 600, secondCurrency: 'USD', secondId: 'ref_first', blocked: false }
+  ])('uses comparable Dodo payment history after a catalog currency change, $scenario', async (testCase) => {
+    const { paid, secondAmount, secondCurrency, secondId, blocked } = testCase;
+    const first = { refund_id: 'ref_first', payment_id: PAYMENT_ID, is_partial: true, status: 'succeeded', amount: 600, currency: 'USD' };
+    const api = dodoApi({
+      [`GET /payments/${PAYMENT_ID}`]: {
+        ...recorded.getSubscriptionPayment.response,
+        currency: paid,
+        refunds: [first, { ...first, refund_id: secondId, amount: secondAmount, currency: secondCurrency }]
+      },
+      'POST /refunds': recorded.createRefund.response
+    });
+    const recordChargeTotal = vi.fn(async () => {});
+    const refund = provider(api.fetchMock).refundCharge?.({ ...refundInput({ currency: 'JPY' }), recordChargeTotal });
+
+    if (blocked) {
+      await expect(refund).rejects.toMatchObject({
+        code: 'BILLFN_CONFLICT', details: { reason: 'partial_refunds_cover_charge', refundDispatch: 'not_sent' }
+      });
+    } else {
+      await expect(refund).resolves.toBeDefined();
+    }
+    expect(paths(api.calls)).toEqual(blocked ? [`GET /payments/${PAYMENT_ID}`] : [`GET /payments/${PAYMENT_ID}`, 'POST /refunds']);
+    expect(recordChargeTotal).not.toHaveBeenCalled();
+  });
+
+  it.each([
     ['partial', { mode: 'custom', amount: 600 }],
     ['full', { currency: 'USD' }]
   ])('sends no %s refund when BillFn cannot record the payment total', async (_kind, patch) => {
