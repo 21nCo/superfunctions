@@ -84,15 +84,17 @@ export function createToolbarRuntime(props: ToolbarProps): ToolbarRuntime {
     lastError: null,
   });
   let configuredItems = props.items ? [...props.items] : undefined;
-  let mountedItems: ToolbarItem[] = [];
+  let mountedItems: ToolbarItem[] | undefined;
 
   function syncItems(inputs: Partial<ToolbarProps> = {}, configurationChanged = false) {
     const state = store.getQueuedState();
     const disabled = inputs.disabled ?? state.disabled;
-    const disabledInDom = new Set(mountedItems.filter((item) => item.disabled).map((item) => item.id));
-    const nextCollection = collection(configuredItems?.map((item) => (
-      disabledInDom.has(item.id) ? { ...item, disabled: true } : item
-    )) ?? mountedItems, disabled);
+    const configuredById = new Map(configuredItems?.map((item) => [item.id, item]));
+    const candidates = mountedItems?.map((item) => {
+      const configured = configuredById.get(item.id);
+      return { ...configured, ...item, disabled: Boolean(configured?.disabled || item.disabled) };
+    }) ?? configuredItems;
+    const nextCollection = collection(candidates, disabled);
     const nextItems = [...nextCollection.items];
     const itemsChanged = configurationChanged || nextItems.length !== state.items.length || nextItems.some((item, index) => {
       const previous = state.items[index];
@@ -106,13 +108,15 @@ export function createToolbarRuntime(props: ToolbarProps): ToolbarRuntime {
       disabled,
       items: itemsChanged ? nextItems : state.items,
       groups: itemsChanged ? resolveGroups(nextItems) : state.groups,
-      focusedItem: reconcileCollectionKey(nextCollection, { previousKey: state.focusedItem, previousIndex }),
+      focusedItem: itemsChanged || disabled !== state.disabled
+        ? reconcileCollectionKey(nextCollection, { previousKey: state.focusedItem, previousIndex })
+        : state.focusedItem,
     });
   }
 
   const actions: ToolbarActions = {
     registerItem(item) {
-      const existing = configuredItems ?? mountedItems;
+      const existing = configuredItems ?? [];
       if (!existing.some((entry) => entry.id === item.id)) actions.setItems([...existing, item]);
     },
     setItems(nextItems) {
@@ -157,7 +161,7 @@ export function createToolbarRuntime(props: ToolbarProps): ToolbarRuntime {
         direction: state.dir,
         loop: state.loop,
       });
-      if (!nextItem) {
+      if (nextItem === null || !currentCollection.enabledKeys.includes(nextItem)) {
         return null;
       }
 

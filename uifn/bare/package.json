@@ -30,7 +30,7 @@
     "@uifn/core": "0.0.34"
   },
   "devDependencies": {
-    "@uifn/registry": "0.0.33"
+    "@uifn/registry": "0.0.34"
   },
   "license": "MIT",
   "repository": {

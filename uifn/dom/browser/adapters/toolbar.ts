@@ -1,15 +1,22 @@
 const target = document.querySelector<HTMLElement>('#toolbar')!;
 const count = document.querySelector('output')!;
 const onActivate = () => { count.value = String(Number(count.value) + 1); };
-const controls = ['First', 'Unavailable', 'Last'];
+const controls = [
+  { label: 'Hidden', value: 'hidden', hidden: true },
+  { label: 'First', value: 'A B' },
+  { label: 'Unavailable', value: 'unavailable', disabled: true },
+  { label: 'Last', value: 'a-b' },
+];
+const query = new URLSearchParams(location.search);
+const items = query.has('explicit') ? [{ id: 'unmounted' }, ...controls.map(({ value }) => ({ id: value }))] : undefined;
 
-switch (new URLSearchParams(location.search).get('framework')) {
+switch (query.get('framework')) {
   case 'react': {
     const { createElement } = await import('react');
     const { createRoot } = await import('react-dom/client');
     const { ToolbarRoot, ToolbarButton } = await import('@uifn/react/toolbar');
-    createRoot(target).render(createElement(ToolbarRoot, {}, controls.map((label) => (
-      createElement(ToolbarButton, { key: label, value: label, disabled: label === 'Unavailable', onClick: onActivate }, label)
+    createRoot(target).render(createElement(ToolbarRoot, { items }, controls.map(({ label, ...control }) => (
+      createElement(ToolbarButton, { key: label, ...control, onClick: onActivate }, label)
     ))));
     break;
   }
@@ -18,9 +25,10 @@ switch (new URLSearchParams(location.search).get('framework')) {
     const { render } = await import('solid-js/web');
     const { ToolbarRoot, ToolbarButton } = await import('@uifn/solid/toolbar');
     render(() => createComponent(ToolbarRoot, {
+      items,
       get children() {
-        return controls.map((label) => createComponent(ToolbarButton, {
-          value: label, disabled: label === 'Unavailable', onClick: onActivate, children: label,
+        return controls.map(({ label, ...control }) => createComponent(ToolbarButton, {
+          ...control, onClick: onActivate, children: label,
         }));
       },
     }), target);
@@ -29,7 +37,7 @@ switch (new URLSearchParams(location.search).get('framework')) {
   case 'svelte': {
     const { mount } = await import('svelte');
     const { default: ToolbarScenario } = await import('./svelte/ToolbarScenario.svelte');
-    mount(ToolbarScenario, { target, props: { controls, onActivate } });
+    mount(ToolbarScenario, { target, props: { controls, items, onActivate } });
     break;
   }
 }
