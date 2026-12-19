@@ -15,7 +15,7 @@ export const MdfnToolbar: Component<{ controller: EditorController; groups?: rea
         onMouseDown={(event) => {
           if (event.button !== 0) return;
           const root = event.currentTarget.getRootNode() as Document | ShadowRoot;
-          let active = root.activeElement;
+          let active = root.activeElement ?? event.currentTarget.ownerDocument.activeElement;
           while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
           if (active?.closest('[data-mdfn-editor]')) event.preventDefault();
         }}
