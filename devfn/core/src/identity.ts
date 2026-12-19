@@ -98,11 +98,12 @@ export async function resolveInstanceIdentity(projectId: string, root: string, r
 
 /**
  * Route hostnames of a registered-domain route. An exact route is the
- * registered FQDN itself, owned only by the default runtime of the primary
- * worktree; any other worktree or runtime falls back to generated aliases.
+ * registered FQDN itself for the default runtime of any worktree, primary or
+ * linked; one lifecycle at a time holds it, so the start checks its holder.
+ * A named runtime falls back to generated aliases.
  */
 export function registeredRouteHostnames(spec: { domain: string; host?: string; exact?: boolean }, name: string, identity: RoutingIdentity): string[] {
-  if (spec.exact && identity.isPrimaryWorktree && !isNamedRuntime(identity.runtime)) return [spec.domain];
+  if (spec.exact && !isNamedRuntime(identity.runtime)) return [spec.domain];
   return domainAliases(spec.host ?? name, spec.domain, identity);
 }
 

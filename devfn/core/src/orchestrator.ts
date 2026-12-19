@@ -380,7 +380,8 @@ async function selectedProxyRoutes(config: DevFnConfig, plan: LifecyclePlan, ide
     ? await readRegisteredDomains(stateDir) : [];
   const routes: Array<Omit<ProxyRoute, "updatedAt">> = [];
   // The holder is the canonical checkout path, as the instance identity is, so another spelling of it matches.
-  const holder = Object.values(config.hostnames ?? {}).some((spec) => spec.name) ? await realpath(root).catch(() => path.resolve(root)) : undefined;
+  const holder = Object.values(config.hostnames ?? {}).some((spec) => spec.name || (spec.domain && spec.exact)) ? await realpath(root).catch(() => path.resolve(root)) : undefined;
+  const holderFields = holder ? { holder, ...(isNamedRuntime(identity.runtime) ? { holderRuntime: identity.runtime } : {}) } : {};
   for (const [name, spec] of Object.entries(config.hostnames ?? {}).filter(([, value]) => !value.profiles || value.profiles.includes(plan.profile))) {
     if (!plan.portNames.includes(spec.target) || !Number.isInteger(ports[spec.target])) throw new DevFnError("DEVFN_RUNTIME_INVALID", `Selected route ${name} has no selected target port.`);
     const common = { instanceId: identity.instanceId, targetHost: "127.0.0.1", targetPort: ports[spec.target],
@@ -388,7 +389,7 @@ async function selectedProxyRoutes(config: DevFnConfig, plan: LifecyclePlan, ide
     if (!spec.domain) {
       // An exact name names its holder, so another start asking for it is told whose it is.
       routes.push({ ...common, id: `${identity.instanceId}:${name}`, hostname: localRouteHostname(spec, name, config.project.id, identity.instanceId, suffix), tls: spec.tls ?? "off",
-        ...(spec.name && holder ? { holder, ...(isNamedRuntime(identity.runtime) ? { holderRuntime: identity.runtime } : {}) } : {}) });
+        ...(spec.name ? holderFields : {}) });
       continue;
     }
     const registration = registrations.find((item) => item.domain === spec.domain && item.projectId === config.project.id && item.repositoryIdentity === identity.repositoryIdentity);
@@ -401,8 +402,10 @@ async function selectedProxyRoutes(config: DevFnConfig, plan: LifecyclePlan, ide
         await verifyLocalDns(hostname);
         if (registration.tls === "certificate") await verifyCertificate(hostname, registration.certificateFile, registration.keyFile);
       }
+      // The exact registered name is one lifecycle's at a time, whichever worktree runs it, so it names its holder as an exact .localhost name does.
       routes.push({ ...common, id: `${identity.instanceId}:${name}:${index}`, hostname, tls: registration.tls,
         registeredDomain: registration.domain, projectId: registration.projectId, repositoryIdentity: registration.repositoryIdentity,
+        ...(spec.exact && hostname === spec.domain ? holderFields : {}),
         ...(registration.certificateFile ? { certificateFile: registration.certificateFile, keyFile: registration.keyFile } : {}) });
     }
   }
@@ -420,7 +423,9 @@ function receiptRoutesMatch(receipt: LifecycleReceipt, expected: readonly Omit<P
     const saved = actual.get(route.id);
     if (!saved) return false;
     const current = saved as unknown as Record<string, unknown>;
-    const planned = route as unknown as Record<string, unknown>;
+    // An exact registered route started by a release that recorded no holder still serves the same name; it records one on its next replacement.
+    const { holder: _holder, holderRuntime: _holderRuntime, ...unheld } = route;
+    const planned = (route.registeredDomain !== undefined && saved.holder === undefined && saved.holderRuntime === undefined ? unheld : route) as unknown as Record<string, unknown>;
     if (current.certificateDigest !== undefined &&
       (route.tls !== "certificate" || typeof current.certificateDigest !== "string" || !/^[a-f0-9]{64}$/.test(current.certificateDigest))) return false;
     return new Set([...Object.keys(current).filter((key) => key !== "updatedAt" && key !== "certificateDigest"), ...Object.keys(planned)]).size === Object.keys(planned).length &&
@@ -759,8 +764,18 @@ async function claimLocalNames(stateDir: string, routes: readonly Omit<ProxyRout
   const where = held.holder
     ? `the DevFn lifecycle in ${held.holder}${held.holderRuntime ? ` (runtime ${held.holderRuntime})` : ""}. Free it by running devfn down${flags} in ${held.holder}`
     : `DevFn instance ${held.instanceId}. Free it by stopping that lifecycle with devfn down${flags}`;
-  throw new DevFnError("DEVFN_LOCAL_NAME_HELD", `${held.hostname} is held by ${where}, or start this one with another --name.`,
+  throw new DevFnError("DEVFN_LOCAL_NAME_HELD", `${held.hostname} is held by ${where}${otherNameHint(routes, held.hostname)}.`,
     { hostname: held.hostname, holderInstanceId: held.instanceId, ...(held.holder ? { holder: held.holder } : {}), ...(held.holderRuntime ? { holderRuntime: held.holderRuntime } : {}), ...(failures.length ? { reclaimFailures: failures } : {}) });
+}
+
+/**
+ * How a refused start can still run beside the holder: another --name for an
+ * exact .localhost name, a named runtime (which serves its generated alias)
+ * for an exact registered domain.
+ */
+function otherNameHint(routes: readonly Omit<ProxyRoute, "updatedAt">[], hostname: string): string {
+  const route = routes.find((item) => item.holder !== undefined && item.hostname.toLowerCase() === hostname.toLowerCase());
+  return route?.registeredDomain ? ", or start this one as a named runtime (--runtime <name>), which serves its generated alias if that alias also resolves to loopback (and, with certificate TLS, the certificate covers it)" : ", or start this one with another --name";
 }
 
 /** The --state-dir a suggested command needs: none for the default state directory. */
@@ -820,7 +835,7 @@ async function claimLocalNamesLocked(registry: FilePortRegistry, stateDir: strin
   const held = others.find((claim) => wanted.some((route) => route.hostname.toLowerCase() === claim.hostname));
   if (held) {
     const flags = `${held.holderRuntime ? ` --runtime ${held.holderRuntime}` : ""}${await stateDirFlag(stateDir)}`;
-    throw new DevFnError("DEVFN_LOCAL_NAME_HELD", `${held.hostname} is held by the DevFn lifecycle in ${held.holder}${held.holderRuntime ? ` (runtime ${held.holderRuntime})` : ""}, which may still be starting. Free it by running devfn down${flags} in ${held.holder}, or start this one with another --name.`,
+    throw new DevFnError("DEVFN_LOCAL_NAME_HELD", `${held.hostname} is held by the DevFn lifecycle in ${held.holder}${held.holderRuntime ? ` (runtime ${held.holderRuntime})` : ""}, which may still be starting. Free it by running devfn down${flags} in ${held.holder}${otherNameHint(routes, held.hostname)}.`,
       { hostname: held.hostname, holderInstanceId: held.instanceId, holder: held.holder, ...(held.holderRuntime ? { holderRuntime: held.holderRuntime } : {}) });
   }
   return async () => await write([...others, ...wanted.map((route) => ({ hostname: route.hostname.toLowerCase(), instanceId, invocationId, holder: route.holder!, ...(route.holderRuntime ? { holderRuntime: route.holderRuntime } : {}) }))]);
@@ -1584,9 +1599,11 @@ export class DevFnOrchestrator {
     // Public URLs are the ones served now; publicUrlsChanged marks those reassigned since the receipt recorded them.
     const publicUrls = state === "ready" && live.publicUrls ? { publicUrls: live.publicUrls, ...(sameUrls(live.publicUrls, receipt.publicUrls) ? {} : { publicUrlsChanged: true }) } : {};
     const tasks = receipt.tasks?.map(({ name, kind, status, reason, inputRevision, attempts }) => ({ name, kind, status, reason, inputRevision, attempts: attempts.length }));
-    // Exact .localhost names this lifecycle holds, by route.
-    const exactNames = Object.fromEntries(receipt.routes.filter((route) => route.holder !== undefined && (receipt.state === "ready" || receipt.state === "starting" || receipt.state === "degraded"))
-      .map((route) => [route.id.slice(`${receipt.instanceId}:`.length), route.hostname] as const).sort(([a], [b]) => compareNames(a, b)));
+    // Exact .localhost names and exact registered domains this lifecycle holds, by route (a registered route id also carries its alias index).
+    const routeName = (route: ProxyRoute) => { const id = route.id.slice(`${receipt.instanceId}:`.length); return route.registeredDomain ? id.replace(/:\d+$/, "") : id; };
+    // An exact registered route recorded before holders were is still recognised by serving the registered domain itself.
+    const exactNames = Object.fromEntries(receipt.routes.filter((route) => (route.holder !== undefined || (route.registeredDomain !== undefined && route.hostname === route.registeredDomain)) && (receipt.state === "ready" || receipt.state === "starting" || receipt.state === "degraded"))
+      .map((route) => [routeName(route), route.hostname] as const).sort(([a], [b]) => compareNames(a, b)));
     // Names only: this shell's allowlisted values differ from those the running processes started with.
     const environmentChanged = runtimeReady && live.environmentChanged
       ? { environmentChanged: Object.entries(live.environmentChanged).sort(([a], [b]) => compareCodepoint(a, b)).map(([name, variables]) => ({ name, variables })) } : {};
