@@ -48,6 +48,42 @@ Mount `auth.router` with a `@superfunctions/http-*` adapter and use `auth.provid
 
 Full reference: [authfn docs → SDKs → authfn](https://authfn.superfunctions.dev/docs/sdk/core).
 
+## Mounting
+
+`basePath` is the prefix AuthFn sees on the request passed to its router. It defaults to `/auth`. A root mount such as `app.use(toExpress(auth.router))` keeps the whole path, so the default serves `GET /auth/session`.
+
+When Express mounts middleware under a prefix, it removes that prefix before calling the adapter. Declare the AuthFn app with `basePath: '/'` so `/api/auth/session` reaches its router as `/session`. Use `express.raw()` to pass JSON and form bodies through `req.body` as bytes for AuthFn to parse.
+
+```ts
+import express from 'express';
+import { authfn } from 'authfn';
+import { memoryAdapter } from '@superfunctions/db/adapters/memory';
+import { toExpress } from '@superfunctions/http-express';
+
+const app = express();
+const auth = authfn({ namespace: 'authfn', plugins: [], basePath: '/' })
+  .createServer({ database: memoryAdapter({ debug: false }) });
+const authBody = express.raw({ type: ['application/json', 'application/x-www-form-urlencoded'] });
+app.use('/api/auth', authBody, toExpress(auth.router));
+```
+
+Use the prefix-stripping pattern for apps that use the session and account routes directly. If you expose OpenAPI or OAuth endpoints that AuthFn generates from `basePath`, forward the full request path and set `basePath` to the public prefix. In Express, a root-mounted handler can forward only requests under `/api/auth` while preserving `req.url`. This Hono handler also forwards `/api/auth/session` with the full path.
+
+```ts
+import { Hono } from 'hono';
+import { authfn } from 'authfn';
+import { memoryAdapter } from '@superfunctions/db/adapters/memory';
+
+const app = new Hono();
+const auth = authfn({ namespace: 'authfn', plugins: [], basePath: '/api/auth' })
+  .createServer({ database: memoryAdapter({ debug: false }) });
+app.all('/api/auth/*', (context) => auth.router.handler(context.req.raw));
+```
+
+An AuthFn gateway configured with resource routes requires an absolute, non-root `basePath` such as `/api/auth`. Preserve that prefix when passing requests to the gateway.
+
+An unknown route returns `404 AUTHFN_NOT_FOUND`. A known route called with an unsupported method returns `405 AUTHFN_METHOD_NOT_ALLOWED` with the supported methods in `Allow`. Both responses use the AuthFn error envelope and have `retryable: false`.
+
 ## Release notes
 
 Upgrade notes for releases that change behavior or need a migration; every release is listed on
