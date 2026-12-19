@@ -2,7 +2,7 @@ const target = document.querySelector<HTMLElement>('#toolbar')!;
 const count = document.querySelector('output')!;
 const onActivate = () => { count.value = String(Number(count.value) + 1); };
 const controls = [
-  { label: 'Hidden', value: 'hidden', hidden: true },
+  { label: 'Hidden', value: 'hidden' },
   { label: 'First', value: 'A B' },
   { label: 'Unavailable', value: 'unavailable', disabled: true },
   { label: 'Last', value: 'a-b' },

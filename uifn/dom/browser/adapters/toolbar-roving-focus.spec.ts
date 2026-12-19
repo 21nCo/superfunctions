@@ -15,9 +15,9 @@ for (const { framework, description, query } of scenarios) {
     const tabStop = toolbar.locator('button[tabindex="0"]');
     await expect(toolbar.getByRole('button', { name: 'First', includeHidden: true })).toBeDisabled();
     await page.locator('fieldset').evaluate((fieldset: HTMLFieldSetElement) => { fieldset.disabled = false; });
-    await expect(tabStop).toHaveText('First');
     await page.locator('#panel').evaluate((panel: HTMLElement) => { panel.hidden = false; });
     await expect(toolbar.getByRole('button')).toHaveCount(3);
+    await expect(tabStop).toHaveText('First');
     await page.getByRole('button', { name: 'Before toolbar' }).focus();
     await page.keyboard.press('Tab');
     await expect(first).toBeFocused();
@@ -35,5 +35,13 @@ for (const { framework, description, query } of scenarios) {
     await expect(page.getByLabel('Activations')).toHaveText('2');
     await page.keyboard.press('Tab');
     await expect(page.getByRole('button', { name: 'After toolbar' })).toBeFocused();
+
+    const hidden = toolbar.getByRole('button', { name: 'Hidden', includeHidden: true });
+    await hidden.evaluate((button: HTMLElement) => { button.style.display = 'inline-block'; });
+    await first.focus();
+    await page.keyboard.press('Home');
+    await expect(hidden).toBeFocused();
+    await hidden.evaluate((button: HTMLElement) => { button.style.display = 'none'; });
+    await expect(tabStop).toHaveText('First');
   });
 }
