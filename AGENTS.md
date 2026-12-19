@@ -64,12 +64,12 @@ For example `Repository: 21nCo/superfunctions, base branch dev` or `Repository: 
 
 ## Function UI packages
 
-Owner decision, Dec 19, 2026. Details and an example `package.json`: `scripts/architecture/function-ui-packages.md`.
+Owner decision, Dec 19, 2026. It covers a function's end-user screens (sign-in, API keys, billing and the like). A package that already ships screens another way, such as mdfn's components packages, keeps its layout until a named issue migrates it. Details and an example `package.json`: `scripts/architecture/function-ui-packages.md`.
 
 - Each function ships one package per framework (for example `@authfn/svelte`). No separate screens packages. Ready-made screens live under its `./ui` subpath (`@authfn/svelte/ui`).
-- UIfn is an optional peer dependency (`peerDependenciesMeta`), never in `dependencies`, and loads only through `./ui`. An app that imports only the client wrappers installs and bundles no UI.
+- UIfn is an optional peer dependency (`peerDependenciesMeta`), never in `dependencies`, and loads only through `./ui`. An app that imports only the client wrappers needs no UIfn install and bundles no UI: the tarball carries the screen files, but the root entry never imports them.
 - Three layers: (1) the headless client and stores; (2) framework-neutral screen logic (state, actions, validation) in the function's client or core package; (3) styled screens built on UIfn components.
-- Screens style only through UIfn semantic tokens and `--uifn-*` CSS variables, never hard-coded colour, shape, typography or space values. React and Solid screens follow the UIfn React and Solid component packages.
+- Screens style only through UIfn semantic tokens and `--uifn-*` CSS variables, never a hard-coded colour, shape, typography or space value that a token covers; a value with no token is a named local constant. React and Solid screens follow the UIfn React and Solid component packages.
 - While UIfn is 0.x: explicit peer ranges, `./ui` marked experimental until the UIfn proof gate (21N-19), and reuse of the `@uifn/sf` contracts.
 
 ## Codex hooks (Entire)

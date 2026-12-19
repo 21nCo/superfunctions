@@ -6,7 +6,9 @@ How a Superfunction ships end-user screens (sign-in, API keys, billing and the l
 
 A function ships one package per framework, for example `@authfn/svelte`. There are no separate "screens" packages. Ready-made screens live under the `./ui` subpath of that same package (`@authfn/svelte/ui`).
 
-UIfn is an **optional peer dependency**, and it loads only through `./ui`. An app that imports only the client wrappers (`@authfn/svelte`) installs and bundles no UI code.
+UIfn is an **optional peer dependency**, and it loads only through `./ui`. An app that imports only the client wrappers (`@authfn/svelte`) needs no UIfn install and bundles no UI code: the published tarball carries the screen files, but the root entry never imports them.
+
+The rule covers a function's end-user screens (sign-in, API keys, billing and the like). A package that already ships screens another way, such as mdfn's `components-*` packages, keeps its layout until a named issue migrates it.
 
 ## Three layers
 
@@ -14,7 +16,7 @@ UIfn is an **optional peer dependency**, and it loads only through `./ui`. An ap
 2. **Framework-neutral screen logic.** State, actions and validation for each screen, in the function's client or core package. Any UI can use it, including an app's own components.
 3. **Styled screens.** Components under `<fn>/<framework>/src/ui/`, built on UIfn components and exported as `./ui`.
 
-Screens read their look only from UIfn semantic tokens and CSS variables (`--uifn-*` for colour, shape, typography and space). They never hard-code a colour or size where a `--uifn-*` token exists, so each app's UIfn theme carries over. An app that does not use UIfn sets the variables itself, or uses layer 2 with its own components. React and Solid screens build on the UIfn React and Solid component packages.
+Screens read their look only from UIfn semantic tokens and CSS variables (`--uifn-*` for colour, shape, typography and space). They never hard-code a colour, shape, typography or space value that a `--uifn-*` token covers; a value with no token is a named local constant. Each app's UIfn theme therefore carries over. The variables are theme overrides, not a replacement for the components: an app that adds `./ui` installs the optional UIfn peer and imports the UIfn stylesheet (`@uifn/components/styles.css`). An app that does not use UIfn uses layer 2 with its own components instead. React and Solid screens build on the UIfn React and Solid component packages.
 
 ## While UIfn is 0.x
 
@@ -24,9 +26,15 @@ Screens read their look only from UIfn semantic tokens and CSS variables (`--uif
 
 ## Example layout
 
+The JSON shows the fields to merge into an existing manifest. Keep its `version`, `type` and `files` (the release tooling compares `version` with the tag).
+
 ```json
 {
   "name": "@authfn/svelte",
+  "scripts": {
+    "build": "svelte-package -i src -o dist",
+    "typecheck": "svelte-check --tsconfig ./tsconfig.json"
+  },
   "exports": {
     ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" },
     "./ui": { "types": "./dist/ui/index.d.ts", "svelte": "./dist/ui/index.js", "default": "./dist/ui/index.js" }
@@ -45,6 +53,8 @@ Screens read their look only from UIfn semantic tokens and CSS variables (`--uif
 }
 ```
 
+- A Svelte package that gains `./ui` switches its build from `tsc` to `svelte-package` and its typecheck to `svelte-check`, as `@uifn/components-svelte` does, because `tsc` neither compiles nor copies `.svelte` files.
+- UIfn's Svelte components need Svelte `>=5.20 <6`. Keep the package's existing `svelte` peer range for headless consumers and document the higher minimum for `./ui`.
 - `dependencies` never lists any `@uifn/*` package.
 - Every import of `@uifn/*` sits under `src/ui/`; the root entry never reaches it.
 - Tests and stories may use UIfn as a dev dependency.
