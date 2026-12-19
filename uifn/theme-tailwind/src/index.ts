@@ -1,6 +1,9 @@
 import { buttonTailwindClasses } from '@uifn/recipes';
-import { PUBLIC_TOKEN_GROUPS } from '@uifn/tokens';
+import { cssVariableName } from '@uifn/tokens';
 import selectorParser from 'postcss-selector-parser';
+import { BUTTON_SIZES, semanticColorTokens, tailwindRecipeClasses } from './contract';
+
+export * from './manifest';
 
 export type TailwindErrorCode = 'UIFN_TAILWIND_DYNAMIC_CLASS_UNSAFE';
 
@@ -56,8 +59,6 @@ export interface UIFnTailwindPlugin {
 }
 
 const UNSAFE_DYNAMIC_FRAGMENT_PATTERN = /\$\{|computed|`|\+|:\$\{|hover:\$\{|hover:\{|\[object Object\]/;
-const BUTTON_VARIANTS = ['primary', 'secondary', 'ghost', 'danger'] as const;
-const BUTTON_SIZES = ['sm', 'md', 'lg'] as const;
 const BUTTON_SIZE_SCOPE = ':not([data-uifn-component]:not([data-uifn-unstyled="true"]))';
 const BUTTON_PADDING = {
   paddingBlock: 'var(--uifn-tailwind-button-padding-block)',
@@ -68,13 +69,9 @@ const BUTTON_LAYOUT = {
   minBlockSize: 'var(--uifn-tailwind-button-block-size)',
   ...BUTTON_PADDING,
 };
-const HOVER_CLASSES = ['uifn-hover--tint', 'uifn-hover--stripe', 'uifn-hover--border', 'uifn-hover--lift', 'uifn-hover--none'] as const;
-
 function createSemanticColorMap(): Record<string, string> {
   const colors = Object.fromEntries(
-    Object.entries(PUBLIC_TOKEN_GROUPS.color).flatMap(([group, names]) =>
-      names.map((name) => [`uifn-${group}-${name}`, `var(--uifn-color-${group}-${name})`])
-    )
+    semanticColorTokens.map(({ name, path }) => [name, `var(${cssVariableName(path)})`]),
   );
   colors['uifn-focus-ring'] = 'var(--uifn-color-focus-ring, var(--uifn-component-accent, var(--uifn-color-accent-solid, #1d4ed8)))';
   return colors;
@@ -157,13 +154,7 @@ export function createTailwindPreset(options: TailwindPresetOptions = {}): Tailw
   ];
   const button = buttonTailwindClasses({ variant: 'primary', hoverEffect: 'tint' });
   const buttonSizeClasses = BUTTON_SIZES.map((size) => `uifn-button--${size}`);
-  const safelist = [
-    'uifn-button',
-    ...BUTTON_VARIANTS.map((variant) => `uifn-button--${variant}`),
-    ...buttonSizeClasses,
-    ...HOVER_CLASSES,
-    'uifn-surface',
-  ];
+  const safelist = tailwindRecipeClasses();
 
   assertSafeTailwindClassFragments([...safelist, button.className]);
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.18
+
+- Export `createUtilityManifest()` for lint tools that need token-backed utility names, resolved values, color role permissions, and recipe classes.
+
 ## 0.0.17
 
 - Update exact UIfn package versions for the new theme color roles.

@@ -1,0 +1,71 @@
+import { getTheme, listFirstPartyThemes, themeToVars } from '@uifn/theme';
+import type { TokenTree } from '@uifn/tokens';
+import { describe, expect, it } from 'vitest';
+import { createTailwindPreset, createUtilityManifest } from '../index';
+
+describe('createUtilityManifest', () => {
+  it('serializes the default uifn-light manifest in a stable order', () => {
+    const manifest = createUtilityManifest();
+    const serialized = JSON.stringify(manifest);
+    expect(serialized).toBe(JSON.stringify(createUtilityManifest('uifn-light')));
+    expect(JSON.parse(serialized)).toEqual(manifest);
+    expect(manifest).toMatchSnapshot();
+  });
+
+  it('adds and removes the utility for an optional token in a fixture theme', () => {
+    const accent: TokenTree = { solid: { $type: 'color', $value: 'oklch(55% 0.18 250)' } };
+    const fixture = {
+      name: 'fixture',
+      tokens: { color: { accent } },
+    };
+    const original = createUtilityManifest(fixture);
+    expect(original.utilities.color.accent.map(({ name }) => name)).toEqual(['uifn-accent-solid']);
+
+    accent.hover = {
+      $type: 'color',
+      $value: '{color.accent.solid}',
+      $extensions: { uifn: { fallbackValue: 'oklch(50% 0.18 250)' } },
+    };
+    const added = createUtilityManifest(fixture).utilities.color.accent;
+    expect(added.map(({ name }) => name)).toEqual(['uifn-accent-hover', 'uifn-accent-solid']);
+    expect(added[0]).toMatchObject({
+      tokenPath: 'color.accent.hover',
+      cssVariable: '--uifn-color-accent-hover',
+      value: added[1].value,
+    });
+
+    delete accent.hover;
+    expect(createUtilityManifest(fixture)).toEqual(original);
+  });
+
+  it.each(listFirstPartyThemes())('maps every utility for %s to a resolved theme variable', (name) => {
+    const vars = themeToVars(getTheme(name));
+    const { color, ...other } = createUtilityManifest(name).utilities;
+    const entries = [...Object.values(color), ...Object.values(other)].flat();
+    expect(entries.length).toBeGreaterThan(0);
+    for (const { cssVariable, value } of entries) {
+      expect(vars).toHaveProperty(cssVariable, value);
+    }
+  });
+
+  it('applies role permissions before excluding decorative tokens from text color', () => {
+    const { colorRolePrefixes, utilities: { color } } = createUtilityManifest();
+    expect(colorRolePrefixes.text).toEqual(['text-']);
+    expect(colorRolePrefixes.surface).toEqual(['bg-']);
+    expect(colorRolePrefixes.border).toEqual(['border-', 'divide-', 'outline-', 'ring-']);
+    expect(color.accent.find(({ name }) => name === 'uifn-accent-solid')?.prefixes).toEqual(colorRolePrefixes.accent);
+    expect(color.accent.find(({ name }) => name === 'uifn-accent-emphasis')).toMatchObject({
+      decorativeOnly: true,
+      prefixes: colorRolePrefixes.accent.filter((prefix) => prefix !== 'text-'),
+    });
+  });
+
+  it('shares semantic color keys and recipe classes with the Tailwind preset', () => {
+    const manifest = createUtilityManifest();
+    const preset = createTailwindPreset();
+    for (const { name } of Object.values(manifest.utilities.color).flat()) {
+      expect(preset.theme.extend.colors).toHaveProperty(name);
+    }
+    expect(manifest.recipeClasses).toEqual([...preset.safelist].sort());
+  });
+});
