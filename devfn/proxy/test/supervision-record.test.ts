@@ -90,19 +90,19 @@ describe("supervisor record of its own end", () => {
     // ps may be missing on a minimal image; each fact is recorded only when it was read.
     if (record.launcher!.ppid !== undefined) expect(record.launcher!.ppid).toBe(process.ppid);
     if (record.launcher!.pgid !== undefined) expect(record.launcher!.pgid).not.toBe(pid);
-    // Only subcommand words and flag names are kept, never argument values.
+    // Only the executable and script names are kept, never arguments.
     expect(record.launcher!.command).not.toContain("=");
   });
 
-  it("never records argument values in the launcher command", async () => {
+  it("never records arguments in the launcher command", async () => {
     const original = process.argv;
     process.argv = ["node", "/path/devfn.js", "up", "--token", "hunter2", "--password=abc", "-psecret", "positional"];
     const wrapper = ["node", "/path/wrapper.js", "hunter2"];
     try {
       const launcher = await describeSupervisorLauncher(0);
-      expect(launcher.command).toBe("node devfn.js up --token <arg> --password -p <arg>");
+      expect(launcher.command).toBe("node devfn.js");
       process.argv = wrapper;
-      expect((await describeSupervisorLauncher(0)).command).toBe("node wrapper.js <arg>");
+      expect((await describeSupervisorLauncher(0)).command).toBe("node wrapper.js");
     } finally { process.argv = original; }
   });
 });

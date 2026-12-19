@@ -65,7 +65,7 @@ export interface SupervisorLauncher {
   pgid?: number;
   sid?: number;
   tty?: string;
-  /** Executable, script, subcommand words and flag names only. */
+  /** Executable and script names only. */
   command: string;
   cwd?: string;
   /** The parent's executable name only. */
@@ -201,31 +201,18 @@ export function defaultSupervisorCommand(): { command: string; args: string[] } 
 const PS_TIMEOUT_MS = 1_000;
 async function ps(fields: string, pid: number, signal?: AbortSignal): Promise<string | undefined> {
   return await new Promise((resolve) => {
-    execFile("ps", ["-o", fields, "-p", String(pid)], { timeout: PS_TIMEOUT_MS, windowsHide: true, ...(signal ? { signal } : {}) }, (error, stdout) => resolve(error ? undefined : stdout.trim().split("\n").slice(-1)[0]?.trim() || undefined));
+    execFile("ps", ["-o", fields, "-p", String(pid)], { timeout: PS_TIMEOUT_MS, killSignal: "SIGKILL", windowsHide: true, ...(signal ? { signal } : {}) }, (error, stdout) => resolve(error ? undefined : stdout.trim().split("\n").slice(-1)[0]?.trim() || undefined));
   });
 }
 const positive = (value: string | undefined): number | undefined => { const parsed = Number(value); return value !== undefined && Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined; };
 
-/** The only positional words recorded; any other word could be a credential passed by a wrapper. */
-const KNOWN_SUBCOMMANDS = new Set(["up", "down", "restart", "start", "stop", "status", "logs", "doctor", "url", "urls", "run", "init", "proxy", "domains", "list"]);
-
-/**
- * Executable, script, leading subcommand words and flag names only. A word counts as a subcommand only before the first flag;
- * everything else (flag values, positional arguments) can carry credentials and is never recorded. A short flag keeps its letter only.
- */
+/** Executable and script names only: every argument could be a credential passed by a wrapper, so none is recorded. */
 function safeCommand(argv: readonly string[]): string {
-  const [executable, script, ...rest] = argv;
-  let flags = false;
-  const words = rest.map((arg) => {
-    if (arg.startsWith("--")) { flags = true; return arg.split("=")[0]!.slice(0, 40); }
-    if (arg.startsWith("-")) { flags = true; return arg.slice(0, 2); }
-    return !flags && KNOWN_SUBCOMMANDS.has(arg) ? arg : "<arg>";
-  });
-  return [path.basename(executable ?? ""), path.basename(script ?? ""), ...words].join(" ").slice(0, 300);
+  return [path.basename(argv[0] ?? ""), path.basename(argv[1] ?? "")].filter(Boolean).join(" ").slice(0, 200);
 }
 
 /**
- * The launching DevFn process and its parent: pid, parent, process group, session, terminal and a credential-safe command line.
+ * The launching DevFn process and its parent: pid, parent, process group, session, terminal and a credential-safe command (executable and script names only).
  * Gathered before the supervisor starts (while the caller holds the activation locks), in parallel and within one short overall budget, after which only the pid, command and directory are recorded; every field is best effort and this never throws.
  */
 export async function describeSupervisorLauncher(budgetMs = 300): Promise<SupervisorLauncher> {
