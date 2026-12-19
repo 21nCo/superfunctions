@@ -103,8 +103,11 @@ export interface RouterOptions<TContext = any> {
   /** Context factory (creates context per request) */
   context?: TContext | ((request: Request) => Promise<TContext> | TContext);
 
-  /** Error handler. The router supplies routeMiss only for its own dispatch misses. */
-  onError?: (error: Error, request: Request, routeMiss?: RouterMiss) => Response | Promise<Response>;
+  /** Error handler, also used for dispatch misses when onRouteMiss is absent. */
+  onError?: (error: Error, request: Request) => Response | Promise<Response>;
+
+  /** Handles genuine dispatch misses in place of onError. */
+  onRouteMiss?: (error: Error, request: Request, routeMiss: RouterMiss) => Response | Promise<Response>;
 
   /** Base path for all routes */
   basePath?: string;

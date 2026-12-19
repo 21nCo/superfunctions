@@ -249,6 +249,12 @@ Creates a framework-agnostic router.
 - `middleware?`: Global middleware array
 - `context?`: Static context or factory function
 - `onError?`: Custom error handler
+- `onRouteMiss?`: Handles unmatched paths and unsupported methods with
+  `(error, request, routeMiss)`. The signal is `'not-found'` or
+  `'method-not-allowed'`. Exceptions during lookup, middleware or handlers
+  still go to `onError` when it is configured. With no `onRouteMiss`, the
+  router also sends dispatch misses to `onError`. A 405 miss retains its
+  `Allow` header on a custom response.
 - `basePath?`: Base path prefix for all routes
 - `cors?`: CORS configuration
 

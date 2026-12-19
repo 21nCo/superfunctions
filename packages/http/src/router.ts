@@ -32,6 +32,7 @@ export function createRouter<TContext = any>(
     middleware: globalMiddleware = [],
     context: contextFactory,
     onError,
+    onRouteMiss,
     basePath = '/',
     maxBodyBytes,
   } = options;
@@ -94,11 +95,14 @@ export function createRouter<TContext = any>(
   async function handleError(
     error: unknown,
     request: Request,
-    ...routeMiss: [RouterMiss?]
+    routeMiss?: RouterMiss
   ): Promise<Response> {
-    if (onError) {
+    const respond = onRouteMiss && routeMiss
+      ? (error: Error, request: Request) => onRouteMiss(error, request, routeMiss)
+      : onError;
+    if (respond) {
       try {
-        const response = await onError(error as Error, request, ...routeMiss);
+        const response = await respond(error as Error, request);
         if (error instanceof MethodNotAllowedError && error.allowedMethods.length > 0) {
           const headers = new Headers(response.headers);
           headers.set('Allow', error.allowedMethods.join(', '));
