@@ -235,9 +235,10 @@ const DEPOT_RUN_STATES = Object.freeze(['queued', 'running', 'finished', 'failed
 /** The most pages of ListRuns read; a release commit with more push runs than that refuses. */
 const DEPOT_MAX_RUN_PAGES = 10;
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
-/** A list field: Connect JSON leaves out an empty list, so absent is empty; anything else that is not a list refuses. */
+/** A list field: Connect JSON leaves out an empty list, so absent is empty; anything else that is not a list, null included, refuses. */
 function listField(answer, field, method) {
-  const value = answer[field] ?? [];
+  if (!Object.hasOwn(answer, field)) return [];
+  const value = answer[field];
   if (!Array.isArray(value)) throw new ReleaseCiError('api-error', `Refusing to publish: Depot CI's ${method} answer has no ${field} list`);
   return value;
 }
@@ -261,7 +262,11 @@ export async function fetchDepotWorkflows({ sha, depot, repository, token, apiBa
     const answer = await call('ListRuns', { pageSize: 100, repo: repository, sha, trigger: 'push', status: [...DEPOT_RUN_STATES], pageToken });
     if (!isObject(answer)) throw new ReleaseCiError('api-error', "Refusing to publish: Depot CI's ListRuns answer is not an object");
     runs.push(...listField(answer, 'runs', 'ListRuns'));
-    pageToken = text(answer.nextPageToken);
+    // Paging ends only on an absent or empty token; a token of another type could hide later pages.
+    if (answer.nextPageToken !== undefined && typeof answer.nextPageToken !== 'string') {
+      throw new ReleaseCiError('api-error', "Refusing to publish: Depot CI's ListRuns answer has a nextPageToken that is not a string");
+    }
+    pageToken = answer.nextPageToken ?? '';
     if (!pageToken) break;
   }
   const workflows = [];
@@ -276,7 +281,12 @@ export async function fetchDepotWorkflows({ sha, depot, repository, token, apiBa
     if (!isObject(status) || text(status.orgId) !== depot.org || text(status.runId) !== runId) {
       throw new ReleaseCiError('api-error', `Refusing to publish: Depot CI's status of run ${runId} is not that run in organization ${depot.org}.`);
     }
-    for (const listed of listField(status, 'workflows', 'GetRunStatus')) {
+    const runWorkflows = listField(status, 'workflows', 'GetRunStatus');
+    // A run that did not finish cleanly but lists no workflow to read could hide the failure: refuse it.
+    if (runWorkflows.length === 0 && text(status.status) !== 'finished') {
+      throw new ReleaseCiError('api-error', `Refusing to publish: Depot CI run ${runId} is ${JSON.stringify(text(status.status))} but lists no workflows to read.`);
+    }
+    for (const listed of runWorkflows) {
       if (isObject(listed) && shows(text(listed.workflowPath), value => isDepotWorkflow(value, depot))) continue;
       const id = text(listed?.workflowId);
       if (!/^[A-Za-z0-9_-]+$/.test(id)) throw new ReleaseCiError('api-error', `Refusing to publish: Depot CI listed a workflow with id ${JSON.stringify(id)} in run ${runId}`);
@@ -288,6 +298,7 @@ export async function fetchDepotWorkflows({ sha, depot, repository, token, apiBa
       // commit (sha); headSha, when Depot reports one, must be that commit too.
       const want = [['orgId', depot.org], ['workflowId', id], ['runId', runId], ['repo', repository], ['sha', sha]];
       if (text(run?.trigger) !== '') want.push(['trigger', text(run.trigger)]);
+      if (text(run?.ref) !== '') want.push(['ref', text(run.ref)]);
       for (const [field, value] of want) {
         if (text(detail[field]) !== value) {
           throw new ReleaseCiError('api-error', `Refusing to publish: Depot CI workflow ${id} reports ${field} ${JSON.stringify(text(detail[field]))}, not ${JSON.stringify(value)}.`);

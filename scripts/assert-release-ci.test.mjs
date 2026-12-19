@@ -575,6 +575,19 @@ test('depot: any Depot or comparison API trouble refuses', async t => {
     await refuses(depotGate(t, depotFetch({ workflows: [depotWorkflow()], statusBody }).fetchImpl), 'api-error', 'is not that run');
   }
   await refuses(depotGate(t, depotFetch({ workflows: [depotWorkflow()], statusBody: runId => ({ orgId: DEPOT_ORG, runId, workflows: 'x' }) }).fetchImpl), 'api-error', 'no workflows list');
+  await refuses(depotGate(t, depotFetch({ workflows: [depotWorkflow()], statusBody: runId => ({ orgId: DEPOT_ORG, runId, status: 'finished', workflows: null }) }).fetchImpl), 'api-error', 'no workflows list');
+  await refuses(depotGate(t, depotFetch({ runsBody: { runs: null } }).fetchImpl), 'api-error', 'no runs list');
+  // A run that did not finish cleanly with no workflow to read refuses, even next to a green GitHub run.
+  for (const status of ['failed', 'cancelled', 'running', '']) {
+    const empty = runId => ({ orgId: DEPOT_ORG, runId, status });
+    await refuses(depotGate(t, depotFetch({ runs: workflowRuns(workflowRun()), workflows: [depotWorkflow()], statusBody: empty }).fetchImpl), 'api-error', 'lists no workflows to read');
+  }
+  // A finished run with no workflows (none of them ours) is simply not read.
+  await refuses(depotGate(t, depotFetch({ workflows: [depotWorkflow()], statusBody: runId => ({ orgId: DEPOT_ORG, runId, status: 'finished' }) }).fetchImpl), 'missing');
+  // A next-page token that is not a string refuses rather than end paging early.
+  for (const nextPageToken of [2, null, { page: 2 }]) {
+    await refuses(depotGate(t, depotFetch({ workflows: [depotWorkflow()], runsBody: { ...runsOf([depotWorkflow()]), nextPageToken } }).fetchImpl), 'api-error', 'nextPageToken that is not a string');
+  }
   // The detail must be the listed workflow, in the configured organization and repository, on the release commit.
   for (const [override, fragment] of [
     [{ org: 'otherorg' }, 'orgId "otherorg"'],
@@ -586,13 +599,21 @@ test('depot: any Depot or comparison API trouble refuses', async t => {
     [{ sha: OTHER_SHA }, `reports sha "${OTHER_SHA}"`],
     [{ sha: '' }, 'reports sha ""'],
     // A push detail without a well-formed ref cannot be placed, so it refuses rather than being set aside.
-    [{ ref: '' }, 'reports ref "", not a branch or tag ref'],
+    [{ ref: '' }, 'reports ref ""'],
     [{ ref: 'authfn-v0.13.0' }, 'reports ref "authfn-v0.13.0"'],
     [{ headSha: OTHER_SHA }, `headSha "${OTHER_SHA}"`],
+    // The detail's ref must be its run's: a failed tag push cannot pass itself off as a branch push.
+    [{ ref: 'refs/heads/dev' }, 'reports ref "refs/heads/dev", not "refs/tags/authfn-v0.13.0"'],
   ]) {
     const detail = depotWorkflow(override);
     const { fetchImpl } = depotFetch({ workflows: [detail], listedFrom: [depotWorkflow()] });
     await refuses(depotGate(t, fetchImpl), 'api-error', fragment);
+  }
+  // With no ref on the run row, a push detail still needs a well-formed ref.
+  for (const ref of ['', 'authfn-v0.13.0']) {
+    const row = runRow(depotWorkflow());
+    delete row.ref;
+    await refuses(depotGate(t, depotFetch({ workflows: [depotWorkflow({ ref })], runsBody: { runs: [row] } }).fetchImpl), 'api-error', 'not a branch or tag ref');
   }
   await refuses(depotGate(t, depotFetch({ workflows: [depotWorkflow()], compare: { status: 'unknown' } }).fetchImpl), 'api-error', 'has status "unknown"');
 });
