@@ -5,7 +5,6 @@ import os
 import sys
 import tempfile
 import threading
-import warnings
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple, TypeVar
@@ -13,6 +12,10 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple, TypeVar
 from ..types import RateLimitEntry, Role, Secret, SecretAccess, SecurityEvent, UserRole
 
 T = TypeVar("T")
+
+# Suffixes of the files a storage directory holds: collections, their lock
+# files and the temporary files a collection write renames into place.
+STORAGE_SUFFIXES = (".json", ".lock", ".tmp")
 
 if sys.platform == "win32":  # pragma: no cover - exercised on Windows only
     import errno
@@ -63,13 +66,32 @@ class FileStorage:
         self.base_path = Path(base_path)
         if not self.base_path.exists():
             self.base_path.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if os.name == "posix" and self.base_path.stat().st_mode & 0o077:
-            warnings.warn(
-                f"secfn storage directory {self.base_path} is accessible to other users; "
-                "its files are owner-only, but restrict the directory to its owner (0700).",
-                stacklevel=2,
-            )
+        if os.name == "posix":
+            self._restrict_permissions()
         self._thread_lock = threading.RLock()
+
+    def _restrict_permissions(self) -> None:
+        """Make the directory and the files already in it owner-only.
+
+        Files written by older versions may still be readable by other users
+        (for example 0644). Only the storage's own files (collections, lock
+        files and temporary files) are changed. A failure to tighten them is
+        raised, so storage never starts on loosely protected files. Symlinks
+        are left alone, and their targets untouched.
+        """
+        os.chmod(self.base_path, 0o700)
+        for entry in os.scandir(self.base_path):
+            if not entry.name.endswith(STORAGE_SUFFIXES):
+                continue
+            if entry.is_symlink() or not entry.is_file(follow_symlinks=False):
+                continue
+            # O_NOFOLLOW: an entry swapped for a symlink since the scan is
+            # refused instead of followed.
+            fd = os.open(entry.path, os.O_RDONLY | os.O_NOFOLLOW)
+            try:
+                os.fchmod(fd, 0o600)
+            finally:
+                os.close(fd)
 
     def _get_collection_path(self, collection: str) -> Path:
         """Get path for a collection file.
@@ -140,6 +162,10 @@ class FileStorage:
         try:
             with os.fdopen(fd, "w") as f:
                 json.dump(data, f, indent=2)
+                # The data must be on disk before the rename, or a crash can
+                # leave the rename without it: an empty or truncated file.
+                f.flush()
+                os.fsync(f.fileno())
             os.replace(temp_name, path)
         except BaseException:
             try:
@@ -147,6 +173,26 @@ class FileStorage:
             except FileNotFoundError:
                 pass
             raise
+        self._sync_directory()
+
+    def _sync_directory(self) -> None:
+        """Persist the directory entry of a completed rename (POSIX only).
+
+        Best effort: the new data is already in place, so a failure here must
+        not report the committed write as failed.
+        """
+        if os.name != "posix":
+            return
+        try:
+            fd = os.open(self.base_path, os.O_RDONLY)
+        except OSError:
+            return
+        try:
+            os.fsync(fd)
+        except OSError:
+            pass
+        finally:
+            os.close(fd)
 
     def modify(
         self, collection: str, update: Callable[[Dict[str, Any]], Tuple[bool, T]]

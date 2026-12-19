@@ -175,7 +175,17 @@ class RateLimiter:
         The storage runs this under its lock, so concurrent checks that share
         the storage cannot both consume the same remaining request.
         """
-        # No entry exists, create new one
+        # An active block holds until it ends, even past a window reset.
+        if entry and entry.blocked and entry.blocked_until and now < entry.blocked_until:
+            return None, RateLimitResult(
+                allowed=False,
+                remaining=0,
+                resetAt=max(entry.reset_at, entry.blocked_until),
+                retryAfter=entry.blocked_until - now,
+                limit=rule.requests,
+            )
+
+        # No entry exists or its window has reset, create a new one
         if not entry or now >= entry.reset_at:
             new_entry = RateLimitEntry(
                 key=key,
@@ -188,17 +198,6 @@ class RateLimiter:
                 remaining=rule.requests - 1,
                 resetAt=new_entry.reset_at,
             )
-
-        # Check if blocked
-        if entry.blocked and entry.blocked_until:
-            if now < entry.blocked_until:
-                return None, RateLimitResult(
-                    allowed=False,
-                    remaining=0,
-                    resetAt=entry.reset_at,
-                    retryAfter=entry.blocked_until - now,
-                    limit=rule.requests,
-                )
 
         # Check if limit exceeded
         if entry.count >= rule.requests:

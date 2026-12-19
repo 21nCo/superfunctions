@@ -46,7 +46,8 @@ DEFAULT_PATTERNS = [
         name="Database Connection String",
         pattern=(
             r"(?i)\b(?:postgres|postgresql|mysql|mongodb|mongodb\+srv|redis|rediss)"
-            r"://[^:\s/@]*:(?P<secret>[^@\s]+)@[^\s'\"]+"
+            # An optional driver suffix, such as postgresql+psycopg2.
+            r"(?:\+[a-z0-9_]+)?://[^:\s/@]*:(?P<secret>[^@\s]+)@[^\s'\"]+"
         ),
         description="Database connection string with credentials",
         severity=Severity.CRITICAL,

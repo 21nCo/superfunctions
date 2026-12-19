@@ -11,10 +11,17 @@ from ..storage.file_storage import FileStorage
 from ..types import SecretPattern, SecretScanResult
 from ..utils.helpers import calculate_entropy, generate_id, redact_secret
 from .patterns import DEFAULT_PATTERNS
-from .redaction import merge_spans, occurrence_spans, private_key_spans, redact_spans
+from .redaction import (
+    merge_spans,
+    occurrence_spans,
+    private_key_spans,
+    redact_spans,
+    token_spans,
+)
 
-# Captured groups shorter than this are too generic to redact everywhere,
-# unless the pattern names the group "secret".
+# Captured values shorter than this are too generic to redact everywhere. A
+# shorter group named "secret" (a URL's password) is still redacted where it
+# stands as a whole token, but not inside other words or numbers.
 MIN_CAPTURED_VALUE = 8
 
 
@@ -110,6 +117,7 @@ class SecretScanner:
         found: List[Tuple[SecretPattern, "re.Match[str]", float]] = []
 
         values: Set[str] = set()
+        short_values: Set[str] = set()
 
         for pattern_def, compiled_pattern in self.compiled_patterns:
             for match in compiled_pattern.finditer(content):
@@ -117,8 +125,7 @@ class SecretScanner:
                     spans.append((match.start(), match.end()))
                     values.add(match.group(0))
                 # A captured value (such as the key after "api_key=") may
-                # also appear elsewhere without the text around it. A group
-                # named "secret" (a URL's password) counts at any length.
+                # also appear elsewhere without the text around it.
                 values.update(
                     group for group in match.groups() if group and len(group) >= MIN_CAPTURED_VALUE
                 )
@@ -126,7 +133,11 @@ class SecretScanner:
                 if secret:
                     # A URL password may be percent-encoded; its decoded
                     # form can appear elsewhere too.
-                    values.update(value for value in (secret, unquote(secret)) if value)
+                    for value in (secret, unquote(secret)):
+                        if len(value) >= MIN_CAPTURED_VALUE:
+                            values.add(value)
+                        elif value:
+                            short_values.add(value)
 
                 match_text = match.group(0)
                 entropy = calculate_entropy(match_text)
@@ -147,6 +158,15 @@ class SecretScanner:
             for value in values:
                 spans.extend(
                     occurrence_spans(
+                        content,
+                        value,
+                        max(0, start - len(value) + 1),
+                        min(len(content), end + len(value) - 1),
+                    )
+                )
+            for value in short_values - values:
+                spans.extend(
+                    token_spans(
                         content,
                         value,
                         max(0, start - len(value) + 1),
@@ -192,10 +212,16 @@ class SecretScanner:
 
         Returns:
             List of all scan results
+
+        Raises:
+            ValueError: If the directory itself is a symlink, which would be
+                walked at its target, outside the requested tree
         """
         results: List[SecretScanResult] = []
         dir_path = Path(directory)
 
+        if dir_path.is_symlink():
+            raise ValueError(f"Refusing to scan {directory}: the directory is a symlink")
         if not dir_path.is_dir():
             return results
 

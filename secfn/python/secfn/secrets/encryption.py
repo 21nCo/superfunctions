@@ -17,9 +17,12 @@ LEGACY_SALT = b"secfn-salt-v1"
 LEGACY_ITERATIONS = 100_000
 PAYLOAD_VERSION = 2
 # Bounds on the iteration count a stored payload may ask for: at least the
-# legacy count, and low enough that a tampered record cannot stall a reader.
+# legacy count, and at most a small multiple of the count used on write, so a
+# tampered record cannot stall a reader.
 MIN_ITERATIONS = LEGACY_ITERATIONS
-MAX_ITERATIONS = 10_000_000
+MAX_ITERATIONS = 1_000_000
+# Every version 2 record is written with a 16-byte salt.
+SALT_LENGTH = 16
 
 
 class SecretEncryption:
@@ -35,7 +38,7 @@ class SecretEncryption:
         self.algorithm = "aes-256-gcm"
         self.key_length = 32  # 256 bits
         self.nonce_length = 12  # 96 bits (recommended for GCM)
-        self.salt_length = 16
+        self.salt_length = SALT_LENGTH
         self.iterations = 210_000
 
     async def encrypt(self, plaintext: str, master_key: str) -> str:
@@ -127,10 +130,12 @@ class SecretEncryption:
             or not MIN_ITERATIONS <= iterations <= MAX_ITERATIONS
         ):
             raise ValueError("invalid iteration count")
-        salt = bytes.fromhex(data["salt"])
-        if len(salt) < 16:
-            raise ValueError("salt too short")
-        return salt, iterations
+        salt_hex = data["salt"]
+        # Check the length before decoding, so an oversized salt is never
+        # decoded or fed to the key derivation.
+        if not isinstance(salt_hex, str) or len(salt_hex) != SALT_LENGTH * 2:
+            raise ValueError("invalid salt")
+        return bytes.fromhex(salt_hex), iterations
 
     def _derive_key(self, master_key: str, salt: bytes, iterations: int) -> bytes:
         """Derive encryption key from master key using PBKDF2.

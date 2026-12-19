@@ -565,3 +565,258 @@ def test_example_does_not_print_retrieved_secret_values() -> None:
     assert "db_url or ''" not in example
     assert "(db_url" not in example.replace("db_url is not None", "")
 
+
+
+# --- Remaining release fixes ---------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_rate_limit_block_outlasts_the_window_reset(tmp_path: Path, clock: Clock) -> None:
+    rule = RateLimitRule(requests=1, window=1_000, blockDuration=5_000)
+    limiter = RateLimiter(
+        RateLimiterConfig(storage=FileStorage(str(tmp_path)), rules={"global": rule})
+    )
+
+    await limiter.check()
+    with pytest.raises(RateLimitExceededError, match="5000ms"):
+        await limiter.check()
+
+    clock.now += 1.5  # the window has reset; the block has not ended
+    with pytest.raises(RateLimitExceededError, match="3500ms"):
+        await limiter.check()
+
+    clock.now += 3.6  # the block has ended
+    await limiter.check()
+
+
+@pytest.mark.skipif(not POSIX, reason="POSIX permission bits")
+def test_file_storage_tightens_an_existing_directory_and_files(tmp_path: Path) -> None:
+    base = tmp_path / "store"
+    base.mkdir(mode=0o755)
+    base.chmod(0o755)
+    for name in ("secrets.json", "secrets.lock"):
+        (base / name).write_text("{}")
+        (base / name).chmod(0o644)
+    outside = tmp_path / "outside.json"
+    outside.write_text("{}")
+    outside.chmod(0o644)
+    (base / "linked.json").symlink_to(outside)
+
+    FileStorage(str(base))
+
+    assert stat.S_IMODE(base.stat().st_mode) == 0o700
+    for name in ("secrets.json", "secrets.lock"):
+        assert stat.S_IMODE((base / name).stat().st_mode) == 0o600, name
+    assert stat.S_IMODE(outside.stat().st_mode) == 0o644, "a symlink's target is not touched"
+
+
+@pytest.mark.skipif(not POSIX, reason="symlinks need POSIX permissions")
+@pytest.mark.asyncio
+async def test_directory_scan_rejects_a_symlinked_root(
+    tmp_path: Path, file_storage: FileStorage
+) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.env").write_text(f"DATABASE_URL={DB_URL}\n")
+    (tmp_path / "linked-root").symlink_to(outside, target_is_directory=True)
+    scanner = SecretScanner(SecretScannerConfig(storage=file_storage))
+
+    with pytest.raises(ValueError, match="symlink"):
+        await scanner.scan_directory(str(tmp_path / "linked-root"))
+    with pytest.raises(ValueError, match="symlink"):
+        await scanner.scan_directory(str(tmp_path / "linked-root") + "/", recursive=False)
+
+
+def _stored_payload(**overrides: Any) -> str:
+    payload = {
+        "v": 2,
+        "kdf": "pbkdf2-sha256",
+        "iterations": 210_000,
+        "salt": bytes(16).hex(),
+        "nonce": bytes(12).hex(),
+        "ciphertext": bytes(32).hex(),
+    }
+    payload.update(overrides)
+    return json.dumps(payload)
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"iterations": 1_000_001},
+        {"iterations": 10_000_000},
+        {"salt": bytes(17).hex()},
+        {"salt": bytes(1 << 20).hex()},
+        {"salt": bytes(15).hex()},
+    ],
+    ids=["iterations-over-cap", "old-iteration-cap", "salt-17", "salt-1mib", "salt-15"],
+)
+@pytest.mark.asyncio
+async def test_decrypt_rejects_tampered_kdf_parameters_before_deriving(
+    master_key: str, monkeypatch: pytest.MonkeyPatch, overrides: Any
+) -> None:
+    from secfn.types import EncryptionError
+
+    encryption = SecretEncryption()
+    derived: List[int] = []
+    monkeypatch.setattr(
+        encryption, "_derive_key", lambda key, salt, iterations: derived.append(iterations)
+    )
+
+    with pytest.raises(EncryptionError):
+        await encryption.decrypt(_stored_payload(**overrides), master_key)
+    assert derived == []
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "Proxy-Authorization",
+        "Set-Cookie",
+        "databaseConnectionString",
+        "secretValue",
+        "new_value",
+    ],
+)
+def test_sanitize_for_log_redacts_compound_credential_names(name: str) -> None:
+    sanitized = sanitize_for_log({name: "test-credential-value", "nested": [{name: "test-nested"}]})
+
+    assert "test-credential-value" not in json.dumps(sanitized)
+    assert "test-nested" not in json.dumps(sanitized)
+
+
+@pytest.mark.parametrize("concurrent", ["rotate", "delete", "set"])
+@pytest.mark.asyncio
+async def test_vault_read_keeps_a_concurrent_change(
+    temp_storage_path: str, master_key: str, monkeypatch: pytest.MonkeyPatch, concurrent: str
+) -> None:
+    vault = make_vault(FileStorage(temp_storage_path), master_key)
+    other = make_vault(FileStorage(temp_storage_path), master_key)
+    await vault.set("shared", "test-value-one")
+    decrypt = vault.encryption.decrypt
+
+    async def decrypt_then_change(payload: str, key: str) -> str:
+        plaintext = await decrypt(payload, key)
+        if concurrent == "rotate":
+            await other.rotate("shared", "test-value-two")
+        elif concurrent == "delete":
+            await other.delete("shared")
+        else:
+            await other.set("shared", "test-value-two")
+        return plaintext
+
+    monkeypatch.setattr(vault.encryption, "decrypt", decrypt_then_change)
+
+    assert await vault.get("shared") == "test-value-one"
+
+    monkeypatch.setattr(vault.encryption, "decrypt", decrypt)
+    if concurrent == "delete":
+        assert await vault.storage.get_secret_by_key("shared") is None
+    else:
+        assert await vault.get("shared") == "test-value-two"
+        stored = await vault.storage.get_secret_by_key("shared")
+        assert stored is not None and stored.version == 2
+
+
+class FailingCleanupStorage(FailingWriteStorage):
+    """File storage whose secret writes and audit-record deletes both fail."""
+
+    async def delete(self, collection: str, id: str) -> None:
+        if collection == "secret_access":
+            raise OSError("audit cleanup unavailable")
+        await super().delete(collection, id)
+
+
+@pytest.mark.asyncio
+async def test_vault_logs_a_failed_audit_cleanup(
+    temp_storage_path: str, master_key: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    storage = FailingCleanupStorage(temp_storage_path)
+    vault = make_vault(storage, master_key)
+    await vault.set("existing", "test-value-one")
+    storage.fail_writes = True
+
+    with caplog.at_level("ERROR", logger="secfn"), pytest.raises(OSError, match="secret store"):
+        await vault.rotate("existing", "test-value-two")
+
+    [record] = [r for r in caplog.records if r.levelname == "ERROR"]
+    assert "audit record" in record.getMessage()
+    assert "test-value" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_file_storage_syncs_data_before_replacing_a_collection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+
+    storage = FileStorage(str(tmp_path / "store"))
+    calls: List[str] = []
+    real_fsync, real_replace = os.fsync, os.replace
+
+    def fsync(fd: int) -> None:
+        calls.append("fsync")
+        real_fsync(fd)
+
+    def replace(src: str, dst: str) -> None:
+        calls.append("replace")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(os, "fsync", fsync)
+    monkeypatch.setattr(os, "replace", replace)
+
+    await storage.save("events", "id-1", {"n": 1})
+
+    assert "replace" in calls
+    assert "fsync" in calls[: calls.index("replace")]
+
+
+@pytest.mark.parametrize("scheme", ["postgresql+psycopg2", "mysql+pymysql", "postgres+asyncpg"])
+@pytest.mark.asyncio
+async def test_default_patterns_detect_driver_suffixed_database_urls(
+    tmp_path: Path, file_storage: FileStorage, scheme: str
+) -> None:
+    url = scheme + "://test-user:" + "test-password" + "@db.example.invalid/app"
+
+    results = await scan_text(tmp_path, file_storage, f"before\nDATABASE_URL={url}\nafter\n")
+
+    assert results
+    assert all("test-password" not in result.context for result in results)
+
+
+@pytest.mark.asyncio
+async def test_scan_context_keeps_text_around_a_short_url_password(
+    tmp_path: Path, file_storage: FileStorage
+) -> None:
+    short_url = "postgresql" + "://test-user:" + "x" + "@db.example.invalid/app"
+    text = f"max_retries = 3  # exit early\nDATABASE_URL={short_url}\nPW=x\nnext line\n"
+
+    [result] = await scan_text(tmp_path, file_storage, text)
+
+    assert "max_retries = 3  # exit early" in result.context
+    assert "next line" in result.context
+    assert "PW=[redacted]" in result.context
+
+
+@pytest.mark.asyncio
+async def test_scan_context_redacts_a_long_url_password_inside_other_words(
+    tmp_path: Path, file_storage: FileStorage
+) -> None:
+    text = f"DATABASE_URL={DB_URL}\nlabel=prefixtest-passwordsuffix\n"
+
+    [result] = await scan_text(tmp_path, file_storage, text)
+
+    assert "test-password" not in result.context
+
+
+def test_redaction_marks_only_segments_with_secret_text() -> None:
+    from secfn.scanning.redaction import redact_spans
+
+    content = "key=test-value\nnext line\n"
+    start = content.index("test-value")
+    ending_at_break = redact_spans(content, [(start, content.index("\n") + 1)])
+    starting_at_break = redact_spans("first\nsecond\n", [(5, 12)])
+
+    assert ending_at_break == "key=[redacted]\nnext line\n"
+    assert starting_at_break == "first\n[redacted]\n"
+    assert ending_at_break.count("\n") == content.count("\n")
