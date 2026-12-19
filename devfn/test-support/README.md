@@ -4,6 +4,15 @@ Test-only helpers shared by the DevFn packages' Vitest suites. Nothing here ship
 package lists this folder in `files`, and the modules use Node built-ins only, so a
 package installed and tested on its own still loads them from the repository checkout.
 
+## Proxy ports
+
+The Vitest runs occupy the default loopback admin port and, on macOS, the default
+HTTP and HTTPS ports. An existing listener can hold any of those ports instead.
+Proxy tests get a separate admin, HTTP and HTTPS port for each test file through
+`DEVFN_PROXY_ADMIN_PORT`, `DEVFN_PROXY_HTTP_PORT` and `DEVFN_PROXY_HTTPS_PORT`.
+Fixtures that write a `proxy-owner.json` record include those ports when they
+represent a proxy started by the fixture. Older owner records imply defaults.
+
 ## Leak guard
 
 `leak-guard.mjs` keeps a test run from leaving processes or temp directories behind.
