@@ -118,6 +118,7 @@ const DEFAULT_MAX_OWNER_LOOKUPS = 8;
 const DEFAULT_OWNER_LOOKUP_CONCURRENCY = 4;
 const DEFAULT_OWNER_LOOKUP_TIMEOUT_MS = 5_000;
 const DEFAULT_FORWARD_TIMEOUT_MS = 30_000;
+const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
 const MAX_REFERENCE_LENGTH = 512;
 const MAX_OWNER_LOOKUP_BODY_BYTES = 16 * 1024;
 const OWNER_LOOKUP_CHUNKS_PER_TURN = 32;
@@ -160,7 +161,7 @@ export function createWebhookIngress(config: BillFnWebhookIngressConfig): BillFn
     'ownerLookupConcurrency', config.ownerLookupConcurrency ?? DEFAULT_OWNER_LOOKUP_CONCURRENCY
   );
   const ownerLookupTimeoutMs = lookupLimit(
-    'ownerLookupTimeoutMs', config.ownerLookupTimeoutMs ?? DEFAULT_OWNER_LOOKUP_TIMEOUT_MS, 2 ** 31 - 1
+    'ownerLookupTimeoutMs', config.ownerLookupTimeoutMs ?? DEFAULT_OWNER_LOOKUP_TIMEOUT_MS, MAX_TIMER_DELAY_MS
   );
   const forwardTimeoutMs = config.forwardTimeoutMs ?? DEFAULT_FORWARD_TIMEOUT_MS;
 
@@ -173,7 +174,10 @@ export function createWebhookIngress(config: BillFnWebhookIngressConfig): BillFn
   ): Promise<void> {
     const url = `${region.url}/ops/owner?provider=${encodeURIComponent(provider)}&ref=${encodeURIComponent(reference)}`;
     const controller = new AbortController();
-    const expiresAt = performance.now() + lookupTimeoutMs;
+    // Keep the host's existing timer behavior for delays outside the supported range.
+    const expiresAt = lookupTimeoutMs >= 1 && lookupTimeoutMs <= MAX_TIMER_DELAY_MS
+      ? performance.now() + lookupTimeoutMs
+      : Infinity;
     const readDeadline = { signal: controller.signal, expiresAt: Math.min(expiresAt, deadline.expiresAt) };
     let request: Promise<boolean | null> | undefined;
     try {

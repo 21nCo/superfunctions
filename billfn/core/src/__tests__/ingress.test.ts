@@ -699,6 +699,17 @@ describe('ingress owner lookup budget', () => {
     }
   });
 
+  it.each([0, Number.NaN])('keeps the existing timer behavior when lookupTimeoutMs is %s', async (lookupTimeoutMs) => {
+    vi.useFakeTimers();
+    const fetch = vi.fn(async () => Response.json({ data: { owned: true } }));
+    const { ingress, forward } = boundedIngress(fetch, { regions: regions.slice(0, 1), lookupTimeoutMs });
+
+    const response = await ingress.handle('dodo', dodoDelivery(dodoEvent('sub_immediate_owner')));
+
+    expect(response.status).toBe(204);
+    expect(forward).toHaveBeenCalledOnce();
+  });
+
   it('probes the next region without waiting for cancellation of an error response body', async () => {
     const unavailable = new Response('temporary failure', { status: 502 });
     const unread = unavailable.clone();
