@@ -372,7 +372,7 @@ server.listen(Number(process.env.DEVFN_PORT_APP), "127.0.0.1");\n`);
     const routesFile = path.join(stateDir, "proxy-routes.json");
     const routeState = JSON.parse(await readFile(routesFile, "utf8")) as { routes: Array<Record<string, unknown>> };
     await writeFile(routesFile, JSON.stringify({ ...routeState, routes: routeState.routes.map(({ holder: _holder, ...route }) => route) }));
-    expect(await orchestrator.status({ config, root: primary })).toMatchObject({ ok: true, state: "ready", urls: fromPrimary.urls });
+    expect(await orchestrator.status({ config, root: primary })).toMatchObject({ ok: true, state: "ready", urls: fromPrimary.urls, names: { app: "local.example.test" } });
     await expect(orchestrator.up({ config, root: primary, stateDir })).rejects.toMatchObject({ code: "DEVFN_ALREADY_RUNNING" });
     expect((await orchestrator.down({ config, root: primary, stateDir })).state).toBe("stopped");
   } finally {

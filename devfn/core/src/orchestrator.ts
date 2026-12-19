@@ -1601,7 +1601,8 @@ export class DevFnOrchestrator {
     const tasks = receipt.tasks?.map(({ name, kind, status, reason, inputRevision, attempts }) => ({ name, kind, status, reason, inputRevision, attempts: attempts.length }));
     // Exact .localhost names and exact registered domains this lifecycle holds, by route (a registered route id also carries its alias index).
     const routeName = (route: ProxyRoute) => { const id = route.id.slice(`${receipt.instanceId}:`.length); return route.registeredDomain ? id.replace(/:\d+$/, "") : id; };
-    const exactNames = Object.fromEntries(receipt.routes.filter((route) => route.holder !== undefined && (receipt.state === "ready" || receipt.state === "starting" || receipt.state === "degraded"))
+    // An exact registered route recorded before holders were is still recognised by serving the registered domain itself.
+    const exactNames = Object.fromEntries(receipt.routes.filter((route) => (route.holder !== undefined || (route.registeredDomain !== undefined && route.hostname === route.registeredDomain)) && (receipt.state === "ready" || receipt.state === "starting" || receipt.state === "degraded"))
       .map((route) => [routeName(route), route.hostname] as const).sort(([a], [b]) => compareNames(a, b)));
     // Names only: this shell's allowlisted values differ from those the running processes started with.
     const environmentChanged = runtimeReady && live.environmentChanged
