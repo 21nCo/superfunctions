@@ -1,0 +1,104 @@
+{
+  "$schema": "https://turbo.build/schema.json",
+  "extends": [
+    "//"
+  ],
+  "tasks": {
+    "build": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/searchfn/adapter-meilisearch/src/internal/redaction.ts",
+        "$TURBO_ROOT$/logfn/typescript/src/**",
+        "$TURBO_ROOT$/logfn/typescript/test/vectors.ts",
+        "$TURBO_ROOT$/logfn/typescript/conformance/**",
+        "$TURBO_ROOT$/logfn/python/**",
+        "!$TURBO_ROOT$/logfn/python/**/__pycache__/**",
+        "!$TURBO_ROOT$/logfn/python/**/.pytest_cache/**",
+        "!$TURBO_ROOT$/logfn/python/**/.venv/**",
+        "$TURBO_ROOT$/catchfn/typescript/src/utils/**",
+        "$TURBO_ROOT$/reviewfn/core/src/**",
+        "$TURBO_ROOT$/reviewfn/core/test/fixtures/**",
+        "$TURBO_ROOT$/reviewfn/harness-cli/src/**",
+        "$TURBO_ROOT$/probefn/packages/contracts/src/**",
+        "$TURBO_ROOT$/probefn/packages/core/src/**",
+        "$TURBO_ROOT$/probefn/packages/storage/src/**",
+        "$TURBO_ROOT$/probefn/packages/visual-baselines/src/**",
+        "$TURBO_ROOT$/apifn/core/src/**",
+        "$TURBO_ROOT$/apifn/collections/src/**",
+        "$TURBO_ROOT$/apifn/collections/__tests__/fixtures/redaction-vectors.json"
+      ]
+    },
+    "typecheck": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/searchfn/adapter-meilisearch/src/internal/redaction.ts",
+        "$TURBO_ROOT$/logfn/typescript/src/**",
+        "$TURBO_ROOT$/logfn/typescript/test/vectors.ts",
+        "$TURBO_ROOT$/logfn/typescript/conformance/**",
+        "$TURBO_ROOT$/logfn/python/**",
+        "!$TURBO_ROOT$/logfn/python/**/__pycache__/**",
+        "!$TURBO_ROOT$/logfn/python/**/.pytest_cache/**",
+        "!$TURBO_ROOT$/logfn/python/**/.venv/**",
+        "$TURBO_ROOT$/catchfn/typescript/src/utils/**",
+        "$TURBO_ROOT$/reviewfn/core/src/**",
+        "$TURBO_ROOT$/reviewfn/core/test/fixtures/**",
+        "$TURBO_ROOT$/reviewfn/harness-cli/src/**",
+        "$TURBO_ROOT$/probefn/packages/contracts/src/**",
+        "$TURBO_ROOT$/probefn/packages/core/src/**",
+        "$TURBO_ROOT$/probefn/packages/storage/src/**",
+        "$TURBO_ROOT$/probefn/packages/visual-baselines/src/**",
+        "$TURBO_ROOT$/apifn/core/src/**",
+        "$TURBO_ROOT$/apifn/collections/src/**",
+        "$TURBO_ROOT$/apifn/collections/__tests__/fixtures/redaction-vectors.json"
+      ]
+    },
+    "test": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/searchfn/adapter-meilisearch/src/internal/redaction.ts",
+        "$TURBO_ROOT$/logfn/typescript/src/**",
+        "$TURBO_ROOT$/logfn/typescript/test/vectors.ts",
+        "$TURBO_ROOT$/logfn/typescript/conformance/**",
+        "$TURBO_ROOT$/logfn/python/**",
+        "!$TURBO_ROOT$/logfn/python/**/__pycache__/**",
+        "!$TURBO_ROOT$/logfn/python/**/.pytest_cache/**",
+        "!$TURBO_ROOT$/logfn/python/**/.venv/**",
+        "$TURBO_ROOT$/catchfn/typescript/src/utils/**",
+        "$TURBO_ROOT$/reviewfn/core/src/**",
+        "$TURBO_ROOT$/reviewfn/core/test/fixtures/**",
+        "$TURBO_ROOT$/reviewfn/harness-cli/src/**",
+        "$TURBO_ROOT$/probefn/packages/contracts/src/**",
+        "$TURBO_ROOT$/probefn/packages/core/src/**",
+        "$TURBO_ROOT$/probefn/packages/storage/src/**",
+        "$TURBO_ROOT$/probefn/packages/visual-baselines/src/**",
+        "$TURBO_ROOT$/apifn/core/src/**",
+        "$TURBO_ROOT$/apifn/collections/src/**",
+        "$TURBO_ROOT$/apifn/collections/__tests__/fixtures/redaction-vectors.json"
+      ]
+    },
+    "lint": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/searchfn/adapter-meilisearch/src/internal/redaction.ts",
+        "$TURBO_ROOT$/logfn/typescript/src/**",
+        "$TURBO_ROOT$/logfn/typescript/test/vectors.ts",
+        "$TURBO_ROOT$/logfn/typescript/conformance/**",
+        "$TURBO_ROOT$/logfn/python/**",
+        "!$TURBO_ROOT$/logfn/python/**/__pycache__/**",
+        "!$TURBO_ROOT$/logfn/python/**/.pytest_cache/**",
+        "!$TURBO_ROOT$/logfn/python/**/.venv/**",
+        "$TURBO_ROOT$/catchfn/typescript/src/utils/**",
+        "$TURBO_ROOT$/reviewfn/core/src/**",
+        "$TURBO_ROOT$/reviewfn/core/test/fixtures/**",
+        "$TURBO_ROOT$/reviewfn/harness-cli/src/**",
+        "$TURBO_ROOT$/probefn/packages/contracts/src/**",
+        "$TURBO_ROOT$/probefn/packages/core/src/**",
+        "$TURBO_ROOT$/probefn/packages/storage/src/**",
+        "$TURBO_ROOT$/probefn/packages/visual-baselines/src/**",
+        "$TURBO_ROOT$/apifn/core/src/**",
+        "$TURBO_ROOT$/apifn/collections/src/**",
+        "$TURBO_ROOT$/apifn/collections/__tests__/fixtures/redaction-vectors.json"
+      ]
+    }
+  }
+}

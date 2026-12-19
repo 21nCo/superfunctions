@@ -550,7 +550,7 @@ export class UploadManager {
     });
     // 0.7.x may answer with the file's current version: only a completion naming this session and file binds its version to it.
     if ((recorded as { uploadSessionId?: string }).uploadSessionId !== uploadSessionId || recorded.fileId !== expectedFileId) throw unconfirmed();
-    return this.reconcileCompletedSession({ ...initResponse, fileId: recorded.fileId, versionId: recorded.versionId, versionConfirmed: false }, expectedFileId, signal);
+    return this.reconcileCompletedSession({ ...initResponse, fileId: recorded.fileId, versionId: recorded.versionId, versionConfirmed: undefined }, expectedFileId, signal);
   }
 
   /**
@@ -599,6 +599,14 @@ export class UploadManager {
     // write-only uploader may not be allowed (servers before this flag are
     // read back below).
     if (initResponse.versionConfirmed === true) return { fileId, versionId };
+    // The server read the session marked by a file delete: the delete won, so
+    // the version is never read back (its rows may outlive the mark briefly).
+    if (initResponse.versionConfirmed === false) {
+      throw createClientError(UPLOAD_RECONCILE_FAILED_ERROR, 'The file of a completed session was deleted', {
+        uploadSessionId: initResponse.uploadSessionId,
+        fileId,
+      });
+    }
     let stored: Record<string, unknown>;
     try {
       stored = await this.httpClient.getFileVersion(fileId, versionId, signal);

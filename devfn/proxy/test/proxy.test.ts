@@ -5,7 +5,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { parsePersistedProxyRoutes, withFileLock } from "@devfn/ports";
 import { processBirthSignature } from "@devfn/processes";
-import { CaddyProxyController, proxyOwnerStatus, renderCaddyfile } from "../src/index.js";
+import { CaddyProxyController, proxyOwnerStatus, renderCaddyfile, UPSTREAM_DIAL_RETRY, UPSTREAM_MAX_CONNECTIONS, type ProxyRoute } from "../src/index.js";
 import { temporaryDirectories } from "../../test-support/temp-directories.mjs";
 import { caddyAdminLockPath } from "../../test-support/shared-locks.mjs";
 
@@ -46,10 +46,40 @@ async function stubbedCaddyState(prefix: string): Promise<{ stateDir: string; cl
 // A resolver that fails every lookup with ENOTFOUND, independent of the host's DNS.
 const unresolvable = (async () => { throw Object.assign(new Error("not found"), { code: "ENOTFOUND" }); }) as never;
 
+/** The reverse_proxy block a dev-server route renders: a per-upstream connection cap and bounded dial retry. */
+const guardedProxy = (target: string, indent: string): string =>
+  [`reverse_proxy ${target} {`, `  lb_try_duration ${UPSTREAM_DIAL_RETRY}`, "  transport http {", `    max_conns_per_host ${UPSTREAM_MAX_CONNECTIONS}`, "  }", "}"]
+    .map((line) => `${indent}${line}`).join("\n");
+
 describe("Caddy route rendering", () => {
+  it("caps upstream connections and retries dials for dev-server routes only", () => {
+    expect(UPSTREAM_MAX_CONNECTIONS).toBe(32);
+    expect(UPSTREAM_DIAL_RETRY).toBe("10s");
+    const route = (overrides: Partial<ProxyRoute>): ProxyRoute => ({ id: "w1:web", instanceId: "w1", hostname: "web-w1.localhost", targetHost: "127.0.0.1", targetPort: 4100, tls: "off", updatedAt: "now", ...overrides });
+    const output = renderCaddyfile([
+      route({}),
+      route({ id: "w1:api", hostname: "api-w1.localhost", targetPort: 4101, tls: "internal", path: "/api", stripPrefix: true }),
+      route({ id: "w1:ipv6", hostname: "v6-w1.localhost", targetHost: "::1", targetPort: 4102 }),
+      route({ id: "w1:alias", hostname: "web-main-0123456789abcdef0123.dev.example.test", targetPort: 4103, tls: "internal", registeredDomain: "dev.example.test" }),
+      route({ id: "w1:exact", hostname: "local.example.test", targetPort: 4104, tls: "internal", registeredDomain: "local.example.test" }),
+      route({ id: "w1:public:web", hostname: "web-w1-0123456789abcdef0123.tunnel.example.test", targetPort: 4105, tls: "internal", exposure: "public", publicDomain: "tunnel.example.test" }),
+    ]);
+    expect(output).toContain(`http://web-w1.localhost {\n${guardedProxy("127.0.0.1:4100", "  ")}\n}`);
+    expect(output).toContain(`      uri strip_prefix /api\n${guardedProxy("127.0.0.1:4101", "      ")}\n    }`);
+    expect(output).toContain(guardedProxy("[::1]:4102", "  "));
+    expect(output).toContain(guardedProxy("127.0.0.1:4103", "  "));
+    // A registered domain's exact name is a dev-server route too.
+    expect(output).toContain(`local.example.test {\n${guardedProxy("127.0.0.1:4104", "  ")}\n  tls internal\n}`);
+    // A public tunnel origin keeps a plain proxy.
+    expect(output).toContain("      reverse_proxy 127.0.0.1:4105\n    }");
+    expect(output.match(/max_conns_per_host/g)).toHaveLength(5);
+    expect(output.match(/lb_try_duration/g)).toHaveLength(5);
+  });
+
+
   it("renders explicit routes without a catch-all", () => {
     const output = renderCaddyfile([{ id: "a", instanceId: "i", hostname: "app-i.localhost", targetHost: "127.0.0.1", targetPort: 4100, tls: "off", updatedAt: "now" }]);
-    expect(output).toContain("http://app-i.localhost {\n  reverse_proxy 127.0.0.1:4100\n}");
+    expect(output).toContain(`http://app-i.localhost {\n${guardedProxy("127.0.0.1:4100", "  ")}\n}`);
     expect(output).toContain("default_bind 127.0.0.1\n");
     expect(renderCaddyfile([], true)).toContain("default_bind 127.0.0.1 [::1]");
     expect(output).toContain("skip_install_trust");
@@ -61,7 +91,7 @@ describe("Caddy route rendering", () => {
 
   it("brackets IPv6 loopback targets and rejects invalid route fields", () => {
     const output = renderCaddyfile([{ id: "a", instanceId: "i", hostname: "app-i.localhost", targetHost: "::1", targetPort: 4100, tls: "off", updatedAt: "now" }]);
-    expect(output).toContain("reverse_proxy [::1]:4100");
+    expect(output).toContain("reverse_proxy [::1]:4100 {");
     expect(() => renderCaddyfile([{ id: "a", instanceId: "i", hostname: "app.localhost\n:80", targetHost: "127.0.0.1", targetPort: 4100, tls: "off", updatedAt: "now" }])).toThrow(/concrete/);
   });
 

@@ -5,7 +5,8 @@ import { memoryAdapter } from '@superfunctions/db/adapters/memory';
 import { createLocalStorageAdapter } from '@superfunctions/storage-local';
 import type { StorageAdapter } from '@superfunctions/storage';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { buildDownloadHeaders, createFileFn, createProcessingService, matchesContentType, signedDownloadConstraints, type Processor } from '../src/index.js';
+import { processAndSettle } from './helpers/processing-settled.js';
+import { buildDownloadHeaders, createFileFn, createProcessingService, matchesContentType, signedDownloadConstraints, validatePolicyConstraints, type Processor } from '../src/index.js';
 
 type Ctx = { principalId: string; tenantId?: string };
 
@@ -41,10 +42,10 @@ describe('read path (FILE-30 F-03, F-04, F-23)', () => {
     await rm(rootDir, { recursive: true, force: true });
   });
 
-  function makeFileFn(options: { denyReads?: { value: boolean }; storage?: StorageAdapter; processors?: Processor[] } = {}) {
+  function makeFileFn(options: { denyReads?: { value: boolean }; storage?: StorageAdapter; processors?: Processor[]; database?: ReturnType<typeof memoryAdapter> } = {}) {
     const denyReads = options.denyReads ?? { value: false };
     return createFileFn({
-      database: memoryAdapter(),
+      database: options.database ?? memoryAdapter(),
       storage: options.storage ?? createLocalStorageAdapter({ rootDir }),
       namespace: 'read_path_test',
       policies: [
@@ -172,6 +173,43 @@ describe('read path (FILE-30 F-03, F-04, F-23)', () => {
     ).rejects.toMatchObject({ code: 'FILEFN_POLICY_CONTENT_TYPE_NOT_ALLOWED' });
   });
 
+  it('an exact pattern matches the media-type essence; parameters do not widen it', async () => {
+    expect(matchesContentType('image/svg+xml', 'image/svg+xml; charset=utf-8')).toBe(true);
+    expect(matchesContentType('IMAGE/SVG+XML', 'image/svg+xml ;charset=UTF-8')).toBe(true);
+    expect(matchesContentType('application/pdf', 'application/pdf')).toBe(true);
+    expect(matchesContentType('image/png', 'image/pngx')).toBe(false);
+    expect(matchesContentType('image/png', 'image/png+xml; charset=utf-8')).toBe(false);
+    expect(matchesContentType('image/png', 'image/png; invalid')).toBe(false);
+    expect(matchesContentType('image/png', 'image/png;\ncharset=utf-8')).toBe(false);
+    expect(matchesContentType('text/plain; charset=utf-8', 'text/plain')).toBe(false);
+    expect(matchesContentType('text/plain; charset=utf-8', 'TEXT/PLAIN; CHARSET=UTF-8')).toBe(true);
+    // Wildcards are unchanged, and image/* still excludes SVG with parameters.
+    expect(matchesContentType('image/*', 'image/svg+xml; charset=utf-8')).toBe(false);
+    expect(matchesContentType('image/*', 'image/png; q=1')).toBe(true);
+    expect(matchesContentType('*/*', 'image/svg+xml; charset=utf-8')).toBe(true);
+    expect(matchesContentType('text/*', 'image/png')).toBe(false);
+
+    const policy = { name: 'svg', contentTypes: ['image/svg+xml'] };
+    expect(validatePolicyConstraints(policy, 'image/svg+xml; charset=utf-8', 3)).toEqual({ valid: true });
+    expect(validatePolicyConstraints({ name: 'images', contentTypes: ['image/*'] }, 'image/svg+xml; charset=utf-8', 3).valid).toBe(false);
+    expect(validatePolicyConstraints(policy, 'image/svg+xml; invalid', 3).valid).toBe(false);
+
+    const database = memoryAdapter();
+    const fileFn = makeFileFn({ database });
+    const declared = 'image/svg+xml; charset=utf-8';
+    const session = await fileFn.createUploadSession({ policy: 'svg', fileName: 'x.svg', size: 3, mimeType: declared }, { principalId: 'alice' });
+    // The declared type is kept unchanged; only the policy comparison uses its essence.
+    const stored = await database.findOne<{ mimeType: string }>({
+      model: 'uploadSessions',
+      where: [{ field: 'uploadSessionId', operator: 'eq', value: session.uploadSessionId }],
+      namespace: 'read_path_test',
+    });
+    expect(stored?.mimeType).toBe(declared);
+    await expect(
+      fileFn.createUploadSession({ policy: 'images', fileName: 'x.svg', size: 3, mimeType: declared }, { principalId: 'alice' }),
+    ).rejects.toMatchObject({ code: 'FILEFN_POLICY_CONTENT_TYPE_NOT_ALLOWED' });
+  });
+
   it('builds download headers and signed URL constraints', () => {
     const headers = buildDownloadHeaders({ contentType: 'Text/HTML; charset=utf-8', size: 5, fileName: 'résumé "x".html' });
     expect(headers['Content-Disposition']).toBe(`attachment; filename="r_sum_ _x_.html"; filename*=UTF-8''r%C3%A9sum%C3%A9%20%22x%22.html`);
@@ -239,8 +277,6 @@ describe('read path (FILE-30 F-03, F-04, F-23)', () => {
           return {
             success: true,
             artifacts: [
-              // An SVG artifact is never a preview, whatever its kind says.
-              { kind: 'thumbnail-small', data: new Uint8Array([1]), mimeType: 'image/svg+xml', storageKey: `${input.storageKey}-thumb-small.svg` },
               { kind: 'thumbnail-medium', data: new Uint8Array([1]), mimeType: 'image/jpeg', storageKey: `${input.storageKey}-thumb-medium.jpg` },
             ],
           };
@@ -252,6 +288,47 @@ describe('read path (FILE-30 F-03, F-04, F-23)', () => {
     const tiff = await upload(fileFn, alice, 'any', 'scan.tiff', 'image/tiff', 'II*');
     await fileFn.services.processing.triggerProcessingForFile(tiff.fileId, alice, tiff.versionId);
     await done;
+    const thumb = await fileFn.services.files.getRenderDescriptor(tiff.fileId, { intent: 'thumbnail' }, alice);
+    expect(thumb.source.mode).toBe('artifact');
+    expect(thumb.mimeType).toBe('image/jpeg');
+  });
+
+  it('refuses a processor result that gives an image kind a non-raster type, so no SVG artifact is stored', async () => {
+    const fileFn = makeFileFn({
+      processors: [{
+        name: 'thumb',
+        supportedMimeTypes: ['image/tiff'],
+        async process(input) {
+          return {
+            success: true,
+            artifacts: [
+              { kind: 'thumbnail-small', data: new Uint8Array([1]), mimeType: 'image/svg+xml', storageKey: `${input.storageKey}-thumb-small.svg` },
+              { kind: 'render-full', data: new Uint8Array([1]), mimeType: 'text/html', storageKey: `${input.storageKey}-render-full.html` },
+            ],
+          };
+        },
+      }],
+    });
+    const alice = { principalId: 'alice', tenantId: 't1' };
+    const tiff = await upload(fileFn, alice, 'any', 'scan.tiff', 'image/tiff', 'II*');
+    await processAndSettle(fileFn, tiff.fileId, alice, tiff.versionId);
+    expect(await fileFn.services.processing.listArtifactsForFile(tiff.fileId, alice)).toEqual([]);
+    const thumb = await fileFn.services.files.getRenderDescriptor(tiff.fileId, { intent: 'thumbnail' }, alice);
+    expect(thumb.source.mode).not.toBe('artifact');
+  });
+
+  it('skips an SVG thumbnail row from before 0.7.6 and previews the raster one', async () => {
+    const database = memoryAdapter();
+    const fileFn = makeFileFn({ database });
+    const alice = { principalId: 'alice', tenantId: 't1' };
+    const tiff = await upload(fileFn, alice, 'any', 'scan.tiff', 'image/tiff', 'II*');
+    const row = (kind: string, mimeType: string, id: string) => ({
+      artifactId: id, fileId: tiff.fileId, versionId: tiff.versionId, kind, storageKey: `legacy/${id}`, mimeType, size: 1,
+      metadata: { processing: { source: 'server' } }, createdAt: new Date().toISOString(),
+    });
+    for (const data of [row('thumbnail-small', 'image/svg+xml', 'art_legacy_svg'), row('thumbnail-medium', 'image/jpeg', 'art_legacy_jpeg')]) {
+      await database.create({ model: 'fileArtifacts', data, namespace: 'read_path_test' });
+    }
     const thumb = await fileFn.services.files.getRenderDescriptor(tiff.fileId, { intent: 'thumbnail' }, alice);
     expect(thumb.source.mode).toBe('artifact');
     expect(thumb.mimeType).toBe('image/jpeg');

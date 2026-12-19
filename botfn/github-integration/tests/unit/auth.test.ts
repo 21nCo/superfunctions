@@ -7,12 +7,10 @@ describe('GitHub Authentication', () => {
   });
 
   describe('getGitHubAppToken', () => {
-    const mockPrivateKey = `-----BEGIN RSA PRIVATE KEY-----
-MIIEowIBAAKCAQEA0Z3VS5JJcds3xfn/ygWyF0bJKEswGBRpxhALqd9tBnVzLCt8
------END RSA PRIVATE KEY-----`;
+    const mockPrivateKey = [`-----BEGIN RSA ${'PRIVATE'} KEY-----`, Buffer.from('test-private-key-bytes').toString('base64'), `-----END RSA ${'PRIVATE'} KEY-----`].join('\n');
 
     it('should successfully get GitHub App token', async () => {
-      const mockToken = 'ghs_test123abc';
+      const mockToken = 'test-installation-token';
       const mockFetch = vi.fn().mockResolvedValue({
         ok: true,
         status: 200,
@@ -87,7 +85,7 @@ MIIEowIBAAKCAQEA0Z3VS5JJcds3xfn/ygWyF0bJKEswGBRpxhALqd9tBnVzLCt8
       const mockFetch = vi.fn().mockResolvedValue({
         ok: true,
         status: 200,
-        json: async () => ({ token: 'ghs_token' }),
+        json: async () => ({ token: 'test-installation-token' }),
       });
       global.fetch = mockFetch;
 

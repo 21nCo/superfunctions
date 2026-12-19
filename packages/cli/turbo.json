@@ -9,11 +9,13 @@
         "$TURBO_ROOT$/authfn/core/src/**",
         "$TURBO_ROOT$/authfn/email-otp/src/**",
         "$TURBO_ROOT$/authfn/multi-region/src/**",
+        "$TURBO_ROOT$/authfn/oauth-provider/src/**",
         "$TURBO_ROOT$/authfn/password/src/**",
         "$TURBO_ROOT$/authfn/social-oauth/src/**",
         "$TURBO_ROOT$/authfn/two-factor/src/**",
         "$TURBO_ROOT$/authfn/core/package.json",
-        "$TURBO_ROOT$/plugfn/core/src/**"
+        "$TURBO_ROOT$/plugfn/core/src/**",
+        "$TURBO_ROOT$/filefn/server/src/schema.ts"
       ]
     },
     "typecheck": {
@@ -23,11 +25,13 @@
         "$TURBO_ROOT$/authfn/core/src/**",
         "$TURBO_ROOT$/authfn/email-otp/src/**",
         "$TURBO_ROOT$/authfn/multi-region/src/**",
+        "$TURBO_ROOT$/authfn/oauth-provider/src/**",
         "$TURBO_ROOT$/authfn/password/src/**",
         "$TURBO_ROOT$/authfn/social-oauth/src/**",
         "$TURBO_ROOT$/authfn/two-factor/src/**",
         "$TURBO_ROOT$/authfn/core/package.json",
-        "$TURBO_ROOT$/plugfn/core/src/**"
+        "$TURBO_ROOT$/plugfn/core/src/**",
+        "$TURBO_ROOT$/filefn/server/src/schema.ts"
       ]
     },
     "test": {
@@ -38,11 +42,13 @@
         "$TURBO_ROOT$/authfn/core/src/**",
         "$TURBO_ROOT$/authfn/email-otp/src/**",
         "$TURBO_ROOT$/authfn/multi-region/src/**",
+        "$TURBO_ROOT$/authfn/oauth-provider/src/**",
         "$TURBO_ROOT$/authfn/password/src/**",
         "$TURBO_ROOT$/authfn/social-oauth/src/**",
         "$TURBO_ROOT$/authfn/two-factor/src/**",
         "$TURBO_ROOT$/authfn/core/package.json",
-        "$TURBO_ROOT$/plugfn/core/src/**"
+        "$TURBO_ROOT$/plugfn/core/src/**",
+        "$TURBO_ROOT$/filefn/server/src/schema.ts"
       ]
     },
     "lint": {
@@ -52,11 +58,13 @@
         "$TURBO_ROOT$/authfn/core/src/**",
         "$TURBO_ROOT$/authfn/email-otp/src/**",
         "$TURBO_ROOT$/authfn/multi-region/src/**",
+        "$TURBO_ROOT$/authfn/oauth-provider/src/**",
         "$TURBO_ROOT$/authfn/password/src/**",
         "$TURBO_ROOT$/authfn/social-oauth/src/**",
         "$TURBO_ROOT$/authfn/two-factor/src/**",
         "$TURBO_ROOT$/authfn/core/package.json",
-        "$TURBO_ROOT$/plugfn/core/src/**"
+        "$TURBO_ROOT$/plugfn/core/src/**",
+        "$TURBO_ROOT$/filefn/server/src/schema.ts"
       ]
     }
   }

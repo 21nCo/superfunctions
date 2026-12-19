@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createSecFnServer } from "../index.js";
 import { MemoryAdapter } from "./memory-adapter.js";
 
@@ -798,4 +798,227 @@ it("rejects invalid dotenv output names before auditing a secret-set reveal", as
   const set = await v.createSecretSet({...scope,name:"app",members:[{secretId:secret.id,alias:"SAFE=x\nINJECTED"}]});
   await expect(v.revealSecretSet(set.id,{actorId:"test"})).rejects.toThrow("Invalid environment variable name");
   expect(db.dump("secfn_audit_events").filter(event => event.action === "reveal")).toHaveLength(0);
+});
+
+describe("runtime token binding audits", () => {
+  async function setup() {
+    const { secfn, db } = createServer();
+    await secfn.vault.createSecret({
+      key: "STRIPE_SECRET_KEY",
+      value: "test-dev-value",
+      tenantId: "tenant-a",
+      namespace: "workspace-a",
+      environment: "development",
+      createdBy: "admin",
+    });
+    await secfn.vault.createSecret({
+      key: "STRIPE_SECRET_KEY",
+      value: "test-other-namespace-value",
+      tenantId: "tenant-a",
+      namespace: "workspace-b",
+      environment: "production",
+      createdBy: "admin",
+    });
+    const token = await secfn.vault.createServiceToken({
+      name: "prod-worker",
+      tenantId: "tenant-a",
+      namespace: "workspace-a",
+      environment: "production",
+      scopes: ["secret:STRIPE_SECRET_KEY", "set:mixed"],
+      createdBy: "admin",
+    });
+    const request = (path: string, options: { method?: string; namespace?: string; authorization?: string; headers?: Record<string, string> } = {}) =>
+      secfn.router.handle(new Request(`https://app.test/secfn/runtime/${path}`, {
+        method: options.method ?? "GET",
+        headers: {
+          ...options.headers,
+          authorization: options.authorization ?? `Bearer ${token.token}`,
+          "x-tenant-id": "tenant-a",
+          "x-namespace": options.namespace ?? "workspace-a",
+        },
+      }));
+    return { db, token, request };
+  }
+
+  it("rejects and audits an explicit environment that differs from the token environment", async () => {
+    const { db, token, request } = await setup();
+    const response = await request("secrets/STRIPE_SECRET_KEY?environment=development");
+    expect(response.status).toBe(403);
+    expect(await response.text()).not.toContain("test-dev-value");
+    const event = db.dump("secfn_audit_events").at(-1);
+    expect(event).toMatchObject({
+      type: "permission_denied",
+      tenantId: "tenant-a",
+      actorId: token.record.id,
+      resource: "secret:STRIPE_SECRET_KEY",
+      metadata: { reason: "Runtime token environment mismatch" },
+    });
+    expect(JSON.stringify(event)).not.toContain(token.token);
+  });
+
+  it("rejects and audits a namespace that differs from the token namespace", async () => {
+    const { db, token, request } = await setup();
+    const secret = await request("secrets/STRIPE_SECRET_KEY?environment=production", { namespace: "workspace-b" });
+    expect(secret.status).toBe(403);
+    expect(await secret.text()).not.toContain("test-other-namespace-value");
+    const set = await request("secret-sets/mixed/resolve?environment=production", { method: "POST", namespace: "workspace-b" });
+    expect(set.status).toBe(403);
+    const denied = db.dump("secfn_audit_events").filter((event) => event.type === "permission_denied");
+    expect(denied.slice(-2)).toEqual([
+      expect.objectContaining({
+        actorId: token.record.id,
+        namespace: "workspace-b",
+        resource: "secret:STRIPE_SECRET_KEY",
+        metadata: { reason: "Runtime token namespace mismatch" },
+      }),
+      expect.objectContaining({
+        actorId: token.record.id,
+        namespace: "workspace-b",
+        resource: "set:mixed",
+        metadata: { reason: "Runtime token namespace mismatch" },
+      }),
+    ]);
+    expect(JSON.stringify(denied)).not.toContain(token.token);
+  });
+
+  it("keeps the bearer value out of denial events when it is sent as a key, set name or header", async () => {
+    const { db, token, request } = await setup();
+    const before = db.dump("secfn_audit_events").length;
+    const tokenPath = encodeURIComponent(token.token);
+    const headers = { "user-agent": `agent/${token.token}`, "x-request-id": `req-${token.token}` };
+    const secret = await request(`secrets/${tokenPath}?environment=production`, { headers });
+    expect(secret.status).toBe(403);
+    const set = await request(`secret-sets/${tokenPath}/resolve?environment=production`, { method: "POST", headers });
+    expect(set.status).toBe(403);
+    const denied = db.dump("secfn_audit_events").slice(before);
+    expect(denied).toEqual([
+      expect.objectContaining({
+        type: "permission_denied",
+        actorId: token.record.id,
+        resource: "secret:[redacted]",
+        userAgent: "agent/[redacted]",
+        requestId: "req-[redacted]",
+        metadata: { reason: "Runtime token cannot read this secret" },
+      }),
+      expect.objectContaining({
+        type: "permission_denied",
+        actorId: token.record.id,
+        resource: "set:[redacted]",
+        userAgent: "agent/[redacted]",
+        requestId: "req-[redacted]",
+        metadata: { reason: "Runtime token cannot read this secret set" },
+      }),
+    ]);
+    expect(JSON.stringify(denied)).not.toContain(token.token);
+  });
+
+  it("keeps the bearer value out of a binding denial's namespace", async () => {
+    const { db, token, request } = await setup();
+    const before = db.dump("secfn_audit_events").length;
+    const response = await request("secrets/STRIPE_SECRET_KEY?environment=production", { namespace: token.token });
+    expect(response.status).toBe(403);
+    const denied = db.dump("secfn_audit_events").slice(before);
+    expect(denied).toEqual([
+      expect.objectContaining({ type: "permission_denied", actorId: token.record.id, namespace: "[redacted]", metadata: { reason: "Runtime token namespace mismatch" } }),
+    ]);
+    expect(JSON.stringify(denied)).not.toContain(token.token);
+  });
+
+  it("does not audit an unknown runtime token", async () => {
+    const { db, request } = await setup();
+    const before = db.dump("secfn_audit_events").length;
+    const response = await request("secrets/STRIPE_SECRET_KEY?environment=development", {
+      authorization: "Bearer test-unknown-runtime-token",
+    });
+    expect(response.status).toBe(403);
+    expect(db.dump("secfn_audit_events")).toHaveLength(before);
+  });
+});
+
+it("audits admin requests denied for a missing authorizer", async () => {
+  const db = new MemoryAdapter();
+  const secfn = createSecFnServer({ db, encryption: { masterKey: "test-key" } });
+  const response = await secfn.router.handle(new Request("https://app.test/secfn/admin/secrets"));
+  expect(response.status).toBe(403);
+  expect(db.dump("secfn_audit_events").at(-1)).toMatchObject({
+    type: "permission_denied",
+    resource: "admin:secrets:list",
+    metadata: { reason: "no_authorize_callback" },
+  });
+});
+
+describe("service token creation audit", () => {
+  const tokenInput = {
+    name: "audited-worker",
+    tenantId: "tenant-a",
+    namespace: "workspace-a",
+    environment: "production",
+    scopes: ["secret:STRIPE_SECRET_KEY"],
+    createdBy: "admin",
+  };
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("audits service token creation without recording the token", async () => {
+    const { secfn, db } = createServer();
+    const created = await secfn.vault.createServiceToken(tokenInput);
+    const events = db.dump("secfn_audit_events");
+    expect(events).toContainEqual(expect.objectContaining({
+      actorId: "admin",
+      resource: `service-token:${created.record.id}`,
+      action: "create",
+      severity: "info",
+    }));
+    expect(JSON.stringify(events)).not.toContain(created.token);
+  });
+
+  it("stores no token when the audit write fails", async () => {
+    const { secfn, db } = createServer();
+    const create = db.create.bind(db);
+    vi.spyOn(db, "create").mockImplementation(async (params) => {
+      if (params.model === "secfn_audit_events") throw new Error("audit db down");
+      return create(params);
+    });
+
+    await expect(secfn.vault.createServiceToken(tokenInput)).rejects.toThrow("audit db down");
+    expect(db.dump("secfn_service_tokens")).toEqual([]);
+  });
+
+  it("stores the token only after its creation audit has completed", async () => {
+    let rowsDuringAudit: unknown[] | undefined;
+    const db = new MemoryAdapter();
+    const secfn = createSecFnServer({
+      db,
+      encryption: { masterKey: "test-master-key", keyId: "test" },
+      authorize: async () => true,
+      auditSink: () => {
+        rowsDuringAudit = db.dump("secfn_service_tokens");
+      },
+    });
+
+    const created = await secfn.vault.createServiceToken(tokenInput);
+    expect(rowsDuringAudit).toEqual([]);
+    expect(db.dump("secfn_service_tokens")).toHaveLength(1);
+    const verified = await secfn.vault.verifyRuntimeToken(created.token, {
+      tenantId: "tenant-a",
+      namespace: "workspace-a",
+      environment: "production",
+    });
+    expect(verified.token.id).toBe(created.record.id);
+  });
+
+  it("rejects without a stored token when the token write fails after the audit", async () => {
+    const { secfn, db } = createServer();
+    const create = db.create.bind(db);
+    vi.spyOn(db, "create").mockImplementation(async (params) => {
+      if (params.model === "secfn_service_tokens") throw new Error("token store down");
+      return create(params);
+    });
+
+    await expect(secfn.vault.createServiceToken(tokenInput)).rejects.toThrow("token store down");
+    expect(db.dump("secfn_service_tokens")).toEqual([]);
+    expect(db.dump("secfn_audit_events")).toContainEqual(expect.objectContaining({ action: "create" }));
+  });
 });

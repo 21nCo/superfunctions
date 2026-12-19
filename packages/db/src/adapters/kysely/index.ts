@@ -10,6 +10,7 @@ import type {
 } from 'kysely';
 import type {
   Adapter,
+  AdapterContext,
   AdapterSchemaInput,
   AdapterImplementation,
   CreateParams,
@@ -26,14 +27,17 @@ import type {
   OrderBy,
 } from '../../adapter/types.js';
 import { exactTextSql } from '../exact-text-sql.js';
-import { createAdapterFactory } from '../../adapter/factory.js';
+import { createAdapterFactory, wrapDeleteManyReturning } from '../../adapter/factory.js';
+import { getDeleteReturningScopes } from '../../adapter/delete-returning-scope.js';
 import { NotFoundError, OperationNotSupportedError } from '../../adapter/errors.js';
+import { assertJsonArrayMembershipValue, JSON_ARRAY_CONTAINS_ANY, postgresTextArrayLiteral } from '../../adapter/json-array-membership.js';
 import { unsupportedRelatedPage } from '../../adapter/related-page.js';
 import { createKyselyInternalCrud, createKyselyRawSql, getKyselySql } from './internal.js';
 import { normalizeAdapterSchema } from '../../adapter/schema-codecs.js';
 import { postgresIsolationLevels, runPostgresTransaction } from '../postgres-transaction.js';
 import { createSqliteModelInspector } from '../sqlite-inspection.js';
 import { foldIdentifier as foldSqliteIdentifier } from '../sqlite-metadata.js';
+import { executeDeleteReturning } from './delete-returning.js';
 
 export type KyselyDialect = 'postgres' | 'mysql' | 'sqlite';
 
@@ -104,6 +108,14 @@ function buildClauseExpression(eb: any, clause: WhereClause, dialect: KyselyDial
       return eb(field, 'like', `${escapeLikeWildcards(String(value))}%`);
     case 'ends_with':
       return eb(field, 'like', `%${escapeLikeWildcards(String(value))}`);
+    case 'json_array_contains_any': {
+      if (dialect !== 'postgres') throw new OperationNotSupportedError(JSON_ARRAY_CONTAINS_ANY, 'kysely');
+      assertJsonArrayMembershipValue(field, value);
+      const sql = getKyselySql();
+      const column = eb.ref(field);
+      // `?|` is served by a GIN jsonb_ops index; the type guard excludes object keys and top-level strings.
+      return sql<boolean>`(jsonb_typeof(${column}) = 'array' and ${column} ?| ${sql.val(postgresTextArrayLiteral(value))}::text[])`;
+    }
     default:
       throw new Error(`Unsupported operator: ${operator}`);
   }
@@ -201,13 +213,18 @@ export function kyselyAdapter(config: KyselyAdapterConfig): Adapter {
   if (!config?.schema) throw new Error('kyselyAdapter: config.schema is required');
   const rawSql = createKyselyRawSql(config.db, config.dialect);
 
-  const createImpl = (_ctx: any): AdapterImplementation => {
+  const createImpl = (ctx: AdapterContext): AdapterImplementation => {
     const { db, schema, dialect, schemaVersionsTable } = config;
 
     const resolveTable = (model: string): string => {
       const tableName = schema[model];
       if (!tableName) throw new Error(`Kysely adapter: no table mapping for model "${model}"`);
       return tableName;
+    };
+
+    const buildDeleteMany = (connection: typeof db, { model, where }: DeleteManyParams) => {
+      const table = resolveTable(model);
+      return applyWhere(connection.deleteFrom(table), where ?? [], dialect, table);
     };
 
     return {
@@ -356,11 +373,8 @@ export function kyselyAdapter(config: KyselyAdapterConfig): Adapter {
         return Number(result?.numUpdatedRows ?? 0);
       },
 
-      async deleteMany({ model, where }: DeleteManyParams): Promise<number> {
-        const table = resolveTable(model);
-        let qb = db.deleteFrom(table);
-        qb = applyWhere(qb, where ?? [], dialect, table);
-        const result = await qb.executeTakeFirst();
+      async deleteMany(params: DeleteManyParams): Promise<number> {
+        const result = await buildDeleteMany(db, params).executeTakeFirst();
         return Number(result?.numDeletedRows ?? 0);
       },
 
@@ -473,9 +487,18 @@ export function kyselyAdapter(config: KyselyAdapterConfig): Adapter {
         const builder = options
           ? transaction.setIsolationLevel(options.isolationLevel.replaceAll('_', ' '))
           : transaction;
-        const execute = (): Promise<R> => builder.execute((trx: any) =>
-          fn(kyselyAdapter({ ...config, db: trx })),
-        );
+        const execute = (): Promise<R> => builder.execute((trx: any) => {
+          const child = kyselyAdapter({ ...config, db: trx });
+          if (dialect === 'postgres') {
+            Object.assign(child, {
+              deleteManyReturning: wrapDeleteManyReturning(ctx, async (params) => {
+                const returning = buildDeleteMany(trx.withoutPlugins(), params).returningAll();
+                return executeDeleteReturning(trx, schema[params.model], returning, getDeleteReturningScopes(params));
+              }),
+            });
+          }
+          return fn(child);
+        });
         return dialect === 'postgres' ? runPostgresTransaction(execute) : execute();
       },
 
@@ -543,7 +566,7 @@ export function kyselyAdapter(config: KyselyAdapterConfig): Adapter {
       namespace: config.namespace,
       capabilities: {
         types: { json: true, dates: true, booleans: config.dialect !== 'sqlite', bigint: true, uuid: true, enum: true },
-        operations: { batch: true, upsert: true, streaming: false, fulltext: false, returning: config.dialect !== 'mysql', strictUpdateNotFound: true, exactStringEquality: config.dialect !== 'mysql' },
+        operations: { batch: true, upsert: true, streaming: false, fulltext: false, returning: config.dialect !== 'mysql', strictUpdateNotFound: true, exactStringEquality: config.dialect !== 'mysql', jsonArrayMembership: config.dialect === 'postgres' },
         transactions: {
           supported: true,
           nested: false,

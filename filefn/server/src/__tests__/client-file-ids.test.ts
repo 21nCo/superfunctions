@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { instrumentAdapter, type Adapter } from '@superfunctions/db';
 import { normalizeObservability } from '@superfunctions/observability';
@@ -7,6 +8,7 @@ import type { StorageAdapter } from '@superfunctions/storage';
 import { createNotFoundError } from '@superfunctions/storage/internal/errors';
 import type { Authorizer } from '@superfunctions/files';
 import { createDefaultAuthorizer, createFileFn, type FileFnConfig, type QuotaProvider } from '../index.js';
+import { getSchema, getSchemaMap } from '../schema.js';
 import { generateFileFnId } from '../ids.js';
 import {
   createKeyedSerializer,
@@ -15,6 +17,7 @@ import {
   SERIALIZED_WAIT_TIMEOUT_MS,
 } from '../upload-sessions/file-id.js';
 import { generateFileId } from '../../../client/src/upload-manager.js';
+import { deferred } from '../../../client/src/__tests__/helpers/queue-tabs.js';
 
 type Mode = 'multipart' | 'proxy';
 
@@ -180,7 +183,7 @@ function createUniqueEnforcingDb(hooks: {
   afterFindOne?: (model: string, result: unknown) => Promise<void>;
 }): Adapter {
   const base = memoryAdapter();
-  const uniqueColumns: Record<string, string> = { files: 'fileId', fileVersions: 'versionId' };
+  const uniqueColumns: Record<string, string> = { files: 'fileId', fileVersions: 'versionId', uploadSessions: 'idempotencyKey' };
   return {
     ...base,
     async findOne(params) {
@@ -191,7 +194,8 @@ function createUniqueEnforcingDb(hooks: {
     async create(params) {
       await hooks.before?.(params.model);
       const column = uniqueColumns[params.model];
-      if (column) {
+      // A unique index ignores NULLs (unkeyed upload sessions).
+      if (column && params.data[column] != null) {
         const existing = await base.findOne({
           model: params.model,
           where: [{ field: column, operator: 'eq', value: params.data[column] }],
@@ -351,6 +355,10 @@ describe('client-chosen file ID grammar', () => {
       'file_l1x2y3z4_abc12345',
       generateFileId(),
     ];
+    // The server accepts IDs from all of the client's generators.
+    const real = globalThis.crypto;
+    vi.stubGlobal('crypto', { getRandomValues: real.getRandomValues.bind(real) });
+    accepted.push(generateFileId());
     vi.stubGlobal('crypto', undefined);
     accepted.push(generateFileId());
     for (const id of accepted) {
@@ -1926,13 +1934,14 @@ describe('expiry cleanup of a session whose object another file shares', () => {
     expect(await app.readBytes(b.fileId, 'user_b')).toBe('shared bytes');
   });
 
-  it('runs one reference lookup per sweep, deleting fenced refused objects and keeping shared and pending ones', async () => {
+  it('runs one reference lookup per sweep, deleting fenced refused and unpublished pending objects and keeping shared ones', async () => {
     const { database, storageFixture, app, a, b, keyA, expire, findManyModels } = await setupSharedObject();
     await expire(a.uploadSessionId);
 
     // Three expired sessions a refusal fenced (status refused) whose
     // final object is still there, and one expired pending session whose
-    // completion finalized its object (it may still publish it).
+    // completion finalized its object: the sweep ends it as aborted, so no
+    // completion can publish that object any more, and deletes it.
     const stageWithObject = async (user: string) => {
       const staged = await app.stage(user, undefined, `own object of ${user}`);
       const key = (await rawSession(database, staged.uploadSessionId))!.storageKey;
@@ -1964,7 +1973,8 @@ describe('expiry cleanup of a session whose object another file shares', () => {
       expect(storageFixture.objects.has(session.key)).toBe(false);
       expect(await rawSession(database, session.uploadSessionId)).toBeNull();
     }
-    expect(storageFixture.objects.has(pending.key)).toBe(true);
+    expect(storageFixture.objects.has(pending.key)).toBe(false);
+    expect(await rawSession(database, pending.uploadSessionId)).toBeNull();
     expect(await rawSession(database, a.uploadSessionId)).toBeNull();
     expect(storageFixture.objects.has(keyA)).toBe(true);
     expect(await app.readBytes(b.fileId, 'user_b')).toBe('shared bytes');
@@ -1972,6 +1982,23 @@ describe('expiry cleanup of a session whose object another file shares', () => {
 });
 
 describe('expiry cleanup while a completion of the expired session is running', () => {
+  /** Starts a sweep and holds it at its first storage call, after everything it reads up front. */
+  async function pauseSweepAtAbort(storageFixture: ReturnType<typeof createStorage>, app: ReturnType<typeof createApp>) {
+    let paused!: () => void;
+    const sweepPaused = new Promise<void>((resolve) => { paused = resolve; });
+    let resumeSweep!: () => void;
+    const sweepResumed = new Promise<void>((resolve) => { resumeSweep = resolve; });
+    const abort = storageFixture.storage.abortMultipartUpload!.bind(storageFixture.storage);
+    storageFixture.storage.abortMultipartUpload = async (input) => {
+      paused();
+      await sweepResumed;
+      return abort(input);
+    };
+    const sweep = app.fileFn.services.uploads.cleanupExpiredSessions();
+    await sweepPaused;
+    return { sweep, resumeSweep };
+  }
+
   /** A's completion finalized its object and is held before publishing; then A's session expires. */
   async function startHeldCompletion(completionTimeoutSeconds?: number) {
     const database = memoryAdapter();
@@ -1997,19 +2024,7 @@ describe('expiry cleanup while a completion of the expired session is running', 
     // takes it up; A still holds it and publishes.
     const { storageFixture, app, keyA, resume, completion } = await startHeldCompletion(0.05);
     await new Promise((resolve) => setTimeout(resolve, 60));
-    // Pause the sweep at its first storage call, after everything it reads up front.
-    let paused!: () => void;
-    const sweepPaused = new Promise<void>((resolve) => { paused = resolve; });
-    let resumeSweep!: () => void;
-    const sweepResumed = new Promise<void>((resolve) => { resumeSweep = resolve; });
-    const abort = storageFixture.storage.abortMultipartUpload!.bind(storageFixture.storage);
-    storageFixture.storage.abortMultipartUpload = async (input) => {
-      paused();
-      await sweepResumed;
-      return abort(input);
-    };
-    const sweep = app.fileFn.services.uploads.cleanupExpiredSessions();
-    await sweepPaused;
+    const { sweep, resumeSweep } = await pauseSweepAtAbort(storageFixture, app);
 
     // A publishes, then B's identical bytes dedup onto A's object.
     resume();
@@ -2036,6 +2051,39 @@ describe('expiry cleanup while a completion of the expired session is running', 
     expect(ended.status).toBe(200);
     expect(await app.readBytes(CLIENT_ID, 'user_a')).toBe('shared bytes');
     expect((await rawSession(database, a.uploadSessionId))!.status).toBe('completed');
+  });
+
+  it('ends a stale completion the sweep finds first and deletes its unpublished object', async () => {
+    const { database, storageFixture, app, a, keyA, resume, completion } = await startHeldCompletion(0.05);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(await app.fileFn.services.uploads.cleanupExpiredSessions()).toMatchObject({ deletedSessions: 1 });
+    expect(await rawSession(database, a.uploadSessionId)).toBeNull();
+    expect(storageFixture.objects.has(keyA)).toBe(false);
+
+    // The stalled holder lost its claim: it publishes nothing.
+    resume();
+    expect((await completion).status).not.toBe(200);
+    expect(await fileRows(database, CLIENT_ID)).toHaveLength(0);
+  });
+
+  it('leaves a newer claim and its object when the sweep loses its claim comparison', async () => {
+    const { database, storageFixture, app, a, keyA, resume, completion } = await startHeldCompletion(0.05);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    const { sweep, resumeSweep } = await pauseSweepAtAbort(storageFixture, app);
+    // Another process takes the stale claim over after the sweep read it.
+    const newerClaim = `${new Date().toISOString()} 000000000001 retake`;
+    await database.update({
+      model: 'uploadSessions',
+      where: [{ field: 'uploadSessionId', operator: 'eq', value: a.uploadSessionId }],
+      data: { completionClaim: newerClaim },
+      namespace: 'filefn',
+    });
+    resumeSweep();
+    expect(await sweep).toMatchObject({ deletedSessions: 0 });
+    expect(await rawSession(database, a.uploadSessionId)).toMatchObject({ status: 'completing', completionClaim: newerClaim });
+    expect(storageFixture.objects.has(keyA)).toBe(true);
+    resume();
+    expect((await completion).status).not.toBe(200);
   });
 });
 
@@ -2214,6 +2262,36 @@ describe('upload completion fencing (FILE-19)', () => {
     expect(row.status).toBe('completed');
     expect(row.completionClaim).not.toBe(crashedClaim);
   });
+
+  it.each(['completion', 'replay', 'replay then abort'] as const)(
+    'cleans up a finalized object when %s encounters an expired stale claim',
+    async (via) => {
+      const database = memoryAdapter();
+      const app = createApp({ mode: 'multipart', database });
+      const headers = { 'x-idempotency-key': 'test-stale-claim-expiry-key' };
+      const body = Buffer.from('finalized, never published');
+      const started = await app.init('user_a', CLIENT_ID, body, headers);
+      const uploadSessionId = started.json.data.uploadSessionId;
+      const route = `/upload/${uploadSessionId}`;
+      const key = (await rawSession(database, uploadSessionId))!.storageKey;
+      app.fixture.objects.set(key, body);
+      const staleClaim = `${new Date(Date.now() - 901_000).toISOString()} stalled`;
+      await setSession(database, uploadSessionId, { status: 'completing', completionClaim: staleClaim, expiresAt: new Date(Date.now() - 1_000).toISOString() });
+
+      if (via === 'completion') {
+        expect((await app.call('POST', `${route}/complete`, { user: 'user_a' })).status).toBe(410);
+      } else {
+        expect((await app.init('user_a', CLIENT_ID, body, headers)).json.data).toMatchObject({ uploadSessionId, status: 'expired' });
+        if (via === 'replay then abort') {
+          expect((await app.call('POST', `${route}/abort`, { user: 'user_a' })).status).toBe(200);
+        }
+      }
+      expect(await rawSession(database, uploadSessionId)).toMatchObject({ status: 'refused', admission: 'expired', completionClaim: staleClaim });
+      await app.fileFn.services.uploads.cleanupExpiredSessions();
+      expect(await rawSession(database, uploadSessionId)).toBeNull();
+      expect(app.fixture.objects.has(key)).toBe(false);
+    },
+  );
 
   it('a completion behind a live claim of another process gets the retryable 409 after the wait bound, changing nothing', async () => {
     const database = memoryAdapter();
@@ -3610,5 +3688,845 @@ describe('upload completion fencing (FILE-19)', () => {
         expect(await rawSession(database, staged.uploadSessionId)).toBeNull();
       });
     }
+  });
+});
+
+describe('idempotency key admission of overlapping inits', () => {
+  const KEY = { 'x-idempotency-key': 'test-overlapping-init-key' };
+  const bytes = Buffer.from('overlap');
+
+  async function keyedSessions(db: Adapter) {
+    const rows = await db.findMany<{ uploadSessionId: string; idempotencyKey: string | null }>({ model: 'uploadSessions', namespace: 'filefn' });
+    return rows.filter((row) => row.idempotencyKey);
+  }
+
+  it('admits one session for identical overlapping inits on the memory adapter', async () => {
+    const base = memoryAdapter();
+    // Every session insert yields, so both inits look the key up before either inserts.
+    const database = {
+      ...base,
+      async create(params) {
+        if (params.model === 'uploadSessions') await new Promise((resolve) => setTimeout(resolve, 20));
+        return base.create(params);
+      },
+    } as Adapter;
+    const app = createApp({ mode: 'multipart', database });
+    const [one, two] = await Promise.all([
+      app.init('alice', CLIENT_ID, bytes, KEY),
+      app.init('alice', CLIENT_ID, bytes, KEY),
+    ]);
+    expect([one.status, two.status]).toEqual([200, 200]);
+    expect(two.json.data.uploadSessionId).toBe(one.json.data.uploadSessionId);
+    expect(await keyedSessions(base)).toHaveLength(1);
+    // The loser's multipart upload was released.
+    expect(app.fixture.uploads.size).toBe(1);
+
+    const [same, other] = await Promise.all([
+      app.init('alice', CLIENT_ID, bytes, KEY),
+      app.init('alice', CLIENT_ID, Buffer.from('a different payload'), KEY),
+    ]);
+    expect(same.status).toBe(200);
+    expect(same.json.data.uploadSessionId).toBe(one.json.data.uploadSessionId);
+    expect(other.status).toBe(409);
+    expect(await keyedSessions(base)).toHaveLength(1);
+    expect(app.fixture.uploads.size).toBe(1);
+  });
+
+  it.each([
+    { abortFails: false, fallbackFails: false },
+    { abortFails: true, fallbackFails: false },
+    { abortFails: true, fallbackFails: true },
+  ])('gives the losing process a retryable refusal, then the admitted session, when the unique key decides (abort fails: $abortFails, fallback row fails: $fallbackFails)', async ({ abortFails, fallbackFails }) => {
+    let inserts = 0;
+    let firstArrived!: () => void;
+    const firstArrival = new Promise<void>((resolve) => { firstArrived = resolve; });
+    let secondArrived!: () => void;
+    const secondArrival = new Promise<void>((resolve) => { secondArrived = resolve; });
+    let firstInserted!: () => void;
+    const firstInsert = new Promise<void>((resolve) => { firstInserted = resolve; });
+    const database = createUniqueEnforcingDb({
+      async before(model) {
+        if (model !== 'uploadSessions') return;
+        inserts += 1;
+        if (inserts === 1) {
+          firstArrived();
+          await secondArrival;
+        } else if (inserts === 2) {
+          secondArrived();
+          await firstInsert;
+        } else if (fallbackFails) {
+          throw new Error('test-fallback-insert-failed');
+        }
+      },
+      after(model) {
+        if (model === 'uploadSessions') firstInserted();
+      },
+    });
+    const storageFixture = createStorage('multipart');
+    const abort = storageFixture.storage.abortMultipartUpload!;
+    if (abortFails) storageFixture.storage.abortMultipartUpload = async () => { throw new Error('test-abort-unavailable'); };
+    const one = createApp({ mode: 'multipart', database, storageFixture, createFileFn: await loadProcess() });
+    const two = createApp({ mode: 'multipart', database, storageFixture, createFileFn: await loadProcess() });
+    const first = one.init('alice', CLIENT_ID, bytes, KEY);
+    await firstArrival;
+    const secondCall = two.init('alice', CLIENT_ID, bytes, KEY);
+    if (fallbackFails) {
+      // The loser's allocation could not be recorded: the failure surfaces, never an admitted session.
+      await expect(secondCall).rejects.toThrow('test-fallback-insert-failed');
+      expect((await first).status).toBe(200);
+      expect(await keyedSessions(database)).toHaveLength(1);
+      return;
+    }
+    const second = await secondCall;
+    const winner = await first;
+    // The winner was still pending admission when the loser read it: never handed out, a retryable refusal.
+    expect([winner.status, second.status]).toEqual([200, 409]);
+    expect(second.json.error).toMatchObject({ code: 'FILEFN_UPLOAD_COMPLETION_IN_PROGRESS' });
+    const retried = await two.init('alice', CLIENT_ID, bytes, KEY);
+    expect(retried.json.data.uploadSessionId).toBe(winner.json.data.uploadSessionId);
+    expect(await keyedSessions(database)).toHaveLength(1);
+    if (!abortFails) {
+      expect(inserts).toBe(2);
+      expect(storageFixture.uploads.size).toBe(1);
+    } else {
+      // The loser's upload is kept in an unkeyed session row, for the expiry sweep to release.
+      expect(storageFixture.uploads.size).toBe(2);
+      const rows = await database.findMany<{ uploadSessionId: string; idempotencyKey: string | null; storageUploadId: string }>({ model: 'uploadSessions', namespace: 'filefn' });
+      expect(rows.map((row) => row.storageUploadId).sort()).toEqual([...storageFixture.uploads.keys()].sort());
+      const unkeyed = rows.find((row) => !row.idempotencyKey)!;
+      expect(unkeyed).toBeDefined();
+      await database.update({
+        model: 'uploadSessions',
+        where: [{ field: 'uploadSessionId', operator: 'eq', value: unkeyed.uploadSessionId }],
+        data: { expiresAt: new Date(Date.now() - 8 * 24 * 60 * 60 * 1000).toISOString() },
+        namespace: 'filefn',
+      });
+      // A sweep whose abort fails again keeps the row and its upload ID.
+      await one.fileFn.services.uploads.cleanupExpiredSessions();
+      expect(await rawSession(database, unkeyed.uploadSessionId)).toMatchObject({ storageUploadId: unkeyed.storageUploadId });
+      expect(storageFixture.uploads.size).toBe(2);
+      storageFixture.storage.abortMultipartUpload = abort;
+      await one.fileFn.services.uploads.cleanupExpiredSessions();
+      expect(await rawSession(database, unkeyed.uploadSessionId)).toBeNull();
+      expect(storageFixture.uploads.size).toBe(1);
+    }
+  });
+
+  it('declares a unique session key and advertises the current schema version', () => {
+    const sessions = getSchemaMap().uploadSessions;
+    expect(sessions.fields.idempotencyKey).toMatchObject({ unique: true });
+    // The version the CLI discovers from the package manifest is the schema's.
+    const manifest = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
+    expect(manifest.superfunctions.schemaVersion).toBe(getSchema().version);
+  });
+
+  it('gives a 0.7 server\u2019s identical retry the session pending admission, never a conflict or a second session', async () => {
+    const base = memoryAdapter();
+    let reach!: () => void;
+    const reached = new Promise<void>((resolve) => { reach = resolve; });
+    let open!: () => void;
+    const opened = new Promise<void>((resolve) => { open = resolve; });
+    // The init holds at its admission read, after its session is inserted.
+    const database = {
+      ...base,
+      async findMany(params) {
+        const rows = (await base.findMany(params)) as unknown[];
+        if (params.model === 'uploadSessions' && params.where?.some((w) => w.field === 'idempotencyKey') && rows.length > 0) {
+          reach();
+          await opened;
+        }
+        return rows as any;
+      },
+    } as Adapter;
+    const app = createApp({ mode: 'multipart', database });
+    const init = app.init('alice', CLIENT_ID, bytes, KEY);
+    await reached;
+    // A 0.7 server looks the scoped key up and compares the stored payload
+    // hash exactly: a match is replayed, a mismatch is a conflict, and no row
+    // means it inserts a session of its own.
+    const [pending] = await base.findMany<{ idempotencyKey: string; idempotencyPayloadHash: string }>({ model: 'uploadSessions', namespace: 'filefn' });
+    expect(pending).toMatchObject({ admission: 'pending' });
+    const scopedKey = pending.idempotencyKey;
+    const seenByOldServer = await base.findOne<{ uploadSessionId: string; idempotencyPayloadHash: string }>({
+      model: 'uploadSessions',
+      where: [{ field: 'idempotencyKey', operator: 'eq', value: scopedKey }],
+      namespace: 'filefn',
+    });
+    open();
+    const admitted = await init;
+    expect(admitted.status).toBe(200);
+    const [row] = await keyedSessions(base) as Array<{ idempotencyKey: string; idempotencyPayloadHash: string; admission?: string | null }>;
+    expect(row.idempotencyKey).toBe(scopedKey);
+    // The old server replays the session this init then admitted.
+    expect(seenByOldServer).toMatchObject({ uploadSessionId: admitted.json.data.uploadSessionId, idempotencyPayloadHash: row.idempotencyPayloadHash });
+    expect(row).toMatchObject({ admission: null });
+    expect(pending.idempotencyPayloadHash).toBe(row.idempotencyPayloadHash);
+    expect((await app.init('alice', CLIENT_ID, bytes, KEY)).json.data.uploadSessionId).toBe(admitted.json.data.uploadSessionId);
+    const other = await app.init('alice', CLIENT_ID, Buffer.from('a different payload'), KEY);
+    expect(other.status).toBe(409);
+    expect(other.json.error.code).not.toBe('FILEFN_UPLOAD_COMPLETION_IN_PROGRESS');
+  });
+
+  it('keeps a pending session a 0.7 server gave out and the client began uploading as the key\u2019s session', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const base = memoryAdapter();
+      let reach!: () => void;
+      const reached = new Promise<void>((resolve) => { reach = resolve; });
+      let holding = true;
+      // The first init stops at its admission read for good (its process died).
+      const database = {
+        ...base,
+        async findMany(params) {
+          const rows = (await base.findMany(params)) as unknown[];
+          if (holding && params.model === 'uploadSessions' && params.where?.some((w) => w.field === 'idempotencyKey') && rows.length > 0) {
+            holding = false;
+            reach();
+            await new Promise(() => {});
+          }
+          return rows as any;
+        },
+      } as Adapter;
+      const app = createApp({ mode: 'multipart', database });
+      void app.init('alice', CLIENT_ID, bytes, KEY);
+      await reached;
+      const [pending] = await base.findMany<{ uploadSessionId: string }>({ model: 'uploadSessions', namespace: 'filefn' });
+      // A 0.7 server replayed it to a retry, whose first part moved it on.
+      await base.updateMany({ model: 'uploadSessions', where: [{ field: 'uploadSessionId', operator: 'eq', value: pending.uploadSessionId }], data: { status: 'in_progress' }, namespace: 'filefn' });
+      vi.setSystemTime(Date.now() + SERIALIZED_WAIT_TIMEOUT_MS + 1);
+      const replay = await app.init('alice', CLIENT_ID, bytes, KEY);
+      expect(replay.status).toBe(200);
+      expect(replay.json.data.uploadSessionId).toBe(pending.uploadSessionId);
+      expect((await keyedSessions(base)).map((row) => row.uploadSessionId)).toEqual([pending.uploadSessionId]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('never returns two sessions for one key through two wrappers over a store that claims, but does not enforce, a unique key', async () => {
+    const base = memoryAdapter();
+    let creates = 0;
+    let firstReached!: () => void;
+    const firstHeld = new Promise<void>((resolve) => { firstReached = resolve; });
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => { release = resolve; });
+    const wrap = () => ({
+      ...base,
+      capabilities: { ...base.capabilities, schema: { ...base.capabilities!.schema, constraints: true } },
+      async create(params) {
+        if (params.model === 'uploadSessions' && ++creates === 1) {
+          firstReached();
+          await released;
+        }
+        return base.create(params);
+      },
+    }) as Adapter;
+    const storageFixture = createStorage('multipart');
+    const one = createApp({ mode: 'multipart', database: wrap(), storageFixture });
+    const two = createApp({ mode: 'multipart', database: wrap(), storageFixture });
+    const first = one.init('alice', CLIENT_ID, bytes, KEY);
+    await firstHeld;
+    const admitted = await two.init('alice', CLIENT_ID, bytes, KEY);
+    release();
+    const gaveWay = await first;
+    expect(admitted.status).toBe(200);
+    expect(gaveWay.status).toBe(409);
+    expect(gaveWay.json.error).toMatchObject({ code: 'FILEFN_UPLOAD_COMPLETION_IN_PROGRESS' });
+    expect((await keyedSessions(base)).map((row) => row.uploadSessionId)).toEqual([admitted.json.data.uploadSessionId]);
+    const retried = await one.init('alice', CLIENT_ID, bytes, KEY);
+    expect(retried.json.data.uploadSessionId).toBe(admitted.json.data.uploadSessionId);
+    // The session that gave way expired at once: the sweep releases its upload.
+    expect(storageFixture.uploads.size).toBe(2);
+    await one.fileFn.services.uploads.cleanupExpiredSessions();
+    expect(storageFixture.uploads.size).toBe(1);
+    expect(await base.findMany({ model: 'uploadSessions', namespace: 'filefn' })).toHaveLength(1);
+  });
+
+  it('admits a keyed init on an adapter that reselects an updated row with the original condition', async () => {
+    const base = memoryAdapter();
+    // Like the Prisma adapter (updateMany, then findFirst with the same where).
+    const database = {
+      ...base,
+      async update(params) {
+        await base.updateMany(params);
+        const row = await base.findOne({ model: params.model, where: params.where, namespace: params.namespace });
+        if (!row) throw new Error('test-record-not-found');
+        return row;
+      },
+    } as Adapter;
+    const app = createApp({ mode: 'multipart', database });
+    const first = await app.init('alice', CLIENT_ID, bytes, KEY);
+    expect(first.status).toBe(200);
+    const replay = await app.init('alice', CLIENT_ID, bytes, KEY);
+    expect(replay.json.data.uploadSessionId).toBe(first.json.data.uploadSessionId);
+    expect(await keyedSessions(base)).toHaveLength(1);
+  });
+
+  it('retains the sole pending session when its admission write fails', async () => {
+    const base = memoryAdapter();
+    let failAdmission = true;
+    const database = {
+      ...base,
+      async update(params) {
+        if (failAdmission && params.model === 'uploadSessions' && params.data.admission === null) {
+          failAdmission = false;
+          throw new Error('test-admission-unavailable');
+        }
+        return base.update(params);
+      },
+    } as Adapter;
+    const app = createApp({ mode: 'multipart', database });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      expect((await app.init('alice', CLIENT_ID, bytes, KEY)).status).toBe(409);
+      const [pending] = await keyedSessions(base);
+      expect(pending).toMatchObject({ admission: 'pending' });
+      vi.setSystemTime(Date.now() + SERIALIZED_WAIT_TIMEOUT_MS + 1);
+      const replay = await app.init('alice', CLIENT_ID, bytes, KEY);
+      expect(replay).toMatchObject({ status: 200, json: { data: { uploadSessionId: pending.uploadSessionId } } });
+      expect(app.fixture.uploads.size).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('drops an expired session whose multipart upload storage reports gone', async () => {
+    const storageFixture = createStorage('multipart');
+    storageFixture.storage.abortMultipartUpload = async () => {
+      throw Object.assign(new Error('test-no-such-upload'), { name: 'NoSuchUpload', statusCode: 404 });
+    };
+    const database = memoryAdapter();
+    const app = createApp({ mode: 'multipart', database, storageFixture });
+    const started = await app.init('alice', CLIENT_ID, bytes);
+    const uploadSessionId = started.json.data.uploadSessionId as string;
+    await database.update({
+      model: 'uploadSessions',
+      where: [{ field: 'uploadSessionId', operator: 'eq', value: uploadSessionId }],
+      data: { expiresAt: new Date(Date.now() - 1_000).toISOString() },
+      namespace: 'filefn',
+    });
+    await app.fileFn.services.uploads.cleanupExpiredSessions();
+    expect(await rawSession(database, uploadSessionId)).toBeNull();
+  });
+
+  // A inserts first; B's insert lands before A's and B reads itself alone,
+  // then both hold before admitting. `oldest` picks whose createdAt is older.
+  async function interruptedInits(oldest: 'a' | 'b', beforeRecoveryUpdate?: () => Promise<void>) {
+    const base = memoryAdapter();
+    const gate = () => {
+      let open!: () => void;
+      const opened = new Promise<void>((resolve) => { open = resolve; });
+      let reach!: () => void;
+      const reached = new Promise<void>((resolve) => { reach = resolve; });
+      return { open, opened, reach, reached };
+    };
+    const aInsert = gate();
+    const aAdmit = gate();
+    const bAdmit = gate();
+    let creates = 0;
+    let admissionReads = 0;
+    const wrap = (recovering = false) => ({
+      ...base,
+      async create(params) {
+        if (params.model === 'uploadSessions' && ++creates === 1) {
+          aInsert.reach();
+          await aInsert.opened;
+        }
+        return base.create(params);
+      },
+      async findMany(params) {
+        const keyed = params.model === 'uploadSessions' && params.where?.some((w) => w.field === 'idempotencyKey');
+        const rows = (await base.findMany(params)) as Array<{ uploadSessionId: string }>;
+        if (keyed && rows.length > 0 && admissionReads < 2) {
+          const own = ++admissionReads === 1 ? bAdmit : aAdmit;
+          own.reach();
+          await own.opened;
+        }
+        return rows as any;
+      },
+      async update(params) {
+        if (recovering && params.model === 'uploadSessions' && beforeRecoveryUpdate) {
+          const hook = beforeRecoveryUpdate;
+          beforeRecoveryUpdate = undefined;
+          await hook();
+        }
+        return base.update(params);
+      },
+    }) as Adapter;
+    const storageFixture = createStorage('multipart');
+    const [one, two, three] = [wrap(), wrap(), wrap(true)].map((database) => createApp({ mode: 'multipart', database, storageFixture }));
+    const start = Date.now();
+    const a = one.init('alice', CLIENT_ID, bytes, KEY);
+    await aInsert.reached;
+    vi.setSystemTime(oldest === 'a' ? start + 1 : start - 1);
+    const b = two.init('alice', CLIENT_ID, bytes, KEY);
+    await bAdmit.reached;
+    aInsert.open();
+    await aAdmit.reached;
+    return { base, a, b, three, aAdmit, bAdmit };
+  }
+
+  it.each(['a', 'b'] as const)('never hands out a session pending admission, and recovers a key whose inits were interrupted before admitting (oldest %s)', async (oldest) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const { base, a, b, three, aAdmit, bAdmit } = await interruptedInits(oldest);
+      // Both inserted, neither admitted: an init now is refused, never given either.
+      expect(await keyedSessions(base)).toHaveLength(2);
+      const busy = await three.init('alice', CLIENT_ID, bytes, KEY);
+      expect(busy.status).toBe(409);
+      // Past the wait bound both are abandoned: the oldest is admitted (a 0.7
+      // server may have given either out), the other withdrawn first.
+      vi.setSystemTime(Date.now() + SERIALIZED_WAIT_TIMEOUT_MS + 2);
+      const admitted = await three.init('alice', CLIENT_ID, bytes, KEY);
+      expect(admitted.status).toBe(200);
+      // The withdrawn session is aborted, so a completion that read it while
+      // pending cannot claim it and publish beside the admitted one.
+      const rows = (await base.findMany({ model: 'uploadSessions', namespace: 'filefn' })) as Array<{ uploadSessionId: string; status: string; idempotencyKey?: string | null }>;
+      expect(rows.filter((row) => row.uploadSessionId !== admitted.json.data.uploadSessionId)).toEqual([
+        expect.objectContaining({ status: 'aborted', idempotencyKey: null }),
+      ]);
+      aAdmit.open();
+      bAdmit.open();
+      const resumed = { a: await a, b: await b };
+      // The oldest init's own session is the admitted one; the other gave way.
+      expect(resumed[oldest].status).toBe(200);
+      expect(resumed[oldest === 'a' ? 'b' : 'a'].status).toBe(409);
+      expect(resumed[oldest].json.data.uploadSessionId).toBe(admitted.json.data.uploadSessionId);
+      // A recovered session is given back as a replay (with its state), not as a fresh session.
+      if (oldest === 'a') expect(resumed.a.json.data).toMatchObject({ status: 'pending' });
+      expect((await keyedSessions(base)).map((row) => row.uploadSessionId)).toEqual([admitted.json.data.uploadSessionId]);
+      expect((await three.init('alice', CLIENT_ID, bytes, KEY)).json.data.uploadSessionId).toBe(admitted.json.data.uploadSessionId);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('replays from the admitted row when a 0.7 server starts a pending upload during recovery', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const base = memoryAdapter();
+    const pendingRead = deferred<void>();
+    const releaseInit = deferred<void>();
+    let paused = false;
+    const original = createApp({
+      mode: 'multipart',
+      database: {
+        ...base,
+        async findMany(params: Parameters<Adapter['findMany']>[0]) {
+          const rows = await base.findMany(params);
+          if (!paused && params.model === 'uploadSessions' && rows.length) {
+            paused = true;
+            pendingRead.resolve();
+            await releaseInit.promise;
+          }
+          return rows as any;
+        },
+      },
+    });
+    const first = original.init('alice', CLIENT_ID, bytes, KEY);
+    try {
+      await pendingRead.promise;
+      vi.setSystemTime(Date.now() + SERIALIZED_WAIT_TIMEOUT_MS + 2);
+      const recovery = createApp({
+        mode: 'multipart',
+        database: {
+          ...base,
+          async update(params: Parameters<Adapter['update']>[0]) {
+            if (params.model === 'uploadSessions' && params.data.admission === null) {
+              const [{ uploadSessionId }] = await keyedSessions(base);
+              await base.update({
+                model: 'uploadSessions',
+                where: [{ field: 'uploadSessionId', operator: 'eq', value: uploadSessionId }],
+                data: { status: 'in_progress' },
+                namespace: 'filefn',
+              });
+            }
+            return base.update(params) as any;
+          },
+        },
+      });
+      const replay = await recovery.init('alice', CLIENT_ID, bytes, KEY);
+      const [{ uploadSessionId }] = await keyedSessions(base);
+      expect(replay).toMatchObject({ status: 200, json: { data: { uploadSessionId, status: 'in_progress' } } });
+    } finally {
+      releaseInit.resolve();
+      await first;
+      vi.useRealTimers();
+    }
+  });
+
+  it('never admits a recovered session over one its own init admitted after the recovery read', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      let bDone!: Promise<{ status: number; json: any }>;
+      let bAdmitGate!: { open: () => void };
+      // The recovering init's first write waits until B (sole holder in its
+      // own read) has admitted itself and answered.
+      const { base, a, b, three, aAdmit, bAdmit } = await interruptedInits('a', async () => {
+        bAdmitGate.open();
+        await bDone;
+      });
+      bAdmitGate = bAdmit;
+      bDone = b;
+      vi.setSystemTime(Date.now() + SERIALIZED_WAIT_TIMEOUT_MS + 2);
+      const recovered = await three.init('alice', CLIENT_ID, bytes, KEY);
+      const answered = await b;
+      expect(answered.status).toBe(200);
+      // A is older, but B is admitted: the recovery gives way, never a second session.
+      expect(recovered.status).toBe(409);
+      aAdmit.open();
+      expect((await a).status).toBe(409);
+      expect((await keyedSessions(base)).map((row) => row.uploadSessionId)).toEqual([answered.json.data.uploadSessionId]);
+      expect((await three.init('alice', CLIENT_ID, bytes, KEY)).json.data.uploadSessionId).toBe(answered.json.data.uploadSessionId);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('admits a key in one store while an insert of the same key stalls in an unrelated store', async () => {
+    const stalledBase = memoryAdapter();
+    let reached!: () => void;
+    const stallReached = new Promise<void>((resolve) => { reached = resolve; });
+    const stalled = {
+      ...stalledBase,
+      async create(params) {
+        if (params.model === 'uploadSessions') {
+          reached();
+          await new Promise(() => {});
+        }
+        return stalledBase.create(params);
+      },
+    } as Adapter;
+    void createApp({ mode: 'multipart', database: stalled }).init('alice', CLIENT_ID, bytes, KEY);
+    await stallReached;
+    const other = createApp({ mode: 'multipart', database: memoryAdapter() });
+    const admitted = await Promise.race([
+      other.init('alice', CLIENT_ID, bytes, KEY),
+      new Promise<'stalled'>((resolve) => setTimeout(() => resolve('stalled'), 2_000)),
+    ]);
+    expect(admitted).toMatchObject({ status: 200 });
+  });
+
+  it('keeps a stalled insert exclusive on the memory adapter: an identical init past the wait bound gets a retryable refusal', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const base = memoryAdapter();
+      let reached!: () => void;
+      const insertReached = new Promise<void>((resolve) => { reached = resolve; });
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      let holdNext = true;
+      const database = {
+        ...base,
+        async create(params) {
+          if (params.model === 'uploadSessions' && holdNext) {
+            holdNext = false;
+            reached();
+            await held;
+          }
+          return base.create(params);
+        },
+      } as Adapter;
+      const app = createApp({ mode: 'multipart', database });
+      const first = app.init('alice', CLIENT_ID, bytes, KEY);
+      await insertReached;
+      const second = app.init('alice', CLIENT_ID, bytes, KEY);
+      await flushPromises();
+      await vi.advanceTimersByTimeAsync(SERIALIZED_WAIT_TIMEOUT_MS);
+      const busy = await second;
+      expect(busy.status).toBe(409);
+      expect(busy.json.error).toMatchObject({ code: 'FILEFN_UPLOAD_COMPLETION_IN_PROGRESS' });
+
+      release();
+      const admitted = await first;
+      expect(admitted.status).toBe(200);
+      const retried = await app.init('alice', CLIENT_ID, bytes, KEY);
+      expect(retried.json.data.uploadSessionId).toBe(admitted.json.data.uploadSessionId);
+      expect(await keyedSessions(base)).toHaveLength(1);
+      expect(app.fixture.uploads.size).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('starts the upload window of a session inserted after waiting for the key when it is inserted', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      const base = memoryAdapter();
+      let reached!: () => void;
+      const insertReached = new Promise<void>((resolve) => { reached = resolve; });
+      let fail!: () => void;
+      const failed = new Promise<void>((_, reject) => { fail = () => reject(new Error('insert failed')); });
+      let holdNext = true;
+      const database = {
+        ...base,
+        async create(params) {
+          if (params.model === 'uploadSessions' && holdNext) {
+            holdNext = false;
+            reached();
+            await failed;
+          }
+          return base.create(params);
+        },
+      } as Adapter;
+      const app = createApp({ mode: 'multipart', database });
+      const first = app.init('alice', CLIENT_ID, bytes, KEY);
+      await insertReached;
+      const second = app.init('alice', CLIENT_ID, bytes, KEY);
+      await flushPromises();
+      await vi.advanceTimersByTimeAsync(20_000);
+      const failedAt = Date.now();
+      fail();
+      expect(await first.then((response) => response.status, () => 'failed')).not.toBe(200);
+      const admitted = await second;
+      expect(admitted.status).toBe(200);
+      expect(Date.parse(admitted.json.data.expiresAt)).toBeGreaterThanOrEqual(failedAt + 86_400_000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('expiry cleanup keeps its record until storage confirms removal', () => {
+  async function expire(database: Adapter, uploadSessionId: string) {
+    await database.update({
+      model: 'uploadSessions',
+      where: [{ field: 'uploadSessionId', operator: 'eq', value: uploadSessionId }],
+      data: { expiresAt: new Date(Date.now() - 1000).toISOString() },
+      namespace: 'filefn',
+    });
+  }
+
+  /** A multipart completion finalizes storage, then fails and releases its claim; the session then expires. */
+  async function releasedFinalizedSession() {
+    const database = memoryAdapter();
+    const storageFixture = createStorage('multipart');
+    const app = createApp({ mode: 'multipart', database, storageFixture });
+    const session = await app.stage('user_a', CLIENT_ID, 'finalized bytes need cleanup');
+    const key = (await rawSession(database, session.uploadSessionId))!.storageKey;
+    const stat = storageFixture.storage.statObject!;
+    let failOnce = true;
+    storageFixture.storage.statObject = async (input) => {
+      if (failOnce && input.key === key && storageFixture.objects.has(key)) {
+        failOnce = false;
+        throw new Error('test-finalized-object-stat-failed');
+      }
+      return stat(input);
+    };
+    expect((await session.complete()).status).toBe(500);
+    expect(storageFixture.objects.has(key)).toBe(true);
+    expect(await rawSession(database, session.uploadSessionId)).toMatchObject({ status: 'in_progress' });
+    await expire(database, session.uploadSessionId);
+    return { database, storageFixture, app, session, key };
+  }
+
+  it.each([
+    { refusedFirst: true },
+    { refusedFirst: false },
+  ])('deletes the finalized object a released completion left (refused by a late completion first: $refusedFirst)', async ({ refusedFirst }) => {
+    const { database, storageFixture, app, session, key } = await releasedFinalizedSession();
+    if (refusedFirst) {
+      expect((await session.complete()).status).toBe(410);
+      expect(await rawSession(database, session.uploadSessionId)).toMatchObject({ status: 'refused', admission: 'expired' });
+    }
+    expect(await app.fileFn.services.uploads.cleanupExpiredSessions()).toMatchObject({ deletedSessions: 1 });
+    expect(await rawSession(database, session.uploadSessionId)).toBeNull();
+    expect(storageFixture.objects.has(key)).toBe(false);
+    expect(await fileRows(database, CLIENT_ID)).toHaveLength(0);
+  });
+
+  it('keeps the record of an unpublished object while its policy, and so its storage target, is unknown', async () => {
+    const { database, storageFixture, app, session, key } = await releasedFinalizedSession();
+    const setPolicy = (policy: string) => database.update({
+      model: 'uploadSessions',
+      where: [{ field: 'uploadSessionId', operator: 'eq', value: session.uploadSessionId }],
+      data: { policy },
+      namespace: 'filefn',
+    });
+    await setPolicy('test-removed-policy');
+    expect(await app.fileFn.services.uploads.cleanupExpiredSessions()).toMatchObject({ deletedSessions: 0 });
+    expect(await rawSession(database, session.uploadSessionId)).toMatchObject({ storageKey: key });
+    expect(storageFixture.objects.has(key)).toBe(true);
+    await setPolicy('doc');
+    expect(await app.fileFn.services.uploads.cleanupExpiredSessions()).toMatchObject({ deletedSessions: 1 });
+    expect(storageFixture.objects.has(key)).toBe(false);
+  });
+
+  it.each([
+    { label: 'generic HTTP 404', error: () => Object.assign(new Error('test-404'), { statusCode: 404 }), absent: false },
+    { label: 'SDK empty or HTML 404', error: () => Object.assign(new Error('UnknownError'), { name: 'NotFound', $metadata: { httpStatusCode: 404 } }), absent: false },
+    { label: 'NoSuchKey for another key', error: () => Object.assign(new Error('test-no-such-key'), { name: 'NoSuchKey', Key: 'test-other-key' }), absent: false },
+    { label: 'NoSuchKey for this key', error: (key: string) => Object.assign(new Error('test-no-such-key'), { name: 'NoSuchKey', Key: key }), absent: true },
+    { label: 'storage not-found code', error: () => createNotFoundError('test-object-not-found'), absent: true },
+  ])('keeps the cleanup record after a failed delete unless storage names this object gone ($label)', async ({ error, absent }) => {
+    const { database, storageFixture, app, session, key } = await releasedFinalizedSession();
+    const deleteObject = storageFixture.storage.deleteObject.bind(storageFixture.storage);
+    let failOnce = true;
+    storageFixture.storage.deleteObject = async (input) => {
+      if (failOnce && input.key === key) {
+        failOnce = false;
+        if (absent) storageFixture.objects.delete(key);
+        throw error(key);
+      }
+      return deleteObject(input);
+    };
+    const first = await app.fileFn.services.uploads.cleanupExpiredSessions();
+    if (absent) {
+      expect(first).toMatchObject({ deletedSessions: 1 });
+      expect(await rawSession(database, session.uploadSessionId)).toBeNull();
+      return;
+    }
+    expect(first).toMatchObject({ deletedSessions: 0 });
+    expect(storageFixture.objects.has(key)).toBe(true);
+    expect(await rawSession(database, session.uploadSessionId)).toMatchObject({ storageKey: key });
+    expect(await app.fileFn.services.uploads.cleanupExpiredSessions()).toMatchObject({ deletedSessions: 1 });
+    expect(await rawSession(database, session.uploadSessionId)).toBeNull();
+    expect(storageFixture.objects.has(key)).toBe(false);
+  });
+
+  it.each([
+    { label: 'abort fails', policy: 'doc', error: () => new Error('test-abort-unavailable') },
+    { label: 'policy removed', policy: 'test-removed-policy', error: () => Object.assign(new Error('test-no-such-upload'), { name: 'NoSuchUpload' }) },
+    { label: 'NoSuchUpload for another upload', policy: 'doc', error: () => Object.assign(new Error('test-no-such-upload'), { name: 'NoSuchUpload', UploadId: 'test-other-upload' }) },
+  ])('keeps the session row and upload ID until an abort is confirmed ($label)', async ({ policy, error }) => {
+    const database = memoryAdapter();
+    const storageFixture = createStorage('multipart');
+    const app = createApp({ mode: 'multipart', database, storageFixture });
+    const started = await app.init('alice', CLIENT_ID, Buffer.from('abort me'));
+    const uploadSessionId = started.json.data.uploadSessionId as string;
+    const { storageUploadId } = (await database.findOne<{ storageUploadId: string }>({
+      model: 'uploadSessions', where: [{ field: 'uploadSessionId', operator: 'eq', value: uploadSessionId }], namespace: 'filefn',
+    }))!;
+    await database.update({
+      model: 'uploadSessions',
+      where: [{ field: 'uploadSessionId', operator: 'eq', value: uploadSessionId }],
+      data: { policy, expiresAt: new Date(Date.now() - 1000).toISOString() },
+      namespace: 'filefn',
+    });
+    const abort = storageFixture.storage.abortMultipartUpload!;
+    storageFixture.storage.abortMultipartUpload = async () => { throw error(); };
+    expect(await app.fileFn.services.uploads.cleanupExpiredSessions()).toMatchObject({ deletedSessions: 0 });
+    expect(await rawSession(database, uploadSessionId)).toMatchObject({ storageUploadId });
+    expect(storageFixture.uploads.has(storageUploadId)).toBe(true);
+
+    storageFixture.storage.abortMultipartUpload = abort;
+    if (policy !== 'doc') {
+      // Without the policy no abort counts: the row keeps the upload ID until the policy is back.
+      expect(await app.fileFn.services.uploads.cleanupExpiredSessions()).toMatchObject({ deletedSessions: 0, abortedMultipart: 0 });
+      expect(await rawSession(database, uploadSessionId)).toMatchObject({ storageUploadId, status: 'aborted' });
+      await database.update({
+        model: 'uploadSessions',
+        where: [{ field: 'uploadSessionId', operator: 'eq', value: uploadSessionId }],
+        data: { policy: 'doc' },
+        namespace: 'filefn',
+      });
+    }
+    expect(await app.fileFn.services.uploads.cleanupExpiredSessions()).toMatchObject({ deletedSessions: 1, abortedMultipart: 1 });
+    expect(await rawSession(database, uploadSessionId)).toBeNull();
+    expect(storageFixture.uploads.has(storageUploadId)).toBe(false);
+  });
+
+  it('ends a stale completion whose abort storage has not confirmed, so deleting its file is not held up', async () => {
+    const database = memoryAdapter();
+    const storageFixture = createStorage('multipart');
+    const app = createApp({ mode: 'multipart', database, storageFixture, completionTimeoutSeconds: 0.05 });
+    expect((await (await app.stage('user_a', CLIENT_ID, 'published')).complete()).status).toBe(200);
+    const replacement = await app.stage('user_a', CLIENT_ID, 'replacement');
+    const { storageUploadId } = (await database.findOne<{ storageUploadId: string }>({
+      model: 'uploadSessions', where: [{ field: 'uploadSessionId', operator: 'eq', value: replacement.uploadSessionId }], namespace: 'filefn',
+    }))!;
+    // A completion claimed it and crashed: the claim goes stale.
+    await database.update({
+      model: 'uploadSessions',
+      where: [{ field: 'uploadSessionId', operator: 'eq', value: replacement.uploadSessionId }],
+      data: { status: 'completing', completionClaim: `${new Date(Date.now() - 60_000).toISOString()} 000000000002`, expiresAt: new Date(Date.now() - 1000).toISOString() },
+      namespace: 'filefn',
+    });
+    storageFixture.storage.abortMultipartUpload = async () => { throw Object.assign(new Error('test-access-denied'), { name: 'AccessDenied', statusCode: 403 }); };
+    expect(await app.fileFn.services.uploads.cleanupExpiredSessions()).toMatchObject({ deletedSessions: 0 });
+    expect(await rawSession(database, replacement.uploadSessionId)).toMatchObject({ status: 'aborted', storageUploadId });
+    await app.fileFn.services.files.deleteFile(CLIENT_ID, { principalId: 'user_a' });
+    expect(await fileRows(database, CLIENT_ID)).toHaveLength(0);
+    expect(await rawSession(database, replacement.uploadSessionId)).toMatchObject({ status: 'aborted', storageUploadId, fileId: null });
+  });
+
+  it('keeps the upload ID of a session without its policy when its file is deleted, aborting nothing', async () => {
+    const database = memoryAdapter();
+    const storageFixture = createStorage('multipart');
+    const app = createApp({ mode: 'multipart', database, storageFixture });
+    expect((await (await app.stage('user_a', CLIENT_ID, 'published')).complete()).status).toBe(200);
+    const replacement = await app.init('user_a', CLIENT_ID, Buffer.from('replacement'));
+    const uploadSessionId = replacement.json.data.uploadSessionId as string;
+    const { storageUploadId } = (await database.findOne<{ storageUploadId: string }>({
+      model: 'uploadSessions', where: [{ field: 'uploadSessionId', operator: 'eq', value: uploadSessionId }], namespace: 'filefn',
+    }))!;
+    await database.update({
+      model: 'uploadSessions',
+      where: [{ field: 'uploadSessionId', operator: 'eq', value: uploadSessionId }],
+      data: { policy: 'test-removed-policy' },
+      namespace: 'filefn',
+    });
+    // An abort on the default target would succeed and prove nothing.
+    let aborts = 0;
+    const abort = storageFixture.storage.abortMultipartUpload!;
+    storageFixture.storage.abortMultipartUpload = async (input) => { aborts++; return abort(input); };
+    await app.fileFn.services.files.deleteFile(CLIENT_ID, { principalId: 'user_a' });
+    expect(aborts).toBe(0);
+    expect(await rawSession(database, uploadSessionId)).toMatchObject({ status: 'aborted', storageUploadId, fileId: null });
+    expect(storageFixture.uploads.has(storageUploadId)).toBe(true);
+  });
+
+  it('keeps a replacement whose failed completion finalized its object when its file is deleted, for the sweep to delete', async () => {
+    const { database, storageFixture, app, session, key } = await releasedFinalizedSession();
+    await database.update({
+      model: 'uploadSessions',
+      where: [{ field: 'uploadSessionId', operator: 'eq', value: session.uploadSessionId }],
+      data: { expiresAt: new Date(Date.now() + 60_000).toISOString() },
+      namespace: 'filefn',
+    });
+    // The file exists through another, published upload; deleting it ends the replacement.
+    const published = await app.stage('user_a', CLIENT_ID, 'published');
+    expect((await published.complete()).status).toBe(200);
+    await app.fileFn.services.files.deleteFile(CLIENT_ID, { principalId: 'user_a' });
+    expect(await rawSession(database, session.uploadSessionId)).toMatchObject({ status: 'aborted', fileId: null, storageUploadId: null });
+    expect(storageFixture.objects.has(key)).toBe(true);
+
+    await expire(database, session.uploadSessionId);
+    expect(await app.fileFn.services.uploads.cleanupExpiredSessions()).toMatchObject({ deletedSessions: 1 });
+    expect(await rawSession(database, session.uploadSessionId)).toBeNull();
+    expect(storageFixture.objects.has(key)).toBe(false);
+  });
+
+  it('stops recording a multipart upload an owner abort released', async () => {
+    const database = memoryAdapter();
+    const app = createApp({ mode: 'multipart', database });
+    const started = await app.init('alice', CLIENT_ID, Buffer.from('abort me'));
+    const { uploadSessionId, uploadSessionToken } = started.json.data;
+    await app.fileFn.services.uploads.abortSession(uploadSessionId, { principalId: 'alice' }, uploadSessionToken);
+    expect(await rawSession(database, uploadSessionId)).toMatchObject({ status: 'aborted', storageUploadId: null });
+    expect(app.fixture.uploads.size).toBe(0);
+  });
+
+  it('keeps a replacement session whose abort failed when its file is deleted, for the sweep to retry', async () => {
+    const database = memoryAdapter();
+    const storageFixture = createStorage('multipart');
+    const app = createApp({ mode: 'multipart', database, storageFixture });
+    expect((await (await app.stage('user_a', CLIENT_ID, 'published')).complete()).status).toBe(200);
+    const replacement = await app.init('user_a', CLIENT_ID, Buffer.from('replacement'));
+    const uploadSessionId = replacement.json.data.uploadSessionId as string;
+    const { storageUploadId } = (await database.findOne<{ storageUploadId: string }>({
+      model: 'uploadSessions', where: [{ field: 'uploadSessionId', operator: 'eq', value: uploadSessionId }], namespace: 'filefn',
+    }))!;
+    const abort = storageFixture.storage.abortMultipartUpload!;
+    storageFixture.storage.abortMultipartUpload = async () => { throw new Error('test-abort-unavailable'); };
+    await app.fileFn.services.files.deleteFile(CLIENT_ID, { principalId: 'user_a' });
+    expect(await fileRows(database, CLIENT_ID)).toHaveLength(0);
+    expect(await rawSession(database, uploadSessionId)).toMatchObject({ status: 'aborted', storageUploadId, fileId: null });
+    expect(storageFixture.uploads.has(storageUploadId)).toBe(true);
+
+    storageFixture.storage.abortMultipartUpload = abort;
+    await expire(database, uploadSessionId);
+    expect(await app.fileFn.services.uploads.cleanupExpiredSessions()).toMatchObject({ deletedSessions: 1 });
+    expect(await rawSession(database, uploadSessionId)).toBeNull();
+    expect(storageFixture.uploads.has(storageUploadId)).toBe(false);
   });
 });

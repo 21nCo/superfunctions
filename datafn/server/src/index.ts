@@ -62,6 +62,8 @@ export type {
   DataFnRetentionPruneFailedMetadata,
   DataFnRetentionPrunedEvent,
   DataFnRetentionPrunedMetadata,
+  DataFnNamespaceErasedEvent,
+  DataFnNamespaceErasedMetadata,
 } from "./events.js";
 export {
   createDatafnPublicLinksPlugin,
@@ -161,6 +163,45 @@ export type {
   NamespaceStoragePlan,
   PostgresNamespaceStorageQuery,
 } from "./namespace-storage.js";
+export { DatafnNamespaceEraseError } from "./namespace-erase.js";
+export type {
+  DatafnNamespaceEraseErrorCode,
+  DatafnNamespaceEraseOptions,
+  DatafnNamespaceEraseResult,
+} from "./namespace-erase.js";
+// Durable commit events: transactional delete capture and sealed delivery
+export {
+  COMMIT_EVENTS_REQUIRE_TRANSACTIONS_MESSAGE,
+  COMMIT_EVENTS_UNAVAILABLE_MESSAGE,
+  commitEventNamespaceKey,
+  DatafnCommitEventsError,
+  datafnCommitEventsPlugin,
+  ensureCommitEventTables,
+  takeCommitEventFence,
+} from "./execution/commit-events.js";
+export type {
+  CommitDeleteContext,
+  CommitEventInput,
+  CommitEventJson,
+  DatafnCommitEventsConfig,
+  DatafnCommitEventsErrorCode,
+  DatafnCommitEventsPlugin,
+} from "./execution/commit-events.js";
+export {
+  createCommitEventDrainer,
+  drainCommitEvents,
+  MAX_COMMIT_EVENT_DELAY_MS,
+} from "./execution/commit-event-delivery.js";
+export type {
+  CommitEventDrainer,
+  DatafnAuthorizedCommitEvent,
+  DatafnCommitEvent,
+  DatafnCommitEventDecision,
+  DrainCommitEventsOptions,
+  DrainCommitEventsResult,
+} from "./execution/commit-event-delivery.js";
+export { MIN_COMMIT_EVENT_SECRET_LENGTH } from "./execution/commit-event-seal.js";
+
 export { drainNamespacePermissionDirectoryOutbox } from "./execution/mutation/permission-directory-outbox.js";
 
 export type {
@@ -202,4 +243,19 @@ export type {
   RecomputeAncestorInactiveResult,
   RecomputeAncestorInactiveAllResult,
 } from "./execution/migration/ancestor-inactive.js";
+export { resolveQualifiedGrantRecipient } from "./execution/auth/principal-resolver.js";
+export type { QualifiedGrantRecipient } from "./execution/auth/principal-resolver.js";
+export {
+  ADD_GRANT_IDENTITY_SQL,
+  ADD_GRANT_INCARNATION_SQL,
+  classifyLegacyGrantIdentities,
+  readLegacyGrantClassification,
+} from "./execution/migration/grant-identity.js";
+export type {
+  ClassifyLegacyGrantIdentitiesOptions,
+  LegacyGrantClassification,
+  LegacyGrantClassificationResult,
+  QualifiedRecordGrantIdentity,
+  ReadLegacyGrantClassificationOptions,
+} from "./execution/migration/grant-identity.js";
 export * from "./regional-tickets.js";

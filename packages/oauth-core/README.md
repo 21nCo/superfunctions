@@ -66,6 +66,61 @@ parsing; and `revocationResponse: "json-ok"` requires an explicit JSON `ok: true
 even when the provider returns HTTP 200. Omitting these fields preserves the
 default root-token and HTTP-status behavior.
 
+## Browser-safe redaction
+
+`redactOAuthValue` masks recognized credential fields and patterns (such as
+`token`, `state`, `code`, `oauthCode`, `…Token`, `…Secret` and credential URL
+parameters) in values before they reach logs, reports or analytics. Look-alike
+keys such as `statusCode`, `errorCode`, `postcode` and `encode` stay visible.
+In text, an `Authorization` or `Proxy-Authorization` payload is masked to the
+end of its line, including under percent-escaped key spellings such as
+`%61uthorization`.
+
+A last pass over every string masks credential spans in free text. It only
+replaces text with the marker, so it never shows anything the passes before it
+hid:
+
+- credential names followed by `=` or `:` with `.`, `-` or spaces in the name
+  (`api.key=…`, `"api  key": "…"`), after or before a percent escape
+  (`%20apiKey = …`, `code%3D…`), and inside JSON escaped up to four quoting
+  levels (`{\"token\":\"…\"}`);
+- credential command-line options with a separate value (`--token …`,
+  `-password "…"`, JSON argv `["--token", "…"]`); `--verbose x` and
+  `--repo a/b` stay;
+- URL userinfo the URL parser does not reach, including userinfo cut off at
+  the end of the text (`https://user:…`); ports stay;
+- `Bearer` and `Basic` credentials (prose such as "Basic authentication"
+  stays), PEM private key bodies, `ghp_`, `github_pat_`, `glpat-`, `xox?-`,
+  `sk-` and `spk_` tokens, AWS access key ids and JWTs.
+
+To check whether a string carries a credential at all, redact it with a
+`redactionMarker` that cannot occur in the input and look for that marker in
+the result.
+
+Browser
+code imports it from the
+`@superfunctions/oauth-core/redaction` subpath, whose import graph contains no
+Node built-in (the root entry also loads the `node:crypto` PKCE and state
+helpers):
+
+```ts
+import {
+  redactOAuthValue,
+  type OAuthRedactionOptions,
+  type OAuthRedactedValue,
+} from "@superfunctions/oauth-core/redaction";
+
+redactOAuthValue("https://app.test/cb?token=test-link-token");
+// "https://app.test/cb?token=%5BREDACTED%5D"
+redactOAuthValue({ accessToken: "test-access-token", statusCode: 500 });
+// { accessToken: "[REDACTED]", statusCode: 500 }
+```
+
+The subpath exports only `redactOAuthValue`, `OAuthRedactionOptions` and
+`OAuthRedactedValue`, with `import`, `require` and type conditions. It is the
+same redaction the root entry exports for Node consumers. Strings longer than
+`maxStringLength` (default 2,048) are truncated after redaction.
+
 Package-local `npm test` resolves installed dependency exports, not sibling
 sources. Install the declared registry prerequisites before running release gates.
 

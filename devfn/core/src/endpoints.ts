@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
 
-import { isCredentialKey, resourceEnvironmentKeys, validateDevFnConfig, type DevFnConfig, type HealthCheck } from "@devfn/config";
+import { exactLocalName, isCredentialKey, resourceEnvironmentKeys, validateDevFnConfig, type DevFnConfig, type HealthCheck, type HostnameSpec } from "@devfn/config";
 import { createProcessEnvironment, resolveHttpReadinessUrl } from "@devfn/processes";
 import { composeProjectName, createComposeEnvironment } from "@devfn/compose";
 
-import { domainAliases } from "./identity.js";
+import { registeredRouteHostnames } from "./identity.js";
 import { taskScope } from "./tasks.js";
 import { resourceEnvironment, resourceOwner, resourceServiceEnvironment, type ResourcePlan } from "./resources.js";
 import { DevFnError, type LifecyclePlan, type RoutingIdentity } from "./types.js";
@@ -884,6 +884,15 @@ function rejectPostStartPublicReferences(input: EndpointResolutionInput, config:
   }
 }
 
+/**
+ * The hostname a local (non-registered-domain) route serves: its exact
+ * `<name>.localhost` when it names one, otherwise the owner-qualified name.
+ */
+export function localRouteHostname(spec: Pick<HostnameSpec, "hostname" | "name">, key: string, projectId: string, ownerId: string, suffix = ".localhost"): string {
+  // Normalized here too, for a manifest an SDK caller passes without validation.
+  return spec.name ? `${exactLocalName(spec.name, "name")}.localhost` : resolveLocalHostname(spec.hostname, key, projectId, ownerId, suffix);
+}
+
 export function resolveLocalHostname(configured: string | undefined, key: string, projectId: string, ownerId: string, suffix = ".localhost"): string {
   const template = (configured ?? `${key}-{instance}${suffix}`).replaceAll("{project}", projectId);
   const ownerLabel = template.split(".").find((label) => label.includes("{instance}"));
@@ -1091,10 +1100,10 @@ function selectedProxyHostnames(input: EndpointResolutionInput, config: DevFnCon
     const aliases: string[] = [];
     if (hostname.domain) {
       if (!input.routingIdentity) invalid(`hostnames.${name}`, "registered route requires resolved worktree identity.");
-      try { aliases.push(...domainAliases(hostname.host ?? name, hostname.domain, input.routingIdentity)); }
+      try { aliases.push(...registeredRouteHostnames({ ...hostname, domain: hostname.domain }, name, input.routingIdentity)); }
       catch (error) { invalid(`hostnames.${name}`, error instanceof Error ? error.message : String(error)); }
-    } else aliases.push(resolveLocalHostname(hostname.hostname, name, config.project.id, input.ownerId, input.hostnameSuffix));
-    if (!hostname.domain && hostname.hostname && !hostname.hostname.includes("{instance}")) {
+    } else aliases.push(localRouteHostname(hostname, name, config.project.id, input.ownerId, input.hostnameSuffix));
+    if (!hostname.domain && !hostname.name && hostname.hostname && !hostname.hostname.includes("{instance}")) {
       aliases.push(hostname.hostname.replaceAll("{project}", config.project.id));
     }
     for (const alias of aliases) {

@@ -9,11 +9,13 @@ const UNKNOWN_FAILURE_MESSAGE = "Unknown runner failure";
 
 /**
  * Fixed descriptions for errors that carry their code as the message, as the credential store throws them
- * (`new Error("CLIFN_CREDENTIAL_STORE_BUSY")`). The classification gives the description instead of repeating the code.
+ * (`new Error("CLIFN_CREDENTIAL_STORE_BUSY")`, now also with that `code`). The classification gives the description
+ * instead of repeating the code.
  */
 const MESSAGE_CODE_DESCRIPTIONS: Readonly<Record<string, string>> = Object.freeze({
   CLIFN_CREDENTIAL_STORE_BUSY: "The credential store is locked by another writer; try again when it has finished.",
   CLIFN_CREDENTIAL_SYMLINK: "The credentials file is a symbolic link, so it was not used.",
+  CLIFN_CREDENTIAL_DIRECTORY_SYMLINK: "The credentials directory is a symbolic link, so it was not used.",
   CLIFN_INVALID_PROFILE_NAME: "The credential profile name is not valid.",
 });
 
@@ -108,7 +110,9 @@ function classifyFields(
   let payload: RunnerErrorPayload;
 
   if (typeof code === "string" && code.length <= MAX_ERROR_CODE_LENGTH && ERROR_CODE_PATTERN.test(code)) {
-    payload = { code, message: plainMessage(error, message) };
+    // A listed error whose message is its own code (the credential store's) keeps its fixed description.
+    const described = message === code && Object.hasOwn(MESSAGE_CODE_DESCRIPTIONS, code);
+    payload = { code, message: described ? describeMessageCode(code) : plainMessage(error, message) };
   } else if (
     typeof message === "string" &&
     message.length <= maxMessageCodeLength &&

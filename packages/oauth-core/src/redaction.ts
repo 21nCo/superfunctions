@@ -1,3 +1,5 @@
+import { maskCredentialSpans } from "./redaction-spans.js";
+
 const REDACTED = "[REDACTED]";
 
 const SECRET_KEYS = new Set([
@@ -21,9 +23,31 @@ const SECRET_KEYS = new Set([
   "state",
   "token",
 ]);
+// Credential keys added after the base key set. They are masked by passes that
+// run over the base passes' output, so the base masking is a floor: the added
+// passes only replace text with the marker.
+const ADDED_SECRET_KEYS = new Set([
+  "auth_code",
+  "code",
+  "o_auth_code",
+  "o_auth_state",
+  "oauth_code",
+]);
 const EMBEDDED_URL = /\b[a-z][a-z0-9+.-]*:\/{1,2}[^\s<>"']+/gi;
 const AUTHORIZATION_CREDENTIAL_LINE =
   /(\b(?:proxy[-_])?authorization\b["']?\s*[=:]\s*)[^\r\n]*/gi;
+// Percent-escaped spellings of the authorization keys (`%61uthorization`,
+// `proxy%2Dauthorization`). A key starts after a non-word character or an
+// escape of one, so `x%41authorization` stays a different key. The leading
+// character is captured rather than looked behind, since Safari 16.0-16.3
+// lacks lookbehind.
+const ESCAPED_AUTHORIZATION_LINE = new RegExp(
+  "(^|%(?:[01][0-9a-f]|2[0-9a-f]|3[a-f]|40|5[b-e]|60|7[b-f])|[^a-z0-9_])" +
+    `((?:${escapable("proxy")}(?:[-_]|%2d|%5f))?${escapable("authorization")}` +
+    "[\"']?\\s*[=:]\\s*)[^\\r\\n]*",
+  "gi",
+);
+const ESCAPED_AUTHORIZATION_KEY = new RegExp(ESCAPED_AUTHORIZATION_LINE.source, "i");
 const KEY_VALUE_ASSIGNMENT =
   /(\b([a-z][a-z0-9_-]*)\b["']?\s*[=:]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*(?=\r?\n|$)|'(?:\\.|[^'\\])*(?=\r?\n|$)|[^\r\n]+?(?=(?:[ \t,;]+[a-z][a-z0-9_-]*\b["']?\s*[=:])|\r?\n|$))/gi;
 
@@ -83,7 +107,17 @@ function redact(
   }
   if (!value || typeof value !== "object") return value;
   if (value instanceof URL) {
-    return redactUrl(value, options.maxStringLength, options.redactionMarker);
+    return truncate(
+      maskSpans(
+        maskAddedUrlKeys(
+          redactUrl(value, options.maxStringLength, options.redactionMarker),
+          options.redactionMarker,
+        ),
+        options.redactionMarker,
+        true,
+      ),
+      options.maxStringLength,
+    );
   }
   if (value instanceof Date) {
     return Number.isNaN(value.getTime()) ? "Invalid Date" : value.toISOString();
@@ -136,7 +170,7 @@ function redactMap(
     for (const [key, entry] of value) {
       entries.push([
         redact(key, options, depth + 1, ancestors),
-        typeof key === "string" && isSecretKey(key)
+        typeof key === "string" && isCredentialKey(key)
           ? options.redactionMarker
           : redact(entry, options, depth + 1, ancestors),
       ]);
@@ -188,7 +222,7 @@ function redactRecord(
     defineEnumerable(
       redacted,
       key,
-      isSecretKey(key)
+      isCredentialKey(key)
         ? options.redactionMarker
         : redact(value[key], options, depth + 1, ancestors),
     );
@@ -269,6 +303,41 @@ function redactString(
   redactionMarker: string,
 ): string {
   const redactedUrl = maybeRedactUrl(value, maxLength, redactionMarker);
+  if (redactedUrl !== undefined) {
+    return truncate(
+      maskSpans(maskAddedUrlKeys(redactedUrl, redactionMarker), redactionMarker, true),
+      maxLength,
+    );
+  }
+  return truncate(
+    maskSpans(
+      maskAddedCredentials(redactBaseString(value, maxLength, redactionMarker), redactionMarker),
+      redactionMarker,
+    ),
+    maxLength,
+  );
+}
+
+/**
+ * The last pass: credential spans in free text (see `redaction-spans.ts`),
+ * over the output of every other pass. It only replaces text with the marker.
+ */
+function maskSpans(value: string, redactionMarker: string, inUrl = false): string {
+  return maskCredentialSpans(value, {
+    marker: redactionMarker,
+    encodedMarker: encodeQueryValue(redactionMarker),
+    inUrl,
+    isCredentialKey,
+  });
+}
+
+/** The base passes. Their output is the floor the added passes build on. */
+function redactBaseString(
+  value: string,
+  maxLength: number,
+  redactionMarker: string,
+): string {
+  const redactedUrl = maybeRedactUrl(value, maxLength, redactionMarker);
   if (redactedUrl !== undefined) return redactedUrl;
   const redacted = value
     .replace(
@@ -283,18 +352,146 @@ function redactString(
       KEY_VALUE_ASSIGNMENT,
       (match, prefix: string, key: string) => {
         if (!isSensitiveUrlKey(key)) return match;
-        const valueStart = match.slice(prefix.length, prefix.length + 1);
-        const quote = valueStart === '"' || valueStart === "'" ? valueStart : "";
-        return `${prefix}${quote}${redactionMarker}${quote}`;
+        return maskAssignment(match, prefix, redactionMarker);
       },
     );
-  return redacted.length > maxLength
-    ? `${redacted.slice(0, maxLength)}…`
-    : redacted;
+  return truncate(redacted, maxLength);
+}
+
+/**
+ * The added passes, over the base output of a string that is not itself a
+ * URL: the added credential keys in embedded URL queries and in key=value
+ * text, then escaped authorization keys. Each only replaces text with the
+ * marker, so nothing the base masked becomes visible. An added value that
+ * holds an escaped authorization key keeps that key, so the last pass still
+ * masks the rest of its line.
+ */
+function maskAddedCredentials(value: string, redactionMarker: string): string {
+  const withUrls = value.replace(
+    EMBEDDED_URL,
+    (candidate) => maskAddedUrlKeys(candidate, redactionMarker, true),
+  );
+  return maskAddedAssignments(withUrls, redactionMarker, urlSpans(withUrls)).replace(
+    ESCAPED_AUTHORIZATION_LINE,
+    (_match, lead: string, prefix: string) => `${lead}${prefix}${redactionMarker}`,
+  );
+}
+
+/** Start and end offsets of the embedded URLs in `value`, in order. */
+function urlSpans(value: string): Array<[number, number]> {
+  return Array.from(value.matchAll(EMBEDDED_URL), (match) => [match.index, match.index + match[0].length]);
+}
+
+/**
+ * Masks key=value assignments of the added keys. With an empty marker, the
+ * base pass leaves a base credential's value empty, so the scan resumes right
+ * after that key's prefix instead of letting it absorb the next assignment.
+ */
+function maskAddedAssignments(
+  value: string,
+  redactionMarker: string,
+  urls: Array<[number, number]>,
+): string {
+  const encodedMarker = encodeQueryValue(redactionMarker);
+  const pattern = new RegExp(KEY_VALUE_ASSIGNMENT.source, "gi");
+  let output = "";
+  let copied = 0;
+  let url = 0;
+  for (let match = pattern.exec(value); match; match = pattern.exec(value)) {
+    const [text, prefix, key] = match;
+    if (!isAddedKey(key)) {
+      if (!redactionMarker && isSensitiveUrlKey(key)) pattern.lastIndex = match.index + prefix.length;
+      continue;
+    }
+    while (url < urls.length && urls[url][1] <= match.index) url += 1;
+    const inUrl = url < urls.length && urls[url][0] <= match.index;
+    if (isMaskedValue(text.slice(prefix.length), redactionMarker, encodedMarker, inUrl)) continue;
+    const escapedKey = escapedAuthorizationKeyIn(text.slice(prefix.length));
+    output += value.slice(copied, match.index) + maskAssignment(text, prefix, redactionMarker) +
+      (escapedKey === undefined ? "" : ` ${escapedKey}${redactionMarker}`);
+    copied = match.index + text.length;
+  }
+  return output + value.slice(copied);
+}
+
+/** The first escaped authorization key in `value` with its separator, if any. */
+function escapedAuthorizationKeyIn(value: string): string | undefined {
+  return ESCAPED_AUTHORIZATION_KEY.exec(value)?.[2];
+}
+
+/**
+ * Whether a key=value value is already just the marker. Inside an embedded
+ * URL, the URL pass leaves `%5BREDACTED%5D` followed by the next `&`
+ * parameters. An encoded marker that reads the same as the raw one proves
+ * nothing.
+ */
+function isMaskedValue(
+  value: string,
+  redactionMarker: string,
+  encodedMarker: string,
+  inUrl: boolean,
+): boolean {
+  if (!redactionMarker) return false;
+  if (value === redactionMarker) return true;
+  return inUrl && encodedMarker !== redactionMarker &&
+    (value === encodedMarker || value.startsWith(`${encodedMarker}&`));
+}
+
+/**
+ * Masks the values of added credential keys in a serialized URL's query in
+ * place, leaving every other character as it was. In text, a value that holds
+ * an escaped authorization key keeps that key as its own segment for the
+ * line pass.
+ */
+function maskAddedUrlKeys(url: string, redactionMarker: string, inText = false): string {
+  const queryStart = url.indexOf("?");
+  if (queryStart === -1) return url;
+  const hashStart = url.indexOf("#", queryStart);
+  const queryEnd = hashStart === -1 ? url.length : hashStart;
+  let encodedMarker: string | undefined;
+  let changed = false;
+  const segments = url.slice(queryStart + 1, queryEnd).split("&").map((segment) => {
+    const [entry] = new URLSearchParams(segment);
+    if (!entry || !isAddedKey(entry[0])) return segment;
+    encodedMarker ??= encodeQueryValue(redactionMarker);
+    const separator = segment.indexOf("=");
+    const escapedKey = inText && separator !== -1
+      ? escapedAuthorizationKeyIn(segment.slice(separator + 1))
+      : undefined;
+    const masked = `${separator === -1 ? segment : segment.slice(0, separator)}=${encodedMarker}` +
+      (escapedKey === undefined ? "" : `&${escapedKey}${encodedMarker}`);
+    if (masked !== segment) changed = true;
+    return masked;
+  });
+  return changed
+    ? `${url.slice(0, queryStart + 1)}${segments.join("&")}${url.slice(queryEnd)}`
+    : url;
+}
+
+function maskAssignment(match: string, prefix: string, redactionMarker: string): string {
+  const valueStart = match.slice(prefix.length, prefix.length + 1);
+  const quote = valueStart === '"' || valueStart === "'" ? valueStart : "";
+  return `${prefix}${quote}${redactionMarker}${quote}`;
+}
+
+function encodeQueryValue(value: string): string {
+  return new URLSearchParams([["", value]]).toString().slice(1);
+}
+
+function truncate(value: string, maxLength: number): string {
+  return value.length > maxLength ? `${value.slice(0, maxLength)}…` : value;
 }
 
 function isSensitiveUrlKey(key: string): boolean {
   return normalizeKey(key) === "code" || isSecretKey(key);
+}
+
+function isCredentialKey(key: string): boolean {
+  return isSecretKey(key) || isAddedKey(key);
+}
+
+function isAddedKey(key: string): boolean {
+  return ADDED_SECRET_KEYS.has(normalizeKey(key));
 }
 
 function isSecretKey(key: string): boolean {
@@ -323,4 +520,13 @@ function trimUnderscores(value: string): string {
   while (start < end && value[start] === "_") start += 1;
   while (end > start && value[end - 1] === "_") end -= 1;
   return value.slice(start, end);
+}
+
+/** Matches `word` with any of its characters percent-escaped. */
+function escapable(word: string): string {
+  return [...word].map((char) => {
+    const lower = char.toLowerCase().charCodeAt(0).toString(16);
+    const upper = char.toUpperCase().charCodeAt(0).toString(16);
+    return lower === upper ? `(?:${char}|%${lower})` : `(?:${char}|%${lower}|%${upper})`;
+  }).join("");
 }

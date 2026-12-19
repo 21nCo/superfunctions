@@ -131,6 +131,22 @@ export interface VerifiedRuntimeToken {
   token: ServiceTokenRecord;
 }
 
+/**
+ * Raised when an identified runtime token is presented outside its tenant,
+ * namespace or environment binding. It carries the token id (never the raw
+ * token) so the router can audit the mismatch as permission_denied.
+ */
+export class RuntimeTokenBindingError extends SecFnForbiddenError {
+  constructor(
+    message: string,
+    readonly tokenId: string,
+    readonly tokenTenantId?: string,
+  ) {
+    super(message);
+    this.name = "RuntimeTokenBindingError";
+  }
+}
+
 export class VaultService {
   constructor(
     private readonly db: Adapter,
@@ -800,11 +816,28 @@ export class VaultService {
       tenantId: input.tenantId ?? namespace?.tenantId ?? environment?.tenantId,
       namespace: namespace?.slug ?? (input.namespace ? normalizeSlug(input.namespace) : undefined),
       environment: environment?.name ?? (input.environment ? normalizeName(input.environment) : undefined),
-      scopes: input.scopes,
+      scopes: [...input.scopes],
       expiresAt: input.expiresAt,
       createdBy: input.createdBy,
       createdAt: nowIso(),
     };
+    // Audit first, then store. The token only becomes usable once its row
+    // exists, and the row is written only after the creation audit succeeded,
+    // so an audit failure (or a crash at any point) fails closed: at worst an
+    // audit event names a token id that was never stored. The raw token is
+    // never part of the event or of any error.
+    await this.audit.write({
+      type: "policy_violation",
+      // Lifecycle event, not a violation: same severity as token revocation.
+      severity: "info",
+      tenantId: record.tenantId,
+      namespace: record.namespace,
+      environment: record.environment,
+      actorId: input.createdBy,
+      resource: `service-token:${record.id}`,
+      action: "create",
+      metadata: { tokenId: record.id, name: record.name, scopes: [...record.scopes], expiresAt: record.expiresAt },
+    });
     await this.db.create({ model: "secfn_service_tokens", data: record as unknown as Record<string, unknown> });
     return { token, record: omit(record as unknown as Record<string, unknown>, ["tokenHash"]) as Omit<ServiceTokenRecord, "tokenHash"> };
   }
@@ -843,7 +876,7 @@ export class VaultService {
       throw new SecFnForbiddenError("Runtime token has expired");
     }
     scope = await this.validateScopeRepresentations(scope);
-    if (token.tenantId && token.tenantId !== scope.tenantId) throw new SecFnForbiddenError("Runtime token tenant mismatch");
+    if (token.tenantId && token.tenantId !== scope.tenantId) throw new RuntimeTokenBindingError("Runtime token tenant mismatch", token.id, token.tenantId);
     const namespace = scope.namespaceId
       ? await this.ensureNamespace({ ...scope, createdBy: "system", create: false })
       : await this.findNamespace({ tenantId: scope.tenantId, namespace: scope.namespace });
@@ -851,10 +884,10 @@ export class VaultService {
       ? await this.ensureEnvironment({ ...scope, namespaceId: namespace?.id, createdBy: "system", create: false })
       : undefined;
     if (token.namespace && token.namespace !== (namespace?.slug ?? normalizeSlug(scope.namespace ?? ""))) {
-      throw new SecFnForbiddenError("Runtime token namespace mismatch");
+      throw new RuntimeTokenBindingError("Runtime token namespace mismatch", token.id, token.tenantId);
     }
     if (token.environment && token.environment !== (environment?.name ?? normalizeName(scope.environment ?? DEFAULT_ENVIRONMENT))) {
-      throw new SecFnForbiddenError("Runtime token environment mismatch");
+      throw new RuntimeTokenBindingError("Runtime token environment mismatch", token.id, token.tenantId);
     }
     await this.db.update({
       model: "secfn_service_tokens",

@@ -7,6 +7,7 @@ import type {
   EnvironmentOutput,
   HealthCheck,
   HostnameSpec,
+  RouteHealthCheck,
   PortPolicyEntry,
   PortSpec,
   ProcessSpec,
@@ -313,6 +314,40 @@ function profileTunnelSpec(value: unknown, field: string): ProfileTunnelSpec {
   return { binding, routes, ...(ephemeral ? { ephemeral } : {}) };
 }
 
+/** The most a route check may wait: the default startup readiness deadline of a process or service. */
+const ROUTE_HEALTH_MAX_TIMEOUT_MS = 120_000;
+
+function routeHealth(value: unknown, field: string, match: string | undefined): RouteHealthCheck {
+  const input = record(value, field);
+  for (const key of Object.keys(input)) if (!["path", "expectedStatus", "timeoutMs"].includes(key)) fail(`${field}.${key} is not a route health field.`, `${field}.${key}`);
+  const healthPath = optionalString(input.path, `${field}.path`);
+  // The check path is relative to the route, so it can only reach what the route serves.
+  if (healthPath !== undefined && (!/^\/(?:[A-Za-z0-9._~!$&'()+,;=:@/-]*)$/.test(healthPath) || healthPath.includes("//") || healthPath.split("/").some((part) => part === "." || part === ".."))) {
+    fail(`${field}.path must be an unambiguous path below the route, starting with "/".`, `${field}.path`);
+  }
+  if (healthPath && healthPath !== "/" && match === "exact") fail(`${field}.path must be "/" for an exact route, which serves one path.`, `${field}.path`);
+  const expectedStatus = input.expectedStatus === undefined ? undefined : integer(input.expectedStatus, `${field}.expectedStatus`, 200, 599);
+  if (expectedStatus !== undefined && expectedStatus >= 300 && expectedStatus <= 399) fail(`${field}.expectedStatus cannot be a redirect; the check never follows redirects.`, `${field}.expectedStatus`);
+  const timeoutMs = input.timeoutMs === undefined ? undefined : integer(input.timeoutMs, `${field}.timeoutMs`, 1, ROUTE_HEALTH_MAX_TIMEOUT_MS);
+  return { ...(healthPath ? { path: healthPath } : {}), ...(expectedStatus === undefined ? {} : { expectedStatus }), ...(timeoutMs === undefined ? {} : { timeoutMs }) };
+}
+
+const LOCAL_NAME = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
+
+/**
+ * The exact name a local route serves, without the `.localhost` suffix: one
+ * or more lowercase DNS labels. A trailing `.localhost` is accepted and
+ * dropped, so `rhombus` and `rhombus.localhost` name the same route.
+ */
+export function exactLocalName(value: string, field = "name"): string {
+  const name = value.toLowerCase().endsWith(".localhost") ? value.slice(0, -".localhost".length) : value;
+  // One suffix only: a name ending in localhost itself would be stripped again when a recorded start is read back.
+  if (!LOCAL_NAME.test(name) || name === "localhost" || name.endsWith(".localhost") || `${name}.localhost`.length > 253) {
+    fail(`${field} must be lowercase DNS labels such as rhombus or api.rhombus, served as <name>.localhost.`, field);
+  }
+  return name;
+}
+
 function hostnameSpec(value: unknown, field: string): HostnameSpec {
   const input = record(value, field);
   const tls = input.tls === undefined ? "off" : string(input.tls, `${field}.tls`);
@@ -320,6 +355,10 @@ function hostnameSpec(value: unknown, field: string): HostnameSpec {
   const hostname = optionalString(input.hostname, `${field}.hostname`);
   const domain = optionalString(input.domain, `${field}.domain`);
   const host = optionalString(input.host, `${field}.host`);
+  const exact = optionalBoolean(input.exact, `${field}.exact`);
+  if (exact && (!domain || host)) fail(`${field}.exact requires a registered domain and excludes host.`, `${field}.exact`);
+  const name = input.name === undefined ? undefined : exactLocalName(string(input.name, `${field}.name`), `${field}.name`);
+  if (name !== undefined && (hostname || domain || host || exact)) fail(`${field}.name is a local route's exact .localhost name; it excludes hostname, domain, host and exact.`, `${field}.name`);
   // The generated alias adds a separator and a 22-character minimum
   // worktree suffix; a longer host cannot fit in one DNS label.
   if (host && (!domain || host.length > 40 || !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(host))) fail(`${field}.host requires a registered domain and one DNS label of at most 40 characters.`, `${field}.host`);
@@ -345,10 +384,13 @@ function hostnameSpec(value: unknown, field: string): HostnameSpec {
     ...(hostname ? { hostname } : {}),
     ...(domain ? { domain } : {}),
     ...(host ? { host } : {}),
+    ...(exact ? { exact } : {}),
+    ...(name ? { name } : {}),
     ...(routePath ? { path: routePath } : {}),
     ...(match ? { match: match as "exact" | "prefix" } : {}),
     ...(stripPrefix === undefined ? {} : { stripPrefix }),
     ...(domain ? {} : { tls }),
+    ...(input.health === undefined ? {} : { health: routeHealth(input.health, `${field}.health`, match) }),
     ...(stringArray(input.profiles, `${field}.profiles`) ? { profiles: stringArray(input.profiles, `${field}.profiles`) } : {}),
   };
 }
@@ -728,6 +770,7 @@ function validateReferences(config: DevFnConfig): void {
     }
   }
   for (const [name, spec] of Object.entries(config.hostnames ?? {})) {
+    if (spec.name) continue;
     if (spec.domain) {
       const label = spec.host ?? name;
       if (label.length > 40 || !/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label)) {

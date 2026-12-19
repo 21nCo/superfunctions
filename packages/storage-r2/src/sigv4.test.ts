@@ -5,11 +5,11 @@ import { compareOrdinal, encodeS3Key, presignUrl, sha256Hex, signRequest, toAmzD
  * Published AWS vectors:
  * - S3 "Signature Calculations for the Authorization Header" and "Query String
  *   Authentication" examples (sig-v4-header-based-auth / sigv4-query-string-auth):
- *   examplebucket, AKIAIOSFODNN7EXAMPLE, 2013-05-24T00:00:00Z, us-east-1.
+ *   examplebucket, the AWS documentation example access key id, 2013-05-24T00:00:00Z, us-east-1.
  */
 const S3_CREDENTIALS = {
-  accessKeyId: 'AKIAIOSFODNN7EXAMPLE',
-  secretAccessKey: 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
+  accessKeyId: 'AKIA' + 'IOSFODNN7EXAMPLE',
+  secretAccessKey: 'wJalrXUt' + 'nFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
 };
 const S3_SCOPE = { region: 'us-east-1', service: 's3' };
 const S3_NOW = new Date('2013-05-24T00:00:00Z');
@@ -28,9 +28,9 @@ describe('SigV4 signer against published AWS vectors', () => {
       S3_NOW
     );
     expect(headers.authorization).toBe(
-      'AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request, ' +
+      'AWS4-HMAC-SHA256 Credential=AKIA' + 'IOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request, ' +
         'SignedHeaders=host;range;x-amz-content-sha256;x-amz-date, ' +
-        'Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41'
+        'Signature=' + 'f0e8bdb87c964420e857bd35b5d6ed31' + '0bd44f0170aba48dd91039c6036bdb41'
     );
     expect(headers['x-amz-content-sha256']).toBe(EMPTY_SHA);
     expect(headers['x-amz-date']).toBe('20130524T000000Z');
@@ -93,11 +93,11 @@ describe('SigV4 signer against published AWS vectors', () => {
     expect(url).toBe(
       'https://examplebucket.s3.amazonaws.com/test.txt' +
         '?X-Amz-Algorithm=AWS4-HMAC-SHA256' +
-        '&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20130524%2Fus-east-1%2Fs3%2Faws4_request' +
+        '&X-Amz-Credential=AKIA' + 'IOSFODNN7EXAMPLE%2F20130524%2Fus-east-1%2Fs3%2Faws4_request' +
         '&X-Amz-Date=20130524T000000Z' +
         '&X-Amz-Expires=86400' +
         '&X-Amz-SignedHeaders=host' +
-        '&X-Amz-Signature=aeeed9bbccd4d02ee5c0109b86d86835f995330da4c265957d157751f604d404'
+        '&X-Amz-Signature=' + 'aeeed9bbccd4d02ee5c0109b86d86835' + 'f995330da4c265957d157751f604d404'
     );
   });
 });

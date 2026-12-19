@@ -2,6 +2,7 @@
 
 DevFn runs heterogeneous local environments through one command contract while keeping application processes native and infrastructure Compose-backed where appropriate.
 
+<!-- region:commands -->
 ```bash
 npx @devfn/cli init
 npx @devfn/cli init --yes
@@ -12,6 +13,9 @@ npx @devfn/cli logs app
 npx @devfn/cli down
 npx @devfn/cli domains register dev.example.test --tls internal
 npx @devfn/cli domains list
+npx @devfn/cli forward-443 install
+npx @devfn/cli forward-443 check
+npx @devfn/cli forward-443 undo
 npx @devfn/cli oauth-relay start dev.example.test
 npx @devfn/cli oauth-relay status
 npx @devfn/cli oauth-relay stop
@@ -19,7 +23,10 @@ npx @devfn/cli tunnel urls --profile share
 npx @devfn/cli up --profile share --allow-public
 ```
 
+`forward-443` (macOS only) redirects loopback port 443 to a dedicated loopback forward target port (8445) so previews use plain `https://<name>.localhost`: `install` and `undo` each make one `sudo` call, `check` needs no privileges, `--dry-run` prints the privileged script, and `--ipv6`/`--no-ipv6` and `--check-host` adjust them. It uses its own pf anchor and a boot-time LaunchDaemon, never edits `/etc/pf.conf` and flushes only its anchor; a direct connection to the redirect target (8445) hangs on macOS, which is why nothing connects there and DevFn's own HTTPS port is not a target; DevFn prints and checks the 443 address; see [ports and localhost routes](../docs/content/docs/ports-and-proxy.md).
+
 Registering a domain requires it to resolve already, and only to loopback addresses (`127.0.0.1`, or `::1` where available). A reserved name such as `dev.example.test` does not resolve until you configure local DNS for it yourself; DevFn never edits resolver, hosts or trust-store configuration.
+<!-- endregion:commands -->
 
 Profiles that declare public processes or ports require `--allow-public` on every start.
 `devfn oauth-relay start <domain>` serves one registered OAuth redirect URI host, `auth.<domain>` by default, for every worktree on the machine; see [the relay contract](../docs/configuration.md#oauth-callback-relay). `devfn tunnel register|list|unregister|urls|status|recover` manages public Cloudflare or ngrok tunnel bindings; `tunnel urls` and `tunnel status` report when each binding's public URLs are known and its provider's capability gaps; see [public tunnel routes](../docs/configuration.md#public-tunnel-routes) and [ngrok bindings](../docs/configuration.md#ngrok-bindings).
@@ -28,10 +35,14 @@ Profiles that declare public processes or ports require `--allow-public` on ever
 
 The first load of any manifest requires `--trust` because JSON and executable manifests can both declare lifecycle commands. Trust is bound to the manifest digest, so edits require review and trust again. Lifecycle mutations return receipts in JSON mode; read-only commands return command-specific structured data, and failures use stable error codes. Runtime files are written with restrictive permissions under `.devfn/` by default.
 
-Setup tasks (finite `task` processes or Compose services) run before the nodes that depend on them; a start fails, and rolls back, when one fails, times out or is cancelled. The first SIGINT or SIGTERM received while a task runs cancels it and the start; a second of either kind ends DevFn at once. Outside task runs both signals keep their default behavior. A recorded success for a task's current input revision skips it. A non-idempotent task with an attempt since its last success that may have partly applied (an idempotent one reruns instead), or a run-once task whose inputs changed, blocks every later start before anything is mutated until `devfn up --rerun-task <name>` (repeatable; `devfn restart --rerun-task <name>` for a running lifecycle) runs it explicitly. A start also blocks while something an earlier attempt left running cannot be verified stopped. DevFn never reverts what a task did. See the configuration reference for the full rerun contract.
+Setup tasks (finite `task` processes or Compose services) run before the nodes that depend on them; a start fails, and rolls back, when one fails, times out or is cancelled. A SIGINT, SIGTERM or SIGHUP received during a start cancels the running task and the start (see below). A recorded success for a task's current input revision skips it. A non-idempotent task with an attempt since its last success that may have partly applied (an idempotent one reruns instead), or a run-once task whose inputs changed, blocks every later start before anything is mutated until `devfn up --rerun-task <name>` (repeatable; `devfn restart --rerun-task <name>` for a running lifecycle) runs it explicitly. A start also blocks while something an earlier attempt left running cannot be verified stopped. DevFn never reverts what a task did. See the configuration reference for the full rerun contract.
 
 For automation, `devfn up --json` emits one lifecycle receipt object containing `state`, `instanceId`, `invocationId`, allocations, managed processes/services, and resolved URLs. Failures emit `{ "ok": false, "error": { "code": "DEVFN_*", "message": "..." } }` and exit nonzero. Treat fields not documented here as additive.
 
 DevFn v0.1 uses transactional CLI-managed state rather than a daemon. Runtime logic is platform-aware; macOS and Linux are the validated first-release hosts, while Windows process ownership is implemented but requires platform CI before it is declared supported.
+
+`devfn up --name rhombus` serves the profile's local route on exactly `rhombus.localhost` for that start (`--name <route>=<name>` with several local routes; the manifest equivalent is `hostnames.<route>.name`). One running lifecycle holds a name at a time: another worktree or runtime asking for it fails with `DEVFN_LOCAL_NAME_HELD`, naming the holder and the `devfn down` that frees it; a holder verified dead is reclaimed. Without it, routes keep their unique worktree names. See the configuration reference.
+
+Interrupting a start: SIGINT, SIGTERM or SIGHUP received by `up` or `restart` at any point of the start (planning, port leasing, process and Compose start, readiness and listener waits, route install, setup tasks) rolls back what that invocation started, releases its leases and routes, records a `failed` receipt (an interrupt before anything was started leaves none) and fails with `DEVFN_START_INTERRUPTED` (`details.signal` names the signal), so the next `up` of that runtime starts at once. A second signal of any of these kinds ends DevFn at once. `--timeout <seconds>` bounds the whole start the same way and fails with `DEVFN_START_TIMEOUT` (`details.timeoutSeconds`); there is no default, so pass a value below your shell's or agent harness's own timeout. If `restart` is interrupted after the old runtime was stopped, the old runtime is not restarted, and the failed receipt and error say so; before that point the old runtime keeps running. Both codes exit 1. `down` is not interruptible this way: an interrupted `down` is completed by the next lifecycle command. A signal that arrives while DevFn waits for another command's lifecycle lock, or inside a single `docker compose up`, is acted on when that step returns. SIGKILL cannot be handled; locks it leaves are recovered by the next command.
 
 Named runtimes let one checkout run several lifecycles at once: `devfn up --runtime review` starts runtime `review` beside the default one, `devfn runtimes` lists them, and `down`, `restart`, `status`, `logs`, `doctor`, `url` and `tunnel urls` act on the runtime `--runtime` selects (the default runtime without it). A named runtime refuses environment outputs without a `{runtime}` file-name token and Wrangler, Xcode or extfn processes without an explicit `artifacts` choice; see the configuration reference.

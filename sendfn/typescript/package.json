@@ -145,7 +145,7 @@
   },
   "devDependencies": {
     "@aws-sdk/client-ses": "^3.400.0",
-    "@superfunctions/db": "0.4.3",
+    "@superfunctions/db": "0.4.4",
     "@types/node": "^20.11.0",
     "apns2": "^11.0.0",
     "esbuild": "0.21.5",

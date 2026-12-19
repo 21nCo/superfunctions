@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { lstatSync, type BigIntStats } from "node:fs";
+import { lstatSync, readFileSync, type BigIntStats } from "node:fs";
 import { constants, lstat, open, realpath, rm, writeFile, type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,6 +21,7 @@ import {
 } from "@devfn/core";
 import { FilePortRegistry, renderPortInventory } from "@devfn/ports";
 import { defaultStateDir } from "@devfn/config";
+import { forwardCommand } from "./forward-443.js";
 
 interface ParsedArgs {
   command: string;
@@ -39,10 +40,17 @@ interface ParsedArgs {
   certificateFile?: string;
   keyFile?: string;
   host?: string;
+  checkHost?: string;
+  ipv6?: boolean;
+  dryRun: boolean;
   tunnel: Partial<Record<"provider" | "domain" | "accountId" | "zoneId" | "tunnelId" | "credentialsFile" | "apiTokenEnv" | "authtokenEnv" | "apiKeyEnv", string>>;
   nonproduction: boolean;
   ephemeral: boolean;
   rerunTasks: string[];
+  /** --name values by route; "" stands for the profile's only local route. */
+  localNames: Record<string, string>;
+  /** Seconds the whole start may take (up, restart). */
+  timeoutSeconds?: number;
 }
 
 export interface CliOptions { cwd?: string; env?: NodeJS.ProcessEnv; stdout?: (text: string) => void; stderr?: (text: string) => void }
@@ -64,6 +72,8 @@ Commands:
   url [name]           Print resolved local URLs
   domains [list|register|unregister]  Manage machine-owned development domains
   oauth-relay [status|start <domain>|stop]  Manage the machine's OAuth callback relay
+  forward-443 [install|check|undo|print]
+                       macOS: forward loopback port 443 to the DevFn HTTPS port (one sudo step)
   tunnel [list|register <name>|unregister <name>|urls|status <name>|recover <name>]
                        Manage machine public tunnel bindings and preview public URLs
 
@@ -73,9 +83,18 @@ Options:
                        logs, doctor, url, tunnel urls); omitted selects the default runtime
   --config <path>      Use an explicit manifest
   --json               Emit one machine-readable JSON value
+  --version            Print the DevFn CLI version
   --trust              Trust the current manifest digest before loading it
   --allow-public       Confirm processes, ports or tunnel routes declared as public exposure
+  --timeout <seconds>  up, restart: bound the whole start; on expiry what it started is rolled back
+                       (DEVFN_START_TIMEOUT). Pass a value below your shell's own timeout.
+                       SIGINT, SIGTERM or SIGHUP during a start also roll it back
+                       (DEVFN_START_INTERRUPTED); a second signal ends DevFn at once.
   --rerun-task <name>  Run a task on this start although its record would skip or block it (repeatable)
+  --name [<route>=]<name>
+                       up, restart: serve a local route on exactly <name>.localhost for this start
+                       (the profile's only local route, or the named one; repeatable). One running
+                       lifecycle holds a name at a time.
   --yes                Confirm devfn init writes
   --state-dir <path>   Override machine state (primarily for testing)
   --output <path>      Write a ports report
@@ -89,6 +108,9 @@ Options:
                        Cloudflare binding fields; the token is read from the named variable, never stored
   --authtoken-env, --api-key-env
                        ngrok binding credential variable names; values are never stored
+  --ipv6, --no-ipv6    forward-443: include or omit the ::1 rule (default: when ::1 is available)
+  --check-host <name>  forward-443 check: the .localhost name to request (default rhombus.localhost)
+  --dry-run            forward-443: print the privileged script instead of running it
   --ephemeral          Register an ngrok binding whose URLs are assigned only after start
   --nonproduction      Confirm a tunnel binding uses a nonproduction account and domain
 `;
@@ -100,7 +122,8 @@ function parse(argv: readonly string[]): ParsedArgs {
   const positionals: string[] = [];
   const values: Record<string, string | boolean> = {};
   const rerunTasks: string[] = [];
-  const takesValue = new Set(["--profile", "--runtime", "--config", "--state-dir", "--output", "--tail", "--tls", "--cert", "--key", "--host", ...Object.keys(TUNNEL_OPTIONS)]);
+  const localNames: Record<string, string> = Object.create(null) as Record<string, string>;
+  const takesValue = new Set(["--profile", "--runtime", "--config", "--state-dir", "--output", "--tail", "--tls", "--cert", "--key", "--host", "--check-host", "--timeout", ...Object.keys(TUNNEL_OPTIONS)]);
   for (let index = 0; index < argv.length; index += 1) {
     const token = argv[index];
     if (!token.startsWith("--")) { positionals.push(token); continue; }
@@ -111,18 +134,33 @@ function parse(argv: readonly string[]): ParsedArgs {
       index += 1;
       continue;
     }
+    if (token === "--name") {
+      const value = argv[index + 1];
+      if (!value || value.startsWith("--")) throw new DevFnError("DEVFN_RUNTIME_INVALID", `${token} requires a value.`);
+      const separator = value.indexOf("=");
+      const route = separator < 0 ? "" : value.slice(0, separator);
+      const name = separator < 0 ? value : value.slice(separator + 1);
+      if ((separator >= 0 && !route) || !name) throw new DevFnError("DEVFN_RUNTIME_INVALID", "--name takes <name> or <route>=<name>.");
+      if (Object.hasOwn(localNames, route)) throw new DevFnError("DEVFN_RUNTIME_INVALID", route ? `--name names route ${route} more than once.` : "--name <name> is given more than once; name each route with <route>=<name>.");
+      localNames[route] = name;
+      index += 1;
+      continue;
+    }
     if (takesValue.has(token)) {
       const value = argv[index + 1];
       if (!value || value.startsWith("--")) throw new DevFnError("DEVFN_RUNTIME_INVALID", `${token} requires a value.`);
       values[token] = value; index += 1;
-    } else if (["--json", "--yes", "--trust", "--allow-public", "--nonproduction", "--ephemeral", "--help"].includes(token)) values[token] = true;
+    } else if (["--json", "--yes", "--trust", "--allow-public", "--nonproduction", "--ephemeral", "--help", "--version", "--ipv6", "--no-ipv6", "--dry-run"].includes(token)) values[token] = true;
     else throw new DevFnError("DEVFN_RUNTIME_INVALID", `Unknown option ${token}.`);
   }
   const tailValue = values["--tail"];
   const tail = typeof tailValue === "string" && /^\d+$/.test(tailValue) ? Number(tailValue) : undefined;
   if (tailValue !== undefined && (tail === undefined || !Number.isSafeInteger(tail))) throw new DevFnError("DEVFN_RUNTIME_INVALID", "--tail must be a non-negative integer.");
+  const timeoutValue = values["--timeout"];
+  const timeoutSeconds = typeof timeoutValue === "string" && /^(\d+(\.\d+)?|\.\d+)$/.test(timeoutValue) ? Number(timeoutValue) : undefined;
+  if (timeoutValue !== undefined && (timeoutSeconds === undefined || !(timeoutSeconds > 0) || timeoutSeconds > 2_147_483)) throw new DevFnError("DEVFN_RUNTIME_INVALID", "--timeout must be a positive number of seconds (at most 2147483).");
   return {
-    command: values["--help"] ? "help" : positionals.shift() ?? "help",
+    command: values["--help"] ? "help" : values["--version"] ? "version" : positionals.shift() ?? "help",
     positionals,
     json: values["--json"] === true,
     yes: values["--yes"] === true,
@@ -138,10 +176,15 @@ function parse(argv: readonly string[]): ParsedArgs {
     ...(typeof values["--cert"] === "string" ? { certificateFile: values["--cert"] } : {}),
     ...(typeof values["--key"] === "string" ? { keyFile: values["--key"] } : {}),
     ...(typeof values["--host"] === "string" ? { host: values["--host"] } : {}),
+    ...(typeof values["--check-host"] === "string" ? { checkHost: values["--check-host"] } : {}),
+    ...(values["--ipv6"] === true || values["--no-ipv6"] === true ? { ipv6: values["--ipv6"] === true && values["--no-ipv6"] !== true } : {}),
+    dryRun: values["--dry-run"] === true,
     tunnel: Object.fromEntries(Object.entries(TUNNEL_OPTIONS).flatMap(([flag, key]) => typeof values[flag] === "string" ? [[key, values[flag]]] : [])),
     nonproduction: values["--nonproduction"] === true,
     ephemeral: values["--ephemeral"] === true,
     rerunTasks,
+    localNames,
+    ...(timeoutSeconds === undefined ? {} : { timeoutSeconds }),
   };
 }
 
@@ -366,7 +409,7 @@ async function portsCommand(args: ParsedArgs, cwd: string, stateDir: string, loa
 }
 
 async function urlCommand(args: ParsedArgs, orchestrator: DevFnOrchestrator, loaded: LoadedConfig): Promise<unknown> {
-  const status = await orchestrator.status({ config: loaded.config, root: loaded.root, ...(args.runtime ? { runtime: args.runtime } : {}) }) as { urls?: Record<string, string> };
+  const status = await orchestrator.status({ config: loaded.config, root: loaded.root, probeRoutes: false, ...(args.runtime ? { runtime: args.runtime } : {}) }) as { urls?: Record<string, string> };
   const name = args.positionals[0];
   if (!name) return { ok: true, urls: status.urls ?? {} };
   const url = status.urls?.[name];
@@ -451,47 +494,50 @@ async function tunnelCommand(args: ParsedArgs, cwd: string, stateDir: string, lo
   throw new DevFnError("DEVFN_RUNTIME_INVALID", `Unknown tunnel action ${action}. Expected list, register, unregister, urls, status or recover.`);
 }
 
+const START_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+
 /**
- * While a task runs, the first SIGINT or SIGTERM stops it and the start,
- * which rolls back what it started; a second one ends DevFn at once. Outside
- * task runs both keep their default behavior.
+ * For up and restart, from command dispatch until the command returns: the
+ * first SIGINT, SIGTERM or SIGHUP, or the --timeout deadline, aborts the
+ * start, which rolls back what it started and fails with DEVFN_START_INTERRUPTED
+ * or DEVFN_START_TIMEOUT. A second signal ends DevFn at once (default
+ * behavior). Other commands keep default signal handling.
  */
-function taskCancellation(): { signal: AbortSignal; whileTaskRuns: <T>(run: () => Promise<T>) => Promise<T> } {
+function startCancellation(args: ParsedArgs): { signal: AbortSignal; dispose: () => void } {
   const controller = new AbortController();
-  const release = () => {
-    process.removeListener("SIGINT", abort);
-    process.removeListener("SIGTERM", abort);
-  };
-  // Either signal releases both, so the next one of either kind has its default behavior.
-  function abort() {
-    release();
-    controller.abort();
+  const handlers = new Map<NodeJS.Signals, () => void>();
+  const release = () => { for (const [name, handler] of handlers) process.removeListener(name, handler); handlers.clear(); };
+  for (const name of START_SIGNALS) {
+    const handler = () => {
+      // Any one signal releases all three, so the next one of any kind has its default behavior.
+      release();
+      controller.abort(new DevFnError("DEVFN_START_INTERRUPTED", `DevFn start was interrupted by ${name}.`, { signal: name }));
+    };
+    handlers.set(name, handler);
+    process.on(name, handler);
   }
-  return {
-    signal: controller.signal,
-    whileTaskRuns: async (run) => {
-      process.on("SIGINT", abort);
-      process.on("SIGTERM", abort);
-      try { return await run(); }
-      finally { release(); }
-    },
-  };
+  const timer = args.timeoutSeconds === undefined ? undefined : setTimeout(() => {
+    // The deadline counts as the first signal: a signal during the rollback that follows ends DevFn at once.
+    release();
+    controller.abort(new DevFnError("DEVFN_START_TIMEOUT", `DevFn start did not finish within ${args.timeoutSeconds} s.`, { timeoutSeconds: args.timeoutSeconds }));
+  }, args.timeoutSeconds * 1000);
+  return { signal: controller.signal, dispose: () => { release(); if (timer) clearTimeout(timer); } };
 }
 
-async function executeCommand(args: ParsedArgs, cwd: string, stateDir: string, loaded: LoadedConfig): Promise<unknown> {
+async function executeCommand(args: ParsedArgs, cwd: string, stateDir: string, loaded: LoadedConfig, signal?: AbortSignal): Promise<unknown> {
   if (args.command === "domains") return await domainsCommand(args, cwd, stateDir, loaded);
   if (args.command === "tunnel") return await tunnelCommand(args, cwd, stateDir, loaded);
   const orchestrator = new DevFnOrchestrator();
   const lifecycle = { config: loaded.config, root: loaded.root, stateDir, ...(args.runtime ? { runtime: args.runtime } : {}) };
   const start = async (replace: boolean) => await orchestrator.up({ ...lifecycle, profile: args.profile, allowPublic: args.allowPublic,
-    ...(replace ? { replace } : {}), ...(args.rerunTasks.length ? { rerunTasks: args.rerunTasks } : {}), ...taskCancellation() });
+    ...(replace ? { replace } : {}), ...(args.rerunTasks.length ? { rerunTasks: args.rerunTasks } : {}), ...(Object.keys(args.localNames).length ? { localNames: args.localNames } : {}), ...(signal ? { signal } : {}) });
   const handlers: Record<string, () => Promise<unknown>> = {
-    up: async () => await start(false),
-    down: async () => await orchestrator.down(lifecycle),
-    restart: async () => await start(true),
+    up: async () => { const receipt = await start(false); return { ok: receipt.state === "ready", ...receipt }; },
+    down: async () => { const receipt = await orchestrator.down(lifecycle); return { ok: receipt.state === "stopped", ...receipt }; },
+    restart: async () => { const receipt = await start(true); return { ok: receipt.state === "ready", ...receipt }; },
     status: async () => await orchestrator.status(lifecycle),
     doctor: async () => await orchestrator.doctor({ ...lifecycle, profile: args.profile }),
-    logs: async () => await orchestrator.logs({ config: loaded.config, root: loaded.root, name: args.positionals[0], tail: args.tail, ...(args.runtime ? { runtime: args.runtime } : {}) }),
+    logs: async () => ({ ok: true, runtime: args.runtime && args.runtime !== "default" ? args.runtime : null, logs: await orchestrator.logs({ config: loaded.config, root: loaded.root, name: args.positionals[0], tail: args.tail, ...(args.runtime ? { runtime: args.runtime } : {}) }) }),
     runtimes: async () => {
       if (args.positionals.length) throw new DevFnError("DEVFN_RUNTIME_INVALID", "runtimes takes no arguments.");
       return { ok: true, runtimes: await listRuntimeReceipts(loaded.config, loaded.root) };
@@ -510,8 +556,8 @@ const RUNTIME_COMMANDS = new Set(["up", "down", "restart", "status", "logs", "do
 /** Tunnel binding fields that name the environment variable holding a credential, never the credential. */
 const CREDENTIAL_REFERENCES = new Set(["apiTokenEnv", "authtokenEnv", "apiKeyEnv"]);
 
-/** Result maps keyed by route names or hostnames, which carry worktree labels, not field names. */
-const URL_MAPS = new Set(["urls", "publicUrls"]);
+/** Result maps keyed by route names or hostnames, which carry worktree labels, not field names (names holds each route's exact hostname). */
+const URL_MAPS = new Set(["urls", "publicUrls", "names"]);
 
 /** A receipt's resource plan (ResourcePlan): its keys name resources, services and variables. */
 function isResourcePlan(value: unknown): boolean {
@@ -523,7 +569,7 @@ function isResourcePlan(value: unknown): boolean {
 
 /**
  * JSON output under the shared redaction, with three exceptions. The keys of
- * a `urls` or `publicUrls` map are data: only their values go through the
+ * a `urls`, `publicUrls` or `names` map are data: only their values go through the
  * redaction, so a route named like a secret field still shows its URL. A
  * receipt's resource plan is shown as planned: it is credential-free by
  * construction (target URLs reject userinfo and encoded data, secrets are
@@ -537,7 +583,8 @@ function isResourcePlan(value: unknown): boolean {
 function redactResult(value: unknown, credentialReferences: boolean): unknown {
   if (Array.isArray(value)) return value.map((item) => redactResult(item, credentialReferences));
   if (!value || typeof value !== "object") return value;
-  return Object.fromEntries(Object.entries(value).map(([key, nested]) => [key,
+  // A receipt's per-variable environment digests serve status's own comparison and stay in the owner-only receipt.
+  return Object.fromEntries(Object.entries(value).filter(([key]) => key !== "startupEnvironment").map(([key, nested]) => [key,
     key === "resources" && isResourcePlan(nested) ? nested
       : credentialReferences && CREDENTIAL_REFERENCES.has(key) && typeof nested === "string" && /^[A-Za-z_][A-Za-z0-9_]*$/.test(nested) ? nested
         : (redactValue({ [key]: null }) as Record<string, unknown>)[key] !== null ? "[REDACTED]"
@@ -546,22 +593,73 @@ function redactResult(value: unknown, credentialReferences: boolean): unknown {
             : redactResult(nested, credentialReferences)]));
 }
 
-function renderResult(args: ParsedArgs, result: unknown, output: ReturnType<typeof createOutput>): void {
-  if (args.json) { output.json(redactResult(result, args.command === "tunnel")); return; }
+/** Text for scripts: bare lines on stdout, with no level prefix or color. */
+function plainLines(lines: readonly string[], options: CliOptions): void {
+  if (lines.length === 0) return;
+  const text = `${lines.join("\n")}\n`;
+  if (options.stdout) options.stdout(text); else process.stdout.write(text);
+}
+
+/** The shared Caddy's state, its supervisor, restarts in the last hour and its most recent exit, with the log to read. */
+export function proxyLines(value: unknown): string[] {
+  if (!value || typeof value !== "object") return [];
+  const proxy = value as { caddy?: string; pid?: number; supervisor?: string; reason?: string; recentRestarts?: number; exits?: Array<{ at?: string; detail?: string; restartedPid?: number; error?: string }>; logPath?: string };
+  const caddy = proxy.caddy === "running" ? `running (pid ${proxy.pid})` : proxy.caddy === "none" ? "not started" : String(proxy.caddy);
+  const supervisor = proxy.supervisor === "not-running" ? "not supervised" : `supervisor ${String(proxy.supervisor)}`;
+  const restarts = proxy.recentRestarts ? `, ${proxy.recentRestarts} restart${proxy.recentRestarts === 1 ? "" : "s"} in the last hour` : "";
+  const lines = [`proxy caddy: ${caddy}, ${supervisor}${restarts}${proxy.reason ? `; ${proxy.reason}` : ""}`];
+  const last = proxy.exits?.at(-1);
+  if (last) lines.push(`proxy last exit: ${String(last.at)}: ${String(last.detail)}${last.restartedPid !== undefined ? ` Restarted as pid ${last.restartedPid}.` : ""}${last.error ? ` Restart failed: ${last.error}` : ""}`);
+  if (proxy.caddy !== "running" || last) lines.push(`proxy log: ${String(proxy.logPath)}`);
+  return lines;
+}
+
+/** One readable line per item of a status result: runtime header, processes, services, tasks, routes, then URLs. */
+function statusLines(result: Record<string, unknown>): string[] {
+  const named = (items: unknown, label: string, field: string) => (Array.isArray(items) ? items as Array<Record<string, unknown>> : []).map((item) => `${label} ${String(item.name)}: ${String(item[field])}`);
+  const routes = (Array.isArray(result.routes) ? result.routes : []) as Array<{ name: string; hostname: string; health: string; message: string }>;
+  const urls = Object.entries((result.urls ?? {}) as Record<string, string>);
+  const names = Object.entries((result.names ?? {}) as Record<string, string>);
+  const publicUrls = Object.entries((result.publicUrls ?? {}) as Record<string, string>);
+  const environmentChanged = (Array.isArray(result.environmentChanged) ? result.environmentChanged : []) as Array<{ name: string; variables: string[] }>;
+  const oneLine = (value: string) => value.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
+  return [
+    `runtime ${typeof result.runtime === "string" ? result.runtime : "default"}: ${String(result.state)}${typeof result.profile === "string" ? ` (profile ${result.profile})` : ""}`,
+    ...named(result.processes, "process", "state"),
+    ...environmentChanged.map((item) => `process ${item.name}: environment differs from start (${item.variables.join(", ")}); restarting this runtime applies this shell's values`),
+    ...named(result.services, "service", "state"),
+    ...named(result.tasks, "task", "status"),
+    ...routes.map((route) => `route ${route.name} (${route.hostname}): ${route.health === "not-configured" ? route.message : `${route.health}, ${route.message}`}`),
+    ...names.map(([route, hostname]) => `name ${route}: ${hostname}`),
+    ...proxyLines(result.proxy),
+    ...urls.map(([name, url]) => `url ${name}: ${url}`),
+    ...publicUrls.map(([name, url]) => `public url ${name}: ${url}${result.publicUrlsChanged === true ? " (changed since start)" : ""}`),
+  ].map(oneLine);
+}
+
+function renderResult(args: ParsedArgs, result: unknown, output: ReturnType<typeof createOutput>, options: CliOptions): void {
+  const safe = redactResult(result, args.command === "tunnel");
+  if (args.json) { output.json(safe); return; }
   if (args.command === "logs" && result && typeof result === "object") {
-    for (const [name, log] of Object.entries(result)) output.info(`${name}\n${log}`);
+    for (const [name, log] of Object.entries((result as { logs: Record<string, string> }).logs)) output.info(`${name}\n${log}`);
     return;
   }
   if (args.command === "url") {
-    const value = result as { url?: string | null; urls?: Record<string, string> };
-    for (const url of value.url ? [value.url] : Object.values(value.urls ?? {})) output.info(url);
+    const value = safe as { url?: string | null; urls?: Record<string, string> };
+    plainLines(value.url ? [value.url] : Object.values(value.urls ?? {}), options);
     return;
   }
+  if (args.command === "status") { plainLines(statusLines(safe as Record<string, unknown>), options); return; }
   if (args.command === "doctor") {
     for (const diagnostic of (result as { diagnostics: Array<{ severity: string; code: string; message: string }> }).diagnostics) output[diagnostic.severity === "error" ? "error" : diagnostic.severity === "warning" ? "warn" : "info"](`${diagnostic.code}: ${diagnostic.message}`);
     return;
   }
-  output.success(`${args.command} completed.`, result);
+  output.success(`${args.command} completed.`, safe);
+}
+
+/** This package's manifest, found next to dist/ (or src/) whichever the module runs from. */
+function packageManifest(): { name: string; version: string } {
+  return JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { name: string; version: string };
 }
 
 export async function runCli(argv: readonly string[], options: CliOptions = {}): Promise<number> {
@@ -575,7 +673,9 @@ export async function runCli(argv: readonly string[], options: CliOptions = {}):
   const stateDir = path.resolve(args.stateDir ?? defaultStateDir(options.env));
   try {
     // Before any command dispatches, so none silently ignores it.
+    if (args.timeoutSeconds !== undefined && args.command !== "up" && args.command !== "restart") throw new DevFnError("DEVFN_RUNTIME_INVALID", "--timeout applies only to up and restart.");
     if (args.rerunTasks.length && args.command !== "up" && args.command !== "restart") throw new DevFnError("DEVFN_RUNTIME_INVALID", "--rerun-task applies only to up and restart.");
+    if (Object.keys(args.localNames).length && args.command !== "up" && args.command !== "restart") throw new DevFnError("DEVFN_RUNTIME_INVALID", "--name applies only to up and restart.");
     if (args.runtime !== undefined) {
       // Machine-wide commands act on every runtime alike; selecting one there would be ignored.
       if (!RUNTIME_COMMANDS.has(args.command) && !(args.command === "tunnel" && args.positionals[0] === "urls")) {
@@ -583,14 +683,33 @@ export async function runCli(argv: readonly string[], options: CliOptions = {}):
       }
       selectRuntime(args.runtime);
     }
+    if (args.command === "version") { const { version } = packageManifest(); if (args.json) output.json({ ok: true, version }); else { const line = `${version}\n`; options.stdout ? options.stdout(line) : process.stdout.write(line); } return 0; }
     if (args.command === "help") { if (args.json) output.json({ ok: true, help: HELP }); else options.stdout ? options.stdout(HELP) : process.stdout.write(HELP); return 0; }
     if (args.command === "init") {
       const result = await initCommand(args, cwd); if (args.json) output.json(result); else { if (!result.written) output.info(String(result.preview)); output.success(result.written ? `Created ${result.manifest}` : String(result.confirmationRequired)); } return 0;
     }
+    if (args.command === "forward-443") {
+      if (args.positionals.length > 1) throw new DevFnError("DEVFN_RUNTIME_INVALID", "forward-443 takes one action: install, check, undo or print.");
+      const { result, exitCode } = await forwardCommand({ action: args.positionals[0], ipv6: args.ipv6, checkHost: args.checkHost, dryRun: args.dryRun, json: args.json, stateDir, env: options.env ?? process.env });
+      if (args.json) output.json(result);
+      else if (typeof result.script === "string" || typeof result.rules === "string") (options.stdout ?? ((text: string) => { process.stdout.write(text); }))(`${String(result.script ?? result.rules).trimEnd()}\n`);
+      else if (args.positionals[0] === "check") {
+        const check = result as unknown as import("./forward-443.js").ForwardCheckResult;
+        for (const probe of check.probes) output.info(`${probe.address}:443 -> https://${check.host}: ${probe.ok ? `HTTP ${probe.status}${probe.trusted === false ? " (certificate not trusted by Node; curl uses the system keychain)" : ""}` : `failed (${probe.error})`}`);
+        output.info(check.listeners.length ? `Listeners on 443: ${check.listeners.map((listener) => `${listener.command} ${listener.address}`).join(", ")}` : "Listeners on 443: none (the redirect is a packet-filter rule, not a listener).");
+        for (const problem of check.problems) output.error(problem);
+        if (check.ok) output.success(`Forward works; try: ${check.curl}`);
+      } else if ((result as { ok?: boolean }).ok) output.success(`forward-443 ${args.positionals[0]} completed.`);
+      else output.error(`forward-443 ${args.positionals[0]} failed.`);
+      return exitCode;
+    }
     const load = () => trustedConfig(args, cwd, stateDir);
-    const result = args.command === "oauth-relay" ? await oauthRelayCommand(args, stateDir, load) : await executeCommand(args, cwd, stateDir, await load());
-    renderResult(args, result, output);
-    return args.command === "doctor" && !(result as { ok?: boolean }).ok ? 1 : 0;
+    const cancellation = args.command === "up" || args.command === "restart" ? startCancellation(args) : undefined;
+    try {
+      const result = args.command === "oauth-relay" ? await oauthRelayCommand(args, stateDir, load) : await executeCommand(args, cwd, stateDir, await load(), cancellation?.signal);
+      renderResult(args, result, output, options);
+      return args.command === "doctor" && !(result as { ok?: boolean }).ok ? 1 : 0;
+    } finally { cancellation?.dispose(); }
   } catch (error) {
     const failure = errorPayload(error);
     if (args.json) output.json({ ok: false, error: failure }); else output.error(`${failure.code}: ${failure.message}`);

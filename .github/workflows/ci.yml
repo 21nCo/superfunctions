@@ -73,7 +73,7 @@ jobs:
         run: node --test scripts/ci-plan.test.mjs
 
       - name: Verify workflow action pins
-        run: node --test scripts/workflow-pins.test.mjs
+        run: node --test scripts/workflow-pins.test.mjs scripts/agent-check-guards.test.mjs
 
       # The standalone-script list (SFNS-307) must match turbo.json's global inputs and no package may use a script on
       # it. These checks need no Turbo, so every pull request runs them, whatever the plan selects. The file's Turbo
@@ -217,7 +217,8 @@ jobs:
             reviewfn/core/test/rev37-policy.contract.test.mjs \
             reviewfn/core/test/rev37-proof.contract.test.mjs \
             reviewfn/core/test/rev37-display.contract.test.mjs \
-            reviewfn/core/test/rev37-structured.contract.test.mjs
+            reviewfn/core/test/rev37-structured.contract.test.mjs \
+            reviewfn/cli/test/rev37-isolated.contract.test.mjs
 
       - name: Install dependencies
         run: npm ci --ignore-scripts

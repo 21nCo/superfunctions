@@ -223,17 +223,22 @@ describe('ProcessingService', () => {
     };
     const ctx = { requestId: 'req1' };
 
-    // Found, naming the object this processor writes again.
-    db.findOne.mockResolvedValue({ artifactId: 'art_existing', kind: 'thumbnail-small', storageKey: 'thumb/key' });
+    // Found: the row names a key unlike the one the server derives for this version and kind.
+    const existingKey = 'filefn/generated-artifacts/art_existing.png';
+    db.findOne.mockImplementation(async ({ where }: { where: { field: string; value: string }[] }) =>
+      where.some((clause) => clause.field === 'kind' && clause.value === 'thumbnail-small')
+        ? { artifactId: 'art_existing', kind: 'thumbnail-small', storageKey: existingKey }
+        : null);
 
     await service.runProcessing(input, ctx);
 
-    expect(db.create).not.toHaveBeenCalled();
-    // Conditional on the row still naming the object it named when read.
+    // A row naming another key is replaced and its object journaled, never reused.
+    const created = db.create.mock.calls.map(([call]) => call.data.kind);
+    expect(created).not.toContain('thumbnail-small');
     expect(db.updateMany).toHaveBeenCalledWith(expect.objectContaining({
       where: [
         { field: 'artifactId', operator: 'eq', value: 'art_existing' },
-        { field: 'storageKey', operator: 'eq', value: 'thumb/key' },
+        { field: 'storageKey', operator: 'eq', value: existingKey },
       ],
     }));
   });

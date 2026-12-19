@@ -367,6 +367,40 @@ Before replacing attached partition indexes, replica identity indexes, unique in
 `NULLS NOT DISTINCT`, or indexes supporting constraints such as incoming foreign keys, coordinate
 changes with the owning application. Apply in a transaction without concurrent schema changes.
 
+### AuthFn v4 token-table upgrades on SQLite
+
+Run `superfunctions generate-migration` against the v3 database, with the same
+adapter mappings and persistent attachments the migration will run with, on
+Node.js 22.13 or later (the CLI proves the plan with `node:sqlite`). For
+Drizzle, pass the token table in `adapter.drizzle.schema` and the tracker as
+`adapter.drizzle.schemaVersionsTable`, with explicit column names. For Prisma,
+map the token delegate in `adapter.prisma.modelMap` and expose the marker field
+in the generated client. An existing marker must be nullable, writable, have
+TEXT affinity and default to NULL. The tracker must store the version as an
+INTEGER.
+
+The CLI stops before previewing or writing any file, naming the object, when it
+finds a TEMP shadow, a trigger on an affected table, an incompatible or
+dependent marker, an unresolved plugin, an occupied index name, an index
+replacement that would leave an incoming foreign key without a parent key, or
+another library in the same run that changes the token table or the tracker
+or writes the same tracker row. Correct the reported schema or mapping, or
+generate the other library separately, and regenerate from v3.
+
+The generated migration checks the catalog and the tracker row, runs the
+planned DDL, checks the catalog again and advances the tracker only when every
+check holds, all in one transaction. It rolls back with the tracker still at
+v3 if the schema changed after generation: an object that shadows the token
+table or tracker, a reordered or detached attachment, or SQL that drops,
+renames or recreates the marker. Apply the file with the runner for your
+adapter (Drizzle's `migrate()` with the file and its `meta/_journal.json`
+entry, or `prisma migrate deploy`) and stop on the first error. A runner that
+continues after an error rolls the whole file back and cannot record v4. After
+a rollback, correct the schema and regenerate. Updating the tracker timestamp
+keeps its storage type. Kysely configurations are not supported for this
+upgrade yet: the CLI cannot read the token table mapping from a Kysely config
+and refuses before generating.
+
 ### Generating migrations with Drizzle Kit
 
 For new MySQL installations targeting AuthFn v3 or earlier, PostgreSQL, and
@@ -5402,6 +5436,10 @@ await client.revokeApiKey({ keyId });
 
 After revocation, `auth.provider.authenticate(request)` rejects with `AUTHFN_API_KEY_REVOKED`. AuthFn's HTTP error handler maps that error to HTTP 401; application-owned endpoints should return HTTP 401 as shown above. Unknown or expired keys instead authenticate to `null`.
 
+## Multi-region credential placement
+
+On a regional cell that opts in with `credentialPlacement` in its multi-region settings, each user-owned key is indexed in the credential placement index before the key is returned, and its entry is retired when the key is revoked or removed by an account claim or deletion. The route and direct `createApiKey` and `revokeApiKeyById` calls given the cell's AuthFn runtime config do this; pass `credentialPlacement: null` to skip it, or pass a resolved placement when you call them with a storage-only config. If the index fails during issuance, or does not answer within three seconds, no key is stored or returned and the call fails with the retryable `AUTHFN_PLACEMENT_DIRECTORY_UNAVAILABLE`. If it fails after a revocation, or does not confirm the retirement within three seconds, the key stays revoked and the call fails with the retryable `AUTHFN_PLACEMENT_DIRECTORY_UNAVAILABLE` (the route still emits `authfn.api_key.revoked`); repeat it to retire the entry. An account claim or deletion never holds its local removal back on the index: it revokes the user's keys, and removes the user's other access (sessions, OAuth grants, the account itself on deletion), before it retires the keys' entries once, then deletes the keys whose entries were retired. A key stored meanwhile is revoked before it returns. When the index fails or does not answer within a second, the revoked keys stay (deletion reports them in `counts.apiKeysAwaitingPlacementRetirement`) and the cell refuses them. The same holds when the keys cannot be read back after they are revoked: the claim or deletion still finishes, and deletion also reports `counts.credentialInventoriesAwaitingBackfill`. In either case, a backfill retires their entries and deletes the rows of a deleted account, and a repeated claim deletes a claimed account's rows. Deletion resolves the user's `identityKeyForUserId` before it deletes the user (waiting at most a second), so a resolver that loads the user still works; when a backfill can no longer resolve a deleted owner, it retires the key's entry under the identity the entry names and then deletes the row. Unowned service keys have no identity to route to, so they are never indexed and the canonical gateway does not route them. Run `backfillAuthFnCredentialPlacements` from `@authfn/multi-region` to index keys issued before the cell opted in; it also leaves the hash of every unexpired revoked key, and of every key whose owner was deleted, retired, so a stale write cannot index it again.
+
 ## Errors
 
 | Code | When |
@@ -5411,6 +5449,7 @@ After revocation, `auth.provider.authenticate(request)` rejects with `AUTHFN_API
 | `AUTHFN_UNAUTHENTICATED` | Caller is not signed in (key creation requires a session). |
 | `AUTHFN_API_KEY_REVOKED` | Key was used after revocation. |
 | `AUTHFN_NOT_FOUND` | `revokeApiKey` for a missing key id. |
+| `AUTHFN_PLACEMENT_DIRECTORY_UNAVAILABLE` | On a cell with credential placement, the index failed: no key was issued, or the key was revoked but its entry is not yet retired. Retry. |
 
 ## Events
 
@@ -6479,6 +6518,7 @@ authApp.createServer({
 | --- | --- | --- | --- |
 | `compromisedPasswordChecker` | factory | `undefined` | A function that checks the password against breach data (e.g. HIBP). Called on sign-up and reset. Throws `AuthFnValidationError` if compromised. |
 | `requireEmailVerifiedForSignIn` | factory | `false` | If `true`, sign-in returns `AUTHFN_EMAIL_NOT_VERIFIED` only after the password matches. A wrong password or a missing account returns `AUTHFN_INVALID_CREDENTIALS` with no account id. |
+| `allowLegacyLongPasswords` | factory | `false` | Enables verification of existing passwords over 1,024 UTF-8 bytes during migration. |
 | `passwordHashCost` | factory | `'current'` | Choose `'legacy'` while deploying to a mix of old and updated servers. See [Rolling deployments](#rolling-deployments). |
 | `pluginRuntime.password.otp.delivery` | runtime | required for reset | Per-flow OTP delivery for password resets. |
 | `pluginRuntime.password.otp.challengeTtlSeconds` | runtime | `600` (10 min) | TTL for password-reset OTPs. |
@@ -6496,9 +6536,9 @@ authApp.createServer({
 
 All routes return the standard envelope. See [API reference](../api) for full schemas.
 
-Password endpoints accept request bodies up to 64 KiB. A larger body, including one streamed without `Content-Length`, is rejected with HTTP 413 before the route runs. If the body takes longer than five seconds to arrive, the response is HTTP 408. Both errors use `AUTHFN_VALIDATION_ERROR`. A password longer than 1024 UTF-8 bytes is rejected with HTTP 400 before any password hashing.
+Password endpoints accept request bodies up to 64 KiB. A larger body, including one streamed without `Content-Length`, is rejected with HTTP 413 before the route runs. If the body takes longer than five seconds to arrive, the response is HTTP 408. Both errors use `AUTHFN_VALIDATION_ERROR`.
 
-Users with an existing password over 1024 UTF-8 bytes must reset it. Deployments without password-reset delivery need to arrange an operator-assisted reset for those accounts.
+By default, a password over 1,024 UTF-8 bytes receives HTTP 400 before hashing. During a migration, set `allowLegacyLongPasswords: true` to let users sign in with an existing supported TypeScript password hash. Core sign-in accepts up to 65,536 UTF-8 bytes in this mode. The HTTP request still has to fit within 64 KiB including the surrounding JSON. Sign-in leaves the hash of an over-limit password as stored. Signup, account linking, password changes, and resets all enforce the 1,024-byte limit.
 
 ## Schema
 
@@ -6508,9 +6548,9 @@ Users with an existing password over 1024 UTF-8 bytes must reset it. Deployments
 
 ## Hashing
 
-The TypeScript kernel writes **scrypt** hashes with N=16384, r=8, p=5 by default. This is the 16 MiB setting in [OWASP's password storage guidance](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html#scrypt). It continues to verify legacy hashes with N=16384, r=8, p=1. Both use a 16-byte salt and a 64-byte digest. A successful sign-in with a legacy hash upgrades it when the credential still matches the record that was verified. Concurrent sign-ins can continue through that upgrade. A password reset invalidates an in-flight sign-in that verified the old credential, even when the new password is the same.
+The TypeScript kernel writes **scrypt** hashes with N=16384, r=8, p=5 by default. This is the 16 MiB setting in [OWASP's password storage guidance](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html#scrypt). It continues to verify legacy hashes with N=16384, r=8, p=1. Both use a 16-byte salt and a 64-byte digest. A successful sign-in with a legacy hash and a password within 1,024 UTF-8 bytes upgrades it when the credential still matches the record that was verified. Concurrent sign-ins can continue through that upgrade. A password reset invalidates an in-flight sign-in that verified the old credential, even when the new password is the same.
 
-New passwords must be at least 12 characters and at most 1024 UTF-8 bytes. Every sign-in applies the byte limit and runs one derivation at each cost in the same order. On Node.js, derivations run off the event loop. Each runtime allows up to four active password requests and sixteen waiting requests. A full queue returns a retryable `AUTHFN_RATE_LIMITED` response.
+New passwords must be at least 12 characters and at most 1,024 UTF-8 bytes. Each sign-in within its byte limit runs one derivation at each cost in the same order. On Node.js, derivations run off the event loop. Each runtime allows up to four active password requests and sixteen waiting requests. A full queue returns a retryable `AUTHFN_RATE_LIMITED` response.
 
 ### Rolling deployments
 
@@ -8542,7 +8582,7 @@ The gateway:
 1. Classifies the route and derives a stable identity key from trusted request material. Email/password and OTP flows may use a normalized, keyed email digest; session, refresh, revoke, API-key, OAuth-callback, handoff, deletion, and email-change flows should use a verified opaque routing handle.
 2. Reads or atomically claims `{ identityKey, regionId, epoch, state }` in the placement directory.
 3. Resolves the region through a private cell registry. The registry owns the destination handle; placement never contains a URL or service binding.
-4. Removes every incoming `x-authfn-routing-*` header and creates a short-lived HMAC assertion bound to identity, region, epoch, request id, method, path and query, audience, nonce, and request-body digest.
+4. Removes every incoming `x-authfn-routing-*` header and creates a short-lived HMAC assertion bound to identity, region, epoch, request id, method, audience, and nonce. The path, query, and body are bound by a keyed request MAC instead of appearing in the assertion (see [Request binding](#request-binding)).
 5. Dispatches internally. A cell verifies the assertion, atomically claims its nonce, and rereads placement before rate limiting, authentication hooks, database reads/writes, OTP delivery, token issuance, or any other auth side effect.
 
 The cell returns a signed mismatch only when it can prove `executionStarted: false`. The gateway refreshes placement and retries exactly once. Other failures, an unsigned mismatch, a second mismatch, or any response after execution began are returned without retry.
@@ -8625,6 +8665,27 @@ Python exposes the equivalent `CanonicalGateway`, `CanonicalRoutingConfig`, `InM
 
 After a request is authenticated at the canonical authority, trusted application code can derive placement-bound context for a downstream data plane. See [Placement-bound auth context](./placement-bound-auth-context). AuthFn still does not mint DataFn tickets or expose regional AuthFn URLs to clients.
 
+## Request binding
+
+The gateway binds each forwarded request to its assertion with a keyed MAC (`bindingVersion: 2`, `requestMac`). It is HMAC-SHA256 under a key derived from the routing key that signs the assertion, over the assertion nonce, method, path and query, and the SHA-256 of the body. The path and query are the form a WHATWG URL parser serializes (the `pathname` and `search` of a Fetch `Request`), so `;` parameters, dot segments, and characters such as `'` in a query bind the same way in both languages. A Python gateway sending the keyed binding converts the request target to that form once, before it classifies the route, resolves the identity, binds and forwards the request. A Python cell refuses a keyed request whose received target denotes different characters from that form (dot segments, backslashes, or added whitespace, for example), so a handler never runs a target other than the one bound. The assertion therefore carries no path, query string, or body digest: a password, a reset token in a query string, or a digest that could be used to test password guesses never appears in the `x-authfn-routing-assertion` header, in cell logs that record it, or in routing events and errors. The nonce makes every binding distinct, so two equal requests cannot be linked by their assertions. The cell recomputes the MAC from the request it received and refuses a changed method, path, query, or body, a changed request id, or another cell's audience with `AUTHFN_ROUTING_ASSERTION_INVALID` before claiming the nonce or running any handler. The TypeScript and Python packages compute the same binding, so a gateway in one language can route to a cell in the other.
+
+Earlier releases bound the request with the clear path and query plus an unkeyed body digest (the legacy binding). Two settings cover a mixed-version deployment:
+
+| Setting | TypeScript | Python | Default |
+| --- | --- | --- | --- |
+| Gateway: binding to send | `requestBinding: 'keyed' \| 'legacy'` | `CanonicalGatewayOptions(request_binding="keyed" \| "legacy")` | `keyed` |
+| Cell: accept the legacy binding | `routing.cell.acceptLegacyRequestBinding` | `CanonicalRoutingConfig(accept_legacy_request_binding=...)` | `true` |
+
+A cell from an earlier release accepts only the legacy binding and refuses a keyed assertion before any handler runs, so a gateway that sends the keyed binding to it fails closed with `AUTHFN_ROUTING_ASSERTION_INVALID`; nothing executes. A cell with `acceptLegacyRequestBinding: false` refuses a legacy assertion the same way. The binding never changes routing, placement, retry, or mismatch behavior.
+
+Change bindings in this order, finishing each step everywhere before the next:
+
+1. Upgrade every cell. Cells keep accepting the legacy binding, so gateways not yet upgraded keep working. Until every cell is upgraded, run upgraded gateways with `requestBinding: 'legacy'`.
+2. Switch every gateway to the keyed binding (the default). In TypeScript, the cell's `authfn.routing.placement_lookup` event (`outcome: 'validated'`) and the gateway's `authfn.routing.forwarded` event carry `requestBinding`, so you can confirm that no legacy assertions remain. The Python gateway and cell emit no routing events: confirm that every Python gateway instance runs a release with the keyed binding and does not set `request_binding="legacy"` (an earlier release sends the legacy binding whatever its configuration), and for TypeScript cells that receive Python gateway traffic, check the cell events as well.
+3. Set `acceptLegacyRequestBinding: false` on every cell.
+
+Roll back in the reverse order: set `acceptLegacyRequestBinding` back to `true` on every cell before any gateway sends the legacy binding again, and switch gateways to `requestBinding: 'legacy'` before rolling back a cell to an earlier release. A step taken out of order refuses requests before execution; it never runs a request that does not match its assertion.
+
 ## Route ownership matrix
 
 | Route family | Gateway action | Identity source | Cell behavior |
@@ -8683,10 +8744,12 @@ Run these drills before rollout and quarterly afterward:
 - deny directory reads and confirm no regional handler or delivery provider runs;
 - remove a cell binding and confirm the error contains no internal target;
 - replay and body-modify a captured assertion and confirm rejection;
+- confirm that a captured assertion contains no path, query string, password, or body digest;
 - move an identity during OTP, session refresh, OAuth callback, and handoff flows;
 - fail each migration callback before activation and verify placement stays fenced unless source recovery succeeds;
 - fail target resume and source resume independently, and verify neither region is published active before it is ready;
 - rotate the signing key with mixed-version gateway/cell deployments;
+- step through the request-binding sequence and its rollback with mixed-version gateway/cell deployments;
 - verify discovery issuer, OAuth redirect URI, cookie names/domain, browser origins, and native return paths remain canonical before and after a move.
 
 ## Rollout
@@ -9631,7 +9694,7 @@ Derive subject, home region, and placement epoch **only after** AuthFn session v
 
 ## Issue and verify a context
 
-API-key `scopes` differ between the TypeScript and Python issuers (see the Python tab and the claims table). The Python issuer takes every argument shown explicitly. The TypeScript issuer can take some arguments from gateway configuration (see below). Python sign-in still accepts disabled users. From Python `authfn` 0.3.1 (not on PyPI yet) the issuer refuses a context for a disabled user's cookie or bearer session; 0.3.0 still issues one, so with 0.3.0 check the user's disabled flag yourself and revoke their sessions when you disable them.
+API-key `scopes` differ between the TypeScript and Python issuers (see the Python tab and the claims table). The Python issuer takes every argument shown explicitly. The TypeScript issuer can take some arguments from gateway configuration (see below). Python password sign-in refuses disabled users from the release after 0.3.1; Python email-code sign-in, two-factor completion and social sign-in still accept them. From Python `authfn` 0.3.1 (not on PyPI yet) the issuer refuses a context for a disabled user's cookie or bearer session; 0.3.0 still issues one, so with 0.3.0 check the user's disabled flag yourself and revoke their sessions when you disable them.
 
 <Tabs items={["TypeScript", "Python"]}>
 <Tab value="TypeScript">
@@ -10110,10 +10173,20 @@ The Python kernel keeps a package changelog at `authfn/python/CHANGELOG.md`.
 ## Unreleased
 
 - AuthFn's TypeScript router and canonical gateway reject bodies over 64 KiB with HTTP 413, including streams without `Content-Length`. Bodies that take more than five seconds to arrive return HTTP 408. Gateways serving OAuth client registration or device authorization can list those operations in `oauthBodyErrorOperations` to return OAuth errors for bodies rejected at ingress. The configured OAuth endpoints apply their own body limits.
-- Passwords longer than 1024 UTF-8 bytes are rejected before scrypt. Node.js runs scrypt off the event loop at the existing cost. Password hashing and verification share a limit of four active and sixteen queued operations. Requests above that limit receive a retryable HTTP 429.
-- Existing passwords above the byte limit need to be reset before the user can sign in again.
-- Password sign-in returns `AUTHFN_EMAIL_NOT_VERIFIED` only after the password matches. An unknown account, an account with no password set, and a wrong password all perform one scrypt derivation and return `AUTHFN_INVALID_CREDENTIALS` with no account id.
+- New passwords and default sign-in enforce a 1,024 UTF-8 byte limit before scrypt. Password hashing and verification share a limit of four active and sixteen queued operations. Requests above that limit receive a retryable HTTP 429.
+- Set `allowLegacyLongPasswords: true` on the TypeScript password plugin to verify existing supported hashes when the sign-in password exceeds 1,024 UTF-8 bytes. Core sign-in caps these passwords at 65,536 UTF-8 bytes. The router’s 64 KiB limit includes the surrounding JSON, so HTTP sign-in accepts fewer password bytes. Verification leaves the stored hash intact.
+- Password sign-in returns `AUTHFN_EMAIL_NOT_VERIFIED` only after the password matches. An unknown account, an account with no password set, and a wrong password all perform one scrypt derivation at each supported cost and return `AUTHFN_INVALID_CREDENTIALS` with no account id.
 - An inbound `X-Request-Id` is reused only when it is 1–128 printable ASCII characters with no spaces. Any other value is replaced with a generated id in both success and error envelopes. The id is cached on the request.
+- `@authfn/oauth-provider` cells that opt in to credential placement must set `credentialPlacement.indexId`. Grant revocations and disconnects record the rotated refresh tokens they retire, so a retry after a timeout skips them.
+- On a cell with credential placement, `@authfn/oauth-provider` account deletion retires each of the user's OAuth token entries before it deletes the token row. A row whose retirement is not confirmed within a second stays, though the cell refuses its token, until a repeated `eraseOAuthUserData` or `backfillAuthFnCredentialPlacements` retires the entry and removes the row (also once the token has expired).
+- `@authfn/oauth-provider` records durable, redacted lifecycle events (`oauth.consent.granted`, `oauth.consent.revoked`, `oauth.refresh.rotated`, `oauth.refresh.reuse_detected`, `oauth.token.revoked`) with their transitions in the new table `oauth_provider_events`. Hosts read them with `readOAuthLifecycleEvents` and acknowledge delivered ones with `acknowledgeOAuthLifecycleEvents`.
+- On a cell with credential placement, issuing an API key or OAuth tokens fails with the retryable placement error when the index does not answer within three seconds, instead of waiting on it.
+
+### Migration
+
+1. Every host of `@authfn/oauth-provider`, opted in to credential placement or not, adds the nullable column `placement_retired_index_id` (at most 255 characters) to `oauth_provider_tokens` before deploying the release; generated ORM models select every declared column, so token reads fail without it. Regenerate the schema with `@superfunctions/cli generate-schema`, generate the migration with your migration tool (for Drizzle, `drizzle-kit generate`) and apply it, or run `ALTER TABLE authfn_oauth_provider_tokens ADD COLUMN placement_retired_index_id VARCHAR(255) NULL;` on Postgres and MySQL, or `ALTER TABLE authfn_oauth_provider_tokens ADD COLUMN placement_retired_index_id TEXT;` on SQLite and D1 (also for `STRICT` tables) (`authfn_` is the default namespace prefix). The AuthFn schema version is now 4. Do not rely on `superfunctions generate-migration` for this column: it refuses the v3-to-v4 AuthFn upgrade on MySQL, and on PostgreSQL while the config declares a plugin it cannot resolve, such as `oauthProvider(...)` (see [AuthFn v4 token-table upgrades](../adapters/database/drizzle#authfn-v4-token-table-upgrades-on-mysql)); elsewhere it does not load plugins from the config, so a version 4 it records leaves the column out. Add the column with your migration tool (Wrangler for D1) or the SQL above. Existing rows need no backfill. See [Database schema](./schema#oauth-provider-plugin).
+2. Every host of `@authfn/oauth-provider` creates the table `oauth_provider_events` before deploying the release that declares it: regenerate the schema with `@superfunctions/cli generate-schema` and generate and apply the migration with your migration tool. See the [package README](https://github.com/21nCo/superfunctions/blob/dev/authfn/oauth-provider/README.md).
+3. On a cell with the OAuth provider and `credentialPlacement`, set `credentialPlacement.indexId` to a stable identity of the placement index (1 to 255 characters, without U+0000), and change it whenever the index changes. Startup fails with `AuthFnConfigError` without it.
 
 ## Release cadence
 
@@ -10933,6 +11006,16 @@ Single-use codes for native and web handoffs.
 | `expiresAt` | timestamp |
 | `consumedAt` | timestamp |
 | `createdAt` | timestamp |
+
+## OAuth-provider plugin
+
+`@authfn/oauth-provider` documents its `oauth_provider_*` tables in its package README. One column of `oauth_provider_tokens` needs a migration on upgrade:
+
+| Column | Type | Notes |
+| --- | --- | --- |
+| `placement_retired_index_id` | text, nullable, at most 255 characters | Added with credential placement. The `indexId` of the cell's credential placement index that confirmed a rotated refresh token's retirement; null otherwise. |
+
+Every host with this plugin needs it before deploying a release that declares it, whether or not the cell opts in to credential placement: a generated ORM model selects every declared column, so token reads fail on a table without it. Regenerate the schema (below), generate the migration with your migration tool (for Drizzle, `drizzle-kit generate`) and apply it, or run `ALTER TABLE authfn_oauth_provider_tokens ADD COLUMN placement_retired_index_id VARCHAR(255) NULL;` on Postgres and MySQL, or `ALTER TABLE authfn_oauth_provider_tokens ADD COLUMN placement_retired_index_id TEXT;` on SQLite and D1 (also for `STRICT` tables) (`authfn_` is the default namespace prefix). Existing rows stay null.
 
 ## Source of truth
 

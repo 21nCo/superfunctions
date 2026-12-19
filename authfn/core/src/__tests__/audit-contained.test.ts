@@ -5,9 +5,11 @@ import { memoryAdapter } from '../../../../packages/db/src/testing/index.js';
 const scryptProbe = vi.hoisted(() => ({
   calls: 0,
   parallelism: [] as number[],
+  options: [] as import('node:crypto').ScryptOptions[],
   inFlight: 0,
   maxInFlight: 0,
-  delayMs: 0
+  delayMs: 0,
+  pause: undefined as Promise<void> | undefined
 }));
 
 vi.mock('node:crypto', async (importOriginal) => {
@@ -21,12 +23,17 @@ vi.mock('node:crypto', async (importOriginal) => {
   ) => {
     scryptProbe.calls += 1;
     scryptProbe.parallelism.push(options.p ?? 1);
+    scryptProbe.options.push(options);
     scryptProbe.inFlight += 1;
     scryptProbe.maxInFlight = Math.max(scryptProbe.maxInFlight, scryptProbe.inFlight);
     const run = () => actual.scrypt(password, salt, length, options, (error, key) => {
       scryptProbe.inFlight -= 1;
       callback(error, key);
     });
+    if (scryptProbe.pause) {
+      void scryptProbe.pause.then(run);
+      return undefined;
+    }
     if (scryptProbe.delayMs > 0) {
       setTimeout(run, scryptProbe.delayMs);
       return undefined;
@@ -40,6 +47,7 @@ import { authFnPasswordPlugin } from '@authfn/password';
 import type { AuthFnDeliveryRequest, AuthFnRuntimeConfig } from '../index.js';
 import { AuthFnInternalError } from '../core/errors.js';
 import {
+  AUTHFN_LEGACY_PASSWORD_MAX_BYTES,
   AUTHFN_PASSWORD_KDF_CONCURRENCY,
   AUTHFN_PASSWORD_MAX_BYTES,
   createPasswordCredential,
@@ -112,7 +120,7 @@ function oversizedStreamRequest(url: string): Request {
   return request;
 }
 
-function passwordConfig(
+function authFnTestConfig(
   database: AuthFnRuntimeConfig['database'],
   options?: { requireEmailVerifiedForSignIn?: boolean; rateLimit?: boolean }
 ): AuthFnRuntimeConfig {
@@ -161,14 +169,16 @@ describe('authfn contained audit fixes', () => {
   beforeEach(() => {
     scryptProbe.calls = 0;
     scryptProbe.parallelism = [];
+    scryptProbe.options = [];
     scryptProbe.inFlight = 0;
     scryptProbe.maxInFlight = 0;
     scryptProbe.delayMs = 0;
+    scryptProbe.pause = undefined;
   });
 
   it('rejects an oversized stream with no Content-Length before the database or scrypt', async () => {
     const tracked = createDatabaseCounter(memoryAdapter({ debug: false }));
-    const auth = createTestServer(passwordConfig(tracked.database));
+    const auth = createTestServer(authFnTestConfig(tracked.database));
     tracked.reset();
     scryptProbe.calls = 0;
 
@@ -190,7 +200,7 @@ describe('authfn contained audit fixes', () => {
 
   it('rejects an oversized stream from the rate limiter before counting or hashing', async () => {
     const tracked = createDatabaseCounter(memoryAdapter({ debug: false }));
-    const auth = createTestServer(passwordConfig(tracked.database, { rateLimit: true }));
+    const auth = createTestServer(authFnTestConfig(tracked.database, { rateLimit: true }));
     tracked.reset();
     scryptProbe.calls = 0;
 
@@ -204,7 +214,7 @@ describe('authfn contained audit fixes', () => {
   });
 
   it('bounds raw body readers and preserves the original request on accepted requests', async () => {
-    const auth = createTestServer(passwordConfig(memoryAdapter({ debug: false })));
+    const auth = createTestServer(authFnTestConfig(memoryAdapter({ debug: false })));
     const request = jsonRequest('/auth/test-body', { value: 'test-value' });
     const requestId = resolveRequestId(request);
     let calls = 0;
@@ -231,7 +241,7 @@ describe('authfn contained audit fixes', () => {
   it('finishes the body check when a stream stalls', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
-      const auth = createTestServer(passwordConfig(memoryAdapter({ debug: false })));
+      const auth = createTestServer(authFnTestConfig(memoryAdapter({ debug: false })));
       const response = auth.router.handle(new Request('https://account.example.com/auth/sign-in/password', {
         method: 'POST',
         body: new ReadableStream({
@@ -247,7 +257,7 @@ describe('authfn contained audit fixes', () => {
   });
 
   it('cancels the body source for a request that was aborted before handling', async () => {
-    const auth = createTestServer(passwordConfig(memoryAdapter({ debug: false })));
+    const auth = createTestServer(authFnTestConfig(memoryAdapter({ debug: false })));
     const cancellation = vi.fn();
     const controller = new AbortController();
     const request = new Request('https://account.example.com/auth/sign-in/password', {
@@ -265,7 +275,7 @@ describe('authfn contained audit fixes', () => {
     const tracked = createDatabaseCounter(memoryAdapter({ debug: false }));
     const delivery = createDeliveryRecorder();
     const auth = createTestServer({
-      ...passwordConfig(tracked.database),
+      ...authFnTestConfig(tracked.database),
       plugins: [authFnPasswordPlugin(), authFnEmailOtpPlugin()],
       pluginRuntime: {
         password: { otp: { delivery: delivery.provider, codeGenerator: () => '731942' } },
@@ -358,7 +368,7 @@ describe('authfn contained audit fixes', () => {
   it.each(['beforeSessionIssue', 'afterSessionIssue'] as const)('discards a sign-in session if a reset finishes during %s', async (hook) => {
     const email = 'ada@example.com';
     const delivery = createDeliveryRecorder();
-    const config = passwordConfig(memoryAdapter({ debug: false }));
+    const config = authFnTestConfig(memoryAdapter({ debug: false }));
     const signedUp = await signUpWithPassword(config, {}, { email, password: PASSWORD });
     let sessionReady!: () => void;
     let allowSession!: () => void;
@@ -414,7 +424,7 @@ describe('authfn contained audit fixes', () => {
 
   it('returns invalid credentials when account cleanup already removed the stale session', async () => {
     const email = 'ada@example.com';
-    const config = passwordConfig(memoryAdapter({ debug: false }));
+    const config = authFnTestConfig(memoryAdapter({ debug: false }));
     const { user, credential } = await signUpWithPassword(config, {}, { email, password: PASSWORD });
     const auth = createTestServer({
       ...config,
@@ -447,7 +457,7 @@ describe('authfn contained audit fixes', () => {
   it('leaves the reset code unspent when it expires during password preparation', async () => {
     const email = 'ada@example.com';
     const delivery = createDeliveryRecorder();
-    const config = passwordConfig(memoryAdapter({ debug: false }));
+    const config = authFnTestConfig(memoryAdapter({ debug: false }));
     await signUpWithPassword(config, {}, { email, password: PASSWORD });
     let now = new Date('2026-01-01T00:00:00Z');
     const auth = createTestServer({
@@ -479,7 +489,7 @@ describe('authfn contained audit fixes', () => {
   });
 
   it('runs both costs in the same order before rejecting a sign-in', async () => {
-    const config = passwordConfig(memoryAdapter({ debug: false }));
+    const config = authFnTestConfig(memoryAdapter({ debug: false }));
     const legacy = await signUpLegacyUser(config);
     const currentEmail = 'current@example.com';
     const noPasswordEmail = 'no-password@example.com';
@@ -519,7 +529,7 @@ describe('authfn contained audit fixes', () => {
   });
 
   it('lets concurrent valid legacy sign-ins use the same upgraded credential', async () => {
-    const config = passwordConfig(memoryAdapter({ debug: false }));
+    const config = authFnTestConfig(memoryAdapter({ debug: false }));
     const { user, credential } = await signUpLegacyUser(config);
     const input = { email: LEGACY_EMAIL, password: PASSWORD };
     const [first, second] = await Promise.all([
@@ -539,7 +549,7 @@ describe('authfn contained audit fixes', () => {
     ['a different password', OTHER_PASSWORD],
     ['the same password', PASSWORD]
   ])('keeps a concurrent reset to %s and rejects the stale legacy sign-in', async (_description, replacement) => {
-    const config = passwordConfig(memoryAdapter({ debug: false }));
+    const config = authFnTestConfig(memoryAdapter({ debug: false }));
     const { user } = await signUpLegacyUser(config);
     const read = config.database.findOne.bind(config.database);
     const spy = vi.spyOn(config.database, 'findOne');
@@ -559,7 +569,7 @@ describe('authfn contained audit fixes', () => {
   });
 
   it('does not upgrade the hash of a sign-in cancelled after its password matched', async () => {
-    const config = passwordConfig(memoryAdapter({ debug: false }));
+    const config = authFnTestConfig(memoryAdapter({ debug: false }));
     const { user, credential } = await signUpLegacyUser(config);
     // Aborts once the queue slot and both derivations have passed their checks, before the upgrade write.
     let checks = 0;
@@ -591,7 +601,7 @@ describe('authfn contained audit fixes', () => {
   ] as const)('reports %s to observability', async (label, type) => {
     const events: Array<{ type: string; userId?: string; outcome?: string }> = [];
     const config: AuthFnRuntimeConfig = {
-      ...passwordConfig(memoryAdapter({ debug: false })),
+      ...authFnTestConfig(memoryAdapter({ debug: false })),
       observability: { events: { emit: async (event: { type: string }) => { events.push(event); } } } as never
     };
     const { user, credential } = await signUpLegacyUser(config);
@@ -653,7 +663,7 @@ describe('authfn contained audit fixes', () => {
   });
 
   it('keeps a legacy-mode session when another server upgrades the hash during session issue', async () => {
-    const config = passwordConfig(memoryAdapter({ debug: false }));
+    const config = authFnTestConfig(memoryAdapter({ debug: false }));
     const { user } = await signUpLegacyUser(config);
     const input = { email: LEGACY_EMAIL, password: PASSWORD };
     const upgrade = vi.fn(async () => { await signInWithPassword(config, input); });
@@ -674,7 +684,7 @@ describe('authfn contained audit fixes', () => {
     ['a missing hash', false, { code: 'AUTHFN_INVALID_CREDENTIALS' }],
     ['an aborted request', true, { name: 'AbortError' }]
   ] as const)('rejects %s at the credential recheck', async (_description, abort, error) => {
-    const config = passwordConfig(memoryAdapter({ debug: false }));
+    const config = authFnTestConfig(memoryAdapter({ debug: false }));
     await signUpLegacyUser(config);
     const controller = new AbortController();
     const read = config.database.findOne.bind(config.database);
@@ -699,7 +709,7 @@ describe('authfn contained audit fixes', () => {
   });
 
   it('returns the same public sign-in error for a missing account and a wrong password', async () => {
-    const auth = createTestServer(passwordConfig(memoryAdapter({ debug: false }), {
+    const auth = createTestServer(authFnTestConfig(memoryAdapter({ debug: false }), {
       requireEmailVerifiedForSignIn: true
     }));
     await auth.router.handle(jsonRequest('/auth/sign-up/password', {
@@ -765,6 +775,108 @@ describe('authfn contained audit fixes', () => {
     await expect(verifyPassword(PASSWORD, `scrypt$16384$8$1$${salt}$aa`))
       .rejects.toBeInstanceOf(AuthFnInternalError);
     expect(scryptProbe.calls).toBe(0);
+  });
+
+  it('bounds over-limit sign-in before lookup and uses identical scrypt costs at the ceiling', async () => {
+    const tracked = createDatabaseCounter(memoryAdapter({ debug: false }));
+    const config = authFnTestConfig(tracked.database);
+    const user = await createUser(config, { primaryEmail: LEGACY_EMAIL });
+    await createPasswordCredential(config, { userId: user.id, passwordHash: 'invalid-format' });
+    const options = { allowLegacyLongPasswords: true };
+    const password = 'é'.repeat(AUTHFN_LEGACY_PASSWORD_MAX_BYTES / 2);
+    tracked.reset();
+    await expect(signInWithPassword(config, { email: LEGACY_EMAIL, password: password + 'x' }, options))
+      .rejects.toMatchObject({ status: 400, details: { maxBytes: 65_536 } });
+    expect(tracked.count()).toBe(0);
+    expect(scryptProbe.calls).toBe(0);
+
+    for (const email of [LEGACY_EMAIL, 'missing@example.com']) {
+      const start = scryptProbe.calls;
+      await expect(signInWithPassword(config, { email, password }, options))
+        .rejects.toMatchObject({ status: 401, code: 'AUTHFN_INVALID_CREDENTIALS' });
+      expect(scryptProbe.options.slice(start)).toEqual([
+        { N: 16384, r: 8, p: 5, maxmem: 32 * 1024 * 1024 },
+        { N: 16384, r: 8, p: 1, maxmem: 32 * 1024 * 1024 }
+      ]);
+    }
+  });
+
+  it('shares the scrypt queue and honors queued and active cancellation for over-limit sign-in', async () => {
+    const config = authFnTestConfig(memoryAdapter({ debug: false }));
+    const input = { email: 'missing@example.com', password: 'a'.repeat(AUTHFN_LEGACY_PASSWORD_MAX_BYTES) };
+    const attempt = (request: Request) => signInWithPassword(config, input, {
+      allowLegacyLongPasswords: true,
+      request
+    });
+    let resume!: () => void;
+    scryptProbe.pause = new Promise<void>((resolve) => { resume = resolve; });
+    const activeAbort = new AbortController();
+    const queuedAbort = new AbortController();
+    const active = Array.from({ length: AUTHFN_PASSWORD_KDF_CONCURRENCY - 1 }, () => hashPassword(PASSWORD));
+    const url = 'https://account.example.com/auth/sign-in/password';
+    const activeRequest = new Request(url, { signal: activeAbort.signal });
+    const canceledActive = expect(attempt(activeRequest)).rejects.toMatchObject({ name: 'AbortError' });
+    const queuedRequest = new Request(url, { signal: queuedAbort.signal });
+    const listen = vi.spyOn(queuedRequest.signal, 'addEventListener');
+    const canceledQueued = expect(attempt(queuedRequest)).rejects.toMatchObject({ name: 'AbortError' });
+    try {
+      await vi.waitFor(() => {
+        expect(scryptProbe.calls).toBe(AUTHFN_PASSWORD_KDF_CONCURRENCY);
+        expect(listen).toHaveBeenCalledWith('abort', expect.any(Function), { once: true });
+      });
+      queuedAbort.abort();
+      await canceledQueued;
+    } finally {
+      queuedAbort.abort();
+      activeAbort.abort();
+      resume();
+      await Promise.all([...active, canceledActive, canceledQueued]);
+    }
+    expect(scryptProbe.calls).toBe(AUTHFN_PASSWORD_KDF_CONCURRENCY);
+    expect(scryptProbe.maxInFlight).toBe(AUTHFN_PASSWORD_KDF_CONCURRENCY);
+  });
+
+  it('keeps the normal byte limit and current hash format for password writes with compatibility enabled', async () => {
+    const delivery = createDeliveryRecorder();
+    const checker = vi.fn(() => false);
+    const config = authFnTestConfig(memoryAdapter({ debug: false }));
+    const auth = createTestServer({
+      ...config,
+      plugins: [authFnPasswordPlugin({ allowLegacyLongPasswords: true, compromisedPasswordChecker: checker })],
+      pluginRuntime: { password: { otp: { delivery: delivery.provider } } }
+    });
+    const email = 'existing@example.com';
+    const password = 'é'.repeat(AUTHFN_PASSWORD_MAX_BYTES / 2);
+    const signUp = await auth.router.handle(jsonRequest('/auth/sign-up/password', { email, password }));
+    expect(signUp.status).toBe(200);
+    const { data } = await signUp.json() as { data: { session: { actorId: string } } };
+    const userId = data.session.actorId;
+    const credential = await getPasswordCredentialByUserId(config, userId);
+    const [scheme, n, r, p, salt, digest, ...rest] = credential!.passwordHash.split('$');
+    expect([scheme, n, r, p, rest]).toEqual(['scrypt', '16384', '8', '5', []]);
+    expect(Buffer.from(salt!, 'base64url')).toHaveLength(16);
+    expect(digest).toBe(scryptSync(password, salt!, 64, { N: 16384, r: 8, p: 5 }).toString('base64url'));
+    const signIn = await auth.router.handle(jsonRequest('/auth/sign-in/password', { email, password }));
+    expect(signIn.status).toBe(200);
+
+    const tooLong = password + 'x';
+    const start = scryptProbe.calls;
+    checker.mockClear();
+    const rejectedSignUp = await auth.router.handle(jsonRequest('/auth/sign-up/password', {
+      email: 'new@example.com', password: tooLong
+    }));
+    const rejectedReset = await auth.router.handle(jsonRequest('/auth/password/reset/complete', {
+      email, code: '000000', newPassword: tooLong
+    }));
+    for (const response of [rejectedSignUp, rejectedReset]) {
+      expect(response.status).toBe(400);
+      expect((await errorBody(response)).rest.error.details?.maxBytes).toBe(1024);
+    }
+    await expect(updatePasswordCredential(config, { userId, password: tooLong }))
+      .rejects.toMatchObject({ status: 400, details: { maxBytes: 1024 } });
+    expect(checker).not.toHaveBeenCalled();
+    expect(scryptProbe.calls).toBe(start);
+    await expect(getPasswordCredentialByUserId(config, userId)).resolves.toEqual(credential);
   });
 
   it('keeps the invalid-credentials result for the Python scrypt format', async () => {
