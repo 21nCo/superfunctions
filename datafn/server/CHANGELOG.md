@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.9.1
+
+### Fixed
+
+- During an upgrade from 0.2.x, set `idempotency.legacyTransition.until` to
+  enable lookup of legacy mutation receipts in the database store (DATA-168).
+  When the change log attributes a receipt to the retry's namespace and write,
+  `/mutation` and `/push` acknowledge the retry without repeating the write and
+  save a scoped receipt. Ambiguous receipts return a non-retryable conflict.
+
 ## 0.9.0
 
 Requires `@datafn/core` 0.3.0.
