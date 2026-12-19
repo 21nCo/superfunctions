@@ -38,7 +38,7 @@ versions for Node provider calls.
 | --- | --- | --- |
 | AWS SES | `npm install @aws-sdk/client-ses@^3.400.0` | 3.1121.0 |
 | Apple Push (APNs) | `npm install apns2@^11` | 11.8.0 |
-| Firebase Cloud Messaging (FCM) | `npm install firebase-admin@^12` | 12.7.0 |
+| Firebase Cloud Messaging (FCM) | `npm install firebase-admin` (12 or 14, modular API) | 12.7.0, packed 14.6.0 |
 
 The Node quick start below uses SES, APNs and Express. For that example, also
 install `@superfunctions/http-express@0.2.2` and `express`.

@@ -1,4 +1,5 @@
-import type * as admin from 'firebase-admin';
+import type { ServiceAccount } from 'firebase-admin/app';
+import type { MulticastMessage, Messaging } from 'firebase-admin/messaging';
 import loadSdk from '#sendfn-sdk/fcm';
 import { loadProviderSdk } from '../utils/provider-dependency';
 import { PushProvider, PushProviderCapabilities, SendPushRequest, SendPushResponse } from './provider';
@@ -35,15 +36,26 @@ export class FcmProvider implements PushProvider {
     supportsSilentPush: true,
   };
 
-  private app: admin.app.App;
+  // A small facade over the modular Firebase Admin API, which exists in versions 12 and 14.
+  private app: { messaging(): Messaging; delete(): Promise<void> };
   private closed = false;
 
   constructor(private config: FcmConfig) {
     const sdk = loadProviderSdk('firebase-admin', loadSdk);
-    this.app = sdk.initializeApp({
-        credential: sdk.credential.cert(config.serviceAccountKey as admin.ServiceAccount),
+    const app = sdk.app.initializeApp({
+        credential: sdk.app.cert(config.serviceAccountKey as ServiceAccount),
         projectId: config.projectId,
     }, `sendfn-${nextAppId++}`);
+    try {
+      sdk.messaging.getMessaging(app);
+    } catch (error) {
+      void sdk.app.deleteApp(app).catch(() => undefined);
+      throw error;
+    }
+    this.app = {
+      messaging: () => sdk.messaging.getMessaging(app),
+      delete: () => sdk.app.deleteApp(app),
+    };
   }
 
   async initialize(): Promise<void> {
@@ -58,7 +70,7 @@ export class FcmProvider implements PushProvider {
 
     for (let start = 0; start < params.deviceTokens.length; start += MAX_FCM_BATCH_SIZE) {
       const chunkTokens = params.deviceTokens.slice(start, start + MAX_FCM_BATCH_SIZE);
-      const message: admin.messaging.MulticastMessage = {
+      const message: MulticastMessage = {
       tokens: chunkTokens,
       notification: {
         title: params.title,

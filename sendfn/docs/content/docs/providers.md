@@ -69,7 +69,7 @@ the customer service window; outside it, Meta requires an approved template.
 Push providers are keyed by platform. Install the SDK for each one you use:
 
 - APNs on iOS uses `npm install apns2@^11`. The SendFn suite uses 11.8.0.
-- FCM on Android and the web uses `npm install firebase-admin@^12`. The SendFn suite uses 12.7.0.
+- FCM on Android and the web uses `npm install firebase-admin` (version 12 or 14; SendFn calls the modular API). The SendFn suite uses 12.7.0 and the packed check covers 14.6.0.
 
 ```ts
 import { sendfn } from "sendfn";

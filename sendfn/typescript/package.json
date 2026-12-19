@@ -79,6 +79,7 @@
     "lint": "tsc --noEmit",
     "release:verify": "npm run build && npm run lint && npm test -- --run",
     "verify:edge-package": "node scripts/verify-edge-package.mjs",
+    "verify:fcm-package": "node scripts/verify-fcm-package.mjs",
     "verify:ses-package": "node scripts/verify-ses-package.mjs"
   },
   "keywords": [
