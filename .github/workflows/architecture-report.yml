@@ -89,6 +89,7 @@ jobs:
           node --test --test-timeout=20000 scripts/architecture/import-boundaries.test.mjs
           node scripts/architecture/import-boundaries.mjs | tee "$RUNNER_TEMP/architecture.log"
       - name: Inspect function UI layering
+        if: ${{ !cancelled() }}
         run: |
           set -o pipefail
           node --test --test-timeout=60000 scripts/architecture/function-ui-layering.test.mjs
@@ -98,8 +99,10 @@ jobs:
         run: |
           {
             echo "### Architecture report (report-only)"
-            grep "^ARCHITECTURE_REPORT " "$RUNNER_TEMP/architecture.log" 2>/dev/null ||
+            grep "^ARCHITECTURE_REPORT import-boundaries " "$RUNNER_TEMP/architecture.log" 2>/dev/null ||
               echo "ARCHITECTURE_REPORT import-boundaries warn (comparison did not finish)"
+            grep "^ARCHITECTURE_REPORT function-ui-layering " "$RUNNER_TEMP/architecture.log" 2>/dev/null ||
+              echo "ARCHITECTURE_REPORT function-ui-layering warn (scan did not finish)"
             echo "Coverage warnings: legacy package subpaths, runtime export conditions, and erased inline type imports are unsupported, not checked."
           } | tee -a "$GITHUB_STEP_SUMMARY"
 

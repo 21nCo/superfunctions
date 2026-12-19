@@ -57,3 +57,48 @@ test("passes a package that follows the layering", (t) => {
   });
   assert.match(out, /ARCHITECTURE_REPORT function-ui-layering pass/);
 });
+
+test("flags a root entry that reaches screens, an alias or optional UIfn install, a stylesheet import and an empty ./ui export", (t) => {
+  const out = run(t, {
+    ...root,
+    "demofn/react/package.json": JSON.stringify({
+      name: "@demofn/react",
+      exports: { ".": "./dist/index.js", "./ui": {} },
+      dependencies: { "ui-kit": "npm:@uifn/components-react@0.0.1" },
+      optionalDependencies: { "@uifn/theme": "0.0.1" },
+    }),
+    "demofn/react/src/index.ts": 'export * from "./ui/index.js";\n',
+    "demofn/react/src/ui/index.ts": 'export { Card } from "@uifn/components-react";\n',
+    "demofn/react/src/styles.css": '@import "@uifn/components/styles.css";\n',
+  });
+  assert.match(out, /^FLAG demofn\/react\/package\.json: @demofn\/react lists @uifn\/components-react in dependencies/m);
+  assert.match(out, /^FLAG demofn\/react\/package\.json: @demofn\/react lists @uifn\/theme in optionalDependencies/m);
+  assert.match(out, /^FLAG demofn\/react\/src\/index\.ts:1: imports \.\/ui\/index\.js from src\/ui\//m);
+  assert.match(out, /^FLAG demofn\/react\/src\/styles\.css:1: imports @uifn\/components\/styles\.css outside src\/ui\//m);
+  assert.match(out, /^FLAG demofn\/react\/package\.json: @demofn\/react imports UIfn but has no \.\/ui export that resolves to a file/m);
+});
+
+test("finds a UIfn import that sits only in a Svelte file, and ignores colour-like text that is not a colour", (t) => {
+  const out = run(t, {
+    ...root,
+    "demofn/svelte/package.json": JSON.stringify({ name: "@demofn/svelte", exports: { ".": "./dist/index.js" } }),
+    "demofn/svelte/src/ui/Screen.svelte": [
+      '<script>import { Card } from "@uifn/components-svelte";</script>',
+      "<!-- #fff in a comment -->",
+      '<footer>&#169; <a href="#add">Add</a></footer>',
+      "<style>",
+      "  /* color: #ff0000;",
+      "     still a comment */",
+      "  #add-key { color: var(--uifn-color-text); }",
+      "  .box {",
+      "    padding:",
+      "      1rem;",
+      "    background: url(https://example.test/a.png#abc);",
+      "  }",
+      "</style>",
+    ].join("\n"),
+  });
+  assert.match(out, /^FLAG demofn\/svelte\/package\.json: @demofn\/svelte imports UIfn but has no \.\/ui export/m);
+  assert.doesNotMatch(out, /raw colour literal/);
+  assert.match(out, /^WARN demofn\/svelte\/src\/ui\/Screen\.svelte:9: raw size literal/m);
+});

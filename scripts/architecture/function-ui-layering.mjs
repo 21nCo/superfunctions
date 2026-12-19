@@ -4,8 +4,9 @@ import {
   importSpecifiers, isSourceFile, loadParsers, packageNameOf, trackedEntries,
 } from "../verify-public-boundary.mjs";
 
-// Function UI packages rule (scripts/architecture/function-ui-packages.md): a function's framework package
-// (<fn>/svelte, <fn>/react, <fn>/solid) keeps UIfn out of its install graph unless the app opts in through ./ui.
+// Function UI packages rule (AGENTS.md "Function UI packages", details in scripts/architecture/function-ui-packages.md):
+// a function's framework package (<fn>/svelte, <fn>/react, <fn>/solid) keeps UIfn out of its install graph and its
+// root entry unless the app opts in through ./ui. Report-only while the check is tuned.
 const root = path.resolve(process.argv[2] ?? path.join(import.meta.dirname, "../.."));
 const tracked = trackedEntries(root);
 const files = [...tracked.keys()];
@@ -15,10 +16,26 @@ const parsers = await loadParsers();
 
 const frameworkPackage = /^(?!uifn\/)[a-z0-9-]+fn\/(?:svelte|react|solid)$/;
 const testSource = /(?:^|\/)(?:__tests__|__fixtures__|__mocks__|tests?|type-tests?|e2e|fixtures|stories)\/|\.(?:test|spec|stories)\.[^.]+$/;
+const toolConfig = /(?:^|\/)[^/]*\.config\.[^/]+$/;
 const isUifn = name => name === "@uifn" || name?.startsWith("@uifn/");
-const colourLiteral = /#[0-9a-fA-F]{3,8}\b|\b(?:rgb|rgba|hsl|hsla|oklch|oklab|lab|lch|hwb)\(/;
-const sizeLiteral = /(?<![\w#.-])-?\d*\.?\d+(?:px|rem|em)\b/;
+const aliasTarget = range => (typeof range === "string" && range.startsWith("npm:") ? packageNameOf(range.slice(4).replace(/@[^@/]+$/, "")) : null);
 const styleSource = /\.(?:svelte|css|tsx|jsx)$/;
+
+// Blank out comments and url(...) contents, keeping every newline so line numbers stay right.
+const blank = text => text.replace(/\/\*[\s\S]*?\*\/|<!--[\s\S]*?-->|url\([^)]*\)/g, match => match.replace(/[^\n]/g, " "))
+  .replace(/(^|[^:])\/\/.*$/gm, (match, lead) => lead + " ".repeat(match.length - lead.length));
+const lineOf = (text, index) => text.slice(0, index).split("\n").length;
+const hexColour = /(?<=[:(,\s])#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})(?![-\w])(?!\s*[{,])/g;
+const functionColour = /\b(?:rgb|rgba|hsl|hsla|oklch|oklab|lab|lch|hwb|color-mix)\(/gi;
+const namedColour = /(?:^|[\s;{"'])(?:color|background(?:-color)?|border(?:-[a-z]+)?-color|fill|stroke|outline-color)\s*:\s*["']?(?:white|black|red|green|blue|gray|grey|orange|yellow|purple|pink|silver|navy|teal)\b/gi;
+const declaration = /([a-zA-Z-]+)\s*:\s*([^;{}]+)/g;
+const sizeLiteral = /(?<![\w#.-])-?\d*\.?\d+(?:px|rem|em)\b/;
+
+function hasTarget(entry) {
+  if (typeof entry === "string") return entry.length > 0;
+  if (Array.isArray(entry)) return entry.some(hasTarget);
+  return entry !== null && typeof entry === "object" && Object.values(entry).some(hasTarget);
+}
 
 const directories = files
   .filter(file => path.posix.basename(file) === "package.json" && frameworkPackage.test(path.posix.dirname(file)))
@@ -27,11 +44,15 @@ const directories = files
 for (const dir of directories) {
   const manifest = JSON.parse(readFileSync(path.join(root, dir, "package.json"), "utf8"));
   const label = `${dir}/package.json`;
-  for (const name of Object.keys(manifest.dependencies ?? {})) {
-    if (isUifn(name)) issues.add(`${label}: ${manifest.name} lists ${name} in dependencies; UIfn is an optional peer only`);
+  for (const field of ["dependencies", "optionalDependencies"]) {
+    for (const [name, range] of Object.entries(manifest[field] ?? {})) {
+      if (isUifn(name) || isUifn(aliasTarget(range))) {
+        issues.add(`${label}: ${manifest.name} lists ${isUifn(name) ? name : aliasTarget(range)} in ${field}; UIfn is an optional peer only`);
+      }
+    }
   }
   for (const [name, range] of Object.entries(manifest.peerDependencies ?? {})) {
-    if (!isUifn(name)) continue;
+    if (!isUifn(name) && !isUifn(aliasTarget(range))) continue;
     if (!manifest.peerDependenciesMeta?.[name]?.optional) {
       issues.add(`${label}: ${manifest.name} lists peer ${name} without peerDependenciesMeta optional`);
     }
@@ -41,38 +62,56 @@ for (const dir of directories) {
   }
 
   const prefix = `${dir}/`;
+  const uiRoot = `${dir}/src/ui`;
   let usesUifn = false;
   for (const file of files) {
     if (!file.startsWith(prefix) || !["100644", "100755"].includes(tracked.get(file))) continue;
     const relative = file.slice(prefix.length);
-    if (!relative.startsWith("src/") || testSource.test(relative)) continue;
+    const published = relative.startsWith("src/") || !relative.includes("/");
+    if (!published || testSource.test(relative) || toolConfig.test(relative)) continue;
     const underUi = relative.startsWith("src/ui/");
     const text = readFileSync(path.join(root, file), "utf8");
+    const specifiers = [];
     if (isSourceFile(file)) {
-      let imports = [];
       try {
-        imports = importSpecifiers(file, text, parsers, { includeTypeSyntax: true });
+        specifiers.push(...importSpecifiers(file, text, parsers, { includeTypeSyntax: true }));
       } catch (error) {
         warnings.add(`${file}: parser could not inspect imports (${error.message})`);
       }
-      for (const { specifier, line } of imports) {
-        if (!isUifn(packageNameOf(specifier))) continue;
+    }
+    if (/\.(?:css|svelte)$/.test(file)) {
+      const stripped = blank(text);
+      for (const match of stripped.matchAll(/@import\s+(?:url\(\s*)?["']([^"']+)["']/g)) {
+        specifiers.push({ specifier: match[1], line: lineOf(stripped, match.index) });
+      }
+    }
+    for (const { specifier, line } of specifiers) {
+      if (isUifn(packageNameOf(specifier))) {
         usesUifn = true;
         if (!underUi) issues.add(`${file}:${line}: imports ${specifier} outside src/ui/`);
+      } else if (!underUi && (specifier.startsWith("./") || specifier.startsWith("../"))) {
+        const target = path.posix.join(path.posix.dirname(file), specifier);
+        if (target === uiRoot || target.startsWith(`${uiRoot}/`)) {
+          issues.add(`${file}:${line}: imports ${specifier} from src/ui/; only the ./ui entry may reach screens`);
+        }
       }
     }
     if (underUi && styleSource.test(file)) {
-      text.split("\n").forEach((content, index) => {
-        const code = content.replace(/\/\*.*?\*\/|\/\/.*$/g, "");
-        if (colourLiteral.test(code)) issues.add(`${file}:${index + 1}: raw colour literal in a screen; use a --uifn-* token`);
-        else if (sizeLiteral.test(code) && /(?:^|[\s;{"'])(?:[a-z-]+\s*:|style=|class=)/.test(code)) {
-          warnings.add(`${file}:${index + 1}: raw size literal in a screen; use a --uifn-* token where one exists`);
+      const code = blank(text);
+      const coloured = new Set();
+      for (const pattern of [hexColour, functionColour, namedColour]) {
+        for (const match of code.matchAll(pattern)) coloured.add(lineOf(code, match.index));
+      }
+      for (const line of coloured) issues.add(`${file}:${line}: raw colour literal in a screen; use a --uifn-* token`);
+      for (const match of code.matchAll(declaration)) {
+        if (sizeLiteral.test(match[2])) {
+          warnings.add(`${file}:${lineOf(code, match.index)}: raw size literal in a screen; use a --uifn-* token where one exists`);
         }
-      });
+      }
     }
   }
-  if (usesUifn && !manifest.exports?.["./ui"]) {
-    issues.add(`${label}: ${manifest.name} imports UIfn but has no ./ui export`);
+  if (usesUifn && !hasTarget(manifest.exports?.["./ui"])) {
+    issues.add(`${label}: ${manifest.name} imports UIfn but has no ./ui export that resolves to a file`);
   }
 }
 
