@@ -3,7 +3,7 @@ import { build } from "esbuild";
 
 export async function buildScriptWorkerUrl(): Promise<string> {
   const { outputFiles: [worker] } = await build({
-    entryPoints: [fileURLToPath(new URL("./src/runner/script-worker.ts", import.meta.url))],
+    entryPoints: [fileURLToPath(new URL("./script-worker.ts", import.meta.url))],
     bundle: true,
     format: "esm",
     platform: "node",

@@ -1,4 +1,4 @@
-import { buildScriptWorkerUrl } from "../../build-script-worker.js";
+import { buildScriptWorkerUrl } from "./build-script-worker.js";
 
 // Source-based callers (including tests) build once. The package build replaces
 // this module with the embedded URL, so installed runners need no build tools.
