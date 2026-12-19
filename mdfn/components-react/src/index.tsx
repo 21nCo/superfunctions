@@ -25,7 +25,7 @@ export function MdfnToolbar({ controller, groups, ariaLabel, commandTarget, ...p
               onMouseDown={(event) => {
                 if (event.button !== 0) return;
                 const root = event.currentTarget.getRootNode() as Document | ShadowRoot;
-                let active = root.activeElement ?? event.currentTarget.ownerDocument.activeElement;
+                let active = root.activeElement;
                 while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
                 if (active?.closest('[data-mdfn-editor]')) event.preventDefault();
               }}
