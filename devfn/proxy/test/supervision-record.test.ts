@@ -50,6 +50,7 @@ describe("supervisor record of its own end", () => {
   it("reports a supervisor that died without recording a stop", async () => {
     const stateDir = await stateDirectory();
     const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+    cleanups.push(async () => { if (child.exitCode === null && child.signalCode === null) { child.kill("SIGKILL"); await new Promise((resolve) => child.once("exit", resolve)); } });
     const birthSignature = await processBirthSignature(child.pid!);
     const startedAt = new Date().toISOString();
     await writeFile(path.join(stateDir, "proxy-supervisor.json"), JSON.stringify({ pid: child.pid, birthSignature, startedAt, state: "watching", updatedAt: startedAt, heartbeatAt: startedAt, events: [] }));
@@ -59,5 +60,20 @@ describe("supervisor record of its own end", () => {
     const status = await proxySupervisionStatus(stateDir);
     expect(status.supervisor).toBe("not-running");
     expect(status.reason).toMatch(new RegExp(`pid ${child.pid} is gone and recorded no stop.*SIGKILL`));
+  });
+
+  it("records an abort that arrives during the restart backoff", async () => {
+    const stateDir = await stateDirectory();
+    await writeFile(path.join(stateDir, "proxy-routes.json"), JSON.stringify({ version: 1, routes: [route] }));
+    const abort = new AbortController();
+    const running = runProxySupervisor(stateDir, {
+      createController: () => ({ async restartIfStopped() { throw new Error("no Caddy"); }, async whileRoutingLocked<T>(action: () => Promise<T>) { return await action(); } }),
+      pollMs: 20, backoffBaseMs: 60_000, abortReason: () => "Supervisor received SIGTERM and stopped.", signal: abort.signal,
+    });
+    const end = Date.now() + 10_000;
+    while ((await readSupervisorRecord(stateDir))?.state !== "restarting") { if (Date.now() > end) throw new Error("no restart backoff"); await new Promise((resolve) => setTimeout(resolve, 20)); }
+    abort.abort();
+    await running;
+    expect(await readSupervisorRecord(stateDir)).toMatchObject({ state: "stopped", reason: "Supervisor received SIGTERM and stopped." });
   });
 });

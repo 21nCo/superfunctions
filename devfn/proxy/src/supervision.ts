@@ -216,7 +216,7 @@ export async function proxySupervisionStatus(stateDir: string): Promise<ProxySup
   const hourAgo = Date.now() - 60 * 60_000;
   // A supervisor that left no stop in its record was killed by a signal it cannot catch (SIGKILL), or its machine or session went down.
   const vanished = record && !alive && (record.state === "watching" || record.state === "restarting")
-    ? `Supervisor pid ${record.pid} is gone and recorded no stop (last seen ${record.heartbeatAt ?? record.updatedAt}). It was most likely killed by SIGKILL, which no process can catch, or the machine went down. Run devfn up.` : undefined;
+    ? `Supervisor pid ${record.pid} is gone and recorded no stop (last seen ${[record.heartbeatAt, record.updatedAt].filter(Boolean).sort().at(-1)}). It was most likely killed by SIGKILL, which no process can catch, or the machine went down; if caddy.log ends in a crash line, that is the cause. Run devfn restart.` : undefined;
   return {
     caddy, ...(owner ? { pid: owner.pid } : {}),
     // A supervisor that died without recording why reads as not running, never as still watching.
@@ -311,6 +311,7 @@ export async function runProxySupervisor(stateDir: string, options: SupervisorOp
   const stopFor = async (reason: string, event?: ProxyExitEvent): Promise<void> => {
     if (await update({ state: "stopped", reason }, event)) await logLine(stateDir, "supervision stopped", { reason });
   };
+  const stopForAbort = async (): Promise<void> => await stopFor(options.abortReason?.() ?? "Supervision was aborted.");
   // A record written by an older start keeps its history; the spawner wrote it for this PID.
   if (!await own()) {
     const previous = await readSupervisorRecord(stateDir);
@@ -376,7 +377,7 @@ export async function runProxySupervisor(stateDir: string, options: SupervisorOp
       const record = await own();
       if (record && (record.state !== "watching" || record.reason !== undefined)) await update({ state: "watching", reason: undefined });
       await rotateLog(stateDir, true).catch(() => undefined);
-      if (Date.now() - lastHeartbeat >= heartbeatMs) { lastHeartbeat = Date.now(); await update({ heartbeatAt: new Date().toISOString() }); }
+      if (Date.now() - lastHeartbeat >= heartbeatMs) { lastHeartbeat = Date.now(); await update({ heartbeatAt: new Date().toISOString() }).catch(() => undefined); }
       await sleep(pollMs);
       continue;
     }
@@ -418,13 +419,15 @@ export async function runProxySupervisor(stateDir: string, options: SupervisorOp
     if (!await update({ state: "restarting", reason: `Restarting Caddy in ${Math.round(delay / 100) / 10}s.` })) return;
     await logLine(stateDir, "Caddy is down; restarting", { exit: event, delayMs: delay });
     await sleep(delay);
-    if (options.signal?.aborted || !await own()) return;
+    if (options.signal?.aborted) { await stopForAbort(); return; }
+    if (!await own()) return;
     lastSpawned = undefined;
     try {
       // The no-routes stop is recorded under the same locks, so a devfn up that follows sees it and starts a new supervisor.
       const result = await controller.restartIfStopped({ ...(lastPorts ? { ports: lastPorts } : {}), proceed: async () => !options.signal?.aborted && await own() !== undefined,
         onNoRoutes: async () => await stopFor("Every route belongs to a service that has exited; the next devfn up starts Caddy again.",
           { ...event, detail: `${event.detail} Every route belongs to a service that has exited, so Caddy was not started.` }) });
+      if (result.outcome === "cancelled" && options.signal?.aborted) { await stopForAbort(); return; }
       if (result.outcome === "cancelled" || result.outcome === "no-routes") return;
       lastPid = result.pid;
       if (result.outcome === "started") {
@@ -449,5 +452,5 @@ export async function runProxySupervisor(stateDir: string, options: SupervisorOp
     }
   }
   // Left by a signal: record it, so a stop is never silent. Caddy keeps running; the next devfn up starts a supervisor again.
-  if (options.signal?.aborted) await stopFor(options.abortReason?.() ?? "Supervision was aborted.");
+  if (options.signal?.aborted) await stopForAbort();
 }
