@@ -6,9 +6,11 @@ import { drizzle } from "drizzle-orm/mysql2";
 import { mysqlTable, primaryKey, text, varchar } from "drizzle-orm/mysql-core";
 import { Kysely, MysqlDialect, SqliteDialect } from "kysely";
 import mysql from "mysql2";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDatafnServer, type DatafnServer } from "../src/index.js";
-import { ensureInternalTable, INTERNAL_TABLE_SCHEMAS } from "../src/execution/internal-tables.js";
+import { ensureChangesRevColumn, ensureInternalTable, INTERNAL_TABLE_SCHEMAS } from "../src/execution/internal-tables.js";
+import { ChangeTrackingService } from "../src/execution/sync/change-tracking.js";
+import { ChainedSequenceStore, DatabaseSequenceStore } from "../src/execution/sync/sequence-store.js";
 import {
   beginNamespaceErase,
   endNamespaceErase,
@@ -109,6 +111,7 @@ describe("namespace fence without database services", () => {
   it.each([
     { code: "55P03", attempts: 1, retryable: true },
     { code: "40001", attempts: 3, retryable: true },
+    { code: "P2024", attempts: 1, retryable: true },
     { code: "unexpected", attempts: 1, retryable: false },
     { code: "unverified", attempts: 1, retryable: false },
   ])("propagates a pre-write $code fence failure without a receipt", async ({ code, attempts, retryable }) => {
@@ -129,6 +132,50 @@ describe("namespace fence without database services", () => {
     });
     expect(await post(server, "mutation")).toMatchObject({ result: { ok: false, errors: [{ code: "INTERNAL", retryable }] } });
     expect(count).toBe(attempts);
+    await expectNoMutation(db);
+  });
+
+  it.each(["direct", "database", "chained"])("stops %s sequence allocation after a transaction storage failure", async (mode) => {
+    const store = new DatabaseSequenceStore(db);
+    const unavailable = async () => { throw new Error("test primary unavailable"); };
+    const primary = { isHealthy: async () => false, getNext: unavailable, getNextN: unavailable, getCurrent: unavailable };
+    const tracking = new ChangeTrackingService(db, namespace, mode === "direct" ? undefined :
+      mode === "chained" ? new ChainedSequenceStore(primary, store) : store);
+    await tracking.ensureReady();
+
+    const update = vi.fn(async () => { throw new Error("test sequence storage refused"); });
+    const transactionView = { ...db, internal: { ...db.internal, update } };
+    await expect(tracking.withDb(transactionView, true, true).getNextServerSeq())
+      .rejects.toThrow(/sequence/i);
+    expect(update).toHaveBeenCalledExactlyOnceWith("__datafn_meta", expect.arrayContaining([
+      { field: "id", op: "eq", value: `meta:${namespace}` },
+    ]), { next_server_seq: 2 });
+  });
+
+  it("keeps change-log revision columns optional on a host-managed Prisma schema", async () => {
+    await ensureInternalTable(db, "__datafn_changes");
+    await db.rawSql!.execute('ALTER TABLE "__datafn_changes" DROP COLUMN "rev"');
+    const execute = vi.fn(async () => { throw new Error("test role cannot alter tables"); });
+    const prismaView = { ...db, id: "prisma", rawSql: { ...db.rawSql!, execute } };
+    expect(await ensureChangesRevColumn(prismaView)).toBe(false);
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it("rolls back an atomic transact when the receipt store refuses a write", async () => {
+    server = await serve({
+      ...db,
+      transaction: (work, options) => db.transaction((tx) => work({
+        ...tx,
+        internal: {
+          ...tx.internal,
+          async create(table, data) {
+            if (table === "__datafn_idempotency") throw new Error("test receipt write refused");
+            return tx.internal.create(table, data);
+          },
+        },
+      }), options),
+    });
+    expect(await post(server, "transact", { steps: [{ mutation }] })).toMatchObject({ ok: false });
     await expectNoMutation(db);
   });
 });
@@ -266,7 +313,7 @@ describe.skipIf(!mysqlUrl)("namespace fence on MySQL", { timeout: 15_000 }, () =
     for (const [table, columns] of Object.entries(INTERNAL_TABLE_SCHEMAS)) {
       if (table === meta) continue;
       const definitions = columns.map(({ name, type, primaryKey }) =>
-        `\`${name}\` ${primaryKey ? "varchar(255) PRIMARY KEY" : type === "integer" ? "int" : "text"}`);
+        `\`${name}\` ${primaryKey ? "varchar(191) PRIMARY KEY" : type === "integer" ? "int" : "text"}`);
       await owner.rawSql!.execute(`CREATE TABLE \`${table}\` (${definitions.join(", ")}) ENGINE=InnoDB`);
     }
   });
@@ -312,6 +359,19 @@ describe.skipIf(!mysqlUrl)("namespace fence on MySQL", { timeout: 15_000 }, () =
     });
     await expectNoMutation(owner);
     expect(await post(server, "mutation")).toMatchObject({ ok: true, result: { ok: true } });
+  });
+
+  it("refuses writes that cannot commit their receipts in the same transaction", async () => {
+    await owner.rawSql!.execute("ALTER TABLE __datafn_idempotency ENGINE=MyISAM");
+    server = await serve(owner);
+    const error = { code: "INTERNAL", message: "The DataFn mutation receipt table must use InnoDB", retryable: false };
+    expect(await post(server, "mutation")).toMatchObject({ result: { ok: false, errors: [error] } });
+    const push = { clientId: mutation.clientId, mutations: [mutation] };
+    expect(await post(server, "push", push)).toMatchObject({ result: { errors: [error] } });
+    expect(await post(server, "transact", { steps: [{ mutation }] })).toMatchObject({
+      ok: false, error: { code: error.code, message: error.message, details: { retryable: error.retryable } },
+    });
+    await expectNoMutation(owner);
   });
 
   it("sees a changed generation after an older MySQL snapshot was established", async () => {

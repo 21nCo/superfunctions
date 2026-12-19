@@ -63,6 +63,9 @@ export interface IdempotencyStore {
   /** Initialize backing storage before an enclosing transaction begins. */
   ensureReady?(): Promise<void>;
 
+  /** Verify that an initialized, transaction-bound store can commit with the write. */
+  verifyWriteTransaction?(): Promise<void>;
+
   /**
    * Get a previously stored mutation result
    */
@@ -214,6 +217,7 @@ function wrapScoped(store: IdempotencyStore, scope: IdempotencyScope): Idempoten
       store.set(qualify(clientId), mutationId, result),
   };
   if (store.ensureReady) view.ensureReady = () => store.ensureReady!();
+  if (store.verifyWriteTransaction) view.verifyWriteTransaction = () => store.verifyWriteTransaction!();
   if (store.withDb) {
     view.withDb = (db) => scopeIdempotencyStore(store.withDb!(db), scope);
   }

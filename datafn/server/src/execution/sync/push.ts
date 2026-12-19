@@ -1483,6 +1483,7 @@ export async function executePush(
         await runCommitEventTransaction(db, { captureDeletes, fenceNamespace, eraseFence }, async (txAdapter) => {
           const txStore = txIdempotency?.withDb!(txAdapter);
           if (txStore) {
+            await txStore.verifyWriteTransaction?.();
             let stored: MutationResult | null;
             try {
               stored = await txStore.get(mut.clientId, mut.mutationId, mut);

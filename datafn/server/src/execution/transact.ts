@@ -263,6 +263,9 @@ export async function executeTransaction(
     } else if (step.mutation) {
       const stepIdempotencyStore =
         idempotencyStore.withDb?.(stepDb) ?? idempotencyStore;
+      if (insideDatabaseTransaction && step.mutation.clientId && step.mutation.mutationId) {
+        await stepIdempotencyStore.verifyWriteTransaction?.();
+      }
       // Execute mutation
       const mutationResult = await executeMutation(
         step.mutation,

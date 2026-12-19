@@ -1460,11 +1460,12 @@ export async function executeMutation(
   let txReceiptConflict = false;
   let txIdempotencyStored = false;
   /** Returns true when a stored result settles this write inside the transaction. */
-  const replayInsideTransaction = async (txAdapter: Adapter): Promise<boolean> => {
-    if (!txIdempotencyStore) return false;
+  const replayInsideTransaction = async (txStore: IdempotencyStore | undefined): Promise<boolean> => {
+    if (!txStore) return false;
+    await txStore.verifyWriteTransaction?.();
     let stored: MutationResult | null;
     try {
-      stored = await txIdempotencyStore.withDb!(txAdapter).get(mutation.clientId!, mutation.mutationId!, mutation);
+      stored = await txStore.get(mutation.clientId!, mutation.mutationId!, mutation);
     } catch (error) {
       throw commitEventsUnavailable(error);
     }
@@ -1476,9 +1477,8 @@ export async function executeMutation(
     return true;
   };
   /** Stores a successful result through the transaction, and reads it back. */
-  const storeInsideTransaction = async (txAdapter: Adapter, result: MutationResult): Promise<void> => {
-    if (!txIdempotencyStore || !result.ok) return;
-    const txStore = txIdempotencyStore.withDb!(txAdapter);
+  const storeInsideTransaction = async (txStore: IdempotencyStore | undefined, result: MutationResult): Promise<void> => {
+    if (!txStore || !result.ok) return;
     // A store may log and swallow a failed write; the write must not commit
     // without its result, so read it back and roll back when it is missing.
     // Either failure (a deadlock or lost connection, say) leaves nothing
@@ -1687,7 +1687,8 @@ export async function executeMutation(
       if (txIdempotencyStore) await txIdempotencyStore.ensureReady?.();
       const fenceNamespace = useCommitEventFence ? namespace : undefined;
       await runCommitEventTransaction(db, { captureDeletes, fenceNamespace, eraseFence }, async (txAdapter) => {
-        if (await replayInsideTransaction(txAdapter)) return;
+        const txStore = txIdempotencyStore?.withDb!(txAdapter);
+        if (await replayInsideTransaction(txStore)) return;
         // DATA-41: the write's own statements decide which revisions it raises.
         const txDb = trackWrite(withCommitEvents(txAdapter, commitEvents, namespace, true), true);
         if (mutation.if) {
@@ -1721,7 +1722,7 @@ export async function executeMutation(
           // effects and change tracking together.
           throw { __datafnMutationFailed: true };
         }
-        await storeInsideTransaction(txAdapter, txMutationResult);
+        await storeInsideTransaction(txStore, txMutationResult);
       });
     } catch (err: any) {
       if (err instanceof NamespaceEraseFenceError) {

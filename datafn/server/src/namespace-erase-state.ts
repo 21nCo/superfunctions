@@ -100,7 +100,7 @@ function fenceAcquisitionError(cause: unknown, retryable: boolean): NamespaceEra
 const SERIALIZATION_FAILURES = new Set(["40001", "40P01", "ER_LOCK_DEADLOCK", "1213", "P2034"]);
 const TRANSIENT_FAILURES = new Set([
   "55P03", "57014", "ER_LOCK_WAIT_TIMEOUT", "1205", "SQLITE_BUSY", "SQLITE_BUSY_SNAPSHOT", "SQLITE_LOCKED",
-  "ECONNRESET", "ETIMEDOUT",
+  "ECONNRESET", "ETIMEDOUT", "P2024",
 ]);
 
 function fenceFailure(error: unknown): "serialize" | "transient" | undefined {
@@ -113,20 +113,40 @@ function fenceFailure(error: unknown): "serialize" | "transient" | undefined {
   }
 }
 
-async function assertTransactionalMetadata(raw: NonNullable<Adapter["rawSql"]>): Promise<void> {
+async function assertTransactionalTable(
+  raw: NonNullable<Adapter["rawSql"]>,
+  table: "__datafn_meta" | "__datafn_idempotency",
+): Promise<void> {
+  const invalidEngine = (cause?: unknown) => table === META_TABLE
+    ? unsupportedFence(cause)
+    : new NamespaceEraseFenceError("INTERNAL", "The DataFn mutation receipt table must use InnoDB", false, cause);
   let ddl: unknown;
   try {
-    const [row] = await raw.query("SHOW CREATE TABLE `__datafn_meta`");
+    const [row] = await raw.query(`SHOW CREATE TABLE \`${table}\``);
     // Prisma's MySQL connector may label SHOW columns by position.
     ddl = row?.["Create Table"] ?? row?.f1;
   } catch (error) {
     if (fenceFailure(error)) throw error;
-    throw unsupportedFence(error);
+    throw invalidEngine(error);
   }
   // SHOW CREATE describes the actual table this session resolves, including
   // temporary shadow tables, which cannot coordinate separate connections.
   if (typeof ddl !== "string" || !ddl.startsWith("CREATE TABLE ") || !/\n\) ENGINE=InnoDB(?:\s|$)/i.test(ddl)) {
-    throw unsupportedFence();
+    throw invalidEngine();
+  }
+}
+
+export async function verifyNamespaceReceiptTransaction(tx: Adapter): Promise<void> {
+  const raw = tx.rawSql;
+  if (raw?.dialect !== "mysql") return;
+  // Referencing the table holds its metadata lock through commit, which keeps
+  // the engine unchanged between verification and the receipt insert.
+  try {
+    await raw.query("SELECT id FROM `__datafn_idempotency` LIMIT 0");
+    await assertTransactionalTable(raw, "__datafn_idempotency");
+  } catch (error) {
+    if (error instanceof NamespaceEraseFenceError) throw error;
+    throw fenceAcquisitionError(error, fenceFailure(error) !== undefined);
   }
 }
 
@@ -137,7 +157,7 @@ export async function prepareNamespaceEraseFence(db: Adapter, namespace: string)
   try {
     await ensureInternalTable(db, META_TABLE);
     if (raw.dialect === "mysql") {
-      await assertTransactionalMetadata(raw);
+      await assertTransactionalTable(raw, META_TABLE);
       // Lock an existing generation row. An absent key would lock an InnoDB
       // index gap and could block unrelated sequence or namespace inserts.
       const legacyId = generationId(namespace);
@@ -170,7 +190,7 @@ async function takeNamespaceEraseFence(tx: TransactionAdapter, namespace: string
     // This also holds a metadata lock, so ALTER TABLE cannot change the
     // engine between its verification and the writer transaction's commit.
     const [row] = await raw.query("SELECT id FROM `__datafn_meta` WHERE id = ? FOR UPDATE", [id]);
-    await assertTransactionalMetadata(raw);
+    await assertTransactionalTable(raw, META_TABLE);
     if (row?.id !== id) throw unsupportedFence();
   } else {
     const changed = await tx.internal.update(META_TABLE, [{ field: "id", op: "eq", value: id }], { next_server_seq: 0 });
