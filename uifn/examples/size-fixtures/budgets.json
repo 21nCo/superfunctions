@@ -26,6 +26,10 @@
     "solid/menu": {
       "measuredGzipBytes": 56271,
       "budgetGzipBytes": 61899
+    },
+    "core/multi-primitive": {
+      "measuredGzipBytes": 27551,
+      "budgetGzipBytes": 30307
     }
   }
 }
