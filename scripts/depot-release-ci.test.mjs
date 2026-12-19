@@ -1,0 +1,98 @@
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { DROPPED_JOBS, RUNNERS, SOURCE, TAG_GLOBS, TARGET, check, decide, generate } from './depot-release-ci.mjs';
+import { REPO_ROOT } from './owners.mjs';
+
+const source = readFileSync(path.join(REPO_ROOT, SOURCE), 'utf8');
+const NOW = new Date('2026-12-20T00:00:00Z');
+const DEPOT = { until: '2027-01-01T00:00:00Z' };
+
+test('the checked-in Depot workflow and ci.depot match ci.yml', () => {
+  assert.deepEqual(check(), []);
+});
+
+test('the Depot workflow runs only on release tag pushes, with every push job of ci.yml on a Depot runner', () => {
+  const { text, jobs } = generate(source);
+  assert.match(text, /^on:\n {2}push:\n {4}tags:\n {6}- '\*-v\*\.\*\.\*'\n {6}- 'python-\*-v\*'\n\npermissions:\n {2}contents: read\n\njobs:\n/m);
+  assert.doesNotMatch(text, /pull_request:|workflow_dispatch:|schedule:|concurrency:/);
+  const sourceJobs = [...source.slice(source.indexOf('\njobs:\n')).matchAll(/^ {2}([A-Za-z0-9_-]+):$/gm)].map(match => match[1]).filter(id => !DROPPED_JOBS.includes(id));
+  assert.deepEqual(jobs, sourceJobs);
+  assert.deepEqual([...jobs].sort(), Object.keys(RUNNERS).sort());
+  for (const id of jobs) {
+    const block = text.slice(text.indexOf('\njobs:\n')).split(new RegExp(`^ {2}${id}:$`, 'm'))[1].split(/^ {2}[A-Za-z0-9_-]+:$/m)[0];
+    assert.match(block, new RegExp(`^ {4}runs-on: ${RUNNERS[id]}$`, 'm'), id);
+    if (id === 'plan') {
+      assert.match(block, /^ {4}if: github\.repository == '21nCo\/superfunctions'$/m);
+      assert.match(block, /^ {6}depot_run: \$\{\{ steps\.depot\.outputs\.run \}\}$/m);
+      assert.match(block, /^ {10}CI_PLAN_MODE: full$/m);
+      assert.match(block, /node scripts\/depot-release-ci\.mjs decide/);
+    } else {
+      assert.match(block, /^ {4}if: github\.repository == '21nCo\/superfunctions' && needs\.plan\.outputs\.depot_run == 'true'( && \(.+\))?$/m, id);
+      assert.match(block, /^ {4}needs: (plan|\[plan(, [a-z-]+)*\])$/m, id);
+    }
+  }
+  // No cross-run cache: a push run replays nothing, and setup-node's cache cannot reach Depot CI's cache service.
+  assert.doesNotMatch(text, /actions\/cache|^\s+cache(-dependency-path)?:|turbo-cache-merge\.mjs --(record|merge)|uifn-version-bump/m);
+  assert.doesNotMatch(text, /ubuntu-latest|latchkey|\n{3}/);
+  // The steps that test, build and check are all still there.
+  for (const step of ['Build', 'Typecheck', 'Test', 'Lint', 'Run McpFn release gate', 'Check package', 'Public tree stays inside the public manifest', 'Release owner and CI gates (SFNS-124)']) {
+    assert.ok(text.includes(`      - name: ${step}\n`), step);
+  }
+});
+
+test('generate refuses a ci.yml it cannot port faithfully', () => {
+  const withJob = source.replace('\njobs:\n', '\njobs:\n  extra:\n    name: Extra\n    if: github.repository == \'21nCo/superfunctions\'\n    runs-on: ubuntu-latest\n    steps:\n      - run: "true"\n\n');
+  assert.throws(() => generate(withJob), /job extra has no Depot runner/);
+  const unguarded = source.replace("  public-boundary:\n    name: Public boundary\n    if: github.repository == '21nCo/superfunctions'\n", '  public-boundary:\n    name: Public boundary\n');
+  assert.throws(() => generate(unguarded), /job public-boundary must have a one-line if:/);
+  assert.throws(() => generate(source.replace('  uifn-version-bump:', '  uifn-bump:')), /job uifn-bump has no Depot runner|no uifn-version-bump job/);
+  assert.throws(() => generate(source.replace(/^jobs:$/m, 'jobs :')), /no top-level jobs/);
+});
+
+test('check reports a stale Depot workflow and a ci.depot that does not match it', t => {
+  const root = mkdtempSync(path.join(tmpdir(), 'depot-release-ci-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(path.join(root, '.github/workflows'), { recursive: true });
+  mkdirSync(path.join(root, '.depot/workflows'), { recursive: true });
+  writeFileSync(path.join(root, SOURCE), source);
+  const { text, jobs } = generate(source);
+  const manifest = depot => ({ version: 1, paths: { datafn: 'public' }, rootFiles: { public: [] }, ci: { workflow: 'ci.yml', depot } });
+  const depot = { org: 'g1lj9jmwqj', workflow: 'ci.yml', refs: TAG_GLOBS.map(glob => `refs/tags/${glob}`), branch: 'dev', jobs, until: '2027-01-01T00:00:00Z' };
+  const write = (target, data) => {
+    writeFileSync(path.join(root, TARGET), target);
+    writeFileSync(path.join(root, 'superfunctions.owners.json'), JSON.stringify(data));
+  };
+  write(text, manifest(depot));
+  assert.deepEqual(check(root), []);
+  write(text.replace('runs-on: depot-ubuntu-24.04-4', 'runs-on: depot-ubuntu-24.04'), manifest(depot));
+  assert.match(check(root).join('\n'), /is not generated from \.github\/workflows\/ci\.yml/);
+  write(text, manifest({ ...depot, jobs: jobs.filter(id => id !== 'devfn') }));
+  assert.match(check(root).join('\n'), /ci\.depot\.jobs .* must list the jobs/);
+  write(text, manifest({ ...depot, refs: ['refs/tags/*-v*.*.*'] }));
+  assert.match(check(root).join('\n'), /ci\.depot\.refs must be/);
+  // Without ci.depot the Depot workflow must still match, and only that is checked.
+  write(text, { version: 1, paths: { datafn: 'public' }, rootFiles: { public: [] } });
+  assert.deepEqual(check(root), []);
+  rmSync(path.join(root, TARGET));
+  assert.match(check(root).join('\n'), /cannot be read/);
+});
+
+test('decide runs the release CI once per commit, on its first release tag, while ci.depot is on', () => {
+  const run = (ref, tagsAtCommit = [], options = {}) => decide({ depot: 'depot' in options ? options.depot : DEPOT, ref, tagsAtCommit, now: options.now ?? NOW });
+  assert.deepEqual(run('refs/tags/authfn-v0.13.0', ['authfn-v0.13.0']), { run: true, why: 'release tag authfn-v0.13.0 runs the release CI' });
+  assert.equal(run('refs/tags/python-authfn-v0.2.0').run, true);
+  // Four tags on one release commit run the release CI once, on the first by name; other tags do not take part.
+  const tags = ['authfn-v0.13.0', 'authfn-api-keys-v0.3.4', 'authfn-multi-region-v0.4.0', 'nightly', 'v1.2.3'];
+  assert.equal(run('refs/tags/authfn-api-keys-v0.3.4', tags).run, true);
+  assert.deepEqual(run('refs/tags/authfn-v0.13.0', tags), { run: false, why: 'release tag authfn-api-keys-v0.3.4 of this commit runs the release CI' });
+  // A tag not yet fetched still counts as its own.
+  assert.equal(run('refs/tags/a-v1.0.0', []).run, true);
+  for (const ref of ['refs/heads/dev', 'refs/tags/nightly', 'refs/tags/v1.2.3', 'refs/pull/1/merge', '']) {
+    assert.equal(run(ref, tags).run, false, ref);
+  }
+  assert.deepEqual(run('refs/tags/authfn-v0.13.0', [], { depot: null }), { run: false, why: 'superfunctions.owners.json has no ci.depot section' });
+  assert.deepEqual(run('refs/tags/authfn-v0.13.0', [], { now: new Date('2027-01-01T00:00:00Z') }), { run: false, why: 'ci.depot ended at 2027-01-01T00:00:00Z' });
+});

@@ -296,3 +296,246 @@ test('the command still runs the gate when reached through a symlink', t => {
   assert.equal(result.status, 1, 'a skipped gate would exit 0');
   assert.match(result.stderr, /full 40-character SHA/);
 });
+
+// ---- Depot CI evidence (ci.depot, Orca item 1099) ----
+
+const DEPOT_ORG = 'g1lj9jmwqj';
+const DEPOT_TOKEN = 'test-depot-token';
+const DEPOT_API = 'https://depot.test';
+const NOW = new Date('2026-12-20T00:00:00Z');
+const DEPOT = {
+  org: DEPOT_ORG,
+  workflow: 'ci.yml',
+  refs: ['refs/tags/*-v*.*.*', 'refs/tags/python-*-v*'],
+  branch: 'dev',
+  jobs: ['plan', 'javascript', 'python'],
+  until: '2027-01-01T00:00:00Z',
+};
+const LIST_PATH = '/depot.ci.v1.CIService/ListWorkflows';
+const GET_PATH = '/depot.ci.v1.CIService/GetWorkflow';
+const COMPARE_PATH = `/repos/${PUBLIC_REPO}/compare/${RELEASE_SHA}...dev`;
+
+// Trimmed Depot CI answers (Connect JSON, as `depot ci workflow list/show --output json` shows them), keeping the
+// fields the gate reads.
+const depotJobs = (status = 'finished') => [
+  { jobKey: 'ci.yml:plan', status: 'finished' },
+  { jobKey: 'ci.yml:javascript', status },
+  { jobKey: 'ci.yml:python:matrix-00', status: 'finished' },
+  { jobKey: 'ci.yml:python:matrix-01', status: 'finished' },
+];
+const depotWorkflow = ({ id = 'wf1', org = DEPOT_ORG, ref = 'refs/tags/authfn-v0.13.0', sha = RELEASE_SHA, headSha = sha, trigger = 'push', path: workflowPath = 'ci.yml', status = 'finished', execution = status, jobs = depotJobs() } = {}) => ({
+  orgId: org,
+  runId: `run-${id}`,
+  repo: PUBLIC_REPO,
+  ref,
+  sha,
+  headSha,
+  trigger,
+  workflowId: id,
+  workflowName: 'CI',
+  workflowPath,
+  workflowStatus: status,
+  executions: [{ executionId: `x-${id}`, execution: 1, status: execution }],
+  jobs,
+});
+const listed = workflow => ({ workflowId: workflow.workflowId, workflowPath: workflow.workflowPath, repo: workflow.repo, status: workflow.workflowStatus, trigger: workflow.trigger, sha: workflow.sha, headSha: workflow.headSha });
+
+/** A fetch serving GitHub (GET, by path) and Depot (POST, by method and workflowId) answers, recording requests. */
+function depotFetch({ runs = workflowRuns(), workflows = [], compare = { status: 'ahead', merge_base_commit: { sha: RELEASE_SHA } }, listBody } = {}) {
+  const requests = [];
+  const fetchImpl = async (url, init = {}) => {
+    const parsed = new URL(url);
+    const body = init.body ? JSON.parse(init.body) : null;
+    requests.push({ url: parsed, method: init.method ?? 'GET', headers: init.headers, body });
+    if (parsed.pathname === RUNS_PATH) return Response.json(runs);
+    if (parsed.pathname === COMPARE_PATH) return Response.json(compare);
+    if (parsed.origin === DEPOT_API && parsed.pathname === LIST_PATH) return Response.json(listBody ?? { workflows: workflows.map(listed) });
+    if (parsed.origin === DEPOT_API && parsed.pathname === GET_PATH) {
+      const found = workflows.find(workflow => workflow.workflowId === body?.workflowId);
+      return found ? Response.json(found) : Response.json({ code: 'not_found' }, { status: 404 });
+    }
+    return new Response('{"message":"Not Found"}', { status: 404 });
+  };
+  return { fetchImpl, requests };
+}
+
+const depotGate = (t, fetchImpl, options = {}) =>
+  assertReleaseCi({
+    sha: RELEASE_SHA,
+    repository: PUBLIC_REPO,
+    token: TOKEN,
+    root: checkout(t, { publicCi: { workflow: 'ci.yml', depot: options.depot ?? DEPOT } }),
+    fetchImpl,
+    depotToken: 'depotToken' in options ? options.depotToken : DEPOT_TOKEN,
+    depotApiBase: DEPOT_API,
+    now: options.now ?? NOW,
+  });
+
+test('depot: a successful release tag push run on Depot CI passes while the GitHub push run still waits', async t => {
+  const { fetchImpl, requests } = depotFetch({ runs: workflowRuns(workflowRun({ status: 'queued', conclusion: null })), workflows: [depotWorkflow()] });
+  const result = await depotGate(t, fetchImpl);
+  assert.match(result.message, /Depot CI workflow \.depot\/workflows\/ci\.yml .* succeeded on a{40} \(https:\/\/depot\.dev\/orgs\/g1lj9jmwqj\/workflows\/wf1\); GitHub Actions workflow \.github\/workflows\/ci\.yml \(push run\) is still queued\./);
+  const depotCalls = requests.filter(request => request.url.origin === DEPOT_API);
+  assert.deepEqual(depotCalls.map(request => request.url.pathname), [LIST_PATH, GET_PATH]);
+  for (const request of depotCalls) {
+    assert.equal(request.method, 'POST');
+    assert.equal(request.headers.authorization, `Bearer ${DEPOT_TOKEN}`);
+    assert.equal(request.headers['x-depot-org'], DEPOT_ORG);
+  }
+  assert.deepEqual(depotCalls[0].body, { pageSize: 200, repo: PUBLIC_REPO, trigger: 'push', sha: RELEASE_SHA });
+  assert.deepEqual(depotCalls[1].body, { workflowId: 'wf1' });
+  // The GitHub token, not the Depot token, reads GitHub, including the comparison with dev.
+  const compare = requests.find(request => request.url.pathname === COMPARE_PATH);
+  assert.equal(compare.headers.authorization, `Bearer ${TOKEN}`);
+  // A re-run of the push run (a second execution) and a python-* release tag count as well.
+  const rerun = depotWorkflow({ ref: 'refs/tags/python-authfn-v0.2.0' });
+  rerun.executions = [{ execution: 1, status: 'failed' }, { execution: 2, status: 'finished' }];
+  assert.match((await depotGate(t, depotFetch({ workflows: [rerun] }).fetchImpl)).message, /succeeded on a{40}/);
+});
+
+test('depot: a failed or cancelled Depot CI run refuses the release, even next to a green GitHub run', async t => {
+  const green = workflowRuns(workflowRun());
+  for (const [workflow, fragment] of [
+    [depotWorkflow({ status: 'failed', jobs: depotJobs('failed') }), 'workflow failed, latest execution failed, job ci.yml:javascript failed'],
+    [depotWorkflow({ status: 'cancelled', jobs: depotJobs('cancelled') }), 'workflow cancelled'],
+    // A state the gate does not know refuses rather than passes.
+    [depotWorkflow({ jobs: depotJobs('errored') }), 'job ci.yml:javascript errored'],
+    [depotWorkflow({ status: 'skipped' }), 'workflow skipped'],
+    [depotWorkflow({ jobs: [...depotJobs(), { jobKey: 'ci.yml:devfn' }] }), 'job ci.yml:devfn has no state'],
+  ]) {
+    await refuses(depotGate(t, depotFetch({ runs: green, workflows: [workflow] }).fetchImpl), 'failed', fragment, 'https://depot.dev/orgs/g1lj9jmwqj/workflows/wf1');
+  }
+  // A failed GitHub push run is not outvoted by a green Depot run either.
+  await refuses(depotGate(t, depotFetch({ runs: workflowRuns(workflowRun({ conclusion: 'failure' })), workflows: [depotWorkflow()] }).fetchImpl), 'failed', 'concluded failure');
+  // Nor is a failed Depot run by a green one.
+  const two = [depotWorkflow(), depotWorkflow({ id: 'wf2', status: 'failed', jobs: depotJobs('failed') })];
+  await refuses(depotGate(t, depotFetch({ workflows: two }).fetchImpl), 'failed', 'workflows/wf2');
+});
+
+test('depot: only a finished push of a release tag, on the release commit, on dev, with every listed job, counts', async t => {
+  const queued = workflowRuns(workflowRun({ status: 'queued', conclusion: null }));
+  const cases = [
+    [depotWorkflow({ trigger: 'workflow_dispatch' }), 'started by workflow_dispatch, not a push'],
+    [depotWorkflow({ trigger: 'api' }), 'started by api, not a push'],
+    [depotWorkflow({ trigger: 'pull_request' }), 'started by pull_request, not a push'],
+    [depotWorkflow({ ref: 'refs/heads/dev' }), 'a push of refs/heads/dev'],
+    [depotWorkflow({ ref: 'refs/tags/nightly' }), 'a push of refs/tags/nightly'],
+    [depotWorkflow({ ref: 'refs/tags/x/authfn-v1.0.0' }), 'a push of refs/tags/x/authfn-v1.0.0'],
+    [depotWorkflow({ sha: OTHER_SHA, headSha: RELEASE_SHA }), `its run's commit is ${OTHER_SHA}`],
+    // A later release tag of the same commit runs only Plan.
+    [depotWorkflow({ jobs: [depotJobs()[0], { jobKey: 'ci.yml:javascript', status: 'skipped' }] }), 'it did not run every job (job ci.yml:javascript skipped)'],
+    [depotWorkflow({ jobs: depotJobs().slice(0, 2) }), 'it has no python job'],
+  ];
+  for (const [workflow, fragment] of cases) {
+    // The GitHub run still decides: queued is in progress.
+    await refuses(depotGate(t, depotFetch({ runs: queued, workflows: [workflow] }).fetchImpl), 'in-progress', fragment);
+  }
+  // A green Depot run of a commit that is not on dev does not count: a tag can name any commit.
+  for (const compare of [{ status: 'diverged', merge_base_commit: { sha: OTHER_SHA } }, { status: 'behind', merge_base_commit: { sha: OTHER_SHA } }, { status: 'ahead', merge_base_commit: { sha: OTHER_SHA } }]) {
+    await refuses(depotGate(t, depotFetch({ runs: queued, workflows: [depotWorkflow()], compare }).fetchImpl), 'in-progress', `it passed, but ${RELEASE_SHA} is not on dev`);
+  }
+  // Without a GitHub push run, a Depot run that does not count leaves the commit unproven.
+  await refuses(depotGate(t, depotFetch({ workflows: [depotWorkflow({ ref: 'refs/heads/main' })] }).fetchImpl), 'missing', 'a push of refs/heads/main');
+  await refuses(depotGate(t, depotFetch({}).fetchImpl), 'missing', `No Depot CI workflow .depot/workflows/ci.yml`);
+  // Listed workflows of another file, repository or commit are not read.
+  const { fetchImpl, requests } = depotFetch({
+    listBody: {
+      workflows: [
+        { workflowId: 'a', workflowPath: 'agent-check.yml', repo: PUBLIC_REPO, headSha: RELEASE_SHA },
+        { workflowId: 'b', workflowPath: 'ci.yml', repo: NEXT_REPO, headSha: RELEASE_SHA },
+        { workflowId: 'c', workflowPath: 'ci.yml', repo: PUBLIC_REPO, headSha: OTHER_SHA },
+      ],
+    },
+  });
+  await refuses(depotGate(t, fetchImpl), 'missing');
+  assert.equal(requests.filter(request => request.url.pathname === GET_PATH).length, 0);
+});
+
+test('depot: a Depot CI run still going holds the release when no GitHub run decides it', async t => {
+  const running = depotWorkflow({ status: 'running', execution: 'running', jobs: depotJobs('running') });
+  await refuses(depotGate(t, depotFetch({ workflows: [running] }).fetchImpl), 'in-progress', 'has not completed', 'job ci.yml:javascript running');
+  // A green GitHub push run still passes as before, with a Depot run going.
+  assert.match((await depotGate(t, depotFetch({ runs: workflowRuns(workflowRun()), workflows: [running] }).fetchImpl)).message, /GitHub Actions workflow .* succeeded/);
+});
+
+test('depot: any Depot or comparison API trouble refuses', async t => {
+  const fail = status => async url => (new URL(url).origin === DEPOT_API ? new Response('{}', { status }) : Response.json(workflowRuns(workflowRun())));
+  await refuses(depotGate(t, fail(401)), 'api-error', 'Depot CI returned 401 for ListWorkflows');
+  const offline = async url => {
+    if (new URL(url).origin === DEPOT_API) throw new Error('getaddrinfo ENOTFOUND api.depot.dev');
+    return Response.json(workflowRuns(workflowRun()));
+  };
+  await refuses(depotGate(t, offline), 'api-error', 'ENOTFOUND');
+  await refuses(depotGate(t, depotFetch({ listBody: { workflows: 'none' } }).fetchImpl), 'api-error', 'no workflows list');
+  const full = Array.from({ length: 200 }, (_, index) => ({ workflowId: `w${index}`, workflowPath: 'ci.yml', repo: PUBLIC_REPO, headSha: RELEASE_SHA }));
+  await refuses(depotGate(t, depotFetch({ listBody: { workflows: full } }).fetchImpl), 'api-error', 'the most it returns');
+  // The detail must be the listed workflow, in the configured organization and repository, on the release commit.
+  for (const [override, fragment] of [
+    [{ org: 'otherorg' }, 'orgId "otherorg"'],
+    [{ path: 'agent-check.yml' }, 'workflowPath "agent-check.yml"'],
+    [{ headSha: OTHER_SHA }, `headSha "${OTHER_SHA}"`],
+  ]) {
+    const detail = depotWorkflow(override);
+    const { fetchImpl } = depotFetch({ workflows: [detail], listBody: { workflows: [{ ...listed(depotWorkflow()) }] } });
+    await refuses(depotGate(t, fetchImpl), 'api-error', fragment);
+  }
+  await refuses(depotGate(t, depotFetch({ workflows: [depotWorkflow()], compare: { status: 'unknown' } }).fetchImpl), 'api-error', 'has status "unknown"');
+});
+
+test('depot: without the token, after the end time or without ci.depot, only the GitHub run counts, as before', async t => {
+  const queued = workflowRuns(workflowRun({ status: 'queued', conclusion: null }));
+  const { fetchImpl, requests } = depotFetch({ runs: queued, workflows: [depotWorkflow()] });
+  await refuses(depotGate(t, fetchImpl, { depotToken: undefined }), 'in-progress', 'DEPOT_RELEASE_CI_TOKEN is not set');
+  await refuses(depotGate(t, fetchImpl, { now: new Date('2027-01-01T00:00:00Z') }), 'in-progress', 'ended at 2027-01-01T00:00:00Z');
+  assert.equal(requests.filter(request => request.url.origin === DEPOT_API).length, 0);
+  const root = checkout(t);
+  await refuses(
+    assertReleaseCi({ sha: RELEASE_SHA, repository: PUBLIC_REPO, token: TOKEN, root, fetchImpl, depotToken: DEPOT_TOKEN, depotApiBase: DEPOT_API, now: NOW }),
+    'in-progress',
+  );
+  assert.equal(requests.filter(request => request.url.origin === DEPOT_API).length, 0);
+  // next still refuses every tag, whatever its manifest says.
+  const nextRoot = checkout(t, { nextCi: { workflow: 'ci.yml', depot: DEPOT } });
+  await refuses(assertReleaseCi({ sha: RELEASE_SHA, repository: NEXT_REPO, token: TOKEN, root: nextRoot, fetchImpl, depotToken: DEPOT_TOKEN, depotApiBase: DEPOT_API, now: NOW }), 'unproven');
+});
+
+test('the command reads DEPOT_RELEASE_CI_TOKEN and DEPOT_API_URL for Depot CI evidence', async t => {
+  const root = checkout(t, { publicCi: { workflow: 'ci.yml', depot: { ...DEPOT, until: '2099-01-01T00:00:00Z' } } });
+  const seen = [];
+  const server = createServer((request, response) => {
+    request.resume();
+    request.on('end', () => {
+      seen.push({ url: request.url, authorization: request.headers.authorization, org: request.headers['x-depot-org'] });
+      response.setHeader('content-type', 'application/json');
+      const url = new URL(request.url, 'http://localhost');
+      if (url.pathname === RUNS_PATH) return response.end(JSON.stringify(workflowRuns(workflowRun({ status: 'queued', conclusion: null }))));
+      if (url.pathname === COMPARE_PATH) return response.end(JSON.stringify({ status: 'identical', merge_base_commit: { sha: RELEASE_SHA } }));
+      if (url.pathname === LIST_PATH) return response.end(JSON.stringify({ workflows: [listed(depotWorkflow())] }));
+      if (url.pathname === GET_PATH) return response.end(JSON.stringify(depotWorkflow()));
+      response.statusCode = 404;
+      response.end('{}');
+    });
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+  // Asynchronous, so this process's server can answer the command.
+  const result = await new Promise(resolve => {
+    const child = spawn(process.execPath, [script, RELEASE_SHA, '--root', root], {
+      env: { ...process.env, GITHUB_REPOSITORY: PUBLIC_REPO, GITHUB_TOKEN: TOKEN, GH_TOKEN: '', GITHUB_API_URL: base, DEPOT_RELEASE_CI_TOKEN: DEPOT_TOKEN, DEPOT_API_URL: base },
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', chunk => (stdout += chunk));
+    child.stderr.on('data', chunk => (stderr += chunk));
+    child.on('close', status => resolve({ status, stdout, stderr }));
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Depot CI workflow .* succeeded on a{40}/);
+  const depotSeen = seen.filter(request => request.url.startsWith('/depot.ci.v1.CIService/'));
+  assert.equal(depotSeen.length, 2);
+  for (const request of depotSeen) {
+    assert.equal(request.authorization, `Bearer ${DEPOT_TOKEN}`);
+    assert.equal(request.org, DEPOT_ORG);
+  }
+});

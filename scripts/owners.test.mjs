@@ -154,6 +154,52 @@ test("the optional ci section names the release CI as a workflow or a check run 
   }
 });
 
+test("a workflow ci section may add the Depot CI run the release gate also accepts, until its end time (Orca item 1099)", () => {
+  const depot = {
+    org: "g1lj9jmwqj",
+    workflow: "ci.yml",
+    refs: ["refs/tags/*-v*.*.*", "refs/tags/python-*-v*"],
+    branch: "dev",
+    jobs: ["plan", "javascript"],
+    until: "2027-01-01T00:00:00Z",
+  };
+  assert.deepEqual(parseManifest({ ...publicData(), ci: { workflow: "ci.yml", depot } }, { kind: "public" }).ci, {
+    kind: "workflow",
+    name: "ci.yml",
+    app: null,
+    depot,
+  });
+  const without = (key) => Object.fromEntries(Object.entries(depot).filter(([name]) => name !== key));
+  for (const bad of [
+    "on",
+    [],
+    ...Object.keys(depot).map(without),
+    { ...depot, extra: true },
+    { ...depot, org: "G1-org" },
+    { ...depot, org: "" },
+    { ...depot, workflow: "../ci.yml" },
+    { ...depot, refs: [] },
+    { ...depot, refs: "refs/heads/dev" },
+    { ...depot, refs: ["dev"] },
+    { ...depot, refs: ["refs/pull/1/merge"] },
+    { ...depot, refs: ["refs/tags/a/b-v1"] },
+    { ...depot, refs: ["refs/heads/dev", "refs/heads/dev"] },
+    { ...depot, branch: "" },
+    { ...depot, branch: "dev..main" },
+    { ...depot, branch: 1 },
+    { ...depot, jobs: [] },
+    { ...depot, jobs: ["plan", "plan"] },
+    { ...depot, jobs: ["ci.yml:plan"] },
+    { ...depot, until: "2027-01-01" },
+    { ...depot, until: "2027-02-30T00:00:00Z" },
+    { ...depot, until: "2027-01-01T00:00:00+01:00" },
+  ]) {
+    throwsCode(() => parseManifest({ ...publicData(), ci: { workflow: "ci.yml", depot: bad } }, { kind: "public" }), "malformed-manifest");
+  }
+  // Depot CI evidence only supplements a GitHub Actions workflow.
+  throwsCode(() => parseManifest({ ...nextData(), ci: { checkRun: "CI", app: "depot", depot } }, { kind: "next" }), "malformed-manifest");
+});
+
 test("parseManifest rejects an unsupported kind with a typed error", () => {
   for (const kind of ["typo", "generated", "", null, 1]) {
     throwsCode(() => parseManifest({ version: 1, paths: { datafn: "typo" } }, { kind }), "malformed-manifest");

@@ -11,6 +11,17 @@
 // counted run on the commit must have succeeded, and there must be at least one. The GitHub API is read with
 // GITHUB_TOKEN (or GH_TOKEN) at GITHUB_API_URL.
 //
+// Until January 1, 2027 (owner decision, Orca item 1099), public also accepts a Depot CI run in place of the GitHub
+// Actions run, when the tag checkout's manifest has a `ci.depot` section (see releaseDepotCi in owners.mjs) and the
+// publish workflow passes a Depot organization token as DEPOT_RELEASE_CI_TOKEN. The gate reads that run from Depot's
+// API as that organization, never from GitHub check runs: the run must be a push of a listed ref (the release tag
+// push, refs/tags/*-v*.*.*), of .depot/workflows/<file>, on exactly the release commit, finished, with every job
+// finished and every listed job present; a re-run of that workflow counts as the same push run. A tag can name any
+// commit, so the gate also asks GitHub that the release commit is on the manifest's branch (dev), as a GitHub push run
+// of dev implies. A Depot run that failed or was cancelled refuses the release like a failed GitHub run, and any
+// Depot or GitHub API error refuses it. Without the token, after `until`, or without the section, only the GitHub
+// Actions run counts, as before. Removing `ci.depot` from superfunctions.owners.json switches this off.
+//
 // On next, CI runs on Depot and the synced GitHub Actions CI skips every job. A Depot check run carries no trigger
 // event, and GitHub puts every run of one app on a commit into one check suite, so nothing GitHub reports shows that a
 // green Depot check came from a full push run of the tagged commit rather than a dispatched or pull request run that
@@ -31,6 +42,13 @@ const PER_PAGE = 100;
  */
 export const TESTED_COMMIT_EVENTS = Object.freeze(['push']);
 const MAX_PAGES = 10;
+export const DEPOT_API = 'https://api.depot.dev';
+const DEPOT_CI_SERVICE = 'depot.ci.v1.CIService';
+/** The most workflows Depot's ListWorkflows returns; a full answer may have dropped some, so it refuses. */
+const DEPOT_PAGE_SIZE = 200;
+const DEPOT_TIMEOUT_MS = 30_000;
+/** Depot workflow and job states that are still going; every other state but `finished` is a failure. */
+const DEPOT_PENDING_STATES = Object.freeze(['queued', 'waiting', 'pending', 'running', 'starting']);
 
 export class ReleaseCiError extends Error {
   /**
@@ -91,12 +109,7 @@ export function releaseCiFor(repo, owners) {
  * @param {{ sha: string, ci: { kind: string, name: string, app: string | null }, runs: { name?: string, path?: string, event?: string, headSha?: string, status?: string, conclusion?: string | null, url?: string }[] }} input
  */
 export function evaluateCiRuns({ sha, ci, runs }) {
-  const file = `.github/workflows/${ci.name}`;
-  const ofWorkflow = runs.filter(run => workflowFile(run.path) === file);
-  const named = ofWorkflow.filter(run => TESTED_COMMIT_EVENTS.includes(run.event));
-  const onCommit = named.filter(run => run.headSha === sha);
-  const what = describeCi(ci);
-  const pending = onCommit.filter(run => run.status !== 'completed');
+  const { named, onCommit, ofWorkflow, pending, unsuccessful, what } = classifyCiRuns({ sha, ci, runs });
   if (pending.length > 0) {
     throw new ReleaseCiError(
       'in-progress',
@@ -104,14 +117,7 @@ export function evaluateCiRuns({ sha, ci, runs }) {
       { sha },
     );
   }
-  const unsuccessful = onCommit.filter(run => run.conclusion !== 'success');
-  if (unsuccessful.length > 0) {
-    throw new ReleaseCiError(
-      'failed',
-      `Refusing to publish: ${what} on ${sha} concluded ${unsuccessful.map(run => `${run.conclusion ?? 'without a conclusion'}${run.url ? ` (${run.url})` : ''}`).join(', ')}, not success.`,
-      { sha },
-    );
-  }
+  if (unsuccessful.length > 0) throw githubFailure({ sha, what, unsuccessful });
   if (onCommit.length > 0) {
     const urls = onCommit.map(run => run.url).filter(Boolean);
     return { run: onCommit[0], message: `${what} succeeded on ${sha}${urls.length > 0 ? ` (${urls.join(', ')})` : ''}.` };
@@ -122,6 +128,232 @@ export function evaluateCiRuns({ sha, ci, runs }) {
   if (otherEvents.length > 0) notes.push(`${otherEvents.length} ${[...new Set(otherEvents.map(run => run.event))].join('/')} run(s) on it are not push runs`);
   const why = notes.length > 0 ? ` (${notes.join('; ')}, so they do not count)` : '';
   throw new ReleaseCiError('missing', `Refusing to publish: no ${what} ran on ${sha}${why}. A tag publishes only a commit that passed CI.`, { sha });
+}
+
+/** The configured workflow's push runs on the release commit, split by state. */
+function classifyCiRuns({ sha, ci, runs }) {
+  const file = `.github/workflows/${ci.name}`;
+  const ofWorkflow = runs.filter(run => workflowFile(run.path) === file);
+  const named = ofWorkflow.filter(run => TESTED_COMMIT_EVENTS.includes(run.event));
+  const onCommit = named.filter(run => run.headSha === sha);
+  const pending = onCommit.filter(run => run.status !== 'completed');
+  const completed = onCommit.filter(run => run.status === 'completed');
+  const unsuccessful = completed.filter(run => run.conclusion !== 'success');
+  return { named, onCommit, ofWorkflow, pending, unsuccessful, succeeded: completed.filter(run => run.conclusion === 'success'), what: describeCi(ci) };
+}
+
+function githubFailure({ sha, what, unsuccessful }) {
+  return new ReleaseCiError(
+    'failed',
+    `Refusing to publish: ${what} on ${sha} concluded ${unsuccessful.map(run => `${run.conclusion ?? 'without a conclusion'}${run.url ? ` (${run.url})` : ''}`).join(', ')}, not success.`,
+    { sha },
+  );
+}
+
+/**
+ * Whether a manifest's Depot CI section applies now, and why not when it doesn't.
+ * @param {{ depot?: { until: string } }} ci
+ * @param {{ token?: string, now?: Date }} options
+ * @returns {{ depot: object | null, note: string }}
+ */
+export function activeDepotCi(ci, { token, now = new Date() }) {
+  const depot = ci.depot;
+  if (!depot) return { depot: null, note: '' };
+  if (!(now.getTime() < Date.parse(depot.until))) return { depot: null, note: ` Depot CI runs were not read: the manifest's ci.depot ended at ${depot.until}.` };
+  if (!token) return { depot: null, note: ' Depot CI runs were not read: DEPOT_RELEASE_CI_TOKEN is not set.' };
+  return { depot, note: '' };
+}
+
+const depotUrl = (org, workflowId) => `https://depot.dev/orgs/${encodeURIComponent(org)}/workflows/${encodeURIComponent(workflowId)}`;
+const describeDepot = depot => `Depot CI workflow .depot/workflows/${depot.workflow} (push of ${depot.refs.join(' or ')})`;
+
+/** Whether a ref matches a manifest ref pattern, in which `*` matches any characters but "/". */
+export function refMatches(pattern, ref) {
+  const source = pattern.split('*').map(part => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('[^/]*');
+  return new RegExp(`^${source}$`).test(ref);
+}
+
+/**
+ * Whether the release commit is on `branch` in GitHub: comparing it with the branch must show the branch at it or
+ * ahead of it, with the commit as the merge base.
+ */
+export async function fetchOnBranch({ sha, branch, repository, token, apiBase = 'https://api.github.com', fetchImpl = fetch }) {
+  const url = `${apiBase.replace(/\/+$/, '')}/repos/${repository}/compare/${sha}...${encodeURIComponent(branch)}?per_page=1`;
+  let response;
+  try {
+    response = await fetchImpl(url, {
+      headers: { accept: 'application/vnd.github+json', authorization: `Bearer ${token}`, 'x-github-api-version': '2022-11-28' },
+    });
+  } catch (error) {
+    throw new ReleaseCiError('api-error', `Refusing to publish: could not compare ${sha} with ${branch}: ${error.message}`, { url });
+  }
+  if (!response.ok) throw new ReleaseCiError('api-error', `Refusing to publish: GitHub returned ${response.status} for ${url}`, { url, status: response.status });
+  const body = await response.json();
+  const status = body?.status;
+  if (!['ahead', 'identical', 'behind', 'diverged'].includes(status)) {
+    throw new ReleaseCiError('api-error', `Refusing to publish: GitHub's comparison of ${sha} with ${branch} has status ${JSON.stringify(status)}`, { url });
+  }
+  return (status === 'ahead' || status === 'identical') && body?.merge_base_commit?.sha === sha;
+}
+
+/** One Depot CI API call (Connect JSON), as organization `org`. */
+async function depotCall({ method, body, depot, token, apiBase = DEPOT_API, fetchImpl = fetch }) {
+  const url = `${apiBase.replace(/\/+$/, '')}/${DEPOT_CI_SERVICE}/${method}`;
+  let response;
+  try {
+    response = await fetchImpl(url, {
+      method: 'POST',
+      headers: {
+        accept: 'application/json',
+        'content-type': 'application/json',
+        'connect-protocol-version': '1',
+        authorization: `Bearer ${token}`,
+        'x-depot-org': depot.org,
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(DEPOT_TIMEOUT_MS),
+    });
+  } catch (error) {
+    throw new ReleaseCiError('api-error', `Refusing to publish: could not read Depot CI (${method}): ${error.message}`, { url });
+  }
+  if (!response.ok) throw new ReleaseCiError('api-error', `Refusing to publish: Depot CI returned ${response.status} for ${method}`, { url, status: response.status });
+  try {
+    return await response.json();
+  } catch (error) {
+    throw new ReleaseCiError('api-error', `Refusing to publish: Depot CI's ${method} answer is not JSON: ${error.message}`, { url });
+  }
+}
+
+const text = value => (typeof value === 'string' ? value : '');
+
+/**
+ * Reads every Depot CI workflow of the configured file pushed on the release commit, each in full (GetWorkflow).
+ * Depot's list holds only recent workflows and has no paging, so a full answer refuses rather than risk a missed run.
+ */
+export async function fetchDepotWorkflows({ sha, depot, repository, token, apiBase, fetchImpl }) {
+  const listed = await depotCall({
+    method: 'ListWorkflows',
+    body: { pageSize: DEPOT_PAGE_SIZE, repo: repository, trigger: 'push', sha },
+    depot,
+    token,
+    apiBase,
+    fetchImpl,
+  });
+  const items = listed?.workflows ?? [];
+  if (!Array.isArray(items)) throw new ReleaseCiError('api-error', "Refusing to publish: Depot CI's ListWorkflows answer has no workflows list");
+  if (items.length >= DEPOT_PAGE_SIZE) {
+    throw new ReleaseCiError('api-error', `Refusing to publish: Depot CI listed ${items.length} workflows for ${sha}, the most it returns, so the gate cannot read them all.`);
+  }
+  const candidates = items.filter(
+    item => text(item?.repo) === repository && text(item?.workflowPath) === depot.workflow && text(item?.headSha) === sha,
+  );
+  const workflows = [];
+  for (const item of candidates) {
+    const id = text(item.workflowId);
+    if (!/^[A-Za-z0-9_-]+$/.test(id)) throw new ReleaseCiError('api-error', `Refusing to publish: Depot CI listed a workflow with id ${JSON.stringify(id)}`);
+    const detail = await depotCall({ method: 'GetWorkflow', body: { workflowId: id }, depot, token, apiBase, fetchImpl });
+    // The detail decides; it must be the workflow asked for, in this organization and repository, on this commit.
+    for (const [field, want] of [['orgId', depot.org], ['workflowId', id], ['repo', repository], ['workflowPath', depot.workflow], ['headSha', sha]]) {
+      if (text(detail?.[field]) !== want) {
+        throw new ReleaseCiError(
+          'api-error',
+          `Refusing to publish: Depot CI workflow ${id} reports ${field} ${JSON.stringify(text(detail?.[field]))}, not ${JSON.stringify(want)}.`,
+        );
+      }
+    }
+    workflows.push(detail);
+  }
+  return workflows;
+}
+
+/**
+ * Decides one Depot CI workflow (a GetWorkflow answer) already known to be of the configured file, repository and
+ * release commit. Only a push of a configured ref whose commit is also the release commit counts. It then `failed`
+ * when it, its latest execution or any job failed, was cancelled or is in a state the gate does not know; `pending`
+ * while any of those is still going; `success` when all finished and every configured job id is there; and otherwise
+ * (a skipped job, such as a later release tag's run that runs only Plan, or a missing job) it does not count.
+ * @returns {{ state: 'success' | 'failed' | 'pending' | 'not-counted', url: string, why: string }}
+ */
+export function evaluateDepotWorkflow({ sha, depot, workflow }) {
+  const url = depotUrl(depot.org, text(workflow.workflowId));
+  const trigger = text(workflow.trigger);
+  const ref = text(workflow.ref);
+  if (trigger !== 'push') return { state: 'not-counted', url, why: `started by ${trigger || 'an unknown trigger'}, not a push` };
+  if (!depot.refs.some(pattern => refMatches(pattern, ref))) return { state: 'not-counted', url, why: `a push of ${ref || 'an unknown ref'}` };
+  if (text(workflow.sha) !== sha) return { state: 'not-counted', url, why: `its run's commit is ${text(workflow.sha) || 'unknown'}` };
+  const executions = Array.isArray(workflow.executions) ? workflow.executions : [];
+  const latest = executions.reduce((last, execution) => ((execution?.execution ?? 0) > (last?.execution ?? 0) ? execution : last), null);
+  const jobs = Array.isArray(workflow.jobs) ? workflow.jobs : [];
+  const states = [['workflow', text(workflow.workflowStatus)], ['latest execution', text(latest?.status)]];
+  for (const job of jobs) states.push([`job ${text(job?.jobKey) || '(unnamed)'}`, text(job?.status)]);
+  const known = ['finished', 'skipped', ...DEPOT_PENDING_STATES];
+  const listStates = list => list.map(([what, state]) => `${what} ${state || 'has no state'}`).join(', ');
+  // Only a job may be skipped; a skipped workflow or execution is a state the gate does not expect.
+  const bad = states.filter(([what, state], index) => !known.includes(state) || (state === 'skipped' && index < 2));
+  if (bad.length > 0) return { state: 'failed', url, why: listStates(bad) };
+  const pending = states.filter(([, state]) => DEPOT_PENDING_STATES.includes(state));
+  if (pending.length > 0) return { state: 'pending', url, why: listStates(pending) };
+  const skipped = states.filter(([, state]) => state === 'skipped');
+  if (skipped.length > 0) return { state: 'not-counted', url, why: `it did not run every job (${listStates(skipped)})` };
+  const prefix = `${depot.workflow}:`;
+  const missing = depot.jobs.filter(id => !jobs.some(job => text(job?.jobKey) === `${prefix}${id}` || text(job?.jobKey).startsWith(`${prefix}${id}:`)));
+  if (missing.length > 0) return { state: 'not-counted', url, why: `it has no ${missing.join(', ')} job` };
+  return { state: 'success', url, why: '' };
+}
+
+/**
+ * Decides the gate from GitHub runs and, when the manifest's Depot CI section applies, Depot CI workflows. A failure
+ * from either is not outvoted. A successful Depot CI push run passes even while the GitHub run still waits; otherwise
+ * the GitHub runs decide as in evaluateCiRuns.
+ */
+export function evaluateReleaseCi({ sha, ci, runs, depot = null, depotWorkflows = [], onBranch = false, note = '' }) {
+  if (!depot) {
+    try {
+      return evaluateCiRuns({ sha, ci, runs });
+    } catch (error) {
+      if (error instanceof ReleaseCiError && note) error.message += note;
+      throw error;
+    }
+  }
+  const github = classifyCiRuns({ sha, ci, runs });
+  const decided = depotWorkflows.map(workflow => evaluateDepotWorkflow({ sha, depot, workflow }));
+  const what = describeDepot(depot);
+  const failed = decided.filter(result => result.state === 'failed');
+  if (github.unsuccessful.length > 0) throw githubFailure({ sha, what: github.what, unsuccessful: github.unsuccessful });
+  if (failed.length > 0) {
+    throw new ReleaseCiError(
+      'failed',
+      `Refusing to publish: ${what} on ${sha} did not succeed: ${failed.map(result => `${result.why} (${result.url})`).join('; ')}.`,
+      { sha },
+    );
+  }
+  const passed = onBranch ? decided.filter(result => result.state === 'success') : [];
+  if (!onBranch) {
+    for (const result of decided.filter(result => result.state === 'success')) {
+      result.state = 'not-counted';
+      result.why = `it passed, but ${sha} is not on ${depot.branch}`;
+    }
+  }
+  if (passed.length > 0) {
+    const waiting = github.pending.length > 0 ? `; ${github.what} is still ${github.pending.map(run => run.status ?? 'unknown').join(', ')}` : '';
+    return { run: passed[0], message: `${what} succeeded on ${sha} (${passed.map(result => result.url).join(', ')})${waiting}.` };
+  }
+  const pendingDepot = decided.filter(result => result.state === 'pending');
+  const others = decided.filter(result => result.state === 'not-counted');
+  const depotNote =
+    (pendingDepot.length > 0 ? ` ${what} has not finished (${pendingDepot.map(result => `${result.why}, ${result.url}`).join('; ')}).` : '') +
+    (others.length > 0 ? ` Depot CI runs that do not count: ${others.map(result => `${result.why} (${result.url})`).join('; ')}.` : '') +
+    (decided.length === 0 ? ` No ${what} ran on ${sha}.` : '');
+  try {
+    return evaluateCiRuns({ sha, ci, runs });
+  } catch (error) {
+    if (!(error instanceof ReleaseCiError)) throw error;
+    if (pendingDepot.length > 0 && error.code === 'missing') {
+      throw new ReleaseCiError('in-progress', `Refusing to publish: ${what} on ${sha} has not completed and no GitHub run counts.${depotNote} Dispatch the publish workflow again after it succeeds.`, { sha });
+    }
+    error.message += depotNote;
+    throw error;
+  }
 }
 
 function apiUrl(base, repository, ci, sha, page) {
@@ -186,7 +418,7 @@ export async function fetchCiRuns({ sha, ci, repository, token, apiBase = 'https
  * Refuses a release commit without a completed, successful CI run on that SHA.
  * @param {{ sha: string, repository: string | undefined, token: string | undefined, apiBase?: string, root?: string, fetchImpl?: typeof fetch }} input
  */
-export async function assertReleaseCi({ sha, repository, token, apiBase, root = REPO_ROOT, fetchImpl }) {
+export async function assertReleaseCi({ sha, repository, token, apiBase, root = REPO_ROOT, fetchImpl, depotToken, depotApiBase, now }) {
   if (typeof sha !== 'string' || !/^[0-9a-f]{40}$/.test(sha)) {
     throw new ReleaseCiError('invalid-commit', `Expected the release commit as a full 40-character SHA, not ${JSON.stringify(sha ?? '')}`, { sha });
   }
@@ -194,7 +426,14 @@ export async function assertReleaseCi({ sha, repository, token, apiBase, root = 
   const ci = releaseCiFor(repo, loadOwners({ root }));
   if (!token) throw new ReleaseCiError('missing-token', 'Refusing to publish: GITHUB_TOKEN is required to read CI results for the release commit.');
   const runs = await fetchCiRuns({ sha, ci, repository: PUBLISHING_REPOSITORIES[repo], token, apiBase, fetchImpl });
-  return { ci, ...evaluateCiRuns({ sha, ci, runs }) };
+  const { depot, note } = activeDepotCi(ci, { token: depotToken, now });
+  const depotWorkflows = depot
+    ? await fetchDepotWorkflows({ sha, depot, repository: PUBLISHING_REPOSITORIES[repo], token: depotToken, apiBase: depotApiBase, fetchImpl })
+    : [];
+  const onBranch = depotWorkflows.length > 0
+    ? await fetchOnBranch({ sha, branch: depot.branch, repository: PUBLISHING_REPOSITORIES[repo], token, apiBase, fetchImpl })
+    : false;
+  return { ci, ...evaluateReleaseCi({ sha, ci, runs, depot, depotWorkflows, onBranch, note }) };
 }
 
 // realpath: a symlinked path to this file (such as macOS's /var -> /private/var) must still run the gate, never skip it.
@@ -208,6 +447,8 @@ if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.me
       repository: process.env.GITHUB_REPOSITORY,
       token: process.env.GITHUB_TOKEN || process.env.GH_TOKEN,
       apiBase: process.env.GITHUB_API_URL || undefined,
+      depotToken: process.env.DEPOT_RELEASE_CI_TOKEN || undefined,
+      depotApiBase: process.env.DEPOT_API_URL || undefined,
     });
     console.log(result.message);
   } catch (error) {

@@ -101,11 +101,14 @@ function nameList(file, where, value) {
  * rather than its display name, or `{"checkRun": "<check run name>", "app": "<GitHub App slug>"}` for CI that reports
  * check runs from another app, such as Depot on `next`; the app is required because any app can name a check run.
  * Absent means null.
+ *
+ * A workflow section may add `depot` (temporary, owner decision on Orca item 1099): the release CI gate then also
+ * accepts a Depot CI run that it reads from Depot's API (see releaseDepotCi and scripts/assert-release-ci.mjs).
  */
 function releaseCi(file, value) {
   if (value === undefined) return null;
   if (!isPlainObject(value)) throw malformed(file, "ci must be an object");
-  checkKeys(file, "ci", value, ["workflow", "checkRun", "app"]);
+  checkKeys(file, "ci", value, ["workflow", "checkRun", "app", "depot"]);
   const nonEmpty = (key) => {
     if (typeof value[key] !== "string" || value[key] === "" || value[key].trim() !== value[key]) {
       throw malformed(file, `ci.${key} must be a non-empty string without surrounding spaces`);
@@ -116,10 +119,52 @@ function releaseCi(file, value) {
   if (value.workflow !== undefined) {
     if (value.app !== undefined) throw malformed(file, "ci.app applies only to checkRun");
     if (!/^[A-Za-z0-9._-]+\.ya?ml$/.test(nonEmpty("workflow"))) throw malformed(file, "ci.workflow must be a workflow file name such as ci.yml");
-    return Object.freeze({ kind: "workflow", name: value.workflow, app: null });
+    if (value.depot === undefined) return Object.freeze({ kind: "workflow", name: value.workflow, app: null });
+    return Object.freeze({ kind: "workflow", name: value.workflow, app: null, depot: releaseDepotCi(file, value.depot) });
   }
+  if (value.depot !== undefined) throw malformed(file, "ci.depot applies only to workflow");
   if (value.app === undefined) throw malformed(file, "ci.checkRun needs ci.app, the slug of the GitHub App that reports it");
   return Object.freeze({ kind: "check-run", name: nonEmpty("checkRun"), app: nonEmpty("app") });
+}
+
+/**
+ * `ci.depot`: a Depot CI run the release CI gate accepts until `until`, read from Depot's API as organization `org`.
+ * The run must be a push of a ref matching one of `refs` (`*` matches any characters but "/"), of
+ * `.depot/workflows/<workflow>`, on the release commit, which must be on `branch`; every job must have finished
+ * successfully, including each job id in `jobs` (a matrix job counts through its entries).
+ *   {"org": "<Depot organization id>", "workflow": "ci.yml", "refs": ["refs/tags/*-v*.*.*"], "branch": "dev",
+ *    "jobs": ["plan", ...], "until": "2027-01-01T00:00:00Z"}
+ */
+function releaseDepotCi(file, value) {
+  if (!isPlainObject(value)) throw malformed(file, "ci.depot must be an object");
+  checkKeys(file, "ci.depot", value, ["org", "workflow", "refs", "branch", "jobs", "until"]);
+  for (const key of ["org", "workflow", "refs", "branch", "jobs", "until"]) {
+    if (value[key] === undefined) throw malformed(file, `ci.depot.${key} is required`);
+  }
+  if (typeof value.org !== "string" || !/^[a-z0-9]+$/.test(value.org)) throw malformed(file, "ci.depot.org must be a Depot organization id");
+  if (typeof value.workflow !== "string" || !/^[A-Za-z0-9._-]+\.ya?ml$/.test(value.workflow)) {
+    throw malformed(file, "ci.depot.workflow must be a workflow file name such as ci.yml");
+  }
+  const list = (key, pattern, what) => {
+    const items = value[key];
+    if (!Array.isArray(items) || items.length === 0) throw malformed(file, `ci.depot.${key} must be a non-empty array`);
+    for (const item of items) {
+      if (typeof item !== "string" || !pattern.test(item)) throw malformed(file, `ci.depot.${key} entry ${JSON.stringify(item)} is not ${what}`);
+    }
+    if (new Set(items).size !== items.length) throw malformed(file, `ci.depot.${key} lists an entry twice`);
+    return Object.freeze([...items]);
+  };
+  const refs = list("refs", /^refs\/(heads\/[A-Za-z0-9._/-]+|tags\/[A-Za-z0-9._*+-]+)$/, "a branch ref or tag ref pattern such as refs/tags/*-v*.*.*");
+  if (typeof value.branch !== "string" || !/^[A-Za-z0-9._/-]+$/.test(value.branch) || value.branch.includes("..")) {
+    throw malformed(file, "ci.depot.branch must be a branch name such as dev");
+  }
+  const jobs = list("jobs", /^[A-Za-z0-9_-]+$/, "a workflow job id");
+  const until = value.until;
+  if (typeof until !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(until) || Number.isNaN(Date.parse(until)) ||
+      new Date(until).toISOString() !== until.replace("Z", ".000Z")) {
+    throw malformed(file, "ci.depot.until must be a UTC time such as 2027-01-01T00:00:00Z");
+  }
+  return Object.freeze({ org: value.org, workflow: value.workflow, refs, branch: value.branch, jobs, until });
 }
 
 /**
