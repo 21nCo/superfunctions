@@ -5,8 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Ajv from "ajv";
 import { build } from "esbuild";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, expectTypeOf, it } from "vitest";
 import schema from "../schema/iconfn.config.schema.json";
+import type { IconFnConfig } from "../src/index.js";
 import { generate } from "../src/generate/core.js";
 import { linkFixturePackage, writeFrameworkFixture } from "./fixtures/icon-set.js";
 
@@ -78,4 +79,13 @@ it("keeps existing Svelte targets valid when consumers apply schema defaults", (
   const validate = new Ajv({ useDefaults: true }).compile(schema);
   expect(validate({ icons: ["plain:mark"], targets: [target] })).toBe(true);
   expect(target).not.toHaveProperty("extensionlessImports");
+});
+
+it("keeps SDK targets extendable and assignable to records", () => {
+  type Target = IconFnConfig["targets"][number];
+  interface LabeledTarget extends Target {
+    label: string;
+  }
+  expectTypeOf<Target>().toExtend<Record<string, unknown>>();
+  expectTypeOf<LabeledTarget>().toExtend<Target>();
 });
