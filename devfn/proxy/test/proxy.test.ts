@@ -3,7 +3,7 @@ import { access, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } fro
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { parsePersistedProxyRoutes, withFileLock } from "@devfn/ports";
+import { requestedProxySettings, parsePersistedProxyRoutes, withFileLock } from "@devfn/ports";
 import { processBirthSignature } from "@devfn/processes";
 import { CaddyProxyController, proxyOwnerStatus, renderCaddyfile, UPSTREAM_DIAL_RETRY, UPSTREAM_MAX_CONNECTIONS, type ProxyRoute } from "../src/index.js";
 import { temporaryDirectories } from "../../test-support/temp-directories.mjs";
@@ -12,8 +12,6 @@ import { caddyAdminLockPath } from "../../test-support/shared-locks.mjs";
 // Removed after each test, whether it passes, fails or times out.
 const tempDir = temporaryDirectories(afterEach);
 
-// Fixtures that need the fixed Caddy admin port 127.0.0.1:2019 free share one
-// machine-wide lock with other DevFn packages' fixtures that bind it.
 const withCaddyAdminPort = async <T>(action: () => Promise<T>): Promise<T> =>
   await withFileLock(caddyAdminLockPath(), action, { timeoutMs: 120_000 });
 
@@ -28,7 +26,7 @@ async function stubbedCaddyState(prefix: string): Promise<{ stateDir: string; cl
   const originalPath = process.env.PATH;
   const birthSignature = await processBirthSignature(process.pid);
   if (!birthSignature) throw new Error("Test process has no birth signature.");
-  await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, birthSignature }));
+  await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, birthSignature, ports: requestedProxySettings() }));
   const calls = path.join(toolsDir, "calls.log");
   await writeFile(path.join(toolsDir, "caddy"), `#!/bin/sh\necho "$1" >> '${calls}'\nexit 0\n`, { mode: 0o700 });
   process.env.PATH = `${toolsDir}${path.delimiter}${originalPath ?? ""}`;
@@ -558,7 +556,7 @@ process.stdout.write(String(member.pid), () => setTimeout(() => process.exit(0),
     const birthSignature = await processBirthSignature(process.pid);
     if (!birthSignature) throw new Error("Test process has no birth signature.");
     await writeFile(pendingPath, `${JSON.stringify({ version: 1, routes: [route] })}\n`);
-    await writeFile(path.join(stateDir, "proxy-owner.json"), `${JSON.stringify({ pid: process.pid, birthSignature })}\n`);
+    await writeFile(path.join(stateDir, "proxy-owner.json"), `${JSON.stringify({ pid: process.pid, birthSignature, ports: requestedProxySettings() })}\n`);
     await writeFile(path.join(toolsDir, "caddy"), "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$DEVFN_TEST_CADDY_LOG\"\nexit 0\n", { mode: 0o700 });
     const originalPath = process.env.PATH;
     const originalLog = process.env.DEVFN_TEST_CADDY_LOG;
@@ -589,7 +587,7 @@ process.stdout.write(String(member.pid), () => setTimeout(() => process.exit(0),
     if (!birthSignature) throw new Error("Test process has no birth signature.");
     await writeFile(statePath, `${JSON.stringify({ version: 1, routes: [previousRoute] })}\n`);
     await writeFile(pendingPath, `${JSON.stringify({ version: 1, routes: [route] })}\n`);
-    await writeFile(path.join(stateDir, "proxy-owner.json"), `${JSON.stringify({ pid: process.pid, birthSignature })}\n`);
+    await writeFile(path.join(stateDir, "proxy-owner.json"), `${JSON.stringify({ pid: process.pid, birthSignature, ports: requestedProxySettings() })}\n`);
     await writeFile(path.join(toolsDir, "caddy"), "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$DEVFN_TEST_CADDY_LOG\"\nif [ \"$1\" = reload ]; then exit 1; fi\nexit 0\n", { mode: 0o700 });
     const originalPath = process.env.PATH;
     const originalLog = process.env.DEVFN_TEST_CADDY_LOG;
@@ -832,7 +830,7 @@ process.stdout.write(String(member.pid), () => setTimeout(() => process.exit(0),
     const reloadMarker = path.join(stateDir, "reload-started");
     const birthSignature = await processBirthSignature(process.pid);
     if (!birthSignature) throw new Error("Test process has no birth signature.");
-    await writeFile(path.join(stateDir, "proxy-owner.json"), `${JSON.stringify({ pid: process.pid, birthSignature })}\n`);
+    await writeFile(path.join(stateDir, "proxy-owner.json"), `${JSON.stringify({ pid: process.pid, birthSignature, ports: requestedProxySettings() })}\n`);
     await writeFile(path.join(toolsDir, "caddy"), "#!/bin/sh\nif [ \"$1\" = reload ]; then : > \"$DEVFN_TEST_RELOAD_MARKER\"; sleep 0.2; fi\nexit 0\n", { mode: 0o700 });
     const originalPath = process.env.PATH;
     const originalMarker = process.env.DEVFN_TEST_RELOAD_MARKER;
@@ -885,7 +883,7 @@ process.stdout.write(String(member.pid), () => setTimeout(() => process.exit(0),
       expect(left).not.toContain("proxy-routes.pending.uncertain");
       const route = { id: "later", instanceId: "later", hostname: "later.localhost", targetHost: "127.0.0.1", targetPort: 4101, tls: "off", updatedAt: "now" } as const;
       await writeFile(path.join(stateDir, "proxy-routes.pending.json"), `${JSON.stringify({ version: 1, routes: [route] })}\n`);
-      await writeFile(path.join(stateDir, "proxy-owner.json"), `${JSON.stringify({ pid: process.pid, birthSignature: await processBirthSignature(process.pid) })}\n`);
+      await writeFile(path.join(stateDir, "proxy-owner.json"), `${JSON.stringify({ pid: process.pid, birthSignature: await processBirthSignature(process.pid), ports: requestedProxySettings() })}\n`);
       await expect(new CaddyProxyController(stateDir).routes()).resolves.toEqual([route]);
     } finally {
       if (originalPath === undefined) delete process.env.PATH; else process.env.PATH = originalPath;
@@ -899,7 +897,7 @@ process.stdout.write(String(member.pid), () => setTimeout(() => process.exit(0),
     const originalPath = process.env.PATH;
     const ownerPath = path.join(stateDir, "proxy-owner.json");
     try {
-      await writeFile(ownerPath, JSON.stringify({ pid: process.pid, birthSignature: `${(await processBirthSignature(process.pid))!.split(":")[0]}:reused-pid` }));
+      await writeFile(ownerPath, JSON.stringify({ pid: process.pid, birthSignature: `${(await processBirthSignature(process.pid))!.split(":")[0]}:reused-pid`, ports: requestedProxySettings() }));
       await writeFile(path.join(toolsDir, "caddy"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
       process.env.PATH = `${toolsDir}${path.delimiter}${originalPath ?? ""}`;
       await expect(new CaddyProxyController(stateDir).upsert([{
