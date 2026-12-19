@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.33
+
+- Update UIfn dependencies for toolbar keyboard navigation.
+
 ## 0.0.32
 
 - `toUIFnPartEvent(type, event)` translates a DOM event into the core part event, typed `UIFnNativePartEvent` (it keeps the DOM event as `nativeEvent`). The Svelte and Solid adapters share it.

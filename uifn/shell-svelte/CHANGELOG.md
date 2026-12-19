@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.0-experimental.3
+
+- Update UIfn dependencies for toolbar keyboard navigation.
+
 ## 0.1.0-experimental.2
 
 - Fix the Svelte shell build against the published `@uifn/components-svelte` types while preserving component recipe defaults.

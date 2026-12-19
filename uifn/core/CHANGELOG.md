@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.34
+
+- Resolve toolbar keyboard navigation against mounted items and skip disabled controls.
+
 ## 0.0.33
 
 - Enter in an editable Command, Combobox or Autocomplete with `multiple` and `nullable: false` is no longer cancelled when it would toggle off the last selected option, which the control rejects, so a form submits and an enclosing shortcut runs.

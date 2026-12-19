@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.33
+
+- Update UIfn dependencies for toolbar keyboard navigation.
+
 ## 0.0.32
 
 - Align exact UIfn dependencies with the @uifn/core editable selection fixes and the @uifn/adapter-kit shared event translation.

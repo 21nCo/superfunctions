@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.0-experimental.9
+
+- Update UIfn dependencies for toolbar keyboard navigation.
+
 ## 0.1.0-experimental.8
 
 - Add `createSearch()` to the command registry: a search session of its own, whose searches, snapshot and subscribers are independent of other sessions and of the registry's shared one.

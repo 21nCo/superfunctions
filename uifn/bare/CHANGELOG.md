@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.34
+
+- Update UIfn dependencies for toolbar keyboard navigation.
+
 ## 0.0.33
 
 - Align the front-door package with @uifn/core and @uifn/registry 0.0.33.

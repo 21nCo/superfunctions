@@ -32,6 +32,7 @@ export interface ToolbarState {
 export interface ToolbarActions {
   registerItem: (item: ToolbarItem) => void;
   setItems: (items: ToolbarItem[]) => void;
+  syncMountedItems: (items: ToolbarItem[]) => void;
   focusItem: (itemId: string | null) => void;
   handleKeyDown: (key: string, currentItem?: string | null) => string | null;
   getGroupItems: (group: string) => string[];
@@ -40,6 +41,8 @@ export interface ToolbarActions {
 export interface ToolbarRuntime {
   readonly state: ToolbarState;
   readonly actions: ToolbarActions;
+  update: (inputs: Partial<ToolbarProps>) => void;
+  isConfiguredDisabled: (id: string) => boolean;
   getState: () => ToolbarState;
   subscribe: (callback: (state: ToolbarState) => void) => () => void;
   destroy: () => void;
@@ -80,33 +83,45 @@ export function createToolbarRuntime(props: ToolbarProps): ToolbarRuntime {
     groups: resolveGroups(items),
     lastError: null,
   });
+  let configuredItems = props.items ? [...props.items] : undefined;
+  let mountedItems: ToolbarItem[] = [];
+
+  function syncItems(inputs: Partial<ToolbarProps> = {}, configurationChanged = false) {
+    const state = store.getQueuedState();
+    const disabled = inputs.disabled ?? state.disabled;
+    const disabledInDom = new Set(mountedItems.filter((item) => item.disabled).map((item) => item.id));
+    const nextCollection = collection(configuredItems?.map((item) => (
+      disabledInDom.has(item.id) ? { ...item, disabled: true } : item
+    )) ?? mountedItems, disabled);
+    const nextItems = [...nextCollection.items];
+    const itemsChanged = configurationChanged || nextItems.length !== state.items.length || nextItems.some((item, index) => {
+      const previous = state.items[index];
+      return item.id !== previous?.id || item.group !== previous.group || Boolean(item.disabled) !== Boolean(previous.disabled);
+    });
+    const previousIndex = state.items.findIndex((item) => item.id === state.focusedItem);
+    store.patchState({
+      orientation: inputs.orientation ?? state.orientation,
+      loop: inputs.loop ?? state.loop,
+      dir: inputs.dir ?? state.dir,
+      disabled,
+      items: itemsChanged ? nextItems : state.items,
+      groups: itemsChanged ? resolveGroups(nextItems) : state.groups,
+      focusedItem: reconcileCollectionKey(nextCollection, { previousKey: state.focusedItem, previousIndex }),
+    });
+  }
 
   const actions: ToolbarActions = {
     registerItem(item) {
-      const state = store.getState();
-      if (state.items.some((entry) => entry.id === item.id)) {
-        return;
-      }
-
-      const nextItems = [...state.items, item];
-      const nextEnabled = [...collection(nextItems, state.disabled).enabledKeys];
-      store.patchState({
-        items: nextItems,
-        groups: resolveGroups(nextItems),
-        focusedItem: state.focusedItem ?? nextEnabled[0] ?? null,
-      });
+      const existing = configuredItems ?? mountedItems;
+      if (!existing.some((entry) => entry.id === item.id)) actions.setItems([...existing, item]);
     },
     setItems(nextItems) {
-      const state = store.getState();
-      const previousIndex = state.focusedItem ? state.items.findIndex((item) => item.id === state.focusedItem) : 0;
-      const nextCollection = collection(nextItems, state.disabled);
-      const normalized = [...nextCollection.items];
-      const nextFocused = reconcileCollectionKey(nextCollection, { previousKey: state.focusedItem, previousIndex });
-      store.patchState({
-        items: normalized,
-        groups: resolveGroups(normalized),
-        focusedItem: nextFocused,
-      });
+      configuredItems = [...nextItems];
+      syncItems({}, true);
+    },
+    syncMountedItems(nextItems) {
+      mountedItems = [...nextItems];
+      syncItems();
     },
     focusItem(itemId) {
       const state = store.getState();
@@ -127,6 +142,8 @@ export function createToolbarRuntime(props: ToolbarProps): ToolbarRuntime {
     },
     handleKeyDown(key, currentItem) {
       const state = store.getState();
+      const arrows = state.orientation === 'vertical' ? ['ArrowUp', 'ArrowDown'] : ['ArrowLeft', 'ArrowRight'];
+      if (key !== 'Home' && key !== 'End' && !arrows.includes(key)) return null;
       const currentCollection = collection(state.items, state.disabled);
       if (currentCollection.enabledKeys.length === 0) {
         return null;
@@ -177,6 +194,16 @@ export function createToolbarRuntime(props: ToolbarProps): ToolbarRuntime {
       return store.getState();
     },
     actions,
+    update(inputs) {
+      if ('items' in inputs) configuredItems = inputs.items ? [...inputs.items] : undefined;
+      syncItems({
+        orientation: 'orientation' in inputs ? inputs.orientation ?? 'horizontal' : undefined,
+        loop: 'loop' in inputs ? inputs.loop ?? true : undefined,
+        dir: 'dir' in inputs ? inputs.dir ?? 'ltr' : undefined,
+        disabled: 'disabled' in inputs ? inputs.disabled ?? false : undefined,
+      }, 'items' in inputs);
+    },
+    isConfiguredDisabled: (id) => Boolean(configuredItems?.find((item) => item.id === id)?.disabled),
     getState: store.getState,
     subscribe: store.subscribe,
     destroy: store.destroy,

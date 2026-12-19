@@ -11,9 +11,9 @@
   "primitiveCount": 69,
   "scenarioCountPerFramework": 705,
   "storyCount": 2115,
-  "definitionSha256": "50842fd63c4a415e5d59d8b488f43b52e299ee67a2060317f633cfcaa6127552",
+  "definitionSha256": "76feadbbe07995ccc845f1ee0093191c1a59b9e22cf59a864d9ca2f10da221d3",
   "generatorSha256": "90335f194aec7c30c6550ee026564b0d3dc70f7771c407b14c662155887f754e",
-  "registryCatalogSha256": "fc4c201520610a810132b54c5d30c7fcf162ea8d0ff29cd9467d72e21e1e0a5c",
+  "registryCatalogSha256": "bff8950fc505dab6079a0e4ee7befe6c94b8ec5da810d232cd2d31d8a69b33d1",
   "stories": [
     {
       "id": "stable-accordion--default",

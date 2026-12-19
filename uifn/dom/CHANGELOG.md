@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.33
+
+- Wire mounted toolbar controls into roving keyboard focus.
+
 ## 0.0.32
 
 - Align exact UIfn dependencies with the @uifn/core editable selection fixes and the @uifn/adapter-kit shared event translation.

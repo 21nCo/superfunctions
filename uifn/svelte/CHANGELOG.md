@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.35
+
+- Wire mounted toolbar controls into roving keyboard focus.
+
 ## 0.0.34
 
 - DOM events are translated with the shared `toUIFnPartEvent` from @uifn/adapter-kit; the events handlers receive are unchanged.
