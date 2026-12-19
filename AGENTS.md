@@ -62,6 +62,16 @@ For example `Repository: 21nCo/superfunctions, base branch dev` or `Repository: 
 - Scoped packages stay canonical for granular imports. Names npm refused as "too similar" use their scopes only. No placeholder bare packages: each released one is the CLI and/or the core.
 - The bare package's README is the product's full README (what it is; `npx <name>` when it has a CLI and `npm install <name>` when it has a core; CLI usage with the main commands; SDK usage importing from `"<name>"`; configuration; docs links); scoped packages are listed only as secondary metadata in a short `## Packages` section near the end, never as the main redirect. Keep it in step with the product's READMEs (CLI usage from the CLI's README, SDK usage from the core's) by generating it from `front-door.template.md` with `npm run readmes:bare` (README, "Bare packages"); CI checks it. README updates for a feature ship in that feature's release; a README-only change ships as a patch of the bare package with whichever of its core and CLI it has.
 
+## Function UI packages
+
+Owner decision, Dec 19, 2026. Details and an example `package.json`: `scripts/architecture/function-ui-packages.md`.
+
+- Each function ships one package per framework (for example `@authfn/svelte`). No separate screens packages. Ready-made screens live under its `./ui` subpath (`@authfn/svelte/ui`).
+- UIfn is an optional peer dependency (`peerDependenciesMeta`), never in `dependencies`, and loads only through `./ui`. An app that imports only the client wrappers installs and bundles no UI.
+- Three layers: (1) the headless client and stores; (2) framework-neutral screen logic (state, actions, validation) in the function's client or core package; (3) styled screens built on UIfn components.
+- Screens style only through UIfn semantic tokens and `--uifn-*` CSS variables, never hard-coded colour, shape, typography or space values. React and Solid screens follow the UIfn React and Solid component packages.
+- While UIfn is 0.x: explicit peer ranges, `./ui` marked experimental until the UIfn proof gate (21N-19), and reuse of the `@uifn/sf` contracts.
+
 ## Codex hooks (Entire)
 
 - Entire's Codex hooks live in the global Codex config (`~/.codex/hooks.json`). Do not add or commit a repo-level `.codex/hooks.json`.
