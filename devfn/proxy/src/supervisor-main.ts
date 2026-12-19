@@ -38,7 +38,7 @@ function recordCrash(error: unknown): void {
 }
 for (const event of ["uncaughtException", "unhandledRejection"] as const) {
   process.on(event, (error) => {
-    logSupervisorLineSync(stateDir, `supervisor stopped by ${event}`, { error: error instanceof Error ? (error.stack ?? error.message) : String(error) });
+    logSupervisorLineSync(stateDir, `supervisor stopped by ${event}`, { pid: process.pid, error: error instanceof Error ? (error.stack ?? error.message) : String(error) });
     recordCrash(error);
     process.exit(1);
   });
