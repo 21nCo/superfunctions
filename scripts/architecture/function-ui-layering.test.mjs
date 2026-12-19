@@ -132,7 +132,7 @@ test("flags an SVG fill colour, reads an upper-case @import and warns about an a
     "demofn/svelte/package.json": JSON.stringify({
       name: "@demofn/svelte",
       exports: { ".": "./dist/index.js", "./ui": "./dist/ui/index.js" },
-      peerDependencies: { kit: "npm:@uifn/components-svelte@*" },
+      peerDependencies: { kit: "npm:@uifn/components-svelte" },
       peerDependenciesMeta: { kit: { optional: true } },
       devDependencies: { kit: "npm:@uifn/components-svelte@0.0.33" },
     }),

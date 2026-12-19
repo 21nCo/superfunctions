@@ -57,7 +57,8 @@ for (const dir of directories) {
     if (!manifest.peerDependenciesMeta?.[name]?.optional) {
       issues.add(`${label}: ${manifest.name} lists peer ${name} without peerDependenciesMeta optional`);
     }
-    const version = typeof range === "string" && range.startsWith("npm:") ? range.slice(range.lastIndexOf("@") + 1) : range;
+    const aliased = typeof range === "string" && range.startsWith("npm:") ? range.slice(4) : null;
+    const version = aliased === null ? range : aliased.includes("@", 1) ? aliased.slice(aliased.lastIndexOf("@") + 1) : "";
     if (version === "*" || version === "" || version === "latest") {
       warnings.add(`${label}: peer ${name} has no explicit range (${JSON.stringify(range)})`);
     }
