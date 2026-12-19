@@ -71,6 +71,8 @@ jobs:
     name: uifn adapter tests
     if: github.repository == '21nCo/superfunctions'
     runs-on: ${{ vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) && 'depot-ubuntu-24.04-4' || 'ubuntu-24.04' }}
+    env:
+      TURBO_CACHE: local:rw
     timeout-minutes: 30
     steps:
       - name: Checkout
@@ -116,6 +118,8 @@ jobs:
     name: uifn Svelte shape baselines
     if: github.repository == '21nCo/superfunctions' && (github.event_name == 'pull_request')
     runs-on: ${{ vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) && 'depot-ubuntu-24.04' || 'ubuntu-latest' }}
+    env:
+      TURBO_CACHE: local:rw
     timeout-minutes: 20
     # Pin the fonts and Chromium renderer used to record the screenshot hashes.
     container: mcr.microsoft.com/playwright:v1.59.1-noble@sha256:eac9b0a5312cdab40ee8c2429df5bf19bffdccf8f3bf3c42268e173f97541645
@@ -177,6 +181,8 @@ jobs:
     name: uifn browser (${{ matrix.engine }})
     if: github.repository == '21nCo/superfunctions'
     runs-on: ${{ vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) && 'depot-ubuntu-24.04-4' || 'ubuntu-24.04' }}
+    env:
+      TURBO_CACHE: local:rw
     timeout-minutes: 30
     strategy:
       fail-fast: false
