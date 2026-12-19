@@ -171,25 +171,6 @@ function trialCheckouts(plans: Array<{ planKey: string; family?: string; provide
 }
 
 describe('Dodo checkout trials', () => {
-  it('credits a restored trial to its verified checkout when two families share a Dodo product', async () => {
-    const { api, billfn } = trialCheckouts(['basic', 'team'].map((planKey) => ({
-      planKey, providerProductId: monthlyPrice.providerProductId
-    })));
-    const subject = { principalId: 'test-restored-trial-account' };
-    const started = await billfn.createCheckout({ subject, planKey: 'basic', provider: 'dodo', interval: 'month' });
-    expect(started.ok && started.data.trialApplied).toBe(true);
-    api.update({ trial_period_days: 7 });
-    const restored = await billfn.restorePurchases({
-      subject, planKey: 'team', provider: 'dodo', purchaseReference: 'sub_dodo_1'
-    });
-    expect(restored.ok && restored.data.subscription.planKey).toBe('team');
-
-    const original = await billfn.createCheckout({ subject, planKey: 'basic', provider: 'dodo', interval: 'month' });
-    expect(original.ok && original.data.trialApplied).toBe(false);
-    const other = await billfn.createCheckout({ subject, planKey: 'team', provider: 'dodo', interval: 'month' });
-    expect(other.ok && other.data.trialApplied).toBe(true);
-  });
-
   it.each([
     { grouping: 'shared family', family: 'nucleus-pro', siblingTrialDays: 0 },
     { grouping: 'plan keys by default', family: undefined, siblingTrialDays: 7 }

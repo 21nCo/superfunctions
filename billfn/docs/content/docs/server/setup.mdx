@@ -572,11 +572,11 @@ eligibility with other plans, such as `family: "pro"` for Pro Basic and Pro
 Plus. With no `family`, BillFn uses the plan's `planKey`. Use stable family
 keys across catalog changes.
 
-Once an account has a subscription from a trial checkout or has held a
-subscription in the `trialing` state, it has used that family's trial.
-Cancellation and plan changes keep that history. Opening a checkout alone
-does not consume the trial. Checkouts created before the first trial
-subscription is recorded can each offer it.
+BillFn checks the account's recorded subscriptions when it creates a checkout.
+A subscription linked to a completed BillFn trial checkout counts toward the
+family on that checkout, including after cancellation. A recorded subscription
+in the `trialing` state also counts. Checkouts opened before any completed trial
+is recorded can each offer it.
 
 For Dodo, keep the product trial disabled if all offers should follow the
 BillFn catalog. For prices with a catalog trial, BillFn explicitly asks Dodo
