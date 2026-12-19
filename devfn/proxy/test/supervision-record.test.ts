@@ -42,6 +42,9 @@ describe("supervisor record of its own end", () => {
     await waitFor(async () => children.length === 2 && (await readSupervisorRecord(stateDir))?.state === "watching");
     abort.abort();
     await running;
+    // A Caddy exit is logged as it happens, so stop the fixtures before the state directory is removed.
+    for (const child of children) if (child.exitCode === null && child.signalCode === null) { child.kill("SIGKILL"); await new Promise((resolve) => child.once("exit", resolve)); }
+    await new Promise((resolve) => setTimeout(resolve, 50));
     const log = await readFile(path.join(stateDir, "caddy.log"), "utf8");
     expect(log).toMatch(/"msg":"Caddy process exited","pid":\d+,"code":null,"signal":"SIGKILL"/);
     expect(await readSupervisorRecord(stateDir)).toMatchObject({ state: "stopped", reason: "Supervisor received SIGTERM and stopped." });
