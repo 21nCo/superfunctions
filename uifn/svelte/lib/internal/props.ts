@@ -171,8 +171,11 @@ export function createSveltePartAction(
         const parser = inlineStyleParser ??= node.ownerDocument.createElement('span').style;
         parser.cssText = attributes.style;
         appliedStyles.forEach((name) => node.style.removeProperty(name));
+        const names = Array.from({ length: parser.length }, (_, index) => parser.item(index));
+        appliedStyles = new Set(names.filter((name) => (
+          node.style.getPropertyPriority(name) !== 'important' || parser.getPropertyPriority(name) === 'important'
+        )));
         node.style.cssText = `${node.style.cssText}${attributes.style}`;
-        appliedStyles = new Set(Array.from({ length: parser.length }, (_, index) => parser.item(index)));
       } else {
         const styleEntries = toCssStyleEntries(next.style);
         const nextStyles = new Set(styleEntries.map(([name]) => name));
