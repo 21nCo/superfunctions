@@ -129,6 +129,29 @@ describe('BillFn usage reservations', () => {
       .resolves.toMatchObject({ allowed: true, current: 0.8, limit: 1 });
   });
 
+  it('frees an expired hold before checking the storage ceiling on a record', async () => {
+    const env = await setup();
+    const input = { ...scope, resource: 'large_units' };
+    await env.billfn.reserveUsage({ ...input, amount: 2 ** 31 - 1, idempotencyKey: 'test-expiring-max', ttlSeconds: 1 });
+    env.advance(1);
+    await env.billfn.recordUsage({ ...input, amount: 1 });
+    await expect(env.meter()).resolves.toMatchObject({ current: 1, reserved: 0 });
+  });
+
+  it('returns the event dispatch result when the independent usage sweep fails', async () => {
+    const base = memoryAdapter();
+    const env = await setup({
+      ...base,
+      async findMany<T>(params: Parameters<Adapter['findMany']>[0]): Promise<T[]> {
+        if (params.model === 'usageMeters' && params.where?.some(({ field }) => field === 'pendingUsageAt')) {
+          throw new Error('test usage sweep temporarily unavailable');
+        }
+        return base.findMany<T>(params);
+      }
+    });
+    await expect(env.billfn.services.events.dispatch()).resolves.toMatchObject({ delivered: 0 });
+  });
+
   it('keeps delimiter-containing meter scopes distinct across writers', async () => {
     const env = await setup();
     const other = { principalId: `${subject.principalId}:test` };

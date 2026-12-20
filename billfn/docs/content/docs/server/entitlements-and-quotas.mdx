@@ -73,6 +73,8 @@ await billfn.services.grants.create({
 
 `quotaProvider.checkQuota` checks the current limit, including active reservations. For an action that requires a guaranteed slot, reserve quota before doing the work.
 
+Use reservations on meters where every quota-gated writer follows this flow. Direct usage records and legacy signed adjustments can consume available quota without a hold.
+
 ```ts
 const reservation = await billfn.reserveUsage({
   subject: { principalId: "user_123" },

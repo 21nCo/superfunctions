@@ -159,10 +159,11 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError 
   type Decision<T> = { result: T; change?: Change };
   async function changeMeter<T>(
     scope: UsageScope,
-    decide: (current: number, reserved: number, storedScope: UsageScope) => Promise<Decision<T>>
+    decide: (current: number, reserved: number, storedScope: UsageScope) => Promise<Decision<T>>,
+    expireHolds = false
   ): Promise<T> {
     for (let attempt = 0; attempt < MAX_METER_ATTEMPTS; attempt += 1) {
-      const existing = await readSettled(scope);
+      const existing = await (expireHolds ? get(scope) : readSettled(scope));
       const current = existing?.current ?? 0;
       const reserved = existing?.reserved ?? 0;
       const storedScope = existing ? { billingAccountId: existing.billingAccountId, resource: existing.resource } : scope;
@@ -298,16 +299,27 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError 
     readMeter,
     readSettled,
     get,
-    async reserve(scope: UsageScope, amount: number, key: string, limit: number | null, ttlSeconds = DEFAULT_RESERVATION_TTL_SECONDS) {
+    async reserve(
+      scope: UsageScope,
+      amount: number,
+      key: string,
+      resolveLimit: (resource: string) => number | null | undefined,
+      ttlSeconds = DEFAULT_RESERVATION_TTL_SECONDS
+    ) {
       const digest = keyDigest(key);
       const expiresAt = reservationExpiry(now(), ttlSeconds);
-      await get(scope);
       return changeMeter(scope, async (current, reserved, storedScope) => {
         const id = scopedId('usr', storedScope, digest);
         const existing = await findReservation(id);
         const timestamp = now();
         if (existing) {
           return { result: { reservationId: id, granted: existing.status === 'active' && existing.expiresAt > timestamp.toISOString() } };
+        }
+        const limit = resolveLimit(storedScope.resource);
+        if (limit === undefined) {
+          // An unconfigured spelling must not create a meter whose name
+          // shadows a configured resource on a case-insensitive database.
+          return { result: { reservationId: id, granted: false } };
         }
         if (expiresAt <= timestamp.toISOString()) {
           throw reservationConflict('Usage reservation expired before it could be admitted');
@@ -324,7 +336,7 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError 
             write: { kind: 'reserve', reservation: { ...storedScope, id, amount, status: granted ? 'active' : 'denied', expiresAt } }
           }
         };
-      });
+      }, true);
     },
     async commit(id: string, amount?: number) {
       if (amount !== undefined) {
@@ -355,7 +367,7 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError 
             write: { kind: 'record', ledger: { ...storedScope, id, amount, idempotencyKey, createdAt: now().toISOString() } }
           }
         };
-      });
+      }, true);
     },
     async cleanup(beforeWrite?: () => Promise<void>) {
       const pending = await db.findMany<StoredUsageMeter>({

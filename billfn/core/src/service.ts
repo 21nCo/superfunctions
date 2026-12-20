@@ -2200,9 +2200,21 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       assertUsageUnits(input.amount);
       const { billingAccount } = await getOrCreateBillingAccount(deps, requireSubject(input.subject));
       const entitlements = await findEffectiveEntitlements(billingAccount.id);
-      const limit = !entitlements || entitlements.status === 'inactive' ? null : entitlements.limits[input.resource] ?? 0;
+      const limitFor = (resource: string) => {
+        const limits = entitlements?.limits ?? {};
+        if (Object.hasOwn(limits, resource)) {
+          return entitlements?.status === 'inactive' ? null : limits[resource];
+        }
+        if (Object.hasOwn(limits, input.resource)) {
+          return entitlements?.status === 'inactive' ? null : limits[input.resource];
+        }
+        const configured = deps.catalog.plans.some((plan) =>
+          Object.hasOwn(plan.limits, resource) || Object.hasOwn(plan.limits, input.resource)
+        );
+        return configured ? null : undefined;
+      };
       return usageStorage.reserve(
-        { billingAccountId: billingAccount.id, resource: input.resource }, input.amount, input.idempotencyKey, limit, input.ttlSeconds
+        { billingAccountId: billingAccount.id, resource: input.resource }, input.amount, input.idempotencyKey, limitFor, input.ttlSeconds
       );
     },
     commitUsage: (reservationId: string, input?: { amount?: number }) => usageStorage.commit(reservationId, input?.amount),
@@ -2392,7 +2404,11 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
     },
     async dispatchEvents(input?: BillFnDispatchEventsRequest) {
       const result = await deps.lifecycle.dispatch(input);
-      await usageStorage.cleanup();
+      try {
+        await usageStorage.cleanup();
+      } catch (error) {
+        deps.metrics.track('usage.cleanup_failed', { error: error instanceof Error ? error.name : 'unknown' });
+      }
       return result;
     },
     listEvents: deps.lifecycle.list,

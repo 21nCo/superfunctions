@@ -140,3 +140,45 @@ it.each(['0.2', '0.3'])('accounts for usage on D1 adapter %s after an additive m
   await expect(findRow('usageReservations', 'id', expiry.reservationId)).resolves.toMatchObject({ status: 'expired' });
   await expect(findRow('usageMeters', 'resource', 'jobs')).resolves.toMatchObject({ current: 0, reserved: 0, pendingUsageAt: null });
 });
+
+it.each(['0.2', '0.3'])('recovers a D1 %s commit after the ledger insert loses its acknowledgement', async (version) => {
+  const identity = { principalId: 'test-d1-commit-recovery' };
+  const accountId = `ba_user_${identity.principalId}`;
+  const adapter = await openD1(version, accountId);
+  let interrupted = false;
+  const create = () => createBillFn({
+    db: {
+      ...adapter,
+      async create<T>(params: Parameters<Adapter['create']>[0]): Promise<T> {
+        const row = await adapter.create<T>(params);
+        if (!interrupted && params.model === 'usageLedger') {
+          interrupted = true;
+          throw new Error('test commit lost acknowledgement');
+        }
+        return row;
+      }
+    },
+    now: () => new Date('2026-11-01T12:00:00.000Z'),
+    catalog: { plans: [{
+      productKey: 'test-product', planKey: 'test-storage', displayName: 'Test storage',
+      features: {}, limits: { storage: 10 }, prices: []
+    }] }
+  });
+  const billfn = create();
+  await billfn.services.grants.create({
+    subject: identity, billingAccountId: accountId, planKey: 'test-storage', kind: 'comp',
+    expiresAt: '2026-11-02T12:00:00.000Z', operator: { id: 'test-operator', type: 'service' }
+  });
+  const request = { subject: identity, resource: 'STORAGE', amount: 6, idempotencyKey: 'test-recover-commit' };
+  const reservation = await billfn.reserveUsage(request);
+  expect(reservation.granted).toBe(true);
+  await expect(billfn.reserveUsage({ ...request, resource: 'storage' })).resolves.toEqual(reservation);
+  await expect(billfn.commitUsage(reservation.reservationId)).rejects.toThrow('test commit lost acknowledgement');
+  await create().commitUsage(reservation.reservationId);
+  await expect(adapter.findOne({ model: 'usageReservations', namespace: 'billfn', where: [] }))
+    .resolves.toMatchObject({ status: 'committed' });
+  await expect(adapter.findOne({ model: 'usageMeters', namespace: 'billfn', where: [] }))
+    .resolves.toMatchObject({ current: 7, reserved: 0, pendingUsage: null, pendingUsageAt: null });
+  const ledger = await adapter.findMany<{ amount: number }>({ model: 'usageLedger', namespace: 'billfn', where: [] });
+  expect(ledger.map(({ amount }) => amount).sort((left, right) => left - right)).toEqual([1, 6]);
+});
