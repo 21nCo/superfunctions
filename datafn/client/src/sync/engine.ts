@@ -16,7 +16,7 @@ import type { ChangelogUpdate, DatafnChangelogEntry, DatafnStorageAdapter } from
 import type { DatafnRemoteAdapter, DatafnSyncConfig } from "../client.js";
 import type { EventBus } from "../events/bus.js";
 import type { DatafnFieldSchema, DatafnSchema, DatafnPlugin, SearchProvider } from "@datafn/core";
-import { enumerateJoinStoreKeys, getJoinStoreKey, getRelationKeyName } from "@datafn/core";
+import { enumerateJoinStoreKeys, getJoinStoreKey, getRelationFkFieldsForResource, getRelationKeyName } from "@datafn/core";
 import {
   applyCloneResult,
   applyPullResult,
@@ -1988,6 +1988,8 @@ export class SyncEngine {
     };
 
     let clearEpoch = "0";
+    // Merges that will create their row, so a creation default can order them.
+    let createsRow = new Set<string>();
     const pushPending = async () => {
       assertCurrent();
       const pending = await this.withLocalWrite(async () => {
@@ -1999,6 +2001,7 @@ export class SyncEngine {
         const now = this.getTimestamp();
         const wallTime = Date.now();
         const active = entries.filter((entry) => !entry.settled);
+        createsRow = await this.mergesThatCreate(active);
         const blocked: ReturnType<typeof mutationFootprint>[] = [];
         const repairs: ReturnType<typeof mutationFootprint>[] = [];
         const released: ChangelogUpdate[] = [];
@@ -2009,9 +2012,9 @@ export class SyncEngine {
           const deferDelay = (entry.deferredUntil ?? 0) - wallTime;
           const retryDelay = (entry.retryAfter ?? 0) - now;
           const delay = Math.max(deferDelay, retryDelay);
-          const footprint = mutationFootprint(this.schema, entry.mutation, entry.unlinks);
+          const footprint = mutationFootprint(this.schema, entry.mutation, entry.unlinks, entry.cascades);
           if (entry.staging || entry.repairPending || this.pushDeadline(entry) <= now ||
-              repairs.some((repair) => dependsOnRepair(this.schema, entry.mutation, footprint, repair))) {
+              repairs.some((repair) => dependsOnRepair(this.schema, entry.mutation, footprint, repair, createsRow))) {
             repairs.push(footprint);
             continue;
           }
@@ -2027,7 +2030,11 @@ export class SyncEngine {
         this.scheduleDeferredPush(wakeAfter);
         return pending;
       });
-      if (pending.length === 0 || !this.isOnline) return;
+      if (pending.length === 0 || !this.isOnline) {
+        // A pass that finds nothing eligible must not leave the loop on a one-shot backoff timer.
+        if (pending.length === 0) this.restorePushInterval();
+        return;
+      }
       this.emitSyncStarted("push", { pendingCount: pending.length });
 
       const batchClientId = getChangelogClientId(pending[0]);
@@ -2037,21 +2044,24 @@ export class SyncEngine {
       ));
       const targetKey = ({ mutation }: DatafnChangelogEntry) => JSON.stringify([mutation.resource, mutation.id]);
       const compacting = new Set<string>();
-      for (const { mutation } of candidates) {
-        const { operation, resource, id } = mutation;
-        if (operation === "delete" && typeof resource === "string" && typeof id === "string" &&
-            this.writableRecordFieldsByResource.has(resource) && !await this.storage.getRecord(resource, id)) compacting.add(JSON.stringify([resource, id]));
-      }
+      const deleteTargets = candidates.flatMap(({ mutation: { operation, resource, id } }) =>
+        operation === "delete" && typeof resource === "string" && typeof id === "string" &&
+          this.writableRecordFieldsByResource.has(resource) ? [{ resource, id }] : []);
+      // Independent targets are read together, not one storage round trip at a time.
+      const present = await Promise.all(deleteTargets.map(({ resource, id }) => this.storage.getRecord(resource, id)));
+      deleteTargets.forEach(({ resource, id }, index) => {
+        if (!present[index]) compacting.add(JSON.stringify([resource, id]));
+      });
       const selectBatch = (entries = candidates, allowCompaction = true) => {
         const selected: Array<{ entry: DatafnChangelogEntry; footprint: ReturnType<typeof mutationFootprint> }> = [];
         const skipped: ReturnType<typeof mutationFootprint>[] = [];
         return entries.filter((entry) => {
           const key = targetKey(entry);
-          const footprint = mutationFootprint(this.schema, entry.mutation, entry.unlinks);
+          const footprint = mutationFootprint(this.schema, entry.mutation, entry.unlinks, entry.cascades);
           const dependent = selected.some((earlier) =>
             targetKey(earlier.entry) === key ? !(allowCompaction && compacting.has(key)) :
-              dependsOnRepair(this.schema, entry.mutation, footprint, earlier.footprint) ||
-              dependsOnRepair(this.schema, earlier.entry.mutation, earlier.footprint, footprint));
+              dependsOnRepair(this.schema, entry.mutation, footprint, earlier.footprint, createsRow) ||
+              dependsOnRepair(this.schema, earlier.entry.mutation, earlier.footprint, footprint, createsRow));
           if (dependent || skipped.some((earlier) => overlaps(earlier, footprint))) {
             skipped.push(footprint);
             return false;
@@ -2140,9 +2150,10 @@ export class SyncEngine {
           this.pushRerunRequested = true;
         }
       });
-      const persistResult = (result: PushSyncResult) => this.withLocalWrite(async () => {
-        const applied = new Set(result.ok ? mutations.map(getChangelogMutationId) : result.applied);
-        const errors = new Map(result.errors?.map((error) => [error.mutationId, error]));
+      const persistResult = (result: PushSyncResult, sent: ReadonlySet<string>) => this.withLocalWrite(async () => {
+        const applied = new Set<string | undefined>((result.ok ? mutations.map(getChangelogMutationId) : result.applied ?? [])
+          .filter((id) => id !== undefined && sent.has(id)));
+        const errors = new Map(result.errors?.filter((error) => error.mutationId !== undefined && sent.has(error.mutationId)).map((error) => [error.mutationId, error]));
         const ambiguousDeletes = new Set<string>();
         for (const deletes of compacted.replacingDeleteIdsByMutationId.values()) {
           if ([...deletes].some((id) => applied.has(id))) continue;
@@ -2230,15 +2241,7 @@ export class SyncEngine {
         this.pushConsecutiveFailures = 0;
 
         // If we were in backoff mode, re-establish the regular interval
-        if (this.pushIntervalBackoffActive && this.pushInterval) {
-          this.pushIntervalBackoffActive = false;
-          // Clear any pending backoff timer
-          if (this.timer) {
-            clearTimeout(this.timer);
-          }
-          // Re-establish the regular interval
-          this.timer = setInterval(() => this.processPush(), this.pushInterval);
-        }
+        this.restorePushInterval();
 
         // 3a. Advance per-table cursors from push response (FIX-B)
         // This prevents the client from re-fetching its own changes on the next pull.
@@ -2498,7 +2501,7 @@ export class SyncEngine {
     clientId: string,
     retryUntil: number,
     beforeSend: () => void,
-    persistResult: (result: PushSyncResult) => Promise<void>,
+    persistResult: (result: PushSyncResult, sent: ReadonlySet<string>) => Promise<void>,
   ): Promise<PushSyncResult | null | typeof PUSH_AGE_LIMIT_REACHED> {
     let attempt = 0;
     // Initial attempt (0) + retries
@@ -2560,7 +2563,10 @@ export class SyncEngine {
           if (result && (response.ok || result.applied?.length || hasTerminalMutationError(result) ||
             (attempt === maxAttempts && result.errors?.some((error: PushMutationError) => error.retryable === true)))) {
             committing = true;
-            await persistResult(result);
+            // A hook may have changed what travels, so only that can be acknowledged.
+            await persistResult(result, new Set<string>((payloadForRemote?.mutations ?? [])
+              .map((mutation: { mutationId?: unknown }) => mutation?.mutationId)
+              .filter((id: unknown): id is string => typeof id === "string")));
           }
         });
 
@@ -2636,6 +2642,31 @@ export class SyncEngine {
     }
 
     return null;
+  }
+
+  /** Keys of the records that queued merges will create rather than update. */
+  private async mergesThatCreate(entries: readonly DatafnChangelogEntry[]): Promise<Set<string>> {
+    const withDefaults = new Map<string, boolean>();
+    const candidates = entries.filter(({ mutation: { operation, resource, id } }) => {
+      if (operation !== "merge" || typeof resource !== "string" || typeof id !== "string") return false;
+      if (!withDefaults.has(resource)) {
+        const fields = this.schema.resources.find(({ name }) => name === resource)?.fields ?? [];
+        withDefaults.set(resource, getRelationFkFieldsForResource(this.schema, resource)
+          .some(({ field }) => fields.find(({ name }) => name === field)?.default != null));
+      }
+      return withDefaults.get(resource);
+    });
+    const present = await Promise.all(candidates.map(({ mutation: { resource, id } }) =>
+      this.storage.getRecord(resource as string, id as string)));
+    return new Set(candidates.flatMap(({ mutation: { resource, id } }, index) =>
+      present[index] ? [] : [JSON.stringify([resource, id])]));
+  }
+
+  private restorePushInterval(): void {
+    if (!this.pushIntervalBackoffActive || !this.pushInterval || this.outboxSuspended) return;
+    this.pushIntervalBackoffActive = false;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = setInterval(() => this.processPush(), this.pushInterval);
   }
 
   private applyPushIntervalBackoff(): void {

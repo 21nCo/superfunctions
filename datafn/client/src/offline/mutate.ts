@@ -721,9 +721,24 @@ export async function handleOfflineMutation(
   };
   const apply = async (target: DatafnStorageAdapter, preserveMergeCreation?: boolean) => {
     await validateOfflineMutation(target, schema, sanitizedMutation);
+    // A delete cascades through relations. Record exactly which records it removed.
+    const removed: string[] = [];
+    const recorded = sanitizedMutation.operation !== "delete" ? target : new Proxy(target, {
+      get(live, property) {
+        const value = Reflect.get(live, property, live);
+        if (property === "deleteRecord") {
+          return (deleted: string, deletedId: string) => {
+            if (deleted !== sanitizedMutation.resource || deletedId !== id) removed.push(JSON.stringify([deleted, deletedId]));
+            return live.deleteRecord(deleted, deletedId);
+          };
+        }
+        return typeof value === "function" ? value.bind(live) : value;
+      },
+    });
     await applyOptimisticMutationToStorage(
-      target, schema, sanitizedMutation, timestampMs, clientId, storage, preserveMergeCreation,
+      recorded, schema, sanitizedMutation, timestampMs, clientId, storage, preserveMergeCreation,
     );
+    return removed.length > 0 ? { cascades: removed } : undefined;
   };
   await stageOfflineWrite(storage, (target, staging) => target.changelogAppend({ ...entry, staging }), apply);
 
@@ -736,10 +751,13 @@ export async function handleOfflineMutation(
   };
 }
 
+/** What applying a write learned about its journal entry. */
+type EntryPatch = { cascades?: string[] };
+
 export async function stageOfflineWrite(
   storage: DatafnStorageAdapter,
   append: (target: DatafnStorageAdapter, staging?: true) => Promise<DatafnChangelogEntry>,
-  apply: (target: DatafnStorageAdapter, preserveMergeCreation?: boolean) => Promise<void>,
+  apply: (target: DatafnStorageAdapter, preserveMergeCreation?: boolean) => Promise<EntryPatch | void>,
   shouldApply: (entry: DatafnChangelogEntry) => boolean = () => true,
 ): Promise<DatafnChangelogEntry> {
   const lastSeq = storage.hasWrappedOptimisticMethods && storage.changelogUpdate
@@ -762,7 +780,7 @@ export async function stageOfflineWrite(
 async function stageEntry(
   storage: DatafnStorageAdapter,
   stage: (target: DatafnStorageAdapter, staging?: true) => Promise<DatafnChangelogEntry>,
-  apply: (target: DatafnStorageAdapter, preserveMergeCreation?: boolean) => Promise<void>,
+  apply: (target: DatafnStorageAdapter, preserveMergeCreation?: boolean) => Promise<EntryPatch | void>,
   shouldApply: (entry: DatafnChangelogEntry) => boolean,
 ): Promise<DatafnChangelogEntry> {
   const append = async (target: DatafnStorageAdapter, staging?: true) => {
@@ -789,19 +807,22 @@ async function stageEntry(
     let stagedSeq: number | undefined;
     try {
       const wrapped = storage.hasWrappedOptimisticMethods;
+      let patch: EntryPatch | undefined;
       const committed = await storage.withOptimisticTransaction(async (target) => {
         const entry = prestaged ?? await append(target, wrapped || undefined);
         if (shouldApply(entry)) {
           if (entry.staging) stagedSeq = entry.seq;
-          await apply(target);
+          patch = (await apply(target)) || undefined;
           // A wrapper can bind the journal update to the live adapter, which would
           // make the entry sendable before its record commits. Release it afterwards.
-          if (entry.staging && !wrapped) await target.changelogUpdate?.([{ seq: entry.seq, staging: false }]);
+          if (!wrapped && (entry.staging || patch)) {
+            await target.changelogUpdate?.([{ seq: entry.seq, ...(entry.staging && { staging: false }), ...patch }]);
+          }
         }
         return entry;
       });
       if (wrapped && committed.staging && stagedSeq === committed.seq) {
-        await storage.changelogUpdate?.([{ seq: committed.seq, staging: false }]);
+        await storage.changelogUpdate?.([{ seq: committed.seq, staging: false, ...patch }]);
       }
       return committed;
     } catch (error) {
@@ -826,14 +847,15 @@ async function stageEntry(
   const entry = prestaged ?? await append(storage, true);
   if (!entry.staging || !shouldApply(entry)) return entry;
   const liveRevision = prestaged ? revisionBeforeScope : storage.optimisticWriteRevision;
+  let patch: EntryPatch | undefined;
   try {
-    await apply(storage, preserveMergeCreation);
+    patch = (await apply(storage, preserveMergeCreation)) || undefined;
   } catch (error) {
     // A failed cleanup still leaves the entry ineligible for any send.
     await retainRefusal(entry.seq, trackLiveWrite && liveRevision !== storage.optimisticWriteRevision);
     throw error;
   }
-  await storage.changelogUpdate([{ seq: entry.seq, staging: false }]);
+  await storage.changelogUpdate([{ seq: entry.seq, staging: false, ...patch }]);
   return entry;
 }
 

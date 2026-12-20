@@ -26,8 +26,8 @@ const schema: DatafnSchema = {
 
 let databases = 0;
 const make = {
-  memory: () => new MemoryStorageAdapter() as DatafnStorageAdapter,
-  IndexedDB: () => IndexedDbStorageAdapter.create({ dbName: `test-repair-cases-${++databases}`, schema }) as DatafnStorageAdapter,
+  memory: (_for?: DatafnSchema) => new MemoryStorageAdapter() as DatafnStorageAdapter,
+  IndexedDB: (forSchema: DatafnSchema = schema) => IndexedDbStorageAdapter.create({ dbName: `test-repair-cases-${++databases}`, schema: forSchema }) as DatafnStorageAdapter,
 };
 const kinds = Object.keys(make) as Array<keyof typeof make>;
 
@@ -353,4 +353,175 @@ describe.each(kinds)("callback isolation on %s storage", (kind) => {
     ]);
     expect(destroyed).toBe("destroyed");
   });
+});
+
+const orderingSchema: DatafnSchema = {
+  version: 1,
+  resources: [
+    { name: "project", version: 1, fields: [{ name: "name", type: "string" }] },
+    { name: "task", version: 1, fields: [{ name: "title", type: "string" }, { name: "projectId", type: "string", nullable: true }] },
+    { name: "item", version: 1, fields: [{ name: "title", type: "string" }, { name: "projectId", type: "string", nullable: true, default: "project:1" }] },
+    { name: "thread", version: 1, fields: [{ name: "name", type: "string" }] },
+    { name: "comment", version: 1, fields: [{ name: "body", type: "string" }, { name: "threadId", type: "string", nullable: true }] },
+  ],
+  relations: [
+    { from: "task", to: "project", type: "many-one", relation: "project", inverse: "tasks", fkField: "projectId", onDelete: "cascade" },
+    { from: "item", to: "project", type: "many-one", relation: "project", inverse: "items", fkField: "projectId", onDelete: "cascade" },
+    { from: "comment", to: "thread", type: "many-one", relation: "thread", inverse: "comments", fkField: "threadId", onDelete: "restrict" },
+  ],
+};
+
+describe.each(kinds)("outbox ordering on %s storage", (kind) => {
+  const append = (storage: DatafnStorageAdapter, mutationId: string, mutation: Record<string, unknown>, age = 0, extra: Record<string, unknown> = {}) =>
+    storage.changelogAppend({
+      clientId: "test-client", mutationId, timestampMs: start - age, ...extra,
+      mutation: { clientId: "test-client", version: 1, operation: "merge", ...mutation },
+    });
+  const engineFor = (storage: DatafnStorageAdapter, remote: Record<string, unknown>, plugins: unknown[] = [], config: Record<string, unknown> = {}) => {
+    const engine = new SyncEngine(storage, remote as unknown as DatafnRemoteAdapter, new EventBus(), "test-client", orderingSchema,
+      { pushMaxAgeMs: maxAge, pushMaxRetries: 0, ...config } as never, plugins as never, () => start);
+    engines.push(engine);
+    return engine;
+  };
+  const engines: SyncEngine[] = [];
+  afterEach(() => { for (const engine of engines.splice(0)) engine.stop(); });
+  const sentIds = (push: ReturnType<typeof vi.fn>) => push.mock.calls.flatMap(([payload]) =>
+    (payload as { mutations: Array<{ mutationId: string }> }).mutations.map(({ mutationId }) => mutationId));
+
+  it("acknowledges only the mutations a beforeSync hook let travel", async () => {
+    const storage = make[kind](orderingSchema);
+    await append(storage, "test-sent", { resource: "thread", id: "thread:a", record: { name: "a" } });
+    await append(storage, "test-withheld", { resource: "thread", id: "thread:b", record: { name: "b" } });
+    const push = vi.fn(async () => ({ ok: true, result: { ok: true } }));
+    const engine = engineFor(storage, { push }, [{
+      name: "test-withhold", runsOn: ["client"],
+      beforeSync: (_ctx: unknown, phase: string, payload: { mutations: unknown[] }) =>
+        phase === "push" ? { ...payload, mutations: payload.mutations.slice(0, 1) } : payload,
+    }]);
+
+    await engine.processPush();
+
+    expect(sentIds(push)).toEqual(["test-sent"]);
+    expect((await storage.changelogList()).map(({ mutationId }) => mutationId)).toEqual(["test-withheld"]);
+  });
+
+  it("restores the regular push interval after a backoff pass finds nothing eligible", async () => {
+    const storage = make[kind](orderingSchema);
+    await append(storage, "test-failing", { resource: "thread", id: "thread:a", record: { name: "a" } }, 0, { timestampMs: start });
+    const push = vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValue({ ok: true, result: { ok: true } });
+    const engine = engineFor(storage, { push }, [], {
+      pushInterval: 20, pushMaxAgeMs: 60_000, pushRetryBackoff: { baseDelayMs: 5, jitterMs: 0 }, pushIntervalBackoff: { jitterMs: 0 },
+    });
+    await engine.processPush();
+    expect(push).toHaveBeenCalledTimes(1);
+
+    // The edit disappears (for example a peer sent it), so the backoff pass has nothing to do.
+    const passes = vi.spyOn(engine, "processPush");
+    await storage.changelogAck({ throughSeq: (await storage.changelogList())[0].seq });
+    await vi.waitFor(() => expect(passes).toHaveBeenCalledTimes(1), { timeout: 2_000 });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    await append(storage, "test-later", { resource: "thread", id: "thread:b", record: { name: "b" } }, 0, { timestampMs: start });
+    await vi.waitFor(() => expect(sentIds(push)).toContain("test-later"), { timeout: 2_000 });
+  });
+
+  it("reads independent delete targets together", async () => {
+    const storage = make[kind](orderingSchema);
+    for (const id of ["thread:a", "thread:b", "thread:c"]) await append(storage, `test-delete-${id}`, { resource: "thread", id, operation: "delete" });
+    let active = 0;
+    let peak = 0;
+    const getRecord = storage.getRecord.bind(storage);
+    storage.getRecord = async (resource, id) => {
+      active++;
+      peak = Math.max(peak, active);
+      try { await new Promise((resolve) => setTimeout(resolve, 5)); return await getRecord(resource, id); } finally { active--; }
+    };
+    const engine = engineFor(storage, { push: vi.fn(async () => ({ ok: true, result: { ok: true } })) });
+
+    await engine.processPush();
+
+    expect(peak).toBeGreaterThan(1);
+  });
+
+  it("holds an edit to a locally cascaded child behind a withheld delete and sends an unrelated one", async () => {
+    const { target, client, sent, clock } = await setupOrdering(kind);
+    await target.upsertRecord("project", { id: "project:1", name: "parent" });
+    await target.upsertRecord("task", { id: "task:1", title: "child", projectId: "project:1" });
+    await client.mutate({ resource: "project", operation: "delete", id: "project:1", mutationId: "test-delete-parent" });
+    expect(await target.changelogList()).toEqual([expect.objectContaining({ cascades: [JSON.stringify(["task", "task:1"])] })]);
+
+    clock.now = start + maxAge + 100;
+    await client.mutate({ resource: "task", operation: "merge", id: "task:1", mutationId: "test-edit-child", record: { title: "edited" } });
+    await client.mutate({ resource: "thread", operation: "merge", id: "thread:1", mutationId: "test-unrelated", record: { name: "unrelated" } });
+    await client.sync.schedulePush();
+    await vi.waitFor(() => expect(sent.map(({ mutationId }) => mutationId)).toEqual(["test-unrelated"]));
+    const held = (await target.changelogList({ includeDeferred: true })).find(({ mutationId }) => mutationId === "test-edit-child");
+    expect(held?.settled).toBeFalsy();
+  });
+
+  it("does not hold an edit whose foreign key value matches a repaired record of an unrelated resource", async () => {
+    const storage = make[kind](orderingSchema);
+    await append(storage, "test-expired-project", { resource: "project", id: "shared:1", record: { name: "expired" } }, maxAge + 10);
+    await append(storage, "test-comment", { resource: "comment", id: "comment:1", record: { body: "hi", threadId: "shared:1" } });
+    const push = vi.fn(async () => ({ ok: true, result: { ok: true } }));
+    const engine = engineFor(storage, { push, clone: vi.fn(), query: vi.fn() });
+
+    await engine.processPush();
+
+    expect(sentIds(push)).toEqual(["test-comment"]);
+  });
+
+  it("orders a merge by its creation default only when it will create the row", async () => {
+    const storage = make[kind](orderingSchema);
+    await storage.upsertRecord("item", { id: "item:existing", title: "existing", projectId: null });
+    await append(storage, "test-expired-project", { resource: "project", id: "project:1", record: { name: "expired" } }, maxAge + 10);
+    await append(storage, "test-merge-existing", { resource: "item", id: "item:existing", record: { title: "renamed" } });
+    await append(storage, "test-merge-creating", { resource: "item", id: "item:created", record: { title: "created" } });
+    const push = vi.fn(async () => ({ ok: true, result: { ok: true } }));
+    const engine = engineFor(storage, { push, clone: vi.fn(), query: vi.fn() });
+
+    await engine.processPush();
+
+    expect(sentIds(push)).toEqual(["test-merge-existing"]);
+  });
+
+  it("does not request a pull while handling an expired or cutoff-refused edit, before or after a restart", async () => {
+    const storage = make[kind](orderingSchema);
+    await append(storage, "test-expired", { resource: "thread", id: "thread:a", record: { name: "a" } }, maxAge + 10);
+    await append(storage, "test-refused", { resource: "thread", id: "thread:b", record: { name: "b" } });
+    const push = vi.fn(async () => ({ ok: true, result: { ok: false, applied: [], errors: [{
+      mutationId: "test-refused", code: "CONFLICT", retryable: false,
+      message: "Legacy mutation receipt is beyond the attribution cutoff (legacy-receipt-cutoff)",
+    }] } }));
+    const remote = { push, query: vi.fn(async () => ({ ok: true, result: { data: [] } })), clone: vi.fn(), pull: vi.fn() };
+    const original = engineFor(storage, remote);
+    const originalPull = vi.spyOn(original, "pullNow").mockResolvedValue();
+    await original.processPush();
+    original.stop();
+    const restarted = engineFor(storage, remote);
+    const restartedPull = vi.spyOn(restarted, "pullNow").mockResolvedValue();
+    await restarted.processPush();
+
+    expect(originalPull).not.toHaveBeenCalled();
+    expect(restartedPull).not.toHaveBeenCalled();
+    expect(remote.pull).not.toHaveBeenCalled();
+  });
+
+  async function setupOrdering(storageKind: keyof typeof make, clock = { now: start }) {
+    const target = make[storageKind](orderingSchema);
+    const sent: Array<Record<string, unknown>> = [];
+    const push = vi.fn(async (payload: { mutations: Array<{ mutationId: string }> }) => {
+      sent.push(...payload.mutations);
+      return { ok: true, result: { ok: true, applied: payload.mutations.map(({ mutationId }) => mutationId) } };
+    });
+    const client = createDatafnClient({
+      schema: orderingSchema, storage: target, clientId: "test-client", getTimestamp: () => clock.now,
+      sync: { mode: "sync", offlinability: true, pushMaxAgeMs: maxAge, remoteAdapter: { push, query: vi.fn(), clone: vi.fn(), pull: vi.fn() } as never },
+    });
+    clients.push(client as never);
+    for (const resource of ["task", "item", "project", "thread", "comment"]) {
+      await target.setHydrationState(resource, "hydrating");
+      await target.setHydrationState(resource, "ready");
+    }
+    return { target, client, push, sent, clock };
+  }
 });
