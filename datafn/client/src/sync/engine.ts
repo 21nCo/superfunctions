@@ -1901,13 +1901,17 @@ export class SyncEngine {
   private async clearSettledPrefix(entries?: DatafnChangelogEntry[]) {
     let throughSeq: number | undefined;
     const journal = entries ?? await this.readOutbox();
-    if (this.storage.changelogPruneSettled && journal.some((entry) => entry.repairPending && !entry.settled)) {
-      const settled = journal.filter((entry) => entry.settled).map(({ seq }) => seq);
+    // A locally refused write keeps its identity, and so its original send
+    // deadline, for a retry under the same mutation ID.
+    const refusal = (entry: DatafnChangelogEntry) => entry.settled && entry.staging;
+    if (this.storage.changelogPruneSettled && journal.some((entry) =>
+      (entry.repairPending && !entry.settled) || refusal(entry))) {
+      const settled = journal.filter((entry) => entry.settled && !refusal(entry)).map(({ seq }) => seq);
       if (settled.length > 0) await this.storage.changelogPruneSettled(settled);
       return;
     }
     for (const entry of journal) {
-      if (!entry.settled) break;
+      if (!entry.settled || refusal(entry)) break;
       throughSeq = entry.seq;
     }
     if (throughSeq === undefined) return;
@@ -1996,7 +2000,7 @@ export class SyncEngine {
           const deferDelay = (entry.deferredUntil ?? 0) - wallTime;
           const retryDelay = (entry.retryAfter ?? 0) - now;
           const delay = Math.max(deferDelay, retryDelay);
-          const footprint = mutationFootprint(this.schema, entry.mutation);
+          const footprint = mutationFootprint(this.schema, entry.mutation, entry.unlinks);
           if (entry.staging || entry.repairPending || this.pushDeadline(entry) <= now ||
               repairs.some((repair) => dependsOnRepair(this.schema, entry.mutation, footprint, repair))) {
             repairs.push(footprint);
@@ -2034,7 +2038,7 @@ export class SyncEngine {
         const skipped: ReturnType<typeof mutationFootprint>[] = [];
         return entries.filter((entry) => {
           const key = targetKey(entry);
-          const footprint = mutationFootprint(this.schema, entry.mutation);
+          const footprint = mutationFootprint(this.schema, entry.mutation, entry.unlinks);
           const dependent = selected.some((earlier) =>
             targetKey(earlier.entry) === key ? !(allowCompaction && compacting.has(key)) :
               dependsOnRepair(this.schema, entry.mutation, footprint, earlier.footprint) ||

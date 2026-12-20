@@ -1,6 +1,7 @@
 import {
-  endpointList, findRelationMatch, getRelationFkFieldsForResource,
-  normalizeRelationPayload, relationTargetEndpoint, resolveEndpointResource, type DatafnSchema,
+  endpointIncludes, endpointList, findRelationMatch, getRelationFkFieldsForResource,
+  normalizeRelationPayload, relationFkFieldForManyOne, relationFkFieldForOneMany,
+  relationTargetEndpoint, resolveEndpointResource, type DatafnSchema,
 } from "@datafn/core";
 
 type Footprint = {
@@ -16,7 +17,37 @@ function recordKey(resource: string, id: string): string {
   return JSON.stringify([resource, id]);
 }
 
-export function mutationFootprint(schema: DatafnSchema, mutation: Record<string, unknown>): Footprint {
+/**
+ * The records a write detaches its target from by changing a foreign key,
+ * as `[resource, id]` keys, read from `existing`, the target before the write.
+ */
+export function detachedParents(
+  schema: DatafnSchema, mutation: Record<string, unknown>, existing: Record<string, unknown> | null,
+): string[] {
+  const { resource, record, operation } = mutation;
+  if (!existing || typeof resource !== "string" || typeof record !== "object" || record === null ||
+      (operation !== "merge" && operation !== "replace")) return [];
+  const keys = new Set<string>();
+  for (const { field, resourceField } of getRelationFkFieldsForResource(schema, resource)) {
+    const before = existing[field];
+    if (typeof before !== "string" || !(field in record) || (record as Record<string, unknown>)[field] === before) continue;
+    const targets = new Set<string>();
+    for (const relation of schema.relations ?? []) {
+      const own = relation.type === "many-one" ? endpointIncludes(relation.from, resource) && relationFkFieldForManyOne(relation) === field
+        : relation.type === "one-many" ? endpointIncludes(relation.to, resource) && relationFkFieldForOneMany(relation) === field
+        : relation.type === "htree" && endpointIncludes(relation.to, resource) &&
+          (relation.fkField || relation.foreignKey || relation.inverse || "parentId") === field;
+      if (own) for (const name of endpointList(relation.type === "many-one" ? relation.to : relation.from)) targets.add(name);
+    }
+    const named = resourceField ? existing[resourceField] : undefined;
+    for (const name of typeof named === "string" ? [named] : targets) keys.add(recordKey(name, before));
+  }
+  return [...keys];
+}
+
+export function mutationFootprint(
+  schema: DatafnSchema, mutation: Record<string, unknown>, detached: readonly string[] = [],
+): Footprint {
   const { resource, id, operation, record, relations } = mutation;
   if (typeof resource !== "string" || typeof id !== "string") return undefined;
 
@@ -43,7 +74,8 @@ export function mutationFootprint(schema: DatafnSchema, mutation: Record<string,
       // Leave stale or malformed relation payloads to normal push validation.
     }
   }
-  const footprint = { resource, id, related, writes, references, unlinks: operation === "unrelate" ? references : undefined };
+  const unlinks = operation === "unrelate" ? references : detached.length > 0 ? new Set([...references, ...detached]) : undefined;
+  const footprint = { resource, id, related, writes, references, unlinks };
   if (operation === "merge" || operation === "insert" || operation === "replace") {
     const fkFields = getRelationFkFieldsForResource(schema, resource);
     const fields = schema.resources.find(({ name }) => name === resource)?.fields ?? [];

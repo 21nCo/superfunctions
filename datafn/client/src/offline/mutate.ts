@@ -15,6 +15,7 @@ import type {
 } from "@datafn/core";
 import { OPTIMISTIC_TRANSACTION_ESCAPED, OptimisticTransactionCommittedError, type DatafnChangelogEntry, type DatafnStorageAdapter } from "../storage.js";
 import { createClientError } from "../errors.js";
+import { detachedParents } from "../sync/outboxOrdering.js";
 import {
   endpointIncludes,
   endpointList,
@@ -708,12 +709,15 @@ export async function handleOfflineMutation(
   const id = mutation.id as string;
   const sanitizedMutation = sanitizeCapabilityReadonlyFields(schema, mutation);
 
+  const unlinks = typeof mutation.resource === "string" && typeof id === "string"
+    ? detachedParents(schema, sanitizedMutation, await storage.getRecord(mutation.resource, id)) : [];
   const entry = {
     clientId,
     mutationId,
     mutation: sanitizedMutation,
     timestampMs,
     timestamp: new Date(timestampMs).toISOString(),
+    ...(unlinks.length > 0 && { unlinks }),
   };
   const apply = async (target: DatafnStorageAdapter, preserveMergeCreation?: boolean) => {
     await validateOfflineMutation(target, schema, sanitizedMutation);
@@ -734,10 +738,34 @@ export async function handleOfflineMutation(
 
 export async function stageOfflineWrite(
   storage: DatafnStorageAdapter,
-  append: (target: DatafnStorageAdapter, staging?: true) => Promise<DatafnChangelogEntry>,
+  stage: (target: DatafnStorageAdapter, staging?: true) => Promise<DatafnChangelogEntry>,
   apply: (target: DatafnStorageAdapter, preserveMergeCreation?: boolean) => Promise<void>,
   shouldApply: (entry: DatafnChangelogEntry) => boolean = () => true,
 ): Promise<DatafnChangelogEntry> {
+  let lastSeq: number | undefined;
+  const append = async (target: DatafnStorageAdapter, staging?: true) => {
+    if (staging && storage.hasWrappedOptimisticMethods) {
+      lastSeq ??= (await storage.changelogList({ limit: 0xffffffff, includeDeferred: true })).reduce((last, { seq }) => Math.max(last, seq), 0);
+    }
+    let entry: DatafnChangelogEntry;
+    try {
+      entry = await stage(target, staging);
+    } catch (error) {
+      // A wrapper can persist the row and then reject. Its staging entry would
+      // fence every later write that depends on it, so settle what appeared.
+      if (staging && lastSeq !== undefined && storage.changelogUpdate) {
+        const orphans = (await storage.changelogList({ limit: 0xffffffff, includeDeferred: true }).catch(() => []))
+          .filter((candidate) => candidate.seq > lastSeq! && candidate.staging && !candidate.settled);
+        await storage.changelogUpdate(orphans.map(({ seq }) => ({ seq, settled: true }))).catch(() => {});
+      }
+      throw error;
+    }
+    // Reusing a repair-only entry would report success for a write that is never sent.
+    if (entry.repairPending && !entry.settled) {
+      throw createClientError("CONFLICT", "This mutation is waiting for offline repair and cannot be retried yet", { path: "$" });
+    }
+    return entry;
+  };
   const trackLiveWrite = storage.hasWrappedOptimisticMethods && storage.optimisticWriteRevision !== undefined;
   const retainRefusal = (seq: number, repairPending = false) => storage.changelogUpdate?.([
     repairPending ? { seq, repairPending: true, staging: false, deferredUntil: undefined } : { seq, settled: true },
@@ -753,16 +781,22 @@ export async function stageOfflineWrite(
     }
     let stagedSeq: number | undefined;
     try {
-      return await storage.withOptimisticTransaction(async (target) => {
-        const staging = storage.hasWrappedOptimisticMethods || undefined;
-        const entry = prestaged ?? await append(target, staging);
+      const wrapped = storage.hasWrappedOptimisticMethods;
+      const committed = await storage.withOptimisticTransaction(async (target) => {
+        const entry = prestaged ?? await append(target, wrapped || undefined);
         if (shouldApply(entry)) {
           if (entry.staging) stagedSeq = entry.seq;
           await apply(target);
-          if (entry.staging) await target.changelogUpdate?.([{ seq: entry.seq, staging: false }]);
+          // A wrapper can bind the journal update to the live adapter, which would
+          // make the entry sendable before its record commits. Release it afterwards.
+          if (entry.staging && !wrapped) await target.changelogUpdate?.([{ seq: entry.seq, staging: false }]);
         }
         return entry;
       });
+      if (wrapped && committed.staging && stagedSeq === committed.seq) {
+        await storage.changelogUpdate?.([{ seq: committed.seq, staging: false }]);
+      }
+      return committed;
     } catch (error) {
       if (error instanceof OptimisticTransactionCommittedError) {
         if (!error.canRetry) {

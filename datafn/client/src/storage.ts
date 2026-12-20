@@ -40,6 +40,8 @@ export type DatafnChangelogEntry = {
   retryAfter?: number;
   /** The adapter has written the entry but optimistic application is incomplete. */
   staging?: boolean;
+  /** `[resource, id]` keys of the records this edit detached its target from. */
+  unlinks?: string[];
 };
 
 export const OPTIMISTIC_TRANSACTION_ESCAPED = Symbol("optimistic transaction escaped");

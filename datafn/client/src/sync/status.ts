@@ -272,10 +272,7 @@ class DatafnSyncStatusController {
     this.refreshInFlight = true;
     try {
       const pendingChanges = this.input.storage
-        ? await this.input.storage.changelogList({ limit: 0xffffffff }).then(
-            (items) => items.filter((item) => !item.settled && !item.staging && !item.repairPending).slice(0, 100).length,
-            () => 0,
-          )
+        ? await countPendingChanges(this.input.storage).catch(() => 0)
         : 0;
       this.update({ pendingChanges, online: this.resolveOnline() });
     } finally {
@@ -305,6 +302,21 @@ class DatafnSyncStatusController {
     this.status = next;
     const snapshot = this.getStatus();
     this.subscribers.forEach((subscriber) => subscriber(snapshot));
+  }
+}
+
+const PENDING_COUNT_CAP = 100;
+
+/**
+ * Counts unsettled edits up to the cap, including deferred writes and edits
+ * waiting for repair. Reads a growing prefix of the journal and stops as soon
+ * as the cap is reached, so settled or staged entries cannot force a full scan.
+ */
+async function countPendingChanges(storage: DatafnStorageAdapter): Promise<number> {
+  for (let limit = PENDING_COUNT_CAP; ; limit *= 4) {
+    const entries = await storage.changelogList({ limit, includeDeferred: true });
+    const pending = entries.filter((entry) => !entry.settled && !entry.staging).length;
+    if (pending >= PENDING_COUNT_CAP || entries.length < limit) return Math.min(pending, PENDING_COUNT_CAP);
   }
 }
 

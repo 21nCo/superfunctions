@@ -20,6 +20,7 @@ import {
   validateOfflineMutation,
 } from "./offline/mutate.js";
 import { runBeforeMutation, runAfterMutation } from "./plugins/run-hooks.js";
+import { detachedParents } from "./sync/outboxOrdering.js";
 import { serializeDateFields } from "./codecs/date.js";
 import {
   assertNoSystemFieldWrite,
@@ -568,6 +569,10 @@ export async function executeMutation(
           previous = undefined;
         }
         const merged = previous ? debouncerMap.mergeMutation(previous, enrichedMutation) : enrichedMutation;
+        const detached = new Set([
+          ...(previous ? tail?.unlinks ?? [] : []),
+          ...detachedParents(schema, enrichedMutation, await storage.getRecord(enrichedMutation.resource, enrichedMutation.id)),
+        ]);
         const rejectWrite = (failed: DebouncedMutation) => {
           const result = { ok: false, mutationId: failed.mutationId, errors: [
             { code: "INTERNAL", message: "Failed to append to changelog", path: "$" },
@@ -587,6 +592,7 @@ export async function executeMutation(
               return await target.changelogAppend({
                 clientId, mutationId: merged.mutationId!, mutation: merged,
                 timestampMs: now, timestamp: new Date(now).toISOString(), deferredUntil, staging,
+                ...(detached.size > 0 && { unlinks: [...detached] }),
               }, { replaceDeferred: previous !== undefined });
             } catch {
               throw appendFailed;
