@@ -33,6 +33,38 @@ async function setup(db: Adapter = memoryAdapter()) {
   };
 }
 
+async function setupAdmissionHooks() {
+  const base = memoryAdapter();
+  const hooks: {
+    entitlementUnavailable: boolean;
+    fenced?: () => void;
+    cleared?: () => Promise<void>;
+  } = { entitlementUnavailable: false };
+  const env = await setup({
+    ...base,
+    async findOne<T>(params: Parameters<Adapter['findOne']>[0]): Promise<T | null> {
+      if (hooks.entitlementUnavailable && params.model === 'entitlementSnapshots') {
+        throw new Error('test entitlement read unavailable');
+      }
+      return base.findOne<T>(params);
+    },
+    async updateMany(params: Parameters<Adapter['updateMany']>[0]) {
+      const affected = await base.updateMany(params);
+      if (affected === 1 && params.model === 'usageMeters') {
+        if (params.data.pendingUsage?.kind === 'admit') {
+          hooks.fenced?.();
+        }
+        if (params.data.pendingUsage === null) {
+          await hooks.cleared?.();
+        }
+      }
+      return affected;
+    }
+  });
+  await env.billfn.quotaProvider.recordUsage({ ...subject, bytes: 1 });
+  return { ...env, base, hooks };
+}
+
 describe('BillFn usage reservations', () => {
   it('admits one of two concurrent reservations of six against a limit of ten', async () => {
     const env = await setup();
@@ -171,6 +203,42 @@ describe('BillFn usage reservations', () => {
     expect(outcome.granted).toBe(false);
     await expect(env.reserve('test-entitlements-expire-at-admission')).resolves.toEqual(outcome);
     await expect(env.meter()).resolves.toMatchObject({ current: 1, reserved: 0 });
+  });
+
+  it('denies a still-unexpired hold after the effective entitlement expires under the fence', async () => {
+    const env = await setupAdmissionHooks();
+    const oneDay = 24 * 60 * 60;
+    env.hooks.fenced = () => env.advance(oneDay);
+    const outcome = await env.reserve('test-expired-grant-live-hold', 6, 2 * oneDay);
+    expect(outcome.granted).toBe(false);
+    await expect(env.base.findOne({ model: 'usageReservations', namespace: 'billfn', where: [] }))
+      .resolves.toMatchObject({ id: outcome.reservationId, status: 'denied', expiresAt: '2026-11-03T12:00:00.000Z' });
+    await expect(env.meter()).resolves.toMatchObject({ current: 1, reserved: 0 });
+  });
+
+  it('clears an expired admission when entitlement reads remain unavailable', async () => {
+    const env = await setupAdmissionHooks();
+    env.hooks.fenced = () => { env.hooks.entitlementUnavailable = true; };
+    await expect(env.reserve('test-expired-unavailable-entitlements', 6, 1)).rejects.toThrow('test entitlement read unavailable');
+    env.advance(1);
+    await env.billfn.services.events.dispatch();
+    await expect(env.base.findOne({ model: 'usageReservations', namespace: 'billfn', where: [] }))
+      .resolves.toMatchObject({ status: 'denied' });
+    await expect(env.meter()).resolves.toMatchObject({ current: 1, reserved: 0, pendingUsage: null, pendingUsageAt: null });
+  });
+
+  it('returns an earlier durable hold even when a newer admission cannot read entitlements', async () => {
+    const env = await setupAdmissionHooks();
+    env.hooks.cleared = async () => {
+      env.hooks.cleared = undefined;
+      env.hooks.fenced = () => { env.hooks.entitlementUnavailable = true; };
+      await expect(env.reserve('test-newer-unavailable-admission', 1)).rejects.toThrow('test entitlement read unavailable');
+    };
+    const earlier = await env.reserve('test-earlier-durable-admission');
+    expect(earlier.granted).toBe(true);
+    await expect(env.base.findOne({ model: 'usageReservations', namespace: 'billfn', where: [] }))
+      .resolves.toMatchObject({ id: earlier.reservationId, status: 'active' });
+    await expect(env.meter()).resolves.toMatchObject({ current: 1, reserved: 6, pendingUsage: { kind: 'admit' } });
   });
 
   it('rejects an unresolved resource before storing a reservation outcome', async () => {

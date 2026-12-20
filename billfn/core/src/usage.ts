@@ -125,20 +125,26 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
       // Every writer and reader must settle it before using the meter. Only the
       // helper that advances this revision can publish the admission decision.
       const reservation = write.reservation;
-      const limit = await readUsageLimit(reservation.billingAccountId, reservation.resource, write.requestedResource);
+      const limit = reservation.expiresAt <= now().toISOString() ? null :
+        await readUsageLimit(reservation.billingAccountId, reservation.resource, write.requestedResource);
       const reserved = meter.reserved ?? 0;
       const granted = limit != null && reservation.expiresAt > now().toISOString() &&
         usageFits(meter.current, reserved, reservation.amount, limit);
-      await db.updateMany({
+      const next: StoredUsageMeter = {
+        ...meter,
+        reserved: granted ? reserved + reservation.amount : reserved,
+        usageRevision: randomUUID(),
+        pendingUsage: { kind: 'reserve', reservation: { ...reservation, status: granted ? 'active' : 'denied' } }
+      };
+      const affected = await db.updateMany({
         model: 'usageMeters',
         where,
-        data: {
-          reserved: granted ? reserved + reservation.amount : reserved,
-          usageRevision: randomUUID(),
-          pendingUsage: { kind: 'reserve', reservation: { ...reservation, status: granted ? 'active' : 'denied' } }
-        },
+        data: { reserved: next.reserved, usageRevision: next.usageRevision, pendingUsage: next.pendingUsage },
         namespace
       });
+      if (affected === 1 || (await readMeter(meter))?.usageRevision === next.usageRevision) {
+        await settle(next);
+      }
       return;
     }
     if (write.kind === 'reserve') {
@@ -182,6 +188,27 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
   type Outcome<T> = { result: T };
   type Change<T> = { write: UsageWrite; current?: number; reserved?: number; recover: () => Promise<Outcome<T> | undefined> };
   type Decision<T> = Outcome<T> & { change?: Change<T> };
+
+  async function recoverChange<T>(scope: UsageScope, recover: Change<T>['recover']) {
+    for (let attempt = 0; attempt < MAX_METER_ATTEMPTS; attempt += 1) {
+      const meter = await readMeter(scope);
+      const outcome = await recover();
+      if (outcome || !meter?.pendingUsage) {
+        return outcome;
+      }
+      try {
+        await settle(meter);
+      } catch (error) {
+        const completed = await recover();
+        if (completed) {
+          return completed;
+        }
+        throw error;
+      }
+    }
+    return recover();
+  }
+
   async function changeMeter<T>(
     scope: UsageScope,
     decide: (current: number, reserved: number, storedScope: UsageScope) => Promise<Decision<T>>,
@@ -225,19 +252,14 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
           applied = false;
         }
       }
-      if (applied) {
+      if (applied && change.write.kind !== 'admit') {
         await settle({ ...storedScope, id, ...fields });
-        if (change.write.kind !== 'admit') {
-          return result;
-        }
+        return result;
       }
-      // D1 0.2 can report zero for a successful CAS. Resolve the published
-      // write and check its durable outcome even on the final attempt.
-      let outcome = await change.recover();
-      if (!outcome) {
-        await readSettled(storedScope);
-        outcome = await change.recover();
-      }
+      // D1 0.2 can report zero for a successful CAS. Check the caller's
+      // durable outcome before helping another pending write, including on
+      // the last attempt.
+      const outcome = await change.recover() ?? await recoverChange(storedScope, change.recover);
       if (outcome) {
         return outcome.result;
       }
