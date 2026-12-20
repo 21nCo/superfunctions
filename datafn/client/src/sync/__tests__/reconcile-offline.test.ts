@@ -509,6 +509,54 @@ describe.each(Object.entries(adapters))("repairing offline changes on %s storage
     expect(await otherClient.repairEpoch()).not.toMatch(/^busy:/);
   });
 
+  it("resumes an interrupted repair on start before the initial sync reads", async () => {
+    const storage = create(["projects"], titleSchema);
+    await storage.upsertRecord("projects", { id: project.id, title: "optimistic" });
+    await handleOfflineMutation(storage, titleSchema, {
+      resource: "projects", version: 1, operation: "merge", id: project.id, clientId, mutationId: "test-expired", record: { title: "optimistic" },
+    }, time - maxAge);
+    // A repair stopped after marking itself as applying, so every snapshot would be refused.
+    await storage.changelogUpdate!([{ seq: (await storage.changelogList())[0].seq, repairPending: true }]);
+    await storage.setCursor("__datafn_repair_epoch__", "1");
+    const clone = vi.fn(async () => ({ ok: true, result: { ok: true, data: { projects: [{ id: project.id, title: "server" }] }, cursors: { projects: "1" }, joins: {} } }));
+    const engine = createEngine(storage, { clone, pull: vi.fn(), query: queryRemote(() => [{ id: project.id, title: "server" }]) }, titleSchema);
+
+    await engine.start();
+
+    expect(await storage.changelogList()).toEqual([]);
+    expect(await engine.repairEpoch()).not.toMatch(/^busy:/);
+    expect(await storage.getRecord("projects", project.id)).toMatchObject({ title: "server" });
+  });
+
+  it("clears a stale applying marker when nothing waits for repair", async () => {
+    const storage = create(["projects"], titleSchema);
+    await storage.setCursor("__datafn_repair_epoch__", "3");
+    const engine = createEngine(storage, {}, titleSchema);
+    await (engine as unknown as { settleRepairs(): Promise<void> }).settleRepairs();
+    expect(await engine.repairEpoch()).not.toMatch(/^busy:/);
+  });
+
+  it("asks again after a second, not at once, while a repair is marked as applying", async () => {
+    const storage = create(["projects"], titleSchema);
+    await storage.setHydrationState("projects", "hydrating");
+    await storage.setHydrationState("projects", "ready");
+    await storage.setCursor("projects", "1");
+    const pull = vi.fn(async () => {
+      // A repair starts while the request is out.
+      await storage.setCursor("__datafn_repair_epoch__", "1");
+      return { ok: true, result: { ok: true, records: { projects: [{ id: project.id, title: "page" }] }, deleted: {}, cursors: { projects: "2" } } };
+    });
+    const engine = createEngine(storage, { pull }, titleSchema);
+    const otherClient = createEngine(storage, {}, titleSchema);
+    void otherClient;
+
+    await engine.pullNow();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+
+    expect(pull.mock.calls.length).toBeLessThanOrEqual(2);
+    expect(await storage.getRecord("projects", project.id)).toBeNull();
+  });
+
   it("ends a snapshot that began while a repair was applying", async () => {
     const storage = create(["projects"], titleSchema);
     await storage.upsertRecord("projects", { id: project.id, title: "optimistic" });

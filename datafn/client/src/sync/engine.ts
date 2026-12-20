@@ -430,9 +430,10 @@ export class SyncEngine {
   }
 
   /** Marks a repair as applying (odd) before it changes rows, and as done (even) after. */
-  private async advanceSharedRepairEpoch(done: boolean) {
+  private async advanceSharedRepairEpoch(done: boolean, onlyIfApplying = false) {
     try {
       const count = Number(await this.readSharedRepairEpoch());
+      if (onlyIfApplying && count % 2 === 0) return;
       const next = done ? (count % 2 === 1 ? count + 1 : count + 2) : (count % 2 === 1 ? count : count + 1);
       if (next !== count) await this.storage.setCursor(REPAIR_EPOCH_CURSOR, String(next));
     } catch (error) {
@@ -567,6 +568,12 @@ export class SyncEngine {
     this.wsReconnectEnabled = true;
     const generation = this.wsGeneration;
     const session = ++this.startSession;
+
+    // An interrupted repair leaves the shared epoch odd and no snapshot can apply until it
+    // is finished, so resume it before the initial sync reads anything.
+    if (Number(await this.readSharedRepairEpoch().catch(() => "0")) % 2 === 1 && !this.outboxSuspended) {
+      await this.settleRepairs().catch(() => {});
+    }
 
     // 1. Initial sync
     try { await this.initializeSync(); }
@@ -1659,7 +1666,9 @@ export class SyncEngine {
             if (this.pullApplying === applied) this.pullApplying = null;
           }
           if (!appliedRows) {
-            setTimeout(() => void this.pullNow(), 0);
+            // While a repair is marked as applying, ask again later rather than in a tight loop.
+            const busy = (await this.repairEpoch().catch(() => "")).startsWith("busy:");
+            setTimeout(() => void this.pullNow(), busy ? 1_000 : 0);
             lastResult = null;
             break;
           }
@@ -2458,7 +2467,11 @@ export class SyncEngine {
       assertCurrent();
       const outbox = await this.readOutbox();
       const entries = outbox.filter((entry) => entry.repairPending && !entry.settled);
-      if (entries.length === 0) return undefined;
+      if (entries.length === 0) {
+        // Nothing waits for repair, so an applying marker left by an interrupted one is stale.
+        await this.advanceSharedRepairEpoch(true, true);
+        return undefined;
+      }
       return { entries, fingerprint: await fingerprintRepairScope(this.storage, this.schema, entries, outbox) };
     });
     if (!begin) return [];
