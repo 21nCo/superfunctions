@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.35
+
+- Update generated stories for the refreshed registry catalog.
+
 ## 0.0.34
 
 - Align exact UIfn dependencies with the @uifn/core editable selection fixes and the @uifn/adapter-kit shared event translation.

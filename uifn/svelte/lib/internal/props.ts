@@ -45,6 +45,13 @@ function applyStyle(node: HTMLElement, style: UIFnPartProps['style']): string[] 
   return applied;
 }
 
+function styleDeclarationEntries(style: CSSStyleDeclaration): Array<[string, string, string]> {
+  return Array.from({ length: style.length }, (_, index) => {
+    const name = style.item(index);
+    return [name, style.getPropertyValue(name), style.getPropertyPriority(name)];
+  });
+}
+
 function eventNameFromProp(key: string): string | null {
   if (!/^on(?::)?[a-zA-Z]/.test(key)) return null;
   return key.replace(/^on:?/, '').toLowerCase();
@@ -91,6 +98,8 @@ export function toSvelteUserPartProps(input: Record<string, unknown>): UIFnPartP
 }
 
 export function toSvelteSpreadProps(partProps: UIFnPartProps): Record<string, unknown> {
+  const generatedStyle = toCssStyleString(partProps.style);
+  const inlineStyle = partProps.attributes?.style;
   const result: Record<string, unknown> = {
     ...(partProps.attributes ?? {}),
     role: partProps.role,
@@ -99,7 +108,9 @@ export function toSvelteSpreadProps(partProps: UIFnPartProps): Record<string, un
     hidden: partProps.hidden,
     disabled: partProps.disabled,
     class: partProps.class ?? partProps.className,
-    style: toCssStyleString(partProps.style) ?? partProps.attributes?.style,
+    style: typeof inlineStyle === 'string'
+      ? [generatedStyle, inlineStyle].filter(Boolean).join(';')
+      : generatedStyle ?? inlineStyle,
     ...normalizeAriaAttributes(partProps.aria),
     ...normalizeDataAttributes(partProps.data),
   };
@@ -145,6 +156,7 @@ export function createSveltePartAction(
     let currentRef: UIFnPartRef<unknown> | undefined;
     let appliedAttributes = new Set<string>();
     let appliedStyles = new Set<string>();
+    let inlineStyleParser: CSSStyleDeclaration | undefined;
     let eventCleanups: Array<() => void> = [];
 
     const apply = (next: UIFnPartProps) => {
@@ -160,13 +172,20 @@ export function createSveltePartAction(
       }
       appliedAttributes = nextAttributes;
 
-      const styleEntries = toCssStyleEntries(next.style);
+      let styleEntries: ReadonlyArray<readonly [string, string, string?]> = toCssStyleEntries(next.style);
+      if (typeof next.attributes?.style === 'string' && typeof attributes.style === 'string') {
+        // Let the browser parse declaration lists, including custom properties and !important.
+        // Apply only the properties the part supplies so adapter behavior can own other styles.
+        inlineStyleParser ??= node.ownerDocument.createElement('span').style;
+        inlineStyleParser.cssText = attributes.style;
+        styleEntries = styleDeclarationEntries(inlineStyleParser);
+      }
       const nextStyles = new Set(styleEntries.map(([name]) => name));
       for (const name of appliedStyles) {
         if (!nextStyles.has(name)) node.style.removeProperty(name);
       }
-      for (const [name, value] of styleEntries) {
-        node.style.setProperty(name, value);
+      for (const [name, value, priority] of styleEntries) {
+        node.style.setProperty(name, value, priority);
       }
       appliedStyles = nextStyles;
 

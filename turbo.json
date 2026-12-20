@@ -304,6 +304,24 @@
         "$TURBO_ROOT$/uifn/parity/src/trace.d.mts"
       ]
     },
+    "@uifn/recipes#build": {
+      "dependsOn": ["^build"],
+      "outputs": ["dist/**"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/uifn/adapter-kit/src/merge-props.ts"]
+    },
+    "@uifn/recipes#typecheck": {
+      "dependsOn": ["^build"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/uifn/adapter-kit/src/merge-props.ts"]
+    },
+    "@uifn/recipes#test": {
+      "dependsOn": ["^build"],
+      "outputs": ["coverage/**"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/uifn/adapter-kit/src/merge-props.ts"]
+    },
+    "@uifn/recipes#lint": {
+      "dependsOn": ["^build"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/uifn/adapter-kit/src/merge-props.ts"]
+    },
     "@uifn/registry#build": {
       "dependsOn": ["^build"],
       "outputs": ["dist/**", ".next/**", "!.next/cache/**", "out/**", ".svelte-kit/output/**", ".svelte-kit/cloudflare/**", ".svelte-kit/cloudflare-tmp/**"],

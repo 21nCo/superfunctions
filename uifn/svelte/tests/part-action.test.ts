@@ -6,6 +6,30 @@ afterEach(() => {
 });
 
 describe('Svelte part action reconciliation', () => {
+  it('preserves generated declarations alongside string styles and clears the string on update', () => {
+    const node = document.createElement('div');
+    node.style.setProperty('--positioned', '1');
+    const action = createSveltePartAction(() => undefined)(node, {
+      style: { width: '25%', opacity: 0.5 },
+      attributes: { style: 'width: 40%; color: red !important' },
+    });
+    expect(node.style.width).toBe('40%');
+    expect(node.style.opacity).toBe('0.5');
+    expect(node.style.color).toBe('red');
+    expect(node.style.getPropertyPriority('color')).toBe('important');
+
+    action.update({ style: { width: '50%' } });
+    expect(node.style.width).toBe('50%');
+    expect(node.style.opacity).toBe('');
+    expect(node.style.color).toBe('');
+
+    action.update({ attributes: { style: 'width: 60%' } });
+    expect(node.style.width).toBe('60%');
+    action.destroy();
+    expect(node.style.width).toBe('');
+    expect(node.style.getPropertyValue('--positioned')).toBe('1');
+  });
+
   it('preserves focus while reactive part attributes are updated', () => {
     const node = document.createElement('div');
     document.body.append(node);

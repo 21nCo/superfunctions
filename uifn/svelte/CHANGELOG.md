@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.35
+
+- Apply inline CSS strings after generated part styles, including during reactive updates.
+
 ## 0.0.34
 
 - DOM events are translated with the shared `toUIFnPartEvent` from @uifn/adapter-kit; the events handlers receive are unchanged.

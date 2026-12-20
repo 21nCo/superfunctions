@@ -49,6 +49,14 @@ describe('style recipes', () => {
     });
   });
 
+  it('preserves a string inline style and appends it after serialized part styles', () => {
+    expect(openComponentPartRecipe('button', 'root', { style: 'width: 40%' }).style).toBe('width: 40%');
+    expect(openComponentPartRecipe('button', 'root', {
+      style: 'width: 40%; --label: "a;b"',
+      styles: { root: { width: 24, marginInline: 8, opacity: 0.5, '--customColor': 'red', padding: undefined } },
+    }).style).toBe('width:24px;margin-inline:8px;opacity:0.5;--customColor:red;width: 40%; --label: "a;b"');
+  });
+
   it('TV-STYLE-004 makes tint the default hover effect and stripe explicit', () => {
     expect(surfaceHover({ surface: 'raised' })).toMatchObject({
       className: 'uifn-surface uifn-hover--tint',

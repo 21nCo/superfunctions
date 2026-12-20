@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.34
+
+- Update styled component and recipe pins in the preset and source-install catalog.
+
 ## 0.0.33
 
 - Align exact UIfn dependencies with the @uifn/core editable selection fixes and the @uifn/adapter-kit shared event translation.
