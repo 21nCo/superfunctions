@@ -56,10 +56,12 @@ export async function executeCollectionPreRequestScript(
       result = await new Promise<ScriptWorkerResult>((resolve, reject) => {
         let completed: ScriptWorkerResult | undefined;
         const timeOut = () => reject(new Error(`Script execution timed out after ${timeoutMs}ms`));
-        timer = setTimeout(timeOut, Math.max(0, deadline - performance.now()));
+        // A result received in time is kept even while the worker is still flushing output.
+        const reachDeadline = () => (completed ? resolve(completed) : timeOut());
+        timer = setTimeout(reachDeadline, Math.max(0, deadline - performance.now()));
         worker.on("message", (message: ScriptWorkerMessage) => {
           if (performance.now() >= deadline) {
-            timeOut();
+            reachDeadline();
           } else if (message.kind === "result") {
             completed = message;
           } else if (message.kind === "error") {
@@ -92,7 +94,7 @@ export async function executeCollectionPreRequestScript(
         worker.once("error", reject);
         worker.once("exit", (exitCode) => {
           // A natural exit lets Node deliver the worker's standard output.
-          if (performance.now() >= deadline) timeOut();
+          if (performance.now() >= deadline) reachDeadline();
           else if (exitCode === 0 && completed) resolve(completed);
           else reject(new Error(`Script worker exited without a result (code ${exitCode})`));
         });
