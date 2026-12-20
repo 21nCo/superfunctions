@@ -626,6 +626,50 @@ describe.each(Object.entries(adapters))("repairing offline changes on %s storage
     expect(await storage.changelogList()).toEqual([]);
   }, 10_000);
 
+  it("does not ask for a pull when sync stops while the request is out and a repair is applying", async () => {
+    const storage = create(["projects"], titleSchema);
+    await storage.setHydrationState("projects", "hydrating");
+    await storage.setHydrationState("projects", "ready");
+    await storage.setCursor("projects", "1");
+    const reply = deferred<unknown>();
+    const pull = vi.fn(() => reply.promise);
+    const engine = createEngine(storage, { pull }, titleSchema);
+
+    const pulling = engine.pullNow();
+    await vi.waitFor(() => expect(pull).toHaveBeenCalledTimes(1));
+    engine.stop();
+    await storage.setCursor("__datafn_repair_epoch__", "1");
+    reply.resolve({ ok: true, result: { ok: true, records: {}, deleted: {}, cursors: { projects: "2" } } });
+    await pulling;
+    await new Promise((resolve) => setTimeout(resolve, 1_300));
+
+    expect(pull).toHaveBeenCalledTimes(1);
+  });
+
+  it("starts although the repair's search index update stalls behind the initial sync's own", async () => {
+    const storage = create(["projects"], titleSchema);
+    await storage.upsertRecord("projects", { id: project.id, title: "optimistic" });
+    await handleOfflineMutation(storage, titleSchema, {
+      resource: "projects", version: 1, operation: "merge", id: project.id, clientId, mutationId: "test-expired", record: { title: "optimistic" },
+    }, time - maxAge);
+    await storage.changelogUpdate!([{ seq: (await storage.changelogList())[0].seq, repairPending: true }]);
+    await storage.setCursor("__datafn_repair_epoch__", "1");
+    const clone = vi.fn(async () => ({ ok: true, result: { ok: true, data: { projects: [{ id: "project:2", title: "cloned" }] }, cursors: { projects: "1" }, joins: {} } }));
+    // The server no longer has the repaired row, so the repair removes it and updates the index for the removal.
+    const query = queryRemote(() => []);
+    const provider = {
+      name: "provider", search: vi.fn(), searchAll: vi.fn(),
+      updateIndices: vi.fn(({ operation }: { operation: string }) => operation === "delete" ? new Promise(() => {}) : Promise.resolve()),
+    };
+    const searchSchema: DatafnSchema = { resources: [{ ...titleSchema.resources[0], indices: { search: ["title"] } }] };
+    const engine = createEngine(storage, { clone, pull: vi.fn(), query }, searchSchema, {}, provider);
+
+    await expect(Promise.race([engine.start().then(() => "started"), new Promise((resolve) => setTimeout(() => resolve("waiting"), 3_000))])).resolves.toBe("started");
+
+    expect(await storage.getRecord("projects", project.id)).toBeNull();
+    expect(await storage.getRecord("projects", "project:2")).toMatchObject({ title: "cloned" });
+  }, 10_000);
+
   it("ends a snapshot that began while a repair was applying", async () => {
     const storage = create(["projects"], titleSchema);
     await storage.upsertRecord("projects", { id: project.id, title: "optimistic" });

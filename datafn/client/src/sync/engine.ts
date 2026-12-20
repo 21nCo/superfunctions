@@ -403,6 +403,10 @@ export class SyncEngine {
   private repairFailures = 0;
   private repairFailedAt = 0;
   private pullRetryTimer: ReturnType<typeof setTimeout> | undefined;
+  /** True from the start of start() until its initial sync ends. */
+  private startingSync = false;
+  /** Repaired rows whose search index waits for the initial sync, which indexes the same resources. */
+  private deferredIndexing: Array<[string, string[]]> = [];
   /** Counts applied repairs, so a pull that read before one does not write over it. */
   private repairApplies = 0;
   /**
@@ -572,6 +576,7 @@ export class SyncEngine {
 
     // An interrupted repair leaves the shared epoch odd and no snapshot can apply until it
     // is finished, so resume it before the initial sync reads anything.
+    this.startingSync = true;
     const repairApplying = async () => Number(await this.readSharedRepairEpoch().catch(() => "0")) % 2 === 1;
     for (let attempt = 0; attempt < 3 && !this.outboxSuspended && await repairApplying(); attempt++) {
       clearTimeout(this.repairRetryTimer);
@@ -589,6 +594,11 @@ export class SyncEngine {
       // stop() superseded must not reset a newer start's state.
       if (session === this.startSession) this.started = false;
       throw error;
+    } finally {
+      // The repaired rows' search index can be updated now that the initial sync has indexed its own.
+      this.startingSync = false;
+      const deferred = this.deferredIndexing.splice(0);
+      if (deferred.length > 0) void this.indexRepairedRows(deferred, new AbortController().signal).catch(() => {});
     }
     if (!this.started || generation !== this.wsGeneration) return;
 
@@ -1590,6 +1600,8 @@ export class SyncEngine {
    * and HOOK-001/EVT-003 once across all iterations.
    */
   private async pullWithPerTableCursors(cursors: Record<string, string>) {
+    // Taken before any request, so a stop while one is out is seen when it returns.
+    const pullGeneration = this.wsGeneration;
     try {
       // Prepare payload for hooks
       // CFG-001: Use configurable pullBatchSize, default to 200
@@ -1674,14 +1686,16 @@ export class SyncEngine {
             if (this.pullApplying === applied) this.pullApplying = null;
           }
           if (!appliedRows) {
+            lastResult = null;
+            // Stopped while the request was out: no retry.
+            if (pullGeneration !== this.wsGeneration) break;
             // While a repair is marked as applying, ask again later rather than in a tight loop.
             const busy = (await this.repairEpoch().catch(() => "")).startsWith("busy:");
-            const generation = this.wsGeneration;
             clearTimeout(this.pullRetryTimer);
+            if (pullGeneration !== this.wsGeneration) break;
             this.pullRetryTimer = setTimeout(() => {
-              if (generation === this.wsGeneration) void this.pullNow();
+              if (pullGeneration === this.wsGeneration) void this.pullNow();
             }, busy ? 1_000 : 0);
-            lastResult = null;
             break;
           }
           if (this.searchProvider && !isNativeBackedSearchProvider(this.searchProvider) && lastResult) {
@@ -2470,6 +2484,11 @@ export class SyncEngine {
       });
       // Dependent edits that waited for the repair can go now.
       if (!this.outboxSuspended) setTimeout(() => void this.processPush(), 0);
+      if (this.startingSync) {
+        // A slow provider here would queue the initial sync's own index updates behind it.
+        this.deferredIndexing.push(...repaired);
+        return;
+      }
       await this.indexRepairedRows(repaired, controller.signal);
     });
   }
