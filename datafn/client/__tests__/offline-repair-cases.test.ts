@@ -240,3 +240,81 @@ describe.each(kinds)("bound storage wrappers on %s storage", (kind) => {
     expect(sent.map(({ mutationId }) => mutationId)).toEqual(repairOnly ? [] : ["test-partial"]);
   });
 });
+
+describe.each(kinds)("storage lifetime on %s storage", (kind) => {
+  const taskMutation = (id: string, mutationId: string) => ({
+    clientId: "test-client", mutationId, timestampMs: start,
+    mutation: { clientId: "test-client", resource: "task", version: 1, operation: "merge", id, record: { title: "queued" } },
+  });
+
+  it("does not settle a replacement entry after a local clear reuses its sequence and mutation ID", async () => {
+    const target = make[kind]();
+    let reply!: (response: unknown) => void;
+    const push = vi.fn(() => new Promise((resolve) => { reply = resolve; }));
+    const engine = new SyncEngine(target, { push, query: vi.fn() } as unknown as DatafnRemoteAdapter, new EventBus(), "test-client", schema,
+      { pushMaxAgeMs: 60_000 }, [], () => start);
+    try {
+      await target.changelogAppend(taskMutation("task:1", "test-reused-id"));
+      const sending = engine.processPush();
+      await vi.waitFor(() => expect(push).toHaveBeenCalledTimes(1));
+      await engine.clearLocalStorage();
+      await target.changelogAppend(taskMutation("task:1", "test-reused-id"));
+      reply({ ok: true, result: { ok: true, applied: ["test-reused-id"] } });
+      await sending;
+      expect(await target.changelogList()).toEqual([expect.objectContaining({ mutationId: "test-reused-id" })]);
+      expect((await target.changelogList())[0].settled).toBeFalsy();
+    } finally {
+      engine.stop();
+    }
+  });
+
+  it("drops a debounced edit when the client is cleared and publishes no success for it", async () => {
+    const { target, client } = await setup(kind);
+    const applied = vi.fn();
+    client.subscribe(applied);
+    await client.mutate({ resource: "task", operation: "merge", id: "task:typing", record: { title: "typing" }, debounceKey: "task:typing", debounceMs: 30 });
+    expect(await target.changelogList({ includeDeferred: true })).toHaveLength(1);
+
+    await client.clear();
+    await new Promise((resolve) => setTimeout(resolve, 80));
+
+    expect(await target.changelogList({ includeDeferred: true })).toEqual([]);
+    expect(applied).not.toHaveBeenCalledWith(expect.objectContaining({ type: "mutation_applied" }));
+  });
+
+  it("keeps shared storage open until the last client using it is destroyed", async () => {
+    const target = make[kind]();
+    const close = vi.spyOn(target, "close");
+    const build = (clientId: string) => createDatafnClient({
+      schema, storage: target, clientId, sync: { mode: "sync", offlinability: true, remoteAdapter: { push: vi.fn(), query: vi.fn() } as never },
+    });
+    const first = build("test-first");
+    const second = build("test-second");
+    await first.destroy();
+    expect(close).not.toHaveBeenCalled();
+    await second.destroy();
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not close storage that a newer client takes while the older client's close is pending", async () => {
+    const target = make[kind]();
+    await target.setHydrationState("task", "hydrating");
+    await target.setHydrationState("task", "ready");
+    const close = vi.spyOn(target, "close");
+    let reply!: (response: unknown) => void;
+    const push = vi.fn(() => new Promise((resolve) => { reply = resolve; }));
+    const build = (clientId: string) => createDatafnClient({
+      schema, storage: target, clientId,
+      sync: { mode: "sync", offlinability: true, remoteAdapter: { push, query: vi.fn() } as never },
+    });
+    const older = build("test-older");
+    await older.mutate({ resource: "task", operation: "merge", id: "task:1", record: { title: "queued" } });
+    await vi.waitFor(() => expect(push).toHaveBeenCalledTimes(1));
+    await older.destroy();
+    const newer = build("test-newer");
+    reply({ ok: true, result: { ok: true, applied: [] } });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(close).not.toHaveBeenCalled();
+    await newer.destroy();
+  });
+});

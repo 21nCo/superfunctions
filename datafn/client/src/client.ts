@@ -583,6 +583,9 @@ type ClientLifecycle = {
 };
 
 /** Builds a one-shot client used by the context-switching facade. */
+/** How many live clients use each storage adapter, so only the last one closes it. */
+const storageUsers = new WeakMap<object, number>();
+
 function _buildRawClient<S extends DatafnSchema>(
   config: DatafnClientConfig<S>,
   lifecycle: ClientLifecycle,
@@ -781,6 +784,7 @@ function _buildRawClient<S extends DatafnSchema>(
     );
   }
   lifecycle.storage = resolvedStorage;
+  if (resolvedStorage) storageUsers.set(resolvedStorage, (storageUsers.get(resolvedStorage) ?? 0) + 1);
 
   if (config.sync?.routeProvider && config.sync.ws && !resolvedStorage) {
     throw createClientError("DFQL_INVALID", "Regional WebSocket sync requires storage for cursors and checkpoints", { path: "storage" });
@@ -1796,9 +1800,15 @@ function _buildRawClient<S extends DatafnSchema>(
         eventBus.clear();
 
         // 7. Close storage
-        if (resolvedStorage && lifecycle.retainedBy?.storage !== resolvedStorage) {
-          if (syncEngine) await syncEngine.closeStorage();
-          else await resolvedStorage.close();
+        if (resolvedStorage) {
+          const users = (storageUsers.get(resolvedStorage) ?? 1) - 1;
+          storageUsers.set(resolvedStorage, users);
+          // A newer client can take the same adapter while a close is still pending.
+          const unused = () => (storageUsers.get(resolvedStorage) ?? 0) === 0;
+          if (lifecycle.retainedBy?.storage !== resolvedStorage) {
+            if (syncEngine) await syncEngine.closeStorage(unused);
+            else if (unused()) await resolvedStorage.close();
+          }
         }
 
         // 8. Dispose search provider (best-effort)
@@ -1826,7 +1836,8 @@ function _buildRawClient<S extends DatafnSchema>(
       await awaitNativeBridgeReady();
 
       if (resolvedStorage) {
-        // 1. Clear all data
+        // 1. Clear all data. Debounced edits that wait to publish are dropped with it.
+        debouncerMap.discard();
         if (syncEngine) await syncEngine.clearLocalStorage();
         else await resolvedStorage.clearAll();
 

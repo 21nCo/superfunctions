@@ -44,6 +44,8 @@ export type DatafnChangelogEntry = {
   unlinks?: string[];
 };
 
+/** Counts local clears, so a late push reply cannot settle an entry written after one. */
+export const CLEAR_EPOCH_CURSOR = "__datafn_clear_epoch__";
 export const OPTIMISTIC_TRANSACTION_ESCAPED = Symbol("optimistic transaction escaped");
 
 export class OptimisticTransactionCommittedError extends Error {

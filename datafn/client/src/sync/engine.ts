@@ -26,6 +26,7 @@ import {
   type PullResult,
 } from "./apply.js";
 import { runBeforeSync, runAfterSync } from "../plugins/run-hooks.js";
+import { CLEAR_EPOCH_CURSOR } from "../storage.js";
 import { dependsOnRepair, mutationFootprint, overlaps } from "./outboxOrdering.js";
 import { applyOptimisticMutationToStorage, validateOfflineMutation } from "../offline/mutate.js";
 import {
@@ -1923,11 +1924,17 @@ export class SyncEngine {
     this.stopRepairs();
     await this.withLocalWrite(async () => {
       this.outboxGeneration++;
+      const epoch = Number(await this.readClearEpoch());
       await this.storage.clearAll();
+      await this.storage.setCursor(CLEAR_EPOCH_CURSOR, String(epoch + 1));
       this.outboxUpdates.clear();
       this.clearDeferredPush();
       clearTimeout(this.expiryTimer);
     });
+  }
+
+  private async readClearEpoch(): Promise<string> {
+    return (await this.storage.getCursor(CLEAR_EPOCH_CURSOR).catch(() => null)) ?? "0";
   }
 
   private pushDeadline(entry: DatafnChangelogEntry): number {
@@ -1980,10 +1987,12 @@ export class SyncEngine {
       if (generation !== this.outboxGeneration) throw OUTBOX_CONTEXT_CHANGED;
     };
 
+    let clearEpoch = "0";
     const pushPending = async () => {
       assertCurrent();
       const pending = await this.withLocalWrite(async () => {
         assertCurrent();
+        clearEpoch = await this.readClearEpoch();
         const entries = await this.readOutbox();
         await this.clearSettledPrefix(entries);
         if (entries.some((entry) => entry.repairPending && !entry.settled)) this.repairWanted = true;
@@ -2106,6 +2115,9 @@ export class SyncEngine {
       const refused = new Set<string>();
       const hasMore = batchPending.length < pending.length;
       const liveBatch = async () => {
+        // A clear, here or in another tab, ends this batch even if a new entry
+        // reuses its sequence and mutation identity.
+        if (await this.readClearEpoch() !== clearEpoch) return [];
         const live = new Map((await this.readOutbox()).map((entry) => [entry.seq, entry]));
         return batchPending.filter(({ seq, clientId, mutationId }) =>
           live.get(seq)?.clientId === clientId && live.get(seq)?.mutationId === mutationId);
@@ -2450,8 +2462,10 @@ export class SyncEngine {
     if (typeof this.deferredPushTimer === "object") this.deferredPushTimer.unref?.();
   }
 
-  async closeStorage() {
-    const close = () => this.withLocalWrite(() => this.storage.close());
+  async closeStorage(shouldClose: () => boolean = () => true) {
+    const close = async () => {
+      if (shouldClose()) await this.withLocalWrite(() => this.storage.close());
+    };
     if (!this.pushAttempt) return close();
     // A context switch can finish while its old connection records a reply.
     void this.pushAttempt.then(close, close).catch(() => {});

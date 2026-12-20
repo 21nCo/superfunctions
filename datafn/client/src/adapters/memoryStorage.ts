@@ -10,7 +10,7 @@ import type {
   DatafnHydrationState,
   DatafnChangelogEntry,
 } from "../storage.js";
-import { OPTIMISTIC_TRANSACTION_ESCAPED } from "../storage.js";
+import { CLEAR_EPOCH_CURSOR, OPTIMISTIC_TRANSACTION_ESCAPED } from "../storage.js";
 import { KV_RESOURCE_NAME, TIMEZONE_CHANGE_RESOURCE_NAME } from "@datafn/core";
 import {
   hasWrappedOptimisticMethods,
@@ -25,7 +25,7 @@ function validateMutation(mutation: any): void {
 }
 
 function isInternalCursorKey(resource: string): boolean {
-  return resource === "__global_cursor__" || resource === "__datafn_actor_feed__";
+  return resource === "__global_cursor__" || resource === "__datafn_actor_feed__" || resource === CLEAR_EPOCH_CURSOR;
 }
 
 type RecordTables = Map<string, Map<string, Record<string, unknown>>>;

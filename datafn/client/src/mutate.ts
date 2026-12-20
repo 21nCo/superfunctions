@@ -617,9 +617,17 @@ export async function executeMutation(
           async (debouncedMutation) => {
             try {
               if (stagedSeq !== undefined) {
-                await withStorageAccess(() => storage.changelogUpdate!([
-                  { seq: stagedSeq!, expectedDeferredUntil: deferredUntil, deferredUntil: undefined },
-                ]));
+                await withStorageAccess(async () => {
+                  await storage.changelogUpdate!([
+                    { seq: stagedSeq!, expectedDeferredUntil: deferredUntil, deferredUntil: undefined },
+                  ]);
+                  // A clear removes the deferred entry; the update then does nothing.
+                  const live = (await storage.changelogList({ limit: 0xffffffff, includeDeferred: true }))
+                    .find((entry) => entry.seq === stagedSeq);
+                  if (live?.clientId !== clientId || live.mutationId !== debouncedMutation.mutationId) {
+                    throw new Error("The debounced edit was cleared before it was published");
+                  }
+                });
               } else {
                 await storage.changelogAppend({
                   clientId, mutationId: debouncedMutation.mutationId!, mutation: debouncedMutation,

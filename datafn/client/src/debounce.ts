@@ -160,6 +160,15 @@ export class DebouncerMap {
     });
   }
 
+  /** Drops pending edits without publishing them, for a client whose storage was cleared. */
+  discard(): void {
+    for (const pending of this.pending.values()) {
+      clearTimeout(pending.timer);
+      pending.resolve();
+    }
+    this.pending.clear();
+  }
+
   /**
    * Destroy the debouncer, clearing all timers without executing.
    * Used for cleanup when the client is torn down abruptly.
