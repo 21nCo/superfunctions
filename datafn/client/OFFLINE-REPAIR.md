@@ -9,7 +9,10 @@ only their local effect remains to be repaired. IndexedDB records both outcomes
 before callbacks run, so a restart cannot resend settled entries or replay
 their optimistic state. A custom adapter without `changelogUpdate` keeps these
 marks in memory only. Expiry is derived again from the queued time after a
-restart, so such an adapter still ends with the entry repaired and never sent.
+restart, so for an entry that is past its deadline such an adapter still ends
+with the entry repaired and never sent. A cutoff refusal of an entry that is
+not yet past its deadline is not recorded, and after a restart that entry can
+be sent again.
 
 Age is measured from the queued timestamp and checked just before every default
 HTTP fetch, including authorization and routing retries. Pushes select fresh
