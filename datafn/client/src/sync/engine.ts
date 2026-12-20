@@ -2083,6 +2083,11 @@ export class SyncEngine {
       const persistResult = (result: PushSyncResult) => this.withLocalWrite(async () => {
         const applied = new Set(result.ok ? mutations.map(getChangelogMutationId) : result.applied);
         const errors = new Map(result.errors?.map((error) => [error.mutationId, error]));
+        const ambiguousDeletes = new Set<string>();
+        for (const deletes of compacted.replacingDeleteIdsByMutationId.values()) {
+          if ([...deletes].some((id) => applied.has(id))) continue;
+          for (const id of deletes) if (errors.get(id)?.retryable !== false) ambiguousDeletes.add(id);
+        }
         const updates: ChangelogUpdate[] = [];
         for (const entry of await liveBatch()) {
           const id = getChangelogMutationId(entry);
@@ -2096,7 +2101,8 @@ export class SyncEngine {
           if (applied.has(id) || superseded) {
             settled.add(id);
             updates.push({ seq: entry.seq, settled: true, retryAfter: undefined });
-          } else if (cutoffIds(id) || [...deletes].some(cutoffIds) ||
+          } else if (cutoffIds(id) || ambiguousDeletes.has(id) ||
+              [...deletes].some((candidate) => cutoffIds(candidate) || ambiguousDeletes.has(candidate)) ||
               (entry.mutation.operation === "delete" && error?.retryable !== false &&
                 batchPending.some((later) => later.seq > entry.seq && targetKey(later) === targetKey(entry) &&
                   applied.has(getChangelogMutationId(later))))) {

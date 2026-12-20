@@ -1365,16 +1365,13 @@ describe("SyncEngine push", () => {
 
     await engine.processPush();
 
-    expect(push.mock.calls[0][0].mutations).toEqual([
-      expect.objectContaining({ mutationId: "mut:retry-delete" }),
+    expect(push).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      mutations: [expect.objectContaining({ mutationId: "mut:retry-delete" })],
+    }));
+    expect(await storage.changelogList()).toEqual([
+      expect.objectContaining({ mutationId: "mut:stale-merge", repairPending: true }),
+      expect.objectContaining({ mutationId: "mut:retry-delete", repairPending: true }),
     ]);
-    expect(push.mock.calls[1][0].mutations).toEqual([
-      expect.objectContaining({ mutationId: "mut:stale-merge" }),
-      expect.objectContaining({ mutationId: "mut:retry-delete" }),
-    ]);
-    expect(
-      (await storage.changelogList()).map((entry) => entry.mutationId),
-    ).toEqual(["mut:retry-delete"]);
   });
 
   it("sanitizes stale changelog record fields against the current schema before push", async () => {

@@ -154,6 +154,7 @@ export interface DatafnStorageAdapter {
   changelogPruneSettled?(sequences: readonly number[]): Promise<void>;
   changelogUpdate?(updates: readonly ChangelogUpdate[]): Promise<void>;
   withSyncLock?<T>(domain: "write" | "outbox", work: () => Promise<T>): Promise<T>;
+  readonly supportsOptimisticTransaction?: boolean;
   /** Commits the optimistic record and join changes together with their outbox entry. */
   withOptimisticTransaction?<T>(work: (storage: DatafnStorageAdapter) => Promise<T>): Promise<T>;
   /**

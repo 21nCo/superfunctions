@@ -363,6 +363,11 @@ export class MemoryStorageAdapter implements DatafnStorageAdapter {
     }
   }
 
+  get supportsOptimisticTransaction(): boolean {
+    // A customized merge can be bound to the live adapter instead of the scoped copy.
+    return this.mergeRecord === MemoryStorageAdapter.prototype.mergeRecord;
+  }
+
   withOptimisticTransaction<T>(work: (storage: DatafnStorageAdapter) => Promise<T>): Promise<T> {
     return this.withLock("optimistic", async () => {
       for (;;) {

@@ -738,7 +738,7 @@ export async function stageOfflineWrite(
   apply: (target: DatafnStorageAdapter) => Promise<void>,
   shouldApply: (entry: DatafnChangelogEntry) => boolean = () => true,
 ): Promise<DatafnChangelogEntry> {
-  if (storage.withOptimisticTransaction) {
+  if (storage.withOptimisticTransaction && storage.supportsOptimisticTransaction !== false) {
     return storage.withOptimisticTransaction(async (target) => {
       const entry = await append(target);
       if (shouldApply(entry)) await apply(target);
