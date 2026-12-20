@@ -1,5 +1,6 @@
 import {
   endpointList,
+  normalizeRelationPayload,
   getJoinStoreKey,
   getRelationKeyName,
   type DatafnSchema,
@@ -30,8 +31,10 @@ function edgeKey(from: unknown, to: unknown): string {
 }
 
 interface OfflineRepair {
-  /** Records whose queued edit could have created or removed an edge. */
+  /** Records whose queued delete removed every edge they had. */
   edgeIds: Set<string>;
+  /** Edges that queued relation edits named, as `[a, b]` in either order. */
+  edgePairs: Set<string>;
   changes: PullResultCanonical;
   targets: Set<string>;
   tables: Set<string>;
@@ -70,6 +73,11 @@ function repairTargets(schema: DatafnSchema, entries: readonly DatafnChangelogEn
   for (const entry of entries) {
     const target = changelogTarget(entry);
     if (target && definitions.has(target.resource)) targets.set(target.key, target);
+    // Records a delete removed locally are repaired even if a schema change dropped their relation.
+    for (const key of entry.cascades ?? []) {
+      const [resource, id] = JSON.parse(key) as [string, string];
+      if (definitions.has(resource)) targets.set(key, { resource, id, key });
+    }
   }
   return {
     definitions,
@@ -207,12 +215,23 @@ export async function readOfflineRepair(
     changes.joins![store] = { upsert: [...rows.values()], delete: [] };
   }
   const decrypted = await decryptPullResultForE2ee(schema, e2ee, changes) as PullResultCanonical;
-  const edgeOperations = new Set(["relate", "unrelate", "modifyRelation", "delete"]);
   const edgeIds = new Set(entries.flatMap((entry) => {
     const target = changelogTarget(entry);
-    return target && (edgeOperations.has(String(entry.mutation.operation)) || entry.mutation.relations) ? [target.id] : [];
+    return target && entry.mutation.operation === "delete" ? [target.id] : [];
   }));
-  return { edgeIds, changes: decrypted, targets: new Set(targets.keys()), tables, joinEndpoints, resources: [...new Set([...tables, ...[...targets.values()].map(({ resource }) => resource)])] };
+  const edgePairs = new Set<string>();
+  for (const entry of entries) {
+    const target = changelogTarget(entry);
+    if (!target || typeof entry.mutation.relations !== "object" || entry.mutation.relations === null) continue;
+    for (const payload of Object.values(entry.mutation.relations as Record<string, unknown>)) {
+      try {
+        for (const { toId } of normalizeRelationPayload(payload)) edgePairs.add(JSON.stringify([target.id, toId].sort()));
+      } catch {
+        // A stale payload names no edge.
+      }
+    }
+  }
+  return { edgeIds, edgePairs, changes: decrypted, targets: new Set(targets.keys()), tables, joinEndpoints, resources: [...new Set([...tables, ...[...targets.values()].map(({ resource }) => resource)])] };
 }
 
 
@@ -230,7 +249,7 @@ export async function includeMissingSnapshotRows(storage: DatafnStorageAdapter, 
     const present = new Set(changes.upsert.map((row) => edgeKey(row.from, row.to)));
     for (const row of await storage.listJoinRows(store)) {
       if (typeof row.from !== "string" || typeof row.to !== "string") continue;
-      if (!present.has(edgeKey(row.from, row.to)) && (repair.edgeIds.has(row.from) || repair.edgeIds.has(row.to))) {
+      if (!present.has(edgeKey(row.from, row.to)) && (repair.edgeIds.has(row.from) || repair.edgeIds.has(row.to) || repair.edgePairs.has(JSON.stringify([row.from, row.to].sort())))) {
         changes.delete.push({ from: row.from, to: row.to });
       }
     }

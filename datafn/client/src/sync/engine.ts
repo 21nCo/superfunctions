@@ -26,7 +26,7 @@ import {
   type PullResult,
 } from "./apply.js";
 import { runBeforeSync, runAfterSync } from "../plugins/run-hooks.js";
-import { CLEAR_EPOCH_CURSOR } from "../storage.js";
+import { CLEAR_EPOCH_CURSOR, REPAIR_EPOCH_CURSOR } from "../storage.js";
 import { dependsOnRepair, mutationFootprint, overlaps } from "./outboxOrdering.js";
 import { applyOptimisticMutationToStorage, validateOfflineMutation } from "../offline/mutate.js";
 import {
@@ -397,8 +397,19 @@ export class SyncEngine {
   private repairFailedAt = 0;
   /** Counts applied repairs, so a pull that read before one does not write over it. */
   private repairApplies = 0;
-  /** Lets a snapshot read now tell, when it applies, whether a repair finished meanwhile. */
-  repairEpoch = () => this.repairApplies;
+  /**
+   * Lets a snapshot read now tell, when it applies, whether a repair finished
+   * meanwhile, here or in another client of the same database.
+   */
+  repairEpoch = async () => `${this.repairApplies}:${await this.storage.getCursor(REPAIR_EPOCH_CURSOR).catch(() => null) ?? "0"}`;
+
+  /** Applies a snapshot read since `epoch` unless a repair finished in between. */
+  private applyUnlessRepaired<T>(epoch: string, apply: () => Promise<T>): Promise<T> {
+    return this.withLocalWrite(async () => {
+      if (await this.repairEpoch() !== epoch) throw new Error("An offline repair finished while this snapshot was read");
+      return apply();
+    });
+  }
   /**
    * Tables a clone pass is writing (with the number of passes writing each).
    * Pulls leave these tables, and the join stores that touch them, to the
@@ -1019,6 +1030,7 @@ export class SyncEngine {
         result = { ok: true, data: {}, cursors: {}, next: {} };
       } else {
         // Clone all at once
+        const epoch = await this.repairEpoch();
         const response: any = await this.cloneWithRateLimitRetry(transformedPayload);
 
         if (response.ok && response.result?.ok) {
@@ -1035,7 +1047,7 @@ export class SyncEngine {
                 (entry): entry is [string, string] => typeof entry[1] === "string",
               )
             : [];
-          await this.withLocalWrite(() => applyCloneResult(this.storage, result, {
+          await this.applyUnlessRepaired(epoch, () => applyCloneResult(this.storage, result, {
             markReady: continuations.length === 0,
             // A clone may restart a table an earlier pass left incomplete;
             // keep that pass's older cursor so a pull replays its gap.
@@ -1218,6 +1230,7 @@ export class SyncEngine {
     let searchIndexComplete = initialSearchIndexComplete;
 
     while (hasMore) {
+      const epoch = await this.repairEpoch();
       const response: any = await this.cloneWithRateLimitRetry({
         clientId: this.clientId,
         tables: [table],
@@ -1239,7 +1252,7 @@ export class SyncEngine {
         // table is incomplete, and an interrupted clone must start it again.
         // Pages are read at different server sequences and a pass may resume
         // an interrupted one, so the stored cursor stays at the earliest.
-        await this.withLocalWrite(() => applyCloneResult(this.storage, cloneResult, {
+        await this.applyUnlessRepaired(epoch, () => applyCloneResult(this.storage, cloneResult, {
           markReady: false,
           keepEarliestCursor: true,
         }));
@@ -1551,7 +1564,7 @@ export class SyncEngine {
         // completion only schedules the catch-up pull if this is already set.
         if (leftToClone) this.pullAfterClone = true;
         const clonesStartedBefore = new Map(this.cloneStarts);
-        const repairsBefore = this.repairApplies;
+        const repairsBefore = await this.repairEpoch();
         const iterPayload = { ...(transformedPayload as object), cursors: requestCursors };
         const response: any = await this.remote.pull(iterPayload);
 
@@ -1582,7 +1595,7 @@ export class SyncEngine {
           }
           const applying = this.withLocalWrite(async () => {
             // A repair applied since this response was read would be overwritten with older rows.
-            if (this.repairApplies !== repairsBefore) return false;
+            if (await this.repairEpoch() !== repairsBefore) return false;
             await applyPullResult(this.storage, lastResult);
             return true;
           });
@@ -2406,7 +2419,10 @@ export class SyncEngine {
       clone: (payload: unknown) => this.readForRepair((_signal) => this.remote.clone(payload), signal),
     };
     const snapshot = await readOfflineRepair(this.schema, this.e2ee, reads, begin.entries, this.clientId, assertCurrent);
-    return this.withLocalWrite(async () => {
+    // The outbox lock first, as a push pass takes it: a send still in flight, in
+    // this tab or another, must record its outcome before its entry is repaired.
+    const applying = <T>(work: () => Promise<T>) => this.storage.withSyncLock ? this.storage.withSyncLock("outbox", work) : work();
+    return applying(() => this.withLocalWrite(async () => {
       assertCurrent();
       const outbox = await this.readOutbox();
       if (await fingerprintRepairScope(this.storage, this.schema, begin.entries, outbox) !== begin.fingerprint) {
@@ -2442,6 +2458,7 @@ export class SyncEngine {
       }
       assertCurrent();
       this.repairApplies++;
+      await this.storage.setCursor(REPAIR_EPOCH_CURSOR, String(Number(await this.storage.getCursor(REPAIR_EPOCH_CURSOR).catch(() => null) ?? 0) + 1)).catch(() => {});
       await this.updateOutbox([
         ...begin.entries.map(({ seq }) => ({ seq, settled: true, repairPending: false })),
         ...rejected.map(({ seq }) => ({ seq, settled: true })),
@@ -2457,7 +2474,7 @@ export class SyncEngine {
         ...recordIds(snapshot.changes.records[resource] ?? []),
         ...(snapshot.changes.deleted[resource] ?? []),
       ]]);
-    });
+    }));
   }
 
   private async readForRepair<T>(read: (signal: AbortSignal) => Promise<T>, stopped: AbortSignal): Promise<T> {

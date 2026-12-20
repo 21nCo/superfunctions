@@ -398,6 +398,84 @@ describe.each(Object.entries(adapters))("repairing offline changes on %s storage
     expect(await storage.getRecord("projects", project.id)).toMatchObject({ title: "repaired" });
   });
 
+  it("keeps an imported edge that shares an endpoint with an expired relation edit", async () => {
+    const storage = create(relationTables, relationSchema);
+    const records = { projects: [project], tasks: [task], labels: [label, { id: "label:2" }] };
+    await seed(storage, records);
+    await storage.setJoinRows(join, [edge]);
+    await handleOfflineMutation(storage, relationSchema, {
+      resource: "projects", version: 1, operation: "relate", id: project.id, clientId, mutationId: "test-expired",
+      relations: { labels: "label:2" },
+    }, time - maxAge);
+    const engine = createEngine(storage, { clone: snapshotRemote(() => records, { joins: { [join]: [edge] } }) }, relationSchema);
+
+    await engine.processPush();
+
+    expect(await storage.changelogList()).toEqual([]);
+    expect((await storage.listJoinRows(join)).map(({ from, to }) => `${from}>${to}`)).toEqual([`${project.id}>${label.id}`]);
+  });
+
+  it("restores a child a deleted parent cascaded over after the relation left the schema", async () => {
+    const noRelations: DatafnSchema = { resources: relationSchema.resources };
+    const storage = create(["projects", "tasks", "labels"], noRelations);
+    const server = [{ id: task.id, projectId: project.id }];
+    await storage.changelogAppend({
+      clientId, mutationId: "test-expired", timestampMs: time - maxAge,
+      mutation: { clientId, resource: "projects", version: 1, operation: "delete", id: project.id },
+      cascades: [JSON.stringify(["tasks", task.id])],
+    });
+    const query = vi.fn(async ({ resource, filters }: { resource: string; filters: { id: { eq: string } } }) => ({
+      ok: true, result: { data: (resource === "projects" ? [project] : server).filter((row) => row.id === filters.id.eq) },
+    }));
+    const engine = createEngine(storage, { query }, noRelations);
+
+    await engine.processPush();
+
+    expect(await storage.getRecord("projects", project.id)).toEqual(project);
+    expect(await storage.getRecord("tasks", task.id)).toEqual(server[0]);
+  });
+
+  it("does not repair an entry while another client's send of it is in flight", async () => {
+    const storage = create(["projects"], titleSchema);
+    await storage.upsertRecord("projects", { id: project.id, title: "optimistic" });
+    await handleOfflineMutation(storage, titleSchema, {
+      resource: "projects", version: 1, operation: "merge", id: project.id, clientId, mutationId: "test-sending", record: { title: "optimistic" },
+    }, time - maxAge + 500);
+    const push = vi.fn(() => new Promise(() => {}));
+    const sending = createEngine(storage, { push }, titleSchema, { pushMaxAgeMs: maxAge });
+    const other = createEngine(storage, { query: queryRemote(() => [{ id: project.id, title: "server" }]) }, titleSchema, { pushMaxAgeMs: maxAge });
+    void sending.processPush();
+    await vi.waitFor(() => expect(push).toHaveBeenCalled());
+    const [entry] = await storage.changelogList();
+    await storage.changelogUpdate!([{ seq: entry.seq, repairPending: true }]);
+
+    const repairing = (other as unknown as { settleRepairs(): Promise<void> }).settleRepairs();
+    const outcome = await Promise.race([repairing.then(() => "repaired"), new Promise((resolve) => setTimeout(() => resolve("waiting"), 100))]);
+
+    expect(outcome).toBe("waiting");
+    expect(await storage.getRecord("projects", project.id)).toMatchObject({ title: "optimistic" });
+  });
+
+  it("keeps a clone page read before another client's repair from overwriting it", async () => {
+    const storage = create(["projects"], titleSchema);
+    await storage.upsertRecord("projects", { id: project.id, title: "optimistic" });
+    await handleOfflineMutation(storage, titleSchema, {
+      resource: "projects", version: 1, operation: "merge", id: project.id, clientId, mutationId: "test-expired", record: { title: "optimistic" },
+    }, time - maxAge);
+    const reply = deferred<unknown>();
+    const cloning = createEngine(storage, { clone: vi.fn(() => reply.promise) }, titleSchema);
+    const repairer = createEngine(storage, { query: queryRemote(() => [{ id: project.id, title: "repaired" }]) }, titleSchema);
+    const cloned = (cloning as unknown as { cloneResources(tables: string[]): Promise<void> }).cloneResources(["projects"]).then(() => "cloned", () => "refused");
+    await vi.waitFor(() => expect((cloning as unknown as { cloneStarts: Map<string, number> }).cloneStarts.get("projects")).toBe(1));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    await repairer.processPush();
+    reply.resolve({ ok: true, result: { ok: true, data: { projects: [{ id: project.id, title: "older page" }] }, cursors: { projects: "1" }, joins: {} } });
+
+    expect(await cloned).toBe("refused");
+    expect(await storage.getRecord("projects", project.id)).toMatchObject({ title: "repaired" });
+  });
+
   it("keeps a local edge that no queued edit could have created", async () => {
     const storage = create(relationTables, relationSchema);
     const records = { projects: [project], tasks: [task], labels: [label] };

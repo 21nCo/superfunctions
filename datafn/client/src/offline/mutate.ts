@@ -811,6 +811,7 @@ async function stageEntry(
       revisionBeforeScope = storage.optimisticWriteRevision;
     }
     let stagedSeq: number | undefined;
+    let afterCommit = false;
     try {
       const wrapped = storage.hasWrappedOptimisticMethods;
       let patch: EntryPatch | undefined;
@@ -827,11 +828,26 @@ async function stageEntry(
         }
         return entry;
       });
+      afterCommit = true;
       if (wrapped && committed.staging && stagedSeq === committed.seq) {
-        await storage.changelogUpdate?.([{ seq: committed.seq, staging: false, ...patch }]);
+        const release = () => storage.changelogUpdate?.([{ seq: committed.seq, staging: false, ...patch }]);
+        try {
+          await release();
+        } catch (error) {
+          // The record has committed. Retry once, then leave the entry as repair
+          // work: settling it would drop an edit that is already applied.
+          try {
+            await release();
+          } catch {
+            await retainRefusal(committed.seq, true);
+            throw error;
+          }
+        }
       }
       return committed;
     } catch (error) {
+      // Past the commit the entry is already repair work: nothing more to settle.
+      if (afterCommit) throw error;
       if (error instanceof OptimisticTransactionCommittedError) {
         if (!error.canRetry) {
           if (stagedSeq !== undefined) await retainRefusal(stagedSeq);

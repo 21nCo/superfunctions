@@ -220,6 +220,38 @@ describe.each(kinds)("bound storage wrappers on %s storage", (kind) => {
     await vi.waitFor(() => expect(sent.map(({ mutationId }) => mutationId)).toEqual(["test-later"]));
   });
 
+  it("keeps a committed edit as repair work when releasing its staging fails", async () => {
+    const { target, client } = await setup(kind);
+    const update = target.changelogUpdate!.bind(target);
+    let failures = 2;
+    target.changelogUpdate = async (updates) => {
+      if (failures > 0 && updates.some((entry) => entry.staging === false)) { failures--; throw new Error("test release failed"); }
+      return update(updates);
+    };
+
+    await expect(client.mutate({ resource: "task", operation: "merge", id: "task:released", mutationId: "test-release", record: { title: "x" } }))
+      .rejects.toThrow("test release failed");
+
+    expect(await target.getRecord("task", "task:released")).toMatchObject({ title: "x" });
+    expect(await target.changelogList({ includeDeferred: true })).toEqual([
+      expect.objectContaining({ mutationId: "test-release", repairPending: true, staging: false }),
+    ]);
+  });
+
+  it("publishes an edit after one failed staging release", async () => {
+    const { target, client } = await setup(kind);
+    const update = target.changelogUpdate!.bind(target);
+    let failures = 1;
+    target.changelogUpdate = async (updates) => {
+      if (failures > 0 && updates.some((entry) => entry.staging === false)) { failures--; throw new Error("test release failed"); }
+      return update(updates);
+    };
+
+    await client.mutate({ resource: "task", operation: "merge", id: "task:released", mutationId: "test-release", record: { title: "x" } });
+
+    expect((await target.changelogList({ includeDeferred: true }))[0]).toMatchObject({ mutationId: "test-release", staging: false });
+  });
+
   it("reports the repair requirement when a retry reuses a repair-only entry", async () => {
     const { target, client, sent } = await setup(kind);
     const edit = { resource: "task", operation: "merge", id: "task:partial", mutationId: "test-partial", record: { title: "partial" } };

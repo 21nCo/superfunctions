@@ -48,6 +48,8 @@ export type DatafnChangelogEntry = {
   creates?: boolean;
 };
 
+/** Counts applied offline repairs, shared by every client of one database. */
+export const REPAIR_EPOCH_CURSOR = "__datafn_repair_epoch__";
 /** Counts local clears, so a late push reply cannot settle an entry written after one. */
 export const CLEAR_EPOCH_CURSOR = "__datafn_clear_epoch__";
 export const OPTIMISTIC_TRANSACTION_ESCAPED = Symbol("optimistic transaction escaped");
