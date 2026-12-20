@@ -130,6 +130,24 @@ describe('createRouter', () => {
     expect(onError).toHaveBeenCalledWith(error, request);
   });
 
+  it('passes a URIError from route configuration through the normal error path', async () => {
+    const error = new URIError('Test route configuration error');
+    const onError = vi.fn(() => new Response(null, { status: 500 }));
+    const router = createRouter({
+      onError,
+      routes: [{
+        method: 'GET',
+        path: '/users/:id',
+        get decodeParams(): boolean { throw error; },
+        handler: () => new Response(),
+      }],
+    });
+    const request = new Request('http://localhost/users/123');
+
+    expect((await router.handle(request)).status).toBe(500);
+    expect(onError).toHaveBeenCalledWith(error, request);
+  });
+
   it('should return 404 for unmatched routes', async () => {
     const router = createRouter({
       routes: [
@@ -654,7 +672,13 @@ describe('createRouter', () => {
       routes: [{ method: 'POST', path: '/', handler: async (_req, ctx) => new Response(await ctx.text()) }],
     });
     const request = new Request('http://localhost/', { method: 'POST', body: 'test body' });
-    await request.text();
+    const reader = request.body!.getReader();
+    try {
+      expect((await reader.read()).done).toBe(false);
+    } finally {
+      reader.releaseLock();
+    }
+    expect(request.bodyUsed).toBe(true);
 
     expect((await router.handle(request)).status).toBe(500);
     expect(onError).toHaveBeenCalledWith(expect.any(TypeError), request);

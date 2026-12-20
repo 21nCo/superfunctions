@@ -23,6 +23,22 @@ interface CompiledRouteEntry<TContext> {
   fullPath: string;
 }
 
+class InvalidPathEncodingError extends BadRequestError {
+  constructor() {
+    super('Invalid path encoding', 'INVALID_PATH_ENCODING');
+  }
+}
+
+function matchRoutePath<TContext>(entry: CompiledRouteEntry<TContext>, path: string) {
+  const decodeParams = entry.route.decodeParams;
+  try {
+    return matchPath(entry.compiledPattern, path, decodeParams);
+  } catch (error) {
+    if (error instanceof URIError) throw new InvalidPathEncodingError();
+    throw error;
+  }
+}
+
 /**
  * Create a framework-agnostic HTTP router
  */
@@ -56,7 +72,11 @@ export function createRouter<TContext = any>(
   /**
    * Match a route by method and path
    */
-  function match(method: string, path: string): MatchedRoute<TContext> | null {
+  function match(
+    method: string,
+    path: string,
+    requestLookup = false,
+  ): MatchedRoute<TContext> | null {
     const normalizedPath = normalizePath(path);
 
     for (const entry of compiledRoutes) {
@@ -64,7 +84,9 @@ export function createRouter<TContext = any>(
         continue;
       }
 
-      const pathMatch = matchPath(entry.compiledPattern, normalizedPath, entry.route.decodeParams);
+      const pathMatch = requestLookup
+        ? matchRoutePath(entry, normalizedPath)
+        : matchPath(entry.compiledPattern, normalizedPath, entry.route.decodeParams);
       if (pathMatch.matched) {
         return {
           route: entry.route,
@@ -84,7 +106,7 @@ export function createRouter<TContext = any>(
     const normalizedPath = normalizePath(path);
     const methods = new Set<string>();
     for (const entry of compiledRoutes) {
-      if (matchPath(entry.compiledPattern, normalizedPath, entry.route.decodeParams).matched) {
+      if (matchRoutePath(entry, normalizedPath).matched) {
         methods.add(entry.route.method);
       }
     }
@@ -164,30 +186,21 @@ export function createRouter<TContext = any>(
       const path = url.pathname;
       const method = request.method;
 
-      let matched: MatchedRoute<TContext> | null;
-      try {
-        matched = match(method, path);
-        if (!matched) {
-          // Distinguish an unknown path (404) from a known path invoked with an
-          // unsupported method (405 + Allow header, per RFC 7231).
-          const allowed = allowedMethodsForPath(path);
-          if (allowed.length > 0) {
-            const error = new MethodNotAllowedError(
-              `Method ${method} not allowed for ${path}`,
-              undefined,
-              allowed
-            );
-            return handleError(error, request, 'method-not-allowed');
-          }
-          return handleError(new NotFoundError(`Route not found: ${method} ${path}`), request, 'not-found');
+      const matched = match(method, path, true);
+
+      if (!matched) {
+        // Distinguish an unknown path (404) from a known path invoked with an
+        // unsupported method (405 + Allow header, per RFC 7231).
+        const allowed = allowedMethodsForPath(path);
+        if (allowed.length > 0) {
+          const error = new MethodNotAllowedError(
+            `Method ${method} not allowed for ${path}`,
+            undefined,
+            allowed
+          );
+          return handleError(error, request, 'method-not-allowed');
         }
-      } catch (error) {
-        // Path parameter decoding can fail in either lookup. Return the
-        // client error before a server error hook can log or echo the input.
-        if (error instanceof URIError) {
-          return new BadRequestError('Invalid path encoding', 'INVALID_PATH_ENCODING').toResponse();
-        }
-        throw error;
+        return handleError(new NotFoundError(`Route not found: ${method} ${path}`), request, 'not-found');
       }
 
       // Create route context
@@ -225,6 +238,8 @@ export function createRouter<TContext = any>(
 
       return response;
     } catch (error) {
+      // Keep request decoding failures out of the server error hook.
+      if (error instanceof InvalidPathEncodingError) return error.toResponse();
       return handleError(error, request);
     }
   }
@@ -262,7 +277,7 @@ export function createRouter<TContext = any>(
     getRoutes,
     addRoute,
     use,
-    match,
+    match: (method, path) => match(method, path),
     handler: handle, // Alias for convenience
   };
 
