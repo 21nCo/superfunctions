@@ -4,10 +4,13 @@
  */
 
 import type {
+  ChangelogListOptions,
+  ChangelogUpdate,
   DatafnStorageAdapter,
   DatafnHydrationState,
   DatafnChangelogEntry,
 } from "../storage.js";
+import { OptimisticTransactionCommittedError } from "../storage.js";
 import type { DatafnSchema, DatafnRelationSchema } from "@datafn/core";
 import {
   KV_RESOURCE_NAME,
@@ -18,6 +21,7 @@ import {
   enumerateJoinStoreKeys,
 } from "@datafn/core";
 import {
+  hasWrappedOptimisticMethods,
   validateHydrationState,
   validateTransition,
   validateCursor,
@@ -29,6 +33,36 @@ const DB_VERSION = 2;
 const BLOCKED_UPGRADE_TIMEOUT_MS = 1000;
 /** CLI-013: Maximum IDB version before database recreation */
 const MAX_IDB_VERSION = 1000;
+
+// Without Web Locks, hold a connection to a lock-specific IndexedDB at an
+// exclusively acquired version. The next upgrade waits for us to close it.
+async function withIndexedDbLock<T>(name: string, domain: string, work: () => Promise<T>): Promise<T> {
+  const lockName = `datafn:locks:${domain}:${name}`;
+  const open = (version?: number) => new Promise<{ db: IDBDatabase; upgraded: boolean }>((resolve, reject) => {
+    const request = indexedDB.open(lockName, version);
+    let upgraded = false;
+    request.onupgradeneeded = () => { upgraded = true; };
+    request.onsuccess = () => resolve({ db: request.result, upgraded });
+    request.onerror = () => reject(request.error);
+  });
+  for (;;) {
+    const { db: current } = await open();
+    const version = current.version + 1;
+    current.close();
+    let lock;
+    try {
+      lock = await open(version);
+    } catch (error) {
+      if ((error as DOMException)?.name === "VersionError") continue;
+      throw error;
+    }
+    try {
+      if (lock.upgraded) return await work();
+    } finally {
+      lock.db.close();
+    }
+  }
+}
 
 function validateMutation(mutation: any): void {
   if (!mutation.clientId) throw new Error("Missing clientId in mutation");
@@ -74,6 +108,7 @@ function deepMergeOneLevel(
 export class IndexedDbStorageAdapter implements DatafnStorageAdapter {
   readonly capabilities = { atomicMergeIfMissing: true, reportsMergeOutcome: true } as const;
   private dbPromise: Promise<IDBDatabase>;
+  private optimisticTransaction?: IDBTransaction;
   private validResources?: Set<string>;
   private schema?: DatafnSchema;
   readonly dbName: string;
@@ -453,6 +488,7 @@ export class IndexedDbStorageAdapter implements DatafnStorageAdapter {
     storeName: string,
     mode: IDBTransactionMode,
   ): Promise<IDBObjectStore> {
+    if (this.optimisticTransaction) return this.optimisticTransaction.objectStore(storeName);
     let db = await this.dbPromise;
     if (!db.objectStoreNames.contains(storeName)) {
       db = await this.repairMissingStore(storeName, db);
@@ -554,6 +590,10 @@ export class IndexedDbStorageAdapter implements DatafnStorageAdapter {
     records: Array<Record<string, unknown>>,
   ): Promise<void> {
     this.validateTableName(resource);
+    if (this.optimisticTransaction) {
+      await Promise.all(records.map((record) => this.upsertRecord(resource, record)));
+      return;
+    }
     if (records.length === 0) return;
     const storageRecords = records.map((record) => cloneForStorage(record));
     // getStore repairs a missing object store, as upsertRecord does.
@@ -617,46 +657,45 @@ export class IndexedDbStorageAdapter implements DatafnStorageAdapter {
     },
   ): Promise<Record<string, unknown>> {
     this.validateTableName(resource);
-    const db = await this.dbPromise;
-    
+    const store = await this.getStore(resource, "readwrite");
+
     return new Promise((resolve, reject) => {
-      const tx = db.transaction(resource, "readwrite");
-      const store = tx.objectStore(resource);
       
       // Read existing record
       const getRequest = store.get(id);
       
       getRequest.onsuccess = () => {
-        const existing = getRequest.result;
-        // Merge with deep merge logic
-        const merged = existing
-          ? deepMergeOneLevel(existing, partial)
-          : { ...(options?.ifMissing ?? partial), id };
+        try {
+          const existing = getRequest.result;
+          // Merge with deep merge logic
+          const merged = existing
+            ? deepMergeOneLevel(existing, partial)
+            : { ...(options?.ifMissing ?? partial), id };
         
-        merged.id = id;
-        const storageRecord = cloneForStorage(merged);
-        const putRequest = store.put(storageRecord);
+          merged.id = id;
+          const storageRecord = cloneForStorage(merged);
+          const putRequest = store.put(storageRecord);
         
-        putRequest.onsuccess = () => {
-          try {
-            options?.onResolved?.({ created: !existing });
-          } catch {
-            // The outcome is advisory; the write itself succeeded.
-          }
-          resolve(storageRecord);
-        };
-        putRequest.onerror = () => {
-          reject(putRequest.error);
-        };
+          putRequest.onsuccess = () => {
+            try {
+              options?.onResolved?.({ created: !existing });
+            } catch {
+              // The outcome is advisory; the write itself succeeded.
+            }
+            resolve(storageRecord);
+          };
+          putRequest.onerror = () => {
+            reject(putRequest.error);
+          };
+        } catch (error) {
+          reject(error);
+        }
       };
       
       getRequest.onerror = () => {
         reject(getRequest.error);
       };
-      
-      tx.onerror = () => {
-        reject(tx.error);
-      };
+
     });
   }
 
@@ -846,6 +885,7 @@ export class IndexedDbStorageAdapter implements DatafnStorageAdapter {
 
   async changelogAppend(
     entry: Omit<DatafnChangelogEntry, "seq">,
+    options?: { replaceDeferred?: boolean },
   ): Promise<DatafnChangelogEntry> {
     validateMutation(entry);
     const store = await this.getStore("changelog", "readwrite");
@@ -860,45 +900,139 @@ export class IndexedDbStorageAdapter implements DatafnStorageAdapter {
       },
     );
 
-    if (existing) {
-      return existing;
-    }
+    const retryLocalRefusal = existing?.staging && existing.settled;
+    if (existing && !retryLocalRefusal && (!options?.replaceDeferred || existing.deferredUntil === undefined)) return existing;
 
-    // Insert new
-    const storageEntry = cloneForStorage(entry);
+    // A locally refused write rejoins at the tail and retains its original deadline.
+    const storageEntry = cloneForStorage(existing
+      ? { ...entry, timestampMs: existing.timestampMs, timestamp: existing.timestamp } : entry);
     return new Promise((resolve, reject) => {
-      const request = store.add(storageEntry);
+      if (existing && retryLocalRefusal) store.delete(existing.seq);
+      const request = existing && !retryLocalRefusal ? store.put({ ...storageEntry, seq: existing.seq }) : store.add(storageEntry);
+      const complete = () => resolve({ ...storageEntry, seq: request.result as number });
+      if (this.optimisticTransaction) request.onsuccess = complete;
+      else store.transaction.oncomplete = complete;
+      request.onerror = () => reject(request.error);
+      store.transaction.addEventListener("abort", () => reject(store.transaction.error), { once: true });
+    });
+  }
+
+  async changelogList(
+    options: ChangelogListOptions = {},
+  ): Promise<DatafnChangelogEntry[]> {
+    const store = await this.getStore("changelog", "readonly");
+    return new Promise((resolve, reject) => {
+      const limit = options.limit || 100;
+      if (options.includeDeferred) {
+        const request = store.getAll(null, limit);
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+        return;
+      }
+      const entries: DatafnChangelogEntry[] = [];
+      const request = store.openCursor();
       request.onsuccess = () => {
-        const seq = request.result as number;
-        resolve({ ...storageEntry, seq });
+        const cursor = request.result;
+        if (!cursor) return resolve(entries);
+        const entry: DatafnChangelogEntry = cursor.value;
+        if (entry.deferredUntil === undefined) entries.push(entry);
+        if (entries.length === limit) resolve(entries);
+        else cursor.continue();
       };
       request.onerror = () => reject(request.error);
     });
   }
 
-  async changelogList(
-    options: { limit?: number } = {},
-  ): Promise<DatafnChangelogEntry[]> {
-    const store = await this.getStore("changelog", "readonly");
-    return new Promise((resolve, reject) => {
-      const limit = options.limit || 100;
-      // getAll allows limit
-      const request = store.getAll(null, limit);
-      request.onsuccess = () => resolve(request.result || []);
-      request.onerror = () => reject(request.error);
-    });
+  async changelogLastSeq(): Promise<number | null> {
+    return (await this.changelogTail())?.seq ?? null;
   }
 
-  async changelogLastSeq(): Promise<number | null> {
+  async changelogTail(): Promise<DatafnChangelogEntry | undefined> {
     const store = await this.getStore("changelog", "readonly");
     return new Promise((resolve, reject) => {
       // The store is keyed by seq, so the last key is the largest.
       const request = store.openCursor(null, "prev");
       request.onsuccess = () => {
         const cursor = request.result;
-        resolve(cursor && typeof cursor.key === "number" ? cursor.key : null);
+        resolve(cursor?.value);
       };
       request.onerror = () => reject(request.error);
+    });
+  }
+
+  async changelogUpdate(updates: readonly ChangelogUpdate[]): Promise<void> {
+    const store = await this.getStore("changelog", "readwrite");
+    const committed = this.optimisticTransaction ? undefined : new Promise<void>((resolve, reject) => {
+      store.transaction.oncomplete = () => resolve();
+      store.transaction.onabort = () => reject(store.transaction.error ?? new Error("Changelog transaction aborted"));
+    });
+    const requests = updates.map(({ expectedDeferredUntil, ...update }) => new Promise<void>((resolve, reject) => {
+      const request = store.get(update.seq);
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const entry: DatafnChangelogEntry | undefined = request.result;
+        if (!entry || (expectedDeferredUntil !== undefined && entry.deferredUntil !== expectedDeferredUntil)) return resolve();
+        const put = store.put({ ...entry, ...update });
+        put.onsuccess = () => resolve();
+        put.onerror = () => reject(put.error);
+      };
+    }));
+    await Promise.all([committed, ...requests]);
+  }
+
+  get hasWrappedOptimisticMethods(): boolean {
+    return hasWrappedOptimisticMethods(this, IndexedDbStorageAdapter.prototype);
+  }
+
+  async withOptimisticTransaction<T>(work: (storage: DatafnStorageAdapter) => Promise<T>): Promise<T> {
+    const db = await this.dbPromise;
+    const transaction = db.transaction(Array.from(db.objectStoreNames), "readwrite");
+    const scoped: IndexedDbStorageAdapter = Object.create(this);
+    scoped.optimisticTransaction = transaction;
+    let finished = false;
+    let committedEarly = false;
+    const committed = new Promise<void>((resolve, reject) => {
+      transaction.oncomplete = () => {
+        committedEarly = !finished;
+        resolve();
+      };
+      transaction.onabort = () => reject(transaction.error ?? new Error("Optimistic transaction aborted"));
+    });
+
+    // A wrapper can issue requests on the original adapter and let this
+    // transaction finish early. Publish only after scoped application succeeds.
+    const applied = Promise.resolve().then(() => work(scoped)).then((result) => {
+      finished = true;
+      return result;
+    }, (error: unknown) => {
+      try { transaction.abort(); } catch { /* Already finished or aborted. */ }
+      const name = (error as DOMException)?.name;
+      if (committedEarly) {
+        throw new OptimisticTransactionCommittedError(error, name === "TransactionInactiveError" || name === "InvalidStateError");
+      }
+      throw error;
+    });
+    const [result] = await Promise.all([applied, committed]);
+    return result;
+  }
+
+  async withSyncLock<T>(domain: "write" | "outbox", work: () => Promise<T>): Promise<T> {
+    const locks = globalThis.navigator?.locks;
+    return locks ? locks.request(`datafn:${this.dbName}:${domain}`, work)
+      : withIndexedDbLock(this.dbName, domain, work);
+  }
+
+  async changelogPruneSettled(sequences: readonly number[]): Promise<void> {
+    const store = await this.getStore("changelog", "readwrite");
+    await new Promise<void>((resolve, reject) => {
+      store.transaction.oncomplete = () => resolve();
+      store.transaction.onabort = () => reject(store.transaction.error);
+      for (const seq of sequences) {
+        const request = store.get(seq);
+        request.onsuccess = () => {
+          if (request.result?.settled) store.delete(seq);
+        };
+      }
     });
   }
 

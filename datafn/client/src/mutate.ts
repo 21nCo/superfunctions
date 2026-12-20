@@ -15,6 +15,7 @@ import {
   applyOptimisticMutationToStorage,
   handleOfflineMutation,
   rememberMergeCreated,
+  stageOfflineWrite,
   takeMergeCreated,
   validateOfflineMutation,
 } from "./offline/mutate.js";
@@ -466,6 +467,8 @@ export async function executeMutation(
   debouncerMap?: DebouncerMap,
   searchProvider?: SearchProvider,
   e2ee?: DatafnE2eeConfig,
+  withStorageAccess: <T>(work: () => Promise<T>) => Promise<T> = (work) => work(),
+  pushMaxAgeMs = Infinity,
 ): Promise<unknown> {
   // Validate clientId is provided when offline functionality is needed
   if ((offlinability || storage) && !clientId) {
@@ -543,22 +546,106 @@ export async function executeMutation(
       };
 
       const state = await storage.getHydrationState(mutation.resource);
-      if (state === "ready") {
-        await validateOfflineMutation(storage, schema, enrichedMutation);
-        await applyOptimisticMutationToStorage(
-          storage,
-          schema,
-          enrichedMutation,
-          getTimestamp(),
-          clientId,
+      if (state === "ready") return debouncerMap.withPending(() => withStorageAccess(async () => {
+        const now = getTimestamp();
+        const wallTime = Date.now();
+        const delay = Math.max(1, debounceMs);
+        const deferredUntil = wallTime + delay;
+        let previous = debouncerMap.pendingMutation(debounceKey, wallTime);
+        const tail = previous && storage.changelogTail ? await storage.changelogTail() : undefined;
+        if (previous && (
+          previous.resource !== enrichedMutation.resource || previous.id !== enrichedMutation.id ||
+          previous.operation !== enrichedMutation.operation ||
+          (storage.changelogUpdate && (
+            !storage.withOptimisticTransaction || storage.supportsOptimisticTransaction === false ||
+            storage.hasWrappedOptimisticMethods ||
+            tail?.deferredUntil === undefined || tail.mutationId !== previous.mutationId ||
+            tail.clientId !== clientId || tail.settled || tail.repairPending ||
+            now + delay >= tail.timestampMs + pushMaxAgeMs
+          ))
+        )) {
+          void debouncerMap.flushPending(debounceKey).catch(() => {});
+          previous = undefined;
+        }
+        const merged = previous ? debouncerMap.mergeMutation(previous, enrichedMutation) : enrichedMutation;
+        const rejectWrite = (failed: DebouncedMutation) => {
+          const result = { ok: false, mutationId: failed.mutationId, errors: [
+            { code: "INTERNAL", message: "Failed to append to changelog", path: "$" },
+          ] };
+          emitMutationEvents(eventBus, getTimestamp, failed, result, storage, clientId);
+          return result;
+        };
+        let stagedSeq: number | undefined;
+        const apply = async (target: DatafnStorageAdapter, preserveMergeCreation?: boolean) => {
+          await validateOfflineMutation(target, schema, enrichedMutation);
+          await applyOptimisticMutationToStorage(target, schema, enrichedMutation, now, clientId, storage, preserveMergeCreation);
+        };
+        if (storage.changelogUpdate) {
+          const appendFailed = Symbol("append failed");
+          const append = async (target: DatafnStorageAdapter, staging?: true) => {
+            try {
+              return await target.changelogAppend({
+                clientId, mutationId: merged.mutationId!, mutation: merged,
+                timestampMs: now, timestamp: new Date(now).toISOString(), deferredUntil, staging,
+              }, { replaceDeferred: previous !== undefined });
+            } catch {
+              throw appendFailed;
+            }
+          };
+          try {
+            const staged = await stageOfflineWrite(storage, append, apply, (entry) => entry.deferredUntil === deferredUntil);
+            if (staged.deferredUntil !== deferredUntil) return { ok: true, mutationId, deduped: true };
+            stagedSeq = staged.seq;
+          } catch (error) {
+            if (error !== appendFailed) throw error;
+            return rejectWrite(enrichedMutation);
+          }
+        } else {
+          await apply(storage);
+        }
+
+        debouncerMap.set(
+          debounceKey,
+          merged,
+          Math.max(0, deferredUntil - Date.now()),
+          async (debouncedMutation) => {
+            try {
+              if (stagedSeq !== undefined) {
+                await withStorageAccess(() => storage.changelogUpdate!([
+                  { seq: stagedSeq!, expectedDeferredUntil: deferredUntil, deferredUntil: undefined },
+                ]));
+              } else {
+                await storage.changelogAppend({
+                  clientId, mutationId: debouncedMutation.mutationId!, mutation: debouncedMutation,
+                  timestampMs: now, timestamp: new Date(now).toISOString(),
+                });
+              }
+
+              // Emit mutation_applied event
+              emitMutationEvents(
+                eventBus,
+                getTimestamp,
+                debouncedMutation,
+                { ok: true, mutationId: debouncedMutation.mutationId },
+                storage,
+                clientId,
+              );
+
+              // Scheduling push is best-effort once the durable local write succeeded.
+              await schedulePushFailSoft(schedulePush);
+            } catch {
+              rejectWrite(debouncedMutation);
+            }
+          },
         );
+        if (stagedSeq !== undefined) await schedulePushFailSoft(schedulePush);
         await tryUpdateSearchIndex(searchProvider, storage, enrichedMutation);
 
         // Coalesced merges emit one event under the pending mutation's id;
         // it reports a creation when any of them created the record.
         if (enrichedMutation.operation === "merge") {
           const created = takeMergeCreated(storage, clientId, mutationId);
-          const pendingId = debouncerMap.pendingMutationId(debounceKey);
+          const pendingId = previous?.mutationId;
           const earlier =
             pendingId !== undefined && pendingId !== mutationId
               ? takeMergeCreated(storage, clientId, pendingId)
@@ -574,63 +661,13 @@ export async function executeMutation(
           }
         }
 
-        debouncerMap.set(
-          debounceKey,
-          enrichedMutation,
-          debounceMs,
-          async (debouncedMutation) => {
-            try {
-              // Append to changelog (AUD-001: with timestamp enrichment)
-              await storage.changelogAppend({
-                clientId: debouncedMutation.clientId as string,
-                mutationId: debouncedMutation.mutationId as string,
-                mutation: debouncedMutation,
-                timestampMs: getTimestamp(),
-                timestamp: new Date().toISOString(),
-              });
-
-              // Emit mutation_applied event
-              emitMutationEvents(
-                eventBus,
-                getTimestamp,
-                debouncedMutation,
-                { ok: true, mutationId: debouncedMutation.mutationId },
-                storage,
-                clientId,
-              );
-
-              // Scheduling push is best-effort once the durable local write succeeded.
-              await schedulePushFailSoft(schedulePush);
-            } catch (err) {
-              // If changelog append fails, emit rejection event
-              const errorContext = {
-                code: "INTERNAL",
-                message: "Failed to append to changelog",
-                path: "$",
-              };
-              eventBus.emit({
-                type: "mutation_rejected",
-                resource: debouncedMutation.resource as string,
-                ids: [debouncedMutation.id as string],
-                mutationId: debouncedMutation.mutationId as string,
-                clientId: debouncedMutation.clientId as string,
-                timestampMs: getTimestamp(),
-                action: debouncedMutation.operation as string,
-                context: errorContext,
-              } as any);
-              // Don't re-throw - we've emitted the rejection event
-              // and the debouncer promise will be rejected anyway
-            }
-          },
-        );
-
         return {
           ok: true,
           mutationId,
           affectedIds: [mutation.id],
           deduped: false,
         };
-      }
+      }));
     }
   }
 
@@ -698,11 +735,8 @@ export async function executeMutation(
       const results: unknown[] = [];
       for (const mut of enrichedMutations) {
         const mutationRecord = mut as Record<string, unknown>;
-        let result = await handleOfflineMutation(
-          storage,
-          schema!,
-          mutationRecord,
-          getTimestamp(),
+        let result = await withStorageAccess(() =>
+          handleOfflineMutation(storage, schema!, mutationRecord, getTimestamp()),
         );
 
         // Run afterMutation hooks
@@ -772,7 +806,7 @@ export async function executeMutation(
     const response = await remote.mutation(mutationForRemote);
     result = unwrapRemoteSuccess(response);
     try {
-      await applyRemoteSuccessToLocalStorage(
+      await withStorageAccess(() => applyRemoteSuccessToLocalStorage(
         storage,
         schema,
         offlinability,
@@ -781,7 +815,7 @@ export async function executeMutation(
         mutationForLocal,
         result,
         getTimestamp,
-      );
+      ));
     } catch (error) {
       // The remote mutation is already committed. Local reconciliation is
       // best-effort and the next pull remains the source of repair.
@@ -873,11 +907,8 @@ export async function executeMutation(
           for (const mutation of mutationForLocal) {
             const mutationRecord = mutation as Record<string, unknown>;
             try {
-              const mutResult = await handleOfflineMutation(
-                storage,
-                schema,
-                mutationRecord,
-                getTimestamp(),
+              const mutResult = await withStorageAccess(() =>
+                handleOfflineMutation(storage, schema, mutationRecord, getTimestamp()),
               );
               await tryUpdateSearchIndex(
                 searchProvider,
@@ -897,11 +928,8 @@ export async function executeMutation(
         } else {
           // Single mutation offline handling
           const mutationToUse = mutationForLocal as Record<string, unknown>;
-          result = await handleOfflineMutation(
-            storage,
-            schema,
-            mutationToUse,
-            getTimestamp(),
+          result = await withStorageAccess(() =>
+            handleOfflineMutation(storage, schema, mutationToUse, getTimestamp()),
           );
           await tryUpdateSearchIndex(
             searchProvider,

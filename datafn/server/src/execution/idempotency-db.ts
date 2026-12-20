@@ -12,6 +12,7 @@ import {
   isRetryableMutationResult,
   withRevisionTarget,
   markLegacyRefusal,
+  LEGACY_RECEIPT_CUTOFF,
   LEGACY_RECEIPT_UNATTRIBUTABLE,
   type IdempotencyScope,
   type LegacyReceiptTransition,
@@ -170,9 +171,8 @@ export class DbIdempotencyStore implements IdempotencyStore {
     ]);
 
     if (!record) {
-      // Only a scoped miss consults the transition, and only while it is on.
-      if (target && this.legacyTransition && this.legacyTransition.now() < this.legacyTransition.untilMs) {
-        return this.settleLegacyReceipt(clientId, mutationId, target);
+      if (target && this.legacyTransition) {
+        return this.settleLegacyReceipt(clientId, mutationId, target, this.legacyTransition);
       }
       return null;
     }
@@ -192,10 +192,11 @@ export class DbIdempotencyStore implements IdempotencyStore {
   }
 
   /**
-   * DATA-168: a scoped miss with the transition on. Looks for the receipt a
+   * A scoped miss with the transition configured. Looks for the receipt a
    * 0.2.x worker wrote for this clientId and mutationId (fixed namespace
-   * "datafn", no tenant or actor), and settles the retry from it only when
-   * evidence in this request's namespace ties the receipt to the mutation:
+   * "datafn", no tenant or actor). At or after the cutoff, a matching row
+   * is enough to refuse the retry. Before the cutoff, the retry qualifies
+   * for attribution only when evidence in this namespace ties it to the write:
    *
    * - the receipt acknowledged a success for the record this retry targets
    *   (its `affectedIds` is exactly that record id), and
@@ -218,6 +219,7 @@ export class DbIdempotencyStore implements IdempotencyStore {
     clientId: string,
     mutationId: string,
     target: { resource?: unknown; id?: unknown; operation?: unknown; record?: unknown },
+    transition: LegacyReceiptTransition,
   ): Promise<MutationResult | null> {
     const legacy = await this.db.internal.findOne("__datafn_idempotency", [
       { field: "id", op: "eq", value: `${LEGACY_NAMESPACE}:${clientId}:${mutationId}` },
@@ -232,25 +234,15 @@ export class DbIdempotencyStore implements IdempotencyStore {
       return null;
     }
 
-    let stored: MutationResult | null = null;
-    try {
-      stored = JSON.parse(legacy.result as string);
-    } catch {
-      stored = null;
-    }
-    // A failure (retryable or not) does not prove the write never committed
-    // (0.2.x could store a retryable receipt after a committed write), so it
-    // is never re-applied here: it falls to the unattributable refusal below.
-
     const resource = typeof target.resource === "string" ? target.resource : null;
     const id = typeof target.id === "string" ? target.id : null;
-    const unattributable = (): MutationResult => markLegacyRefusal({
+    const refuse = (message: string): MutationResult => markLegacyRefusal({
       ok: false,
       mutationId,
       affectedIds: [],
       errors: [{
         code: "CONFLICT",
-        message: `Legacy mutation receipt cannot be attributed to this namespace (${LEGACY_RECEIPT_UNATTRIBUTABLE})`,
+        message,
         path: "mutationId",
         retryable: false,
       }],
@@ -258,6 +250,19 @@ export class DbIdempotencyStore implements IdempotencyStore {
       ...(resource !== null ? { revTarget: { resource, id } } : {}),
     });
 
+    if (transition.now() >= transition.untilMs) {
+      return refuse(`Legacy mutation receipt is beyond the attribution cutoff (${LEGACY_RECEIPT_CUTOFF})`);
+    }
+    const unattributable = () => refuse(
+      `Legacy mutation receipt cannot be attributed to this namespace (${LEGACY_RECEIPT_UNATTRIBUTABLE})`,
+    );
+    let stored: MutationResult | null = null;
+    try {
+      stored = JSON.parse(legacy.result as string);
+    } catch {
+      stored = null;
+    }
+    // A failure (retryable or not) can be the receipt of a committed write.
     if (
       !stored || stored.ok !== true || resource === null || id === null ||
       !Array.isArray(stored.affectedIds) || stored.affectedIds.length !== 1 || stored.affectedIds[0] !== id
@@ -285,7 +290,7 @@ export class DbIdempotencyStore implements IdempotencyStore {
     // 0.2.x no-op insert, which left no change row) is then never credited.
     const mutation = { ...target, mutationId };
     if (!exact.some((row) =>
-      row.namespace === this.namespace && row.resource === resource && changeRowMatchesMutation(row, mutation, this.legacyTransition?.dateFields?.(resource)))
+      row.namespace === this.namespace && row.resource === resource && changeRowMatchesMutation(row, mutation, transition.dateFields?.(resource)))
     ) return unattributable();
 
     const attributed = withRevisionTarget(

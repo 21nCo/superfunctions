@@ -272,8 +272,8 @@ class DatafnSyncStatusController {
     this.refreshInFlight = true;
     try {
       const pendingChanges = this.input.storage
-        ? await this.input.storage.changelogList().then(
-            (items) => items.length,
+        ? await this.input.storage.changelogList({ limit: 0xffffffff }).then(
+            (items) => items.filter((item) => !item.settled && !item.staging && !item.repairPending).slice(0, 100).length,
             () => 0,
           )
         : 0;

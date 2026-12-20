@@ -41,6 +41,7 @@ import {
   createDatafnSyncStatusController,
   type DatafnSyncStatus,
 } from "./sync/status.js";
+import { IndexedDbStorageAdapter } from "./adapters/indexedDbStorage.js";
 import type { DatafnStorageAdapter, DatafnStorageFactory } from "./storage.js";
 import {
   DefaultHttpTransport,
@@ -237,6 +238,9 @@ export interface DatafnSyncConfig {
    * Must be a non-negative integer. Default 3.
    */
   pushMaxRetries?: number;
+
+  /** Maximum age of an offline mutation at send time, in milliseconds. Default 12 hours. */
+  pushMaxAgeMs?: number;
 
   /**
    * Hydration plan for large datasets.
@@ -571,12 +575,18 @@ export type DatafnRecordsByIdsSignalInput = {
   metadata?: Record<string, unknown>;
 };
 
-/**
- * Internal: creates a one-shot DataFn client without switching capability.
- * Used by createDatafnClient (the public API that adds switchContext).
- */
+type ClientLifecycle = {
+  storage?: DatafnStorageAdapter;
+  remote?: DatafnRemoteAdapter;
+  suspendOutbox?: () => () => void;
+  retainedBy?: ClientLifecycle;
+};
+
+/** Builds a one-shot client used by the context-switching facade. */
 function _buildRawClient<S extends DatafnSchema>(
   config: DatafnClientConfig<S>,
+  lifecycle: ClientLifecycle,
+  previousScope?: ClientLifecycle,
 ): DatafnClient<S> {
   // Validate schema at client creation (CLIENT-API-001)
   const validationResult = validateSchema(config.schema);
@@ -672,6 +682,16 @@ function _buildRawClient<S extends DatafnSchema>(
         { path: "sync.pushMaxRetries" },
       );
     }
+    if (
+      config.sync.pushMaxAgeMs !== undefined &&
+      (!Number.isSafeInteger(config.sync.pushMaxAgeMs) || config.sync.pushMaxAgeMs <= 0)
+    ) {
+      throw createClientError(
+        "DFQL_INVALID",
+        "Invalid client config: pushMaxAgeMs must be a positive safe integer",
+        { path: "sync.pushMaxAgeMs" },
+      );
+    }
     // CFG-001: Validate pullBatchSize
     if (
       config.sync.pullBatchSize !== undefined &&
@@ -750,6 +770,17 @@ function _buildRawClient<S extends DatafnSchema>(
       resolvedStorage = config.storage;
     }
   }
+
+  const previousStorage = previousScope?.storage;
+  const sharesScope = resolvedStorage === previousStorage ||
+    (resolvedStorage instanceof IndexedDbStorageAdapter && previousStorage instanceof IndexedDbStorageAdapter &&
+      resolvedStorage.dbName === previousStorage.dbName);
+  if (previousStorage && sharesScope) {
+    throw createClientError(
+      "DFQL_INVALID", "Switching namespaces requires separate storage", { path: "storage" },
+    );
+  }
+  lifecycle.storage = resolvedStorage;
 
   if (config.sync?.routeProvider && config.sync.ws && !resolvedStorage) {
     throw createClientError("DFQL_INVALID", "Regional WebSocket sync requires storage for cursors and checkpoints", { path: "storage" });
@@ -1238,6 +1269,9 @@ function _buildRawClient<S extends DatafnSchema>(
     };
   }
 
+  lifecycle.remote = remote;
+  const debouncerMap = new DebouncerMap();
+
   // Create SyncEngine (for offline push)
   let syncEngine: SyncEngine | undefined;
   if (
@@ -1258,6 +1292,7 @@ function _buildRawClient<S extends DatafnSchema>(
       config.searchIndexVersion,
       config.e2ee,
     );
+    lifecycle.suspendOutbox = () => syncEngine!.suspendOutbox();
   }
 
   const schedulePush: MutationPushScheduler | undefined = nativeSyncController
@@ -1296,6 +1331,7 @@ function _buildRawClient<S extends DatafnSchema>(
   const sync: SyncFacade & SyncControlMethods = {
     ...baseSync,
     async start() {
+      guardDestroyed();
       syncStatusController.markStarting();
       try {
         if (nativeSyncController) {
@@ -1560,9 +1596,6 @@ function _buildRawClient<S extends DatafnSchema>(
     );
   };
 
-  // Create debouncer for mutation debouncing (DEB-001)
-  const debouncerMap = new DebouncerMap();
-
   // Create cross-tab relay if enabled (TAB-001)
   let crossTabRelay: CrossTabRelay | undefined;
   if (config.sync?.crossTab === true) {
@@ -1662,6 +1695,8 @@ function _buildRawClient<S extends DatafnSchema>(
         debouncerMap,
         config.searchProvider,
         config.e2ee,
+        syncEngine?.withLocalWrite.bind(syncEngine),
+        syncEngine?.maxPushAgeMs,
       );
     },
 
@@ -1719,6 +1754,8 @@ function _buildRawClient<S extends DatafnSchema>(
     async destroy() {
       if (destroyed || destroying) return;
       destroying = true;
+      // Prevent new sends while pending debounced writes are flushed to storage.
+      syncEngine?.stop();
 
       try {
         // 1. Flush all pending debounced mutations (DEB-001)
@@ -1732,8 +1769,6 @@ function _buildRawClient<S extends DatafnSchema>(
           } catch {
             // Best-effort cleanup if the bridge is already unavailable.
           }
-        } else if (syncEngine) {
-          syncEngine.stop();
         }
 
         // 3. Dispose all signals
@@ -1760,8 +1795,9 @@ function _buildRawClient<S extends DatafnSchema>(
         eventBus.clear();
 
         // 7. Close storage
-        if (resolvedStorage) {
-          await resolvedStorage.close();
+        if (resolvedStorage && lifecycle.retainedBy?.storage !== resolvedStorage) {
+          if (syncEngine) await syncEngine.closeStorage();
+          else await resolvedStorage.close();
         }
 
         // 8. Dispose search provider (best-effort)
@@ -1774,7 +1810,7 @@ function _buildRawClient<S extends DatafnSchema>(
         }
       } finally {
         syncEngine?.stop();
-        if (remote instanceof DefaultHttpTransport) remote.dispose();
+        if (remote instanceof DefaultHttpTransport && lifecycle.retainedBy?.remote !== remote) remote.dispose();
         // Mark the client unusable even if a cleanup step throws.
         destroyed = true;
         destroying = false;
@@ -1790,7 +1826,8 @@ function _buildRawClient<S extends DatafnSchema>(
 
       if (resolvedStorage) {
         // 1. Clear all data
-        await resolvedStorage.clearAll();
+        if (syncEngine) await syncEngine.clearLocalStorage();
+        else await resolvedStorage.clearAll();
 
         // 2. Reset hydration states
         // clearAll() already cleared the hydration state metadata, so all resources
@@ -2480,7 +2517,8 @@ function _buildRawClient<S extends DatafnSchema>(
 export function createDatafnClient<S extends DatafnSchema>(
   config: DatafnClientConfig<S>,
 ): DatafnClient<S> {
-  let realClient = _buildRawClient(config);
+  let lifecycle: ClientLifecycle = {};
+  let realClient = _buildRawClient(config, lifecycle);
   let currentConfig = config;
   let isDestroyed = false;
   let switchInProgress = false;
@@ -2605,6 +2643,8 @@ export function createDatafnClient<S extends DatafnSchema>(
     overrides: SwitchContextOverride,
   ): Promise<void> {
     const previousClient = realClient;
+    const resumePreviousOutbox = lifecycle.suspendOutbox?.();
+    const nextLifecycle: typeof lifecycle = {};
     const storageOverride =
       overrides.storage === null
         ? { storage: undefined }
@@ -2634,19 +2674,24 @@ export function createDatafnClient<S extends DatafnSchema>(
     let nextClient: DatafnClient<S> | undefined;
 
     try {
-      nextClient = _buildRawClient(newConfig);
+      const previousScope = newConfig.namespace === currentConfig.namespace ? undefined : lifecycle;
+      nextClient = _buildRawClient(newConfig, nextLifecycle, previousScope);
       if (newConfig.sync?.mode === "sync") {
         await nextClient.sync.start();
       }
     } catch (error) {
       if (nextClient) {
+        nextLifecycle.retainedBy = lifecycle;
         await nextClient.destroy().catch(() => {});
       }
+      resumePreviousOutbox?.();
       throw error;
     }
 
     currentConfig = newConfig;
     realClient = nextClient;
+    lifecycle.retainedBy = nextLifecycle;
+    lifecycle = nextLifecycle;
 
     // Rebind all LiveSignals to the new realClient BEFORE notifying subscribers (PROXY-006).
     // Ordering is critical: factories use the updated realClient, and subscribers see rebound signals.

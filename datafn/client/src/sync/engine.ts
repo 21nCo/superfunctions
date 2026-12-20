@@ -12,7 +12,7 @@ import { DefaultHttpTransport } from "../transport/http.js";
  * Implements HOOK-001 and EVT-003: beforeSync/afterSync hooks and sync lifecycle events
  */
 
-import type { DatafnStorageAdapter } from "../storage.js";
+import type { ChangelogUpdate, DatafnChangelogEntry, DatafnStorageAdapter } from "../storage.js";
 import type { DatafnRemoteAdapter, DatafnSyncConfig } from "../client.js";
 import type { EventBus } from "../events/bus.js";
 import type { DatafnFieldSchema, DatafnSchema, DatafnPlugin, SearchProvider } from "@datafn/core";
@@ -26,6 +26,7 @@ import {
   type PullResult,
 } from "./apply.js";
 import { runBeforeSync, runAfterSync } from "../plugins/run-hooks.js";
+import { dependsOnRepair, mutationFootprint, overlaps } from "./outboxOrdering.js";
 import {
   buildSearchIndexFingerprint,
   clearSearchIndexCurrent,
@@ -43,6 +44,11 @@ import type { DatafnSyncPhase } from "./status.js";
 // CLI-008: buildEvent import removed (was unused)
 
 const ACTOR_FEED_CURSOR_KEY = "__datafn_actor_feed__";
+const DEFAULT_PUSH_MAX_AGE_MS = 12 * 60 * 60 * 1000;
+const PUSH_AGE_LIMIT_REACHED = Symbol("push-age-limit-reached");
+const LEGACY_RECEIPT_CUTOFF = "(legacy-receipt-cutoff)";
+
+const OUTBOX_CONTEXT_CHANGED = Symbol("outbox-context-changed");
 
 function isNativeBackedSearchProvider(
   searchProvider: SearchProvider | undefined,
@@ -343,6 +349,10 @@ function sanitizeChangelogMutationForSchema(
   return changed ? nextEntry : mutation;
 }
 
+function getChangelogClientId(entry: DatafnChangelogEntry): string {
+  return typeof entry.mutation?.clientId === "string" ? entry.mutation.clientId : entry.clientId;
+}
+
 function getChangelogMutationId(entry: {
   mutationId?: string;
   mutation?: Record<string, unknown>;
@@ -354,48 +364,6 @@ function getChangelogMutationId(entry: {
   return typeof mutationId === "string" ? mutationId : undefined;
 }
 
-function computeAckThroughSeq(
-  entries: Array<{
-    seq: number;
-    mutationId?: string;
-    mutation?: Record<string, unknown>;
-  }>,
-  result: PushSyncResult | readonly PushSyncResult[],
-  omittedMutationIds: ReadonlySet<string> = new Set(),
-): number | null {
-  const results = Array.isArray(result) ? result : [result];
-  const applied = new Set<string>();
-  const errorsByMutationId = new Map<string, PushMutationError>();
-  for (const currentResult of results) {
-    for (const mutationId of currentResult.applied ?? []) {
-      applied.add(mutationId);
-      errorsByMutationId.delete(mutationId);
-    }
-    for (const error of currentResult.errors ?? []) {
-      if (typeof error.mutationId === "string" && !applied.has(error.mutationId)) {
-        errorsByMutationId.set(error.mutationId, error);
-      }
-    }
-  }
-
-  let throughSeq: number | null = null;
-  for (const entry of entries) {
-    const mutationId = getChangelogMutationId(entry);
-    if (!mutationId) break;
-    if (applied.has(mutationId) || omittedMutationIds.has(mutationId)) {
-      throughSeq = entry.seq;
-      continue;
-    }
-    const error = errorsByMutationId.get(mutationId);
-    if (error?.retryable === false) {
-      throughSeq = entry.seq;
-      continue;
-    }
-    break;
-  }
-  return throughSeq;
-}
-
 function hasTerminalMutationError(result: PushSyncResult): boolean {
   return (result.errors ?? []).some((error) => error.retryable === false);
 }
@@ -403,6 +371,15 @@ function hasTerminalMutationError(result: PushSyncResult): boolean {
 export class SyncEngine {
   private inFlight = false;
   private pullInFlight = false;
+  private readonly localWrites = new Set<Promise<unknown>>();
+  private outboxGeneration = 0;
+  private outboxPaused = false;
+  private contextSwitching = false;
+  private get outboxSuspended() { return this.outboxPaused || this.contextSwitching; }
+  private readonly outboxUpdates = new Map<number, ChangelogUpdate>();
+  private pushAttempt?: Promise<unknown>;
+  private expiryTimer: ReturnType<typeof setTimeout> | undefined;
+  private deferredPushTimer: ReturnType<typeof setTimeout> | undefined;
   /**
    * Tables a clone pass is writing (with the number of passes writing each).
    * Pulls leave these tables, and the join stores that touch them, to the
@@ -423,6 +400,7 @@ export class SyncEngine {
   private pullAfterReconnect = false;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private pushBatchSize = 100;
+  readonly maxPushAgeMs: number;
   private pushMaxRetries = 3;
   private pushInterval: number | undefined;
   private boundOnVisibilityChange: () => void;
@@ -475,6 +453,7 @@ export class SyncEngine {
   ) {
     this.config = config;
     this.pushBatchSize = config?.pushBatchSize ?? 100;
+    this.maxPushAgeMs = config?.pushMaxAgeMs ?? DEFAULT_PUSH_MAX_AGE_MS;
     this.pushMaxRetries = config?.pushMaxRetries ?? 3;
     this.pushInterval = config?.pushInterval;
     this.boundOnVisibilityChange = this.onVisibilityChange.bind(this);
@@ -515,8 +494,9 @@ export class SyncEngine {
    */
   async start() {
     // REL-005: Guard against duplicate push timers — if start() is called twice, skip
-    if (this.started) return;
+    if (this.started || this.contextSwitching) return;
     this.started = true;
+    this.outboxPaused = false;
     this.wsReconnectEnabled = true;
     const generation = this.wsGeneration;
     const session = ++this.startSession;
@@ -551,6 +531,8 @@ export class SyncEngine {
       window.addEventListener("offline", this.boundOnOffline);
     }
 
+    this.schedulePush();
+
     // 4. Connect WebSocket
     if (this.wsUrl || (this.config?.ws && this.config.routeProvider)) {
       void this.connectWs();
@@ -564,13 +546,18 @@ export class SyncEngine {
     // Disable reconnection
     this.wsReconnectEnabled = false;
     this.started = false;
+    this.outboxPaused = true;
     // Supersede any start() still running its initial sync.
     this.startSession++;
     this.pullAfterReconnect = false;
+    this.pushRerunRequested = false;
     this.wsGeneration++;
+    this.outboxGeneration++;
     this.wsRouteUnsubscribe?.();
     this.wsRouteUnsubscribe = undefined;
     clearTimeout(this.wsExpiryTimer);
+    this.clearDeferredPush();
+    clearTimeout(this.expiryTimer);
     
     // Clear reconnection timer
     if (this.wsReconnectTimer) {
@@ -1824,10 +1811,8 @@ export class SyncEngine {
    * If no interval, schedules immediate execution.
    */
   schedulePush() {
-    if (!this.pushInterval) {
-      // Schedule on next tick
-      setTimeout(() => this.processPush(), 0);
-    }
+    if (this.pushInterval || this.inFlight) void this.expireOutbox();
+    if (!this.pushInterval) setTimeout(() => void this.processPush(), 0);
   }
 
   /**
@@ -1856,6 +1841,104 @@ export class SyncEngine {
     return Math.min(exponentialDelay + jitter, backoffConfig.maxDelayMs);
   }
 
+  withLocalWrite<T>(work: () => Promise<T>): Promise<T> {
+    if (this.storage.withSyncLock) return this.storage.withSyncLock("write", work);
+    const operation = Promise.allSettled(this.localWrites).then(work);
+    this.localWrites.add(operation);
+    const release = () => this.localWrites.delete(operation);
+    void operation.then(release, release);
+    return operation;
+  }
+
+  suspendOutbox() {
+    this.contextSwitching = true;
+    this.outboxGeneration++;
+    this.pushRerunRequested = false;
+    return () => {
+      this.contextSwitching = false;
+      if (!this.outboxSuspended) void this.processPush();
+    };
+  }
+
+  private clearDeferredPush() {
+    clearTimeout(this.deferredPushTimer);
+    this.deferredPushTimer = undefined;
+  }
+
+  private async readOutbox(): Promise<DatafnChangelogEntry[]> {
+    const entries = await this.storage.changelogList({ limit: 0xffffffff, includeDeferred: true });
+    return entries.map((entry) => ({ ...entry, ...this.outboxUpdates.get(entry.seq) }));
+  }
+
+  private async updateOutbox(updates: ChangelogUpdate[]) {
+    if (updates.length === 0) return;
+    if (this.storage.changelogUpdate) await this.storage.changelogUpdate(updates);
+    else for (const update of updates) {
+      this.outboxUpdates.set(update.seq, { ...this.outboxUpdates.get(update.seq), ...update });
+    }
+  }
+
+  private async clearSettledPrefix(entries?: DatafnChangelogEntry[]) {
+    let throughSeq: number | undefined;
+    const journal = entries ?? await this.readOutbox();
+    if (this.storage.changelogPruneSettled && journal.some((entry) => entry.repairPending && !entry.settled)) {
+      const settled = journal.filter((entry) => entry.settled).map(({ seq }) => seq);
+      if (settled.length > 0) await this.storage.changelogPruneSettled(settled);
+      return;
+    }
+    for (const entry of journal) {
+      if (!entry.settled) break;
+      throughSeq = entry.seq;
+    }
+    if (throughSeq === undefined) return;
+    await this.storage.changelogAck({ throughSeq });
+    for (const seq of this.outboxUpdates.keys()) if (seq <= throughSeq) this.outboxUpdates.delete(seq);
+  }
+
+  async clearLocalStorage() {
+    await this.withLocalWrite(async () => {
+      this.outboxGeneration++;
+      await this.storage.clearAll();
+      this.outboxUpdates.clear();
+      this.clearDeferredPush();
+      clearTimeout(this.expiryTimer);
+    });
+  }
+
+  private pushDeadline(entry: DatafnChangelogEntry): number {
+    return Number.isFinite(entry.timestampMs) ? entry.timestampMs + this.maxPushAgeMs : -Infinity;
+  }
+
+  private async expireOutbox() {
+    const generation = this.outboxGeneration;
+    try {
+      await this.withLocalWrite(async () => {
+        if (this.outboxSuspended || generation !== this.outboxGeneration) return;
+        const active = (await this.readOutbox()).filter((entry) => !entry.settled && !entry.repairPending);
+        const now = this.getTimestamp();
+        const expired = active.filter((entry) => this.pushDeadline(entry) <= now);
+        await this.updateOutbox(expired.map(({ seq, staging }) => ({
+          seq, repairPending: true, deferredUntil: undefined, retryAfter: undefined, ...(staging && { staging: false }),
+        })));
+        const next = active.reduce((delay, entry) => {
+          const age = this.pushDeadline(entry) - now;
+          return age > 0 ? Math.min(age, delay) : delay;
+        }, Infinity);
+        clearTimeout(this.expiryTimer);
+        if (Number.isFinite(next) && !this.outboxSuspended && generation === this.outboxGeneration) {
+          this.expiryTimer = setTimeout(() => void this.expireOutbox(), Math.min(next, 2 ** 31 - 1));
+          if (typeof this.expiryTimer === "object") this.expiryTimer.unref?.();
+        }
+        if (expired.length > 0) this.eventBus.emit({
+          type: "sync_failed", timestampMs: now,
+          context: { phase: "push", error: { code: "CONFLICT", message: "Offline changes exceeded the retry age" } },
+        });
+      });
+    } catch (error) {
+      console.error("Could not expire the DataFn outbox", error);
+    }
+  }
+
   /**
    * Process pending changelog entries
    */
@@ -1864,42 +1947,84 @@ export class SyncEngine {
       this.pushRerunRequested = true;
       return;
     }
-    // Fast-fail: skip push when browser reports offline — saves battery and avoids doomed requests.
-    // The existing retry-with-backoff logic remains authoritative for transport failures.
-    if (!this.isOnline) return;
+    if (this.outboxSuspended) return;
     this.inFlight = true;
+    const generation = this.outboxGeneration;
+    const assertCurrent = () => {
+      if (generation !== this.outboxGeneration) throw OUTBOX_CONTEXT_CHANGED;
+    };
 
-    try {
-      // 1. Read pending changelog
-      const pending = await this.storage.changelogList({
-        limit: this.pushBatchSize,
+    const pushPending = async () => {
+      assertCurrent();
+      const pending = await this.withLocalWrite(async () => {
+        assertCurrent();
+        const entries = await this.readOutbox();
+        await this.clearSettledPrefix(entries);
+        const now = this.getTimestamp();
+        const wallTime = Date.now();
+        const active = entries.filter((entry) => !entry.settled);
+        const blocked: ReturnType<typeof mutationFootprint>[] = [];
+        const repairs: ReturnType<typeof mutationFootprint>[] = [];
+        const released: ChangelogUpdate[] = [];
+        const pending: DatafnChangelogEntry[] = [];
+        let wakeAfter = Infinity;
+        for (const entry of active) {
+          if (!this.isOnline) break;
+          const deferDelay = (entry.deferredUntil ?? 0) - wallTime;
+          const retryDelay = (entry.retryAfter ?? 0) - now;
+          const delay = Math.max(deferDelay, retryDelay);
+          const footprint = mutationFootprint(this.schema, entry.mutation);
+          if (entry.staging || entry.repairPending || this.pushDeadline(entry) <= now ||
+              repairs.some((repair) => dependsOnRepair(this.schema, entry.mutation, footprint, repair))) {
+            repairs.push(footprint);
+            continue;
+          }
+          if (delay > 0 || blocked.some((previous) => overlaps(previous, footprint))) {
+            if (delay > 0) wakeAfter = Math.min(wakeAfter, delay);
+            blocked.push(footprint);
+            continue;
+          }
+          if (entry.deferredUntil !== undefined) released.push({ seq: entry.seq, deferredUntil: undefined });
+          pending.push(entry);
+        }
+        await this.updateOutbox(released);
+        this.scheduleDeferredPush(wakeAfter);
+        return pending;
       });
-
-      if (pending.length === 0) {
-        this.inFlight = false;
-        return;
-      }
-
+      if (pending.length === 0 || !this.isOnline) return;
       this.emitSyncStarted("push", { pendingCount: pending.length });
 
-      const firstPending = pending[0];
-      const batchClientId =
-        typeof firstPending.mutation?.clientId === "string"
-          ? firstPending.mutation.clientId
-          : firstPending.clientId;
-      const clientIdMismatchIndex = pending.findIndex((entry) => {
-        const entryClientId =
-          typeof entry.mutation?.clientId === "string"
-            ? entry.mutation.clientId
-            : entry.clientId;
-        return entryClientId !== batchClientId;
-      });
-      const batchPending = pending.slice(
-        0,
-        clientIdMismatchIndex === -1 ? pending.length : clientIdMismatchIndex,
-      );
-
-      const sanitizedMutations = batchPending.map((p) => {
+      const batchClientId = getChangelogClientId(pending[0]);
+      const batchEnd = pending.findIndex((entry) => getChangelogClientId(entry) !== batchClientId);
+      const candidates = pending.slice(0, Math.min(
+        this.pushBatchSize, batchEnd === -1 ? pending.length : batchEnd,
+      ));
+      const targetKey = ({ mutation }: DatafnChangelogEntry) => JSON.stringify([mutation.resource, mutation.id]);
+      const compacting = new Set<string>();
+      for (const { mutation } of candidates) {
+        const { operation, resource, id } = mutation;
+        if (operation === "delete" && typeof resource === "string" && typeof id === "string" &&
+            this.writableRecordFieldsByResource.has(resource) && !await this.storage.getRecord(resource, id)) compacting.add(JSON.stringify([resource, id]));
+      }
+      const selectBatch = (entries = candidates, allowCompaction = true) => {
+        const selected: Array<{ entry: DatafnChangelogEntry; footprint: ReturnType<typeof mutationFootprint> }> = [];
+        const skipped: ReturnType<typeof mutationFootprint>[] = [];
+        return entries.filter((entry) => {
+          const key = targetKey(entry);
+          const footprint = mutationFootprint(this.schema, entry.mutation);
+          const dependent = selected.some((earlier) =>
+            targetKey(earlier.entry) === key ? !(allowCompaction && compacting.has(key)) :
+              dependsOnRepair(this.schema, entry.mutation, footprint, earlier.footprint) ||
+              dependsOnRepair(this.schema, earlier.entry.mutation, earlier.footprint, footprint));
+          if (dependent || skipped.some((earlier) => overlaps(earlier, footprint))) {
+            skipped.push(footprint);
+            return false;
+          }
+          selected.push({ entry, footprint });
+          return true;
+        });
+      };
+      const sanitizeBatch = (entries: DatafnChangelogEntry[]) => entries.map((p) => {
         const mutation = sanitizeChangelogMutationForSchema(
           this.writableRecordFieldsByResource,
           this.writableRecordDefaultsByResource,
@@ -1918,90 +2043,144 @@ export class SyncEngine {
         }
         return { ...mutation, mutationId };
       });
-      const compacted = await this.compactDeletedRecordMutations(
-        sanitizedMutations,
-      );
+      let batchPending: DatafnChangelogEntry[];
+      let sanitizedMutations: ReturnType<typeof sanitizeBatch>;
+      let compacted: Awaited<ReturnType<typeof this.compactDeletedRecordMutations>>;
+      for (;;) {
+        batchPending = selectBatch();
+        sanitizedMutations = sanitizeBatch(batchPending);
+        compacted = await this.compactDeletedRecordMutations(sanitizedMutations);
+        const confirmed = new Set(batchPending.filter((entry) =>
+          compacted.omittedMutationIds.has(getChangelogMutationId(entry) ?? ""),
+        ).map(targetKey));
+        const remainingWrites = new Set<string>();
+        for (const entry of batchPending) {
+          if (compacted.omittedMutationIds.has(getChangelogMutationId(entry) ?? "") ||
+              !isRecordMutationOperation(entry.mutation.operation)) continue;
+          const key = targetKey(entry);
+          if (remainingWrites.has(key)) confirmed.delete(key);
+          remainingWrites.add(key);
+        }
+        const invalid = [...compacting].filter((key) => !confirmed.has(key));
+        if (invalid.length === 0) break;
+        // Selection can withhold a replacing delete. Rebuild without any
+        // exception that the actual compacted payload did not earn.
+        for (const key of invalid) compacting.delete(key);
+      }
       let mutations = compacted.mutations;
-      const batchThroughSeq = batchPending[batchPending.length - 1].seq;
+      const retryUntil = batchPending.reduce((deadline, entry) => Math.min(deadline, this.pushDeadline(entry)), Infinity);
 
-      // 2. Push with retries
-      let pushResult = await this.pushWithRetries(mutations, batchClientId);
-      const pushResults: PushSyncResult[] = pushResult ? [pushResult] : [];
+      // The default transport also checks immediately before each fetch.
+      const beforeSend = () => {
+        assertCurrent();
+        if (this.getTimestamp() >= retryUntil) throw PUSH_AGE_LIMIT_REACHED;
+      };
+      const settled = new Set<string>();
+      const refused = new Set<string>();
+      const hasMore = batchPending.length < pending.length;
+      const liveBatch = async () => {
+        const live = new Map((await this.readOutbox()).map((entry) => [entry.seq, entry]));
+        return batchPending.filter(({ seq, clientId, mutationId }) =>
+          live.get(seq)?.clientId === clientId && live.get(seq)?.mutationId === mutationId);
+      };
+      const deferUnresolved = () => this.withLocalWrite(async () => {
+        assertCurrent();
+        const retryAt = this.getTimestamp() + Math.max(1, computeBackoffDelay(this.pushConsecutiveFailures, {
+          baseDelayMs: this.config?.pushRetryBackoff?.baseDelayMs ?? 1_000,
+          multiplier: this.config?.pushRetryBackoff?.multiplier ?? 2,
+          maxDelayMs: this.config?.pushRetryBackoff?.maxDelayMs ?? 60_000,
+          jitterMs: this.config?.pushRetryBackoff?.jitterMs ?? 0,
+        }));
+        const updates = (await liveBatch()).flatMap((entry) => {
+          const id = getChangelogMutationId(entry);
+          if (id && (settled.has(id) || refused.has(id))) return [];
+          return [{ seq: entry.seq, retryAfter: Math.min(retryAt, this.pushDeadline(entry)) }];
+        });
+        if (updates.length > 0 || hasMore) {
+          await this.updateOutbox(updates);
+          this.pushRerunRequested = true;
+        }
+      });
+      const persistResult = (result: PushSyncResult) => this.withLocalWrite(async () => {
+        const applied = new Set(result.ok ? mutations.map(getChangelogMutationId) : result.applied);
+        const errors = new Map(result.errors?.map((error) => [error.mutationId, error]));
+        const ambiguousDeletes = new Set<string>();
+        for (const deletes of compacted.replacingDeleteIdsByMutationId.values()) {
+          if ([...deletes].some((id) => applied.has(id))) continue;
+          for (const id of deletes) if (errors.get(id)?.retryable !== false) ambiguousDeletes.add(id);
+        }
+        const updates: ChangelogUpdate[] = [];
+        for (const entry of await liveBatch()) {
+          const id = getChangelogMutationId(entry);
+          if (!id || settled.has(id) || refused.has(id)) continue;
+          const error = errors.get(id);
+          const deletes = compacted.replacingDeleteIdsByMutationId.get(id) ?? [];
+          const successors = compacted.supersedingWriteIdsByMutationId.get(id) ?? [];
+          const superseded = [...deletes, ...successors].some((successor) => applied.has(successor));
+          const cutoffIds = (candidate: string) => errors.get(candidate)?.retryable === false &&
+            errors.get(candidate)?.message?.endsWith(LEGACY_RECEIPT_CUTOFF);
+          if (applied.has(id) || superseded) {
+            settled.add(id);
+            updates.push({ seq: entry.seq, settled: true, retryAfter: undefined });
+          } else if (cutoffIds(id) || ambiguousDeletes.has(id) ||
+              [...deletes].some((candidate) => cutoffIds(candidate) || ambiguousDeletes.has(candidate)) ||
+              (entry.mutation.operation === "delete" && error?.retryable !== false &&
+                batchPending.some((later) => later.seq > entry.seq && targetKey(later) === targetKey(entry) &&
+                  applied.has(getChangelogMutationId(later))))) {
+            // Preserve ambiguous compacted writes for repair. Replaying them
+            // could resurrect a deleted record or delete a confirmed recreate.
+            refused.add(id);
+            updates.push({ seq: entry.seq, repairPending: true, retryAfter: undefined });
+          } else if (error?.retryable === false) {
+            settled.add(id);
+            updates.push({ seq: entry.seq, settled: true, retryAfter: undefined });
+          }
+        }
+        await this.updateOutbox(updates);
+        await this.clearSettledPrefix();
+      });
+      let pushResult = await this.pushWithRetries(mutations, batchClientId, retryUntil, beforeSend, persistResult);
+      if (pushResult === PUSH_AGE_LIMIT_REACHED) {
+        this.pushRerunRequested = true;
+        return;
+      }
+      assertCurrent();
 
       if (
         pushResult &&
         !pushResult.ok &&
         compacted.omittedMutationIds.size > 0
       ) {
-        const initiallyApplied = new Set(pushResult.applied ?? []);
-        const preservedByAppliedSuccessor = new Set(
-          [...compacted.supersedingWriteIdsByMutationId.entries()]
-            .filter(([, writeMutationIds]) =>
-              [...writeMutationIds].some(
-                (writeMutationId) => initiallyApplied.has(writeMutationId),
-              )
-            )
-            .map(([mutationId]) => mutationId),
-        );
-        const replayableOmittedMutationIds = new Set(
-          [...compacted.replacingDeleteIdsByMutationId.entries()]
-            .filter(([mutationId, deleteMutationIds]) =>
-              !preservedByAppliedSuccessor.has(mutationId) &&
-              [...deleteMutationIds].every(
-                (deleteMutationId) => !initiallyApplied.has(deleteMutationId),
-              )
-            )
-            .map(([mutationId]) => mutationId),
-        );
-        if (replayableOmittedMutationIds.size > 0) {
-          // Replay only writes whose own replacing delete failed and whose
-          // post-delete successor has not already applied. Replaying a prefix
-          // ahead of an applied successor would let the successor deduplicate
-          // instead of restoring the client's intended final state.
-          mutations = sanitizedMutations.filter((mutation) => {
-            const candidate = mutation as { mutationId?: unknown };
-            const mutationId = typeof candidate.mutationId === "string"
-              ? candidate.mutationId
-              : null;
-            if (!mutationId) return true;
-            return !compacted.omittedMutationIds.has(mutationId) ||
-              replayableOmittedMutationIds.has(mutationId);
+        const unresolved = batchPending.filter((entry) => {
+          const id = getChangelogMutationId(entry);
+          return id !== undefined && !settled.has(id) && !refused.has(id);
+        });
+        if (unresolved.some((entry) => compacted.omittedMutationIds.has(getChangelogMutationId(entry)!)) &&
+            selectBatch(unresolved, false).length === unresolved.length) {
+          // A rejected delete may leave several edits pending on one record.
+          // Let the normal outbox pass handle them if they cannot travel together.
+          mutations = sanitizedMutations.filter((_, index) => {
+            const id = getChangelogMutationId(batchPending[index]);
+            return id === undefined || (!refused.has(id) && (!compacted.omittedMutationIds.has(id) || !settled.has(id)));
           });
-          pushResult = await this.pushWithRetries(mutations, batchClientId);
+          pushResult = await this.pushWithRetries(mutations, batchClientId, retryUntil, beforeSend, persistResult);
+          if (pushResult === PUSH_AGE_LIMIT_REACHED) {
+            this.pushRerunRequested = true;
+            return;
+          }
           if (!pushResult) {
             this.pushConsecutiveFailures++;
             this.applyPushIntervalBackoff();
             return;
           }
-          pushResults.push(pushResult);
+          assertCurrent();
         }
       }
 
       if (pushResult) {
-        const appliedAcrossAttempts = new Set(
-          pushResults.flatMap((result) => result.applied ?? []),
-        );
-        const acknowledgedOmittedMutationIds = new Set(
-          [...compacted.replacingDeleteIdsByMutationId.entries()]
-            .filter(([mutationId, deleteMutationIds]) =>
-              [...deleteMutationIds].some((deleteMutationId) =>
-                appliedAcrossAttempts.has(deleteMutationId),
-              ) ||
-              [...(compacted.supersedingWriteIdsByMutationId.get(mutationId) ?? [])]
-                .some((writeMutationId) =>
-                  appliedAcrossAttempts.has(writeMutationId),
-                )
-            )
-            .map(([mutationId]) => mutationId),
-        );
-        const throughSeq = pushResult.ok
-          ? batchThroughSeq
-          : computeAckThroughSeq(
-              batchPending,
-              pushResults,
-              acknowledgedOmittedMutationIds,
-            );
-        if (throughSeq === null) {
+        assertCurrent();
+        await deferUnresolved();
+        if (settled.size === 0 && refused.size === 0) {
           this.pushConsecutiveFailures++;
           this.applyPushIntervalBackoff();
           return;
@@ -2020,9 +2199,6 @@ export class SyncEngine {
           // Re-establish the regular interval
           this.timer = setInterval(() => this.processPush(), this.pushInterval);
         }
-
-        // 3. Ack applied entries and terminal non-retryable failures
-        await this.storage.changelogAck({ throughSeq });
 
         // 3a. Advance per-table cursors from push response (FIX-B)
         // This prevents the client from re-fetching its own changes on the next pull.
@@ -2060,29 +2236,59 @@ export class SyncEngine {
           }
         }
 
-        // If we filled the batch, there might be more
-        if (
-          throughSeq < batchThroughSeq ||
-          batchPending.length < pending.length ||
-          pending.length === this.pushBatchSize
-        ) {
-          // Schedule next batch immediately
-          setTimeout(() => this.processPush(), 0);
-        }
       } else {
         // Failure: increment consecutive failures and apply interval backoff
         this.pushConsecutiveFailures++;
         this.applyPushIntervalBackoff();
       }
+    };
+    try {
+      await this.expireOutbox();
+      if (this.storage.withSyncLock) await this.storage.withSyncLock("outbox", pushPending);
+      else await pushPending();
     } catch (err) {
-      console.error("Sync engine internal error", err);
+      if (err !== OUTBOX_CONTEXT_CHANGED) console.error("Sync engine internal error", err);
     } finally {
       this.inFlight = false;
       if (this.pushRerunRequested) {
         this.pushRerunRequested = false;
-        setTimeout(() => this.processPush(), 0);
+        const nextGeneration = this.outboxGeneration;
+        setTimeout(() => {
+          if (nextGeneration === this.outboxGeneration) void this.processPush();
+        }, 0);
       }
     }
+  }
+
+  private scheduleDeferredPush(delay: number) {
+    this.clearDeferredPush();
+    if (delay === Infinity) return;
+    this.deferredPushTimer = setTimeout(() => void this.processPush(), Math.min(Math.max(0, delay), 2 ** 31 - 1));
+    if (typeof this.deferredPushTimer === "object") this.deferredPushTimer.unref?.();
+  }
+
+  async closeStorage() {
+    const close = () => this.withLocalWrite(() => this.storage.close());
+    if (!this.pushAttempt) return close();
+    // A context switch can finish while its old connection records a reply.
+    void this.pushAttempt.then(close, close).catch(() => {});
+  }
+
+  private async sendOutboxAttempt(
+    payload: unknown,
+    beforeSend: () => void,
+    record: (response: any) => Promise<void>,
+  ): Promise<any> {
+    beforeSend();
+    const attempt = (async () => {
+      const response = await (this.remote instanceof DefaultHttpTransport
+        ? this.remote.pushOutbox(payload, beforeSend)
+        : this.remote.push(payload));
+      await record(response);
+      return response;
+    })();
+    this.pushAttempt = attempt;
+    try { return await attempt; } finally { this.pushAttempt = undefined; }
   }
 
   /**
@@ -2092,8 +2298,11 @@ export class SyncEngine {
    */
   private async pushWithRetries(
     mutations: any[],
-    clientId = this.clientId,
-  ): Promise<PushSyncResult | null> {
+    clientId: string,
+    retryUntil: number,
+    beforeSend: () => void,
+    persistResult: (result: PushSyncResult) => Promise<void>,
+  ): Promise<PushSyncResult | null | typeof PUSH_AGE_LIMIT_REACHED> {
     let attempt = 0;
     // Initial attempt (0) + retries
     const maxAttempts = 1 + this.pushMaxRetries;
@@ -2128,6 +2337,7 @@ export class SyncEngine {
         transformedPayload,
       );
     } catch (err: any) {
+      if (this.getTimestamp() >= retryUntil) return PUSH_AGE_LIMIT_REACHED;
       // beforeSync failed, emit sync_failed and return
       this.eventBus.emit({
         type: "sync_failed",
@@ -2144,13 +2354,21 @@ export class SyncEngine {
     }
 
     while (attempt < maxAttempts) {
+      if (this.getTimestamp() >= retryUntil) return PUSH_AGE_LIMIT_REACHED;
       attempt++;
+      let committing = false;
       try {
-        const response: any = await this.remote.push(payloadForRemote);
+        const response: any = await this.sendOutboxAttempt(payloadForRemote, beforeSend, async (response) => {
+          const result = response.result;
+          if (result && (response.ok || result.applied?.length || hasTerminalMutationError(result) ||
+            (attempt === maxAttempts && result.errors?.some((error: PushMutationError) => error.retryable === true)))) {
+            committing = true;
+            await persistResult(result);
+          }
+        });
 
-        if (response.result && (response.ok || hasTerminalMutationError(response.result))) {
+        if (committing) {
           const result = response.result as PushSyncResult;
-
           // Run afterSync hooks (fail-open) (HOOK-001)
           await runAfterSync(
             this.plugins,
@@ -2180,6 +2398,8 @@ export class SyncEngine {
           });
         }
       } catch (err: any) {
+        if (committing || err === OUTBOX_CONTEXT_CHANGED) throw err;
+        if (err === PUSH_AGE_LIMIT_REACHED || this.getTimestamp() >= retryUntil) return PUSH_AGE_LIMIT_REACHED;
         // If this was the last attempt
         if (attempt === maxAttempts || err.retryable === false) {
           this.eventBus.emit({
@@ -2213,7 +2433,7 @@ export class SyncEngine {
         });
         
         // Wait before next retry
-        await sleep(delay);
+        await sleep(Math.min(delay, Math.max(0, retryUntil - this.getTimestamp())));
         // Loop to retry
       }
     }

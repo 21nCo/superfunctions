@@ -4,12 +4,16 @@
  */
 
 import type {
+  ChangelogListOptions,
+  ChangelogUpdate,
   DatafnStorageAdapter,
   DatafnHydrationState,
   DatafnChangelogEntry,
 } from "../storage.js";
+import { OPTIMISTIC_TRANSACTION_ESCAPED } from "../storage.js";
 import { KV_RESOURCE_NAME, TIMEZONE_CHANGE_RESOURCE_NAME } from "@datafn/core";
 import {
+  hasWrappedOptimisticMethods,
   validateHydrationState,
   validateTransition,
   validateCursor,
@@ -24,17 +28,25 @@ function isInternalCursorKey(resource: string): boolean {
   return resource === "__global_cursor__" || resource === "__datafn_actor_feed__";
 }
 
+type RecordTables = Map<string, Map<string, Record<string, unknown>>>;
+
 export class MemoryStorageAdapter implements DatafnStorageAdapter {
   readonly capabilities = { atomicMergeIfMissing: true, reportsMergeOutcome: true } as const;
-  private records = new Map<string, Map<string, Record<string, unknown>>>();
-  private joinRows = new Map<string, Map<string, Record<string, unknown>>>();
+  private records: RecordTables = new Map();
+  private joinRows: RecordTables = new Map();
   private cursors = new Map<string, string>();
   private hydration = new Map<string, DatafnHydrationState>();
   private changelog: DatafnChangelogEntry[] = [];
   private changelogSeq = 1;
+  private storageRevision = 0;
   // PER-006: O(1) dedup index keyed by "clientId:mutationId"
   private changelogIndex = new Map<string, DatafnChangelogEntry>();
   private validResources?: Set<string>;
+  private optimisticWrites?: {
+    owner: MemoryStorageAdapter;
+    tables: WeakSet<Map<string, Record<string, unknown>>>;
+    commit: Array<() => void>;
+  };
 
   constructor(resources?: string[]) {
     if (resources) {
@@ -83,20 +95,14 @@ export class MemoryStorageAdapter implements DatafnStorageAdapter {
     record: Record<string, unknown>,
   ): Promise<void> {
     this.validateTableName(resource);
-    if (!this.records.has(resource)) {
-      this.records.set(resource, new Map());
-    }
     const id = record.id as string;
     if (!id) throw new Error("Record missing id");
-    this.records.get(resource)!.set(id, record);
+    this.writeRow(this.records, resource, id, record);
   }
 
   async deleteRecord(resource: string, id: string): Promise<void> {
     this.validateTableName(resource);
-    const table = this.records.get(resource);
-    if (table) {
-      table.delete(id);
-    }
+    this.writeRow(this.records, resource, id);
   }
 
   /**
@@ -113,20 +119,15 @@ export class MemoryStorageAdapter implements DatafnStorageAdapter {
   ): Promise<Record<string, unknown>> {
     this.validateTableName(resource);
     if (!id) throw new Error("Record missing id");
-    let table = this.records.get(resource);
-    if (!table) {
-      table = new Map();
-      this.records.set(resource, table);
-    }
-    const existing = table.get(id);
-    
+    const existing = this.records.get(resource)?.get(id);
+
     // One-level deep merge
     const merged = existing
       ? this.deepMergeOneLevel(existing, partial)
       : { ...(options?.ifMissing ?? partial), id };
     
     merged.id = id;
-    table.set(id, merged);
+    this.writeRow(this.records, resource, id, merged);
     try {
       options?.onResolved?.({ created: !existing });
     } catch {
@@ -219,40 +220,18 @@ export class MemoryStorageAdapter implements DatafnStorageAdapter {
     relationKey: string,
     row: Record<string, unknown>,
   ): Promise<void> {
-    if (!this.joinRows.has(relationKey)) {
-      this.joinRows.set(relationKey, new Map());
-    }
-    // Composite key for storage
-    const key = `${row.from}:${row.to}`;
-    this.joinRows.get(relationKey)!.set(key, row);
+    this.writeRow(this.joinRows, relationKey, `${row.from}:${row.to}`, row);
   }
 
   async setJoinRows(
     relationKey: string,
     rows: Array<Record<string, unknown>>,
   ): Promise<void> {
-    if (!this.joinRows.has(relationKey)) {
-      this.joinRows.set(relationKey, new Map());
-    }
-    const table = this.joinRows.get(relationKey)!;
-    // This is "set" (replace for these rows? or replace all? "stores join rows")
-    // Usually used for syncing/bulk update.
-    // Assuming upsert semantics for the provided rows.
-    for (const row of rows) {
-      const key = `${row.from}:${row.to}`;
-      table.set(key, row);
-    }
+    for (const row of rows) this.writeRow(this.joinRows, relationKey, `${row.from}:${row.to}`, row);
   }
 
-  async deleteJoinRow(
-    relationKey: string,
-    from: string,
-    to: string,
-  ): Promise<void> {
-    const table = this.joinRows.get(relationKey);
-    if (table) {
-      table.delete(`${from}:${to}`);
-    }
+  async deleteJoinRow(relationKey: string, from: string, to: string): Promise<void> {
+    this.writeRow(this.joinRows, relationKey, `${from}:${to}`);
   }
 
   async findRecords(
@@ -316,13 +295,23 @@ export class MemoryStorageAdapter implements DatafnStorageAdapter {
 
   async changelogAppend(
     entry: Omit<DatafnChangelogEntry, "seq">,
+    options?: { replaceDeferred?: boolean },
   ): Promise<DatafnChangelogEntry> {
     validateMutation(entry);
+    this.storageRevision++;
     // CLIENT-CHANGELOG-001: Deduplicate by (clientId, mutationId)
     // PER-006: O(1) lookup via Map index instead of O(n) .find()
     const dedupeKey = `${entry.clientId}:${entry.mutationId}`;
     const existing = this.changelogIndex.get(dedupeKey);
-    if (existing) {
+    if (existing?.staging && existing.settled) {
+      // The failed local apply never entered the send order. Append its retry
+      // at the current tail while keeping the original age limit.
+      this.changelog = this.changelog.filter(({ seq }) => seq !== existing.seq);
+      entry = { ...entry, timestampMs: existing.timestampMs, timestamp: existing.timestamp };
+    } else if (existing) {
+      if (options?.replaceDeferred && existing.deferredUntil !== undefined) {
+        Object.assign(existing, entry, { timestampMs: existing.timestampMs, timestamp: existing.timestamp });
+      }
       return existing;
     }
 
@@ -336,17 +325,117 @@ export class MemoryStorageAdapter implements DatafnStorageAdapter {
   }
 
   async changelogList(
-    options: { limit?: number } = {},
+    options: ChangelogListOptions = {},
   ): Promise<DatafnChangelogEntry[]> {
     const limit = options.limit || 100;
-    return this.changelog.slice(0, limit); // Already sorted by insertion/seq
+    return (options.includeDeferred ? this.changelog : this.changelog.filter((entry) => entry.deferredUntil === undefined))
+      .slice(0, limit);
   }
 
   async changelogLastSeq(): Promise<number | null> {
-    return this.changelog.length > 0 ? this.changelog[this.changelog.length - 1].seq : null;
+    return (await this.changelogTail())?.seq ?? null;
+  }
+
+  async changelogTail(): Promise<DatafnChangelogEntry | undefined> {
+    return this.changelog[this.changelog.length - 1];
+  }
+
+  async changelogUpdate(updates: readonly ChangelogUpdate[]): Promise<void> {
+    this.storageRevision++;
+    const bySeq = new Map(updates.map((update) => [update.seq, update]));
+    for (const entry of this.changelog) {
+      const update = bySeq.get(entry.seq);
+      if (!update) continue;
+      const { expectedDeferredUntil, ...patch } = update;
+      if (expectedDeferredUntil === undefined || entry.deferredUntil === expectedDeferredUntil) Object.assign(entry, patch);
+    }
+  }
+
+  private writeRow(tables: RecordTables, tableName: string, key: string, value?: Record<string, unknown>) {
+    let table = tables.get(tableName);
+    if (!table && value === undefined) return;
+    const staged = this.optimisticWrites;
+    if (!table || (staged && !staged.tables.has(table))) {
+      table = new Map(table);
+      tables.set(tableName, table);
+      staged?.tables.add(table);
+    }
+    this.storageRevision++;
+    if (value === undefined) table.delete(key);
+    else table.set(key, value);
+    if (staged) {
+      const owner = staged.owner;
+      const tableSet = tables === this.records ? owner.records : owner.joinRows;
+      staged.commit.push(() => owner.writeRow(tableSet, tableName, key, value));
+    }
+  }
+
+  get hasWrappedOptimisticMethods(): boolean {
+    return hasWrappedOptimisticMethods(this, MemoryStorageAdapter.prototype);
+  }
+
+  get supportsOptimisticTransaction(): boolean {
+    // A customized merge can be bound to the live adapter instead of the scoped copy.
+    return this.mergeRecord === MemoryStorageAdapter.prototype.mergeRecord;
+  }
+
+  withOptimisticTransaction<T>(work: (storage: DatafnStorageAdapter) => Promise<T>): Promise<T> {
+    return this.withLock("optimistic", async () => {
+      for (;;) {
+        const revision = this.storageRevision;
+        const scoped: MemoryStorageAdapter = Object.create(this);
+        const commit: Array<() => void> = [];
+        scoped.optimisticWrites = { owner: this, tables: new WeakSet(), commit };
+        scoped.records = new Map(this.records);
+        scoped.joinRows = new Map(this.joinRows);
+        scoped.changelog = this.changelog.map((entry) => ({ ...entry }));
+        scoped.changelogIndex = new Map(scoped.changelog.map((entry) => [
+          `${entry.clientId}:${entry.mutationId}`, entry,
+        ]));
+        const result = await work(scoped);
+        if (revision !== this.storageRevision) {
+          if (this.hasWrappedOptimisticMethods) throw OPTIMISTIC_TRANSACTION_ESCAPED;
+          continue;
+        }
+        for (const write of commit) write();
+        this.changelog = scoped.changelog;
+        this.changelogIndex = scoped.changelogIndex;
+        this.changelogSeq = scoped.changelogSeq;
+        this.storageRevision++;
+        return result;
+      }
+    });
+  }
+
+  private readonly syncLocks = new Map<string, Promise<unknown>>();
+
+  withSyncLock<T>(domain: "write" | "outbox", work: () => Promise<T>): Promise<T> {
+    return this.withLock(domain, work);
+  }
+
+  private async withLock<T>(domain: string, work: () => Promise<T>): Promise<T> {
+    const previous = this.syncLocks.get(domain);
+    const operation = (previous?.catch(() => {}) ?? Promise.resolve()).then(work);
+    this.syncLocks.set(domain, operation);
+    try {
+      return await operation;
+    } finally {
+      if (this.syncLocks.get(domain) === operation) this.syncLocks.delete(domain);
+    }
+  }
+
+  async changelogPruneSettled(sequences: readonly number[]) {
+    this.storageRevision++;
+    const selected = new Set(sequences);
+    this.changelog = this.changelog.filter((entry) => {
+      if (!entry.settled || !selected.has(entry.seq)) return true;
+      this.changelogIndex.delete(`${entry.clientId}:${entry.mutationId}`);
+      return false;
+    });
   }
 
   async changelogAck(options: { throughSeq: number }): Promise<void> {
+    this.storageRevision++;
     // Remove acked entries from both array and index
     const removed = this.changelog.filter((e) => e.seq <= options.throughSeq);
     for (const entry of removed) {
@@ -376,12 +465,13 @@ export class MemoryStorageAdapter implements DatafnStorageAdapter {
   }
 
   async clearAll(): Promise<void> {
+    this.storageRevision++;
+    this.changelogSeq = 1;
     this.records.clear();
     this.joinRows.clear();
     this.cursors.clear();
     this.hydration.clear();
     this.changelog = [];
-    this.changelogSeq = 1;
     this.changelogIndex.clear();
     // Always recreate KV store (KV-001)
     this.records.set("kv", new Map());

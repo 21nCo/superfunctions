@@ -13,7 +13,7 @@ import type {
   DatafnRelationSchema,
   DatafnSchema,
 } from "@datafn/core";
-import type { DatafnStorageAdapter } from "../storage.js";
+import { OPTIMISTIC_TRANSACTION_ESCAPED, OptimisticTransactionCommittedError, type DatafnChangelogEntry, type DatafnStorageAdapter } from "../storage.js";
 import { createClientError } from "../errors.js";
 import {
   endpointIncludes,
@@ -708,33 +708,20 @@ export async function handleOfflineMutation(
   const id = mutation.id as string;
   const sanitizedMutation = sanitizeCapabilityReadonlyFields(schema, mutation);
 
-  await validateOfflineMutation(storage, schema, sanitizedMutation);
-
-  // 3. Append to changelog (after validation, before apply)
-  // AUD-001: Enrich with timestamp
-  try {
-    await storage.changelogAppend({
-      clientId,
-      mutationId,
-      mutation: sanitizedMutation,
-      timestampMs,
-      timestamp: new Date().toISOString(),
-    });
-  } catch (err) {
-    // If changelog fails, the whole offline mutation fails
-    // Throw as is or wrap (CLIENT-OFFLINE-MUT-002)
-    throw err;
-  }
-
-  // 4. Optimistic local apply
-  // Deterministic implementation
-  await applyOptimisticMutationToStorage(
-    storage,
-    schema,
-    sanitizedMutation,
-    timestampMs,
+  const entry = {
     clientId,
-  );
+    mutationId,
+    mutation: sanitizedMutation,
+    timestampMs,
+    timestamp: new Date(timestampMs).toISOString(),
+  };
+  const apply = async (target: DatafnStorageAdapter, preserveMergeCreation?: boolean) => {
+    await validateOfflineMutation(target, schema, sanitizedMutation);
+    await applyOptimisticMutationToStorage(
+      target, schema, sanitizedMutation, timestampMs, clientId, storage, preserveMergeCreation,
+    );
+  };
+  await stageOfflineWrite(storage, (target, staging) => target.changelogAppend({ ...entry, staging }), apply);
 
   // 5. Return optimistic success result
   return {
@@ -743,6 +730,55 @@ export async function handleOfflineMutation(
     affectedIds: [id],
     deduped: false, // local apply is fresh
   };
+}
+
+export async function stageOfflineWrite(
+  storage: DatafnStorageAdapter,
+  append: (target: DatafnStorageAdapter, staging?: true) => Promise<DatafnChangelogEntry>,
+  apply: (target: DatafnStorageAdapter, preserveMergeCreation?: boolean) => Promise<void>,
+  shouldApply: (entry: DatafnChangelogEntry) => boolean = () => true,
+): Promise<DatafnChangelogEntry> {
+  let preserveMergeCreation = false;
+  if (storage.withOptimisticTransaction && storage.supportsOptimisticTransaction !== false) {
+    let stagedSeq: number | undefined;
+    try {
+      return await storage.withOptimisticTransaction(async (target) => {
+        const staging = storage.hasWrappedOptimisticMethods || undefined;
+        const entry = await append(target, staging);
+        if (shouldApply(entry)) {
+          if (entry.staging) stagedSeq = entry.seq;
+          await apply(target);
+          if (entry.staging) await target.changelogUpdate?.([{ seq: entry.seq, staging: false }]);
+        }
+        return entry;
+      });
+    } catch (error) {
+      if (error instanceof OptimisticTransactionCommittedError) {
+        if (!error.canRetry) {
+          if (stagedSeq !== undefined) await storage.changelogUpdate?.([{ seq: stagedSeq, settled: true }]).catch(() => {});
+          throw error.original;
+        }
+        preserveMergeCreation = true;
+      } else if (error !== OPTIMISTIC_TRANSACTION_ESCAPED) throw error;
+    }
+  }
+  if (!storage.changelogUpdate) {
+    // Older adapters cannot roll back an append. Publish only after the
+    // optimistic write succeeds.
+    await apply(storage, preserveMergeCreation);
+    return append(storage);
+  }
+  const entry = await append(storage, true);
+  if (!entry.staging || !shouldApply(entry)) return entry;
+  try {
+    await apply(storage, preserveMergeCreation);
+  } catch (error) {
+    // A failed cleanup still leaves the entry ineligible for any send.
+    await storage.changelogUpdate([{ seq: entry.seq, settled: true }]).catch(() => {});
+    throw error;
+  }
+  await storage.changelogUpdate([{ seq: entry.seq, staging: false }]);
+  return entry;
 }
 
 /**
@@ -765,6 +801,7 @@ export function rememberMergeCreated(
   clientId: unknown,
   mutationId: unknown,
   created: boolean,
+  preservePrior = false,
 ): void {
   const key = mergeOutcomeKey(clientId, mutationId);
   if (!key) return;
@@ -773,8 +810,9 @@ export function rememberMergeCreated(
     tracked = new Map();
     mergeCreatedByStorage.set(storage, tracked);
   }
+  const outcome = created || (preservePrior && tracked.get(key) === true);
   tracked.delete(key);
-  tracked.set(key, created);
+  tracked.set(key, outcome);
   if (tracked.size > MAX_TRACKED_MERGES) {
     const oldest = tracked.keys().next().value;
     if (oldest !== undefined) tracked.delete(oldest);
@@ -804,6 +842,8 @@ export async function applyOptimisticMutationToStorage(
   mutation: Record<string, unknown>,
   timestampMs: number,
   actorId?: string,
+  mergeOutcomeStorage = storage,
+  preserveMergeCreation = false,
 ): Promise<void> {
   const resource = mutation.resource as string;
   const id = mutation.id as string;
@@ -868,10 +908,11 @@ export async function applyOptimisticMutationToStorage(
           ? {
               onResolved: ({ created }: { created: boolean }) =>
                 rememberMergeCreated(
-                  storage,
+                  mergeOutcomeStorage,
                   actorId ?? mutation.clientId,
                   mutation.mutationId,
                   created,
+                  preserveMergeCreation,
                 ),
             }
           : {}),
