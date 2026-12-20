@@ -374,6 +374,25 @@ const orderingSchema: DatafnSchema = {
   ],
 };
 
+async function setupOrdering(storageKind: keyof typeof make, clock = { now: start }) {
+  const target = make[storageKind](orderingSchema);
+  const sent: Array<Record<string, unknown>> = [];
+  const push = vi.fn(async (payload: { mutations: Array<{ mutationId: string }> }) => {
+    sent.push(...payload.mutations);
+    return { ok: true, result: { ok: true, applied: payload.mutations.map(({ mutationId }) => mutationId) } };
+  });
+  const client = createDatafnClient({
+    schema: orderingSchema, storage: target, clientId: "test-client", getTimestamp: () => clock.now,
+    sync: { mode: "sync", offlinability: true, pushMaxAgeMs: maxAge, remoteAdapter: { push, query: vi.fn(), clone: vi.fn(), pull: vi.fn() } as never },
+  });
+  clients.push(client as never);
+  for (const resource of ["task", "item", "project", "thread", "comment", "kv"]) {
+    await target.setHydrationState(resource, "hydrating");
+    await target.setHydrationState(resource, "ready");
+  }
+  return { target, client, push, sent, clock };
+}
+
 describe.each(kinds)("outbox ordering on %s storage", (kind) => {
   const append = (storage: DatafnStorageAdapter, mutationId: string, mutation: Record<string, unknown>, age = 0, extra: Record<string, unknown> = {}) =>
     storage.changelogAppend({
@@ -509,24 +528,6 @@ describe.each(kinds)("outbox ordering on %s storage", (kind) => {
     expect(remote.pull).not.toHaveBeenCalled();
   });
 
-  async function setupOrdering(storageKind: keyof typeof make, clock = { now: start }) {
-    const target = make[storageKind](orderingSchema);
-    const sent: Array<Record<string, unknown>> = [];
-    const push = vi.fn(async (payload: { mutations: Array<{ mutationId: string }> }) => {
-      sent.push(...payload.mutations);
-      return { ok: true, result: { ok: true, applied: payload.mutations.map(({ mutationId }) => mutationId) } };
-    });
-    const client = createDatafnClient({
-      schema: orderingSchema, storage: target, clientId: "test-client", getTimestamp: () => clock.now,
-      sync: { mode: "sync", offlinability: true, pushMaxAgeMs: maxAge, remoteAdapter: { push, query: vi.fn(), clone: vi.fn(), pull: vi.fn() } as never },
-    });
-    clients.push(client as never);
-    for (const resource of ["task", "item", "project", "thread", "comment"]) {
-      await target.setHydrationState(resource, "hydrating");
-      await target.setHydrationState(resource, "ready");
-    }
-    return { target, client, push, sent, clock };
-  }
 });
 
 describe.each(kinds)("queries before repair on %s storage", (kind) => {
@@ -620,7 +621,7 @@ describe("detached parents", () => {
 
 describe.each(kinds)("repair follow-through on %s storage", (kind) => {
   it("holds a merge that creates its row behind the repair of its default parent and sends one that updates", async () => {
-    const { target, client, sent, clock } = await setupFollow(kind);
+    const { target, client, sent, clock } = await setupOrdering(kind);
     await target.upsertRecord("item", { id: "item:existing", title: "old", projectId: null });
     await client.mutate({ resource: "project", operation: "merge", id: "project:1", mutationId: "test-create-parent", record: { name: "parent" } });
     clock.now = start + maxAge + 100;
@@ -656,28 +657,10 @@ describe.each(kinds)("repair follow-through on %s storage", (kind) => {
   });
 
   it("answers a debounced KV write that a clear discarded with a failure", async () => {
-    const { client } = await setupFollow(kind);
+    const { client } = await setupOrdering(kind);
     const writing = client.kv.set("typing", "x", { debounceMs: 10_000 });
     await client.clear();
     expect(await writing).toMatchObject({ ok: false });
   });
 
-  async function setupFollow(storageKind: keyof typeof make, clock = { now: start }) {
-    const target = make[storageKind](orderingSchema);
-    const sent: Array<Record<string, unknown>> = [];
-    const push = vi.fn(async (payload: { mutations: Array<{ mutationId: string }> }) => {
-      sent.push(...payload.mutations);
-      return { ok: true, result: { ok: true, applied: payload.mutations.map(({ mutationId }) => mutationId) } };
-    });
-    const client = createDatafnClient({
-      schema: orderingSchema, storage: target, clientId: "test-client", getTimestamp: () => clock.now,
-      sync: { mode: "sync", offlinability: true, pushMaxAgeMs: maxAge, remoteAdapter: { push, query: vi.fn(), clone: vi.fn(), pull: vi.fn() } as never },
-    });
-    clients.push(client as never);
-    for (const resource of ["task", "item", "project", "thread", "comment", "kv"]) {
-      await target.setHydrationState(resource, "hydrating");
-      await target.setHydrationState(resource, "ready");
-    }
-    return { target, client, sent, clock };
-  }
 });

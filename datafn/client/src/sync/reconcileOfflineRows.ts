@@ -30,6 +30,8 @@ function edgeKey(from: unknown, to: unknown): string {
 }
 
 interface OfflineRepair {
+  /** Records whose queued edit could have created or removed an edge. */
+  edgeIds: Set<string>;
   changes: PullResultCanonical;
   targets: Set<string>;
   tables: Set<string>;
@@ -114,6 +116,10 @@ export async function fingerprintRepairScope(
   for (const [store, [from, to]] of joinEndpointMap(schema)) {
     if (tables.has(from) || tables.has(to)) for (const row of await storage.listJoinRows(store)) add([store, row]);
   }
+  // A pull can move a cursor without changing a row (the server write equals the local value).
+  const cursorKeys = [...new Set([...tables, ...[...targets.values()].map(({ resource }) => resource),
+    ...[...joinEndpointMap(schema)].filter(([, [from, to]]) => tables.has(from) || tables.has(to)).map(([store]) => store)])].sort();
+  for (const key of cursorKeys) add([key, await storage.getCursor(key).catch(() => null)]);
   return hash.toString(16);
 }
 
@@ -201,14 +207,18 @@ export async function readOfflineRepair(
     changes.joins![store] = { upsert: [...rows.values()], delete: [] };
   }
   const decrypted = await decryptPullResultForE2ee(schema, e2ee, changes) as PullResultCanonical;
-  return { changes: decrypted, targets: new Set(targets.keys()), tables, joinEndpoints, resources: [...new Set([...tables, ...[...targets.values()].map(({ resource }) => resource)])] };
+  const edgeOperations = new Set(["relate", "unrelate", "modifyRelation", "delete"]);
+  const edgeIds = new Set(entries.flatMap((entry) => {
+    const target = changelogTarget(entry);
+    return target && (edgeOperations.has(String(entry.mutation.operation)) || entry.mutation.relations) ? [target.id] : [];
+  }));
+  return { edgeIds, changes: decrypted, targets: new Set(targets.keys()), tables, joinEndpoints, resources: [...new Set([...tables, ...[...targets.values()].map(({ resource }) => resource)])] };
 }
 
 
 export async function includeMissingSnapshotRows(storage: DatafnStorageAdapter, repair: OfflineRepair): Promise<void> {
   // Only rows a queued edit could have created go: a local row the server never
   // had and no edit explains (an import) is not repair's to delete.
-  const targetIds = new Set([...repair.targets].map((key) => (JSON.parse(key) as [string, string])[1]));
   for (const table of repair.tables) {
     const present = new Set(repair.changes.records[table].map((row) => row.id));
     repair.changes.deleted[table] = (await storage.listRecords(table)).map((row) => row.id)
@@ -220,7 +230,7 @@ export async function includeMissingSnapshotRows(storage: DatafnStorageAdapter, 
     const present = new Set(changes.upsert.map((row) => edgeKey(row.from, row.to)));
     for (const row of await storage.listJoinRows(store)) {
       if (typeof row.from !== "string" || typeof row.to !== "string") continue;
-      if (!present.has(edgeKey(row.from, row.to)) && (targetIds.has(row.from) || targetIds.has(row.to))) {
+      if (!present.has(edgeKey(row.from, row.to)) && (repair.edgeIds.has(row.from) || repair.edgeIds.has(row.to))) {
         changes.delete.push({ from: row.from, to: row.to });
       }
     }

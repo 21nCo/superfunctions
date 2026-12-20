@@ -297,6 +297,123 @@ describe.each(Object.entries(adapters))("repairing offline changes on %s storage
     expect(await storage.getRecord("labels", "label:imported")).toEqual({ id: "label:imported" });
   });
 
+  it("retries a repair read when a pull moves a cursor without changing a row", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const storage = create(["projects"], titleSchema);
+    await storage.upsertRecord("projects", { id: project.id, title: "B" });
+    await storage.setCursor("projects", "1");
+    await handleOfflineMutation(storage, titleSchema, {
+      resource: "projects", version: 1, operation: "merge", id: project.id, clientId, mutationId: "test-expired", record: { title: "B" },
+    }, time - maxAge);
+    const reading = deferred<void>();
+    const release = deferred<void>();
+    let reads = 0;
+    const query = vi.fn(async () => {
+      const stale = reads++ === 0;
+      if (stale) { reading.resolve(); await release.promise; }
+      return { ok: true, result: { data: [{ id: project.id, title: stale ? "A" : "B" }] } };
+    });
+    const engine = createEngine(storage, { query }, titleSchema);
+
+    const repairing = engine.processPush();
+    await reading.promise;
+    await storage.setCursor("projects", "2");
+    release.resolve();
+    await repairing;
+    expect(await storage.getRecord("projects", project.id)).toMatchObject({ title: "B" });
+    expect(await storage.changelogList()).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.waitFor(async () => expect(await storage.changelogList()).toEqual([]));
+    expect(query).toHaveBeenCalledTimes(2);
+  });
+
+  it("repairs an entry that expires while the engine is idle, with no push interval", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const storage = create(["projects"], titleSchema);
+    await storage.upsertRecord("projects", { id: project.id, title: "server" });
+    let now = time;
+    await handleOfflineMutation(storage, titleSchema, {
+      resource: "projects", version: 1, operation: "merge", id: project.id, clientId, mutationId: "test-expiring", record: { title: "optimistic" },
+    }, time - maxAge + 100);
+    const query = queryRemote(() => [{ id: project.id, title: "server" }]);
+    const engine = new SyncEngine(storage, { query, push: vi.fn(async () => { throw new Error("offline"); }) } as unknown as DatafnRemoteAdapter,
+      new EventBus(), clientId, titleSchema, { pushMaxAgeMs: maxAge, pushMaxRetries: 0 }, [], () => now);
+    engines.push(engine);
+    await engine.processPush();
+    expect(query).not.toHaveBeenCalled();
+
+    now = time + 200;
+    await vi.advanceTimersByTimeAsync(200);
+    await vi.waitFor(async () => expect(await storage.changelogList()).toEqual([]));
+    expect(await storage.getRecord("projects", project.id)).toMatchObject({ title: "server" });
+  });
+
+  it("keeps a repair pending when replaying a younger edit fails in storage", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const storage = create(["projects"], titleSchema);
+    await storage.upsertRecord("projects", { id: project.id, title: "server" });
+    const edit = (mutationId: string, record: Record<string, unknown>, timestampMs: number) => handleOfflineMutation(storage, titleSchema, {
+      resource: "projects", version: 1, operation: "merge", id: project.id, clientId, mutationId, record,
+    }, timestampMs);
+    await edit("test-expired", { title: "expired" }, time - maxAge);
+    await edit("test-younger", { note: "younger" }, time);
+    const merge = storage.mergeRecord.bind(storage);
+    let failed = false;
+    storage.mergeRecord = async (...args) => {
+      if (!failed) { failed = true; throw new Error("test storage failure"); }
+      return merge(...args);
+    };
+    const engine = createEngine(storage, { query: queryRemote(() => [{ id: project.id, title: "server" }]) }, titleSchema);
+
+    await engine.processPush();
+    expect((await storage.changelogList()).map(({ repairPending }) => repairPending)).toEqual([true, undefined]);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.waitFor(async () => expect((await storage.changelogList()).map(({ mutationId }) => mutationId)).toEqual(["test-younger"]));
+    expect(await storage.getRecord("projects", project.id)).toMatchObject({ title: "server", note: "younger" });
+  });
+
+  it("discards a snapshot requested before a repair finished", async () => {
+    const storage = create(["projects"], titleSchema);
+    await storage.upsertRecord("projects", { id: project.id, title: "optimistic" });
+    await handleOfflineMutation(storage, titleSchema, {
+      resource: "projects", version: 1, operation: "merge", id: project.id, clientId, mutationId: "test-expired", record: { title: "optimistic" },
+    }, time - maxAge);
+    const reply = deferred<unknown>();
+    const pull = vi.fn(() => reply.promise);
+    const remote = { pull, query: queryRemote(() => [{ id: project.id, title: "repaired" }]) };
+    const engine = createEngine(storage, remote, titleSchema);
+    const { createSyncFacade } = await import("../../sync.js");
+    const facade = createSyncFacade(remote as unknown as DatafnRemoteAdapter, storage, undefined, [], titleSchema,
+      new EventBus(), () => time, undefined, engine.withLocalWrite.bind(engine), engine.repairEpoch);
+
+    const pulling = facade.pull({ clientId, cursors: { projects: "0" }, tables: ["projects"] });
+    const settled = pulling.then(() => "applied", (error) => error.code);
+    await vi.waitFor(() => expect(pull).toHaveBeenCalled());
+    await engine.processPush();
+    reply.resolve({ ok: true, result: { ok: true, records: { projects: [{ id: project.id, title: "older" }] }, deleted: {}, cursors: { projects: "1" } } });
+
+    expect(await settled).toBe("CONFLICT");
+    expect(await storage.getRecord("projects", project.id)).toMatchObject({ title: "repaired" });
+  });
+
+  it("keeps a local edge that no queued edit could have created", async () => {
+    const storage = create(relationTables, relationSchema);
+    const records = { projects: [project], tasks: [task], labels: [label] };
+    await seed(storage, records);
+    await storage.setJoinRows(join, [edge]);
+    await handleOfflineMutation(storage, relationSchema, {
+      resource: "projects", version: 1, operation: "merge", id: project.id, clientId, mutationId: "test-expired", record: {},
+    }, time - maxAge);
+    const engine = createEngine(storage, { clone: snapshotRemote(() => records, { joins: { [join]: [] } }) }, relationSchema);
+
+    await engine.processPush();
+
+    expect(await storage.changelogList()).toEqual([]);
+    expect((await storage.listJoinRows(join)).map(({ from, to }) => ({ from, to }))).toEqual([{ from: edge.from, to: edge.to }]);
+  });
+
   it("retries a repair read when a local write lands during it", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const storage = create(["projects"], titleSchema);

@@ -397,6 +397,8 @@ export class SyncEngine {
   private repairFailedAt = 0;
   /** Counts applied repairs, so a pull that read before one does not write over it. */
   private repairApplies = 0;
+  /** Lets a snapshot read now tell, when it applies, whether a repair finished meanwhile. */
+  repairEpoch = () => this.repairApplies;
   /**
    * Tables a clone pass is writing (with the number of passes writing each).
    * Pulls leave these tables, and the join stores that touch them, to the
@@ -1978,7 +1980,9 @@ export class SyncEngine {
         }, Infinity);
         clearTimeout(this.expiryTimer);
         if (Number.isFinite(next) && !this.outboxSuspended && generation === this.outboxGeneration) {
-          this.expiryTimer = setTimeout(() => void this.expireOutbox(), Math.min(next, 2 ** 31 - 1));
+          this.expiryTimer = setTimeout(() => void this.expireOutbox().then(() => {
+            if (this.repairWanted && !this.inFlight) void this.settleRepairs();
+          }), Math.min(next, 2 ** 31 - 1));
           if (typeof this.expiryTimer === "object") this.expiryTimer.unref?.();
         }
         if (expired.length > 0) this.repairWanted = true;
@@ -2332,6 +2336,8 @@ export class SyncEngine {
    */
   private settleRepairs(fromTimer = false): Promise<void> {
     if (this.repairing) return this.repairing.then(() => {});
+    // An entry with a send in flight has no outcome yet. The push pass ends by coming back here.
+    if (this.pushAttempt) return Promise.resolve();
     if (this.repairRetryTimer || this.outboxSuspended || !this.isOnline) return Promise.resolve();
     // Past the timer retries, a push pass may try again, but not on every tick.
     if (!fromTimer && this.repairFailures > MAX_REPAIR_TIMER_RETRIES && Date.now() - this.repairFailedAt < 60_000) return Promise.resolve();
@@ -2421,15 +2427,18 @@ export class SyncEngine {
         }
         try {
           await validateOfflineMutation(this.storage, this.schema, entry.mutation);
-          await applyOptimisticMutationToStorage(
-            this.storage, this.schema, entry.mutation, entry.timestampMs, entry.actorId ?? getChangelogClientId(entry),
-          );
-        } catch {
-          // Keep the younger write queued and carry on with the others. A discarded
-          // predecessor may have created what it depended on, so it cannot be shown
-          // locally; a failure that repeats must not keep the repair from finishing.
+        } catch (error) {
+          const code = (error as { code?: unknown } | null)?.code;
+          if (code !== "NOT_FOUND" && code !== "RELATION_RESTRICTED" &&
+              code !== "DFQL_UNKNOWN_RELATION" && code !== "DFQL_UNSUPPORTED" && code !== "DFQL_INVALID") throw error;
+          // Keep the younger write queued. A discarded predecessor may have
+          // created the relation it depended on, so it cannot be shown locally.
           continue;
         }
+        // A storage failure ends this attempt: the repair entries stay pending and it runs again.
+        await applyOptimisticMutationToStorage(
+          this.storage, this.schema, entry.mutation, entry.timestampMs, entry.actorId ?? getChangelogClientId(entry),
+        );
       }
       assertCurrent();
       this.repairApplies++;

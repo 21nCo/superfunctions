@@ -60,6 +60,7 @@ export function createSyncFacade(
   getTimestamp?: () => number,
   e2ee?: DatafnE2eeConfig,
   withLocalWrite: <T>(work: () => Promise<T>) => Promise<T> = (work) => work(),
+  repairEpoch: () => number = () => 0,
 ): SyncFacade {
   // Helper to get current timestamp
   const timestamp = getTimestamp || (() => Date.now());
@@ -213,24 +214,34 @@ export function createSyncFacade(
     return context;
   };
 
+  // A repair that finished after a snapshot was requested holds newer rows than the snapshot.
+  const applyUnlessRepaired = async (epoch: number, apply: () => Promise<void>) => {
+    if (repairEpoch() !== epoch) {
+      throw createClientError("CONFLICT", "An offline repair finished while this snapshot was read; request it again", { path: "sync" });
+    }
+    await apply();
+  };
+
   return {
     async seed(payload: unknown) {
       return wrapSyncMethod("seed", "seed", payload);
     },
 
     async clone(payload: unknown) {
+      const epoch = repairEpoch();
       return wrapSyncMethod("clone", "clone", payload, async (result) => {
         if (storage) {
           // Applying a snapshot excludes an offline repair that is applying its own.
-          await withLocalWrite(() => applyCloneResult(storage, result as CloneResult));
+          await withLocalWrite(() => applyUnlessRepaired(epoch, () => applyCloneResult(storage, result as CloneResult)));
         }
       });
     },
 
     async pull(payload: unknown) {
+      const epoch = repairEpoch();
       return wrapSyncMethod("pull", "pull", payload, async (result) => {
         if (storage) {
-          await withLocalWrite(() => applyPullResult(storage, result as PullResult));
+          await withLocalWrite(() => applyUnlessRepaired(epoch, () => applyPullResult(storage, result as PullResult)));
         }
       });
     },
