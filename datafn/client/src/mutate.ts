@@ -602,7 +602,11 @@ export async function executeMutation(
             }
           };
           try {
-            const staged = await stageOfflineWrite(storage, append, apply, (entry) => entry.deferredUntil === deferredUntil);
+            const staged = await stageOfflineWrite(storage, append, apply, (entry) => entry.deferredUntil === deferredUntil)
+              .catch(async (error: unknown) => {
+                await schedulePushFailSoft(schedulePush);
+                throw error;
+              });
             if (staged.deferredUntil !== deferredUntil) return { ok: true, mutationId, deduped: true };
             stagedSeq = staged.seq;
           } catch (error) {
@@ -754,7 +758,11 @@ export async function executeMutation(
         const mutationRecord = mut as Record<string, unknown>;
         let result = await withStorageAccess(() =>
           handleOfflineMutation(storage, schema!, mutationRecord, getTimestamp()),
-        );
+        ).catch(async (error: unknown) => {
+          // A failure after the record committed leaves repair work behind: let a pass pick it up.
+          await schedulePushFailSoft(schedulePush);
+          throw error;
+        });
 
         // Run afterMutation hooks
         result = schema

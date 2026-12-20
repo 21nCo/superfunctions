@@ -221,7 +221,8 @@ describe.each(kinds)("bound storage wrappers on %s storage", (kind) => {
   });
 
   it("keeps a committed edit as repair work when releasing its staging fails", async () => {
-    const { target, client } = await setup(kind);
+    const { target, client, remote } = await setup(kind);
+    remote.query.mockImplementation(() => new Promise(() => {}));
     const update = target.changelogUpdate!.bind(target);
     let failures = 2;
     target.changelogUpdate = async (updates) => {
@@ -236,6 +237,41 @@ describe.each(kinds)("bound storage wrappers on %s storage", (kind) => {
     expect(await target.changelogList({ includeDeferred: true })).toEqual([
       expect.objectContaining({ mutationId: "test-release", repairPending: true, staging: false }),
     ]);
+  });
+
+  it("does not settle a committed edit when the repair marker cannot be stored either", async () => {
+    const { target, client } = await setup(kind);
+    const update = target.changelogUpdate!.bind(target);
+    target.changelogUpdate = async (updates) => {
+      if (updates.some((entry) => entry.staging === false)) throw new Error("test update failed");
+      return update(updates);
+    };
+
+    await expect(client.mutate({ resource: "task", operation: "merge", id: "task:stuck", mutationId: "test-stuck", record: { title: "x" } }))
+      .rejects.toThrow("test update failed");
+
+    const [entry] = await target.changelogList({ includeDeferred: true });
+    expect(entry).toMatchObject({ mutationId: "test-stuck", staging: true });
+    expect(entry.settled).toBeFalsy();
+  });
+
+  it("starts a pass for repair work a failed release leaves behind, with no push interval", async () => {
+    const { target, client, remote } = await setup(kind);
+    const update = target.changelogUpdate!.bind(target);
+    let failures = 2;
+    target.changelogUpdate = async (updates) => {
+      if (failures > 0 && updates.some((entry) => entry.staging === false)) { failures--; throw new Error("test release failed"); }
+      return update(updates);
+    };
+    remote.clone.mockImplementation(async ({ page: { table } }: { page: { table: string } }) => ({
+      ok: true, result: { ok: true, completePage: true, data: { [table]: [] }, cursors: { [table]: "1" }, next: { [table]: null } },
+    }));
+
+    await expect(client.mutate({ resource: "task", operation: "merge", id: "task:idle", mutationId: "test-idle", record: { title: "x" } }))
+      .rejects.toThrow("test release failed");
+
+    await vi.waitFor(async () => expect(await target.changelogList({ includeDeferred: true })).toEqual([]));
+    expect(await target.getRecord("task", "task:idle")).toBeNull();
   });
 
   it("publishes an edit after one failed staging release", async () => {

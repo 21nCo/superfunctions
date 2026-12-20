@@ -766,17 +766,18 @@ export async function stageOfflineWrite(
   apply: (target: DatafnStorageAdapter, preserveMergeCreation?: boolean) => Promise<EntryPatch | void>,
   shouldApply: (entry: DatafnChangelogEntry) => boolean = () => true,
 ): Promise<DatafnChangelogEntry> {
+  const committed = new Set<number>();
   const lastSeq = storage.hasWrappedOptimisticMethods && storage.changelogUpdate
     ? (await storage.changelogList({ limit: 0xffffffff, includeDeferred: true })).reduce((last, entry) => Math.max(last, entry.seq), 0)
     : undefined;
   try {
-    return await stageEntry(storage, append, apply, shouldApply);
+    return await stageEntry(storage, append, apply, shouldApply, (seq) => committed.add(seq));
   } catch (error) {
     // A wrapper can persist the row and then reject. Its staging entry would
     // fence every later write that depends on it, so settle what appeared.
     if (lastSeq !== undefined) {
       const orphans = (await storage.changelogList({ limit: 0xffffffff, includeDeferred: true }).catch(() => []))
-        .filter((entry) => entry.seq > lastSeq && entry.staging && !entry.settled);
+        .filter((entry) => entry.seq > lastSeq && entry.staging && !entry.settled && !committed.has(entry.seq));
       await storage.changelogUpdate!(orphans.map(({ seq }) => ({ seq, settled: true }))).catch(() => {});
     }
     throw error;
@@ -788,6 +789,7 @@ async function stageEntry(
   stage: (target: DatafnStorageAdapter, staging?: true) => Promise<DatafnChangelogEntry>,
   apply: (target: DatafnStorageAdapter, preserveMergeCreation?: boolean) => Promise<EntryPatch | void>,
   shouldApply: (entry: DatafnChangelogEntry) => boolean,
+  onCommitted: (seq: number) => void,
 ): Promise<DatafnChangelogEntry> {
   const append = async (target: DatafnStorageAdapter, staging?: true) => {
     const entry = await stage(target, staging);
@@ -829,6 +831,7 @@ async function stageEntry(
         return entry;
       });
       afterCommit = true;
+      onCommitted(committed.seq);
       if (wrapped && committed.staging && stagedSeq === committed.seq) {
         const release = () => storage.changelogUpdate?.([{ seq: committed.seq, staging: false, ...patch }]);
         try {

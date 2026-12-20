@@ -1,5 +1,6 @@
 import {
   endpointList,
+  findRelationMatch,
   normalizeRelationPayload,
   getJoinStoreKey,
   getRelationKeyName,
@@ -223,9 +224,16 @@ export async function readOfflineRepair(
   for (const entry of entries) {
     const target = changelogTarget(entry);
     if (!target || typeof entry.mutation.relations !== "object" || entry.mutation.relations === null) continue;
-    for (const payload of Object.values(entry.mutation.relations as Record<string, unknown>)) {
+    for (const [name, payload] of Object.entries(entry.mutation.relations as Record<string, unknown>)) {
+      // Only that relation's own join stores can hold the edge it names.
+      const relation = findRelationMatch(schema, target.resource, name)?.relation;
+      if (relation?.type !== "many-many") continue;
+      const stores = endpointList(relation.from).flatMap((from) => endpointList(relation.to)
+        .map((to) => getJoinStoreKey(from, getRelationKeyName(relation, to), to)));
       try {
-        for (const { toId } of normalizeRelationPayload(payload)) edgePairs.add(JSON.stringify([target.id, toId].sort()));
+        for (const { toId } of normalizeRelationPayload(payload)) {
+          for (const store of stores) edgePairs.add(JSON.stringify([store, ...[target.id, toId].sort()]));
+        }
       } catch {
         // A stale payload names no edge.
       }
@@ -249,7 +257,7 @@ export async function includeMissingSnapshotRows(storage: DatafnStorageAdapter, 
     const present = new Set(changes.upsert.map((row) => edgeKey(row.from, row.to)));
     for (const row of await storage.listJoinRows(store)) {
       if (typeof row.from !== "string" || typeof row.to !== "string") continue;
-      if (!present.has(edgeKey(row.from, row.to)) && (repair.edgeIds.has(row.from) || repair.edgeIds.has(row.to) || repair.edgePairs.has(JSON.stringify([row.from, row.to].sort())))) {
+      if (!present.has(edgeKey(row.from, row.to)) && (repair.edgeIds.has(row.from) || repair.edgeIds.has(row.to) || repair.edgePairs.has(JSON.stringify([store, ...[row.from, row.to].sort()])))) {
         changes.delete.push({ from: row.from, to: row.to });
       }
     }

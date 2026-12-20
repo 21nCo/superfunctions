@@ -56,6 +56,13 @@ const LEGACY_RECEIPT_CUTOFF = "(legacy-receipt-cutoff)";
 
 const OUTBOX_CONTEXT_CHANGED = Symbol("outbox-context-changed");
 const MAX_REPAIR_TIMER_RETRIES = 6;
+
+/** A repair finished while a snapshot was being read, so the snapshot is stale. */
+class RepairEpochChanged extends Error {
+  constructor() {
+    super("An offline repair finished while this snapshot was read");
+  }
+}
 const REFUSAL_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 
 function isNativeBackedSearchProvider(
@@ -406,7 +413,7 @@ export class SyncEngine {
   /** Applies a snapshot read since `epoch` unless a repair finished in between. */
   private applyUnlessRepaired<T>(epoch: string, apply: () => Promise<T>): Promise<T> {
     return this.withLocalWrite(async () => {
-      if (await this.repairEpoch() !== epoch) throw new Error("An offline repair finished while this snapshot was read");
+      if (await this.repairEpoch() !== epoch) throw new RepairEpochChanged();
       return apply();
     });
   }
@@ -942,6 +949,17 @@ export class SyncEngine {
    * Implements HOOK-001 and EVT-003
    */
   private async cloneResources(tables: string[]) {
+    // A repair by another client during the read makes the pages stale: read again.
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.cloneResourcesOnce(tables);
+      } catch (error) {
+        if (!(error instanceof RepairEpochChanged) || attempt >= 2) throw error;
+      }
+    }
+  }
+
+  private async cloneResourcesOnce(tables: string[]) {
     for (const table of tables) {
       this.cloningTables.set(table, (this.cloningTables.get(table) ?? 0) + 1);
       this.cloneStarts.set(table, (this.cloneStarts.get(table) ?? 0) + 1);
@@ -2428,6 +2446,13 @@ export class SyncEngine {
       if (await fingerprintRepairScope(this.storage, this.schema, begin.entries, outbox) !== begin.fingerprint) {
         throw new OfflineRepairCheckpointMoved();
       }
+      // Before any row changes, so another client's older snapshot cannot overwrite them.
+      // An adapter that cannot share locks between clients has no other client to tell.
+      try {
+        await this.storage.setCursor(REPAIR_EPOCH_CURSOR, String(Number(await this.storage.getCursor(REPAIR_EPOCH_CURSOR).catch(() => null) ?? 0) + 1));
+      } catch (error) {
+        if (this.storage.withSyncLock) throw error;
+      }
       await includeMissingSnapshotRows(this.storage, snapshot);
       await applyPullResult(this.storage, snapshot.changes);
       const rejected: DatafnChangelogEntry[] = [];
@@ -2458,7 +2483,6 @@ export class SyncEngine {
       }
       assertCurrent();
       this.repairApplies++;
-      await this.storage.setCursor(REPAIR_EPOCH_CURSOR, String(Number(await this.storage.getCursor(REPAIR_EPOCH_CURSOR).catch(() => null) ?? 0) + 1)).catch(() => {});
       await this.updateOutbox([
         ...begin.entries.map(({ seq }) => ({ seq, settled: true, repairPending: false })),
         ...rejected.map(({ seq }) => ({ seq, settled: true })),
