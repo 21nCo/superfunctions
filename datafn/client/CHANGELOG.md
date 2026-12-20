@@ -11,8 +11,9 @@ Pairs with `@datafn/server` 0.10.0. Repair of an edit that has related records n
   repaired: the client reads the affected records, their related records and the
   records a local delete cascaded into from the server, replaces the local rows,
   replays the edits still waiting to be sent in queue order, and then updates
-  the search index. The paged reads of tables and join stores are checked to be
-  at one position (separate single-record queries share none), and a read is
+  the search index. Each table and join store read in pages must report the same
+  position on every page (positions are not compared across stores, and separate
+  single-record queries share none), and a read is
   discarded and retried when a local write, pull, clone or clear changes what it
   replaces. The design and its known limits are in
   `datafn/client/OFFLINE-REPAIR.md` in the repository (DATA-171, DATA-174).
@@ -22,9 +23,9 @@ Pairs with `@datafn/server` 0.10.0. Repair of an edit that has related records n
 - Automatic offline retries stop after 12 hours by default
   (`sync.pushMaxAgeMs`; keep it shorter than the server's receipt retention).
   Expired and cutoff-refused edits are kept for repair instead of being sent
-  (DATA-171). With an adapter that implements `changelogUpdate` (the memory and
-  IndexedDB adapters do) these outcomes survive a restart; other adapters keep
-  them in memory only.
+  (DATA-171). With an adapter that stores `changelogUpdate` durably (the IndexedDB
+  adapter does) these outcomes survive a restart; the memory adapter and
+  adapters without `changelogUpdate` lose them with the process.
 - The outbox keeps dependent edits behind repair work; pending changes, deferred
   writes and queries before a repair are reported consistently.
 - Breaking: `switchContext` to a different namespace needs separate storage for
