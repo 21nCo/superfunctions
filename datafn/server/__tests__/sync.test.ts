@@ -1,5 +1,5 @@
 import { memoryAdapter } from "@superfunctions/db/adapters";
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeEach } from "vitest";
 import { getJoinStoreKey, getRelationJoinTableName } from "@datafn/core";
 import { createDatafnServer } from "../src/server.js";
 import { fixtureF1Data, fixtureF1Schema } from "./fixtures/f1.js";

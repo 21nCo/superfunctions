@@ -727,6 +727,39 @@ describe.each(Object.entries(adapters))("repairing offline changes on %s storage
     await expect(Promise.race([second, new Promise((resolve) => setTimeout(() => resolve("waiting"), 3_000))])).resolves.toBe("started");
   }, 10_000);
 
+  it("changes the snapshot token when another client clears the storage", async () => {
+    const storage = create(["projects"], titleSchema);
+    const engine = createEngine(storage, {}, titleSchema);
+    const otherClient = createEngine(storage, {}, titleSchema);
+    const before = await engine.repairEpoch();
+
+    await otherClient.clearLocalStorage();
+
+    expect(await engine.repairEpoch()).not.toBe(before);
+  });
+
+  it("does not go on to the initial sync when sync is stopped during the repair wait", async () => {
+    const storage = create(["projects"], titleSchema);
+    await storage.upsertRecord("projects", { id: project.id, title: "optimistic" });
+    await handleOfflineMutation(storage, titleSchema, {
+      resource: "projects", version: 1, operation: "merge", id: project.id, clientId, mutationId: "test-expired", record: { title: "optimistic" },
+    }, time - maxAge);
+    await storage.changelogUpdate!([{ seq: (await storage.changelogList())[0].seq, repairPending: true }]);
+    await storage.setCursor("__datafn_repair_epoch__", "1");
+    const reply = deferred<unknown>();
+    const query = vi.fn(() => reply.promise);
+    const clone = vi.fn(async () => ({ ok: true, result: { ok: true, data: { projects: [] }, cursors: { projects: "1" }, joins: {} } }));
+    const engine = createEngine(storage, { clone, pull: vi.fn(), query }, titleSchema);
+
+    const starting = engine.start();
+    await vi.waitFor(() => expect(query).toHaveBeenCalled());
+    engine.stop();
+    reply.resolve({ ok: true, result: { data: [{ id: project.id, title: "server" }] } });
+    await starting;
+
+    expect(clone).not.toHaveBeenCalled();
+  });
+
   it("ends a snapshot that began while a repair was applying", async () => {
     const storage = create(["projects"], titleSchema);
     await storage.upsertRecord("projects", { id: project.id, title: "optimistic" });
@@ -811,19 +844,28 @@ describe.each(Object.entries(adapters))("repairing offline changes on %s storage
     await handleOfflineMutation(storage, titleSchema, {
       resource: "projects", version: 1, operation: "merge", id: project.id, clientId, mutationId: "test-sending", record: { title: "optimistic" },
     }, time - maxAge + 500);
-    const push = vi.fn(() => new Promise(() => {}));
+    const sendReply = deferred<unknown>();
+    const push = vi.fn(() => sendReply.promise);
     const sending = createEngine(storage, { push }, titleSchema, { pushMaxAgeMs: maxAge });
     const other = createEngine(storage, { query: queryRemote(() => [{ id: project.id, title: "server" }]) }, titleSchema, { pushMaxAgeMs: maxAge });
-    void sending.processPush();
-    await vi.waitFor(() => expect(push).toHaveBeenCalled());
-    const [entry] = await storage.changelogList();
-    await storage.changelogUpdate!([{ seq: entry.seq, repairPending: true }]);
+    const sent = sending.processPush();
+    let repairing: Promise<void> | undefined;
+    try {
+      await vi.waitFor(() => expect(push).toHaveBeenCalled());
+      const [entry] = await storage.changelogList();
+      await storage.changelogUpdate!([{ seq: entry.seq, repairPending: true }]);
 
-    const repairing = (other as unknown as { settleRepairs(): Promise<void> }).settleRepairs();
-    const outcome = await Promise.race([repairing.then(() => "repaired"), new Promise((resolve) => setTimeout(() => resolve("waiting"), 100))]);
+      repairing = (other as unknown as { settleRepairs(): Promise<void> }).settleRepairs();
+      const outcome = await Promise.race([repairing.then(() => "repaired"), new Promise((resolve) => setTimeout(() => resolve("waiting"), 100))]);
 
-    expect(outcome).toBe("waiting");
-    expect(await storage.getRecord("projects", project.id)).toMatchObject({ title: "optimistic" });
+      expect(outcome).toBe("waiting");
+      expect(await storage.getRecord("projects", project.id)).toMatchObject({ title: "optimistic" });
+    } finally {
+      // The send ends, so neither engine is left holding the outbox lock.
+      sendReply.resolve({ ok: true, result: { ok: true, applied: [] } });
+      await sent;
+      await repairing;
+    }
   });
 
   it("keeps a clone page read before another client's repair from overwriting it", async () => {
@@ -839,7 +881,8 @@ describe.each(Object.entries(adapters))("repairing offline changes on %s storage
     const repairer = createEngine(storage, { query: queryRemote(() => [{ id: project.id, title: "repaired" }]) }, titleSchema);
     const cloned = (cloning as unknown as { cloneResources(tables: string[]): Promise<void> }).cloneResources(["projects"]).then(() => "cloned", () => "refused");
     await vi.waitFor(() => expect((cloning as unknown as { cloneStarts: Map<string, number> }).cloneStarts.get("projects")).toBe(1));
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    // The page request is out, so the clone has taken its epoch.
+    await vi.waitFor(() => expect(clone).toHaveBeenCalledTimes(1));
 
     await repairer.processPush();
     reply.resolve({ ok: true, result: { ok: true, data: { projects: [{ id: project.id, title: "older page" }] }, cursors: { projects: "1" }, joins: {} } });

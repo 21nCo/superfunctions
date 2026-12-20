@@ -15,7 +15,7 @@ import type {
 } from "@datafn/core";
 import { OPTIMISTIC_TRANSACTION_ESCAPED, OptimisticTransactionCommittedError, type DatafnChangelogEntry, type DatafnStorageAdapter } from "../storage.js";
 import { createClientError } from "../errors.js";
-import { detachedParents } from "../sync/outboxOrdering.js";
+import { detachedByRelate, detachedParents } from "../sync/outboxOrdering.js";
 import {
   endpointIncludes,
   endpointList,
@@ -710,7 +710,10 @@ export async function handleOfflineMutation(
   const sanitizedMutation = sanitizeCapabilityReadonlyFields(schema, mutation);
 
   const unlinks = typeof mutation.resource === "string" && typeof id === "string"
-    ? detachedParents(schema, sanitizedMutation, await storage.getRecord(mutation.resource, id)) : [];
+    ? [...new Set([
+      ...detachedParents(schema, sanitizedMutation, await storage.getRecord(mutation.resource, id)),
+      ...await detachedByRelate(schema, sanitizedMutation, (resource, recordId) => storage.getRecord(resource, recordId)),
+    ])] : [];
   const entry = {
     clientId,
     mutationId,
@@ -792,6 +795,12 @@ async function stageEntry(
   shouldApply: (entry: DatafnChangelogEntry) => boolean,
   onCommitted: (seq: number) => void,
 ): Promise<DatafnChangelogEntry> {
+  // A retry under the same mutation ID dedupes onto the entry; its first apply recorded the creation outcome.
+  const settledPatch = (entry: DatafnChangelogEntry, patch: EntryPatch | undefined): EntryPatch | undefined => {
+    if (!patch || entry.creates === undefined) return patch;
+    const { creates: _first, ...rest } = patch;
+    return Object.keys(rest).length > 0 ? rest : undefined;
+  };
   const append = async (target: DatafnStorageAdapter, staging?: true) => {
     const entry = await stage(target, staging);
     // Reusing a repair-only entry would report success for a write that is never sent.
@@ -822,7 +831,7 @@ async function stageEntry(
         const entry = prestaged ?? await append(target, wrapped || undefined);
         if (shouldApply(entry)) {
           if (entry.staging) stagedSeq = entry.seq;
-          patch = (await apply(target)) || undefined;
+          patch = settledPatch(entry, (await apply(target)) || undefined);
           // A wrapper can bind the journal update to the live adapter, which would
           // make the entry sendable before its record commits. Release it afterwards.
           if (!wrapped && (entry.staging || patch)) {
@@ -875,7 +884,9 @@ async function stageEntry(
   const liveRevision = prestaged ? revisionBeforeScope : storage.optimisticWriteRevision;
   let patch: EntryPatch | undefined;
   try {
-    patch = (await apply(storage, preserveMergeCreation)) || undefined;
+    patch = settledPatch(entry, (await apply(storage, preserveMergeCreation)) || undefined);
+    // The record is applied: a failed release below must not let orphan cleanup settle the entry.
+    onCommitted(entry.seq);
   } catch (error) {
     // A failed cleanup still leaves the entry ineligible for any send.
     await retainRefusal(entry.seq, trackLiveWrite && liveRevision !== storage.optimisticWriteRevision);

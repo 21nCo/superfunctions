@@ -53,6 +53,43 @@ export function detachedParents(
   return [...keys];
 }
 
+/**
+ * The records a `relate` or `modifyRelation` moves records away from by rewriting their foreign
+ * key: the former parents of the records whose key it writes, read before the edit applies.
+ */
+export async function detachedByRelate(
+  schema: DatafnSchema, mutation: Record<string, unknown>,
+  getRecord: (resource: string, id: string) => Promise<Record<string, unknown> | null>,
+): Promise<string[]> {
+  const { resource, id, operation, relations } = mutation;
+  if ((operation !== "relate" && operation !== "modifyRelation") || typeof resource !== "string" ||
+      typeof id !== "string" || typeof relations !== "object" || relations === null) return [];
+  const keys = new Set<string>();
+  for (const [name, payload] of Object.entries(relations)) {
+    const match = findRelationMatch(schema, resource, name);
+    if (!match) continue;
+    const { relation, direction } = match;
+    const writesOwn = direction === "forward" && relation.type === "many-one";
+    const writesTargets = (direction === "forward" && (relation.type === "one-many" || relation.type === "htree")) ||
+      (direction === "inverse" && relation.type === "many-one");
+    if (!writesOwn && !writesTargets) continue;
+    const field = writesOwn || relation.type === "many-one" ? relationFkFieldForManyOne(relation)
+      : relation.type === "htree" ? (relation.fkField || relation.foreignKey || relation.inverse || "parentId")
+      : relationFkFieldForOneMany(relation);
+    try {
+      for (const { toId } of normalizeRelationPayload(payload)) {
+        const child = writesOwn ? { resource, id } : { resource: resolveEndpointResource(relationTargetEndpoint(relation, direction), toId, schema), id: toId };
+        if (!child.resource) continue;
+        const existing = await getRecord(child.resource, child.id);
+        for (const key of detachedParents(schema, { resource: child.resource, operation: "merge", record: { [field]: writesOwn ? toId : id } }, existing)) keys.add(key);
+      }
+    } catch {
+      // A stale or malformed payload is left to normal push validation.
+    }
+  }
+  return [...keys];
+}
+
 export function mutationFootprint(
   schema: DatafnSchema, mutation: Record<string, unknown>, detached: readonly string[] = [],
   cascaded: readonly string[] = [],

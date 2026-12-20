@@ -202,12 +202,18 @@ describe.each(kinds)("bound storage wrappers on %s storage", (kind) => {
     } });
 
     const refused = client.mutate({ resource: "task", operation: "merge", id: "task:refused", mutationId: "test-refused", record: { title: "refused" } });
-    await vi.waitFor(async () => expect(await target.changelogList({ includeDeferred: true })).toHaveLength(1));
-    const pulling = client.sync.pull({ clientId: "test-client", cursors: { label: "0" }, tables: ["label"] });
-    // An unlocked pull would apply now, while the refused write is still in its scope.
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    release();
-    await expect(refused).rejects.toThrow("test scoped write refused");
+    const rejection = expect(refused).rejects.toThrow("test scoped write refused");
+    let pulling!: Promise<unknown>;
+    try {
+      await vi.waitFor(async () => expect(await target.changelogList({ includeDeferred: true })).toHaveLength(1));
+      pulling = client.sync.pull({ clientId: "test-client", cursors: { label: "0" }, tables: ["label"] });
+      // An unlocked pull would apply now, while the refused write is still in its scope.
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    } finally {
+      // The gated write ends, so a failed assertion cannot leave teardown waiting behind it.
+      release();
+    }
+    await rejection;
     await pulling;
     expect(await target.getRecord("label", "label:pulled")).toMatchObject({ name: "pulled" });
 
@@ -755,5 +761,35 @@ describe("a merge retried after its optimistic write committed", () => {
     }, start);
 
     expect(await storage.changelogList()).toEqual([expect.objectContaining({ mutationId: "test-retried", creates: true })]);
+  });
+});
+
+describe.each(kinds)("former parents and retries on %s storage", (kind) => {
+  it("holds the delete of a record's former parent behind an expired reparenting relate", async () => {
+    const { target, client, sent, clock } = await setupOrdering(kind);
+    await target.upsertRecord("project", { id: "project:a", name: "former" });
+    await target.upsertRecord("project", { id: "project:b", name: "new" });
+    await target.upsertRecord("task", { id: "task:1", title: "child", projectId: "project:a" });
+    await client.mutate({ resource: "task", operation: "relate", id: "task:1", mutationId: "test-reparent", relations: { project: "project:b" } });
+    expect(await target.changelogList()).toEqual([expect.objectContaining({ unlinks: [JSON.stringify(["project", "project:a"])] })]);
+
+    clock.now = start + maxAge + 100;
+    await client.mutate({ resource: "task", operation: "relate", id: "task:1", mutationId: "test-reparent-again", relations: { project: "project:b" } });
+    await client.mutate({ resource: "project", operation: "delete", id: "project:a", mutationId: "test-delete-former" });
+    await client.mutate({ resource: "thread", operation: "merge", id: "thread:1", mutationId: "test-independent", record: { name: "independent" } });
+    await client.sync.schedulePush();
+    await vi.waitFor(() => expect(sent.map(({ mutationId }) => mutationId)).toEqual(["test-independent"]));
+  });
+
+  it("keeps the creation outcome of an unsent merge when the same mutation ID is retried", async () => {
+    const target = make[kind](orderingSchema);
+    const merge = () => handleOfflineMutation(target, orderingSchema, {
+      resource: "item", version: 1, operation: "merge", id: "item:new", clientId: "test-client", mutationId: "test-same-id", record: { title: "created" },
+    }, start);
+
+    await merge();
+    await merge();
+
+    expect(await target.changelogList()).toEqual([expect.objectContaining({ mutationId: "test-same-id", creates: true })]);
   });
 });

@@ -241,10 +241,16 @@ async function listPendingChanges(storage: DatafnStorageAdapter): Promise<Datafn
     .filter((entry) => !entry.settled && !entry.repairPending && !entry.staging);
 }
 
-/** Ids of records whose edits were refused or expired and now wait for repair. */
-async function listRepairIds(storage: DatafnStorageAdapter, resource: unknown): Promise<Set<string>> {
+/**
+ * One read of the journal: the edits still to be sent, and the ids of records whose edits were
+ * refused or expired and now wait for repair.
+ */
+async function listOutboxChanges(storage: DatafnStorageAdapter, resource: unknown) {
   const entries = await storage.changelogList({ limit: ALL_CHANGELOG_ENTRIES, includeDeferred: true });
-  return pendingIdsForResource(entries.filter((entry) => entry.repairPending && !entry.settled), resource);
+  return {
+    pending: entries.filter((entry) => !entry.settled && !entry.repairPending && !entry.staging),
+    repairIds: pendingIdsForResource(entries.filter((entry) => entry.repairPending && !entry.settled), resource),
+  };
 }
 
 function pendingIdsForResource(changes: readonly DatafnChangelogEntry[], resource: unknown): Set<string> {
@@ -1402,7 +1408,7 @@ async function overlayLocalQueryResult(
       ...unpaginatedQuery
     } = query;
     const localQuery = injectLocalCapabilityAutoFilters(unpaginatedQuery, schema);
-    const [localResult, pendingChanges, repairIds] = await Promise.all([
+    const [localResult, { pending: pendingChanges, repairIds }] = await Promise.all([
       executeLocalQuery(
         storage,
         schema,
@@ -1410,8 +1416,7 @@ async function overlayLocalQueryResult(
         schemaIndex,
         temporal,
       ),
-      listPendingChanges(storage),
-      listRepairIds(storage, query.resource),
+      listOutboxChanges(storage, query.resource),
     ]);
     const pendingLocalIds = pendingIdsForResource(pendingChanges, query.resource);
     for (const id of pendingLocalIds) repairIds.delete(id);

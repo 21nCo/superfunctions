@@ -34,9 +34,10 @@ Repair has its own retry timer and never holds a storage lock while it reads.
    of its table. A page at another position, or a different position when the
    read ends, discards the read.
 2. Apply. Under the write lock, repair checks that the outbox and the affected
-   rows are as they were when the read began. A local write, pull, clone or
-   clear in between discards the read. Otherwise it replaces the rows and join
-   rows with the server's.
+   rows are as they were when the read began. A change to the entries or rows
+   the repair replaces, a cursor move from a pull or clone, or a clear in
+   between discards the read; a local write to an unrelated record does not.
+   Otherwise it replaces the rows and join rows with the server's.
 3. Replay. Repair then replays the edits still waiting to be sent, in queue
    order. It never replays a repaired edit, an edit the server has confirmed or
    an edit that is still being staged. An edit written for an older schema
@@ -54,9 +55,10 @@ retries on a timer, then on every later push pass, reconnect and restart.
 Optimistic writes and their journal entries share the write lock. An entry
 stays unsendable (`staging`) until its optimistic record is committed, also
 when a storage wrapper binds the journal update to the live adapter. A write
-that fails locally leaves a settled `staging` entry that keeps its identity and
+that fails locally and leaves a settled `staging` entry keeps its identity and
 original deadline, so a retry under the same mutation ID rejoins the queue with
-that deadline. A write that changed the live adapter before it failed becomes
+that deadline. A failure that the adapter rolls back completely, journal row
+included, leaves no entry, and a retry then starts a new deadline. A write that changed the live adapter before it failed becomes
 repair work, and a retry under its ID reports a conflict until the repair is
 done. A clear drops debounced edits that wait to publish, and a late reply for
 an entry sent before the clear settles nothing.

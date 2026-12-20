@@ -418,7 +418,8 @@ export class SyncEngine {
     const shared = await this.readSharedRepairEpoch();
     // An odd count means a repair is applying (or stopped before it finished): no
     // snapshot read meanwhile may be applied, so it never matches another reading.
-    return Number(shared) % 2 === 1 ? `busy:${Math.random()}` : `${this.repairApplies}:${shared}`;
+    // The clear epoch too: a clear resets the repair counts, which could repeat an earlier reading.
+    return Number(shared) % 2 === 1 ? `busy:${Math.random()}` : `${this.repairApplies}:${shared}:${await this.readClearEpoch()}`;
   };
 
   /**
@@ -587,6 +588,9 @@ export class SyncEngine {
       await this.repairing?.catch(() => {});
       if (await repairApplying()) await sleep(1_000);
     }
+
+    // A stop during the repair wait ends this start: it must not go on to read or close storage.
+    if (!this.started || session !== this.startSession) return;
 
     // 1. Initial sync
     try { await this.initializeSync(); }
@@ -2507,7 +2511,10 @@ export class SyncEngine {
         await this.advanceSharedRepairEpoch(true, true);
         return undefined;
       }
-      return { entries, fingerprint: await fingerprintRepairScope(this.storage, this.schema, entries, outbox) };
+      return {
+        entries, clearEpoch: await this.readClearEpoch(),
+        fingerprint: await fingerprintRepairScope(this.storage, this.schema, entries, outbox),
+      };
     });
     if (!begin) return [];
     const reads = {
@@ -2521,7 +2528,9 @@ export class SyncEngine {
     return applying(() => this.withLocalWrite(async () => {
       assertCurrent();
       const outbox = await this.readOutbox();
-      if (await fingerprintRepairScope(this.storage, this.schema, begin.entries, outbox) !== begin.fingerprint) {
+      // A clear in this or another tab since the read began makes it stale, even if the same rows came back.
+      if (await this.readClearEpoch() !== begin.clearEpoch ||
+          await fingerprintRepairScope(this.storage, this.schema, begin.entries, outbox) !== begin.fingerprint) {
         throw new OfflineRepairCheckpointMoved();
       }
       // Before any row changes, so another client's older snapshot cannot overwrite them.
