@@ -738,13 +738,24 @@ export async function stageOfflineWrite(
   apply: (target: DatafnStorageAdapter, preserveMergeCreation?: boolean) => Promise<void>,
   shouldApply: (entry: DatafnChangelogEntry) => boolean = () => true,
 ): Promise<DatafnChangelogEntry> {
+  const trackLiveWrite = storage.hasWrappedOptimisticMethods && storage.optimisticWriteRevision !== undefined;
+  const retainRefusal = (seq: number, repairPending = false) => storage.changelogUpdate?.([
+    repairPending ? { seq, repairPending: true, staging: false, deferredUntil: undefined } : { seq, settled: true },
+  ]).catch(() => {});
+  let prestaged: DatafnChangelogEntry | undefined;
+  let revisionBeforeScope: number | undefined;
   let preserveMergeCreation = false;
   if (storage.withOptimisticTransaction && storage.supportsOptimisticTransaction !== false) {
+    // A bound method can change the live adapter before the scoped copy commits.
+    if (trackLiveWrite && storage.changelogUpdate) {
+      prestaged = await append(storage, true);
+      revisionBeforeScope = storage.optimisticWriteRevision;
+    }
     let stagedSeq: number | undefined;
     try {
       return await storage.withOptimisticTransaction(async (target) => {
         const staging = storage.hasWrappedOptimisticMethods || undefined;
-        const entry = await append(target, staging);
+        const entry = prestaged ?? await append(target, staging);
         if (shouldApply(entry)) {
           if (entry.staging) stagedSeq = entry.seq;
           await apply(target);
@@ -755,11 +766,14 @@ export async function stageOfflineWrite(
     } catch (error) {
       if (error instanceof OptimisticTransactionCommittedError) {
         if (!error.canRetry) {
-          if (stagedSeq !== undefined) await storage.changelogUpdate?.([{ seq: stagedSeq, settled: true }]).catch(() => {});
+          if (stagedSeq !== undefined) await retainRefusal(stagedSeq);
           throw error.original;
         }
         preserveMergeCreation = true;
-      } else if (error !== OPTIMISTIC_TRANSACTION_ESCAPED) throw error;
+      } else if (error !== OPTIMISTIC_TRANSACTION_ESCAPED) {
+        if (prestaged?.staging) await retainRefusal(prestaged.seq, revisionBeforeScope !== storage.optimisticWriteRevision);
+        throw error;
+      }
     }
   }
   if (!storage.changelogUpdate) {
@@ -768,13 +782,14 @@ export async function stageOfflineWrite(
     await apply(storage, preserveMergeCreation);
     return append(storage);
   }
-  const entry = await append(storage, true);
+  const entry = prestaged ?? await append(storage, true);
   if (!entry.staging || !shouldApply(entry)) return entry;
+  const liveRevision = prestaged ? revisionBeforeScope : storage.optimisticWriteRevision;
   try {
     await apply(storage, preserveMergeCreation);
   } catch (error) {
     // A failed cleanup still leaves the entry ineligible for any send.
-    await storage.changelogUpdate([{ seq: entry.seq, settled: true }]).catch(() => {});
+    await retainRefusal(entry.seq, trackLiveWrite && liveRevision !== storage.optimisticWriteRevision);
     throw error;
   }
   await storage.changelogUpdate([{ seq: entry.seq, staging: false }]);

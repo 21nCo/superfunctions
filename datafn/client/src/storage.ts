@@ -164,6 +164,8 @@ export interface DatafnStorageAdapter {
   withSyncLock?<T>(domain: "write" | "outbox", work: () => Promise<T>): Promise<T>;
   readonly supportsOptimisticTransaction?: boolean;
   readonly hasWrappedOptimisticMethods?: boolean;
+  /** Tracks writes to the live adapter, apart from its scoped transaction. */
+  readonly optimisticWriteRevision?: number;
   /** Commits the optimistic record and join changes together with their outbox entry. */
   withOptimisticTransaction?<T>(work: (storage: DatafnStorageAdapter) => Promise<T>): Promise<T>;
   /**

@@ -519,7 +519,7 @@ export async function executeMutation(
         ? mutation.debounceKey
         : undefined;
     const debounceMs =
-      typeof mutation.debounceMs === "number" ? mutation.debounceMs : 1500;
+      typeof mutation.debounceMs === "number" && Number.isFinite(mutation.debounceMs) ? mutation.debounceMs : 1500;
 
     if (
       debounceKey &&

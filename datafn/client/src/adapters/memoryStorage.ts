@@ -374,6 +374,10 @@ export class MemoryStorageAdapter implements DatafnStorageAdapter {
     return hasWrappedOptimisticMethods(this, MemoryStorageAdapter.prototype);
   }
 
+  get optimisticWriteRevision(): number {
+    return this.storageRevision;
+  }
+
   get supportsOptimisticTransaction(): boolean {
     // A customized merge can be bound to the live adapter instead of the scoped copy.
     return this.mergeRecord === MemoryStorageAdapter.prototype.mergeRecord;
