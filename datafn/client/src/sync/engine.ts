@@ -408,7 +408,12 @@ export class SyncEngine {
    * Lets a snapshot read now tell, when it applies, whether a repair finished
    * meanwhile, here or in another client of the same database.
    */
-  repairEpoch = async () => `${this.repairApplies}:${await this.readSharedRepairEpoch()}`;
+  repairEpoch = async () => {
+    const shared = await this.readSharedRepairEpoch();
+    // An odd count means a repair is applying (or stopped before it finished): no
+    // snapshot read meanwhile may be applied, so it never matches another reading.
+    return Number(shared) % 2 === 1 ? `busy:${Math.random()}` : `${this.repairApplies}:${shared}`;
+  };
 
   /**
    * The count other clients of the database share. A failed read is a failure: reading
@@ -424,9 +429,12 @@ export class SyncEngine {
     }
   }
 
-  private async bumpSharedRepairEpoch() {
+  /** Marks a repair as applying (odd) before it changes rows, and as done (even) after. */
+  private async advanceSharedRepairEpoch(done: boolean) {
     try {
-      await this.storage.setCursor(REPAIR_EPOCH_CURSOR, String(Number(await this.readSharedRepairEpoch()) + 1));
+      const count = Number(await this.readSharedRepairEpoch());
+      const next = done ? (count % 2 === 1 ? count + 1 : count + 2) : (count % 2 === 1 ? count : count + 1);
+      if (next !== count) await this.storage.setCursor(REPAIR_EPOCH_CURSOR, String(next));
     } catch (error) {
       if (this.storage.withSyncLock) throw error;
     }
@@ -2469,7 +2477,7 @@ export class SyncEngine {
         throw new OfflineRepairCheckpointMoved();
       }
       // Before any row changes, so another client's older snapshot cannot overwrite them.
-      await this.bumpSharedRepairEpoch();
+      await this.advanceSharedRepairEpoch(false);
       await includeMissingSnapshotRows(this.storage, snapshot);
       await applyPullResult(this.storage, snapshot.changes);
       const rejected: DatafnChangelogEntry[] = [];
@@ -2499,8 +2507,8 @@ export class SyncEngine {
         );
       }
       assertCurrent();
-      // A second bump: a snapshot another client began while this apply ran is stale too.
-      await this.bumpSharedRepairEpoch();
+      // Done: a snapshot another client began while this apply ran is stale too.
+      await this.advanceSharedRepairEpoch(true);
       this.repairApplies++;
       await this.updateOutbox([
         ...begin.entries.map(({ seq }) => ({ seq, settled: true, repairPending: false })),

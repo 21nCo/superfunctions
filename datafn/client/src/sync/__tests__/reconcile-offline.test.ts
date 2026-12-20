@@ -483,6 +483,32 @@ describe.each(Object.entries(adapters))("repairing offline changes on %s storage
     await expect(engine.repairEpoch()).rejects.toThrow("test epoch read failed");
   });
 
+  it("rejects snapshots until a repair whose completion mark failed has finished", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const storage = create(["projects"], titleSchema);
+    await storage.upsertRecord("projects", { id: project.id, title: "optimistic" });
+    await handleOfflineMutation(storage, titleSchema, {
+      resource: "projects", version: 1, operation: "merge", id: project.id, clientId, mutationId: "test-expired", record: { title: "optimistic" },
+    }, time - maxAge);
+    const setCursor = storage.setCursor.bind(storage);
+    let writes = 0;
+    storage.setCursor = async (key, value) => {
+      if (key === "__datafn_repair_epoch__" && ++writes === 2) throw new Error("test completion mark failed");
+      return setCursor(key, value);
+    };
+    const engine = createEngine(storage, { query: queryRemote(() => [{ id: project.id, title: "server" }]) }, titleSchema);
+    const otherClient = createEngine(storage, {}, titleSchema);
+
+    await engine.processPush();
+    // The rows are written but the repair is not marked done: a snapshot read now must not apply.
+    expect(await storage.changelogList()).toHaveLength(1);
+    expect(await otherClient.repairEpoch()).toMatch(/^busy:/);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.waitFor(async () => expect(await storage.changelogList()).toEqual([]));
+    expect(await otherClient.repairEpoch()).not.toMatch(/^busy:/);
+  });
+
   it("ends a snapshot that began while a repair was applying", async () => {
     const storage = create(["projects"], titleSchema);
     await storage.upsertRecord("projects", { id: project.id, title: "optimistic" });
@@ -531,7 +557,7 @@ describe.each(Object.entries(adapters))("repairing offline changes on %s storage
     const engine = createEngine(storage, { clone }, titleSchema);
     const cloning = (engine as unknown as { cloneResources(tables: string[]): Promise<void> }).cloneResources(["projects"]);
     await vi.waitFor(() => expect(clone).toHaveBeenCalledTimes(1));
-    await storage.setCursor("__datafn_repair_epoch__", "7");
+    await storage.setCursor("__datafn_repair_epoch__", "8");
     const page = { ok: true, result: { ok: true, data: { projects: [{ id: project.id, title: "page" }] }, cursors: { projects: "1" }, joins: {} } };
     replies[0].resolve(page);
     await vi.waitFor(() => expect(clone).toHaveBeenCalledTimes(2));
