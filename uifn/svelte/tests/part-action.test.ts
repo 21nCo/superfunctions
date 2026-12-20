@@ -46,6 +46,20 @@ describe('Svelte part action reconciliation', () => {
     expect(node.style.getPropertyPriority('width')).toBe('important');
   });
 
+  it('restores the renderer’s original style text around string style updates', () => {
+    const node = document.createElement('div');
+    const original = '--gap: 8px; padding: var(--gap); padding-left: 12px';
+    node.setAttribute('style', original);
+    const action = createSveltePartAction(() => undefined)(node, {
+      attributes: { style: 'color: red' },
+    });
+    expect(node.getAttribute('style')).toBe(`${original};color: red`);
+    action.update({ attributes: { style: 'color: blue' } });
+    expect(node.getAttribute('style')).toBe(`${original};color: blue`);
+    action.destroy();
+    expect(node.getAttribute('style')).toBe(original);
+  });
+
   it('preserves focus while reactive part attributes are updated', () => {
     const node = document.createElement('div');
     document.body.append(node);
