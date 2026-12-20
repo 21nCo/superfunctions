@@ -31,7 +31,7 @@ type ComponentPartRecipe<Style> = Omit<ReturnType<typeof resolveComponentPartRec
 /** Framework-neutral recipe used by package wrappers and registry-installed source. */
 export function openComponentPartRecipe(component: string, part: string, options?: OpenComponentRecipeOptions & { style?: ComponentRecipeStyleObject }): ComponentPartRecipe<ComponentRecipeStyleObject>;
 export function openComponentPartRecipe(component: string, part: string, options: OpenComponentRecipeOptions & { style: string }): ComponentPartRecipe<string>;
-export function openComponentPartRecipe(component: string, part: string, options: OpenComponentRecipeOptions): ComponentPartRecipe<ComponentRecipeStyle>;
+export function openComponentPartRecipe(component: string, part: string, options?: OpenComponentRecipeOptions): ComponentPartRecipe<ComponentRecipeStyle>;
 export function openComponentPartRecipe(component: string, part: string, options: OpenComponentRecipeOptions = {}) {
   return resolveComponentPartRecipe(component, part, options);
 }
