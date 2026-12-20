@@ -76,6 +76,12 @@ const unresolved = [
   ['unknown primitive in a non-default branch', (d) => { group(d).alternatives[1].nodes[0].primitive = 'unknown'; }, `${groupPath}/alternatives/1/nodes/0/primitive`],
   ['unknown theme-token name', (d) => { meter(d).props.value.$token = 'density.missing'; }, `${tokenPath}/$token`],
   ['unknown theme alias target', (d) => { d.theme.tokens.color.text.primary.$value = '{color.text.missing}'; }, '/theme/tokens/color/text/primary'],
+  ['unknown theme contrast target', (d) => {
+    d.theme.tokens.color.text.muted.$extensions = { uifn: { contrastAgainst: 'color.text.missing' } };
+  }, '/theme/tokens/color/text/muted/$extensions/uifn/contrastAgainst'],
+  ['non-color additional theme contrast target', (d) => {
+    d.theme.tokens.color.text.muted.$extensions = { uifn: { additionalContrastAgainst: ['color.surface.canvas', 'density.comfortable'] } };
+  }, '/theme/tokens/color/text/muted/$extensions/uifn/additionalContrastAgainst/1'],
   ['duplicate nested alternative slot name', (d) => { group(d).alternatives[1].nodes.push(structuredClone(group(d))); }, `${groupPath}/alternatives/1/nodes/1/slot`],
   ['duplicate variant name', (d) => { group(d).alternatives[1].name = 'save'; }, `${groupPath}/alternatives/1/name`],
   ['default absent from its alternative list', (d) => { group(d).default = 'another'; }, `${groupPath}/default`],

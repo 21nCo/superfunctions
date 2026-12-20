@@ -16,7 +16,7 @@
   "scripts": {
     "build": "node scripts/compile-schema.mjs && tsup",
     "typecheck": "tsc --noEmit",
-    "test": "npm run build && node --import tsx --test --test-concurrency=1 --test-timeout=120000 test/*.test.mjs test/*.test.ts",
+    "test": "npm run build && node --test test/*.test.mjs && tsx --test test/migrations.test.ts",
     "prepack": "npm run build"
   },
   "dependencies": {

@@ -12,7 +12,7 @@ const designRoot = fileURLToPath(new URL('../', import.meta.url));
 const tokenEntry = createRequire(import.meta.url).resolve('@uifn/tokens');
 const tokensRoot = dirname(dirname(tokenEntry));
 
-test('an offline consumer can import the API and schema from the packed package', (t) => {
+test('an offline consumer can import the API and schema from the packed package', { timeout: 120_000 }, (t) => {
   const consumer = mkdtempSync(join(tmpdir(), 'uifn-design-pack-'));
   t.after(() => rmSync(consumer, { recursive: true, force: true }));
   const options = { encoding: 'utf8', timeout: 45_000 };
@@ -36,7 +36,8 @@ test('an offline consumer can import the API and schema from the packed package'
     import { readFileSync } from 'node:fs';
     import { createRequire } from 'node:module';
     import { validateDesign, migrateDesign } from '@uifn/design';
-    import schema from '@uifn/design/schema/v1.json' with { type: 'json' };
+    const json = { type: 'json' };
+    const { default: schema } = await import('@uifn/design/schema/v1.json', { with: json, assert: json });
     const require = createRequire(import.meta.url);
     const cjs = require('@uifn/design');
     assert.deepEqual(require('@uifn/design/schema/v1.json'), schema);

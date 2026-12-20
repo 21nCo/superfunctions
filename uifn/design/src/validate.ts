@@ -1,4 +1,4 @@
-import { UIFnTokenError, validateTokenTheme, type DesignTokenThemeInput } from '@uifn/tokens';
+import { flattenTokens, UIFnTokenError, validateTokenTheme, type DesignTokenThemeInput } from '@uifn/tokens';
 import type { ErrorObject } from 'ajv';
 
 import { failure, readFormatVersion, unsupportedVersion } from './migrations';
@@ -28,8 +28,24 @@ function themeError(error: unknown): DesignDiagnostic {
   return { path, reason };
 }
 
+function unresolvedContrastTarget(theme: DesignTokenThemeInput): DesignDiagnostic | undefined {
+  const tokens = flattenTokens(theme.tokens);
+  const colors = new Set(tokens.filter(({ token }) => token.$type === 'color').map(({ path }) => path.join('.')));
+  for (const { path, token } of tokens) {
+    const { contrastAgainst, additionalContrastAgainst } = token.$extensions?.uifn ?? {};
+    const missingPrimary = contrastAgainst !== undefined && !colors.has(contrastAgainst);
+    const missingIndex = additionalContrastAgainst?.findIndex((target) => !colors.has(target)) ?? -1;
+    if (!missingPrimary && missingIndex === -1) continue;
+    const field = missingPrimary ? 'contrastAgainst' : `additionalContrastAgainst/${missingIndex}`;
+    const tokenPath = path.reduce(pointer, '/theme/tokens');
+    return { path: `${tokenPath}/$extensions/uifn/${field}`, reason: 'Contrast target must name a color token in the theme.' };
+  }
+}
+
 function checkTheme(theme: DesignTokenThemeInput): { ok: true; names: Set<string> } | { ok: false; diagnostic: DesignDiagnostic } {
   try {
+    const unresolved = unresolvedContrastTarget(theme);
+    if (unresolved) return { ok: false, diagnostic: unresolved };
     return { ok: true, names: new Set(validateTokenTheme(theme).publicNames) };
   } catch (error) {
     return { ok: false, diagnostic: themeError(error) };
