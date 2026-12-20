@@ -241,6 +241,7 @@ type ServiceDeps = {
   catalog: BillFnCatalog;
   providers: Partial<Record<BillingProviderName, BillFnProviderAdapter>>;
   resolveBillingAccount: BillingAccountResolver;
+  readUsageLimit: (billingAccountId: string, resource: string, requestedResource: string) => Promise<number | null | undefined>;
   now: () => Date;
   generateId: (prefix: string) => string;
   metrics: MetricsEmitter;
@@ -463,6 +464,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
     catalog: config.catalog,
     providers: config.providers ?? {},
     resolveBillingAccount,
+    readUsageLimit,
     now,
     generateId,
     metrics,
@@ -528,6 +530,21 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
   }
   async function findEffectiveEntitlements(billingAccountId: string) {
     return (await readEntitlements(billingAccountId)).entitlements;
+  }
+  async function readUsageLimit(billingAccountId: string, resource: string, requestedResource: string) {
+    const entitlements = await findEffectiveEntitlements(billingAccountId);
+    const limits = entitlements?.limits ?? {};
+    const entitled = entitlements && entitlements.status !== 'inactive';
+    if (Object.hasOwn(limits, resource)) {
+      return entitled ? limits[resource] : null;
+    }
+    if (Object.hasOwn(limits, requestedResource)) {
+      return entitled ? limits[requestedResource] : null;
+    }
+    const configured = deps.catalog.plans.some((plan) =>
+      Object.hasOwn(plan.limits, resource) || Object.hasOwn(plan.limits, requestedResource)
+    );
+    return configured ? null : undefined;
   }
   /** A write's paid snapshot as the account's entitlements (see `applyGrants`). */
   async function withGrants(billingAccountId: string, paid: BillFnEntitlementSnapshot) {
@@ -2199,22 +2216,8 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
     async reserveUsage(input: BillFnReserveUsageInput) {
       assertUsageUnits(input.amount);
       const { billingAccount } = await getOrCreateBillingAccount(deps, requireSubject(input.subject));
-      const entitlements = await findEffectiveEntitlements(billingAccount.id);
-      const limitFor = (resource: string) => {
-        const limits = entitlements?.limits ?? {};
-        if (Object.hasOwn(limits, resource)) {
-          return entitlements?.status === 'inactive' ? null : limits[resource];
-        }
-        if (Object.hasOwn(limits, input.resource)) {
-          return entitlements?.status === 'inactive' ? null : limits[input.resource];
-        }
-        const configured = deps.catalog.plans.some((plan) =>
-          Object.hasOwn(plan.limits, resource) || Object.hasOwn(plan.limits, input.resource)
-        );
-        return configured ? null : undefined;
-      };
       return usageStorage.reserve(
-        { billingAccountId: billingAccount.id, resource: input.resource }, input.amount, input.idempotencyKey, limitFor, input.ttlSeconds
+        { billingAccountId: billingAccount.id, resource: input.resource }, input.amount, input.idempotencyKey, input.ttlSeconds
       );
     },
     commitUsage: (reservationId: string, input?: { amount?: number }) => usageStorage.commit(reservationId, input?.amount),

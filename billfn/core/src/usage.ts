@@ -9,6 +9,7 @@ type UsageDeps = {
   namespace: string;
   now: () => Date;
   isDuplicateRecordError: (error: unknown) => boolean;
+  readUsageLimit: (billingAccountId: string, resource: string, requestedResource: string) => Promise<number | null | undefined>;
 };
 
 type ReservationStatus = 'active' | 'denied' | 'committed' | 'released' | 'expired';
@@ -20,6 +21,7 @@ type Reservation = UsageScope & {
 };
 
 type UsageWrite =
+  | { kind: 'admit'; reservation: Reservation; requestedResource: string }
   | { kind: 'reserve'; reservation: Reservation }
   | { kind: 'finish'; reservationId: string; status: 'committed' | 'released' | 'expired'; ledger?: BillFnUsageLedgerEntry }
   | { kind: 'record'; ledger: BillFnUsageLedgerEntry };
@@ -92,7 +94,7 @@ function addUsage(total: number, amount: number) {
   return next;
 }
 
-export function createUsageStorage({ db, namespace, now, isDuplicateRecordError }: UsageDeps) {
+export function createUsageStorage({ db, namespace, now, isDuplicateRecordError, readUsageLimit }: UsageDeps) {
   const findReservation = (id: string) => db.findOne<Reservation>({
     model: 'usageReservations', where: [eq('id', id)], namespace
   });
@@ -117,6 +119,28 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError 
     if (!write) {
       return;
     }
+    const where = [eq('id', meter.id), eq('usageRevision', meter.usageRevision ?? null)];
+    if (write.kind === 'admit') {
+      // The pending marker fences the meter while we read effective entitlements.
+      // Every writer and reader must settle it before using the meter. Only the
+      // helper that advances this revision can publish the admission decision.
+      const reservation = write.reservation;
+      const limit = await readUsageLimit(reservation.billingAccountId, reservation.resource, write.requestedResource);
+      const reserved = meter.reserved ?? 0;
+      const granted = limit != null && reservation.expiresAt > now().toISOString() &&
+        usageFits(meter.current, reserved, reservation.amount, limit);
+      await db.updateMany({
+        model: 'usageMeters',
+        where,
+        data: {
+          reserved: granted ? reserved + reservation.amount : reserved,
+          usageRevision: randomUUID(),
+          pendingUsage: { kind: 'reserve', reservation: { ...reservation, status: granted ? 'active' : 'denied' } }
+        },
+        namespace
+      });
+      return;
+    }
     if (write.kind === 'reserve') {
       await insertOnce('usageReservations', write.reservation);
     } else {
@@ -134,7 +158,7 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError 
     }
     await db.updateMany({
       model: 'usageMeters',
-      where: [eq('id', meter.id), eq('usageRevision', meter.usageRevision ?? null)],
+      where,
       data: { pendingUsage: null, pendingUsageAt: null },
       namespace
     });
@@ -155,8 +179,9 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError 
     throw reservationConflict('Unable to read a settled usage meter after multiple retries');
   }
 
-  type Change = { write: UsageWrite; current?: number; reserved?: number };
-  type Decision<T> = { result: T; change?: Change };
+  type Outcome<T> = { result: T };
+  type Change<T> = { write: UsageWrite; current?: number; reserved?: number; recover: () => Promise<Outcome<T> | undefined> };
+  type Decision<T> = Outcome<T> & { change?: Change<T> };
   async function changeMeter<T>(
     scope: UsageScope,
     decide: (current: number, reserved: number, storedScope: UsageScope) => Promise<Decision<T>>,
@@ -181,6 +206,7 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError 
         pendingUsageAt: timestamp
       };
       const id = existing?.id ?? usageMeterId(storedScope);
+      let applied = true;
       if (existing) {
         const affected = await db.updateMany({
           model: 'usageMeters',
@@ -188,23 +214,33 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError 
           data: fields,
           namespace
         });
-        if (affected !== 1) {
-          // Some adapters report zero for a successful write. The next read
-          // settles a published marker and decides again using its durable result.
-          continue;
-        }
+        applied = affected === 1;
       } else {
         try {
           await db.create({ model: 'usageMeters', data: { ...storedScope, id, ...fields }, namespace });
         } catch (error) {
-          if (isDuplicateRecordError(error)) {
-            continue;
+          if (!isDuplicateRecordError(error)) {
+            throw error;
           }
-          throw error;
+          applied = false;
         }
       }
-      await settle({ ...storedScope, id, ...fields });
-      return result;
+      if (applied) {
+        await settle({ ...storedScope, id, ...fields });
+        if (change.write.kind !== 'admit') {
+          return result;
+        }
+      }
+      // D1 0.2 can report zero for a successful CAS. Resolve the published
+      // write and check its durable outcome even on the final attempt.
+      let outcome = await change.recover();
+      if (!outcome) {
+        await readSettled(storedScope);
+        outcome = await change.recover();
+      }
+      if (outcome) {
+        return outcome.result;
+      }
     }
     throw reservationConflict('Unable to update usage after multiple retries');
   }
@@ -251,7 +287,12 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError 
         change: {
           current: nextCurrent,
           reserved: remaining.reduce((sum, row) => sum + row.amount, 0),
-          write: { kind: 'finish', reservationId: id, status, ledger }
+          write: { kind: 'finish', reservationId: id, status, ledger },
+          async recover() {
+            const settled = await findReservation(id);
+            const complete = action === 'commit' ? settled?.status === 'committed' : settled && settled.status !== 'active';
+            return complete ? { result: undefined } : undefined;
+          }
         }
       };
     });
@@ -303,37 +344,39 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError 
       scope: UsageScope,
       amount: number,
       key: string,
-      resolveLimit: (resource: string) => number | null | undefined,
       ttlSeconds = DEFAULT_RESERVATION_TTL_SECONDS
     ) {
       const digest = keyDigest(key);
       const expiresAt = reservationExpiry(now(), ttlSeconds);
       return changeMeter(scope, async (current, reserved, storedScope) => {
         const id = scopedId('usr', storedScope, digest);
+        const reservationResult = (row: Reservation) => ({
+          reservationId: id, granted: row.status === 'active' && row.expiresAt > now().toISOString()
+        });
         const existing = await findReservation(id);
-        const timestamp = now();
         if (existing) {
-          return { result: { reservationId: id, granted: existing.status === 'active' && existing.expiresAt > timestamp.toISOString() } };
+          return { result: reservationResult(existing) };
         }
-        const limit = resolveLimit(storedScope.resource);
+        const limit = await readUsageLimit(storedScope.billingAccountId, storedScope.resource, scope.resource);
         if (limit === undefined) {
-          // An unconfigured spelling must not create a meter whose name
-          // shadows a configured resource on a case-insensitive database.
-          return { result: { reservationId: id, granted: false } };
+          throw createBillFnError({ code: 'BILLFN_VALIDATION_ERROR', message: 'resource must resolve to a configured usage scope' });
         }
-        if (expiresAt <= timestamp.toISOString()) {
+        if (expiresAt <= now().toISOString()) {
           throw reservationConflict('Usage reservation expired before it could be admitted');
         }
         const granted = limit !== null && usageFits(current, reserved, amount, limit);
         if (granted) {
           addUsage(current + reserved, amount);
         }
-        const nextReserved = granted ? addUsage(reserved, amount) : reserved;
+        const reservation: Reservation = { ...storedScope, id, amount, status: granted ? 'active' : 'denied', expiresAt };
         return {
           result: { reservationId: id, granted },
           change: {
-            reserved: nextReserved,
-            write: { kind: 'reserve', reservation: { ...storedScope, id, amount, status: granted ? 'active' : 'denied', expiresAt } }
+            write: granted ? { kind: 'admit', reservation, requestedResource: scope.resource } : { kind: 'reserve', reservation },
+            async recover() {
+              const settled = await findReservation(id);
+              return settled ? { result: reservationResult(settled) } : undefined;
+            }
           }
         };
       }, true);
@@ -355,7 +398,9 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError 
       const invocationId = `ulg_${randomUUID()}`;
       await changeMeter(scope, async (current, reserved, storedScope) => {
         const id = idempotencyKey ? scopedId('ulg', storedScope, idempotencyKey) : invocationId;
-        if (await db.findOne({ model: 'usageLedger', where: [eq('id', id)], namespace })) {
+        const recover = async () => await db.findOne({ model: 'usageLedger', where: [eq('id', id)], namespace })
+          ? { result: undefined } : undefined;
+        if (await recover()) {
           return { result: undefined };
         }
         addUsage(current + reserved, amount);
@@ -364,7 +409,8 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError 
           result: undefined,
           change: {
             current: nextCurrent,
-            write: { kind: 'record', ledger: { ...storedScope, id, amount, idempotencyKey, createdAt: now().toISOString() } }
+            write: { kind: 'record', ledger: { ...storedScope, id, amount, idempotencyKey, createdAt: now().toISOString() } },
+            recover
           }
         };
       }, true);

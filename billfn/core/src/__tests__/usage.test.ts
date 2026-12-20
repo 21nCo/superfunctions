@@ -152,6 +152,58 @@ describe('BillFn usage reservations', () => {
     await expect(env.billfn.services.events.dispatch()).resolves.toMatchObject({ delivered: 0 });
   });
 
+  it('rechecks effective entitlements after fencing the meter for admission', async () => {
+    const base = memoryAdapter();
+    let afterFence = () => {};
+    const env = await setup({
+      ...base,
+      async updateMany(params: Parameters<Adapter['updateMany']>[0]) {
+        const affected = await base.updateMany(params);
+        if (affected === 1 && params.model === 'usageMeters' && params.data.pendingUsage?.kind === 'admit') {
+          afterFence();
+        }
+        return affected;
+      }
+    });
+    await env.billfn.quotaProvider.recordUsage({ ...subject, bytes: 1 });
+    afterFence = () => env.advance(24 * 60 * 60);
+    const outcome = await env.reserve('test-entitlements-expire-at-admission');
+    expect(outcome.granted).toBe(false);
+    await expect(env.reserve('test-entitlements-expire-at-admission')).resolves.toEqual(outcome);
+    await expect(env.meter()).resolves.toMatchObject({ current: 1, reserved: 0 });
+  });
+
+  it('rejects an unresolved resource before storing a reservation outcome', async () => {
+    const env = await setup();
+    await expect(env.billfn.reserveUsage({
+      ...scope, resource: 'test-unconfigured', amount: 1, idempotencyKey: 'test-unresolved'
+    })).rejects.toMatchObject({ status: 400 });
+    await expect(env.meter()).resolves.toBeNull();
+  });
+
+  it('returns success when the last meter CAS writes durably but reports zero affected rows', async () => {
+    const base = memoryAdapter();
+    let recordAttempts = 0;
+    const env = await setup({
+      ...base,
+      async updateMany(params: Parameters<Adapter['updateMany']>[0]) {
+        if (params.model === 'usageMeters' && params.data.pendingUsage?.kind === 'record') {
+          recordAttempts += 1;
+          if (recordAttempts === 50) {
+            await base.updateMany(params);
+          }
+          return 0;
+        }
+        return base.updateMany(params);
+      }
+    });
+    await env.billfn.quotaProvider.recordUsage({ ...subject, bytes: 1 });
+    await env.billfn.recordUsage({ ...scope, amount: 2 });
+    expect(recordAttempts).toBe(50);
+    await expect(env.meter()).resolves.toMatchObject({ current: 3, pendingUsage: null, pendingUsageAt: null });
+    await expect(env.ledger()).resolves.toMatchObject([{ amount: 1 }, { amount: 2 }]);
+  });
+
   it('keeps delimiter-containing meter scopes distinct across writers', async () => {
     const env = await setup();
     const other = { principalId: `${subject.principalId}:test` };
