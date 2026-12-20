@@ -583,17 +583,17 @@ describe("Debounced Mutations (DEB-001)", () => {
           await target.setHydrationState("task", "ready");
         }
         const upsert = target.upsertRecord.bind(target);
-        let liveEntry: Awaited<ReturnType<DatafnStorageAdapter["changelogList"]>>[number] | undefined;
+        let liveStaging: boolean | undefined;
         target.upsertRecord = async (resource, row) => {
           await upsert(resource, row);
-          liveEntry = (await target.changelogList())[0];
+          liveStaging = (await target.changelogList())[0]?.staging;
         };
 
         const result = await testClient.mutate({
           resource: "task", operation: "insert", id: "task:bound", record: { title: "bound write" },
         });
         expect(result).toMatchObject({ ok: true });
-        expect(liveEntry).toMatchObject({ staging: true });
+        expect(liveStaging).toBe(true);
         expect(await target.changelogList()).toEqual([expect.objectContaining({
           mutation: expect.objectContaining({ id: "task:bound" }), staging: false,
         })]);

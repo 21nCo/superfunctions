@@ -29,7 +29,7 @@ interface PendingMutation {
 
 export class DebouncerMap {
   private pending = new Map<string, PendingMutation>();
-  private executing = new Set<Promise<void>>();
+  private executing = new Map<Promise<void>, string>();
   private pendingWork = Promise.resolve();
 
   withPending<T>(work: () => Promise<T>): Promise<T> {
@@ -38,9 +38,9 @@ export class DebouncerMap {
     return operation;
   }
 
-  private execute(mutation: PendingMutation): Promise<void> {
+  private execute(key: string, mutation: PendingMutation): Promise<void> {
     const task = Promise.resolve().then(() => mutation.executor(mutation.mutation));
-    this.executing.add(task);
+    this.executing.set(task, key);
     void task.then(
       () => { this.executing.delete(task); mutation.resolve(); },
       (error) => { this.executing.delete(task); mutation.reject(error); },
@@ -128,7 +128,11 @@ export class DebouncerMap {
    * @returns Promise that resolves when the flushed mutation completes
    */
   async flush(key?: string): Promise<void> {
-    if (key !== undefined) await this.withPending(() => this.flushPending(key));
+    if (key === undefined) return;
+    await this.withPending(async () => {
+      const prior = [...this.executing].filter(([, executingKey]) => executingKey === key).map(([task]) => task);
+      await Promise.all([...prior, this.flushPending(key)]);
+    });
   }
 
   async flushPending(key: string): Promise<void> {
@@ -141,7 +145,7 @@ export class DebouncerMap {
     clearTimeout(pending.timer);
     this.pending.delete(key);
     
-    await this.execute(pending);
+    await this.execute(key, pending);
   }
 
   /**
@@ -152,7 +156,7 @@ export class DebouncerMap {
   flushAll(): Promise<void> {
     return this.withPending(async () => {
       for (const key of this.pending.keys()) void this.flushPending(key).catch(() => {});
-      await Promise.allSettled(this.executing);
+      await Promise.allSettled(this.executing.keys());
     });
   }
 

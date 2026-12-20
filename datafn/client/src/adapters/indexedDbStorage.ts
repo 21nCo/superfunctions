@@ -1004,7 +1004,8 @@ export class IndexedDbStorageAdapter implements DatafnStorageAdapter {
       return result;
     }, (error: unknown) => {
       try { transaction.abort(); } catch { /* Already finished or aborted. */ }
-      if (committedEarly && (error as DOMException)?.name === "TransactionInactiveError") {
+      const name = (error as DOMException)?.name;
+      if (committedEarly && (name === "TransactionInactiveError" || name === "InvalidStateError")) {
         throw OPTIMISTIC_TRANSACTION_ESCAPED;
       }
       throw error;
