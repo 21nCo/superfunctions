@@ -15,7 +15,7 @@ vi.mock("@devfn/proxy", async (importOriginal) => {
   };
 });
 
-import { FilePortRegistry, withFileLock } from "@devfn/ports";
+import { requestedProxySettings, FilePortRegistry, withFileLock } from "@devfn/ports";
 import { processBirthSignature } from "@devfn/processes";
 import { OAUTH_RELAY_OWNER_ID, OAUTH_RELAY_ROUTE_ID } from "@devfn/proxy/oauth-relay";
 import { recoverOrphanedProxyRoutes } from "../src/index.js";
@@ -40,7 +40,7 @@ it("keeps the live relay route and recovers it after its process and lock holder
     await writeFile(path.join(toolsDir, "caddy"), CADDY_STUB, { mode: 0o700 });
     process.env.PATH = `${toolsDir}${path.delimiter}${originalPath ?? ""}`;
     const self = { pid: process.pid, birthSignature: (await processBirthSignature(process.pid))! };
-    await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify(self));
+    await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ ...self, ports: requestedProxySettings() }));
     const route = (id: string, instanceId: string, hostname: string, targetPort: number, serviceProcess?: { pid: number; birthSignature: string }) => ({
       id, instanceId, hostname, targetHost: "127.0.0.1", targetPort, tls: "off", updatedAt: new Date().toISOString(), ...(serviceProcess ? { serviceProcess } : {}) });
     const relayRoute = (owner: { pid: number; birthSignature: string }) => route(OAUTH_RELAY_ROUTE_ID, OAUTH_RELAY_OWNER_ID, "auth.localhost", 41001, owner);
@@ -77,7 +77,7 @@ it("skips a relay whose command holds its lock, and ends a dead relay's claim af
     await writeFile(path.join(toolsDir, "caddy"), CADDY_STUB, { mode: 0o700 });
     process.env.PATH = `${toolsDir}${path.delimiter}${originalPath ?? ""}`;
     const self = { pid: process.pid, birthSignature: (await processBirthSignature(process.pid))! };
-    await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify(self));
+    await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ ...self, ports: requestedProxySettings() }));
     const dead = await exitedProcess();
     const route = (id: string, instanceId: string, hostname: string, targetPort: number) => ({ id, instanceId, hostname, targetHost: "127.0.0.1", targetPort, tls: "off", updatedAt: new Date().toISOString() });
     await writeFile(path.join(stateDir, "proxy-routes.json"), JSON.stringify({ version: 1, routes: [route(OAUTH_RELAY_ROUTE_ID, OAUTH_RELAY_OWNER_ID, "auth.localhost", 41001), route("dead:app", "dead", "dead.localhost", 41002)] }));

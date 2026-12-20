@@ -1,13 +1,16 @@
 """Secrets vault for encrypted secret storage and management."""
 
+import logging
 import time
 import uuid
-from typing import Awaitable, Callable, List, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 from ..storage.file_storage import FileStorage
 from ..types import Secret, SecretAccess, SecretNotFoundError, SetSecretOptions
 from ..utils.helpers import generate_id, is_expired
 from .encryption import SecretEncryption
+
+logger = logging.getLogger(__name__)
 
 
 class SecretsVaultConfig:
@@ -117,12 +120,35 @@ class SecretsVault:
         # Decrypt the value
         decrypted_value = await self.encryption.decrypt(secret.value, self.master_key)
 
-        # Update access tracking
-        secret.last_accessed = int(time.time() * 1000)
-        secret.access_count += 1
-        await self._audited(secret.id, user_id, "read", lambda: self.storage.save_secret(secret))
+        await self._audited(secret.id, user_id, "read", lambda: self._record_access(secret))
 
         return decrypted_value
+
+    async def _record_access(self, secret: Secret) -> None:
+        """Update only the access fields of the stored record that was read.
+
+        The update runs under the storage lock against the current record, so
+        a concurrent rotate, set or delete (from this or another process) is
+        never reverted. When the record was replaced or deleted since it was
+        read, there is nothing to update.
+        """
+        accessed_at = int(time.time() * 1000)
+
+        def update(items: Dict[str, Any]) -> Tuple[bool, None]:
+            stored = items.get(secret.id)
+            if stored is None or stored.get("value") != secret.value:
+                return False, None
+            current = Secret(**stored)
+            last_accessed = current.last_accessed
+            if last_accessed is None or accessed_at > last_accessed:
+                last_accessed = accessed_at
+            stored["lastAccessed"] = last_accessed
+            stored["accessCount"] = current.access_count + 1
+            stored.pop("last_accessed", None)
+            stored.pop("access_count", None)
+            return True, None
+
+        self.storage.modify("secrets", update)
 
     async def list(
         self, filter: Optional[dict] = None
@@ -260,7 +286,9 @@ class SecretsVault:
 
         The audit record is written first, so a failed audit write leaves the
         secret unchanged. If the change itself then fails, the audit record is
-        removed again (best effort) and the change's error is raised.
+        removed again and the change's error is raised. A failure to remove it
+        is logged, since the audit log then records an operation that never
+        happened.
 
         Args:
             secret_id: Secret ID
@@ -275,7 +303,7 @@ class SecretsVault:
             try:
                 await self.storage.delete("secret_access", access.id)
             except Exception:
-                pass
+                logger.error("secfn could not remove an audit record for a failed operation")
             raise
 
     async def _log_access(

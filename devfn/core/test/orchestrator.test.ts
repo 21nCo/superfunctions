@@ -32,6 +32,12 @@ describe("orchestrator listener ownership", () => {
     expect(resolveAllocationUrls([allocation, udp], [route], new Set())).toEqual({ web: `http://web.localhost${httpPort === 80 ? "" : `:${httpPort}`}` });
   });
 
+  it("omits the standard HTTP port from a local proxy URL", () => {
+    const allocation = { service: "web", protocol: "tcp", port: 4100 } as PortAllocation;
+    const route = { hostname: "web.localhost", targetPort: 4100, tls: "off" } as ProxyRoute;
+    expect(resolveAllocationUrls([allocation], [route], new Set(), {}, { httpPort: 80, httpsPort: 443 })).toEqual({ web: "http://web.localhost" });
+  });
+
   it("publishes one canonical root URL regardless of route persistence order", () => {
     const allocation = { service: "web", protocol: "tcp", port: 4100 } as PortAllocation;
     const routes = [
