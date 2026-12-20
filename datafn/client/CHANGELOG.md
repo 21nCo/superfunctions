@@ -6,23 +6,27 @@ Pairs with `@datafn/server` 0.10.0. Repair of an edit that has related records n
 
 ### Added
 
-- Offline repair. A queued edit that the server refused, or that was not sent
-  within the retry window, is repaired: the client reads the affected records,
-  their related records and the records a local delete cascaded into from the
-  server at stable positions, replaces the local rows, replays the edits still
-  waiting to be sent in queue order, and then updates the search index. A read
-  that spans a server change, or a local write, pull, clone or clear that
-  changes what it replaces, is discarded and retried. The design is in
+- Offline repair. A queued edit that expired, was refused because it is past the
+  legacy-receipt cutoff, or was left ambiguous by a compacted delete is
+  repaired: the client reads the affected records, their related records and the
+  records a local delete cascaded into from the server, replaces the local rows,
+  replays the edits still waiting to be sent in queue order, and then updates
+  the search index. The paged reads of tables and join stores are checked to be
+  at one position (separate single-record queries share none), and a read is
+  discarded and retried when a local write, pull, clone or clear changes what it
+  replaces. The design and its known limits are in
   `datafn/client/OFFLINE-REPAIR.md` in the repository (DATA-171, DATA-174).
 
 ### Changed
 
 - Automatic offline retries stop after 12 hours by default
-  (`sync.pushMaxAgeMs`); expired and cutoff-refused edits are kept for repair
-  instead of being sent (DATA-171).
-- The outbox keeps dependent edits behind repair work and persists push
-  outcomes; pending changes, deferred writes and queries before a repair are
-  reported consistently.
+  (`sync.pushMaxAgeMs`; keep it shorter than the server's receipt retention).
+  Expired and cutoff-refused edits are kept for repair instead of being sent
+  (DATA-171). With an adapter that implements `changelogUpdate` (the memory and
+  IndexedDB adapters do) these outcomes survive a restart; other adapters keep
+  them in memory only.
+- The outbox keeps dependent edits behind repair work; pending changes, deferred
+  writes and queries before a repair are reported consistently.
 - Breaking: `switchContext` to a different namespace needs separate storage for
   each namespace (for IndexedDB, a different database name). Reusing the same
   storage adapter now fails with `DFQL_INVALID` and the client stays in the
