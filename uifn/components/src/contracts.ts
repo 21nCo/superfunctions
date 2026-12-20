@@ -4,7 +4,7 @@ import {
   type ComponentRecipeClasses,
   type ComponentRecipeDensity,
   type ComponentRecipeSize,
-  type ComponentRecipeStyle,
+  type ComponentRecipeProps,
   type ComponentRecipeStyles,
   type ComponentRecipeVariant,
 } from '@uifn/recipes/component';
@@ -13,7 +13,7 @@ export type StyledComponentState = 'open' | 'closed' | 'checked' | 'unchecked' |
 export type StyledDensity = ComponentRecipeDensity;
 export type StyledVariant = ComponentRecipeVariant;
 export type StyledSize = ComponentRecipeSize;
-export type StyledInlineStyle = ComponentRecipeStyle;
+export type StyledInlineStyle = NonNullable<ComponentRecipeProps['style']>;
 export type StyledClasses = ComponentRecipeClasses;
 export type StyledStyles = ComponentRecipeStyles;
 

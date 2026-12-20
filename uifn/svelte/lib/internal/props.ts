@@ -45,13 +45,6 @@ function applyStyle(node: HTMLElement, style: UIFnPartProps['style']): string[] 
   return applied;
 }
 
-function styleDeclarationEntries(style: CSSStyleDeclaration): Array<[string, string, string]> {
-  return Array.from({ length: style.length }, (_, index) => {
-    const name = style.item(index);
-    return [name, style.getPropertyValue(name), style.getPropertyPriority(name)];
-  });
-}
-
 function eventNameFromProp(key: string): string | null {
   if (!/^on(?::)?[a-zA-Z]/.test(key)) return null;
   return key.replace(/^on:?/, '').toLowerCase();
@@ -172,22 +165,25 @@ export function createSveltePartAction(
       }
       appliedAttributes = nextAttributes;
 
-      let styleEntries: ReadonlyArray<readonly [string, string, string?]> = toCssStyleEntries(next.style);
       if (typeof next.attributes?.style === 'string' && typeof attributes.style === 'string') {
-        // Let the browser parse declaration lists, including custom properties and !important.
-        // Apply only the properties the part supplies so adapter behavior can own other styles.
-        inlineStyleParser ??= node.ownerDocument.createElement('span').style;
-        inlineStyleParser.cssText = attributes.style;
-        styleEntries = styleDeclarationEntries(inlineStyleParser);
+        // Preserve the declaration list. CSSOM may report an empty value for the
+        // longhands of a shorthand that uses var(). Track names only for cleanup.
+        const parser = inlineStyleParser ??= node.ownerDocument.createElement('span').style;
+        parser.cssText = attributes.style;
+        appliedStyles.forEach((name) => node.style.removeProperty(name));
+        node.style.cssText = `${node.style.cssText}${attributes.style}`;
+        appliedStyles = new Set(Array.from({ length: parser.length }, (_, index) => parser.item(index)));
+      } else {
+        const styleEntries = toCssStyleEntries(next.style);
+        const nextStyles = new Set(styleEntries.map(([name]) => name));
+        for (const name of appliedStyles) {
+          if (!nextStyles.has(name)) node.style.removeProperty(name);
+        }
+        for (const [name, value] of styleEntries) {
+          node.style.setProperty(name, value);
+        }
+        appliedStyles = nextStyles;
       }
-      const nextStyles = new Set(styleEntries.map(([name]) => name));
-      for (const name of appliedStyles) {
-        if (!nextStyles.has(name)) node.style.removeProperty(name);
-      }
-      for (const [name, value, priority] of styleEntries) {
-        node.style.setProperty(name, value, priority);
-      }
-      appliedStyles = nextStyles;
 
       eventCleanups.forEach((cleanup) => cleanup());
       eventCleanups = [];

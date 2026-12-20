@@ -11,17 +11,19 @@ describe('Svelte part action reconciliation', () => {
     node.style.setProperty('--positioned', '1');
     const action = createSveltePartAction(() => undefined)(node, {
       style: { width: '25%', opacity: 0.5 },
-      attributes: { style: 'width: 40%; color: red !important' },
+      attributes: { style: 'width: 40%; color: red !important; --gap: 8px; padding: var(--gap)' },
     });
     expect(node.style.width).toBe('40%');
     expect(node.style.opacity).toBe('0.5');
     expect(node.style.color).toBe('red');
     expect(node.style.getPropertyPriority('color')).toBe('important');
+    expect(node.style.padding).toBe('var(--gap)');
 
     action.update({ style: { width: '50%' } });
     expect(node.style.width).toBe('50%');
     expect(node.style.opacity).toBe('');
     expect(node.style.color).toBe('');
+    expect(node.style.padding).toBe('');
 
     action.update({ attributes: { style: 'width: 60%' } });
     expect(node.style.width).toBe('60%');

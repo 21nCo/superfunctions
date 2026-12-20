@@ -9,17 +9,18 @@ export type ComponentRecipeClasses = Readonly<Record<string, string | undefined>
 export type ComponentRecipeStyles = Readonly<Record<string, ComponentRecipeStyleObject | undefined>>;
 
 /** Styling props consumed by generated framework wrappers without catalog metadata. */
-export interface ComponentRecipeProps<Style extends ComponentRecipeStyle = ComponentRecipeStyleObject> {
+export interface ComponentRecipeProps {
   variant?: ComponentRecipeVariant;
   size?: ComponentRecipeSize;
   density?: ComponentRecipeDensity;
   unstyled?: boolean;
   classes?: ComponentRecipeClasses;
   styles?: ComponentRecipeStyles;
-  style?: Style;
+  style?: ComponentRecipeStyleObject;
 }
 
-export interface OpenComponentRecipeOptions extends ComponentRecipeProps<ComponentRecipeStyle> {
+export interface OpenComponentRecipeOptions extends Omit<ComponentRecipeProps, 'style'> {
+  style?: ComponentRecipeStyle;
   className?: string;
   vars?: Record<`--uifn-${string}`, string>;
   state?: string;
