@@ -42,6 +42,8 @@ export type DatafnChangelogEntry = {
   staging?: boolean;
 };
 
+export const OPTIMISTIC_TRANSACTION_ESCAPED = Symbol("optimistic transaction escaped");
+
 export type ChangelogListOptions = { limit?: number; includeDeferred?: boolean };
 export type ChangelogUpdate = Pick<DatafnChangelogEntry, "seq"> &
   Partial<Pick<DatafnChangelogEntry, "settled" | "repairPending" | "deferredUntil" | "retryAfter" | "staging">> &
@@ -155,6 +157,7 @@ export interface DatafnStorageAdapter {
   changelogUpdate?(updates: readonly ChangelogUpdate[]): Promise<void>;
   withSyncLock?<T>(domain: "write" | "outbox", work: () => Promise<T>): Promise<T>;
   readonly supportsOptimisticTransaction?: boolean;
+  readonly hasWrappedOptimisticMethods?: boolean;
   /** Commits the optimistic record and join changes together with their outbox entry. */
   withOptimisticTransaction?<T>(work: (storage: DatafnStorageAdapter) => Promise<T>): Promise<T>;
   /**

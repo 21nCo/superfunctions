@@ -10,8 +10,10 @@ import type {
   DatafnHydrationState,
   DatafnChangelogEntry,
 } from "../storage.js";
+import { OPTIMISTIC_TRANSACTION_ESCAPED } from "../storage.js";
 import { KV_RESOURCE_NAME, TIMEZONE_CHANGE_RESOURCE_NAME } from "@datafn/core";
 import {
+  hasWrappedOptimisticMethods,
   validateHydrationState,
   validateTransition,
   validateCursor,
@@ -363,6 +365,10 @@ export class MemoryStorageAdapter implements DatafnStorageAdapter {
     }
   }
 
+  get hasWrappedOptimisticMethods(): boolean {
+    return hasWrappedOptimisticMethods(this, MemoryStorageAdapter.prototype);
+  }
+
   get supportsOptimisticTransaction(): boolean {
     // A customized merge can be bound to the live adapter instead of the scoped copy.
     return this.mergeRecord === MemoryStorageAdapter.prototype.mergeRecord;
@@ -382,7 +388,10 @@ export class MemoryStorageAdapter implements DatafnStorageAdapter {
           `${entry.clientId}:${entry.mutationId}`, entry,
         ]));
         const result = await work(scoped);
-        if (revision !== this.storageRevision) continue;
+        if (revision !== this.storageRevision) {
+          if (this.hasWrappedOptimisticMethods) throw OPTIMISTIC_TRANSACTION_ESCAPED;
+          continue;
+        }
         for (const write of commit) write();
         this.changelog = scoped.changelog;
         this.changelogIndex = scoped.changelogIndex;

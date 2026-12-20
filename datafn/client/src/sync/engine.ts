@@ -1850,14 +1850,15 @@ export class SyncEngine {
   }
 
   suspendOutbox() {
+    const wasSuspended = this.outboxSuspended;
     this.contextSwitching = true;
     this.outboxSuspended = true;
     this.outboxGeneration++;
     this.pushRerunRequested = false;
     return () => {
       this.contextSwitching = false;
-      this.outboxSuspended = false;
-      void this.processPush();
+      this.outboxSuspended = wasSuspended;
+      if (!this.outboxSuspended) void this.processPush();
     };
   }
 
@@ -1976,7 +1977,7 @@ export class SyncEngine {
           const delay = Math.max(deferDelay, retryDelay);
           const footprint = mutationFootprint(this.schema, entry.mutation);
           if (entry.repairPending || this.pushDeadline(entry) <= now ||
-              repairs.some((repair) => dependsOnRepair(this.schema, entry.mutation, repair))) {
+              repairs.some((repair) => dependsOnRepair(this.schema, entry.mutation, footprint, repair))) {
             repairs.push(footprint);
             continue;
           }
@@ -2007,24 +2008,25 @@ export class SyncEngine {
         if (operation === "delete" && typeof resource === "string" && typeof id === "string" &&
             this.writableRecordFieldsByResource.has(resource) && !await this.storage.getRecord(resource, id)) compacting.add(JSON.stringify([resource, id]));
       }
-      const selected: Array<{ entry: DatafnChangelogEntry; footprint: ReturnType<typeof mutationFootprint> }> = [];
-      const skipped: ReturnType<typeof mutationFootprint>[] = [];
-      const batchPending = candidates.filter((entry) => {
-        const key = targetKey(entry);
-        const footprint = mutationFootprint(this.schema, entry.mutation);
-        const dependent = selected.some((earlier) =>
-          targetKey(earlier.entry) === key ? !compacting.has(key) :
-            dependsOnRepair(this.schema, entry.mutation, earlier.footprint) ||
-            dependsOnRepair(this.schema, earlier.entry.mutation, footprint));
-        if (dependent || skipped.some((earlier) => overlaps(earlier, footprint))) {
-          skipped.push(footprint);
-          return false;
-        }
-        selected.push({ entry, footprint });
-        return true;
-      });
-
-      const sanitizedMutations = batchPending.map((p) => {
+      const selectBatch = () => {
+        const selected: Array<{ entry: DatafnChangelogEntry; footprint: ReturnType<typeof mutationFootprint> }> = [];
+        const skipped: ReturnType<typeof mutationFootprint>[] = [];
+        return candidates.filter((entry) => {
+          const key = targetKey(entry);
+          const footprint = mutationFootprint(this.schema, entry.mutation);
+          const dependent = selected.some((earlier) =>
+            targetKey(earlier.entry) === key ? !compacting.has(key) :
+              dependsOnRepair(this.schema, entry.mutation, footprint, earlier.footprint) ||
+              dependsOnRepair(this.schema, earlier.entry.mutation, earlier.footprint, footprint));
+          if (dependent || skipped.some((earlier) => overlaps(earlier, footprint))) {
+            skipped.push(footprint);
+            return false;
+          }
+          selected.push({ entry, footprint });
+          return true;
+        });
+      };
+      const sanitizeBatch = (entries: DatafnChangelogEntry[]) => entries.map((p) => {
         const mutation = sanitizeChangelogMutationForSchema(
           this.writableRecordFieldsByResource,
           this.writableRecordDefaultsByResource,
@@ -2043,9 +2045,30 @@ export class SyncEngine {
         }
         return { ...mutation, mutationId };
       });
-      const compacted = await this.compactDeletedRecordMutations(
-        sanitizedMutations,
-      );
+      let batchPending: DatafnChangelogEntry[];
+      let sanitizedMutations: ReturnType<typeof sanitizeBatch>;
+      let compacted: Awaited<ReturnType<typeof this.compactDeletedRecordMutations>>;
+      for (;;) {
+        batchPending = selectBatch();
+        sanitizedMutations = sanitizeBatch(batchPending);
+        compacted = await this.compactDeletedRecordMutations(sanitizedMutations);
+        const confirmed = new Set(batchPending.filter((entry) =>
+          compacted.omittedMutationIds.has(getChangelogMutationId(entry) ?? ""),
+        ).map(targetKey));
+        const remainingWrites = new Set<string>();
+        for (const entry of batchPending) {
+          if (compacted.omittedMutationIds.has(getChangelogMutationId(entry) ?? "") ||
+              !isRecordMutationOperation(entry.mutation.operation)) continue;
+          const key = targetKey(entry);
+          if (remainingWrites.has(key)) confirmed.delete(key);
+          remainingWrites.add(key);
+        }
+        const invalid = [...compacting].filter((key) => !confirmed.has(key));
+        if (invalid.length === 0) break;
+        // Selection can withhold a replacing delete. Rebuild without any
+        // exception that the actual compacted payload did not earn.
+        for (const key of invalid) compacting.delete(key);
+      }
       let mutations = compacted.mutations;
       const retryUntil = batchPending.reduce((deadline, entry) => Math.min(deadline, this.pushDeadline(entry)), Infinity);
 

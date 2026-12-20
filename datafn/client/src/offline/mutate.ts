@@ -13,7 +13,7 @@ import type {
   DatafnRelationSchema,
   DatafnSchema,
 } from "@datafn/core";
-import type { DatafnChangelogEntry, DatafnStorageAdapter } from "../storage.js";
+import { OPTIMISTIC_TRANSACTION_ESCAPED, type DatafnChangelogEntry, type DatafnStorageAdapter } from "../storage.js";
 import { createClientError } from "../errors.js";
 import {
   endpointIncludes,
@@ -739,11 +739,19 @@ export async function stageOfflineWrite(
   shouldApply: (entry: DatafnChangelogEntry) => boolean = () => true,
 ): Promise<DatafnChangelogEntry> {
   if (storage.withOptimisticTransaction && storage.supportsOptimisticTransaction !== false) {
-    return storage.withOptimisticTransaction(async (target) => {
-      const entry = await append(target);
-      if (shouldApply(entry)) await apply(target);
-      return entry;
-    });
+    try {
+      return await storage.withOptimisticTransaction(async (target) => {
+        const staging = storage.hasWrappedOptimisticMethods || undefined;
+        const entry = await append(target, staging);
+        if (shouldApply(entry)) {
+          await apply(target);
+          if (staging) await target.changelogUpdate!([{ seq: entry.seq, staging: false }]);
+        }
+        return entry;
+      });
+    } catch (error) {
+      if (error !== OPTIMISTIC_TRANSACTION_ESCAPED) throw error;
+    }
   }
   if (!storage.changelogUpdate) {
     // Older adapters cannot roll back an append. Publish only after the

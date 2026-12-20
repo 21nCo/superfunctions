@@ -10,6 +10,7 @@ import type {
   DatafnHydrationState,
   DatafnChangelogEntry,
 } from "../storage.js";
+import { OPTIMISTIC_TRANSACTION_ESCAPED } from "../storage.js";
 import type { DatafnSchema, DatafnRelationSchema } from "@datafn/core";
 import {
   KV_RESOURCE_NAME,
@@ -20,6 +21,7 @@ import {
   enumerateJoinStoreKeys,
 } from "@datafn/core";
 import {
+  hasWrappedOptimisticMethods,
   validateHydrationState,
   validateTransition,
   validateCursor,
@@ -976,20 +978,35 @@ export class IndexedDbStorageAdapter implements DatafnStorageAdapter {
     await Promise.all([committed, ...requests]);
   }
 
+  get hasWrappedOptimisticMethods(): boolean {
+    return hasWrappedOptimisticMethods(this, IndexedDbStorageAdapter.prototype);
+  }
+
   async withOptimisticTransaction<T>(work: (storage: DatafnStorageAdapter) => Promise<T>): Promise<T> {
     const db = await this.dbPromise;
     const transaction = db.transaction(Array.from(db.objectStoreNames), "readwrite");
     const scoped: IndexedDbStorageAdapter = Object.create(this);
     scoped.optimisticTransaction = transaction;
+    let finished = false;
+    let committedEarly = false;
     const committed = new Promise<void>((resolve, reject) => {
-      transaction.oncomplete = () => resolve();
+      transaction.oncomplete = () => {
+        committedEarly = !finished;
+        resolve();
+      };
       transaction.onabort = () => reject(transaction.error ?? new Error("Optimistic transaction aborted"));
     });
 
-    // The callback must use only local storage requests and their microtasks.
-    // In this scope requests resolve individually, while the outer call waits for commit.
-    const applied = Promise.resolve().then(() => work(scoped)).catch((error: unknown) => {
-      try { transaction.abort(); } catch { /* Already aborted by IndexedDB. */ }
+    // A wrapper can issue requests on the original adapter and let this
+    // transaction finish early. Publish only after scoped application succeeds.
+    const applied = Promise.resolve().then(() => work(scoped)).then((result) => {
+      finished = true;
+      return result;
+    }, (error: unknown) => {
+      try { transaction.abort(); } catch { /* Already finished or aborted. */ }
+      if (committedEarly && (error as DOMException)?.name === "TransactionInactiveError") {
+        throw OPTIMISTIC_TRANSACTION_ESCAPED;
+      }
       throw error;
     });
     const [result] = await Promise.all([applied, committed]);

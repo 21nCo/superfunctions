@@ -558,6 +558,7 @@ export async function executeMutation(
           previous.operation !== enrichedMutation.operation ||
           (storage.changelogUpdate && (
             !storage.withOptimisticTransaction || storage.supportsOptimisticTransaction === false ||
+            storage.hasWrappedOptimisticMethods ||
             tail?.deferredUntil === undefined || tail.mutationId !== previous.mutationId ||
             tail.clientId !== clientId || tail.settled || tail.repairPending ||
             now + delay >= tail.timestampMs + pushMaxAgeMs

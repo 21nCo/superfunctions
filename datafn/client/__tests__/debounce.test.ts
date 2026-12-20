@@ -570,6 +570,38 @@ describe("Debounced Mutations (DEB-001)", () => {
       }
     });
 
+    it.each(["memory", "IndexedDB"] as const)("stages a write whose wrapper runs on the live %s adapter", async (adapter) => {
+      const target: DatafnStorageAdapter = adapter === "memory" ? storage
+        : IndexedDbStorageAdapter.create({ dbName: "test-bound-outbox-write", schema });
+      const testClient = createDatafnClient({
+        schema, storage: target, clientId: "test-bound-write",
+        sync: { mode: "sync", offlinability: true, remoteAdapter: mockRemote },
+      });
+      try {
+        if (adapter === "IndexedDB") {
+          await target.setHydrationState("task", "hydrating");
+          await target.setHydrationState("task", "ready");
+        }
+        const upsert = target.upsertRecord.bind(target);
+        let liveEntry: Awaited<ReturnType<DatafnStorageAdapter["changelogList"]>>[number] | undefined;
+        target.upsertRecord = async (resource, row) => {
+          await upsert(resource, row);
+          liveEntry = (await target.changelogList())[0];
+        };
+
+        const result = await testClient.mutate({
+          resource: "task", operation: "insert", id: "task:bound", record: { title: "bound write" },
+        });
+        expect(result).toMatchObject({ ok: true });
+        expect(liveEntry).toMatchObject({ staging: true });
+        expect(await target.changelogList()).toEqual([expect.objectContaining({
+          mutation: expect.objectContaining({ id: "task:bound" }), staging: false,
+        })]);
+      } finally {
+        await testClient.destroy();
+      }
+    });
+
     it("should handle changelog append failures in debounced path", async () => {
       // Create a storage adapter that fails on changelogAppend
       const failingStorage = new MemoryStorageAdapter();
