@@ -15,6 +15,7 @@ import {
   applyOptimisticMutationToStorage,
   handleOfflineMutation,
   rememberMergeCreated,
+  stageOfflineWrite,
   takeMergeCreated,
   validateOfflineMutation,
 } from "./offline/mutate.js";
@@ -545,7 +546,7 @@ export async function executeMutation(
       };
 
       const state = await storage.getHydrationState(mutation.resource);
-      if (state === "ready") return withStorageAccess(async () => {
+      if (state === "ready") return debouncerMap.withPending(() => withStorageAccess(async () => {
         const now = getTimestamp();
         const journal = storage.changelogUpdate
           ? await storage.changelogList({ limit: 0xffffffff, includeDeferred: true })
@@ -559,12 +560,12 @@ export async function executeMutation(
           previous.resource !== enrichedMutation.resource || previous.id !== enrichedMutation.id ||
           previous.operation !== enrichedMutation.operation ||
           (journal && (
-            tail?.deferredUntil === undefined || tail.mutationId !== previous.mutationId ||
+            !storage.withOptimisticTransaction || tail?.deferredUntil === undefined || tail.mutationId !== previous.mutationId ||
             tail.clientId !== clientId || tail.settled || tail.repairPending ||
             now + delay >= tail.timestampMs + pushMaxAgeMs
           ))
         )) {
-          void debouncerMap.flush(debounceKey).catch(() => {});
+          void debouncerMap.flushPending(debounceKey).catch(() => {});
           previous = undefined;
         }
         const merged = previous ? debouncerMap.mergeMutation(previous, enrichedMutation) : enrichedMutation;
@@ -582,24 +583,18 @@ export async function executeMutation(
         };
         if (storage.changelogUpdate) {
           const appendFailed = Symbol("append failed");
-          const append = async (target: DatafnStorageAdapter) => {
+          const append = async (target: DatafnStorageAdapter, staging?: true) => {
             try {
               return await target.changelogAppend({
                 clientId, mutationId: merged.mutationId!, mutation: merged,
-                timestampMs: now, timestamp: new Date(now).toISOString(), deferredUntil,
+                timestampMs: now, timestamp: new Date(now).toISOString(), deferredUntil, staging,
               }, { replaceDeferred: previous !== undefined });
             } catch {
               throw appendFailed;
             }
           };
           try {
-            const staged = storage.withOptimisticTransaction
-              ? await storage.withOptimisticTransaction(async (target) => {
-                  const entry = await append(target);
-                  if (entry.deferredUntil === deferredUntil) await apply(target);
-                  return entry;
-                })
-              : await apply(storage).then(() => append(storage));
+            const staged = await stageOfflineWrite(storage, append, apply, (entry) => entry.deferredUntil === deferredUntil);
             if (staged.deferredUntil !== deferredUntil) return { ok: true, mutationId, deduped: true };
             stagedSeq = staged.seq;
           } catch (error) {
@@ -673,7 +668,7 @@ export async function executeMutation(
           affectedIds: [mutation.id],
           deduped: false,
         };
-      });
+      }));
     }
   }
 

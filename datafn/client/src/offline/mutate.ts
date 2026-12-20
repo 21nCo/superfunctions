@@ -13,7 +13,7 @@ import type {
   DatafnRelationSchema,
   DatafnSchema,
 } from "@datafn/core";
-import type { DatafnStorageAdapter } from "../storage.js";
+import type { DatafnChangelogEntry, DatafnStorageAdapter } from "../storage.js";
 import { createClientError } from "../errors.js";
 import {
   endpointIncludes,
@@ -721,17 +721,7 @@ export async function handleOfflineMutation(
       target, schema, sanitizedMutation, timestampMs, clientId, storage,
     );
   };
-  if (storage.withOptimisticTransaction) {
-    await storage.withOptimisticTransaction(async (target) => {
-      await target.changelogAppend(entry);
-      await apply(target);
-    });
-  } else {
-    // Legacy adapters cannot roll back a journal append. Publish it only
-    // after optimistic application succeeds.
-    await apply(storage);
-    await storage.changelogAppend(entry);
-  }
+  await stageOfflineWrite(storage, (target, staging) => target.changelogAppend({ ...entry, staging }), apply);
 
   // 5. Return optimistic success result
   return {
@@ -740,6 +730,38 @@ export async function handleOfflineMutation(
     affectedIds: [id],
     deduped: false, // local apply is fresh
   };
+}
+
+export async function stageOfflineWrite(
+  storage: DatafnStorageAdapter,
+  append: (target: DatafnStorageAdapter, staging?: true) => Promise<DatafnChangelogEntry>,
+  apply: (target: DatafnStorageAdapter) => Promise<void>,
+  shouldApply: (entry: DatafnChangelogEntry) => boolean = () => true,
+): Promise<DatafnChangelogEntry> {
+  if (storage.withOptimisticTransaction) {
+    return storage.withOptimisticTransaction(async (target) => {
+      const entry = await append(target);
+      if (shouldApply(entry)) await apply(target);
+      return entry;
+    });
+  }
+  if (!storage.changelogUpdate) {
+    // Older adapters cannot roll back an append. Publish only after the
+    // optimistic write succeeds.
+    await apply(storage);
+    return append(storage);
+  }
+  const entry = await append(storage, true);
+  if (!entry.staging || !shouldApply(entry)) return entry;
+  try {
+    await apply(storage);
+  } catch (error) {
+    // A failed cleanup still leaves the entry ineligible for any send.
+    await storage.changelogUpdate([{ seq: entry.seq, settled: true }]).catch(() => {});
+    throw error;
+  }
+  await storage.changelogUpdate([{ seq: entry.seq, staging: false }]);
+  return entry;
 }
 
 /**

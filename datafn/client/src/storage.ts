@@ -38,11 +38,13 @@ export type DatafnChangelogEntry = {
   deferredUntil?: number;
   /** Earliest time an unresolved push outcome may be retried. */
   retryAfter?: number;
+  /** The adapter has written the entry but optimistic application is incomplete. */
+  staging?: boolean;
 };
 
 export type ChangelogListOptions = { limit?: number; includeDeferred?: boolean };
 export type ChangelogUpdate = Pick<DatafnChangelogEntry, "seq"> &
-  Partial<Pick<DatafnChangelogEntry, "settled" | "repairPending" | "deferredUntil" | "retryAfter">> &
+  Partial<Pick<DatafnChangelogEntry, "settled" | "repairPending" | "deferredUntil" | "retryAfter" | "staging">> &
   { expectedDeferredUntil?: number };
 
 export interface DatafnStorageAdapterCapabilities {

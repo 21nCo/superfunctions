@@ -26,10 +26,12 @@ function isInternalCursorKey(resource: string): boolean {
   return resource === "__global_cursor__" || resource === "__datafn_actor_feed__";
 }
 
+type RecordTables = Map<string, Map<string, Record<string, unknown>>>;
+
 export class MemoryStorageAdapter implements DatafnStorageAdapter {
   readonly capabilities = { atomicMergeIfMissing: true, reportsMergeOutcome: true } as const;
-  private records = new Map<string, Map<string, Record<string, unknown>>>();
-  private joinRows = new Map<string, Map<string, Record<string, unknown>>>();
+  private records: RecordTables = new Map();
+  private joinRows: RecordTables = new Map();
   private cursors = new Map<string, string>();
   private hydration = new Map<string, DatafnHydrationState>();
   private changelog: DatafnChangelogEntry[] = [];
@@ -37,7 +39,11 @@ export class MemoryStorageAdapter implements DatafnStorageAdapter {
   // PER-006: O(1) dedup index keyed by "clientId:mutationId"
   private changelogIndex = new Map<string, DatafnChangelogEntry>();
   private validResources?: Set<string>;
-  private undoOptimisticWrite?: Array<() => void>;
+  private optimisticWrites?: {
+    owner: MemoryStorageAdapter;
+    tables: WeakSet<Map<string, Record<string, unknown>>>;
+    commit: Array<() => void>;
+  };
 
   constructor(resources?: string[]) {
     if (resources) {
@@ -86,20 +92,14 @@ export class MemoryStorageAdapter implements DatafnStorageAdapter {
     record: Record<string, unknown>,
   ): Promise<void> {
     this.validateTableName(resource);
-    if (!this.records.has(resource)) {
-      this.records.set(resource, new Map());
-    }
     const id = record.id as string;
     if (!id) throw new Error("Record missing id");
-    this.setOptimisticValue(this.records.get(resource)!, id, record);
+    this.writeRow(this.records, resource, id, record);
   }
 
   async deleteRecord(resource: string, id: string): Promise<void> {
     this.validateTableName(resource);
-    const table = this.records.get(resource);
-    if (table) {
-      this.setOptimisticValue(table, id);
-    }
+    this.writeRow(this.records, resource, id);
   }
 
   /**
@@ -116,20 +116,15 @@ export class MemoryStorageAdapter implements DatafnStorageAdapter {
   ): Promise<Record<string, unknown>> {
     this.validateTableName(resource);
     if (!id) throw new Error("Record missing id");
-    let table = this.records.get(resource);
-    if (!table) {
-      table = new Map();
-      this.records.set(resource, table);
-    }
-    const existing = table.get(id);
-    
+    const existing = this.records.get(resource)?.get(id);
+
     // One-level deep merge
     const merged = existing
       ? this.deepMergeOneLevel(existing, partial)
       : { ...(options?.ifMissing ?? partial), id };
     
     merged.id = id;
-    this.setOptimisticValue(table, id, merged);
+    this.writeRow(this.records, resource, id, merged);
     try {
       options?.onResolved?.({ created: !existing });
     } catch {
@@ -222,40 +217,18 @@ export class MemoryStorageAdapter implements DatafnStorageAdapter {
     relationKey: string,
     row: Record<string, unknown>,
   ): Promise<void> {
-    if (!this.joinRows.has(relationKey)) {
-      this.joinRows.set(relationKey, new Map());
-    }
-    // Composite key for storage
-    const key = `${row.from}:${row.to}`;
-    this.setOptimisticValue(this.joinRows.get(relationKey)!, key, row);
+    this.writeRow(this.joinRows, relationKey, `${row.from}:${row.to}`, row);
   }
 
   async setJoinRows(
     relationKey: string,
     rows: Array<Record<string, unknown>>,
   ): Promise<void> {
-    if (!this.joinRows.has(relationKey)) {
-      this.joinRows.set(relationKey, new Map());
-    }
-    const table = this.joinRows.get(relationKey)!;
-    // This is "set" (replace for these rows? or replace all? "stores join rows")
-    // Usually used for syncing/bulk update.
-    // Assuming upsert semantics for the provided rows.
-    for (const row of rows) {
-      const key = `${row.from}:${row.to}`;
-      table.set(key, row);
-    }
+    for (const row of rows) this.writeRow(this.joinRows, relationKey, `${row.from}:${row.to}`, row);
   }
 
-  async deleteJoinRow(
-    relationKey: string,
-    from: string,
-    to: string,
-  ): Promise<void> {
-    const table = this.joinRows.get(relationKey);
-    if (table) {
-      this.setOptimisticValue(table, `${from}:${to}`);
-    }
+  async deleteJoinRow(relationKey: string, from: string, to: string): Promise<void> {
+    this.writeRow(this.joinRows, relationKey, `${from}:${to}`);
   }
 
   async findRecords(
@@ -328,8 +301,6 @@ export class MemoryStorageAdapter implements DatafnStorageAdapter {
     const existing = this.changelogIndex.get(dedupeKey);
     if (existing) {
       if (options?.replaceDeferred && existing.deferredUntil !== undefined) {
-        const previous = { ...existing };
-        this.undoOptimisticWrite?.push(() => Object.assign(existing, previous));
         Object.assign(existing, entry, { timestampMs: existing.timestampMs, timestamp: existing.timestamp });
       }
       return existing;
@@ -340,8 +311,7 @@ export class MemoryStorageAdapter implements DatafnStorageAdapter {
       seq: this.changelogSeq++,
     };
     this.changelog.push(newEntry);
-    this.undoOptimisticWrite?.push(() => { this.changelog.pop(); });
-    this.setOptimisticValue(this.changelogIndex, dedupeKey, newEntry);
+    this.changelogIndex.set(dedupeKey, newEntry);
     return newEntry;
   }
 
@@ -367,28 +337,41 @@ export class MemoryStorageAdapter implements DatafnStorageAdapter {
     }
   }
 
-  private setOptimisticValue<T>(map: Map<string, T>, key: string, value?: T) {
-    const previous = map.get(key);
-    if (this.undoOptimisticWrite) {
-      this.undoOptimisticWrite.push(() => previous === undefined ? map.delete(key) : map.set(key, previous));
+  private writeRow(tables: RecordTables, tableName: string, key: string, value?: Record<string, unknown>) {
+    let table = tables.get(tableName);
+    if (!table && value === undefined) return;
+    const staged = this.optimisticWrites;
+    if (!table || (staged && !staged.tables.has(table))) {
+      table = new Map(table);
+      tables.set(tableName, table);
+      staged?.tables.add(table);
     }
-    if (value === undefined) map.delete(key);
-    else map.set(key, value);
+    if (value === undefined) table.delete(key);
+    else table.set(key, value);
+    if (staged) {
+      const owner = staged.owner;
+      const tableSet = tables === this.records ? owner.records : owner.joinRows;
+      staged.commit.push(() => owner.writeRow(tableSet, tableName, key, value));
+    }
   }
 
   withOptimisticTransaction<T>(work: (storage: DatafnStorageAdapter) => Promise<T>): Promise<T> {
     return this.withLock("optimistic", async () => {
       const scoped: MemoryStorageAdapter = Object.create(this);
-      const undo: Array<() => void> = [];
-      scoped.undoOptimisticWrite = undo;
-      try {
-        const result = await work(scoped);
-        this.changelogSeq = scoped.changelogSeq;
-        return result;
-      } catch (error) {
-        for (const restore of undo.reverse()) restore();
-        throw error;
-      }
+      const commit: Array<() => void> = [];
+      scoped.optimisticWrites = { owner: this, tables: new WeakSet(), commit };
+      scoped.records = new Map(this.records);
+      scoped.joinRows = new Map(this.joinRows);
+      scoped.changelog = this.changelog.map((entry) => ({ ...entry }));
+      scoped.changelogIndex = new Map(scoped.changelog.map((entry) => [
+        `${entry.clientId}:${entry.mutationId}`, entry,
+      ]));
+      const result = await work(scoped);
+      for (const write of commit) write();
+      this.changelog = scoped.changelog;
+      this.changelogIndex = scoped.changelogIndex;
+      this.changelogSeq = scoped.changelogSeq;
+      return result;
     });
   }
 

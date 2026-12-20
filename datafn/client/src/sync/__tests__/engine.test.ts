@@ -123,6 +123,50 @@ describe("SyncEngine push", () => {
       }
     });
 
+    it("keeps omitted writes behind a cutoff-refused delete as repair work", async () => {
+      vi.useFakeTimers({ now });
+      try {
+        const { storage, push, engine, enqueue } = await setup();
+        await enqueue(oldId, 0, "test-merge");
+        await storage.deleteRecord("goal", oldId);
+        await storage.changelogAppend({
+          clientId, mutationId: "test-delete", timestampMs: now,
+          mutation: { resource: "goal", version: 1, operation: "delete", id: oldId },
+        });
+        push.mockResolvedValueOnce({ ok: false, result: { ok: false, errors: [cutoffRefusal("test-delete")] } });
+        await engine.processPush();
+        await engine.processPush();
+
+        expect(push).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          mutations: [expect.objectContaining({ mutationId: "test-delete" })],
+        }));
+        expect(await storage.changelogList()).toEqual([
+          expect.objectContaining({ mutationId: "test-merge", repairPending: true }),
+          expect.objectContaining({ mutationId: "test-delete", repairPending: true }),
+        ]);
+        engine.stop();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("expires an edit staged offline before the configured network interval", async () => {
+      vi.useFakeTimers({ now });
+      try {
+        const { storage, push, engine, enqueue } = await setup({ pushInterval: 10 * maxAge });
+        await engine.processPush();
+        engine["onOffline"]();
+        await enqueue(oldId, 0, "test-offline");
+        engine.schedulePush();
+        await vi.advanceTimersByTimeAsync(maxAge);
+        expect(push).not.toHaveBeenCalled();
+        expect(await storage.changelogList()).toEqual([expect.objectContaining({ repairPending: true })]);
+        engine.stop();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it("retains cutoff refusals and skips later applied writes after restart", async () => {
       vi.useFakeTimers({ now });
       try {

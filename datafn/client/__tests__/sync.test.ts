@@ -153,6 +153,15 @@ const defaultSchema = {
   ],
 };
 
+async function queueTaskEdit(storage: DatafnStorageAdapter) {
+  await storage.changelogAppend({
+    clientId: "c1",
+    mutationId: "m1",
+    timestampMs: Date.now(),
+    mutation: { resource: "task", operation: "merge", id: "t1" },
+  });
+}
+
 describe("@datafn/client sync", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
@@ -196,12 +205,7 @@ describe("@datafn/client sync", () => {
   it("TV-PUSH-002: Push retries are capped; exceeding max retries emits sync_failed", async () => {
     const storage = new MockStorageAdapter();
     // Preload changelog
-    await storage.changelogAppend({
-      clientId: "c1",
-      mutationId: "m1",
-      timestampMs: Date.now(),
-      mutation: { resource: "task", operation: "merge", id: "t1" },
-    });
+    await queueTaskEdit(storage);
 
     // Mock clone/pull because start() calls them
     vi.spyOn(DefaultHttpTransport.prototype, "clone").mockResolvedValue({
@@ -621,12 +625,7 @@ describe("@datafn/client sync", () => {
 
   it("TV-CURSOR-BEFORE-001: Single client — cursorBefore == localCursor → cursor advanced locally, no pull", async () => {
     const storage = new MockStorageAdapter();
-    await storage.changelogAppend({
-      clientId: "c1",
-      mutationId: "m1",
-      timestampMs: Date.now(),
-      mutation: { resource: "task", operation: "merge", id: "t1" },
-    });
+    await queueTaskEdit(storage);
     // Pre-set global cursor to "5"; hydration states are "notStarted" (default) so init does clone, not pull
     storage.cursors.set("__global_cursor__", "5");
 
@@ -669,12 +668,7 @@ describe("@datafn/client sync", () => {
 
   it("TV-CURSOR-BEFORE-002: Foreign changes exist — cursorBefore != localCursor → pull triggered", async () => {
     const storage = new MockStorageAdapter();
-    await storage.changelogAppend({
-      clientId: "c1",
-      mutationId: "m1",
-      timestampMs: Date.now(),
-      mutation: { resource: "task", operation: "merge", id: "t1" },
-    });
+    await queueTaskEdit(storage);
     // Local cursor is "5", but server's cursorBefore is "7" (another client pushed 2 seqs)
     storage.cursors.set("__global_cursor__", "5");
     storage.cursors.set("task", "5");
@@ -720,12 +714,7 @@ describe("@datafn/client sync", () => {
 
   it("TV-CURSOR-BEFORE-003: Legacy server (no cursorBefore) falls back to old cursor comparison", async () => {
     const storage = new MockStorageAdapter();
-    await storage.changelogAppend({
-      clientId: "c1",
-      mutationId: "m1",
-      timestampMs: Date.now(),
-      mutation: { resource: "task", operation: "merge", id: "t1" },
-    });
+    await queueTaskEdit(storage);
     storage.cursors.set("__global_cursor__", "10");
     storage.hydrationStates.set("task", "ready");
     storage.hydrationStates.set("user", "ready");
@@ -768,12 +757,7 @@ describe("@datafn/client sync", () => {
 
   it("TV-CURSOR-BEFORE-004: Legacy server (no cursorBefore), cursor == storedSeq → no pull", async () => {
     const storage = new MockStorageAdapter();
-    await storage.changelogAppend({
-      clientId: "c1",
-      mutationId: "m1",
-      timestampMs: Date.now(),
-      mutation: { resource: "task", operation: "merge", id: "t1" },
-    });
+    await queueTaskEdit(storage);
     // hydration states are "notStarted" (default) so init does clone, not pull
     storage.cursors.set("__global_cursor__", "20");
 
@@ -814,12 +798,7 @@ describe("@datafn/client sync", () => {
   it("TV-PULL-005: After successful push with newer cursor, trigger pull", async () => {
     const storage = new MockStorageAdapter();
     // Preload changelog
-    await storage.changelogAppend({
-      clientId: "c1",
-      mutationId: "m1",
-      timestampMs: Date.now(),
-      mutation: { resource: "task", operation: "merge", id: "t1" },
-    });
+    await queueTaskEdit(storage);
     // Set per-table cursors
     storage.cursors.set("task", "10");
     storage.cursors.set("user", "10");
@@ -892,12 +871,7 @@ describe("@datafn/client sync", () => {
 
   it("TV-PULL-006: Push returns same/older cursor, no pull", async () => {
     const storage = new MockStorageAdapter();
-    await storage.changelogAppend({
-      clientId: "c1",
-      mutationId: "m1",
-      timestampMs: Date.now(),
-      mutation: { resource: "task", operation: "merge", id: "t1" },
-    });
+    await queueTaskEdit(storage);
     storage.cursors.set("__global_cursor__", "20");
 
     // Push returns same cursor
@@ -1222,12 +1196,7 @@ describe("@datafn/client sync", () => {
   it("TV-RET-001: Push retries with increasing delays (exponential backoff)", async () => {
     const storage = new MockStorageAdapter();
     // Preload changelog
-    await storage.changelogAppend({
-      clientId: "c1",
-      mutationId: "m1",
-      timestampMs: Date.now(),
-      mutation: { resource: "task", operation: "merge", id: "t1" },
-    });
+    await queueTaskEdit(storage);
 
     // Mock clone/pull
     vi.spyOn(DefaultHttpTransport.prototype, "clone").mockResolvedValue({
@@ -1314,12 +1283,7 @@ describe("@datafn/client sync", () => {
 
   it("TV-RET-001 (Max Delay): Max delay is capped at maxDelayMs", async () => {
     const storage = new MockStorageAdapter();
-    await storage.changelogAppend({
-      clientId: "c1",
-      mutationId: "m1",
-      timestampMs: Date.now(),
-      mutation: { resource: "task", operation: "merge", id: "t1" },
-    });
+    await queueTaskEdit(storage);
 
     vi.spyOn(DefaultHttpTransport.prototype, "clone").mockResolvedValue({
       ok: true,
@@ -1390,12 +1354,7 @@ describe("@datafn/client sync", () => {
 
   it("TV-RET-001 (Configurable): Custom backoff parameters work", async () => {
     const storage = new MockStorageAdapter();
-    await storage.changelogAppend({
-      clientId: "c1",
-      mutationId: "m1",
-      timestampMs: Date.now(),
-      mutation: { resource: "task", operation: "merge", id: "t1" },
-    });
+    await queueTaskEdit(storage);
 
     vi.spyOn(DefaultHttpTransport.prototype, "clone").mockResolvedValue({
       ok: true,
@@ -1456,12 +1415,7 @@ describe("@datafn/client sync", () => {
 
   it("TV-RET-001N: Default backoff parameters apply when not configured", async () => {
     const storage = new MockStorageAdapter();
-    await storage.changelogAppend({
-      clientId: "c1",
-      mutationId: "m1",
-      timestampMs: Date.now(),
-      mutation: { resource: "task", operation: "merge", id: "t1" },
-    });
+    await queueTaskEdit(storage);
 
     vi.spyOn(DefaultHttpTransport.prototype, "clone").mockResolvedValue({
       ok: true,
@@ -1529,12 +1483,7 @@ describe("@datafn/client sync", () => {
     const storage = new MockStorageAdapter();
     
     // First batch: will fail then succeed
-    await storage.changelogAppend({
-      clientId: "c1",
-      mutationId: "m1",
-      timestampMs: Date.now(),
-      mutation: { resource: "task", operation: "merge", id: "t1" },
-    });
+    await queueTaskEdit(storage);
 
     vi.spyOn(DefaultHttpTransport.prototype, "clone").mockResolvedValue({
       ok: true,
@@ -1625,12 +1574,7 @@ describe("@datafn/client sync", () => {
   it("TV-PUSH-INTERVAL-BACKOFF: Push interval backs off when push keeps failing", async () => {
     const storage = new MockStorageAdapter();
     // Add a mutation that will keep failing
-    await storage.changelogAppend({
-      clientId: "c1",
-      mutationId: "m1",
-      timestampMs: Date.now(),
-      mutation: { resource: "task", operation: "merge", id: "t1" },
-    });
+    await queueTaskEdit(storage);
 
     // Mock clone/pull
     vi.spyOn(DefaultHttpTransport.prototype, "clone").mockResolvedValue({
@@ -1717,12 +1661,7 @@ describe("@datafn/client sync", () => {
 
   it("TV-PUSH-INTERVAL-BACKOFF (Reset): Interval backoff resets after successful push", async () => {
     const storage = new MockStorageAdapter();
-    await storage.changelogAppend({
-      clientId: "c1",
-      mutationId: "m1",
-      timestampMs: Date.now(),
-      mutation: { resource: "task", operation: "merge", id: "t1" },
-    });
+    await queueTaskEdit(storage);
 
     // Mock clone/pull
     vi.spyOn(DefaultHttpTransport.prototype, "clone").mockResolvedValue({

@@ -13,8 +13,10 @@ export function mutationFootprint(schema: DatafnSchema, mutation: Record<string,
   const related = new Set<string>();
   if (operation === "merge" || operation === "insert" || operation === "replace") {
     const fkFields = getRelationFkFieldsForResource(schema, resource);
+    const fields = schema.resources.find(({ name }) => name === resource)?.fields ?? [];
     const changesRelation = fkFields.some(({ field, resourceField }) =>
-      operation !== "merge" || (typeof record === "object" && record !== null &&
+      operation !== "merge" || fields.some((definition) => definition.name === field && definition.default != null) ||
+      (typeof record === "object" && record !== null &&
         (Object.prototype.hasOwnProperty.call(record, field) || (resourceField !== undefined && Object.prototype.hasOwnProperty.call(record, resourceField)))),
     );
     if (!relations && !changesRelation) return { resource, id, related };

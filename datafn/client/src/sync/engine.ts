@@ -429,6 +429,7 @@ export class SyncEngine {
   private pushConsecutiveFailures = 0;
   private pushIntervalBackoffActive = false;
   private pushRerunRequested = false;
+  private expiryScanRequested = false;
   private writableRecordFieldsByResource: Map<string, Set<string>>;
   private writableRecordDefaultsByResource: Map<string, Map<string, unknown>>;
   private writableRelationMetadataByResource: Map<string, Map<string, Set<string>>>;
@@ -528,7 +529,7 @@ export class SyncEngine {
       window.addEventListener("offline", this.boundOnOffline);
     }
 
-    if (!this.pushInterval) void this.processPush();
+    void this.processPush(Boolean(this.pushInterval));
 
     // 4. Connect WebSocket
     if (this.wsUrl || (this.config?.ws && this.config.routeProvider)) {
@@ -548,6 +549,7 @@ export class SyncEngine {
     this.startSession++;
     this.pullAfterReconnect = false;
     this.pushRerunRequested = false;
+    this.expiryScanRequested = false;
     this.wsGeneration++;
     this.outboxGeneration++;
     this.wsRouteUnsubscribe?.();
@@ -1807,10 +1809,9 @@ export class SyncEngine {
    * If no interval, schedules immediate execution.
    */
   schedulePush() {
-    if (!this.pushInterval) {
-      // Schedule on next tick
-      setTimeout(() => this.processPush(), 0);
-    }
+    // Staging always needs an age check, including when the network interval
+    // is paused offline or longer than the retry window.
+    setTimeout(() => void this.processPush(Boolean(this.pushInterval)), 0);
   }
 
   /**
@@ -1902,9 +1903,10 @@ export class SyncEngine {
   /**
    * Process pending changelog entries
    */
-  async processPush() {
+  async processPush(expiryOnly = false) {
     if (this.inFlight) {
-      this.pushRerunRequested = true;
+      if (expiryOnly) this.expiryScanRequested = true;
+      else this.pushRerunRequested = true;
       return;
     }
     if (this.outboxSuspended) return;
@@ -1920,7 +1922,7 @@ export class SyncEngine {
         assertCurrent();
         const entries = await this.readOutbox();
         await this.clearSettledPrefix(entries);
-        const active = entries.filter((entry) => !entry.settled && !entry.repairPending);
+        const active = entries.filter((entry) => !entry.settled && !entry.repairPending && !entry.staging);
         const now = this.getTimestamp();
         const wallTime = Date.now();
         const expired = active.filter((entry) => this.pushDeadline(entry) <= now);
@@ -1936,7 +1938,7 @@ export class SyncEngine {
           const ageDelay = this.pushDeadline(entry) - now;
           if (ageDelay <= 0) continue;
           wakeAfter = Math.min(wakeAfter, ageDelay);
-          if (!this.isOnline) continue;
+          if (expiryOnly || !this.isOnline) continue;
           const deferDelay = (entry.deferredUntil ?? 0) - wallTime;
           const retryDelay = (entry.retryAfter ?? 0) - now;
           const delay = Math.max(deferDelay, retryDelay);
@@ -1950,7 +1952,7 @@ export class SyncEngine {
           pending.push(entry);
         }
         await this.updateOutbox(released);
-        this.scheduleDeferredPush(wakeAfter);
+        this.scheduleDeferredPush(wakeAfter, expiryOnly);
         return { expired, pending };
       });
       if (expired.length > 0) {
@@ -2016,21 +2018,29 @@ export class SyncEngine {
         }
       });
       const persistResult = (result: PushSyncResult) => this.withLocalWrite(async () => {
-        const applied = new Set(result.applied ?? (result.ok ? mutations.map(getChangelogMutationId) : []));
+        const applied = new Set(result.ok ? mutations.map(getChangelogMutationId) : result.applied);
         const errors = new Map(result.errors?.map((error) => [error.mutationId, error]));
         const updates: ChangelogUpdate[] = [];
         for (const entry of batchPending) {
           const id = getChangelogMutationId(entry);
           if (!id || settled.has(id) || refused.has(id)) continue;
           const error = errors.get(id);
-          const superseded = [...(compacted.replacingDeleteIdsByMutationId.get(id) ?? []),
-            ...(compacted.supersedingWriteIdsByMutationId.get(id) ?? [])].some((successor) => applied.has(successor));
-          if (applied.has(id) || superseded || (error?.retryable === false && !error.message?.endsWith(LEGACY_RECEIPT_CUTOFF))) {
+          const deletes = compacted.replacingDeleteIdsByMutationId.get(id) ?? [];
+          const successors = compacted.supersedingWriteIdsByMutationId.get(id) ?? [];
+          const superseded = [...deletes, ...successors].some((successor) => applied.has(successor));
+          const cutoffIds = (candidate: string) => errors.get(candidate)?.retryable === false &&
+            errors.get(candidate)?.message?.endsWith(LEGACY_RECEIPT_CUTOFF);
+          if (applied.has(id) || superseded) {
             settled.add(id);
             updates.push({ seq: entry.seq, settled: true, retryAfter: undefined });
-          } else if (error?.retryable === false) {
+          } else if (cutoffIds(id) || [...deletes].some(cutoffIds)) {
+            // A refused replacing delete might already have applied on a legacy
+            // worker. Sending its omitted writes could resurrect the record.
             refused.add(id);
             updates.push({ seq: entry.seq, repairPending: true, retryAfter: undefined });
+          } else if (error?.retryable === false) {
+            settled.add(id);
+            updates.push({ seq: entry.seq, settled: true, retryAfter: undefined });
           }
         }
         await this.updateOutbox(updates);
@@ -2061,7 +2071,7 @@ export class SyncEngine {
         const replayableOmittedMutationIds = new Set(
           [...compacted.replacingDeleteIdsByMutationId.entries()]
             .filter(([mutationId, deleteMutationIds]) =>
-              !preservedByAppliedSuccessor.has(mutationId) &&
+              !refused.has(mutationId) && !preservedByAppliedSuccessor.has(mutationId) &&
               [...deleteMutationIds].every(
                 (deleteMutationId) => !initiallyApplied.has(deleteMutationId),
               )
@@ -2172,20 +2182,22 @@ export class SyncEngine {
       if (err !== OUTBOX_CONTEXT_CHANGED) console.error("Sync engine internal error", err);
     } finally {
       this.inFlight = false;
-      if (this.pushRerunRequested) {
+      if (this.pushRerunRequested || this.expiryScanRequested) {
+        const expiryOnly = !this.pushRerunRequested;
         this.pushRerunRequested = false;
+        this.expiryScanRequested = false;
         const nextGeneration = this.outboxGeneration;
         setTimeout(() => {
-          if (nextGeneration === this.outboxGeneration) void this.processPush();
+          if (nextGeneration === this.outboxGeneration) void this.processPush(expiryOnly);
         }, 0);
       }
     }
   }
 
-  private scheduleDeferredPush(delay: number) {
+  private scheduleDeferredPush(delay: number, expiryOnly: boolean) {
     this.clearDeferredPush();
     if (delay === Infinity) return;
-    this.deferredPushTimer = setTimeout(() => void this.processPush(), Math.min(Math.max(0, delay), 2 ** 31 - 1));
+    this.deferredPushTimer = setTimeout(() => void this.processPush(expiryOnly), Math.min(Math.max(0, delay), 2 ** 31 - 1));
     if (typeof this.deferredPushTimer === "object") this.deferredPushTimer.unref?.();
   }
 

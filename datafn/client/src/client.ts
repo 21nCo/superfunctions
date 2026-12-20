@@ -41,6 +41,7 @@ import {
   createDatafnSyncStatusController,
   type DatafnSyncStatus,
 } from "./sync/status.js";
+import { IndexedDbStorageAdapter } from "./adapters/indexedDbStorage.js";
 import type { DatafnStorageAdapter, DatafnStorageFactory } from "./storage.js";
 import {
   DefaultHttpTransport,
@@ -574,13 +575,18 @@ export type DatafnRecordsByIdsSignalInput = {
   metadata?: Record<string, unknown>;
 };
 
-/**
- * Internal: creates a one-shot DataFn client without switching capability.
- * Used by createDatafnClient (the public API that adds switchContext).
- */
+type ClientLifecycle = {
+  storage?: DatafnStorageAdapter;
+  remote?: DatafnRemoteAdapter;
+  suspendOutbox?: () => () => void;
+  retainedBy?: ClientLifecycle;
+};
+
+/** Builds a one-shot client used by the context-switching facade. */
 function _buildRawClient<S extends DatafnSchema>(
   config: DatafnClientConfig<S>,
-  lifecycle: { suspendOutbox?: () => () => void },
+  lifecycle: ClientLifecycle,
+  previousScope?: ClientLifecycle,
 ): DatafnClient<S> {
   // Validate schema at client creation (CLIENT-API-001)
   const validationResult = validateSchema(config.schema);
@@ -764,6 +770,17 @@ function _buildRawClient<S extends DatafnSchema>(
       resolvedStorage = config.storage;
     }
   }
+
+  const previousStorage = previousScope?.storage;
+  const sharesScope = resolvedStorage === previousStorage ||
+    (resolvedStorage instanceof IndexedDbStorageAdapter && previousStorage instanceof IndexedDbStorageAdapter &&
+      resolvedStorage.dbName === previousStorage.dbName);
+  if (previousStorage && sharesScope && config.sync?.offlinability) {
+    throw createClientError(
+      "DFQL_INVALID", "Switching namespaces for offline sync requires separate storage", { path: "storage" },
+    );
+  }
+  lifecycle.storage = resolvedStorage;
 
   if (config.sync?.routeProvider && config.sync.ws && !resolvedStorage) {
     throw createClientError("DFQL_INVALID", "Regional WebSocket sync requires storage for cursors and checkpoints", { path: "storage" });
@@ -1252,6 +1269,7 @@ function _buildRawClient<S extends DatafnSchema>(
     };
   }
 
+  lifecycle.remote = remote;
   const debouncerMap = new DebouncerMap();
 
   // Create SyncEngine (for offline push)
@@ -1776,7 +1794,7 @@ function _buildRawClient<S extends DatafnSchema>(
         eventBus.clear();
 
         // 7. Close storage
-        if (resolvedStorage) {
+        if (resolvedStorage && lifecycle.retainedBy?.storage !== resolvedStorage) {
           if (syncEngine) await syncEngine.closeStorage();
           else await resolvedStorage.close();
         }
@@ -1791,7 +1809,7 @@ function _buildRawClient<S extends DatafnSchema>(
         }
       } finally {
         syncEngine?.stop();
-        if (remote instanceof DefaultHttpTransport) remote.dispose();
+        if (remote instanceof DefaultHttpTransport && lifecycle.retainedBy?.remote !== remote) remote.dispose();
         // Mark the client unusable even if a cleanup step throws.
         destroyed = true;
         destroying = false;
@@ -2498,7 +2516,7 @@ function _buildRawClient<S extends DatafnSchema>(
 export function createDatafnClient<S extends DatafnSchema>(
   config: DatafnClientConfig<S>,
 ): DatafnClient<S> {
-  let lifecycle: { suspendOutbox?: () => () => void } = {};
+  let lifecycle: ClientLifecycle = {};
   let realClient = _buildRawClient(config, lifecycle);
   let currentConfig = config;
   let isDestroyed = false;
@@ -2655,12 +2673,14 @@ export function createDatafnClient<S extends DatafnSchema>(
     let nextClient: DatafnClient<S> | undefined;
 
     try {
-      nextClient = _buildRawClient(newConfig, nextLifecycle);
+      const previousScope = newConfig.namespace === currentConfig.namespace ? undefined : lifecycle;
+      nextClient = _buildRawClient(newConfig, nextLifecycle, previousScope);
       if (newConfig.sync?.mode === "sync") {
         await nextClient.sync.start();
       }
     } catch (error) {
       if (nextClient) {
+        nextLifecycle.retainedBy = lifecycle;
         await nextClient.destroy().catch(() => {});
       }
       resumePreviousOutbox?.();
@@ -2669,6 +2689,7 @@ export function createDatafnClient<S extends DatafnSchema>(
 
     currentConfig = newConfig;
     realClient = nextClient;
+    lifecycle.retainedBy = nextLifecycle;
     lifecycle = nextLifecycle;
 
     // Rebind all LiveSignals to the new realClient BEFORE notifying subscribers (PROXY-006).

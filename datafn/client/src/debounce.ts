@@ -30,6 +30,13 @@ interface PendingMutation {
 export class DebouncerMap {
   private pending = new Map<string, PendingMutation>();
   private executing = new Set<Promise<void>>();
+  private pendingWork = Promise.resolve();
+
+  withPending<T>(work: () => Promise<T>): Promise<T> {
+    const operation = this.pendingWork.then(work);
+    this.pendingWork = operation.then(() => {}, () => {});
+    return operation;
+  }
 
   private execute(mutation: PendingMutation): Promise<void> {
     const task = Promise.resolve().then(() => mutation.executor(mutation.mutation));
@@ -64,7 +71,7 @@ export class DebouncerMap {
   pendingMutation(key: string, now: number): DfqlMutation | undefined {
     const pending = this.pending.get(key);
     if (pending && pending.due <= now) {
-      void this.flush(key).catch(() => {});
+      void this.flushPending(key).catch(() => {});
       return undefined;
     }
     return pending?.mutation;
@@ -105,8 +112,9 @@ export class DebouncerMap {
         resolve,
         reject,
         timer: setTimeout(() => {
-          this.pending.delete(key);
-          void this.execute(item).catch(() => {});
+          void this.withPending(async () => {
+            if (this.pending.get(key) === item) await this.flushPending(key);
+          }).catch(() => {});
         }, delayMs),
       };
       this.pending.set(key, item);
@@ -120,10 +128,10 @@ export class DebouncerMap {
    * @returns Promise that resolves when the flushed mutation completes
    */
   async flush(key?: string): Promise<void> {
-    if (key === undefined) {
-      return;
-    }
-    
+    if (key !== undefined) await this.withPending(() => this.flushPending(key));
+  }
+
+  async flushPending(key: string): Promise<void> {
     const pending = this.pending.get(key);
     if (!pending) {
       return; // Nothing to flush
@@ -141,17 +149,11 @@ export class DebouncerMap {
    *
    * @returns Promise that resolves when all mutations complete
    */
-  async flushAll(): Promise<void> {
-    const entries = Array.from(this.pending.entries());
-    this.pending.clear();
-    
-    // Clear all timers first
-    for (const [, pending] of entries) {
-      clearTimeout(pending.timer);
-    }
-    
-    for (const [, pending] of entries) void this.execute(pending).catch(() => {});
-    await Promise.allSettled(this.executing);
+  flushAll(): Promise<void> {
+    return this.withPending(async () => {
+      for (const key of this.pending.keys()) void this.flushPending(key).catch(() => {});
+      await Promise.allSettled(this.executing);
+    });
   }
 
   /**

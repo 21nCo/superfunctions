@@ -157,6 +157,33 @@ describe("Debounced Mutations (DEB-001)", () => {
       expect(await storage.getRecord("task", base.id)).toMatchObject({ title: "Third" });
     });
 
+    it("flushes the latest edit when coalescing already holds the pending key", async () => {
+      const edit = { resource: "task", operation: "merge", id: "task:flush",
+        debounceKey: "task:flush", debounceMs: 10_000 };
+      await client.mutate({ ...edit, record: { title: "first" } });
+
+      let enter!: () => void;
+      let release!: () => void;
+      const started = new Promise<void>((resolve) => { enter = resolve; });
+      const blocked = new Promise<void>((resolve) => { release = resolve; });
+      const write = storage.withOptimisticTransaction.bind(storage);
+      vi.spyOn(storage, "withOptimisticTransaction").mockImplementationOnce(async (work) => {
+        enter();
+        await blocked;
+        return write(work);
+      });
+
+      const coalescing = client.mutate({ ...edit, record: { title: "second" } });
+      await started;
+      const flushing = client.flush(edit.debounceKey);
+      release();
+      await Promise.all([flushing, coalescing]);
+
+      expect(await storage.changelogList()).toEqual([expect.objectContaining({
+        mutation: expect.objectContaining({ record: { title: "second" } }),
+      })]);
+    });
+
     it("starts a new entry when a later edit would outlive the previous deadline", async () => {
       vi.useFakeTimers();
       try {

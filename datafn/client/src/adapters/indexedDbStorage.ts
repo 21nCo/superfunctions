@@ -593,6 +593,10 @@ export class IndexedDbStorageAdapter implements DatafnStorageAdapter {
     records: Array<Record<string, unknown>>,
   ): Promise<void> {
     this.validateTableName(resource);
+    if (this.optimisticTransaction) {
+      await Promise.all(records.map((record) => this.upsertRecord(resource, record)));
+      return;
+    }
     if (records.length === 0) return;
     const storageRecords = records.map((record) => cloneForStorage(record));
     // getStore repairs a missing object store, as upsertRecord does.
@@ -955,19 +959,22 @@ export class IndexedDbStorageAdapter implements DatafnStorageAdapter {
 
   async changelogUpdate(updates: readonly ChangelogUpdate[]): Promise<void> {
     const store = await this.getStore("changelog", "readwrite");
-    await new Promise<void>((resolve, reject) => {
+    const committed = this.optimisticTransaction ? undefined : new Promise<void>((resolve, reject) => {
       store.transaction.oncomplete = () => resolve();
-      store.transaction.onabort = () => reject(store.transaction.error);
-      for (const { expectedDeferredUntil, ...update } of updates) {
-        const request = store.get(update.seq);
-        request.onsuccess = () => {
-          const entry: DatafnChangelogEntry | undefined = request.result;
-          if (entry && (expectedDeferredUntil === undefined || entry.deferredUntil === expectedDeferredUntil)) {
-            store.put({ ...entry, ...update });
-          }
-        };
-      }
+      store.transaction.onabort = () => reject(store.transaction.error ?? new Error("Changelog transaction aborted"));
     });
+    const requests = updates.map(({ expectedDeferredUntil, ...update }) => new Promise<void>((resolve, reject) => {
+      const request = store.get(update.seq);
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const entry: DatafnChangelogEntry | undefined = request.result;
+        if (!entry || (expectedDeferredUntil !== undefined && entry.deferredUntil !== expectedDeferredUntil)) return resolve();
+        const put = store.put({ ...entry, ...update });
+        put.onsuccess = () => resolve();
+        put.onerror = () => reject(put.error);
+      };
+    }));
+    await Promise.all([committed, ...requests]);
   }
 
   async withOptimisticTransaction<T>(work: (storage: DatafnStorageAdapter) => Promise<T>): Promise<T> {

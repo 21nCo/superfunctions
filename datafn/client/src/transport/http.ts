@@ -64,14 +64,10 @@ function isRateLimitErrorBody(result: unknown): boolean {
  */
 export class DefaultHttpTransport implements DatafnRemoteAdapter {
   private customFetch: typeof fetch;
-  private disposed = false;
   private readonly outboxGuards = new WeakMap<object, () => void>();
   readonly regionalRoutes?: DatafnRegionalRouteCache;
 
-  dispose(): void {
-    this.disposed = true;
-    this.regionalRoutes?.dispose();
-  }
+  dispose(): void { this.regionalRoutes?.dispose(); }
 
   constructor(
     private readonly baseUrl: string,
@@ -163,10 +159,7 @@ export class DefaultHttpTransport implements DatafnRemoteAdapter {
         headers.set(DATAFN_ROUTE_TICKET_HEADER, route.ticket);
       }
       const credentials = route ? "omit" : await this.resolveCredentials();
-      if (beforeSend) {
-        if (this.disposed) throw new Error("DataFn client closed during offline sync");
-        beforeSend();
-      }
+      beforeSend?.();
       const response = await this.customFetch(url, {
         method: "POST",
         headers,
