@@ -524,6 +524,21 @@ describe("Debounced Mutations (DEB-001)", () => {
   });
 
   describe("Error Handling", () => {
+    it("applies a debounced edit locally when the supplied delay is NaN", async () => {
+      const id = "task:invalid-delay";
+      const result = await client.mutate({
+        resource: "task", operation: "merge", id, record: { title: "optimistic edit" },
+        debounceKey: id, debounceMs: Number.NaN,
+      });
+      expect(result).toMatchObject({ ok: true, deduped: false });
+      expect(await storage.getRecord("task", id)).toMatchObject({ title: "optimistic edit" });
+      expect(await storage.changelogList()).toEqual([]);
+      await client.flush(id);
+      expect(await storage.changelogList()).toEqual([expect.objectContaining({
+        mutation: expect.objectContaining({ id }), deferredUntil: undefined,
+      })]);
+    });
+
     async function setupWriteClient(adapter: "memory" | "IndexedDB", name: string) {
       const target: DatafnStorageAdapter = adapter === "memory" ? storage
         : IndexedDbStorageAdapter.create({ dbName: name, schema });
@@ -537,6 +552,29 @@ describe("Debounced Mutations (DEB-001)", () => {
       }
       return { target, testClient };
     }
+
+    it("retains repair work when a bound memory write rejects after changing a record", async () => {
+      const { target, testClient } = await setupWriteClient("memory", "test-bound-memory-refusal");
+      try {
+        const upsert = target.upsertRecord.bind(target);
+        const id = "task:partial";
+        target.upsertRecord = async (resource, row) => {
+          await upsert(resource, row);
+          expect(await target.changelogList()).toEqual([expect.objectContaining({ staging: true })]);
+          throw new Error("test bound write rejected");
+        };
+        await expect(testClient.mutate({
+          resource: "task", operation: "insert", id, record: { title: "partial edit" },
+        })).rejects.toThrow("test bound write rejected");
+        expect(await target.getRecord("task", id)).toMatchObject({ title: "partial edit" });
+        expect(await target.changelogList()).toEqual([expect.objectContaining({
+          mutation: expect.objectContaining({ id }), repairPending: true, staging: false,
+        })]);
+        expect(mockRemote.push).not.toHaveBeenCalled();
+      } finally {
+        await testClient.destroy();
+      }
+    });
 
     it.each(["memory", "IndexedDB"] as const)("rolls back a failed coalescing apply in %s", async (adapter) => {
       const { target, testClient: failedClient } = await setupWriteClient(adapter, "test-optimistic-outbox-rollback");

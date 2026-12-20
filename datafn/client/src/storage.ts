@@ -40,8 +40,18 @@ export type DatafnChangelogEntry = {
   retryAfter?: number;
   /** The adapter has written the entry but optimistic application is incomplete. */
   staging?: boolean;
+  /** `[resource, id]` keys of the records this edit detached its target from. */
+  unlinks?: string[];
+  /** `[resource, id]` keys of the records this delete removed locally through relation cascades. */
+  cascades?: string[];
+  /** A merge: whether it created its record when written. Unknown counts as creating. */
+  creates?: boolean;
 };
 
+/** Counts applied offline repairs, shared by every client of one database. */
+export const REPAIR_EPOCH_CURSOR = "__datafn_repair_epoch__";
+/** Counts local clears, so a late push reply cannot settle an entry written after one. */
+export const CLEAR_EPOCH_CURSOR = "__datafn_clear_epoch__";
 export const OPTIMISTIC_TRANSACTION_ESCAPED = Symbol("optimistic transaction escaped");
 
 export class OptimisticTransactionCommittedError extends Error {
@@ -52,7 +62,7 @@ export class OptimisticTransactionCommittedError extends Error {
 
 export type ChangelogListOptions = { limit?: number; includeDeferred?: boolean };
 export type ChangelogUpdate = Pick<DatafnChangelogEntry, "seq"> &
-  Partial<Pick<DatafnChangelogEntry, "settled" | "repairPending" | "deferredUntil" | "retryAfter" | "staging">> &
+  Partial<Pick<DatafnChangelogEntry, "settled" | "repairPending" | "deferredUntil" | "retryAfter" | "staging" | "cascades" | "creates">> &
   { expectedDeferredUntil?: number };
 
 export interface DatafnStorageAdapterCapabilities {
@@ -164,6 +174,8 @@ export interface DatafnStorageAdapter {
   withSyncLock?<T>(domain: "write" | "outbox", work: () => Promise<T>): Promise<T>;
   readonly supportsOptimisticTransaction?: boolean;
   readonly hasWrappedOptimisticMethods?: boolean;
+  /** Tracks writes to the live adapter, apart from its scoped transaction. */
+  readonly optimisticWriteRevision?: number;
   /** Commits the optimistic record and join changes together with their outbox entry. */
   withOptimisticTransaction?<T>(work: (storage: DatafnStorageAdapter) => Promise<T>): Promise<T>;
   /**

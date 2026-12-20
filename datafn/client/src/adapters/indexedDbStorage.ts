@@ -10,7 +10,7 @@ import type {
   DatafnHydrationState,
   DatafnChangelogEntry,
 } from "../storage.js";
-import { OptimisticTransactionCommittedError } from "../storage.js";
+import { CLEAR_EPOCH_CURSOR, REPAIR_EPOCH_CURSOR, OptimisticTransactionCommittedError } from "../storage.js";
 import type { DatafnSchema, DatafnRelationSchema } from "@datafn/core";
 import {
   KV_RESOURCE_NAME,
@@ -70,7 +70,7 @@ function validateMutation(mutation: any): void {
 }
 
 function isInternalCursorKey(resource: string): boolean {
-  return resource === "__global_cursor__" || resource === "__datafn_actor_feed__";
+  return resource === "__global_cursor__" || resource === "__datafn_actor_feed__" || resource === CLEAR_EPOCH_CURSOR || resource === REPAIR_EPOCH_CURSOR;
 }
 
 /**

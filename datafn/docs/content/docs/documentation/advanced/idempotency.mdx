@@ -46,7 +46,7 @@ const store = new MemoryIdempotencyStore({
 **Characteristics:**
 
 - **TTL sweep**: A timer runs every 5 minutes, evicting entries older than `ttlMs`.
-- **LRU eviction**: When the store reaches `maxEntries`, the oldest entry (first in insertion order) is evicted on the next `set()`.
+- **LRU eviction**: When the store reaches `maxEntries`, the oldest entry (first in insertion order) is evicted on the next `set()`. A retry of a mutation whose receipt was evicted is applied again, so keep `maxEntries` above the number of mutations your server accepts during the client's retry window (`sync.pushMaxAgeMs`, 12 hours by default).
 - **LRU refresh**: `get()` moves the accessed entry to the end of the Map (most recently used).
 - **No overwrite**: Once a result is stored for a `(clientId, mutationId)` pair, subsequent `set()` calls for the same pair are silently ignored.
 - **Cleanup**: Call `store.destroy()` on shutdown to clear the sweep timer.
@@ -106,6 +106,10 @@ Known limit: the evidence is the change log's values and timing, because 0.2.x w
 Refusals return an error and preserve the existing record and receipt. `/push` reports the refusal for that mutation and continues processing the batch. `/mutation` returns HTTP 409. The same scope rules apply to a namespace literally named `"datafn"`. A legacy receipt that stored a failure also blocks replay because a 0.2.x worker could commit a write and then store a failure.
 
 The JavaScript client limits automatically queued pushes to 12 hours from the stored changelog timestamp by default. Set `sync.pushMaxAgeMs` to a positive integer in milliseconds to change it. The default HTTP transport checks the bound immediately before each send, including transport retries. On expiration or a `legacy-receipt-cutoff` response, the client retains the entry for repair and excludes it from future pushes. IndexedDB preserves that outcome across reconnects and reloads.
+
+After a reconnect or reload the client repairs each retained entry. It reads the affected records and their related records (including records a local delete cascaded into) from the server in pages. The position of each table and join store must be the same on every page and at the end of the read, and the read is discarded and retried when it is not, or when the local state it replaces changes; separate single-record queries for records outside those tables have no shared position. Then it replaces the local rows with the server's, replays the edits that are still waiting to be sent (never an edit the server confirmed, and never one written for an older schema version, which is dropped and reported as `mutation_rejected`), and removes the repaired entries. Repair retries on a timer with a growing delay, for a bounded number of attempts; after that, a later push pass (at most once a minute), a reconnect or a restart tries again. It never drops an edit without a result. Search indexes are updated after the repair has finished, and a failed update marks that resource's index incomplete.
+
+The legacy transition only applies to a server database that holds 0.2.x receipts. Without `idempotency.legacyTransition`, a retry of a mutation that a 0.2.x worker committed is applied again. A legacy receipt is attributed only while the server clock is before `until`: the server checks the cutoff again after it has read the change-log evidence, so evidence that arrives once the cutoff has passed no longer counts.
 
 Keep `sync.pushMaxAgeMs` shorter than your server receipt retention, such as `retention.idempotencyDays` for database pruning or `ttlMs` for a memory store. Database pruning is opt-in. Once a receipt is pruned, the server treats a resend as new. Upgrade clients before relying on the retry age for pruned receipts and allow for clock error and request delivery time when choosing the retention period.
 

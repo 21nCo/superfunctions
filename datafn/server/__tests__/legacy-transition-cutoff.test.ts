@@ -95,4 +95,49 @@ describe.each(["memory", "postgres"] as const)("legacy cutoff (%s)", (adapter) =
       }
     },
   );
+
+  // Runs on PGlite only: it intercepts the change-log read on the database handle.
+  it.skipIf(adapter === "memory")("refuses a retry when the cutoff passes while its attribution evidence is read", async () => {
+    const db = await connect(adapter);
+    let now = cutoff - 1;
+    await db.initialize?.();
+    const server = await createDatafnServer({
+      schema: { resources: [] },
+      database: db,
+      authorize: () => true,
+      namespaceProvider: { getNamespace: () => "tenant:a", getActorId: () => "tenant:a:actor" },
+      getServerTime: () => now,
+      idempotency: { legacyTransition: { until: new Date(cutoff).toISOString() } },
+    });
+    const routes = mutationRoutes(server);
+    const clientId = "test-client";
+    const mutationId = "test-original-mutation";
+    const original = { clientId, mutationId, resource: KV_RESOURCE_NAME, version: 1, operation: "merge", id, record: { value: "original" } };
+    try {
+      expect((await routes.send("mutation", original)).body.result.ok).toBe(true);
+      const scopedReceipt = idempotencyRecordId("tenant:a", "tenant:a:actor", clientId, mutationId);
+      expect(await db.internal.delete("__datafn_idempotency", [{ field: "id", op: "eq", value: scopedReceipt }])).toBe(1);
+      await db.internal.create("__datafn_idempotency", {
+        id: `datafn:${clientId}:${mutationId}`, namespace: "datafn", client_id: clientId, mutation_id: mutationId,
+        result: JSON.stringify({ ok: true, mutationId, affectedIds: [id], errors: [], deduped: false }),
+        created_at: String((await db.internal.findMany("__datafn_changes", [{ field: "record_id", op: "eq", value: id }]))[0].created_at),
+      });
+      // Before the cutoff the change log attributes this retry. Here the cutoff arrives with the evidence.
+      const findMany = db.internal.findMany.bind(db.internal);
+      db.internal.findMany = (async (table: string, ...rest: unknown[]) => {
+        const rows = await (findMany as (...args: unknown[]) => Promise<unknown>)(table, ...rest);
+        if (table === "__datafn_changes") now = cutoff + 1_000;
+        return rows;
+      }) as typeof db.internal.findMany;
+
+      const { status, body } = await routes.send("mutation", original);
+
+      expect(status).toBe(409);
+      expect(body).toMatchObject({ ok: false, error: { code: "CONFLICT", message: expect.stringContaining(receiptReason) } });
+      const scopedRetry = idempotencyRecordId("tenant:a", "tenant:a:actor", clientId, mutationId);
+      expect((await db.internal.findMany("__datafn_idempotency", [])).find((row) => row.id === scopedRetry)).toBeUndefined();
+    } finally {
+      await server.close();
+    }
+  });
 });
