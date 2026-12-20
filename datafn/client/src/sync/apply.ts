@@ -17,6 +17,7 @@ export type CloneResult = {
   cursors: Record<string, string>;
   joins?: Record<string, Array<Record<string, unknown>>>;
   next?: Record<string, string | null>;
+  completePage?: true;
 };
 
 /**

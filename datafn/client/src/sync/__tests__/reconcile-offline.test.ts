@@ -1,0 +1,388 @@
+import type { DatafnSchema } from "@datafn/core";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import "fake-indexeddb/auto";
+import { IndexedDbStorageAdapter } from "../../adapters/indexedDbStorage.js";
+import { MemoryStorageAdapter } from "../../adapters/memoryStorage.js";
+import type { DatafnRemoteAdapter } from "../../client.js";
+import { EventBus } from "../../events/bus.js";
+import { handleOfflineMutation } from "../../offline/mutate.js";
+import { buildSearchIndexFingerprint, deriveSearchProviderResources, getSearchIndexMarkerState, markSearchIndexCurrent } from "../../searchIndex.js";
+import type { DatafnStorageAdapter } from "../../storage.js";
+import { SyncEngine } from "../engine.js";
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
+const clientId = "test-offline-client";
+const time = Date.parse("2027-01-10T00:00:00Z");
+const maxAge = 1_000;
+const join = "join_projects_labels_labels";
+const project = { id: "project:1" };
+const task = { id: "task:1", projectId: project.id };
+const label = { id: "label:1" };
+const edge = { from: project.id, to: label.id, fromResource: "projects", toResource: "labels" };
+const relationSchema: DatafnSchema = {
+  resources: [
+    { name: "projects", version: 1, fields: [] },
+    { name: "tasks", version: 1, fields: [{ name: "projectId", type: "string", required: true }] },
+    { name: "labels", version: 1, fields: [] },
+  ],
+  relations: [
+    { from: "tasks", to: "projects", type: "many-one", relation: "project", inverse: "tasks", fkField: "projectId", onDelete: "cascade" },
+    { from: "projects", to: "labels", type: "many-many", relation: "labels", inverse: "projects", onDelete: { from: "detach" } },
+  ],
+};
+const titleSchema: DatafnSchema = {
+  resources: [{
+    name: "projects", version: 1, fields: [{ name: "title", type: "string", required: false }, { name: "note", type: "string", required: false }],
+  }],
+};
+
+let databases = 0;
+const adapters = {
+  memory: (tables: string[]) => new MemoryStorageAdapter(tables),
+  indexeddb: (tables: string[], schema: DatafnSchema) => IndexedDbStorageAdapter.create({
+    dbName: `test-repair-${++databases}`, schema,
+  }) as DatafnStorageAdapter,
+} as const;
+
+const engines: SyncEngine[] = [];
+function createEngine(
+  storage: DatafnStorageAdapter, remote: unknown, schema: DatafnSchema,
+  config: Record<string, unknown> = {}, searchProvider?: unknown,
+) {
+  const engine = new SyncEngine(storage, remote as DatafnRemoteAdapter, new EventBus(), clientId, schema,
+    { pushMaxAgeMs: maxAge, ...config } as never, [], () => time, searchProvider as never);
+  engines.push(engine);
+  return engine;
+}
+
+function snapshotRemote<T extends Record<string, Record<string, unknown>[]>>(
+  records: () => T, options: { cursor?: () => string; joins?: Record<string, unknown[]>; pageSize?: number } = {},
+) {
+  return vi.fn(async ({ page: { table, afterId } }: { page: { table: keyof T & string; afterId: string | null } }) => {
+    const rows = [...(records()[table] ?? [])].sort((left, right) => String(left.id).localeCompare(String(right.id)))
+      .filter((row) => afterId === null || String(row.id) > afterId);
+    const size = options.pageSize ?? 100;
+    const page = rows.slice(0, size);
+    return {
+      ok: true, result: {
+        ok: true, completePage: true, data: { [table]: page },
+        cursors: { [table]: options.cursor?.() ?? "10" },
+        next: { [table]: rows.length > size ? page[page.length - 1].id : null },
+        ...(table === "projects" && options.joins ? { joins: options.joins } : {}),
+      },
+    };
+  });
+}
+
+/** The authoritative read for a repaired record that has no related resources. */
+function queryRemote(rows: () => Record<string, unknown>[]) {
+  return vi.fn(async ({ filters }: { filters: { id: { eq: string } } }) => ({
+    ok: true, result: { data: rows().filter((row) => row.id === filters.id.eq) },
+  }));
+}
+
+afterEach(() => {
+  for (const engine of engines.splice(0)) engine.stop();
+  vi.useRealTimers();
+});
+
+describe.each(Object.entries(adapters))("repairing offline changes on %s storage", (_name, create) => {
+  const relationTables = ["projects", "tasks", "labels", join];
+  const seed = async (storage: DatafnStorageAdapter, records: Record<string, Record<string, unknown>[]>) => {
+    for (const [table, rows] of Object.entries(records)) for (const row of rows) await storage.upsertRecord(table, row);
+  };
+
+  it.each(["delete", "relate"] as const)("repairs related records and joins after an expired %s", async (operation) => {
+    const storage = create(relationTables, relationSchema);
+    const records = { projects: [project], tasks: [task], labels: [label] };
+    await seed(storage, records);
+    await storage.setCursor("projects", "9");
+    const expectedJoins = operation === "delete" ? [edge] : [];
+    await storage.setJoinRows(join, expectedJoins);
+    await handleOfflineMutation(storage, relationSchema, {
+      resource: "projects", version: 1, operation, id: project.id, clientId,
+      mutationId: "test-expired", ...(operation === "relate" ? { relations: { labels: label.id } } : {}),
+    }, time - maxAge);
+    if (operation === "delete") {
+      expect(await storage.getRecord("tasks", task.id)).toBeNull();
+      expect(await storage.listJoinRows(join)).toEqual([]);
+    } else {
+      expect(await storage.listJoinRows(join)).toEqual([expect.objectContaining({ from: project.id, to: label.id })]);
+      await handleOfflineMutation(storage, relationSchema, {
+        resource: "projects", version: 1, operation: "modifyRelation", id: project.id, clientId,
+        mutationId: "test-younger", relations: { labels: label.id },
+      }, time);
+    }
+
+    const push = vi.fn();
+    const clone = snapshotRemote(() => records, { joins: { [join]: expectedJoins } });
+    const events = new EventBus();
+    const applied = vi.fn();
+    events.subscribe(applied, { type: "sync_applied" });
+    const engine = new SyncEngine(storage, { push, clone } as unknown as DatafnRemoteAdapter,
+      events, clientId, relationSchema, { pushMaxAgeMs: maxAge }, [], () => time);
+    engines.push(engine);
+
+    await engine.processPush();
+
+    expect(push).not.toHaveBeenCalled();
+    expect((await storage.changelogList()).map(({ mutationId }) => mutationId)).toEqual(
+      operation === "relate" ? ["test-younger"] : [],
+    );
+    expect(await storage.getRecord("projects", project.id)).toEqual(project);
+    expect(await storage.getRecord("tasks", task.id)).toEqual(task);
+    expect((await storage.listJoinRows(join)).map(({ from, to }) => ({ from, to }))).toEqual(
+      expectedJoins.map(({ from, to }) => ({ from, to })),
+    );
+    expect(await storage.getCursor("projects")).toBe("9");
+    expect(applied).toHaveBeenCalledWith(expect.objectContaining({
+      context: { phase: "reconcile", resources: expect.arrayContaining(
+        operation === "delete" ? ["projects", "tasks", "labels"] : ["projects", "labels"],
+      ) },
+    }));
+  });
+
+  it("replays a fresh delete through the opposite endpoint of a restored join", async () => {
+    const schema: DatafnSchema = {
+      ...relationSchema,
+      relations: [relationSchema.relations![0], { ...relationSchema.relations![1], onDelete: "detach" }],
+    };
+    const storage = create(relationTables, schema);
+    const records = { projects: [project], tasks: [task], labels: [label] };
+    await seed(storage, records);
+    await storage.setJoinRows(join, [edge]);
+    for (const [resource, id, mutationId, timestampMs] of [
+      ["projects", project.id, "test-expired-project-delete", time - maxAge],
+      ["labels", label.id, "test-fresh-label-delete", time],
+    ] as const) {
+      await handleOfflineMutation(storage, schema, {
+        resource, version: 1, operation: "delete", id, clientId, mutationId,
+      }, timestampMs);
+    }
+    const engine = createEngine(storage, { clone: snapshotRemote(() => records, { joins: { [join]: [edge] } }) }, schema);
+
+    await engine.processPush();
+
+    expect(await storage.getRecord("projects", project.id)).toEqual(project);
+    expect(await storage.getRecord("tasks", task.id)).toEqual(task);
+    expect(await storage.getRecord("labels", label.id)).toBeNull();
+    expect(await storage.listJoinRows(join)).toEqual([]);
+  });
+
+  it("replays a younger inverse foreign-key edit to a repaired record", async () => {
+    const storage = create(relationTables, relationSchema);
+    const records = { projects: [project], tasks: [{ id: task.id, projectId: null }], labels: [label] };
+    await seed(storage, records);
+    await handleOfflineMutation(storage, relationSchema, {
+      resource: "tasks", version: 1, operation: "merge", id: task.id, clientId,
+      mutationId: "test-expired-task-merge", record: {},
+    }, time - maxAge);
+    await handleOfflineMutation(storage, relationSchema, {
+      resource: "projects", version: 1, operation: "relate", id: project.id, clientId,
+      mutationId: "test-younger-inverse-relate", relations: { tasks: task.id },
+    }, time);
+    const engine = createEngine(storage, { clone: snapshotRemote(() => records) }, relationSchema);
+
+    await engine.processPush();
+
+    expect(await storage.getRecord("tasks", task.id)).toMatchObject({ projectId: project.id });
+    expect((await storage.changelogList()).map(({ mutationId }) => mutationId)).toEqual(["test-younger-inverse-relate"]);
+  });
+
+  it("repairs a refused change the same way through a public pull and the internal repair read", async () => {
+    const final = async (usePublicPull: boolean) => {
+      const storage = create(["projects"], titleSchema);
+      await storage.upsertRecord("projects", { id: project.id, title: "server" });
+      await handleOfflineMutation(storage, titleSchema, {
+        resource: "projects", version: 1, operation: "merge", id: project.id, clientId,
+        mutationId: "test-refused", record: { title: "optimistic" },
+      }, time - maxAge);
+      const pull = vi.fn(async () => ({ ok: true, result: {
+        ok: true, records: { projects: [{ id: project.id, title: "server" }] }, deleted: {}, cursors: { projects: "10" },
+      } }));
+      const remote = { pull, query: queryRemote(() => [{ id: project.id, title: "server" }]) };
+      const engine = createEngine(storage, remote, titleSchema);
+      if (usePublicPull) {
+        const { createSyncFacade } = await import("../../sync.js");
+        const facade = createSyncFacade(remote as unknown as DatafnRemoteAdapter, storage, undefined, [], titleSchema,
+          new EventBus(), () => time, undefined, engine.withLocalWrite.bind(engine));
+        await facade.pull({ clientId, cursors: { projects: "0" }, tables: ["projects"] });
+        expect(await storage.getRecord("projects", project.id)).toMatchObject({ title: "server" });
+      }
+      await engine.processPush();
+      return { rows: await storage.listRecords("projects"), outbox: await storage.changelogList() };
+    };
+
+    const internal = await final(false);
+    expect(internal.rows).toEqual([{ id: project.id, title: "server" }]);
+    expect(await final(true)).toEqual(internal);
+  });
+
+  it("retries a paginated repair when the server moves to a new checkpoint between pages", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const storage = create(relationTables, relationSchema);
+    const rows = Array.from({ length: 101 }, (_, index) => ({ id: `project:${String(index).padStart(3, "0")}` }));
+    const records: Record<string, Record<string, unknown>[]> = { projects: rows, tasks: [], labels: [] };
+    await seed(storage, { projects: rows, tasks: [task], labels: [label] });
+    await storage.upsertRecord("projects", { id: "project:extra" });
+    await handleOfflineMutation(storage, relationSchema, {
+      resource: "projects", version: 1, operation: "delete", id: rows[0].id, clientId, mutationId: "test-expired",
+    }, time - maxAge);
+    let cursor = 10;
+    const inner = snapshotRemote(() => records, { cursor: () => String(cursor) });
+    let pagedReads = 0;
+    const clone = vi.fn(async (payload: { page: { table: string; afterId: string | null; limit: number } }) => {
+      if (payload.page.table === "projects" && payload.page.afterId !== null && pagedReads++ === 0) cursor++;
+      return inner(payload as never);
+    });
+    const engine = createEngine(storage, { clone }, relationSchema);
+
+    await engine.processPush();
+    // The mixed read was discarded: nothing was applied and the repair is still queued.
+    expect(await storage.getRecord("projects", "project:extra")).not.toBeNull();
+    expect((await storage.changelogList()).map(({ repairPending }) => repairPending)).toEqual([true]);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.waitFor(async () => expect(await storage.changelogList()).toEqual([]));
+    expect(await storage.getRecord("projects", "project:extra")).toBeNull();
+    expect((await storage.listRecords("projects")).length).toBe(101);
+    expect(await storage.getRecord("tasks", task.id)).toBeNull();
+    expect(await storage.getRecord("labels", label.id)).toBeNull();
+  });
+
+  it("retries a repair read when a local write lands during it", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const storage = create(["projects"], titleSchema);
+    await storage.upsertRecord("projects", { id: project.id, title: "server" });
+    await handleOfflineMutation(storage, titleSchema, {
+      resource: "projects", version: 1, operation: "merge", id: project.id, clientId,
+      mutationId: "test-expired", record: { title: "expired" },
+    }, time - maxAge);
+    const reading = deferred<void>();
+    const release = deferred<void>();
+    let reads = 0;
+    const query = vi.fn(async () => {
+      if (reads++ === 0) { reading.resolve(); await release.promise; }
+      return { ok: true, result: { data: [{ id: project.id, title: "server" }] } };
+    });
+    const engine = createEngine(storage, { query }, titleSchema);
+
+    const repairing = engine.processPush();
+    await reading.promise;
+    await handleOfflineMutation(storage, titleSchema, {
+      resource: "projects", version: 1, operation: "merge", id: project.id, clientId,
+      mutationId: "test-fresh", record: { note: "typed while reading" },
+    }, time);
+    release.resolve();
+    await repairing;
+    expect(query).toHaveBeenCalledTimes(1);
+    expect((await storage.changelogList()).map(({ mutationId }) => mutationId)).toEqual(["test-expired", "test-fresh"]);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.waitFor(async () => expect((await storage.changelogList()).map(({ mutationId }) => mutationId)).toEqual(["test-fresh"]));
+    expect(query).toHaveBeenCalledTimes(2);
+    expect(await storage.getRecord("projects", project.id)).toMatchObject({ title: "server", note: "typed while reading" });
+  });
+
+  it("keeps a confirmed later edit and replays an unresolved one after a refused edit", async () => {
+    const storage = create(["projects"], titleSchema);
+    await storage.upsertRecord("projects", { id: project.id, title: "confirmed B" });
+    const edit = (mutationId: string, record: Record<string, unknown>, timestampMs: number) => handleOfflineMutation(
+      storage, titleSchema,
+      { resource: "projects", version: 1, operation: "merge", id: project.id, clientId, mutationId, record },
+      timestampMs,
+    );
+    await edit("test-refused-a", { title: "refused A" }, time - maxAge);
+    await edit("test-confirmed-b", { title: "confirmed B" }, time - 10);
+    await edit("test-unresolved-c", { note: "unresolved C" }, time);
+    const entries = await storage.changelogList();
+    await storage.changelogUpdate!([
+      { seq: entries[0].seq, repairPending: true },
+      { seq: entries[1].seq, settled: true },
+    ]);
+    const engine = createEngine(storage, { query: queryRemote(() => [{ id: project.id, title: "confirmed B" }]) }, titleSchema);
+
+    await engine.processPush();
+
+    expect(await storage.getRecord("projects", project.id)).toEqual({ id: project.id, title: "confirmed B", note: "unresolved C" });
+    expect((await storage.changelogList()).map(({ mutationId }) => mutationId)).toEqual(["test-unresolved-c"]);
+  });
+
+  it("drops an unsettled edit written for an older schema version and reports it as rejected", async () => {
+    const storage = create(["projects"], titleSchema);
+    await storage.upsertRecord("projects", { id: project.id, title: "server" });
+    await handleOfflineMutation(storage, titleSchema, {
+      resource: "projects", version: 1, operation: "merge", id: project.id, clientId,
+      mutationId: "test-refused", record: { title: "refused" },
+    }, time - maxAge);
+    await handleOfflineMutation(storage, titleSchema, {
+      resource: "projects", version: 1, operation: "merge", id: project.id, clientId,
+      mutationId: "test-old-schema", record: { note: "old schema" },
+    }, time);
+    const newerSchema: DatafnSchema = { resources: [{ ...titleSchema.resources[0], version: 2 }] };
+    const events = new EventBus();
+    const rejected = vi.fn();
+    events.subscribe(rejected, { type: "mutation_rejected" });
+    const engine = new SyncEngine(storage, { query: queryRemote(() => [{ id: project.id, title: "server" }]) } as unknown as DatafnRemoteAdapter,
+      events, clientId, newerSchema, { pushMaxAgeMs: maxAge }, [], () => time);
+    engines.push(engine);
+
+    await engine.processPush();
+
+    expect(await storage.getRecord("projects", project.id)).toEqual({ id: project.id, title: "server" });
+    expect(await storage.changelogList()).toEqual([]);
+    expect(rejected).toHaveBeenCalledWith(expect.objectContaining({ mutationId: "test-old-schema", resource: "projects" }));
+  });
+
+  describe("search indexing", () => {
+    const searchSchema: DatafnSchema = {
+      resources: [{ ...titleSchema.resources[0], indices: { search: ["title"] } }],
+    };
+    const prepare = async (updateIndices: () => Promise<void>) => {
+      const storage = create(["projects"], searchSchema);
+      await storage.upsertRecord("projects", { id: project.id, title: "server" });
+      await handleOfflineMutation(storage, searchSchema, {
+        resource: "projects", version: 1, operation: "merge", id: project.id, clientId,
+        mutationId: "test-refused", record: { title: "refused" },
+      }, time - maxAge);
+      const provider = { name: "provider", search: vi.fn(), searchAll: vi.fn(), updateIndices: vi.fn(updateIndices) };
+      const engine = createEngine(storage, { query: queryRemote(() => [{ id: project.id, title: "server" }]) },
+        searchSchema, {}, provider);
+      const [resource] = deriveSearchProviderResources(searchSchema);
+      const fingerprint = buildSearchIndexFingerprint({ providerName: provider.name, resource });
+      await markSearchIndexCurrent({ storage, resource: "projects", fingerprint });
+      return { storage, provider, engine };
+    };
+
+    it("does not hold the storage locks while the provider is blocked", async () => {
+      const entered = deferred<void>();
+      const release = deferred<void>();
+      const { storage, provider, engine } = await prepare(async () => { entered.resolve(); await release.promise; });
+
+      const repairing = engine.processPush();
+      await entered.promise;
+      // Storage is already repaired, and a local write completes while the provider blocks.
+      expect(await storage.getRecord("projects", project.id)).toMatchObject({ title: "server" });
+      await engine.withLocalWrite(async () => storage.upsertRecord("projects", { id: "project:2", title: "concurrent" }));
+      expect(await storage.getRecord("projects", "project:2")).not.toBeNull();
+      release.resolve();
+      await repairing;
+      expect(provider.updateIndices).toHaveBeenCalledWith(expect.objectContaining({ resource: "projects" }));
+    });
+
+    it("marks the index incomplete when the provider throws", async () => {
+      const { storage, engine } = await prepare(async () => { throw new Error("search offline"); });
+
+      await engine.processPush();
+
+      expect(await storage.getRecord("projects", project.id)).toMatchObject({ title: "server" });
+      expect(await storage.changelogList()).toEqual([]);
+      expect(await getSearchIndexMarkerState({ storage, resource: "projects" })).toEqual({ exists: false });
+    });
+  });
+});

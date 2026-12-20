@@ -59,6 +59,7 @@ export function createSyncFacade(
   eventBus?: EventBus,
   getTimestamp?: () => number,
   e2ee?: DatafnE2eeConfig,
+  withLocalWrite: <T>(work: () => Promise<T>) => Promise<T> = (work) => work(),
 ): SyncFacade {
   // Helper to get current timestamp
   const timestamp = getTimestamp || (() => Date.now());
@@ -220,7 +221,8 @@ export function createSyncFacade(
     async clone(payload: unknown) {
       return wrapSyncMethod("clone", "clone", payload, async (result) => {
         if (storage) {
-          await applyCloneResult(storage, result as CloneResult);
+          // Applying a snapshot excludes an offline repair that is applying its own.
+          await withLocalWrite(() => applyCloneResult(storage, result as CloneResult));
         }
       });
     },
@@ -228,7 +230,7 @@ export function createSyncFacade(
     async pull(payload: unknown) {
       return wrapSyncMethod("pull", "pull", payload, async (result) => {
         if (storage) {
-          await applyPullResult(storage, result as PullResult);
+          await withLocalWrite(() => applyPullResult(storage, result as PullResult));
         }
       });
     },

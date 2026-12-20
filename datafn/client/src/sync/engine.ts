@@ -27,6 +27,11 @@ import {
 } from "./apply.js";
 import { runBeforeSync, runAfterSync } from "../plugins/run-hooks.js";
 import { dependsOnRepair, mutationFootprint, overlaps } from "./outboxOrdering.js";
+import { applyOptimisticMutationToStorage, validateOfflineMutation } from "../offline/mutate.js";
+import {
+  changelogTarget, fingerprintRepairScope, includeMissingSnapshotRows, OfflineRepairCheckpointMoved,
+  readOfflineRepair,
+} from "./reconcileOfflineRows.js";
 import {
   buildSearchIndexFingerprint,
   clearSearchIndexCurrent,
@@ -49,6 +54,7 @@ const PUSH_AGE_LIMIT_REACHED = Symbol("push-age-limit-reached");
 const LEGACY_RECEIPT_CUTOFF = "(legacy-receipt-cutoff)";
 
 const OUTBOX_CONTEXT_CHANGED = Symbol("outbox-context-changed");
+const MAX_REPAIR_TIMER_RETRIES = 6;
 
 function isNativeBackedSearchProvider(
   searchProvider: SearchProvider | undefined,
@@ -380,6 +386,12 @@ export class SyncEngine {
   private pushAttempt?: Promise<unknown>;
   private expiryTimer: ReturnType<typeof setTimeout> | undefined;
   private deferredPushTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Refused or expired entries wait here for an authoritative read. */
+  private repairing?: Promise<void>;
+  private repairWanted = false;
+  private repairAbort?: AbortController;
+  private repairRetryTimer: ReturnType<typeof setTimeout> | undefined;
+  private repairFailures = 0;
   /**
    * Tables a clone pass is writing (with the number of passes writing each).
    * Pulls leave these tables, and the join stores that touch them, to the
@@ -558,6 +570,7 @@ export class SyncEngine {
     clearTimeout(this.wsExpiryTimer);
     this.clearDeferredPush();
     clearTimeout(this.expiryTimer);
+    this.stopRepairs();
     
     // Clear reconnection timer
     if (this.wsReconnectTimer) {
@@ -1015,12 +1028,12 @@ export class SyncEngine {
                 (entry): entry is [string, string] => typeof entry[1] === "string",
               )
             : [];
-          await applyCloneResult(this.storage, result, {
+          await this.withLocalWrite(() => applyCloneResult(this.storage, result, {
             markReady: continuations.length === 0,
             // A clone may restart a table an earlier pass left incomplete;
             // keep that pass's older cursor so a pull replays its gap.
             keepEarliestCursor: true,
-          });
+          }));
           if (shouldManageSearchIndices) {
             if (!skipCloneIndexing) {
               for (const [resource, records] of Object.entries(result.data)) {
@@ -1219,10 +1232,10 @@ export class SyncEngine {
         // table is incomplete, and an interrupted clone must start it again.
         // Pages are read at different server sequences and a pass may resume
         // an interrupted one, so the stored cursor stays at the earliest.
-        await applyCloneResult(this.storage, cloneResult, {
+        await this.withLocalWrite(() => applyCloneResult(this.storage, cloneResult, {
           markReady: false,
           keepEarliestCursor: true,
-        });
+        }));
         if (indexAfterPage && this.searchProvider && !isNativeBackedSearchProvider(this.searchProvider)) {
           const records = cloneResult.data?.[table] ?? [];
           if (records.length > 0) {
@@ -1559,7 +1572,7 @@ export class SyncEngine {
             );
             this.pullAfterClone = true;
           }
-          const applying = applyPullResult(this.storage, lastResult);
+          const applying = this.withLocalWrite(() => applyPullResult(this.storage, lastResult));
           const applied = applying.then(
             () => undefined,
             () => undefined,
@@ -1850,10 +1863,17 @@ export class SyncEngine {
     return operation;
   }
 
+  private stopRepairs() {
+    this.repairAbort?.abort();
+    clearTimeout(this.repairRetryTimer);
+    this.repairRetryTimer = undefined;
+  }
+
   suspendOutbox() {
     this.contextSwitching = true;
     this.outboxGeneration++;
     this.pushRerunRequested = false;
+    this.stopRepairs();
     return () => {
       this.contextSwitching = false;
       if (!this.outboxSuspended) void this.processPush();
@@ -1896,6 +1916,7 @@ export class SyncEngine {
   }
 
   async clearLocalStorage() {
+    this.stopRepairs();
     await this.withLocalWrite(async () => {
       this.outboxGeneration++;
       await this.storage.clearAll();
@@ -1929,6 +1950,7 @@ export class SyncEngine {
           this.expiryTimer = setTimeout(() => void this.expireOutbox(), Math.min(next, 2 ** 31 - 1));
           if (typeof this.expiryTimer === "object") this.expiryTimer.unref?.();
         }
+        if (expired.length > 0) this.repairWanted = true;
         if (expired.length > 0) this.eventBus.emit({
           type: "sync_failed", timestampMs: now,
           context: { phase: "push", error: { code: "CONFLICT", message: "Offline changes exceeded the retry age" } },
@@ -1960,6 +1982,7 @@ export class SyncEngine {
         assertCurrent();
         const entries = await this.readOutbox();
         await this.clearSettledPrefix(entries);
+        if (entries.some((entry) => entry.repairPending && !entry.settled)) this.repairWanted = true;
         const now = this.getTimestamp();
         const wallTime = Date.now();
         const active = entries.filter((entry) => !entry.settled);
@@ -2130,6 +2153,7 @@ export class SyncEngine {
             // Preserve ambiguous compacted writes for repair. Replaying them
             // could resurrect a deleted record or delete a confirmed recreate.
             refused.add(id);
+            this.repairWanted = true;
             updates.push({ seq: entry.seq, repairPending: true, retryAfter: undefined });
           } else if (error?.retryable === false) {
             settled.add(id);
@@ -2256,6 +2280,161 @@ export class SyncEngine {
         setTimeout(() => {
           if (nextGeneration === this.outboxGeneration) void this.processPush();
         }, 0);
+      }
+    }
+    if (this.repairWanted && generation === this.outboxGeneration) await this.settleRepairs();
+  }
+
+  /**
+   * Repairs refused and expired offline edits from an authoritative read.
+   * The read holds no storage lock. Applying it takes the write lock and fails
+   * if the local rows changed meanwhile, so the repair retries on its timer
+   * instead of mixing states.
+   */
+  private settleRepairs(): Promise<void> {
+    if (this.repairing) return this.repairing;
+    if (this.repairRetryTimer || this.outboxSuspended || !this.isOnline) return Promise.resolve();
+    const generation = this.outboxGeneration;
+    const assertCurrent = () => {
+      if (generation !== this.outboxGeneration || this.repairAbort?.signal.aborted) throw OUTBOX_CONTEXT_CHANGED;
+    };
+    const controller = new AbortController();
+    this.repairAbort = controller;
+    const repairing = (async () => {
+      let repaired: Array<[string, string[]]> = [];
+      try {
+        this.repairWanted = false;
+        repaired = await this.repairOnce(controller.signal, assertCurrent);
+        this.repairFailures = 0;
+      } catch (error) {
+        if (error === OUTBOX_CONTEXT_CHANGED || generation !== this.outboxGeneration || !this.isOnline) return;
+        this.repairWanted = true;
+        this.repairFailures++;
+        // After a few attempts the next push pass, reconnect or restart retries.
+        if (this.repairFailures <= MAX_REPAIR_TIMER_RETRIES) {
+          clearTimeout(this.repairRetryTimer);
+          this.repairRetryTimer = setTimeout(() => {
+            this.repairRetryTimer = undefined;
+            void this.settleRepairs();
+          }, Math.min(60_000, 1_000 * 2 ** (this.repairFailures - 1)));
+          if (typeof this.repairRetryTimer === "object") this.repairRetryTimer.unref?.();
+        }
+        if (!(error instanceof OfflineRepairCheckpointMoved)) this.eventBus.emit({
+          type: "sync_failed", timestampMs: this.getTimestamp(),
+          context: { phase: "reconcile", error: { message: "Offline changes could not be reconciled" } },
+        });
+        return;
+      } finally {
+        if (this.repairAbort === controller) this.repairAbort = undefined;
+      }
+      if (repaired.length > 0) {
+        this.eventBus.emit({
+          type: "sync_applied", timestampMs: this.getTimestamp(),
+          context: { phase: "reconcile", resources: repaired.map(([resource]) => resource) },
+        });
+        // The write lock is free. A slow or failing provider can only leave an
+        // index incomplete, never half-repaired storage.
+        await this.indexRepairedRows(repaired, controller.signal);
+      }
+    })();
+    this.repairing = repairing;
+    const release = () => { if (this.repairing === repairing) this.repairing = undefined; };
+    void repairing.then(release, release);
+    return repairing;
+  }
+
+  private async repairOnce(signal: AbortSignal, assertCurrent: () => void): Promise<Array<[string, string[]]>> {
+    const begin = await this.withLocalWrite(async () => {
+      assertCurrent();
+      const outbox = await this.readOutbox();
+      const entries = outbox.filter((entry) => entry.repairPending && !entry.settled);
+      if (entries.length === 0) return undefined;
+      return { entries, fingerprint: await fingerprintRepairScope(this.storage, this.schema, entries, outbox) };
+    });
+    if (!begin) return [];
+    const reads = {
+      query: (payload: unknown) => this.readForRepair((_signal) => this.remote.query(payload), signal),
+      clone: (payload: unknown) => this.readForRepair((_signal) => this.remote.clone(payload), signal),
+    };
+    const snapshot = await readOfflineRepair(this.schema, this.e2ee, reads, begin.entries, this.clientId, assertCurrent);
+    return this.withLocalWrite(async () => {
+      assertCurrent();
+      const outbox = await this.readOutbox();
+      if (await fingerprintRepairScope(this.storage, this.schema, begin.entries, outbox) !== begin.fingerprint) {
+        throw new OfflineRepairCheckpointMoved();
+      }
+      await includeMissingSnapshotRows(this.storage, snapshot);
+      await applyPullResult(this.storage, snapshot.changes);
+      const rejected: DatafnChangelogEntry[] = [];
+      for (const entry of outbox) {
+        if (entry.settled || entry.repairPending || entry.staging) continue;
+        const target = changelogTarget(entry);
+        if (!target || (!snapshot.targets.has(target.key) && !snapshot.tables.has(target.resource))) continue;
+        const definition = this.schema.resources.find(({ name }) => name === target.resource);
+        const version = entry.mutation.version;
+        if (!definition || (version !== undefined && version !== definition.version)) {
+          rejected.push(entry);
+          continue;
+        }
+        try {
+          await validateOfflineMutation(this.storage, this.schema, entry.mutation);
+        } catch (error) {
+          const code = (error as { code?: unknown } | null)?.code;
+          if (code !== "NOT_FOUND" && code !== "RELATION_RESTRICTED" &&
+              code !== "DFQL_UNKNOWN_RELATION" && code !== "DFQL_UNSUPPORTED" && code !== "DFQL_INVALID") throw error;
+          // Keep the younger write queued. A discarded predecessor may have
+          // created the relation it depended on, so it cannot be shown locally.
+          continue;
+        }
+        await applyOptimisticMutationToStorage(
+          this.storage, this.schema, entry.mutation, entry.timestampMs, entry.actorId ?? getChangelogClientId(entry),
+        );
+      }
+      assertCurrent();
+      await this.updateOutbox([
+        ...begin.entries.map(({ seq }) => ({ seq, settled: true, repairPending: false })),
+        ...rejected.map(({ seq }) => ({ seq, settled: true })),
+      ]);
+      await this.clearSettledPrefix();
+      for (const entry of rejected) this.eventBus.emit({
+        type: "mutation_rejected", resource: entry.mutation.resource, ids: [entry.mutation.id],
+        mutationId: getChangelogMutationId(entry), clientId: getChangelogClientId(entry),
+        timestampMs: this.getTimestamp(), action: entry.mutation.operation,
+        context: { code: "CONFLICT", message: "Offline change was written for an older schema version", path: "$" },
+      } as any);
+      return snapshot.resources.map((resource): [string, string[]] => [resource, [
+        ...recordIds(snapshot.changes.records[resource] ?? []),
+        ...(snapshot.changes.deleted[resource] ?? []),
+      ]]);
+    });
+  }
+
+  private async readForRepair<T>(read: (signal: AbortSignal) => Promise<T>, stopped: AbortSignal): Promise<T> {
+    const controller = new AbortController();
+    const stop = () => controller.abort();
+    stopped.addEventListener("abort", stop);
+    const timer = setTimeout(stop, 15_000);
+    try {
+      if (stopped.aborted) throw OUTBOX_CONTEXT_CHANGED;
+      const interrupted = new Promise<never>((_, reject) => {
+        controller.signal.addEventListener("abort", () => reject(new Error("Offline repair read interrupted")), { once: true });
+      });
+      return await Promise.race([read(controller.signal), interrupted]);
+    } finally {
+      clearTimeout(timer);
+      stopped.removeEventListener("abort", stop);
+    }
+  }
+
+  private async indexRepairedRows(repaired: Array<[string, string[]]>, signal: AbortSignal) {
+    const searchProvider = this.searchProvider;
+    if (!searchProvider || isNativeBackedSearchProvider(searchProvider)) return;
+    for (const [resource, ids] of repaired) {
+      if (signal.aborted) return;
+      try {
+        await indexStoredRecords(searchProvider, this.storage, resource, ids);
+      } catch {
+        await this.clearSearchIndexComplete(resource);
       }
     }
   }

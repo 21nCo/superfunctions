@@ -33,6 +33,8 @@ export interface CloneRequest {
     limit: number;
   };
   includeJoins?: boolean;
+  /** Require a complete page or an error when using clone for cache repair. */
+  strictPage?: boolean;
   actorId?: string;
 }
 
@@ -44,6 +46,7 @@ export interface CloneResult {
   next?: Record<string, string | null>;
   /** SCA-002: true when auto-pagination was triggered because total > maxCloneRecords */
   paginated?: boolean;
+  completePage?: true;
   error?: {
     code: DatafnErrorCode;
     message: string;
@@ -274,6 +277,7 @@ export async function executeClone(
       cursors[table] = String(latestSeq);
     } catch (error) {
       logger?.warn("Clone: paginated fetch failed", { error: String(error), resource: table, operation: "clone-paginate" });
+      if (request.strictPage === true) throw error;
       // On adapter error, return empty data for this table
       data[table] = [];
       cursors[table] = "0";
@@ -568,6 +572,7 @@ export async function executeClone(
         if (error instanceof JoinVisibilityError) {
           throw error.reason;
         }
+        if (request.strictPage === true) throw error;
         logger?.warn("Clone: join table fetch failed", { error: String(error), operation: "clone-joins" });
         // Join table might not exist or be queryable; skip gracefully
         continue;
@@ -586,6 +591,7 @@ export async function executeClone(
     joins,
     next: Object.keys(next).length > 0 ? next : undefined,
     ...(cappedClone ? { paginated: true } : {}),
+    ...(request.page && request.strictPage === true ? { completePage: true as const } : {}),
   };
 }
 

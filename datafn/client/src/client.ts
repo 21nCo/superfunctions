@@ -1325,6 +1325,7 @@ function _buildRawClient<S extends DatafnSchema>(
     eventBus,
     getTimestamp,
     config.e2ee,
+    syncEngine?.withLocalWrite.bind(syncEngine),
   );
 
   // Enhanced sync facade with start/stop/pullNow/cloneNow/reconcileNow
