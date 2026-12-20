@@ -2,7 +2,7 @@
 
 ## 0.2.0
 
-Pairs with `@datafn/server` 0.10.0.
+Pairs with `@datafn/server` 0.10.0. Repair of an edit that has related records needs the server's `strictPage` support, so deploy `@datafn/server` 0.10.0 before rolling out this client; against an older server such an edit stays queued.
 
 ### Added
 
@@ -12,8 +12,8 @@ Pairs with `@datafn/server` 0.10.0.
   server at stable positions, replaces the local rows, replays the edits still
   waiting to be sent in queue order, and then updates the search index. A read
   that spans a server change, or a local write, pull, clone or clear that
-  changes what it replaces, is discarded and retried. See `OFFLINE-REPAIR.md`
-  (DATA-171, DATA-174).
+  changes what it replaces, is discarded and retried. The design is in
+  `datafn/client/OFFLINE-REPAIR.md` in the repository (DATA-171, DATA-174).
 
 ### Changed
 
@@ -23,3 +23,7 @@ Pairs with `@datafn/server` 0.10.0.
 - The outbox keeps dependent edits behind repair work and persists push
   outcomes; pending changes, deferred writes and queries before a repair are
   reported consistently.
+- Breaking: `switchContext` to a different namespace needs separate storage for
+  each namespace (for IndexedDB, a different database name). Reusing the same
+  storage adapter now fails with `DFQL_INVALID` and the client stays in the
+  previous namespace (DATA-171).
