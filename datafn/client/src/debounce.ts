@@ -169,7 +169,7 @@ export class DebouncerMap {
   discard(): void {
     for (const pending of this.pending.values()) {
       clearTimeout(pending.timer);
-      pending.resolve();
+      pending.reject(new Error("The debounced edit was discarded"));
     }
     this.pending.clear();
   }

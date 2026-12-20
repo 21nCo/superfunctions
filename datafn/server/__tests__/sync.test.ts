@@ -1,6 +1,6 @@
 import { memoryAdapter } from "@superfunctions/db/adapters";
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { getRelationJoinTableName } from "@datafn/core";
+import { getJoinStoreKey, getRelationJoinTableName } from "@datafn/core";
 import { createDatafnServer } from "../src/server.js";
 import { fixtureF1Data, fixtureF1Schema } from "./fixtures/f1.js";
 import { mutationRoutes } from "./helpers/mutation-routes.js";
@@ -40,6 +40,18 @@ describe("/datafn/sync endpoints (Phase 04)", () => {
       const failed = await route.send("clone", request);
       expect(failed.status).toBe(500);
       expect(failed.body).toMatchObject({ ok: false, error: { code: "INTERNAL" } });
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("reports the join store position on a strict clone page", async () => {
+    const server = await createF1Server(db);
+    try {
+      await db.create({ model: "task", data: fixtureF1Data.records.task[0] });
+      const { body } = await mutationRoutes(server).send("clone", { clientId: "test-client", tables: ["task"], includeJoins: true,
+        page: { table: "task", afterId: null, limit: 100 }, strictPage: true });
+      expect(Object.keys(body.result.cursors)).toEqual(["task", getJoinStoreKey("task", "tags", "tag")]);
     } finally {
       await server.close();
     }

@@ -61,7 +61,7 @@ function createEngine(
 }
 
 function snapshotRemote<T extends Record<string, Record<string, unknown>[]>>(
-  records: () => T, options: { cursor?: () => string; joins?: Record<string, unknown[]>; pageSize?: number } = {},
+  records: () => T, options: { cursor?: () => string; extraCursors?: () => Record<string, string>; joins?: Record<string, unknown[]>; pageSize?: number } = {},
 ) {
   return vi.fn(async ({ page: { table, afterId } }: { page: { table: keyof T & string; afterId: string | null } }) => {
     const rows = [...(records()[table] ?? [])].sort((left, right) => String(left.id).localeCompare(String(right.id)))
@@ -71,7 +71,7 @@ function snapshotRemote<T extends Record<string, Record<string, unknown>[]>>(
     return {
       ok: true, result: {
         ok: true, completePage: true, data: { [table]: page },
-        cursors: { [table]: options.cursor?.() ?? "10" },
+        cursors: { [table]: options.cursor?.() ?? "10", ...options.extraCursors?.() },
         next: { [table]: rows.length > size ? page[page.length - 1].id : null },
         ...(table === "projects" && options.joins ? { joins: options.joins } : {}),
       },
@@ -227,9 +227,11 @@ describe.each(Object.entries(adapters))("repairing offline changes on %s storage
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const storage = create(relationTables, relationSchema);
     const rows = Array.from({ length: 101 }, (_, index) => ({ id: `project:${String(index).padStart(3, "0")}` }));
-    const records: Record<string, Record<string, unknown>[]> = { projects: rows, tasks: [], labels: [] };
+    const records: Record<string, Record<string, unknown>[]> = { projects: rows, tasks: [{ ...task, projectId: rows[1].id }], labels: [label] };
     await seed(storage, { projects: rows, tasks: [task], labels: [label] });
-    await storage.upsertRecord("projects", { id: "project:extra" });
+    await handleOfflineMutation(storage, relationSchema, {
+      resource: "projects", version: 1, operation: "merge", id: "project:extra", clientId, mutationId: "test-expired-insert", record: {},
+    }, time - maxAge);
     await handleOfflineMutation(storage, relationSchema, {
       resource: "projects", version: 1, operation: "delete", id: rows[0].id, clientId, mutationId: "test-expired",
     }, time - maxAge);
@@ -245,14 +247,54 @@ describe.each(Object.entries(adapters))("repairing offline changes on %s storage
     await engine.processPush();
     // The mixed read was discarded: nothing was applied and the repair is still queued.
     expect(await storage.getRecord("projects", "project:extra")).not.toBeNull();
-    expect((await storage.changelogList()).map(({ repairPending }) => repairPending)).toEqual([true]);
+    expect((await storage.changelogList()).map(({ repairPending }) => repairPending)).toEqual([true, true]);
 
     await vi.advanceTimersByTimeAsync(1_000);
     await vi.waitFor(async () => expect(await storage.changelogList()).toEqual([]));
     expect(await storage.getRecord("projects", "project:extra")).toBeNull();
     expect((await storage.listRecords("projects")).length).toBe(101);
-    expect(await storage.getRecord("tasks", task.id)).toBeNull();
-    expect(await storage.getRecord("labels", label.id)).toBeNull();
+    expect(await storage.getRecord("tasks", task.id)).toEqual({ ...task, projectId: rows[1].id });
+    expect(await storage.getRecord("labels", label.id)).toEqual(label);
+  });
+
+  it("retries a repair read when only a many-to-many edge moves between pages", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const storage = create(relationTables, relationSchema);
+    const records = { projects: [project], tasks: [task], labels: [label] };
+    await seed(storage, records);
+    await storage.setJoinRows(join, [edge]);
+    await handleOfflineMutation(storage, relationSchema, {
+      resource: "projects", version: 1, operation: "unrelate", id: project.id, clientId, mutationId: "test-expired",
+      relations: { labels: label.id },
+    }, time - maxAge);
+    // Another client removes the edge after the first scans and before the final look.
+    let reads = 0;
+    const clone = snapshotRemote(() => records, {
+      joins: { [join]: [edge] }, extraCursors: () => ({ [join]: reads++ < 3 ? "5" : "6" }),
+    });
+    const engine = createEngine(storage, { clone }, relationSchema);
+
+    await engine.processPush();
+    expect((await storage.changelogList()).map(({ repairPending }) => repairPending)).toEqual([true]);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.waitFor(async () => expect(await storage.changelogList()).toEqual([]));
+  });
+
+  it("keeps a local row that no edit and no server copy explains", async () => {
+    const storage = create(relationTables, relationSchema);
+    const records = { projects: [project], tasks: [task], labels: [label] };
+    await seed(storage, records);
+    await storage.upsertRecord("labels", { id: "label:imported" });
+    await handleOfflineMutation(storage, relationSchema, {
+      resource: "projects", version: 1, operation: "merge", id: project.id, clientId, mutationId: "test-expired", record: {},
+    }, time - maxAge);
+    const engine = createEngine(storage, { clone: snapshotRemote(() => records) }, relationSchema);
+
+    await engine.processPush();
+
+    expect(await storage.changelogList()).toEqual([]);
+    expect(await storage.getRecord("labels", "label:imported")).toEqual({ id: "label:imported" });
   });
 
   it("retries a repair read when a local write lands during it", async () => {

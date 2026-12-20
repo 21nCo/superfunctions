@@ -9,6 +9,7 @@ import { SyncEngine } from "../src/sync/engine.js";
 import { EventBus } from "../src/events/bus.js";
 import type { DatafnRemoteAdapter } from "../src/client.js";
 import { handleOfflineMutation } from "../src/offline/mutate.js";
+import { detachedParents } from "../src/sync/outboxOrdering.js";
 
 const start = Date.parse("2027-01-10T00:00:00Z");
 const maxAge = 1_000;
@@ -55,6 +56,16 @@ async function setup(kind: keyof typeof make, clock = { now: start }) {
   return { target, client, push, sent, clock, remote };
 }
 
+/** Makes the live adapter refuse the next optimistic merge, as a failing storage wrapper would. */
+function refuseMerges(target: DatafnStorageAdapter) {
+  const merge = target.mergeRecord.bind(target);
+  target.mergeRecord = async (resource, id) => {
+    await target.getRecord(resource, id);
+    throw new Error("test optimistic write refused");
+  };
+  return () => { target.mergeRecord = merge; };
+}
+
 afterEach(async () => {
   for (const client of clients.splice(0)) await client.destroy().catch(() => {});
   vi.useRealTimers();
@@ -64,13 +75,9 @@ describe.each(kinds)("offline repair cases on %s storage", (kind) => {
   it("keeps the original send deadline of a refused mutation ID after outbox cleanup", async () => {
     const { target, client, sent, clock } = await setup(kind);
     const edit = { resource: "task", operation: "merge", id: "task:retry", mutationId: "test-retry-id", record: { title: "retry" } };
-    const merge = target.mergeRecord.bind(target);
-    target.mergeRecord = async (resource, id) => {
-      await target.getRecord(resource, id);
-      throw new Error("test optimistic write refused");
-    };
+    const restore = refuseMerges(target);
     await expect(client.mutate(edit)).rejects.toThrow("test optimistic write refused");
-    target.mergeRecord = merge;
+    restore();
 
     // An unrelated write is sent and its settled entry is cleaned up behind the refusal.
     clock.now = start + 300;
@@ -88,13 +95,9 @@ describe.each(kinds)("offline repair cases on %s storage", (kind) => {
   it("never sends a retry of a refused mutation ID after its original deadline", async () => {
     const { target, client, sent, clock } = await setup(kind);
     const edit = { resource: "task", operation: "merge", id: "task:late", mutationId: "test-late-id", record: { title: "late" } };
-    const merge = target.mergeRecord.bind(target);
-    target.mergeRecord = async (resource, id) => {
-      await target.getRecord(resource, id);
-      throw new Error("test optimistic write refused");
-    };
+    const restore = refuseMerges(target);
     await expect(client.mutate(edit)).rejects.toThrow("test optimistic write refused");
-    target.mergeRecord = merge;
+    restore();
     clock.now = start + 300;
     await client.mutate({ resource: "task", operation: "merge", id: "task:other", mutationId: "test-other-id", record: { title: "other" } });
     await vi.waitFor(() => expect(sent).toHaveLength(1));
@@ -474,8 +477,8 @@ describe.each(kinds)("outbox ordering on %s storage", (kind) => {
     const storage = make[kind](orderingSchema);
     await storage.upsertRecord("item", { id: "item:existing", title: "existing", projectId: null });
     await append(storage, "test-expired-project", { resource: "project", id: "project:1", record: { name: "expired" } }, maxAge + 10);
-    await append(storage, "test-merge-existing", { resource: "item", id: "item:existing", record: { title: "renamed" } });
-    await append(storage, "test-merge-creating", { resource: "item", id: "item:created", record: { title: "created" } });
+    await append(storage, "test-merge-existing", { resource: "item", id: "item:existing", record: { title: "renamed" } }, 0, { creates: false });
+    await append(storage, "test-merge-creating", { resource: "item", id: "item:created", record: { title: "created" } }, 0, { creates: true });
     const push = vi.fn(async () => ({ ok: true, result: { ok: true } }));
     const engine = engineFor(storage, { push, clone: vi.fn(), query: vi.fn() });
 
@@ -603,4 +606,78 @@ describe.each(kinds)("custom adapters without a journal update on %s storage", (
     expect(await target.getRecord("thread", "thread:a")).toMatchObject({ name: "server" });
     expect(await target.changelogList({ includeDeferred: true })).toEqual([]);
   });
+});
+
+describe("detached parents", () => {
+  it("counts a field a replace leaves out as cleared", () => {
+    const keys = detachedParents(orderingSchema, { resource: "task", operation: "replace", id: "task:1", record: { title: "x" } },
+      { id: "task:1", title: "old", projectId: "project:1" });
+    expect(keys).toEqual([JSON.stringify(["project", "project:1"])]);
+    expect(detachedParents(orderingSchema, { resource: "task", operation: "merge", id: "task:1", record: { title: "x" } },
+      { id: "task:1", title: "old", projectId: "project:1" })).toEqual([]);
+  });
+});
+
+describe.each(kinds)("repair follow-through on %s storage", (kind) => {
+  it("holds a merge that creates its row behind the repair of its default parent and sends one that updates", async () => {
+    const { target, client, sent, clock } = await setupFollow(kind);
+    await target.upsertRecord("item", { id: "item:existing", title: "old", projectId: null });
+    await client.mutate({ resource: "project", operation: "merge", id: "project:1", mutationId: "test-create-parent", record: { name: "parent" } });
+    clock.now = start + maxAge + 100;
+    await client.mutate({ resource: "item", operation: "merge", id: "item:existing", mutationId: "test-update-item", record: { title: "new" } });
+    await client.mutate({ resource: "item", operation: "merge", id: "item:created", mutationId: "test-create-item", record: { title: "fresh" } });
+    await client.sync.schedulePush();
+    await vi.waitFor(() => expect(sent.map(({ mutationId }) => mutationId)).toEqual(["test-update-item"]));
+  });
+
+  it("sends an edit that waited for a repair once the repair is done, without another trigger", async () => {
+    const storage = make[kind](orderingSchema);
+    await storage.upsertRecord("thread", { id: "thread:a", name: "optimistic" });
+    for (const [mutationId, age, name] of [["test-expired", maxAge + 10, "expired"], ["test-waiting", 0, "waiting"]] as const) {
+      await storage.changelogAppend({
+        clientId: "test-client", mutationId, timestampMs: start - age,
+        mutation: { clientId: "test-client", resource: "thread", version: 1, operation: "merge", id: "thread:a", record: { name } },
+      });
+    }
+    const push = vi.fn(async () => ({ ok: true, result: { ok: true } }));
+    const clone = vi.fn(async ({ page: { table } }: { page: { table: string } }) => ({
+      ok: true, result: { ok: true, completePage: true, cursors: { [table]: "1" }, next: { [table]: null },
+        data: { [table]: table === "thread" ? [{ id: "thread:a", name: "server" }] : [] } },
+    }));
+    const engine = new SyncEngine(storage, { push, clone } as unknown as DatafnRemoteAdapter, new EventBus(), "test-client", orderingSchema,
+      { pushMaxAgeMs: maxAge } as never, [], () => start);
+    try {
+      await engine.processPush();
+      await vi.waitFor(() => expect(push).toHaveBeenCalledTimes(1));
+      expect(push.mock.calls[0][0]).toMatchObject({ mutations: [expect.objectContaining({ mutationId: "test-waiting" })] });
+    } finally {
+      engine.stop();
+    }
+  });
+
+  it("answers a debounced KV write that a clear discarded with a failure", async () => {
+    const { client } = await setupFollow(kind);
+    const writing = client.kv.set("typing", "x", { debounceMs: 10_000 });
+    await client.clear();
+    expect(await writing).toMatchObject({ ok: false });
+  });
+
+  async function setupFollow(storageKind: keyof typeof make, clock = { now: start }) {
+    const target = make[storageKind](orderingSchema);
+    const sent: Array<Record<string, unknown>> = [];
+    const push = vi.fn(async (payload: { mutations: Array<{ mutationId: string }> }) => {
+      sent.push(...payload.mutations);
+      return { ok: true, result: { ok: true, applied: payload.mutations.map(({ mutationId }) => mutationId) } };
+    });
+    const client = createDatafnClient({
+      schema: orderingSchema, storage: target, clientId: "test-client", getTimestamp: () => clock.now,
+      sync: { mode: "sync", offlinability: true, pushMaxAgeMs: maxAge, remoteAdapter: { push, query: vi.fn(), clone: vi.fn(), pull: vi.fn() } as never },
+    });
+    clients.push(client as never);
+    for (const resource of ["task", "item", "project", "thread", "comment", "kv"]) {
+      await target.setHydrationState(resource, "hydrating");
+      await target.setHydrationState(resource, "ready");
+    }
+    return { target, client, sent, clock };
+  }
 });

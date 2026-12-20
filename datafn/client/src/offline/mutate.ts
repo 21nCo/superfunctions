@@ -735,10 +735,16 @@ export async function handleOfflineMutation(
         return typeof value === "function" ? value.bind(live) : value;
       },
     });
+    const existed = sanitizedMutation.operation === "merge" && typeof id === "string" && typeof sanitizedMutation.resource === "string"
+      ? await target.getRecord(sanitizedMutation.resource, id) : undefined;
     await applyOptimisticMutationToStorage(
       recorded, schema, sanitizedMutation, timestampMs, clientId, storage, preserveMergeCreation,
     );
-    return removed.length > 0 ? { cascades: removed } : undefined;
+    const patch: EntryPatch = {
+      ...(removed.length > 0 && { cascades: removed }),
+      ...(sanitizedMutation.operation === "merge" && { creates: !existed }),
+    };
+    return Object.keys(patch).length > 0 ? patch : undefined;
   };
   await stageOfflineWrite(storage, (target, staging) => target.changelogAppend({ ...entry, staging }), apply);
 
@@ -752,7 +758,7 @@ export async function handleOfflineMutation(
 }
 
 /** What applying a write learned about its journal entry. */
-type EntryPatch = { cascades?: string[] };
+type EntryPatch = { cascades?: string[]; creates?: boolean };
 
 export async function stageOfflineWrite(
   storage: DatafnStorageAdapter,

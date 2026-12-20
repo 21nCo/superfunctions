@@ -43,7 +43,9 @@ export function detachedParents(
   const keys = new Set<string>();
   for (const { field, resourceField } of getRelationFkFieldsForResource(schema, resource)) {
     const before = existing[field];
-    if (typeof before !== "string" || !(field in record) || (record as Record<string, unknown>)[field] === before) continue;
+    // A replace writes the whole record, so a missing field is cleared.
+    const next = field in record ? (record as Record<string, unknown>)[field] : operation === "replace" ? null : before;
+    if (typeof before !== "string" || next === before) continue;
     const targets = fkTargets(schema, resource, field);
     const named = resourceField ? existing[resourceField] : undefined;
     for (const name of typeof named === "string" ? [named] : targets) keys.add(recordKey(name, before));

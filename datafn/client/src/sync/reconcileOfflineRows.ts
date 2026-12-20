@@ -102,8 +102,13 @@ export async function fingerprintRepairScope(
   const add = (value: unknown) => {
     for (const char of JSON.stringify(value) ?? "") hash = ((hash ^ BigInt(char.charCodeAt(0))) * 0x100000001b3n) & 0xffffffffffffffffn;
   };
-  for (const { seq, mutationId, settled, repairPending, staging } of outbox) add([seq, mutationId, settled, repairPending, staging]);
   const { targets, tables } = repairTargets(schema, repairs);
+  // Only entries that touch what the repair replaces; an unrelated edit must not discard its read.
+  for (const entry of outbox) {
+    const target = changelogTarget(entry);
+    if (target && !targets.has(target.key) && !tables.has(target.resource) && !repairs.some(({ seq }) => seq === entry.seq)) continue;
+    add([entry.seq, entry.mutationId, entry.settled, entry.repairPending, entry.staging]);
+  }
   for (const table of [...tables].sort()) for (const row of await storage.listRecords(table)) add([table, row]);
   for (const { resource, id } of targets.values()) if (!tables.has(resource)) add([resource, await storage.getRecord(resource, id)]);
   for (const [store, [from, to]] of joinEndpointMap(schema)) {
@@ -130,10 +135,10 @@ export async function readOfflineRepair(
   // One checkpoint per table: every page, and a final look at the start,
   // must report the same server position. Otherwise the pages mix states.
   const checkpoints = new Map<string, string>();
-  const readPage = async (table: string, afterId: string | null, limit = 100, joins = true) => {
+  const readPage = async (table: string, afterId: string | null, limit = 100) => {
     assertCurrent();
     const snapshot: CloneResult = unwrapRemoteSuccess(await remote.clone({
-      clientId, tables: [table], includeJoins: joins, strictPage: true, page: {
+      clientId, tables: [table], includeJoins: true, strictPage: true, page: {
         table, afterId, limit,
       },
     }));
@@ -141,9 +146,12 @@ export async function readOfflineRepair(
     if (!snapshot.ok || snapshot.completePage !== true || !Array.isArray(snapshot.data?.[table]) || typeof cursor !== "string") {
       throw new Error("Invalid server snapshot while reconciling offline relations");
     }
-    if (checkpoints.get(table) !== undefined && checkpoints.get(table) !== cursor) throw new OfflineRepairCheckpointMoved();
-    checkpoints.set(table, cursor);
-    if (!joins) return snapshot;
+    // Edges move under their join store's own cursor, so those count too.
+    for (const [key, position] of Object.entries(snapshot.cursors)) {
+      if (key !== table && !joinEndpoints.has(key)) continue;
+      if (checkpoints.get(key) !== undefined && checkpoints.get(key) !== position) throw new OfflineRepairCheckpointMoved();
+      checkpoints.set(key, position);
+    }
     for (const [key, rows] of Object.entries(snapshot.joins ?? {})) {
       if (!joinEndpoints.has(key)) continue;
       const joinRows = serverJoins.get(key) ?? new Map();
@@ -170,7 +178,7 @@ export async function readOfflineRepair(
     } while (afterId !== null);
     changes.records[table] = records;
   }
-  for (const table of tables) await readPage(table, null, 1, false);
+  for (const table of tables) await readPage(table, null, 1);
 
   for (const { resource, id } of targets.values()) {
     if (!tables.has(resource)) {
@@ -198,10 +206,13 @@ export async function readOfflineRepair(
 
 
 export async function includeMissingSnapshotRows(storage: DatafnStorageAdapter, repair: OfflineRepair): Promise<void> {
+  // Only rows a queued edit could have created go: a local row the server never
+  // had and no edit explains (an import) is not repair's to delete.
+  const targetIds = new Set([...repair.targets].map((key) => (JSON.parse(key) as [string, string])[1]));
   for (const table of repair.tables) {
     const present = new Set(repair.changes.records[table].map((row) => row.id));
     repair.changes.deleted[table] = (await storage.listRecords(table)).map((row) => row.id)
-      .filter((id): id is string => typeof id === "string" && !present.has(id));
+      .filter((id): id is string => typeof id === "string" && !present.has(id) && repair.targets.has(JSON.stringify([table, id])));
   }
   for (const [store, [from, to]] of repair.joinEndpoints) {
     if (!repair.tables.has(from) && !repair.tables.has(to)) continue;
@@ -209,7 +220,7 @@ export async function includeMissingSnapshotRows(storage: DatafnStorageAdapter, 
     const present = new Set(changes.upsert.map((row) => edgeKey(row.from, row.to)));
     for (const row of await storage.listJoinRows(store)) {
       if (typeof row.from !== "string" || typeof row.to !== "string") continue;
-      if (!present.has(edgeKey(row.from, row.to))) {
+      if (!present.has(edgeKey(row.from, row.to)) && (targetIds.has(row.from) || targetIds.has(row.to))) {
         changes.delete.push({ from: row.from, to: row.to });
       }
     }

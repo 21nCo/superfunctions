@@ -583,7 +583,10 @@ export async function executeMutation(
         let stagedSeq: number | undefined;
         const apply = async (target: DatafnStorageAdapter, preserveMergeCreation?: boolean) => {
           await validateOfflineMutation(target, schema, enrichedMutation);
+          const existed = await target.getRecord(enrichedMutation.resource, enrichedMutation.id);
           await applyOptimisticMutationToStorage(target, schema, enrichedMutation, now, clientId, storage, preserveMergeCreation);
+          // Coalesced edits create the record when the first of them did.
+          return { creates: (previous ? tail?.creates ?? true : false) || !existed };
         };
         if (storage.changelogUpdate) {
           const appendFailed = Symbol("append failed");
@@ -610,7 +613,7 @@ export async function executeMutation(
           await apply(storage);
         }
 
-        debouncerMap.set(
+        void debouncerMap.set(
           debounceKey,
           merged,
           Math.max(0, deferredUntil - Date.now()),
@@ -651,7 +654,7 @@ export async function executeMutation(
               rejectWrite(debouncedMutation);
             }
           },
-        );
+        ).catch(() => {});
         if (stagedSeq !== undefined) await schedulePushFailSoft(schedulePush);
         await tryUpdateSearchIndex(searchProvider, storage, enrichedMutation);
 

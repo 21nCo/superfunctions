@@ -44,6 +44,8 @@ export type DatafnChangelogEntry = {
   unlinks?: string[];
   /** `[resource, id]` keys of the records this delete removed locally through relation cascades. */
   cascades?: string[];
+  /** A merge: whether it created its record when written. Unknown counts as creating. */
+  creates?: boolean;
 };
 
 /** Counts local clears, so a late push reply cannot settle an entry written after one. */
@@ -58,7 +60,7 @@ export class OptimisticTransactionCommittedError extends Error {
 
 export type ChangelogListOptions = { limit?: number; includeDeferred?: boolean };
 export type ChangelogUpdate = Pick<DatafnChangelogEntry, "seq"> &
-  Partial<Pick<DatafnChangelogEntry, "settled" | "repairPending" | "deferredUntil" | "retryAfter" | "staging" | "cascades">> &
+  Partial<Pick<DatafnChangelogEntry, "settled" | "repairPending" | "deferredUntil" | "retryAfter" | "staging" | "cascades" | "creates">> &
   { expectedDeferredUntil?: number };
 
 export interface DatafnStorageAdapterCapabilities {

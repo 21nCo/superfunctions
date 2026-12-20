@@ -434,14 +434,32 @@ export class MemoryStorageAdapter implements DatafnStorageAdapter {
 
   async changelogUpdate(updates: readonly ChangelogUpdate[]): Promise<void> {
     this.storageRevision++;
-    const bySeq = new Map(updates.map((update) => [update.seq, update]));
-    const scope = this.journalScope;
-    for (const live of scope ? this.journal() : this.changelog) {
-      const update = bySeq.get(live.seq);
-      if (!update) continue;
-      const { expectedDeferredUntil, ...patch } = update;
-      if (expectedDeferredUntil === undefined || live.deferredUntil === expectedDeferredUntil) Object.assign(this.ownEntry(live), patch);
+    for (const { expectedDeferredUntil, ...patch } of updates) {
+      const live = this.entryBySeq(patch.seq);
+      if (live && (expectedDeferredUntil === undefined || live.deferredUntil === expectedDeferredUntil)) {
+        Object.assign(this.ownEntry(live), patch);
+      }
     }
+  }
+
+  /** Finds an entry in this scope's view of the journal without building the view. */
+  private entryBySeq(seq: number): DatafnChangelogEntry | undefined {
+    const scope = this.journalScope;
+    const appended = scope?.appended.find((entry) => entry.seq === seq);
+    if (appended) return appended;
+    if (scope?.removed.has(seq)) return undefined;
+    const patched = scope?.patched.get(seq);
+    if (patched) return patched;
+    let low = 0;
+    let high = this.changelog.length - 1;
+    while (low <= high) {
+      const middle = (low + high) >> 1;
+      const entry = this.changelog[middle];
+      if (entry.seq === seq) return entry;
+      if (entry.seq < seq) low = middle + 1;
+      else high = middle - 1;
+    }
+    return undefined;
   }
 
   private writeRow(tables: RecordTables, tableName: string, key: string, value?: Record<string, unknown>) {

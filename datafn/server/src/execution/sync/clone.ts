@@ -493,6 +493,17 @@ export async function executeClone(
         continue;
       }
 
+      // A repair read compares join positions too: edges change under the join
+      // store's own cursor, which the record cursors never see. Read it before the rows.
+      if (request.strictPage === true) {
+        for (const from of froms) {
+          for (const to of tos) {
+            const key = getJoinStoreKey(from, relation.relation!, to);
+            cursors[key] = String(await changeTracking.getLatestServerSeq({ resource: key }));
+          }
+        }
+      }
+
       try {
         let joinRecords: Array<Record<string, unknown>>;
         // A page within the lookup budget looks its join rows up by id. A
