@@ -98,10 +98,10 @@ await billfn.commitUsage(reservation.reservationId, { amount: actualBytes });
 - A reservation holds room for 15 minutes by default. Set `ttlSeconds` to cover the expected duration of the action. Meter reads, the `lifecycle-events` reconciliation job, and `services.events.dispatch()` release expired holds.
 - Commit uses the reserved amount by default. Pass a smaller actual amount to free the unused room. An expired or released reservation cannot be committed. A repeated commit counts only once.
 - Use a distinct key for each action, scoped to a billing account and resource. Repeating a reservation key returns the same ID. It grants room only while that hold is active. Use a fresh key for a fresh attempt after a denial, release, expiry or commit.
-- To count completed work independently of quota admission, call `billfn.recordUsage({ subject, resource, amount, idempotencyKey })`. A key counts its first write once. Without a key, each call counts. Reserve, commit and record reject negative and non-finite amounts with 400.
+- To count completed work independently of quota admission, call `billfn.recordUsage({ subject, resource, amount, idempotencyKey })`. A key counts its first write once. Without a key, each call counts. Reserve, commit and record accept whole units from 0 through 2,147,483,647. BillFn returns 400 when an amount or resulting total exceeds the storage range.
 - The legacy `quotaProvider.recordUsage({ principalId, tenantId, resource, bytes })` accepts signed adjustments for existing FileFn integrations. Expose the strict server API for new usage writes.
 
-Reservation and recording methods are server APIs. Migrate to [schema version 9](/docs/reference/schema#schema-8-to-9-usage-reservations) before enabling them.
+Reservation and recording methods are server APIs. Apply [schema version 9](/docs/reference/schema#schema-8-to-9-usage-reservations) and update your ORM mappings before deploying this version, including if you use the legacy quota provider.
 
 ## Why This Matters
 

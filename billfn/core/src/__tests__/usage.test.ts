@@ -1,4 +1,4 @@
-import type { Adapter } from '@superfunctions/db';
+import type { Adapter, TransactionAdapter } from '@superfunctions/db';
 import { memoryAdapter } from '@superfunctions/db/testing';
 import { describe, expect, it } from 'vitest';
 import { createBillFn, type BillFnCatalog } from '../index.js';
@@ -9,7 +9,7 @@ const scope = { subject, resource: 'storage' };
 const catalog: BillFnCatalog = {
   plans: [{
     productKey: 'test-product', planKey: 'test-plan', displayName: 'Test plan',
-    features: {}, limits: { storage: 10 }, prices: []
+    features: {}, limits: { storage: 10, small_units: 1, large_units: 2 ** 32 }, prices: []
   }]
 };
 
@@ -95,7 +95,7 @@ describe('BillFn usage reservations', () => {
     await expect(env.ledger()).resolves.toHaveLength(3);
   });
 
-  it.each([-1, NaN, Infinity])('rejects invalid amount %s with 400 and preserves accounting', async (amount) => {
+  it.each([-1, NaN, Infinity, 0.2, 2 ** 31])('rejects invalid amount %s with 400 and preserves accounting', async (amount) => {
     const env = await setup();
     const { reservationId } = await env.reserve('test-held');
     await expect(env.reserve('test-invalid', amount)).rejects.toMatchObject({ status: 400 });
@@ -105,11 +105,59 @@ describe('BillFn usage reservations', () => {
     await expect(env.ledger()).resolves.toHaveLength(0);
   });
 
+  it('rejects holds beyond the storage boundary even when the entitlement allows more', async () => {
+    const env = await setup();
+    const input = { ...scope, resource: 'large_units' };
+    const maximum = 2 ** 31 - 1;
+    const { reservationId, granted } = await env.billfn.reserveUsage({
+      ...input, amount: maximum, idempotencyKey: 'test-max-hold'
+    });
+    expect(granted).toBe(true);
+    await expect(env.billfn.reserveUsage({
+      ...input, amount: 1, idempotencyKey: 'test-over-max-hold'
+    })).rejects.toMatchObject({ status: 400 });
+    await env.billfn.commitUsage(reservationId);
+    await expect(env.billfn.recordUsage({ ...input, amount: 1 })).rejects.toMatchObject({ status: 400 });
+    await expect(env.meter()).resolves.toMatchObject({ current: maximum, reserved: 0 });
+    await expect(env.ledger()).resolves.toMatchObject([{ amount: maximum }]);
+  });
+
+  it('preserves exact-fit fractional checks for the legacy provider', async () => {
+    const env = await setup();
+    await env.billfn.quotaProvider.recordUsage({ ...subject, resource: 'small_units', bytes: 0.8 });
+    await expect(env.billfn.quotaProvider.checkQuota({ ...subject, resource: 'small_units', requestedBytes: 0.2 }))
+      .resolves.toMatchObject({ allowed: true, current: 0.8, limit: 1 });
+  });
+
+  it('keeps delimiter-containing meter scopes distinct across writers', async () => {
+    const env = await setup();
+    const other = { principalId: `${subject.principalId}:test` };
+    await env.billfn.quotaProvider.recordUsage({ ...other, resource: 'bytes', bytes: 3 });
+    await env.billfn.recordUsage({ subject, resource: 'test:bytes', amount: 2 });
+    await expect(env.billfn.quotaProvider.getUsage(other.principalId, undefined, 'bytes')).resolves.toMatchObject({ current: 3 });
+    await expect(env.billfn.quotaProvider.getUsage(subject.principalId, undefined, 'test:bytes')).resolves.toMatchObject({ current: 2 });
+  });
+
   it('repairs a committed reservation whose ledger insert stopped before acknowledgement', async () => {
     const base = memoryAdapter();
     let fail = true;
     const env = await setup({
       ...base,
+      async transaction<R>(run: (tx: TransactionAdapter) => Promise<R>): Promise<R> {
+        return base.transaction((tx) => run({
+          ...tx,
+          async create<T>(params: Parameters<Adapter['create']>[0]): Promise<T> {
+            if (params.model === 'usageLedger' && await tx.findOne({
+              model: params.model,
+              where: [{ field: 'id', operator: 'eq', value: params.data.id }],
+              namespace: params.namespace
+            })) {
+              throw new Error('test duplicate aborts the transaction');
+            }
+            return tx.create<T>(params);
+          }
+        }));
+      },
       async create<T>(params: Parameters<Adapter['create']>[0]): Promise<T> {
         const result = await base.create<T>(params);
         if (fail && params.model === 'usageLedger') {
@@ -121,8 +169,9 @@ describe('BillFn usage reservations', () => {
     });
     const { reservationId } = await env.reserve('test-interrupted-commit');
     await expect(env.billfn.commitUsage(reservationId)).rejects.toThrow('test lost acknowledgement');
+    await env.create().quotaProvider.recordUsage({ ...subject, bytes: 1 });
     await env.create().commitUsage(reservationId);
-    await expect(env.meter()).resolves.toMatchObject({ current: 6, reserved: 0, pendingUsage: null });
-    await expect(env.ledger()).resolves.toMatchObject([{ amount: 6 }]);
+    await expect(env.meter()).resolves.toMatchObject({ current: 7, reserved: 0, pendingUsage: null });
+    await expect(env.ledger()).resolves.toMatchObject([{ amount: 6 }, { amount: 1 }]);
   });
 });

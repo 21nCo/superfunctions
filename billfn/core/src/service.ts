@@ -5,7 +5,7 @@ import { createNamespacedEmitter, createMetricsEmitter, type MetricsEmitter } fr
 import { compareCodeUnits, entitlementStatus, PRICE_KIND_METADATA_KEY, selectEntitlementSource, storedPriceKind } from './entitlement-source.js';
 import { createBillFnError } from './errors.js';
 import { BILLFN_REGION_METADATA_KEY } from './ingress.js';
-import { assertNonNegativeFiniteAmount, createUsageStorage, usageFits } from './usage.js';
+import { assertNonNegativeFiniteAmount, assertUsageUnits, createUsageStorage, usageFits, usageMeterId } from './usage.js';
 import {
   applyGrants,
   insertGrant,
@@ -2197,7 +2197,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       return ok(response);
     },
     async reserveUsage(input: BillFnReserveUsageInput) {
-      assertNonNegativeFiniteAmount(input.amount, 'amount');
+      assertUsageUnits(input.amount);
       const { billingAccount } = await getOrCreateBillingAccount(deps, requireSubject(input.subject));
       const entitlements = await findEffectiveEntitlements(billingAccount.id);
       const limit = !entitlements || entitlements.status === 'inactive' ? null : entitlements.limits[input.resource] ?? 0;
@@ -2208,7 +2208,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
     commitUsage: (reservationId: string, input?: { amount?: number }) => usageStorage.commit(reservationId, input?.amount),
     releaseUsage: usageStorage.release,
     async recordUsage(input: BillFnRecordUsageInput) {
-      assertNonNegativeFiniteAmount(input.amount, 'amount');
+      assertUsageUnits(input.amount);
       const { billingAccount } = await getOrCreateBillingAccount(deps, requireSubject(input.subject));
       await usageStorage.record({ billingAccountId: billingAccount.id, resource: input.resource }, input.amount, input.idempotencyKey);
     },
@@ -6736,6 +6736,8 @@ async function createSubscriptionChangeRequestRecord(
   return changeRequest;
 }
 
+const RETRY_USAGE_TRANSACTION = Symbol('billfn.retryUsageTransaction');
+
 async function incrementUsage(deps: ServiceDeps, billingAccountId: string, resource: string, amount: number) {
   assertFiniteAmount(amount, 'bytes');
   if (amount === 0) {
@@ -6743,18 +6745,27 @@ async function incrementUsage(deps: ServiceDeps, billingAccountId: string, resou
   }
 
   if (deps.db.capabilities.transactions.supported) {
-    await deps.db.transaction(async (transaction) => {
-      await incrementUsageInTransaction(
-        {
-          ...deps,
-          db: transaction as unknown as Adapter
-        },
-        billingAccountId,
-        resource,
-        amount
-      );
-    });
-    return;
+    const storage = createUsageStorage({ ...deps, isDuplicateRecordError });
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      // Retrying a projection insert can hit a uniqueness constraint. Repair
+      // outside the transaction so a PostgreSQL statement error can't abort it.
+      await storage.readSettled({ billingAccountId, resource });
+      try {
+        await deps.db.transaction(async (transaction) => {
+          const tx = { ...deps, db: transaction as unknown as Adapter };
+          const appliedAmount = await updateUsageMeter(tx, billingAccountId, resource, amount, true);
+          if (appliedAmount !== 0) {
+            await appendUsageLedgerEntry(tx, billingAccountId, resource, appliedAmount);
+          }
+        });
+        return;
+      } catch (error) {
+        if (error !== RETRY_USAGE_TRANSACTION) {
+          throw error;
+        }
+      }
+    }
+    throw createBillFnError({ code: 'BILLFN_CONFLICT', message: `Unable to update usage for ${resource} after multiple retries` });
   }
 
   const appliedAmount = await updateUsageMeter(deps, billingAccountId, resource, amount);
@@ -6780,33 +6791,25 @@ async function incrementUsage(deps: ServiceDeps, billingAccountId: string, resou
   }
 }
 
-async function incrementUsageInTransaction(
-  deps: ServiceDeps,
-  billingAccountId: string,
-  resource: string,
-  amount: number
-) {
-  const appliedAmount = await updateUsageMeter(deps, billingAccountId, resource, amount);
-  if (appliedAmount === 0) {
-    return;
-  }
-  await appendUsageLedgerEntry(deps, billingAccountId, resource, appliedAmount);
-}
-
 async function updateUsageMeter(
   deps: ServiceDeps,
   billingAccountId: string,
   resource: string,
-  amount: number
+  amount: number,
+  inTransaction = false
 ): Promise<number> {
   const timestamp = toIsoString(deps.now());
-  const meterId = `${billingAccountId}:${resource}`;
+  const scope = { billingAccountId, resource };
+  const meterId = usageMeterId(scope);
   const usageStorage = createUsageStorage({ ...deps, isDuplicateRecordError });
   let updated = false;
   let appliedAmount = amount;
 
   for (let attempt = 0; attempt < 50; attempt += 1) {
-    const existing = await usageStorage.readSettled({ billingAccountId, resource });
+    const existing = await (inTransaction ? usageStorage.readMeter(scope) : usageStorage.readSettled(scope));
+    if (existing?.pendingUsage) {
+      throw RETRY_USAGE_TRANSACTION;
+    }
 
     if (!existing) {
       if (amount < 0) {
@@ -6828,6 +6831,9 @@ async function updateUsageMeter(
         break;
       } catch (error) {
         if (isDuplicateRecordError(error)) {
+          if (inTransaction) {
+            throw RETRY_USAGE_TRANSACTION;
+          }
           await Promise.resolve();
           continue;
         }

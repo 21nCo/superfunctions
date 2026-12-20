@@ -123,10 +123,12 @@ def get_schema() -> Dict[str, Any]:
             "reserved": {"type": "number", "required": False},
             "usageRevision": {"type": "string", "required": False},
             "pendingUsage": {"type": "json", "required": False},
+            "pendingUsageAt": {"type": "string", "required": False},
             "updatedAt": {"type": "string", "required": True},
         },
         "indexes": [
             {"name": "usage_meters_billing_account_resource_idx", "fields": ["billingAccountId", "resource"], "unique": True},
+            {"name": "usage_meters_pending_idx", "fields": ["pendingUsageAt"]},
         ],
     }
 

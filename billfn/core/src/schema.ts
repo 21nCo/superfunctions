@@ -109,10 +109,12 @@ export function getSchema(_options: BillFnSchemaOptions = {}): { version: number
       reserved: { type: 'number', required: false },
       usageRevision: { type: 'string', required: false },
       pendingUsage: { type: 'json', required: false },
+      pendingUsageAt: { type: 'string', required: false },
       updatedAt: { type: 'string', required: true }
     },
     indexes: [
-      { name: 'usage_meters_billing_account_resource_idx', fields: ['billingAccountId', 'resource'], unique: true }
+      { name: 'usage_meters_billing_account_resource_idx', fields: ['billingAccountId', 'resource'], unique: true },
+      { name: 'usage_meters_pending_idx', fields: ['pendingUsageAt'] }
     ]
   };
 

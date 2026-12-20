@@ -67,9 +67,9 @@ The Python SDK mirrors schema version `9`. Both helpers expose the same eighteen
 
 ### Schema 8 to 9 (usage reservations)
 
-Before starting version 9 writers, add the nullable `reserved` number, `usageRevision` string and `pendingUsage` JSON columns to `usageMeters`. Add nullable `idempotencyKey` to `usageLedger` with a unique index on `billingAccountId, resource, idempotencyKey`. BillFn stores a digest for keyed records. Create `usageReservations` and its expiry and per-meter indexes from the schema helper. Existing rows need no backfill. A missing reserved total means zero, and existing ledger entries have no key.
+Before deploying this version, apply schema 9 and update the ORM mappings. Add the nullable `reserved` number, `usageRevision` string, `pendingUsage` JSON and `pendingUsageAt` string columns to `usageMeters`. Index `pendingUsageAt` for the cleanup sweep. Add nullable `idempotencyKey` to `usageLedger` with a unique index on `billingAccountId, resource, idempotencyKey`. BillFn stores a digest for keyed records. Create `usageReservations` and its expiry and per-meter indexes from the schema helper. Existing rows need no backfill. A missing reserved total means zero, and existing ledger entries have no key.
 
-Upgrade all meter writers before enabling reservations or keyed records. Finish active holds and any interrupted usage writes before rolling back to a version that cannot read them.
+The new reservation and recording APIs use whole units up to 2,147,483,647 to fit generated 32-bit usage columns. Upgrade all meter writers before enabling reservations or keyed records. Finish active holds and any interrupted usage writes before rolling back to a version that cannot read them.
 
 ### Schema 7 to 8 (`@billfn/core` 0.10.0)
 

@@ -1,11 +1,28 @@
 import { drizzleAdapter } from '@superfunctions/db/adapters/drizzle';
+import { drizzleAdapter as drizzleAdapter02 } from '@superfunctions/db-0.2/adapters/drizzle';
+import type { Adapter, TableSchema } from '@superfunctions/db';
 import { drizzle } from 'drizzle-orm/d1';
-import { real, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 import { Miniflare } from 'miniflare';
 import { expect, it, onTestFinished } from 'vitest';
 import { createBillFn, getSchema } from '../../src/index.js';
 
-async function openD1() {
+const version9Fields = new Set(['reserved', 'usageRevision', 'pendingUsage', 'pendingUsageAt', 'idempotencyKey']);
+const numberColumn = (type: string) => type === 'number' ? 'INTEGER' : 'TEXT';
+const indexSql = (table: TableSchema, { name, fields, unique }: NonNullable<TableSchema['indexes']>[number]) =>
+  `CREATE ${unique ? 'UNIQUE ' : ''}INDEX "${name}" ON "${table.modelName}" (${fields.map((field) => `"${field}"`).join(', ')})`;
+
+function tableSql(table: TableSchema) {
+  const columns = Object.entries(table.fields).map(([name, field]) =>
+    `"${name}" ${numberColumn(field.type)}${name === 'resource' ? ' COLLATE NOCASE' : ''}${field.required ? ' NOT NULL' : ''}${field.unique ? ' UNIQUE' : ''}`
+  );
+  return [
+    `CREATE TABLE "${table.modelName}" (${columns.join(', ')})`,
+    ...(table.indexes ?? []).map((index) => indexSql(table, index))
+  ];
+}
+
+async function openD1(version: string, accountId: string): Promise<Adapter> {
   const worker = new Miniflare({
     cf: false,
     compatibilityDate: '2025-11-13',
@@ -15,49 +32,80 @@ async function openD1() {
   });
   onTestFinished(() => worker.dispose());
   const binding = await worker.getD1Database('DB');
-  const schema = Object.fromEntries(getSchema().schemas.map((table) => [
+  const { schemas } = getSchema();
+  const schema = Object.fromEntries(schemas.map((table) => [
     table.modelName,
     sqliteTable(table.modelName, Object.fromEntries(Object.entries(table.fields).map(([name, field]) => [
-      name, field.type === 'number' ? real(name) : field.type === 'json' ? text(name, { mode: 'json' }) : text(name)
+      name, field.type === 'number' ? integer(name) : field.type === 'json' ? text(name, { mode: 'json' }) : text(name)
     ])))
   ]));
-  const statements = getSchema().schemas.flatMap((table) => {
-    const columns = Object.entries(table.fields).map(([name, field]) =>
-      `"${name}" ${field.type === 'number' ? 'REAL' : 'TEXT'}${field.required ? ' NOT NULL' : ''}${field.unique ? ' UNIQUE' : ''}`
-    );
+  const additions = (table: TableSchema) =>
+    Object.entries(table.fields).filter(([name]) => version9Fields.has(name));
+  const isUsageBase = (table: TableSchema) => ['usageMeters', 'usageLedger'].includes(table.modelName);
+  const prior = schemas.filter(({ modelName }) => modelName !== 'usageReservations').flatMap((table) => {
+    if (!isUsageBase(table)) return tableSql(table);
+    return tableSql({
+      ...table,
+      fields: Object.fromEntries(Object.entries(table.fields).filter(([name]) => !version9Fields.has(name))),
+      indexes: table.indexes?.filter(({ fields }) => fields.every((name) => !version9Fields.has(name)))
+    });
+  });
+  await binding.batch(prior.map((sql) => binding.prepare(sql)));
+  const timestamp = '2026-11-01T12:00:00.000Z';
+  await binding.batch([
+    binding.prepare('INSERT INTO usageMeters (id, billingAccountId, resource, current, updatedAt) VALUES (?, ?, ?, ?, ?)')
+      .bind('test-v8-meter', accountId, 'storage', 1, timestamp),
+    binding.prepare('INSERT INTO usageLedger (id, billingAccountId, resource, amount, createdAt) VALUES (?, ?, ?, ?, ?)')
+      .bind('test-v8-ledger', accountId, 'storage', 1, timestamp)
+  ]);
+  const migration = schemas.flatMap((table) => {
+    if (table.modelName === 'usageReservations') return tableSql(table);
+    if (!isUsageBase(table)) return [];
     return [
-      `CREATE TABLE "${table.modelName}" (${columns.join(', ')})`,
-      ...(table.indexes ?? []).map(({ name, fields, unique }) =>
-        `CREATE ${unique ? 'UNIQUE ' : ''}INDEX "${name}" ON "${table.modelName}" (${fields.map((field) => `"${field}"`).join(', ')})`
-      )
+      ...additions(table).map(([name, field]) =>
+        `ALTER TABLE "${table.modelName}" ADD COLUMN "${name}" ${numberColumn(field.type)}`),
+      ...(table.indexes ?? []).filter(({ fields }) => fields.some((name) => version9Fields.has(name))).map((index) => indexSql(table, index))
     ];
   });
-  await binding.batch(statements.map((sql) => binding.prepare(sql)));
-  return drizzleAdapter({
+  await binding.batch(migration.map((sql) => binding.prepare(sql)));
+  const createAdapter = version === '0.2' ? drizzleAdapter02 : drizzleAdapter;
+  return createAdapter({
     db: drizzle(binding as Parameters<typeof drizzle>[0], { schema }),
     dialect: 'sqlite'
-  });
+  }) as Adapter;
 }
 
-it('accounts for reservations and keyed writes through the D1 adapter without interactive transactions', async () => {
-  const db = await openD1();
+it.each(['0.2', '0.3'])('accounts for usage on D1 adapter %s after an additive migration and interrupted write', async (version) => {
+  const subject = { principalId: 'test-d1-usage' };
+  const billingAccountId = `ba_user_${subject.principalId}`;
+  const base = await openD1(version, billingAccountId);
+  let interruptReservation = false;
+  const db = {
+    ...base,
+    async create<T>(params: Parameters<Adapter['create']>[0]): Promise<T> {
+      if (interruptReservation && params.model === 'usageReservations') {
+        interruptReservation = false;
+        throw new Error('test interrupted reservation');
+      }
+      return base.create<T>(params);
+    }
+  };
+  let clock = Date.parse('2026-11-01T12:00:00.000Z');
   expect(db.capabilities.transactions.supported).toBe(false);
   const create = () => createBillFn({
     db,
-    now: () => new Date('2026-11-01T12:00:00.000Z'),
+    now: () => new Date(clock),
     catalog: {
-      plans: [{ productKey: 'test-product', planKey: 'test-d1', displayName: 'Test D1', features: {}, limits: { storage: 10 }, prices: [] }]
+      plans: [{ productKey: 'test-product', planKey: 'test-d1', displayName: 'Test D1', features: {}, limits: { storage: 10, jobs: 10 }, prices: [] }]
     }
   });
   const first = create();
   const second = create();
-  const subject = { principalId: 'test-d1-usage' };
   const scope = { subject, resource: 'storage' };
   await first.services.grants.create({
-    subject, billingAccountId: `ba_user_${subject.principalId}`, planKey: 'test-d1', kind: 'comp',
+    subject, billingAccountId, planKey: 'test-d1', kind: 'comp',
     expiresAt: '2026-11-02T12:00:00.000Z', operator: { id: 'test-operator', type: 'service' }
   });
-  await first.quotaProvider.recordUsage({ ...subject, bytes: 1 });
   const reservations = await Promise.all([
     first.reserveUsage({ ...scope, amount: 6, idempotencyKey: 'test-d1-hold-first' }),
     second.reserveUsage({ ...scope, amount: 6, idempotencyKey: 'test-d1-hold-second' })
@@ -67,7 +115,28 @@ it('accounts for reservations and keyed writes through the D1 adapter without in
   const id = granted[0]!.reservationId;
   await Promise.all([first.commitUsage(id), second.commitUsage(id)]);
   const record = { ...scope, amount: 2, idempotencyKey: 'test-d1-usage-key' };
-  await Promise.all([first.recordUsage(record), second.recordUsage(record)]);
-  await expect(first.quotaProvider.getUsage(subject.principalId)).resolves.toEqual({ current: 9, limit: 10 });
-  await expect(db.findMany({ model: 'usageLedger', where: [], namespace: 'billfn' })).resolves.toHaveLength(3);
+  await Promise.all([first.recordUsage(record), second.recordUsage({ ...record, resource: 'STORAGE' })]);
+  await first.recordUsage({ ...scope, amount: 1 });
+  await expect(first.quotaProvider.getUsage(subject.principalId)).resolves.toEqual({ current: 10, limit: 10 });
+  await expect(db.findMany({ model: 'usageLedger', where: [], namespace: 'billfn' })).resolves.toHaveLength(4);
+
+  const work = { subject, resource: 'jobs', amount: 6, idempotencyKey: 'test-d1-interrupt' };
+  interruptReservation = true;
+  await expect(first.reserveUsage(work)).rejects.toThrow('test interrupted reservation');
+  await second.services.events.dispatch();
+  const recovered = await first.reserveUsage(work);
+  expect(recovered.granted).toBe(true);
+  await first.releaseUsage(recovered.reservationId);
+  await second.releaseUsage(recovered.reservationId);
+  await expect(second.commitUsage(recovered.reservationId)).rejects.toMatchObject({ status: 409 });
+  const expiry = await first.reserveUsage({ ...work, idempotencyKey: 'test-d1-expiry', ttlSeconds: 1 });
+  expect(expiry.granted).toBe(true);
+  clock += 1000;
+  await second.services.events.dispatch();
+  await expect(second.commitUsage(expiry.reservationId)).rejects.toMatchObject({ status: 409 });
+  const findRow = (model: string, field: string, value: string) =>
+    db.findOne({ model, where: [{ field, operator: 'eq', value }], namespace: 'billfn' });
+  await expect(findRow('usageReservations', 'id', recovered.reservationId)).resolves.toMatchObject({ status: 'released' });
+  await expect(findRow('usageReservations', 'id', expiry.reservationId)).resolves.toMatchObject({ status: 'expired' });
+  await expect(findRow('usageMeters', 'resource', 'jobs')).resolves.toMatchObject({ current: 0, reserved: 0, pendingUsageAt: null });
 });

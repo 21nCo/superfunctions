@@ -1474,7 +1474,7 @@ export interface BillFnInstance {
   recomputeEntitlements(billingAccountId: string): Promise<BillFnEntitlementSnapshot | null>;
   getEntitlements(subject: BillableSubject): Promise<BillFnEntitlementsResponse>;
   getUsage(subject: BillableSubject, resource?: string): Promise<BillFnUsageResponse>;
-  /** Server-side usage accounting. Amounts must be finite and non-negative. */
+  /** Server-side usage accounting in non-negative whole units up to 2,147,483,647. */
   recordUsage(input: BillFnRecordUsageInput): Promise<void>;
   reserveUsage(input: BillFnReserveUsageInput): Promise<BillFnUsageReservationResult>;
   commitUsage(reservationId: string, input?: { amount?: number }): Promise<void>;
