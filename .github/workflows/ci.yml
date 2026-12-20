@@ -12,6 +12,12 @@ on:
       - next
       - main
   workflow_dispatch:
+    inputs:
+      ci_provider:
+        description: Runner provider for this run
+        type: choice
+        options: [auto, github, blacksmith, depot-runners]
+        default: auto
   # Nightly full run of dev (the default branch).
   schedule:
     - cron: "17 2 * * *"
@@ -26,13 +32,18 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# Pull request and dev-push Linux CI jobs use Depot. Set the repository Actions variable
-# CI_USE_GITHUB_HOSTED_RUNNERS to true to send those jobs to GitHub-hosted runners.
 jobs:
+  ci-provider:
+    if: github.repository == '21nCo/superfunctions'
+    uses: ./.github/workflows/ci-provider.yml
+    with:
+      provider: ${{ inputs.ci_provider != 'auto' && inputs.ci_provider || '' }}
+
   plan:
     name: Plan
-    if: github.repository == '21nCo/superfunctions'
-    runs-on: ${{ vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) && 'depot-ubuntu-24.04' || 'ubuntu-latest' }}
+    needs: ci-provider
+    if: github.repository == '21nCo/superfunctions' && (!cancelled())
+    runs-on: ${{ needs.ci-provider.outputs.small || 'ubuntu-24.04' }}
     outputs:
       plan_mode: ${{ steps.plan.outputs.plan_mode }}
       base_ref: ${{ steps.plan.outputs.base_ref }}
@@ -55,6 +66,15 @@ jobs:
       run_mcpfn: ${{ steps.plan.outputs.run_mcpfn }}
       mcpfn_only: ${{ steps.plan.outputs.mcpfn_only }}
     steps:
+      - name: Require runner selection
+        env:
+          PROVIDER_RESULT: ${{ needs.ci-provider.result }}
+        run: |
+          if [ "$PROVIDER_RESULT" != 'success' ]; then
+            echo '::error::CI runner selection did not succeed.'
+            exit 1
+          fi
+
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -76,6 +96,9 @@ jobs:
 
       - name: Verify workflow action pins
         run: node --test scripts/workflow-pins.test.mjs scripts/agent-check-guards.test.mjs
+
+      - name: Verify CI provider switch
+        run: node --test scripts/ci-provider.test.mjs
 
       # The standalone-script list (SFNS-307) must match turbo.json's global inputs and no package may use a script on
       # it. These checks need no Turbo, so every pull request runs them, whatever the plan selects. The file's Turbo
@@ -147,8 +170,9 @@ jobs:
   # uifn-version-bump-retarget.yml reruns this job when a PR is edited, which is how a PR retargeted to dev gets it.
   uifn-version-bump:
     name: UIFn version bump
+    needs: ci-provider
     if: github.repository == '21nCo/superfunctions' && (github.event_name == 'pull_request' && github.base_ref == 'dev')
-    runs-on: ${{ vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) && 'depot-ubuntu-24.04' || 'ubuntu-latest' }}
+    runs-on: ${{ needs.ci-provider.outputs.small }}
     steps:
       # The PR merge ref, which holds the checker even for a branch made before it, with every branch's history.
       - name: Checkout
@@ -188,10 +212,10 @@ jobs:
 
   javascript:
     name: JavaScript
-    needs: plan
+    needs: [ci-provider, plan]
     if: github.repository == '21nCo/superfunctions' && (needs.plan.outputs.run_js == 'true' && needs.plan.outputs.mcpfn_only != 'true')
-    # Pull requests and the nightly run use 8 vCPUs; dev pushes and GitHub-hosted runs use 4.
-    runs-on: ${{ github.event_name == 'schedule' && 'latchkey-large' || vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) && (github.event_name == 'pull_request' && 'depot-ubuntu-24.04-8' || 'depot-ubuntu-24.04-4') || 'ubuntu-24.04' }}
+    # Use the provider's larger runner for pull requests and the full manual proof.
+    runs-on: ${{ github.event_name == 'schedule' && 'latchkey-large' || (github.event_name == 'push' && needs.ci-provider.outputs.medium || needs.ci-provider.outputs.large) }}
     # Leave headroom for full GitHub-hosted runs, which took 30–48 minutes before the move to Blacksmith.
     timeout-minutes: 90
     # Turbo reads and writes only the local cache this job restores and saves, even if a Turbo remote cache is ever
@@ -208,7 +232,7 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
-          cache: ${{ !(vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev'))) && 'npm' || '' }}
+          cache: ${{ needs.ci-provider.outputs.shared-cache == 'true' && 'npm' || '' }}
 
       - name: Verify offline ReviewFn contracts
         run: |
@@ -275,17 +299,19 @@ jobs:
       # push, nightly run or manual run the release CI gate needs every task run on the release commit, so the job
       # sets the restored entries aside, runs every selected task, then merges back entries for current hashes it did
       # not rewrite. A failed run leaves the last complete cache entry in place. Depot runs skip restoring
-      # and saving the cross-run cache while keeping job-local reads and writes. `--cache=local:w` would make each
-      # step rebuild every `^build` instead of reading the Build step's results. The cache key includes the Node major
-      # version and job name, so runs on a different Node major or in a different job have separate entries.
-      - name: Turbo cache key
+      # and saving the cross-run cache, as do fork PRs. Blacksmith has its own Turbo key prefix. `--cache=local:w` would
+      # make each step rebuild every `^build` instead of reading the Build step's results. The cache key includes the
+      # Node major version and job name, so each Node major and job have separate entries.
+      - name: Compute Turbo cache prefix
         id: turbo-cache-key
-        if: ${{ !(vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev'))) }}
-        run: echo "prefix=turbo-${RUNNER_OS}-node$(node -p 'process.versions.node.split(".")[0]')-${GITHUB_JOB}" >> "$GITHUB_OUTPUT"
+        if: ${{ needs.ci-provider.outputs.shared-cache == 'true' }}
+        env:
+          CACHE_SCOPE: ${{ needs.ci-provider.outputs.provider == 'blacksmith' && '-blacksmith' || '' }}
+        run: echo "prefix=turbo${CACHE_SCOPE}-${RUNNER_OS}-node$(node -p 'process.versions.node.split(".")[0]')-${GITHUB_JOB}" >> "$GITHUB_OUTPUT"
 
       - name: Restore Turbo cache
         id: turbo-cache-restore
-        if: ${{ !(vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev'))) }}
+        if: ${{ needs.ci-provider.outputs.shared-cache == 'true' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .turbo/cache
@@ -358,7 +384,7 @@ jobs:
         if: needs.plan.outputs.has_js_test == 'true'
         env:
           NODE_OPTIONS: --import=${{ github.workspace }}/scripts/ci-vitest-junit.mjs
-          TEST_CONCURRENCY: ${{ (github.event_name == 'schedule' || (github.event_name == 'pull_request' && vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true')) && 4 || 2 }}
+          TEST_CONCURRENCY: ${{ (github.event_name == 'schedule' || (github.event_name == 'pull_request' && needs.ci-provider.outputs.provider != 'github')) && 4 || 2 }}
         run: |
           if [ "$TEST_CONCURRENCY" = 2 ]; then
             # Vitest 1–3 use separate pool limits and can default to more than one minimum worker.
@@ -410,7 +436,7 @@ jobs:
       - name: Save Turbo cache
         continue-on-error: true
         if: >-
-          ${{ !(vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev'))) && !cancelled() && steps.turbo-cache-merge.outcome == 'success' &&
+          ${{ needs.ci-provider.outputs.shared-cache == 'true' && !cancelled() && steps.turbo-cache-merge.outcome == 'success' &&
           steps.turbo-cache-restore.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -422,9 +448,9 @@ jobs:
   # job it skips McpFn-only changes. Build and typecheck of DevFn packages stay in the JavaScript job.
   devfn:
     name: DevFn tests
-    needs: plan
+    needs: [ci-provider, plan]
     if: github.repository == '21nCo/superfunctions' && (needs.plan.outputs.run_devfn == 'true' && needs.plan.outputs.mcpfn_only != 'true')
-    runs-on: ${{ vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) && 'depot-ubuntu-24.04-4' || 'ubuntu-latest' }}
+    runs-on: ${{ needs.ci-provider.outputs.medium }}
     env:
       TURBO_CACHE: local:rw
     steps:
@@ -437,7 +463,7 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
-          cache: ${{ !(vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev'))) && 'npm' || '' }}
+          cache: ${{ needs.ci-provider.outputs.shared-cache == 'true' && 'npm' || '' }}
 
       - name: Install dependencies
         run: npm ci --ignore-scripts
@@ -461,14 +487,16 @@ jobs:
           echo "devfn test filters: ${{ needs.plan.outputs.devfn_test_filters }}"
 
       # Turbo's task cache, as in the JavaScript job (SFNS-312). DevFn's own tasks are uncacheable (turbo.json).
-      - name: Turbo cache key
+      - name: Compute Turbo cache prefix
         id: turbo-cache-key
-        if: ${{ !(vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev'))) }}
-        run: echo "prefix=turbo-${RUNNER_OS}-node$(node -p 'process.versions.node.split(".")[0]')-${GITHUB_JOB}" >> "$GITHUB_OUTPUT"
+        if: ${{ needs.ci-provider.outputs.shared-cache == 'true' }}
+        env:
+          CACHE_SCOPE: ${{ needs.ci-provider.outputs.provider == 'blacksmith' && '-blacksmith' || '' }}
+        run: echo "prefix=turbo${CACHE_SCOPE}-${RUNNER_OS}-node$(node -p 'process.versions.node.split(".")[0]')-${GITHUB_JOB}" >> "$GITHUB_OUTPUT"
 
       - name: Restore Turbo cache
         id: turbo-cache-restore
-        if: ${{ !(vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev'))) }}
+        if: ${{ needs.ci-provider.outputs.shared-cache == 'true' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .turbo/cache
@@ -516,7 +544,7 @@ jobs:
       - name: Save Turbo cache
         continue-on-error: true
         if: >-
-          ${{ !(vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev'))) && !cancelled() && steps.turbo-cache-merge.outcome == 'success' &&
+          ${{ needs.ci-provider.outputs.shared-cache == 'true' && !cancelled() && steps.turbo-cache-merge.outcome == 'success' &&
           steps.turbo-cache-restore.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -525,9 +553,9 @@ jobs:
 
   mcpfn-node20:
     name: McpFn Node 20 compatibility
-    needs: plan
+    needs: [ci-provider, plan]
     if: github.repository == '21nCo/superfunctions' && (needs.plan.outputs.run_mcpfn == 'true')
-    runs-on: ${{ vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) && 'depot-ubuntu-24.04' || 'ubuntu-latest' }}
+    runs-on: ${{ needs.ci-provider.outputs.small }}
     env:
       TURBO_CACHE: local:rw
     steps:
@@ -563,8 +591,9 @@ jobs:
   # public workspace package nor pinned in scripts/public-boundary.allow.json. Guarded, so it never runs on next.
   public-boundary:
     name: Public boundary
+    needs: ci-provider
     if: github.repository == '21nCo/superfunctions'
-    runs-on: ${{ vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) && 'depot-ubuntu-24.04' || 'ubuntu-latest' }}
+    runs-on: ${{ needs.ci-provider.outputs.small }}
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -597,8 +626,9 @@ jobs:
   # script's temp-repository tests need git-filter-repo; PROMOTE_REQUIRE_FILTER_REPO turns their skip into a failure.
   release-scripts:
     name: Release scripts
+    needs: ci-provider
     if: github.repository == '21nCo/superfunctions'
-    runs-on: ${{ vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) && 'depot-ubuntu-24.04' || 'ubuntu-latest' }}
+    runs-on: ${{ needs.ci-provider.outputs.small }}
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -648,9 +678,9 @@ jobs:
 
   python:
     name: Python package (${{ matrix.package.path }})
-    needs: plan
+    needs: [ci-provider, plan]
     if: github.repository == '21nCo/superfunctions' && (needs.plan.outputs.run_python == 'true' && needs.plan.outputs.mcpfn_only != 'true')
-    runs-on: ${{ vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) && 'depot-ubuntu-24.04' || 'ubuntu-latest' }}
+    runs-on: ${{ needs.ci-provider.outputs.small }}
     strategy:
       fail-fast: false
       matrix:
@@ -682,9 +712,9 @@ jobs:
 
   python-result:
     name: Python
-    needs: [plan, python]
+    needs: [ci-provider, plan, python]
     if: github.repository == '21nCo/superfunctions' && (always())
-    runs-on: ${{ vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) && 'depot-ubuntu-24.04' || 'ubuntu-latest' }}
+    runs-on: ${{ needs.ci-provider.outputs.small || 'ubuntu-24.04' }}
     steps:
       - name: Require every planned Python package check to pass
         env:
@@ -706,9 +736,9 @@ jobs:
 
   mcpfn:
     name: McpFn release gate
-    needs: plan
+    needs: [ci-provider, plan]
     if: github.repository == '21nCo/superfunctions' && (needs.plan.outputs.run_mcpfn == 'true')
-    runs-on: ${{ vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) && 'depot-ubuntu-24.04-4' || 'ubuntu-24.04' }} # Playwright 1.59 does not support ubuntu-latest (26.04)
+    runs-on: ${{ needs.ci-provider.outputs.medium }}
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -752,9 +782,9 @@ jobs:
 
   mcpfn-node18-cjs:
     name: McpFn Node 18 CommonJS
-    needs: plan
+    needs: [ci-provider, plan]
     if: github.repository == '21nCo/superfunctions' && (needs.plan.outputs.run_mcpfn == 'true')
-    runs-on: ${{ vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) && 'depot-ubuntu-24.04' || 'ubuntu-latest' }}
+    runs-on: ${{ needs.ci-provider.outputs.small }}
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

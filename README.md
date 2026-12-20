@@ -49,6 +49,10 @@
 | [apiFn](./apifn) | AI native API client and testing, including the `@apifn/docsfn` OpenAPI reference plugin.<br><br>**Packages:** [npm](https://www.npmjs.com/org/apifn) |
 
 
+## Continuous integration
+
+Use the [CI runner guide](./scripts/ci-provider.md) to switch GitHub Actions runners or run CI against a specific branch.
+
 ## Releases
 
 Release tags must point to the reviewed commit containing the exact package

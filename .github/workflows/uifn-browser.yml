@@ -34,10 +34,15 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  ci-provider:
+    if: github.repository == '21nCo/superfunctions'
+    uses: ./.github/workflows/ci-provider.yml
+
   tailwind:
     name: uifn Tailwind ${{ matrix.tailwind }}
-    if: github.repository == '21nCo/superfunctions'
-    runs-on: ${{ vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) && 'depot-ubuntu-24.04' || 'ubuntu-latest' }}
+    needs: ci-provider
+    if: github.repository == '21nCo/superfunctions' && (needs.ci-provider.outputs.provider != '')
+    runs-on: ${{ needs.ci-provider.outputs.small }}
     timeout-minutes: 10
     strategy:
       fail-fast: false
@@ -69,8 +74,9 @@ jobs:
 
   adapters:
     name: uifn adapter tests
-    if: github.repository == '21nCo/superfunctions'
-    runs-on: ${{ vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) && 'depot-ubuntu-24.04-4' || 'ubuntu-24.04' }}
+    needs: ci-provider
+    if: github.repository == '21nCo/superfunctions' && (needs.ci-provider.outputs.provider != '')
+    runs-on: ${{ needs.ci-provider.outputs.medium }}
     env:
       TURBO_CACHE: local:rw
     timeout-minutes: 30
@@ -116,8 +122,9 @@ jobs:
 
   shape:
     name: uifn Svelte shape baselines
-    if: github.repository == '21nCo/superfunctions' && (github.event_name == 'pull_request')
-    runs-on: ${{ vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) && 'depot-ubuntu-24.04' || 'ubuntu-latest' }}
+    needs: ci-provider
+    if: github.repository == '21nCo/superfunctions' && (needs.ci-provider.outputs.provider != '' && github.event_name == 'pull_request')
+    runs-on: ${{ needs.ci-provider.outputs.small }}
     env:
       TURBO_CACHE: local:rw
     timeout-minutes: 20
@@ -179,8 +186,9 @@ jobs:
 
   browser:
     name: uifn browser (${{ matrix.engine }})
-    if: github.repository == '21nCo/superfunctions'
-    runs-on: ${{ vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) && 'depot-ubuntu-24.04-4' || 'ubuntu-24.04' }}
+    needs: ci-provider
+    if: github.repository == '21nCo/superfunctions' && (needs.ci-provider.outputs.provider != '')
+    runs-on: ${{ needs.ci-provider.outputs.medium }}
     env:
       TURBO_CACHE: local:rw
     timeout-minutes: 30

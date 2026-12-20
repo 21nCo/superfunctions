@@ -280,7 +280,7 @@ jobs:
         if: needs.plan.outputs.has_js_test == 'true'
         env:
           NODE_OPTIONS: --import=${{ github.workspace }}/scripts/ci-vitest-junit.mjs
-          TEST_CONCURRENCY: ${{ (github.event_name == 'schedule' || (github.event_name == 'pull_request' && vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true')) && 4 || 2 }}
+          TEST_CONCURRENCY: 2
         run: |
           if [ "$TEST_CONCURRENCY" = 2 ]; then
             # Vitest 1–3 use separate pool limits and can default to more than one minimum worker.

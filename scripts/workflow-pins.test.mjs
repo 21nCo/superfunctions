@@ -2,12 +2,15 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
-/** CI, the JavaScript test results reporter (it holds an OIDC token), the two publish workflows, the Depot CI workflows. */
+/** Main CI, reporting and publishing, the integration jobs with updated pins, and Depot workflows. */
 const workflows = [
   '.github/workflows/ci.yml',
   '.github/workflows/javascript-test-results.yml',
   '.github/workflows/publish-python.yml',
   '.github/workflows/publish-tag.yml',
+  '.github/workflows/mailfn-release.yml',
+  '.github/workflows/reviewfn-release.yml',
+  '.github/workflows/searchfn-client-tests.yml',
   '.depot/workflows/agent-check.yml',
   '.depot/workflows/ci.yml',
   '.depot/workflows/javascript.yml',

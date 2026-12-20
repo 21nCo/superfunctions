@@ -18,6 +18,10 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  ci-provider:
+    if: github.repository == '21nCo/superfunctions'
+    uses: ./.github/workflows/ci-provider.yml
+
   # Report-only and not a required check. A pull request that changes only
   # plain Markdown (.md) can't change imports or packed exports, so it skips
   # the report (MDX can import modules, so it still runs);
@@ -26,8 +30,9 @@ jobs:
   # the superseded one.
   changes:
     name: Architecture report / Detect changes
-    if: github.repository == '21nCo/superfunctions'
-    runs-on: ${{ vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) && 'depot-ubuntu-24.04' || 'ubuntu-latest' }}
+    needs: ci-provider
+    if: github.repository == '21nCo/superfunctions' && (needs.ci-provider.outputs.provider != '')
+    runs-on: ${{ needs.ci-provider.outputs.small }}
     timeout-minutes: 10
     outputs:
       run: ${{ steps.detect.outputs.run }}
@@ -68,10 +73,10 @@ jobs:
 
   import-boundaries:
     name: Architecture report / Import boundaries
-    needs: changes
+    needs: [ci-provider, changes]
     # Only an explicit "false" skips: a failed detection still runs the report.
-    if: github.repository == '21nCo/superfunctions' && (!cancelled() && needs.changes.outputs.run != 'false')
-    runs-on: ${{ vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) && 'depot-ubuntu-24.04' || 'ubuntu-latest' }}
+    if: github.repository == '21nCo/superfunctions' && (needs.ci-provider.outputs.provider != '' && !cancelled() && needs.changes.outputs.run != 'false')
+    runs-on: ${{ needs.ci-provider.outputs.small }}
     continue-on-error: true
     timeout-minutes: 15
     steps:
@@ -108,9 +113,9 @@ jobs:
 
   public-api:
     name: Architecture report / Public API (${{ matrix.shard }})
-    needs: changes
-    if: github.repository == '21nCo/superfunctions' && (!cancelled() && needs.changes.outputs.run != 'false')
-    runs-on: ${{ vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) && 'depot-ubuntu-24.04' || 'ubuntu-latest' }}
+    needs: [ci-provider, changes]
+    if: github.repository == '21nCo/superfunctions' && (needs.ci-provider.outputs.provider != '' && !cancelled() && needs.changes.outputs.run != 'false')
+    runs-on: ${{ needs.ci-provider.outputs.small }}
     continue-on-error: true
     timeout-minutes: 50
     strategy:

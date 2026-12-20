@@ -11,7 +11,7 @@
 //   node scripts/depot-release-ci.mjs decide     the Depot workflow's Plan step: writes run=true|false to GITHUB_OUTPUT
 //
 // The generated workflow differs from ci.yml only in these ways: it runs on release tag pushes alone, one run per
-// commit at a time; it drops the pull-request-only job; every job runs on a Depot runner of the size listed in RUNNERS;
+// commit at a time; it drops the Actions runner resolver and the pull-request-only job; each job uses its RUNNERS size;
 // it drops the cross-run Turbo and npm/pip caches (a push run replays no cached task anyway, and setup-node's cache
 // cannot reach Depot CI's cache service) and Plan's shallow branch refresh (see DROPPED_STEPS); every job after Plan
 // runs only when Plan decides this tag push runs the release CI (`decide`); and a last job, Release CI passed, saves a
@@ -54,8 +54,10 @@ const PULL_REQUEST_ONLY = Object.freeze({
  * would cut the history `git merge-base HEAD origin/dev` needs (a tag push has no `before` commit to diff from).
  */
 const DROPPED_STEPS = Object.freeze([
+  'Require runner selection',
   'Refresh common target branches',
-  'Turbo cache key',
+  'Verify CI provider switch',
+  'Compute Turbo cache prefix',
   'Restore Turbo cache',
   'Set the restored Turbo cache aside',
   'Record the Turbo task hashes and the restored cache',
@@ -214,19 +216,21 @@ function splitJobs(lines) {
  * say) fails generation until the port is reviewed and this list updated: the drift check alone could not see it.
  */
 export const DROPPED_STEP_HASHES = Object.freeze({
+  'plan/Require runner selection': 'c0b2fedb37d4620e8442c452ee729182b18706f3541cb313da1c5c2efd252693',
+  'plan/Verify CI provider switch': '582897b201f074e54429c483d39b19a53da8cf2d28526d9f6751880684840c11',
   'plan/Refresh common target branches': '5140958c15f23b57b59a2aa869b83d949022db0a7b6a656a09b2b512bba4d7c8',
-  'javascript/Turbo cache key': '7c3d6a3fb9337a258aca9709a99c6760a9ad1aae04a7ac44fdc6485b250bccbf',
-  'javascript/Restore Turbo cache': '3c405df0df35a2a6e5f6930d8d261fd51a39cc80d04e158ec390a7a0ef94a5ca',
+  'javascript/Compute Turbo cache prefix': '1b5d7809f107b70125c5811990fb1ef36464a18eb8bd0e4f1c8018f47c2cee6d',
+  'javascript/Restore Turbo cache': '65ae5ebcf0da8da281ce9ec7ad7798a84cc4af0f4bf3eb47695f1b5741dc55df',
   'javascript/Set the restored Turbo cache aside': '7aace89b8adaa8880dbdc95a28e121a08de73d973823c7d4134dd104ba01f1c9',
   'javascript/Record the Turbo task hashes and the restored cache': 'e4401d070446aee0b60f8d1fff06e29f3731a721f29e9a1d3509bd985f25092d',
   'javascript/Merge and prune the Turbo cache': '51a4dccdd2da4781f149058233f517e0a2375ff62030c047f35f80e359e75f52',
-  'javascript/Save Turbo cache': '04bc10f9ee84c64653787c275a7a2f41920c5465afd030042d2f6bd84dbb208d',
-  'devfn/Turbo cache key': '7c3d6a3fb9337a258aca9709a99c6760a9ad1aae04a7ac44fdc6485b250bccbf',
-  'devfn/Restore Turbo cache': '3c405df0df35a2a6e5f6930d8d261fd51a39cc80d04e158ec390a7a0ef94a5ca',
+  'javascript/Save Turbo cache': 'b29bdf99bcb59c70ddbea31fdf7dae00096b2cbc34baa58453686175451d1bd1',
+  'devfn/Compute Turbo cache prefix': '1b5d7809f107b70125c5811990fb1ef36464a18eb8bd0e4f1c8018f47c2cee6d',
+  'devfn/Restore Turbo cache': '65ae5ebcf0da8da281ce9ec7ad7798a84cc4af0f4bf3eb47695f1b5741dc55df',
   'devfn/Set the restored Turbo cache aside': '7aace89b8adaa8880dbdc95a28e121a08de73d973823c7d4134dd104ba01f1c9',
   'devfn/Record the Turbo task hashes and the restored cache': '3a0741ee8598aaf719d9c1ba9a67d373323a912654943d60712dcbb9ae7e4ebd',
   'devfn/Merge and prune the Turbo cache': '51a4dccdd2da4781f149058233f517e0a2375ff62030c047f35f80e359e75f52',
-  'devfn/Save Turbo cache': '04bc10f9ee84c64653787c275a7a2f41920c5465afd030042d2f6bd84dbb208d',
+  'devfn/Save Turbo cache': 'b29bdf99bcb59c70ddbea31fdf7dae00096b2cbc34baa58453686175451d1bd1',
 });
 
 const stepHash = text => createHash('sha256').update(text).digest('hex');
@@ -246,7 +250,7 @@ function dropSteps(lines, jobId, dropped) {
       while (i < lines.length && (lines[i].trim() === '' || indentOf(lines[i]) > 6)) i += 1;
       dropped.push({ key: `${jobId}/${step[1]}`, text: lines.slice(start, i).join('\n').replace(/\n+$/, '') });
       // Keep one blank line between the steps around the dropped one.
-      if (out.at(-1)?.trim() !== '') out.push('');
+      if (out.at(-1)?.trim() !== '' && out.at(-1) !== '    steps:') out.push('');
       i -= 1;
       continue;
     }
@@ -286,9 +290,16 @@ function portJob({ id, lines }, dropped) {
   // The comments on ci.yml's runner choice (directly above runs-on, or after it) describe GitHub-hosted runners.
   const ported = [];
   for (const line of out) {
+    if (line === '    needs: ci-provider') continue;
     if (/^ {4}runs-on:/.test(line)) {
       while (ported.length > 0 && /^ {4}#/.test(ported.at(-1))) ported.pop();
       ported.push(`    runs-on: ${runner}`);
+    } else if (line.startsWith('    needs: [ci-provider, ')) {
+      ported.push(line.replace(/\[ci-provider, ([\w-]+)\]$/, '$1').replace('[ci-provider, ', '['));
+    } else if (id === 'plan' && line === `    if: ${REPO_GUARD} && (!cancelled())`) {
+      ported.push(`    if: ${REPO_GUARD}`);
+    } else if (id === 'javascript' && line.startsWith('          TEST_CONCURRENCY:')) {
+      ported.push('          TEST_CONCURRENCY: 2');
     } else {
       ported.push(line);
     }
@@ -391,12 +402,12 @@ export function generate(source) {
       throw new GenerateError(`${SOURCE} job ${job.id} no longer runs only on pull requests, so the Depot workflow cannot drop it`);
     }
   }
-  const kept = jobs.filter(job => !DROPPED_JOBS.includes(job.id));
+  const kept = jobs.filter(job => job.id !== 'ci-provider' && !DROPPED_JOBS.includes(job.id));
   const missing = DROPPED_JOBS.filter(id => !jobs.some(job => job.id === id));
   if (missing.length > 0) throw new GenerateError(`${SOURCE} has no ${missing.join(', ')} job to drop`);
   if (kept.some(job => job.id === PASSED_JOB)) throw new GenerateError(`${SOURCE} has a job named ${PASSED_JOB}, the Depot workflow's own`);
   const dropped = [];
-  const body = kept.flatMap(job => portJob(job, dropped)).join('\n').replace(/\n{3,}/g, '\n\n').replace(/\n+$/, '');
+  const body = kept.flatMap(job => portJob(job, dropped)).join('\n').replace(/\n{3,}/g, '\n\n').trimEnd().replace(/^\n+/, '');
   checkDroppedSteps(dropped);
   const ids = kept.map(job => job.id);
   return { text: `${HEADER}jobs:\n${body}\n\n${passedJob(ids)}`, jobs: ids };

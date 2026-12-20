@@ -33,10 +33,15 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  ci-provider:
+    if: github.repository == '21nCo/superfunctions'
+    uses: ./.github/workflows/ci-provider.yml
+
   test:
     name: R2 adapter against a MinIO server (Node and workerd)
-    if: github.repository == '21nCo/superfunctions'
-    runs-on: ${{ vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
+    needs: ci-provider
+    if: github.repository == '21nCo/superfunctions' && (needs.ci-provider.outputs.provider != '')
+    runs-on: ${{ needs.ci-provider.outputs.small }}
     services:
       minio:
         # The upstream minio/minio image needs a `server` argument, which service containers cannot pass; this one starts the server itself.

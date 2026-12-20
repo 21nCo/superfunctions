@@ -29,10 +29,15 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  ci-provider:
+    if: github.repository == '21nCo/superfunctions'
+    uses: ./.github/workflows/ci-provider.yml
+
   test:
     name: Postgres adapter tests with a Postgres server
-    if: github.repository == '21nCo/superfunctions'
-    runs-on: ${{ vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
+    needs: ci-provider
+    if: github.repository == '21nCo/superfunctions' && (needs.ci-provider.outputs.provider != '')
+    runs-on: ${{ needs.ci-provider.outputs.small }}
     env:
       TURBO_CACHE: local:rw
     services:

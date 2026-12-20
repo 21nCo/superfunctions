@@ -17,8 +17,8 @@ test('the checked-in Depot workflow and ci.depot match ci.yml', () => {
 test('the Depot workflow runs only on release tag pushes, with every push job of ci.yml on a Depot runner', () => {
   const { text, jobs } = generate(source);
   assert.match(text, /^on:\n {2}push:\n {4}tags:\n {6}- '\*-v\*\.\*\.\*'\n {6}- 'python-\*-v\*'\n\npermissions:\n {2}contents: read\n\n#.*\nconcurrency:\n {2}group: release-ci-\$\{\{ github\.sha \}\}\n {2}cancel-in-progress: false\n\njobs:\n/m);
-  assert.doesNotMatch(text, /pull_request:|workflow_dispatch:|schedule:/);
-  const sourceJobs = [...source.slice(source.indexOf('\njobs:\n')).matchAll(/^ {2}([A-Za-z0-9_-]+):$/gm)].map(match => match[1]).filter(id => !DROPPED_JOBS.includes(id));
+  assert.doesNotMatch(text, /pull_request:|workflow_dispatch:|schedule:|ci-provider/);
+  const sourceJobs = [...source.slice(source.indexOf('\njobs:\n')).matchAll(/^ {2}([A-Za-z0-9_-]+):$/gm)].map(match => match[1]).filter(id => id !== 'ci-provider' && !DROPPED_JOBS.includes(id));
   assert.deepEqual(jobs, sourceJobs);
   assert.deepEqual([...jobs].sort(), Object.keys(RUNNERS).sort());
   for (const id of jobs) {
@@ -66,7 +66,8 @@ test('the Depot workflow runs only on release tag pushes, with every push job of
 test('generate refuses a ci.yml it cannot port faithfully', () => {
   const withJob = source.replace('\njobs:\n', '\njobs:\n  extra:\n    name: Extra\n    if: github.repository == \'21nCo/superfunctions\'\n    runs-on: ubuntu-latest\n    steps:\n      - run: "true"\n\n');
   assert.throws(() => generate(withJob), /job extra has no Depot runner/);
-  const unguarded = source.replace("  public-boundary:\n    name: Public boundary\n    if: github.repository == '21nCo/superfunctions'\n", '  public-boundary:\n    name: Public boundary\n');
+  const unguarded = source.replace(/(  public-boundary:\n    name: Public boundary\n    needs: ci-provider\n)    if: [^\n]+\n/, '$1');
+  assert.notEqual(unguarded, source);
   assert.throws(() => generate(unguarded), /job public-boundary must have a one-line if:/);
   assert.throws(() => generate(source.replace('  uifn-version-bump:', '  uifn-bump:')), /job uifn-bump has no Depot runner|no uifn-version-bump job/);
   assert.throws(() => generate(source.replace(/^jobs:$/m, 'jobs :')), /no top-level jobs|top-level line the Depot workflow does not reproduce: jobs :/);

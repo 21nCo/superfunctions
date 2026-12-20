@@ -1,0 +1,58 @@
+name: Resolve CI provider
+
+on:
+  workflow_call:
+    inputs:
+      provider:
+        type: string
+        default: ''
+    outputs:
+      provider:
+        value: ${{ jobs.resolve.outputs.provider }}
+      small:
+        value: ${{ jobs.resolve.outputs.small }}
+      medium:
+        value: ${{ jobs.resolve.outputs.medium }}
+      large:
+        value: ${{ jobs.resolve.outputs.large }}
+      shared-cache:
+        value: ${{ jobs.resolve.outputs.shared-cache }}
+
+permissions: {}
+
+jobs:
+  resolve:
+    if: github.repository == '21nCo/superfunctions'
+    strategy:
+      matrix:
+        include: >-
+          ${{ fromJSON('{
+            "github":[{"provider":"github","small":"ubuntu-24.04","medium":"ubuntu-24.04","large":"ubuntu-24.04"}],
+            "blacksmith":[{"provider":"blacksmith","small":"blacksmith-2vcpu-ubuntu-2404","medium":"blacksmith-4vcpu-ubuntu-2404","large":"blacksmith-8vcpu-ubuntu-2404"}],
+            "depot-runners":[{"provider":"depot-runners","small":"depot-ubuntu-24.04","medium":"depot-ubuntu-24.04-4","large":"depot-ubuntu-24.04-8"}]
+          }')[github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'github'
+            || inputs.provider || (github.event_name == 'pull_request' || github.event_name == 'push' && github.ref == 'refs/heads/dev') && (vars.CI_PROVIDER || (vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true' && 'depot-runners')) || 'github']
+          || fromJSON('[{"provider":"invalid","small":"ubuntu-24.04"}]') }}
+    runs-on: ${{ matrix.small }}
+    timeout-minutes: 5
+    outputs:
+      provider: ${{ steps.runners.outputs.provider }}
+      small: ${{ steps.runners.outputs.small }}
+      medium: ${{ steps.runners.outputs.medium }}
+      large: ${{ steps.runners.outputs.large }}
+      shared-cache: >-
+        ${{ (matrix.provider == 'github' || matrix.provider == 'blacksmith') &&
+        (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    steps:
+      - id: runners
+        env:
+          PROVIDER: ${{ matrix.provider }}
+          SMALL: ${{ matrix.small }}
+          MEDIUM: ${{ matrix.medium }}
+          LARGE: ${{ matrix.large }}
+        run: |
+          if [ "$PROVIDER" = 'invalid' ]; then
+            echo '::error::CI_PROVIDER must be github, blacksmith, or depot-runners.'
+            exit 1
+          fi
+          printf 'provider=%s\nsmall=%s\nmedium=%s\nlarge=%s\n' "$PROVIDER" "$SMALL" "$MEDIUM" "$LARGE" >> "$GITHUB_OUTPUT"
