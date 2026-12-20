@@ -211,6 +211,36 @@ describe("SyncEngine push", () => {
       }
     });
 
+    it.each(["staged", "expired"] as const)("blocks a restricted target delete behind a %s unlink", async (state) => {
+      vi.useFakeTimers({ now });
+      try {
+        const { storage, push, engine, enqueue } = await setup({}, {
+          ...retrySchema,
+          relations: [{ ...retrySchema.relations![0], onDelete: { to: "restrict" } }],
+        });
+        const linkedId = "combination:linked";
+        await storage.changelogAppend({
+          clientId, mutationId: "test-unlink", staging: state === "staged",
+          timestampMs: state === "expired" ? now - maxAge : now,
+          mutation: { resource: "goal", id: oldId, operation: "unrelate", version: 1,
+            relations: { combinations: [linkedId] } },
+        });
+        await storage.changelogAppend({
+          clientId, mutationId: "test-dependent-delete", timestampMs: now,
+          mutation: { resource: "combination", id: linkedId, operation: "delete", version: 1 },
+        });
+        await enqueue("combination:independent", 0, "test-independent", "combination");
+        await engine.processPush();
+        expect(push).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          mutations: [expect.objectContaining({ mutationId: "test-independent" })],
+        }));
+        expect(await storage.changelogList()).toContainEqual(expect.objectContaining({ mutationId: "test-dependent-delete" }));
+        engine.stop();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it("serializes two parent writes to the same child's foreign key", async () => {
       vi.useFakeTimers({ now });
       try {

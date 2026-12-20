@@ -9,6 +9,7 @@ type Footprint = {
   related: ReadonlySet<string>;
   writes: ReadonlySet<string>;
   references: ReadonlySet<string>;
+  unlinks?: ReadonlySet<string>;
 } | undefined;
 
 function recordKey(resource: string, id: string): string {
@@ -42,7 +43,7 @@ export function mutationFootprint(schema: DatafnSchema, mutation: Record<string,
       // Leave stale or malformed relation payloads to normal push validation.
     }
   }
-  const footprint = { resource, id, related, writes, references };
+  const footprint = { resource, id, related, writes, references, unlinks: operation === "unrelate" ? references : undefined };
   if (operation === "merge" || operation === "insert" || operation === "replace") {
     const fkFields = getRelationFkFieldsForResource(schema, resource);
     const fields = schema.resources.find(({ name }) => name === resource)?.fields ?? [];
@@ -87,6 +88,7 @@ export function dependsOnRepair(
 ): boolean {
   if (!repair || !footprint) return false;
   if (writesOverlap(footprint, repair) || [...repair.writes].some((key) => footprint.references.has(key))) return true;
+  if (mutation.operation === "delete" && repair.unlinks?.has(recordKey(footprint.resource, footprint.id))) return true;
   const { resource, record } = mutation;
   if (typeof resource !== "string") return false;
   const fields = schema.resources.find(({ name }) => name === resource)?.fields;

@@ -303,7 +303,12 @@ export class MemoryStorageAdapter implements DatafnStorageAdapter {
     // PER-006: O(1) lookup via Map index instead of O(n) .find()
     const dedupeKey = `${entry.clientId}:${entry.mutationId}`;
     const existing = this.changelogIndex.get(dedupeKey);
-    if (existing) {
+    if (existing?.staging && existing.settled) {
+      // The failed local apply never entered the send order. Append its retry
+      // at the current tail while keeping the original age limit.
+      this.changelog = this.changelog.filter(({ seq }) => seq !== existing.seq);
+      entry = { ...entry, timestampMs: existing.timestampMs, timestamp: existing.timestamp };
+    } else if (existing) {
       if (options?.replaceDeferred && existing.deferredUntil !== undefined) {
         Object.assign(existing, entry, { timestampMs: existing.timestampMs, timestamp: existing.timestamp });
       }

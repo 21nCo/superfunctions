@@ -615,6 +615,36 @@ describe("Debounced Mutations (DEB-001)", () => {
       }
     });
 
+    it.each(["memory", "IndexedDB"] as const)("requeues a locally refused mutation ID in %s", async (adapter) => {
+      const { target, testClient } = await setupWriteClient(adapter, "test-retry-local-refusal");
+      try {
+        const debounceKey = adapter === "memory" ? "task:retry" : undefined;
+        const edit = { resource: "task", operation: "insert", id: "task:retry", mutationId: "test-retry-id",
+          record: { title: "new record" } };
+        const localEdit = { ...edit, operation: "merge", debounceKey, debounceMs: 10_000 };
+        const merge = target.mergeRecord.bind(target);
+        target.mergeRecord = async (resource, id) => {
+          await target.getRecord(resource, id);
+          throw new Error("test optimistic write refused");
+        };
+        await expect(testClient.mutate(localEdit)).rejects.toThrow("test optimistic write refused");
+        const [refusal] = await target.changelogList({ includeDeferred: true });
+        expect(refusal).toMatchObject({ staging: true, settled: true });
+
+        target.mergeRecord = merge;
+        await testClient.mutate({ ...edit, id: "task:middle", mutationId: "test-middle-id" });
+        expect(await testClient.mutate({ ...localEdit, debounceMs: 9_000 })).toMatchObject({ ok: true });
+        if (debounceKey) await testClient.flush(debounceKey);
+        const journal = await target.changelogList();
+        expect(journal.map(({ mutationId }) => mutationId)).toEqual(["test-middle-id", "test-retry-id"]);
+        expect(journal[1]).toMatchObject({ staging: false, timestampMs: refusal.timestampMs });
+        expect(journal[1].settled).toBeFalsy();
+        expect(journal[1].seq).toBeGreaterThan(journal[0].seq);
+      } finally {
+        await testClient.destroy();
+      }
+    });
+
     it("reports creation when recovery finishes a merge from a bound IndexedDB adapter", async () => {
       const { target, testClient } = await setupWriteClient("IndexedDB", "test-bound-outbox-merge");
       try {

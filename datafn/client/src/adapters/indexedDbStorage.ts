@@ -900,13 +900,15 @@ export class IndexedDbStorageAdapter implements DatafnStorageAdapter {
       },
     );
 
-    if (existing && (!options?.replaceDeferred || existing.deferredUntil === undefined)) return existing;
+    const retryLocalRefusal = existing?.staging && existing.settled;
+    if (existing && !retryLocalRefusal && (!options?.replaceDeferred || existing.deferredUntil === undefined)) return existing;
 
-    // Insert new or replace a write that is still being debounced
+    // A locally refused write rejoins at the tail and retains its original deadline.
     const storageEntry = cloneForStorage(existing
       ? { ...entry, timestampMs: existing.timestampMs, timestamp: existing.timestamp } : entry);
     return new Promise((resolve, reject) => {
-      const request = existing ? store.put({ ...storageEntry, seq: existing.seq }) : store.add(storageEntry);
+      if (existing && retryLocalRefusal) store.delete(existing.seq);
+      const request = existing && !retryLocalRefusal ? store.put({ ...storageEntry, seq: existing.seq }) : store.add(storageEntry);
       const complete = () => resolve({ ...storageEntry, seq: request.result as number });
       if (this.optimisticTransaction) request.onsuccess = complete;
       else store.transaction.oncomplete = complete;
