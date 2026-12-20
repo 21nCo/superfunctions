@@ -27,6 +27,17 @@ npm install @superfunctions/http-next
 npm install @superfunctions/http-sveltekit
 ```
 
+## Request handling limits
+
+Router context body parsers (`ctx.json()`, `ctx.text()`, and `ctx.formData()`)
+now allow up to 1 MiB (1,048,576 bytes) by default. Requests exceeding the
+limit receive HTTP 413 when the body is parsed. If your application accepts
+larger bodies through these methods, set a larger finite byte limit on the
+router, for example `createRouter({ routes, maxBodyBytes: 5_000_000 })`.
+
+Malformed encoding in decoded path parameters now returns HTTP 400 with
+`INVALID_PATH_ENCODING` without echoing the path or invoking `onError`.
+
 ## Quick Start
 
 ### Define Your API (Framework Agnostic)
@@ -257,6 +268,7 @@ Creates a framework-agnostic router.
   `Allow` header on a custom response.
 - `basePath?`: Base path prefix for all routes
 - `cors?`: CORS configuration
+- `maxBodyBytes?`: Maximum bytes read by the route context body parsers. The default is 1 MiB. Overrides must be non-negative safe integers.
 
 **Returns:** `Router<TContext>`
 

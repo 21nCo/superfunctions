@@ -13,7 +13,9 @@ import type {
 import { compilePattern, matchPath, normalizePath, joinPaths, type CompiledPattern } from './path-matcher.js';
 import { createRouteContext, mergeContexts } from './context.js';
 import { executeMiddlewareChain, combineMiddleware } from './middleware.js';
-import { RouterError, NotFoundError, MethodNotAllowedError } from './errors.js';
+import { BadRequestError, RouterError, NotFoundError, MethodNotAllowedError } from './errors.js';
+
+const DEFAULT_MAX_BODY_BYTES = 1024 * 1024;
 
 interface CompiledRouteEntry<TContext> {
   route: Route<TContext>;
@@ -34,13 +36,10 @@ export function createRouter<TContext = any>(
     onError,
     onRouteMiss,
     basePath = '/',
-    maxBodyBytes,
+    maxBodyBytes = DEFAULT_MAX_BODY_BYTES,
   } = options;
 
-  if (
-    maxBodyBytes !== undefined &&
-    (!Number.isSafeInteger(maxBodyBytes) || maxBodyBytes < 0)
-  ) {
+  if (!Number.isSafeInteger(maxBodyBytes) || maxBodyBytes < 0) {
     throw new RangeError('maxBodyBytes must be a non-negative integer');
   }
 
@@ -165,22 +164,30 @@ export function createRouter<TContext = any>(
       const path = url.pathname;
       const method = request.method;
 
-      // Try to match a route
-      const matched = match(method, path);
-
-      if (!matched) {
-        // Distinguish an unknown path (404) from a known path invoked with an
-        // unsupported method (405 + Allow header, per RFC 7231).
-        const allowed = allowedMethodsForPath(path);
-        if (allowed.length > 0) {
-          const error = new MethodNotAllowedError(
-            `Method ${method} not allowed for ${path}`,
-            undefined,
-            allowed
-          );
-          return handleError(error, request, 'method-not-allowed');
+      let matched: MatchedRoute<TContext> | null;
+      try {
+        matched = match(method, path);
+        if (!matched) {
+          // Distinguish an unknown path (404) from a known path invoked with an
+          // unsupported method (405 + Allow header, per RFC 7231).
+          const allowed = allowedMethodsForPath(path);
+          if (allowed.length > 0) {
+            const error = new MethodNotAllowedError(
+              `Method ${method} not allowed for ${path}`,
+              undefined,
+              allowed
+            );
+            return handleError(error, request, 'method-not-allowed');
+          }
+          return handleError(new NotFoundError(`Route not found: ${method} ${path}`), request, 'not-found');
         }
-        return handleError(new NotFoundError(`Route not found: ${method} ${path}`), request, 'not-found');
+      } catch (error) {
+        // Path parameter decoding can fail in either lookup. Return the
+        // client error before a server error hook can log or echo the input.
+        if (error instanceof URIError) {
+          return new BadRequestError('Invalid path encoding', 'INVALID_PATH_ENCODING').toResponse();
+        }
+        throw error;
       }
 
       // Create route context
