@@ -9,7 +9,7 @@ import { SyncEngine } from "../src/sync/engine.js";
 import { EventBus } from "../src/events/bus.js";
 import type { DatafnRemoteAdapter } from "../src/client.js";
 import { handleOfflineMutation } from "../src/offline/mutate.js";
-import { detachedParents } from "../src/sync/outboxOrdering.js";
+import { detachedByRelate, detachedParents } from "../src/sync/outboxOrdering.js";
 
 const start = Date.parse("2027-01-10T00:00:00Z");
 const maxAge = 1_000;
@@ -791,5 +791,25 @@ describe.each(kinds)("former parents and retries on %s storage", (kind) => {
     await merge();
 
     expect(await target.changelogList()).toEqual([expect.objectContaining({ mutationId: "test-same-id", creates: true })]);
+  });
+});
+
+describe("former parents of reparenting relates", () => {
+  const oneMany: DatafnSchema = {
+    version: 1,
+    resources: [
+      { name: "owner", version: 1, fields: [{ name: "name", type: "string" }] },
+      { name: "pet", version: 1, fields: [{ name: "ownerId", type: "string", nullable: true }] },
+    ],
+    relations: [{ from: "owner", to: "pet", type: "one-many", relation: "pets", inverse: "owner", fkField: "ownerId", onDelete: "cascade" }],
+  };
+  const rows: Record<string, Record<string, unknown>> = { "pet:1": { id: "pet:1", ownerId: "owner:a" } };
+  const getRecord = async (_resource: string, id: string) => rows[id] ?? null;
+
+  it.each([
+    ["the parent side moves the child", { resource: "owner", id: "owner:b", operation: "relate", relations: { pets: "pet:1" } }],
+    ["the child side names its new parent", { resource: "pet", id: "pet:1", operation: "relate", relations: { owner: "owner:b" } }],
+  ] as const)("records the former parent when %s", async (_name, mutation) => {
+    expect(await detachedByRelate(oneMany, mutation as unknown as Record<string, unknown>, getRecord)).toEqual([JSON.stringify(["owner", "owner:a"])]);
   });
 });

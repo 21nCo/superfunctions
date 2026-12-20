@@ -69,11 +69,13 @@ export async function detachedByRelate(
     const match = findRelationMatch(schema, resource, name);
     if (!match) continue;
     const { relation, direction } = match;
-    const writesOwn = direction === "forward" && relation.type === "many-one";
+    // The key lives on the "many" side: the edited record's own when it is that side, else its targets'.
+    const writesOwn = (direction === "forward" && relation.type === "many-one") ||
+      (direction === "inverse" && (relation.type === "one-many" || relation.type === "htree"));
     const writesTargets = (direction === "forward" && (relation.type === "one-many" || relation.type === "htree")) ||
       (direction === "inverse" && relation.type === "many-one");
     if (!writesOwn && !writesTargets) continue;
-    const field = writesOwn || relation.type === "many-one" ? relationFkFieldForManyOne(relation)
+    const field = relation.type === "many-one" ? relationFkFieldForManyOne(relation)
       : relation.type === "htree" ? (relation.fkField || relation.foreignKey || relation.inverse || "parentId")
       : relationFkFieldForOneMany(relation);
     try {
