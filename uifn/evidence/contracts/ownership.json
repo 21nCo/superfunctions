@@ -39,7 +39,8 @@
     { "id": "@uifn/patterns", "lifecycle": "current-and-target-experimental", "owner": "uifn-maintainer", "reviewCadenceDays": 30 },
     { "id": "@uifn/sf", "lifecycle": "current-and-target-experimental", "owner": "uifn-maintainer", "reviewCadenceDays": 30 },
     { "id": "@uifn/shell", "lifecycle": "current-and-target-experimental", "owner": "uifn-maintainer", "reviewCadenceDays": 30 },
-    { "id": "@uifn/shell-svelte", "lifecycle": "current-and-target-experimental", "owner": "uifn-maintainer", "reviewCadenceDays": 30 }
+    { "id": "@uifn/shell-svelte", "lifecycle": "current-and-target-experimental", "owner": "uifn-maintainer", "reviewCadenceDays": 30 },
+    { "id": "@uifn/design", "lifecycle": "current-and-target-experimental", "owner": "uifn-maintainer", "reviewCadenceDays": 30 }
   ],
   "domServices": [
     { "id": "root-scope-modality-tabbability", "owner": "uifn-maintainer", "reviewCadenceDays": 14 },
