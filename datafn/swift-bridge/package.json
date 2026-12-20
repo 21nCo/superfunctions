@@ -23,7 +23,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@datafn/client": "0.1.13",
+    "@datafn/client": "0.2.0",
     "@datafn/core": "0.3.0"
   },
   "files": [
