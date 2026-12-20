@@ -586,7 +586,7 @@ export async function executeMutation(
           const existed = await target.getRecord(enrichedMutation.resource, enrichedMutation.id);
           await applyOptimisticMutationToStorage(target, schema, enrichedMutation, now, clientId, storage, preserveMergeCreation);
           // Coalesced edits create the record when the first of them did.
-          return { creates: (previous ? tail?.creates ?? true : false) || !existed };
+          return { creates: (previous ? tail?.creates ?? true : false) || !existed || preserveMergeCreation === true };
         };
         if (storage.changelogUpdate) {
           const appendFailed = Symbol("append failed");

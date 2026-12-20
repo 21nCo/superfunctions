@@ -402,6 +402,7 @@ export class SyncEngine {
   private repairRetryTimer: ReturnType<typeof setTimeout> | undefined;
   private repairFailures = 0;
   private repairFailedAt = 0;
+  private pullRetryTimer: ReturnType<typeof setTimeout> | undefined;
   /** Counts applied repairs, so a pull that read before one does not write over it. */
   private repairApplies = 0;
   /**
@@ -571,8 +572,14 @@ export class SyncEngine {
 
     // An interrupted repair leaves the shared epoch odd and no snapshot can apply until it
     // is finished, so resume it before the initial sync reads anything.
-    if (Number(await this.readSharedRepairEpoch().catch(() => "0")) % 2 === 1 && !this.outboxSuspended) {
-      await this.settleRepairs().catch(() => {});
+    const repairApplying = async () => Number(await this.readSharedRepairEpoch().catch(() => "0")) % 2 === 1;
+    for (let attempt = 0; attempt < 3 && !this.outboxSuspended && await repairApplying(); attempt++) {
+      clearTimeout(this.repairRetryTimer);
+      this.repairRetryTimer = undefined;
+      void this.settleRepairs(true).catch(() => {});
+      // The storage part only: indexing the repaired rows does not hold up startup.
+      await this.repairing?.catch(() => {});
+      if (await repairApplying()) await sleep(1_000);
     }
 
     // 1. Initial sync
@@ -633,6 +640,7 @@ export class SyncEngine {
     this.clearDeferredPush();
     clearTimeout(this.expiryTimer);
     this.stopRepairs();
+    clearTimeout(this.pullRetryTimer);
     
     // Clear reconnection timer
     if (this.wsReconnectTimer) {
@@ -1668,7 +1676,11 @@ export class SyncEngine {
           if (!appliedRows) {
             // While a repair is marked as applying, ask again later rather than in a tight loop.
             const busy = (await this.repairEpoch().catch(() => "")).startsWith("busy:");
-            setTimeout(() => void this.pullNow(), busy ? 1_000 : 0);
+            const generation = this.wsGeneration;
+            clearTimeout(this.pullRetryTimer);
+            this.pullRetryTimer = setTimeout(() => {
+              if (generation === this.wsGeneration) void this.pullNow();
+            }, busy ? 1_000 : 0);
             lastResult = null;
             break;
           }
@@ -2491,35 +2503,42 @@ export class SyncEngine {
       }
       // Before any row changes, so another client's older snapshot cannot overwrite them.
       await this.advanceSharedRepairEpoch(false);
-      await includeMissingSnapshotRows(this.storage, snapshot);
-      await applyPullResult(this.storage, snapshot.changes);
       const rejected: DatafnChangelogEntry[] = [];
-      for (const entry of outbox) {
-        if (entry.settled || entry.repairPending || entry.staging) continue;
-        const target = changelogTarget(entry);
-        if (!target || (!snapshot.targets.has(target.key) && !snapshot.tables.has(target.resource))) continue;
-        const definition = this.schema.resources.find(({ name }) => name === target.resource);
-        const version = entry.mutation.version;
-        if (!definition || (version !== undefined && version !== definition.version)) {
-          rejected.push(entry);
-          continue;
+      try {
+        await includeMissingSnapshotRows(this.storage, snapshot);
+        await applyPullResult(this.storage, snapshot.changes);
+        for (const entry of outbox) {
+          if (entry.settled || entry.repairPending || entry.staging) continue;
+          const target = changelogTarget(entry);
+          if (!target || (!snapshot.targets.has(target.key) && !snapshot.tables.has(target.resource))) continue;
+          const definition = this.schema.resources.find(({ name }) => name === target.resource);
+          const version = entry.mutation.version;
+          if (!definition || (version !== undefined && version !== definition.version)) {
+            rejected.push(entry);
+            continue;
+          }
+          try {
+            await validateOfflineMutation(this.storage, this.schema, entry.mutation);
+          } catch (error) {
+            const code = (error as { code?: unknown } | null)?.code;
+            if (code !== "NOT_FOUND" && code !== "RELATION_RESTRICTED" &&
+                code !== "DFQL_UNKNOWN_RELATION" && code !== "DFQL_UNSUPPORTED" && code !== "DFQL_INVALID") throw error;
+            // Keep the younger write queued. A discarded predecessor may have
+            // created the relation it depended on, so it cannot be shown locally.
+            continue;
+          }
+          // A storage failure ends this attempt: the repair entries stay pending and it runs again.
+          await applyOptimisticMutationToStorage(
+            this.storage, this.schema, entry.mutation, entry.timestampMs, entry.actorId ?? getChangelogClientId(entry),
+          );
         }
-        try {
-          await validateOfflineMutation(this.storage, this.schema, entry.mutation);
-        } catch (error) {
-          const code = (error as { code?: unknown } | null)?.code;
-          if (code !== "NOT_FOUND" && code !== "RELATION_RESTRICTED" &&
-              code !== "DFQL_UNKNOWN_RELATION" && code !== "DFQL_UNSUPPORTED" && code !== "DFQL_INVALID") throw error;
-          // Keep the younger write queued. A discarded predecessor may have
-          // created the relation it depended on, so it cannot be shown locally.
-          continue;
-        }
-        // A storage failure ends this attempt: the repair entries stay pending and it runs again.
-        await applyOptimisticMutationToStorage(
-          this.storage, this.schema, entry.mutation, entry.timestampMs, entry.actorId ?? getChangelogClientId(entry),
-        );
+        assertCurrent();
+      } catch (error) {
+        // Only this repair's entries stay pending. Leaving the applying mark set would
+        // keep every snapshot of the database from applying for as long as it fails.
+        await this.advanceSharedRepairEpoch(true).catch(() => {});
+        throw error;
       }
-      assertCurrent();
       // Done: a snapshot another client began while this apply ran is stale too.
       await this.advanceSharedRepairEpoch(true);
       this.repairApplies++;

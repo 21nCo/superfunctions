@@ -737,3 +737,23 @@ describe.each(kinds)("repair follow-through on %s storage", (kind) => {
   });
 
 });
+
+describe("a merge retried after its optimistic write committed", () => {
+  it("is still recorded as creating its record", async () => {
+    const { OptimisticTransactionCommittedError } = await import("../src/storage.js");
+    // The adapter commits the write and then reports that the transaction can be retried.
+    class RetryingStorage extends MemoryStorageAdapter {
+      override get hasWrappedOptimisticMethods() { return true; }
+      override async withOptimisticTransaction<T>(work: (storage: DatafnStorageAdapter) => Promise<T>): Promise<T> {
+        await work(this);
+        throw new OptimisticTransactionCommittedError(new Error("test commit reported late"), true);
+      }
+    }
+    const storage = new RetryingStorage();
+    await handleOfflineMutation(storage, orderingSchema, {
+      resource: "item", version: 1, operation: "merge", id: "item:new", clientId: "test-client", mutationId: "test-retried", record: { title: "created" },
+    }, start);
+
+    expect(await storage.changelogList()).toEqual([expect.objectContaining({ mutationId: "test-retried", creates: true })]);
+  });
+});

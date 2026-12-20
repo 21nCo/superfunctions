@@ -742,7 +742,8 @@ export async function handleOfflineMutation(
     );
     const patch: EntryPatch = {
       ...(removed.length > 0 && { cascades: removed }),
-      ...(sanitizedMutation.operation === "merge" && { creates: !existed }),
+      // A retry after the write committed finds the row its first attempt made.
+      ...(sanitizedMutation.operation === "merge" && { creates: !existed || preserveMergeCreation === true }),
     };
     return Object.keys(patch).length > 0 ? patch : undefined;
   };
