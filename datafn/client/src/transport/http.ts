@@ -113,11 +113,11 @@ export class DefaultHttpTransport implements DatafnRemoteAdapter {
     return this.post("push", payload);
   }
 
-  pushOutbox(payload: unknown, beforeSend: () => void): Promise<unknown> {
+  async pushOutbox(payload: unknown, beforeSend: () => void): Promise<unknown> {
     if (typeof payload !== "object" || payload === null) throw new Error("Invalid outbox payload");
     this.outboxGuards.set(payload, beforeSend);
     try {
-      return this.push(payload);
+      return await this.push(payload);
     } finally {
       this.outboxGuards.delete(payload);
     }
@@ -164,7 +164,8 @@ export class DefaultHttpTransport implements DatafnRemoteAdapter {
         method: "POST",
         headers,
         credentials,
-        ...(route ? { redirect: "error" as const, cache: "no-store" as const } : {}),
+        ...(route || beforeSend ? { redirect: "error" as const } : {}),
+        ...(route ? { cache: "no-store" as const } : {}),
         body: serializedBody,
         signal,
       }).catch(error => {

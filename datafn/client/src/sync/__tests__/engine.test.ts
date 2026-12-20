@@ -105,6 +105,43 @@ describe("SyncEngine push", () => {
       }
     });
 
+    it("leaves the queue idle after a whole-request failure with more batches waiting", async () => {
+      vi.useFakeTimers({ now });
+      try {
+        const { storage, push, engine, enqueue } = await setup({ pushMaxRetries: 0, pushBatchSize: 1 });
+        await enqueue(oldId, 0, "test-first-batch");
+        await enqueue(freshId, 0, "test-next-batch");
+        push.mockRejectedValue(new Error("network unavailable"));
+        await engine.processPush();
+        await vi.advanceTimersByTimeAsync(maxAge - 1);
+        expect(push).toHaveBeenCalledTimes(1);
+        expect(await storage.changelogList()).toHaveLength(2);
+        engine.stop();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("holds a dependent edit behind an expired write and sends an independent edit", async () => {
+      vi.useFakeTimers({ now });
+      try {
+        const { storage, push, engine, enqueue } = await setup();
+        await enqueue(oldId, maxAge, "test-expired");
+        await enqueue(oldId, 0, "test-dependent");
+        await enqueue(freshId, 0, "test-independent");
+        await engine.processPush();
+        expect(push).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          mutations: [expect.objectContaining({ mutationId: "test-independent" })],
+        }));
+        expect((await storage.changelogList()).map(({ mutationId }) => mutationId)).toEqual([
+          "test-expired", "test-dependent",
+        ]);
+        engine.stop();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it("wakes an idle outbox at expiry after transport retries are exhausted", async () => {
       vi.useFakeTimers({ now });
       try {
@@ -117,6 +154,34 @@ describe("SyncEngine push", () => {
         await vi.advanceTimersByTimeAsync(1);
         expect(push).toHaveBeenCalledTimes(1);
         expect(await storage.changelogList()).toEqual([expect.objectContaining({ repairPending: true })]);
+        engine.stop();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("expires a separate queued edit while a network attempt is stalled", async () => {
+      vi.useFakeTimers({ now });
+      try {
+        const { storage, push, engine, enqueue } = await setup();
+        let complete!: (result: unknown) => void;
+        push.mockImplementationOnce(() => new Promise((resolve) => { complete = resolve; }));
+        await enqueue(oldId, 0, "test-stalled");
+        const sending = engine.processPush();
+        await vi.advanceTimersByTimeAsync(0);
+        await enqueue(freshId, 0, "test-unrelated");
+        engine.schedulePush();
+        await vi.advanceTimersByTimeAsync(maxAge);
+
+        expect(await storage.changelogList()).toEqual([
+          expect.objectContaining({ mutationId: "test-stalled", repairPending: true }),
+          expect.objectContaining({ mutationId: "test-unrelated", repairPending: true }),
+        ]);
+        complete({ ok: true, result: { ok: true } });
+        await sending;
+        expect(await storage.changelogList()).toEqual([
+          expect.objectContaining({ mutationId: "test-unrelated", repairPending: true }),
+        ]);
         engine.stop();
       } finally {
         vi.useRealTimers();
@@ -187,7 +252,6 @@ describe("SyncEngine push", () => {
         expect(query).not.toHaveBeenCalled();
         expect(await storage.changelogList()).toEqual([
           expect.objectContaining({ mutationId: "test-cutoff", repairPending: true }),
-          expect.objectContaining({ mutationId: "test-applied", settled: true }),
         ]);
         restarted.stop();
       } finally {
@@ -215,14 +279,15 @@ describe("SyncEngine push", () => {
           expect.objectContaining({ mutationId: "test-independent" }),
           expect.objectContaining({ mutationId: "test-related" }),
         ]);
-        await vi.advanceTimersByTimeAsync(20);
+        await vi.advanceTimersByTimeAsync(30);
         expect(push.mock.calls[2]?.[0].mutations).toEqual([
           expect.objectContaining({ mutationId: "test-retryable" }),
+        ]);
+        expect(push.mock.calls[3]?.[0].mutations).toEqual([
           expect.objectContaining({ mutationId: "test-same-record" }),
         ]);
-        expect((await storage.changelogList()).slice(1)).toEqual([
-          expect.objectContaining({ settled: true }), expect.objectContaining({ settled: true }),
-          expect.objectContaining({ settled: true }), expect.objectContaining({ settled: true }),
+        expect(await storage.changelogList()).toEqual([
+          expect.objectContaining({ mutationId: "test-refused", repairPending: true }),
         ]);
         engine.stop();
       } finally {

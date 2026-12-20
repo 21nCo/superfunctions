@@ -1,6 +1,6 @@
 ---
-"@datafn/server": patch
-"@datafn/client": patch
+"@datafn/server": minor
+"@datafn/client": minor
 ---
 
 Refuse a late retry when a legacy mutation receipt still exists after the

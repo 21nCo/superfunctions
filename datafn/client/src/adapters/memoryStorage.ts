@@ -36,6 +36,7 @@ export class MemoryStorageAdapter implements DatafnStorageAdapter {
   private hydration = new Map<string, DatafnHydrationState>();
   private changelog: DatafnChangelogEntry[] = [];
   private changelogSeq = 1;
+  private storageRevision = 0;
   // PER-006: O(1) dedup index keyed by "clientId:mutationId"
   private changelogIndex = new Map<string, DatafnChangelogEntry>();
   private validResources?: Set<string>;
@@ -295,6 +296,7 @@ export class MemoryStorageAdapter implements DatafnStorageAdapter {
     options?: { replaceDeferred?: boolean },
   ): Promise<DatafnChangelogEntry> {
     validateMutation(entry);
+    this.storageRevision++;
     // CLIENT-CHANGELOG-001: Deduplicate by (clientId, mutationId)
     // PER-006: O(1) lookup via Map index instead of O(n) .find()
     const dedupeKey = `${entry.clientId}:${entry.mutationId}`;
@@ -324,10 +326,15 @@ export class MemoryStorageAdapter implements DatafnStorageAdapter {
   }
 
   async changelogLastSeq(): Promise<number | null> {
-    return this.changelog.length > 0 ? this.changelog[this.changelog.length - 1].seq : null;
+    return (await this.changelogTail())?.seq ?? null;
+  }
+
+  async changelogTail(): Promise<DatafnChangelogEntry | undefined> {
+    return this.changelog[this.changelog.length - 1];
   }
 
   async changelogUpdate(updates: readonly ChangelogUpdate[]): Promise<void> {
+    this.storageRevision++;
     const bySeq = new Map(updates.map((update) => [update.seq, update]));
     for (const entry of this.changelog) {
       const update = bySeq.get(entry.seq);
@@ -346,6 +353,7 @@ export class MemoryStorageAdapter implements DatafnStorageAdapter {
       tables.set(tableName, table);
       staged?.tables.add(table);
     }
+    this.storageRevision++;
     if (value === undefined) table.delete(key);
     else table.set(key, value);
     if (staged) {
@@ -357,21 +365,27 @@ export class MemoryStorageAdapter implements DatafnStorageAdapter {
 
   withOptimisticTransaction<T>(work: (storage: DatafnStorageAdapter) => Promise<T>): Promise<T> {
     return this.withLock("optimistic", async () => {
-      const scoped: MemoryStorageAdapter = Object.create(this);
-      const commit: Array<() => void> = [];
-      scoped.optimisticWrites = { owner: this, tables: new WeakSet(), commit };
-      scoped.records = new Map(this.records);
-      scoped.joinRows = new Map(this.joinRows);
-      scoped.changelog = this.changelog.map((entry) => ({ ...entry }));
-      scoped.changelogIndex = new Map(scoped.changelog.map((entry) => [
-        `${entry.clientId}:${entry.mutationId}`, entry,
-      ]));
-      const result = await work(scoped);
-      for (const write of commit) write();
-      this.changelog = scoped.changelog;
-      this.changelogIndex = scoped.changelogIndex;
-      this.changelogSeq = scoped.changelogSeq;
-      return result;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const revision = this.storageRevision;
+        const scoped: MemoryStorageAdapter = Object.create(this);
+        const commit: Array<() => void> = [];
+        scoped.optimisticWrites = { owner: this, tables: new WeakSet(), commit };
+        scoped.records = new Map(this.records);
+        scoped.joinRows = new Map(this.joinRows);
+        scoped.changelog = this.changelog.map((entry) => ({ ...entry }));
+        scoped.changelogIndex = new Map(scoped.changelog.map((entry) => [
+          `${entry.clientId}:${entry.mutationId}`, entry,
+        ]));
+        const result = await work(scoped);
+        if (revision !== this.storageRevision) continue;
+        for (const write of commit) write();
+        this.changelog = scoped.changelog;
+        this.changelogIndex = scoped.changelogIndex;
+        this.changelogSeq = scoped.changelogSeq;
+        this.storageRevision++;
+        return result;
+      }
+      throw new Error("Local storage changed during optimistic application");
     });
   }
 
@@ -392,7 +406,18 @@ export class MemoryStorageAdapter implements DatafnStorageAdapter {
     }
   }
 
+  async changelogPruneSettled(sequences: readonly number[]) {
+    this.storageRevision++;
+    const selected = new Set(sequences);
+    this.changelog = this.changelog.filter((entry) => {
+      if (!entry.settled || !selected.has(entry.seq)) return true;
+      this.changelogIndex.delete(`${entry.clientId}:${entry.mutationId}`);
+      return false;
+    });
+  }
+
   async changelogAck(options: { throughSeq: number }): Promise<void> {
+    this.storageRevision++;
     // Remove acked entries from both array and index
     const removed = this.changelog.filter((e) => e.seq <= options.throughSeq);
     for (const entry of removed) {
@@ -422,6 +447,8 @@ export class MemoryStorageAdapter implements DatafnStorageAdapter {
   }
 
   async clearAll(): Promise<void> {
+    this.storageRevision++;
+    this.changelogSeq = 1;
     this.records.clear();
     this.joinRows.clear();
     this.cursors.clear();

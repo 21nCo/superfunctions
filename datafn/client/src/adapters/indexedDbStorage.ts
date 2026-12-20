@@ -32,38 +32,33 @@ const BLOCKED_UPGRADE_TIMEOUT_MS = 1000;
 /** CLI-013: Maximum IDB version before database recreation */
 const MAX_IDB_VERSION = 1000;
 
-// Give each lock its own database. Implementations may serialize transactions
-// within a database even when their object store scopes are disjoint.
+// Without Web Locks, hold a connection to a lock-specific IndexedDB at an
+// exclusively acquired version. The next upgrade waits for us to close it.
 async function withIndexedDbLock<T>(name: string, domain: string, work: () => Promise<T>): Promise<T> {
-  const db = await new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open(`datafn:locks:${domain}:${name}`, 1);
-    request.onupgradeneeded = () => {
-      request.result.createObjectStore("lock");
-    };
-    request.onsuccess = () => resolve(request.result);
+  const lockName = `datafn:locks:${domain}:${name}`;
+  const open = (version?: number) => new Promise<{ db: IDBDatabase; upgraded: boolean }>((resolve, reject) => {
+    const request = indexedDB.open(lockName, version);
+    let upgraded = false;
+    request.onupgradeneeded = () => { upgraded = true; };
+    request.onsuccess = () => resolve({ db: request.result, upgraded });
     request.onerror = () => reject(request.error);
   });
-  try {
-    return await new Promise<T>((resolve, reject) => {
-      const tx = db.transaction("lock", "readwrite");
-      const store = tx.objectStore("lock");
-      let outcome: Promise<T> | undefined;
-      let done = false;
-      const keepAlive = () => {
-        store.get(0).onsuccess = () => {
-          if (!outcome) {
-            outcome = Promise.resolve().then(work);
-            void outcome.then(() => { done = true; }, () => { done = true; });
-          }
-          if (!done) keepAlive();
-        };
-      };
-      tx.oncomplete = () => resolve(outcome!);
-      tx.onabort = () => reject(tx.error);
-      keepAlive();
-    });
-  } finally {
-    db.close();
+  for (;;) {
+    const { db: current } = await open();
+    const version = current.version + 1;
+    current.close();
+    let lock;
+    try {
+      lock = await open(version);
+    } catch (error) {
+      if ((error as DOMException)?.name === "VersionError") continue;
+      throw error;
+    }
+    try {
+      if (lock.upgraded) return await work();
+    } finally {
+      lock.db.close();
+    }
   }
 }
 
@@ -945,13 +940,17 @@ export class IndexedDbStorageAdapter implements DatafnStorageAdapter {
   }
 
   async changelogLastSeq(): Promise<number | null> {
+    return (await this.changelogTail())?.seq ?? null;
+  }
+
+  async changelogTail(): Promise<DatafnChangelogEntry | undefined> {
     const store = await this.getStore("changelog", "readonly");
     return new Promise((resolve, reject) => {
       // The store is keyed by seq, so the last key is the largest.
       const request = store.openCursor(null, "prev");
       request.onsuccess = () => {
         const cursor = request.result;
-        resolve(cursor && typeof cursor.key === "number" ? cursor.key : null);
+        resolve(cursor?.value);
       };
       request.onerror = () => reject(request.error);
     });
@@ -1001,6 +1000,20 @@ export class IndexedDbStorageAdapter implements DatafnStorageAdapter {
     const locks = globalThis.navigator?.locks;
     return locks ? locks.request(`datafn:${this.dbName}:${domain}`, work)
       : withIndexedDbLock(this.dbName, domain, work);
+  }
+
+  async changelogPruneSettled(sequences: readonly number[]): Promise<void> {
+    const store = await this.getStore("changelog", "readwrite");
+    await new Promise<void>((resolve, reject) => {
+      store.transaction.oncomplete = () => resolve();
+      store.transaction.onabort = () => reject(store.transaction.error);
+      for (const seq of sequences) {
+        const request = store.get(seq);
+        request.onsuccess = () => {
+          if (request.result?.settled) store.delete(seq);
+        };
+      }
+    });
   }
 
   async changelogAck(options: { throughSeq: number }): Promise<void> {

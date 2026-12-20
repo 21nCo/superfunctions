@@ -151,6 +151,7 @@ export interface DatafnStorageAdapter {
   ): Promise<DatafnChangelogEntry>;
   changelogList(options?: ChangelogListOptions): Promise<DatafnChangelogEntry[]>;
   changelogAck(options: { throughSeq: number }): Promise<void>;
+  changelogPruneSettled?(sequences: readonly number[]): Promise<void>;
   changelogUpdate?(updates: readonly ChangelogUpdate[]): Promise<void>;
   withSyncLock?<T>(domain: "write" | "outbox", work: () => Promise<T>): Promise<T>;
   /** Commits the optimistic record and join changes together with their outbox entry. */
@@ -160,6 +161,7 @@ export interface DatafnStorageAdapter {
    * Optional; callers fall back to listing the changelog.
    */
   changelogLastSeq?(): Promise<number | null>;
+  changelogTail?(): Promise<DatafnChangelogEntry | undefined>;
 
   // Counts for reconcile (SYNC-007)
   countRecords(resource: string): Promise<number>;

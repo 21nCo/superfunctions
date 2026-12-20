@@ -104,16 +104,21 @@ describe("IndexedDbStorageAdapter", () => {
     });
 
     it("commits optimistic bulk records with their changelog entry", async () => {
+      const bulk = new IndexedDbStorageAdapter(`${dbName}_bulk`, ["task"], testSchema);
       const row = { id: "task:batch", title: "updated" };
       const entry = {
         clientId: "test-client", mutationId: "test-batch", mutation: { operation: "merge" }, timestampMs: Date.now(),
       };
-      await storage.withOptimisticTransaction(async (transaction) => {
-        await transaction.upsertRecords!("task", [row]);
-        await transaction.changelogAppend(entry);
-      });
-      expect(await storage.getRecord("task", row.id)).toEqual(row);
-      expect(await storage.changelogList()).toContainEqual(expect.objectContaining(entry));
+      try {
+        await bulk.withOptimisticTransaction(async (transaction) => {
+          await transaction.upsertRecords!("task", [row]);
+          await transaction.changelogAppend(entry);
+        });
+        expect(await bulk.getRecord("task", row.id)).toEqual(row);
+        expect(await bulk.changelogList()).toContainEqual(expect.objectContaining(entry));
+      } finally {
+        await bulk.close();
+      }
     });
 
     it("persists applied outcomes behind an unsettled entry across connections", async () => {

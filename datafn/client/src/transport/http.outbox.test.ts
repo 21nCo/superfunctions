@@ -27,4 +27,13 @@ describe("outbox HTTP deadline", () => {
     await expect(transport.pushOutbox({ mutations: [] }, beforeSend)).rejects.toThrow("Test deadline reached");
     expect(send).toHaveBeenCalledTimes(stage === "initial auth" ? 0 : 1);
   });
+
+  it("disables automatic Fetch redirects for an outbox POST", async () => {
+    const fetch = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) => ok());
+    const transport = new DefaultHttpTransport("https://example.test", { fetch });
+    await transport.pushOutbox({ mutations: [] }, () => {});
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(
+      "https://example.test/push", expect.objectContaining({ method: "POST", redirect: "error" }),
+    );
+  });
 });

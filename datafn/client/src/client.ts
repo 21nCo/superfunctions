@@ -775,9 +775,9 @@ function _buildRawClient<S extends DatafnSchema>(
   const sharesScope = resolvedStorage === previousStorage ||
     (resolvedStorage instanceof IndexedDbStorageAdapter && previousStorage instanceof IndexedDbStorageAdapter &&
       resolvedStorage.dbName === previousStorage.dbName);
-  if (previousStorage && sharesScope && config.sync?.offlinability) {
+  if (previousStorage && sharesScope) {
     throw createClientError(
-      "DFQL_INVALID", "Switching namespaces for offline sync requires separate storage", { path: "storage" },
+      "DFQL_INVALID", "Switching namespaces requires separate storage", { path: "storage" },
     );
   }
   lifecycle.storage = resolvedStorage;

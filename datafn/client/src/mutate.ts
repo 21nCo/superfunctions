@@ -548,18 +548,15 @@ export async function executeMutation(
       const state = await storage.getHydrationState(mutation.resource);
       if (state === "ready") return debouncerMap.withPending(() => withStorageAccess(async () => {
         const now = getTimestamp();
-        const journal = storage.changelogUpdate
-          ? await storage.changelogList({ limit: 0xffffffff, includeDeferred: true })
-          : undefined;
-        const tail = journal?.[journal.length - 1];
         const wallTime = Date.now();
         const delay = Math.max(1, debounceMs);
         const deferredUntil = wallTime + delay;
         let previous = debouncerMap.pendingMutation(debounceKey, wallTime);
+        const tail = previous && storage.changelogTail ? await storage.changelogTail() : undefined;
         if (previous && (
           previous.resource !== enrichedMutation.resource || previous.id !== enrichedMutation.id ||
           previous.operation !== enrichedMutation.operation ||
-          (journal && (
+          (storage.changelogUpdate && (
             !storage.withOptimisticTransaction || tail?.deferredUntil === undefined || tail.mutationId !== previous.mutationId ||
             tail.clientId !== clientId || tail.settled || tail.repairPending ||
             now + delay >= tail.timestampMs + pushMaxAgeMs

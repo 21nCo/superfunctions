@@ -162,6 +162,17 @@ async function queueTaskEdit(storage: DatafnStorageAdapter) {
   });
 }
 
+function mockEmptyCloneAndPull() {
+  vi.spyOn(DefaultHttpTransport.prototype, "clone").mockResolvedValue({
+    ok: true,
+    result: { ok: true, data: {}, cursors: {} },
+  });
+  vi.spyOn(DefaultHttpTransport.prototype, "pull").mockResolvedValue({
+    ok: true,
+    result: { ok: true, records: {}, deleted: {}, cursors: {} },
+  });
+}
+
 describe("@datafn/client sync", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
@@ -1199,14 +1210,7 @@ describe("@datafn/client sync", () => {
     await queueTaskEdit(storage);
 
     // Mock clone/pull
-    vi.spyOn(DefaultHttpTransport.prototype, "clone").mockResolvedValue({
-      ok: true,
-      result: { ok: true, data: {}, cursors: {} },
-    });
-    vi.spyOn(DefaultHttpTransport.prototype, "pull").mockResolvedValue({
-      ok: true,
-      result: { ok: true, records: {}, deleted: {}, cursors: {} },
-    });
+    mockEmptyCloneAndPull();
 
     // Push fails 3 times, then succeeds
     let callCount = 0;
@@ -1285,14 +1289,7 @@ describe("@datafn/client sync", () => {
     const storage = new MockStorageAdapter();
     await queueTaskEdit(storage);
 
-    vi.spyOn(DefaultHttpTransport.prototype, "clone").mockResolvedValue({
-      ok: true,
-      result: { ok: true, data: {}, cursors: {} },
-    });
-    vi.spyOn(DefaultHttpTransport.prototype, "pull").mockResolvedValue({
-      ok: true,
-      result: { ok: true, records: {}, deleted: {}, cursors: {} },
-    });
+    mockEmptyCloneAndPull();
 
     let callCount = 0;
     vi.spyOn(DefaultHttpTransport.prototype, "push").mockImplementation(async () => {
@@ -1356,14 +1353,7 @@ describe("@datafn/client sync", () => {
     const storage = new MockStorageAdapter();
     await queueTaskEdit(storage);
 
-    vi.spyOn(DefaultHttpTransport.prototype, "clone").mockResolvedValue({
-      ok: true,
-      result: { ok: true, data: {}, cursors: {} },
-    });
-    vi.spyOn(DefaultHttpTransport.prototype, "pull").mockResolvedValue({
-      ok: true,
-      result: { ok: true, records: {}, deleted: {}, cursors: {} },
-    });
+    mockEmptyCloneAndPull();
 
     let callCount = 0;
     vi.spyOn(DefaultHttpTransport.prototype, "push").mockImplementation(async () => {
@@ -1417,14 +1407,7 @@ describe("@datafn/client sync", () => {
     const storage = new MockStorageAdapter();
     await queueTaskEdit(storage);
 
-    vi.spyOn(DefaultHttpTransport.prototype, "clone").mockResolvedValue({
-      ok: true,
-      result: { ok: true, data: {}, cursors: {} },
-    });
-    vi.spyOn(DefaultHttpTransport.prototype, "pull").mockResolvedValue({
-      ok: true,
-      result: { ok: true, records: {}, deleted: {}, cursors: {} },
-    });
+    mockEmptyCloneAndPull();
 
     let callCount = 0;
     vi.spyOn(DefaultHttpTransport.prototype, "push").mockImplementation(async () => {
@@ -1485,14 +1468,7 @@ describe("@datafn/client sync", () => {
     // First batch: will fail then succeed
     await queueTaskEdit(storage);
 
-    vi.spyOn(DefaultHttpTransport.prototype, "clone").mockResolvedValue({
-      ok: true,
-      result: { ok: true, data: {}, cursors: {} },
-    });
-    vi.spyOn(DefaultHttpTransport.prototype, "pull").mockResolvedValue({
-      ok: true,
-      result: { ok: true, records: {}, deleted: {}, cursors: {} },
-    });
+    mockEmptyCloneAndPull();
 
     let callCount = 0;
     const pushSpy = vi
@@ -1577,14 +1553,7 @@ describe("@datafn/client sync", () => {
     await queueTaskEdit(storage);
 
     // Mock clone/pull
-    vi.spyOn(DefaultHttpTransport.prototype, "clone").mockResolvedValue({
-      ok: true,
-      result: { ok: true, data: {}, cursors: {} },
-    });
-    vi.spyOn(DefaultHttpTransport.prototype, "pull").mockResolvedValue({
-      ok: true,
-      result: { ok: true, records: {}, deleted: {}, cursors: {} },
-    });
+    mockEmptyCloneAndPull();
 
     // Mock remote push to always fail
     const pushSpy = vi.spyOn(DefaultHttpTransport.prototype, "push").mockResolvedValue({
@@ -1664,14 +1633,7 @@ describe("@datafn/client sync", () => {
     await queueTaskEdit(storage);
 
     // Mock clone/pull
-    vi.spyOn(DefaultHttpTransport.prototype, "clone").mockResolvedValue({
-      ok: true,
-      result: { ok: true, data: {}, cursors: {} },
-    });
-    vi.spyOn(DefaultHttpTransport.prototype, "pull").mockResolvedValue({
-      ok: true,
-      result: { ok: true, records: {}, deleted: {}, cursors: {} },
-    });
+    mockEmptyCloneAndPull();
 
     let pushCount = 0;
     const pushSpy = vi.spyOn(DefaultHttpTransport.prototype, "push").mockImplementation(() => {
