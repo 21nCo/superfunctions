@@ -1,10 +1,11 @@
 import type {
   AtomicKVStoreAdapter,
+  FencedIndexedDirectoryStoreAdapter,
   IndexedDirectoryRecord,
-  IndexedDirectoryStoreAdapter,
   ProvisionableStoreAdapter,
   StoreProvisioningPlan,
 } from '../../adapter/types.js';
+import { directoryFence, directoryFenceDecision, type DirectoryFence } from '../../adapter/directory-fence.js';
 
 export interface RedisCommandClient {
   sendCommand(command: string[]): Promise<unknown>;
@@ -13,6 +14,42 @@ export interface RedisCommandClient {
 export interface RedisStoreOptions {
   prefix?: string;
 }
+
+interface RedisDirectoryFence extends DirectoryFence {
+  indexKeys?: string[];
+}
+
+// Validate all key types before mutating: Redis scripts do not roll back on a command error.
+const MUTATE_DIRECTORY = `
+if (redis.call('GET', KEYS[1]) or '') ~= ARGV[1]
+    or (redis.call('GET', KEYS[2]) or '') ~= ARGV[2] then return 0 end
+for i = 3, #KEYS do
+  local kind = redis.call('TYPE', KEYS[i]).ok
+  if kind ~= 'set' and kind ~= 'none' then return redis.error_reply('Invalid directory index type') end
+end
+if ARGV[3] == '' then
+  redis.call('DEL', KEYS[1])
+elseif ARGV[4] == '' then
+  redis.call('SET', KEYS[1], ARGV[3])
+else
+  redis.call('SET', KEYS[1], ARGV[3], 'EX', ARGV[4])
+end
+local lastOldIndex = 2 + tonumber(ARGV[5])
+for i = 3, lastOldIndex do redis.call('SREM', KEYS[i], ARGV[6]) end
+for i = lastOldIndex + 1, #KEYS do redis.call('SADD', KEYS[i], ARGV[6]) end
+redis.call('SET', KEYS[2], ARGV[7])
+return 1
+`;
+
+const PRUNE_DIRECTORY_INDEX = `
+for i = 2, #KEYS do
+  local j = 2 * i - 3
+  if (redis.call('GET', KEYS[i]) or '') == ARGV[j + 1] then
+    redis.call('SREM', KEYS[1], ARGV[j])
+  end
+end
+return 1
+`;
 
 export function redisStoreProvisioningPlan(options: RedisStoreOptions = {}): StoreProvisioningPlan {
   return {
@@ -108,16 +145,20 @@ export function redisAtomicKVStore(
 export function redisIndexedDirectoryStore(
   client: RedisCommandClient,
   options: RedisStoreOptions = {},
-): IndexedDirectoryStoreAdapter & ProvisionableStoreAdapter {
+): FencedIndexedDirectoryStoreAdapter & ProvisionableStoreAdapter {
   const prefix = options.prefix ?? '';
+  const readRaw = async (key: string) => {
+    const value = await command(client, ['GET', recordKey(prefix, key)]);
+    return typeof value === 'string' ? value : null;
+  };
 
   return {
     getProvisioningPlan() {
       return redisStoreProvisioningPlan(options);
     },
     async get(key) {
-      const value = await command(client, ['GET', recordKey(prefix, key)]);
-      return typeof value === 'string' ? parseRecord(value) : null;
+      const value = await readRaw(key);
+      return value === null ? null : parseRecord(value);
     },
     async put(record) {
       const existing = await this.get(record.key);
@@ -149,27 +190,63 @@ export function redisIndexedDirectoryStore(
       }
       await command(client, ['DEL', recordKey(prefix, key)]);
     },
+    async mutateFenced(input) {
+      const next = directoryFence(input);
+      const recordStorageKey = recordKey(prefix, input.key);
+      const fenceStorageKey = `${prefix}dir:fence:${input.key}`;
+      const newIndexes = directoryIndexKeys(prefix, input.record);
+      const stored: RedisDirectoryFence = {
+        ...next,
+        ...(newIndexes.length ? { indexKeys: newIndexes } : {}),
+      };
+      const recordJson = input.record ? JSON.stringify(input.record) : '';
+      const ttl = input.record?.ttlSeconds;
+      const expiration = ttl && ttl > 0 ? String(Math.max(1, Math.floor(ttl))) : '';
+      for (let attempt = 0; attempt < 8; attempt++) {
+        const pair = await command(client, ['MGET', recordStorageKey, fenceStorageKey]);
+        if (!Array.isArray(pair) || pair.length !== 2) throw new Error('Invalid Redis directory snapshot');
+        const [rawRecord, rawFence] = pair as [string | null, string | null];
+        const current: RedisDirectoryFence | undefined = rawFence === null ? undefined : JSON.parse(rawFence);
+        const decision = directoryFenceDecision(current, next);
+        if (decision) return decision;
+        const oldRecord = rawRecord === null ? null : parseRecord(rawRecord);
+        const oldIndexes = new Set([...directoryIndexKeys(prefix, oldRecord), ...(current?.indexKeys ?? [])]);
+        const removed = [...oldIndexes].filter((key) => !newIndexes.includes(key));
+        const keys = [recordStorageKey, fenceStorageKey, ...removed, ...newIndexes];
+        const result = await command(client, [
+          'EVAL', MUTATE_DIRECTORY, String(keys.length), ...keys,
+          rawRecord ?? '', rawFence ?? '', recordJson, expiration,
+          String(removed.length), input.key, JSON.stringify(stored),
+        ]);
+        if (result === 1) return 'applied';
+        if (result !== 0) throw new Error('Invalid Redis directory mutation result');
+      }
+      throw new Error('Redis fenced directory mutation did not settle after concurrent writes');
+    },
     async query(input) {
       const queriedIndexKey = indexKey(prefix, input.index, input.value);
       const keys = await command(client, ['SMEMBERS', queriedIndexKey]);
       const allKeys = Array.isArray(keys) ? keys.map(String) : [];
-      const entries = await Promise.all(
-        allKeys.map(async (key) => ({ key, record: await this.get(key) })),
-      );
-      const staleKeys: string[] = [];
+      const entries = await Promise.all(allKeys.map(async (key) => ({ key, raw: await readRaw(key) })));
+      const stale: typeof entries = [];
       const liveRecords: IndexedDirectoryRecord[] = [];
-      for (const { key, record } of entries) {
+      for (const entry of entries) {
+        const record = entry.raw === null ? null : parseRecord(entry.raw);
         if (
           record
           && normalizeIndexValues(record.indexes?.[input.index]).includes(input.value)
         ) {
           liveRecords.push(record);
         } else {
-          staleKeys.push(key);
+          stale.push(entry);
         }
       }
-      if (staleKeys.length > 0) {
-        await command(client, ['SREM', queriedIndexKey, ...staleKeys]);
+      if (stale.length > 0) {
+        const keys = [queriedIndexKey, ...stale.map(({ key }) => recordKey(prefix, key))];
+        await command(client, [
+          'EVAL', PRUNE_DIRECTORY_INDEX, String(keys.length), ...keys,
+          ...stale.flatMap(({ key, raw }) => [key, raw ?? '']),
+        ]);
       }
       const start = input.cursor ? Number(input.cursor) : 0;
       const limit = input.limit ?? liveRecords.length;
@@ -226,6 +303,12 @@ async function command(client: RedisCommandClient, args: string[]): Promise<unkn
 function parseRecord(value: string): IndexedDirectoryRecord | null {
   const parsed = JSON.parse(value) as IndexedDirectoryRecord;
   return parsed && typeof parsed.key === 'string' && typeof parsed.value === 'string' ? parsed : null;
+}
+
+function directoryIndexKeys(prefix: string, record: IndexedDirectoryRecord | null): string[] {
+  const keys = Object.entries(record?.indexes ?? {}).flatMap(([name, values]) =>
+    normalizeIndexValues(values).map((value) => indexKey(prefix, name, value)));
+  return [...new Set(keys)];
 }
 
 function normalizeIndexValues(value: string | readonly string[] | null | undefined): string[] {

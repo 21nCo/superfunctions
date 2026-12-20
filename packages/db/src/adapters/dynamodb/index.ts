@@ -9,14 +9,16 @@ import {
 } from '@aws-sdk/lib-dynamodb';
 import type {
   AtomicKVStoreAdapter,
+  FencedIndexedDirectoryStoreAdapter,
   IndexedDirectoryRecord,
-  IndexedDirectoryStoreAdapter,
   ProvisionableStoreAdapter,
   StoreProvisioningPlan,
 } from '../../adapter/types.js';
+import { directoryFence, directoryFenceDecision, type DirectoryFence } from '../../adapter/directory-fence.js';
 
 const KV_SORT_KEY = 'KV';
 const DIRECTORY_RECORD_SORT_KEY = 'RECORD';
+const DIRECTORY_FENCE_SORT_KEY = 'FENCE';
 
 export interface DynamoDbStoreOptions extends DynamoDBClientConfig {
   tableName: string;
@@ -200,23 +202,25 @@ export function dynamoDbAtomicKVStore(
 
 export function dynamoDbIndexedDirectoryStore(
   options: DynamoDbStoreOptions,
-): IndexedDirectoryStoreAdapter & ProvisionableStoreAdapter {
+): FencedIndexedDirectoryStoreAdapter & ProvisionableStoreAdapter {
   const client = documentClient(options);
+  const tableName = options.tableName;
+  const readItem = async (key: string, sortKey = DIRECTORY_RECORD_SORT_KEY) => {
+    const result = await client.send(new GetCommand({
+      TableName: tableName,
+      Key: { PK: directoryRecordPk(key), SK: sortKey },
+      // Directory reads gate authorization, index cleanup, and fenced writes.
+      ConsistentRead: true,
+    }));
+    return result.Item;
+  };
 
   return {
     getProvisioningPlan() {
       return dynamoDbStoreProvisioningPlan(options.tableName);
     },
     async get(key) {
-      const result = await client.send(new GetCommand({
-        TableName: options.tableName,
-        Key: { PK: directoryRecordPk(key), SK: DIRECTORY_RECORD_SORT_KEY },
-        // Directory reads gate authorization and legacy-key cleanup. Default
-        // to strong consistency so a just-written legacy grant cannot be
-        // missed while an unshare commits.
-        ConsistentRead: true,
-      }));
-      return fromDirectoryItem(result.Item);
+      return fromDirectoryItem(await readItem(key));
     },
     async put(record) {
       const existing = await this.get(record.key);
@@ -247,23 +251,69 @@ export function dynamoDbIndexedDirectoryStore(
     },
     async delete(key) {
       const existing = await this.get(key);
-      const deletes = existing ? indexEdges(existing).map((edge) => ({
-        Delete: {
-          TableName: options.tableName,
-          Key: { PK: edge.pk, SK: edge.sk },
-        },
-      })) : [];
       await client.send(new TransactWriteCommand({
         TransactItems: [
-          ...deletes,
-          {
-            Delete: {
-              TableName: options.tableName,
-              Key: { PK: directoryRecordPk(key), SK: DIRECTORY_RECORD_SORT_KEY },
-            },
-          },
+          ...directoryEdgeChanges(tableName, key, indexEdges(existing).map(({ pk }) => pk), []),
+          { Delete: { TableName: tableName, Key: { PK: directoryRecordPk(key), SK: DIRECTORY_RECORD_SORT_KEY } } },
         ],
       }));
+    },
+    async mutateFenced(input) {
+      const next = directoryFence(input);
+      const nextStamp = JSON.stringify(next);
+      const pk = directoryRecordPk(input.key);
+      const newEdges = indexEdges(input.record);
+      for (let attempt = 0; attempt < 8; attempt++) {
+        const fence = await readItem(input.key, DIRECTORY_FENCE_SORT_KEY);
+        const previousStamp = fence?.stamp as string | undefined;
+        const current: DirectoryFence | undefined = previousStamp === undefined
+          ? undefined : JSON.parse(previousStamp);
+        const decision = directoryFenceDecision(current, next);
+        if (decision) return decision;
+
+        // Read after the fence. A concurrent fenced mutation changes the
+        // condition below, whether or not this read sees its new record.
+        const existing = fromDirectoryItem(await readItem(input.key), true);
+        const previousIndexes = fence?.indexKeys as string[] | undefined;
+        const oldIndexKeys = [...indexEdges(existing).map(({ pk }) => pk), ...(previousIndexes ?? [])];
+        const expiresAt = ttlEpochSeconds(input.record?.ttlSeconds);
+        const recordItem = input.record && toDirectoryItem({
+          ...input.record,
+          indexes: normalizeIndexes(input.record.indexes ?? {}),
+        }, expiresAt);
+        try {
+          await client.send(new TransactWriteCommand({
+            TransactItems: [
+              {
+                Put: {
+                  TableName: tableName,
+                  Item: {
+                    PK: pk,
+                    SK: DIRECTORY_FENCE_SORT_KEY,
+                    stamp: nextStamp,
+                    ...(newEdges.length ? { indexKeys: newEdges.map(({ pk }) => pk) } : {}),
+                  },
+                  ...(previousStamp === undefined
+                    ? { ConditionExpression: 'attribute_not_exists(PK)' }
+                    : {
+                        ConditionExpression: '#stamp = :stamp',
+                        ExpressionAttributeNames: { '#stamp': 'stamp' },
+                        ExpressionAttributeValues: { ':stamp': previousStamp },
+                      }),
+                },
+              },
+              recordItem
+                ? { Put: { TableName: tableName, Item: recordItem } }
+                : { Delete: { TableName: tableName, Key: { PK: pk, SK: DIRECTORY_RECORD_SORT_KEY } } },
+              ...directoryEdgeChanges(tableName, input.key, oldIndexKeys, newEdges, expiresAt),
+            ],
+          }));
+          return 'applied';
+        } catch (error) {
+          if (!isConditionalCheckFailed(error)) throw error;
+        }
+      }
+      throw new Error('DynamoDB fenced directory mutation did not settle after concurrent writes');
     },
     async query(input) {
       const records: IndexedDirectoryRecord[] = [];
@@ -324,35 +374,15 @@ async function writeDirectoryRecord(
     values?: Record<string, unknown>;
   },
 ): Promise<void> {
-  const nextEdges = indexEdges(record);
-  const nextEdgeKeys = new Set(nextEdges.map(indexEdgeKey));
-  const deletes = existing ? indexEdges(existing)
-    .filter((edge) => !nextEdgeKeys.has(indexEdgeKey(edge)))
-    .map((edge) => ({
-    Delete: { TableName: tableName, Key: { PK: edge.pk, SK: edge.sk } },
-  })) : [];
+  const oldIndexKeys = indexEdges(existing).map(({ pk }) => pk);
   const expiresAt = ttlEpochSeconds(record.ttlSeconds);
-  const puts = nextEdges.map((edge) => ({
-    Put: {
-      TableName: tableName,
-      Item: {
-        PK: edge.pk,
-        SK: edge.sk,
-        itemType: 'directoryIndex',
-        indexName: edge.index,
-        indexValue: edge.value,
-        dirKey: record.key,
-        ...(expiresAt ? { expiresAt } : {}),
-      },
-    },
-  }));
+  const edges = directoryEdgeChanges(tableName, record.key, oldIndexKeys, indexEdges(record), expiresAt);
   await client.send(new TransactWriteCommand({
     TransactItems: [
-      ...deletes,
       {
         Put: {
           TableName: tableName,
-          Item: toDirectoryItem(record),
+          Item: toDirectoryItem(record, expiresAt),
           ...(condition
             ? {
                 ConditionExpression: condition.expression,
@@ -362,13 +392,41 @@ async function writeDirectoryRecord(
             : {}),
         },
       },
-      ...puts,
+      ...edges,
     ],
   }));
 }
 
-function indexEdgeKey(edge: { pk: string; sk: string }): string {
-  return `${edge.pk}\u0000${edge.sk}`;
+function directoryEdgeChanges(
+  tableName: string,
+  key: string,
+  oldIndexKeys: readonly string[],
+  newEdges: readonly DirectoryIndexEdge[],
+  expiresAt?: number,
+): NonNullable<TransactWriteCommand['input']['TransactItems']> {
+  const sortKey = `R#${key}`;
+  const removed = new Set(oldIndexKeys);
+  const puts = newEdges.map((edge) => {
+    removed.delete(edge.pk);
+    return {
+      Put: {
+        TableName: tableName,
+        Item: {
+          PK: edge.pk,
+          SK: sortKey,
+          itemType: 'directoryIndex',
+          indexName: edge.index,
+          indexValue: edge.value,
+          dirKey: key,
+          ...(expiresAt ? { expiresAt } : {}),
+        },
+      },
+    };
+  });
+  return [
+    ...[...removed].map((pk) => ({ Delete: { TableName: tableName, Key: { PK: pk, SK: sortKey } } })),
+    ...puts,
+  ];
 }
 
 function documentClient(options: DynamoDbStoreOptions): DynamoDBDocumentClient {
@@ -387,8 +445,7 @@ function kvItem(key: string, value: string, ttlSeconds?: number): Record<string,
   };
 }
 
-function toDirectoryItem(record: IndexedDirectoryRecord): Record<string, unknown> {
-  const expiresAt = ttlEpochSeconds(record.ttlSeconds);
+function toDirectoryItem(record: IndexedDirectoryRecord, expiresAt?: number): Record<string, unknown> {
   return {
     PK: directoryRecordPk(record.key),
     SK: DIRECTORY_RECORD_SORT_KEY,
@@ -401,8 +458,8 @@ function toDirectoryItem(record: IndexedDirectoryRecord): Record<string, unknown
   };
 }
 
-function fromDirectoryItem(item: Record<string, unknown> | undefined): IndexedDirectoryRecord | null {
-  if (!item || isExpired(item.expiresAt)) return null;
+function fromDirectoryItem(item: Record<string, unknown> | undefined, includeExpired = false): IndexedDirectoryRecord | null {
+  if (!item || (!includeExpired && isExpired(item.expiresAt))) return null;
   if (typeof item.dirKey !== 'string' || typeof item.value !== 'string') return null;
   return {
     key: item.dirKey,
@@ -412,24 +469,21 @@ function fromDirectoryItem(item: Record<string, unknown> | undefined): IndexedDi
   };
 }
 
-function indexEdges(record: IndexedDirectoryRecord): Array<{
+interface DirectoryIndexEdge {
   pk: string;
-  sk: string;
   index: string;
   value: string;
-}> {
-  const edges: Array<{ pk: string; sk: string; index: string; value: string }> = [];
-  for (const [index, value] of Object.entries(record.indexes ?? {})) {
+}
+
+function indexEdges(record: IndexedDirectoryRecord | null): DirectoryIndexEdge[] {
+  const edges = new Map<string, DirectoryIndexEdge>();
+  for (const [index, value] of Object.entries(record?.indexes ?? {})) {
     for (const indexValue of normalizeIndexValues(value)) {
-      edges.push({
-        pk: directoryIndexPk(index, indexValue),
-        sk: `R#${record.key}`,
-        index,
-        value: indexValue,
-      });
+      const pk = directoryIndexPk(index, indexValue);
+      edges.set(pk, { pk, index, value: indexValue });
     }
   }
-  return edges;
+  return [...edges.values()];
 }
 
 function normalizeIndexes(indexes: Record<string, unknown>): Record<string, string | readonly string[]> {

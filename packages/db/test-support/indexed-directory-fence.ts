@@ -1,0 +1,195 @@
+import {
+  GetCommand,
+  QueryCommand,
+  TransactWriteCommand,
+  type DynamoDBDocumentClient,
+} from '@aws-sdk/lib-dynamodb';
+import type { FencedIndexedDirectoryStoreAdapter } from '../src/adapter/types.js';
+import {
+  cloudflareDurableObjectIndexedDirectoryStore,
+  SuperfunctionsStoresDurableObject,
+  type DurableObjectStateLike,
+} from '../src/adapters/cloudflare-do/index.js';
+import { dynamoDbIndexedDirectoryStore } from '../src/adapters/dynamodb/index.js';
+import { createMemoryIndexedDirectoryStore } from '../src/adapters/memory/stores.js';
+import { redisIndexedDirectoryStore } from '../src/adapters/redis/index.js';
+
+type Boundary = (send: () => Promise<unknown>) => Promise<unknown>;
+const sendDirectly: Boundary = (send) => send();
+
+export interface DirectoryFixture {
+  open(boundary?: Boundary): FencedIndexedDirectoryStoreAdapter;
+  reopen(): FencedIndexedDirectoryStoreAdapter;
+  indexMembers?(index: string, value: string): string[];
+}
+
+export function memoryDirectoryFixture(): DirectoryFixture {
+  const store = createMemoryIndexedDirectoryStore();
+  return {
+    open: (boundary = sendDirectly) => ({
+      ...store,
+      async mutateFenced(input) {
+        return await boundary(() => store.mutateFenced(input)) as Awaited<ReturnType<typeof store.mutateFenced>>;
+      },
+    }),
+    reopen: () => store,
+  };
+}
+
+export function redisDirectoryFixture() {
+  const values = new Map<string, string>();
+  const sets = new Map<string, Set<string>>();
+  const members = (index: string) => {
+    const set = sets.get(index) ?? new Set<string>();
+    sets.set(index, set);
+    return set;
+  };
+  function execute([op, ...args]: string[]): unknown {
+    const key = args[0]!;
+    switch (op) {
+      case 'GET': return values.get(key) ?? null;
+      case 'MGET': return args.map((item) => values.get(item) ?? null);
+      case 'SET': values.set(key, args[1]!); return 'OK';
+      case 'DEL': return Number(values.delete(key));
+      case 'SMEMBERS': return [...members(key)];
+      case 'SADD': members(key).add(args[1]!); return 1;
+      case 'SREM': return args.slice(1).filter((item) => members(key).delete(item)).length;
+      case 'EVAL': {
+        const argStart = 2 + Number(args[1]);
+        const [primary, guard, ...indexes] = args.slice(2, argStart);
+        const scriptArgs = args.slice(argStart);
+        if (key.includes('local lastOldIndex')) {
+          const [oldRecord, oldFence, newRecord, , removed, recordKey, newFence] = scriptArgs;
+          if ((values.get(primary!) ?? '') !== oldRecord || (values.get(guard!) ?? '') !== oldFence) return 0;
+          if (newRecord) values.set(primary!, newRecord);
+          else values.delete(primary!);
+          for (const index of indexes.slice(0, Number(removed))) members(index).delete(recordKey!);
+          for (const index of indexes.slice(Number(removed))) members(index).add(recordKey!);
+          values.set(guard!, newFence!);
+        } else {
+          for (const [i, recordKey] of args.slice(3, argStart).entries()) {
+            if ((values.get(recordKey) ?? '') === scriptArgs[2 * i + 1]) {
+              members(primary!).delete(scriptArgs[2 * i]!);
+            }
+          }
+        }
+        return 1;
+      }
+      default: throw new Error(`Unexpected Redis command: ${op}`);
+    }
+  }
+  const open = (boundary = sendDirectly, prune = sendDirectly) => redisIndexedDirectoryStore({
+    async sendCommand(args) {
+      if (args[0] !== 'EVAL') return execute(args);
+      const intercept = args[1]?.includes('local lastOldIndex') ? boundary : prune;
+      return intercept(async () => execute(args));
+    },
+  });
+  return {
+    open,
+    reopen: open,
+    indexMembers: (index: string, value: string) => [...members(`dir:index:${index}:${value}`)],
+    expireRecord: (key: string) => { values.delete(`dir:record:${key}`); },
+  } satisfies DirectoryFixture & { expireRecord(key: string): void };
+}
+
+export function dynamoDirectoryFixture(): DirectoryFixture {
+  const items = new Map<string, Record<string, unknown>>();
+  const itemId = (item: Record<string, unknown>) => JSON.stringify([item.PK, item.SK]);
+  const open = (boundary = sendDirectly) => dynamoDbIndexedDirectoryStore({
+    tableName: 'test-directory',
+    documentClient: {
+      async send(command: GetCommand | QueryCommand | TransactWriteCommand) {
+        if (command instanceof GetCommand) {
+          return { Item: items.get(itemId(command.input.Key!)) };
+        }
+        if (command instanceof QueryCommand) {
+          return { Items: [...items.values()].filter((item) => item.PK === command.input.ExpressionAttributeValues?.[':pk']) };
+        }
+        const transaction = command.input.TransactItems!;
+        const commit = async () => {
+          const visited = new Set<string>();
+          for (const { Put, Delete } of transaction) {
+            const id = itemId(Put?.Item ?? Delete!.Key!);
+            if (visited.has(id)) throw new Error('Duplicate item in transaction');
+            visited.add(id);
+            const current = items.get(id);
+            const expression = Put?.ConditionExpression;
+            const fails = expression === 'attribute_not_exists(PK)'
+              ? current !== undefined
+              : expression === '#stamp = :stamp' && current?.stamp !== Put?.ExpressionAttributeValues?.[':stamp'];
+            if (fails) throw Object.assign(new Error('Directory CAS missed'), { name: 'ConditionalCheckFailedException' });
+          }
+          for (const { Put, Delete } of transaction) {
+            if (Put) items.set(itemId(Put.Item!), structuredClone(Put.Item!));
+            if (Delete) items.delete(itemId(Delete.Key!));
+          }
+          return {};
+        };
+        return transaction.some(({ Put }) => Put?.Item?.SK === 'FENCE') ? boundary(commit) : commit();
+      },
+    } as DynamoDBDocumentClient,
+  });
+  return {
+    open,
+    reopen: open,
+    indexMembers: (index, value) => [...items.values()]
+      .filter((item) => item.PK === `IDX#${index}#${value}`)
+      .map((item) => String(item.dirKey)),
+  };
+}
+
+export function durableObjectDirectoryFixture() {
+  type Storage = Pick<DurableObjectStateLike['storage'], 'get' | 'put' | 'delete'>;
+  const values = new Map<string, unknown>();
+  let rejectKey: string | undefined;
+  const storageFor = (entries: Map<string, unknown>): Storage => ({
+    get: async <T>(key: string) => structuredClone(entries.get(key)) as T | undefined,
+    put: async (key, value) => {
+      if (key === rejectKey) {
+        rejectKey = undefined;
+        throw new Error('test storage write rejected');
+      }
+      entries.set(key, structuredClone(value));
+    },
+    delete: async (key) => entries.delete(key),
+  });
+  let queue = Promise.resolve();
+  const load = () => new SuperfunctionsStoresDurableObject({
+    storage: {
+      ...storageFor(values),
+      transaction<T>(operation: (txn: Storage) => Promise<T>) {
+        const result = queue.then(async () => {
+          const draft = new Map(values);
+          const output = await operation(storageFor(draft));
+          values.clear();
+          for (const [key, value] of draft) values.set(key, value);
+          return output;
+        });
+        queue = result.then(() => undefined, () => undefined);
+        return result;
+      },
+    },
+  });
+  let object = load();
+  const open = (boundary = sendDirectly) => cloudflareDurableObjectIndexedDirectoryStore({
+    idFromName: (name) => name,
+    get: () => ({
+      async fetch(input, init) {
+        const send = () => object.fetch(new Request(input, init));
+        return typeof init?.body === 'string' && JSON.parse(init.body).operation === 'directory.mutateFenced'
+          ? await boundary(send) as Response
+          : send();
+      },
+    }),
+  });
+  return {
+    open,
+    reopen() {
+      object = load();
+      return open();
+    },
+    indexMembers: (index, value) => values.get(`directory:index:${index}:${value}`) as string[] ?? [],
+    rejectFenceWrite: (key) => { rejectKey = `directory:fence:${key}`; },
+  } satisfies DirectoryFixture & { rejectFenceWrite(key: string): void };
+}

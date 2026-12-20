@@ -1,9 +1,10 @@
 import type {
   AtomicKVStoreAdapter,
   IndexedDirectoryRecord,
-  IndexedDirectoryStoreAdapter,
+  FencedIndexedDirectoryStoreAdapter,
   RuntimeStores,
 } from '../../adapter/types.js';
+import { directoryFence, directoryFenceDecision, type DirectoryFence } from '../../adapter/directory-fence.js';
 
 type MemoryValue = {
   value: string;
@@ -73,8 +74,9 @@ export function createMemoryAtomicKVStore(now: () => number = Date.now): AtomicK
   };
 }
 
-export function createMemoryIndexedDirectoryStore(now: () => number = Date.now): IndexedDirectoryStoreAdapter {
+export function createMemoryIndexedDirectoryStore(now: () => number = Date.now): FencedIndexedDirectoryStoreAdapter {
   const records = new Map<string, IndexedDirectoryRecord & { expiresAt?: number }>();
+  const fences = new Map<string, DirectoryFence>();
 
   const normalize = (record: IndexedDirectoryRecord): IndexedDirectoryRecord & { expiresAt?: number } => ({
     key: record.key,
@@ -115,6 +117,18 @@ export function createMemoryIndexedDirectoryStore(now: () => number = Date.now):
     },
     async delete(key) {
       records.delete(key);
+    },
+    async mutateFenced(input) {
+      const next = directoryFence(input);
+      const decision = directoryFenceDecision(fences.get(input.key), next);
+      if (decision) return decision;
+      if (input.record) {
+        records.set(input.key, normalize(input.record));
+      } else {
+        records.delete(input.key);
+      }
+      fences.set(input.key, next);
+      return 'applied';
     },
     async query(input) {
       const matched = Array.from(records.keys())

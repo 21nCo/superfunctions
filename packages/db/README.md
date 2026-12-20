@@ -455,6 +455,30 @@ A row-level namespace wrapper requires the underlying adapter to provide
 `findRelatedPageInNamespace` before it will read within a namespace.
 Standalone KV and indexed-directory stores have their own interfaces.
 
+### Fenced indexed-directory writes
+
+The Memory, Redis, DynamoDB and Cloudflare Durable Object directory factories
+also return a `FencedIndexedDirectoryStoreAdapter`. Call
+`mutateFenced({ key, scope, stamp: { generation, order }, record })` to upsert or
+pass `record: null` to delete. Both stamp components are non-negative safe
+integers. A newer generation takes precedence even when its order starts at
+zero. The result is `applied`, `replayed` for the current stamp, or `stale` for
+an older stamp or a different scope. Retries must reuse the original stamp and
+operation.
+
+Pass the exact lookup key and the authoritative ownership scope. The first
+fenced operation claims that key for the scope, including when adopting an
+existing record. Use different lookup keys when different scopes can reuse a
+logical ID. Record expiration and deletion keep the ordering guard. Ordinary
+gets and index queries see only live records.
+
+Coordinate adoption across every writer of the affected keys before relying on
+the fence. The ordinary put, update, and delete methods remain available to
+legacy consumers. Redis requires scripting and a shared hash slot for all
+directory keys when using a cluster. Keep ordering keys in durable,
+non-evicting storage. DynamoDB uses one transaction for the fence, record, and
+index edges. A Durable Object must expose transactional storage.
+
 The package test suite runs Memory and PGlite conformance checks. Point
 `SUPERFUNCTIONS_DB_TEST_POSTGRES_URL` to an empty disposable PostgreSQL
 database to also exercise node-postgres and postgres-js. The fixture creates

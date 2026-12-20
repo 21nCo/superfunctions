@@ -659,6 +659,35 @@ export interface IndexedDirectoryStoreAdapter {
   query(input: IndexedDirectoryQuery): Promise<IndexedDirectoryQueryResult>;
 }
 
+export interface IndexedDirectoryWriteStamp {
+  /** Non-negative safe integer. Generation takes precedence over order. */
+  generation: number;
+  /** Non-negative safe integer, increasing within a generation. */
+  order: number;
+}
+
+export interface FencedIndexedDirectoryMutation {
+  /** Exact key used by get and the secondary indexes. */
+  key: string;
+  /** Stable owner of this storage key, including across generations. */
+  scope: string;
+  stamp: IndexedDirectoryWriteStamp;
+  /** Upsert this record, or delete when null. A record must use the exact key above. */
+  record: IndexedDirectoryRecord | null;
+}
+
+export type FencedIndexedDirectoryResult = 'applied' | 'replayed' | 'stale';
+
+/** Opt-in to fenced writes after coordinating all writers of the affected keys. */
+export interface FencedIndexedDirectoryStoreAdapter extends IndexedDirectoryStoreAdapter {
+  /**
+   * Bind the key to its scope on first use, then atomically apply newer stamps.
+   * The current stamp replays without effects. An older stamp or different scope
+   * is stale. A stamp identifies one immutable operation within a key and scope.
+   */
+  mutateFenced(input: FencedIndexedDirectoryMutation): Promise<FencedIndexedDirectoryResult>;
+}
+
 export interface IndexedDirectoryStoreAdapterFactory<TConfig = unknown> {
   (config: TConfig): IndexedDirectoryStoreAdapter;
 }
