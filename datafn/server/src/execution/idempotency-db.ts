@@ -293,6 +293,11 @@ export class DbIdempotencyStore implements IdempotencyStore {
       row.namespace === this.namespace && row.resource === resource && changeRowMatchesMutation(row, mutation, transition.dateFields?.(resource)))
     ) return unattributable();
 
+    // The lookups above take time. Evidence that arrives once the cutoff has
+    // passed no longer counts.
+    if (transition.now() >= transition.untilMs) {
+      return refuse(`Legacy mutation receipt is beyond the attribution cutoff (${LEGACY_RECEIPT_CUTOFF})`);
+    }
     const attributed = withRevisionTarget(
       { ok: true, mutationId, affectedIds: [id], errors: [], deduped: false },
       target,
