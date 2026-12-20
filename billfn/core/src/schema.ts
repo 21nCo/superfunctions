@@ -106,6 +106,9 @@ export function getSchema(_options: BillFnSchemaOptions = {}): { version: number
       billingAccountId: { type: 'string', required: true },
       resource: { type: 'string', required: true },
       current: { type: 'number', required: true },
+      reserved: { type: 'number', required: false },
+      usageRevision: { type: 'string', required: false },
+      pendingUsage: { type: 'json', required: false },
       updatedAt: { type: 'string', required: true }
     },
     indexes: [
@@ -120,8 +123,28 @@ export function getSchema(_options: BillFnSchemaOptions = {}): { version: number
       billingAccountId: { type: 'string', required: true },
       resource: { type: 'string', required: true },
       amount: { type: 'number', required: true },
+      idempotencyKey: { type: 'string', required: false },
       createdAt: { type: 'string', required: true }
-    }
+    },
+    indexes: [
+      { name: 'usage_ledger_scope_key_idx', fields: ['billingAccountId', 'resource', 'idempotencyKey'], unique: true }
+    ]
+  };
+
+  const usageReservations: TableSchema = {
+    modelName: 'usageReservations',
+    fields: {
+      id: { type: 'string', required: true, unique: true },
+      billingAccountId: { type: 'string', required: true },
+      resource: { type: 'string', required: true },
+      amount: { type: 'number', required: true },
+      status: { type: 'string', required: true },
+      expiresAt: { type: 'string', required: true }
+    },
+    indexes: [
+      { name: 'usage_reservations_expiry_idx', fields: ['status', 'expiresAt'] },
+      { name: 'usage_reservations_scope_idx', fields: ['billingAccountId', 'resource', 'status', 'expiresAt'] }
+    ]
   };
 
   const webhookReceipts: TableSchema = {
@@ -376,6 +399,7 @@ export function getSchema(_options: BillFnSchemaOptions = {}): { version: number
     entitlementSnapshots,
     usageMeters,
     usageLedger,
+    usageReservations,
     webhookReceipts,
     billingEvents,
     refunds,
@@ -390,7 +414,7 @@ export function getSchema(_options: BillFnSchemaOptions = {}): { version: number
   ];
 
   return {
-    version: 8,
+    version: 9,
     schemas
   };
 }

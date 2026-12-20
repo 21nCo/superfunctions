@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List
 
-BILLFN_SCHEMA_VERSION = 8
+BILLFN_SCHEMA_VERSION = 9
 
 
 def get_schema() -> Dict[str, Any]:
@@ -120,6 +120,9 @@ def get_schema() -> Dict[str, Any]:
             "billingAccountId": {"type": "string", "required": True},
             "resource": {"type": "string", "required": True},
             "current": {"type": "number", "required": True},
+            "reserved": {"type": "number", "required": False},
+            "usageRevision": {"type": "string", "required": False},
+            "pendingUsage": {"type": "json", "required": False},
             "updatedAt": {"type": "string", "required": True},
         },
         "indexes": [
@@ -134,8 +137,32 @@ def get_schema() -> Dict[str, Any]:
             "billingAccountId": {"type": "string", "required": True},
             "resource": {"type": "string", "required": True},
             "amount": {"type": "number", "required": True},
+            "idempotencyKey": {"type": "string", "required": False},
             "createdAt": {"type": "string", "required": True},
         },
+        "indexes": [
+            {
+                "name": "usage_ledger_scope_key_idx",
+                "fields": ["billingAccountId", "resource", "idempotencyKey"],
+                "unique": True,
+            },
+        ],
+    }
+
+    usage_reservations: Dict[str, Any] = {
+        "modelName": "usageReservations",
+        "fields": {
+            "id": {"type": "string", "required": True, "unique": True},
+            "billingAccountId": {"type": "string", "required": True},
+            "resource": {"type": "string", "required": True},
+            "amount": {"type": "number", "required": True},
+            "status": {"type": "string", "required": True},
+            "expiresAt": {"type": "string", "required": True},
+        },
+        "indexes": [
+            {"name": "usage_reservations_expiry_idx", "fields": ["status", "expiresAt"]},
+            {"name": "usage_reservations_scope_idx", "fields": ["billingAccountId", "resource", "status", "expiresAt"]},
+        ],
     }
 
     webhook_receipts: Dict[str, Any] = {
@@ -437,6 +464,7 @@ def get_schema() -> Dict[str, Any]:
         entitlement_snapshots,
         usage_meters,
         usage_ledger,
+        usage_reservations,
         webhook_receipts,
         billing_events,
         refunds,

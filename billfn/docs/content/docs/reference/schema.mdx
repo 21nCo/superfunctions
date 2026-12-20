@@ -3,7 +3,7 @@ title: Schema
 description: The normalized BillFn persistence model in the current TypeScript core.
 ---
 
-`getSchema()` in `@billfn/core` currently returns version `8` with seventeen table definitions.
+`getSchema()` in `@billfn/core` currently returns version `9` with eighteen table definitions.
 
 ## Tables
 
@@ -13,8 +13,9 @@ description: The normalized BillFn persistence model in the current TypeScript c
 | `subscriptions` | Normalized provider subscription snapshots |
 | `checkoutSessions` | Checkout lifecycle and provider reference ids |
 | `entitlementSnapshots` | Current feature and limit projection for an account |
-| `usageMeters` | Current usage per billing account and resource |
+| `usageMeters` | Committed usage and active quota holds per billing account and resource |
 | `usageLedger` | Append-only usage deltas |
+| `usageReservations` | Quota holds and their terminal outcomes |
 | `webhookReceipts` | Dedupe and audit trail for provider webhook deliveries |
 | `billingEvents` | Internal normalized billing event stream |
 | `refunds` | Normalized refund and revoke operations |
@@ -60,9 +61,15 @@ console.log(schema.version);
 console.log(schema.schemas.map((table) => table.modelName));
 ```
 
-The Python SDK mirrors schema version `8`. Both helpers expose the same seventeen logical model names and mark record identifiers as unique.
+The Python SDK mirrors schema version `9`. Both helpers expose the same eighteen logical model names and mark record identifiers as unique.
 
 ## Migrations
+
+### Schema 8 to 9 (usage reservations)
+
+Before starting version 9 writers, add the nullable `reserved` number, `usageRevision` string and `pendingUsage` JSON columns to `usageMeters`. Add nullable `idempotencyKey` to `usageLedger` with a unique index on `billingAccountId, resource, idempotencyKey`. BillFn stores a digest for keyed records. Create `usageReservations` and its expiry and per-meter indexes from the schema helper. Existing rows need no backfill. A missing reserved total means zero, and existing ledger entries have no key.
+
+Upgrade all meter writers before enabling reservations or keyed records. Finish active holds and any interrupted usage writes before rolling back to a version that cannot read them.
 
 ### Schema 7 to 8 (`@billfn/core` 0.10.0)
 
