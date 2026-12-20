@@ -16,7 +16,7 @@
   "scripts": {
     "build": "node scripts/compile-schema.mjs && tsup",
     "typecheck": "tsc --noEmit",
-    "test": "npm run build && node --test test/*.test.mjs && tsx --test test/migrations.test.ts",
+    "test": "npm run build && node --test test/*.test.mjs && node --require tsx/cjs --test test/migrations.test.ts",
     "prepack": "npm run build"
   },
   "dependencies": {
