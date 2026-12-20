@@ -173,6 +173,17 @@ function mockEmptyCloneAndPull() {
   });
 }
 
+function mockPushWithTwoFailures() {
+  let callCount = 0;
+  vi.spyOn(DefaultHttpTransport.prototype, "push").mockImplementation(async () => {
+    callCount++;
+    if (callCount < 3) {
+      throw { code: "TRANSPORT_ERROR" };
+    }
+    return { ok: true, result: { ok: true, applied: ["m1"] } };
+  });
+}
+
 describe("@datafn/client sync", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
@@ -1355,14 +1366,7 @@ describe("@datafn/client sync", () => {
 
     mockEmptyCloneAndPull();
 
-    let callCount = 0;
-    vi.spyOn(DefaultHttpTransport.prototype, "push").mockImplementation(async () => {
-      callCount++;
-      if (callCount < 3) {
-        throw { code: "TRANSPORT_ERROR" };
-      }
-      return { ok: true, result: { ok: true, applied: ["m1"] } };
-    });
+    mockPushWithTwoFailures();
 
     const client = createDatafnClient({
       schema: defaultSchema,
@@ -1409,14 +1413,7 @@ describe("@datafn/client sync", () => {
 
     mockEmptyCloneAndPull();
 
-    let callCount = 0;
-    vi.spyOn(DefaultHttpTransport.prototype, "push").mockImplementation(async () => {
-      callCount++;
-      if (callCount < 3) {
-        throw { code: "TRANSPORT_ERROR" };
-      }
-      return { ok: true, result: { ok: true, applied: ["m1"] } };
-    });
+    mockPushWithTwoFailures();
 
     const client = createDatafnClient({
       schema: defaultSchema,

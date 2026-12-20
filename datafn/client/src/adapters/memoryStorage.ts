@@ -365,7 +365,7 @@ export class MemoryStorageAdapter implements DatafnStorageAdapter {
 
   withOptimisticTransaction<T>(work: (storage: DatafnStorageAdapter) => Promise<T>): Promise<T> {
     return this.withLock("optimistic", async () => {
-      for (let attempt = 0; attempt < 3; attempt++) {
+      for (;;) {
         const revision = this.storageRevision;
         const scoped: MemoryStorageAdapter = Object.create(this);
         const commit: Array<() => void> = [];
@@ -385,7 +385,6 @@ export class MemoryStorageAdapter implements DatafnStorageAdapter {
         this.storageRevision++;
         return result;
       }
-      throw new Error("Local storage changed during optimistic application");
     });
   }
 

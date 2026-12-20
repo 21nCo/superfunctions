@@ -160,6 +160,78 @@ describe("SyncEngine push", () => {
       }
     });
 
+    it("keeps dependent writes behind a skipped same-record edit", async () => {
+      vi.useFakeTimers({ now });
+      try {
+        const { storage, push, engine, enqueue } = await setup();
+        await enqueue(oldId, 0, "test-selected");
+        await storage.changelogAppend({
+          clientId, mutationId: "test-link", timestampMs: now,
+          mutation: { resource: "goal", id: oldId, version: 1, operation: "relate",
+            relations: { combinations: ["combination:related"] } },
+        });
+        await storage.changelogAppend({
+          clientId, mutationId: "test-unlink", timestampMs: now,
+          mutation: { resource: "combination", id: "combination:related", version: 1, operation: "unrelate",
+            relations: { goals: [oldId] } },
+        });
+        await engine.processPush();
+        expect(push).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          mutations: [expect.objectContaining({ mutationId: "test-selected" })],
+        }));
+        await vi.runAllTimersAsync();
+        expect(push.mock.calls.slice(1).map(([request]) => request.mutations.map(({ mutationId }: { mutationId: string }) =>
+          mutationId))).toEqual([["test-link"], ["test-unlink"]]);
+        engine.stop();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("preserves an unrelated edit after an expired mutation with relation effects", async () => {
+      vi.useFakeTimers({ now });
+      try {
+        const { storage, push, engine, enqueue } = await setup();
+        await storage.changelogAppend({
+          clientId, mutationId: "test-expired-link", timestampMs: now - maxAge,
+          mutation: { resource: "goal", id: oldId, version: 1, operation: "relate",
+            relations: { combinations: ["combination:related"] } },
+        });
+        await enqueue(freshId, 0, "test-independent");
+        await engine.processPush();
+        expect(push).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          mutations: [expect.objectContaining({ mutationId: "test-independent" })],
+        }));
+        engine.stop();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("does not settle a new mutation at a sequence reused after a peer clears storage", async () => {
+      vi.useFakeTimers({ now });
+      try {
+        const { storage, push, query, engine, enqueue } = await setup();
+        let complete!: (response: unknown) => void;
+        push.mockImplementationOnce(() => new Promise((resolve) => { complete = resolve; }));
+        await enqueue(oldId, 0, "test-before-clear");
+        const sending = engine.processPush();
+        await vi.advanceTimersByTimeAsync(0);
+        const peer = new SyncEngine(storage, { push, query } as any, new EventBus(), clientId, retrySchema);
+        await peer.clearLocalStorage();
+        await enqueue(freshId, 0, "test-after-clear");
+        complete({ ok: true, result: { ok: true } });
+        await sending;
+        expect(await storage.changelogList()).toEqual([
+          expect.objectContaining({ seq: 1, mutationId: "test-after-clear" }),
+        ]);
+        engine.stop();
+        peer.stop();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it("expires a separate queued edit while a network attempt is stalled", async () => {
       vi.useFakeTimers({ now });
       try {

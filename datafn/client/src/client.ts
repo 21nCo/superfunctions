@@ -1331,6 +1331,7 @@ function _buildRawClient<S extends DatafnSchema>(
   const sync: SyncFacade & SyncControlMethods = {
     ...baseSync,
     async start() {
+      guardDestroyed();
       syncStatusController.markStarting();
       try {
         if (nativeSyncController) {

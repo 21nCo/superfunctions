@@ -45,3 +45,16 @@ export function overlaps(left: Footprint, right: Footprint): boolean {
     left.related.has(right.resource) || right.related.has(left.resource) ||
     [...left.related].some((table) => right.related.has(table));
 }
+
+export function dependsOnRepair(schema: DatafnSchema, mutation: Record<string, unknown>, repair: Footprint): boolean {
+  if (!repair) return false;
+  const { resource, id, record, relations } = mutation;
+  if (resource === repair.resource && id === repair.id) return true;
+  if (typeof resource !== "string") return false;
+  const fields = schema.resources.find(({ name }) => name === resource)?.fields;
+  const values = typeof record === "object" && record !== null ? record as Record<string, unknown> : {};
+  return getRelationFkFieldsForResource(schema, resource).some(({ field, resourceField }) =>
+    (!resourceField || !values[resourceField] || values[resourceField] === repair.resource) &&
+    (field in values ? values[field] : fields?.find(({ name }) => name === field)?.default) === repair.id,
+  ) || JSON.stringify(relations)?.includes(JSON.stringify(repair.id)) === true;
+}

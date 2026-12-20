@@ -26,7 +26,7 @@ import {
   type PullResult,
 } from "./apply.js";
 import { runBeforeSync, runAfterSync } from "../plugins/run-hooks.js";
-import { mutationFootprint, overlaps } from "./outboxOrdering.js";
+import { dependsOnRepair, mutationFootprint, overlaps } from "./outboxOrdering.js";
 import {
   buildSearchIndexFingerprint,
   clearSearchIndexCurrent,
@@ -373,8 +373,8 @@ export class SyncEngine {
   private pullInFlight = false;
   private readonly localWrites = new Set<Promise<unknown>>();
   private outboxGeneration = 0;
-  private outboxClearGeneration = 0;
   private outboxSuspended = false;
+  private contextSwitching = false;
   private readonly outboxUpdates = new Map<number, ChangelogUpdate>();
   private pushAttempt?: Promise<unknown>;
   private expiryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -493,7 +493,7 @@ export class SyncEngine {
    */
   async start() {
     // REL-005: Guard against duplicate push timers — if start() is called twice, skip
-    if (this.started) return;
+    if (this.started || this.contextSwitching) return;
     this.started = true;
     this.outboxSuspended = false;
     this.wsReconnectEnabled = true;
@@ -1850,10 +1850,12 @@ export class SyncEngine {
   }
 
   suspendOutbox() {
+    this.contextSwitching = true;
     this.outboxSuspended = true;
     this.outboxGeneration++;
     this.pushRerunRequested = false;
     return () => {
+      this.contextSwitching = false;
       this.outboxSuspended = false;
       void this.processPush();
     };
@@ -1897,7 +1899,6 @@ export class SyncEngine {
   async clearLocalStorage() {
     await this.withLocalWrite(async () => {
       this.outboxGeneration++;
-      this.outboxClearGeneration++;
       await this.storage.clearAll();
       this.outboxUpdates.clear();
       this.clearDeferredPush();
@@ -1954,10 +1955,8 @@ export class SyncEngine {
       if (generation !== this.outboxGeneration) throw OUTBOX_CONTEXT_CHANGED;
     };
 
-    const clearGeneration = this.outboxClearGeneration;
     const pushPending = async () => {
       assertCurrent();
-      await this.expireOutbox();
       const pending = await this.withLocalWrite(async () => {
         assertCurrent();
         const entries = await this.readOutbox();
@@ -1966,6 +1965,7 @@ export class SyncEngine {
         const wallTime = Date.now();
         const active = entries.filter((entry) => !entry.settled && !entry.staging);
         const blocked: ReturnType<typeof mutationFootprint>[] = [];
+        const repairs: ReturnType<typeof mutationFootprint>[] = [];
         const released: ChangelogUpdate[] = [];
         const pending: DatafnChangelogEntry[] = [];
         let wakeAfter = Infinity;
@@ -1975,8 +1975,9 @@ export class SyncEngine {
           const retryDelay = (entry.retryAfter ?? 0) - now;
           const delay = Math.max(deferDelay, retryDelay);
           const footprint = mutationFootprint(this.schema, entry.mutation);
-          if (entry.repairPending || this.pushDeadline(entry) <= now) {
-            blocked.push(footprint);
+          if (entry.repairPending || this.pushDeadline(entry) <= now ||
+              repairs.some((repair) => dependsOnRepair(this.schema, entry.mutation, repair))) {
+            repairs.push(footprint);
             continue;
           }
           if (delay > 0 || blocked.some((previous) => overlaps(previous, footprint))) {
@@ -2006,11 +2007,20 @@ export class SyncEngine {
         if (operation === "delete" && typeof resource === "string" && typeof id === "string" &&
             this.writableRecordFieldsByResource.has(resource) && !await this.storage.getRecord(resource, id)) compacting.add(JSON.stringify([resource, id]));
       }
-      const selected = new Set<string>();
+      const selected: Array<{ entry: DatafnChangelogEntry; footprint: ReturnType<typeof mutationFootprint> }> = [];
+      const skipped: ReturnType<typeof mutationFootprint>[] = [];
       const batchPending = candidates.filter((entry) => {
         const key = targetKey(entry);
-        if (selected.has(key) && !compacting.has(key)) return false;
-        selected.add(key);
+        const footprint = mutationFootprint(this.schema, entry.mutation);
+        const dependent = selected.some((earlier) =>
+          targetKey(earlier.entry) === key ? !compacting.has(key) :
+            dependsOnRepair(this.schema, entry.mutation, earlier.footprint) ||
+            dependsOnRepair(this.schema, earlier.entry.mutation, footprint));
+        if (dependent || skipped.some((earlier) => overlaps(earlier, footprint))) {
+          skipped.push(footprint);
+          return false;
+        }
+        selected.push({ entry, footprint });
         return true;
       });
 
@@ -2047,6 +2057,11 @@ export class SyncEngine {
       const settled = new Set<string>();
       const refused = new Set<string>();
       const hasMore = batchPending.length < pending.length;
+      const liveBatch = async () => {
+        const live = new Map((await this.readOutbox()).map((entry) => [entry.seq, entry]));
+        return batchPending.filter(({ seq, clientId, mutationId }) =>
+          live.get(seq)?.clientId === clientId && live.get(seq)?.mutationId === mutationId);
+      };
       const deferUnresolved = () => this.withLocalWrite(async () => {
         assertCurrent();
         const retryAt = this.getTimestamp() + Math.max(1, computeBackoffDelay(this.pushConsecutiveFailures, {
@@ -2055,7 +2070,7 @@ export class SyncEngine {
           maxDelayMs: this.config?.pushRetryBackoff?.maxDelayMs ?? 60_000,
           jitterMs: this.config?.pushRetryBackoff?.jitterMs ?? 0,
         }));
-        const updates = batchPending.flatMap((entry) => {
+        const updates = (await liveBatch()).flatMap((entry) => {
           const id = getChangelogMutationId(entry);
           if (id && (settled.has(id) || refused.has(id))) return [];
           return [{ seq: entry.seq, retryAfter: Math.min(retryAt, this.pushDeadline(entry)) }];
@@ -2066,11 +2081,10 @@ export class SyncEngine {
         }
       });
       const persistResult = (result: PushSyncResult) => this.withLocalWrite(async () => {
-        if (clearGeneration !== this.outboxClearGeneration) return;
         const applied = new Set(result.ok ? mutations.map(getChangelogMutationId) : result.applied);
         const errors = new Map(result.errors?.map((error) => [error.mutationId, error]));
         const updates: ChangelogUpdate[] = [];
-        for (const entry of batchPending) {
+        for (const entry of await liveBatch()) {
           const id = getChangelogMutationId(entry);
           if (!id || settled.has(id) || refused.has(id)) continue;
           const error = errors.get(id);
@@ -2226,6 +2240,7 @@ export class SyncEngine {
       }
     };
     try {
+      await this.expireOutbox();
       if (this.storage.withSyncLock) await this.storage.withSyncLock("outbox", pushPending);
       else await pushPending();
     } catch (err) {
