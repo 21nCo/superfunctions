@@ -10,7 +10,7 @@ import type {
   DatafnHydrationState,
   DatafnChangelogEntry,
 } from "../storage.js";
-import { OPTIMISTIC_TRANSACTION_ESCAPED } from "../storage.js";
+import { OptimisticTransactionCommittedError } from "../storage.js";
 import type { DatafnSchema, DatafnRelationSchema } from "@datafn/core";
 import {
   KV_RESOURCE_NAME,
@@ -1005,8 +1005,8 @@ export class IndexedDbStorageAdapter implements DatafnStorageAdapter {
     }, (error: unknown) => {
       try { transaction.abort(); } catch { /* Already finished or aborted. */ }
       const name = (error as DOMException)?.name;
-      if (committedEarly && (name === "TransactionInactiveError" || name === "InvalidStateError")) {
-        throw OPTIMISTIC_TRANSACTION_ESCAPED;
+      if (committedEarly) {
+        throw new OptimisticTransactionCommittedError(error, name === "TransactionInactiveError" || name === "InvalidStateError");
       }
       throw error;
     });

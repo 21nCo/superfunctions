@@ -299,6 +299,66 @@ describe("SyncEngine push", () => {
       }
     });
 
+    it("honors a stop during a context switch that later rolls back", async () => {
+      vi.useFakeTimers({ now });
+      try {
+        const { push, engine, enqueue } = await setup();
+        await enqueue(oldId, 0, "test-stop-during-switch");
+        const resume = engine.suspendOutbox();
+        engine.stop();
+        resume();
+        await vi.advanceTimersByTimeAsync(5);
+        expect(push).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("wakes for an abandoned staged write and retains it for repair", async () => {
+      vi.useFakeTimers({ now });
+      try {
+        const { storage, push, engine } = await setup();
+        await storage.changelogAppend({
+          clientId, mutationId: "test-abandoned-stage", timestampMs: now, staging: true,
+          mutation: { resource: "goal", id: oldId, version: 1, operation: "merge", record: { label: "staged" } },
+        });
+        await engine.processPush();
+        expect(await storage.changelogList()).toEqual([expect.objectContaining({ staging: true })]);
+        await vi.advanceTimersByTimeAsync(maxAge);
+        expect(push).not.toHaveBeenCalled();
+        expect(await storage.changelogList()).toEqual([expect.objectContaining({ staging: false, repairPending: true })]);
+        engine.stop();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("orders several omitted edits after a definitive delete rejection", async () => {
+      vi.useFakeTimers({ now });
+      try {
+        const { storage, push, engine, enqueue } = await setup();
+        await enqueue(oldId, 0, "test-edit-one");
+        await enqueue(oldId, 0, "test-edit-two");
+        await storage.deleteRecord("goal", oldId);
+        await storage.changelogAppend({
+          clientId, mutationId: "test-rejected-delete", timestampMs: now,
+          mutation: { resource: "goal", id: oldId, version: 1, operation: "delete" },
+        });
+        push.mockResolvedValueOnce({ ok: false, result: { ok: false, errors: [
+          { mutationId: "test-rejected-delete", code: "RELATION_RESTRICTED", retryable: false },
+        ] } });
+        await engine.processPush();
+        await vi.advanceTimersByTimeAsync(30);
+        expect(push.mock.calls.map(([payload]) => payload.mutations.map(({ mutationId }: { mutationId: string }) => mutationId))).toEqual([
+          ["test-rejected-delete"], ["test-edit-one"], ["test-edit-two"],
+        ]);
+        expect(await storage.changelogList()).toEqual([]);
+        engine.stop();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it("does not settle a new mutation at a sequence reused after a peer clears storage", async () => {
       vi.useFakeTimers({ now });
       try {

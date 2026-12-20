@@ -524,18 +524,23 @@ describe("Debounced Mutations (DEB-001)", () => {
   });
 
   describe("Error Handling", () => {
-    it.each(["memory", "IndexedDB"] as const)("rolls back a failed coalescing apply in %s", async (adapter) => {
+    async function setupWriteClient(adapter: "memory" | "IndexedDB", name: string) {
       const target: DatafnStorageAdapter = adapter === "memory" ? storage
-        : IndexedDbStorageAdapter.create({ dbName: "test-optimistic-outbox-rollback", schema });
-      const failedClient = createDatafnClient({
-        schema, storage: target, clientId: "test-rollback",
+        : IndexedDbStorageAdapter.create({ dbName: name, schema });
+      const testClient = createDatafnClient({
+        schema, storage: target, clientId: name,
         sync: { mode: "sync", offlinability: true, remoteAdapter: mockRemote },
       });
+      if (adapter === "IndexedDB") {
+        await target.setHydrationState("task", "hydrating");
+        await target.setHydrationState("task", "ready");
+      }
+      return { target, testClient };
+    }
+
+    it.each(["memory", "IndexedDB"] as const)("rolls back a failed coalescing apply in %s", async (adapter) => {
+      const { target, testClient: failedClient } = await setupWriteClient(adapter, "test-optimistic-outbox-rollback");
       try {
-        if (adapter === "IndexedDB") {
-          await target.setHydrationState("task", "hydrating");
-          await target.setHydrationState("task", "ready");
-        }
         const joinStore = getJoinStoreKey("task", "labels", "label");
         await target.upsertRecord("task", { id: "task:rollback" });
         await target.upsertRecord("label", { id: "label:one" });
@@ -571,17 +576,8 @@ describe("Debounced Mutations (DEB-001)", () => {
     });
 
     it.each(["memory", "IndexedDB"] as const)("stages a write whose wrapper runs on the live %s adapter", async (adapter) => {
-      const target: DatafnStorageAdapter = adapter === "memory" ? storage
-        : IndexedDbStorageAdapter.create({ dbName: "test-bound-outbox-write", schema });
-      const testClient = createDatafnClient({
-        schema, storage: target, clientId: "test-bound-write",
-        sync: { mode: "sync", offlinability: true, remoteAdapter: mockRemote },
-      });
+      const { target, testClient } = await setupWriteClient(adapter, "test-bound-outbox-write");
       try {
-        if (adapter === "IndexedDB") {
-          await target.setHydrationState("task", "hydrating");
-          await target.setHydrationState("task", "ready");
-        }
         const upsert = target.upsertRecord.bind(target);
         let liveStaging: boolean | undefined;
         target.upsertRecord = async (resource, row) => {
@@ -597,6 +593,40 @@ describe("Debounced Mutations (DEB-001)", () => {
         expect(await target.changelogList()).toEqual([expect.objectContaining({
           mutation: expect.objectContaining({ id: "task:bound" }), staging: false,
         })]);
+      } finally {
+        await testClient.destroy();
+      }
+    });
+
+    it("settles a staged entry when a wrapped IndexedDB write refuses the edit", async () => {
+      const { target, testClient } = await setupWriteClient("IndexedDB", "test-refused-outbox-write");
+      try {
+        target.upsertRecord = async (resource, row) => {
+          await target.getRecord(resource, row.id as string);
+          throw new Error("test optimistic write refused");
+        };
+        await expect(testClient.mutate({
+          resource: "task", operation: "insert", id: "task:refused", record: { title: "refused" },
+        })).rejects.toThrow("test optimistic write refused");
+        expect(await target.changelogList()).toEqual([expect.objectContaining({ staging: true, settled: true })]);
+        expect(mockRemote.push).not.toHaveBeenCalled();
+      } finally {
+        await testClient.destroy();
+      }
+    });
+
+    it("reports creation when recovery finishes a merge from a bound IndexedDB adapter", async () => {
+      const { target, testClient } = await setupWriteClient("IndexedDB", "test-bound-outbox-merge");
+      try {
+        target.mergeRecord = target.mergeRecord.bind(target);
+        const listener = vi.fn();
+        testClient.subscribe(listener);
+        await testClient.mutate({
+          resource: "task", operation: "merge", id: "task:created", record: { title: "created" },
+        });
+        expect(listener).toHaveBeenCalledWith(expect.objectContaining({
+          type: "mutation_applied", action: "merge", created: true,
+        }));
       } finally {
         await testClient.destroy();
       }

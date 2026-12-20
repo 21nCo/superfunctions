@@ -373,8 +373,9 @@ export class SyncEngine {
   private pullInFlight = false;
   private readonly localWrites = new Set<Promise<unknown>>();
   private outboxGeneration = 0;
-  private outboxSuspended = false;
+  private outboxPaused = false;
   private contextSwitching = false;
+  private get outboxSuspended() { return this.outboxPaused || this.contextSwitching; }
   private readonly outboxUpdates = new Map<number, ChangelogUpdate>();
   private pushAttempt?: Promise<unknown>;
   private expiryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -495,7 +496,7 @@ export class SyncEngine {
     // REL-005: Guard against duplicate push timers — if start() is called twice, skip
     if (this.started || this.contextSwitching) return;
     this.started = true;
-    this.outboxSuspended = false;
+    this.outboxPaused = false;
     this.wsReconnectEnabled = true;
     const generation = this.wsGeneration;
     const session = ++this.startSession;
@@ -545,7 +546,7 @@ export class SyncEngine {
     // Disable reconnection
     this.wsReconnectEnabled = false;
     this.started = false;
-    this.outboxSuspended = true;
+    this.outboxPaused = true;
     // Supersede any start() still running its initial sync.
     this.startSession++;
     this.pullAfterReconnect = false;
@@ -1850,14 +1851,11 @@ export class SyncEngine {
   }
 
   suspendOutbox() {
-    const wasSuspended = this.outboxSuspended;
     this.contextSwitching = true;
-    this.outboxSuspended = true;
     this.outboxGeneration++;
     this.pushRerunRequested = false;
     return () => {
       this.contextSwitching = false;
-      this.outboxSuspended = wasSuspended;
       if (!this.outboxSuspended) void this.processPush();
     };
   }
@@ -1916,11 +1914,11 @@ export class SyncEngine {
     try {
       await this.withLocalWrite(async () => {
         if (this.outboxSuspended || generation !== this.outboxGeneration) return;
-        const active = (await this.readOutbox()).filter((entry) => !entry.settled && !entry.repairPending && !entry.staging);
+        const active = (await this.readOutbox()).filter((entry) => !entry.settled && !entry.repairPending);
         const now = this.getTimestamp();
         const expired = active.filter((entry) => this.pushDeadline(entry) <= now);
-        await this.updateOutbox(expired.map(({ seq }) => ({
-          seq, repairPending: true, deferredUntil: undefined, retryAfter: undefined,
+        await this.updateOutbox(expired.map(({ seq, staging }) => ({
+          seq, repairPending: true, deferredUntil: undefined, retryAfter: undefined, ...(staging && { staging: false }),
         })));
         const next = active.reduce((delay, entry) => {
           const age = this.pushDeadline(entry) - now;
@@ -1964,7 +1962,7 @@ export class SyncEngine {
         await this.clearSettledPrefix(entries);
         const now = this.getTimestamp();
         const wallTime = Date.now();
-        const active = entries.filter((entry) => !entry.settled && !entry.staging);
+        const active = entries.filter((entry) => !entry.settled);
         const blocked: ReturnType<typeof mutationFootprint>[] = [];
         const repairs: ReturnType<typeof mutationFootprint>[] = [];
         const released: ChangelogUpdate[] = [];
@@ -1976,7 +1974,7 @@ export class SyncEngine {
           const retryDelay = (entry.retryAfter ?? 0) - now;
           const delay = Math.max(deferDelay, retryDelay);
           const footprint = mutationFootprint(this.schema, entry.mutation);
-          if (entry.repairPending || this.pushDeadline(entry) <= now ||
+          if (entry.staging || entry.repairPending || this.pushDeadline(entry) <= now ||
               repairs.some((repair) => dependsOnRepair(this.schema, entry.mutation, footprint, repair))) {
             repairs.push(footprint);
             continue;
@@ -2008,14 +2006,14 @@ export class SyncEngine {
         if (operation === "delete" && typeof resource === "string" && typeof id === "string" &&
             this.writableRecordFieldsByResource.has(resource) && !await this.storage.getRecord(resource, id)) compacting.add(JSON.stringify([resource, id]));
       }
-      const selectBatch = () => {
+      const selectBatch = (entries = candidates, allowCompaction = true) => {
         const selected: Array<{ entry: DatafnChangelogEntry; footprint: ReturnType<typeof mutationFootprint> }> = [];
         const skipped: ReturnType<typeof mutationFootprint>[] = [];
-        return candidates.filter((entry) => {
+        return entries.filter((entry) => {
           const key = targetKey(entry);
           const footprint = mutationFootprint(this.schema, entry.mutation);
           const dependent = selected.some((earlier) =>
-            targetKey(earlier.entry) === key ? !compacting.has(key) :
+            targetKey(earlier.entry) === key ? !(allowCompaction && compacting.has(key)) :
               dependsOnRepair(this.schema, entry.mutation, footprint, earlier.footprint) ||
               dependsOnRepair(this.schema, earlier.entry.mutation, earlier.footprint, footprint));
           if (dependent || skipped.some((earlier) => overlaps(earlier, footprint))) {
@@ -2153,41 +2151,17 @@ export class SyncEngine {
         !pushResult.ok &&
         compacted.omittedMutationIds.size > 0
       ) {
-        const initiallyApplied = new Set(pushResult.applied ?? []);
-        const preservedByAppliedSuccessor = new Set(
-          [...compacted.supersedingWriteIdsByMutationId.entries()]
-            .filter(([, writeMutationIds]) =>
-              [...writeMutationIds].some(
-                (writeMutationId) => initiallyApplied.has(writeMutationId),
-              )
-            )
-            .map(([mutationId]) => mutationId),
-        );
-        const replayableOmittedMutationIds = new Set(
-          [...compacted.replacingDeleteIdsByMutationId.entries()]
-            .filter(([mutationId, deleteMutationIds]) =>
-              !refused.has(mutationId) && !preservedByAppliedSuccessor.has(mutationId) &&
-              [...deleteMutationIds].every(
-                (deleteMutationId) => !initiallyApplied.has(deleteMutationId),
-              )
-            )
-            .map(([mutationId]) => mutationId),
-        );
-        if (replayableOmittedMutationIds.size > 0) {
-          // Replay only writes whose own replacing delete failed and whose
-          // post-delete successor has not already applied. Replaying a prefix
-          // ahead of an applied successor would let the successor deduplicate
-          // instead of restoring the client's intended final state.
-          mutations = sanitizedMutations.filter((mutation, index) => {
+        const unresolved = batchPending.filter((entry) => {
+          const id = getChangelogMutationId(entry);
+          return id !== undefined && !settled.has(id) && !refused.has(id);
+        });
+        if (unresolved.some((entry) => compacted.omittedMutationIds.has(getChangelogMutationId(entry)!)) &&
+            selectBatch(unresolved, false).length === unresolved.length) {
+          // A rejected delete may leave several edits pending on one record.
+          // Let the normal outbox pass handle them if they cannot travel together.
+          mutations = sanitizedMutations.filter((_, index) => {
             const id = getChangelogMutationId(batchPending[index]);
-            if (id !== undefined && refused.has(id)) return false;
-            const candidate = mutation as { mutationId?: unknown };
-            const mutationId = typeof candidate.mutationId === "string"
-              ? candidate.mutationId
-              : null;
-            if (!mutationId) return true;
-            return !compacted.omittedMutationIds.has(mutationId) ||
-              replayableOmittedMutationIds.has(mutationId);
+            return id === undefined || (!refused.has(id) && (!compacted.omittedMutationIds.has(id) || !settled.has(id)));
           });
           pushResult = await this.pushWithRetries(mutations, batchClientId, retryUntil, beforeSend, persistResult);
           if (pushResult === PUSH_AGE_LIMIT_REACHED) {

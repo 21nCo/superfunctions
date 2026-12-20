@@ -576,9 +576,9 @@ export async function executeMutation(
           return result;
         };
         let stagedSeq: number | undefined;
-        const apply = async (target: DatafnStorageAdapter) => {
+        const apply = async (target: DatafnStorageAdapter, preserveMergeCreation?: boolean) => {
           await validateOfflineMutation(target, schema, enrichedMutation);
-          await applyOptimisticMutationToStorage(target, schema, enrichedMutation, now, clientId, storage);
+          await applyOptimisticMutationToStorage(target, schema, enrichedMutation, now, clientId, storage, preserveMergeCreation);
         };
         if (storage.changelogUpdate) {
           const appendFailed = Symbol("append failed");

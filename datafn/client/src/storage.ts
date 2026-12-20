@@ -44,6 +44,12 @@ export type DatafnChangelogEntry = {
 
 export const OPTIMISTIC_TRANSACTION_ESCAPED = Symbol("optimistic transaction escaped");
 
+export class OptimisticTransactionCommittedError extends Error {
+  constructor(readonly original: unknown, readonly canRetry: boolean) {
+    super("Optimistic transaction committed before application finished");
+  }
+}
+
 export type ChangelogListOptions = { limit?: number; includeDeferred?: boolean };
 export type ChangelogUpdate = Pick<DatafnChangelogEntry, "seq"> &
   Partial<Pick<DatafnChangelogEntry, "settled" | "repairPending" | "deferredUntil" | "retryAfter" | "staging">> &
