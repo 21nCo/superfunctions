@@ -525,3 +525,82 @@ describe.each(kinds)("outbox ordering on %s storage", (kind) => {
     return { target, client, push, sent, clock };
   }
 });
+
+describe.each(kinds)("queries before repair on %s storage", (kind) => {
+  it("shows the server's rows to limited and unlimited queries alike while an edit waits for repair", async () => {
+    const { target, client, remote } = await setup(kind);
+    // While a table is hydrating its queries read the server and overlay local changes.
+    await target.setHydrationState("task", "hydrating");
+    await target.upsertRecord("task", { id: "task:1", title: "refused optimistic edit" });
+    await target.upsertRecord("task", { id: "task:ghost", title: "created by an expired edit" });
+    for (const [mutationId, id] of [["test-refused", "task:1"], ["test-ghost", "task:ghost"]]) {
+      const entry = await target.changelogAppend({
+        clientId: "test-client", mutationId, timestampMs: start - maxAge,
+        mutation: { clientId: "test-client", resource: "task", version: 1, operation: "merge", id, record: { title: "x" } },
+      });
+      await target.changelogUpdate!([{ seq: entry.seq, repairPending: true }]);
+    }
+    remote.query.mockResolvedValue({ ok: true, result: { data: [{ id: "task:1", title: "server" }] } });
+
+    const unlimited = await client.query({ resource: "task", version: 1, filters: {} } as never);
+    const limited = await client.query({ resource: "task", version: 1, filters: {}, limit: 10 } as never);
+
+    const rows = (result: unknown) => ((result as { data?: unknown[] }).data ?? result) as Array<{ id: string; title: string }>;
+    expect(rows(unlimited)).toEqual([{ id: "task:1", title: "server" }]);
+    expect(rows(limited)).toEqual(rows(unlimited));
+  });
+});
+
+describe("memory storage scale", () => {
+  it("applies a large batch of optimistic writes without copying the table or journal per write", async () => {
+    const storage = new MemoryStorageAdapter(["task"]);
+    const taskSchema: DatafnSchema = { version: 1, resources: [{ name: "task", version: 1, fields: [{ name: "title", type: "string" }] }] };
+    const began = performance.now();
+    for (let index = 0; index < 20_000; index++) {
+      await handleOfflineMutation(storage, taskSchema, {
+        resource: "task", version: 1, operation: "merge", id: `task:${index}`, clientId: "test-client",
+        mutationId: `test-${index}`, record: { title: "x" },
+      }, start);
+    }
+    // Copying per write took many seconds at this size.
+    expect(performance.now() - began).toBeLessThan(4_000);
+    expect(await storage.countRecords("task")).toBe(20_000);
+    expect((await storage.changelogList({ limit: 0xffffffff })).length).toBe(20_000);
+  }, 20_000);
+});
+
+describe.each(kinds)("custom adapters without a journal update on %s storage", (kind) => {
+  it("does not resend a repaired edit after a restart", async () => {
+    const target = make[kind](orderingSchema);
+    // An adapter that only appends, lists and acknowledges its journal.
+    const legacy = new Proxy(target, {
+      get(live, property) {
+        if (["changelogUpdate", "changelogPruneSettled", "withSyncLock", "withOptimisticTransaction", "changelogTail", "changelogLastSeq"].includes(String(property))) return undefined;
+        const value = Reflect.get(live, property, live);
+        return typeof value === "function" ? value.bind(live) : value;
+      },
+    }) as DatafnStorageAdapter;
+    await target.changelogAppend({
+      clientId: "test-client", mutationId: "test-expired", timestampMs: start - maxAge - 10,
+      mutation: { clientId: "test-client", resource: "thread", version: 1, operation: "merge", id: "thread:a", record: { name: "optimistic" } },
+    });
+    await target.upsertRecord("thread", { id: "thread:a", name: "optimistic" });
+    const push = vi.fn(async () => ({ ok: true, result: { ok: true } }));
+    const clone = vi.fn(async ({ page: { table } }: { page: { table: string } }) => ({
+      ok: true, result: { ok: true, completePage: true, cursors: { [table]: "1" }, next: { [table]: null },
+        data: { [table]: table === "thread" ? [{ id: "thread:a", name: "server" }] : [] } },
+    }));
+    const run = async () => {
+      const engine = new SyncEngine(legacy, { push, clone } as unknown as DatafnRemoteAdapter, new EventBus(), "test-client", orderingSchema,
+        { pushMaxAgeMs: maxAge } as never, [], () => start);
+      try { await engine.processPush(); } finally { engine.stop(); }
+    };
+
+    await run();
+    await run();
+
+    expect(push).not.toHaveBeenCalled();
+    expect(await target.getRecord("thread", "thread:a")).toMatchObject({ name: "server" });
+    expect(await target.changelogList({ includeDeferred: true })).toEqual([]);
+  });
+});

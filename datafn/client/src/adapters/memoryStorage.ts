@@ -30,6 +30,57 @@ function isInternalCursorKey(resource: string): boolean {
 
 type RecordTables = Map<string, Map<string, Record<string, unknown>>>;
 
+/**
+ * A scope's view of a table: its own writes over an unchanged base, so a
+ * transaction costs what it writes, not the size of the table.
+ */
+class OverlayTable extends Map<string, Record<string, unknown>> {
+  private readonly removed = new Set<string>();
+  constructor(private readonly base: Map<string, Record<string, unknown>>) {
+    super();
+  }
+  override get(key: string) {
+    return this.removed.has(key) ? undefined : super.has(key) ? super.get(key) : this.base.get(key);
+  }
+  override has(key: string) {
+    return this.removed.has(key) ? false : super.has(key) || this.base.has(key);
+  }
+  override set(key: string, value: Record<string, unknown>) {
+    this.removed.delete(key);
+    return super.set(key, value);
+  }
+  override delete(key: string) {
+    const known = this.has(key);
+    super.delete(key);
+    if (this.base.has(key)) this.removed.add(key);
+    return known;
+  }
+  override get size() {
+    let size = super.size;
+    for (const key of this.base.keys()) if (!this.removed.has(key) && !super.has(key)) size++;
+    return size;
+  }
+  override *entries(): MapIterator<[string, Record<string, unknown>]> {
+    for (const [key, value] of this.base) {
+      if (this.removed.has(key)) continue;
+      yield [key, super.has(key) ? super.get(key)! : value];
+    }
+    for (const entry of super.entries()) if (!this.base.has(entry[0])) yield entry;
+  }
+  override *keys(): MapIterator<string> {
+    for (const [key] of this.entries()) yield key;
+  }
+  override *values(): MapIterator<Record<string, unknown>> {
+    for (const [, value] of this.entries()) yield value;
+  }
+  override [Symbol.iterator]() {
+    return this.entries();
+  }
+  override forEach(callback: (value: Record<string, unknown>, key: string, map: Map<string, Record<string, unknown>>) => void) {
+    for (const [key, value] of this.entries()) callback(value, key, this);
+  }
+}
+
 export class MemoryStorageAdapter implements DatafnStorageAdapter {
   readonly capabilities = { atomicMergeIfMissing: true, reportsMergeOutcome: true } as const;
   private records: RecordTables = new Map();
@@ -42,6 +93,13 @@ export class MemoryStorageAdapter implements DatafnStorageAdapter {
   // PER-006: O(1) dedup index keyed by "clientId:mutationId"
   private changelogIndex = new Map<string, DatafnChangelogEntry>();
   private validResources?: Set<string>;
+  /** Journal changes made inside an optimistic transaction, over the unchanged live journal. */
+  private journalScope?: {
+    appended: DatafnChangelogEntry[];
+    index: Map<string, DatafnChangelogEntry>;
+    patched: Map<number, DatafnChangelogEntry>;
+    removed: Set<number>;
+  };
   private optimisticWrites?: {
     owner: MemoryStorageAdapter;
     tables: WeakSet<Map<string, Record<string, unknown>>>;
@@ -302,33 +360,66 @@ export class MemoryStorageAdapter implements DatafnStorageAdapter {
     // CLIENT-CHANGELOG-001: Deduplicate by (clientId, mutationId)
     // PER-006: O(1) lookup via Map index instead of O(n) .find()
     const dedupeKey = `${entry.clientId}:${entry.mutationId}`;
-    const existing = this.changelogIndex.get(dedupeKey);
+    const scope = this.journalScope;
+    const existing = scope?.index.get(dedupeKey) ?? this.changelogIndex.get(dedupeKey);
     if (existing?.staging && existing.settled) {
       // The failed local apply never entered the send order. Append its retry
       // at the current tail while keeping the original age limit.
-      this.changelog = this.changelog.filter(({ seq }) => seq !== existing.seq);
+      if (scope) {
+        const own = scope.appended.indexOf(existing);
+        if (own >= 0) scope.appended.splice(own, 1);
+        else scope.removed.add(existing.seq);
+      } else {
+        this.changelog = this.changelog.filter(({ seq }) => seq !== existing.seq);
+      }
       entry = { ...entry, timestampMs: existing.timestampMs, timestamp: existing.timestamp };
     } else if (existing) {
       if (options?.replaceDeferred && existing.deferredUntil !== undefined) {
-        Object.assign(existing, entry, { timestampMs: existing.timestampMs, timestamp: existing.timestamp });
+        Object.assign(this.ownEntry(existing), entry, { timestampMs: existing.timestampMs, timestamp: existing.timestamp });
       }
-      return existing;
+      return scope?.index.get(dedupeKey) ?? existing;
     }
 
     const newEntry: DatafnChangelogEntry = {
       ...entry,
       seq: this.changelogSeq++,
     };
-    this.changelog.push(newEntry);
-    this.changelogIndex.set(dedupeKey, newEntry);
+    if (scope) {
+      scope.appended.push(newEntry);
+      scope.index.set(dedupeKey, newEntry);
+    } else {
+      this.changelog.push(newEntry);
+      this.changelogIndex.set(dedupeKey, newEntry);
+    }
     return newEntry;
+  }
+
+  /** The entry to modify: inside a transaction, a private copy of a live one. */
+  private ownEntry(entry: DatafnChangelogEntry): DatafnChangelogEntry {
+    const scope = this.journalScope;
+    if (!scope || scope.appended.includes(entry) || scope.patched.get(entry.seq) === entry) return entry;
+    const copy = scope.patched.get(entry.seq) ?? { ...entry };
+    scope.patched.set(entry.seq, copy);
+    scope.index.set(`${entry.clientId}:${entry.mutationId}`, copy);
+    return copy;
+  }
+
+  /** The journal as this scope sees it. */
+  private journal(): DatafnChangelogEntry[] {
+    const scope = this.journalScope;
+    if (!scope) return this.changelog;
+    return [
+      ...this.changelog.filter(({ seq }) => !scope.removed.has(seq)).map((entry) => scope.patched.get(entry.seq) ?? entry),
+      ...scope.appended,
+    ];
   }
 
   async changelogList(
     options: ChangelogListOptions = {},
   ): Promise<DatafnChangelogEntry[]> {
     const limit = options.limit || 100;
-    return (options.includeDeferred ? this.changelog : this.changelog.filter((entry) => entry.deferredUntil === undefined))
+    const journal = this.journal();
+    return (options.includeDeferred ? journal : journal.filter((entry) => entry.deferredUntil === undefined))
       .slice(0, limit);
   }
 
@@ -337,17 +428,19 @@ export class MemoryStorageAdapter implements DatafnStorageAdapter {
   }
 
   async changelogTail(): Promise<DatafnChangelogEntry | undefined> {
-    return this.changelog[this.changelog.length - 1];
+    const journal = this.journal();
+    return journal[journal.length - 1];
   }
 
   async changelogUpdate(updates: readonly ChangelogUpdate[]): Promise<void> {
     this.storageRevision++;
     const bySeq = new Map(updates.map((update) => [update.seq, update]));
-    for (const entry of this.changelog) {
-      const update = bySeq.get(entry.seq);
+    const scope = this.journalScope;
+    for (const live of scope ? this.journal() : this.changelog) {
+      const update = bySeq.get(live.seq);
       if (!update) continue;
       const { expectedDeferredUntil, ...patch } = update;
-      if (expectedDeferredUntil === undefined || entry.deferredUntil === expectedDeferredUntil) Object.assign(entry, patch);
+      if (expectedDeferredUntil === undefined || live.deferredUntil === expectedDeferredUntil) Object.assign(this.ownEntry(live), patch);
     }
   }
 
@@ -356,7 +449,7 @@ export class MemoryStorageAdapter implements DatafnStorageAdapter {
     if (!table && value === undefined) return;
     const staged = this.optimisticWrites;
     if (!table || (staged && !staged.tables.has(table))) {
-      table = new Map(table);
+      table = staged && table ? new OverlayTable(table) : new Map(table);
       tables.set(tableName, table);
       staged?.tables.add(table);
     }
@@ -392,23 +485,44 @@ export class MemoryStorageAdapter implements DatafnStorageAdapter {
         scoped.optimisticWrites = { owner: this, tables: new WeakSet(), commit };
         scoped.records = new Map(this.records);
         scoped.joinRows = new Map(this.joinRows);
-        scoped.changelog = this.changelog.map((entry) => ({ ...entry }));
-        scoped.changelogIndex = new Map(scoped.changelog.map((entry) => [
-          `${entry.clientId}:${entry.mutationId}`, entry,
-        ]));
+        const scope = scoped.journalScope = { appended: [], index: new Map(), patched: new Map(), removed: new Set<number>() };
         const result = await work(scoped);
         if (revision !== this.storageRevision) {
           if (this.hasWrappedOptimisticMethods) throw OPTIMISTIC_TRANSACTION_ESCAPED;
           continue;
         }
         for (const write of commit) write();
-        this.changelog = scoped.changelog;
-        this.changelogIndex = scoped.changelogIndex;
+        this.commitJournal(scope);
         this.changelogSeq = scoped.changelogSeq;
         this.storageRevision++;
         return result;
       }
     });
+  }
+
+  /** Publishes the journal changes a transaction made, touching only what it changed. */
+  private commitJournal(scope: NonNullable<MemoryStorageAdapter["journalScope"]>) {
+    if (scope.removed.size > 0) {
+      for (const entry of this.changelog) {
+        if (scope.removed.has(entry.seq)) this.changelogIndex.delete(`${entry.clientId}:${entry.mutationId}`);
+      }
+      this.changelog = this.changelog.filter(({ seq }) => !scope.removed.has(seq));
+    }
+    for (const [seq, copy] of scope.patched) {
+      let low = 0;
+      let high = this.changelog.length - 1;
+      while (low <= high) {
+        const middle = (low + high) >> 1;
+        const live = this.changelog[middle];
+        if (live.seq === seq) { Object.assign(live, copy); break; }
+        if (live.seq < seq) low = middle + 1;
+        else high = middle - 1;
+      }
+    }
+    for (const entry of scope.appended) {
+      this.changelog.push(entry);
+      this.changelogIndex.set(`${entry.clientId}:${entry.mutationId}`, entry);
+    }
   }
 
   private readonly syncLocks = new Map<string, Promise<unknown>>();
@@ -429,6 +543,7 @@ export class MemoryStorageAdapter implements DatafnStorageAdapter {
   }
 
   async changelogPruneSettled(sequences: readonly number[]) {
+    if (this.journalScope) throw new Error("The journal cannot be cleaned up inside an optimistic transaction");
     this.storageRevision++;
     const selected = new Set(sequences);
     this.changelog = this.changelog.filter((entry) => {
@@ -439,6 +554,7 @@ export class MemoryStorageAdapter implements DatafnStorageAdapter {
   }
 
   async changelogAck(options: { throughSeq: number }): Promise<void> {
+    if (this.journalScope) throw new Error("The journal cannot be cleaned up inside an optimistic transaction");
     this.storageRevision++;
     // Remove acked entries from both array and index
     const removed = this.changelog.filter((e) => e.seq <= options.throughSeq);
@@ -469,6 +585,7 @@ export class MemoryStorageAdapter implements DatafnStorageAdapter {
   }
 
   async clearAll(): Promise<void> {
+    if (this.journalScope) throw new Error("The journal cannot be cleaned up inside an optimistic transaction");
     this.storageRevision++;
     this.changelogSeq = 1;
     this.records.clear();
