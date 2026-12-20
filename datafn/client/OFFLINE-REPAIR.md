@@ -63,3 +63,8 @@ an entry sent before the clear settles nothing.
 
 IndexedDB uses Web Locks when available and a per-database transaction lock
 otherwise.
+
+## Known limits
+
+- A merge records whether it created its record when it was written, and a merge into a row that already exists locally does not wait for the repair of the parent its creation default names. A locally imported row that was never uploaded exists locally and not on the server. So when an insert of that parent expired, and a fresh insert of the same parent was queued after it, a merge into such an imported row is sent first. The server, which has no copy of the row, applies the default, and a database that enforces the foreign key rejects the merge, which the client then settles. Rows that came through a clone or pull are not affected.
+- Applying a repair writes the server's rows, replays the waiting edits and settles the entries as separate storage writes. A storage failure in between leaves the entries pending and the repair runs again.
