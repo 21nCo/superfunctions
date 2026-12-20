@@ -1,8 +1,8 @@
 import { UIFnTokenError, validateTokenTheme, type DesignTokenThemeInput } from '@uifn/tokens';
 import type { ErrorObject } from 'ajv';
 
-import { failure, formatVersion, unsupportedVersion } from './migrations';
-import type { DesignCatalog, DesignDiagnostic, DesignNode, DesignResult, DesignV1, JsonValue } from './types';
+import { failure, readFormatVersion, unsupportedVersion } from './migrations';
+import type { DesignCatalog, DesignDiagnostic, DesignNode, DesignProp, DesignResult, DesignV1, ThemeTokenReference } from './types';
 import validateSchema from './validate-schema-v1.generated.cjs';
 
 const MAX_SLOTS = 256;
@@ -36,7 +36,7 @@ function checkTheme(theme: DesignTokenThemeInput): { ok: true; names: Set<string
   }
 }
 
-function isTokenReference(value: JsonValue): value is { $token: string } {
+function isTokenReference(value: DesignProp): value is ThemeTokenReference {
   return value !== null && typeof value === 'object' && Object.hasOwn(value, '$token');
 }
 
@@ -89,10 +89,9 @@ function checkNodes(
 
 /** Validate a parsed v1 document using a caller-supplied canonical catalog. */
 export function validateDesign(input: unknown, catalog: DesignCatalog): DesignResult<DesignV1> {
-  if (input === null || typeof input !== 'object' || Array.isArray(input)) {
-    return failure('', 'Expected a design document object.');
-  }
-  if (formatVersion(input) !== 1) return unsupportedVersion();
+  const format = readFormatVersion(input);
+  if (!format.ok) return format;
+  if (format.version !== 1) return unsupportedVersion();
   try {
     if (!validateSchema(input)) {
       const diagnostics = (validateSchema.errors ?? [])

@@ -20,10 +20,49 @@
         "schemaVersion": { "type": "integer" },
         "name": { "type": "string", "minLength": 1 },
         "mode": { "enum": ["light", "dark", "high-contrast-light", "high-contrast-dark"] },
-        "tokens": { "type": "object", "additionalProperties": { "$ref": "#/$defs/json" } }
+        "tokens": { "$ref": "#/$defs/tokenGroup" }
       },
       "additionalProperties": { "$ref": "#/$defs/json" }
     },
+    "tokenGroup": {
+      "type": "object",
+      "patternProperties": { "^\\$": { "$ref": "#/$defs/json" } },
+      "additionalProperties": { "$ref": "#/$defs/tokenOrGroup" }
+    },
+    "tokenOrGroup": {
+      "if": { "type": "object", "properties": { "$value": true }, "required": ["$value"] },
+      "then": { "$ref": "#/$defs/token" },
+      "else": { "$ref": "#/$defs/tokenGroup" }
+    },
+    "token": {
+      "type": "object",
+      "required": ["$type", "$value"],
+      "properties": {
+        "$type": { "enum": ["color", "dimension", "duration", "number", "shadow", "fontFamily", "cubicBezier"] },
+        "$value": { "$ref": "#/$defs/tokenValue" },
+        "$description": { "type": "string" },
+        "$extensions": {
+          "type": "object",
+          "properties": {
+            "uifn": {
+              "type": "object",
+              "properties": {
+                "decorativeOnly": { "type": "boolean" },
+                "contrastAgainst": { "type": "string" },
+                "additionalContrastAgainst": { "type": "array", "items": { "type": "string" } },
+                "minimumContrast": { "type": "number" },
+                "fallbackValue": { "$ref": "#/$defs/tokenValue" },
+                "reducedMotionValue": { "$ref": "#/$defs/tokenValue" }
+              },
+              "additionalProperties": { "$ref": "#/$defs/json" }
+            }
+          },
+          "additionalProperties": { "$ref": "#/$defs/json" }
+        }
+      },
+      "additionalProperties": { "$ref": "#/$defs/json" }
+    },
+    "tokenValue": { "type": ["string", "number"] },
     "nodes": { "type": "array", "items": { "$ref": "#/$defs/node" } },
     "node": {
       "type": "object",
@@ -31,15 +70,15 @@
       "properties": { "kind": { "enum": ["component", "text", "alternatives"] } },
       "allOf": [
         {
-          "if": { "properties": { "kind": { "const": "component" } }, "required": ["kind"] },
+          "if": { "type": "object", "properties": { "kind": { "const": "component" } }, "required": ["kind"] },
           "then": { "$ref": "#/$defs/component" }
         },
         {
-          "if": { "properties": { "kind": { "const": "text" } }, "required": ["kind"] },
+          "if": { "type": "object", "properties": { "kind": { "const": "text" } }, "required": ["kind"] },
           "then": { "$ref": "#/$defs/text" }
         },
         {
-          "if": { "properties": { "kind": { "const": "alternatives" } }, "required": ["kind"] },
+          "if": { "type": "object", "properties": { "kind": { "const": "alternatives" } }, "required": ["kind"] },
           "then": { "$ref": "#/$defs/group" }
         }
       ]

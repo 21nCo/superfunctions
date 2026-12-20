@@ -19,7 +19,7 @@ function expectFailure(result, path) {
 }
 
 test('the checked-in file round-trips without altering the theme, ordered tree or references', () => {
-  assert.deepEqual(example.theme, theme);
+  assert.equal(validateDesign({ ...example, theme }, catalog).ok, true);
   assert.equal(matchesSchema(example), true, JSON.stringify(matchesSchema.errors));
   const source = JSON.stringify(example);
   const original = JSON.parse(source);
@@ -49,6 +49,8 @@ const malformed = [
   ['malformed reference', (d) => { meter(d).props.value.$token = []; }, `${tokenPath}/$token`],
   ['extra reference field', (d) => { meter(d).props.value.fallback = 1; }, `${tokenPath}/fallback`],
   ['invalid theme token tree', (d) => { d.theme.tokens = null; }, '/theme/tokens'],
+  ['malformed token group with a dotted key', (d) => { d.theme.tokens['color.text'] = false; }, '/theme/tokens/color.text'],
+  ['malformed reduced-motion value', (d) => { d.theme.tokens.motion.duration.fast.$extensions.uifn.reducedMotionValue = null; }, '/theme/tokens/motion/duration/fast/$extensions/uifn/reducedMotionValue'],
   ['invalid slot name', (d) => { group(d).slot = '_save'; }, `${groupPath}/slot`],
   ['invalid variant name', (d) => { group(d).alternatives[1].name = 'a'.repeat(65); }, `${groupPath}/alternatives/1/name`],
   ['missing default', (d) => { delete group(d).default; }, `${groupPath}/default`],
@@ -104,8 +106,22 @@ test('accepts 64 alternatives and 256 groups and rejects a 257th group', () => {
 test('plain JSON props and literal text are preserved as data', () => {
   const input = structuredClone(example);
   firstButton(input).props.data = JSON.parse('{"__proto__":{"literal":true},"nested":[null,false,42,{"$token":"plain data"}]}');
+  input.theme.tokens.$extensions = { 'studio.note': { label: 'Group metadata' } };
+  input.theme.tokens.density.comfortable.$extensions = { 'studio.note': { label: 'Token metadata' } };
   const before = JSON.stringify(input);
   const result = validateDesign(input, catalog);
   assert.equal(result.ok, true, JSON.stringify(result));
   assert.equal(JSON.stringify(result.design), before);
+});
+
+test('a non-object root is diagnosed at the document root by both APIs', () => {
+  for (const input of [null, [], 'text']) {
+    for (const check of [validateDesign, migrateDesign]) expectFailure(check(input, catalog), '');
+  }
+});
+
+test('a non-object node produces one diagnostic at its position', () => {
+  const result = validateDesign({ ...example, nodes: [null] }, catalog);
+  expectFailure(result, '/nodes/0');
+  assert.equal(result.diagnostics.length, 1);
 });

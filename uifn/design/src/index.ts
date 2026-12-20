@@ -10,6 +10,7 @@ export type {
   DesignDiagnostic,
   DesignFailure,
   DesignNode,
+  DesignProp,
   DesignResult,
   DesignText,
   DesignV1,

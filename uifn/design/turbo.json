@@ -3,6 +3,7 @@
   "tasks": {
     "test": {
       "dependsOn": ["^build"],
+      "outputs": [],
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/uifn/catalog/generated/catalog.json",

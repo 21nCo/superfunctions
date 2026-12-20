@@ -4,14 +4,19 @@ export function failure(path: string, reason: string): DesignFailure {
   return { ok: false, diagnostics: [{ path, reason }] };
 }
 
-export function formatVersion(input: unknown): unknown {
-  return input !== null && typeof input === 'object' && Object.hasOwn(input, 'formatVersion')
-    ? (input as { formatVersion: unknown }).formatVersion
-    : undefined;
-}
-
 export function unsupportedVersion(): DesignFailure {
   return failure('/formatVersion', 'Missing or unsupported design format version.');
+}
+
+export function readFormatVersion(input: unknown): { ok: true; version: number } | DesignFailure {
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+    return failure('', 'Expected a design document object.');
+  }
+  const version = Object.hasOwn(input, 'formatVersion')
+    ? (input as { formatVersion: unknown }).formatVersion
+    : undefined;
+  if (typeof version !== 'number' || !Number.isSafeInteger(version) || version < 1) return unsupportedVersion();
+  return { ok: true, version };
 }
 
 interface MigrationStep {
@@ -25,8 +30,10 @@ export function migrateToVersion(
   target: number,
   versions: ReadonlyMap<number, MigrationStep>,
 ): DesignResult<unknown> {
-  const source = formatVersion(input);
-  if (typeof source !== 'number' || source > target) return unsupportedVersion();
+  const format = readFormatVersion(input);
+  if (!format.ok) return format;
+  const source = format.version;
+  if (source > target) return unsupportedVersion();
   const initial = versions.get(source);
   if (!initial) return unsupportedVersion();
   const validated = initial.validate(input);
@@ -43,9 +50,10 @@ export function migrateToVersion(
       working = upgrade(version === source ? structuredClone(validated.design) : working);
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
-      return failure('', `Migration from version ${version} to ${version + 1} failed: ${reason}`);
+      return failure('', `Migration from version ${version} to ${version + 1} failed with ${reason}`);
     }
-    if (formatVersion(working) !== version + 1) {
+    const migrated = readFormatVersion(working);
+    if (!migrated.ok || migrated.version !== version + 1) {
       return failure('/formatVersion', `Migration from version ${version} must produce version ${version + 1}.`);
     }
     const result = next.validate(working);

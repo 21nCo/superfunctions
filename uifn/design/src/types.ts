@@ -1,12 +1,15 @@
 import type { DesignTokenThemeInput } from '@uifn/tokens';
 
-export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
+type JsonScalar = null | boolean | number | string;
+type JsonObject = { [key: string]: JsonValue };
+export type JsonValue = JsonScalar | JsonValue[] | JsonObject;
 export type ThemeTokenReference = { $token: string };
+export type DesignProp = JsonScalar | JsonValue[] | (JsonObject & { $token?: never }) | ThemeTokenReference;
 
 export interface DesignComponent {
   kind: 'component';
   primitive: string;
-  props?: Record<string, JsonValue | ThemeTokenReference>;
+  props?: Record<string, DesignProp>;
   slots?: Record<string, DesignNode[]>;
 }
 

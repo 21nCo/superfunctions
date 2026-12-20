@@ -1,26 +1,29 @@
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
 import { catalog, example } from './fixtures.mjs';
 
-const repo = fileURLToPath(new URL('../../../', import.meta.url));
+const designRoot = fileURLToPath(new URL('../', import.meta.url));
+const tokenEntry = createRequire(import.meta.url).resolve('@uifn/tokens');
+const tokensRoot = dirname(dirname(tokenEntry));
 
 test('an offline consumer can import the API and schema from the packed package', (t) => {
   const consumer = mkdtempSync(join(tmpdir(), 'uifn-design-pack-'));
   t.after(() => rmSync(consumer, { recursive: true, force: true }));
   const options = { encoding: 'utf8', timeout: 45_000 };
-  const pack = (workspace) => {
+  const pack = (packageRoot) => {
     const [{ filename }] = JSON.parse(execFileSync('npm', [
-      'pack', '--json', '--workspace', workspace, '--pack-destination', consumer, '--ignore-scripts', '--offline',
-    ], { ...options, cwd: repo }));
+      'pack', packageRoot, '--json', '--pack-destination', consumer, '--ignore-scripts', '--offline',
+    ], { ...options, cwd: consumer }));
     return join(consumer, filename);
   };
-  const tokensPackage = pack('@uifn/tokens');
-  const designPackage = pack('@uifn/design');
+  const tokensPackage = pack(tokensRoot);
+  const designPackage = pack(designRoot);
   writeFileSync(join(consumer, 'package.json'), JSON.stringify({ name: 'uifn-design-test-consumer', private: true }));
   execFileSync('npm', [
     'install', '--offline', '--ignore-scripts', '--no-audit', '--no-fund', '--cache', join(consumer, '.npm'),
@@ -33,9 +36,10 @@ test('an offline consumer can import the API and schema from the packed package'
     import { readFileSync } from 'node:fs';
     import { createRequire } from 'node:module';
     import { validateDesign, migrateDesign } from '@uifn/design';
+    import schema from '@uifn/design/schema/v1.json' with { type: 'json' };
     const require = createRequire(import.meta.url);
     const cjs = require('@uifn/design');
-    const schema = require('@uifn/design/schema/v1.json');
+    assert.deepEqual(require('@uifn/design/schema/v1.json'), schema);
     const read = (name) => JSON.parse(readFileSync(name, 'utf8'));
     const document = read('design.json');
     const catalog = read('catalog.json');
