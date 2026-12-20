@@ -440,6 +440,71 @@ describe.each(Object.entries(adapters))("repairing offline changes on %s storage
     expect((await storage.listJoinRows(tagsStore)).map(({ from, to }) => `${from}>${to}`)).toEqual([`${project.id}>${label.id}`]);
   });
 
+  it("keeps the reverse edge of a self-relation when an expired edit wrote the forward one", async () => {
+    const people: DatafnSchema = {
+      resources: [{ name: "people", version: 1, fields: [] }],
+      relations: [{ from: "people", to: "people", type: "many-many", relation: "follows", inverse: "followers", onDelete: { from: "detach" } }],
+    };
+    const store = "join_people_follows_people";
+    const storage = create(["people", store], people);
+    const records = { people: [{ id: "person:a" }, { id: "person:b" }] };
+    await seed(storage, records);
+    await storage.setJoinRows(store, [{ from: "person:b", to: "person:a", fromResource: "people", toResource: "people" }]);
+    await handleOfflineMutation(storage, people, {
+      resource: "people", version: 1, operation: "relate", id: "person:a", clientId, mutationId: "test-expired",
+      relations: { follows: "person:b" },
+    }, time - maxAge);
+    expect((await storage.listJoinRows(store)).map(({ from, to }) => `${from}>${to}`).sort()).toEqual(["person:a>person:b", "person:b>person:a"]);
+    const engine = createEngine(storage, { clone: snapshotRemote(() => records, { joins: { [store]: [] } }) }, people);
+
+    await engine.processPush();
+
+    expect(await storage.changelogList()).toEqual([]);
+    expect((await storage.listJoinRows(store)).map(({ from, to }) => `${from}>${to}`)).toEqual(["person:b>person:a"]);
+  });
+
+  it("does not let an older snapshot pass when the shared repair epoch cannot be read", async () => {
+    const storage = create(["projects"], titleSchema);
+    await storage.upsertRecord("projects", { id: project.id, title: "optimistic" });
+    await handleOfflineMutation(storage, titleSchema, {
+      resource: "projects", version: 1, operation: "merge", id: project.id, clientId, mutationId: "test-expired", record: { title: "optimistic" },
+    }, time - maxAge);
+    const getCursor = storage.getCursor.bind(storage);
+    storage.getCursor = async (key) => {
+      if (key === "__datafn_repair_epoch__") throw new Error("test epoch read failed");
+      return getCursor(key);
+    };
+    const engine = createEngine(storage, { query: queryRemote(() => [{ id: project.id, title: "server" }]) }, titleSchema);
+
+    await engine.processPush();
+
+    expect(await storage.getRecord("projects", project.id)).toMatchObject({ title: "optimistic" });
+    expect((await storage.changelogList()).map(({ repairPending }) => repairPending)).toEqual([true]);
+    await expect(engine.repairEpoch()).rejects.toThrow("test epoch read failed");
+  });
+
+  it("ends a snapshot that began while a repair was applying", async () => {
+    const storage = create(["projects"], titleSchema);
+    await storage.upsertRecord("projects", { id: project.id, title: "optimistic" });
+    await handleOfflineMutation(storage, titleSchema, {
+      resource: "projects", version: 1, operation: "merge", id: project.id, clientId, mutationId: "test-expired", record: { title: "optimistic" },
+    }, time - maxAge);
+    const engine = createEngine(storage, { query: queryRemote(() => [{ id: project.id, title: "server" }]) }, titleSchema);
+    const otherClient = createEngine(storage, {}, titleSchema);
+    let during: string | undefined;
+    const upsert = storage.upsertRecord.bind(storage);
+    // Another client reads the epoch while this repair is writing its rows.
+    storage.upsertRecord = async (resource, row) => {
+      during ??= await otherClient.repairEpoch();
+      return upsert(resource, row);
+    };
+
+    await engine.processPush();
+
+    expect(during).toBeDefined();
+    expect(await otherClient.repairEpoch()).not.toBe(during);
+  });
+
   it("repairs nothing when the shared repair epoch cannot be stored", async () => {
     const storage = create(["projects"], titleSchema);
     await storage.upsertRecord("projects", { id: project.id, title: "optimistic" });

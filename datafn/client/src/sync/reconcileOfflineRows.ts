@@ -34,7 +34,7 @@ function edgeKey(from: unknown, to: unknown): string {
 interface OfflineRepair {
   /** Records whose queued delete removed every edge they had. */
   edgeIds: Set<string>;
-  /** Edges that queued relation edits named, as `[a, b]` in either order. */
+  /** Edges that queued relation edits named, as `[store, from, to]`. */
   edgePairs: Set<string>;
   changes: PullResultCanonical;
   targets: Set<string>;
@@ -225,14 +225,17 @@ export async function readOfflineRepair(
     const target = changelogTarget(entry);
     if (!target || typeof entry.mutation.relations !== "object" || entry.mutation.relations === null) continue;
     for (const [name, payload] of Object.entries(entry.mutation.relations as Record<string, unknown>)) {
-      // Only that relation's own join stores can hold the edge it names.
-      const relation = findRelationMatch(schema, target.resource, name)?.relation;
-      if (relation?.type !== "many-many") continue;
-      const stores = endpointList(relation.from).flatMap((from) => endpointList(relation.to)
-        .map((to) => getJoinStoreKey(from, getRelationKeyName(relation, to), to)));
+      // Only that relation's own join stores can hold the edge it names, in the
+      // direction the edit wrote it (a relation between a resource and itself has both).
+      const match = findRelationMatch(schema, target.resource, name);
+      if (match?.relation.type !== "many-many") continue;
+      const { relation, direction } = match;
+      const edgeStores = (otherId: string) => direction === "forward"
+        ? endpointList(relation.to).map((to) => ({ store: getJoinStoreKey(target.resource, getRelationKeyName(relation, to), to), from: target.id, to: otherId }))
+        : endpointList(relation.from).map((from) => ({ store: getJoinStoreKey(from, getRelationKeyName(relation, target.resource), target.resource), from: otherId, to: target.id }));
       try {
         for (const { toId } of normalizeRelationPayload(payload)) {
-          for (const store of stores) edgePairs.add(JSON.stringify([store, ...[target.id, toId].sort()]));
+          for (const { store, from, to } of edgeStores(toId)) edgePairs.add(JSON.stringify([store, from, to]));
         }
       } catch {
         // A stale payload names no edge.
@@ -257,7 +260,7 @@ export async function includeMissingSnapshotRows(storage: DatafnStorageAdapter, 
     const present = new Set(changes.upsert.map((row) => edgeKey(row.from, row.to)));
     for (const row of await storage.listJoinRows(store)) {
       if (typeof row.from !== "string" || typeof row.to !== "string") continue;
-      if (!present.has(edgeKey(row.from, row.to)) && (repair.edgeIds.has(row.from) || repair.edgeIds.has(row.to) || repair.edgePairs.has(JSON.stringify([store, ...[row.from, row.to].sort()])))) {
+      if (!present.has(edgeKey(row.from, row.to)) && (repair.edgeIds.has(row.from) || repair.edgeIds.has(row.to) || repair.edgePairs.has(JSON.stringify([store, row.from, row.to])))) {
         changes.delete.push({ from: row.from, to: row.to });
       }
     }

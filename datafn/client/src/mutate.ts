@@ -718,6 +718,12 @@ export async function executeMutation(
     codecAppliedMutation,
   );
 
+  // A failure after the record committed leaves repair work behind: let a pass pick it up.
+  const scheduleOnFailure = async (error: unknown): Promise<never> => {
+    await schedulePushFailSoft(schedulePush);
+    throw error;
+  };
+
   // Local-first path (SYNC-MUT-001)
   // Only use local-first when hydration is ready to avoid data integrity issues
   // (e.g., editing a record that exists on remote but not yet synced locally)
@@ -758,11 +764,7 @@ export async function executeMutation(
         const mutationRecord = mut as Record<string, unknown>;
         let result = await withStorageAccess(() =>
           handleOfflineMutation(storage, schema!, mutationRecord, getTimestamp()),
-        ).catch(async (error: unknown) => {
-          // A failure after the record committed leaves repair work behind: let a pass pick it up.
-          await schedulePushFailSoft(schedulePush);
-          throw error;
-        });
+        ).catch(scheduleOnFailure);
 
         // Run afterMutation hooks
         result = schema
@@ -934,7 +936,7 @@ export async function executeMutation(
             try {
               const mutResult = await withStorageAccess(() =>
                 handleOfflineMutation(storage, schema, mutationRecord, getTimestamp()),
-              );
+              ).catch(scheduleOnFailure);
               await tryUpdateSearchIndex(
                 searchProvider,
                 storage,
@@ -955,7 +957,7 @@ export async function executeMutation(
           const mutationToUse = mutationForLocal as Record<string, unknown>;
           result = await withStorageAccess(() =>
             handleOfflineMutation(storage, schema, mutationToUse, getTimestamp()),
-          );
+          ).catch(scheduleOnFailure);
           await tryUpdateSearchIndex(
             searchProvider,
             storage,

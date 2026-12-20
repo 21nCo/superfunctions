@@ -408,7 +408,29 @@ export class SyncEngine {
    * Lets a snapshot read now tell, when it applies, whether a repair finished
    * meanwhile, here or in another client of the same database.
    */
-  repairEpoch = async () => `${this.repairApplies}:${await this.storage.getCursor(REPAIR_EPOCH_CURSOR).catch(() => null) ?? "0"}`;
+  repairEpoch = async () => `${this.repairApplies}:${await this.readSharedRepairEpoch()}`;
+
+  /**
+   * The count other clients of the database share. A failed read is a failure: reading
+   * it as zero would let an older snapshot pass. An adapter that shares no locks
+   * has no other client, so for it a missing or unreadable count is zero.
+   */
+  private async readSharedRepairEpoch(): Promise<string> {
+    try {
+      return await this.storage.getCursor(REPAIR_EPOCH_CURSOR) ?? "0";
+    } catch (error) {
+      if (this.storage.withSyncLock) throw error;
+      return "0";
+    }
+  }
+
+  private async bumpSharedRepairEpoch() {
+    try {
+      await this.storage.setCursor(REPAIR_EPOCH_CURSOR, String(Number(await this.readSharedRepairEpoch()) + 1));
+    } catch (error) {
+      if (this.storage.withSyncLock) throw error;
+    }
+  }
 
   /** Applies a snapshot read since `epoch` unless a repair finished in between. */
   private applyUnlessRepaired<T>(epoch: string, apply: () => Promise<T>): Promise<T> {
@@ -2447,12 +2469,7 @@ export class SyncEngine {
         throw new OfflineRepairCheckpointMoved();
       }
       // Before any row changes, so another client's older snapshot cannot overwrite them.
-      // An adapter that cannot share locks between clients has no other client to tell.
-      try {
-        await this.storage.setCursor(REPAIR_EPOCH_CURSOR, String(Number(await this.storage.getCursor(REPAIR_EPOCH_CURSOR).catch(() => null) ?? 0) + 1));
-      } catch (error) {
-        if (this.storage.withSyncLock) throw error;
-      }
+      await this.bumpSharedRepairEpoch();
       await includeMissingSnapshotRows(this.storage, snapshot);
       await applyPullResult(this.storage, snapshot.changes);
       const rejected: DatafnChangelogEntry[] = [];
@@ -2482,6 +2499,8 @@ export class SyncEngine {
         );
       }
       assertCurrent();
+      // A second bump: a snapshot another client began while this apply ran is stale too.
+      await this.bumpSharedRepairEpoch();
       this.repairApplies++;
       await this.updateOutbox([
         ...begin.entries.map(({ seq }) => ({ seq, settled: true, repairPending: false })),

@@ -274,6 +274,27 @@ describe.each(kinds)("bound storage wrappers on %s storage", (kind) => {
     expect(await target.getRecord("task", "task:idle")).toBeNull();
   });
 
+  it("starts a pass for repair work left by the offline fallback of a failed remote write", async () => {
+    const { target, client, remote } = await setup(kind);
+    // The table is not hydrated, so the write goes to the server first and falls back offline.
+    await target.clearAll();
+    remote.mutation = vi.fn().mockRejectedValue(Object.assign(new Error("offline"), { code: "TRANSPORT_ERROR" }));
+    const update = target.changelogUpdate!.bind(target);
+    let failures = 2;
+    target.changelogUpdate = async (updates) => {
+      if (failures > 0 && updates.some((entry) => entry.staging === false)) { failures--; throw new Error("test release failed"); }
+      return update(updates);
+    };
+    remote.clone.mockImplementation(async ({ page: { table } }: { page: { table: string } }) => ({
+      ok: true, result: { ok: true, completePage: true, data: { [table]: [] }, cursors: { [table]: "1" }, next: { [table]: null } },
+    }));
+
+    await expect(client.mutate({ resource: "task", operation: "merge", id: "task:fallback", mutationId: "test-fallback", record: { title: "x" } }))
+      .rejects.toThrow("test release failed");
+
+    await vi.waitFor(async () => expect(await target.changelogList({ includeDeferred: true })).toEqual([]));
+  });
+
   it("publishes an edit after one failed staging release", async () => {
     const { target, client } = await setup(kind);
     const update = target.changelogUpdate!.bind(target);
