@@ -113,7 +113,7 @@ export class DebouncerMap {
         reject,
         timer: setTimeout(() => {
           void this.withPending(async () => {
-            if (this.pending.get(key) === item) await this.flushPending(key);
+            if (this.pending.get(key) === item) void this.startFlush(key)?.catch(() => {});
           }).catch(() => {});
         }, delayMs),
       };
@@ -129,23 +129,27 @@ export class DebouncerMap {
    */
   async flush(key?: string): Promise<void> {
     if (key === undefined) return;
-    await this.withPending(async () => {
+    // The executors run outside the queue: one may write again and must
+    // find the queue free.
+    const tasks = await this.withPending(async () => {
       const prior = [...this.executing].filter(([, executingKey]) => executingKey === key).map(([task]) => task);
-      await Promise.all([...prior, this.flushPending(key)]);
+      const started = this.startFlush(key);
+      return started ? [...prior, started] : prior;
     });
+    await Promise.all(tasks);
   }
 
   async flushPending(key: string): Promise<void> {
+    await this.startFlush(key);
+  }
+
+  /** Takes the pending edit for `key` and starts publishing it. */
+  private startFlush(key: string): Promise<void> | undefined {
     const pending = this.pending.get(key);
-    if (!pending) {
-      return; // Nothing to flush
-    }
-    
-    // Clear the timer and remove from pending
+    if (!pending) return undefined;
     clearTimeout(pending.timer);
     this.pending.delete(key);
-    
-    await this.execute(key, pending);
+    return this.execute(key, pending);
   }
 
   /**
@@ -153,11 +157,12 @@ export class DebouncerMap {
    *
    * @returns Promise that resolves when all mutations complete
    */
-  flushAll(): Promise<void> {
-    return this.withPending(async () => {
-      for (const key of this.pending.keys()) void this.flushPending(key).catch(() => {});
-      await Promise.allSettled(this.executing.keys());
+  async flushAll(): Promise<void> {
+    const tasks = await this.withPending(async () => {
+      for (const key of [...this.pending.keys()]) void this.startFlush(key)?.catch(() => {});
+      return [...this.executing.keys()];
     });
+    await Promise.allSettled(tasks);
   }
 
   /** Drops pending edits without publishing them, for a client whose storage was cleared. */

@@ -738,28 +738,35 @@ export async function handleOfflineMutation(
 
 export async function stageOfflineWrite(
   storage: DatafnStorageAdapter,
-  stage: (target: DatafnStorageAdapter, staging?: true) => Promise<DatafnChangelogEntry>,
+  append: (target: DatafnStorageAdapter, staging?: true) => Promise<DatafnChangelogEntry>,
   apply: (target: DatafnStorageAdapter, preserveMergeCreation?: boolean) => Promise<void>,
   shouldApply: (entry: DatafnChangelogEntry) => boolean = () => true,
 ): Promise<DatafnChangelogEntry> {
-  let lastSeq: number | undefined;
+  const lastSeq = storage.hasWrappedOptimisticMethods && storage.changelogUpdate
+    ? (await storage.changelogList({ limit: 0xffffffff, includeDeferred: true })).reduce((last, entry) => Math.max(last, entry.seq), 0)
+    : undefined;
+  try {
+    return await stageEntry(storage, append, apply, shouldApply);
+  } catch (error) {
+    // A wrapper can persist the row and then reject. Its staging entry would
+    // fence every later write that depends on it, so settle what appeared.
+    if (lastSeq !== undefined) {
+      const orphans = (await storage.changelogList({ limit: 0xffffffff, includeDeferred: true }).catch(() => []))
+        .filter((entry) => entry.seq > lastSeq && entry.staging && !entry.settled);
+      await storage.changelogUpdate!(orphans.map(({ seq }) => ({ seq, settled: true }))).catch(() => {});
+    }
+    throw error;
+  }
+}
+
+async function stageEntry(
+  storage: DatafnStorageAdapter,
+  stage: (target: DatafnStorageAdapter, staging?: true) => Promise<DatafnChangelogEntry>,
+  apply: (target: DatafnStorageAdapter, preserveMergeCreation?: boolean) => Promise<void>,
+  shouldApply: (entry: DatafnChangelogEntry) => boolean,
+): Promise<DatafnChangelogEntry> {
   const append = async (target: DatafnStorageAdapter, staging?: true) => {
-    if (staging && storage.hasWrappedOptimisticMethods) {
-      lastSeq ??= (await storage.changelogList({ limit: 0xffffffff, includeDeferred: true })).reduce((last, { seq }) => Math.max(last, seq), 0);
-    }
-    let entry: DatafnChangelogEntry;
-    try {
-      entry = await stage(target, staging);
-    } catch (error) {
-      // A wrapper can persist the row and then reject. Its staging entry would
-      // fence every later write that depends on it, so settle what appeared.
-      if (staging && lastSeq !== undefined && storage.changelogUpdate) {
-        const orphans = (await storage.changelogList({ limit: 0xffffffff, includeDeferred: true }).catch(() => []))
-          .filter((candidate) => candidate.seq > lastSeq! && candidate.staging && !candidate.settled);
-        await storage.changelogUpdate(orphans.map(({ seq }) => ({ seq, settled: true }))).catch(() => {});
-      }
-      throw error;
-    }
+    const entry = await stage(target, staging);
     // Reusing a repair-only entry would report success for a write that is never sent.
     if (entry.repairPending && !entry.settled) {
       throw createClientError("CONFLICT", "This mutation is waiting for offline repair and cannot be retried yet", { path: "$" });

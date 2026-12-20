@@ -318,3 +318,39 @@ describe.each(kinds)("storage lifetime on %s storage", (kind) => {
     await newer.destroy();
   });
 });
+
+describe.each(kinds)("callback isolation on %s storage", (kind) => {
+  it("lets a debounced KV write run a hook that writes again without blocking the queue or teardown", async () => {
+    const target = make[kind]();
+    let nested = 0;
+    const holder: { client?: DatafnClient<DatafnSchema> } = {};
+    const client = createDatafnClient({
+      schema, storage: target, clientId: "test-hooks",
+      sync: { mode: "sync", offlinability: true, remoteAdapter: { push: vi.fn(), query: vi.fn() } as never },
+      plugins: [{
+        name: "test-nested-write", runsOn: ["client"],
+        async afterMutation() {
+          if (nested++ > 0) return;
+          await holder.client!.mutate({ resource: "task", operation: "merge", id: "task:nested", record: { title: "nested" }, debounceKey: "nested", debounceMs: 10 });
+        },
+      }],
+    } as never);
+    holder.client = client as never;
+    for (const resource of ["task", "project", "label", "kv"]) {
+      await target.setHydrationState(resource, "hydrating");
+      await target.setHydrationState(resource, "ready");
+    }
+
+    const result = await Promise.race([
+      client.kv.set("hooked", 1, { debounceMs: 10 }),
+      new Promise((resolve) => setTimeout(() => resolve("stuck"), 1_000)),
+    ]);
+    expect(result).toEqual({ ok: true, key: "hooked" });
+    await vi.waitFor(async () => expect(await target.getRecord("task", "task:nested")).toMatchObject({ title: "nested" }));
+    const destroyed = await Promise.race([
+      client.destroy().then(() => "destroyed"),
+      new Promise((resolve) => setTimeout(() => resolve("stuck"), 1_000)),
+    ]);
+    expect(destroyed).toBe("destroyed");
+  });
+});
