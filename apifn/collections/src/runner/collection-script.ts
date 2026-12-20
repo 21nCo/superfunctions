@@ -94,8 +94,8 @@ export async function executeCollectionPreRequestScript(
         worker.once("error", reject);
         worker.once("exit", (exitCode) => {
           // A natural exit lets Node deliver the worker's standard output.
-          if (performance.now() >= deadline) reachDeadline();
-          else if (exitCode === 0 && completed) resolve(completed);
+          if (exitCode === 0 && completed) resolve(completed);
+          else if (performance.now() >= deadline) timeOut();
           else reject(new Error(`Script worker exited without a result (code ${exitCode})`));
         });
       });
