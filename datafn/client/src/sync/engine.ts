@@ -36,6 +36,7 @@ import {
 import {
   buildSearchIndexFingerprint,
   clearSearchIndexCurrent,
+  isSearchIndexMarkedCurrent,
   deriveSearchProviderResources,
   markSearchIndexCurrent,
   type DatafnSearchIndexResource,
@@ -396,7 +397,7 @@ export class SyncEngine {
   private expiryTimer: ReturnType<typeof setTimeout> | undefined;
   private deferredPushTimer: ReturnType<typeof setTimeout> | undefined;
   /** Refused or expired entries wait here for an authoritative read. */
-  private repairing?: Promise<Array<[string, string[]]>>;
+  private repairing?: Promise<Array<[string, string[], boolean]>>;
   private repairWanted = false;
   private repairAbort?: AbortController;
   private repairRetryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -406,7 +407,7 @@ export class SyncEngine {
   /** True from the start of start() until its initial sync ends. */
   private startingSync = false;
   /** Repaired rows whose search index waits for the initial sync, which indexes the same resources. */
-  private deferredIndexing: Array<[string, string[]]> = [];
+  private deferredIndexing: Array<[string, string[], boolean]> = [];
   /** Counts applied repairs, so a pull that read before one does not write over it. */
   private repairApplies = 0;
   /**
@@ -595,10 +596,13 @@ export class SyncEngine {
       if (session === this.startSession) this.started = false;
       throw error;
     } finally {
-      // The repaired rows' search index can be updated now that the initial sync has indexed its own.
-      this.startingSync = false;
-      const deferred = this.deferredIndexing.splice(0);
-      if (deferred.length > 0) void this.indexRepairedRows(deferred, new AbortController().signal).catch(() => {});
+      // Only the current start owns the queue; a start that stop() superseded leaves it to the next.
+      if (session === this.startSession) {
+        // The repaired rows' search index can be updated now that the initial sync has indexed its own.
+        this.startingSync = false;
+        const deferred = this.deferredIndexing.splice(0);
+        if (deferred.length > 0) void this.indexRepairedRows(deferred, new AbortController().signal).catch(() => {});
+      }
     }
     if (!this.started || generation !== this.wsGeneration) return;
 
@@ -2443,7 +2447,7 @@ export class SyncEngine {
     };
     const controller = new AbortController();
     this.repairAbort = controller;
-    const repairing = (async (): Promise<Array<[string, string[]]>> => {
+    const repairing = (async (): Promise<Array<[string, string[], boolean]>> => {
       try {
         this.repairWanted = false;
         const repaired = await this.repairOnce(controller.signal, assertCurrent);
@@ -2493,7 +2497,7 @@ export class SyncEngine {
     });
   }
 
-  private async repairOnce(signal: AbortSignal, assertCurrent: () => void): Promise<Array<[string, string[]]>> {
+  private async repairOnce(signal: AbortSignal, assertCurrent: () => void): Promise<Array<[string, string[], boolean]>> {
     const begin = await this.withLocalWrite(async () => {
       assertCurrent();
       const outbox = await this.readOutbox();
@@ -2522,6 +2526,9 @@ export class SyncEngine {
       }
       // Before any row changes, so another client's older snapshot cannot overwrite them.
       await this.advanceSharedRepairEpoch(false);
+      // The index no longer matches once the rows change. Clear its marker now, stored with them, so a
+      // reload before the index update rebuilds it; the update marks it current again.
+      const indexWasCurrent = await this.invalidateSearchIndexes(snapshot.resources);
       const rejected: DatafnChangelogEntry[] = [];
       try {
         await includeMissingSnapshotRows(this.storage, snapshot);
@@ -2572,10 +2579,10 @@ export class SyncEngine {
         timestampMs: this.getTimestamp(), action: entry.mutation.operation,
         context: { code: "CONFLICT", message: "Offline change was written for an older schema version", path: "$" },
       } as any);
-      return snapshot.resources.map((resource): [string, string[]] => [resource, [
+      return snapshot.resources.map((resource): [string, string[], boolean] => [resource, [
         ...recordIds(snapshot.changes.records[resource] ?? []),
         ...(snapshot.changes.deleted[resource] ?? []),
-      ]]);
+      ], indexWasCurrent.has(resource)]);
     }));
   }
 
@@ -2596,13 +2603,28 @@ export class SyncEngine {
     }
   }
 
-  private async indexRepairedRows(repaired: Array<[string, string[]]>, signal: AbortSignal) {
+  /** Clears the stored current-marker of each search index among `resources`; returns those that had it. */
+  private async invalidateSearchIndexes(resources: readonly string[]): Promise<Set<string>> {
+    const was = new Set<string>();
+    if (!this.searchProvider || isNativeBackedSearchProvider(this.searchProvider)) return was;
+    for (const resource of resources) {
+      const fingerprint = this.getSearchIndexFingerprint(resource);
+      if (!fingerprint) continue;
+      if (await isSearchIndexMarkedCurrent({ storage: this.storage, resource, fingerprint })) was.add(resource);
+      await this.clearSearchIndexComplete(resource);
+    }
+    return was;
+  }
+
+  private async indexRepairedRows(repaired: Array<[string, string[], boolean]>, signal: AbortSignal) {
     const searchProvider = this.searchProvider;
     if (!searchProvider || isNativeBackedSearchProvider(searchProvider)) return;
-    for (const [resource, ids] of repaired) {
+    for (const [resource, ids, wasCurrent] of repaired) {
       if (signal.aborted) return;
       try {
         await indexStoredRecords(searchProvider, this.storage, resource, ids);
+        // The marker was cleared when the rows changed, so a reload before this point rebuilds the index.
+        if (wasCurrent) await this.markSearchIndexComplete(resource);
       } catch {
         await this.clearSearchIndexComplete(resource);
       }

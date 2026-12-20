@@ -12,8 +12,9 @@ import { SyncEngine } from "../engine.js";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => { resolve = done; });
-  return { promise, resolve };
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail; });
+  return { promise, resolve, reject };
 }
 
 const clientId = "test-offline-client";
@@ -668,6 +669,62 @@ describe.each(Object.entries(adapters))("repairing offline changes on %s storage
 
     expect(await storage.getRecord("projects", project.id)).toBeNull();
     expect(await storage.getRecord("projects", "project:2")).toMatchObject({ title: "cloned" });
+  }, 10_000);
+
+  it("leaves a repaired index marked as not current until its update has finished", async () => {
+    const searchSchema: DatafnSchema = { resources: [{ ...titleSchema.resources[0], indices: { search: ["title"] } }] };
+    const storage = create(["projects"], searchSchema);
+    await storage.upsertRecord("projects", { id: project.id, title: "optimistic" });
+    await handleOfflineMutation(storage, searchSchema, {
+      resource: "projects", version: 1, operation: "merge", id: project.id, clientId, mutationId: "test-expired", record: { title: "optimistic" },
+    }, time - maxAge);
+    const release = deferred<void>();
+    const entered = deferred<void>();
+    const provider = { name: "provider", search: vi.fn(), searchAll: vi.fn(), updateIndices: vi.fn(async () => { entered.resolve(); await release.promise; }) };
+    const engine = createEngine(storage, { query: queryRemote(() => [{ id: project.id, title: "server" }]) }, searchSchema, {}, provider);
+    const [resource] = deriveSearchProviderResources(searchSchema);
+    const fingerprint = buildSearchIndexFingerprint({ providerName: provider.name, resource });
+    await markSearchIndexCurrent({ storage, resource: "projects", fingerprint });
+
+    const repairing = engine.processPush();
+    await entered.promise;
+    // The rows are repaired and the index is not yet: a reload now must rebuild it.
+    expect(await getSearchIndexMarkerState({ storage, resource: "projects" })).toEqual({ exists: false });
+    release.resolve();
+    await repairing;
+
+    expect(await getSearchIndexMarkerState({ storage, resource: "projects" })).toMatchObject({ exists: true, fingerprint });
+  });
+
+  it("lets only the current start flush the repair indexing it deferred", async () => {
+    const searchSchema: DatafnSchema = { resources: [{ ...titleSchema.resources[0], indices: { search: ["title"] } }] };
+    const storage = create(["projects"], searchSchema);
+    await storage.upsertRecord("projects", { id: project.id, title: "optimistic" });
+    await handleOfflineMutation(storage, searchSchema, {
+      resource: "projects", version: 1, operation: "merge", id: project.id, clientId, mutationId: "test-expired", record: { title: "optimistic" },
+    }, time - maxAge);
+    await storage.changelogUpdate!([{ seq: (await storage.changelogList())[0].seq, repairPending: true }]);
+    await storage.setCursor("__datafn_repair_epoch__", "1");
+    const page = { ok: true, result: { ok: true, data: { projects: [{ id: "project:2", title: "cloned" }] }, cursors: { projects: "1" }, joins: {} } };
+    const replies = [deferred<unknown>(), deferred<unknown>()];
+    const clone = vi.fn(() => replies[clone.mock.calls.length - 1].promise);
+    const provider = {
+      name: "provider", search: vi.fn(), searchAll: vi.fn(),
+      updateIndices: vi.fn(({ operation }: { operation: string }) => operation === "delete" ? new Promise(() => {}) : Promise.resolve()),
+    };
+    const engine = createEngine(storage, { clone, pull: vi.fn(), query: queryRemote(() => []) }, searchSchema, {}, provider);
+
+    const first = engine.start().then(() => "started", () => "failed");
+    await vi.waitFor(() => expect(clone).toHaveBeenCalledTimes(1));
+    engine.stop();
+    const second = engine.start().then(() => "started", () => "failed");
+    await vi.waitFor(() => expect(clone).toHaveBeenCalledTimes(2));
+    // The superseded start fails while the current one still waits for its clone.
+    replies[0].reject(new Error("test request failed"));
+    expect(await first).toBe("failed");
+    replies[1].resolve(page);
+
+    await expect(Promise.race([second, new Promise((resolve) => setTimeout(() => resolve("waiting"), 3_000))])).resolves.toBe("started");
   }, 10_000);
 
   it("ends a snapshot that began while a repair was applying", async () => {
