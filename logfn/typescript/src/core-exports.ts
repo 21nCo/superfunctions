@@ -73,3 +73,41 @@ export type {
   HttpSinkResponse,
   HttpSinkStats,
 } from "./sinks/http.js";
+
+// Key-decision event contract
+export {
+  KEY_DECISION_EVENT_TYPE,
+  KEY_DECISION_EVENT_VERSION,
+  SUPPORTED_KEY_DECISION_EVENT_VERSIONS,
+  KEY_DECISION_STAGES,
+  KEY_DECISION_OUTCOMES,
+  KEY_DECISION_KEY_ROLES,
+  KEY_DECISION_CATEGORIES,
+  KEY_DECISION_REDACTION_KEYS,
+  KEY_DECISION_REDACTION_PATTERNS,
+  KeyDecisionEventError,
+  validateKeyDecisionEvent,
+  isValidKeyDecisionEvent,
+  assertValidKeyDecisionEvent,
+  redactKeyDecisionEvent,
+  createKeyDecisionEvent,
+  toKeyDecisionLogEvent,
+  fromKeyDecisionLogEvent,
+} from "./key-decision.js";
+export type {
+  KeyDecisionEventType,
+  KeyDecisionEventVersion,
+  KeyDecisionStage,
+  KeyDecisionOutcome,
+  KeyDecisionKeyRole,
+  KeyDecisionKnownCategory,
+  KeyDecisionCorrelation,
+  KeyDecisionSafeIdentity,
+  KeyDecisionEvent,
+  KeyDecisionEventInput,
+  KeyDecisionValidationErrorCode,
+  KeyDecisionValidationIssue,
+  KeyDecisionValidationResult,
+  KeyDecisionRedactionOptions,
+  ToKeyDecisionLogEventOptions,
+} from "./key-decision.js";
