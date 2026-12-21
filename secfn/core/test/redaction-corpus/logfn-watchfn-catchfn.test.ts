@@ -1,16 +1,21 @@
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 
+import { MAX_ENTRY_BYTES } from "../../../../catchfn/typescript/src/utils/serialization.js";
 import { catchfnCases } from "./cases/catchfn.js";
 import { FAMILIES, KEY_TABLE, SEPARATOR_CODE_POINTS, sampleIndices } from "./cases/logfn-generators.js";
 import { RUNTIME_DISAGREEMENTS, SAMPLE_SIZES, SEED, VECTOR_PATHS, VECTORS_WITHOUT_HIDDEN, familyCases, logfnCases } from "./cases/logfn.js";
 import { allCases } from "./cases/index.js";
 import { catchfnDriver } from "./drivers/catchfn.js";
-import { logfnDriver, logfnPythonDriver, unredacted } from "./drivers/logfn.js";
+import { logfnDriver, logfnPythonDriver, probePython, pythonRequest, unredactedHooks } from "./drivers/logfn.js";
+import { evaluate, resolveCase, resolveSpan, runCase, type Driver } from "./evaluate.js";
 import { RECORD, describeFloor, expectCoverage, expectSpansLocated, readFloor } from "./floor-suite.js";
-import { validateManifest } from "./schema.js";
+import { decodeLogfnPythonCase, readLogfnPythonCases, writeLogfnPythonCases } from "./logfn-python-export.js";
+import { buildInput, validateManifest } from "./schema.js";
 
 /**
  * LogFn (both runtimes) and CatchFn cases. WatchFn's LogFn-integration cases need the WatchFn
@@ -36,6 +41,10 @@ const SEED_EXAMPLES: Record<string, { size: number; first: number[] }> = {
 const SAMPLE_DIGEST = "b739f2790139950437deb59593e1945148d4b3ba95f71014a7697549fa80f73e";
 
 describe("LogFn and CatchFn corpus cases", () => {
+  afterAll(async () => {
+    await logfnPythonDriver.close?.();
+  });
+
   it("accepts every case, with unique IDs and inputs", () => {
     expect(validateManifest(cases)).toEqual([]);
   });
@@ -92,12 +101,140 @@ describe("LogFn and CatchFn corpus cases", () => {
 
   it("reaches the output through each subclass fixture's own hooks when nothing redacts it", async () => {
     const python = await logfnPythonDriver.available();
-    for (const testCase of logfnCases.filter((entry) => entry.id.startsWith("logfn/subclass-"))) {
-      const privates = testCase.hidden.map(String);
-      expect(privates.some((text) => text.includes("private"))).toBe(true);
-      const outputs = [await unredacted("typescript", testCase), ...(python ? [await unredacted("python", testCase)] : [])];
-      // Each runtime's sink writes at least one private value the fixture hides behind a hook.
-      for (const output of outputs) expect(privates.some((text) => output.includes(text)), `${testCase.id}: ${output}`).toBe(true);
+    const byId = new Map(logfnCases.filter((entry) => entry.id.startsWith("logfn/subclass-")).map((entry) => [entry.id, entry]));
+    expect([...byId.keys()]).toEqual(["logfn/subclass-serialization", "logfn/subclass-serialization-python"]);
+    try {
+      const basic = byId.get("logfn/subclass-serialization")!;
+      const basicTs = await unredactedHooks("typescript", basic);
+      expect(basicTs.toJSON).toContain("serializer-private");
+      expect(basicTs.iterated).toContain("kept-one");
+      expect(basicTs.iterated).not.toContain("serializer-private");
+
+      const pyCase = byId.get("logfn/subclass-serialization-python")!;
+      const pyTs = await unredactedHooks("typescript", pyCase);
+      expect(pyTs.toJSON).toContain("reduce-private");
+      expect(pyTs.toJSON).not.toContain("iter-private");
+      expect(pyTs.iterated).toContain("iter-private");
+      expect(pyTs.iterated).not.toContain("reduce-private");
+
+      if (python) {
+        const basicPy = await unredactedHooks("python", basic);
+        expect(basicPy.str).toContain("serializer-private");
+        expect(basicPy.reduce).toContain("serializer-private");
+        expect(basicPy.iterated).toContain("kept-one");
+        expect(basicPy.iterated).not.toContain("serializer-private");
+
+        const pyPy = await unredactedHooks("python", pyCase);
+        expect(pyPy.str).toContain("reduce-private");
+        expect(pyPy.str).not.toContain("iter-private");
+        expect(pyPy.reduce).toContain("reduce-private");
+        expect(pyPy.reduce).not.toContain("iter-private");
+        expect(pyPy.iterated).toContain("iter-private");
+        expect(pyPy.iterated).not.toContain("reduce-private");
+      }
+    } finally {
+      // Close the Python worker here too so running this test alone leaves no live worker behind.
+      await logfnPythonDriver.close?.();
+    }
+  });
+
+  it("carries every vector absent entry as an exact-output hidden span without fragment checks", () => {
+    const vectors = JSON.parse(readFileSync(VECTOR_PATHS[0]!, "utf8")) as { vectors: Array<{ id: string; absent?: string[] }> };
+    for (const vector of vectors.vectors) {
+      const testCase = logfnCases.find((entry) => entry.id === `logfn/vector/${vector.id}`);
+      expect(testCase, vector.id).toBeDefined();
+      const exactTexts = testCase!.hidden
+        .filter((spec): spec is { text: string; exact: true } => typeof spec === "object" && spec.exact === true && typeof spec.text === "string")
+        .map((spec) => spec.text);
+      expect(exactTexts, vector.id).toEqual([...new Set(vector.absent ?? [])]);
+    }
+    const stubDriver: Driver = {
+      product: "logfn", mode: "redact", entries: ["logfn.redactEvent"], implementation: "stub",
+      available: async () => true, run: async () => ({ output: "" }),
+    };
+    const exactCase = logfnCases.find((entry) => entry.id === "logfn/vector/redacted-key-collisions")!;
+    const spans = resolveCase(exactCase, buildInput(exactCase));
+    // Exact check ignores shared fragments (`example.com`), catches exact `cy@example.com`, and handles text absent from input.
+    const keptFragmentOnly = evaluate(stubDriver, spans, { output: "example.com\n\u0000\n[redacted]", value: {} });
+    expect(keptFragmentOnly.missed).toEqual([]);
+    const leakedExact = evaluate(stubDriver, spans, { output: "cy@example.com", value: {} });
+    expect(leakedExact.missed).toEqual(["exact:cy@example.com"]);
+    const customCase = logfnCases.find((entry) => entry.id === "logfn/vector/custom-replacement")!;
+    const customSpans = resolveCase(customCase, buildInput(customCase));
+    expect(customSpans.hidden.map((span) => span.label)).toContain("exact:[redacted]");
+    expect(evaluate(stubDriver, customSpans, { output: "password=[redacted]", value: {} }).missed).toContain("exact:[redacted]");
+  });
+
+  it("checks allowlisted-paths with path-scoped hidden spans so userId survives while msg and short pw are checked", () => {
+    const allowlisted = logfnCases.find((entry) => entry.id === "logfn/vector/allowlisted-paths")!;
+    const input = buildInput(allowlisted);
+    const spans = resolveCase(allowlisted, input);
+    expect(spans.hidden.map((span) => [span.path, span.text, span.scoped])).toEqual([
+      ["msg", "ada@example.com", true],
+      ["ctx.support.password", "pw", true],
+      ["ctx.other", "bob@example.com", true],
+    ]);
+    expect(spans.safe.map((span) => [span.path, span.text])).toEqual([
+      ["ctx.support.email", "help@example.com"],
+      ["userId", "ada@example.com"],
+    ]);
+    const stubDriver: Driver = {
+      product: "logfn", mode: "redact", entries: ["logfn.redactEvent"], implementation: "stub",
+      available: async () => true, run: async () => ({ output: "" }),
+    };
+    const leakedMsg = { msg: "contact ada@example.com", ctx: { support: { email: "help@example.com", password: "[redacted]" }, other: "[redacted]" }, userId: "ada@example.com" };
+    expect(evaluate(stubDriver, spans, { output: JSON.stringify(leakedMsg), value: leakedMsg }).missed).toEqual(["msg:8-23"]);
+    const leakedPw = { msg: "contact [redacted]", ctx: { support: { email: "help@example.com", password: "pw" }, other: "[redacted]" }, userId: "ada@example.com" };
+    expect(evaluate(stubDriver, spans, { output: JSON.stringify(leakedPw), value: leakedPw }).missed).toEqual(["ctx.support.password:0-2"]);
+  });
+
+  it("imports the CatchFn expanding and many-key byte-budget fixtures and measures outputBytes", async () => {
+    for (const id of ["catchfn/byte-budget-expanding", "catchfn/byte-budget-many-keys"]) {
+      const testCase = catchfnCases.find((entry) => entry.id === id);
+      expect(testCase?.bounds?.maxOutputBytes, id).toBe(MAX_ENTRY_BYTES);
+      const { floor, outputBytes } = await runCase(catchfnDriver, testCase!);
+      expect(floor.missed, id).toEqual([]);
+      expect(floor.lost, id).toEqual([]);
+      expect(outputBytes, id).toBeLessThanOrEqual(MAX_ENTRY_BYTES);
+    }
+  });
+
+  it("resolves CatchFn card-multiple digit groups to their exact non-overlapping offsets", () => {
+    const multi = catchfnCases.find((entry) => entry.id === "catchfn/card-multiple")!;
+    const input = buildInput(multi);
+    const labels = multi.hidden.map((spec) => resolveSpan(input, spec).label);
+    expect(labels).toEqual(["7-23", "7-11", "11-15", "15-19", "19-23", "28-47", "28-32", "33-37", "38-42", "43-47"]);
+  });
+
+  it("kills a Python interpreter probe that ignores SIGTERM instead of stalling collection", () => {
+    const dir = mkdtempSync(join(tmpdir(), "logfn-python-probe-"));
+    try {
+      const stub = join(dir, "ignore-term.sh");
+      writeFileSync(stub, `#!/bin/sh\ntrap '' TERM\nexec "${process.execPath}" -e 'process.on("SIGTERM", () => {}); setTimeout(() => {}, 30000);'\n`);
+      chmodSync(stub, 0o755);
+      const started = performance.now();
+      expect(probePython(stub, 250)).toBe(false);
+      expect(performance.now() - started).toBeLessThan(5_000);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps the exported Python case file in sync with logfnCases", () => {
+    if (RECORD) writeLogfnPythonCases(logfnCases);
+    const exported = readLogfnPythonCases();
+    expect(exported.schema).toBe("logfn-python-cases.v1");
+    expect(exported.cases).toHaveLength(logfnCases.length);
+    for (let index = 0; index < logfnCases.length; index += 1) {
+      const testCase = logfnCases[index]!;
+      const decoded = decodeLogfnPythonCase(exported.cases[index]!);
+      const input = buildInput(testCase);
+      const spans = resolveCase(testCase, input);
+      expect(decoded.id).toBe(testCase.id);
+      expect(decoded.status).toBe(testCase.status);
+      expect(decoded.request).toEqual(pythonRequest(testCase, input));
+      expect(decoded.hidden).toEqual(spans.hidden);
+      expect(decoded.safe).toEqual(spans.safe);
     }
   });
 

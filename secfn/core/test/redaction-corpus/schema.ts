@@ -72,9 +72,10 @@ export interface CaseContext {
  * appear in the output. `path` names the field holding it for structured input;
  * a path without text means the whole field value. `scoped` checks the span only
  * in the output at that path, for text that a typed field elsewhere keeps by design
- * (a credential spelled like an enum value).
+ * (a credential spelled like an enum value). `exact` checks the exact text in the
+ * output, independent of input offsets and fragment checks.
  */
-export type HiddenSpec = string | { text?: string; path?: string; occurrence?: number; scoped?: true };
+export type HiddenSpec = string | { text?: string; path?: string; occurrence?: number; scoped?: true; exact?: true };
 
 /** Text or typed field that must survive exactly. */
 export type SafeSpec = string | { text?: string; path?: string };
@@ -84,6 +85,8 @@ export interface CaseBounds {
   maxMs?: number;
   /** Input size the case is built at, in UTF-16 code units. */
   inputLength?: number;
+  /** Serialized output size ceiling for one run, in UTF-8 bytes. */
+  maxOutputBytes?: number;
 }
 
 export interface RedactionCase {
@@ -188,9 +191,15 @@ export function validateCase(value: unknown): string[] {
     for (const spec of testCase.hidden) {
       if (typeof spec === "string" ? spec === "" : !spec?.text && !spec?.path) errors.push("hidden span needs text or a path");
       if (typeof spec === "object" && spec?.scoped && !spec.path) errors.push("a scoped hidden span needs a path");
+      if (typeof spec === "object" && spec?.exact && !spec.text) errors.push("an exact hidden span needs text");
+      if (typeof spec === "object" && spec?.exact && spec.occurrence !== undefined) errors.push("an exact hidden span cannot use occurrence");
+      if (typeof spec === "object" && spec?.exact && spec.path && !spec.scoped) errors.push("an exact hidden span with a path must be scoped");
     }
   }
   if (testCase.safe !== undefined && !Array.isArray(testCase.safe)) errors.push("safe must be a list");
+  if (testCase.bounds?.maxOutputBytes !== undefined && (!Number.isInteger(testCase.bounds.maxOutputBytes) || testCase.bounds.maxOutputBytes <= 0)) {
+    errors.push("bounds.maxOutputBytes must be a positive integer");
+  }
   return errors;
 }
 

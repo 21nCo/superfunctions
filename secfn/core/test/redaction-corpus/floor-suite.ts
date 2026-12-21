@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 
 import { afterAll, describe, expect, it } from "vitest";
 
-import { declaredLabels, flatten, fragments, resolveSpan, runCase, type CaseFloor, type Driver } from "./evaluate.js";
+import { declaredLabels, flatten, fragments, readPath, resolveSpan, runCase, type CaseFloor, type Driver } from "./evaluate.js";
 import { buildInput, type RedactionCase } from "./schema.js";
 
 const here = (path: string) => fileURLToPath(new URL(path, import.meta.url));
@@ -71,11 +71,14 @@ export function expectSpansLocated(cases: readonly RedactionCase[]): void {
     if (testCase.product !== "nos") {
       const text = typeof input === "string" ? input : flatten(input, { stacks: false });
       for (const spec of testCase.hidden) {
-        const { text: secret } = resolveSpan(input, spec);
+        const { text: secret, path, scoped, exact } = resolveSpan(input, spec);
+        if (exact) continue;
+        const scopeValue = scoped && path !== undefined ? readPath(input, path) : input;
+        const scopeText = scoped ? (typeof scopeValue === "string" ? scopeValue : flatten(scopeValue, { stacks: false })) : text;
         const parts = secret.split(/[\s,;&#"'=:/@?]+/).filter(Boolean);
         if (parts.length > 1) expect(parts.filter((part) => part.length < 3), `${testCase.id}: short fragments of ${secret}`).toEqual([]);
         for (const part of fragments(secret)) {
-          const outside = text.split(secret).join("\u0001");
+          const outside = scopeText.split(secret).join("\u0001");
           expect(outside.includes(part), `${testCase.id}: fragment ${part} of ${secret} occurs outside it`).toBe(false);
         }
       }
@@ -120,16 +123,20 @@ export async function describeFloor(driver: Driver, cases: readonly RedactionCas
     it.skipIf(!available)("matches the recorded floor when run against the shipped implementation, within bounds", async () => {
       const recorded: Record<string, CaseFloor> = {};
       const slow: string[] = [];
+      const oversized: string[] = [];
       const recordedFloor = readFloor(name)?.cases ?? {};
       for (const testCase of cases) {
         if (!runsByDefault(testCase)) {
           recorded[testCase.id] = recordedFloor[testCase.id];
           continue;
         }
-        const { floor, elapsedMs } = await runCase(driver, testCase);
+        const { floor, elapsedMs, outputBytes } = await runCase(driver, testCase);
         recorded[testCase.id] = floor;
         // Bounds hold for shipped cases; an intended bound is what the shipped implementation does not meet yet.
         if (testCase.status === "shipped" && testCase.bounds?.maxMs !== undefined && elapsedMs > testCase.bounds.maxMs) slow.push(`${testCase.id}: ${Math.round(elapsedMs)} ms`);
+        if (testCase.status === "shipped" && testCase.bounds?.maxOutputBytes !== undefined && (outputBytes === undefined || outputBytes > testCase.bounds.maxOutputBytes)) {
+          oversized.push(`${testCase.id}: ${outputBytes} bytes > ${testCase.bounds.maxOutputBytes}`);
+        }
       }
       for (const testCase of cases.filter((entry) => entry.status === "shipped")) {
         const entry = recorded[testCase.id];
@@ -138,6 +145,7 @@ export async function describeFloor(driver: Driver, cases: readonly RedactionCas
       }
       if (RECORD) writeFloor(name, { product: driver.product, implementation: driver.implementation, cases: recorded });
       expect(slow).toEqual([]);
+      expect(oversized).toEqual([]);
       expect(recorded).toEqual(readFloor(name)?.cases);
     }, 300_000);
   });

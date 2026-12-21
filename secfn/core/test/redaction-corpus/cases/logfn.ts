@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-import { flatten, fragments } from "../evaluate.js";
+import { flatten, fragments, readPath } from "../evaluate.js";
 import { fake, type CaseContext, type CaseOrigin, type HiddenSpec, type RedactionCase, type SafeSpec } from "../schema.js";
 import { FAMILIES, sampleIndices, type Family } from "./logfn-generators.js";
 
@@ -156,10 +156,24 @@ interface Vector {
 export const VECTOR_PATHS = ["typescript/conformance/redaction-vectors.json", "python/tests/conformance/redaction-vectors.json"]
   .map((path) => fileURLToPath(new URL(`../../../../../logfn/${path}`, import.meta.url)));
 
+interface PathSpan {
+  path: string;
+  text: string;
+}
+
 function stringLeaves(value: unknown, into: string[] = []): string[] {
   if (typeof value === "string") into.push(value);
   else if (Array.isArray(value)) value.forEach((item) => stringLeaves(item, into));
   else if (value && typeof value === "object" && !("$match" in value)) Object.values(value).forEach((item) => stringLeaves(item, into));
+  return into;
+}
+
+function pathLeaves(value: unknown, path = "", into: PathSpan[] = []): PathSpan[] {
+  if (typeof value === "string") into.push({ path, text: value });
+  else if (Array.isArray(value)) value.forEach((item, index) => pathLeaves(item, path ? `${path}.${index}` : String(index), into));
+  else if (value && typeof value === "object" && !("$match" in value)) {
+    for (const [key, item] of Object.entries(value)) pathLeaves(item, path ? `${path}.${key}` : key, into);
+  }
   return into;
 }
 
@@ -187,10 +201,10 @@ function projected(value: unknown): unknown {
 }
 
 /** The input text the expected output replaces with the marker, at the same path; a value replaced whole gives its leaves. */
-function replacedSpans(input: unknown, expected: unknown, marker: string, into: string[] = []): string[] {
+function replacedSpans(input: unknown, expected: unknown, marker: string, path = "", into: PathSpan[] = []): PathSpan[] {
   if (expected === marker && input !== null && typeof input !== "string" && typeof input !== "boolean") {
-    if (typeof input === "number") into.push(String(input));
-    else stringLeaves(input, into);
+    if (typeof input === "number") into.push({ path, text: String(input) });
+    else for (const leaf of stringLeaves(input)) into.push({ path, text: leaf });
   } else if (typeof input === "string" && typeof expected === "string" && expected.includes(marker)) {
     const pieces = expected.split(marker);
     const spans: string[] = [];
@@ -203,9 +217,13 @@ function replacedSpans(input: unknown, expected: unknown, marker: string, into: 
       return true;
     });
     // When the expected text drops more than the marker covers (glued text), the words it no longer holds are the spans.
-    into.push(...(aligned ? spans : input.split(/[\s,;&#"'=:/@?{}\\]+/).filter((word) => word.length >= 3 && !expected.includes(word))));
+    for (const span of aligned ? spans : input.split(/[\s,;&#"'=:/@?{}\\]+/).filter((word) => word.length >= 3 && !expected.includes(word))) {
+      into.push({ path, text: span });
+    }
   } else if (input && expected && typeof input === "object" && typeof expected === "object") {
-    for (const [key, value] of Object.entries(expected)) replacedSpans((input as Record<string, unknown>)[key], value, marker, into);
+    for (const [key, value] of Object.entries(expected)) {
+      replacedSpans((input as Record<string, unknown>)[key], value, marker, path ? `${path}.${key}` : key, into);
+    }
   }
   return into;
 }
@@ -226,13 +244,19 @@ function checkable(span: string, text: string, marker: string, kept: string): st
   return fragments(span).filter((part) => !outside.includes(part) && !kept.includes(part) && distinctive(part, text));
 }
 
+const pathOverlaps = (a: string, b: string) => a === b || a.startsWith(`${b}.`) || b.startsWith(`${a}.`);
+
 /** Vector cases that hide nothing checkable, with the reason; every other vector case must hide at least one span. */
 export const VECTORS_WITHOUT_HIDDEN: Record<string, string> = {};
 
 /**
- * A vector's hidden spans are its `absent` and `$match.excludes` texts and the input text its expected output
- * replaces with the marker (spans the expected output still holds, or under three characters, are left out); expected strings with no marker that the input already holds are safe. Caller
- * layers travel in the input as `$layers`, so their secrets are spans too.
+ * A vector's hidden spans are:
+ * - every `absent` entry as an exact-output spec (independent of input offsets and fragments);
+ * - its `$match.excludes` texts and the input text its expected output replaces with the marker, checked
+ *   globally when distinctive and not kept elsewhere, or scoped to its own path when an allowlisted copy
+ *   survives elsewhere or the replaced value is short / shares a fragment with another field.
+ * Expected strings with no marker that the input already holds are safe (by `{ path }` when at that exact path).
+ * Caller layers travel in the input as `$layers`, so their secrets are spans too.
  */
 function vectorCase(vector: Vector, defaultMarker: string): RedactionCase {
   const marker = typeof vector.options?.replacement === "string" ? vector.options.replacement : defaultMarker;
@@ -240,12 +264,54 @@ function vectorCase(vector: Vector, defaultMarker: string): RedactionCase {
   const layers = (vector.layers ?? {}) as Record<string, Record<string, unknown> | undefined>;
   const event = projected({ ...vector.input, ctx: { ...layers.enrich, ...layers.base, ...layers.child, ...(vector.input.ctx as object | undefined) } });
   const text = flatten(input);
-  // Text the expected output keeps (an allowlisted copy of a secret) is not a hidden span.
   const kept = stringLeaves(vector.expected).join("\u0000");
-  const hidden = [...new Set([...(vector.absent ?? []), ...excluded(vector.expected), ...replacedSpans(event, vector.expected, marker)]
-    .flatMap((span) => checkable(span, text, marker, kept)))];
-  const safe = [...new Set(stringLeaves(vector.expected))]
-    .filter((leaf) => leaf.length >= 3 && !leaf.includes(marker) && !leaf.startsWith("[") && text.includes(leaf) && !hidden.some((span) => leaf.includes(span)));
+
+  const exactHidden: Array<{ text: string; exact: true }> = [...new Set(vector.absent ?? [])].map((entry) => ({ text: entry, exact: true as const }));
+  const unscopedHidden = new Set<string>();
+  const scopedHidden = new Map<string, { text: string; path: string; scoped: true }>();
+
+  for (const span of excluded(vector.expected)) {
+    for (const item of checkable(span, text, marker, kept)) unscopedHidden.add(item);
+  }
+  for (const { path, text: span } of replacedSpans(event, vector.expected, marker)) {
+    if (!span || span.includes(marker) || marker.includes(span)) continue;
+    if (span.length >= 3 && text.includes(span) && !kept.includes(span) && distinctive(span, text)) {
+      unscopedHidden.add(span);
+      continue;
+    }
+    const atInput = path ? readPath(input, path) : undefined;
+    const atExpected = path ? readPath(vector.expected, path) : undefined;
+    const scopeText = atInput === undefined ? undefined : typeof atInput === "string" ? atInput : flatten(atInput, { stacks: false });
+    const expectedText = atExpected === undefined ? "" : typeof atExpected === "string" ? atExpected : flatten(atExpected, { stacks: false });
+    if (scopeText !== undefined && scopeText.includes(span) && !expectedText.includes(span) && distinctive(span, scopeText)) {
+      scopedHidden.set(`${path}\0${span}`, { text: span, path, scoped: true });
+      continue;
+    }
+    for (const item of checkable(span, text, marker, kept)) unscopedHidden.add(item);
+  }
+
+  const hidden: HiddenSpec[] = [...exactHidden, ...unscopedHidden, ...scopedHidden.values()];
+  const globalHiddenTexts = [...exactHidden.map((spec) => spec.text), ...unscopedHidden];
+  const scopedList = [...scopedHidden.values()];
+  const safe: SafeSpec[] = [];
+  const seenSafe = new Set<string>();
+  for (const { path, text: leaf } of pathLeaves(vector.expected)) {
+    if (leaf.length < 3 || leaf.includes(marker) || leaf.startsWith("[")) continue;
+    if (globalHiddenTexts.some((span) => leaf.includes(span))) continue;
+    if (path && readPath(input, path) === leaf) {
+      if (scopedList.some((spec) => pathOverlaps(path, spec.path) && leaf.includes(spec.text))) continue;
+      if (!seenSafe.has(`path:${path}`)) {
+        seenSafe.add(`path:${path}`);
+        safe.push({ path });
+      }
+      continue;
+    }
+    if (!text.includes(leaf) || scopedList.some((spec) => leaf.includes(spec.text))) continue;
+    if (!seenSafe.has(`text:${leaf}`)) {
+      seenSafe.add(`text:${leaf}`);
+      safe.push(leaf);
+    }
+  }
   return logfn(`vector/${vector.id}`, { ...DEV, source: "logfn:redaction-vectors.json", file: "logfn/typescript/conformance/redaction-vectors.json", test: vector.id },
     input, hidden, safe, vector.options ? { context: { options: { redaction: vector.options } } } : {});
 }

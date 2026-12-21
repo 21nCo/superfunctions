@@ -85,6 +85,11 @@ const SHARED_TEST_SUPPORT = [
   { pattern: /^devfn\/test-support\//, packages: "devfn/" },
 ];
 
+// Cross-package test files that the Python CI job runs when checking a Python package.
+const PYTHON_TEST_SUPPORT = [
+  { pattern: /^secfn\/core\/test\/redaction-corpus\//, packageName: "logfn" },
+];
+
 // DevFn's real-process tests run one package at a time in their own job, never in the shared JavaScript test step.
 const DEVFN_PACKAGE_ROOT = "devfn/";
 
@@ -832,6 +837,12 @@ for (const entry of changedEntries) {
     const pythonDir = findNearestManifestDir(changedPath, pythonDirs);
     if (pythonDir && pythonByDir.has(pythonDir)) {
       changedPythonNames.add(pythonByDir.get(pythonDir).name);
+    }
+
+    for (const support of PYTHON_TEST_SUPPORT) {
+      if (support.pattern.test(changedPath) && pythonByName.has(support.packageName)) {
+        changedPythonNames.add(support.packageName);
+      }
     }
   }
 

@@ -12,6 +12,8 @@ export interface DriverRun {
   value?: unknown;
   /** Product-specific facts besides the text (a redaction count, redacted paths, finding IDs), recorded in the floor. */
   details?: Record<string, unknown>;
+  /** Serialized output size in UTF-8 bytes, when measured directly by the driver. */
+  outputBytes?: number;
 }
 
 export interface Driver {
@@ -130,12 +132,27 @@ export interface ResolvedSpan {
   value?: unknown;
   /** A hidden span checked only in the output at its path. */
   scoped?: true;
+  /** A hidden span checked as an exact substring in the output, without input offsets or fragment checks. */
+  exact?: true;
 }
 
 /** Resolves a hidden or safe spec to the text it names and a stable span label in the original input. */
 export function resolveSpan(input: unknown, spec: HiddenSpec | SafeSpec): ResolvedSpan {
   const normalized = typeof spec === "string" ? { text: spec } : spec;
   const path = normalized.path;
+  const isExact = Boolean((normalized as { exact?: true }).exact);
+  const isScoped = Boolean((normalized as { scoped?: true }).scoped);
+  if (isExact) {
+    const text = normalized.text;
+    if (!text) throw new Error(`span ${JSON.stringify(spec)} resolves to no text`);
+    return {
+      label: path === undefined ? `exact:${text}` : `${path}:exact:${text}`,
+      text,
+      ...(path === undefined ? {} : { path }),
+      ...(isScoped ? { scoped: true as const } : {}),
+      exact: true,
+    };
+  }
   const scoped = path === undefined ? input : readPath(input, path);
   const base = typeof scoped === "string" ? scoped : flatten(scoped, { stacks: false });
   const text = normalized.text ?? base;
@@ -154,7 +171,7 @@ export function resolveSpan(input: unknown, spec: HiddenSpec | SafeSpec): Resolv
     text,
     ...(path === undefined ? {} : { path }),
     ...(path !== undefined && normalized.text === undefined ? { value: scoped } : {}),
-    ...((normalized as { scoped?: true }).scoped ? { scoped: true as const } : {}),
+    ...(isScoped ? { scoped: true as const } : {}),
   };
 }
 
@@ -190,23 +207,25 @@ export function resolveCase(testCase: RedactionCase, input: unknown): ResolvedCa
 export function evaluate(driver: Driver, spans: ResolvedCase, run: DriverRun): CaseFloor {
   const floor: CaseFloor = { hidden: [], missed: [], kept: [], lost: [] };
   const findings = run.findings ?? [];
-  const visibleIn = (output: string, text: string) => output.includes(text) || fragments(text).some((part) => output.includes(part));
-  const visible = (text: string) => visibleIn(run.output, text);
+  const visibleIn = (output: string, text: string, exact = false) =>
+    output.includes(text) || (!exact && fragments(text).some((part) => output.includes(part)));
+  const visible = (text: string, exact = false) => visibleIn(run.output, text, exact);
   // A scoped span whose field is gone from the output is not hidden there: the value may have moved, so it counts as missed.
   const outputAt = (path: string): string | undefined => {
     const scoped = readPath(run.value, path);
     return scoped === undefined ? undefined : typeof scoped === "string" ? scoped : flatten(scoped);
   };
-  const visibleAt = (path: string, text: string) => {
+  const visibleAt = (path: string, text: string, exact = false) => {
     const scoped = outputAt(path);
-    return scoped === undefined || visibleIn(scoped, text);
+    return scoped === undefined || visibleIn(scoped, text, exact);
   };
   if (driver.mode === "report") floor.unflagged = [];
   for (const span of spans.hidden) {
     // A span is flagged only when one finding's match covers all of it.
     const flagged = findings.some((match) => match.includes(span.text));
-    const hidden = driver.mode === "redact" ? !(span.scoped ? visibleAt(span.path!, span.text) : visible(span.text))
-      : driver.mode === "report" ? findings.length > 0 && !visible(span.text)
+    const hidden = driver.mode === "redact"
+      ? !(span.scoped ? visibleAt(span.path!, span.text, span.exact) : visible(span.text, span.exact))
+      : driver.mode === "report" ? findings.length > 0 && !visible(span.text, span.exact)
         : flagged;
     (hidden ? floor.hidden : floor.missed).push(span.label);
     if (driver.mode === "report" && !flagged) floor.unflagged!.push(span.label);
@@ -231,9 +250,23 @@ export function evaluate(driver: Driver, spans: ResolvedCase, run: DriverRun): C
   return floor;
 }
 
+export function measureOutputBytes(run: DriverRun): number {
+  if (run.outputBytes !== undefined) return run.outputBytes;
+  if (run.value !== undefined) {
+    try {
+      const serialized = JSON.stringify(run.value);
+      if (serialized !== undefined) return Buffer.byteLength(serialized, "utf8");
+    } catch {
+      // Non-JSON values (cycles, BigInt) fall back to the flattened text length.
+    }
+  }
+  return Buffer.byteLength(run.output, "utf8");
+}
+
 export interface CaseResult {
   floor: CaseFloor;
   elapsedMs: number;
+  outputBytes?: number;
 }
 
 export async function runCase(driver: Driver, testCase: RedactionCase): Promise<CaseResult> {
@@ -243,5 +276,8 @@ export async function runCase(driver: Driver, testCase: RedactionCase): Promise<
   const started = performance.now();
   const run = await driver.run(testCase, input);
   const elapsedMs = performance.now() - started;
-  return { floor: evaluate(driver, spans, run), elapsedMs };
+  const outputBytes = run.outputBytes !== undefined || testCase.bounds?.maxOutputBytes !== undefined
+    ? measureOutputBytes(run)
+    : undefined;
+  return { floor: evaluate(driver, spans, run), elapsedMs, ...(outputBytes !== undefined ? { outputBytes } : {}) };
 }
