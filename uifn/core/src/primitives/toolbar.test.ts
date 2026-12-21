@@ -18,4 +18,18 @@ describe('toolbar primitive', () => {
     expect(next).toBe('copy');
     expect(toolbar.actions.getGroupItems('edit')).toEqual(['cut', 'copy', 'paste']);
   });
+
+  it('rejects invalid configured updates before synchronizing mounted controls', () => {
+    const toolbar = createToolbarRuntime({ items: [{ id: 'cut', disabled: true }, { id: 'copy' }] });
+    const duplicate = [{ id: 'cut', disabled: true }, { id: 'cut' }];
+    expect(() => toolbar.actions.setItems(duplicate)).toThrow(/unique and stable/);
+    expect(() => toolbar.update({ items: duplicate })).toThrow(/unique and stable/);
+
+    toolbar.actions.syncMountedItems([{ id: 'cut', part: 'button' }, { id: 'copy', part: 'link' }]);
+    expect(toolbar.getTabStop('button')).toBeNull();
+    expect(toolbar.getTabStop('link')).toBe('copy');
+    expect(toolbar.state).not.toHaveProperty('tabStop');
+    expect(toolbar.getState()).not.toHaveProperty('mountedItemCount');
+    expect(toolbar.getState()).not.toHaveProperty('tabStopPart');
+  });
 });

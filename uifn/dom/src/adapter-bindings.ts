@@ -204,14 +204,18 @@ export function createUIFnRovingFocusAdapterBinding(
       if (typeof syncMountedItems === 'function') {
         const { scope } = platform;
         const displayCheck = scope.document.documentElement.getClientRects().length === 0 ? 'none' : 'full';
-        const getControls = () => collectionParts.flatMap((part) => bridge.getElementEntries(part))
+        const getControls = (parts = collectionParts) => parts.flatMap((part) => bridge.getElementEntries(part)
+          .map((entry) => ({ ...entry, part })))
           .filter(({ element }) => root.contains(element));
         const syncItems = () => {
-          const controls = getControls()
+          // Parts are ordered by precedence. A button and link can share a value, but only the first owns its Tab stop.
+          const byValue = new Map(getControls().reverse().map((control) => [control.value, control]));
+          const controls = [...byValue.values()]
             .sort((left, right) => left.element === right.element ? 0
               : (left.element.compareDocumentPosition(right.element) & Node.DOCUMENT_POSITION_FOLLOWING) ? -1 : 1);
-          syncMountedItems(controls.map(({ value, element }) => ({
+          syncMountedItems(controls.map(({ value, element, part }) => ({
             id: value,
+            part,
             disabled: element.matches('[aria-disabled="true"]') || root.contains(element.closest('[hidden]'))
               || !isUIFnFocusable(element, { displayCheck }),
           })));
@@ -236,7 +240,7 @@ export function createUIFnRovingFocusAdapterBinding(
         add({ destroy: scope.track('listener', () => scope.window.removeEventListener('resize', syncItems)) });
         const blockDisabledButton = (event: Event) => {
           const path = event.composedPath();
-          if (!path.includes(root) || !getControls().some(({ element }) => (
+          if (!path.includes(root) || !getControls(['button']).some(({ element }) => (
             path.includes(element) && element.matches(':disabled, [disabled], [aria-disabled="true"]')
           ))) return;
           event.preventDefault();
