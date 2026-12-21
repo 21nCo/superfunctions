@@ -8,6 +8,7 @@ import type {
   BillFnParsedWebhookEvent,
   BillFnProviderAdapter,
   BillFnQueuedJob,
+  BillFnRevocationNotice,
   BillFnSubscription,
   BillFnUnlinkedWebhookEvent,
   BillFnVerifiedBillingState,
@@ -4106,7 +4107,7 @@ describe('Apple revocation fence during ordered replay', () => {
       priceId: 'apple_pro_month',
       providerSubscriptionId: input.originalTransactionId,
       providerChargeId: input.chargeId,
-      refund: { scope: 'transaction' },
+      refund: { outcome: 'succeeded', scope: 'transaction', occurredAt: input.occurredAt },
       billingState: {
         subscriptionStatus: 'canceled',
         checkoutStatus: 'succeeded',
@@ -4184,6 +4185,7 @@ describe('Apple revocation fence during ordered replay', () => {
         namespace: 'billfn'
       });
     };
+    const revocationNotices: Array<BillFnRevocationNotice | undefined> = [];
     const provider: BillFnProviderAdapter = {
       provider: 'apple',
       capabilities: {
@@ -4204,7 +4206,8 @@ describe('Apple revocation fence during ordered replay', () => {
       async verifyCheckout() {
         return appleLiveState({ chargeId: 'txn_a', status: 'active', periodStart: '2026-10-10T00:00:00.000Z' });
       },
-      async fetchSubscription() {
+      async fetchSubscription(input) {
+        revocationNotices.push(input.revocationNotice);
         await options.duringRead?.({ row, updateRow, clock });
         return options.liveState();
       },
@@ -4269,7 +4272,7 @@ describe('Apple revocation fence during ordered replay', () => {
         namespace: 'billfn'
       });
 
-    return { db, clock, queue, config, billfn, worker, deliverApple, origId, refundC, refundD, row, receipt, unlinked };
+    return { db, clock, queue, config, billfn, worker, deliverApple, origId, refundC, refundD, row, receipt, unlinked, revocationNotices };
   }
 
   it('stops ordered replay when the charge fence fires on a retained refund and applies D revocation on retry', async () => {
@@ -4298,6 +4301,11 @@ describe('Apple revocation fence during ordered replay', () => {
 
     // Retry replays D against the txn_c binding, applies D's confirmed revocation, then settles C's delivery.
     expect((await env.deliverApple([env.refundC])).ok).toBe(true);
+    expect(env.revocationNotices).toEqual([
+      { providerChargeId: 'txn_d', replacedChargeIds: expect.any(Array) },
+      { providerChargeId: 'txn_d', replacedChargeIds: expect.any(Array) },
+      { providerChargeId: 'txn_c', replacedChargeIds: expect.any(Array) }
+    ]);
     expect(await env.row()).toMatchObject({ status: 'canceled', providerChargeId: 'txn_d' });
     expect(await entitlementStatus(env.billfn, 'apple_fence_user')).toBe('inactive');
     expect((await env.receipt('notif_refund_c'))?.processedAt).toBeTruthy();
