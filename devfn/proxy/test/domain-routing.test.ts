@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import { X509Certificate } from "node:crypto";
 
 import { processBirthSignature } from "@devfn/processes";
-import { withFileLock } from "@devfn/ports";
+import { requestedProxySettings, withFileLock } from "@devfn/ports";
 import { CaddyProxyController, domainContains, readRegisteredDomains, registerDomain, renderCaddyfile, unregisterDomain, verifyCertificate, verifyLocalDns } from "../src/index.js";
 
 const route = (id: string, pathValue: string, match: "exact" | "prefix", targetPort: number, stripPrefix = false) => ({
@@ -181,7 +181,7 @@ describe("registered local domains", () => {
         domain: "dev.example.test", projectId: "fixture", repositoryIdentity: repo, tls: "certificate", certificateFile, keyFile,
       }, resolve);
       expect(registration.domain).toBe("dev.example.test");
-      await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, birthSignature }));
+      await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, birthSignature, ports: requestedProxySettings() }));
       await writeFile(path.join(toolsDir, "caddy"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
       process.env.PATH = `${toolsDir}${path.delimiter}${originalPath ?? ""}`;
       const controller = new CaddyProxyController(stateDir, resolve);
@@ -222,7 +222,7 @@ describe("registered local domains", () => {
         "-days", "1", "-subj", "/CN=a.dev.example.test", "-addext", "subjectAltName=DNS:a.dev.example.test"], { stdio: "ignore" });
       const registration = await registerDomain(stateDir, { domain: "dev.example.test", projectId: "fixture", repositoryIdentity: stateDir,
         tls: "certificate", certificateFile, keyFile }, resolve);
-      await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, birthSignature }));
+      await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, birthSignature, ports: requestedProxySettings() }));
       await writeFile(path.join(toolsDir, "caddy"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
       process.env.PATH = `${toolsDir}${path.delimiter}${originalPath ?? ""}`;
       const controller = new CaddyProxyController(stateDir, resolve);
@@ -276,7 +276,7 @@ describe("certificate-backed route rollback", () => {
       issue();
       const registration = await registerDomain(stateDir, { domain: "dev.example.test", projectId: "fixture", repositoryIdentity: stateDir,
         tls: "certificate", certificateFile, keyFile }, resolve);
-      await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, birthSignature }));
+      await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, birthSignature, ports: requestedProxySettings() }));
       await writeFile(path.join(toolsDir, "caddy"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
       process.env.PATH = `${toolsDir}${path.delimiter}${originalPath ?? ""}`;
       const controller = new CaddyProxyController(stateDir, resolve);
@@ -341,7 +341,7 @@ describe("host/path Caddy configuration", () => {
     const birthSignature = await processBirthSignature(process.pid);
     if (!birthSignature) throw new Error("Test process has no birth signature.");
     try {
-      await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, birthSignature }));
+      await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, birthSignature, ports: requestedProxySettings() }));
       await writeFile(path.join(toolsDir, "caddy"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
       process.env.PATH = `${toolsDir}${path.delimiter}${originalPath ?? ""}`;
       const controller = new CaddyProxyController(stateDir);

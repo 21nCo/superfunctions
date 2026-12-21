@@ -490,6 +490,18 @@ test('every bare entry of this checkout matches its core and CLI', async () => {
   }
 });
 
+test('WatchFn core has a matching bare package in this release', async () => {
+  const { version } = JSON.parse(readFileSync(path.join(repoRoot, 'watchfn/typescript/package.json'), 'utf8'));
+  const result = await assertBareRelease(`watchfn-core-v${version}`, {
+    root: repoRoot,
+    fetch: registryAnswering({}),
+  });
+  assert.deepEqual(result, {
+    bare: false,
+    frontDoor: { product: 'watchfn', version, via: 'same-release', bareSlug: 'watchfn' },
+  });
+});
+
 test('shim: imports only Node.js built-ins', () => {
   const source = readFileSync(SHIM_TEMPLATE, 'utf8');
   const specifiers = [...source.matchAll(/^\s*import\s[^'"]*['"]([^'"]+)['"]/gm), ...source.matchAll(/import\(\s*['"]([^'"]+)['"]/g)].map(match => match[1]);

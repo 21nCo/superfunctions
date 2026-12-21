@@ -7,7 +7,7 @@
     "build": {
       "inputs": [
         "$TURBO_DEFAULT$",
-        "$TURBO_ROOT$/searchfn/adapter-meilisearch/src/internal/redaction.ts",
+        "$TURBO_ROOT$/searchfn/adapter-contracts/src/redaction.ts",
         "$TURBO_ROOT$/logfn/typescript/src/**",
         "$TURBO_ROOT$/logfn/typescript/test/vectors.ts",
         "$TURBO_ROOT$/logfn/typescript/conformance/**",
@@ -31,7 +31,7 @@
     "typecheck": {
       "inputs": [
         "$TURBO_DEFAULT$",
-        "$TURBO_ROOT$/searchfn/adapter-meilisearch/src/internal/redaction.ts",
+        "$TURBO_ROOT$/searchfn/adapter-contracts/src/redaction.ts",
         "$TURBO_ROOT$/logfn/typescript/src/**",
         "$TURBO_ROOT$/logfn/typescript/test/vectors.ts",
         "$TURBO_ROOT$/logfn/typescript/conformance/**",
@@ -55,7 +55,7 @@
     "test": {
       "inputs": [
         "$TURBO_DEFAULT$",
-        "$TURBO_ROOT$/searchfn/adapter-meilisearch/src/internal/redaction.ts",
+        "$TURBO_ROOT$/searchfn/adapter-contracts/src/redaction.ts",
         "$TURBO_ROOT$/logfn/typescript/src/**",
         "$TURBO_ROOT$/logfn/typescript/test/vectors.ts",
         "$TURBO_ROOT$/logfn/typescript/conformance/**",
@@ -79,7 +79,7 @@
     "lint": {
       "inputs": [
         "$TURBO_DEFAULT$",
-        "$TURBO_ROOT$/searchfn/adapter-meilisearch/src/internal/redaction.ts",
+        "$TURBO_ROOT$/searchfn/adapter-contracts/src/redaction.ts",
         "$TURBO_ROOT$/logfn/typescript/src/**",
         "$TURBO_ROOT$/logfn/typescript/test/vectors.ts",
         "$TURBO_ROOT$/logfn/typescript/conformance/**",

@@ -5,46 +5,68 @@
 ## Install
 
 ```bash
-npm install authfn
+npm install authfn @superfunctions/db@0.3.4
 ```
 
-Install only the plugin packages you use (`@authfn/password`, `@authfn/email-otp`, `@authfn/social-oauth`, `@authfn/api-keys`, `@authfn/two-factor`, `@authfn/multi-region`, `@authfn/native-handoff`) plus `@authfn/client` for browsers.
+This quickstart uses the built-in routes and the database adapter version used by AuthFn 0.13. Add `@authfn/password` for password sign-in or `@authfn/email-otp` for email codes when a published plugin version pins your installed version of `authfn`. Other optional plugins include `@authfn/social-oauth`, `@authfn/api-keys`, `@authfn/two-factor`, `@authfn/multi-region`, and `@authfn/native-handoff`. Add `@authfn/client` for browsers.
 
 ## Two-stage API
 
-Declare a side-effect-free app, then inject runtime dependencies:
+Declare a side-effect-free app, then inject an in-memory database to run it locally.
 
 ```ts
-import { memoryAdapter } from '@superfunctions/db/testing';
-import { authFnPlugins, authfn } from 'authfn';
-import { authFnPasswordPlugin } from '@authfn/password';
-import { authFnEmailOtpPlugin } from '@authfn/email-otp';
+import { memoryAdapter } from '@superfunctions/db/adapters/memory';
+import { authfn } from 'authfn';
 
 const authApp = authfn({
   namespace: 'authfn',
-  plugins: authFnPlugins(
-    authFnPasswordPlugin(),
-    authFnEmailOtpPlugin()
-  )
+  plugins: []
 });
 
 const auth = authApp.createServer({
-  database: memoryAdapter({ debug: false }),
-  pluginRuntime: {
-    emailOtp: {
-      delivery: {
-        async send(input) {
-          return { sent: true, metadata: { channel: input.channel } };
-        }
-      }
-    }
-  }
+  database: memoryAdapter({ debug: false })
 });
 ```
 
 Mount `auth.router` with a `@superfunctions/http-*` adapter and use `auth.provider` anywhere an `@superfunctions/auth` provider is expected. `authApp.getSchema()` works without creating a server.
 
-Full reference: [authfn docs → SDKs → authfn](https://authfn.superfunctions.dev/docs/sdk/core).
+See the [AuthFn SDK reference](https://authfn.com/docs/sdk/core) and the [HTTP route reference](https://authfn.com/docs/api/authfn) for methods and paths under the default `/auth` base path. The routes available on your server depend on the plugins you enable.
+
+## Mounting
+
+`basePath` is the prefix AuthFn sees on the request passed to its router. It defaults to `/auth`. A root mount such as `app.use(toExpress(auth.router))` keeps the whole path, so the default serves `GET /auth/session`.
+
+When Express mounts middleware under a prefix, it removes that prefix before calling the adapter. Declare the AuthFn app with `basePath: '/'` so `/api/auth/session` reaches its router as `/session`. Use `express.raw()` to pass JSON and form bodies through `req.body` as bytes for AuthFn to parse.
+
+```ts
+import express from 'express';
+import { authfn } from 'authfn';
+import { memoryAdapter } from '@superfunctions/db/adapters/memory';
+import { toExpress } from '@superfunctions/http-express';
+
+const app = express();
+const auth = authfn({ namespace: 'authfn', plugins: [], basePath: '/' })
+  .createServer({ database: memoryAdapter({ debug: false }) });
+const authBody = express.raw({ type: ['application/json', 'application/x-www-form-urlencoded'] });
+app.use('/api/auth', authBody, toExpress(auth.router));
+```
+
+Use the prefix-stripping pattern for apps that use the session and account routes directly. If you expose OpenAPI or OAuth endpoints that AuthFn generates from `basePath`, forward the full request path and set `basePath` to the public prefix. In Express, a root-mounted handler can forward only requests under `/api/auth` while preserving `req.url`. This Hono handler also forwards `/api/auth/session` with the full path.
+
+```ts
+import { Hono } from 'hono';
+import { authfn } from 'authfn';
+import { memoryAdapter } from '@superfunctions/db/adapters/memory';
+
+const app = new Hono();
+const auth = authfn({ namespace: 'authfn', plugins: [], basePath: '/api/auth' })
+  .createServer({ database: memoryAdapter({ debug: false }) });
+app.all('/api/auth/*', (context) => auth.router.handler(context.req.raw));
+```
+
+An AuthFn gateway configured with resource routes requires an absolute, non-root `basePath` such as `/api/auth`. Preserve that prefix when passing requests to the gateway.
+
+An unknown route returns `404 AUTHFN_NOT_FOUND`. A known route called with an unsupported method returns `405 AUTHFN_METHOD_NOT_ALLOWED` with the supported methods in `Allow`. Both responses use the AuthFn error envelope and have `retryable: false`.
 
 ## Release notes
 
@@ -79,9 +101,9 @@ When rate limiting is enabled (`rateLimit.enabled: true`), `rateLimit.policies.<
 
 `@authfn/api-keys` 0.2.2, `@authfn/email-otp` 0.1.6, `@authfn/multi-region` 0.2.2, `@authfn/native-handoff` 0.1.6, `@authfn/oauth-provider` 0.3.3, `@authfn/password` 0.1.7, `@authfn/social-oauth` 0.1.6 and `@authfn/two-factor` 0.1.6 depend on `authfn` 0.6.2; upgrade them together so only one copy of `authfn` is installed.
 
-### 0.6.1 release
+### 0.6.1 release (historical)
 
-The email OTP attempt limit (`maxAttempts`, default 5) now holds when wrong codes for one challenge are submitted concurrently. Each verification reserves an attempt with a conditional write before it compares the code, so a challenge is compared at most `maxAttempts` times for wrong codes; before, parallel requests that read the same attempt count were all compared while the stored count rose by one. A request that cannot reserve an attempt gets `400 AUTHFN_OTP_INVALID`, except when it finds the challenge already consumed, which gives `409 AUTHFN_OTP_REPLAYED`. A correct code that is rejected without consuming the challenge (for example, sign-in for an email with no user) hands its attempt back only when no other request reserved an attempt or consumed the challenge in between and that write succeeds; otherwise the attempt stays counted. Before, such a code never counted. The write is acknowledged by the row `update` returns on adapters that support `RETURNING` (memory, and Drizzle or Kysely on SQLite, D1 and Postgres) and by the affected-row count of `updateMany` on the others (Prisma, and Drizzle on MySQL). On MySQL, OTP verification therefore needs Drizzle with `@superfunctions/db` 0.3.0 or newer: with 0.2.x (including the 0.2.0 that `authfn` depends on) the Drizzle MySQL adapter reports no affected-row count, and Kysely on MySQL reports no rows from `updateMany` in every version through 0.3.2, so verification is rejected with `400 AUTHFN_OTP_INVALID` there. OTP verification did not succeed on either of those before this release (correct codes came back as `AUTHFN_OTP_REPLAYED`). `POST /auth/otp/verify` and password reset completion get the fix through `@authfn/email-otp` 0.1.5 and `@authfn/password` 0.1.6. Those, `@authfn/api-keys` 0.2.1, `@authfn/multi-region` 0.2.1, `@authfn/oauth-provider` 0.3.2, and `@authfn/native-handoff`, `@authfn/social-oauth` and `@authfn/two-factor` 0.1.5 depend on `authfn` 0.6.1; upgrade them together so only one copy of `authfn` is installed.
+The email OTP attempt limit (`maxAttempts`, default 5) now holds when wrong codes for one challenge are submitted concurrently. Each verification reserves an attempt with a conditional write before it compares the code, so a challenge is compared at most `maxAttempts` times for wrong codes; before, parallel requests that read the same attempt count were all compared while the stored count rose by one. A request that cannot reserve an attempt gets `400 AUTHFN_OTP_INVALID`, except when it finds the challenge already consumed, which gives `409 AUTHFN_OTP_REPLAYED`. A correct code that is rejected without consuming the challenge (for example, sign-in for an email with no user) hands its attempt back only when no other request reserved an attempt or consumed the challenge in between and that write succeeds; otherwise the attempt stays counted. Before, such a code never counted. The write is acknowledged by the row `update` returns on adapters that support `RETURNING` (memory, and Drizzle or Kysely on SQLite, D1 and Postgres) and by the affected-row count of `updateMany` on the others (Prisma, and Drizzle on MySQL). On MySQL, OTP verification therefore needs Drizzle with `@superfunctions/db` 0.3.0 or newer: with 0.2.x (including the 0.2.0 pinned by `authfn` 0.6.1) the Drizzle MySQL adapter reports no affected-row count, and Kysely on MySQL reports no rows from `updateMany` in every version through 0.3.2, so verification is rejected with `400 AUTHFN_OTP_INVALID` there. OTP verification did not succeed on either of those before this release (correct codes came back as `AUTHFN_OTP_REPLAYED`). `POST /auth/otp/verify` and password reset completion get the fix through `@authfn/email-otp` 0.1.5 and `@authfn/password` 0.1.6. Those, `@authfn/api-keys` 0.2.1, `@authfn/multi-region` 0.2.1, `@authfn/oauth-provider` 0.3.2, and `@authfn/native-handoff`, `@authfn/social-oauth` and `@authfn/two-factor` 0.1.5 depend on `authfn` 0.6.1; upgrade them together so only one copy of `authfn` is installed.
 
 ### 0.6.0 release
 

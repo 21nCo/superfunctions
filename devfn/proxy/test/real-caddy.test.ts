@@ -8,12 +8,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 
-import { isPortAvailable, withFileLock } from "@devfn/ports";
-import { CaddyProxyController, proxyListenerPorts, renderCaddyfile, type ProxyRoute } from "../src/index.js";
+import { requestedProxySettings, isPortAvailable, withFileLock } from "@devfn/ports";
+import { CaddyProxyController, renderCaddyfile, type ProxyRoute } from "../src/index.js";
 import { caddyAdminLockPath } from "../../test-support/shared-locks.mjs";
 
-// Fixtures that need the fixed Caddy admin port 127.0.0.1:2019 free share one
-// machine-wide lock with other DevFn packages' fixtures that bind it.
 const withCaddyAdminPort = async <T>(action: () => Promise<T>): Promise<T> =>
   await withFileLock(caddyAdminLockPath(), action, { timeoutMs: 120_000 });
 
@@ -87,7 +85,7 @@ it.skipIf(process.env.DEVFN_REAL_PROXY !== "1")("observes isolated Caddy exact, 
     route("exact", "app.localhost", exact.port, "off", "/api", "exact"), route("tls", "secure.localhost", secure.port, "internal"),
     { ...route("registered", "explicit.dev.example.test", secure.port, "internal"), tls: "certificate" as const,
       registeredDomain: "dev.example.test", certificateFile, keyFile }];
-  const config = renderCaddyfile(routes, false, { httpPort, httpsPort }).replace("admin 127.0.0.1:2019", `admin 127.0.0.1:${adminPort}`);
+  const config = renderCaddyfile(routes, false, { httpPort, httpsPort, adminPort });
   const configPath = path.join(stateDir, "Caddyfile");
   await writeFile(configPath, config);
   const child = spawn("caddy", ["run", "--config", configPath, "--adapter", "caddyfile"], { env: { ...process.env, XDG_DATA_HOME: path.join(stateDir, "data"), XDG_CONFIG_HOME: path.join(stateDir, "config") }, stdio: ["ignore", "pipe", "pipe"] });
@@ -227,7 +225,7 @@ it.skipIf(process.env.DEVFN_REAL_PROXY !== "1").each([
 it.skipIf(process.env.DEVFN_REAL_PROXY !== "1")("does not commit a fresh internal-TLS Caddy that fails to bind its HTTPS listener", async () => await withCaddyAdminPort(async () => {
   const stateDir = await mkdtemp(path.join(os.tmpdir(), "devfn-caddy-bind-"));
   const original = { XDG_DATA_HOME: process.env.XDG_DATA_HOME, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME };
-  const { httpsPort } = proxyListenerPorts();
+  const { adminPort, httpsPort } = requestedProxySettings();
   const target = await upstream();
   const blocker = net.createServer((socket) => socket.destroy());
   const proxy = new CaddyProxyController(stateDir);
@@ -237,13 +235,13 @@ it.skipIf(process.env.DEVFN_REAL_PROXY !== "1")("does not commit a fresh interna
     // its admin endpoint already answers.
     process.env.XDG_DATA_HOME = path.join(stateDir, "data");
     process.env.XDG_CONFIG_HOME = path.join(stateDir, "config");
-    expect(await isPortAvailable(2019)).toBe(true);
+    expect(await isPortAvailable(adminPort)).toBe(true);
     await new Promise<void>((resolve, reject) => blocker.once("error", reject).listen(httpsPort, "127.0.0.1", resolve));
     await expect(proxy.upsert([secure])).rejects.toMatchObject({ code: "DEVFN_PROXY_RELOAD_FAILED" });
     await expect(access(path.join(stateDir, "proxy-routes.json"))).rejects.toMatchObject({ code: "ENOENT" });
     await expect(access(path.join(stateDir, "proxy-owner.json"))).rejects.toMatchObject({ code: "ENOENT" });
-    for (let attempt = 0; attempt < 50 && !await isPortAvailable(2019); attempt += 1) await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(await isPortAvailable(2019)).toBe(true);
+    for (let attempt = 0; attempt < 50 && !await isPortAvailable(adminPort); attempt += 1) await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(await isPortAvailable(adminPort)).toBe(true);
     await new Promise<void>((resolve) => blocker.close(() => resolve()));
     const activated = await proxy.upsert([secure]);
     expect(await proxy.instanceRoutesLive("fixture", activated)).toBe(true);
@@ -257,7 +255,7 @@ it.skipIf(process.env.DEVFN_REAL_PROXY !== "1")("does not commit a fresh interna
     expect(live).toMatchObject({ status: 200, body: "/live" });
     const { pid } = JSON.parse(await readFile(path.join(stateDir, "proxy-owner.json"), "utf8")) as { pid: number };
     stopOwnerGroup(pid);
-    for (let attempt = 0; attempt < 50 && !await isPortAvailable(2019); attempt += 1) await new Promise((resolve) => setTimeout(resolve, 50));
+    for (let attempt = 0; attempt < 50 && !await isPortAvailable(adminPort); attempt += 1) await new Promise((resolve) => setTimeout(resolve, 50));
     expect(await proxy.instanceRoutesLive("fixture", activated)).toBe(false);
   } finally {
     if (blocker.listening) await new Promise<void>((resolve) => blocker.close(() => resolve()));
