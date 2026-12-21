@@ -16,8 +16,8 @@ export default defineConfig({
   ],
   format: ["cjs", "esm"],
   dts: true,
-  // Multi-entry concurrent chunk assignment was not byte-deterministic across identical builds.
-  // Independent entry bundles trade a small amount of duplication for reproducible packages.
+  // Keep tsup's barrel and utility outputs reproducible. The per-primitive ESM
+  // entries use private runtime modules built in scripts/build.mjs.
   splitting: false,
   sourcemap: true,
   clean: process.env.UIFN_CORE_DEV_WATCH !== "1",
