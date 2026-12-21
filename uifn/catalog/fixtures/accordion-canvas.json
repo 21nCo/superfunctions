@@ -1,5 +1,5 @@
 {
-  "prop": { "name": "multiple", "type": "boolean", "required": false },
+  "prop": { "name": "type", "type": "\"single\" | \"multiple\"", "required": false },
   "slot": {
     "name": "item",
     "exportName": "AccordionItem",

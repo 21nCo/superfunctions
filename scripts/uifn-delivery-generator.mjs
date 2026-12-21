@@ -16,12 +16,15 @@ const BADGE_VARIANTS = ['default', 'secondary', 'outline', 'destructive', 'succe
 const ADDITIONAL_CANVAS_PARENTS = {
   command: { item: ['list'] },
   'context-menu': { item: ['group', 'submenuContent'] },
+  dialog: { content: ['root'] },
   listbox: { item: ['group'] },
   menu: { groupLabel: ['content'], item: ['group', 'submenuContent'] },
   menubar: { item: ['submenuContent'] },
   pagination: { ellipsis: ['list'] },
-  select: { item: ['group'] },
+  popover: { content: ['root'] },
+  select: { content: ['root'], item: ['group'] },
   table: { row: ['header', 'footer'] },
+  tooltip: { content: ['root'] },
   'tree-view': { item: ['branch'] },
 };
 const AXIS_TYPE = '"horizontal" | "vertical"';
@@ -34,6 +37,7 @@ const SHARED_CANVAS_PROP_TYPES = {
 };
 // Narrow the broad types in the canonical anatomy where the public component has a literal contract.
 const CANVAS_PROP_TYPES = {
+  accordion: { value: 'string | string[]', defaultValue: 'string | string[]' },
   button: { type: '"button" | "submit" | "reset"' },
   checkbox: { checked: CHECKED_TYPE, defaultChecked: CHECKED_TYPE },
   'color-picker': { colorSpace: '"srgb" | "hsl"' },
@@ -668,6 +672,15 @@ function canvasSlotProps(primitive, part, valueProp) {
   return [{ name: 'value', type, required }];
 }
 
+function canvasRootProps(id, rootProps) {
+  if (id !== 'accordion') return rootProps;
+  return [
+    ...rootProps.filter(({ name }) => name !== 'multiple'),
+    { name: 'type', type: '"single" | "multiple"', required: false },
+    { name: 'items', type: 'string[]', required: false },
+  ];
+}
+
 export function createCanvasMetadata(primitives, registryPayload) {
   const { canvasMetadataSha256, catalogSha256, ...catalogBase } = registryPayload;
   const catalogIdentity = createHash('sha256').update(JSON.stringify(catalogBase)).digest('hex');
@@ -692,7 +705,7 @@ export function createCanvasMetadata(primitives, registryPayload) {
       return {
         id,
         name,
-        props: api.rootProps.map(({ name, type, required }) => ({
+        props: canvasRootProps(id, api.rootProps).map(({ name, type, required }) => ({
           name,
           type: name === 'variant' ? literalUnion(variants) : propTypes?.[name] ?? SHARED_CANVAS_PROP_TYPES[name] ?? type,
           required,

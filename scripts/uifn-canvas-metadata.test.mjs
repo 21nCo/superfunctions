@@ -47,6 +47,8 @@ test('catalog build emits identical bytes and metadata for every canonical primi
   const accordion = metadata.primitives.find(({ id }) => id === 'accordion');
   const expected = JSON.parse(read('uifn/catalog/fixtures/accordion-canvas.json'));
   assert.deepEqual(accordion.props.find(({ name }) => name === expected.prop.name), expected.prop);
+  assert.ok(!accordion.props.some(({ name }) => name === 'multiple'));
+  assert.deepEqual(accordion.props.find(({ name }) => name === 'items'), { name: 'items', type: 'string[]', required: false });
   assert.deepEqual(accordion.slots.find(({ name }) => name === expected.slot.name), expected.slot);
   assert.ok(accordion.variants.includes(expected.variant));
   assert.deepEqual(accordion.tokens.find(({ name }) => name === expected.token.name), expected.token);
@@ -54,6 +56,10 @@ test('catalog build emits identical bytes and metadata for every canonical primi
   const slots = (id) => metadata.primitives.find((primitive) => primitive.id === id).slots;
   const slot = (id, wanted) => slots(id).find(({ name }) => name === wanted);
   for (const [id, parent, child] of [
+    ['dialog', 'root', 'content'],
+    ['popover', 'root', 'content'],
+    ['select', 'root', 'content'],
+    ['tooltip', 'root', 'content'],
     ['table', 'header', 'row'],
     ['table', 'body', 'row'],
     ['table', 'footer', 'row'],
@@ -73,6 +79,8 @@ test('catalog build emits identical bytes and metadata for every canonical primi
   assert.deepEqual(badge.variants, ['default', 'secondary', 'outline', 'destructive', 'success']);
   assert.equal(badge.props.find(({ name }) => name === 'variant').type, badge.variants.map((value) => JSON.stringify(value)).join(' | '));
   for (const [id, name, type] of [
+    ['accordion', 'value', 'string | string[]'],
+    ['accordion', 'defaultValue', 'string | string[]'],
     ['button', 'type', '"button" | "submit" | "reset"'],
     ['checkbox', 'checked', 'boolean | "indeterminate"'],
     ['checkbox', 'defaultChecked', 'boolean | "indeterminate"'],
