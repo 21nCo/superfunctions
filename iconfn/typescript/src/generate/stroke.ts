@@ -245,7 +245,7 @@ export function componentStrokeTargets(
   visibleToken: boolean,
 ) {
   type Position = { node: StrokeElement; paint: boolean; hidden: boolean; width?: string };
-  type Copy = { chain: readonly StrokeElement[]; eligible: boolean };
+  type Copy = { chain: readonly StrokeElement[]; source?: string };
   const direct = new Map<StrokeElement, string>();
   const definitions = new Map<StrokeElement, Map<StrokeElement, string>>();
   const uses = new Map<StrokeElement, Map<string, Set<string>>>();
@@ -319,7 +319,8 @@ export function componentStrokeTargets(
       if (hasUnsupportedAnimation(node)) return;
       if (paintedElements.has(node.element)) {
         const variants = copies.get(node) ?? [];
-        variants.push({ chain, eligible: hasTokenWidth(current) });
+        const source = current.hidden ? inheritedStrokeProperty : strokeProperty;
+        variants.push({ chain, source: hasTokenWidth(current) ? source : undefined });
         copies.set(node, variants);
       }
       if (node.element === "use") {
@@ -338,38 +339,41 @@ export function componentStrokeTargets(
         if (next) pending.push({ position: next, trail, chain });
       }
     }
-    const scope = `--iconfn-use-scope-${++scopeIndex}`;
-    let active = false;
-    for (const [node, variants] of copies) {
-      const fixedCopies = variants.filter(({ eligible }) => !eligible);
-      const fixedGates = new Set(fixedCopies.flatMap(({ chain }) => chain));
-      for (const { chain, eligible } of variants) {
-        if (!eligible) continue;
-        const isolatedGate = chain.find((candidate) => !fixedGates.has(candidate));
-        // A direct leaf may also be cloned below the same outer use. The
-        // direct leaf gets the outer token, and nested fixed copies reset it.
-        const directLeaf = !isolatedGate && chain.length === 1 &&
-          fixedCopies.every((copy) => copy.chain.length > 1 && copy.chain[0] === chain[0]);
-        const gate = isolatedGate ?? (directLeaf ? chain[0] : undefined);
-        if (!gate) continue;
-        const gates = definitions.get(node) ?? new Map<StrokeElement, string>();
-        let property = gates.get(gate);
-        if (!property) {
-          property = `--iconfn-use-stroke-width-${++gateIndex}`;
-          gates.set(gate, property);
-          definitions.set(node, gates);
+    for (const source of [strokeProperty, inheritedStrokeProperty]) {
+      const scope = `--iconfn-use-scope-${++scopeIndex}`;
+      let active = false;
+      for (const [node, variants] of copies) {
+        const otherCopies = variants.filter((copy) => copy.source !== source);
+        const otherGates = new Set(otherCopies.flatMap(({ chain }) => chain));
+        for (const copy of variants) {
+          if (copy.source !== source) continue;
+          const { chain } = copy;
+          const isolatedGate = chain.find((candidate) => !otherGates.has(candidate));
+          // A direct leaf takes its token from the outer use. Nested copies
+          // with different paint or visibility reset that leaf's property.
+          const directLeaf = !isolatedGate && chain.length === 1 &&
+            otherCopies.every((other) => other.chain.length > 1 && other.chain[0] === chain[0]);
+          const gate = isolatedGate ?? (directLeaf ? chain[0] : undefined);
+          if (!gate) continue;
+          const gates = definitions.get(node) ?? new Map<StrokeElement, string>();
+          let property = gates.get(gate);
+          if (!property) {
+            property = `--iconfn-use-stroke-width-${++gateIndex}`;
+            gates.set(gate, property);
+            definitions.set(node, gates);
+          }
+          setUseProperty(gate, property, scope);
+          if (directLeaf) {
+            for (const other of otherCopies) setUseProperty(other.chain[1], property, "initial");
+          }
+          active = true;
         }
-        setUseProperty(gate, property, scope);
-        if (directLeaf) {
-          for (const copy of fixedCopies) setUseProperty(copy.chain[1], property, "initial");
-        }
-        active = true;
       }
-    }
-    if (active) {
-      setUseProperty(use.node, scope, use.hidden ? inheritedStrokeProperty : strokeProperty);
-      hiddenTarget ||= use.hidden;
-      complexReference ||= complex;
+      if (active) {
+        setUseProperty(use.node, scope, source);
+        hiddenTarget ||= source === inheritedStrokeProperty;
+        complexReference ||= complex;
+      }
     }
   }
 

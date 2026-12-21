@@ -39,7 +39,7 @@ function component({
     "  const strokeToken = $derived(resolveStroke(stroke));",
     ...(revealed ? [
       visibleScopedStroke
-        ? "  const tokenWidth = strokeToken;" : "  const tokenWidth = $derived(rest.style == null ? strokeToken : undefined);",
+        ? "  const tokenWidth = $derived(strokeToken);" : "  const tokenWidth = $derived(rest.style == null ? strokeToken : undefined);",
     ] : []),
     ...(styles ? [`  ${styles.declaration}`, `  const selected = $derived(${styles.selection});`] : []),
     ...(hasIds ? [

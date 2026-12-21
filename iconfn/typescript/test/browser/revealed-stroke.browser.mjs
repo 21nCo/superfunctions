@@ -11,6 +11,7 @@ import { fixtureSet } from "../fixtures/icon-set.ts";
 
 const repo = fileURLToPath(new URL("../../../../", import.meta.url));
 const display = 'class="reveal-from-host" display="none"';
+const displayInDefinition = 'class="reveal-in-definition" display="none"';
 const soft = expect.configure({ soft: true });
 
 function nestedWidths(hidden) {
@@ -36,6 +37,12 @@ const artwork = {
     + '<g id="copies"><use href="#line" stroke="currentColor"/>'
     + '<use href="#line" y="20" stroke="red"/></g></defs>'
     + `<use href="#copies" ${display}/>`,
+  HiddenDefinition: '<defs><g id="source">'
+    + `<path ${displayInDefinition} d="M8 12H56" stroke-width="2"/>`
+    + '</g></defs><use href="#source" stroke="currentColor" fill="none"/>',
+  MixedVisibility: '<defs><path id="line" d="M8 12H56" stroke-width="2"/>'
+    + `<g id="copies"><use href="#line"/><use href="#line" y="20" ${displayInDefinition}/></g></defs>`
+    + '<use href="#copies" stroke="currentColor" fill="none"/>',
   DirectAndCloned: '<defs><g id="source" stroke="currentColor" fill="none">'
     + '<path id="line" d="M8 12H56" stroke-width="2"/>'
     + '<use href="#line" y="20" stroke="red"/></g></defs>'
@@ -160,7 +167,7 @@ for (const framework of ["react", "svelte"]) {
     test.beforeAll(async () => { bundle = await makeBundle(framework); });
     test.beforeEach(async ({ page }) => {
       await page.setContent(`<style>
-        main { --uifn-icon-stroke-strong: 8; background: white; }
+        main { --uifn-icon-stroke-strong: 8; --uifn-icon-stroke-regular: 4; background: white; }
         main > svg { display: block; }
         .revealed :is(.reveal-from-host, path.literal[stroke-width="2"], path.inherited:not([stroke-width])) { display: inline; }
         .host-width path.literal { stroke-width: 5px; }
@@ -177,6 +184,26 @@ for (const framework of ["react", "svelte"]) {
       await expect.poll(() => widths(page, 12, 32)).toEqual([3, 8]);
       await render(page, "NestedVisible", "strong", true);
       await expect.poll(() => widths(page, 12, 32)).toEqual([3, 8]);
+      await render(page, "NestedVisible", "regular", true);
+      await expect.poll(() => widths(page, 12, 32)).toEqual([3, 4]);
+      await render(page, "NestedVisible", "", true);
+      await expect.poll(() => widths(page, 12, 32)).toEqual([3, 2]);
+    });
+
+    test("tokenizes geometry revealed inside a visible use", async ({ page }) => {
+      await render(page, "HiddenDefinition");
+      await expect.poll(() => widths(page, 12)).toEqual([0]);
+      await page.addStyleTag({ content: ".reveal-in-definition { display: inline; }" });
+      await expect.poll(() => widths(page, 12)).toEqual([8]);
+    });
+
+    test("applies caller style only to the reveal token for mixed copies", async ({ page }) => {
+      await render(page, "MixedVisibility");
+      await expect.poll(() => widths(page, 12, 32)).toEqual([8, 0]);
+      await page.addStyleTag({ content: ".reveal-in-definition { display: inline; }" });
+      await expect.poll(() => widths(page, 12, 32)).toEqual([8, 8]);
+      await render(page, "MixedVisibility", "strong", true);
+      await expect.poll(() => widths(page, 12, 32)).toEqual([8, 2]);
     });
 
     test("scopes nested copies of one path by their own stroke paint", async ({ page }) => {
