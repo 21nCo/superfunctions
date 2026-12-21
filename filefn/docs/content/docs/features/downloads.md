@@ -77,27 +77,37 @@ const downloads = createDownloadMount({
   files: fileFn.services.files,
   // Where your app routes proxied bytes; `proxy` gets the disposition back.
   proxyUrl: (fileId, versionId, disposition) =>
-    `/files/${fileId}${versionId ? `/versions/${versionId}` : ""}/raw?disposition=${disposition}`,
-  // Leave unset unless your signer is known to serve the content type FileFn
-  // signs for, from an origin isolated from your app.
+    `/files/${encodeURIComponent(fileId)}${versionId ? `/versions/${encodeURIComponent(versionId)}` : ""}/raw?disposition=${disposition}`,
+  // Leave false unless your signer is known to serve downloads safely from an
+  // origin isolated from your app while honouring FileFn's signed response
+  // content type (`signedDownloadConstraints`).
   signerGuaranteesSafeHeaders: false,
-  // Optional. Signed URLs, tokens and storage query strings are removed first.
+  // Optional. Receives controlled fields and messages only, with no credentials.
   onDiagnostic: (diagnostic) => logger.info("filefn.download", diagnostic),
 });
 
+// Build the full authorization context from the verified session, including
+// tenant and roles used by FileFn's built-in and custom authorizers.
+const ctx = {
+  principalId: session.userId,
+  tenantId: session.tenantId,
+  roles: session.roles,
+  requestId,
+};
+
 // GET /files/:fileId/download?disposition=inline|attachment
-const descriptor = await downloads.describe({ fileId, ctx: { principalId: session.userId }, disposition, requestId });
+const descriptor = await downloads.describe({ fileId, ctx, disposition, requestId });
 
 // GET /files/:fileId/raw?disposition=inline|attachment
-const bytes = await downloads.proxy({ fileId, ctx: { principalId: session.userId }, disposition, requestId });
+const bytes = await downloads.proxy({ fileId, ctx, disposition, requestId });
 ```
 
-Build `ctx` from the session your app has verified, never from values in the request. The handlers behave as follows:
+Build `ctx` from the session your app has verified, never from values in the request, and include the tenant binding and any roles your authorizer checks. The handlers behave as follows:
 
-- **Descriptors.** `describe` answers with the same envelope as `GET /:fileId/download`: `{ ok: true, data: { url, headers? }, requestId }`. A descriptor that names a signed storage URL or carries headers is sent with `Cache-Control: no-store`. A descriptor that points at your proxy is sent with `private, no-cache`.
-- **Inline previews.** Unless `signerGuaranteesSafeHeaders` is set, an `inline` descriptor always points at your proxy route, and no URL is signed for it. The caller is still authorised first. When the storage can't sign at all, every descriptor points at your proxy route.
+- **Descriptors.** `describe` answers with the same envelope as `GET /:fileId/download`: `{ ok: true, data: { url, headers? }, requestId }`. Every descriptor returned by a storage signer is sent with `Cache-Control: no-store`, regardless of URL shape. A descriptor that points at your proxy is sent with `private, no-cache`.
+- **Unsafe signing fallback.** Unless `signerGuaranteesSafeHeaders` is set, every `describe` call (both default `attachment` and `inline`) points at your proxy route, and no URL is signed for it. The caller is still authorised first. When `signerGuaranteesSafeHeaders` is set and storage cannot sign, FileFn's unsigned fallback also points at your proxy route.
 - **Proxied bytes.** `proxy` sends the headers listed above (`nosniff`, a sandboxing CSP, `application/octet-stream` for unsafe types). Every response is an `attachment` unless the caller asks for `inline` *and* the type is inline-safe. HTML and SVG are always attachments.
-- **Failures.** A FileFn error keeps its status and code. Any other failure, such as a storage or signer error, becomes `500 FILEFN_DOWNLOAD_UNAVAILABLE` with a generic message. Neither the response nor the diagnostic carries a signed URL, bearer token or query string. If `onDiagnostic` throws, the response is unchanged.
+- **Failures.** A known FileFn error keeps its status and code with a controlled message. Any other failure, such as a storage or signer error, becomes `500 FILEFN_DOWNLOAD_UNAVAILABLE` with a generic message. Raw storage errors, signed URLs and credentials never appear in HTTP responses, terminated stream errors or diagnostics. Mid-stream storage errors terminate the response body and emit a failure diagnostic. Both synchronous throws and asynchronous rejections from `onDiagnostic` are isolated so the response is unchanged.
 
 ## Authorization
 

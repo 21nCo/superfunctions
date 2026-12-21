@@ -6,7 +6,7 @@
  * response.
  */
 
-import { FileFnError } from './errors.js';
+import { ErrorCodes, FileFnError } from './errors.js';
 
 /**
  * Content types served inline. None of them can run script in the page's
@@ -257,12 +257,12 @@ export interface DownloadMountFiles<Ctx> {
   }>;
 }
 
-/** What a mount reports to the host. Free text has signed URLs and tokens removed. */
+/** What a mount reports to the host. Only controlled fields and messages are emitted; credentials are never included. */
 export interface DownloadMountDiagnostic {
   operation: 'describe' | 'proxy';
-  /** `signed`: a storage URL; `proxy`: the host's proxy; `error`: the request failed. */
+  /** `signed`: a storage URL; `proxy`: the host's proxy; `error`: the request or stream failed. */
   outcome: 'signed' | 'proxy' | 'error';
-  /** Why a proxy URL was given instead of signing (`inline-needs-safe-signer`). */
+  /** Why a proxy URL was given instead of signing, or why a proxied stream failed. */
   reason?: string;
   fileId: string;
   versionId?: string;
@@ -281,13 +281,16 @@ export interface DownloadMountOptions<Ctx> {
    */
   proxyUrl(fileId: string, versionId: string | undefined, disposition: 'inline' | 'attachment'): string;
   /**
-   * Set only when the storage signer is known to serve the response content
-   * type FileFn signs for (see `signedDownloadConstraints`) from an origin
-   * isolated from the app. Without it, inline (preview) descriptors point at
-   * the proxy, which sets its own safe headers. Default false.
+   * Set only when the storage signer is known to serve downloads safely from
+   * an origin isolated from the app while honouring FileFn's
+   * `signedDownloadConstraints` (forcing `application/octet-stream` for
+   * non-inline-safe types). When `false` (the default), every `describe`
+   * descriptor points at `proxyUrl`, so the host's proxy enforces
+   * `Content-Disposition`, `X-Content-Type-Options: nosniff` and the
+   * sandboxing CSP. Default false.
    */
   signerGuaranteesSafeHeaders?: boolean;
-  /** Receives one diagnostic per request, with credentials removed. */
+  /** Receives diagnostics per request (and on mid-stream proxy failure), with no credentials. */
   onDiagnostic?: (diagnostic: DownloadMountDiagnostic) => void;
 }
 
@@ -301,55 +304,141 @@ export interface DownloadMountRequest<Ctx> {
   requestId?: string;
 }
 
-const REDACTED = '[REDACTED]';
+const KNOWN_ERROR_CODES: ReadonlySet<string> = new Set(Object.values(ErrorCodes));
 
-/** Free text without URL query strings, bearer values or long opaque tokens. */
-function redactText(text: string): string {
-  return text
-    .replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]*/gi, (url) => url.replace(/[?#].*$/, `?${REDACTED}`))
-    .replace(/(\/[^\s"'<>?#]*)\?[^\s"'<>]*/g, `$1?${REDACTED}`)
-    .replace(/\b(Bearer|Basic)\s+[^\s"',;]+/gi, `$1 ${REDACTED}`)
-    .replace(/[A-Za-z0-9+/_=-]{32,}/g, REDACTED);
-}
-
-function redactDetails(details: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
-  if (!details) return undefined;
-  const out: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(details)) {
-    if (/token|secret|password|signature|signed_?url|authorization|credential|cookie|key/i.test(key)) {
-      out[key] = REDACTED;
-    } else if (typeof value === 'string') {
-      out[key] = redactText(value);
-    } else if (typeof value === 'number' || typeof value === 'boolean' || value === null) {
-      out[key] = value;
-    }
-  }
-  return out;
-}
-
-/** A descriptor carries a credential when it names storage directly (a signed URL) or sends headers. */
-function carriesCredential(descriptor: DownloadDescriptor): boolean {
-  return !descriptor.url.startsWith('/') || descriptor.url.startsWith('//') || Object.keys(descriptor.headers ?? {}).length > 0;
-}
+const CONTROLLED_ERROR_MESSAGES: Record<string, string> = {
+  [ErrorCodes.AUTH_REQUIRED]: 'Authentication required',
+  [ErrorCodes.FORBIDDEN]: 'Access denied',
+  [ErrorCodes.NOT_FOUND]: 'Resource not found',
+  [ErrorCodes.RATE_LIMITED]: 'Rate limit exceeded',
+  [ErrorCodes.INVALID_FILE_ID]: 'Invalid file ID',
+  [ErrorCodes.INVALID_REQUEST]: 'Invalid request',
+  [ErrorCodes.SHARE_EXPIRED]: 'Share link has expired',
+  [ErrorCodes.SHARE_REVOKED]: 'Share link has been revoked',
+  [ErrorCodes.SHARE_DOWNLOADS_EXCEEDED]: 'Share link download limit exceeded',
+  [ErrorCodes.SHARE_NOT_FOUND]: 'Share link not found',
+  [ErrorCodes.PERMISSION_NOT_FOUND]: 'Permission not found',
+};
 
 interface FailureShape {
   status: number;
   code: string;
   message: string;
-  details?: Record<string, unknown>;
 }
 
-/** A FileFn error keeps its status and code; anything else is a generic 500. Text is redacted either way. */
-function failureOf(error: unknown): FailureShape {
+function asFileFnError(error: unknown): { code: string; status: number } | null {
   if (error instanceof FileFnError) {
+    return { code: error.code, status: error.status };
+  }
+  if (error instanceof Error && error.name === 'FileFnError') {
+    const candidate = error as { code?: unknown; status?: unknown };
+    if (typeof candidate.code === 'string' && typeof candidate.status === 'number') {
+      return { code: candidate.code, status: candidate.status };
+    }
+  }
+  return null;
+}
+
+/**
+ * A known FileFn error keeps its HTTP status and stable code with a controlled
+ * message; anything else becomes a generic 500. Untrusted error text and
+ * details are never echoed to the caller or diagnostics, so storage or signer
+ * credentials cannot leak through them.
+ */
+function failureOf(error: unknown): FailureShape {
+  const fileFnError = asFileFnError(error);
+  if (fileFnError && KNOWN_ERROR_CODES.has(fileFnError.code)) {
+    const status =
+      Number.isInteger(fileFnError.status) && fileFnError.status >= 400 && fileFnError.status <= 599
+        ? fileFnError.status
+        : 500;
     return {
-      status: error.status,
-      code: error.code,
-      message: redactText(error.message),
-      details: redactDetails(error.details),
+      status,
+      code: fileFnError.code,
+      message: CONTROLLED_ERROR_MESSAGES[fileFnError.code] ?? 'Download request failed',
     };
   }
   return { status: 500, code: 'FILEFN_DOWNLOAD_UNAVAILABLE', message: 'The download is unavailable' };
+}
+
+/**
+ * Recognises only `FileService.getDownloadUrl`'s unsigned proxy fallback
+ * (`{ url: '/proxy/files/...' }` with no `headers` property). Any actual signer
+ * result—including root-relative paths, paths under `/proxy/`, or descriptors
+ * with `headers`—is preserved as a signed descriptor.
+ */
+function isFileServiceProxyFallback(
+  resolved: DownloadDescriptor,
+  fileId: string,
+  versionId: string | undefined,
+): boolean {
+  if (resolved.headers !== undefined || 'headers' in resolved) {
+    return false;
+  }
+  const expected = versionId
+    ? `/proxy/files/${fileId}/versions/${versionId}/download`
+    : `/proxy/files/${fileId}/download`;
+  return resolved.url === expected;
+}
+
+function guardDownloadStream(
+  reader: ReadableStreamDefaultReader<unknown>,
+  onStreamError: (error: unknown) => FileFnError,
+): ReadableStream<Uint8Array> {
+  let active: ReadableStreamDefaultReader<unknown> | null = reader;
+  let cancelled = false;
+  let reported = false;
+
+  const release = (target: ReadableStreamDefaultReader<unknown> | null) => {
+    if (!target) return;
+    try {
+      target.releaseLock();
+    } catch {
+      // Reader may already be released or awaiting cancellation.
+    }
+  };
+
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      const current = active;
+      if (!current || cancelled) return;
+      try {
+        const { done, value } = await current.read();
+        if (cancelled) return;
+        if (done) {
+          active = null;
+          release(current);
+          controller.close();
+          return;
+        }
+        controller.enqueue(value as Uint8Array);
+      } catch (error) {
+        active = null;
+        release(current);
+        if (cancelled) return;
+        const sanitized = reported
+          ? new FileFnError('FILEFN_DOWNLOAD_UNAVAILABLE', 'The download is unavailable', 500)
+          : ((reported = true), onStreamError(error));
+        // Response headers are already committed: terminate the body with a
+        // controlled error instead of exposing the raw storage error or
+        // silently truncating the response.
+        controller.error(sanitized);
+      }
+    },
+    async cancel(reason) {
+      cancelled = true;
+      const current = active;
+      active = null;
+      if (!current) return;
+      try {
+        await current.cancel(reason);
+      } catch {
+        // Ignore upstream cancel failures when the consumer aborts.
+      } finally {
+        release(current);
+      }
+    },
+  });
 }
 
 /**
@@ -357,11 +446,13 @@ function failureOf(error: unknown): FailureShape {
  * answers with FileFn's descriptor envelope (`{ ok, data: { url, headers? },
  * requestId }`); `proxy` streams the bytes with `buildDownloadHeaders`.
  *
- * - A descriptor naming a signed URL or carrying headers is `no-store`.
- * - An inline descriptor points at the proxy unless
- *   `signerGuaranteesSafeHeaders` is set.
- * - Failures answer with the FileFn error code, or a generic 500, and never
- *   echo a signed URL, token or storage message; diagnostics are redacted too.
+ * - Unless `signerGuaranteesSafeHeaders` is set, every descriptor points at
+ *   the host's hardened proxy (both default `attachment` and `inline`).
+ * - Any descriptor coming from a storage signer is sent with `no-store`,
+ *   regardless of URL shape; host proxy descriptors are `private, no-cache`.
+ * - Failures answer with the stable FileFn status and code, or a generic 500,
+ *   and emit only controlled messages in responses, stream errors and
+ *   diagnostics so storage or signer credentials never leak.
  */
 export function createDownloadMount<Ctx>(options: DownloadMountOptions<Ctx>) {
   const { files, proxyUrl, signerGuaranteesSafeHeaders = false, onDiagnostic } = options;
@@ -369,7 +460,11 @@ export function createDownloadMount<Ctx>(options: DownloadMountOptions<Ctx>) {
   function report(diagnostic: DownloadMountDiagnostic): void {
     if (!onDiagnostic) return;
     try {
-      onDiagnostic(diagnostic);
+      const sent: unknown = onDiagnostic(diagnostic);
+      // An async sink that rejects must never cause an unhandled rejection.
+      if (sent && typeof (sent as PromiseLike<unknown>).then === 'function') {
+        (sent as PromiseLike<unknown>).then(undefined, () => {});
+      }
     } catch {
       // A failing diagnostics sink never changes the response.
     }
@@ -377,17 +472,15 @@ export function createDownloadMount<Ctx>(options: DownloadMountOptions<Ctx>) {
 
   function failed(operation: DownloadMountDiagnostic['operation'], request: DownloadMountRequest<Ctx>, error: unknown): Response {
     const failure = failureOf(error);
-    // The host's log gets the underlying message too, redacted like the response.
-    const internal = !(error instanceof FileFnError) && error instanceof Error ? redactText(error.message) : failure.message;
     report({
       operation,
       outcome: 'error',
       fileId: request.fileId,
-      versionId: request.versionId,
+      versionId: request.versionId || undefined,
       requestId: request.requestId,
       status: failure.status,
       code: failure.code,
-      message: internal,
+      message: failure.message,
     });
     const { status, ...body } = failure;
     return Response.json(
@@ -398,29 +491,36 @@ export function createDownloadMount<Ctx>(options: DownloadMountOptions<Ctx>) {
 
   return {
     async describe(request: DownloadMountRequest<Ctx>): Promise<Response> {
-      const { fileId, versionId, ctx, requestId } = request;
+      const { fileId, ctx, requestId } = request;
+      const versionId = request.versionId || undefined;
       const disposition = request.disposition === 'inline' ? 'inline' : 'attachment';
       try {
         let descriptor: DownloadDescriptor;
+        let isProxy: boolean;
         let reason: string | undefined;
-        if (disposition === 'inline' && !signerGuaranteesSafeHeaders) {
-          // Authorise as the download route would, without minting a signed URL.
+        if (!signerGuaranteesSafeHeaders) {
+          // Authorise as the download route would, without minting a signed URL
+          // from a signer that cannot guarantee safe delivery headers.
           await files.getFile(fileId, ctx, versionId);
           descriptor = { url: proxyUrl(fileId, versionId, disposition) };
-          reason = 'inline-needs-safe-signer';
+          isProxy = true;
+          reason = 'signer-headers-unverified';
         } else {
           const resolved = await files.getDownloadUrl(fileId, versionId, ctx);
-          // FileFn answers `/proxy/...` when its storage cannot sign: use the host's proxy route.
-          descriptor = resolved.url.startsWith('/proxy/')
-            ? { url: proxyUrl(fileId, versionId, disposition) }
-            : { url: resolved.url, ...(resolved.headers ? { headers: resolved.headers } : {}) };
+          if (isFileServiceProxyFallback(resolved, fileId, versionId)) {
+            descriptor = { url: proxyUrl(fileId, versionId, disposition) };
+            isProxy = true;
+            reason = 'storage-cannot-sign';
+          } else {
+            descriptor = { url: resolved.url, ...(resolved.headers ? { headers: resolved.headers } : {}) };
+            isProxy = false;
+          }
         }
-        const credential = carriesCredential(descriptor);
-        report({ operation: 'describe', outcome: credential ? 'signed' : 'proxy', reason, fileId, versionId, requestId });
+        report({ operation: 'describe', outcome: isProxy ? 'proxy' : 'signed', reason, fileId, versionId, requestId });
         return Response.json(
           { ok: true, data: descriptor, requestId },
-          // Per caller either way; a signed URL or header must never be replayed.
-          { status: 200, headers: { 'Cache-Control': credential ? 'no-store' : 'private, no-cache' } },
+          // Per caller either way; a signer descriptor must never be cached.
+          { status: 200, headers: { 'Cache-Control': isProxy ? 'private, no-cache' : 'no-store' } },
         );
       } catch (error) {
         return failed('describe', request, error);
@@ -428,7 +528,8 @@ export function createDownloadMount<Ctx>(options: DownloadMountOptions<Ctx>) {
     },
 
     async proxy(request: DownloadMountRequest<Ctx>): Promise<Response> {
-      const { fileId, versionId, ctx, requestId } = request;
+      const { fileId, ctx, requestId } = request;
+      const versionId = request.versionId || undefined;
       try {
         const result = await files.getDownloadStream(fileId, versionId, ctx);
         const headers = buildDownloadHeaders(result);
@@ -436,8 +537,24 @@ export function createDownloadMount<Ctx>(options: DownloadMountOptions<Ctx>) {
         if (request.disposition !== 'inline') {
           headers['Content-Disposition'] = contentDisposition('attachment', result.fileName);
         }
+        const reader = result.stream.getReader();
+        const stream = guardDownloadStream(reader, (error) => {
+          const failure = failureOf(error);
+          report({
+            operation: 'proxy',
+            outcome: 'error',
+            reason: 'stream-error',
+            fileId,
+            versionId,
+            requestId,
+            status: failure.status,
+            code: failure.code,
+            message: failure.message,
+          });
+          return new FileFnError(failure.code, failure.message, failure.status);
+        });
         report({ operation: 'proxy', outcome: 'proxy', fileId, versionId, requestId });
-        return new Response(result.stream, {
+        return new Response(stream, {
           status: 200,
           headers: { ...headers, 'Cache-Control': 'private, no-cache' },
         });

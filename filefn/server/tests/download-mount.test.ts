@@ -5,6 +5,7 @@ import { memoryAdapter } from '@superfunctions/db/adapters/memory';
 import { createLocalStorageAdapter } from '@superfunctions/storage-local';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  FileFnError,
   createDownloadMount,
   createFileFn,
   forbidden,
@@ -13,7 +14,7 @@ import {
   type DownloadMountFiles,
 } from '../src/index.js';
 
-type Ctx = { principalId: string };
+type Ctx = { principalId: string; tenantId?: string; roles?: string[] };
 
 // Inert fixtures: a PNG signature, and HTML and SVG that would run script if a
 // browser rendered them on the app's origin.
@@ -30,12 +31,19 @@ const FIXTURES: Record<string, { contentType: string; fileName: string; bytes: U
 };
 
 // Obviously fake credential values, so the redaction checks can look for them.
+const FAKE_USER = 'test-storage-user';
+const FAKE_PASS = 'test-storage-pass';
+const FAKE_PATH_SECRET = 'test-secret-path-segment';
 const FAKE_SIGNATURE = 'test-signature-value';
 const SIGNED_URL = `https://storage.example.test/bucket/object?X-Amz-Signature=${FAKE_SIGNATURE}`;
+const USERINFO_URL = `https://${FAKE_USER}:${FAKE_PASS}@storage.example.test/${FAKE_PATH_SECRET}/object?X-Amz-Signature=${FAKE_SIGNATURE}`;
 const FAKE_BEARER = 'test-bearer-token';
+const FAKE_QUERY_TOKEN = 'test-query-token';
 
-const OWNER: Ctx = { principalId: 'owner' };
-const STRANGER: Ctx = { principalId: 'stranger' };
+const ALL_FAKE_SECRETS = [FAKE_USER, FAKE_PASS, FAKE_PATH_SECRET, FAKE_SIGNATURE, FAKE_BEARER, FAKE_QUERY_TOKEN];
+
+const OWNER: Ctx = { principalId: 'owner', tenantId: 'tenant-1' };
+const STRANGER: Ctx = { principalId: 'stranger', tenantId: 'tenant-2' };
 
 function fakeFiles(sign: (fileId: string) => Promise<DownloadDescriptor> = async () => ({ url: SIGNED_URL })) {
   const authorise = (fileId: string, ctx: Ctx) => {
@@ -62,76 +70,143 @@ function fakeFiles(sign: (fileId: string) => Promise<DownloadDescriptor> = async
   return files;
 }
 
-function mountWith(files: DownloadMountFiles<Ctx>, options: { signerGuaranteesSafeHeaders?: boolean } = {}) {
+function mountWith(
+  files: DownloadMountFiles<Ctx>,
+  options: {
+    signerGuaranteesSafeHeaders?: boolean;
+    proxyUrl?: (fileId: string, versionId: string | undefined, disposition: 'inline' | 'attachment') => string;
+  } = {},
+) {
   const diagnostics: DownloadMountDiagnostic[] = [];
   const mount = createDownloadMount<Ctx>({
     files,
-    proxyUrl: (fileId, versionId, disposition) =>
-      `/app/files/${fileId}${versionId ? `/versions/${versionId}` : ''}/raw?disposition=${disposition}`,
+    proxyUrl:
+      options.proxyUrl ??
+      ((fileId, versionId, disposition) =>
+        `/app/files/${fileId}${versionId ? `/versions/${versionId}` : ''}/raw?disposition=${disposition}`),
     onDiagnostic: (diagnostic) => diagnostics.push(diagnostic),
-    ...options,
+    signerGuaranteesSafeHeaders: options.signerGuaranteesSafeHeaders,
   });
   return { mount, diagnostics };
 }
 
+function expectNoSecrets(text: string) {
+  for (const secret of ALL_FAKE_SECRETS) {
+    expect(text).not.toContain(secret);
+  }
+}
+
 describe('download mount descriptors', () => {
-  it('keeps the legacy descriptor envelope and marks a signed URL no-store', async () => {
-    const { mount, diagnostics } = mountWith(fakeFiles());
-    const response = await mount.describe({ fileId: 'file-png', ctx: OWNER, requestId: 'req-1' });
-
-    expect(response.status).toBe(200);
-    expect(response.headers.get('Cache-Control')).toBe('no-store');
-    expect(await response.json()).toEqual({ ok: true, data: { url: SIGNED_URL }, requestId: 'req-1' });
-    expect(diagnostics).toEqual([
-      { operation: 'describe', outcome: 'signed', reason: undefined, fileId: 'file-png', versionId: undefined, requestId: 'req-1' },
-    ]);
-  });
-
-  it('marks a descriptor carrying request headers no-store', async () => {
-    const headers = { 'x-storage-auth': 'test-header-credential' };
-    const { mount } = mountWith(fakeFiles(async () => ({ url: '/storage/object', headers })));
-    const response = await mount.describe({ fileId: 'file-png', ctx: OWNER });
-
-    expect(response.headers.get('Cache-Control')).toBe('no-store');
-    expect((await response.json()).data).toEqual({ url: '/storage/object', headers });
-  });
-
-  it.each(['file-png', 'file-html', 'file-svg'])(
-    'falls back to the proxy for inline %s when the signer cannot guarantee safe headers',
-    async (fileId) => {
+  it.each([
+    { fileId: 'file-png', disposition: undefined, expected: 'attachment' },
+    { fileId: 'file-png', disposition: 'attachment' as const, expected: 'attachment' },
+    { fileId: 'file-png', disposition: 'inline' as const, expected: 'inline' },
+    { fileId: 'file-html', disposition: undefined, expected: 'attachment' },
+    { fileId: 'file-html', disposition: 'inline' as const, expected: 'inline' },
+    { fileId: 'file-svg', disposition: undefined, expected: 'attachment' },
+    { fileId: 'file-svg', disposition: 'inline' as const, expected: 'inline' },
+  ])(
+    'falls back to the proxy for $fileId ($disposition) when signer safety is unverified',
+    async ({ fileId, disposition, expected }) => {
       const files = fakeFiles();
       const { mount, diagnostics } = mountWith(files);
-      const response = await mount.describe({ fileId, ctx: OWNER, disposition: 'inline' });
+      const response = await mount.describe({ fileId, ctx: OWNER, disposition, requestId: 'req-1' });
 
       expect(response.status).toBe(200);
       expect(response.headers.get('Cache-Control')).toBe('private, no-cache');
       expect(await response.json()).toEqual({
         ok: true,
-        data: { url: `/app/files/${fileId}/raw?disposition=inline` },
+        data: { url: `/app/files/${fileId}/raw?disposition=${expected}` },
+        requestId: 'req-1',
       });
       expect(files.getDownloadUrl).not.toHaveBeenCalled();
       expect(files.getFile).toHaveBeenCalledWith(fileId, OWNER, undefined);
-      expect(diagnostics[0]).toMatchObject({ outcome: 'proxy', reason: 'inline-needs-safe-signer' });
+      expect(diagnostics).toEqual([
+        {
+          operation: 'describe',
+          outcome: 'proxy',
+          reason: 'signer-headers-unverified',
+          fileId,
+          versionId: undefined,
+          requestId: 'req-1',
+        },
+      ]);
     },
   );
 
-  it('signs inline descriptors only when the host vouches for the signer', async () => {
-    const { mount } = mountWith(fakeFiles(), { signerGuaranteesSafeHeaders: true });
-    const response = await mount.describe({ fileId: 'file-png', ctx: OWNER, disposition: 'inline' });
+  it.each([
+    {
+      label: 'absolute signed URL',
+      descriptor: { url: SIGNED_URL },
+      disposition: 'attachment' as const,
+    },
+    {
+      label: 'inline signed URL when host vouches for signer',
+      descriptor: { url: SIGNED_URL },
+      disposition: 'inline' as const,
+    },
+    {
+      label: 'descriptor carrying request headers',
+      descriptor: { url: '/storage/object', headers: { 'x-storage-auth': 'test-header-credential' } },
+      disposition: 'attachment' as const,
+    },
+    {
+      label: 'root-relative signed URL without headers',
+      descriptor: { url: `/signed/object?sig=${FAKE_SIGNATURE}` },
+      disposition: 'attachment' as const,
+    },
+    {
+      label: 'signer URL under /proxy/ with query signature',
+      descriptor: { url: `/proxy/files/file-png/download?sig=${FAKE_SIGNATURE}` },
+      disposition: 'attachment' as const,
+    },
+    {
+      label: 'signer URL under /proxy/ with auth headers',
+      descriptor: { url: '/proxy/files/file-png/download', headers: { 'x-storage-auth': 'test-header-credential' } },
+      disposition: 'attachment' as const,
+    },
+  ])(
+    'preserves $label and marks it no-store when signer safety is guaranteed',
+    async ({ descriptor, disposition }) => {
+      const { mount, diagnostics } = mountWith(
+        fakeFiles(async () => descriptor),
+        { signerGuaranteesSafeHeaders: true },
+      );
+      const response = await mount.describe({ fileId: 'file-png', ctx: OWNER, disposition, requestId: 'req-2' });
 
-    expect(response.headers.get('Cache-Control')).toBe('no-store');
-    expect((await response.json()).data).toEqual({ url: SIGNED_URL });
-  });
+      expect(response.status).toBe(200);
+      expect(response.headers.get('Cache-Control')).toBe('no-store');
+      expect(await response.json()).toEqual({ ok: true, data: descriptor, requestId: 'req-2' });
+      expect(diagnostics).toEqual([
+        { operation: 'describe', outcome: 'signed', reason: undefined, fileId: 'file-png', versionId: undefined, requestId: 'req-2' },
+      ]);
+    },
+  );
 
-  it("points FileFn's own proxy answer at the host's proxy route", async () => {
-    const { mount } = mountWith(fakeFiles(async (fileId) => ({ url: `/proxy/files/${fileId}/versions/v2/download` })));
+  it("points FileFn's unsigned proxy fallback at the host's proxy route", async () => {
+    const { mount, diagnostics } = mountWith(
+      fakeFiles(async (fileId) => ({ url: `/proxy/files/${fileId}/versions/v2/download` })),
+      { signerGuaranteesSafeHeaders: true },
+    );
     const response = await mount.describe({ fileId: 'file-svg', versionId: 'v2', ctx: OWNER });
 
     expect(response.headers.get('Cache-Control')).toBe('private, no-cache');
     expect((await response.json()).data).toEqual({ url: '/app/files/file-svg/versions/v2/raw?disposition=attachment' });
+    expect(diagnostics[0]).toMatchObject({ outcome: 'proxy', reason: 'storage-cannot-sign' });
   });
 
-  it('authorises the inline fallback and keeps concurrent callers apart', async () => {
+  it('classifies an absolute host proxyUrl as proxy with private, no-cache', async () => {
+    const { mount, diagnostics } = mountWith(fakeFiles(), {
+      proxyUrl: (fileId, _versionId, disposition) => `https://app.example.test/files/${fileId}/raw?disposition=${disposition}`,
+    });
+    const response = await mount.describe({ fileId: 'file-png', ctx: OWNER, disposition: 'inline' });
+
+    expect(response.headers.get('Cache-Control')).toBe('private, no-cache');
+    expect((await response.json()).data).toEqual({ url: 'https://app.example.test/files/file-png/raw?disposition=inline' });
+    expect(diagnostics[0]).toMatchObject({ outcome: 'proxy', reason: 'signer-headers-unverified' });
+  });
+
+  it('authorises the proxy fallback and keeps concurrent callers apart', async () => {
     const { mount } = mountWith(fakeFiles());
     const [allowed, denied] = await Promise.all([
       mount.describe({ fileId: 'file-png', ctx: OWNER, disposition: 'inline' }),
@@ -142,7 +217,7 @@ describe('download mount descriptors', () => {
     expect(denied.status).toBe(403);
     const body = await denied.text();
     expect(body).not.toContain('/raw');
-    expect(JSON.parse(body)).toMatchObject({ ok: false, error: { code: 'FILEFN_FORBIDDEN' } });
+    expect(JSON.parse(body)).toMatchObject({ ok: false, error: { code: 'FILEFN_FORBIDDEN', message: 'Access denied' } });
   });
 });
 
@@ -172,17 +247,18 @@ describe('download mount proxy', () => {
 
 describe('download mount failures', () => {
   const leakyError = () =>
-    new Error(`GET ${SIGNED_URL} failed: Authorization: Bearer ${FAKE_BEARER}; see /internal/object?token=test-query-token`);
+    new Error(`GET ${USERINFO_URL} failed: Authorization: Bearer ${FAKE_BEARER}; see /internal/object?token=${FAKE_QUERY_TOKEN}`);
 
   it.each([
     ['describe', (mount: ReturnType<typeof mountWith>['mount']) => mount.describe({ fileId: 'file-png', ctx: OWNER, requestId: 'req-9' })],
     ['proxy', (mount: ReturnType<typeof mountWith>['mount']) => mount.proxy({ fileId: 'file-png', ctx: OWNER, requestId: 'req-9' })],
-  ])('answers a storage failure in %s with a generic error and a redacted diagnostic', async (operation, call) => {
+  ])('answers a storage failure in %s with a generic error and controlled diagnostic', async (operation, call) => {
     const files = fakeFiles(async () => {
       throw leakyError();
     });
+    files.getFile.mockRejectedValueOnce(leakyError());
     files.getDownloadStream.mockRejectedValueOnce(leakyError());
-    const { mount, diagnostics } = mountWith(files);
+    const { mount, diagnostics } = mountWith(files, { signerGuaranteesSafeHeaders: true });
     const response = await call(mount);
     const body = await response.text();
 
@@ -194,41 +270,166 @@ describe('download mount failures', () => {
       requestId: 'req-9',
     });
     const reported = JSON.stringify(diagnostics);
-    for (const secret of [FAKE_SIGNATURE, FAKE_BEARER, 'test-query-token']) {
-      expect(body).not.toContain(secret);
-      expect(reported).not.toContain(secret);
-    }
-    expect(diagnostics).toHaveLength(1);
-    expect(diagnostics[0]).toMatchObject({ operation, outcome: 'error', status: 500, code: 'FILEFN_DOWNLOAD_UNAVAILABLE' });
-    expect(diagnostics[0].message).toContain('https://storage.example.test/bucket/object?[REDACTED]');
+    expectNoSecrets(body);
+    expectNoSecrets(reported);
+    expect(diagnostics).toEqual([
+      {
+        operation,
+        outcome: 'error',
+        fileId: 'file-png',
+        versionId: undefined,
+        requestId: 'req-9',
+        status: 500,
+        code: 'FILEFN_DOWNLOAD_UNAVAILABLE',
+        message: 'The download is unavailable',
+      },
+    ]);
   });
 
-  it('keeps a FileFn error code and status, without credential details', async () => {
+  it('keeps a FileFn error code and status with controlled text and no credential details', async () => {
     const files = fakeFiles();
-    files.getDownloadUrl.mockRejectedValueOnce(forbidden({ signedUrl: SIGNED_URL, reason: `denied for ${SIGNED_URL}` }));
-    const { mount } = mountWith(files);
+    files.getDownloadUrl.mockRejectedValueOnce(
+      new FileFnError('FILEFN_FORBIDDEN', `denied for ${USERINFO_URL}`, 403, {
+        signedUrl: USERINFO_URL,
+        reason: `denied for ${USERINFO_URL} Bearer ${FAKE_BEARER}`,
+      }),
+    );
+    const { mount, diagnostics } = mountWith(files, { signerGuaranteesSafeHeaders: true });
     const response = await mount.describe({ fileId: 'file-png', ctx: OWNER });
     const body = await response.text();
 
     expect(response.status).toBe(403);
-    expect(JSON.parse(body).error).toMatchObject({
-      code: 'FILEFN_FORBIDDEN',
-      details: { signedUrl: '[REDACTED]', reason: 'denied for https://storage.example.test/bucket/object?[REDACTED]' },
+    expect(JSON.parse(body)).toEqual({
+      ok: false,
+      error: { code: 'FILEFN_FORBIDDEN', message: 'Access denied' },
     });
-    expect(body).not.toContain(FAKE_SIGNATURE);
+    expectNoSecrets(body);
+    expectNoSecrets(JSON.stringify(diagnostics));
+    expect(diagnostics[0]).toMatchObject({ status: 403, code: 'FILEFN_FORBIDDEN', message: 'Access denied' });
   });
 
-  it('answers normally when the diagnostics sink throws', async () => {
-    const mount = createDownloadMount<Ctx>({
-      files: fakeFiles(),
-      proxyUrl: (fileId) => `/raw/${fileId}`,
-      onDiagnostic: () => {
-        throw new Error('sink down');
-      },
+  it('recognises a cross-bundle FileFnError shape with a known code', async () => {
+    const files = fakeFiles();
+    const foreignError = Object.assign(new Error(`missing ${USERINFO_URL}`), {
+      name: 'FileFnError',
+      code: 'FILEFN_NOT_FOUND',
+      status: 404,
     });
+    files.getFile.mockRejectedValueOnce(foreignError);
+    const { mount, diagnostics } = mountWith(files);
+    const response = await mount.describe({ fileId: 'file-png', ctx: OWNER });
+    const body = await response.text();
 
-    expect((await mount.describe({ fileId: 'file-png', ctx: OWNER })).status).toBe(200);
-    expect((await mount.proxy({ fileId: 'file-html', ctx: OWNER })).status).toBe(200);
+    expect(response.status).toBe(404);
+    expect(JSON.parse(body)).toEqual({ ok: false, error: { code: 'FILEFN_NOT_FOUND', message: 'Resource not found' } });
+    expectNoSecrets(body);
+    expectNoSecrets(JSON.stringify(diagnostics));
+  });
+
+  it('terminates a proxied stream cleanly on mid-stream storage error without leaking credentials', async () => {
+    const files = fakeFiles();
+    let reads = 0;
+    files.getDownloadStream.mockResolvedValueOnce({
+      stream: new ReadableStream({
+        pull(controller) {
+          reads += 1;
+          if (reads === 1) {
+            controller.enqueue(PNG_BYTES.slice(0, 4));
+            return;
+          }
+          controller.error(leakyError());
+        },
+      }),
+      contentType: 'image/png',
+      size: PNG_BYTES.byteLength,
+      fileName: 'fixture.png',
+    });
+    const { mount, diagnostics } = mountWith(files);
+    const response = await mount.proxy({ fileId: 'file-png', ctx: OWNER, requestId: 'req-stream' });
+
+    expect(response.status).toBe(200);
+    let caught: unknown;
+    try {
+      await response.arrayBuffer();
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toBeInstanceOf(FileFnError);
+    expect((caught as FileFnError).code).toBe('FILEFN_DOWNLOAD_UNAVAILABLE');
+    expect((caught as FileFnError).message).toBe('The download is unavailable');
+    expectNoSecrets(String(caught));
+    expectNoSecrets(JSON.stringify(diagnostics));
+    expect(diagnostics).toEqual([
+      { operation: 'proxy', outcome: 'proxy', fileId: 'file-png', versionId: undefined, requestId: 'req-stream' },
+      {
+        operation: 'proxy',
+        outcome: 'error',
+        reason: 'stream-error',
+        fileId: 'file-png',
+        versionId: undefined,
+        requestId: 'req-stream',
+        status: 500,
+        code: 'FILEFN_DOWNLOAD_UNAVAILABLE',
+        message: 'The download is unavailable',
+      },
+    ]);
+  });
+
+  it('forwards body cancellation to the upstream stream without emitting an error diagnostic', async () => {
+    const files = fakeFiles();
+    const onCancel = vi.fn();
+    files.getDownloadStream.mockResolvedValueOnce({
+      stream: new ReadableStream({
+        pull(controller) {
+          controller.enqueue(PNG_BYTES.slice(0, 4));
+        },
+        cancel: onCancel,
+      }),
+      contentType: 'image/png',
+      size: PNG_BYTES.byteLength,
+      fileName: 'fixture.png',
+    });
+    const { mount, diagnostics } = mountWith(files);
+    const response = await mount.proxy({ fileId: 'file-png', ctx: OWNER });
+    await response.body?.cancel('client-gone');
+
+    expect(onCancel).toHaveBeenCalledWith('client-gone');
+    expect(diagnostics).toEqual([
+      { operation: 'proxy', outcome: 'proxy', fileId: 'file-png', versionId: undefined, requestId: undefined },
+    ]);
+  });
+
+  it('isolates synchronous throws and async rejections from the diagnostics sink', async () => {
+    const unhandled: unknown[] = [];
+    const listener = (reason: unknown) => unhandled.push(reason);
+    process.on('unhandledRejection', listener);
+    try {
+      const syncThrowMount = createDownloadMount<Ctx>({
+        files: fakeFiles(),
+        proxyUrl: (fileId) => `/raw/${fileId}`,
+        onDiagnostic: () => {
+          throw new Error('sink down');
+        },
+      });
+      const asyncRejectMount = createDownloadMount<Ctx>({
+        files: fakeFiles(),
+        proxyUrl: (fileId) => `/raw/${fileId}`,
+        onDiagnostic: async () => {
+          throw new Error('async sink down');
+        },
+      });
+
+      expect((await syncThrowMount.describe({ fileId: 'file-png', ctx: OWNER })).status).toBe(200);
+      expect((await syncThrowMount.proxy({ fileId: 'file-html', ctx: OWNER })).status).toBe(200);
+      expect((await asyncRejectMount.describe({ fileId: 'file-png', ctx: OWNER })).status).toBe(200);
+      expect((await asyncRejectMount.proxy({ fileId: 'file-html', ctx: OWNER })).status).toBe(200);
+
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', listener);
+    }
   });
 });
 
@@ -240,34 +441,41 @@ describe('download mount over FileFn services', () => {
     rootDir = undefined;
   });
 
-  it('proxies an uploaded HTML file from local storage as an attachment', async () => {
+  it('proxies a tenant-shared HTML file from local storage as an attachment', async () => {
     rootDir = await mkdtemp(join(tmpdir(), 'filefn-download-mount-'));
     const fileFn = createFileFn({
       database: memoryAdapter(),
       storage: createLocalStorageAdapter({ rootDir }),
       namespace: 'download_mount_test',
-      policies: [{ name: 'any', visibility: 'private' }],
+      policies: [{ name: 'shared', visibility: 'shared' }],
       auth: { resolveSession: async () => null },
     });
     const body = Buffer.from(HTML_BYTES);
     const session = await fileFn.createUploadSession(
-      { policy: 'any', fileName: 'fixture.html', size: body.length, mimeType: 'text/html' },
+      { policy: 'shared', fileName: 'fixture.html', size: body.length, mimeType: 'text/html' },
       OWNER,
     );
     const part = await fileFn.services.uploads.uploadPartBytes(session.uploadSessionId, 1, body, body.length, OWNER);
     await fileFn.completeUploadPart({ uploadSessionId: session.uploadSessionId, partNumber: 1, etag: part.etag, size: part.size }, OWNER);
     const file = await fileFn.completeUploadSession({ uploadSessionId: session.uploadSessionId }, OWNER);
 
-    const { mount } = mountWith(fileFn.services.files as DownloadMountFiles<Ctx>);
-    const descriptor = await mount.describe({ fileId: file.fileId, ctx: OWNER, disposition: 'inline' });
-    expect((await descriptor.json()).data).toEqual({ url: `/app/files/${file.fileId}/raw?disposition=inline` });
+    const sameTenantPeer: Ctx = { principalId: 'peer', tenantId: 'tenant-1' };
+    const { mount, diagnostics } = mountWith(fileFn.services.files, { signerGuaranteesSafeHeaders: true });
 
-    const response = await mount.proxy({ fileId: file.fileId, ctx: OWNER, disposition: 'inline' });
+    // Local storage cannot sign, so FileFn's unsigned fallback points at the host's proxy.
+    const descriptor = await mount.describe({ fileId: file.fileId, ctx: sameTenantPeer, disposition: 'inline' });
+    expect(descriptor.status).toBe(200);
+    expect(descriptor.headers.get('Cache-Control')).toBe('private, no-cache');
+    expect((await descriptor.json()).data).toEqual({ url: `/app/files/${file.fileId}/raw?disposition=inline` });
+    expect(diagnostics[0]).toMatchObject({ outcome: 'proxy', reason: 'storage-cannot-sign' });
+
+    const response = await mount.proxy({ fileId: file.fileId, ctx: sameTenantPeer, disposition: 'inline' });
     expect(response.headers.get('Content-Type')).toBe('application/octet-stream');
     expect(response.headers.get('Content-Disposition')).toMatch(/^attachment;/);
     expect(response.headers.get('X-Content-Type-Options')).toBe('nosniff');
     expect(new Uint8Array(await response.arrayBuffer())).toEqual(HTML_BYTES);
 
+    // Caller in another tenant is denied.
     expect((await mount.proxy({ fileId: file.fileId, ctx: STRANGER })).status).toBe(403);
   });
 });
