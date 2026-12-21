@@ -1,4 +1,5 @@
 import type { FileFn } from '../index.js';
+import type { DeferredDrainOptions, DeferredDrainResult } from '../runtime.js';
 import type { ProcessingJobOutcome, ProcessingService } from './service.js';
 
 /** Processing services of the FileFn instances `createFileFn` returned. */
@@ -60,6 +61,18 @@ export interface ProcessingJobHandler {
    * it or, for a `retry` outcome, asks the queue to redeliver it.
    */
   queue(batch: ProcessingQueueBatch): Promise<void>;
+  /**
+   * Waits for the work the handler's FileFn instance deferred: queue-less
+   * processing started by its uploads and the events and metric writes
+   * deferred after them, including work deferred while waiting. Create FileFn
+   * per request (as on Workers) so a drain covers only that request's work;
+   * another instance's work is never awaited or reported. Pass `signal` to
+   * stop waiting: the drain then resolves `interrupted` with the work still
+   * running, and a later drain reports its settlement. Binding the work's
+   * lifetime (`runtime.defer`, e.g. `ctx.waitUntil`) and when to drain stay
+   * with the host.
+   */
+  drain(options?: DeferredDrainOptions): Promise<DeferredDrainResult>;
 }
 
 function assertNonNegativeInteger(name: string, value: number | undefined, max = Number.MAX_SAFE_INTEGER): void {
@@ -111,6 +124,9 @@ export function createProcessingJobHandler(
 
   return {
     handle,
+    drain(drainOptions) {
+      return service!.drainDeferred(drainOptions);
+    },
     async queue(batch) {
       for (const message of batch.messages) {
         let outcome: ProcessingJobOutcome;
