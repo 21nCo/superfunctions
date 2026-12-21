@@ -1,8 +1,8 @@
-import { serialize } from "node:v8";
+import { deserialize, serialize } from "node:v8";
 import type { StorageAdapter } from "./types";
 
 export class MemoryStorage implements StorageAdapter {
-  private events: { event: any; bytes: number }[] = [];
+  private events: Buffer[] = [];
   private retainedBytes = 0;
 
   constructor(private readonly limit = 1000, private readonly maxBytes = 16 * 1024 * 1024) {
@@ -12,13 +12,14 @@ export class MemoryStorage implements StorageAdapter {
   }
 
   add(event: any) {
-    const bytes = serialize(event).byteLength;
-    if (bytes > this.maxBytes) throw new RangeError("memory storage: event exceeds the byte budget");
+    const snapshot = serialize(event);
+    if (snapshot.byteLength > this.maxBytes) throw new RangeError("memory storage: event exceeds the byte budget");
 
-    this.events.push({ event, bytes });
-    this.retainedBytes += bytes;
+    // Keep only the encoded bytes so the backing allocation follows the budget.
+    this.events.push(Buffer.from(snapshot));
+    this.retainedBytes += snapshot.byteLength;
     while (this.events.length > this.limit || this.retainedBytes > this.maxBytes) {
-      this.retainedBytes -= this.events.shift()!.bytes;
+      this.retainedBytes -= this.events.shift()!.byteLength;
     }
   }
 
@@ -32,6 +33,6 @@ export class MemoryStorage implements StorageAdapter {
   }
 
   getAll() {
-    return this.events.map(({ event }) => event);
+    return this.events.map((snapshot) => deserialize(snapshot));
   }
 }

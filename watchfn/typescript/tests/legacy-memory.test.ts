@@ -24,4 +24,21 @@ describe("legacy memory storage", () => {
     storage.add({ name: "second" });
     expect(storage.getAll()).toEqual([{ name: "second" }]);
   });
+
+  it("keeps a snapshot across writes, reads and query predicates", () => {
+    const storage = new MemoryStorage();
+    const input = { name: "test.event", properties: { nested: { value: "recorded" } } };
+    storage.add(input);
+    input.properties.nested.value = "changed by sender";
+
+    const [read] = storage.getAll();
+    expect(read.properties.nested.value).toBe("recorded");
+    read.properties.nested.value = "changed by reader";
+    storage.query((event) => {
+      event.properties.nested.value = "changed by predicate";
+      return true;
+    });
+
+    expect(storage.getAll()[0].properties.nested.value).toBe("recorded");
+  });
 });
