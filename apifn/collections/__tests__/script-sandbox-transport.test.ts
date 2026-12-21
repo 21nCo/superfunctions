@@ -239,7 +239,7 @@ describe("executeTestScript worker transport", () => {
     expect(gap).toBeLessThan(250);
   });
 
-  it("keeps every message near the chunk size and refuses an oversized BigInt", async () => {
+  it("keeps operation messages within the chunk size and refuses an oversized BigInt", async () => {
     const big = { text: "w".repeat(3 * 1024 * 1024), count: 2n ** 100_000n };
     const { result } = await run(`res.body.copy = "v".repeat(${3 * 1024 * 1024}); res.body.n = res.body.count + 1n`, { body: big });
 
@@ -248,9 +248,28 @@ describe("executeTestScript worker transport", () => {
     expect((big as Record<string, unknown>).n).toBe(2n ** 100_000n + 1n);
     const sizes = [...opsMessages(transport.messages), ...opsMessages(transport.received)].map((message) => serialize(message).byteLength);
     expect(opsMessages(transport.received).length).toBeGreaterThan(1);
-    expect(Math.max(...sizes)).toBeLessThan(384 * 1024);
+    expect(Math.max(...sizes)).toBeLessThanOrEqual(256 * 1024);
     const refused = await run("", { body: { n: 2n ** 300_000n } });
     expect(refused.result.error?.message).toBe("Test script failed: A BigInt value exceeds 65536 hexadecimal digits");
+  });
+
+  it("splits long URLs when sending and replaying the transport graph", async () => {
+    const href = `https://example.test/${"x".repeat(300 * 1024)}`;
+    const url = new URL(href);
+    const { result, assertionResults } = await run(
+      `test("path", () => expect(res.body.url.pathname.length).to.equal(${300 * 1024 + 1}));
+       res.body.url.href = res.body.url.href + "?edited=yes";`,
+      { body: { url } },
+    );
+
+    expect(result.error).toBeUndefined();
+    expect(assertionResults).toEqual([{ name: "path", passed: true }]);
+    expect(url.href).toBe(href + "?edited=yes");
+    for (const messages of [transport.messages, transport.received]) {
+      const sizes = opsMessages(messages).map((message) => serialize(message).byteLength);
+      expect(sizes.length).toBeGreaterThan(1);
+      expect(Math.max(...sizes)).toBeLessThanOrEqual(256 * 1024);
+    }
   });
 
   it("replays new and re-added map and set entries in order without touching other entries", async () => {

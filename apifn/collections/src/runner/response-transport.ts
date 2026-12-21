@@ -14,6 +14,9 @@ export const MAX_TRANSPORT_BYTES = 10 * 1024 * 1024;
 export const TRANSPORT_CHUNK_BYTES = 256 * 1024;
 /** Longest string, property name or BigInt sent in one operation; longer strings arrive as numbered pieces. */
 export const TEXT_PIECE_CHARS = 64 * 1024;
+/** Keep an inline value and the largest supported property name inside one message. */
+const INLINE_TEXT_CHARS = 32 * 1024;
+const MESSAGE_OVERHEAD_BYTES = 64;
 /** Most properties, entries or array slots the runner visits before it yields and checks the deadline. */
 const WORK_SLICE = 16_384;
 /** Arrays longer than this carry their elements only: listing their named keys would list every index too. */
@@ -31,7 +34,7 @@ export type TransportOp =
   | ["l", number, number]
   | ["g", number, number]
   | ["t", number, string]
-  | ["u", number, string]
+  | ["u", number, TransportValue]
   | ["M", number, TransportValue, TransportValue]
   | ["X", number, TransportValue]
   | ["K", number, TransportValue]
@@ -98,21 +101,24 @@ function opBytes(op: TransportOp): number {
   for (const part of op) {
     if (typeof part === "string") bytes += part.length * 2;
     else if (typeof part === "bigint") bytes += part.toString(16).length / 2;
-    else bytes += 8;
+    else bytes += part !== null && typeof part === "object" ? 32 : 8;
+  }
+  if (bytes > TRANSPORT_CHUNK_BYTES - MESSAGE_OVERHEAD_BYTES) {
+    throw new RangeError("An operation exceeds the script transport chunk limit");
   }
   return bytes;
 }
 
-/** Splits operations into messages of at most one chunk, or one operation when a single one is larger. */
+/** Splits operations into messages with space for the message envelope. */
 export function* chunkOps(ops: TransportOp[]): Generator<TransportOp[]> {
   let chunk: TransportOp[] = [];
-  let bytes = 0;
+  let bytes = MESSAGE_OVERHEAD_BYTES;
   for (const op of ops) {
     const size = opBytes(op);
     if (chunk.length && (bytes + size > TRANSPORT_CHUNK_BYTES || chunk.length >= WORK_SLICE)) {
       yield chunk;
       chunk = [];
-      bytes = 0;
+      bytes = MESSAGE_OVERHEAD_BYTES;
     }
     chunk.push(op);
     bytes += size;
@@ -204,11 +210,8 @@ type Encode = (value: unknown) => TransportValue;
 /** Every operation that rebuilds one node's current state; numbers count work that sent nothing. */
 function* describeNode(id: number, node: object, kind: NodeKind, encode: Encode, meter: Meter): Generator<TransportOp | number> {
   if (kind === "date") yield ["d", id, (node as Date).getTime()];
-  else if (kind === "url") {
-    const href = (node as URL).href;
-    meter.spend(weigh(href));
-    yield ["u", id, href];
-  } else if (kind === "map") for (const [key, value] of node as Map<unknown, unknown>) yield ["M", id, encode(key), encode(value)];
+  else if (kind === "url") yield ["u", id, encode((node as URL).href)];
+  else if (kind === "map") for (const [key, value] of node as Map<unknown, unknown>) yield ["M", id, encode(key), encode(value)];
   else if (kind === "set") for (const value of node as Set<unknown>) yield ["a", id, encode(value)];
   else {
     if (kind === "array") yield ["l", id, (node as unknown[]).length];
@@ -245,8 +248,9 @@ function createRegistry(
   const encode: Encode = (value) => {
     if (typeof value === "function" || typeof value === "symbol") return unsupported();
     if (typeof value !== "object" || value === null) {
+      if (typeof value === "string") meter.reserve(value.length + 3);
       meter.spend(weigh(value));
-      if (typeof value === "string" && value.length > TEXT_PIECE_CHARS) {
+      if (typeof value === "string" && value.length > INLINE_TEXT_CHARS) {
         const text = texts++;
         splitText(text, value);
         return { s: text };
@@ -285,12 +289,12 @@ export async function encodeGraph(
 ): Promise<{ roots: TransportValue[]; live: object[] }> {
   const meter = createMeter("Response");
   let ops: TransportOp[] = [];
-  let bytes = 0;
+  let bytes = MESSAGE_OVERHEAD_BYTES;
   let work = 0;
   const flush = async () => {
     if (ops.length) send(ops);
     ops = [];
-    bytes = 0;
+    bytes = MESSAGE_OVERHEAD_BYTES;
     work = 0;
     await turn();
   };
@@ -301,23 +305,25 @@ export async function encodeGraph(
     bytes += size;
     work += 1;
   };
+  const announcements: TransportOp[] = [];
   const texts: Array<[number, string]> = [];
-  const sendTexts = async () => {
+  const queuePending = async () => {
+    for (const op of announcements.splice(0)) await queue(op);
     for (const [id, text] of texts.splice(0)) for (const piece of textPieces(id, text)) await queue(piece);
   };
-  const { objects, kinds, encode } = createRegistry(meter, [], (op) => ops.push(op), (id, text) => texts.push([id, text]));
+  const { objects, kinds, encode } = createRegistry(meter, [], (op) => announcements.push(op), (id, text) => texts.push([id, text]));
   const encoded = roots.map(encode);
+  await queuePending();
   for (let id = 0; id < objects.length; id += 1) {
     for (const item of describeNode(id, objects[id]!, kinds[id]!, encode, meter)) {
       if (typeof item === "number") work += item;
       else {
-        await sendTexts();
+        await queuePending();
         await queue(item);
       }
       if (work >= WORK_SLICE) await flush();
     }
   }
-  await sendTexts();
   await flush();
   return { roots: encoded, live: objects };
 }
@@ -376,7 +382,11 @@ export function applyTransportOps(objects: object[], ops: TransportOp[], texts: 
       case "x": applied = Reflect.deleteProperty(target!, op[2]); break;
       case "l": applied = Reflect.set(target!, "length", op[2]); break;
       case "g": if ((target as unknown[]).length < op[2]) applied = Reflect.set(target!, "length", op[2]); break;
-      case "u": applied = setHref(target!, op[2]); break;
+      case "u": {
+        const href = resolve(op[2]);
+        applied = typeof href === "string" && setHref(target!, href);
+        break;
+      }
       case "M": (target as Map<unknown, unknown>).set(resolve(op[2]), resolve(op[3])); break;
       case "X": (target as Map<unknown, unknown>).delete(resolve(op[2])); break;
       case "K": moveToEnd(target!, resolve(op[2])); break;
@@ -494,10 +504,8 @@ export function snapshotGraph(objects: object[]): () => CollectedEdits {
       }
 
       if (changed(base.scalar, now.scalar)) {
-        if (kind === "url") {
-          meter.spend(weigh(now.scalar));
-          emit(["u", id, now.scalar as string]);
-        } else emit(["d", id, now.scalar as number]);
+        if (kind === "url") emit(["u", id, encode(now.scalar)]);
+        else emit(["d", id, now.scalar as number]);
       }
     }
 
