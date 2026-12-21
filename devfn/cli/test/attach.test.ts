@@ -19,6 +19,12 @@ import { runCli } from "../src/index.js";
 const cliSourceEntry = path.join(path.resolve(import.meta.dirname, ".."), "src", "index.ts");
 // Resolved here, since the subprocesses run from a temporary directory outside the workspace.
 const tsxLoader = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href;
+// The CLI's `#windows-file` import points at dist/, which a clean checkout lacks before the CLI's own build; map it to
+// the source file the build copies (as vitest.config.ts does in-process).
+const windowsFileSource = pathToFileURL(path.resolve(import.meta.dirname, "../../../clifn/core/src/windows-file.mjs")).href;
+const windowsFileHooks = `export async function resolve(specifier, context, next) { return specifier === "#windows-file" ? { url: ${JSON.stringify(windowsFileSource)}, shortCircuit: true } : next(specifier, context); }`;
+const windowsFileLoader = `data:text/javascript,${encodeURIComponent(`import { register } from "node:module"; register(${JSON.stringify(`data:text/javascript,${encodeURIComponent(windowsFileHooks)}`)});`)}`;
+const sourceCli = ["--import", tsxLoader, "--import", windowsFileLoader, cliSourceEntry];
 const tempDir = temporaryDirectories(afterEach);
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -293,7 +299,7 @@ describe("devfn attach CLI", () => {
     const upstreamPort = await startUpstream();
 
     // 1. Standalone CLI subprocess stays alive rather than exiting with code 13, then cleans up on SIGTERM.
-    const standalone = spawn(process.execPath, ["--import", tsxLoader, cliSourceEntry, "attach", "demo", "--port", String(upstreamPort), "--tls", "none", "--state-dir", stateDir], {
+    const standalone = spawn(process.execPath, [...sourceCli, "attach", "demo", "--port", String(upstreamPort), "--tls", "none", "--state-dir", stateDir], {
       cwd,
       env: process.env,
       stdio: ["ignore", "pipe", "pipe"],
@@ -321,7 +327,7 @@ describe("devfn attach CLI", () => {
     const stdinProbe = path.join(cwd, "stdin.txt");
     const wrapped = spawn(
       process.execPath,
-      ["--import", tsxLoader, cliSourceEntry, "attach", "demo", "--port", String(upstreamPort), "--tls", "none", "--json", "--state-dir", stateDir, "--", process.execPath, "-e", `let d=''; process.stdin.on('data', c => d += c); process.stdin.on('end', () => require('node:fs').writeFileSync(${JSON.stringify(stdinProbe)}, d));`],
+      [...sourceCli, "attach", "demo", "--port", String(upstreamPort), "--tls", "none", "--json", "--state-dir", stateDir, "--", process.execPath, "-e", `let d=''; process.stdin.on('data', c => d += c); process.stdin.on('end', () => require('node:fs').writeFileSync(${JSON.stringify(stdinProbe)}, d));`],
       { cwd, env: process.env, stdio: ["pipe", "pipe", "pipe"] },
     );
     cleanups.push(() => stopChild(wrapped));
@@ -339,7 +345,9 @@ describe("devfn attach CLI", () => {
     const upstreamPort = await startUpstream();
     const childScript = path.join(cwd, "sigint-counter.mjs");
     await writeFile(childScript, `
-      import { writeFileSync } from "node:fs";
+      import { closeSync, openSync, writeFileSync } from "node:fs";
+      try { closeSync(openSync("/dev/tty", "r")); writeFileSync(process.env.TTY_FILE, "ok"); }
+      catch (error) { writeFileSync(process.env.TTY_FILE, String(error && error.code)); }
       let count = 0;
       process.on("SIGINT", () => {
         count += 1;
@@ -354,6 +362,7 @@ describe("devfn attach CLI", () => {
 
     const runInPty = async (mode: "ctrl-c" | "direct-sigint"): Promise<number> => {
       const countFile = path.join(cwd, `sigint-${mode}.txt`);
+      const ttyFile = path.join(cwd, `tty-${mode}.txt`);
       const py = [
         "import os, pty, select, signal, sys, time",
         "pid, master = pty.fork()",
@@ -382,15 +391,17 @@ describe("devfn attach CLI", () => {
       ].join("\n");
       const runner = spawn("python3", [
         "-c", py, mode,
-        process.execPath, "--import", tsxLoader, cliSourceEntry,
+        process.execPath, ...sourceCli,
         "attach", "demo", "--port", String(upstreamPort), "--tls", "none", "--state-dir", stateDir,
         "--", process.execPath, childScript,
-      ], { cwd, env: { ...process.env, COUNT_FILE: countFile }, stdio: ["ignore", "ignore", "pipe"] });
+      ], { cwd, env: { ...process.env, COUNT_FILE: countFile, TTY_FILE: ttyFile }, stdio: ["ignore", "ignore", "pipe"] });
       cleanups.push(() => stopChild(runner));
       let terminal = "";
       runner.stderr.on("data", (chunk: Buffer) => { terminal += chunk.toString(); });
       const [code] = await once(runner, "exit");
       expect(code, terminal).toBe(0);
+      // The wrapped command keeps devfn's controlling terminal (password prompts and TUIs open /dev/tty).
+      expect(await readFile(ttyFile, "utf8")).toBe("ok");
       return Number((await readFile(countFile, "utf8")).trim());
     };
 

@@ -842,8 +842,11 @@ async function claimLocalNamesLocked(registry: FilePortRegistry, stateDir: strin
   const state = await registry.read();
   const live = new Map<string, boolean>();
   const others: StoredLocalNameClaim[] = [];
+  // A claim whose attach rollback could not remove its route stays as the recovery marker until the attach sweep
+  // removes the route; it never counts as a holder.
+  const pendingCleanup: StoredLocalNameClaim[] = [];
   for (const claim of claims.filter((item) => item.instanceId !== instanceId)) {
-    if (claim.cleanupPending) continue;
+    if (claim.cleanupPending) { pendingCleanup.push(claim); continue; }
     const invocation = state.invocations.find((item) => item.id === claim.invocationId && item.instanceId === claim.instanceId);
     if (!invocation || invocation.state === "stopped" || invocation.state === "failed") continue;
     if (!live.has(claim.instanceId)) live.set(claim.instanceId, await registry.instanceMayRun(claim.instanceId));
@@ -864,7 +867,7 @@ async function claimLocalNamesLocked(registry: FilePortRegistry, stateDir: strin
     throw new DevFnError("DEVFN_LOCAL_NAME_HELD", `${held.hostname} is held by the DevFn lifecycle in ${held.holder}${held.holderRuntime ? ` (runtime ${held.holderRuntime})` : ""}, which may still be starting. Free it by running devfn down${flags} in ${held.holder}${otherNameHint(routes, held.hostname)}.`,
       { hostname: held.hostname, holderInstanceId: held.instanceId, holder: held.holder, ...(held.holderRuntime ? { holderRuntime: held.holderRuntime } : {}) });
   }
-  return async () => await writeLocalNameClaims(stateDir, [...others, ...wanted.map((route) => ({ hostname: route.hostname.toLowerCase(), instanceId, invocationId, holder: route.holder!, ...(route.holderRuntime ? { holderRuntime: route.holderRuntime } : {}) }))]);
+  return async () => await writeLocalNameClaims(stateDir, [...pendingCleanup, ...others, ...wanted.map((route) => ({ hostname: route.hostname.toLowerCase(), instanceId, invocationId, holder: route.holder!, ...(route.holderRuntime ? { holderRuntime: route.holderRuntime } : {}) }))]);
 }
 
 type NoteUnverifiedProcess = (managed: ManagedProcess, errorIndex: number) => void;

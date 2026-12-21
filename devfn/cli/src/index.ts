@@ -502,8 +502,8 @@ async function attachCommand(
         cwd,
         env: { ...env, DEVFN_ATTACH_URL: handle.url, DEVFN_ATTACH_HOSTNAME: handle.hostname },
         stdio: pipeOutput ? ["inherit", "pipe", "pipe"] : "inherit",
-        // Isolate the child in its own process group on POSIX so terminal Ctrl-C hits only devfn and devfn forwards exactly one signal whether from a TTY or direct kill.
-        detached: process.platform !== "win32",
+        // The child stays in devfn's session and foreground process group, so job control (Ctrl-Z, Ctrl-\),
+        // SIGWINCH and /dev/tty keep working for it.
       });
       if (pipeOutput) {
         child.stdout?.on("data", (chunk: Buffer) => {
@@ -515,16 +515,27 @@ async function attachCommand(
       }
       uninstallSetupSignals();
       const forwarders = new Map<NodeJS.Signals, () => void>();
+      const childRunning = () => child.exitCode === null && child.signalCode === null;
       const forwardToChild = (signal: NodeJS.Signals) => {
-        if (process.platform !== "win32" && child.pid) {
-          try { process.kill(-child.pid, signal); return; } catch { /* fall back to direct child signal */ }
-        }
         try { child.kill(signal); } catch { /* exited */ }
       };
+      // On an interactive terminal, Ctrl-C and a hangup already reach the child through the shared foreground
+      // process group. Forward those only when the child is still running after a grace period, so a signal sent
+      // to devfn alone (an IDE stop button, kill -INT <pid>) still reaches it without a second one after Ctrl-C.
+      const interactive = process.platform !== "win32" && Boolean(process.stdin.isTTY || process.stdout.isTTY || process.stderr.isTTY);
+      const graceTimers = new Set<NodeJS.Timeout>();
       const onChildAbort = () => forwardToChild(receivedSignal ?? "SIGTERM");
       for (const signal of START_SIGNALS) {
         const handler = () => {
           receivedSignal ??= signal;
+          if (interactive && (signal === "SIGINT" || signal === "SIGHUP")) {
+            const timer = setTimeout(() => {
+              graceTimers.delete(timer);
+              if (childRunning()) forwardToChild(signal);
+            }, TERMINAL_SIGNAL_GRACE_MS);
+            graceTimers.add(timer);
+            return;
+          }
           forwardToChild(signal);
         };
         forwarders.set(signal, handler);
@@ -547,6 +558,7 @@ async function attachCommand(
             : 1;
       } finally {
         for (const [signal, handler] of forwarders) process.removeListener(signal, handler);
+        for (const timer of graceTimers) clearTimeout(timer);
         cancel.signal.removeEventListener("abort", onChildAbort);
       }
     } finally {
@@ -758,6 +770,7 @@ async function tunnelCommand(args: ParsedArgs, cwd: string, stateDir: string, lo
 }
 
 const START_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+const TERMINAL_SIGNAL_GRACE_MS = 750;
 
 /**
  * For up and restart, from command dispatch until the command returns: the

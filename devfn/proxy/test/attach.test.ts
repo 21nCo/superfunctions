@@ -538,6 +538,27 @@ describe("@devfn/proxy/attach", () => {
     expect(await reclaimDeadAttaches(fixture.stateDir, { proxy: flakyProxy })).toEqual([]);
   });
 
+  it("refuses a port a starting DevFn lifecycle has planned but not yet activated", async () => {
+    const fixture = await createProxyFixture("demo.localhost");
+    const registry = new FilePortRegistry(path.join(fixture.stateDir, "registry.json"));
+    const liveSig = (await processBirthSignature(process.pid))!;
+    const upstream = { port: await freePort() };
+    await registry.reserve({
+      projectId: "demo-project",
+      instanceId: "lifecycle-starting",
+      invocationId: "lifecycle-starting-inv",
+      profile: "default",
+      requests: [{ name: "web", spec: { preferred: upstream.port, exact: true } }],
+    });
+    await registry.recordOwners("lifecycle-starting-inv", "web", [{ process: { pid: process.pid, birthSignature: liveSig, recordedAt: new Date().toISOString() } }]);
+    await expect(attach({ name: "demo", port: upstream.port, tls: "none", stateDir: fixture.stateDir, registerExitHandlers: false })).rejects.toMatchObject({
+      code: "DEVFN_ATTACH_INVALID",
+      details: expect.objectContaining({ targetPort: upstream.port, holderInstanceId: "lifecycle-starting" }),
+    });
+    expect(await listAttachedNames(fixture.stateDir, { reclaim: false })).toEqual([]);
+    await registry.release({ invocationId: "lifecycle-starting-inv" });
+  });
+
   it("reclaims a dead attach registry invocation left before claim or route writes", async () => {
     const fixture = await createProxyFixture("demo.localhost");
     const dead = spawnSleeper();

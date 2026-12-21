@@ -646,9 +646,9 @@ export async function attach(options: AttachOptions): Promise<AttachHandle> {
         }
       }
 
-      // 3b. Refuse targeting a TCP port actively leased by a running DevFn lifecycle so `devfn restart` is never blocked by an attach route.
+      // 3b. Refuse targeting a TCP port leased (planned while starting, or active) by a running DevFn lifecycle so `devfn restart` is never blocked by an attach route.
       for (const allocation of registryState.allocations) {
-        if (allocation.state !== "active" || allocation.protocol !== "tcp" || allocation.port !== targetPort || allocation.instanceId === instanceId) continue;
+        if ((allocation.state !== "active" && allocation.state !== "planned") || allocation.protocol !== "tcp" || allocation.port !== targetPort || allocation.instanceId === instanceId) continue;
         if (await registry.instanceMayRun(allocation.instanceId)) {
           throw new AttachError(
             "DEVFN_ATTACH_INVALID",
