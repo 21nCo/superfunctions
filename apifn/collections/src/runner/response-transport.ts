@@ -1,0 +1,512 @@
+import { types } from "node:util";
+
+/**
+ * Bounded transport for the object graph a test script can read and edit.
+ *
+ * The runner never builds a decoded copy of the response. It walks the live graph in
+ * small slices and sends flat operations to the worker, which rebuilds the graph there.
+ * The worker answers with only the operations that reproduce the script's own edits,
+ * and the runner applies those to the live objects, so concurrent callers sharing one
+ * response keep each other's changes.
+ */
+
+export const MAX_TRANSPORT_BYTES = 10 * 1024 * 1024;
+export const TRANSPORT_CHUNK_BYTES = 256 * 1024;
+/** Longest string, property name or BigInt sent in one operation; longer strings arrive as numbered pieces. */
+export const TEXT_PIECE_CHARS = 64 * 1024;
+/** Most properties, entries or array slots the runner visits before it yields and checks the deadline. */
+const WORK_SLICE = 16_384;
+/** Arrays longer than this carry their elements only: listing their named keys would list every index too. */
+const NAMED_ARRAY_KEYS_LIMIT = 65_536;
+/** Smallest serialized property: an empty name, its quotes and colon, and a one-byte value. */
+const MIN_PROPERTY_BYTES = 4;
+
+type NodeKind = "object" | "bare" | "array" | "map" | "set" | "date" | "url";
+export type TransportValue = string | number | boolean | bigint | null | undefined | { r: number } | { s: number };
+type PropKey = string | number;
+export type TransportOp =
+  | ["n", number, NodeKind]
+  | ["p", number, PropKey, TransportValue]
+  | ["x", number, PropKey]
+  | ["l", number, number]
+  | ["g", number, number]
+  | ["t", number, string]
+  | ["u", number, string]
+  | ["M", number, TransportValue, TransportValue]
+  | ["X", number, TransportValue]
+  | ["K", number, TransportValue]
+  | ["a", number, TransportValue]
+  | ["r", number, TransportValue]
+  | ["d", number, number];
+
+export type ResponseFeedMessage =
+  | { kind: "ops"; ops: TransportOp[] }
+  | { kind: "end"; roots: TransportValue[] };
+
+interface Meter {
+  readonly used: number;
+  spend(bytes: number): void;
+  /** Refuses up front when `bytes` more could not fit, without charging them. */
+  reserve(bytes: number): void;
+}
+
+/** Roughly the compact JSON size of a value, so the limit tracks the size of the response. */
+function weigh(value: unknown): number {
+  switch (typeof value) {
+    case "string": return Buffer.byteLength(value) + 3;
+    case "number": case "boolean": return String(value).length + 1;
+    case "bigint": return bigintHex(value).length + 1;
+    default: return value === null ? 5 : 1;
+  }
+}
+
+function bigintHex(value: bigint): string {
+  const hex = value.toString(16);
+  if (hex.length > TEXT_PIECE_CHARS) throw new RangeError(`A BigInt value exceeds ${TEXT_PIECE_CHARS} hexadecimal digits`);
+  return hex;
+}
+
+/** Property names travel inside one operation, so an oversized name is refused rather than split. */
+function spendKey(meter: Meter, key: PropKey): void {
+  if (typeof key === "number") return meter.spend(1);
+  if (key.length > TEXT_PIECE_CHARS) throw new RangeError(`A property name exceeds ${TEXT_PIECE_CHARS} characters`);
+  meter.spend(Buffer.byteLength(key) + 3);
+}
+
+export function createMeter(what: string, limit = MAX_TRANSPORT_BYTES): Meter {
+  let used = 0;
+  const refuse = () => {
+    throw new RangeError(`${what} exceeds the ${limit / 1024 / 1024} MiB script transport limit`);
+  };
+  return {
+    get used() {
+      return used;
+    },
+    spend(bytes) {
+      used += bytes;
+      if (used > limit) refuse();
+    },
+    reserve(bytes) {
+      if (used + bytes > limit) refuse();
+    },
+  };
+}
+
+/** Approximate structured-clone size of one operation, checked before it joins a message. */
+function opBytes(op: TransportOp): number {
+  let bytes = 16;
+  for (const part of op) {
+    if (typeof part === "string") bytes += part.length * 2;
+    else if (typeof part === "bigint") bytes += part.toString(16).length / 2;
+    else bytes += 8;
+  }
+  return bytes;
+}
+
+/** Splits operations into messages of at most one chunk, or one operation when a single one is larger. */
+export function* chunkOps(ops: TransportOp[]): Generator<TransportOp[]> {
+  let chunk: TransportOp[] = [];
+  let bytes = 0;
+  for (const op of ops) {
+    const size = opBytes(op);
+    if (chunk.length && (bytes + size > TRANSPORT_CHUNK_BYTES || chunk.length >= WORK_SLICE)) {
+      yield chunk;
+      chunk = [];
+      bytes = 0;
+    }
+    chunk.push(op);
+    bytes += size;
+  }
+  if (chunk.length) yield chunk;
+}
+
+/**
+ * Undefined for values that cannot be carried (binary data, regular expressions, errors,
+ * promises, proxies). Proxies are recognized first, so none of their traps run.
+ */
+function kindOf(value: object): NodeKind | undefined {
+  if (
+    types.isProxy(value) || types.isTypedArray(value) || types.isAnyArrayBuffer(value) || types.isDataView(value) ||
+    types.isRegExp(value) || types.isNativeError(value) || types.isPromise(value) || types.isWeakMap(value) ||
+    types.isWeakSet(value) || types.isBoxedPrimitive(value)
+  ) {
+    return undefined;
+  }
+  if (Array.isArray(value)) return "array";
+  if (types.isMap(value)) return "map";
+  if (types.isSet(value)) return "set";
+  if (types.isDate(value)) return "date";
+  if (value instanceof URL) return "url";
+  return Object.getPrototypeOf(value) === null ? "bare" : "object";
+}
+
+function createNode(kind: NodeKind): object {
+  switch (kind) {
+    case "array": return [];
+    case "map": return new Map();
+    case "set": return new Set();
+    case "date": return new Date(Number.NaN);
+    case "url": return new URL("about:blank");
+    case "bare": return Object.create(null);
+    default: return {};
+  }
+}
+
+const isIndex = (key: string) => /^(?:0|[1-9]\d{0,9})$/.test(key) && Number(key) < 2 ** 32 - 1;
+
+/**
+ * Own enumerable data properties; accessors are never invoked and inherited entries never
+ * appear. Numbers in the output count visited slots that carry nothing (holes, accessors)
+ * and the size of a key listing, so the caller can end its slice and check the deadline.
+ *
+ * Arrays are walked by index, so the runner never lists a long array's keys: each slot,
+ * hole or not, is charged like a JSON element. Plain objects have no lazy key listing,
+ * so their keys are listed once and the node is refused before any property is read
+ * when that many properties could not fit in the remaining limit.
+ */
+function* ownProps(node: object, kind: NodeKind, meter: Meter): Generator<[PropKey, unknown] | number> {
+  let length = 0;
+  if (kind === "array") {
+    length = (node as unknown[]).length;
+    for (let index = 0; index < length; index += 1) {
+      const descriptor = Reflect.getOwnPropertyDescriptor(node, index);
+      if (descriptor && "value" in descriptor) yield [index, descriptor.value];
+      else {
+        meter.spend(1);
+        yield 1;
+      }
+    }
+    if (length > NAMED_ARRAY_KEYS_LIMIT) return;
+  }
+  const keys = Object.keys(node);
+  yield keys.length;
+  if (kind !== "array") meter.reserve(keys.length * MIN_PROPERTY_BYTES);
+  for (const key of keys) {
+    if (kind === "array" && isIndex(key)) continue;
+    const descriptor = Reflect.getOwnPropertyDescriptor(node, key);
+    if (descriptor && "value" in descriptor) {
+      spendKey(meter, key);
+      yield [key, descriptor.value];
+    } else yield 1;
+  }
+}
+
+/** Own enumerable data properties, listed at once. Used on the worker, whose heap and deadline bound the work. */
+function* listedProps(node: object): Generator<[PropKey, unknown]> {
+  for (const key of Object.keys(node)) {
+    const descriptor = Reflect.getOwnPropertyDescriptor(node, key);
+    if (descriptor && "value" in descriptor) yield [key, descriptor.value];
+  }
+}
+
+type Encode = (value: unknown) => TransportValue;
+
+/** Every operation that rebuilds one node's current state; numbers count work that sent nothing. */
+function* describeNode(id: number, node: object, kind: NodeKind, encode: Encode, meter: Meter): Generator<TransportOp | number> {
+  if (kind === "date") yield ["d", id, (node as Date).getTime()];
+  else if (kind === "url") {
+    const href = (node as URL).href;
+    meter.spend(weigh(href));
+    yield ["u", id, href];
+  } else if (kind === "map") for (const [key, value] of node as Map<unknown, unknown>) yield ["M", id, encode(key), encode(value)];
+  else if (kind === "set") for (const value of node as Set<unknown>) yield ["a", id, encode(value)];
+  else {
+    if (kind === "array") yield ["l", id, (node as unknown[]).length];
+    for (const item of ownProps(node, kind, meter)) yield typeof item === "number" ? item : ["p", id, item[0], encode(item[1])];
+  }
+}
+
+interface Registry {
+  objects: object[];
+  kinds: NodeKind[];
+  encode: Encode;
+}
+
+/** Marks a value the edit path cannot carry back, so its edit is skipped instead of clearing the live value. */
+const UNSUPPORTED = Symbol("unsupported") as unknown as TransportValue;
+
+/** Shared by both directions: primitives pass through, objects become `{ r: id }`, long strings `{ s: id }`. */
+function createRegistry(
+  meter: Meter,
+  known: object[],
+  announce: (op: TransportOp) => void,
+  splitText: (id: number, text: string) => void,
+  strict = false,
+): Registry & { ids: Map<object, number> } {
+  const ids = new Map<object, number>(known.map((object, id) => [object, id]));
+  const objects = [...known];
+  const kinds: NodeKind[] = known.map((object) => kindOf(object) ?? "object");
+  let texts = 0;
+  const unsupported = () => {
+    if (strict) return UNSUPPORTED;
+    meter.spend(1);
+    return undefined;
+  };
+  const encode: Encode = (value) => {
+    if (typeof value === "function" || typeof value === "symbol") return unsupported();
+    if (typeof value !== "object" || value === null) {
+      meter.spend(weigh(value));
+      if (typeof value === "string" && value.length > TEXT_PIECE_CHARS) {
+        const text = texts++;
+        splitText(text, value);
+        return { s: text };
+      }
+      return value as TransportValue;
+    }
+    let id = ids.get(value);
+    if (id === undefined) {
+      const kind = kindOf(value);
+      if (!kind) return unsupported();
+      id = objects.length;
+      ids.set(value, id);
+      objects.push(value);
+      kinds.push(kind);
+      announce(["n", id, kind]);
+    }
+    meter.spend(2);
+    return { r: id };
+  };
+  return { ids, objects, kinds, encode };
+}
+
+function* textPieces(id: number, text: string): Generator<TransportOp> {
+  for (let at = 0; at < text.length; at += TEXT_PIECE_CHARS) yield ["t", id, text.slice(at, at + TEXT_PIECE_CHARS)];
+}
+
+/**
+ * Sends the live graph under `roots` in bounded messages. Each message is checked
+ * before it grows past one chunk, and `turn` runs after every chunk or slice of work,
+ * so the runner stays responsive and stops at the script deadline.
+ */
+export async function encodeGraph(
+  roots: unknown[],
+  send: (ops: TransportOp[]) => void,
+  turn: () => Promise<void>,
+): Promise<{ roots: TransportValue[]; live: object[] }> {
+  const meter = createMeter("Response");
+  let ops: TransportOp[] = [];
+  let bytes = 0;
+  let work = 0;
+  const flush = async () => {
+    if (ops.length) send(ops);
+    ops = [];
+    bytes = 0;
+    work = 0;
+    await turn();
+  };
+  const queue = async (op: TransportOp) => {
+    const size = opBytes(op);
+    if (ops.length && bytes + size > TRANSPORT_CHUNK_BYTES) await flush();
+    ops.push(op);
+    bytes += size;
+    work += 1;
+  };
+  const texts: Array<[number, string]> = [];
+  const sendTexts = async () => {
+    for (const [id, text] of texts.splice(0)) for (const piece of textPieces(id, text)) await queue(piece);
+  };
+  const { objects, kinds, encode } = createRegistry(meter, [], (op) => ops.push(op), (id, text) => texts.push([id, text]));
+  const encoded = roots.map(encode);
+  for (let id = 0; id < objects.length; id += 1) {
+    for (const item of describeNode(id, objects[id]!, kinds[id]!, encode, meter)) {
+      if (typeof item === "number") work += item;
+      else {
+        await sendTexts();
+        await queue(item);
+      }
+      if (work >= WORK_SLICE) await flush();
+    }
+  }
+  await sendTexts();
+  await flush();
+  return { roots: encoded, live: objects };
+}
+
+/** Defines a new property, or assigns an existing writable data property so its attributes stay. */
+function defineValue(target: object, key: PropKey, value: unknown): boolean {
+  const existing = Reflect.getOwnPropertyDescriptor(target, key);
+  if (existing) return "value" in existing && Reflect.set(target, key, value);
+  return Reflect.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
+}
+
+export function resolveTransportValue(objects: object[], value: TransportValue, texts: string[][] = []): unknown {
+  if (typeof value !== "object" || value === null) return value;
+  if ("s" in value) {
+    const parts = texts[value.s] ?? [];
+    return parts.length > 1 ? (texts[value.s] = [parts.join("")])[0] : (parts[0] ?? "");
+  }
+  return objects[value.r];
+}
+
+/** Moves a live entry or member to the end, keeping its live value; one removed meanwhile stays removed. */
+function moveToEnd(target: object, key: unknown): void {
+  if (types.isMap(target) && target.has(key)) {
+    const value = target.get(key);
+    target.delete(key);
+    target.set(key, value);
+  } else if (types.isSet(target) && target.has(key)) {
+    target.delete(key);
+    target.add(key);
+  }
+}
+
+function setHref(target: object, href: string): boolean {
+  try {
+    (target as URL).href = href;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Builds or updates `objects` in place. Returns how many operations a read-only target
+ * refused, so the caller can report edits that were not applied.
+ */
+export function applyTransportOps(objects: object[], ops: TransportOp[], texts: string[][] = []): number {
+  const resolve = (value: TransportValue) => resolveTransportValue(objects, value, texts);
+  let refused = 0;
+  for (const op of ops) {
+    const target = op[0] === "n" || op[0] === "t" ? undefined : objects[op[1]];
+    let applied = true;
+    switch (op[0]) {
+      case "n": objects[op[1]] = createNode(op[2]); break;
+      case "t": (texts[op[1]] ??= []).push(op[2]); break;
+      case "p": applied = defineValue(target!, op[2], resolve(op[3])); break;
+      case "x": applied = Reflect.deleteProperty(target!, op[2]); break;
+      case "l": applied = Reflect.set(target!, "length", op[2]); break;
+      case "g": if ((target as unknown[]).length < op[2]) applied = Reflect.set(target!, "length", op[2]); break;
+      case "u": applied = setHref(target!, op[2]); break;
+      case "M": (target as Map<unknown, unknown>).set(resolve(op[2]), resolve(op[3])); break;
+      case "X": (target as Map<unknown, unknown>).delete(resolve(op[2])); break;
+      case "K": moveToEnd(target!, resolve(op[2])); break;
+      case "a": (target as Set<unknown>).add(resolve(op[2])); break;
+      case "r": (target as Set<unknown>).delete(resolve(op[2])); break;
+      case "d": (target as Date).setTime(op[2]); break;
+    }
+    if (!applied) refused += 1;
+  }
+  return refused;
+}
+
+interface Snapshot {
+  props: Map<PropKey, unknown>;
+  length: number;
+  entries: Map<unknown, unknown>;
+  items: Set<unknown>;
+  /** A date's time or a URL's href. */
+  scalar: unknown;
+}
+
+function snapshot(node: object, kind: NodeKind): Snapshot {
+  const plain = kind === "object" || kind === "bare" || kind === "array";
+  return {
+    props: plain ? new Map(listedProps(node)) : new Map(),
+    length: kind === "array" ? (node as unknown[]).length : 0,
+    entries: kind === "map" ? new Map(node as Map<unknown, unknown>) : new Map(),
+    items: kind === "set" ? new Set(node as Set<unknown>) : new Set(),
+    scalar: kind === "date" ? (node as Date).getTime() : kind === "url" ? (node as URL).href : undefined,
+  };
+}
+
+/**
+ * Keys the script appended (new, or removed and re-added): everything after the longest
+ * leading run that keeps the original relative order. Entries the script never removed
+ * keep their place ahead of every appended one, so they are never in this list.
+ */
+function appended(now: Iterable<unknown>, before: Iterable<unknown>): unknown[] {
+  const position = new Map<unknown, number>();
+  for (const key of before) position.set(key, position.size);
+  const order = [...now];
+  let last = -1;
+  let split = 0;
+  for (; split < order.length; split += 1) {
+    const at = position.get(order[split]);
+    if (at === undefined || at < last) break;
+    last = at;
+  }
+  return order.slice(split);
+}
+
+export interface CollectedEdits {
+  edits: TransportOp[];
+  /** Edits left out because their value cannot be carried back; the live value stays as it was. */
+  skipped: number;
+}
+
+/** Records the graph the worker received so its edits can be told apart afterwards. */
+export function snapshotGraph(objects: object[]): () => CollectedEdits {
+  const kinds = objects.map((object) => kindOf(object) ?? "object");
+  const before = objects.map((node, id) => snapshot(node, kinds[id]!));
+  const changed = (a: unknown, b: unknown) => !Object.is(a, b);
+
+  return function collectEdits() {
+    const meter = createMeter("Script edits to the response");
+    const edits: TransportOp[] = [];
+    let skipped = 0;
+    const registry = createRegistry(
+      meter, objects, (op) => edits.push(op), (text, value) => edits.push(...textPieces(text, value)), true,
+    );
+    const { encode } = registry;
+    const emit = (...ops: TransportOp[]) => {
+      if (ops.some((op) => (op as unknown[]).includes(UNSUPPORTED))) skipped += 1;
+      else edits.push(...ops);
+    };
+
+    for (let id = 0; id < before.length; id += 1) {
+      const node = objects[id]!;
+      const kind = kinds[id]!;
+      const base = before[id]!;
+      const now = snapshot(node, kind);
+      for (const [key, value] of now.props) {
+        if (!base.props.has(key) || changed(base.props.get(key), value)) {
+          spendKey(meter, key);
+          emit(["p", id, key, encode(value)]);
+        }
+      }
+      for (const key of base.props.keys()) {
+        if (!now.props.has(key)) {
+          spendKey(meter, key);
+          emit(["x", id, key]);
+        }
+      }
+      // Growth only extends the live array, so a shorter concurrent result cannot truncate a longer one.
+      if (now.length < base.length) emit(["l", id, now.length]);
+      else if (now.length > base.length) emit(["g", id, now.length]);
+
+      // Only appended entries are replayed, in order; untouched entries keep their live values and place.
+      const moved = appended(now.entries.keys(), base.entries.keys());
+      const movedKeys = new Set(moved);
+      for (const key of base.entries.keys()) if (!now.entries.has(key)) emit(["X", id, encode(key)]);
+      for (const [key, value] of now.entries) {
+        if (!movedKeys.has(key) && changed(base.entries.get(key), value)) emit(["M", id, encode(key), encode(value)]);
+      }
+      for (const key of moved) {
+        const value = now.entries.get(key);
+        if (base.entries.has(key) && !changed(base.entries.get(key), value)) emit(["K", id, encode(key)]);
+        else emit(["X", id, encode(key)], ["M", id, encode(key), encode(value)]);
+      }
+
+      for (const item of base.items) if (!now.items.has(item)) emit(["r", id, encode(item)]);
+      for (const item of appended(now.items, base.items)) {
+        if (base.items.has(item)) emit(["K", id, encode(item)]);
+        else emit(["r", id, encode(item)], ["a", id, encode(item)]);
+      }
+
+      if (changed(base.scalar, now.scalar)) {
+        if (kind === "url") {
+          meter.spend(weigh(now.scalar));
+          emit(["u", id, now.scalar as string]);
+        } else emit(["d", id, now.scalar as number]);
+      }
+    }
+
+    // Objects the script created are described in full; they are new to the caller.
+    for (let id = before.length; id < registry.objects.length; id += 1) {
+      for (const op of describeNode(id, registry.objects[id]!, registry.kinds[id]!, encode, meter)) {
+        if (typeof op !== "number") emit(op);
+      }
+    }
+    return { edits, skipped };
+  };
+}

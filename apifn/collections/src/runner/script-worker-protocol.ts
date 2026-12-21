@@ -1,28 +1,35 @@
-import type { CookieJar } from "../types.js";
-import type { ScriptExecutionError, ScriptRequestContext } from "./script-sandbox.js";
+import type { AssertionResult, CookieJar } from "../types.js";
+import type { TransportOp } from "./response-transport.js";
+import type { ScriptExecutionError, ScriptRequestContext } from "./script-vm.js";
 
 interface ScriptWorkerRequest {
   req: ScriptRequestContext;
   urlIsObject: boolean;
 }
 
-export interface ScriptWorkerInput extends ScriptWorkerRequest {
+/** Pre-request scripts receive the request here; test scripts receive it with the response graph. */
+export interface ScriptWorkerInput extends Partial<ScriptWorkerRequest> {
   code: string;
   env: Record<string, string>;
   cookieSignal?: Int32Array;
   deadline: number;
   timeoutMs: number;
+  /** Present for test scripts: the request and response graph follows as `ResponseFeedMessage`s. */
+  tests?: { status: number; responseTime: number };
 }
 
-export interface ScriptWorkerResult extends ScriptWorkerRequest {
+/** Test-script results leave out the request: its edits arrive as bounded `edits` messages first. */
+export interface ScriptWorkerResult extends Partial<ScriptWorkerRequest> {
   kind: "result";
   env: Record<string, string>;
-  originalHeaders: ScriptRequestContext["headers"];
+  originalHeaders?: ScriptRequestContext["headers"];
   error?: ScriptExecutionError;
+  assertions?: AssertionResult[];
 }
 
 export type ScriptWorkerMessage =
   | ScriptWorkerResult
+  | { kind: "edits"; ops: TransportOp[] }
   | { kind: "cookie"; method: keyof CookieJar; args: ScriptArgument[] }
   | { kind: "error"; error: string };
 

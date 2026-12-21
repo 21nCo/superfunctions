@@ -1,6 +1,7 @@
 import type { CookieJar } from "../types.js";
-import { executePreRequestScript, SCRIPT_TIMEOUT_MS } from "./script-sandbox.js";
-import type { ExecutePreRequestScriptOptions, ScriptExecutionError } from "./script-sandbox.js";
+import { applyTransportOps, encodeGraph, type ResponseFeedMessage, type TransportOp } from "./response-transport.js";
+import { executePreRequestScript, executeTestScriptInline, SCRIPT_TIMEOUT_MS } from "./script-vm.js";
+import type { ExecutePreRequestScriptOptions, ExecuteTestScriptOptions, ScriptExecutionError } from "./script-vm.js";
 import {
   decodeScriptArgument,
   decodeScriptRequest,
@@ -28,89 +29,171 @@ function applyPropertyChanges(target: object, before: object, after: object): vo
   }
 }
 
-export async function executeCollectionPreRequestScript(
+type WorkerThreads = typeof import("node:worker_threads");
+/** Streams extra input to a running worker. `turn` yields to the event loop and stops at the deadline. */
+type Feed = (worker: InstanceType<WorkerThreads["Worker"]>, turn: () => Promise<void>) => Promise<void>;
+
+async function loadWorkerThreads(): Promise<WorkerThreads | undefined> {
+  const workerThreads = await import("node:worker_threads").catch(() => undefined);
+  return typeof workerThreads?.Worker === "function" ? workerThreads : undefined;
+}
+
+/**
+ * Runs one script in a deadline-bound worker and applies its environment edits. A pre-request
+ * script also receives and returns the request here; a test script's `feed` streams the
+ * request with the response, and its edits come back as the returned chunks.
+ */
+async function runScriptWorker(
+  workerThreads: WorkerThreads,
   { code, req, env, cookies, timeoutMs = SCRIPT_TIMEOUT_MS }: ExecutePreRequestScriptOptions,
-): Promise<{ error?: ScriptExecutionError }> {
+  tests?: ScriptWorkerInput["tests"],
+  feed?: Feed,
+): Promise<ScriptWorkerResult & { editChunks: TransportOp[][] }> {
+  const entry = new URL(await getScriptWorkerUrl());
+  const deadline = performance.now() + timeoutMs;
+  const requestHeaders = req.headers;
+  const before = { req: { ...req }, env: { ...env }, requestHeaders: { ...requestHeaders } };
+  const signal = cookies && new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+  const workerData: ScriptWorkerInput = {
+    code, ...(tests ? {} : encodeScriptRequest(req)), env, timeoutMs, deadline, cookieSignal: signal, tests,
+  };
+  const editChunks: TransportOp[][] = [];
+  const worker = new workerThreads.Worker(entry, {
+    workerData,
+    execArgv: [],
+    resourceLimits: { maxOldGenerationSizeMb: 128 },
+  });
+  let timer: NodeJS.Timeout | undefined;
+  let result: ScriptWorkerResult;
+  let settled = false;
   try {
-    const workerThreads = await import("node:worker_threads").catch(() => undefined);
-    if (typeof workerThreads?.Worker !== "function") {
-      return executePreRequestScript({ code, req, env, cookies, timeoutMs });
-    }
-
-    const entry = new URL(await getScriptWorkerUrl());
-    const deadline = performance.now() + timeoutMs;
-    const requestHeaders = req.headers;
-    const before = { req: { ...req }, env: { ...env }, requestHeaders: { ...requestHeaders } };
-    const signal = cookies && new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
-    const workerData: ScriptWorkerInput = {
-      code, ...encodeScriptRequest(req), env, timeoutMs, deadline, cookieSignal: signal,
-    };
-    const worker = new workerThreads.Worker(entry, {
-      workerData,
-      execArgv: [],
-      resourceLimits: { maxOldGenerationSizeMb: 128 },
-    });
-    let timer: NodeJS.Timeout | undefined;
-    let result: ScriptWorkerResult;
-    try {
-      result = await new Promise<ScriptWorkerResult>((resolve, reject) => {
-        let completed: ScriptWorkerResult | undefined;
-        const timeOut = () => reject(new Error(`Script execution timed out after ${timeoutMs}ms`));
-        // A result received in time is kept even while the worker is still flushing output.
-        const reachDeadline = () => (completed ? resolve(completed) : timeOut());
-        timer = setTimeout(reachDeadline, Math.max(0, deadline - performance.now()));
-        worker.on("message", (message: ScriptWorkerMessage) => {
-          if (performance.now() >= deadline) {
-            reachDeadline();
-          } else if (message.kind === "result") {
-            completed = message;
-          } else if (message.kind === "error") {
-            reject(new Error(message.error));
-          } else if (message.kind === "cookie" && cookies && signal) {
+    result = await new Promise<ScriptWorkerResult>((resolve, reject) => {
+      let completed: ScriptWorkerResult | undefined;
+      const timeOut = () => reject(new Error(`Script execution timed out after ${timeoutMs}ms`));
+      // A result received in time is kept even while the worker is still flushing output.
+      const reachDeadline = () => (completed ? resolve(completed) : timeOut());
+      timer = setTimeout(reachDeadline, Math.max(0, deadline - performance.now()));
+      const turn = async () => {
+        await new Promise((next) => setImmediate(next));
+        if (settled) throw new Error("Script worker stopped");
+        if (performance.now() >= deadline) {
+          timeOut();
+          throw new Error("Script deadline elapsed");
+        }
+      };
+      worker.on("message", (message: ScriptWorkerMessage) => {
+        if (performance.now() >= deadline) {
+          reachDeadline();
+        } else if (message.kind === "edits") {
+          editChunks.push(message.ops);
+        } else if (message.kind === "result") {
+          completed = message;
+        } else if (message.kind === "error") {
+          reject(new Error(message.error));
+        } else if (message.kind === "cookie" && cookies && signal) {
+          try {
             try {
-              try {
-                if (!COOKIE_METHODS.has(message.method)) throw new TypeError("Unsupported collection cookie method");
-                const value = Reflect.apply(cookies[message.method], cookies, message.args.map(decodeScriptArgument));
-                const reply: CookieReply = value === cookies
-                  ? { returnsJar: true }
-                  : { value: COOKIE_MUTATORS.has(message.method) ? undefined : value };
-                worker.postMessage(reply);
-              } catch (error) {
-                worker.postMessage({
-                  error: scriptErrorMessage(error),
-                  name: error instanceof Error ? error.name : undefined,
-                  code: error instanceof Error ? (error as NodeJS.ErrnoException).code : undefined,
-                } satisfies CookieReply);
-              }
+              if (!COOKIE_METHODS.has(message.method)) throw new TypeError("Unsupported collection cookie method");
+              const value = Reflect.apply(cookies[message.method], cookies, message.args.map(decodeScriptArgument));
+              const reply: CookieReply = value === cookies
+                ? { returnsJar: true }
+                : { value: COOKIE_MUTATORS.has(message.method) ? undefined : value };
+              worker.postMessage(reply);
             } catch (error) {
-              reject(new Error(scriptErrorMessage(error)));
-            } finally {
-              Atomics.store(signal, 0, 1);
-              Atomics.notify(signal, 0);
+              worker.postMessage({
+                error: scriptErrorMessage(error),
+                name: error instanceof Error ? error.name : undefined,
+                code: error instanceof Error ? (error as NodeJS.ErrnoException).code : undefined,
+              } satisfies CookieReply);
             }
+          } catch (error) {
+            reject(new Error(scriptErrorMessage(error)));
+          } finally {
+            Atomics.store(signal, 0, 1);
+            Atomics.notify(signal, 0);
           }
-        });
-        worker.once("messageerror", reject);
-        worker.once("error", reject);
-        worker.once("exit", (exitCode) => {
-          // A natural exit lets Node deliver the worker's standard output.
-          if (exitCode === 0 && completed) resolve(completed);
-          else if (performance.now() >= deadline) timeOut();
-          else reject(new Error(`Script worker exited without a result (code ${exitCode})`));
-        });
+        }
       });
-    } finally {
-      clearTimeout(timer);
-      await worker.terminate();
-    }
+      worker.once("messageerror", reject);
+      worker.once("error", reject);
+      worker.once("exit", (exitCode) => {
+        // A natural exit lets Node deliver the worker's standard output.
+        if (exitCode === 0 && completed) resolve(completed);
+        else if (performance.now() >= deadline) timeOut();
+        else reject(new Error(`Script worker exited without a result (code ${exitCode})`));
+      });
+      feed?.(worker, turn).catch(reject);
+    });
+  } finally {
+    settled = true;
+    clearTimeout(timer);
+    await worker.terminate();
+  }
 
-    applyPropertyChanges(env, before.env, result.env);
+  applyPropertyChanges(env, before.env, result.env);
+  if (result.req && result.originalHeaders) {
     applyPropertyChanges(requestHeaders, before.requestHeaders, result.originalHeaders);
-    const request = decodeScriptRequest(result);
+    const request = decodeScriptRequest({ req: result.req, urlIsObject: result.urlIsObject ?? false });
     if (request.headers === result.originalHeaders) request.headers = requestHeaders;
     applyPropertyChanges(req, before.req, request);
-    return result.error ? { error: result.error } : {};
+  }
+  return { ...result, editChunks };
+}
+
+export async function executeCollectionPreRequestScript(
+  options: ExecutePreRequestScriptOptions,
+): Promise<{ error?: ScriptExecutionError }> {
+  try {
+    const workerThreads = await loadWorkerThreads();
+    if (!workerThreads) return executePreRequestScript(options);
+    const { error } = await runScriptWorker(workerThreads, options);
+    return error ? { error } : {};
   } catch (error) {
     return { error: { message: `Pre-request script failed: ${scriptErrorMessage(error)}` } };
+  }
+}
+
+/**
+ * Runs a test script in the worker. The request and response are streamed to it as one
+ * graph in bounded chunks, so shared objects stay shared, and only the script's own
+ * edits come back. They are replayed one chunk per turn onto the caller's objects.
+ */
+export async function executeCollectionTestScript(
+  options: ExecuteTestScriptOptions,
+): Promise<{ error?: ScriptExecutionError }> {
+  const { req, res, assertionResults } = options;
+  try {
+    const workerThreads = await loadWorkerThreads();
+    if (!workerThreads) return await executeTestScriptInline(options);
+    let live: object[] = [];
+    const feed: Feed = async (worker, turn) => {
+      const graph = await encodeGraph(
+        [res.headers, res.body, req],
+        (ops) => worker.postMessage({ kind: "ops", ops } satisfies ResponseFeedMessage),
+        turn,
+      );
+      live = graph.live;
+      worker.postMessage({ kind: "end", roots: graph.roots } satisfies ResponseFeedMessage);
+    };
+    const result = await runScriptWorker(workerThreads, options, { status: res.status, responseTime: res.responseTime }, feed);
+    const texts: string[][] = [];
+    let refused = 0;
+    for (const ops of result.editChunks) {
+      refused += applyTransportOps(live, ops, texts);
+      await new Promise((next) => setImmediate(next));
+    }
+    assertionResults.push(...(result.assertions ?? []));
+    if (refused) {
+      assertionResults.push({
+        name: "script response edits",
+        passed: false,
+        error: `${refused} edit(s) to the response could not be applied because the target is read-only`,
+      });
+    }
+    return result.error ? { error: result.error } : {};
+  } catch (error) {
+    const failure = { message: `Test script failed: ${scriptErrorMessage(error)}` };
+    assertionResults.push({ name: "script execution", passed: false, error: failure.message });
+    return { error: failure };
   }
 }

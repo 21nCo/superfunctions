@@ -1,6 +1,16 @@
 import { parentPort, receiveMessageOnPort, workerData } from "node:worker_threads";
-import type { CookieJar } from "../types.js";
-import { executePreRequestScript } from "./script-sandbox.js";
+import type { AssertionResult, CookieJar } from "../types.js";
+import { boundAssertions } from "./assertion-transport.js";
+import {
+  applyTransportOps,
+  chunkOps,
+  resolveTransportValue,
+  snapshotGraph,
+  type CollectedEdits,
+  type ResponseFeedMessage,
+  type TransportValue,
+} from "./response-transport.js";
+import { executePreRequestScript, executeTestScriptInline, type ScriptRequestContext } from "./script-vm.js";
 import {
   decodeScriptRequest,
   encodeScriptArgument,
@@ -45,14 +55,54 @@ function createCookieProxy(signal: Int32Array, deadline: number): CookieJar {
   return proxy;
 }
 
+/** Rebuilds the request and response the host streams in. Cookie replies only arrive while the script waits, so they never reach this listener. */
+function receiveGraph(): Promise<{ objects: object[]; roots: unknown[] }> {
+  return new Promise((resolve) => {
+    const objects: object[] = [];
+    const texts: string[][] = [];
+    port.on("message", (message: ResponseFeedMessage) => {
+      if (message.kind === "ops") applyTransportOps(objects, message.ops, texts);
+      else if (message.kind === "end") {
+        const at = (value: TransportValue) => resolveTransportValue(objects, value, texts);
+        resolve({ objects, roots: message.roots.map(at) });
+      }
+    });
+  });
+}
+
 async function run(): Promise<void> {
   const input = workerData as ScriptWorkerInput;
-  const { code, env, cookieSignal, deadline, timeoutMs } = input;
-  const req = decodeScriptRequest(input);
-  const originalHeaders = req.headers;
+  const { code, env, cookieSignal, deadline, timeoutMs, tests } = input;
   const cookies = cookieSignal && createCookieProxy(cookieSignal, deadline);
-  const { error } = await executePreRequestScript({ code, req, env, cookies, timeoutMs });
-  port.postMessage({ kind: "result", ...encodeScriptRequest(req), env, originalHeaders, error } satisfies ScriptWorkerMessage);
+  if (!tests) {
+    const req = decodeScriptRequest({ req: input.req!, urlIsObject: input.urlIsObject! });
+    const originalHeaders = req.headers;
+    const { error } = await executePreRequestScript({ code, req, env, cookies, timeoutMs });
+    port.postMessage({ kind: "result", ...encodeScriptRequest(req), env, originalHeaders, error } satisfies ScriptWorkerMessage);
+    return;
+  }
+  const { objects, roots } = await receiveGraph();
+  const collectEdits = snapshotGraph(objects);
+  const results: AssertionResult[] = [];
+  const req = roots[2] as ScriptRequestContext;
+  const res = { ...tests, headers: roots[0] as Record<string, string>, body: roots[1] };
+  const { error } = await executeTestScriptInline({ code, req, env, cookies, timeoutMs, res, assertionResults: results });
+  // Edits that cannot be carried back are reported as a failed assertion; the rest of the result still returns.
+  let collected: CollectedEdits = { edits: [], skipped: 0 };
+  try {
+    collected = collectEdits();
+  } catch (editError) {
+    results.push({ name: "script response edits", passed: false, error: `Response edits were discarded: ${scriptErrorMessage(editError)}` });
+  }
+  if (collected.skipped) {
+    results.push({
+      name: "script response edits",
+      passed: false,
+      error: `${collected.skipped} edit(s) were not applied because the assigned value cannot be carried back`,
+    });
+  }
+  for (const ops of chunkOps(collected.edits)) port.postMessage({ kind: "edits", ops } satisfies ScriptWorkerMessage);
+  port.postMessage({ kind: "result", env, error, assertions: boundAssertions(results) } satisfies ScriptWorkerMessage);
 }
 
 void run()
