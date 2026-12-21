@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import * as cloudflareQueues from '../src/queues/cloudflare.js';
 import {
   createProcessingContainerDispatcher,
@@ -13,6 +13,7 @@ import {
   type ContainerFetchResponse,
   type ProcessingContainerBinding,
   type ProcessingContainerDispatcherOptions,
+  type ProcessingJobAuthorizationContext,
   type ProcessingJobEnvelope,
 } from '../src/queues/dispatch.js';
 
@@ -106,6 +107,8 @@ function createDispatcher(
 
 describe('processing container dispatcher: success and identity preservation', () => {
   it('dispatches an authorized FILE-6/9 envelope preserving identity, attempt and headers', async () => {
+    const authContexts: ProcessingJobAuthorizationContext[] = [];
+    const authoritativeOwners = new Map([['file_1:ver_1', 'tenant_a']]);
     const { dispatcher, requests } = createDispatcher((req) => {
       expect(req.headers.authorization).toBe(`Bearer ${TEST_TOKEN}`);
       return jsonResponse({
@@ -115,7 +118,14 @@ describe('processing container dispatcher: success and identity preservation', (
           skippedProcessors: [{ processor: 'thumbnail', instance: 1 }],
         },
       });
-    }, { tenantId: 'tenant_a' });
+    }, {
+      tenantId: 'tenant_a',
+      authorizeJob: (ctx) => {
+        authContexts.push(ctx);
+        const owner = authoritativeOwners.get(`${ctx.fileId}:${ctx.versionId}`);
+        return owner ? { authorized: true, tenantId: owner } : { authorized: false };
+      },
+    });
 
     const envelope = makeEnvelope({ force: true });
     // Destructure dispatch to verify it does not rely on `this`.
@@ -123,13 +133,36 @@ describe('processing container dispatcher: success and identity preservation', (
     const result = await dispatch(envelope, { attempts: 3 });
 
     expect(dispatcher.endpoint).toBe(`${DEFAULT_CONTAINER_BASE_URL}/jobs`);
+    expect(authContexts).toEqual([
+      {
+        fileId: 'file_1',
+        versionId: 'ver_1',
+        idempotencyKey: 'processing:file_1:ver_1:thumbnail',
+        jobId: 'job_1',
+        requestId: 'req_1',
+        attempts: 3,
+        expectedTenantId: 'tenant_a',
+        envelopeTenantId: 'tenant_a',
+      },
+    ]);
     expect(requests).toHaveLength(1);
     expect(requests[0].url).toBe('http://container/jobs');
     expect(requests[0].method).toBe('POST');
     expect(requests[0].redirect).toBe('manual');
     expect(requests[0].headers['content-type']).toBe('application/json');
     expect(requests[0].headers.accept).toBe('application/json');
-    expect(requests[0].bodyJson).toEqual({ job: envelope, attempts: 3 });
+    // Advisory file details (storageKey, mimeType, size, fileName, tenantId) are omitted because the container reloads them from DB.
+    expect(requests[0].bodyJson).toEqual({
+      job: {
+        fileId: 'file_1',
+        versionId: 'ver_1',
+        idempotencyKey: 'processing:file_1:ver_1:thumbnail',
+        jobId: 'job_1',
+        requestId: 'req_1',
+        force: true,
+      },
+      attempts: 3,
+    });
 
     expect(result).toEqual({
       status: 'success',
@@ -148,6 +181,66 @@ describe('processing container dispatcher: success and identity preservation', (
         artifactsCreated: 2,
         skippedProcessors: [{ processor: 'thumbnail', instance: 1 }],
       },
+    });
+  });
+
+  it('accepts producer-valid advisory metadata (1024-char MIME with TAB, TAB requestId) and omits invalid optional fields', async () => {
+    const { dispatcher, requests } = createDispatcher(() =>
+      jsonResponse({ outcome: { status: 'completed', artifactsCreated: 1, skippedProcessors: [] } }),
+    );
+
+    const longSvgMime = `image/svg+xml;\tcharset=utf-8; note=${'a'.repeat(900)}`;
+    const producerEnvelope = {
+      fileId: 'file_svg',
+      versionId: 'ver_svg',
+      idempotencyKey: 'key_svg',
+      jobId: 'job_svg',
+      requestId: 'req\twith-tab',
+      mimeType: longSvgMime,
+      storageKey: `tenants/t/files/${'k'.repeat(3000)}`,
+      fileName: 'diagram\nwith-newline.svg',
+      size: -5,
+      tenantId: '   ',
+      force: 'true',
+    };
+
+    const result = await dispatcher.dispatch(producerEnvelope, { attempts: 1 });
+    expect(result).toEqual({
+      status: 'success',
+      httpStatus: 200,
+      identity: {
+        fileId: 'file_svg',
+        versionId: 'ver_svg',
+        idempotencyKey: 'key_svg',
+        jobId: 'job_svg',
+        requestId: 'req\twith-tab',
+        attempts: 1,
+      },
+      outcome: { status: 'completed', artifactsCreated: 1, skippedProcessors: [] },
+    });
+    expect(requests[0].bodyJson).toEqual({
+      job: {
+        fileId: 'file_svg',
+        versionId: 'ver_svg',
+        idempotencyKey: 'key_svg',
+        jobId: 'job_svg',
+        requestId: 'req\twith-tab',
+      },
+      attempts: 1,
+    });
+
+    // Out-of-bounds optional container fields are omitted rather than turning the job terminal.
+    const omittedOptional = parseProcessingJobEnvelope({
+      fileId: 'file_2',
+      versionId: 'ver_2',
+      idempotencyKey: '',
+      jobId: 42,
+      requestId: 'r'.repeat(600),
+      force: false,
+    });
+    expect(omittedOptional).toEqual({
+      ok: true,
+      job: { fileId: 'file_2', versionId: 'ver_2' },
     });
   });
 
@@ -288,8 +381,9 @@ describe('processing container dispatcher: transient and retryable errors', () =
 
     expect(result).toMatchObject({
       ...expected,
-      identity: { fileId: 'file_1', versionId: 'ver_1', jobId: 'job_1', tenantId: 'tenant_a', attempts: 2 },
+      identity: { fileId: 'file_1', versionId: 'ver_1', jobId: 'job_1', attempts: 2 },
     });
+    expect(result.identity?.tenantId).toBeUndefined();
     expect(result.status).not.toBe('success');
   });
 
@@ -378,9 +472,75 @@ describe('processing container dispatcher: transient and retryable errors', () =
     const pending = inFlight.dispatcher.dispatch(makeEnvelope(), { signal: inFlightAbort.signal });
     inFlightAbort.abort();
     expect(await pending).toMatchObject({ status: 'retryable', reason: 'aborted' });
+
+    // Non-cooperative binding whose fetch ignores signal and never settles still times out.
+    const hungFetch = createDispatcher(() => new Promise<ContainerFetchResponse>(() => {}), { timeoutMs: 20 });
+    expect(await hungFetch.dispatcher.dispatch(makeEnvelope())).toMatchObject({
+      status: 'retryable',
+      reason: 'timeout',
+    });
+
+    // Non-cooperative binding that resolves 200 AFTER caller cancellation must return aborted, never success.
+    let resolveLate!: (res: ContainerFetchResponse) => void;
+    let lateCancelled = false;
+    const lateAbort = new AbortController();
+    const nonCoop = createDispatcher(
+      () =>
+        new Promise<ContainerFetchResponse>((resolve) => {
+          resolveLate = resolve;
+        }),
+    );
+    const latePending = nonCoop.dispatcher.dispatch(makeEnvelope(), { signal: lateAbort.signal });
+    lateAbort.abort();
+    expect(await latePending).toMatchObject({ status: 'retryable', reason: 'aborted' });
+    resolveLate(
+      new Response(
+        new ReadableStream<Uint8Array>({
+          cancel() {
+            lateCancelled = true;
+          },
+        }),
+        { status: 200 },
+      ),
+    );
+    await new Promise((r) => setTimeout(r, 10));
+    expect(lateCancelled).toBe(true);
+
+    // Non-cooperative stream whose read() and cancel() both hang still settles on timeoutMs.
+    const stalledStream = new ReadableStream<Uint8Array>({
+      pull() {
+        return new Promise(() => {});
+      },
+      cancel() {
+        return new Promise(() => {});
+      },
+    });
+    const stalledBody = createDispatcher(
+      () => new Response(stalledStream, { status: 200, headers: { 'content-type': 'application/json' } }),
+      { timeoutMs: 20 },
+    );
+    expect(await stalledBody.dispatcher.dispatch(makeEnvelope())).toMatchObject({
+      status: 'retryable',
+      reason: 'timeout',
+    });
+
+    // Non-cooperative redirect body cancel() still settles on timeoutMs.
+    const hungRedirectStream = new ReadableStream<Uint8Array>({
+      cancel() {
+        return new Promise(() => {});
+      },
+    });
+    const hungRedirect = createDispatcher(
+      () => new Response(hungRedirectStream, { status: 302, headers: { location: 'https://evil.example' } }),
+      { timeoutMs: 20 },
+    );
+    expect(await hungRedirect.dispatcher.dispatch(makeEnvelope())).toMatchObject({
+      status: 'retryable',
+      reason: 'timeout',
+    });
   });
 
-  it('cancels oversized streamed responses early and handles minimal non-stream or invalid binding responses', async () => {
+  it('enforces maxResponseBytes incrementally on streams and bounded readers without calling unbounded text()', async () => {
     let cancelled = false;
     const oversizedStream = new ReadableStream<Uint8Array>({
       pull(controller) {
@@ -401,17 +561,69 @@ describe('processing container dispatcher: transient and retryable errors', () =
     });
     expect(cancelled).toBe(true);
 
-    // Minimal ContainerFetchResponse without a ReadableStream body (uses text() fallback).
-    const minimal = createDispatcher(() => ({
-      status: 200,
-      headers: new Headers({ 'content-type': 'application/json' }),
-      body: null,
-      text: async () => JSON.stringify({ outcome: { status: 'duplicate' } }),
-    }));
-    expect(await minimal.dispatcher.dispatch(makeEnvelope())).toMatchObject({
+    // Non-stream binding using readBoundedText(maxBytes) succeeds within bound and rejects when exceeded.
+    const seenLimits: number[] = [];
+    const bounded = createDispatcher(
+      () => ({
+        status: 200,
+        headers: new Headers({ 'content-type': 'application/json' }),
+        body: null,
+        readBoundedText: async (maxBytes) => {
+          seenLimits.push(maxBytes);
+          return JSON.stringify({ outcome: { status: 'duplicate' } });
+        },
+      }),
+      { maxResponseBytes: 2_048 },
+    );
+    expect(await bounded.dispatcher.dispatch(makeEnvelope())).toMatchObject({
       status: 'success',
       httpStatus: 200,
       outcome: { status: 'duplicate' },
+    });
+    expect(seenLimits).toEqual([2_048]);
+
+    const boundedOversized = createDispatcher(
+      () => ({
+        status: 200,
+        headers: new Headers({ 'content-type': 'application/json' }),
+        readBoundedText: async () => null,
+      }),
+      { maxResponseBytes: 1_024 },
+    );
+    expect(await boundedOversized.dispatcher.dispatch(makeEnvelope())).toMatchObject({
+      status: 'retryable',
+      reason: 'invalid-response',
+      httpStatus: 200,
+    });
+
+    // Text-only binding without a stream or readBoundedText never invokes unbounded text().
+    let textCalled = false;
+    const textOnly = createDispatcher(
+      () =>
+        ({
+          status: 200,
+          headers: new Headers({ 'content-type': 'application/json' }),
+          body: null,
+          text: async () => {
+            textCalled = true;
+            return JSON.stringify({ outcome: { status: 'duplicate' } });
+          },
+        }) as unknown as ContainerFetchResponse,
+      { maxResponseBytes: 1_024 },
+    );
+    expect(await textOnly.dispatcher.dispatch(makeEnvelope())).toMatchObject({
+      status: 'retryable',
+      reason: 'invalid-response',
+      httpStatus: 200,
+    });
+    expect(textCalled).toBe(false);
+
+    // Missing body property (undefined) without readBoundedText fails closed even on non-200.
+    const missingBody = createDispatcher(() => ({ status: 400, headers: new Headers() }));
+    expect(await missingBody.dispatcher.dispatch(makeEnvelope())).toMatchObject({
+      status: 'retryable',
+      reason: 'invalid-response',
+      httpStatus: 400,
     });
 
     // Broken container binding returning null instead of a Response object.
@@ -456,7 +668,7 @@ describe('processing container dispatcher: terminal errors and invalid envelopes
 
     expect(result).toMatchObject({
       ...expected,
-      identity: { fileId: 'file_1', versionId: 'ver_1', jobId: 'job_1', tenantId: 'tenant_a', attempts: 4 },
+      identity: { fileId: 'file_1', versionId: 'ver_1', jobId: 'job_1', attempts: 4 },
     });
     expect(result.status).toBe('terminal');
   });
@@ -466,7 +678,9 @@ describe('processing container dispatcher: terminal errors and invalid envelopes
       maxBodyBytes: 1_024,
     });
     const largeEnvelope = makeEnvelope({
-      storageKey: 'a'.repeat(1_200),
+      fileId: 'f'.repeat(400),
+      versionId: 'v'.repeat(400),
+      idempotencyKey: 'k'.repeat(400),
     });
 
     const result = await dispatcher.dispatch(largeEnvelope);
@@ -474,7 +688,7 @@ describe('processing container dispatcher: terminal errors and invalid envelopes
     expect(result).toMatchObject({
       status: 'terminal',
       reason: 'payload-too-large',
-      identity: { fileId: 'file_1', versionId: 'ver_1', attempts: 1 },
+      identity: { fileId: 'f'.repeat(400), versionId: 'v'.repeat(400), attempts: 1 },
     });
     expect(requests).toHaveLength(0);
   });
@@ -489,13 +703,6 @@ describe('processing container dispatcher: terminal errors and invalid envelopes
     ['control char in fileId', { fileId: 'file\n1', versionId: 'ver_1' }, undefined],
     ['too-long fileId', { fileId: 'f'.repeat(513), versionId: 'ver_1' }, undefined],
     ['missing versionId', { fileId: 'file_1' }, undefined],
-    ['empty idempotencyKey', { fileId: 'file_1', versionId: 'ver_1', idempotencyKey: '' }, undefined],
-    ['non-string jobId', { fileId: 'file_1', versionId: 'ver_1', jobId: 42 }, undefined],
-    ['blank tenantId', { fileId: 'file_1', versionId: 'ver_1', tenantId: '  ' }, undefined],
-    ['negative size', { fileId: 'file_1', versionId: 'ver_1', size: -1 }, undefined],
-    ['fractional size', { fileId: 'file_1', versionId: 'ver_1', size: 1.5 }, undefined],
-    ['non-boolean force', { fileId: 'file_1', versionId: 'ver_1', force: 'true' }, undefined],
-    ['newline in fileName', { fileId: 'file_1', versionId: 'ver_1', fileName: 'a\nb.png' }, undefined],
     ['attempts zero', makeEnvelope(), { attempts: 0 }],
     ['attempts negative', makeEnvelope(), { attempts: -2 }],
     ['attempts fractional', makeEnvelope(), { attempts: 1.5 }],
@@ -543,35 +750,112 @@ describe('processing container dispatcher: trust boundary and configuration', ()
     });
   });
 
-  it('enforces host-selected tenantId scope fail-closed without calling the container', async () => {
+  it('enforces authoritative tenant ownership via authorizeJob fail-closed without calling the container', async () => {
+    const fileOwners = new Map<string, string>([
+      ['file_a:ver_a', 'tenant_a'],
+      ['file_b:ver_b', 'tenant_b'],
+    ]);
+    const authorizeFromDb = (ctx: ProcessingJobAuthorizationContext) => {
+      const owner = fileOwners.get(`${ctx.fileId}:${ctx.versionId}`);
+      if (!owner) return { authorized: false as const, reason: 'scope-mismatch' as const };
+      return { authorized: true as const, tenantId: owner };
+    };
+
     const { dispatcher, requests } = createDispatcher(() => jsonResponse({ outcome: { status: 'duplicate' } }), {
       tenantId: 'tenant_a',
+      authorizeJob: authorizeFromDb,
     });
 
-    const wrongTenant = await dispatcher.dispatch(makeEnvelope({ tenantId: 'tenant_b' }));
-    const missingTenant = await dispatcher.dispatch({ fileId: 'file_1', versionId: 'ver_1' });
-    const conflictingCallScope = await dispatcher.dispatch(makeEnvelope({ tenantId: 'tenant_a' }), {
-      tenantId: 'tenant_b',
-    });
+    // Cross-tenant attack: forged envelope claims tenant_a while pointing to tenant_b's file.
+    const forgedLabel = await dispatcher.dispatch(
+      makeEnvelope({ fileId: 'file_b', versionId: 'ver_b', tenantId: 'tenant_a' }),
+    );
+    const wrongEnvelopeLabel = await dispatcher.dispatch(
+      makeEnvelope({ fileId: 'file_a', versionId: 'ver_a', tenantId: 'tenant_b' }),
+    );
+    const conflictingCallScope = await dispatcher.dispatch(
+      makeEnvelope({ fileId: 'file_a', versionId: 'ver_a', tenantId: 'tenant_a' }),
+      { tenantId: 'tenant_b' },
+    );
 
-    expect(wrongTenant).toMatchObject({ status: 'terminal', reason: 'scope-mismatch', identity: { tenantId: 'tenant_b' } });
-    expect(missingTenant).toMatchObject({ status: 'terminal', reason: 'scope-mismatch', identity: { fileId: 'file_1' } });
+    expect(forgedLabel).toMatchObject({ status: 'terminal', reason: 'scope-mismatch', identity: { fileId: 'file_b' } });
+    expect(forgedLabel.identity?.tenantId).toBeUndefined();
+    expect(wrongEnvelopeLabel).toMatchObject({ status: 'terminal', reason: 'scope-mismatch' });
     expect(conflictingCallScope).toMatchObject({ status: 'terminal', reason: 'scope-mismatch' });
     expect(requests).toHaveLength(0);
 
-    // Per-call host-selected tenantId also enforces fail-closed scope on an unscoped dispatcher.
-    const unscoped = createDispatcher(() => jsonResponse({ outcome: { status: 'duplicate' } }));
-    const callMismatch = await unscoped.dispatcher.dispatch(makeEnvelope({ tenantId: 'tenant_b' }), {
-      tenantId: 'tenant_a',
-    });
-    expect(callMismatch).toMatchObject({ status: 'terminal', reason: 'scope-mismatch' });
-    expect(unscoped.requests).toHaveLength(0);
+    // Valid envelope omitting tenantId still succeeds once authoritative DB confirms ownership.
+    const omittedLabel = await dispatcher.dispatch({ fileId: 'file_a', versionId: 'ver_a' });
+    expect(omittedLabel).toMatchObject({ status: 'success', identity: { fileId: 'file_a', tenantId: 'tenant_a' } });
+    expect(requests).toHaveLength(1);
 
-    const callMatch = await unscoped.dispatcher.dispatch(makeEnvelope({ tenantId: 'tenant_a' }), {
+    // Authorizer omitting tenantId under an expected tenant scope fails closed.
+    const missingVerifiedTenant = createDispatcher(() => jsonResponse({ outcome: { status: 'duplicate' } }), {
       tenantId: 'tenant_a',
+      authorizeJob: () => ({ authorized: true }),
     });
-    expect(callMatch).toMatchObject({ status: 'success', identity: { tenantId: 'tenant_a' } });
-    expect(unscoped.requests).toHaveLength(1);
+    expect(
+      await missingVerifiedTenant.dispatcher.dispatch(makeEnvelope({ fileId: 'file_a', versionId: 'ver_a' })),
+    ).toMatchObject({ status: 'terminal', reason: 'scope-mismatch' });
+    expect(missingVerifiedTenant.requests).toHaveLength(0);
+
+    // Per-call tenantId requires authorizeJob (fails closed as retryable misconfiguration without calling container).
+    const noAuthorizer = createDispatcher(() => jsonResponse({ outcome: { status: 'duplicate' } }));
+    expect(await noAuthorizer.dispatcher.dispatch(makeEnvelope(), { tenantId: 'tenant_a' })).toMatchObject({
+      status: 'retryable',
+      reason: 'authorization-error',
+    });
+    expect(noAuthorizer.requests).toHaveLength(0);
+
+    // Unscoped dispatcher with authorizeJob supports per-call tenantId and rejects envelope/DB mismatch.
+    const perCall = createDispatcher(() => jsonResponse({ outcome: { status: 'duplicate' } }), {
+      authorizeJob: authorizeFromDb,
+    });
+    expect(
+      await perCall.dispatcher.dispatch(makeEnvelope({ fileId: 'file_b', versionId: 'ver_b', tenantId: 'tenant_a' })),
+    ).toMatchObject({ status: 'terminal', reason: 'scope-mismatch' });
+    expect(
+      await perCall.dispatcher.dispatch(makeEnvelope({ fileId: 'file_a', versionId: 'ver_a', tenantId: 'tenant_a' }), {
+        tenantId: 'tenant_a',
+      }),
+    ).toMatchObject({ status: 'success', identity: { tenantId: 'tenant_a' } });
+    expect(perCall.requests).toHaveLength(1);
+
+    // Transient authorizer failure retries without leaking raw error details; hung authorizer respects timeoutMs.
+    const dbFailure = createDispatcher(() => jsonResponse({ outcome: { status: 'duplicate' } }), {
+      authorizeJob: async () => {
+        throw new Error(`db password ${TEST_TOKEN}`);
+      },
+    });
+    const dbErrResult = await dbFailure.dispatcher.dispatch(makeEnvelope());
+    expect(dbErrResult).toMatchObject({ status: 'retryable', reason: 'authorization-error' });
+    expect(dbErrResult.status === 'retryable' ? dbErrResult.message : '').not.toContain(TEST_TOKEN);
+
+    const retryableDeny = createDispatcher(() => jsonResponse({ outcome: { status: 'duplicate' } }), {
+      authorizeJob: () => ({ authorized: false, retryable: true, message: 'db busy' }),
+    });
+    expect(await retryableDeny.dispatcher.dispatch(makeEnvelope())).toMatchObject({
+      status: 'retryable',
+      reason: 'authorization-error',
+      message: 'db busy',
+    });
+
+    const explicitDeny = createDispatcher(() => jsonResponse({ outcome: { status: 'duplicate' } }), {
+      authorizeJob: () => ({ authorized: false }),
+    });
+    expect(await explicitDeny.dispatcher.dispatch(makeEnvelope())).toMatchObject({
+      status: 'terminal',
+      reason: 'authorization-denied',
+    });
+
+    const hungAuth = createDispatcher(() => jsonResponse({ outcome: { status: 'duplicate' } }), {
+      timeoutMs: 20,
+      authorizeJob: () => new Promise(() => {}),
+    });
+    expect(await hungAuth.dispatcher.dispatch(makeEnvelope())).toMatchObject({
+      status: 'retryable',
+      reason: 'timeout',
+    });
   });
 
   it.each([
@@ -583,7 +867,9 @@ describe('processing container dispatcher: trust boundary and configuration', ()
     ['baseUrl with credentials', { container: createFakeContainer(() => jsonResponse({})).binding, token: TEST_TOKEN, baseUrl: Object.assign(new URL('https://container'), { username: 'test-user', password: 'test-password' }).href }],
     ['baseUrl with query', { container: createFakeContainer(() => jsonResponse({})).binding, token: TEST_TOKEN, baseUrl: 'http://container?foo=bar' }],
     ['baseUrl with fragment', { container: createFakeContainer(() => jsonResponse({})).binding, token: TEST_TOKEN, baseUrl: 'http://container#frag' }],
-    ['blank tenantId', { container: createFakeContainer(() => jsonResponse({})).binding, token: TEST_TOKEN, tenantId: ' ' }],
+    ['blank tenantId', { container: createFakeContainer(() => jsonResponse({})).binding, token: TEST_TOKEN, tenantId: ' ', authorizeJob: () => ({ authorized: true }) }],
+    ['tenantId without authorizeJob', { container: createFakeContainer(() => jsonResponse({})).binding, token: TEST_TOKEN, tenantId: 'tenant_a' }],
+    ['non-function authorizeJob', { container: createFakeContainer(() => jsonResponse({})).binding, token: TEST_TOKEN, authorizeJob: 'yes' as never }],
     ['delay above Cloudflare max', { container: createFakeContainer(() => jsonResponse({})).binding, token: TEST_TOKEN, defaultRetryDelaySeconds: MAX_DISPATCH_RETRY_DELAY_SECONDS + 1 }],
     ['default delay above maxRetryDelaySeconds', { container: createFakeContainer(() => jsonResponse({})).binding, token: TEST_TOKEN, defaultRetryDelaySeconds: 60, maxRetryDelaySeconds: 30 }],
     ['maxBodyBytes too small', { container: createFakeContainer(() => jsonResponse({})).binding, token: TEST_TOKEN, maxBodyBytes: 128 }],

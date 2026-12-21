@@ -20,15 +20,12 @@ const MIN_BODY_BYTES = 1_024;
 const MAX_CONFIGURABLE_BODY_BYTES = 16 * 1024 * 1024;
 const MAX_CONFIGURABLE_RESPONSE_BYTES = 1_024 * 1_024;
 const MAX_TIMEOUT_MS = 3_600_000;
-const MAX_STORAGE_KEY_LENGTH = 2_048;
-const MAX_MIME_TYPE_LENGTH = 256;
-const MAX_FILE_NAME_LENGTH = 1_024;
 const MAX_ERROR_CODE_LENGTH = 128;
 const MAX_ERROR_MESSAGE_LENGTH = 256;
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
 const CONTROL_CHARS_GLOBAL = /[\u0000-\u001f\u007f]+/g;
-const LINE_OR_NULL_CHARS = /[\0\r\n]/;
 const PRINTABLE_ASCII = /^[\x21-\x7e]+$/;
+const ABORTED_SENTINEL = Symbol('filefn-dispatch-aborted');
 
 /** FILE-6/9 queued processing job envelope forwarded to `POST /jobs`. */
 export interface ProcessingJobEnvelope {
@@ -45,7 +42,11 @@ export interface ProcessingJobEnvelope {
   force?: boolean;
 }
 
-/** Scoped identity and delivery attempt preserved across container dispatch. */
+/**
+ * Scoped identity and delivery attempt preserved across container dispatch.
+ * `tenantId` is populated only from an authoritative `authorizeJob` decision,
+ * never blindly echoed from the untrusted queue envelope.
+ */
 export interface ProcessingJobIdentity {
   fileId: string;
   versionId: string;
@@ -55,6 +56,44 @@ export interface ProcessingJobIdentity {
   tenantId?: string;
   attempts: number;
 }
+
+/** Input passed to `authorizeJob` to verify file/version ownership and authorization before dispatch. */
+export interface ProcessingJobAuthorizationContext {
+  readonly fileId: string;
+  readonly versionId: string;
+  readonly idempotencyKey?: string;
+  readonly jobId?: string;
+  readonly requestId?: string;
+  readonly attempts: number;
+  /** Host-selected tenant scope required for this dispatch, when configured or passed by the caller. */
+  readonly expectedTenantId?: string;
+  /** Unverified `tenantId` label from the queued envelope, if present as a string. */
+  readonly envelopeTenantId?: string;
+  /** Abort signal bound to the dispatch deadline and caller abort signal. */
+  readonly signal?: AbortSignal;
+}
+
+/** Authoritative host decision returned by `authorizeJob`. */
+export type ProcessingJobAuthorizationDecision =
+  | {
+      readonly authorized: true;
+      /**
+       * Authoritative tenant owning `(fileId, versionId)` from host records.
+       * Required and compared strictly whenever `expectedTenantId` is set.
+       */
+      readonly tenantId?: string;
+    }
+  | {
+      readonly authorized: false;
+      /** Set `true` for transient authorization outages (e.g. DB error) so the job is retried instead of dropped. */
+      readonly retryable?: boolean;
+      readonly reason?: 'scope-mismatch' | 'authorization-denied';
+      readonly message?: string;
+    };
+
+export type ProcessingJobAuthorizer = (
+  context: ProcessingJobAuthorizationContext,
+) => Promise<ProcessingJobAuthorizationDecision> | ProcessingJobAuthorizationDecision;
 
 /** Structurally compatible with `@filefn/server`'s `ProcessorInstance`. */
 export interface ContainerProcessorInstance {
@@ -82,6 +121,7 @@ export type ProcessingDispatchRetryReason =
   | 'container-busy'
   | 'rate-limited'
   | 'unauthorized'
+  | 'authorization-error'
   | 'container-error'
   | 'http-error'
   | 'unexpected-redirect'
@@ -93,6 +133,7 @@ export type ProcessingDispatchRetryReason =
 export type ProcessingDispatchTerminalReason =
   | 'invalid-envelope'
   | 'scope-mismatch'
+  | 'authorization-denied'
   | 'invalid-request'
   | 'payload-too-large'
   | 'job-dropped'
@@ -136,8 +177,13 @@ export type ProcessingDispatchResult =
 export interface ContainerFetchResponse {
   readonly status: number;
   readonly headers: Pick<Headers, 'get'>;
+  /** Standard Fetch `Response.body` stream used to enforce `maxResponseBytes` while reading. */
   readonly body?: ReadableStream<Uint8Array> | null;
-  text(): Promise<string>;
+  /**
+   * Bounded body reader for custom bindings that do not expose a `ReadableStream` `body`.
+   * Must enforce `maxBytes` while reading and return `null` when the body exceeds `maxBytes`.
+   */
+  readBoundedText?(maxBytes: number): Promise<string | null>;
 }
 
 /** Trusted container HTTP binding (e.g. a Cloudflare Container / Durable Object stub). */
@@ -146,7 +192,13 @@ export interface ProcessingContainerBinding {
 }
 
 export interface ProcessingContainerDispatcherOptions {
-  /** Trusted binding whose `fetch` reaches the processing container. */
+  /**
+   * Trusted binding whose `fetch` reaches the processing container.
+   * Note: the FILE-9 container handler operates on its configured namespace and
+   * ignores `job.tenantId`; on a shared multi-tenant backend, supply `authorizeJob`
+   * (and `tenantId` when enforcing a tenant scope) so `(fileId, versionId)`
+   * ownership is verified against authoritative host records before dispatch.
+   */
   container: ProcessingContainerBinding;
   /** Container base URL; defaults to `http://container` (posts to `http://container/jobs`). */
   baseUrl?: string;
@@ -154,8 +206,16 @@ export interface ProcessingContainerDispatcherOptions {
   token?: string;
   /** Opts out of bearer authentication when only a trusted caller can reach the container. */
   allowUnauthenticated?: boolean;
-  /** Optional host-selected tenant scope enforced fail-closed against every envelope's `tenantId`. */
+  /**
+   * Optional host-selected tenant scope enforced fail-closed against authoritative
+   * file/version records. Requires `authorizeJob` to be configured.
+   */
   tenantId?: string;
+  /**
+   * Authoritative host verifier invoked before contacting the container.
+   * Required whenever `tenantId` scoping is configured or passed per dispatch.
+   */
+  authorizeJob?: ProcessingJobAuthorizer;
   /** Default retry delay in seconds when no valid `Retry-After` header is present (0..86400; default 30). */
   defaultRetryDelaySeconds?: number;
   /** Upper bound on returned `retryAfterSeconds` (0..86400; default 86400). */
@@ -173,7 +233,10 @@ export interface ProcessingContainerDispatcherOptions {
 export interface ProcessingJobDispatchOptions {
   /** 1-based delivery attempt (e.g. Cloudflare `Message.attempts`); defaults to 1. */
   attempts?: number;
-  /** Optional host-selected tenant scope for this dispatch (must match dispatcher `tenantId` if both are set). */
+  /**
+   * Optional host-selected tenant scope for this dispatch (requires `authorizeJob`
+   * and must match dispatcher `tenantId` if both are set).
+   */
   tenantId?: string;
   /** Optional abort signal for this dispatch request. */
   signal?: AbortSignal;
@@ -207,8 +270,12 @@ function isBoundedId(value: unknown, maxLength = MAX_JOB_FIELD_LENGTH): value is
   );
 }
 
+function isJobField(value: unknown, maxLength = MAX_JOB_FIELD_LENGTH): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= maxLength;
+}
+
 function ownProperty(record: Record<string, unknown>, key: string): unknown {
-  return Object.hasOwn(record, key) ? record[key] : undefined;
+  return Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined;
 }
 
 function assertIntegerRange(name: string, value: unknown, min: number, max: number): number {
@@ -240,7 +307,16 @@ function normalizeJobsEndpoint(baseUrl: unknown): string {
   return `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}/jobs`;
 }
 
-/** Validates and copies an untrusted FILE-6/9 job envelope into a clean allowlisted object. */
+/**
+ * Validates and copies an untrusted FILE-6/9 job envelope into a clean object
+ * matching `@filefn/server`'s `parseProcessingJob` contract.
+ *
+ * Only missing or malformed `fileId`/`versionId` fail the envelope. Optional
+ * container-consumed fields (`idempotencyKey`, `jobId`, `requestId`, `force`)
+ * that fail their bounds are omitted rather than invalidating the job, and
+ * advisory file-detail fields (`storageKey`, `mimeType`, `size`, `fileName`,
+ * `tenantId`) that the container reloads from the database are omitted.
+ */
 export function parseProcessingJobEnvelope(
   input: unknown,
 ): { ok: true; job: ProcessingJobEnvelope } | { ok: false; message: string } {
@@ -252,44 +328,13 @@ export function parseProcessingJobEnvelope(
   if (!isBoundedId(versionId)) return { ok: false, message: `job.versionId must be a non-empty string up to ${MAX_JOB_FIELD_LENGTH} characters` };
 
   const job: ProcessingJobEnvelope = { fileId, versionId };
-  const boundedFields: Array<[keyof ProcessingJobEnvelope, number]> = [
-    ['idempotencyKey', MAX_JOB_FIELD_LENGTH],
-    ['jobId', MAX_JOB_FIELD_LENGTH],
-    ['requestId', MAX_JOB_FIELD_LENGTH],
-    ['tenantId', MAX_JOB_FIELD_LENGTH],
-    ['storageKey', MAX_STORAGE_KEY_LENGTH],
-    ['mimeType', MAX_MIME_TYPE_LENGTH],
-  ];
-  for (const [field, maxLen] of boundedFields) {
-    const value = ownProperty(input, field);
-    if (value === undefined) continue;
-    if (!isBoundedId(value, maxLen)) {
-      return { ok: false, message: `job.${field} must be a non-empty string up to ${maxLen} characters` };
-    }
-    (job as unknown as Record<string, unknown>)[field] = value;
-  }
-
-  const fileName = ownProperty(input, 'fileName');
-  if (fileName !== undefined) {
-    if (typeof fileName !== 'string' || fileName.length > MAX_FILE_NAME_LENGTH || LINE_OR_NULL_CHARS.test(fileName)) {
-      return { ok: false, message: `job.fileName must be a string up to ${MAX_FILE_NAME_LENGTH} characters without null or line break characters` };
-    }
-    job.fileName = fileName;
-  }
-
-  const size = ownProperty(input, 'size');
-  if (size !== undefined) {
-    if (typeof size !== 'number' || !Number.isSafeInteger(size) || size < 0) {
-      return { ok: false, message: 'job.size must be a non-negative safe integer' };
-    }
-    job.size = size;
-  }
-
-  const force = ownProperty(input, 'force');
-  if (force !== undefined) {
-    if (typeof force !== 'boolean') return { ok: false, message: 'job.force must be a boolean' };
-    job.force = force;
-  }
+  const idempotencyKey = ownProperty(input, 'idempotencyKey');
+  if (isJobField(idempotencyKey)) job.idempotencyKey = idempotencyKey;
+  const jobId = ownProperty(input, 'jobId');
+  if (isJobField(jobId)) job.jobId = jobId;
+  const requestId = ownProperty(input, 'requestId');
+  if (isJobField(requestId)) job.requestId = requestId;
+  if (ownProperty(input, 'force') === true) job.force = true;
 
   return { ok: true, job };
 }
@@ -317,22 +362,70 @@ function parseRetryAfterSeconds(header: string | null, nowMs: number, maxSeconds
   return undefined;
 }
 
-async function cancelResponseBody(response: ContainerFetchResponse): Promise<void> {
+interface AbortRace {
+  race<T>(promise: Promise<T>): Promise<T | typeof ABORTED_SENTINEL>;
+  dispose(): void;
+}
+
+function createAbortRace(signal: AbortSignal | undefined): AbortRace {
+  if (!signal) {
+    return {
+      race: <T>(promise: Promise<T>) => promise,
+      dispose: () => {},
+    };
+  }
+  let onAbort: (() => void) | undefined;
+  const abortPromise: Promise<typeof ABORTED_SENTINEL> = signal.aborted
+    ? Promise.resolve(ABORTED_SENTINEL)
+    : new Promise((resolve) => {
+        onAbort = () => resolve(ABORTED_SENTINEL);
+        signal.addEventListener('abort', onAbort, { once: true });
+      });
+  return {
+    race<T>(promise: Promise<T>): Promise<T | typeof ABORTED_SENTINEL> {
+      // Prevent unhandledRejection if the deadline/abort settles before `promise` later rejects.
+      promise.then(undefined, () => {});
+      if (signal.aborted) return Promise.resolve(ABORTED_SENTINEL);
+      return Promise.race([promise, abortPromise]);
+    },
+    dispose(): void {
+      if (onAbort) {
+        signal.removeEventListener('abort', onAbort);
+        onAbort = undefined;
+      }
+    },
+  };
+}
+
+function cancelResponseBodyNow(response: ContainerFetchResponse): Promise<void> {
   try {
-    await response.body?.cancel?.();
+    const cancel = response.body?.cancel;
+    if (typeof cancel !== 'function') return Promise.resolve();
+    return Promise.resolve(cancel.call(response.body)).catch(() => {});
   } catch {
-    // Best-effort stream cleanup.
+    return Promise.resolve();
   }
 }
+
+async function cancelResponseBody(response: ContainerFetchResponse, abortRace: AbortRace): Promise<void> {
+  await abortRace.race(cancelResponseBodyNow(response));
+}
+
+type BoundedBodyReadResult =
+  | { status: 'ok'; text: string }
+  | { status: 'too-large' }
+  | { status: 'invalid'; message: string }
+  | { status: 'aborted' };
 
 async function readBoundedText(
   response: ContainerFetchResponse,
   maxBytes: number,
-): Promise<{ ok: true; text: string } | { ok: false }> {
+  abortRace: AbortRace,
+): Promise<BoundedBodyReadResult> {
   const declared = response.headers.get('content-length')?.trim();
   if (declared && /^\d+$/.test(declared) && Number(declared) > maxBytes) {
-    await cancelResponseBody(response);
-    return { ok: false };
+    await cancelResponseBody(response, abortRace);
+    return { status: 'too-large' };
   }
 
   if (response.body && typeof response.body.getReader === 'function') {
@@ -341,18 +434,31 @@ async function readBoundedText(
     let total = 0;
     try {
       while (true) {
-        const { done, value } = await reader.read();
+        const readResult = await abortRace.race(reader.read());
+        if (readResult === ABORTED_SENTINEL) {
+          void reader.cancel().catch(() => {});
+          return { status: 'aborted' };
+        }
+        const { done, value } = readResult;
         if (done) break;
-        if (!value || value.byteLength === 0) continue;
+        if (!(value instanceof Uint8Array)) {
+          void reader.cancel().catch(() => {});
+          return { status: 'invalid', message: 'container response stream yielded a non-binary chunk' };
+        }
+        if (value.byteLength === 0) continue;
         total += value.byteLength;
         if (total > maxBytes) {
-          await reader.cancel().catch(() => {});
-          return { ok: false };
+          await abortRace.race(reader.cancel().catch(() => {}));
+          return { status: 'too-large' };
         }
         chunks.push(value);
       }
     } finally {
-      reader.releaseLock();
+      try {
+        reader.releaseLock();
+      } catch {
+        // Pending reads on non-cooperative streams can prevent releasing the lock.
+      }
     }
     const merged = new Uint8Array(total);
     let offset = 0;
@@ -360,11 +466,29 @@ async function readBoundedText(
       merged.set(chunk, offset);
       offset += chunk.byteLength;
     }
-    return { ok: true, text: new TextDecoder().decode(merged) };
+    return { status: 'ok', text: new TextDecoder().decode(merged) };
   }
 
-  const text = await response.text();
-  return textEncoder.encode(text).byteLength <= maxBytes ? { ok: true, text } : { ok: false };
+  if (typeof response.readBoundedText === 'function') {
+    const readResult = await abortRace.race(Promise.resolve().then(() => response.readBoundedText!(maxBytes)));
+    if (readResult === ABORTED_SENTINEL) return { status: 'aborted' };
+    if (readResult === null) return { status: 'too-large' };
+    if (typeof readResult !== 'string') {
+      return { status: 'invalid', message: 'container binding bounded reader returned a non-string body' };
+    }
+    return textEncoder.encode(readResult).byteLength <= maxBytes
+      ? { status: 'ok', text: readResult }
+      : { status: 'too-large' };
+  }
+
+  if (response.body === null) {
+    if (declared && declared !== '0') {
+      return { status: 'invalid', message: 'container binding response has no readable stream or bounded reader' };
+    }
+    return { status: 'ok', text: '' };
+  }
+
+  return { status: 'invalid', message: 'container binding response must expose a body stream or readBoundedText(maxBytes)' };
 }
 
 function parseJsonSafe(text: string): { ok: true; value: unknown } | { ok: false } {
@@ -443,14 +567,18 @@ function classifyRetryStatus(status: number): ProcessingDispatchRetryReason {
   return 'http-error';
 }
 
-function buildIdentity(job: ProcessingJobEnvelope, attempts: number): ProcessingJobIdentity {
+function buildIdentity(
+  job: ProcessingJobEnvelope,
+  attempts: number,
+  verifiedTenantId?: string,
+): ProcessingJobIdentity {
   return {
     fileId: job.fileId,
     versionId: job.versionId,
     ...(job.idempotencyKey !== undefined ? { idempotencyKey: job.idempotencyKey } : {}),
     ...(job.jobId !== undefined ? { jobId: job.jobId } : {}),
     ...(job.requestId !== undefined ? { requestId: job.requestId } : {}),
-    ...(job.tenantId !== undefined ? { tenantId: job.tenantId } : {}),
+    ...(verifiedTenantId !== undefined ? { tenantId: verifiedTenantId } : {}),
     attempts,
   };
 }
@@ -466,12 +594,23 @@ function isAbortSignal(value: unknown): value is AbortSignal {
 
 function classifyContainerResponse(
   httpStatus: number,
-  rawBody: { ok: true; text: string } | { ok: false },
+  rawBody: Exclude<BoundedBodyReadResult, { status: 'aborted' }>,
   identity: ProcessingJobIdentity,
   retryAfterSeconds: number,
 ): ProcessingDispatchResult {
+  if (rawBody.status === 'invalid') {
+    return {
+      status: 'retryable',
+      reason: 'invalid-response',
+      identity,
+      httpStatus,
+      retryAfterSeconds,
+      message: rawBody.message,
+    };
+  }
+
   if (httpStatus === 200) {
-    if (!rawBody.ok) {
+    if (rawBody.status === 'too-large') {
       return { status: 'retryable', reason: 'invalid-response', identity, httpStatus, retryAfterSeconds, message: 'container response exceeded size limit' };
     }
     const parsedJson = parseJsonSafe(rawBody.text);
@@ -508,7 +647,7 @@ function classifyContainerResponse(
     };
   }
 
-  const parsedJson = rawBody.ok ? parseJsonSafe(rawBody.text) : { ok: false as const };
+  const parsedJson = rawBody.status === 'ok' ? parseJsonSafe(rawBody.text) : { ok: false as const };
   const parsedError = parsedJson.ok ? parseContainerError(parsedJson.value) : {};
   const errorFields = parsedError.code ? { errorCode: parsedError.code } : {};
 
@@ -561,10 +700,18 @@ export function createProcessingContainerDispatcher(
     throw new TypeError('FILEFN_QUEUE_DISPATCH_CONFIG_INVALID: token is required unless allowUnauthenticated is true');
   }
 
+  if (options.authorizeJob !== undefined && typeof options.authorizeJob !== 'function') {
+    throw new TypeError('FILEFN_QUEUE_DISPATCH_CONFIG_INVALID: authorizeJob must be a function');
+  }
+  const authorizeJob = options.authorizeJob;
+
   let configuredTenantId: string | undefined;
   if (options.tenantId !== undefined) {
     if (!isBoundedId(options.tenantId)) {
       throw new TypeError(`FILEFN_QUEUE_DISPATCH_CONFIG_INVALID: tenantId must be a non-empty string up to ${MAX_JOB_FIELD_LENGTH} characters`);
+    }
+    if (!authorizeJob) {
+      throw new TypeError('FILEFN_QUEUE_DISPATCH_CONFIG_INVALID: tenantId requires authorizeJob to verify file and version ownership');
     }
     configuredTenantId = options.tenantId;
   }
@@ -602,19 +749,26 @@ export function createProcessingContainerDispatcher(
     }
 
     const { job } = parsedEnvelope;
-    const identity = buildIdentity(job, attempts);
+    const rawEnvelopeTenantId = isPlainObject(envelope) ? ownProperty(envelope, 'tenantId') : undefined;
+    let identity = buildIdentity(job, attempts);
+
+    const authError = (message: string): ProcessingDispatchRetryable => ({
+      status: 'retryable',
+      reason: 'authorization-error',
+      identity,
+      retryAfterSeconds: defaultRetryDelaySeconds,
+      message,
+    });
 
     if (configuredTenantId !== undefined && callTenantId !== undefined && configuredTenantId !== callTenantId) {
       return { status: 'terminal', reason: 'scope-mismatch', identity, message: 'dispatch tenantId conflicts with configured dispatcher tenantId' };
     }
     const expectedTenantId = configuredTenantId ?? callTenantId;
-    if (expectedTenantId !== undefined && job.tenantId !== expectedTenantId) {
-      return {
-        status: 'terminal',
-        reason: 'scope-mismatch',
-        identity,
-        message: job.tenantId === undefined ? 'job envelope is missing required tenantId for configured scope' : 'job envelope tenantId does not match configured scope',
-      };
+    if (expectedTenantId !== undefined && !authorizeJob) {
+      return authError('tenantId scoping requires authorizeJob to verify file and version ownership');
+    }
+    if (expectedTenantId !== undefined && rawEnvelopeTenantId !== undefined && rawEnvelopeTenantId !== expectedTenantId) {
+      return { status: 'terminal', reason: 'scope-mismatch', identity, message: 'job envelope tenantId does not match configured scope' };
     }
 
     const body = JSON.stringify({ job, attempts });
@@ -636,6 +790,7 @@ export function createProcessingContainerDispatcher(
 
     let timer: ReturnType<typeof setTimeout> | undefined;
     let timedOut = false;
+    let settled = false;
     let onCallerAbort: (() => void) | undefined;
     let signal: AbortSignal | undefined = callerSignal;
 
@@ -652,7 +807,11 @@ export function createProcessingContainerDispatcher(
       }, timeoutMs);
     }
 
+    const abortRace = createAbortRace(signal);
+
     const cleanup = () => {
+      settled = true;
+      abortRace.dispose();
       if (timer !== undefined) {
         clearTimeout(timer);
         timer = undefined;
@@ -674,14 +833,92 @@ export function createProcessingContainerDispatcher(
     };
 
     try {
+      if (authorizeJob) {
+        let decision: ProcessingJobAuthorizationDecision | typeof ABORTED_SENTINEL;
+        try {
+          decision = await abortRace.race(
+            Promise.resolve().then(() =>
+              authorizeJob({
+                fileId: job.fileId,
+                versionId: job.versionId,
+                ...(job.idempotencyKey !== undefined ? { idempotencyKey: job.idempotencyKey } : {}),
+                ...(job.jobId !== undefined ? { jobId: job.jobId } : {}),
+                ...(job.requestId !== undefined ? { requestId: job.requestId } : {}),
+                attempts,
+                ...(expectedTenantId !== undefined ? { expectedTenantId } : {}),
+                ...(typeof rawEnvelopeTenantId === 'string' ? { envelopeTenantId: rawEnvelopeTenantId } : {}),
+                ...(signal ? { signal } : {}),
+              }),
+            ),
+          );
+        } catch {
+          return timedOut || callerSignal?.aborted ? transportFailure() : authError('job authorization check failed');
+        }
+
+        if (decision === ABORTED_SENTINEL || timedOut || callerSignal?.aborted) return transportFailure();
+        if (!isPlainObject(decision) || typeof ownProperty(decision, 'authorized') !== 'boolean') {
+          return authError('job authorizer returned an invalid decision');
+        }
+        if (decision.authorized === false) {
+          const rawMsg = ownProperty(decision, 'message');
+          const customMessage = typeof rawMsg === 'string' ? sanitizeMessage(rawMsg) : '';
+          if (ownProperty(decision, 'retryable') === true) {
+            return authError(customMessage || 'job authorization temporarily unavailable');
+          }
+          const rawReason = ownProperty(decision, 'reason');
+          const terminalReason: 'scope-mismatch' | 'authorization-denied' =
+            rawReason === 'scope-mismatch' || rawReason === 'authorization-denied'
+              ? rawReason
+              : expectedTenantId !== undefined
+                ? 'scope-mismatch'
+                : 'authorization-denied';
+          const fallbackMsg = terminalReason === 'scope-mismatch'
+            ? 'job failed authoritative tenant scope check'
+            : 'job is not authorized for processing';
+          return { status: 'terminal', reason: terminalReason, identity, message: customMessage || fallbackMsg };
+        }
+
+        const rawVerifiedTenantId = ownProperty(decision, 'tenantId');
+        if (rawVerifiedTenantId !== undefined && !isBoundedId(rawVerifiedTenantId)) {
+          return authError('job authorizer returned an invalid tenantId');
+        }
+        const verifiedTenantId = rawVerifiedTenantId as string | undefined;
+        if (expectedTenantId !== undefined && verifiedTenantId !== expectedTenantId) {
+          return { status: 'terminal', reason: 'scope-mismatch', identity, message: 'authoritative job tenantId does not match configured scope' };
+        }
+        if (rawEnvelopeTenantId !== undefined && verifiedTenantId !== undefined && rawEnvelopeTenantId !== verifiedTenantId) {
+          return { status: 'terminal', reason: 'scope-mismatch', identity, message: 'job envelope tenantId does not match authoritative record tenantId' };
+        }
+        identity = buildIdentity(job, attempts, verifiedTenantId);
+      }
+
       // Keep `container.fetch` bound as a method call for Workers Fetcher/Stub bindings.
-      const response = await container.fetch(endpoint, {
-        method: 'POST',
-        headers,
-        body,
-        redirect: 'manual',
-        ...(signal ? { signal } : {}),
-      });
+      const fetchPromise = Promise.resolve().then(() =>
+        container.fetch(endpoint, {
+          method: 'POST',
+          headers,
+          body,
+          redirect: 'manual',
+          ...(signal ? { signal } : {}),
+        }),
+      );
+      fetchPromise.then(
+        (res) => {
+          if (settled && res && typeof res === 'object') {
+            void cancelResponseBodyNow(res);
+          }
+        },
+        () => {},
+      );
+
+      const racedResponse = await abortRace.race(fetchPromise);
+      if (racedResponse === ABORTED_SENTINEL || timedOut || callerSignal?.aborted) {
+        if (racedResponse !== ABORTED_SENTINEL && racedResponse && typeof racedResponse === 'object') {
+          void cancelResponseBodyNow(racedResponse);
+        }
+        return transportFailure();
+      }
+      const response = racedResponse;
 
       if (!response || typeof response !== 'object' || typeof response.status !== 'number' || !Number.isInteger(response.status) || !response.headers || typeof response.headers.get !== 'function') {
         return { status: 'retryable', reason: 'invalid-response', identity, retryAfterSeconds: defaultRetryDelaySeconds, message: 'container binding returned an invalid response object' };
@@ -690,12 +927,13 @@ export function createProcessingContainerDispatcher(
       const retryAfterSeconds = parseRetryAfterSeconds(response.headers.get('retry-after'), now(), maxRetryDelaySeconds) ?? defaultRetryDelaySeconds;
 
       if (response.status >= 300 && response.status < 400) {
-        await cancelResponseBody(response);
+        await cancelResponseBody(response, abortRace);
+        if (timedOut || callerSignal?.aborted) return transportFailure();
         return { status: 'retryable', reason: 'unexpected-redirect', identity, httpStatus: response.status, retryAfterSeconds, message: `container returned unexpected redirect HTTP ${response.status}` };
       }
 
-      const rawBody = await readBoundedText(response, maxResponseBytes);
-      if (timedOut) return transportFailure();
+      const rawBody = await readBoundedText(response, maxResponseBytes, abortRace);
+      if (rawBody.status === 'aborted' || timedOut || callerSignal?.aborted) return transportFailure();
 
       return classifyContainerResponse(response.status, rawBody, identity, retryAfterSeconds);
     } catch {
