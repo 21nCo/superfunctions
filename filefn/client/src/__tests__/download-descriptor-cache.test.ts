@@ -1218,5 +1218,165 @@ describe('createDownloadDescriptorCache', () => {
       await cache.resolve({ fileId: 'file_queued', intent: 'preview' }, localLoader);
       expect(localLoader).toHaveBeenCalledTimes(2);
     });
+
+    it('bypasses HTTP cache reads and writes with cache: no-store on built-in descriptor fetches', async () => {
+      const clock = createClock(500_000);
+      const makeOkResponse = (tag: string) =>
+        new Response(JSON.stringify({ ok: true, data: { url: `https://storage.example.test/${tag}` } }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      const seenInits: Array<RequestInit | undefined> = [];
+      const cache = createDownloadDescriptorCache({
+        scope: SCOPE_A,
+        now: clock.now,
+        defaultTtlMs: 30_000,
+        getAuthHeaders: (scope) => testAuthHeaders(scope),
+        fetch: vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+          seenInits.push(init);
+          return makeOkResponse(`injected-${seenInits.length}`);
+        }) as unknown as typeof fetch,
+      });
+
+      await cache.resolve({ fileId: 'file_nostore', intent: 'download' });
+      cache.setScope(SCOPE_B_PRINCIPAL);
+      await cache.resolve({ fileId: 'file_nostore', intent: 'download' });
+      expect(seenInits).toHaveLength(2);
+      for (const init of seenInits) {
+        expect(init).toMatchObject({ cache: 'no-store', credentials: 'omit', redirect: 'error' });
+      }
+
+      const globalInits: Array<RequestInit | undefined> = [];
+      const originalFetch = globalThis.fetch;
+      globalThis.fetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        globalInits.push(init);
+        return makeOkResponse('global');
+      }) as unknown as typeof fetch;
+      try {
+        const globalCache = createDownloadDescriptorCache({
+          scope: SCOPE_A, now: clock.now, defaultTtlMs: 30_000, getAuthHeaders: (scope) => testAuthHeaders(scope),
+        });
+        await globalCache.resolve({ fileId: 'file_global_nostore', intent: 'download' });
+        expect(globalInits).toHaveLength(1);
+        expect(globalInits[0]).toMatchObject({ cache: 'no-store', credentials: 'omit' });
+      } finally {
+        globalThis.fetch = originalFetch;
+      }
+    });
+
+    it('enforces built-in timeoutMs across getAuthHeaders and transport without starting late requests', async () => {
+      vi.useFakeTimers();
+      try {
+        const clock = createClock(600_000);
+        const authDeferred = createDeferred<Record<string, string>>();
+        let authSignal: AbortSignal | undefined;
+        const fetchSpy = vi.fn(async () => new Response(JSON.stringify({ ok: true, data: { url: 'https://storage.example.test/late' } }), { status: 200 }));
+        const cache = createDownloadDescriptorCache({
+          scope: SCOPE_A, now: clock.now, defaultTtlMs: 30_000, timeoutMs: 50,
+          getAuthHeaders: (_scope, signal) => { authSignal = signal; return authDeferred.promise; },
+          fetch: fetchSpy as unknown as typeof fetch,
+        });
+
+        const req = { fileId: 'file_auth_timeout', intent: 'download' as const };
+        const s1 = cache.resolve(req).then(() => null, (err) => err);
+        const s2 = cache.resolve(req).then(() => null, (err) => err);
+        await vi.advanceTimersByTimeAsync(50);
+        expect(await Promise.all([s1, s2])).toMatchObject([{ name: 'TimeoutError' }, { name: 'TimeoutError' }]);
+        expect(authSignal?.aborted).toBe(true);
+
+        authDeferred.resolve(testAuthHeaders(SCOPE_A));
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(fetchSpy).not.toHaveBeenCalled();
+        expect(cache.size).toBe(0);
+
+        let fetchSignal: AbortSignal | undefined;
+        const sharedCache = createDownloadDescriptorCache({
+          scope: SCOPE_A, now: clock.now, defaultTtlMs: 30_000, timeoutMs: 50,
+          getAuthHeaders: async (scope) => { await new Promise((r) => setTimeout(r, 30)); return testAuthHeaders(scope); },
+          fetch: ((_input: RequestInfo | URL, init?: RequestInit) => {
+            fetchSignal = init?.signal ?? undefined;
+            return new Promise<Response>(() => {});
+          }) as unknown as typeof fetch,
+        });
+        const settledShared = sharedCache.resolve({ fileId: 'file_shared_deadline', intent: 'download' }).then(() => null, (err) => err);
+        await vi.advanceTimersByTimeAsync(49);
+        expect(fetchSignal?.aborted).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(await settledShared).toMatchObject({ name: 'TimeoutError' });
+        expect(fetchSignal?.aborted).toBe(true);
+
+        const nullAuthCache = createDownloadDescriptorCache({
+          scope: SCOPE_A, now: clock.now, defaultTtlMs: 30_000, timeoutMs: 50,
+          getAuthHeaders: () => null, fetch: fetchSpy as unknown as typeof fetch,
+        });
+        await expect(nullAuthCache.resolve({ fileId: 'file_null_auth', intent: 'download' })).rejects.toMatchObject({
+          code: 'FILEFN_DESCRIPTOR_CACHE_BINDING_REQUIRED',
+        });
+        expect(fetchSpy).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('checks waiter original signals before fulfillment when AbortSignal.any is absent and abort propagation is stopped', async () => {
+      const clock = createClock(700_000);
+      const originalAny = (AbortSignal as { any?: unknown }).any;
+      Object.defineProperty(AbortSignal, 'any', { value: undefined, configurable: true, writable: true });
+      try {
+        const cache = createDownloadDescriptorCache({ scope: SCOPE_A, now: clock.now, defaultTtlMs: 60_000 });
+        const stopOnAbort = (c: AbortController) => c.signal.addEventListener('abort', (e) => e.stopImmediatePropagation());
+
+        const c1 = new AbortController();
+        stopOnAbort(c1);
+        const d1 = createDeferred<ResolvedDownloadDescriptor>();
+        const p1 = cache.resolve({ fileId: 'file_silent_abort', intent: 'preview', signal: c1.signal }, () => d1.promise);
+        c1.abort();
+        d1.resolve(makeBoundResult('should-discard', SCOPE_A));
+        await expect(p1).rejects.toMatchObject({ name: 'AbortError' });
+        expect(cache.size).toBe(0);
+        expect(cache.peek({ fileId: 'file_silent_abort', intent: 'preview' })).toBeUndefined();
+
+        const c2 = new AbortController();
+        stopOnAbort(c2);
+        const cLive = new AbortController();
+        const d2 = createDeferred<ResolvedDownloadDescriptor>();
+        const req2 = { fileId: 'file_partial_silent_abort', intent: 'download' as const };
+        const pAborted = cache.resolve({ ...req2, signal: c2.signal }, () => d2.promise);
+        const pLive = cache.resolve({ ...req2, signal: cLive.signal }, () => d2.promise);
+        c2.abort();
+        d2.resolve(makeBoundResult('kept-for-live', SCOPE_A));
+        await expect(pAborted).rejects.toMatchObject({ name: 'AbortError' });
+        expect(await pLive).toEqual(makeDescriptor('kept-for-live'));
+        expect(cache.peek(req2)).toEqual(makeDescriptor('kept-for-live'));
+      } finally {
+        Object.defineProperty(AbortSignal, 'any', { value: originalAny, configurable: true, writable: true });
+      }
+    });
+
+    it.each([
+      '2026-02-30T12:00:00Z', '2026-02-29T12:00:00Z', '2100-02-29T12:00:00Z',
+      '2026-04-31T12:00:00Z', '2026-13-01T12:00:00Z', '2026-00-10T12:00:00Z',
+      '2026-12-00T12:00:00Z', '2026-12-21T24:00:00Z', '2026-12-21T12:60:00Z',
+      '2026-12-21T12:00:60Z', '+002026-02-30T12:00:00Z', '-000000-01-01T00:00:00Z',
+      'Mon, 30 Feb 2026 12:00:00 GMT', 'Mon, 31 Apr 2026 12:00:00 GMT', 'Tue, 21 Dec 2026 12:00:00 GMT',
+    ])('rejects impossible calendar or clock date %s as expiresAt', async (impossibleDate) => {
+      const cache = createDownloadDescriptorCache({ scope: SCOPE_A, now: () => Date.parse('2026-01-01T00:00:00Z'), expirySkewMs: 0 });
+      await expect(
+        cache.resolve({ fileId: 'file_bad_date', intent: 'preview' }, async () => makeBoundResult('bad-date', SCOPE_A, { expiresAt: impossibleDate })),
+      ).rejects.toMatchObject({ code: 'FILEFN_DESCRIPTOR_CACHE_INVALID_EXPIRY' });
+      expect(cache.size).toBe(0);
+    });
+
+    it('accepts valid leap-day dates and parses exact UTC timestamps', async () => {
+      const clock = createClock(Date.parse('2024-02-29T11:59:59.000Z'));
+      const cache = createDownloadDescriptorCache({ scope: SCOPE_A, now: clock.now, expirySkewMs: 0 });
+      const req = { fileId: 'file_leap', intent: 'preview' as const };
+      await cache.resolve(req, async () => makeBoundResult('leap', SCOPE_A, { expiresAt: '2024-02-29T12:00:00.5Z' }));
+      clock.advance(1_499);
+      expect(cache.peek(req)).toEqual(makeDescriptor('leap'));
+      clock.advance(1);
+      expect(cache.peek(req)).toBeUndefined();
+    });
   });
 });

@@ -1,5 +1,5 @@
 import { createHttpClient } from '../client.js';
-import { descriptorIdentity, validateDescriptor } from '../download-descriptor.js';
+import { descriptorIdentity, descriptorOperation, untilCancelled, validateDescriptor } from '../download-descriptor.js';
 import type { DownloadDescriptor } from '../types.js';
 
 export const DEFAULT_DOWNLOAD_DESCRIPTOR_CACHE_MAX_ENTRIES = 256;
@@ -188,6 +188,7 @@ interface CacheEntry<TDescriptor> extends ScopedTarget {
 }
 
 interface InFlightWaiter<TDescriptor> {
+  signal: AbortSignal | undefined;
   resolve: (value: TDescriptor) => void;
   reject: (reason: unknown) => void;
   cleanup: () => void;
@@ -210,9 +211,12 @@ const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 const FORBIDDEN_SCHEME = /^(?:javascript|data|blob|file|vbscript|about|http|https):/i;
 const HTTP_AUTHORITY = /^https?:\/\//i;
 const EXPLICIT_TZ_ISO =
-  /^(?:\d{4}|[+-]\d{6})-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d)$/i;
+  /^(\d{4}|[+-]\d{6})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(Z|([+-])([01]\d|2[0-3]):?([0-5]\d))$/i;
 const HTTP_GMT_DATE =
-  /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2} GMT$/;
+  /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun), (\d{2}) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (\d{4}) (\d{2}):(\d{2}):(\d{2}) GMT$/;
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
+const MAX_DATE_MS = 8_640_000_000_000_000;
 
 const cacheError = (code: DownloadDescriptorCacheErrorCode, message: string) => new DownloadDescriptorCacheError(code, message);
 const createAbortError = () => new DOMException('Download descriptor cache resolve aborted', 'AbortError');
@@ -365,6 +369,57 @@ function normalizeInt(value: number | undefined, fallback: number, min: number, 
   return resolved;
 }
 
+function daysInMonth(year: number, month: number): number {
+  if (month === 2) return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0 ? 29 : 28;
+  return month === 4 || month === 6 || month === 9 || month === 11 ? 30 : 31;
+}
+
+function buildValidatedUtcMs(
+  year: number, month: number, day: number,
+  hour: number, minute: number, second: number, ms: number,
+  offsetMs: number, expectedWeekday?: number,
+): number {
+  if (month < 1 || month > 12 || day < 1 || day > daysInMonth(year, month) || hour > 23 || minute > 59 || second > 59) {
+    return Number.NaN;
+  }
+  const date = new Date(0);
+  date.setUTCFullYear(year, month - 1, day);
+  date.setUTCHours(hour, minute, second, ms);
+  const baseMs = date.getTime();
+  if (
+    !Number.isFinite(baseMs) ||
+    date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day ||
+    date.getUTCHours() !== hour || date.getUTCMinutes() !== minute || date.getUTCSeconds() !== second ||
+    date.getUTCMilliseconds() !== ms ||
+    (expectedWeekday !== undefined && date.getUTCDay() !== expectedWeekday)
+  ) {
+    return Number.NaN;
+  }
+  const result = baseMs - offsetMs;
+  return Number.isFinite(result) && Math.abs(result) <= MAX_DATE_MS ? result : Number.NaN;
+}
+
+function parseExplicitDateString(trimmed: string): number {
+  const iso = EXPLICIT_TZ_ISO.exec(trimmed);
+  if (iso) {
+    const [, rawYear, rawMonth, rawDay, rawHour, rawMinute, rawSecond, rawFrac, tz, tzSign, tzHour, tzMinute] = iso;
+    if (rawYear === '-000000') return Number.NaN;
+    const offsetMs = tz.toUpperCase() === 'Z' ? 0 : (tzSign === '+' ? 1 : -1) * (Number(tzHour) * 60 + Number(tzMinute)) * 60_000;
+    const ms = rawFrac ? Number(rawFrac.slice(0, 3).padEnd(3, '0')) : 0;
+    return buildValidatedUtcMs(Number(rawYear), Number(rawMonth), Number(rawDay), Number(rawHour), Number(rawMinute), rawSecond ? Number(rawSecond) : 0, ms, offsetMs);
+  }
+  const http = HTTP_GMT_DATE.exec(trimmed);
+  if (http) {
+    const [, weekday, rawDay, monthName, rawYear, rawHour, rawMinute, rawSecond] = http;
+    return buildValidatedUtcMs(
+      Number(rawYear), MONTHS.indexOf(monthName as (typeof MONTHS)[number]) + 1, Number(rawDay),
+      Number(rawHour), Number(rawMinute), Number(rawSecond), 0, 0,
+      WEEKDAYS.indexOf(weekday as (typeof WEEKDAYS)[number]),
+    );
+  }
+  return Number.NaN;
+}
+
 function parseExpiresAt(value: unknown): number {
   if (typeof value === 'number') {
     if (!Number.isFinite(value)) throw cacheError('FILEFN_DESCRIPTOR_CACHE_INVALID_EXPIRY', 'Descriptor expiresAt must be a finite timestamp');
@@ -377,7 +432,7 @@ function parseExpiresAt(value: unknown): number {
   }
   if (typeof value === 'string') {
     const trimmed = value.trim();
-    const ms = trimmed && (EXPLICIT_TZ_ISO.test(trimmed) || HTTP_GMT_DATE.test(trimmed)) ? Date.parse(trimmed) : Number.NaN;
+    const ms = trimmed ? parseExplicitDateString(trimmed) : Number.NaN;
     if (!Number.isFinite(ms)) throw cacheError('FILEFN_DESCRIPTOR_CACHE_INVALID_EXPIRY', 'Descriptor expiresAt string is invalid or missing timezone');
     return ms;
   }
@@ -635,8 +690,30 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
     );
   }
 
+  function pruneAbortedWaiters(record: InFlightRecord<TDescriptor>): boolean {
+    for (const waiter of Array.from(record.waiters)) {
+      if (waiter.signal?.aborted) {
+        waiter.cleanup();
+        record.waiters.delete(waiter);
+        waiter.reject(abortReason(waiter.signal));
+      }
+    }
+    if (record.waiters.size === 0) {
+      if (!record.settled) {
+        record.stale = true;
+        record.settled = true;
+        activeRecords.delete(record);
+        if (inFlight.get(record.key) === record) inFlight.delete(record.key);
+        record.controller.abort(createAbortError());
+      }
+      return false;
+    }
+    return true;
+  }
+
   function ensureLiveOrSettle(record: InFlightRecord<TDescriptor>): boolean {
     if (record.stale || record.settled) return false;
+    if (!pruneAbortedWaiters(record)) return false;
     try { syncScope(); }
     catch {
       settleRecordError(record, cacheError('FILEFN_DESCRIPTOR_CACHE_STALE_RESPONSE', 'Download descriptor invalidated by scope change'), true);
@@ -646,7 +723,7 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
       if (!record.settled) settleRecordError(record, staleOrDisposedError(), true);
       return false;
     }
-    return true;
+    return pruneAbortedWaiters(record);
   }
 
   const rawUnsubscribe = options.subscribeScope?.(() => {
@@ -783,7 +860,17 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
         }
       };
       const waiter: InFlightWaiter<TDescriptor> = {
-        resolve: (value) => { if (!finished) { finished = true; resolve(value); } },
+        signal,
+        resolve: (value) => {
+          if (!finished) {
+            finished = true;
+            if (signal?.aborted) {
+              reject(abortReason(signal));
+            } else {
+              resolve(value);
+            }
+          }
+        },
         reject: (reason) => { if (!finished) { finished = true; reject(reason); } },
         cleanup: () => {
           signal?.removeEventListener('abort', onAbort);
@@ -905,7 +992,10 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
         existing.generation === generation &&
         (!forceRefresh || existing.isRefresh)
       ) {
-        return attachWaiter(existing, request.signal);
+        if (pruneAbortedWaiters(existing)) {
+          return attachWaiter(existing, request.signal);
+        }
+        assertLookupLive(target, targetGen, request.signal);
       }
 
       const record: InFlightRecord<TDescriptor> = {
@@ -929,7 +1019,46 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
       void (async () => {
         try {
           let boundAuthHeaders: Readonly<Record<string, string>> | undefined;
-          if (getAuthHeadersFn) {
+          let rawResult: unknown;
+
+          if (useBuiltInTransport) {
+            const transportBounds = {
+              ...(transportTimeoutMs !== undefined ? { timeoutMs: transportTimeoutMs } : {}),
+              ...(transportMaxResponseBytes !== undefined ? { maxResponseBytes: transportMaxResponseBytes } : {}),
+            };
+            rawResult = await descriptorOperation({ signal: record.controller.signal, ...transportBounds }, async (bounds) => {
+              bounds.check();
+              if (!ensureLiveOrSettle(record)) return undefined;
+              const rawHeaders = await untilCancelled(getAuthHeadersFn!(frozenScope, bounds.transportSignal), bounds);
+              bounds.check();
+              if (!ensureLiveOrSettle(record)) return undefined;
+              boundAuthHeaders = normalizeAuthHeaders(rawHeaders);
+              bounds.check();
+              const boundFetch: typeof fetch = (input, init) => {
+                bounds.check();
+                if (!ensureLiveOrSettle(record)) throw staleOrDisposedError();
+                const nextInit: RequestInit = { ...init, credentials: 'omit', redirect: 'error', cache: 'no-store' };
+                if (transportFetch) return transportFetch(input, nextInit);
+                if (typeof globalThis.fetch !== 'function') throw new TypeError('Fetch implementation is not available');
+                return globalThis.fetch(input, nextInit);
+              };
+              return createHttpClient(
+                { baseUrl: target.scope.authority, fetch: boundFetch, credentials: 'omit' },
+                {
+                  authHeaders: async () => ({ ...boundAuthHeaders! }),
+                  beforeSend: async () => {
+                    bounds.check();
+                    if (!ensureLiveOrSettle(record)) throw staleOrDisposedError();
+                  },
+                },
+              ).downloadDescriptor(target.fileId, {
+                ...(target.versionId !== null ? { versionId: target.versionId } : {}),
+                signal: bounds.signal,
+                ...transportBounds,
+              });
+            });
+            if (!ensureLiveOrSettle(record)) return;
+          } else if (getAuthHeadersFn) {
             const rawHeaders = await getAuthHeadersFn(frozenScope, record.controller.signal);
             if (!ensureLiveOrSettle(record)) return;
             boundAuthHeaders = normalizeAuthHeaders(rawHeaders);
@@ -946,29 +1075,10 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
             credentials: 'omit',
           });
 
-          const rawResult: unknown = useBuiltInTransport
-            ? await createHttpClient(
-                {
-                  baseUrl: target.scope.authority,
-                  fetch: transportFetch,
-                  credentials: 'omit',
-                },
-                {
-                  authHeaders: async () => ({ ...boundAuthHeaders! }),
-                  beforeSend: async () => {
-                    if (!ensureLiveOrSettle(record)) {
-                      throw staleOrDisposedError();
-                    }
-                  },
-                },
-              ).downloadDescriptor(target.fileId, {
-                ...(target.versionId !== null ? { versionId: target.versionId } : {}),
-                signal: record.controller.signal,
-                ...(transportTimeoutMs !== undefined ? { timeoutMs: transportTimeoutMs } : {}),
-                ...(transportMaxResponseBytes !== undefined ? { maxResponseBytes: transportMaxResponseBytes } : {}),
-              })
-            : await effectiveLoader(context);
-          if (!ensureLiveOrSettle(record)) return;
+          if (!useBuiltInTransport) {
+            rawResult = await effectiveLoader(context);
+            if (!ensureLiveOrSettle(record)) return;
+          }
 
           const wrapper = !useBuiltInTransport && isResolvedWrapper<TDescriptor>(rawResult) ? rawResult : null;
           const validated = validateFn(wrapper ? wrapper.descriptor : rawResult);
@@ -1005,8 +1115,13 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
           const waiterClones = new Map<InFlightWaiter<TDescriptor>, TDescriptor>();
           for (const waiter of Array.from(record.waiters)) {
             if (!record.waiters.has(waiter)) continue;
+            if (waiter.signal?.aborted) {
+              if (!ensureLiveOrSettle(record)) return;
+              continue;
+            }
             const cloned = cloneFn(validated);
             if (!ensureLiveOrSettle(record)) return;
+            if (!record.waiters.has(waiter)) continue;
             waiterClones.set(waiter, cloned);
           }
 
@@ -1025,10 +1140,15 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
             storeEntry(target.key, { ...target, descriptor: cachedClone!, freshUntilMs: expiry.freshUntilMs }, storeNowMs);
           }
           drainRecord(record, (waiter) => {
+            if (waiter.signal?.aborted) {
+              waiter.reject(abortReason(waiter.signal));
+              return;
+            }
             waiter.resolve(waiterClones.get(waiter)!);
           });
         } catch (error) {
           if (record.stale || record.settled) return;
+          if (!pruneAbortedWaiters(record)) return;
           try { syncScope(); }
           catch { settleRecordError(record, cacheError('FILEFN_DESCRIPTOR_CACHE_STALE_RESPONSE', 'Download descriptor invalidated by scope change'), true); return; }
           if (!record.stale && !record.settled) settleRecordError(record, error, false);
