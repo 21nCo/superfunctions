@@ -594,7 +594,7 @@ export async function executeMutation(
             try {
               return await target.changelogAppend({
                 clientId, mutationId: merged.mutationId!, mutation: merged,
-                timestampMs: now, timestamp: new Date(now).toISOString(), deferredUntil, staging,
+                timestampMs: now, timestamp: new Date(now).toISOString(), deferredUntil, staging, sentAt: null,
                 ...(detached.size > 0 && { unlinks: [...detached] }),
               }, { replaceDeferred: previous !== undefined });
             } catch {
@@ -638,7 +638,7 @@ export async function executeMutation(
               } else {
                 await storage.changelogAppend({
                   clientId, mutationId: debouncedMutation.mutationId!, mutation: debouncedMutation,
-                  timestampMs: now, timestamp: new Date(now).toISOString(),
+                  timestampMs: now, timestamp: new Date(now).toISOString(), sentAt: null,
                 });
               }
 

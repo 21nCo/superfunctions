@@ -8,14 +8,34 @@ Expired and cutoff-refused entries become repair work: they are never sent, and
 only their local effect remains to be repaired. IndexedDB records both outcomes
 before callbacks run, so a restart cannot resend settled entries or replay
 their optimistic state. A custom adapter without `changelogUpdate` keeps these
-marks in memory only. Expiry is derived again from the queued time after a
-restart, so for an entry that is past its deadline such an adapter still ends
-with the entry repaired and never sent. A cutoff refusal of an entry that is
-not yet past its deadline is not recorded, and after a restart that entry can
-be sent again.
+marks in memory only.
 
-Age is measured from the queued timestamp and checked just before every default
-HTTP fetch, including authorization and routing retries. Pushes select fresh
+Age only expires an edit that was sent at least once, because only then is its
+outcome unknown. Each entry carries `sentAt`: `null` while it has never been
+sent, and the time its first request left the client once it has. The time is
+stored before the request goes out, so a restart never forgets that the edit
+may have been delivered, and the age limit counts from that first send (the
+server's receipt starts then). An edit that was never sent is kept and sent
+when the client is online again, however old it is. A write whose local apply
+never finished is never sent, so it still expires from when it was written. An
+adapter without `changelogUpdate` cannot keep the mark across a restart, so it
+keeps expiring by the queued time: after a restart it could not tell a resend
+from a first send, and a resend past the server's receipts would apply twice.
+
+An entry queued by an older client has no `sentAt`, so whether it was sent is
+unknown. If it is younger than the age limit it is sent: the server still holds
+its receipt, so a resend is safe. If it is older, a resend could apply twice
+(the server may have applied it and dropped its receipt) and dropping it could
+lose it, so it is held. A held edit stays in the outbox, is not sent, shows in
+`client.sync.getStatus().needsReview`, and is listed by
+`client.sync.listHeldEdits()`. The app settles it with
+`client.sync.resolveHeldEdits("send" | "discard", mutationIds?)`: "send"
+resends it (it applies twice only if the server already applied it), and
+"discard" lets repair replace its rows with the server's copy. Edits that touch
+the same records wait behind a held edit; independent edits are sent.
+
+Age is checked just before every default HTTP fetch, including authorization
+and routing retries. Pushes select eligible
 entries past repair work. Retryable failures have their own backoff, and later
 edits can bypass them when they touch independent records. After a backoff pass
 finds nothing to send, the regular push interval resumes.

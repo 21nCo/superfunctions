@@ -28,6 +28,7 @@ import {
 import { runBeforeSync, runAfterSync } from "../plugins/run-hooks.js";
 import { CLEAR_EPOCH_CURSOR, REPAIR_EPOCH_CURSOR } from "../storage.js";
 import { dependsOnRepair, mutationFootprint, overlaps } from "./outboxOrdering.js";
+import { DEFAULT_PUSH_MAX_AGE_MS, needsReview } from "./outboxReview.js";
 import { applyOptimisticMutationToStorage, validateOfflineMutation } from "../offline/mutate.js";
 import {
   changelogTarget, fingerprintRepairScope, includeMissingSnapshotRows, OfflineRepairCheckpointMoved,
@@ -51,7 +52,6 @@ import type { DatafnSyncPhase } from "./status.js";
 // CLI-008: buildEvent import removed (was unused)
 
 const ACTOR_FEED_CURSOR_KEY = "__datafn_actor_feed__";
-const DEFAULT_PUSH_MAX_AGE_MS = 12 * 60 * 60 * 1000;
 const PUSH_AGE_LIMIT_REACHED = Symbol("push-age-limit-reached");
 const LEGACY_RECEIPT_CUTOFF = "(legacy-receipt-cutoff)";
 
@@ -2063,8 +2063,42 @@ export class SyncEngine {
     return (await this.storage.getCursor(CLEAR_EPOCH_CURSOR).catch(() => null)) ?? "0";
   }
 
+  /**
+   * When an edit stops being retried. Only an edit that was sent at least once has an unknown outcome
+   * that age can expire, counted from that first send (the server's receipt starts then). An edit that
+   * was never sent, or has no mark because an older client queued it, never expires. A write whose local
+   * apply never finished is never sent either, so it expires from when it was written. An adapter that
+   * cannot store the sent mark across a restart keeps the old rule, because after a restart it cannot
+   * tell a resend from a first send, and a resend past the server's receipts would apply twice.
+   */
   private pushDeadline(entry: DatafnChangelogEntry): number {
-    return Number.isFinite(entry.timestampMs) ? entry.timestampMs + this.maxPushAgeMs : -Infinity;
+    if (typeof entry.sentAt === "number") return entry.sentAt + this.maxPushAgeMs;
+    const queuedAge = entry.staging || !this.storage.changelogUpdate;
+    return queuedAge && Number.isFinite(entry.timestampMs) ? entry.timestampMs + this.maxPushAgeMs : Infinity;
+  }
+
+  /** Edits waiting for the app to resend or discard them (see `needsReview`). */
+  async listHeldEdits(): Promise<DatafnChangelogEntry[]> {
+    const now = this.getTimestamp();
+    return (await this.readOutbox()).filter((entry) => needsReview(entry, now, this.maxPushAgeMs));
+  }
+
+  /**
+   * Settles held edits. "send" resends them, which applies twice if the server already applied one and
+   * dropped its receipt; "discard" drops the edit and lets repair restore the server's copy of its rows.
+   */
+  async resolveHeldEdits(action: "send" | "discard", mutationIds?: readonly string[]): Promise<number> {
+    const resolved = await this.withLocalWrite(async () => {
+      const held = (await this.listHeldEdits()).filter((entry) => {
+        const id = getChangelogMutationId(entry);
+        return !mutationIds || (id !== undefined && mutationIds.includes(id));
+      });
+      await this.updateOutbox(held.map(({ seq }) => action === "send" ? { seq, sentAt: null } : { seq, repairPending: true }));
+      if (action === "discard" && held.length > 0) this.repairWanted = true;
+      return held.length;
+    });
+    if (resolved > 0) this.schedulePush();
+    return resolved;
   }
 
   private async expireOutbox() {
@@ -2141,7 +2175,7 @@ export class SyncEngine {
           const retryDelay = (entry.retryAfter ?? 0) - now;
           const delay = Math.max(deferDelay, retryDelay);
           const footprint = mutationFootprint(this.schema, entry.mutation, entry.unlinks, entry.cascades);
-          if (entry.staging || entry.repairPending || this.pushDeadline(entry) <= now ||
+          if (entry.staging || entry.repairPending || this.pushDeadline(entry) <= now || needsReview(entry, now, this.maxPushAgeMs) ||
               repairs.some((repair) => dependsOnRepair(this.schema, entry.mutation, footprint, repair, createsRow))) {
             repairs.push(footprint);
             continue;
@@ -2278,6 +2312,20 @@ export class SyncEngine {
           this.pushRerunRequested = true;
         }
       });
+      const markSent = async (sent: ReadonlySet<string>) => {
+        const marked = await this.withLocalWrite(async () => {
+          assertCurrent();
+          const now = this.getTimestamp();
+          const updates = (await liveBatch()).flatMap((entry) => {
+            const id = getChangelogMutationId(entry);
+            return typeof entry.sentAt !== "number" && id !== undefined && sent.has(id) ? [{ seq: entry.seq, sentAt: now }] : [];
+          });
+          await this.updateOutbox(updates);
+          return updates.length > 0;
+        });
+        // The age limit starts here, so the idle expiry timer has to be set for it.
+        if (marked) void this.expireOutbox();
+      };
       const persistResult = (result: PushSyncResult, sent: ReadonlySet<string>) => this.withLocalWrite(async () => {
         const applied = new Set<string | undefined>((result.ok ? mutations.map(getChangelogMutationId) : result.applied ?? [])
           .filter((id) => id !== undefined && sent.has(id)));
@@ -2318,7 +2366,7 @@ export class SyncEngine {
         await this.updateOutbox(updates);
         await this.clearSettledPrefix();
       });
-      let pushResult = await this.pushWithRetries(mutations, batchClientId, retryUntil, beforeSend, persistResult);
+      let pushResult = await this.pushWithRetries(mutations, batchClientId, retryUntil, beforeSend, persistResult, markSent);
       if (pushResult === PUSH_AGE_LIMIT_REACHED) {
         this.pushRerunRequested = true;
         return;
@@ -2342,7 +2390,7 @@ export class SyncEngine {
             const id = getChangelogMutationId(batchPending[index]);
             return id === undefined || (!refused.has(id) && (!compacted.omittedMutationIds.has(id) || !settled.has(id)));
           });
-          pushResult = await this.pushWithRetries(mutations, batchClientId, retryUntil, beforeSend, persistResult);
+          pushResult = await this.pushWithRetries(mutations, batchClientId, retryUntil, beforeSend, persistResult, markSent);
           if (pushResult === PUSH_AGE_LIMIT_REACHED) {
             this.pushRerunRequested = true;
             return;
@@ -2685,6 +2733,7 @@ export class SyncEngine {
     retryUntil: number,
     beforeSend: () => void,
     persistResult: (result: PushSyncResult, sent: ReadonlySet<string>) => Promise<void>,
+    markSent: (sent: ReadonlySet<string>) => Promise<void>,
   ): Promise<PushSyncResult | null | typeof PUSH_AGE_LIMIT_REACHED> {
     let attempt = 0;
     // Initial attempt (0) + retries
@@ -2741,6 +2790,10 @@ export class SyncEngine {
       attempt++;
       let committing = false;
       try {
+        // Stored before the request leaves, so a restart never forgets that it may have been delivered.
+        await markSent(new Set<string>((payloadForRemote?.mutations ?? [])
+          .map((mutation: { mutationId?: unknown }) => mutation?.mutationId)
+          .filter((id: unknown): id is string => typeof id === "string")));
         const response: any = await this.sendOutboxAttempt(payloadForRemote, beforeSend, async (response) => {
           const result = response.result;
           if (result && (response.ok || result.applied?.length || hasTerminalMutationError(result) ||

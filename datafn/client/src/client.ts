@@ -803,6 +803,7 @@ function _buildRawClient<S extends DatafnSchema>(
     mode: config.sync?.mode === "sync" ? "sync" : "local-only",
     storage: resolvedStorage,
     getTimestamp,
+    pushMaxAgeMs: config.sync?.pushMaxAgeMs,
   });
   const syncStatusUnsubscribe = eventBus.subscribe((event) => {
     syncStatusController.handleEvent(event);
@@ -1441,6 +1442,15 @@ function _buildRawClient<S extends DatafnSchema>(
     },
     refreshStatus() {
       return syncStatusController.refreshStatus();
+    },
+    async listHeldEdits() {
+      return (await syncEngine?.listHeldEdits() ?? []).map(({ mutationId, mutation, timestampMs }) =>
+        ({ mutationId: mutationId!, mutation, timestampMs }));
+    },
+    async resolveHeldEdits(action, mutationIds) {
+      const resolved = await syncEngine?.resolveHeldEdits(action, mutationIds) ?? 0;
+      await syncStatusController.refreshStatus();
+      return resolved;
     },
   };
 

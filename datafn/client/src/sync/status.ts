@@ -1,6 +1,7 @@
 import { isImportContext } from "../events/importMarker.js";
 import type { DatafnError, DatafnEvent, DatafnSignal } from "@datafn/core";
 import type { DatafnStorageAdapter } from "../storage.js";
+import { DEFAULT_PUSH_MAX_AGE_MS, needsReview } from "./outboxReview.js";
 
 export type DatafnSyncMode = "sync" | "local-only";
 
@@ -25,6 +26,8 @@ export type DatafnSyncStatus = {
   mode: DatafnSyncMode;
   phase: DatafnSyncPhase | null;
   pendingChanges: number;
+  /** Edits an older client queued, past the retry age, that wait for the app to resend or discard them. */
+  needsReview: number;
   lastSyncAt: number | null;
   lastError: string | null;
   online: boolean;
@@ -35,6 +38,7 @@ type DatafnSyncStatusControllerInput = {
   storage?: DatafnStorageAdapter;
   getOnline?: () => boolean;
   getTimestamp?: () => number;
+  pushMaxAgeMs?: number;
   refreshDelayMs?: number;
 };
 
@@ -70,6 +74,7 @@ class DatafnSyncStatusController {
       mode: input.mode,
       phase: null,
       pendingChanges: 0,
+      needsReview: 0,
       lastSyncAt: null,
       lastError: null,
       online: this.resolveOnline(),
@@ -271,10 +276,11 @@ class DatafnSyncStatusController {
     if (this.refreshInFlight || this.disposed) return;
     this.refreshInFlight = true;
     try {
-      const pendingChanges = this.input.storage
-        ? await countPendingChanges(this.input.storage).catch(() => 0)
-        : 0;
-      this.update({ pendingChanges, online: this.resolveOnline() });
+      const counts = this.input.storage
+        ? await countPendingChanges(this.input.storage, this.input.getTimestamp?.() ?? Date.now(), this.input.pushMaxAgeMs)
+          .catch(() => ({ pendingChanges: 0, needsReview: 0 }))
+        : { pendingChanges: 0, needsReview: 0 };
+      this.update({ ...counts, online: this.resolveOnline() });
     } finally {
       this.refreshInFlight = false;
     }
@@ -312,11 +318,14 @@ const PENDING_COUNT_CAP = 100;
  * waiting for repair. Reads a growing prefix of the journal and stops as soon
  * as the cap is reached, so settled or staged entries cannot force a full scan.
  */
-async function countPendingChanges(storage: DatafnStorageAdapter): Promise<number> {
+async function countPendingChanges(storage: DatafnStorageAdapter, now: number, maxAgeMs = DEFAULT_PUSH_MAX_AGE_MS) {
   for (let limit = PENDING_COUNT_CAP; ; limit *= 4) {
     const entries = await storage.changelogList({ limit, includeDeferred: true });
     const pending = entries.filter((entry) => !entry.settled && !entry.staging).length;
-    if (pending >= PENDING_COUNT_CAP || entries.length < limit) return Math.min(pending, PENDING_COUNT_CAP);
+    if (pending >= PENDING_COUNT_CAP || entries.length < limit) return {
+      pendingChanges: Math.min(pending, PENDING_COUNT_CAP),
+      needsReview: Math.min(entries.filter((entry) => needsReview(entry, now, maxAgeMs)).length, PENDING_COUNT_CAP),
+    };
   }
 }
 
@@ -329,6 +338,7 @@ function isSameDatafnSyncStatus(
     left.mode === right.mode &&
     left.phase === right.phase &&
     left.pendingChanges === right.pendingChanges &&
+    left.needsReview === right.needsReview &&
     left.lastSyncAt === right.lastSyncAt &&
     left.lastError === right.lastError &&
     left.online === right.online

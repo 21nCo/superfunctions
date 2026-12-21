@@ -43,6 +43,10 @@ export interface SyncControlMethods {
   getStatus(): DatafnSyncStatus;
   statusSignal(): DatafnSignal<DatafnSyncStatus>;
   refreshStatus(): Promise<DatafnSyncStatus>;
+  /** Edits an older client queued, past the retry age, that wait to be resent or discarded. */
+  listHeldEdits(): Promise<Array<{ mutationId: string; mutation: unknown; timestampMs: number }>>;
+  /** Resends ("send", may apply twice if the server already applied it) or drops ("discard") held edits. */
+  resolveHeldEdits(action: "send" | "discard", mutationIds?: readonly string[]): Promise<number>;
 }
 
 /**

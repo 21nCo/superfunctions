@@ -73,11 +73,11 @@ describe("SyncEngine push", () => {
         pushMaxAgeMs: maxAge, pushMaxRetries: 1, pushRetryBackoff: { baseDelayMs: 20, jitterMs: 0 }, ...config,
       });
       vi.spyOn(engine, "pullNow").mockResolvedValue();
-      const enqueue = async (id: string, age: number, mutationId: string, resource = "goal") => {
+      const enqueue = async (id: string, age: number, mutationId: string, resource = "goal", sent = age > 0) => {
         const record = { id, label: "optimistic edit" };
         await storage.upsertRecord(resource, record);
         await storage.changelogAppend({
-          clientId, mutationId, timestampMs: now - age,
+          clientId, mutationId, timestampMs: now - age, ...(sent && { sentAt: now - age }),
           mutation: { clientId, resource, version: 1, operation: "merge", id, record },
         });
       };
@@ -422,7 +422,7 @@ describe("SyncEngine push", () => {
         await enqueue(oldId, 0, "test-stalled");
         const sending = engine.processPush();
         await vi.advanceTimersByTimeAsync(0);
-        await enqueue(freshId, 0, "test-unrelated");
+        await enqueue(freshId, 0, "test-unrelated", "goal", true);
         engine.schedulePush();
         await vi.advanceTimersByTimeAsync(maxAge);
 
@@ -474,7 +474,7 @@ describe("SyncEngine push", () => {
         const { storage, push, engine, enqueue } = await setup({ pushInterval: 10 * maxAge });
         await engine.processPush();
         engine["onOffline"]();
-        await enqueue(oldId, 0, "test-offline");
+        await enqueue(oldId, 0, "test-offline", "goal", true);
         engine.schedulePush();
         await vi.advanceTimersByTimeAsync(maxAge);
         expect(push).not.toHaveBeenCalled();
