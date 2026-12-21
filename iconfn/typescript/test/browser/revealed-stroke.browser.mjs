@@ -48,8 +48,12 @@ const artwork = {
     + '</g></defs><use href="#source" stroke="currentColor" fill="none"/>',
   MixedVisibility: mixedVisibility('stroke-width="2"'),
   InheritedVisibility: mixedVisibility(),
+  InheritedPaint: '<defs><g id="copies"><path d="M8 12H56"/><path stroke="red" d="M8 32H56"/></g></defs>'
+    + '<use href="#copies" stroke="currentColor" fill="none"/>',
+  HiddenPaint: `<g><path ${display} d="M8 12H56" stroke="currentColor"/><path d="M8 32H56" stroke="red"/></g>`,
   InheritedWidths: '<defs><g id="shape"><path d="M8 28H56"/><path d="M8 48H56" stroke-width="2"/></g></defs>'
-    + '<g class="group-width" stroke="currentColor" fill="none"><path d="M8 8H56"/><use class="use-width" href="#shape"/></g>',
+    + '<g class="group-width" stroke="currentColor" fill="none"><path d="M8 8H56"/></g>'
+    + '<g class="group-width" stroke="currentColor" fill="none"><use class="use-width" href="#shape"/></g>',
   GradientFill: '<defs><linearGradient id="paint"><stop stop-color="red"/></linearGradient>'
     + '<g id="shape"><path d="M8 12H56" stroke-width="2"/></g></defs>'
     + '<use href="#shape" stroke="currentColor" fill="none"/>'
@@ -222,6 +226,7 @@ for (const framework of ["react", "svelte"]) {
 
     test("inherits host widths through groups and uses unless the leaf sets a width", async ({ page }) => {
       await render(page, "InheritedWidths");
+      await expect(page.locator("main > svg")).not.toHaveAttribute("stroke-width");
       await expect.poll(() => widths(page, 8, 28, 48)).toEqual([8, 8, 8]);
       await page.addStyleTag({ content: ".group-width { stroke-width: 3px; }" });
       await expect.poll(() => widths(page, 8, 28, 48)).toEqual([3, 3, 8]);
@@ -234,12 +239,27 @@ for (const framework of ["react", "svelte"]) {
       await expect.poll(() => widths(page, 12, 32, 52)).toEqual([8, 8, 8]);
     });
 
-    test("lets a use supply the width shared by visible and hidden copies", async ({ page }) => {
-      await render(page, "InheritedVisibility");
+    test("keeps the original width cascade when currentColor and fixed paint share a width", async ({ page }) => {
+      await render(page, "InheritedPaint");
+      await expect(page.locator("main > svg")).toHaveAttribute("stroke-width", /--uifn-icon-stroke-strong/);
+      await expect.poll(() => widths(page, 12, 32)).toEqual([8, 8]);
+    });
+
+    test("keeps the original width cascade when visible and hidden copies share a width and caller style", async ({ page }) => {
+      await render(page, "InheritedVisibility", "strong", true);
+      await expect(page.locator("main > svg")).toHaveAttribute("stroke-width", /--uifn-icon-stroke-strong/);
       await page.addStyleTag({ content: ".reveal-in-definition { display: inline; }" });
       await expect.poll(() => widths(page, 12, 32)).toEqual([8, 8]);
       await page.addStyleTag({ content: ".mixed-width { stroke-width: 5px; }" });
       await expect.poll(() => widths(page, 12, 32)).toEqual([5, 5]);
+    });
+
+    test("preserves the original reveal behavior when only hidden paint is eligible", async ({ page }) => {
+      await render(page, "HiddenPaint");
+      await reveal(page);
+      await expect.poll(() => widths(page, 12, 32)).toEqual([8, 1]);
+      await render(page, "HiddenPaint", "strong", true);
+      await expect.poll(() => widths(page, 12, 32)).toEqual([1, 1]);
     });
 
     test("scopes nested copies of one path by their own stroke paint", async ({ page }) => {

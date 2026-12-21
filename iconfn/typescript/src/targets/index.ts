@@ -17,6 +17,7 @@ export interface PreparedArtwork {
   tokenStroke: boolean;
   /** A component body whose stroke token is enabled through scoped CSS. */
   scopedStroke?: boolean;
+  revealedParts?: readonly string[];
   visibleScopedStroke?: boolean;
   timedIds?: boolean;
   license: LicenseManifestEntry;

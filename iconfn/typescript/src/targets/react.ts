@@ -20,17 +20,20 @@ const types = [
 ].join("\n");
 
 function component({
-  name, icon, license, instanceParts, tokenStroke, scopedStroke, visibleScopedStroke, timedIds = false, family,
+  name, icon, license, instanceParts, tokenStroke, scopedStroke, revealedParts, visibleScopedStroke, timedIds = false, family,
 }: PreparedIcon): string {
   const styles = family && familyComponentData(family);
   const revealed = !styles && scopedStroke;
+  const legacyRevealed = !styles && revealedParts;
+  const scoped = revealed || !!legacyRevealed;
   const withIds = styles?.hasIds ?? instanceParts.length > 1;
-  const hasTokenStroke = styles?.hasTokenStroke ?? (tokenStroke || !!revealed);
-  const tokenWidth = styles || revealed ? "tokenWidth" : "strokeToken";
+  const hasTokenStroke = styles?.hasTokenStroke ?? (tokenStroke || scoped);
+  const tokenWidth = styles || scoped ? "tokenWidth" : "strokeToken";
   const rootWidth = styles ? "(interaction ? undefined : tokenWidth)" : tokenWidth;
   const widthProperty = revealed && !visibleScopedStroke ? inheritedStrokeProperty : strokeProperty;
-  const revealStyle = visibleScopedStroke
-    ? `, ...(props.style == null ? { "${inheritedStrokeProperty}": ${tokenWidth} } : {})` : "";
+  const revealStyle = legacyRevealed ? `, "${inheritedStrokeProperty}": ${tokenWidth}`
+    : visibleScopedStroke ? `, ...(props.style == null ? { "${inheritedStrokeProperty}": ${tokenWidth} } : {})` : "";
+  const parts = styles ? "selected.parts" : legacyRevealed ? "(tokenWidth ? revealedParts : bodyParts)" : "bodyParts";
   const idPrefix = componentIdPrefix(name, timedIds);
   const separator = timedIds ? "_" : "-";
   return [
@@ -40,9 +43,10 @@ function component({
     'import type { IconProps } from "./types.js";',
     ...(styles ? ['import { layoutFlags, renderInlineStates } from "./iconfn-interaction.js";'] : []),
     "",
-    styles?.declaration ?? (withIds
+    styles?.declaration ?? (withIds || legacyRevealed
       ? `const bodyParts = ${JSON.stringify(instanceParts)};`
       : `const body = ${JSON.stringify(icon.body)};`),
+    ...(legacyRevealed ? [`const revealedParts = ${JSON.stringify(legacyRevealed)};`] : []),
     ...(styles ? [`type Props = IconProps & { ${styles.props.join(" ")} };`] : []),
     "",
     sizeLookup,
@@ -53,14 +57,14 @@ function component({
     "  ref,",
     ") {",
     ...(styles ? [`  const selected = ${styles.selection};`] : []),
+    "  const strokeToken = resolveStroke(stroke);",
+    ...(scoped ? [visibleScopedStroke
+      ? "  const tokenWidth = strokeToken;" : "  const tokenWidth = props.style == null ? strokeToken : undefined;"] : []),
     ...(withIds ? [
       '  const instance = React.useId().replace(/[^a-z0-9]/gi, character => "_" + character.charCodeAt(0).toString(16) + "_");',
-      `  const body = ${styles ? "selected.parts" : "bodyParts"}.join("${idPrefix}" + instance + "${separator}");`,
-    ] : styles ? ["  const body = selected.parts[0];"] : []),
+      `  const body = ${parts}.join("${idPrefix}" + instance + "${separator}");`,
+    ] : styles || legacyRevealed ? [`  const body = ${parts}[0];`] : []),
     "  const iconSize = resolveSize(size);",
-    "  const strokeToken = resolveStroke(stroke);",
-    ...(revealed ? [visibleScopedStroke
-      ? "  const tokenWidth = strokeToken;" : "  const tokenWidth = props.style == null ? strokeToken : undefined;"] : []),
     ...(styles ? [
       `  const interaction = renderInlineStates(artwork, selected, hoverVariant, activeVariant, ${withIds ? `"iconfn-${name}-" + instance + "-"` : '""'}, props.viewBox, props.preserveAspectRatio);`,
       ...(hasTokenStroke ? ["  const tokenWidth = (interaction?.tokenStroke ?? selected.tokenStroke) ? strokeToken : undefined;"] : []),
@@ -87,7 +91,7 @@ function component({
     "      stroke={strokeToken ? undefined : stroke}",
     ...(hasTokenStroke ? [
       // Revealed artwork scopes the token, so the root keeps the caller width.
-      ...(revealed ? [] : [`      strokeWidth={${rootWidth} ?? props.strokeWidth}`]),
+      ...(scoped ? [] : [`      strokeWidth={${rootWidth} ?? props.strokeWidth}`]),
       `      style={${tokenWidth} ? { ...props.style, "${widthProperty}": ${tokenWidth}${revealStyle} } as React.CSSProperties : props.style}`,
     ] : []),
     '      role={title ? "img" : props.role}',
