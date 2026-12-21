@@ -13,8 +13,8 @@
   this. Adapters without `changelogUpdate` cannot store it across a restart and
   keep expiring by queued age.
 - An entry queued by 0.2.0 or earlier has no `sentAt`. If it is younger than
-  `sync.pushMaxAgeMs` it is sent; if it is older it is held instead of being sent
-  or dropped, because a resend could apply twice once the server's receipt has
+  `sync.pushMaxAgeMs` (counted from when it was queued) it is sent; if it is older
+  it is held instead of being sent or dropped, because a resend could apply twice once the server's receipt has
   expired. Held edits show in `getStatus().needsReview` and are settled with
   `client.sync.listHeldEdits()` and `client.sync.resolveHeldEdits("send" | "discard")`.
 

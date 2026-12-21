@@ -7,6 +7,7 @@ import { EventBus } from "../../events/bus.js";
 import { createDatafnSyncStatusController } from "../status.js";
 import type { DatafnStorageAdapter } from "../../storage.js";
 import { SyncEngine } from "../engine.js";
+import { DefaultHttpTransport } from "../../transport/http.js";
 
 const HOUR = 60 * 60 * 1000;
 const now = Date.parse("2027-01-10T00:00:00Z");
@@ -105,6 +106,47 @@ describe.each(Object.keys(make) as Array<keyof typeof make>)("unsent offline edi
     await engine.processPush();
     expect(push).not.toHaveBeenCalled();
     expect((await storage.changelogList({ includeDeferred: true })).filter((entry) => !entry.settled && !entry.repairPending)).toEqual([]);
+  });
+
+  it("does not mark an edit as sent when the request fails before it leaves", async () => {
+    const { storage, engine, enqueue, clock } = await setup(kind);
+    const fetchSpy = vi.fn();
+    const transport = new DefaultHttpTransport("https://example.test", {
+      fetch: fetchSpy as never, auth: { getRequestHeaders: async () => { throw new Error("token refresh failed"); } } as never,
+    });
+    (engine as unknown as { remote: unknown }).remote = transport;
+    await enqueue(HOUR, null);
+    await engine.processPush();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect((await storage.changelogList({ includeDeferred: true }))[0].sentAt).toBeNull();
+    clock.now = now + 30 * HOUR;
+    await engine.processPush();
+    expect((await storage.changelogList({ includeDeferred: true })).filter((entry) => !entry.repairPending && !entry.settled)).toHaveLength(1);
+  });
+
+  it("keeps an older client's edit bounded by its queued time when the new client sends it", async () => {
+    const { storage, push, engine, enqueue, clock, sentIds } = await setup(kind);
+    await enqueue(11 * HOUR);
+    push.mockRejectedValue(new Error("lost acknowledgement"));
+    await engine.processPush();
+    expect(sentIds()).toEqual(["test-edit"]);
+    // The first send by this client does not restart the clock, so it is held at the queued-time limit.
+    expect((await storage.changelogList({ includeDeferred: true }))[0].sentAt).toBeUndefined();
+    clock.now = now + 2 * HOUR;
+    push.mockClear();
+    await engine.processPush();
+    expect(push).not.toHaveBeenCalled();
+    expect(await engine.listHeldEdits()).toEqual([expect.objectContaining({ mutationId: "test-edit" })]);
+    expect(await storage.getRecord("task", "task:1")).toMatchObject({ title: "local edit" });
+  });
+
+  it("does not report held edits for an adapter that cannot store the sent mark", async () => {
+    const { storage, enqueue, clock } = await setup(kind);
+    (storage as { changelogUpdate?: unknown }).changelogUpdate = undefined;
+    await enqueue(13 * HOUR);
+    const controller = createDatafnSyncStatusController({ mode: "sync", storage, getTimestamp: () => clock.now });
+    expect(await controller.refreshStatus()).toMatchObject({ needsReview: 0 });
+    controller.dispose();
   });
 
   describe("an edit with no sent mark that is older than the retry age", () => {

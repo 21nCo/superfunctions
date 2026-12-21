@@ -2031,7 +2031,7 @@ export class SyncEngine {
     const refusal = (entry: DatafnChangelogEntry) => !!this.storage.changelogPruneSettled && entry.settled && entry.staging &&
       now < this.pushDeadline(entry) + REFUSAL_RETENTION_MS;
     if (this.storage.changelogPruneSettled && journal.some((entry) =>
-      (entry.repairPending && !entry.settled) || refusal(entry))) {
+      (entry.repairPending && !entry.settled) || refusal(entry) || this.held(entry, now))) {
       const settled = journal.filter((entry) => entry.settled && !refusal(entry)).map(({ seq }) => seq);
       if (settled.length > 0) await this.storage.changelogPruneSettled(settled);
       return;
@@ -2066,21 +2066,27 @@ export class SyncEngine {
   /**
    * When an edit stops being retried. Only an edit that was sent at least once has an unknown outcome
    * that age can expire, counted from that first send (the server's receipt starts then). An edit that
-   * was never sent, or has no mark because an older client queued it, never expires. A write whose local
-   * apply never finished is never sent either, so it expires from when it was written. An adapter that
-   * cannot store the sent mark across a restart keeps the old rule, because after a restart it cannot
-   * tell a resend from a first send, and a resend past the server's receipts would apply twice.
+   * was never sent never expires. A write whose local apply never finished is never sent either, so it
+   * expires from when it was written. An entry queued by an older client has no mark: it is bounded by
+   * its queued time, and past that it is held rather than expired (see `held`). An adapter that cannot
+   * store the sent mark across a restart keeps the old rule for everything, because after a restart it
+   * cannot tell a resend from a first send, and a resend past the server's receipts would apply twice.
    */
   private pushDeadline(entry: DatafnChangelogEntry): number {
+    const queued = Number.isFinite(entry.timestampMs) ? entry.timestampMs + this.maxPushAgeMs : Infinity;
+    if (!this.storage.changelogUpdate) return queued;
     if (typeof entry.sentAt === "number") return entry.sentAt + this.maxPushAgeMs;
-    const queuedAge = entry.staging || !this.storage.changelogUpdate;
-    return queuedAge && Number.isFinite(entry.timestampMs) ? entry.timestampMs + this.maxPushAgeMs : Infinity;
+    return entry.staging || entry.sentAt === undefined ? queued : Infinity;
+  }
+
+  private held(entry: DatafnChangelogEntry, now: number): boolean {
+    return !!this.storage.changelogUpdate && needsReview(entry, now, this.maxPushAgeMs);
   }
 
   /** Edits waiting for the app to resend or discard them (see `needsReview`). */
   async listHeldEdits(): Promise<DatafnChangelogEntry[]> {
     const now = this.getTimestamp();
-    return (await this.readOutbox()).filter((entry) => needsReview(entry, now, this.maxPushAgeMs));
+    return (await this.readOutbox()).filter((entry) => this.held(entry, now));
   }
 
   /**
@@ -2108,7 +2114,7 @@ export class SyncEngine {
         if (this.outboxSuspended || generation !== this.outboxGeneration) return;
         const active = (await this.readOutbox()).filter((entry) => !entry.settled && !entry.repairPending);
         const now = this.getTimestamp();
-        const expired = active.filter((entry) => this.pushDeadline(entry) <= now);
+        const expired = active.filter((entry) => this.pushDeadline(entry) <= now && !this.held(entry, now));
         await this.updateOutbox(expired.map(({ seq, staging }) => ({
           seq, repairPending: true, deferredUntil: undefined, retryAfter: undefined, ...(staging && { staging: false }),
         })));
@@ -2175,7 +2181,7 @@ export class SyncEngine {
           const retryDelay = (entry.retryAfter ?? 0) - now;
           const delay = Math.max(deferDelay, retryDelay);
           const footprint = mutationFootprint(this.schema, entry.mutation, entry.unlinks, entry.cascades);
-          if (entry.staging || entry.repairPending || this.pushDeadline(entry) <= now || needsReview(entry, now, this.maxPushAgeMs) ||
+          if (entry.staging || entry.repairPending || this.pushDeadline(entry) <= now ||
               repairs.some((repair) => dependsOnRepair(this.schema, entry.mutation, footprint, repair, createsRow))) {
             repairs.push(footprint);
             continue;
@@ -2318,7 +2324,7 @@ export class SyncEngine {
           const now = this.getTimestamp();
           const updates = (await liveBatch()).flatMap((entry) => {
             const id = getChangelogMutationId(entry);
-            return typeof entry.sentAt !== "number" && id !== undefined && sent.has(id) ? [{ seq: entry.seq, sentAt: now }] : [];
+            return entry.sentAt === null && id !== undefined && sent.has(id) ? [{ seq: entry.seq, sentAt: now }] : [];
           });
           await this.updateOutbox(updates);
           return updates.length > 0;
@@ -2708,13 +2714,16 @@ export class SyncEngine {
   private async sendOutboxAttempt(
     payload: unknown,
     beforeSend: () => void,
+    markSent: () => Promise<void>,
     record: (response: any) => Promise<void>,
   ): Promise<any> {
     beforeSend();
     const attempt = (async () => {
+      // The sent mark is stored just before the request leaves, after any header, route and credential
+      // setup that can still fail without sending anything.
       const response = await (this.remote instanceof DefaultHttpTransport
-        ? this.remote.pushOutbox(payload, beforeSend)
-        : this.remote.push(payload));
+        ? this.remote.pushOutbox(payload, async () => { beforeSend(); await markSent(); })
+        : markSent().then(() => this.remote.push(payload)));
       await record(response);
       return response;
     })();
@@ -2790,11 +2799,10 @@ export class SyncEngine {
       attempt++;
       let committing = false;
       try {
-        // Stored before the request leaves, so a restart never forgets that it may have been delivered.
-        await markSent(new Set<string>((payloadForRemote?.mutations ?? [])
+        const sentIds = new Set<string>((payloadForRemote?.mutations ?? [])
           .map((mutation: { mutationId?: unknown }) => mutation?.mutationId)
-          .filter((id: unknown): id is string => typeof id === "string")));
-        const response: any = await this.sendOutboxAttempt(payloadForRemote, beforeSend, async (response) => {
+          .filter((id: unknown): id is string => typeof id === "string"));
+        const response: any = await this.sendOutboxAttempt(payloadForRemote, beforeSend, () => markSent(sentIds), async (response) => {
           const result = response.result;
           if (result && (response.ok || result.applied?.length || hasTerminalMutationError(result) ||
             (attempt === maxAttempts && result.errors?.some((error: PushMutationError) => error.retryable === true)))) {

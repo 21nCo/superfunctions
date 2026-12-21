@@ -77,7 +77,7 @@ describe("SyncEngine push", () => {
         const record = { id, label: "optimistic edit" };
         await storage.upsertRecord(resource, record);
         await storage.changelogAppend({
-          clientId, mutationId, timestampMs: now - age, ...(sent && { sentAt: now - age }),
+          clientId, mutationId, timestampMs: now - age, sentAt: sent ? now - age : null,
           mutation: { clientId, resource, version: 1, operation: "merge", id, record },
         });
       };

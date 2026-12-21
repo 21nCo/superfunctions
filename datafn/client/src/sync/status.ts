@@ -324,7 +324,7 @@ async function countPendingChanges(storage: DatafnStorageAdapter, now: number, m
     const pending = entries.filter((entry) => !entry.settled && !entry.staging).length;
     if (pending >= PENDING_COUNT_CAP || entries.length < limit) return {
       pendingChanges: Math.min(pending, PENDING_COUNT_CAP),
-      needsReview: Math.min(entries.filter((entry) => needsReview(entry, now, maxAgeMs)).length, PENDING_COUNT_CAP),
+      needsReview: storage.changelogUpdate ? Math.min(entries.filter((entry) => needsReview(entry, now, maxAgeMs)).length, PENDING_COUNT_CAP) : 0,
     };
   }
 }

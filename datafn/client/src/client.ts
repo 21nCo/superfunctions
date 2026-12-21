@@ -239,7 +239,10 @@ export interface DatafnSyncConfig {
    */
   pushMaxRetries?: number;
 
-  /** Maximum age of an offline mutation at send time, in milliseconds. Default 12 hours. */
+  /**
+   * How long an offline mutation that was already sent keeps being retried, counted from its first send,
+   * in milliseconds. Default 12 hours. A mutation never sent has no limit.
+   */
   pushMaxAgeMs?: number;
 
   /**

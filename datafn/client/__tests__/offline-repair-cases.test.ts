@@ -93,7 +93,7 @@ describe.each(kinds)("offline repair cases on %s storage", (kind) => {
     expect(retried.settled).toBeFalsy();
   });
 
-  it("never sends a retry of a refused mutation ID after its original deadline", async () => {
+  it("sends a retry of a refused mutation ID however old the refused write is", async () => {
     const { target, client, sent, clock } = await setup(kind);
     const edit = { resource: "task", operation: "merge", id: "task:late", mutationId: "test-late-id", record: { title: "late" } };
     const restore = refuseMerges(target);
@@ -106,10 +106,8 @@ describe.each(kinds)("offline repair cases on %s storage", (kind) => {
     clock.now = start + maxAge + 500;
     await client.mutate(edit);
     await client.sync.schedulePush();
-    await vi.waitFor(async () => expect(await target.changelogList({ includeDeferred: true })).toEqual([
-      expect.objectContaining({ mutationId: "test-late-id", repairPending: true }),
-    ]));
-    expect(sent.map(({ mutationId }) => mutationId)).toEqual(["test-other-id"]);
+    await vi.waitFor(() => expect(sent.map(({ mutationId }) => mutationId)).toEqual(["test-other-id", "test-late-id"]));
+    expect((await target.changelogList({ includeDeferred: true })).some(({ repairPending }) => repairPending)).toBe(false);
   });
 });
 
