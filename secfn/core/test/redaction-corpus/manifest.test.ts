@@ -1,13 +1,17 @@
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { runInNewContext } from "node:vm";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { allCases, casesByProduct } from "./cases/index.js";
 import { drivers } from "./drivers/index.js";
-import { describeFloor, expectCoverage, expectSpansLocated } from "./floor-suite.js";
-import { fake, validateCase, validateManifest, type RedactionCase } from "./schema.js";
+import { createOAuthDriver, oauthDriver } from "./drivers/oauth.js";
+import { redactOAuthValue } from "./drivers/vendor/oauth-core-0.2.2-redaction.js";
+import { evaluate, flatten, resolveCase, runCase, type CaseFloor, type Driver } from "./evaluate.js";
+import { describeFloor, expectCoverage, expectFloorShape, expectSpansLocated, expectedDetails, verifyAndRecordFloor, type FloorFile } from "./floor-suite.js";
+import { fake, isBuilder, validateCase, validateManifest, type RedactionCase } from "./schema.js";
 import { findSecretLiterals } from "./secret-literals.js";
 
 const here = (path: string) => fileURLToPath(new URL(path, import.meta.url));
@@ -79,6 +83,292 @@ describe("redaction corpus manifest", () => {
 
   it("lists every source in the README coverage table with its case count, and no source with zero cases", () => {
     expectCoverage(allCases);
+  });
+});
+
+describe("redaction corpus harness hardening", () => {
+  const testDriver = (mode: Driver["mode"], run: Driver["run"]): Driver => ({
+    product: "oauth",
+    mode,
+    entries: ["oauth.redactOAuthValue"],
+    implementation: "test-driver",
+    available: async () => true,
+    run,
+  });
+
+  it("treats unreadable native Error stacks as unverified without invoking stack getters", async () => {
+    const token = "test-foreign-stack-secret";
+    const foreign = runInNewContext(`new Error("password=${token}")`) as Error;
+    const caseFor = (input: unknown, hidden: RedactionCase["hidden"] = [token]): RedactionCase => ({
+      ...sample(),
+      input,
+      hidden,
+      safe: [],
+    });
+    const driver = testDriver("redact", async (_tc, input) => ({ output: flatten(input), value: input }));
+
+    // A foreign Error whose message is cleared still keeps its native accessor stack, which cannot be read as data.
+    const clearedForeign = runInNewContext(`new Error("password=${token}")`) as Error;
+    clearedForeign.message = "password=[REDACTED]";
+    const foreignResult = evaluate(driver, resolveCase(caseFor(foreign), foreign), {
+      output: flatten(clearedForeign),
+      value: clearedForeign,
+    });
+    expect(foreignResult.hidden).toEqual([]);
+    expect(foreignResult.missed).toHaveLength(1);
+
+    // Even when a driver omits `value`, `flatten` marks the unreadable stack in `output`.
+    const outputOnly = evaluate(driver, resolveCase(caseFor(foreign), foreign), {
+      output: flatten(clearedForeign),
+    });
+    expect(outputOnly.hidden).toEqual([]);
+    expect(outputOnly.missed).toHaveLength(1);
+
+    // Even when a driver does not call `flatten`, `evaluate` checks `value` for unreadable native stacks.
+    const valueOnly = evaluate(driver, resolveCase(caseFor(foreign), foreign), {
+      output: "password=[REDACTED]",
+      value: clearedForeign,
+    });
+    expect(valueOnly.hidden).toEqual([]);
+    expect(valueOnly.missed).toHaveLength(1);
+
+    // A custom stack getter is never invoked and yields no hidden verdict.
+    let stackReads = 0;
+    const trapping = new Error("password=[REDACTED]");
+    Object.defineProperty(trapping, "stack", {
+      configurable: true,
+      get() { stackReads += 1; return `Error: password=${token}`; },
+    });
+    const trapResult = evaluate(driver, resolveCase(caseFor(foreign), foreign), {
+      output: flatten(trapping),
+      value: trapping,
+    });
+    expect(stackReads).toBe(0);
+    expect(trapResult.hidden).toEqual([]);
+    expect(trapResult.missed).toHaveLength(1);
+
+    // Explicit stack data properties are verified normally (redacted -> hidden, leaked -> missed).
+    const redactedErr = new Error("password=[REDACTED]");
+    Object.defineProperty(redactedErr, "stack", { value: "Error: password=[REDACTED]", writable: true, configurable: true });
+    const verified = evaluate(driver, resolveCase(caseFor(foreign), foreign), {
+      output: flatten(redactedErr),
+      value: redactedErr,
+    });
+    expect(verified.hidden).toHaveLength(1);
+    expect(verified.missed).toEqual([]);
+
+    const leakedErr = new Error("password=[REDACTED]");
+    Object.defineProperty(leakedErr, "stack", { value: `Error: password=${token}`, writable: true, configurable: true });
+    const leaked = evaluate(driver, resolveCase(caseFor(foreign), foreign), {
+      output: flatten(leakedErr),
+      value: leakedErr,
+    });
+    expect(leaked.hidden).toEqual([]);
+    expect(leaked.missed).toHaveLength(1);
+
+    // A scoped hidden span whose output field holds an unreadable native Error is also unverified.
+    const scopedInput = { field: `password=${token}` };
+    const scopedCase = caseFor(scopedInput, [{ path: "field", text: token, scoped: true }]);
+    const scopedResult = evaluate(driver, resolveCase(scopedCase, scopedInput), {
+      output: "clean",
+      value: { field: clearedForeign },
+    });
+    expect(scopedResult.hidden).toEqual([]);
+    expect(scopedResult.missed).toHaveLength(1);
+  });
+
+  it("snapshots path-only safe fields before the driver runs without invoking getters", async () => {
+    // A driver that mutates the input object in place and returns it must lose the safe field.
+    const mutatingCase: RedactionCase = {
+      ...sample(),
+      input: { build: () => ({ secret: "test-mutate-secret", meta: { status: "ok", items: ["keep"] } }) },
+      hidden: [{ path: "secret" }],
+      safe: [{ path: "meta" }],
+    };
+    const mutatingDriver = testDriver("redact", async (_tc, input) => {
+      const value = input as { secret: string; meta: { status: string; items: string[] } };
+      value.secret = "[REDACTED]";
+      value.meta.status = "mutated";
+      return { output: flatten(value), value };
+    });
+    const mutated = await runCase(mutatingDriver, mutatingCase);
+    expect(mutated.floor.kept).toEqual([]);
+    expect(mutated.floor.lost).toEqual(["meta:0-30"]);
+
+    // Comparing separate objects for path-only safe specs never invokes getters on expected or actual values.
+    let getterCalls = 0;
+    const getterCase: RedactionCase = {
+      ...sample(),
+      input: {
+        build: () => ({
+          secret: "test-getter-secret",
+          meta: {
+            status: "ok",
+            get trap(): string { getterCalls += 1; return "unexpected"; },
+          },
+        }),
+      },
+      hidden: [{ path: "secret" }],
+      safe: [{ path: "meta" }],
+    };
+    const separateDriver = testDriver("redact", async () => {
+      const value = {
+        secret: "[REDACTED]",
+        meta: {
+          status: "ok",
+          get trap(): string { getterCalls += 1; return "unexpected"; },
+        },
+      };
+      return { output: flatten(value), value };
+    });
+    const separate = await runCase(separateDriver, getterCase);
+    expect(getterCalls).toBe(0);
+    expect(separate.floor.kept).toEqual([]);
+    expect(separate.floor.lost).toHaveLength(1);
+
+    // Identical getter-free structured values survive intact.
+    const cleanDriver = testDriver("redact", async () => {
+      const value = { secret: "[REDACTED]", meta: { status: "ok", items: ["keep"] } };
+      return { output: flatten(value), value };
+    });
+    const clean = await runCase(cleanDriver, mutatingCase);
+    expect(clean.floor.kept).toEqual(["meta:0-30"]);
+    expect(clean.floor.lost).toEqual([]);
+  });
+
+  it("detects builders via own data descriptors and fingerprints literal inputs without reading accessors", () => {
+    let buildReads = 0;
+    const getterBuilder = {
+      get build() {
+        buildReads += 1;
+        return () => "should-not-run";
+      },
+    };
+    expect(isBuilder(getterBuilder)).toBe(false);
+    expect(buildReads).toBe(0);
+
+    const inheritedBuilder = Object.assign(Object.create({ build: () => "inherited" }), { other: 1 });
+    expect(isBuilder(inheritedBuilder)).toBe(false);
+    expect(isBuilder({ build: () => "ok" })).toBe(true);
+
+    let inputReads = 0;
+    const makeLiteral = (id: string, extra?: string): RedactionCase => {
+      const input: Record<string, unknown> = { token: "test-accessor-token" };
+      if (extra !== undefined) input.extra = extra;
+      Object.defineProperty(input, "trap", {
+        enumerable: true,
+        get() { inputReads += 1; throw new Error("accessor read during manifest validation"); },
+      });
+      Object.defineProperty(input, "toJSON", {
+        enumerable: true,
+        get() { inputReads += 1; throw new Error("toJSON read during manifest validation"); },
+      });
+      return { ...sample(), id, input, hidden: ["test-accessor-token"], safe: [] };
+    };
+
+    const distinct = validateManifest([makeLiteral("oauth/accessor-a", "one"), makeLiteral("oauth/accessor-b", "two")]);
+    expect(inputReads).toBe(0);
+    expect(distinct).toEqual([]);
+
+    const duplicate = validateManifest([makeLiteral("oauth/accessor-dup-1"), makeLiteral("oauth/accessor-dup-2")]);
+    expect(inputReads).toBe(0);
+    expect(duplicate.join("\n")).toContain("same input as oauth/accessor-dup-1");
+  });
+
+  it("requires oauth/caller-marker to emit the configured redactionMarker in accessToken and detail", async () => {
+    const callerMarker = casesByProduct.oauth.find((testCase) => testCase.id === "oauth/caller-marker")!;
+    expect(callerMarker.expect).toBeDefined();
+
+    const honoring = await runCase(oauthDriver, callerMarker);
+    expect(honoring.floor.missed).toEqual([]);
+    expect(honoring.floor.lost).toEqual([]);
+    expect(expectedDetails(honoring.floor.details, callerMarker.expect!)).toEqual(callerMarker.expect);
+
+    const ignoringDriver = createOAuthDriver((input) => redactOAuthValue(input), "ignores-redactionMarker");
+    const ignored = await runCase(ignoringDriver, callerMarker);
+    expect(ignored.floor.missed).toEqual([]);
+    expect(ignored.floor.lost).toEqual([]);
+    expect(expectedDetails(ignored.floor.details, callerMarker.expect!)).not.toEqual(callerMarker.expect);
+
+    const partialDriver = createOAuthDriver((input, options) => ({
+      ...(input as Record<string, unknown>),
+      accessToken: options?.redactionMarker ?? "[REDACTED]",
+      detail: "Authorization: [REDACTED]",
+    }), "ignores-detail-marker");
+    const partial = await runCase(partialDriver, callerMarker);
+    expect(expectedDetails(partial.floor.details, callerMarker.expect!)).not.toEqual(callerMarker.expect);
+  });
+
+  it("fails record mode before writing when a shipped case exceeds its time bound", async () => {
+    const slowCase: RedactionCase = {
+      ...sample(),
+      id: "oauth/slow-bound-check",
+      status: "shipped",
+      input: "token=test-slow-token",
+      hidden: ["test-slow-token"],
+      safe: [],
+      bounds: { maxMs: 0 },
+    };
+    const slowDriver = testDriver("redact", async () => {
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      return { output: "token=[REDACTED]", value: "token=[REDACTED]" };
+    });
+    const write = vi.fn();
+    await expect(verifyAndRecordFloor(slowDriver, [slowCase], {
+      record: true,
+      read: () => undefined,
+      write,
+    })).rejects.toThrow();
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it("requires unflagged to be an array in report mode and absent in other modes", () => {
+    const reportCase: RedactionCase = {
+      ...sample(),
+      id: "secfn/intended-bounded",
+      product: "secfn",
+      entry: "secfn.scanner",
+      status: "intended",
+      input: "token=test-unflagged-token",
+      hidden: ["test-unflagged-token"],
+      safe: [],
+      bounds: { maxMs: 1_000 },
+    };
+    const makeFloor = (entry: Record<string, unknown>): FloorFile => ({
+      product: "secfn",
+      implementation: "test",
+      cases: { [reportCase.id]: entry as unknown as CaseFloor },
+    });
+
+    const nullUnflagged = makeFloor({ hidden: ["6-26"], missed: [], kept: [], lost: [], unflagged: null });
+    expect(() => expectFloorShape({ mode: "report" }, [reportCase], nullUnflagged, "test")).toThrow();
+
+    const missingUnflagged = makeFloor({ hidden: ["6-26"], missed: [], kept: [], lost: [] });
+    expect(() => expectFloorShape({ mode: "report" }, [reportCase], missingUnflagged, "test")).toThrow();
+
+    const validReport = makeFloor({ hidden: ["6-26"], missed: [], kept: [], lost: [], unflagged: [] });
+    expect(() => expectFloorShape({ mode: "report" }, [reportCase], validReport, "test")).not.toThrow();
+
+    const nonReportCase: RedactionCase = { ...sample(), id: "oauth/non-report-check", hidden: ["test-sample-token"], safe: [] };
+    const withUnflagged: FloorFile = {
+      product: "oauth",
+      implementation: "test",
+      cases: { [nonReportCase.id]: { hidden: ["6-23"], missed: [], kept: [], lost: [], unflagged: [] } },
+    };
+    const withNullUnflagged: FloorFile = {
+      product: "oauth",
+      implementation: "test",
+      cases: { [nonReportCase.id]: { hidden: ["6-23"], missed: [], kept: [], lost: [], unflagged: null } as unknown as CaseFloor },
+    };
+    const withoutUnflagged: FloorFile = {
+      product: "oauth",
+      implementation: "test",
+      cases: { [nonReportCase.id]: { hidden: ["6-23"], missed: [], kept: [], lost: [] } },
+    };
+    expect(() => expectFloorShape({ mode: "redact" }, [nonReportCase], withUnflagged, "test")).toThrow();
+    expect(() => expectFloorShape({ mode: "redact" }, [nonReportCase], withNullUnflagged, "test")).toThrow();
+    expect(() => expectFloorShape({ mode: "detect" }, [nonReportCase], withUnflagged, "test")).toThrow();
+    expect(() => expectFloorShape({ mode: "redact" }, [nonReportCase], withoutUnflagged, "test")).not.toThrow();
   });
 });
 

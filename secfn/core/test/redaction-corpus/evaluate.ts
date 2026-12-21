@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { isDeepStrictEqual, types } from "node:util";
 
 import { buildInput, type CaseEntry, type HiddenSpec, type Product, type RedactionCase, type SafeSpec } from "./schema.js";
@@ -47,64 +48,214 @@ export interface CaseFloor {
 }
 
 const SEPARATOR = "\n\u0000\n";
+const UNREADABLE_STACK_MARKER = `\u0000secfn-unreadable-native-stack:${randomBytes(8).toString("hex")}\u0000`;
+const SNAPSHOT = Symbol("snapshot");
 const URL_HREF = Object.getOwnPropertyDescriptor(URL.prototype, "href")!.get as (this: URL) => string;
+const REGEXP_SOURCE = Object.getOwnPropertyDescriptor(RegExp.prototype, "source")!.get as (this: RegExp) => string;
+const REGEXP_FLAGS = Object.getOwnPropertyDescriptor(RegExp.prototype, "flags")!.get as (this: RegExp) => string;
+const TYPED_ARRAY_PROTO = Object.getPrototypeOf(Uint8Array.prototype) as object;
+const TYPED_ARRAY_BUFFER = Object.getOwnPropertyDescriptor(TYPED_ARRAY_PROTO, "buffer")!.get as (this: ArrayBufferView) => ArrayBufferLike;
+const TYPED_ARRAY_OFFSET = Object.getOwnPropertyDescriptor(TYPED_ARRAY_PROTO, "byteOffset")!.get as (this: ArrayBufferView) => number;
+const TYPED_ARRAY_BYTE_LENGTH = Object.getOwnPropertyDescriptor(TYPED_ARRAY_PROTO, "byteLength")!.get as (this: ArrayBufferView) => number;
+const TYPED_ARRAY_LENGTH = Object.getOwnPropertyDescriptor(TYPED_ARRAY_PROTO, "length")!.get as (this: ArrayBufferView) => number;
+const DATA_VIEW_BUFFER = Object.getOwnPropertyDescriptor(DataView.prototype, "buffer")!.get as (this: DataView) => ArrayBufferLike;
+const DATA_VIEW_OFFSET = Object.getOwnPropertyDescriptor(DataView.prototype, "byteOffset")!.get as (this: DataView) => number;
+const DATA_VIEW_BYTE_LENGTH = Object.getOwnPropertyDescriptor(DataView.prototype, "byteLength")!.get as (this: DataView) => number;
+const ARRAY_BUFFER_BYTE_LENGTH = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, "byteLength")!.get as (this: ArrayBuffer) => number;
+
+/** Looks up a property descriptor along the prototype chain without invoking any getter. */
+function propertyDescriptor(value: object, key: string): PropertyDescriptor | undefined {
+  for (let current: object | null = value; current; current = Object.getPrototypeOf(current)) {
+    const descriptor = Object.getOwnPropertyDescriptor(current, key);
+    if (descriptor) return descriptor;
+  }
+  return undefined;
+}
 
 /** Reads a data property through the prototype chain without invoking a getter. */
 function dataProperty(value: object, key: string): unknown {
-  for (let current: object | null = value; current; current = Object.getPrototypeOf(current)) {
-    const descriptor = Object.getOwnPropertyDescriptor(current, key);
-    if (descriptor) return "value" in descriptor ? descriptor.value : undefined;
-  }
-  return undefined;
+  const descriptor = propertyDescriptor(value, key);
+  return descriptor && "value" in descriptor ? descriptor.value : undefined;
+}
+
+function walkVisible(
+  value: unknown,
+  stacks: boolean,
+  onText: ((text: string) => void) | undefined,
+  onUnreadableStack: () => boolean,
+): boolean {
+  const seen = new WeakSet<object>();
+  const walk = (current: unknown): boolean => {
+    if (typeof current === "string") { onText?.(current); return false; }
+    if (typeof current === "number" || typeof current === "boolean" || typeof current === "bigint") {
+      onText?.(String(current));
+      return false;
+    }
+    if (typeof current === "symbol") { onText?.(current.toString()); return false; }
+    if (!current || typeof current !== "object") return false;
+    if (seen.has(current)) return false;
+    seen.add(current);
+    // Built-in accessors and iterators are called directly, so instance overrides never run.
+    if (current instanceof URL) { onText?.(URL_HREF.call(current)); return false; }
+    if (current instanceof URLSearchParams) { onText?.(URLSearchParams.prototype.toString.call(current)); return false; }
+    if (types.isDate(current)) {
+      onText?.(Number.isNaN(Date.prototype.getTime.call(current)) ? "Invalid Date" : Date.prototype.toISOString.call(current));
+      return false;
+    }
+    if (types.isMap(current)) {
+      for (const [key, entry] of Map.prototype.entries.call(current)) {
+        if (walk(key) || walk(entry)) return true;
+      }
+      return false;
+    }
+    if (types.isSet(current)) {
+      for (const entry of Set.prototype.values.call(current)) {
+        if (walk(entry)) return true;
+      }
+      return false;
+    }
+    const isError = types.isNativeError(current);
+    if (isError) {
+      for (const key of ["name", "message"]) {
+        const text = dataProperty(current, key);
+        if (typeof text === "string") onText?.(text);
+      }
+      if (stacks) {
+        const stack = propertyDescriptor(current, "stack");
+        if (stack) {
+          if ("value" in stack) {
+            if (typeof stack.value === "string") onText?.(stack.value);
+            else if (stack.value !== undefined && walk(stack.value)) return true;
+          } else if (onUnreadableStack()) {
+            return true;
+          }
+        }
+      }
+    }
+    for (const [key, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(current))) {
+      if (!descriptor.enumerable && !(isError && key === "cause")) continue;
+      if (isError && key === "stack") continue;
+      onText?.(key);
+      if ("value" in descriptor && walk(descriptor.value)) return true;
+    }
+    return false;
+  };
+  return walk(value);
+}
+
+function hasUnreadableNativeStack(value: unknown): boolean {
+  return walkVisible(value, true, undefined, () => true);
 }
 
 /**
  * Collects every string a reader could see in a value, without invoking getters.
  * `stacks: false` leaves Error stacks out: they hold machine paths, so span offsets
  * are located without them, while the output a reader sees keeps them.
+ * A native Error whose `stack` cannot be read as a data property marks the output
+ * unverified so no hidden span is credited as hidden.
  */
 export function flatten(value: unknown, { stacks = true }: { stacks?: boolean } = {}): string {
   const parts: string[] = [];
-  const seen = new WeakSet<object>();
-  const walk = (current: unknown): void => {
-    if (typeof current === "string") return void parts.push(current);
-    if (typeof current === "number" || typeof current === "boolean" || typeof current === "bigint") {
-      return void parts.push(String(current));
-    }
-    if (typeof current === "symbol") return void parts.push(current.toString());
-    if (!current || typeof current !== "object") return;
-    if (seen.has(current)) return;
-    seen.add(current);
-    // Built-in accessors and iterators are called directly, so instance overrides never run.
-    if (current instanceof URL) return void parts.push(URL_HREF.call(current));
-    if (current instanceof URLSearchParams) return void parts.push(URLSearchParams.prototype.toString.call(current));
-    if (current instanceof Date) {
-      return void parts.push(Number.isNaN(Date.prototype.getTime.call(current)) ? "Invalid Date" : Date.prototype.toISOString.call(current));
-    }
-    if (current instanceof Map) {
-      for (const [key, entry] of Map.prototype.entries.call(current)) { walk(key); walk(entry); }
-      return;
-    }
-    if (current instanceof Set) {
-      for (const entry of Set.prototype.values.call(current)) walk(entry);
-      return;
-    }
-    const isError = types.isNativeError(current);
-    if (isError) {
-      for (const key of stacks ? ["name", "message", "stack"] : ["name", "message"]) {
-        const text = dataProperty(current, key);
-        if (typeof text === "string") parts.push(text);
-      }
-    }
-    for (const [key, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(current))) {
-      if (!descriptor.enumerable && !(isError && key === "cause")) continue;
-      if (isError && key === "stack") continue;
-      parts.push(key);
-      if ("value" in descriptor) walk(descriptor.value);
-    }
-  };
-  walk(value);
+  walkVisible(
+    value,
+    stacks,
+    (text) => void parts.push(text),
+    () => { parts.push(UNREADABLE_STACK_MARKER); return false; },
+  );
   return parts.join(SEPARATOR);
+}
+
+function isSnapshot(value: unknown): boolean {
+  return typeof value === "object" && value !== null && Object.getOwnPropertyDescriptor(value, SNAPSHOT)?.value === true;
+}
+
+/** Captures a getter-free structural snapshot of a value for path-only safe-field equality checks. */
+export function snapshot(value: unknown): unknown {
+  if (isSnapshot(value)) return value;
+  const seen = new Map<object, object>();
+  const walk = (current: unknown): unknown => {
+    if (current === null || typeof current !== "object") return current;
+    const existing = seen.get(current);
+    if (existing) return existing;
+    const props = Object.create(null) as Record<PropertyKey, unknown>;
+    const record: Record<PropertyKey, unknown> = {
+      [SNAPSHOT]: true,
+      prototype: Object.getPrototypeOf(current),
+      props,
+    };
+    seen.set(current, record);
+    let skipIndices = -1;
+    if (Array.isArray(current)) {
+      record.kind = "array";
+      record.length = current.length;
+    } else if (types.isDate(current)) {
+      record.kind = "date";
+      record.time = Date.prototype.getTime.call(current);
+    } else if (types.isRegExp(current)) {
+      record.kind = "regexp";
+      record.source = REGEXP_SOURCE.call(current);
+      record.flags = REGEXP_FLAGS.call(current);
+    } else if (current instanceof URL) {
+      record.kind = "url";
+      record.href = URL_HREF.call(current);
+    } else if (current instanceof URLSearchParams) {
+      record.kind = "urlSearchParams";
+      record.text = URLSearchParams.prototype.toString.call(current);
+    } else if (types.isMap(current)) {
+      record.kind = "map";
+      const entries = new Map<unknown, unknown>();
+      record.entries = entries;
+      for (const [k, v] of Map.prototype.entries.call(current)) entries.set(walk(k), walk(v));
+    } else if (types.isSet(current)) {
+      record.kind = "set";
+      const items = new Set<unknown>();
+      record.items = items;
+      for (const item of Set.prototype.values.call(current)) items.add(walk(item));
+    } else if (types.isArrayBuffer(current)) {
+      record.kind = "arrayBuffer";
+      record.bytes = Array.from(new Uint8Array(current, 0, ARRAY_BUFFER_BYTE_LENGTH.call(current)));
+    } else if (types.isDataView(current)) {
+      record.kind = "dataView";
+      record.bytes = Array.from(new Uint8Array(DATA_VIEW_BUFFER.call(current), DATA_VIEW_OFFSET.call(current), DATA_VIEW_BYTE_LENGTH.call(current)));
+    } else if (types.isArrayBufferView(current)) {
+      record.kind = "typedArray";
+      record.bytes = Array.from(new Uint8Array(TYPED_ARRAY_BUFFER.call(current), TYPED_ARRAY_OFFSET.call(current), TYPED_ARRAY_BYTE_LENGTH.call(current)));
+      skipIndices = TYPED_ARRAY_LENGTH.call(current);
+    } else if (types.isBoxedPrimitive(current)) {
+      record.kind = "boxed";
+      record.primitive = types.isBooleanObject(current) ? Boolean.prototype.valueOf.call(current)
+        : types.isNumberObject(current) ? Number.prototype.valueOf.call(current)
+          : types.isStringObject(current) ? String.prototype.valueOf.call(current)
+            : types.isBigIntObject(current) ? BigInt.prototype.valueOf.call(current)
+              : Symbol.prototype.valueOf.call(current);
+    } else if (types.isNativeError(current)) {
+      record.kind = "error";
+      const descriptorOf = (key: string) => {
+        const desc = propertyDescriptor(current, key);
+        if (!desc) return undefined;
+        return "value" in desc ? { data: walk(desc.value) } : { accessor: [desc.get, desc.set] };
+      };
+      record.name = descriptorOf("name");
+      record.message = descriptorOf("message");
+      record.cause = descriptorOf("cause");
+    } else {
+      record.kind = "object";
+    }
+    for (const key of Reflect.ownKeys(current)) {
+      if (skipIndices > 0 && typeof key === "string") {
+        const index = Number(key);
+        if (Number.isInteger(index) && index >= 0 && index < skipIndices && String(index) === key) continue;
+      }
+      const descriptor = Object.getOwnPropertyDescriptor(current, key);
+      if (!descriptor?.enumerable) continue;
+      const entry = "value" in descriptor
+        ? { data: walk(descriptor.value) }
+        : { accessor: [descriptor.get, descriptor.set] };
+      Object.defineProperty(props, key, { value: entry, enumerable: true, configurable: true, writable: true });
+    }
+    return record;
+  };
+  return walk(value);
 }
 
 /** Reads a dot path (`nested.0.token`) through data descriptors only. */
@@ -126,7 +277,7 @@ export interface ResolvedSpan {
   label: string;
   text: string;
   path?: string;
-  /** The field value for a path-only spec, compared by identity when checking safe fields. */
+  /** Getter-free snapshot of the field value for a path-only spec, compared when checking safe fields. */
   value?: unknown;
   /** A hidden span checked only in the output at its path. */
   scoped?: true;
@@ -153,7 +304,7 @@ export function resolveSpan(input: unknown, spec: HiddenSpec | SafeSpec): Resolv
     label: path === undefined ? range : `${path}:${range}`,
     text,
     ...(path === undefined ? {} : { path }),
-    ...(path !== undefined && normalized.text === undefined ? { value: scoped } : {}),
+    ...(path !== undefined && normalized.text === undefined ? { value: snapshot(scoped) } : {}),
     ...((normalized as { scoped?: true }).scoped ? { scoped: true as const } : {}),
   };
 }
@@ -190,8 +341,11 @@ export function resolveCase(testCase: RedactionCase, input: unknown): ResolvedCa
 export function evaluate(driver: Driver, spans: ResolvedCase, run: DriverRun): CaseFloor {
   const floor: CaseFloor = { hidden: [], missed: [], kept: [], lost: [] };
   const findings = run.findings ?? [];
-  const visibleIn = (output: string, text: string) => output.includes(text) || fragments(text).some((part) => output.includes(part));
-  const visible = (text: string) => visibleIn(run.output, text);
+  const unreadableOutput = run.output.includes(UNREADABLE_STACK_MARKER)
+    || (run.value !== undefined && hasUnreadableNativeStack(run.value));
+  const visibleIn = (output: string, text: string) =>
+    output.includes(UNREADABLE_STACK_MARKER) || output.includes(text) || fragments(text).some((part) => output.includes(part));
+  const visible = (text: string) => unreadableOutput || visibleIn(run.output, text);
   // A scoped span whose field is gone from the output is not hidden there: the value may have moved, so it counts as missed.
   const outputAt = (path: string): string | undefined => {
     const scoped = readPath(run.value, path);
@@ -218,7 +372,7 @@ export function evaluate(driver: Driver, spans: ResolvedCase, run: DriverRun): C
       kept = !findings.some((match) => match.includes(span.text) || span.text.includes(match));
     } else if (span.path !== undefined && "value" in span) {
       // A named field must survive at its own path with an equal value of the same type.
-      kept = isDeepStrictEqual(readPath(run.value, span.path), span.value);
+      kept = isDeepStrictEqual(snapshot(readPath(run.value, span.path)), snapshot(span.value));
     } else if (span.path !== undefined) {
       const scoped = readPath(run.value, span.path);
       kept = (typeof scoped === "string" ? scoped : flatten(scoped)).includes(span.text);

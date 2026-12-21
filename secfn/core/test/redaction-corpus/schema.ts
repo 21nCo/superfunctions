@@ -1,3 +1,5 @@
+import { types } from "node:util";
+
 /**
  * Case manifest format for the shared redaction corpus.
  *
@@ -143,14 +145,107 @@ export const ENTRIES: Record<CaseEntry, Product> = {
   "apifn.runCollection": "apifn",
 };
 
+const URL_HREF = Object.getOwnPropertyDescriptor(URL.prototype, "href")!.get as (this: URL) => string;
+const REGEXP_SOURCE = Object.getOwnPropertyDescriptor(RegExp.prototype, "source")!.get as (this: RegExp) => string;
+const REGEXP_FLAGS = Object.getOwnPropertyDescriptor(RegExp.prototype, "flags")!.get as (this: RegExp) => string;
+
+function fnSource(fn: unknown): string {
+  if (typeof fn !== "function") return "";
+  try {
+    return Function.prototype.toString.call(fn);
+  } catch {
+    return "fn";
+  }
+}
+
+/** Fingerprints a literal value for duplicate-input detection without invoking any getter or `toJSON`. */
+export function fingerprint(value: unknown): string {
+  const seen = new Map<object, number>();
+  let nextId = 0;
+  const walk = (current: unknown): string => {
+    if (current === undefined) return "undefined";
+    if (current === null) return "null";
+    if (typeof current === "boolean") return current ? "true" : "false";
+    if (typeof current === "number") return `num:${Object.is(current, -0) ? "-0" : String(current)}`;
+    if (typeof current === "bigint") return `bigint:${current.toString()}`;
+    if (typeof current === "string") return `str:${JSON.stringify(current)}`;
+    if (typeof current === "symbol") return `sym:${Symbol.prototype.toString.call(current)}`;
+    if (typeof current === "function") return `fn:${JSON.stringify(fnSource(current))}`;
+    const existing = seen.get(current);
+    if (existing !== undefined) return `ref:${existing}`;
+    const id = nextId;
+    nextId += 1;
+    seen.set(current, id);
+    const errorProp = (target: object, key: string): string => {
+      for (let cursor: object | null = target; cursor; cursor = Object.getPrototypeOf(cursor)) {
+        const descriptor = Object.getOwnPropertyDescriptor(cursor, key);
+        if (descriptor) {
+          return "value" in descriptor
+            ? `d:${walk(descriptor.value)}`
+            : `a:${JSON.stringify(fnSource(descriptor.get))}:${JSON.stringify(fnSource(descriptor.set))}`;
+        }
+      }
+      return "none";
+    };
+    const props = (skipArrayLength = -1): string => {
+      const entries: string[] = [];
+      for (const key of Reflect.ownKeys(current)) {
+        if (skipArrayLength >= 0 && typeof key === "string") {
+          const index = Number(key);
+          if (Number.isInteger(index) && index >= 0 && index < skipArrayLength && String(index) === key) continue;
+        }
+        const descriptor = Object.getOwnPropertyDescriptor(current, key);
+        if (!descriptor?.enumerable) continue;
+        const encodedKey = typeof key === "symbol" ? `y:${Symbol.prototype.toString.call(key)}` : `s:${JSON.stringify(key)}`;
+        const encodedValue = "value" in descriptor
+          ? `d:${walk(descriptor.value)}`
+          : `a:${JSON.stringify(fnSource(descriptor.get))}:${JSON.stringify(fnSource(descriptor.set))}`;
+        entries.push(`${encodedKey}=${encodedValue}`);
+      }
+      return entries.join(",");
+    };
+    if (Array.isArray(current)) {
+      const items: string[] = [];
+      for (let i = 0; i < current.length; i += 1) {
+        const descriptor = Object.getOwnPropertyDescriptor(current, String(i));
+        if (!descriptor) items.push("hole");
+        else if ("value" in descriptor) items.push(`d:${walk(descriptor.value)}`);
+        else items.push(`a:${JSON.stringify(fnSource(descriptor.get))}:${JSON.stringify(fnSource(descriptor.set))}`);
+      }
+      const extra = props(current.length);
+      return `arr(${current.length}):[${items.join(",")}]${extra ? `{${extra}}` : ""}`;
+    }
+    if (types.isDate(current)) return `date:${Date.prototype.getTime.call(current)}{${props()}}`;
+    if (types.isRegExp(current)) return `re:${JSON.stringify(REGEXP_SOURCE.call(current))}/${REGEXP_FLAGS.call(current)}{${props()}}`;
+    if (current instanceof URL) return `url:${JSON.stringify(URL_HREF.call(current))}{${props()}}`;
+    if (current instanceof URLSearchParams) return `usp:${JSON.stringify(URLSearchParams.prototype.toString.call(current))}{${props()}}`;
+    if (types.isMap(current)) {
+      const pairs = [...Map.prototype.entries.call(current)].map(([k, v]) => `${walk(k)}=>${walk(v)}`);
+      return `map:[${pairs.join(",")}]{${props()}}`;
+    }
+    if (types.isSet(current)) {
+      const items = [...Set.prototype.values.call(current)].map(walk);
+      return `set:[${items.join(",")}]{${props()}}`;
+    }
+    if (types.isNativeError(current)) {
+      return `err(${errorProp(current, "name")},${errorProp(current, "message")},${errorProp(current, "stack")}){${props()}}`;
+    }
+    return `obj:{${props()}}`;
+  };
+  return walk(value);
+}
+
 /** Builder marker for inputs that need runtime construction (Maps, Errors, getters, large strings). */
 export interface InputBuilder {
   build: () => unknown;
 }
 
 export function isBuilder(value: unknown): value is InputBuilder {
-  return typeof value === "object" && value !== null && typeof (value as InputBuilder).build === "function"
-    && Object.keys(value).length === 1;
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const keys = Reflect.ownKeys(value);
+  if (keys.length !== 1 || keys[0] !== "build") return false;
+  const descriptor = Object.getOwnPropertyDescriptor(value, "build");
+  return descriptor !== undefined && descriptor.enumerable === true && "value" in descriptor && typeof descriptor.value === "function";
 }
 
 export function buildInput(testCase: RedactionCase): unknown {
@@ -204,7 +299,7 @@ export function validateManifest(cases: readonly RedactionCase[]): string[] {
     if (ids.has(testCase.id)) errors.push(`${testCase.id}: duplicate id`);
     ids.add(testCase.id);
     if (isBuilder(testCase.input)) continue;
-    const key = `${testCase.entry}\0${JSON.stringify(testCase.context ?? {})}\0${JSON.stringify(testCase.input)}`;
+    const key = `${testCase.entry}\0${fingerprint(testCase.context ?? {})}\0${fingerprint(testCase.input)}`;
     const previous = inputs.get(key);
     if (previous) errors.push(`${testCase.id}: same input as ${previous}`);
     inputs.set(key, testCase.id);
