@@ -1,5 +1,5 @@
 import { createRouter } from "@superfunctions/http";
-import { WatchFn } from "../core/watch-fn";
+import type { WatchFn } from "../core/watch-fn";
 import { HttpHandlers } from "./handlers";
 
 export function createWatchFnRouter(watch: WatchFn) {
@@ -16,11 +16,6 @@ export function createWatchFnRouter(watch: WatchFn) {
         path: "/ingest",
         method: "POST",
         handler: (req) => handlers.ingest(req),
-      },
-      {
-        path: "/query",
-        method: "POST",
-        handler: (req) => handlers.query(req),
       },
     ],
   });

@@ -12,8 +12,11 @@ This is not a monitoring platform. There is no dashboard, APM, RUM, synthetics o
 | `@watchfn/core/sqlite` | ESM, CommonJS | `createSqliteStorage`, a durable adapter on a `@superfunctions/db` SQLite adapter | none (it uses the adapter you pass in) |
 | `@watchfn/core/http` | ESM only | `createWatchRouter`, HTTP routes on `@superfunctions/http` | `@superfunctions/http` (ESM only) |
 | `@watchfn/core/collectors` | ESM, CommonJS | `processMetricsCollector`, an opt-in collector | none |
+| `@watchfn/core/legacy` | ESM only | Pinned WatchFn in-memory event core and HTTP ingestion | `@superfunctions/http`, Zod |
 
 The main entry imports no HTTP framework, database driver or ORM. Framework adapters are not part of this package. To serve the routes from Express, Fastify, Hono, Next.js or SvelteKit, mount the router with the matching `@superfunctions/http-*` adapter.
+
+The legacy core accepts `{ name, properties? }` events. Start the instance and set `auth.apiKey` to enable `POST /ingest` with a matching bearer key. Missing configuration and explicitly disabled ingest both return 401. A request can contain one event or a batch of up to 100 events, with a 1 MiB body limit. Event queries run in-process through `watch.query()`.
 
 ## Quick start
 

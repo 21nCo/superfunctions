@@ -10,15 +10,7 @@ export class QueryEngine {
 
   async execute(options: QueryOptions): Promise<QueryResult> {
     const start = Date.now();
-    let data: any[] = [];
-    
-    // Check if storage has specialized query capabilities
-    if ("executeQuery" in this.storage && typeof (this.storage as any).executeQuery === "function") {
-        data = await (this.storage as any).executeQuery(options);
-    } else {
-        // Fallback to in-memory filtering (fetching all might be bad for DB, but fine for memory)
-        data = (this.storage.getAll ? await this.storage.getAll() : []) || [];
-    }
+    let data = [...(await this.storage.getAll?.() ?? [])];
 
     // 1. Filter by metric
     if (options.metric) {
@@ -30,17 +22,6 @@ export class QueryEngine {
       data = data.filter((e) => this.matches(e, options.where!));
     }
 
-    // 3. Filter by timeRange (simplified)
-    if (options.timeRange) {
-        // TODO: Implement time range filtering
-    }
-
-    // 4. Aggregations (simplified)
-    if (options.aggregations) {
-        // TODO: Implement aggregations
-    }
-
-    // 5. Sorting
     if (options.orderBy) {
       const { field, direction } = options.orderBy;
       data.sort((a, b) => {
@@ -52,8 +33,7 @@ export class QueryEngine {
       });
     }
 
-    // 6. Limit
-    if (options.limit) {
+    if (options.limit !== undefined) {
       data = data.slice(0, options.limit);
     }
 
@@ -92,6 +72,6 @@ export class QueryEngine {
     if (path.startsWith("properties.")) {
         return event.properties?.[path.split(".")[1]];
     }
-    return event[path] || event.properties?.[path];
+    return event[path] ?? event.properties?.[path];
   }
 }

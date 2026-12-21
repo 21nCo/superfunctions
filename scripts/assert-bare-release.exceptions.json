@@ -12,6 +12,7 @@
     { "product": "probefn", "reason": "npm refused the name probefn as too similar to an existing package; ProbeFn ships under @probefn/* only." }
   ],
   "missing": [
-    { "product": "secfn", "issue": "SEC-29" }
+    { "product": "secfn", "issue": "SEC-29" },
+    { "product": "watchfn", "issue": "WATCH-20" }
   ]
 }
