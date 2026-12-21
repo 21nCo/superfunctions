@@ -9,7 +9,7 @@ import { runCli } from "../src/command.js";
 import { fixtureSet, linkFixturePackage } from "./fixtures/icon-set.js";
 
 const io = { log: () => {}, error: vi.fn() };
-const scopedPath = '<path display="none" stroke="currentColor" stroke-width="var(--iconfn-inherited-stroke-width, inherit)"/>';
+const scopedPath = '<path display="none" stroke="currentColor" data-iconfn-stroke="revealed"/>';
 const originalPath = '<path display="none" stroke="currentColor"/>';
 let project: string;
 
@@ -39,16 +39,19 @@ function svgStart(markup: string): string {
 
 function expectScoped(markup: string) {
   expect(markup).toContain(scopedPath);
+  expect(markup).toContain('stroke-width:var(--iconfn-inherited-stroke-width, revert-layer)');
   expect(markup).toContain('<path stroke="red" stroke-width="6"/>');
   expect(svgStart(markup)).toMatch(/--iconfn-inherited-stroke-width: ?var\(--uifn-icon-stroke-strong, 2\.25\)/);
   expect(svgStart(markup)).not.toMatch(/stroke-width=/);
 }
 
-function expectOriginal(markup: string) {
-  expect(markup).toContain(originalPath);
-  expect(markup).not.toContain("--iconfn-inherited-stroke-width");
-  expect(markup).not.toContain("--iconfn-stroke-width");
-  expect(svgStart(markup)).not.toMatch(/stroke-width=/);
+function expectSameArtwork(markup: string, scoped: string) {
+  expect(markup.slice(markup.indexOf(svgStart(markup)) + svgStart(markup).length))
+    .toBe(scoped.slice(scoped.indexOf(svgStart(scoped)) + svgStart(scoped).length));
+  const root = svgStart(markup);
+  expect(root).not.toContain("--iconfn-inherited-stroke-width");
+  expect(root).not.toContain("--iconfn-stroke-width");
+  expect(root).not.toMatch(/stroke-width=/);
 }
 
 describe("revealed stroke tokens", () => {
@@ -64,7 +67,7 @@ describe("revealed stroke tokens", () => {
     }
   });
 
-  it("scope React tokens without a caller style and keep the original artwork with one", () => {
+  it("toggles React tokens while keeping the same artwork", () => {
     for (const name of ["react", "react-dom"]) linkFixturePackage(project, name);
     const source = readFileSync(join(project, "react", "PlainMark.tsx"), "utf8");
     const { outputText } = ts.transpileModule(source, {
@@ -80,13 +83,13 @@ describe("revealed stroke tokens", () => {
     ].join("\n")], { cwd: project, encoding: "utf8", stdio: "pipe", timeout: 20_000 });
     const [scoped, styled, plain] = JSON.parse(rendered) as string[];
     expectScoped(scoped);
-    expectOriginal(styled);
+    expectSameArtwork(styled, scoped);
     expect(svgStart(styled)).toContain('style="color:red"');
-    expectOriginal(plain);
+    expectSameArtwork(plain, scoped);
     expect(svgStart(plain)).not.toContain("style=");
   });
 
-  it("scope Svelte tokens without a caller style and keep the original artwork with one", () => {
+  it("toggles Svelte tokens while keeping the same artwork", () => {
     linkFixturePackage(project, "svelte");
     writeFileSync(join(project, "package.json"), JSON.stringify({ type: "module" }));
     const filename = join(project, "svelte", "PlainMark.svelte");
@@ -102,9 +105,9 @@ describe("revealed stroke tokens", () => {
     ].join("\n")], { cwd: project, encoding: "utf8", stdio: "pipe", timeout: 20_000 });
     const [scoped, styled, plain] = JSON.parse(rendered) as string[];
     expectScoped(scoped);
-    expectOriginal(styled);
+    expectSameArtwork(styled, scoped);
     expect(svgStart(styled)).toContain('style="color: red"');
-    expectOriginal(plain);
+    expectSameArtwork(plain, scoped);
     expect(svgStart(plain)).not.toContain("style=");
   });
 });
