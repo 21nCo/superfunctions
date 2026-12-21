@@ -13,8 +13,9 @@ import type {
   DatafnRelationSchema,
   DatafnSchema,
 } from "@datafn/core";
-import type { DatafnStorageAdapter } from "../storage.js";
+import { OPTIMISTIC_TRANSACTION_ESCAPED, OptimisticTransactionCommittedError, type DatafnChangelogEntry, type DatafnStorageAdapter } from "../storage.js";
 import { createClientError } from "../errors.js";
+import { detachedByRelate, detachedParents } from "../sync/outboxOrdering.js";
 import {
   endpointIncludes,
   endpointList,
@@ -708,33 +709,48 @@ export async function handleOfflineMutation(
   const id = mutation.id as string;
   const sanitizedMutation = sanitizeCapabilityReadonlyFields(schema, mutation);
 
-  await validateOfflineMutation(storage, schema, sanitizedMutation);
-
-  // 3. Append to changelog (after validation, before apply)
-  // AUD-001: Enrich with timestamp
-  try {
-    await storage.changelogAppend({
-      clientId,
-      mutationId,
-      mutation: sanitizedMutation,
-      timestampMs,
-      timestamp: new Date().toISOString(),
-    });
-  } catch (err) {
-    // If changelog fails, the whole offline mutation fails
-    // Throw as is or wrap (CLIENT-OFFLINE-MUT-002)
-    throw err;
-  }
-
-  // 4. Optimistic local apply
-  // Deterministic implementation
-  await applyOptimisticMutationToStorage(
-    storage,
-    schema,
-    sanitizedMutation,
-    timestampMs,
+  const unlinks = typeof mutation.resource === "string" && typeof id === "string"
+    ? [...new Set([
+      ...detachedParents(schema, sanitizedMutation, await storage.getRecord(mutation.resource, id)),
+      ...await detachedByRelate(schema, sanitizedMutation, (resource, recordId) => storage.getRecord(resource, recordId)),
+    ])] : [];
+  const entry = {
     clientId,
-  );
+    mutationId,
+    mutation: sanitizedMutation,
+    timestampMs,
+    timestamp: new Date(timestampMs).toISOString(),
+    ...(unlinks.length > 0 && { unlinks }),
+  };
+  const apply = async (target: DatafnStorageAdapter, preserveMergeCreation?: boolean) => {
+    await validateOfflineMutation(target, schema, sanitizedMutation);
+    // A delete cascades through relations. Record exactly which records it removed.
+    const removed: string[] = [];
+    const recorded = sanitizedMutation.operation !== "delete" ? target : new Proxy(target, {
+      get(live, property) {
+        const value = Reflect.get(live, property, live);
+        if (property === "deleteRecord") {
+          return (deleted: string, deletedId: string) => {
+            if (deleted !== sanitizedMutation.resource || deletedId !== id) removed.push(JSON.stringify([deleted, deletedId]));
+            return live.deleteRecord(deleted, deletedId);
+          };
+        }
+        return typeof value === "function" ? value.bind(live) : value;
+      },
+    });
+    const existed = sanitizedMutation.operation === "merge" && typeof id === "string" && typeof sanitizedMutation.resource === "string"
+      ? await target.getRecord(sanitizedMutation.resource, id) : undefined;
+    await applyOptimisticMutationToStorage(
+      recorded, schema, sanitizedMutation, timestampMs, clientId, storage, preserveMergeCreation,
+    );
+    const patch: EntryPatch = {
+      ...(removed.length > 0 && { cascades: removed }),
+      // A retry after the write committed finds the row its first attempt made.
+      ...(sanitizedMutation.operation === "merge" && { creates: !existed || preserveMergeCreation === true }),
+    };
+    return Object.keys(patch).length > 0 ? patch : undefined;
+  };
+  await stageOfflineWrite(storage, (target, staging) => target.changelogAppend({ ...entry, staging }), apply);
 
   // 5. Return optimistic success result
   return {
@@ -743,6 +759,141 @@ export async function handleOfflineMutation(
     affectedIds: [id],
     deduped: false, // local apply is fresh
   };
+}
+
+/** What applying a write learned about its journal entry. */
+type EntryPatch = { cascades?: string[]; creates?: boolean };
+
+export async function stageOfflineWrite(
+  storage: DatafnStorageAdapter,
+  append: (target: DatafnStorageAdapter, staging?: true) => Promise<DatafnChangelogEntry>,
+  apply: (target: DatafnStorageAdapter, preserveMergeCreation?: boolean) => Promise<EntryPatch | void>,
+  shouldApply: (entry: DatafnChangelogEntry) => boolean = () => true,
+): Promise<DatafnChangelogEntry> {
+  const committed = new Set<number>();
+  const lastSeq = storage.hasWrappedOptimisticMethods && storage.changelogUpdate
+    ? (await storage.changelogList({ limit: 0xffffffff, includeDeferred: true })).reduce((last, entry) => Math.max(last, entry.seq), 0)
+    : undefined;
+  try {
+    return await stageEntry(storage, append, apply, shouldApply, (seq) => committed.add(seq));
+  } catch (error) {
+    // A wrapper can persist the row and then reject. Its staging entry would
+    // fence every later write that depends on it, so settle what appeared.
+    if (lastSeq !== undefined) {
+      const orphans = (await storage.changelogList({ limit: 0xffffffff, includeDeferred: true }).catch(() => []))
+        .filter((entry) => entry.seq > lastSeq && entry.staging && !entry.settled && !committed.has(entry.seq));
+      await storage.changelogUpdate!(orphans.map(({ seq }) => ({ seq, settled: true }))).catch(() => {});
+    }
+    throw error;
+  }
+}
+
+async function stageEntry(
+  storage: DatafnStorageAdapter,
+  stage: (target: DatafnStorageAdapter, staging?: true) => Promise<DatafnChangelogEntry>,
+  apply: (target: DatafnStorageAdapter, preserveMergeCreation?: boolean) => Promise<EntryPatch | void>,
+  shouldApply: (entry: DatafnChangelogEntry) => boolean,
+  onCommitted: (seq: number) => void,
+): Promise<DatafnChangelogEntry> {
+  // A retry under the same mutation ID dedupes onto the entry; its first apply recorded the creation outcome.
+  const settledPatch = (entry: DatafnChangelogEntry, patch: EntryPatch | undefined): EntryPatch | undefined => {
+    if (!patch || entry.creates === undefined) return patch;
+    const { creates: _first, ...rest } = patch;
+    return Object.keys(rest).length > 0 ? rest : undefined;
+  };
+  const append = async (target: DatafnStorageAdapter, staging?: true) => {
+    const entry = await stage(target, staging);
+    // Reusing a repair-only entry would report success for a write that is never sent.
+    if (entry.repairPending && !entry.settled) {
+      throw createClientError("CONFLICT", "This mutation is waiting for offline repair and cannot be retried yet", { path: "$" });
+    }
+    return entry;
+  };
+  const trackLiveWrite = storage.hasWrappedOptimisticMethods && storage.optimisticWriteRevision !== undefined;
+  const retainRefusal = (seq: number, repairPending = false) => storage.changelogUpdate?.([
+    repairPending ? { seq, repairPending: true, staging: false, deferredUntil: undefined } : { seq, settled: true },
+  ]).catch(() => {});
+  let prestaged: DatafnChangelogEntry | undefined;
+  let revisionBeforeScope: number | undefined;
+  let preserveMergeCreation = false;
+  if (storage.withOptimisticTransaction && storage.supportsOptimisticTransaction !== false) {
+    // A bound method can change the live adapter before the scoped copy commits.
+    if (trackLiveWrite && storage.changelogUpdate) {
+      prestaged = await append(storage, true);
+      revisionBeforeScope = storage.optimisticWriteRevision;
+    }
+    let stagedSeq: number | undefined;
+    let afterCommit = false;
+    try {
+      const wrapped = storage.hasWrappedOptimisticMethods;
+      let patch: EntryPatch | undefined;
+      const committed = await storage.withOptimisticTransaction(async (target) => {
+        const entry = prestaged ?? await append(target, wrapped || undefined);
+        if (shouldApply(entry)) {
+          if (entry.staging) stagedSeq = entry.seq;
+          patch = settledPatch(entry, (await apply(target)) || undefined);
+          // A wrapper can bind the journal update to the live adapter, which would
+          // make the entry sendable before its record commits. Release it afterwards.
+          if (!wrapped && (entry.staging || patch)) {
+            await target.changelogUpdate?.([{ seq: entry.seq, ...(entry.staging && { staging: false }), ...patch }]);
+          }
+        }
+        return entry;
+      });
+      afterCommit = true;
+      onCommitted(committed.seq);
+      if (wrapped && committed.staging && stagedSeq === committed.seq) {
+        const release = () => storage.changelogUpdate?.([{ seq: committed.seq, staging: false, ...patch }]);
+        try {
+          await release();
+        } catch (error) {
+          // The record has committed. Retry once, then leave the entry as repair
+          // work: settling it would drop an edit that is already applied.
+          try {
+            await release();
+          } catch {
+            await retainRefusal(committed.seq, true);
+            throw error;
+          }
+        }
+      }
+      return committed;
+    } catch (error) {
+      // Past the commit the entry is already repair work: nothing more to settle.
+      if (afterCommit) throw error;
+      if (error instanceof OptimisticTransactionCommittedError) {
+        if (!error.canRetry) {
+          if (stagedSeq !== undefined) await retainRefusal(stagedSeq);
+          throw error.original;
+        }
+        preserveMergeCreation = true;
+      } else if (error !== OPTIMISTIC_TRANSACTION_ESCAPED) {
+        if (prestaged?.staging) await retainRefusal(prestaged.seq, revisionBeforeScope !== storage.optimisticWriteRevision);
+        throw error;
+      }
+    }
+  }
+  if (!storage.changelogUpdate) {
+    // Older adapters cannot roll back an append. Publish only after the
+    // optimistic write succeeds.
+    await apply(storage, preserveMergeCreation);
+    return append(storage);
+  }
+  const entry = prestaged ?? await append(storage, true);
+  if (!entry.staging || !shouldApply(entry)) return entry;
+  const liveRevision = prestaged ? revisionBeforeScope : storage.optimisticWriteRevision;
+  let patch: EntryPatch | undefined;
+  try {
+    patch = settledPatch(entry, (await apply(storage, preserveMergeCreation)) || undefined);
+    // The record is applied: a failed release below must not let orphan cleanup settle the entry.
+    onCommitted(entry.seq);
+  } catch (error) {
+    // A failed cleanup still leaves the entry ineligible for any send.
+    await retainRefusal(entry.seq, trackLiveWrite && liveRevision !== storage.optimisticWriteRevision);
+    throw error;
+  }
+  await storage.changelogUpdate([{ seq: entry.seq, staging: false, ...patch }]);
+  return entry;
 }
 
 /**
@@ -765,6 +916,7 @@ export function rememberMergeCreated(
   clientId: unknown,
   mutationId: unknown,
   created: boolean,
+  preservePrior = false,
 ): void {
   const key = mergeOutcomeKey(clientId, mutationId);
   if (!key) return;
@@ -773,8 +925,9 @@ export function rememberMergeCreated(
     tracked = new Map();
     mergeCreatedByStorage.set(storage, tracked);
   }
+  const outcome = created || (preservePrior && tracked.get(key) === true);
   tracked.delete(key);
-  tracked.set(key, created);
+  tracked.set(key, outcome);
   if (tracked.size > MAX_TRACKED_MERGES) {
     const oldest = tracked.keys().next().value;
     if (oldest !== undefined) tracked.delete(oldest);
@@ -804,6 +957,8 @@ export async function applyOptimisticMutationToStorage(
   mutation: Record<string, unknown>,
   timestampMs: number,
   actorId?: string,
+  mergeOutcomeStorage = storage,
+  preserveMergeCreation = false,
 ): Promise<void> {
   const resource = mutation.resource as string;
   const id = mutation.id as string;
@@ -868,10 +1023,11 @@ export async function applyOptimisticMutationToStorage(
           ? {
               onResolved: ({ created }: { created: boolean }) =>
                 rememberMergeCreated(
-                  storage,
+                  mergeOutcomeStorage,
                   actorId ?? mutation.clientId,
                   mutation.mutationId,
                   created,
+                  preserveMergeCreation,
                 ),
             }
           : {}),

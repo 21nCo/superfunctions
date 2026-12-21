@@ -30,7 +30,40 @@ export type DatafnChangelogEntry = {
   actorId?: string;
   /** ISO 8601 timestamp - AUD-001 */
   timestamp?: string;
+  /** This mutation expired or was refused. Only its local repair remains. */
+  repairPending?: boolean;
+  /** The outcome is final, even if an earlier entry still prevents prefix cleanup. */
+  settled?: boolean;
+  /** Earliest time a debounced write can be sent. */
+  deferredUntil?: number;
+  /** Earliest time an unresolved push outcome may be retried. */
+  retryAfter?: number;
+  /** The adapter has written the entry but optimistic application is incomplete. */
+  staging?: boolean;
+  /** `[resource, id]` keys of the records this edit detached its target from. */
+  unlinks?: string[];
+  /** `[resource, id]` keys of the records this delete removed locally through relation cascades. */
+  cascades?: string[];
+  /** A merge: whether it created its record when written. Unknown counts as creating. */
+  creates?: boolean;
 };
+
+/** Counts applied offline repairs, shared by every client of one database. */
+export const REPAIR_EPOCH_CURSOR = "__datafn_repair_epoch__";
+/** Counts local clears, so a late push reply cannot settle an entry written after one. */
+export const CLEAR_EPOCH_CURSOR = "__datafn_clear_epoch__";
+export const OPTIMISTIC_TRANSACTION_ESCAPED = Symbol("optimistic transaction escaped");
+
+export class OptimisticTransactionCommittedError extends Error {
+  constructor(readonly original: unknown, readonly canRetry: boolean) {
+    super("Optimistic transaction committed before application finished");
+  }
+}
+
+export type ChangelogListOptions = { limit?: number; includeDeferred?: boolean };
+export type ChangelogUpdate = Pick<DatafnChangelogEntry, "seq"> &
+  Partial<Pick<DatafnChangelogEntry, "settled" | "repairPending" | "deferredUntil" | "retryAfter" | "staging" | "cascades" | "creates">> &
+  { expectedDeferredUntil?: number };
 
 export interface DatafnStorageAdapterCapabilities {
   /**
@@ -132,14 +165,25 @@ export interface DatafnStorageAdapter {
   // Offline change log
   changelogAppend(
     entry: Omit<DatafnChangelogEntry, "seq">,
+    options?: { replaceDeferred?: boolean },
   ): Promise<DatafnChangelogEntry>;
-  changelogList(options?: { limit?: number }): Promise<DatafnChangelogEntry[]>;
+  changelogList(options?: ChangelogListOptions): Promise<DatafnChangelogEntry[]>;
   changelogAck(options: { throughSeq: number }): Promise<void>;
+  changelogPruneSettled?(sequences: readonly number[]): Promise<void>;
+  changelogUpdate?(updates: readonly ChangelogUpdate[]): Promise<void>;
+  withSyncLock?<T>(domain: "write" | "outbox", work: () => Promise<T>): Promise<T>;
+  readonly supportsOptimisticTransaction?: boolean;
+  readonly hasWrappedOptimisticMethods?: boolean;
+  /** Tracks writes to the live adapter, apart from its scoped transaction. */
+  readonly optimisticWriteRevision?: number;
+  /** Commits the optimistic record and join changes together with their outbox entry. */
+  withOptimisticTransaction?<T>(work: (storage: DatafnStorageAdapter) => Promise<T>): Promise<T>;
   /**
    * Largest sequence number in the changelog, or null when it is empty.
    * Optional; callers fall back to listing the changelog.
    */
   changelogLastSeq?(): Promise<number | null>;
+  changelogTail?(): Promise<DatafnChangelogEntry | undefined>;
 
   // Counts for reconcile (SYNC-007)
   countRecords(resource: string): Promise<number>;
