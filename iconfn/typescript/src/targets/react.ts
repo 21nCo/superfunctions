@@ -2,7 +2,7 @@ import { attribution, generatedBy } from "../generate/headers.js";
 import { componentFile } from "./component-file.js";
 import { familyComponentData } from "./family.js";
 import { interactionFiles } from "./interaction.js";
-import { inheritedStrokeProperty, sizeLookup, strokeLookup, strokeProperty } from "../component-tokens.js";
+import { componentIdPrefix, inheritedStrokeProperty, sizeLookup, strokeLookup, strokeProperty } from "../component-tokens.js";
 import type { Emitter, PreparedIcon } from "./index.js";
 
 const header = `// ${generatedBy}`;
@@ -19,14 +19,20 @@ const types = [
   "",
 ].join("\n");
 
-function component({ name, icon, license, instanceParts, tokenStroke, scopedStroke, family }: PreparedIcon): string {
+function component({
+  name, icon, license, instanceParts, tokenStroke, scopedStroke, visibleScopedStroke, timedIds = false, family,
+}: PreparedIcon): string {
   const styles = family && familyComponentData(family);
   const revealed = !styles && scopedStroke;
   const withIds = styles?.hasIds ?? instanceParts.length > 1;
   const hasTokenStroke = styles?.hasTokenStroke ?? (tokenStroke || !!revealed);
   const tokenWidth = styles || revealed ? "tokenWidth" : "strokeToken";
   const rootWidth = styles ? "(interaction ? undefined : tokenWidth)" : tokenWidth;
-  const widthProperty = revealed ? inheritedStrokeProperty : strokeProperty;
+  const widthProperty = revealed && !visibleScopedStroke ? inheritedStrokeProperty : strokeProperty;
+  const revealStyle = visibleScopedStroke
+    ? `, ...(props.style == null ? { "${inheritedStrokeProperty}": ${tokenWidth} } : {})` : "";
+  const idPrefix = componentIdPrefix(name, timedIds);
+  const separator = timedIds ? "_" : "-";
   return [
     header,
     ...(styles?.attribution ?? [attribution(license)]).map((detail) => `// ${detail}`),
@@ -49,11 +55,12 @@ function component({ name, icon, license, instanceParts, tokenStroke, scopedStro
     ...(styles ? [`  const selected = ${styles.selection};`] : []),
     ...(withIds ? [
       '  const instance = React.useId().replace(/[^a-z0-9]/gi, character => "_" + character.charCodeAt(0).toString(16) + "_");',
-      `  const body = ${styles ? "selected.parts" : "bodyParts"}.join("iconfn-${name}-" + instance + "-");`,
+      `  const body = ${styles ? "selected.parts" : "bodyParts"}.join("${idPrefix}" + instance + "${separator}");`,
     ] : styles ? ["  const body = selected.parts[0];"] : []),
     "  const iconSize = resolveSize(size);",
     "  const strokeToken = resolveStroke(stroke);",
-    ...(revealed ? ["  const tokenWidth = props.style == null ? strokeToken : undefined;"] : []),
+    ...(revealed ? [visibleScopedStroke
+      ? "  const tokenWidth = strokeToken;" : "  const tokenWidth = props.style == null ? strokeToken : undefined;"] : []),
     ...(styles ? [
       `  const interaction = renderInlineStates(artwork, selected, hoverVariant, activeVariant, ${withIds ? `"iconfn-${name}-" + instance + "-"` : '""'}, props.viewBox, props.preserveAspectRatio);`,
       ...(hasTokenStroke ? ["  const tokenWidth = (interaction?.tokenStroke ?? selected.tokenStroke) ? strokeToken : undefined;"] : []),
@@ -80,8 +87,8 @@ function component({ name, icon, license, instanceParts, tokenStroke, scopedStro
     "      stroke={strokeToken ? undefined : stroke}",
     ...(hasTokenStroke ? [
       // Revealed artwork scopes the token, so the root keeps the caller width.
-      ...(revealed ? [] : [`      strokeWidth={${rootWidth} ?? props.strokeWidth}`]),
-      `      style={${tokenWidth} ? { ...props.style, "${widthProperty}": ${tokenWidth} } as React.CSSProperties : props.style}`,
+      ...(revealed && !visibleScopedStroke ? [] : [`      strokeWidth={${rootWidth} ?? props.strokeWidth}`]),
+      `      style={${tokenWidth} ? { ...props.style, "${widthProperty}": ${tokenWidth}${revealStyle} } as React.CSSProperties : props.style}`,
     ] : []),
     '      role={title ? "img" : props.role}',
     '      aria-hidden={title ? props["aria-hidden"] : true}',

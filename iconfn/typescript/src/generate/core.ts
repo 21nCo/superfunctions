@@ -70,12 +70,14 @@ export async function generate(
           strokeTokens: mode !== "svg",
           secondaryColor: icon.set.source !== "local",
         };
-        const { body, instanceParts, tokenStroke, scopedStroke } = prepareIconBody(icon.body, ref, namespace, {
+        const { body, instanceParts, tokenStroke, scopedStroke, visibleScopedStroke, timedIds } = prepareIconBody(icon.body, ref, namespace, {
           ...options, scopeRevealedStrokes: false, stableComponentStrokes: standalone && mode === "component",
         });
         return {
           icon: { ...icon, body }, instanceParts, tokenStroke, license: byRef.get(ref)!,
           ...(scopedStroke ? { scopedStroke } : {}),
+          ...(visibleScopedStroke ? { visibleScopedStroke } : {}),
+          ...(timedIds ? { timedIds } : {}),
         };
       }
       preparedIcons = resolved.map(({ name, icon, family }) => {

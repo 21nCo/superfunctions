@@ -32,6 +32,10 @@ function animatedUse(target) {
 const artwork = {
   NestedHidden: nestedWidths(true),
   NestedVisible: nestedWidths(false),
+  MixedNested: '<defs><path id="line" d="M8 12H56" stroke-width="2" fill="none"/>'
+    + '<g id="copies"><use href="#line" stroke="currentColor"/>'
+    + '<use href="#line" y="20" stroke="red"/></g></defs>'
+    + `<use href="#copies" ${display}/>`,
   SharedMask: '<defs><g id="shared"><path d="M8 12H56" stroke-width="2" fill="none"/></g>'
     + '<g id="relay"><use href="#shared"/></g>'
     + '<mask id="stroked-mask" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">'
@@ -151,6 +155,7 @@ for (const framework of ["react", "svelte"]) {
         main { --uifn-icon-stroke-strong: 8; background: white; }
         main > svg { display: block; }
         .revealed :is(.reveal-from-host, path.literal[stroke-width="2"], path.inherited:not([stroke-width])) { display: inline; }
+        .host-width path.literal { stroke-width: 5px; }
       </style><main></main>`);
       await page.addScriptTag({ content: bundle });
     });
@@ -162,6 +167,15 @@ for (const framework of ["react", "svelte"]) {
       await soft.poll(() => widths(page, 12, 32)).toEqual([3, 8]);
       await render(page, "NestedVisible");
       await expect.poll(() => widths(page, 12, 32)).toEqual([3, 8]);
+      await render(page, "NestedVisible", "strong", true);
+      await expect.poll(() => widths(page, 12, 32)).toEqual([3, 8]);
+    });
+
+    test("scopes nested copies of one path by their own stroke paint", async ({ page }) => {
+      await render(page, "MixedNested");
+      await expect.poll(() => widths(page, 12, 32)).toEqual([0, 0]);
+      await reveal(page);
+      await expect.poll(() => widths(page, 12, 32)).toEqual([8, 2]);
     });
 
     test("isolates the shared mask and fixed paint before and after revealing the body", async ({ page }) => {
@@ -201,6 +215,13 @@ for (const framework of ["react", "svelte"]) {
       await expect(page.locator("path.literal")).toHaveAttribute("stroke-width", "2");
       await expect(page.locator("path.inherited")).not.toHaveAttribute("stroke-width");
       await expect.poll(() => widths(page, 12, 32)).toEqual([8, 8]);
+    });
+
+    test("keeps the host width rule when the token is disabled", async ({ page }) => {
+      await render(page, "WidthSelectors", "");
+      await page.locator("main").evaluate((main) => main.classList.add("host-width"));
+      await reveal(page);
+      await expect.poll(() => widths(page, 12, 32)).toEqual([5, 1]);
     });
   });
 }

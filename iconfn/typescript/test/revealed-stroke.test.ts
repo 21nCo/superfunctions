@@ -9,7 +9,7 @@ import { runCli } from "../src/command.js";
 import { fixtureSet, linkFixturePackage } from "./fixtures/icon-set.js";
 
 const io = { log: () => {}, error: vi.fn() };
-const scopedPath = '<path display="none" stroke="currentColor" style="stroke-width:var(--iconfn-inherited-stroke-width, inherit)"/>';
+const scopedPath = '<path display="none" stroke="currentColor" style="stroke-width:var(--iconfn-inherited-stroke-width, revert-layer)"/>';
 const originalPath = '<path display="none" stroke="currentColor"/>';
 let project: string;
 

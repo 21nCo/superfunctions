@@ -1,5 +1,5 @@
 import { SaxesParser } from "saxes";
-import { inheritedStrokeProperty } from "../component-tokens.js";
+import { componentIdPrefix, inheritedStrokeProperty } from "../component-tokens.js";
 import { duotoneLayers, duotoneRule } from "./duotone.js";
 import {
   componentStrokeTargets, hasCurrentColorStroke, revealedStrokeTargets, scopedWidthDeclaration, tokenizedWidth,
@@ -36,6 +36,7 @@ const functions = new Set([
 ]);
 const identifier = /^[A-Za-z_][A-Za-z0-9_.:-]*$/;
 const localUrl = /\burl\([ \t\r\n\f]*(["']?)#([A-Za-z_][A-Za-z0-9_.:-]*)\1[ \t\r\n\f]*\)/gi;
+const timingReference = /(^|[;\s])([A-Za-z_][\w.:-]*)\.(?=[A-Za-z])/g;
 type Start = StrokeElement & { selfClosing: boolean };
 
 function textXml(value: string): string {
@@ -88,6 +89,8 @@ export function prepareIconBody(
   instanceParts: string[];
   tokenStroke: boolean;
   scopedStroke: boolean;
+  visibleScopedStroke?: boolean;
+  timedIds?: boolean;
 } {
   // XML disallows this character, so it can only appear at a rewritten ID.
   const instanceMarker = "\uFFFF";
@@ -155,6 +158,10 @@ export function prepareIconBody(
   const scoped = strokeTokens && scopeRevealedStrokes && !namespaceMissingReferences && !stableComponentStrokes
     ? revealedStrokeTargets(roots, elementsById, localUrl) : undefined;
   const tokenStroke = !!(scoped || stable || visibleToken);
+  // A hyphen in a SMIL event source ID can be parsed as a timing offset.
+  const timedIds = stableComponentStrokes && chunks.some((chunk) => typeof chunk !== "string" &&
+    chunk.attributes.some(([name, value]) => (name === "begin" || name === "end") &&
+      [...value.matchAll(timingReference)].some(([, , id]) => ids.has(id))));
   const secondary = duotone && duotoneLayers(roots, duotone);
   const fragmentId = (id: string) => ids.get(id) ?? (namespaceMissingReferences ? `${instanceMarker}missing-${id}` : undefined);
   const inheritedToken = `var(${inheritedStrokeProperty}, inherit)`;
@@ -162,7 +169,7 @@ export function prepareIconBody(
     if (name === "id") return ids.get(value) ?? value;
     if (name === "href" || name === "xlink:href") return `#${fragmentId(value.slice(1)) ?? value.slice(1)}`;
     if (name === "begin" || name === "end") {
-      return value.replace(/(^|[;\s])([A-Za-z_][\w.:-]*)\.(?=[A-Za-z])/g, (match, separator: string, original: string) => {
+      return value.replace(timingReference, (match, separator: string, original: string) => {
         const id = fragmentId(original);
         return id ? `${separator}${id}.` : match;
       });
@@ -196,11 +203,17 @@ export function prepareIconBody(
     if (inheritWidth) attributes = [...attributes.filter(([name]) => name !== "stroke-width"), ["stroke-width", inheritedToken]];
     let rewritten = attributes.map(([name, value]) => [name, rewrite(name, value, wrapWidth, inheritWidth)] as const);
     if (stable) {
-      const declarations = stable.uses.get(chunk)?.map((property) => `${property}:var(${inheritedStrokeProperty})`) ?? [];
+      const declarations = [...(stable.uses.get(chunk) ?? [])].map(([property, sources]) => {
+        const value = [...sources].reduceRight((fallback, source) =>
+          fallback ? `var(${source}, ${fallback})` : `var(${source})`, "");
+        return `${property}:${value}`;
+      });
       const direct = stable.direct.get(chunk);
       const definition = stable.definitions.get(chunk);
-      if (direct) declarations.push(scopedWidthDeclaration(chunk, inheritedStrokeProperty, direct));
-      if (definition) declarations.push(scopedWidthDeclaration(chunk, definition.property, definition.width));
+      if (direct || definition) {
+        const properties = [...(definition?.values() ?? []), ...(direct ? [direct] : [])];
+        declarations.push(scopedWidthDeclaration(chunk, properties));
+      }
       if (declarations.length) {
         const style = rewritten.find(([name]) => name === "style")?.[1] ?? "";
         const updated = [style.replace(/;\s*$/, ""), ...declarations].filter(Boolean).join(";");
@@ -210,5 +223,9 @@ export function prepareIconBody(
     const attrs = rewritten.map(([name, value]) => ` ${name}="${attributeXml(value)}"`).join("");
     return `<${chunk.element}${attrs}${chunk.selfClosing ? "/" : ""}>`;
   }).join("").split(instanceMarker);
-  return { body: instanceParts.join(`iconfn-${component}-`), instanceParts, tokenStroke, scopedStroke: !!(scoped || stable) };
+  return {
+    body: instanceParts.join(componentIdPrefix(component, timedIds)), instanceParts, tokenStroke,
+    scopedStroke: !!(scoped || stable), ...(stable && visibleToken ? { visibleScopedStroke: true } : {}),
+    ...(timedIds ? { timedIds } : {}),
+  };
 }
