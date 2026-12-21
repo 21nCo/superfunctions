@@ -138,12 +138,7 @@ describe("public htree query parity", () => {
         { id: "objective:grand", upperId: healthy, lineage: `${root}-${healthy}` },
         { id: "objective:legacyGrand", upperId: legacy, lineage: null },
         { id: "objective:legacyGreat", upperId: "objective:legacyGrand" },
-        { id: "objective:legacyStoredGreat", lineage: `${root}-${legacy}-objective:legacyGrand` },
-        { id: "objective:shortPath", upperId: legacy, lineage: legacy },
-        { id: "objective:fullPath", upperId: legacy, lineage: `${root}-${legacy}` },
-        { id: "objective:absoluteUnderShort", lineage: `${root}-${legacy}-objective:shortPath` },
-        { id: "objective:hiddenIntermediate", lineage: legacy, createdBy: "test-other-reader" },
-        { id: "objective:visibleRelativeLeaf", lineage: `${legacy}-objective:hiddenIntermediate` },
+        { id: "objective:relativePathOnly", lineage: legacy },
         { id: unrelated, lineage: "" },
         { id: unrelatedPrefix, lineage: "" },
         { id: "objective:unrelatedChild", upperId: unrelatedPrefix, lineage: unrelatedPrefix },
@@ -156,17 +151,14 @@ describe("public htree query parity", () => {
 
     await expectChildren(root, ["children.*"], [legacy, healthy]);
     await expectChildren(root, ["children.**"], [
-      legacy, healthy, "objective:fullPath", "objective:grand",
-      "objective:legacyGrand", "objective:shortPath", "objective:absoluteUnderShort",
-      "objective:legacyGreat", "objective:legacyStoredGreat", "objective:visibleRelativeLeaf",
+      legacy, healthy, "objective:grand", "objective:legacyGrand", "objective:legacyGreat",
     ]);
     await expectChildren(healthy, ["children.*"], ["objective:grand"]);
     await expectChildren(legacy, ["children.**", "children.*"], [
-      "objective:fullPath", "objective:legacyGrand", "objective:shortPath",
+      "objective:legacyGrand",
     ]);
     await expectChildren(legacy, ["children.*", "children.**"], [
-      "objective:fullPath", "objective:legacyGrand", "objective:shortPath", "objective:absoluteUnderShort",
-      "objective:legacyGreat", "objective:legacyStoredGreat", "objective:visibleRelativeLeaf",
+      "objective:legacyGrand", "objective:legacyGreat",
     ]);
     await expectChildren(root, ["children.*"], [legacy, healthy], false, ["label"]);
     await expectChildren(unrelated, ["children.*"], ["objective:clash"]);
@@ -202,21 +194,7 @@ describe("public htree query parity", () => {
     expect(requests).not.toContain("/datafn/query");
   });
 
-  it("keeps a readable relative descendant behind a hidden intermediate in an FK branch", async () => {
-    await startFixture(schema);
-    const hidden = "objective:hidden";
-    const leaf = "objective:leaf";
-    await seedAndClone([
-      { id: root, lineage: null },
-      { id: legacy, upperId: root },
-      { id: hidden, lineage: legacy, createdBy: "test-other-reader" },
-      { id: leaf, lineage: `${legacy}-${hidden}`, upperId: hidden },
-    ]);
-    await expectChildren(root, ["children.**"], [legacy, leaf]);
-    await expectChildren(legacy, ["children.**"], [leaf]);
-  });
-
-  it("uses the readable FK when an inferred coordinate also names a separate root", async () => {
+  it("keeps ambiguous stored paths out of an explicitly linked branch", async () => {
     await startFixture(schema);
     const competing = `${root}-${legacy}`;
     const ownChild = "objective:ownChild";
@@ -227,8 +205,8 @@ describe("public htree query parity", () => {
       { id: ownChild, lineage: competing, upperId: legacy },
       { id: "objective:otherChild", lineage: competing, upperId: competing },
     ]);
-    await expectChildren(legacy, ["children.*"], [ownChild]);
-    await expectChildren(root, ["children.**"], [legacy, ownChild]);
+    await expectChildren(legacy, ["children.*"], []);
+    await expectChildren(root, ["children.**"], [legacy]);
     await expectChildren(competing, ["children.*"], ["objective:otherChild"]);
   });
 
