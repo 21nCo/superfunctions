@@ -4066,3 +4066,350 @@ describe('replaced-reference guard reads ordered against the writes that record 
     expect(calls.cancel).toBe(1);
   });
 });
+
+describe('Apple revocation fence during ordered replay', () => {
+  const appleCatalog: BillFnCatalog = {
+    plans: [
+      {
+        productKey: 'nucleus',
+        planKey: 'pro',
+        displayName: 'Pro',
+        features: { sync: true },
+        limits: { storage: 1000 },
+        prices: [
+          {
+            priceId: 'price_pro_apple_month',
+            provider: 'apple',
+            providerProductId: 'apple_pro_month',
+            currency: 'USD',
+            amount: 12,
+            kind: 'subscription',
+            interval: 'month'
+          }
+        ]
+      }
+    ]
+  };
+
+  function appleRefundEvent(input: {
+    eventId: string;
+    originalTransactionId: string;
+    chargeId: string;
+    occurredAt: string;
+    periodStart: string;
+  }): BillFnParsedWebhookEvent {
+    return {
+      providerEventId: input.eventId,
+      type: 'REFUND',
+      signatureVerified: true,
+      occurredAt: input.occurredAt,
+      priceId: 'apple_pro_month',
+      providerSubscriptionId: input.originalTransactionId,
+      providerChargeId: input.chargeId,
+      refund: { scope: 'transaction' },
+      billingState: {
+        subscriptionStatus: 'canceled',
+        checkoutStatus: 'succeeded',
+        providerSubscriptionId: input.originalTransactionId,
+        providerChargeId: input.chargeId,
+        currentPeriodStart: input.periodStart,
+        autoRenew: false,
+        raw: { transactionId: input.chargeId, originalTransactionId: input.originalTransactionId }
+      },
+      raw: { notificationType: 'REFUND' }
+    };
+  }
+
+  function appleLiveState(input: { chargeId: string; status: SubscriptionStatus; periodStart: string }): BillFnVerifiedBillingState {
+    return {
+      subscriptionStatus: input.status,
+      checkoutStatus: 'succeeded',
+      providerSubscriptionId: 'orig_apple_fence',
+      providerChargeId: input.chargeId,
+      currentPeriodStart: input.periodStart,
+      autoRenew: input.status === 'active',
+      raw: { transactionId: input.chargeId, originalTransactionId: 'orig_apple_fence' }
+    };
+  }
+
+  const revokedDState = () =>
+    appleLiveState({ chargeId: 'txn_d', status: 'canceled', periodStart: '2026-11-05T00:00:00.000Z' });
+
+  function concurrentBind(
+    clock: { current: Date },
+    nextChargeId: () => string | null
+  ): (helpers: { row: () => Promise<BillFnSubscription | null>; updateRow: (data: Partial<BillFnSubscription>) => Promise<void> }) => Promise<void> {
+    return async ({ row, updateRow }) => {
+      const chargeId = nextChargeId();
+      if (!chargeId) return;
+      const current = await row();
+      await updateRow({
+        providerChargeId: chargeId,
+        status: 'active',
+        currentPeriodStart: '2026-11-01T00:00:00.000Z',
+        updatedAt: new Date(clock.current.getTime() + 1).toISOString(),
+        metadata: {
+          ...(current?.metadata ?? {}),
+          billfnProviderEventOccurredAt: '2026-11-10T00:00:03.000Z'
+        }
+      });
+    };
+  }
+
+  async function setupAppleFenceReplay(options: {
+    queued?: boolean;
+    liveState: () => BillFnVerifiedBillingState;
+    duringRead?: (helpers: {
+      row: () => Promise<BillFnSubscription | null>;
+      updateRow: (data: Partial<BillFnSubscription>) => Promise<void>;
+      clock: { current: Date };
+    }) => Promise<void>;
+  }) {
+    const db = memoryAdapter({ debug: false });
+    const clock = { current: new Date('2026-11-10T00:00:00.000Z') };
+    const origId = 'orig_apple_fence';
+    const row = () =>
+      db.findOne<BillFnSubscription>({
+        model: 'subscriptions',
+        where: [{ field: 'providerSubscriptionId', operator: 'eq', value: origId }],
+        namespace: 'billfn'
+      });
+    const updateRow = async (data: Partial<BillFnSubscription>) => {
+      const current = await row();
+      if (!current) throw new Error('expected apple subscription row');
+      await db.updateMany({
+        model: 'subscriptions',
+        where: [{ field: 'id', operator: 'eq', value: current.id }],
+        data,
+        namespace: 'billfn'
+      });
+    };
+    const provider: BillFnProviderAdapter = {
+      provider: 'apple',
+      capabilities: {
+        createCheckout: true,
+        verifyCheckout: true,
+        cancelSubscription: false,
+        syncSubscription: true,
+        restorePurchases: false,
+        webhookIngestion: true
+      },
+      async createCheckout(input) {
+        return {
+          status: 'requires_action',
+          clientAction: { type: 'apple-purchase', productId: input.price.providerProductId },
+          providerCheckoutId: `apple_checkout_${input.checkoutSessionId}`
+        };
+      },
+      async verifyCheckout() {
+        return appleLiveState({ chargeId: 'txn_a', status: 'active', periodStart: '2026-10-10T00:00:00.000Z' });
+      },
+      async fetchSubscription() {
+        await options.duringRead?.({ row, updateRow, clock });
+        return options.liveState();
+      },
+      async parseWebhook(input) {
+        return JSON.parse(input.rawBody) as BillFnParsedWebhookEvent[];
+      }
+    };
+    const queue = options.queued ? new MemoryQueueAdapter<BillFnQueuedJob>({ now: () => clock.current.getTime() }) : undefined;
+    const config = { db, catalog: appleCatalog, queue, now: () => clock.current, providers: { apple: provider } };
+    const billfn = createBillFn(config);
+    const worker = queue ? createBillFnReconciliationWorker(config) : null;
+    const deliverApple = (events: BillFnParsedWebhookEvent[]) =>
+      billfn.handleWebhook({ provider: 'apple', rawBody: JSON.stringify(events), headers: new Headers() });
+
+    const refundD = appleRefundEvent({
+      eventId: 'notif_refund_d',
+      originalTransactionId: origId,
+      chargeId: 'txn_d',
+      occurredAt: '2026-11-10T00:00:05.000Z',
+      periodStart: '2026-11-05T00:00:00.000Z'
+    });
+    const refundC = appleRefundEvent({
+      eventId: 'notif_refund_c',
+      originalTransactionId: origId,
+      chargeId: 'txn_c',
+      occurredAt: '2026-11-10T00:00:10.000Z',
+      periodStart: '2026-11-01T00:00:00.000Z'
+    });
+
+    // Retain D's refund before the subscription is verified, then hold it while verification links orig_apple_fence.
+    await deliverApple([refundD]);
+    await worker?.runNext();
+    await holdRetainedEvent(db, 'notif_refund_d', clock.current.toISOString());
+    const checkout = await billfn.createCheckout({
+      subject: { principalId: 'apple_fence_user' },
+      planKey: 'pro',
+      provider: 'apple',
+      interval: 'month'
+    });
+    if (!checkout.ok) throw new Error('expected checkout');
+    await expect(
+      billfn.verifyCheckout({
+        subject: { principalId: 'apple_fence_user' },
+        checkoutSessionId: checkout.data.checkoutSession.checkoutSessionId,
+        payload: { transactionId: 'txn_a' }
+      })
+    ).rejects.toMatchObject({ code: 'BILLFN_CONFLICT' });
+    // Let the held replay claim expire so the next delivery replays notif_refund_d first.
+    clock.current = new Date(clock.current.getTime() + REPLAY_LEASE_MS);
+
+    const receipt = (eventId: string) =>
+      db.findOne<BillFnWebhookReceipt>({
+        model: 'webhookReceipts',
+        where: [{ field: 'providerEventId', operator: 'eq', value: eventId }],
+        namespace: 'billfn'
+      });
+    const unlinked = () =>
+      db.findMany<BillFnUnlinkedWebhookEvent>({
+        model: 'unlinkedWebhookEvents',
+        where: [],
+        orderBy: [{ field: 'providerEventId', direction: 'asc' }],
+        namespace: 'billfn'
+      });
+
+    return { db, clock, queue, config, billfn, worker, deliverApple, origId, refundC, refundD, row, receipt, unlinked };
+  }
+
+  it('stops ordered replay when the charge fence fires on a retained refund and applies D revocation on retry', async () => {
+    let bindCDuringRead = true;
+    const env = await setupAppleFenceReplay({
+      liveState: revokedDState,
+      duringRead: (helpers) => concurrentBind(helpers.clock, () => {
+        if (!bindCDuringRead) return null;
+        bindCDuringRead = false;
+        return 'txn_c';
+      })(helpers)
+    });
+
+    await expect(env.deliverApple([env.refundC])).rejects.toMatchObject({
+      code: 'BILLFN_PROVIDER_ERROR',
+      retryable: true,
+      message: 'Another charge was bound while the provider was read; the notice is retried against it'
+    });
+    expect(bindCDuringRead).toBe(false);
+    // Ordered replay stopped at D: C's refund did not apply past it, and D remains retained for retry.
+    expect(await env.row()).toMatchObject({ status: 'active', providerChargeId: 'txn_c' });
+    expect((await env.receipt('notif_refund_c'))?.processedAt ?? null).toBeNull();
+    expect(await env.unlinked()).toEqual([
+      expect.objectContaining({ providerEventId: 'notif_refund_d', status: 'unlinked' })
+    ]);
+
+    // Retry replays D against the txn_c binding, applies D's confirmed revocation, then settles C's delivery.
+    expect((await env.deliverApple([env.refundC])).ok).toBe(true);
+    expect(await env.row()).toMatchObject({ status: 'canceled', providerChargeId: 'txn_d' });
+    expect(await entitlementStatus(env.billfn, 'apple_fence_user')).toBe('inactive');
+    expect((await env.receipt('notif_refund_c'))?.processedAt).toBeTruthy();
+    expect((await env.unlinked())[0]?.status).not.toBe('unlinked');
+  });
+
+  it('retries a fenced retained refund through the queue runner and applies D revocation on retry', async () => {
+    let bindCDuringRead = true;
+    const env = await setupAppleFenceReplay({
+      queued: true,
+      liveState: revokedDState,
+      duringRead: (helpers) => concurrentBind(helpers.clock, () => {
+        if (!bindCDuringRead) return null;
+        bindCDuringRead = false;
+        return 'txn_c';
+      })(helpers)
+    });
+
+    await env.deliverApple([env.refundC]);
+    await expect(env.worker!.runNext()).rejects.toMatchObject({
+      code: 'BILLFN_PROVIDER_ERROR',
+      retryable: true,
+      message: 'Another charge was bound while the provider was read; the notice is retried against it'
+    });
+    expect(await env.row()).toMatchObject({ status: 'active', providerChargeId: 'txn_c' });
+    expect((await env.receipt('notif_refund_c'))?.processedAt ?? null).toBeNull();
+    expect(await env.queue!.peek('billfn-reconciliation', 5)).toHaveLength(1);
+
+    env.clock.current = new Date(env.clock.current.getTime() + REPLAY_LEASE_MS);
+    await expect(env.worker!.runNext()).resolves.toMatchObject({ status: 'succeeded' });
+    expect(await env.row()).toMatchObject({ status: 'canceled', providerChargeId: 'txn_d' });
+    expect(await entitlementStatus(env.billfn, 'apple_fence_user')).toBe('inactive');
+    expect((await env.receipt('notif_refund_c'))?.processedAt).toBeTruthy();
+  });
+
+  it('bounds queue retries for a repeatedly fenced revocation read and hands legacy replays to one persisted job', async () => {
+    let bindCount = 0;
+    const env = await setupAppleFenceReplay({
+      queued: true,
+      liveState: revokedDState,
+      duringRead: (helpers) => concurrentBind(helpers.clock, () => `txn_c_${++bindCount}`)(helpers)
+    });
+
+    await env.deliverApple([env.refundC]);
+    for (let attempt = 0; attempt < 40; attempt += 1) {
+      await expect(env.worker!.runNext()).rejects.toMatchObject({ code: 'BILLFN_PROVIDER_ERROR' });
+      env.clock.current = new Date(env.clock.current.getTime() + REPLAY_LEASE_MS);
+    }
+    expect(await env.queue!.peek('billfn-reconciliation', 5)).toHaveLength(0);
+    expect(await env.worker!.runNext()).toBeNull();
+    const webhookJob = await env.db.findOne<{ kind: string; deferredHistoryRetry?: string }>({
+      model: 'reconciliationJobs',
+      where: [
+        { field: 'kind', operator: 'eq', value: 'webhook-event' },
+        { field: 'providerEventId', operator: 'eq', value: 'notif_refund_c' }
+      ],
+      namespace: 'billfn'
+    });
+    expect(webhookJob?.deferredHistoryRetry).toBe('stopped');
+
+    // A legacy webhook-replay message without jobId is acked once its follow-up replay job owns the retries.
+    await env.queue!.enqueue('billfn-reconciliation', { type: 'webhook-replay', provider: 'apple', providerEventId: 'notif_refund_c' });
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      await expect(env.worker!.runNext()).rejects.toMatchObject({ code: 'BILLFN_PROVIDER_ERROR' });
+      const pending = await env.queue!.peek('billfn-reconciliation', 5);
+      expect(pending).toHaveLength(1);
+      expect(pending[0]?.payload).toMatchObject({ jobId: expect.any(String) });
+      env.clock.current = new Date(env.clock.current.getTime() + 60 * 60 * 1000);
+    }
+    const replayJobs = await env.db.findMany({
+      model: 'reconciliationJobs',
+      where: [{ field: 'kind', operator: 'eq', value: 'webhook-replay' }],
+      namespace: 'billfn'
+    });
+    expect(replayJobs).toHaveLength(1);
+  });
+
+  it('stops ordered replay when access is removed during a retained revocation read and applies D on retry', async () => {
+    let cancelDuringRead = true;
+    const env = await setupAppleFenceReplay({
+      liveState: () =>
+        cancelDuringRead
+          ? appleLiveState({ chargeId: 'txn_a', status: 'active', periodStart: '2026-10-10T00:00:00.000Z' })
+          : revokedDState(),
+      duringRead: async ({ row, updateRow, clock }) => {
+        if (!cancelDuringRead) return;
+        const current = await row();
+        await updateRow({
+          status: 'canceled',
+          updatedAt: new Date(clock.current.getTime() + 1).toISOString(),
+          metadata: {
+            ...(current?.metadata ?? {}),
+            billfnProviderEventOccurredAt: '2026-11-10T00:00:03.000Z'
+          }
+        });
+      }
+    });
+
+    await expect(env.deliverApple([env.refundC])).rejects.toMatchObject({
+      code: 'BILLFN_PROVIDER_ERROR',
+      retryable: true,
+      message: 'Access was removed while the provider was read; the notice is retried against the current row'
+    });
+    expect(await env.row()).toMatchObject({ status: 'canceled', providerChargeId: 'txn_a' });
+    expect((await env.receipt('notif_refund_c'))?.processedAt ?? null).toBeNull();
+    expect(await env.unlinked()).toEqual([
+      expect.objectContaining({ providerEventId: 'notif_refund_d', status: 'unlinked' })
+    ]);
+
+    cancelDuringRead = false;
+    expect((await env.deliverApple([env.refundC])).ok).toBe(true);
+    expect(await env.row()).toMatchObject({ status: 'canceled', providerChargeId: 'txn_d' });
+    expect(await entitlementStatus(env.billfn, 'apple_fence_user')).toBe('inactive');
+  });
+});

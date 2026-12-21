@@ -734,7 +734,14 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       });
       await closeMutationWindow(deps, read.subscription, read, applied);
     } catch (error) {
-      if ((read.price && !read.requiredReference) || isWindowReadFailure(error) || isReconciliationLeaseConflict(error)) throw error;
+      if (
+        (read.price && !read.requiredReference) ||
+        isWindowReadFailure(error) ||
+        isRevocationFenceFailure(error) ||
+        isReconciliationLeaseConflict(error)
+      ) {
+        throw error;
+      }
       throw windowReadFailed(error);
     }
   }
@@ -2578,6 +2585,7 @@ export function createBillFnReconciliationWorker(config: BillFnConfig) {
         const contended = isRefundSettlementContended(error);
         const settlementRetry = isRefundSettlementDeferred(error) || contended;
         const webhookRetry = settlementRetry || leaseConflict;
+        const boundedReadRetry = isWindowReadFailure(error) || isRevocationFenceFailure(error);
         try {
           if (isProductiveReplayBound(error)) {
             // A replay that finished events before its bound continues in a fresh message, so a long
@@ -2585,7 +2593,7 @@ export function createBillFnReconciliationWorker(config: BillFnConfig) {
             await queue.enqueue(RECONCILIATION_QUEUE, claimed.payload);
             await queue.ack(claimed.id, fence);
           } else if (
-            (webhookRetry || isWindowReadFailure(error)) && claimed.payload.type === 'webhook-replay' && !claimed.payload.jobId && jobId
+            (webhookRetry || boundedReadRetry) && claimed.payload.type === 'webhook-replay' && !claimed.payload.jobId && jobId
           ) {
             // The enqueued replay with a job ID owns the retries. Redelivering the original would create another job.
             await queue.ack(claimed.id, fence);
@@ -2611,10 +2619,10 @@ export function createBillFnReconciliationWorker(config: BillFnConfig) {
               await retryMessage(reason, delayMs);
             }
           } else if (
-            (isWindowReadFailure(error) && claimed.attempt < WEBHOOK_EVENT_MAX_QUEUE_ATTEMPTS) ||
+            (boundedReadRetry && claimed.attempt < WEBHOOK_EVENT_MAX_QUEUE_ATTEMPTS) ||
             (leaseConflict && claimed.attempt < RECONCILIATION_QUEUE_MAX_LEASE_CONFLICT_ATTEMPTS)
           ) {
-            // Retry an unread mutation window or wait for a competing runner's lease.
+            // Retry an unread mutation window or a fenced revocation read, or wait for a competing runner's lease.
             await queue.fail(claimed.id, {
               retryAt: now().getTime() + RECONCILIATION_JOB_CLAIM_LEASE_MS,
               reason,
@@ -2956,7 +2964,7 @@ async function syncSubscriptionByIdForJob(
       }
     }
   } catch (error) {
-    if (!window || isReconciliationLeaseConflict(error)) throw error;
+    if (!window || isReconciliationLeaseConflict(error) || isRevocationFenceFailure(error)) throw error;
     // A sync queued before retirement can still own reconciliation for an open window.
     throw windowReadFailed(error);
   }
@@ -4368,13 +4376,13 @@ async function applyVerificationState(
       baseSubscription.providerChargeId !== input.state.providerChargeId
     ) {
       // Another charge bound since the notice was classified: retry, so the notice is classified against it again.
-      // A window-read failure, so a queued delivery is retried like any unread window event rather than dead-lettered.
-      throw windowReadFailed('Another charge was bound while the provider was read; the notice is retried against it');
+      // Classified separately from window_unread so ordered replay stops here while the queue runner still retries it.
+      throw revocationFenceFailed('Another charge was bound while the provider was read; the notice is retried against it');
     }
     if (input.revocationRead && baseSubscription && input.subscription && lostAccessSinceRead(input.subscription, baseSubscription, input.state)) {
       // A concurrent write took access away after the read started; the read's older access does not restore it. The
       // notice is retried, so it settles only once a read confirms it against the current row.
-      throw windowReadFailed('Access was removed while the provider was read; the notice is retried against the current row');
+      throw revocationFenceFailed('Access was removed while the provider was read; the notice is retried against the current row');
     }
     if (!input.importReference && isImportPending(baseSubscription)) {
       // Only the import settles its pending row; anything else applies once it is accepted (or deleted).
@@ -7918,7 +7926,8 @@ async function applyUnlinkedWebhookEvent(
   try {
     applied = await applyParsedWebhookEvent(deps, row.provider, { ...event, occurredAt, billingState: state }, projection, true);
   } catch (error) {
-    // An unread event inside a mutation window stays retained without holding back the events after it.
+    // An unread event inside a mutation window stays retained without holding back the events after it;
+    // a fenced revocation read is not classified as window_unread and stops the ordered replay instead.
     if (isWindowReadFailure(error)) {
       return { kind: 'window_unread', error };
     }
@@ -8638,6 +8647,27 @@ function windowReadFailed(cause: unknown) {
 
 function isWindowReadFailure(error: unknown) {
   return typeof error === 'object' && error !== null && windowReadFailures.has(error);
+}
+
+const revocationFenceFailures = new WeakSet<object>();
+
+/**
+ * A revocation read was fenced by a concurrent write and must be retried against the current row.
+ * Unlike a window-read failure, it stops an ordered replay so later events do not advance past it,
+ * while keeping the queue runner's bounded retry.
+ */
+function revocationFenceFailed(message: string) {
+  const error = createBillFnError({
+    code: 'BILLFN_PROVIDER_ERROR',
+    message,
+    retryable: true
+  });
+  revocationFenceFailures.add(error);
+  return error;
+}
+
+function isRevocationFenceFailure(error: unknown) {
+  return typeof error === 'object' && error !== null && revocationFenceFailures.has(error);
 }
 
 function withoutMutationWindow(metadata: Record<string, unknown> | undefined) {

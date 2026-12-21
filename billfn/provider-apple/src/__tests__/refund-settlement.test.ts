@@ -690,8 +690,12 @@ describe('Apple refund settlement', () => {
       };
       const deliver = () => env.deliver('notif_refund_d', 'REFUND', 'txn_d', undefined, { status: 5, signedDate, fields: period(PERIOD_C) });
 
-      // A window-read failure, which a queued delivery retries instead of dead-lettering.
-      await expect(deliver()).rejects.toMatchObject({ message: expect.stringContaining('committed mutation window failed: Another charge was bound') });
+      // A revocation-fence failure, which stops ordered replay while a queued delivery still retries it.
+      await expect(deliver()).rejects.toMatchObject({
+        code: 'BILLFN_PROVIDER_ERROR',
+        retryable: true,
+        message: 'Another charge was bound while the provider was read; the notice is retried against it'
+      });
       expect(await row()).toMatchObject({ status: 'active', providerChargeId: 'txn_c' });
       expect((await deliver()).ok).toBe(true);
       expect(await row()).toMatchObject({ status: 'canceled', providerChargeId: 'txn_d' });
@@ -802,7 +806,11 @@ describe('Apple refund settlement', () => {
       };
 
       await expect(env.deliver('notif_refund_b', 'REFUND', 'txn_b', undefined, { status: 5, signedDate, fields: period(PERIOD_B) }))
-        .rejects.toMatchObject({ message: expect.stringContaining('committed mutation window failed: Another charge was bound') });
+        .rejects.toMatchObject({
+          code: 'BILLFN_PROVIDER_ERROR',
+          retryable: true,
+          message: 'Another charge was bound while the provider was read; the notice is retried against it'
+        });
       expect(env.live.beforeAnswer).toBeUndefined();
       expect(await row()).toMatchObject({ status: 'active', providerChargeId: 'txn_c' });
       expect(await env.billfn.getEntitlements(env.subject)).toMatchObject({ ok: true, data: { entitlements: { status: 'active' } } });
