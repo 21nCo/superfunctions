@@ -179,6 +179,7 @@ function* ownProps(node: object, kind: NodeKind, meter: Meter, callerOwned: bool
     for (let index = 0; index < length; index += 1) {
       const descriptor = Reflect.getOwnPropertyDescriptor(node, index);
       if (descriptor && "value" in descriptor) yield [index, descriptor.value];
+      else if (descriptor?.enumerable && !callerOwned) yield [index, UNSUPPORTED];
       else {
         meter.spend(1);
         yield 1;
@@ -194,9 +195,9 @@ function* ownProps(node: object, kind: NodeKind, meter: Meter, callerOwned: bool
       continue;
     }
     const descriptor = Reflect.getOwnPropertyDescriptor(node, key);
-    if (descriptor && "value" in descriptor) {
+    if (descriptor && ("value" in descriptor || !callerOwned)) {
       spendKey(meter, key);
-      yield [key, descriptor.value];
+      yield [key, "value" in descriptor ? descriptor.value : UNSUPPORTED];
     } else yield 1;
   }
 }
@@ -206,7 +207,7 @@ function* listedProps(node: object, kind: NodeKind): Generator<[PropKey, unknown
   for (const key of Object.keys(node)) {
     if (kind === "array" && isIndex(key)) continue;
     const descriptor = Reflect.getOwnPropertyDescriptor(node, key);
-    if (descriptor && "value" in descriptor) yield [key, descriptor.value];
+    if (descriptor) yield [key, "value" in descriptor ? descriptor.value : UNSUPPORTED];
   }
 }
 
@@ -219,12 +220,12 @@ function* describeNode(
   if (kind === "date") yield ["d", id, (node as Date).getTime()];
   else if (kind === "url") yield ["u", id, encode((node as URL).href)];
   else if (kind === "map") {
-    for (const [key, value] of node as Map<unknown, unknown>) {
+    for (const [key, value] of Map.prototype.entries.call(node)) {
       const encodedKey = encode(key, true);
       yield ["M", id, encodedKey, encodedKey === UNSUPPORTED ? undefined : encode(value)];
     }
   } else if (kind === "set") {
-    for (const value of node as Set<unknown>) yield ["a", id, encode(value, true)];
+    for (const value of Set.prototype.values.call(node)) yield ["a", id, encode(value, true)];
   }
   else {
     if (kind === "array") yield ["l", id, (node as unknown[]).length];
@@ -329,7 +330,7 @@ export async function encodeGraph(
     for (const [id, text] of texts.splice(0)) for (const piece of textPieces(id, text)) await queue(piece);
   };
   const { objects, kinds, encode } = createRegistry(meter, [], (op) => announcements.push(op), (id, text) => texts.push([id, text]));
-  const encoded = roots.map(encode);
+  const encoded = roots.map((root) => encode(root));
   await queuePending();
   for (let id = 0; id < objects.length; id += 1) {
     for (const item of describeNode(id, objects[id]!, kinds[id]!, encode, meter, true)) {
@@ -366,13 +367,13 @@ export function resolveTransportValue(objects: object[], value: TransportValue, 
 
 /** Moves a live entry or member to the end, keeping its live value; one removed meanwhile stays removed. */
 function moveToEnd(target: object, key: unknown): void {
-  if (types.isMap(target) && target.has(key)) {
-    const value = target.get(key);
-    target.delete(key);
-    target.set(key, value);
-  } else if (types.isSet(target) && target.has(key)) {
-    target.delete(key);
-    target.add(key);
+  if (types.isMap(target) && Map.prototype.has.call(target, key)) {
+    const value = Map.prototype.get.call(target, key);
+    Map.prototype.delete.call(target, key);
+    Map.prototype.set.call(target, key, value);
+  } else if (types.isSet(target) && Set.prototype.has.call(target, key)) {
+    Set.prototype.delete.call(target, key);
+    Set.prototype.add.call(target, key);
   }
 }
 
@@ -389,7 +390,9 @@ function setHref(target: object, href: string): boolean {
  * Builds or updates `objects` in place. Returns how many operations a read-only target
  * refused, so the caller can report edits that were not applied.
  */
-export function applyTransportOps(objects: object[], ops: TransportOp[], texts: string[][] = []): number {
+export function applyTransportOps(
+  objects: object[], ops: TransportOp[], texts: string[][] = [], onRefused?: (target: object) => void,
+): number {
   const resolve = (value: TransportValue) => resolveTransportValue(objects, value, texts);
   let refused = 0;
   for (const op of ops) {
@@ -407,14 +410,17 @@ export function applyTransportOps(objects: object[], ops: TransportOp[], texts: 
         applied = typeof href === "string" && setHref(target!, href);
         break;
       }
-      case "M": (target as Map<unknown, unknown>).set(resolve(op[2]), resolve(op[3])); break;
-      case "X": (target as Map<unknown, unknown>).delete(resolve(op[2])); break;
+      case "M": Map.prototype.set.call(target, resolve(op[2]), resolve(op[3])); break;
+      case "X": Map.prototype.delete.call(target, resolve(op[2])); break;
       case "K": moveToEnd(target!, resolve(op[2])); break;
-      case "a": (target as Set<unknown>).add(resolve(op[2])); break;
-      case "r": (target as Set<unknown>).delete(resolve(op[2])); break;
+      case "a": Set.prototype.add.call(target, resolve(op[2])); break;
+      case "r": Set.prototype.delete.call(target, resolve(op[2])); break;
       case "d": (target as Date).setTime(op[2]); break;
     }
-    if (!applied) refused += 1;
+    if (!applied) {
+      refused += 1;
+      onRefused?.(target!);
+    }
   }
   return refused;
 }
@@ -428,15 +434,23 @@ interface Snapshot {
   scalar: unknown;
 }
 
+function snapshotIndices(node: unknown[]): unknown[] {
+  const indices: unknown[] = [];
+  for (let index = 0; index < node.length; index += 1) {
+    const descriptor = Reflect.getOwnPropertyDescriptor(node, index);
+    if (descriptor && "value" in descriptor) indices[index] = descriptor.value;
+  }
+  indices.length = node.length;
+  return indices;
+}
+
 function snapshot(node: object, kind: NodeKind, original = false): Snapshot {
   const plain = kind === "object" || kind === "bare" || kind === "array";
   return {
     props: plain ? new Map(listedProps(node, kind)) : new Map(),
-    // Only the freshly reconstructed worker array is copied. It contains own data
-    // properties and holes, so the native shallow copy needs no descriptor map.
-    indices: original && kind === "array" ? (node as unknown[]).slice() : undefined,
-    entries: kind === "map" ? new Map(node as Map<unknown, unknown>) : new Map(),
-    items: kind === "set" ? new Set(node as Set<unknown>) : new Set(),
+    indices: original && kind === "array" ? snapshotIndices(node as unknown[]) : undefined,
+    entries: kind === "map" ? new Map(Map.prototype.entries.call(node)) : new Map(),
+    items: kind === "set" ? new Set(Set.prototype.values.call(node)) : new Set(),
     scalar: kind === "date" ? (node as Date).getTime() : kind === "url" ? (node as URL).href : undefined,
   };
 }
@@ -446,7 +460,9 @@ function snapshot(node: object, kind: NodeKind, original = false): Snapshot {
  * leading run that keeps the original relative order. Entries the script never removed
  * keep their place ahead of every appended one, so they are never in this list.
  */
-function appended(now: Iterable<unknown>, before: Iterable<unknown>): unknown[] {
+function appended(
+  now: Iterable<unknown>, before: Iterable<unknown>, removed?: { keys: Set<unknown>; cleared: boolean },
+): unknown[] {
   const position = new Map<unknown, number>();
   for (const key of before) position.set(key, position.size);
   const order = [...now];
@@ -454,7 +470,7 @@ function appended(now: Iterable<unknown>, before: Iterable<unknown>): unknown[] 
   let split = 0;
   for (; split < order.length; split += 1) {
     const at = position.get(order[split]);
-    if (at === undefined || at < last) break;
+    if (at === undefined || at < last || removed?.cleared || removed?.keys.has(order[split])) break;
     last = at;
   }
   return order.slice(split);
@@ -499,9 +515,12 @@ function collectNewNodes(
 }
 
 /** Records the graph the worker received so its edits can be told apart afterwards. */
-export function snapshotGraph(objects: object[], separate?: object): () => CollectedEdits {
+export function snapshotGraph(
+  objects: object[], only?: object,
+  removed?: WeakMap<object, { keys: Set<unknown>; cleared: boolean }>,
+): () => CollectedEdits {
   const kinds = objects.map((object) => kindOf(object) ?? "object");
-  const before = objects.map((node, id) => node === separate ? undefined : snapshot(node, kinds[id]!, true));
+  const before = objects.map((node, id) => only && node !== only ? undefined : snapshot(node, kinds[id]!, true));
   const changed = (a: unknown, b: unknown) => !Object.is(a, b);
 
   return function collectEdits() {
@@ -540,10 +559,11 @@ export function snapshotGraph(objects: object[], separate?: object): () => Colle
         for (let index = 0; index < length; index += 1) {
           const previous = Object.hasOwn(base.indices, index);
           const present = Reflect.getOwnPropertyDescriptor(node, index);
-          if (present && "value" in present && present.enumerable) {
-            if (!previous || changed(base.indices[index], present.value)) {
+          if (present?.enumerable) {
+            const value = "value" in present ? present.value : UNSUPPORTED;
+            if (!previous || changed(base.indices[index], value)) {
               spendKey(meter, index);
-              emit(["p", id, index, encode(present.value)]);
+              emit(["p", id, index, encode(value)]);
             }
           } else if (previous) {
             spendKey(meter, index);
@@ -569,7 +589,8 @@ export function snapshotGraph(objects: object[], separate?: object): () => Colle
         }
       }
       // Only appended entries are replayed, in order; untouched entries keep their live values and place.
-      const moved = appended(now.entries.keys(), base.entries.keys());
+      const removals = removed?.get(node);
+      const moved = appended(now.entries.keys(), base.entries.keys(), removals);
       const movedKeys = new Set(moved);
       for (const key of base.entries.keys()) if (!now.entries.has(key)) emit(["X", id, encode(key)]);
       for (const [key, value] of now.entries) {
@@ -582,7 +603,7 @@ export function snapshotGraph(objects: object[], separate?: object): () => Colle
       }
 
       for (const item of base.items) if (!now.items.has(item)) emit(["r", id, encode(item)]);
-      for (const item of appended(now.items, base.items)) {
+      for (const item of appended(now.items, base.items, removals)) {
         if (base.items.has(item)) emit(["K", id, encode(item)]);
         else emit(["r", id, encode(item)], ["a", id, encode(item)]);
       }

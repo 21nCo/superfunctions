@@ -222,7 +222,7 @@ describe("executeTestScript worker transport", () => {
   });
 
   it("keeps named properties of large caller arrays and replays their edits", async () => {
-    const list = Object.assign(Array<number>(70_000), { tag: "original" });
+    const list = Object.assign(Array<number>(70_000), { tag: "original", slice: "label" });
 
     const { result, assertionResults } = await run(
       `test("tag", () => expect(res.body.tag).to.equal("original"));
@@ -233,7 +233,7 @@ describe("executeTestScript worker transport", () => {
     expect(result.error).toBeUndefined();
     expect(assertionResults).toEqual([{ name: "tag", passed: true }]);
     expect(list.tag).toBe("edited");
-    expect(Object.keys(list)).toEqual(["tag"]);
+    expect(Object.keys(list)).toEqual(["tag", "slice"]);
   });
 
   it("enumerates a shared caller object once without reading its accessors", async () => {
@@ -483,6 +483,110 @@ describe("executeTestScript worker transport", () => {
 
     expect(result.error).toBeUndefined();
     expect(assertionResults).toEqual([{ name: "rest", passed: true }]);
+  });
+
+  it("runs the script with undefined for an unsupported response root", async () => {
+    const body = Buffer.from("example");
+    const { result, assertionResults } = await run(
+      `test("root", () => expect(res.body).to.equal(undefined));`,
+      { body },
+    );
+
+    expect(result.error).toBeUndefined();
+    expect(assertionResults).toEqual([{ name: "root", passed: true }]);
+    expect(body.toString()).toBe("example");
+  });
+
+  it("preserves existing and new references shared with the environment", async () => {
+    const env = {};
+    const item = { title: "existing" };
+    const body = { env, item, newItem: undefined };
+    const { result } = await run(
+      `res.body.env.existing = res.body.item;
+       res.body.env.created = res.body.newItem = { title: "new" };`,
+      { body },
+      { env },
+    );
+
+    expect(result.error).toBeUndefined();
+    const bindings = env as { existing?: object; created?: object };
+    expect(bindings.existing).toBe(item);
+    expect(bindings.created).toBe(body.newItem);
+  });
+
+  it("preserves live properties when the script assigns enumerable accessors", async () => {
+    const body = { keep: "original", list: [1], nested: { prior: true } };
+    const { result, assertionResults } = await run(
+      `const accessor = { get: () => "script value", enumerable: true, configurable: true };
+       Object.defineProperty(res.body, "keep", accessor);
+       Object.defineProperty(res.body.list, "0", accessor);
+       res.body.nested = Object.defineProperty({}, "child", accessor);`,
+      { body },
+    );
+
+    expect(result.error).toBeUndefined();
+    expect(body).toEqual({ keep: "original", list: [1], nested: { prior: true } });
+    expect(assertionResults).toEqual([{
+      name: "script response edits", passed: false,
+      error: "3 edit(s) were not applied because the assigned value cannot be carried back",
+    }]);
+  });
+
+  it("replays a last-entry reinsertion after an independent live append", async () => {
+    const body = { map: new Map([["a", 1], ["b", 2]]), set: new Set(["a", "b"]) };
+    const pending = run(
+      `${spin(450)} const { map, set } = res.body;
+       map.delete("b"); map.set("b", 2); set.delete("b"); set.add("b");`,
+      { body },
+    );
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    body.map.set("c", 3);
+    body.set.add("c");
+
+    expect((await pending).result.error).toBeUndefined();
+    expect([...body.map.keys()]).toEqual(["a", "c", "b"]);
+    expect([...body.set]).toEqual(["a", "c", "b"]);
+  });
+
+  it("uses native collection operations when a caller Map overrides iteration", async () => {
+    const map = new Map([["x", 1]]);
+    Object.defineProperty(map, Symbol.iterator, { get() { throw new Error("custom iterator"); } });
+    const { result } = await run('res.body.set("x", 2);', { body: map });
+
+    expect(result.error).toBeUndefined();
+    expect(map.get("x")).toBe(2);
+  });
+
+  it("reports read-only environment edits against the environment", async () => {
+    const env = Object.freeze({ keep: "original" });
+    const { result, assertionResults } = await run('env.set("keep", "edited")', {}, { env });
+
+    expect(result.error).toBeUndefined();
+    expect(env.keep).toBe("original");
+    expect(assertionResults).toEqual([{
+      name: "script environment edits", passed: false,
+      error: "1 edit(s) to the environment could not be applied because the target is read-only",
+    }]);
+  });
+
+  it("rejects an oversized cookie frame before applying it", async () => {
+    const cookies = { set: vi.fn(), get: () => "r".repeat(300 * 1024) };
+    const extra = { cookies: cookies as never };
+    const rejectedRequest = await run('cookies.set("sample", "s".repeat(300 * 1024));', {}, extra);
+    const rejectedReply = await run('cookies.get("sample");', {}, extra);
+
+    expect(rejectedRequest.result.error?.message).toContain("Cookie data exceeds the script transport chunk limit");
+    expect(rejectedReply.result.error?.message).toContain("Cookie data exceeds the script transport chunk limit");
+    expect(cookies.set).not.toHaveBeenCalled();
+  });
+
+  it("returns a short diagnostic for a large binary assertion value", async () => {
+    const { result, assertionResults } = await run(
+      `test("binary", () => expect(new Uint8Array(200 * 1024)).to.equal(undefined));`,
+    );
+
+    expect(result.error).toBeUndefined();
+    expect(assertionResults[0]).toMatchObject({ name: "binary", passed: false, actual: "[value too large or cannot be reported]" });
   });
 
   it("keeps assertions and environment edits when the response edits are too large to return", async () => {

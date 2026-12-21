@@ -1,7 +1,7 @@
 import { parentPort, receiveMessageOnPort, workerData } from "node:worker_threads";
 import { serialize } from "node:v8";
 import type { AssertionResult, CookieJar } from "../types.js";
-import { assertionFrames, boundedDiagnostic } from "./assertion-transport.js";
+import { assertionFrames, boundedDiagnostic, requireCookieFrame } from "./assertion-transport.js";
 import {
   applyTransportOps,
   chunkOps,
@@ -27,10 +27,13 @@ if (!parentPort) throw new Error("Collection script workers require a parent por
 const port = parentPort;
 port.ref(); // Keep pending scripts alive until the parent reaches the deadline.
 
-function createCookieProxy(signal: Int32Array, deadline: number): CookieJar {
+function createCookieProxy(signal: Int32Array, deadline: number, bounded: boolean): CookieJar {
+  const traffic = createMeter("Cookie requests");
   function call<K extends keyof CookieJar>(method: K, ...args: Parameters<CookieJar[K]>): ReturnType<CookieJar[K]> {
+    const message = { kind: "cookie", method, args: args.map(encodeScriptArgument) } satisfies ScriptWorkerMessage;
+    if (bounded) requireCookieFrame(message, traffic);
     Atomics.store(signal, 0, 0);
-    port.postMessage({ kind: "cookie", method, args: args.map(encodeScriptArgument) } satisfies ScriptWorkerMessage);
+    port.postMessage(message);
     if (Atomics.wait(signal, 0, 0, Math.max(0, deadline - performance.now())) === "timed-out") {
       throw new Error("Script deadline elapsed while calling the cookie jar");
     }
@@ -72,10 +75,68 @@ function receiveGraph(): Promise<{ objects: object[]; roots: unknown[] }> {
   });
 }
 
+/**
+ * Track explicit deletion of original entries so replay can reproduce a
+ * reinsertion whose final position otherwise looks unchanged in the worker.
+ * Only collection objects transferred from the caller participate.
+ */
+async function trackCollectionRemovals<T>(
+  objects: object[], removed: WeakMap<object, { keys: Set<unknown>; cleared: boolean }>, runScript: () => Promise<T>,
+): Promise<T> {
+  const tracked = new WeakMap<object, Set<unknown>>();
+  const removed = new WeakMap<object, { keys: Set<unknown>; cleared: boolean }>();
+  const mapDelete = Map.prototype.delete;
+  const setDelete = Set.prototype.delete;
+  const mapClear = Map.prototype.clear;
+  const setClear = Set.prototype.clear;
+  for (const object of objects) {
+    if (object instanceof Map) tracked.set(object, new Set(Map.prototype.keys.call(object)));
+    else if (object instanceof Set) tracked.set(object, new Set(Set.prototype.values.call(object)));
+  }
+  const state = (object: object) => {
+    const data = removed.get(object) ?? { keys: new Set<unknown>(), cleared: false };
+    removed.set(object, data);
+    return data;
+  };
+  const noteDeletion = (object: object, key: unknown) => {
+    if (tracked.get(object)?.has(key)) state(object).keys.add(key);
+  };
+  const noteClear = (object: object) => {
+    if (tracked.has(object)) state(object).cleared = true;
+  };
+
+  Map.prototype.delete = function (this: Map<unknown, unknown>, key: unknown) {
+    const deleted = mapDelete.call(this, key);
+    if (deleted) noteDeletion(this, key);
+    return deleted;
+  };
+  Set.prototype.delete = function (this: Set<unknown>, key: unknown) {
+    const deleted = setDelete.call(this, key);
+    if (deleted) noteDeletion(this, key);
+    return deleted;
+  };
+  Map.prototype.clear = function (this: Map<unknown, unknown>) {
+    mapClear.call(this);
+    noteClear(this);
+  };
+  Set.prototype.clear = function (this: Set<unknown>) {
+    setClear.call(this);
+    noteClear(this);
+  };
+  try {
+    return await runScript();
+  } finally {
+    Map.prototype.delete = mapDelete;
+    Set.prototype.delete = setDelete;
+    Map.prototype.clear = mapClear;
+    Set.prototype.clear = setClear;
+  }
+}
+
 async function run(): Promise<void> {
   const input = workerData as ScriptWorkerInput;
   const { code, cookieSignal, deadline, timeoutMs, tests } = input;
-  const cookies = cookieSignal && createCookieProxy(cookieSignal, deadline);
+  const cookies = cookieSignal && createCookieProxy(cookieSignal, deadline, !!tests);
   if (!tests) {
     const req = decodeScriptRequest({ req: input.req!, urlIsObject: input.urlIsObject! });
     const env = input.env!;
@@ -86,12 +147,15 @@ async function run(): Promise<void> {
   }
   const { objects, roots } = await receiveGraph();
   const env = roots[3] as Record<string, string>;
-  const collectEnvEdits = snapshotGraph([env]);
-  const collectEdits = snapshotGraph(objects, env);
+  const removed = new WeakMap<object, { keys: Set<unknown>; cleared: boolean }>();
+  const collectEnvEdits = snapshotGraph(objects, env);
+  const collectEdits = snapshotGraph(objects, undefined, removed);
   const results: AssertionResult[] = [];
   const req = roots[2] as ScriptRequestContext;
   const res = { ...tests, headers: roots[0] as Record<string, string>, body: roots[1] };
-  const { error } = await executeTestScriptInline({ code, req, env, cookies, timeoutMs, res, assertionResults: results });
+  const { error } = await trackCollectionRemovals(objects, removed, () =>
+    executeTestScriptInline({ code, req, env, cookies, timeoutMs, res, assertionResults: results }),
+  );
   // Edits that cannot be carried back are reported as a failed assertion; the rest of the result still returns.
   const editFrames: Array<Extract<ScriptWorkerMessage, { kind: "edits" }>> = [];
   const meter = createMeter("Replay traffic");
@@ -109,18 +173,18 @@ async function run(): Promise<void> {
   };
   let skipped = 0;
   try {
-    const collected = collectEnvEdits();
-    stage(collected.edits, "env");
-    skipped += collected.skipped;
-  } catch (editError) {
-    results.push({ name: "script environment edits", passed: false, error: `Environment edits were discarded: ${scriptErrorMessage(editError)}` });
-  }
-  try {
     const collected = collectEdits();
     stage(collected.edits);
     skipped += collected.skipped;
   } catch (editError) {
     results.push({ name: "script response edits", passed: false, error: `Response edits were discarded: ${scriptErrorMessage(editError)}` });
+    try {
+      const collected = collectEnvEdits();
+      stage(collected.edits, "env");
+      skipped += collected.skipped;
+    } catch (envError) {
+      results.push({ name: "script environment edits", passed: false, error: `Environment edits were discarded: ${scriptErrorMessage(envError)}` });
+    }
   }
   if (skipped) {
     results.push({

@@ -1,5 +1,6 @@
 import type { AssertionResult, CookieJar } from "../types.js";
-import { applyTransportOps, encodeGraph, type ResponseFeedMessage, type TransportOp } from "./response-transport.js";
+import { boundedDiagnostic, requireCookieFrame } from "./assertion-transport.js";
+import { applyTransportOps, createMeter, encodeGraph, type ResponseFeedMessage, type TransportOp } from "./response-transport.js";
 import { executePreRequestScript, executeTestScriptInline, SCRIPT_TIMEOUT_MS } from "./script-vm.js";
 import type { ExecutePreRequestScriptOptions, ExecuteTestScriptOptions, ScriptExecutionError } from "./script-vm.js";
 import {
@@ -64,6 +65,7 @@ async function runScriptWorker(
   const editChunks: TransportOp[][] = [];
   const envChunks: TransportOp[][] = [];
   const assertionChunks: AssertionResult[][] = [];
+  const cookieReplies = createMeter("Cookie replies");
   const worker = new workerThreads.Worker(entry, {
     workerData,
     execArgv: [],
@@ -106,13 +108,19 @@ async function runScriptWorker(
               const reply: CookieReply = value === cookies
                 ? { returnsJar: true }
                 : { value: COOKIE_MUTATORS.has(message.method) ? undefined : value };
+              if (tests) requireCookieFrame(reply, cookieReplies);
               worker.postMessage(reply);
             } catch (error) {
-              worker.postMessage({
-                error: scriptErrorMessage(error),
-                name: error instanceof Error ? error.name : undefined,
-                code: error instanceof Error ? (error as NodeJS.ErrnoException).code : undefined,
-              } satisfies CookieReply);
+              const message = scriptErrorMessage(error);
+              const rawCode = error instanceof Error ? (error as NodeJS.ErrnoException).code : undefined;
+              const detail = (text: string) => tests ? boundedDiagnostic(text) : text;
+              const reply: CookieReply = {
+                error: detail(message),
+                name: error instanceof Error ? detail(error.name) : undefined,
+                code: typeof rawCode === "string" ? detail(rawCode) : undefined,
+              };
+              if (tests) requireCookieFrame(reply, cookieReplies);
+              worker.postMessage(reply);
             }
           } catch (error) {
             reject(new Error(scriptErrorMessage(error)));
@@ -184,15 +192,16 @@ export async function executeCollectionTestScript(
       worker.postMessage({ kind: "end", roots: graph.roots } satisfies ResponseFeedMessage);
     };
     const result = await runScriptWorker(workerThreads, options, { status: res.status, responseTime: res.responseTime }, feed);
-    const replay = [
-      { objects: [env], chunks: result.envChunks },
-      { objects: live, chunks: result.editChunks },
-    ];
-    let refused = 0;
-    for (const { objects, chunks } of replay) {
+    let envRefused = 0;
+    let responseRefused = 0;
+    const countRefusal = (target: object) => {
+      if (target === env) envRefused += 1;
+      else responseRefused += 1;
+    };
+    for (const chunks of [result.envChunks, result.editChunks]) {
       const texts: string[][] = [];
       for (const ops of chunks) {
-        refused += applyTransportOps(objects, ops, texts);
+        applyTransportOps(live, ops, texts, countRefusal);
         await new Promise((next) => setImmediate(next));
       }
     }
@@ -200,11 +209,11 @@ export async function executeCollectionTestScript(
       assertionResults.push(...assertions);
       await new Promise((next) => setImmediate(next));
     }
-    if (refused) {
-      assertionResults.push({
-        name: "script response edits",
+    for (const [target, refused] of [["environment", envRefused], ["response", responseRefused]] as const) {
+      if (refused) assertionResults.push({
+        name: `script ${target} edits`,
         passed: false,
-        error: `${refused} edit(s) to the response could not be applied because the target is read-only`,
+        error: `${refused} edit(s) to the ${target} could not be applied because the target is read-only`,
       });
     }
     return result.error ? { error: result.error } : {};
