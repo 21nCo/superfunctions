@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.36
+
+- Apply inline CSS strings after generated part styles, including during reactive updates.
+
 ## 0.0.35
 
 - Update dependency pins for the shared core primitive runtime.
