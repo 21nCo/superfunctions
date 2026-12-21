@@ -32,13 +32,20 @@ const UNSAFE_VALUES = [
   '"red',
   'red</style><script>',
   '"</STYLE>"',
+  '"</style foo>"',
+  '"</style/>"',
   'url(a"b)" "}x{color:red}y{" )',
   'URL(a\'b)\' \'}x{color:red}y{\' )',
   'url(a"b)" "c)',
   '\\url(a"b)" "c)',
   'u\\72 l(a"b)" "c)',
+  '# url(a"b)" "}x{color:red}y{" )',
   'url(a b)',
   'url(a(b)',
+  '#url([)',
+  '@url([)',
+  '1url([)',
+  '#\\75 rl([)',
 ];
 const UNSAFE_SCOPES = [
   ':root{',
@@ -48,7 +55,12 @@ const UNSAFE_SCOPES = [
   ':root/*',
   'url(a"b)" "}x{color:red}y{" )',
   'url(a"b)" "@media screen',
+  '#url([)',
+  '1url([)',
+  '#\\75 rl([)',
   '[data-x="</style>"]',
+  '[data-x="</style foo>"]',
+  '[data-x="</style/>"]',
 ];
 
 // sha256 of themeToCSS(name) for each first-party theme at the base commit.
@@ -116,7 +128,7 @@ describe('theme stylesheet safety', () => {
     expect(createHash('sha256').update(css).digest('hex')).toBe(digest);
   });
 
-  it.each([':root', '[data-theme="dark"]', ':host', '.example-a .example-b, [data-theme="dark"]', '[data-op="<"]'])('accepts the scope %j', scope => {
+  it.each([':root', '[data-theme="dark"]', ':host', '.example-a .example-b, [data-theme="dark"]', '[data-op="<"]', '[data-example="</stylesheet>"]'])('accepts the scope %j', scope => {
     expect(themeToCSS('uifn-light', scope).startsWith(`${scope}{--uifn-`)).toBe(true);
   });
 
@@ -128,6 +140,7 @@ describe('theme stylesheet safety', () => {
   it.each([
     '"Example Sans", var(--example, rgb(0 0 0))',
     '"Font < 2", sans-serif',
+    '"</stylesheet>", sans-serif',
     'url(https://example.test/bg.png)',
     'url("https://example.test/bg.png")',
   ])('keeps valid balanced values like %j', value => {

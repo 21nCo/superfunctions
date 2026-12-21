@@ -63,7 +63,7 @@ const CSS_WHITESPACE = /[ \t\n\r\f]/;
 const CSS_NEWLINE = /[\r\n\f]/;
 const HEX_DIGIT = /[0-9a-fA-F]/;
 const BAD_URL_CHAR = /["'(\x00-\x08\x0b\x0e-\x1f\x7f]/;
-const STYLE_END_TAG = /<\/style/i;
+const STYLE_END_TAG = /<\/style(?:[\t\n\f\r />]|$)/i;
 
 function isIdentChar(character: string): boolean {
   const code = character.charCodeAt(0);
@@ -128,7 +128,8 @@ function consumeUnquotedUrl(text: string, start: number, delimiters: string): nu
 
 /**
  * True when the text stays inside one declaration value or one selector list.
- * `</style` is rejected anywhere so the CSS cannot close a `<style>` element.
+ * `</style` end tags (followed by whitespace, `/`, `>` or end of input) are
+ * rejected anywhere so the CSS cannot close a `<style>` element.
  * Outside quoted strings `<`, delimiters (`;`, `{`, `}`, and `@` for scopes),
  * comments and bad unquoted `url(` bodies (CSS Syntax §4.3.6) are rejected;
  * quotes and brackets must balance, and no trailing escape may consume the
@@ -183,6 +184,8 @@ function staysInsideRule(text: string, delimiters: string): boolean {
       ident = '';
     } else if (isIdentChar(character)) {
       if (ident.length <= 4) ident += character;
+    } else if (character === '#' || character === '@') {
+      ident = character;
     } else {
       ident = '';
     }
