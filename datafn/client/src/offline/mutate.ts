@@ -720,6 +720,7 @@ export async function handleOfflineMutation(
     mutation: sanitizedMutation,
     timestampMs,
     timestamp: new Date(timestampMs).toISOString(),
+    sentAt: null,
     ...(unlinks.length > 0 && { unlinks }),
   };
   const apply = async (target: DatafnStorageAdapter, preserveMergeCreation?: boolean) => {

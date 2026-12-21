@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- An offline edit that was never sent is no longer dropped because of its age.
+  0.2.0 expired an edit 12 hours after it was written, so an edit made offline
+  and sent after a longer gap was replaced by the server's copy without ever being
+  sent. Age now only expires an edit that was sent at least once and whose outcome
+  is unknown, counted from that first send; an edit never sent is kept and sent
+  when the client is online (DATA-189). Each journal entry records `sentAt` for
+  this. Adapters without `changelogUpdate` cannot store it across a restart and
+  keep expiring by queued age.
+- An entry queued by 0.2.0 or earlier has no `sentAt`. If it is younger than
+  `sync.pushMaxAgeMs` (counted from when it was queued) it is sent; if it is older
+  it is held instead of being sent or dropped, because a resend could apply twice once the server's receipt has
+  expired. Held edits show in `getStatus().needsReview` and are settled with
+  `client.sync.listHeldEdits()` and `client.sync.resolveHeldEdits("send" | "discard")`.
+
 ## 0.2.0
 
 Pairs with `@datafn/server` 0.10.0. Repair of an edit that has related records needs the server's `strictPage` support, so deploy `@datafn/server` 0.10.0 before rolling out this client; against an older server such an edit stays queued.
