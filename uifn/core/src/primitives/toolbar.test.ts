@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { createToolbarController } from './controllers';
 import { createToolbarRuntime } from './toolbar';
 
 describe('toolbar primitive', () => {
@@ -31,5 +32,18 @@ describe('toolbar primitive', () => {
     expect(toolbar.state).not.toHaveProperty('tabStop');
     expect(toolbar.getState()).not.toHaveProperty('mountedItemCount');
     expect(toolbar.getState()).not.toHaveProperty('tabStopPart');
+  });
+
+  it('notifies mounted buttons when a configured item is re-enabled without a remount', () => {
+    const toolbar = createToolbarController({ items: [{ id: 'cut', disabled: true }, { id: 'copy' }] });
+    // A mounted button reports the disabled state it rendered from the configured flag.
+    toolbar.actions.syncMountedItems([{ id: 'cut', part: 'button', disabled: true }, { id: 'copy', part: 'button' }]);
+    expect(toolbar.parts.button.getProps('cut').aria?.disabled).toBe(true);
+    const notified: unknown[] = [];
+    toolbar.subscribe((state) => notified.push(state), { emitInitial: false });
+
+    toolbar.update({ items: [{ id: 'cut' }, { id: 'copy' }] });
+    expect(notified).toHaveLength(1);
+    expect(toolbar.parts.button.getProps('cut').aria?.disabled).toBeUndefined();
   });
 });

@@ -1,21 +1,21 @@
 import { expect, test } from '@playwright/test';
-import { ADAPTER_FRAMEWORKS, ADAPTER_SCENARIO_ORIGIN } from './scenario';
+import { ADAPTER_FRAMEWORKS, mountAdapterScenario, unmountAdapterScenario } from './scenario';
 
 const scenarios = ADAPTER_FRAMEWORKS.flatMap((framework) => [
-  { framework, description: 'inferred items', query: `framework=${framework}` },
-  { framework, description: 'explicit items', query: `framework=${framework}&explicit` },
+  { framework, description: 'inferred items', scenario: 'toolbar' },
+  { framework, description: 'explicit items', scenario: 'toolbar-explicit' },
 ]);
 
-for (const { framework, description, query } of scenarios) {
+for (const { framework, description, scenario } of scenarios) {
   test(`${framework} Toolbar has one Tab stop and keyboard-operated buttons with ${description}`, async ({ page }) => {
-    await page.goto(`${ADAPTER_SCENARIO_ORIGIN}/toolbar.html?${query}`);
+    await mountAdapterScenario(page, framework, scenario);
     const toolbar = page.getByRole('toolbar', { includeHidden: true });
     const first = toolbar.getByRole('button', { name: 'First' });
     const last = toolbar.getByRole('button', { name: 'Last' });
     const tabStop = toolbar.locator('button[tabindex="0"]');
     await expect(toolbar.getByRole('button', { name: 'First', includeHidden: true })).toBeDisabled();
     await page.locator('fieldset').evaluate((fieldset: HTMLFieldSetElement) => { fieldset.disabled = false; });
-    await page.locator('#panel').evaluate((panel: HTMLElement) => { panel.hidden = false; });
+    await page.locator('#toolbar-panel').evaluate((panel: HTMLElement) => { panel.hidden = false; });
     await expect(toolbar.getByRole('button')).toHaveCount(3);
     await expect(tabStop).toHaveText('First');
     await page.getByRole('button', { name: 'Before toolbar' }).focus();
@@ -65,12 +65,24 @@ for (const { framework, description, query } of scenarios) {
 
     await hidden.evaluate((button: HTMLElement) => { button.style.display = 'none'; });
     await expect(tabStop).toHaveText('First');
+
+    // An ancestor attribute can hide and show the toolbar by visibility alone, without resizing anything.
+    const panel = page.locator('#toolbar-panel');
+    await panel.evaluate((element: HTMLElement) => { element.dataset.state = 'closed'; });
+    await expect(tabStop).toHaveCount(0);
+    await panel.evaluate((element: HTMLElement) => { element.dataset.state = 'open'; });
+    await expect(tabStop).toHaveText('First');
+    await page.getByRole('button', { name: 'Before toolbar' }).focus();
+    await page.keyboard.press('Tab');
+    await expect(first).toBeFocused();
+
+    await unmountAdapterScenario(page);
   });
 }
 
 test('a disabled React toolbar button rendered as a link suppresses activation', async ({ page }) => {
-  await page.goto(`${ADAPTER_SCENARIO_ORIGIN}/toolbar.html?framework=react&polymorphic`);
-  await page.locator('#panel').evaluate((panel: HTMLElement) => { panel.hidden = false; });
+  await mountAdapterScenario(page, 'react', 'toolbar-polymorphic');
+  await page.locator('#toolbar-panel').evaluate((panel: HTMLElement) => { panel.hidden = false; });
   await page.locator('fieldset').evaluate((fieldset: HTMLFieldSetElement) => { fieldset.disabled = false; });
   await expect(page.getByRole('button', { name: 'First' })).toHaveAttribute('tabindex', '0');
   const disabled = page.locator('a[aria-label="Unavailable"], a[data-value="unavailable"]');
@@ -79,4 +91,5 @@ test('a disabled React toolbar button rendered as a link suppresses activation',
   await disabled.dispatchEvent('auxclick', { button: 1, cancelable: true });
   await expect(page.getByLabel('Activations')).toHaveText('0');
   await expect(page).not.toHaveURL(/#unavailable$/);
+  await unmountAdapterScenario(page);
 });
