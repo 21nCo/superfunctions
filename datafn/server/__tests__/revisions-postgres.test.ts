@@ -19,7 +19,7 @@ import { executeTransaction } from "../src/execution/transact.js";
 import { ADD_GRANT_IDENTITY_SQL, ADD_GRANT_INCARNATION_SQL, classifyLegacyGrantIdentities } from "../src/execution/migration/grant-identity.js";
 import { GLOBAL_PERMISSIONS_TABLE, getLegacyPermissionsTable, setSpv2MigrationRuntimeConfig } from "../src/execution/migration/spv2.js";
 import { rollbackDatafnPermissionGrantAfterFailedShare } from "../src/execution/mutation/share.js";
-import { grantNamespace, loadGrant, proveGrantRecipient, rehearseInterruptedGrantClassification, rehearseLegacyRollbackWithoutCanonicalRow, seedLegacyGrant } from "./helpers/grant-classification-rehearsal.js";
+import { createLegacyRollbackFixture, grantNamespace, loadGrant, proveGrantRecipient, rehearseInterruptedGrantClassification, rehearseLegacyRollbackWithoutCanonicalRow, seedLegacyGrant } from "./helpers/grant-classification-rehearsal.js";
 import {
   inspectPostgresNamespaceStorage,
   quotePostgresIdentifier,
@@ -343,6 +343,112 @@ it("DATA-157 item 4: legacy rollback without compensationExpectedCanonical skips
   }) as Adapter;
   try {
     await rehearseLegacyRollbackWithoutCanonicalRow(db);
+
+    // Concurrent regrant committing after the final absence read on PostgreSQL
+    // must be preserved at write time (both via atomic rawSql NOT EXISTS inside
+    // REPEATABLE READ and via trx.delete ownership predicate when rawSql is absent).
+    const {
+      resourceId,
+      principalId,
+      permissionId,
+      legacyId,
+      snapshot: priorSnapshot,
+    } = createLegacyRollbackFixture("note-pg-regrant-race");
+    const commitPgRegrant = async (level: string, grantedAt: number) => {
+      await pg.query(
+        `INSERT INTO "${model}" ("id","resourceType","resourceNs","resourceId","principalId","level","grantKind","sourceRef","grantedBy","grantedAt","revokedAt","grantIncarnation") VALUES ($1,'notes',$2,$3,$4,$5,'record',NULL,'user:owner',$6,NULL,'test-pg-new-incarnation')`,
+        [permissionId, grantNamespace, resourceId, principalId, level, grantedAt],
+      );
+      await pg.query(
+        `INSERT INTO "${legacyTableName}" ("id","resourceId","userId","level","grantedBy","grantedAt","revokedAt") VALUES ($1,$2,$3,$4,'user:owner',$5,NULL) ON CONFLICT ("id") DO UPDATE SET "level" = EXCLUDED."level", "grantedAt" = EXCLUDED."grantedAt"`,
+        [legacyId, resourceId, principalId, level, grantedAt],
+      );
+    };
+
+    // 1) Raw PostgreSQL adapter: REPEATABLE READ + atomic NOT EXISTS preserves regrant
+    //    even when the regrant writes identical mirror fields after the initial absence read.
+    setSpv2MigrationRuntimeConfig({ readMode: "dual", writeMode: "v2", warnOnLegacyApi: true });
+    await db.create({
+      model: legacyTableName,
+      namespace: grantNamespace,
+      data: { id: legacyId, resourceId, userId: principalId, level: "editor", grantedBy: "user:owner", grantedAt: 2, revokedAt: null },
+    });
+    const observedIsolations: Array<string | undefined> = [];
+    let rawSqlRaceInjected = false;
+    const racingRawPg = Object.assign(Object.create(db), {
+      transaction: (fn: Parameters<Adapter["transaction"]>[0], options?: Parameters<Adapter["transaction"]>[1]) => {
+        observedIsolations.push(options?.isolationLevel);
+        return db.transaction(async (trx) => {
+          const origExec = trx.rawSql!.execute.bind(trx.rawSql!);
+          const wrappedTrx = Object.assign(Object.create(trx), {
+            rawSql: {
+              ...trx.rawSql!,
+              execute: async (statement: string, params?: readonly RawSqlValue[]) => {
+                if (!rawSqlRaceInjected && statement.startsWith("DELETE FROM")) {
+                  rawSqlRaceInjected = true;
+                  await commitPgRegrant("editor", 2);
+                }
+                return origExec(statement, params);
+              },
+            },
+          });
+          return fn(wrappedTrx);
+        }, options);
+      },
+    }) as Adapter;
+    await rollbackDatafnPermissionGrantAfterFailedShare(
+      racingRawPg,
+      { resource: "notes", id: resourceId, shareWith: { principalId } },
+      grantNamespace,
+      null,
+      priorSnapshot,
+    );
+    expect(rawSqlRaceInjected).toBe(true);
+    expect(observedIsolations).toEqual(["repeatable_read"]);
+    await expect(db.findMany({ model: legacyTableName, where: [], namespace: grantNamespace }))
+      .resolves.toEqual([expect.objectContaining({ id: legacyId, level: "editor" })]);
+
+    // 2) Adapter without trx.rawSql (e.g. Drizzle/namespace-wrapped Postgres):
+    //    regrant commits after trx.findOne(canonical) returns null and before trx.delete.
+    await db.deleteMany({ model, where: [], namespace: grantNamespace });
+    await db.deleteMany({ model: legacyTableName, where: [], namespace: grantNamespace });
+    await db.create({
+      model: legacyTableName,
+      namespace: grantNamespace,
+      data: { id: legacyId, resourceId, userId: principalId, level: "editor", grantedBy: "user:owner", grantedAt: 2, revokedAt: null },
+    });
+    let noRawSqlRaceInjected = false;
+    const racingWrappedPg = Object.assign(Object.create(db), {
+      rawSql: undefined,
+      transaction: (fn: Parameters<Adapter["transaction"]>[0], options?: Parameters<Adapter["transaction"]>[1]) => {
+        observedIsolations.push(options?.isolationLevel);
+        return db.transaction(async (trx) => {
+          const origDelete = trx.delete.bind(trx);
+          const wrappedTrx = Object.assign(Object.create(trx), {
+            rawSql: undefined,
+            delete: async (params: Parameters<Adapter["delete"]>[0]) => {
+              if (!noRawSqlRaceInjected && params.model === legacyTableName) {
+                noRawSqlRaceInjected = true;
+                await commitPgRegrant("owner", 10);
+              }
+              return origDelete(params);
+            },
+          });
+          return fn(wrappedTrx);
+        }, options);
+      },
+    }) as Adapter;
+    await rollbackDatafnPermissionGrantAfterFailedShare(
+      racingWrappedPg,
+      { resource: "notes", id: resourceId, shareWith: { principalId } },
+      grantNamespace,
+      null,
+      priorSnapshot,
+    );
+    expect(noRawSqlRaceInjected).toBe(true);
+    expect(observedIsolations).toEqual(["repeatable_read", "repeatable_read"]);
+    await expect(db.findMany({ model: legacyTableName, where: [], namespace: grantNamespace }))
+      .resolves.toEqual([expect.objectContaining({ id: legacyId, level: "owner" })]);
   } finally {
     setSpv2MigrationRuntimeConfig({ readMode: "v2", writeMode: "v2", warnOnLegacyApi: true });
   }

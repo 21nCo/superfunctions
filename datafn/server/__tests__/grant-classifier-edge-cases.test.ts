@@ -19,6 +19,7 @@ import {
 } from "../src/execution/migration/spv2.js";
 import { createTableStatements, drizzleSchema, legacyGrantTable } from "./drizzle-sqlite/fixture.js";
 import {
+  createLegacyRollbackFixture,
   grantNamespace,
   loadGrant,
   proveGrantRecipient,
@@ -182,6 +183,8 @@ describe("DATA-157 DataFn grant classifier edge cases", () => {
       .toMatchObject({ status: "qualified" });
 
     // Second sweep keeps the NaN row quarantined as unchanged, including without transactions.
+    // Without transactions, signed-zero rows (+0/-0) must report `changed` rather than risk
+    // a non-atomic SameValueZero write.
     (db.capabilities.transactions as { supported: boolean }).supported = false;
     const second = await classifyLegacyGrantIdentities(db, {
       namespace: grantNamespace,
@@ -192,17 +195,38 @@ describe("DATA-157 DataFn grant classifier edge cases", () => {
       { id: "nan-ts", storagePartition: null, status: "quarantined", outcome: "unchanged" },
       { id: "optional-norm", storagePartition: null, status: "qualified", outcome: "unchanged" },
       { id: "source-undef", storagePartition: null, outcome: "changed" },
+      { id: "zero-sign", storagePartition: null, outcome: "changed" },
+    ]);
+    expect((await loadGrant(db, "zero-sign")).grantIdentity).toBeUndefined();
+
+    // With transactions enabled, the signed-zero row writes atomically and verifies as qualified.
+    (db.capabilities.transactions as { supported: boolean }).supported = true;
+    const third = await classifyLegacyGrantIdentities(db, {
+      namespace: grantNamespace,
+      ...policy,
+      verifyRecipients: proveGrantRecipient(),
+    });
+    expect(third).toEqual([
+      { id: "nan-ts", storagePartition: null, status: "quarantined", outcome: "unchanged" },
+      { id: "optional-norm", storagePartition: null, status: "qualified", outcome: "unchanged" },
+      { id: "source-undef", storagePartition: null, outcome: "changed" },
       { id: "zero-sign", storagePartition: null, status: "qualified", outcome: "written" },
     ]);
+    expect(readLegacyGrantClassification(await loadGrant(db, "zero-sign"), grantNamespace, policy))
+      .toMatchObject({ status: "qualified" });
 
     // Without transactions, a concurrent writer replacing a NaN timestamp between
-    // the precheck and updateMany must still be rejected by updateMany's predicate.
+    // the precheck and updateMany must still be rejected by updateMany's predicate,
+    // and a +0 timestamp must report changed without writing.
     const noTxDb = memoryAdapter();
     (noTxDb.capabilities.transactions as { supported: boolean }).supported = false;
-    await noTxDb.create({
+    await noTxDb.createMany({
       model: GLOBAL_PERMISSIONS_TABLE,
       namespace: grantNamespace,
-      data: baseRow("nan-race", { grantedAt: Number.NaN }),
+      data: [
+        baseRow("nan-race", { grantedAt: Number.NaN }),
+        baseRow("pos-zero", { grantedAt: 0 }),
+      ],
     });
     const originalUpdateMany = noTxDb.updateMany.bind(noTxDb);
     let raced = false;
@@ -224,9 +248,13 @@ describe("DATA-157 DataFn grant classifier edge cases", () => {
       verifyRecipients: proveGrantRecipient(),
     });
     expect(raced).toBe(true);
-    expect(racedResult).toEqual([{ id: "nan-race", storagePartition: null, outcome: "changed" }]);
+    expect(racedResult).toEqual([
+      { id: "nan-race", storagePartition: null, outcome: "changed" },
+      { id: "pos-zero", storagePartition: null, outcome: "changed" },
+    ]);
     expect(await loadGrant(noTxDb, "nan-race")).toMatchObject({ grantedAt: 1 });
     expect((await loadGrant(noTxDb, "nan-race")).grantIdentity).toBeUndefined();
+    expect((await loadGrant(noTxDb, "pos-zero")).grantIdentity).toBeUndefined();
   });
 
   it("item 3: quarantines malformed SQLite grant IDs through the physical locator without stalling later rows", async () => {
@@ -335,60 +363,93 @@ describe("DATA-157 DataFn grant classifier edge cases", () => {
       await rehearseLegacyRollbackWithoutCanonicalRow(adapterFactory());
     }
 
-    // If a concurrent share re-creates the canonical row + legacy mirror before cleanup,
-    // the transactional canonical-absence check must preserve the new share's legacy mirror.
-    const raceDb = memoryAdapter();
-    const resourceId = "note-concurrent-share";
-    const principalId = "user:partner";
-    const permissionId = `notes:${grantNamespace}:${resourceId}:${principalId}`;
-    const legacyId = `notes:${resourceId}:${principalId}`;
-    setSpv2MigrationRuntimeConfig({ readMode: "dual", writeMode: "dual", warnOnLegacyApi: true });
-    const origFindOne = raceDb.findOne.bind(raceDb);
-    const descriptor = Object.getOwnPropertyDescriptor(raceDb, "findOne");
-    let injected = false;
-    raceDb.findOne = async (params) => {
-      const found = await origFindOne(params);
-      if (!injected && !found && params.model === GLOBAL_PERMISSIONS_TABLE) {
-        injected = true;
-        if (descriptor) Object.defineProperty(raceDb, "findOne", descriptor);
-        await raceDb.create({
-          model: GLOBAL_PERMISSIONS_TABLE,
-          namespace: grantNamespace,
-          data: {
-            id: permissionId, resourceType: "notes", resourceNs: grantNamespace, resourceId,
-            principalId, level: "owner", grantKind: "record", sourceRef: null,
-            grantedBy: "user:owner", grantedAt: 10, revokedAt: null, grantIncarnation: "test-new-incarnation",
-          },
-        });
-        await raceDb.create({
-          model: legacyTableName,
-          namespace: grantNamespace,
-          data: { id: legacyId, resourceId, userId: principalId, level: "owner", grantedBy: "user:owner", grantedAt: 10, revokedAt: null },
-        });
+    // Guard concurrent regrants committing AFTER the final absence read on:
+    // 1) transaction-disabled Drizzle SQLite (atomic NOT EXISTS),
+    // and 2) transaction-disabled memory without rawSql (write-time ownership predicate).
+    const {
+      resourceId,
+      principalId,
+      permissionId,
+      legacyId,
+      snapshot: priorSnapshot,
+    } = createLegacyRollbackFixture("note-concurrent-share");
+    const commitRegrant = async (target: ReturnType<typeof memoryAdapter>, level: string, grantedAt: number) => {
+      await target.create({
+        model: GLOBAL_PERMISSIONS_TABLE,
+        namespace: grantNamespace,
+        data: {
+          id: permissionId, resourceType: "notes", resourceNs: grantNamespace, resourceId,
+          principalId, level, grantKind: "record", sourceRef: null,
+          grantedBy: "user:owner", grantedAt, revokedAt: null, grantIncarnation: "test-new-incarnation",
+        },
+      });
+      await target.upsert({
+        model: legacyTableName,
+        namespace: grantNamespace,
+        where: [{ field: "id", operator: "eq", value: legacyId }],
+        create: { id: legacyId, resourceId, userId: principalId, level, grantedBy: "user:owner", grantedAt, revokedAt: null },
+        update: { level, grantedBy: "user:owner", grantedAt, revokedAt: null },
+        conflictTarget: "id",
+      });
+    };
+
+    // 1) Transaction-disabled Drizzle SQLite: regrant commits after initial absence read
+    //    and right before rawSql DELETE runs (even with matching mirror fields).
+    setSpv2MigrationRuntimeConfig({ readMode: "dual", writeMode: "v2", warnOnLegacyApi: true });
+    const sqliteRaceDb = createSqliteAdapter();
+    expect(sqliteRaceDb.capabilities.transactions.supported).toBe(false);
+    await sqliteRaceDb.create({
+      model: legacyTableName,
+      namespace: grantNamespace,
+      data: { id: legacyId, resourceId, userId: principalId, level: "editor", grantedBy: "user:owner", grantedAt: 2, revokedAt: null },
+    });
+    const origRawExecute = sqliteRaceDb.rawSql!.execute.bind(sqliteRaceDb.rawSql!);
+    let sqliteInjected = false;
+    sqliteRaceDb.rawSql!.execute = async (statement, params) => {
+      if (!sqliteInjected && statement.startsWith("DELETE FROM")) {
+        sqliteInjected = true;
+        await commitRegrant(sqliteRaceDb, "editor", 2);
       }
-      return found;
+      return origRawExecute(statement, params);
     };
     await rollbackDatafnPermissionGrantAfterFailedShare(
-      raceDb,
+      sqliteRaceDb,
       { resource: "notes", id: resourceId, shareWith: { principalId } },
       grantNamespace,
       null,
-      {
-        permissionId,
-        resource: "notes",
-        resourceId,
-        principalId,
-        canonical: {
-          id: permissionId, resourceType: "notes", resourceNs: grantNamespace, resourceId,
-          principalId, level: "viewer", grantKind: "record", sourceRef: null,
-          grantedBy: "user:owner", grantedAt: 1, revokedAt: null, grantIncarnation: null,
-        },
-        legacyManaged: true,
-        legacy: null,
-      },
+      priorSnapshot,
     );
-    expect(injected).toBe(true);
-    await expect(raceDb.findMany({ model: legacyTableName, where: [], namespace: grantNamespace }))
+    expect(sqliteInjected).toBe(true);
+    await expect(sqliteRaceDb.findMany({ model: legacyTableName, where: [], namespace: grantNamespace }))
+      .resolves.toEqual([expect.objectContaining({ id: legacyId, level: "editor" })]);
+
+    // 2) Transaction-disabled memory (no rawSql): regrant commits after final absence read
+    //    and right before delete runs.
+    const noTxMemRace = memoryAdapter();
+    (noTxMemRace.capabilities.transactions as { supported: boolean }).supported = false;
+    await noTxMemRace.create({
+      model: legacyTableName,
+      namespace: grantNamespace,
+      data: { id: legacyId, resourceId, userId: principalId, level: "editor", grantedBy: "user:owner", grantedAt: 2, revokedAt: null },
+    });
+    const origDelete = noTxMemRace.delete.bind(noTxMemRace);
+    let memNoTxInjected = false;
+    noTxMemRace.delete = async (params) => {
+      if (!memNoTxInjected && params.model === legacyTableName) {
+        memNoTxInjected = true;
+        await commitRegrant(noTxMemRace, "owner", 10);
+      }
+      return origDelete(params);
+    };
+    await rollbackDatafnPermissionGrantAfterFailedShare(
+      noTxMemRace,
+      { resource: "notes", id: resourceId, shareWith: { principalId } },
+      grantNamespace,
+      null,
+      priorSnapshot,
+    );
+    expect(memNoTxInjected).toBe(true);
+    await expect(noTxMemRace.findMany({ model: legacyTableName, where: [], namespace: grantNamespace }))
       .resolves.toEqual([expect.objectContaining({ id: legacyId, level: "owner" })]);
   });
 
@@ -459,22 +520,51 @@ describe("DATA-157 DataFn grant classifier edge cases", () => {
     realSqlite.exec(ADD_GRANT_INCARNATION_SQL);
     const realDb = drizzleAdapter({ db: drizzle(realSqlite, { schema: drizzleSchema }), dialect: "sqlite" });
     await seedLegacyGrant(realDb, "real-ts", "note-real", 1, { resource_region: 1.5 });
+    realSqlite
+      .prepare(`
+        INSERT INTO "${GLOBAL_PERMISSIONS_TABLE}" (
+          id, resource_type, resource_ns, resource_id, resource_region, principal_id, level,
+          grant_kind, source_ref, granted_by, granted_at, revoked_at
+        ) VALUES ('unsafe-int-region', 'notes', ?, 'note-unsafe-int', 9007199254740993, 'user:sam', 'viewer', 'record', NULL, 'user:owner', 1, NULL)
+      `)
+      .run(grantNamespace);
     expect(
       realSqlite.prepare(
         `SELECT typeof(granted_at) AS gt, typeof(resource_region) AS rt FROM "${GLOBAL_PERMISSIONS_TABLE}" WHERE id = 'real-ts'`,
       ).get(),
     ).toEqual({ gt: "real", rt: "real" });
+    expect(
+      realSqlite.prepare(
+        `SELECT typeof(resource_region) AS rt FROM "${GLOBAL_PERMISSIONS_TABLE}" WHERE id = 'unsafe-int-region'`,
+      ).get(),
+    ).toEqual({ rt: "integer" });
+    expect(Number.isSafeInteger((await loadGrant(realDb, "unsafe-int-region")).resource_region)).toBe(false);
 
     await classifyLegacyGrantIdentities(db, {
       namespace: grantNamespace,
       ...policy,
       verifyRecipients: proveGrantRecipient(),
     });
-    await classifyLegacyGrantIdentities(realDb, {
-      namespace: grantNamespace,
-      ...policy,
-      verifyRecipients: proveGrantRecipient(),
-    });
+    expect(
+      await classifyLegacyGrantIdentities(realDb, {
+        namespace: grantNamespace,
+        ...policy,
+        verifyRecipients: proveGrantRecipient(),
+      }),
+    ).toEqual([
+      { id: "real-ts", storagePartition: null, status: "qualified", outcome: "written" },
+      { id: "unsafe-int-region", storagePartition: null, status: "quarantined", outcome: "written" },
+    ]);
+    expect(
+      await classifyLegacyGrantIdentities(realDb, {
+        namespace: grantNamespace,
+        ...policy,
+        verifyRecipients: proveGrantRecipient(),
+      }),
+    ).toEqual([
+      { id: "real-ts", storagePartition: null, status: "qualified", outcome: "unchanged" },
+      { id: "unsafe-int-region", storagePartition: null, status: "quarantined", outcome: "unchanged" },
+    ]);
     await classifyLegacyGrantIdentities(db, {
       namespace: "org:other",
       ...policy,
@@ -497,7 +587,8 @@ describe("DATA-157 DataFn grant classifier edge cases", () => {
       identity: { scope: { resourceNs: "org:other", resourceId: "note-other" } },
     });
 
-    // SQLite BLOB and REAL values round-trip as qualified on BOTH row-only and atomic readers.
+    // SQLite BLOB and REAL values round-trip as qualified on BOTH row-only and atomic readers,
+    // while unsafe 64-bit integer non-timestamp fields quarantine consistently across sweep and both readers.
     expect(readLegacyGrantClassification(await loadGrant(db, "blob-region"), grantNamespace, policy))
       .toMatchObject({ status: "qualified" });
     expect(await readStored(db, "blob-region", { namespace: grantNamespace, ...policy }))
@@ -506,6 +597,10 @@ describe("DATA-157 DataFn grant classifier edge cases", () => {
       .toMatchObject({ status: "qualified" });
     expect(await readStored(realDb, "real-ts", { namespace: grantNamespace, ...policy }))
       .toMatchObject({ status: "qualified" });
+    expect(readLegacyGrantClassification(await loadGrant(realDb, "unsafe-int-region"), grantNamespace, policy))
+      .toEqual({ status: "quarantined" });
+    expect(await readStored(realDb, "unsafe-int-region", { namespace: grantNamespace, ...policy }))
+      .toEqual({ status: "quarantined" });
 
     // Corrupted UTF-8 bytes fail closed on the atomic storage reader too.
     sqlite.exec(
@@ -587,5 +682,24 @@ describe("DATA-157 DataFn grant classifier edge cases", () => {
     });
     expect(await readStored(memDb, "mem-ok", { namespace: grantNamespace, rowLevelNamespace: false, regionField: false }))
       .toMatchObject({ status: "qualified", identity: { scope: { resourceId: "note-mem" } } });
+    // Pre-v3 markers also read as unclassified on memory stores and re-sweep cleanly.
+    const memRow = await loadGrant(memDb, "mem-ok");
+    const [, memSnap, memRecipientNs] = JSON.parse(String(memRow.grantIdentity));
+    await memDb.updateMany({
+      model: GLOBAL_PERMISSIONS_TABLE,
+      namespace: grantNamespace,
+      where: [{ field: "id", operator: "eq", value: "mem-ok" }],
+      data: { grantIdentity: JSON.stringify([2, memSnap, memRecipientNs]) },
+    });
+    expect(readLegacyGrantClassification(await loadGrant(memDb, "mem-ok"), grantNamespace, { rowLevelNamespace: false, regionField: false }))
+      .toEqual({ status: "unclassified" });
+    expect(await readStored(memDb, "mem-ok", { namespace: grantNamespace, rowLevelNamespace: false, regionField: false }))
+      .toEqual({ status: "unclassified" });
+    expect(await classifyLegacyGrantIdentities(memDb, {
+      namespace: grantNamespace,
+      rowLevelNamespace: false,
+      regionField: false,
+      verifyRecipients: proveGrantRecipient(),
+    })).toEqual([{ id: "mem-ok", storagePartition: null, status: "qualified", outcome: "written" }]);
   });
 });

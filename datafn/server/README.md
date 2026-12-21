@@ -1025,10 +1025,15 @@ quarantines each physical row.
 
 Dry runs return proposed changes. A write sweep binds the classification to
 the current grant incarnation and assigns one to a historical row that lacks it.
-On SQLite, qualified version-3 markers also embed a lossless storage fingerprint;
-markers written before version 3 read as `unclassified` and should be re-swept
-after upgrading. The sweep reports `changed` when the physical row or its raw
-snapshot changed since it was read. After an interruption or concurrent edit,
+Classification markers use format version 3 across all supported stores (memory,
+SQLite, and PostgreSQL); markers written before version 3 read as `unclassified`
+on every adapter and must be re-swept after upgrading. On SQLite, qualified
+version-3 markers also embed a lossless storage fingerprint, and rows whose
+non-timestamp integers cannot be projected losslessly by the driver are
+quarantined. The sweep reports `changed` when the physical row or its raw
+snapshot changed since it was read (or on a transaction-disabled memory adapter
+when a snapshot field holds `0` or `-0`, where signed-zero equality cannot be
+enforced atomically at write time). After an interruption or concurrent edit,
 rerun the sweep and verify the evidence against the current row snapshot.
 Pass the complete stored row, the server-selected read namespace and the same
 `rowLevelNamespace` policy to `readLegacyGrantClassification(row, namespace, options)`.

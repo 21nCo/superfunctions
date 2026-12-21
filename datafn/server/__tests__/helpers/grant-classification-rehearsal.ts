@@ -121,18 +121,12 @@ export async function rehearseInterruptedGrantClassification({
   })).toEqual({ status: "unclassified" });
 }
 
-/** DATA-157 item 4: legacy rollback without compensationExpectedCanonical must not
- * resurrect the legacy mirror when the canonical row is gone, and must clean up any
- * surviving failed-share legacy mirror while canonical stays absent. */
-export async function rehearseLegacyRollbackWithoutCanonicalRow(db: Adapter): Promise<void> {
+export function createLegacyRollbackFixture(resourceId: string) {
   const resource = "notes";
-  const legacyTableName = getLegacyPermissionsTable(resource);
-  const resourceId = "note-legacy-rollback";
   const principalId = "user:partner";
+  const legacyTableName = getLegacyPermissionsTable(resource);
   const permissionId = `${resource}:${grantNamespace}:${resourceId}:${principalId}`;
   const legacyId = `${resource}:${resourceId}:${principalId}`;
-  const directory = createMemoryIndexedDirectoryStore();
-  const multiRegionRuntime = { regionId: "region:test", directory };
   const priorCanonical = {
     id: permissionId,
     resourceType: resource,
@@ -156,16 +150,55 @@ export async function rehearseLegacyRollbackWithoutCanonicalRow(db: Adapter): Pr
     grantedAt: 1,
     revokedAt: null,
   };
+  const snapshot = {
+    permissionId,
+    resource,
+    resourceId,
+    principalId,
+    canonical: priorCanonical,
+    legacyManaged: true,
+    legacy: null as Record<string, unknown> | null,
+  };
+  return {
+    resource,
+    resourceId,
+    principalId,
+    legacyTableName,
+    permissionId,
+    legacyId,
+    priorCanonical,
+    priorLegacy,
+    snapshot,
+  };
+}
 
-  setSpv2MigrationRuntimeConfig({ readMode: "dual", writeMode: "dual", warnOnLegacyApi: true });
+/** DATA-157 item 4: legacy rollback without compensationExpectedCanonical must not
+ * resurrect the legacy mirror when the canonical row is gone, must preserve a
+ * pre-existing V1-only grant (canonical=null, legacy!=null), and must clean up
+ * any surviving failed-share legacy mirror even after writeMode changes to v2. */
+export async function rehearseLegacyRollbackWithoutCanonicalRow(db: Adapter): Promise<void> {
+  const {
+    resource,
+    resourceId,
+    principalId,
+    legacyTableName,
+    permissionId,
+    legacyId,
+    priorCanonical,
+    priorLegacy,
+  } = createLegacyRollbackFixture("note-legacy-rollback");
+  const directory = createMemoryIndexedDirectoryStore();
+  const multiRegionRuntime = { regionId: "region:test", directory };
 
-  const cases = [
-    { seedOrphanMirror: false, snapshotLegacy: priorLegacy },
-    { seedOrphanMirror: true, snapshotLegacy: priorLegacy },
-    { seedOrphanMirror: true, snapshotLegacy: null },
-  ] as const;
+  const missingCanonicalCases = [
+    { seedOrphanMirror: false, snapshotLegacy: priorLegacy, writeMode: "dual" as const },
+    { seedOrphanMirror: true, snapshotLegacy: priorLegacy, writeMode: "dual" as const },
+    { seedOrphanMirror: true, snapshotLegacy: null, writeMode: "dual" as const },
+    { seedOrphanMirror: true, snapshotLegacy: priorLegacy, writeMode: "v2" as const },
+  ];
 
-  for (const scenario of cases) {
+  for (const scenario of missingCanonicalCases) {
+    setSpv2MigrationRuntimeConfig({ readMode: "dual", writeMode: scenario.writeMode, warnOnLegacyApi: true });
     await indexDatafnPermissionGrant(priorCanonical, multiRegionRuntime);
     await expect(
       queryDatafnPermissionGrants({ principalId, resourceType: resource }, multiRegionRuntime),
@@ -203,5 +236,51 @@ export async function rehearseLegacyRollbackWithoutCanonicalRow(db: Adapter): Pr
     await expect(
       queryDatafnPermissionGrants({ principalId, resourceType: resource }, multiRegionRuntime),
     ).resolves.toEqual([]);
+  }
+
+  // Pre-existing V1-only grant (canonical=null, legacy!=null): rollback must
+  // restore the prior V1 grant both when canonical was never inserted and when
+  // a failed first share inserted a legacy-incarnation canonical row.
+  setSpv2MigrationRuntimeConfig({ readMode: "dual", writeMode: "dual", warnOnLegacyApi: true });
+  for (const seedFailedCanonical of [false, true]) {
+    if (seedFailedCanonical) {
+      await db.create({
+        model: GLOBAL_PERMISSIONS_TABLE,
+        namespace: grantNamespace,
+        data: { ...priorCanonical, level: "editor", grantedAt: 2 },
+      });
+    }
+    await db.upsert({
+      model: legacyTableName,
+      namespace: grantNamespace,
+      where: [{ field: "id", operator: "eq", value: legacyId }],
+      create: { ...priorLegacy, level: "editor", grantedAt: 2 },
+      update: { level: "editor", grantedAt: 2 },
+      conflictTarget: "id",
+    });
+
+    await rollbackDatafnPermissionGrantAfterFailedShare(
+      db,
+      { resource, id: resourceId, shareWith: { principalId } },
+      grantNamespace,
+      multiRegionRuntime,
+      {
+        permissionId,
+        resource,
+        resourceId,
+        principalId,
+        canonical: null,
+        legacyManaged: true,
+        legacy: priorLegacy,
+      },
+    );
+
+    await expect(
+      db.findMany({ model: GLOBAL_PERMISSIONS_TABLE, where: [], namespace: grantNamespace }),
+    ).resolves.toEqual([]);
+    await expect(
+      db.findMany({ model: legacyTableName, where: [], namespace: grantNamespace }),
+    ).resolves.toEqual([expect.objectContaining({ id: legacyId, level: "viewer" })]);
+    await db.deleteMany({ model: legacyTableName, where: [], namespace: grantNamespace });
   }
 }

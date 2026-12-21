@@ -395,17 +395,33 @@ async function sqliteTextEncoding(sql: NonNullable<Adapter["rawSql"]>): Promise<
 }
 
 /** The SQLite fingerprint lists each field's storage type and exact bytes. A
- * driver can replace invalid UTF-8 with U+FFFD, which would name another value. */
+ * driver can replace invalid UTF-8 with U+FFFD or round 64-bit integers outside
+ * the JS safe integer range, which would name a different value. */
 function decodesLosslessly(
   fingerprint: string, fields: string[], row: GrantRow, encoding: SqliteTextEncoding,
 ): boolean {
   const stored: unknown = JSON.parse(fingerprint);
   if (!Array.isArray(stored) || stored.length !== fields.length * 2) return false;
   return fields.every((field, index) => {
-    if (stored[index * 2] !== "text") return true;
+    const type = stored[index * 2];
+    const expectedHex = stored[index * 2 + 1];
     const value = row[field];
-    if (typeof value !== "string") return false;
-    return sqliteTextHex(value, encoding) === stored[index * 2 + 1];
+    if (type === "text") {
+      return typeof value === "string" && sqliteTextHex(value, encoding) === expectedHex;
+    }
+    if (type === "integer") {
+      if (field === "grantedAt" || field === "revokedAt") {
+        return typeof value === "string" && sqliteTextHex(value, encoding) === expectedHex;
+      }
+      if (typeof value === "bigint" || (typeof value === "number" && Number.isSafeInteger(value))) {
+        return sqliteTextHex(String(value), encoding) === expectedHex;
+      }
+      return false;
+    }
+    if (type === "blob") {
+      return value instanceof Uint8Array && bytesToHex(value) === expectedHex;
+    }
+    return true;
   });
 }
 
@@ -748,14 +764,19 @@ async function selectGrantCandidates(
       // atomically enforcing NaN, null (distinct from undefined), and undefined.
       return { field, operator: "in" as const, value: [present ? value : undefined] };
     });
+    const hasSignedZero = expected.some(({ value }) => typeof value === "number" && value === 0);
     const runCompareAndSet = async (
       store: Pick<Adapter, "findMany" | "updateMany">,
       data: GrantWrite | null,
+      transactional: boolean,
     ): Promise<boolean> => {
       const currentRows = await store.findMany<GrantRow>({ ...target, where: lookupWhere });
       const matching = currentRows.filter(matchesCurrent);
       if (matching.length !== 1) return false;
       if (!data) return true;
+      // Without transactions, memoryAdapter `in`/`eq` use SameValueZero/===,
+      // which cannot enforce Object.is(+0, -0) atomically at write time.
+      if (!transactional && hasSignedZero) return false;
       return (await store.updateMany({ ...target, where: updateWhere, data })) === 1;
     };
     return {
@@ -763,9 +784,9 @@ async function selectGrantCandidates(
       storagePartition: column ? row[column] : null,
       compareAndSet: async (data) => {
         if (db.capabilities?.transactions?.supported !== false && typeof db.transaction === "function") {
-          return db.transaction((trx) => runCompareAndSet(trx, data));
+          return db.transaction((trx) => runCompareAndSet(trx, data, true));
         }
-        return runCompareAndSet(db, data);
+        return runCompareAndSet(db, data, false);
       },
     };
   });
