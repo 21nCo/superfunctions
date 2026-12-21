@@ -34,6 +34,7 @@ function component({
   const revealStyle = legacyRevealed ? `, "${inheritedStrokeProperty}": ${tokenWidth}`
     : visibleScopedStroke ? `, ...(props.style == null ? { "${inheritedStrokeProperty}": ${tokenWidth} } : {})` : "";
   const parts = styles ? "selected.parts" : legacyRevealed ? "(tokenWidth ? revealedParts : bodyParts)" : "bodyParts";
+  const strokeTokenDeclaration = "  const strokeToken = resolveStroke(stroke);";
   const idPrefix = componentIdPrefix(name, timedIds);
   const separator = timedIds ? "_" : "-";
   return [
@@ -57,14 +58,17 @@ function component({
     "  ref,",
     ") {",
     ...(styles ? [`  const selected = ${styles.selection};`] : []),
-    "  const strokeToken = resolveStroke(stroke);",
-    ...(scoped ? [visibleScopedStroke
-      ? "  const tokenWidth = strokeToken;" : "  const tokenWidth = props.style == null ? strokeToken : undefined;"] : []),
+    ...(legacyRevealed ? [
+      strokeTokenDeclaration, "  const tokenWidth = props.style == null ? strokeToken : undefined;",
+    ] : []),
     ...(withIds ? [
       '  const instance = React.useId().replace(/[^a-z0-9]/gi, character => "_" + character.charCodeAt(0).toString(16) + "_");',
       `  const body = ${parts}.join("${idPrefix}" + instance + "${separator}");`,
     ] : styles || legacyRevealed ? [`  const body = ${parts}[0];`] : []),
     "  const iconSize = resolveSize(size);",
+    ...(!legacyRevealed ? [strokeTokenDeclaration] : []),
+    ...(revealed ? [visibleScopedStroke
+      ? "  const tokenWidth = strokeToken;" : "  const tokenWidth = props.style == null ? strokeToken : undefined;"] : []),
     ...(styles ? [
       `  const interaction = renderInlineStates(artwork, selected, hoverVariant, activeVariant, ${withIds ? `"iconfn-${name}-" + instance + "-"` : '""'}, props.viewBox, props.preserveAspectRatio);`,
       ...(hasTokenStroke ? ["  const tokenWidth = (interaction?.tokenStroke ?? selected.tokenStroke) ? strokeToken : undefined;"] : []),

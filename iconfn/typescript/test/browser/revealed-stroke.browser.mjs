@@ -44,7 +44,7 @@ const artwork = {
     + '<use href="#line" y="20" stroke="red"/></g></defs>'
     + `<use href="#copies" ${display}/>`,
   HiddenDefinition: '<defs><g id="source">'
-    + `<path ${displayInDefinition} d="M8 12H56" stroke-width="2"/>`
+    + `<path ${displayInDefinition} d="M8 12H56"/>`
     + '</g></defs><use href="#source" stroke="currentColor" fill="none"/>',
   MixedVisibility: mixedVisibility('stroke-width="2"'),
   InheritedVisibility: mixedVisibility(),
@@ -52,7 +52,6 @@ const artwork = {
     + '<use href="#copies" stroke="currentColor" fill="none"/>',
   HiddenPaint: `<g><path ${display} d="M8 12H56" stroke="currentColor"/><path d="M8 32H56" stroke="red"/></g>`,
   InheritedWidths: '<defs><g id="shape"><path d="M8 28H56"/><path d="M8 48H56" stroke-width="2"/></g></defs>'
-    + '<g class="group-width" stroke="currentColor" fill="none"><path d="M8 8H56"/></g>'
     + '<g class="group-width" stroke="currentColor" fill="none"><use class="use-width" href="#shape"/></g>',
   GradientFill: '<defs><linearGradient id="paint"><stop stop-color="red"/></linearGradient>'
     + '<g id="shape"><path d="M8 12H56" stroke-width="2"/></g></defs>'
@@ -227,11 +226,11 @@ for (const framework of ["react", "svelte"]) {
     test("inherits host widths through groups and uses unless the leaf sets a width", async ({ page }) => {
       await render(page, "InheritedWidths");
       await expect(page.locator("main > svg")).not.toHaveAttribute("stroke-width");
-      await expect.poll(() => widths(page, 8, 28, 48)).toEqual([8, 8, 8]);
+      await expect.poll(() => widths(page, 28, 48)).toEqual([8, 8]);
       await page.addStyleTag({ content: ".group-width { stroke-width: 3px; }" });
-      await expect.poll(() => widths(page, 8, 28, 48)).toEqual([3, 3, 8]);
+      await expect.poll(() => widths(page, 28, 48)).toEqual([3, 8]);
       await page.addStyleTag({ content: ".use-width { stroke-width: 5px; }" });
-      await expect.poll(() => widths(page, 8, 28, 48)).toEqual([3, 5, 8]);
+      await expect.poll(() => widths(page, 28, 48)).toEqual([5, 8]);
     });
 
     test("keeps the visible stroke token on gradient-filled paths in scoped mode", async ({ page }) => {

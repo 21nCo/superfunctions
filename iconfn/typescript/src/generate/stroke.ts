@@ -252,12 +252,12 @@ export function componentStrokeTargets(
   localUrl: RegExp,
   visibleToken: boolean,
 ) {
-  type Position = { node: StrokeElement; paint: boolean; hidden: boolean; width?: string; ownsWidth: boolean };
+  type Position = { node: StrokeElement; paint: boolean; hasStroke: boolean; hidden: boolean; width?: string; ownsWidth: boolean };
   type Copy = { chain: readonly StrokeElement[]; source?: string };
   const direct = new Map<StrokeElement, string>();
   const definitions = new Map<StrokeElement, Map<StrokeElement, string>>();
   const uses = new Map<StrokeElement, Map<string, Set<string>>>();
-  const inheritedSources = new Map<StrokeElement, string | undefined>();
+  let inheritedSource: { owner: StrokeElement; source?: string } | undefined;
   const definitionNodes = new Set<StrokeElement>();
   const animationTargets = new Set<StrokeElement>();
   let elementCount = 0;
@@ -286,9 +286,12 @@ export function componentStrokeTargets(
     const stroke = presentationValue(node, "stroke");
     if (!knownStroke(stroke) || hasComplexPresentation(node, localUrl, true)) return;
     const width = ownWidth(node);
+    const hasStroke = stroke === undefined || /^(?:inherit|unset)$/i.test(stroke)
+      ? parent?.hasStroke ?? false : !/^(?:none|initial)$/i.test(stroke);
     return {
       node,
       paint: usesCurrentColorStroke(node, parent?.paint ?? false, elementsById, localUrl),
+      hasStroke,
       hidden: !!(parent?.hidden || hidden),
       width: width ?? parent?.width,
       ownsWidth: width !== undefined,
@@ -316,11 +319,11 @@ export function componentStrokeTargets(
   }
 
   function recordInherited(owner: StrokeElement, current: Position, source?: string): boolean {
-    if (current.ownsWidth) return true;
+    if (current.ownsWidth || !current.hasStroke) return true;
     // More than one inheriting copy can need different paint or reveal
     // handling. Keep the original cascade for shared widths, with any style.
-    if (inheritedSources.has(owner)) return false;
-    inheritedSources.set(owner, current.width === undefined ? source : undefined);
+    if (inheritedSource) return false;
+    inheritedSource = { owner, source: current.width === undefined ? source : undefined };
     return true;
   }
 
@@ -425,10 +428,12 @@ export function componentStrokeTargets(
   if (!roots.every((node) => walk(node, node))) return;
   // An inherited token belongs above the paths, so host widths on groups
   // and use elements still cascade.
-  for (const [owner, source] of inheritedSources) {
-    if (!source || presentationDeclaration(owner, "stroke-width", widthDeclaration).value !== undefined) continue;
-    direct.set(owner, source);
-    hiddenTarget ||= source === inheritedStrokeProperty;
+  if (inheritedSource?.source) {
+    const { owner, source } = inheritedSource;
+    if (presentationDeclaration(owner, "stroke-width", widthDeclaration).value === undefined) {
+      direct.set(owner, source);
+      hiddenTarget ||= source === inheritedStrokeProperty;
+    }
   }
   if (complexReference || (hiddenTarget && !visibleToken)) return { direct, definitions, uses };
 }
