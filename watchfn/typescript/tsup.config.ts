@@ -21,4 +21,9 @@ export default defineConfig([
     entry: { http: "src/http.ts" },
     format: ["esm"],
   },
+  {
+    ...shared,
+    entry: { legacy: "src/legacy.ts" },
+    format: ["esm"],
+  },
 ]);
