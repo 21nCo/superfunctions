@@ -208,17 +208,18 @@ export function createUIFnRovingFocusAdapterBinding(
           .map((entry) => ({ ...entry, part })))
           .filter(({ element }) => root.contains(element));
         const syncItems = () => {
-          // Parts are ordered by precedence. A button and link can share a value, but only the first owns its Tab stop.
-          const byValue = new Map(getControls().reverse().map((control) => [control.value, control]));
+          const byValue = new Map<string, { value: string; element: HTMLElement; part: string; disabled: boolean }>();
+          for (const control of getControls()) {
+            const { value, element } = control;
+            const disabled = element.matches('[aria-disabled="true"]') || root.contains(element.closest('[hidden]'))
+              || !isUIFnFocusable(element, { displayCheck });
+            const previous = byValue.get(value);
+            if (!previous || (previous.disabled && !disabled)) byValue.set(value, { ...control, disabled });
+          }
           const controls = [...byValue.values()]
             .sort((left, right) => left.element === right.element ? 0
               : (left.element.compareDocumentPosition(right.element) & Node.DOCUMENT_POSITION_FOLLOWING) ? -1 : 1);
-          syncMountedItems(controls.map(({ value, element, part }) => ({
-            id: value,
-            part,
-            disabled: element.matches('[aria-disabled="true"]') || root.contains(element.closest('[hidden]'))
-              || !isUIFnFocusable(element, { displayCheck }),
-          })));
+          syncMountedItems(controls.map(({ value, part, disabled }) => ({ id: value, part, disabled })));
         };
         syncItems();
         const disconnect = scope.observeMutation(root, syncItems, {
@@ -256,7 +257,7 @@ export function createUIFnRovingFocusAdapterBinding(
       getActiveKey: (state) => roving.getActiveKey(state as AnyRecord),
       getElement: (key) => roving.getParts(controller.getState())
         .map((part) => roving.valueScoped ? bridge.getElement(part, key) : bridge.getElement(part))
-        .find(Boolean) ?? null,
+        .find((element) => element && (!collectionParts || element.tabIndex === 0)) ?? null,
       // A late-registered child of an already open primitive keeps the focus job its first binding started.
       focusInitial: lateChildRegistration === true && roving.focusOnLateRegistration?.(controller.getState()) === true,
     }));

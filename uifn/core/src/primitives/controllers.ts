@@ -39,6 +39,7 @@ type RuntimeBackend<TState, TActions extends object, TMeta = unknown> = {
   readonly state: TState;
   readonly actions: TActions;
   getState: () => TState;
+  getPartVersion?: () => string;
   subscribe: (callback: (state: TState, meta?: TMeta) => void) => () => void;
 };
 
@@ -99,6 +100,7 @@ function createControllerFromRuntime<TState, TActions extends object, TParts ext
     actions: model.actions,
     parts,
     getState: model.getState,
+    getPartVersion: model.getPartVersion,
     update,
     subscribe: model.subscribe,
     destroy: destroy ?? (() => {
@@ -657,7 +659,8 @@ export function createToolbarController(
     if (next === null) return;
     event?.preventDefault?.();
     if (next !== value) {
-      focusUIFnPart(event, [controlId('button', next), controlId('link', next)]);
+      const owner = machine.getTabStopPart();
+      focusUIFnPart(event, owner ? controlId(owner, next) : [controlId('button', next), controlId('link', next)]);
     }
   }
   const parts: ToolbarControllerParts = {

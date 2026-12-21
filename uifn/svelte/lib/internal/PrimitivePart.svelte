@@ -1,6 +1,7 @@
 <script lang="ts">
   import { getContext, onDestroy, untrack } from 'svelte';
   import { resolveUIFnDefaultPartContent } from '@uifn/core/parts';
+  import PrimitiveElement from './PrimitiveElement.svelte';
   import {
     type AnyRecord,
     type SvelteElementName,
@@ -84,10 +85,6 @@
       )
       : undefined;
   });
-  // Textareas are not HTML void elements, but their value must not be
-  // represented by Svelte child/slot hydration markers. UIFn projects their
-  // value through native attributes/properties instead.
-  const childlessElement = $derived(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'textarea', 'track', 'wbr'].includes(element));
   const partBehavior = untrack(() => behavior);
   let mountedNode: HTMLElement | null = null;
   let registeredValue: unknown;
@@ -152,18 +149,14 @@
 {#if render}
   {@render render(payload)}
 {:else}
-  {#if childlessElement}
-    <svelte:element this={element} {...spreadProps} use:action={partProps} bind:this={ref} />
-  {:else}
-    <svelte:element this={element} {...spreadProps} use:action={partProps} bind:this={ref}>
-      {@render children?.()}
-      {#if fallbackContent && typeof fallbackContent === 'object' && fallbackContent.kind === 'svg-path'}
-        <path d={fallbackContent.d} fill="currentColor"></path>
-      {:else if partBehavior && fallbackContent && typeof fallbackContent === 'object' && fallbackContent.kind === partBehavior.contentKind}
-        <partBehavior.Content content={fallbackContent} />
-      {:else}
-        {fallbackContent ?? ''}
-      {/if}
-    </svelte:element>
-  {/if}
+  <PrimitiveElement {element} {spreadProps} {action} actionParams={partProps} bind:ref>
+    {@render children?.()}
+    {#if fallbackContent && typeof fallbackContent === 'object' && fallbackContent.kind === 'svg-path'}
+      <path d={fallbackContent.d} fill="currentColor"></path>
+    {:else if partBehavior && fallbackContent && typeof fallbackContent === 'object' && fallbackContent.kind === partBehavior.contentKind}
+      <partBehavior.Content content={fallbackContent} />
+    {:else}
+      {fallbackContent ?? ''}
+    {/if}
+  </PrimitiveElement>
 {/if}

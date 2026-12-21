@@ -47,6 +47,8 @@ export interface ToolbarRuntime {
   update: (inputs: Partial<ToolbarProps>) => void;
   isConfiguredDisabled: (id: string) => boolean;
   getTabStop: (part: ToolbarPart) => string | null;
+  getTabStopPart: () => ToolbarPart | undefined;
+  getPartVersion: () => string;
   getState: () => ToolbarState;
   subscribe: (callback: (state: ToolbarState) => void) => () => void;
   destroy: () => void;
@@ -242,6 +244,11 @@ export function createToolbarRuntime(props: ToolbarProps): ToolbarRuntime {
     getTabStop(part) {
       const { tabStop, tabStopPart } = store.getState();
       return tabStopPart && tabStopPart !== part ? null : tabStop;
+    },
+    getTabStopPart: () => store.getState().tabStopPart,
+    getPartVersion() {
+      const { tabStop, tabStopPart } = store.getState();
+      return tabStop === null ? '' : `${tabStopPart ?? ''}:${tabStop}`;
     },
     getState: () => publicState(store.getState()),
     subscribe: (callback) => store.subscribe((snapshot) => callback(publicState(snapshot))),
