@@ -144,3 +144,36 @@ export function createCloudflareFlowFnProvider(
     },
   };
 }
+
+export {
+  createProcessingContainerDispatcher,
+  DEFAULT_CONTAINER_BASE_URL,
+  DEFAULT_DISPATCH_MAX_BODY_BYTES,
+  DEFAULT_DISPATCH_MAX_RESPONSE_BYTES,
+  DEFAULT_DISPATCH_RETRY_DELAY_SECONDS,
+  MAX_DISPATCH_ATTEMPTS,
+  MAX_DISPATCH_RETRY_DELAY_SECONDS,
+  MAX_JOB_FIELD_LENGTH,
+  parseProcessingJobEnvelope,
+} from './dispatch.js';
+export type {
+  ContainerFetchResponse,
+  ContainerJobOutcome,
+  ContainerProcessorInstance,
+  ContainerRetryOutcome,
+  ContainerSuccessOutcome,
+  ContainerTerminalOutcome,
+  ProcessingContainerBinding,
+  ProcessingContainerDispatcher,
+  ProcessingContainerDispatcherOptions,
+  ProcessingDispatchResult,
+  ProcessingDispatchRetryable,
+  ProcessingDispatchRetryReason,
+  ProcessingDispatchSuccess,
+  ProcessingDispatchTerminal,
+  ProcessingDispatchTerminalReason,
+  ProcessingJobDispatchFn,
+  ProcessingJobDispatchOptions,
+  ProcessingJobEnvelope,
+  ProcessingJobIdentity,
+} from './dispatch.js';

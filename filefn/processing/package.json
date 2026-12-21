@@ -13,6 +13,10 @@
     "./queues/cloudflare": {
       "types": "./dist/queues/cloudflare.d.ts",
       "default": "./dist/queues/cloudflare.js"
+    },
+    "./queues/dispatch": {
+      "types": "./dist/queues/dispatch.d.ts",
+      "default": "./dist/queues/dispatch.js"
     }
   },
   "files": [
