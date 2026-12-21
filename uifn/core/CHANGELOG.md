@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.35
+
+- Release alongside @uifn/registry and the uifn front door for the @uifn/dom selector safety fixes.
+
 ## 0.0.34
 
 - ESM primitive subpaths share core runtime modules while keeping each primitive tree-shakable. CommonJS subpaths remain self-contained bundles.

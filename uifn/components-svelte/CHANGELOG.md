@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.35
+
+- Update dependency pins for the @uifn/dom selector safety fixes.
+
 ## 0.0.34
 
 - Update dependency pins for the shared core primitive runtime.

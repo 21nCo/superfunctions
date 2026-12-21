@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.36
+
+- Update dependency pins for the @uifn/dom selector safety fixes.
+
 ## 0.0.35
 
 - Use the registry catalog for the shared core primitive runtime.

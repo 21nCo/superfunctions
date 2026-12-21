@@ -8,6 +8,7 @@ import {
 import { createUIFnOverlayDomBinding } from './overlay';
 import type { UIFnDomPlatform } from './platform';
 import { createUIFnPopupDomBinding } from './popup';
+import { queryUIFnSelector } from './selector';
 
 // The DOM wiring the headless adapters (@uifn/react, @uifn/svelte, @uifn/solid) install for a mounted primitive.
 // Each generated definition lists the installers its primitive needs, with that primitive's parts and state keys
@@ -81,7 +82,7 @@ export const uifnOverlayAdapterBinding: UIFnAdapterDomBinding = /* @__PURE__ */ 
 export const uifnTourOverlayAdapterBinding: UIFnAdapterDomBinding = /* @__PURE__ */ overlayBinding(
   ({ controller }, content) => {
     const target = (controller?.getState().currentStep as { target?: unknown } | undefined)?.target;
-    return typeof target === 'string' ? content.ownerDocument.querySelector<HTMLElement>(target) : null;
+    return typeof target === 'string' ? queryUIFnSelector<HTMLElement>(content.ownerDocument, target) : null;
   },
 );
 

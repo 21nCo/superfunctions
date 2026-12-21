@@ -1,5 +1,6 @@
 import { createUIFnError } from '@uifn/core/errors';
 import type { UIFnDomRoot, UIFnDomScope } from './scope';
+import { queryUIFnSelector } from './selector';
 
 export type UIFnPortalTarget = Element | ShadowRoot | string | (() => Element | ShadowRoot | null);
 
@@ -131,7 +132,7 @@ export function resolveUIFnPortalTarget(
     : root.nodeType === 9
       ? root as Document
       : root.ownerDocument;
-  if (typeof target === 'string') return root.querySelector(target);
+  if (typeof target === 'string') return queryUIFnSelector(root, target);
   if (target) return target;
   if (root.nodeType === 11) return root as ShadowRoot;
   return document?.body ?? document?.documentElement ?? null;

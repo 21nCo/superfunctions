@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.34
+
+- Treat a malformed tour anchor or portal target selector as a missing target instead of throwing a raw `SyntaxError`; a portal reports it through its typed missing-target error.
+- Find menu items by comparing `data-value` exactly, so values with quotes, backslashes or line breaks resolve without building a selector.
+
 ## 0.0.33
 
 - Update dependency pins for the shared core primitive runtime.
