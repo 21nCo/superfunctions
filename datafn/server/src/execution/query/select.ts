@@ -4,10 +4,10 @@
 
 import type { DatafnSchema, DatafnRelationSchema } from "../../core-types.js";
 import {
-  endpointIncludes,
   endpointList,
   findRelationMatch,
   firstEndpoint,
+  getQueryOmitFields,
   isSelfHtree,
   omitQueryFields as applyOmit,
   parseSelectToken,
@@ -23,7 +23,6 @@ import {
 } from "@datafn/core";
 import type { DataStore } from "../store.js";
 import { getReadableRelationFields, isPrivateShareableResource } from "../../validation/authz.js";
-import { fkResourceFieldForRelation } from "../relations/foreign-key.js";
 import { foreignKeyTargetResolver, getForeignKeyRelatedRecords, hasPredicateField, isPolymorphicForeignKey, resolvePredicateEndpoint } from "./filters.js";
 
 export type { SelectToken } from "@datafn/core";
@@ -141,36 +140,6 @@ function htreeAncestors(
 }
 
 /**
- * EXE-014: Compute FK fields to omit for a target resource, cached per (schema, targetResource) pair.
- * Avoids O(N) recomputation inside per-record loops.
- */
-const _fkOmitCache = new WeakMap<DatafnSchema, Map<string, Set<string>>>();
-
-function getFkFieldsToOmit(schema: DatafnSchema, targetResource: string): Set<string> {
-  let perSchema = _fkOmitCache.get(schema);
-  if (!perSchema) {
-    perSchema = new Map();
-    _fkOmitCache.set(schema, perSchema);
-  }
-  let cached = perSchema.get(targetResource);
-  if (cached) return cached;
-
-  cached = new Set<string>();
-  if (schema.relations) {
-    for (const rel of schema.relations) {
-      if (endpointIncludes(rel.from, targetResource) && rel.type === "many-one") {
-        const fkField = relationFkFieldForManyOne(rel);
-        cached.add(fkField);
-        const discriminatorField = fkResourceFieldForRelation(rel);
-        if (discriminatorField) cached.add(discriminatorField);
-      }
-    }
-  }
-  perSchema.set(targetResource, cached);
-  return cached;
-}
-
-/**
  * Materialize select tokens for a record
  */
 export function materializeSelect(
@@ -181,7 +150,7 @@ export function materializeSelect(
   store: DataStore,
   omit?: string[],
   metadata?: QueryMetadata,
-  options?: { visibleJoinRowsOnly?: boolean; enforceRelationFields?: boolean },
+  options?: { visibleJoinRowsOnly?: boolean; enforceRelationFields?: boolean; relationPage?: boolean },
 ): Record<string, unknown> {
   const resourceSchema = schema.resources.find((r) => r.name === resource);
   if (!resourceSchema) return { id: record.id };
@@ -207,13 +176,7 @@ export function materializeSelect(
   // columns, replace clears). Expose them as undefined in query results.
   record = stripNullsForNonNullableFields(record, resourceSchema);
 
-  // EXE-014: Use cached FK omit-set computation
-  const fkFieldsToOmit = getFkFieldsToOmit(schema, resource);
-
-  // Merge user-provided omit with auto-omitted FK fields
-  const effectiveOmit = omit
-    ? [...omit, ...Array.from(fkFieldsToOmit)]
-    : Array.from(fkFieldsToOmit);
+  const effectiveOmit = getQueryOmitFields(schema, resource, select, omit);
 
   // If select is omitted, return all schema-defined fields + id
   if (!select || select.length === 0) {
@@ -337,7 +300,8 @@ export function materializeSelect(
     const htreeRelation = findRelation(schema, resource, parsed.baseName);
     if (htreeRelation?.relation.type === "htree") {
       if (parsed.baseName === "children") {
-        if (!isSelfHtree(htreeRelation.relation, resource) && !hasHtreePath(record, htreeRelation.relation)) continue;
+        if ((options?.relationPage || !isSelfHtree(htreeRelation.relation, resource)) &&
+          !hasHtreePath(record, htreeRelation.relation)) continue;
         if (parsed.directive === "*" || parsed.directive === "**") {
           const fields = getReadableRelationFields(schema, resourceSchema);
           result[parsed.baseName] = filterAncestorInactiveRecords(
@@ -427,19 +391,7 @@ export function materializeSelect(
     result.id = record.id;
   }
 
-  // A key the select names stays in the result even when it is also a
-  // foreign key: a many-one `parent` relation storing its id in `parent`
-  // selected as `parent` or expanded as `parent.*`. Only the user's omit
-  // list can remove it.
-  const explicitlySelected = new Set(
-    select
-      .filter((token): token is string => typeof token === "string" && token !== "*")
-      .map((token) => token.split(".")[0]),
-  );
-  return applyOmit(
-    result,
-    effectiveOmit.filter((field) => !explicitlySelected.has(field) || omit?.includes(field)),
-  );
+  return applyOmit(result, effectiveOmit);
 }
 
 /**

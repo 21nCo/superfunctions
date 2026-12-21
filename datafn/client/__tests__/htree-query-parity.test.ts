@@ -184,12 +184,14 @@ describe("public htree query parity", () => {
     await seedAndClone([
       { id: root, lineage: null },
       { id: healthy, upperId: root, lineage: root },
+      { id: "objective:grand", upperId: healthy, lineage: `${root}-${healthy}` },
       { id: legacy, upperId: root },
       { id: unrelated, lineage: "" },
       { id: "objective:storedChild", lineage: unrelated },
     ]);
     await expectChildren(root, ["children.*"], expected);
-    await expectChildren(root, ["children.**"], expected);
+    await expectChildren(root, ["children.**"], hidden === "lineage" ? [] : [healthy, "objective:grand"]);
+    await expectChildren(healthy, ["children.*"], hidden === "lineage" ? [] : ["objective:grand"]);
     await expectChildren(unrelated, ["children.**"], hidden === "lineage" ? [] : ["objective:storedChild"]);
     expect(requests).not.toContain("/datafn/query");
   });
@@ -208,6 +210,42 @@ describe("public htree query parity", () => {
     await expectChildren(legacy, ["children.*"], []);
     await expectChildren(root, ["children.**"], [legacy]);
     await expectChildren(competing, ["children.*"], ["objective:otherChild"]);
+  });
+
+  it("keeps corroborated stored paths in their own tree", async () => {
+    await startFixture(schema);
+    const competing = `${root}-${healthy}`;
+    const leaf = "objective:leaf";
+    await seedAndClone([
+      { id: root, lineage: "" },
+      { id: healthy, lineage: root, upperId: root },
+      { id: competing, lineage: "" },
+      { id: leaf, lineage: competing, upperId: healthy },
+    ]);
+    await expectChildren(root, ["children.**"], [healthy, leaf]);
+    await expectChildren(healthy, ["children.*"], [leaf]);
+    await expectChildren(competing, ["children.*"], []);
+  });
+
+  it("omits raw many-one fields the selection leaves unnamed", async () => {
+    const objective = schema.resources[0];
+    await startFixture({
+      ...schema,
+      resources: [{
+        ...objective,
+        fields: [...objective.fields, { name: "ownerId", type: "string" }],
+        permissions: { read: { fields: ["label", "upperId", "lineage", "ownerId", "isAncestorInactive"] } },
+      }],
+      relations: [...schema.relations ?? [], {
+        type: "many-one", from: "objective", to: "objective", relation: "owner", fkField: "ownerId",
+      }],
+    });
+    await seedAndClone([
+      { id: root, lineage: "" },
+      { id: legacy, upperId: root, ownerId: root },
+    ]);
+    await expectChildren(root, ["children.*"], [legacy]);
+    await expectChildren(root, ["ownerId", "children.*"], [legacy]);
   });
 
   it("keeps new expansion conservative when clone withholds the inactivity flag", async () => {

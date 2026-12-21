@@ -132,10 +132,20 @@ describe("DFQL Htree (Phase 13)", () => {
       }),
     }), {});
     const body = await response.json();
-    expect(body).toMatchObject({ ok: true, result: { data: [{ children: [
-      { id: "goal:legacy" },
-      { id: "goal:relative" },
-    ] }] } });
+    expect(body.ok).toBe(true);
+    expect(body.result.data[0].children.map((row: { id: string }) => row.id)).toEqual(["goal:legacy"]);
+  });
+
+  it("keeps the relation page empty when the anchor has no stored path", async () => {
+    await seedFixture(adapter, { records: { goal: [
+      { id: "goal:root", label: "Root", ancestry: null },
+      { id: "goal:child", label: "Child", ancestry: "goal:root", parentId: "goal:root" },
+    ] } });
+    const response = await router.handle(new Request("http://localhost/datafn/query", {
+      method: "POST",
+      body: JSON.stringify({ resource: "goal", version: 1, id: "goal:root", relation: "children" }),
+    }), {});
+    expect(await response.json()).toMatchObject({ ok: true, result: { data: [] } });
   });
 
   // TV-HTREE-002: Unsupported htree token forms are rejected

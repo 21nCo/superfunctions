@@ -14,6 +14,7 @@ import {
   findRelationMatch,
   firstEndpoint,
   getJoinStoreKey,
+  getQueryOmitFields,
   isSelfHtree,
   omitQueryFields,
   parseSortTerms,
@@ -252,10 +253,12 @@ export async function executeLocalQuery(
       select,
       query.metadata as Record<string, unknown> | undefined,
     );
-    if (Array.isArray(query.omit) && (select.includes("children.*") || select.includes("children.**"))) {
+    if (select.includes("children.*") || select.includes("children.**")) {
       const children = findRelationMatch(schema, resource, "children");
       if (children?.direction === "forward" && isSelfHtree(children.relation, resource)) {
-        const omit = query.omit as string[];
+        const omit = getQueryOmitFields(
+          schema, resource, select, Array.isArray(query.omit) ? query.omit as string[] : undefined,
+        );
         records = records.map((record) => omitQueryFields(record, omit));
       }
     }

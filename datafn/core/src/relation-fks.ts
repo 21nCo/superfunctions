@@ -19,6 +19,36 @@ export function relationFkFieldForManyOne(relation: DatafnRelationSchema): strin
   return relation.fkField || relation.foreignKey || `${relation.relation ?? firstEndpoint(relation.to)}Id`;
 }
 
+const queryFkOmitCache = new WeakMap<DatafnSchema, Map<string, ReadonlySet<string>>>();
+
+/** Include explicit omissions and raw many-one keys the selection leaves unnamed. */
+export function getQueryOmitFields(
+  schema: DatafnSchema,
+  resource: string,
+  select?: string[],
+  omit?: string[],
+): string[] {
+  let cached = queryFkOmitCache.get(schema);
+  if (!cached) {
+    cached = new Map();
+    queryFkOmitCache.set(schema, cached);
+  }
+  let keys = cached.get(resource);
+  if (!keys) {
+    const fields = new Set<string>();
+    for (const relation of schema.relations ?? []) {
+      if (relation.type !== "many-one" || !endpointIncludes(relation.from, resource)) continue;
+      fields.add(relationFkFieldForManyOne(relation));
+      if (endpointList(relation.to).length > 1) fields.add(fkResourceFieldForRelation(relation, "to"));
+    }
+    keys = fields;
+    cached.set(resource, keys);
+  }
+  const selected = new Set(select?.filter((token) => typeof token === "string" && token !== "*")
+    .map((token) => token.split(".")[0]));
+  return [...(omit ?? []), ...[...keys].filter((field) => !selected.has(field))];
+}
+
 function fkResourceFieldForRelation(
   relation: DatafnRelationSchema,
   side: "from" | "to",

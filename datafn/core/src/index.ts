@@ -184,6 +184,7 @@ export {
 
 export {
   type DatafnRelationFkField,
+  getQueryOmitFields,
   getRelationFkFieldsForResource,
   normalizeRelationFkRecord,
   relationFkFieldForManyOne,

@@ -46,10 +46,7 @@ export function selectHtreeChildren(
   const selfTree = isSelfHtree(relation, resource);
   const hidesInactive = relation.inheritsInactive === true && !includeAncestorInactive &&
     readable && !readable.has(ANCESTOR_INACTIVE_FIELD);
-  // Keep existing direct lookups with a stored anchor. Recursive and
-  // missing-anchor lookups need path and inactivity evidence the client has.
-  if (selfTree && (hidesInactive || (readable && !readable.has(pathField))) &&
-    (deep || anchor[pathField] == null)) return [];
+  if (selfTree && (hidesInactive || (readable && !readable.has(pathField)))) return [];
   const fkField = selfTree && !hidesInactive &&
     (!readable || (readable.has(pathField) && readable.has(fk))) ? fk : undefined;
   const anchorPath = readHtreePath(anchor[pathField]);
@@ -57,13 +54,15 @@ export function selectHtreeChildren(
     typeof anchor[fkField] === "string" && anchor[fkField] !== "";
   const prefix = anchorPath ? `${anchorPath}-${anchorId}` : anchorId;
   const depth = segmentCount(prefix);
-  const rootKeys = new Set(candidates.flatMap((row) =>
-    typeof row.id === "string" && !readHtreePath(row[pathField]) ? [row.id] : [],
-  ));
-  const pathlessChildren = new Set(candidates.flatMap((row) =>
-    typeof row.id === "string" && row[pathField] == null && fkField &&
-    typeof row[fkField] === "string" && row[fkField] !== "" ? [row.id] : [],
-  ));
+  const rootKeys = new Set<string>();
+  const rowsById = new Map<string, Row>();
+  if (selfTree) {
+    for (const row of candidates) {
+      if (typeof row.id !== "string") continue;
+      if (!readHtreePath(row[pathField])) rootKeys.add(row.id);
+      if (fkField) rowsById.set(row.id, row);
+    }
+  }
   const hasCompetingRoot = (path: string, prefixLength: number) => {
     for (let end = path.length; end > prefixLength; end = path.lastIndexOf("-", end - 1)) {
       if (rootKeys.has(path.slice(0, end))) return true;
@@ -72,7 +71,7 @@ export function selectHtreeChildren(
   };
 
   const result: Child[] = [];
-  const seen = new Set([anchorId]);
+  const seen = new Set(selfTree ? [anchorId] : []);
   const add = (row: Row, childDepth: number) => {
     if (typeof row.id !== "string" || seen.has(row.id)) return;
     seen.add(row.id);
@@ -87,15 +86,23 @@ export function selectHtreeChildren(
     if (path) {
       if (hasExplicitParent) continue;
       const parent = fkField ? row[fkField] : undefined;
-      // A path ending at an explicitly linked row with no stored path does
-      // not establish which coordinate that row used.
-      if (typeof parent === "string" && parent !== anchorId &&
-        pathlessChildren.has(parent) && (path === parent || path.endsWith(`-${parent}`))) continue;
-      if (path === prefix && (!prefixIsCompetingRoot || (fkField && row[fkField] === anchorId))) {
+      const parentRow = typeof parent === "string" ? rowsById.get(parent) : undefined;
+      const parentPath = parentRow ? readHtreePath(parentRow[pathField]) : "";
+      const parentMatchesPath = parentPath !== "" && path === `${parentPath}-${parent}`;
+      if (path === prefix) {
+        if (parentMatchesPath && parent !== anchorId) continue;
+        if (prefixIsCompetingRoot && parent !== anchorId) continue;
+        // A path ending at a pathless non-root needs a verified coordinate.
+        const grandparent = parentRow && fkField ? parentRow[fkField] : undefined;
+        if (parentRow && parentRow[pathField] == null && parent !== anchorId &&
+          typeof grandparent === "string" && grandparent && path.endsWith(`-${parent}`)) continue;
         add(row, depth);
-      } else if (deep && !prefixIsCompetingRoot && path.startsWith(`${prefix}-`) &&
-        !hasCompetingRoot(path, prefix.length)) {
-        add(row, segmentCount(path));
+      } else if (deep && !prefixIsCompetingRoot && path.startsWith(`${prefix}-`)) {
+        // If the stored path also names a root, its declared parent must
+        // corroborate the path from this anchor to the parent.
+        const parentUnderAnchor = parentMatchesPath && (parentPath === prefix ||
+          (parentPath.startsWith(`${prefix}-`) && !hasCompetingRoot(parentPath, prefix.length)));
+        if (parentUnderAnchor || !hasCompetingRoot(path, prefix.length)) add(row, segmentCount(path));
       }
     } else if (stored == null && fkField) {
       const parent = row[fkField];
