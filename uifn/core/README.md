@@ -38,7 +38,7 @@ Public imports include the package root; the explicit `aria`, `utils`, `errors`,
 
 `createFileUploadController` checks a selection on the client for user feedback only. These checks are not a security boundary.
 
-- `accept` filtering compares the file descriptor's `name` extension and its reported MIME `type` text. Core never reads the file contents, so a renamed file or a wrong reported type passes.
+- `accept` filtering compares the file descriptor's `name` extension and its reported MIME `type` text. A file passes when its name extension or reported type matches at least one configured rule. Core never reads the file contents, so a renamed file or a wrong reported type passes whenever that metadata matches a rule.
 - Selection defaults to one file. `maxFiles` applies only when `multiple` is set.
 - When `maxSize` is unset, files of any size are accepted. When `multiple` is set and `maxFiles` is unset, there is no limit on the number of files.
 - A selection that breaks a limit is rejected as a whole and reported through `onReject` with `'count'`, `'type'` or `'size'`. The files kept from the previous selection stay unchanged.

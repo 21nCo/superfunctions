@@ -39,12 +39,14 @@ describe('FileUpload selection limits', () => {
     const many = Array.from({ length: 250 }, (_, index) => file(`file-${index}.txt`, 1));
     controller.actions.selectFiles(many);
     expect(controller.state).toMatchObject({ status: 'accepted', fileCount: 250 });
+    expect(controller.actions.getFiles()).toEqual(many);
 
     const huge = [file('huge.bin', Number.MAX_SAFE_INTEGER, 'application/octet-stream'), file('empty.txt', 0)];
     controller.actions.selectFiles(huge);
     expect(controller.state).toMatchObject({ status: 'accepted', fileCount: 2, totalBytes: Number.MAX_SAFE_INTEGER });
+    expect(controller.actions.getFiles()).toEqual(huge);
     expect(rejected).toEqual([]);
-    expect(changes.map((files) => files.length)).toEqual([250, 2]);
+    expect(changes).toEqual([many, huge]);
     controller.destroy();
   });
 
