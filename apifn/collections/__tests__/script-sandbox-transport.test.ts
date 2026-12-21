@@ -313,13 +313,18 @@ describe("executeTestScript worker transport", () => {
   it("leaves shared request headers it could not carry untouched when a script only reads them", async () => {
     const bytes = Buffer.from("x");
     const shared: Record<string, unknown> = { a: "1", bytes };
-    Object.defineProperty(shared, "computed", { get: () => "c", enumerable: true, configurable: true });
+    const readHeader = vi.fn(() => "c");
+    const readRequest = vi.fn(() => "items");
+    Object.defineProperty(shared, "computed", { get: readHeader, enumerable: true, configurable: true });
     const req = { method: "GET", url: "http://localhost/items", headers: shared as Record<string, string> };
+    Object.defineProperty(req, "hint", { get: readRequest, enumerable: true });
     const { assertionResults } = await run(`test("read", () => expect(req.headers.a).to.equal("1"))`, { headers: shared as never }, { req });
 
     expect(assertionResults).toEqual([{ name: "read", passed: true }]);
     expect(shared.bytes).toBe(bytes);
-    expect(Object.getOwnPropertyDescriptor(shared, "computed")?.get).toBeTypeOf("function");
+    expect(Object.getOwnPropertyDescriptor(shared, "computed")?.get).toBe(readHeader);
+    expect(readHeader).not.toHaveBeenCalled();
+    expect(readRequest).not.toHaveBeenCalled();
   });
 
   it("replays the order change when a script removes and re-adds a map or set entry", async () => {

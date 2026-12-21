@@ -51,8 +51,10 @@ async function runScriptWorker(
 ): Promise<ScriptWorkerResult & { editChunks: TransportOp[][] }> {
   const entry = new URL(await getScriptWorkerUrl());
   const deadline = performance.now() + timeoutMs;
-  const requestHeaders = req.headers;
-  const before = { req: { ...req }, env: { ...env }, requestHeaders: { ...requestHeaders } };
+  const requestHeaders = tests ? undefined : req.headers;
+  const before = tests
+    ? { env: { ...env } }
+    : { req: { ...req }, env: { ...env }, headers: { ...requestHeaders } };
   const signal = cookies && new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
   const workerData: ScriptWorkerInput = {
     code, ...(tests ? {} : encodeScriptRequest(req)), env, timeoutMs, deadline, cookieSignal: signal, tests,
@@ -131,8 +133,8 @@ async function runScriptWorker(
   }
 
   applyPropertyChanges(env, before.env, result.env);
-  if (result.req && result.originalHeaders) {
-    applyPropertyChanges(requestHeaders, before.requestHeaders, result.originalHeaders);
+  if (before.req && before.headers && requestHeaders && result.req && result.originalHeaders) {
+    applyPropertyChanges(requestHeaders, before.headers, result.originalHeaders);
     const request = decodeScriptRequest({ req: result.req, urlIsObject: result.urlIsObject ?? false });
     if (request.headers === result.originalHeaders) request.headers = requestHeaders;
     applyPropertyChanges(req, before.req, request);
