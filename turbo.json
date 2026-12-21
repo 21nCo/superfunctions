@@ -306,7 +306,7 @@
     },
     "@uifn/recipes#build": {
       "dependsOn": ["^build"],
-      "outputs": ["dist/**"],
+      "outputs": ["dist/**", ".next/**", "!.next/cache/**", "out/**", ".svelte-kit/output/**", ".svelte-kit/cloudflare/**", ".svelte-kit/cloudflare-tmp/**"],
       "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/uifn/adapter-kit/src/merge-props.ts"]
     },
     "@uifn/recipes#typecheck": {
