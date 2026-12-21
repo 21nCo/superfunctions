@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.34
+
+- Refresh preset pins and the delivery catalog for the shared core primitive runtime.
+
 ## 0.0.33
 
 - Align exact UIfn dependencies with the @uifn/core editable selection fixes and the @uifn/adapter-kit shared event translation.

@@ -1,7 +1,6 @@
 #!/usr/bin/env node
-// Builds each uifn size fixture (an app that imports one primitive from one headless adapter) with Vite in
-// production mode, records the gzip size of its JavaScript, and fails when a fixture exceeds its budget or
-// ships code from an unrelated primitive. Budgets live in uifn/examples/size-fixtures/budgets.json.
+// Builds the uifn size fixtures with Vite in production mode and checks their gzip budgets and code markers.
+// Budgets live in uifn/examples/size-fixtures/budgets.json.
 //
 //   node scripts/verify-uifn-bundle-size.mjs                  check every fixture against its budget
 //   node scripts/verify-uifn-bundle-size.mjs --budgets <file> check against another budgets file
@@ -93,8 +92,10 @@ export const FRAMEWORKS = Object.freeze({
 });
 
 export const PRIMITIVES = Object.freeze(["tabs", "menu"]);
+const CORE_FIXTURE = "core/multi-primitive";
+const CORE_ERROR_TABLE_MARKER = "An overlay requiring an accessible name has none.";
 
-/** Every fixture id (`<framework>/<primitive>`) with its entry file. */
+/** Every adapter and core fixture with its entry file. */
 export function listFixtures(root = FIXTURE_ROOT) {
   const fixtures = [];
   for (const framework of Object.keys(FRAMEWORKS)) {
@@ -105,7 +106,9 @@ export function listFixtures(root = FIXTURE_ROOT) {
       fixtures.push({ id: `${framework}/${primitive}`, framework, primitive, entry: path.join(root, framework, entry) });
     }
   }
-  return fixtures;
+  const coreEntry = path.join(root, `${CORE_FIXTURE}.ts`);
+  if (!existsSync(coreEntry)) throw new Error(`size fixture ${CORE_FIXTURE} is missing ${coreEntry}`);
+  return [...fixtures, { id: CORE_FIXTURE, entry: coreEntry }];
 }
 
 /** Marker hits per unrelated primitive; a fixture's own primitive is never unrelated. */
@@ -148,13 +151,18 @@ export function parseBudgets(document, fixtureIds) {
   return { budgets, errors };
 }
 
-/** Failures for one measured fixture: over budget, or carrying an unrelated primitive's code. */
+/** Failures for one measured fixture: over budget or violating its marker check. */
 export function evaluateFixture({ id, primitive, gzipBytes: measured, source, budget }) {
   const failures = [];
   if (budget === undefined) failures.push({ code: "UIFN_BUNDLE_BUDGET_MISSING", fixture: id, gzipBytes: measured });
   else if (measured > budget) failures.push({ code: "UIFN_BUNDLE_BUDGET_EXCEEDED", fixture: id, gzipBytes: measured, budgetGzipBytes: budget });
-  for (const hit of findUnrelatedPrimitiveCode(source, primitive)) {
-    failures.push({ code: "UIFN_BUNDLE_UNRELATED_PRIMITIVE", fixture: id, primitive: hit.primitive, markers: hit.markers });
+  if (id === CORE_FIXTURE) {
+    const count = source.split(CORE_ERROR_TABLE_MARKER).length - 1;
+    if (count !== 1) failures.push({ code: "UIFN_BUNDLE_CORE_RUNTIME_COUNT", fixture: id, count });
+  } else {
+    for (const hit of findUnrelatedPrimitiveCode(source, primitive)) {
+      failures.push({ code: "UIFN_BUNDLE_UNRELATED_PRIMITIVE", fixture: id, primitive: hit.primitive, markers: hit.markers });
+    }
   }
   return failures;
 }
@@ -189,9 +197,13 @@ async function loadFrom(workspace, specifier) {
 /** Builds one fixture with Vite in production mode; returns its emitted JavaScript (all chunks, in name order). */
 export async function buildFixture(fixture) {
   const framework = FRAMEWORKS[fixture.framework];
-  const vite = await loadFrom(framework.workspace, "vite");
-  const pluginModule = await loadFrom(framework.workspace, framework.plugin.specifier);
-  const createPlugin = framework.plugin.exportName ? pluginModule[framework.plugin.exportName] : pluginModule.default;
+  const vite = await loadFrom(framework?.workspace ?? FRAMEWORKS.svelte.workspace, "vite");
+  const plugins = [];
+  if (framework) {
+    const pluginModule = await loadFrom(framework.workspace, framework.plugin.specifier);
+    const createPlugin = framework.plugin.exportName ? pluginModule[framework.plugin.exportName] : pluginModule.default;
+    plugins.push(createPlugin(framework.plugin.options));
+  }
   const outDir = mkdtempSync(path.join(tmpdir(), "uifn-size-fixture-"));
   try {
     const result = await vite.build({
@@ -199,7 +211,7 @@ export async function buildFixture(fixture) {
       root: path.dirname(fixture.entry),
       mode: "production",
       logLevel: "silent",
-      plugins: [createPlugin(framework.plugin.options)],
+      plugins,
       build: {
         outDir,
         emptyOutDir: true,
@@ -210,7 +222,7 @@ export async function buildFixture(fixture) {
         target: "es2020",
         rollupOptions: {
           input: fixture.entry,
-          external: (id) => framework.external.test(id),
+          external: framework && ((id) => framework.external.test(id)),
         },
       },
     });
@@ -363,7 +375,7 @@ export function recordBudgets(measurements, headroom = DEFAULT_HEADROOM) {
 }
 
 function formatReport(report) {
-  const lines = ["uifn per-primitive bundle size (gzip, framework runtime excluded)"];
+  const lines = ["uifn bundle size (gzip, framework runtime excluded)"];
   for (const entry of report.measurements) {
     const budget = entry.budgetGzipBytes === null ? "no budget" : `budget ${entry.budgetGzipBytes} B`;
     lines.push(`  ${entry.fixture.padEnd(14)} ${String(entry.gzipBytes).padStart(7)} B gzip  ${String(entry.rawBytes).padStart(8)} B raw  ${budget}`);
@@ -371,6 +383,7 @@ function formatReport(report) {
   for (const failure of report.failures) {
     if (failure.code === "UIFN_BUNDLE_BUDGET_EXCEEDED") lines.push(`  error: ${failure.fixture} is ${failure.gzipBytes} B gzip, over its ${failure.budgetGzipBytes} B budget`);
     else if (failure.code === "UIFN_BUNDLE_UNRELATED_PRIMITIVE") lines.push(`  error: ${failure.fixture} contains ${failure.primitive} code (${failure.markers.join(", ")})`);
+    else if (failure.code === "UIFN_BUNDLE_CORE_RUNTIME_COUNT") lines.push(`  error: ${failure.fixture} contains ${failure.count} copies of the core error table (expected 1)`);
     else if (failure.code === "UIFN_BUNDLE_BUDGET_MISSING") lines.push(`  error: ${failure.fixture} has no budget`);
     else if (failure.code === "UIFN_ADAPTER_ROOT_BARREL_IMPORT") lines.push(`  error: ${failure.location} imports the @uifn/core root barrel; import the subpath that owns the binding`);
     else lines.push(`  error: ${failure.message}`);
