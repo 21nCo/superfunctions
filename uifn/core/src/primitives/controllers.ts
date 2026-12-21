@@ -644,8 +644,8 @@ export function createToolbarController(
 ): ToolbarController {
   const machine = createToolbarRuntime(props);
   const { ids } = createControllerIds('Toolbar', 'toolbar', ['root', 'separator'] as const, env);
-  function buttonId(value: string) {
-    const id = itemId(ids.root, 'button', value);
+  function controlId(part: 'button' | 'link', value: string) {
+    const id = itemId(ids.root, part, value);
     if (value && normalizeUIFnIdToken(value) === value) return id;
     // The normalized spelling alone can collide with a distinct item value.
     const key = Array.from(value, (character) => character.codePointAt(0)!.toString(16)).join('.');
@@ -657,7 +657,7 @@ export function createToolbarController(
     if (next === null) return;
     event?.preventDefault?.();
     if (next !== value) {
-      focusUIFnPart(event, [buttonId(next), itemId(ids.root, 'link', next)]);
+      focusUIFnPart(event, [controlId('button', next), controlId('link', next)]);
     }
   }
   const parts: ToolbarControllerParts = {
@@ -688,9 +688,9 @@ export function createToolbarController(
         return mergePartProps(
           {
             role: 'button',
-            id: buttonId(value),
+            id: controlId('button', value),
             attributes: { type: 'button' },
-            tabIndex: machine.getTabStop() === value ? 0 : -1,
+            tabIndex: machine.getTabStop('button') === value ? 0 : -1,
             aria: {
               disabled: disabled || undefined,
             },
@@ -719,12 +719,11 @@ export function createToolbarController(
       name: 'link',
       getProps(value, userProps) {
         const state = machine.getState();
-        const item = state.items.find((entry) => entry.id === value);
-        const disabled = item?.disabled ?? false;
+        const disabled = state.disabled || machine.isConfiguredDisabled(value);
         return mergePartProps(
           {
-            id: itemId(ids.root, 'link', value),
-            tabIndex: state.focusedItem === value ? 0 : -1,
+            id: controlId('link', value),
+            tabIndex: machine.getTabStop('link') === value ? 0 : -1,
             aria: { disabled },
             data: {
               state: state.focusedItem === value ? 'active' : 'inactive',
@@ -733,7 +732,7 @@ export function createToolbarController(
             },
             on: {
               focus: () => machine.actions.focusItem(value),
-              keydown: (event) => machine.actions.handleKeyDown(keyFromEvent(event?.key), value),
+              keydown: (event) => onKeyDown(event, value),
             },
           },
           userProps,
