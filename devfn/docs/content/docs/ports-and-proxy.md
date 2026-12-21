@@ -37,3 +37,27 @@ The target port is fixed at 8445. If a DevFn release changes it, run `install` a
 `check` needs no privileges. It makes a TLS handshake and an HTTPS request to `https://rhombus.localhost` (or `--check-host <name>`, which must be a name served by a running preview) through `127.0.0.1:443`, and lists every TCP listener on port 443 on the machine with `netstat -an -p tcp` (`lsof` only names the processes it can see), failing on any listener that is not on `127.0.0.1` or `::1`. The redirect is a packet-filter rule, so no listener on 443 is expected; a process listening directly on loopback 443 makes the result inconclusive and also fails the check. Node does not use the system keychain, so `check` reports an untrusted DevFn certificate as information; `curl` and browsers use the keychain.
 
 `undo` makes one `sudo` call that removes the LaunchDaemon, flushes only the `com.apple/com.superfunctions.devfn` anchor (`pfctl -a ... -F nat` and `-F rules`), releases the recorded pf token, and deletes the files `install` created. It stops with an error, keeping the files and token, if the job is still loaded or the anchor still holds rules, so it can be run again. It is safe to run twice. `devfn forward-443 print` shows the rules without any privileges. The command supports macOS only; Linux needs no forward.
+
+## Attaching a plain `.localhost` name without a manifest (`devfn attach`)
+
+Apps started from their own command (without a `devfn.config` manifest or `devfn up`) can claim a single-label `<name>.localhost` route for a loopback port while the process runs, via the CLI or the `@devfn/proxy/attach` Node API:
+
+```bash
+npx devfn attach diffpanel --port 7377                  # holds the name until Ctrl-C
+npx devfn attach diffpanel --port 7377 -- node app.js   # holds while app.js runs, exits with its status
+npx devfn attach diffpanel --port 7377 --tls none       # plain http://diffpanel.localhost:<httpPort>
+```
+
+```ts
+import { attach } from "@devfn/proxy/attach";
+
+const handle = await attach({ name: "diffpanel", port: 7377 });
+console.log(handle.url); // https://diffpanel.localhost when forward-443 is active, else :8443
+// ...
+await handle.release();
+```
+
+- **Scope and validation.** Names must be a single lowercase DNS label under `.localhost` (1-63 characters, no dots, no uppercase, no registered domains). Targets must be literal loopback addresses (`127.0.0.1` or `::1`); public addresses are refused before any state is written.
+- **Shared claim store and conflicts.** Attach uses the same `local-names.json` store and supervised Caddy as `devfn up --name`. If another live attach or `devfn up --name` lifecycle holds the name, attach fails with `DEVFN_LOCAL_NAME_HELD` naming the holder.
+- **No privilege changes.** Attach never asks for `sudo` or modifies system settings. It reports whether `forward-443` is installed and prints the port-less `https://<name>.localhost` URL only when `forward-443 check` passes (or Caddy already listens on 443); otherwise it returns `https://<name>.localhost:<httpsPort>`.
+- **Crash recovery and inspection.** Each attach claim records the holder's PID and process birth signature, so a process killed with `SIGKILL` or a reused PID with a different start identity is treated as dead and reclaimed by the next `attach`, `up`, `down`, `devfn ports gc`, or `devfn doctor`. `devfn status`, `devfn url`, and `devfn doctor` list active attached names with their holder PID.

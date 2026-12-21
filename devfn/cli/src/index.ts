@@ -1,6 +1,8 @@
 #!/usr/bin/env node
+import { spawn } from "node:child_process";
 import { lstatSync, readFileSync, type BigIntStats } from "node:fs";
 import { constants, lstat, open, realpath, rm, writeFile, type FileHandle } from "node:fs/promises";
+import { constants as osConstants } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -20,12 +22,14 @@ import {
   ephemeralOriginDomain, resolveInstanceIdentity, resolveTunnelBinding, startOAuthRelay, stopOAuthRelay, tunnelStatus, unregisterDomain, unregisterTunnelBinding, type TunnelBindingInput,
 } from "@devfn/core";
 import { FilePortRegistry, renderPortInventory } from "@devfn/ports";
+import { attach, listAttachedNames, reclaimDeadAttaches, type AttachedName, type AttachTlsMode } from "@devfn/proxy/attach";
 import { defaultStateDir } from "@devfn/config";
 import { forwardCommand } from "./forward-443.js";
 
 interface ParsedArgs {
   command: string;
   positionals: string[];
+  commandArgs: string[];
   json: boolean;
   yes: boolean;
   trust: boolean;
@@ -35,6 +39,7 @@ interface ParsedArgs {
   stateDir?: string;
   output?: string;
   tail?: number;
+  port?: number;
   allowPublic: boolean;
   tls?: string;
   certificateFile?: string;
@@ -53,7 +58,7 @@ interface ParsedArgs {
   timeoutSeconds?: number;
 }
 
-export interface CliOptions { cwd?: string; env?: NodeJS.ProcessEnv; stdout?: (text: string) => void; stderr?: (text: string) => void }
+export interface CliOptions { cwd?: string; env?: NodeJS.ProcessEnv; stdout?: (text: string) => void; stderr?: (text: string) => void; signal?: AbortSignal }
 
 const HELP = `DevFn — portable local development environments
 
@@ -70,6 +75,8 @@ Commands:
   doctor               Diagnose runtimes, Docker, ports, leases, and proxy
   ports [gc|report]    Inspect, reconcile, collect (incl. orphaned routes), or report port state
   url [name]           Print resolved local URLs
+  attach <name> --port <port> [--tls none] [-- <command> ...]
+                       Hold a plain <name>.localhost route for a loopback port while a process runs
   domains [list|register|unregister]  Manage machine-owned development domains
   oauth-relay [status|start <domain>|stop]  Manage the machine's OAuth callback relay
   forward-443 [install|check|undo|print]
@@ -99,10 +106,11 @@ Options:
   --state-dir <path>   Override machine state (primarily for testing)
   --output <path>      Write a ports report
   --tail <count>       Limit log lines
-  --tls <mode>         Domain TLS: internal or certificate
+  --port <port>        attach: loopback TCP port to proxy to (1-65535)
+  --tls <mode>         Domain TLS (internal|certificate) or attach TLS (internal|none)
   --cert <path>        Certificate PEM for certificate TLS
   --key <path>         Private key PEM for certificate TLS
-  --host <label>       OAuth relay host label under its domain (default auth)
+  --host <label>       OAuth relay host label (default auth) or attach loopback host (127.0.0.1|::1)
   --provider <name>    Tunnel binding provider: cloudflare (default) or ngrok
   --domain, --account-id, --zone-id, --tunnel-id, --credentials-file, --api-token-env
                        Cloudflare binding fields; the token is read from the named variable, never stored
@@ -120,12 +128,14 @@ const TUNNEL_OPTIONS = { "--provider": "provider", "--domain": "domain", "--acco
 
 function parse(argv: readonly string[]): ParsedArgs {
   const positionals: string[] = [];
+  const commandArgs: string[] = [];
   const values: Record<string, string | boolean> = {};
   const rerunTasks: string[] = [];
   const localNames: Record<string, string> = Object.create(null) as Record<string, string>;
-  const takesValue = new Set(["--profile", "--runtime", "--config", "--state-dir", "--output", "--tail", "--tls", "--cert", "--key", "--host", "--check-host", "--timeout", ...Object.keys(TUNNEL_OPTIONS)]);
+  const takesValue = new Set(["--profile", "--runtime", "--config", "--state-dir", "--output", "--tail", "--port", "--tls", "--cert", "--key", "--host", "--check-host", "--timeout", ...Object.keys(TUNNEL_OPTIONS)]);
   for (let index = 0; index < argv.length; index += 1) {
     const token = argv[index];
+    if (token === "--") { commandArgs.push(...argv.slice(index + 1)); break; }
     if (!token.startsWith("--")) { positionals.push(token); continue; }
     if (token === "--rerun-task") {
       const value = argv[index + 1];
@@ -156,12 +166,16 @@ function parse(argv: readonly string[]): ParsedArgs {
   const tailValue = values["--tail"];
   const tail = typeof tailValue === "string" && /^\d+$/.test(tailValue) ? Number(tailValue) : undefined;
   if (tailValue !== undefined && (tail === undefined || !Number.isSafeInteger(tail))) throw new DevFnError("DEVFN_RUNTIME_INVALID", "--tail must be a non-negative integer.");
+  const portValue = values["--port"];
+  const port = typeof portValue === "string" && /^\d+$/.test(portValue) ? Number(portValue) : undefined;
+  if (portValue !== undefined && (port === undefined || !Number.isInteger(port) || port < 1 || port > 65535)) throw new DevFnError("DEVFN_RUNTIME_INVALID", "--port must be an integer between 1 and 65535.");
   const timeoutValue = values["--timeout"];
   const timeoutSeconds = typeof timeoutValue === "string" && /^(\d+(\.\d+)?|\.\d+)$/.test(timeoutValue) ? Number(timeoutValue) : undefined;
   if (timeoutValue !== undefined && (timeoutSeconds === undefined || !(timeoutSeconds > 0) || timeoutSeconds > 2_147_483)) throw new DevFnError("DEVFN_RUNTIME_INVALID", "--timeout must be a positive number of seconds (at most 2147483).");
   return {
     command: values["--help"] ? "help" : values["--version"] ? "version" : positionals.shift() ?? "help",
     positionals,
+    commandArgs,
     json: values["--json"] === true,
     yes: values["--yes"] === true,
     trust: values["--trust"] === true,
@@ -172,6 +186,7 @@ function parse(argv: readonly string[]): ParsedArgs {
     ...(typeof values["--state-dir"] === "string" ? { stateDir: values["--state-dir"] } : {}),
     ...(typeof values["--output"] === "string" ? { output: values["--output"] } : {}),
     ...(tail === undefined ? {} : { tail }),
+    ...(port === undefined ? {} : { port }),
     ...(typeof values["--tls"] === "string" ? { tls: values["--tls"] } : {}),
     ...(typeof values["--cert"] === "string" ? { certificateFile: values["--cert"] } : {}),
     ...(typeof values["--key"] === "string" ? { keyFile: values["--key"] } : {}),
@@ -379,26 +394,188 @@ async function initCommand(args: ParsedArgs, cwd: string): Promise<Record<string
 
 type LoadedConfig = Awaited<ReturnType<typeof trustedConfig>>;
 
-async function portsCommand(args: ParsedArgs, cwd: string, stateDir: string, loaded: LoadedConfig): Promise<unknown> {
+interface AttachedSummaryItem {
+  name: string;
+  hostname: string;
+  url: string;
+  urls: string[];
+  targetHost: "127.0.0.1" | "::1";
+  targetPort: number;
+  tls: AttachTlsMode;
+  pid: number;
+  holder: string;
+}
+
+function formatAttachedSummary(items: readonly AttachedName[]): AttachedSummaryItem[] {
+  return items.map((item) => ({
+    name: item.name,
+    hostname: item.hostname,
+    url: item.url,
+    urls: item.urls,
+    targetHost: item.targetHost,
+    targetPort: item.targetPort,
+    tls: item.tls,
+    pid: item.pid,
+    holder: `pid ${item.pid}`,
+  }));
+}
+
+async function attachCommand(
+  args: ParsedArgs,
+  cwd: string,
+  stateDir: string,
+  options: CliOptions,
+  output: ReturnType<typeof createOutput>,
+): Promise<number> {
+  if (args.positionals.length !== 1) {
+    throw new DevFnError("DEVFN_RUNTIME_INVALID", "Usage: devfn attach <name> --port <port> [--host <addr>] [--tls none|internal] [--json] [-- <command> ...].");
+  }
+  if (args.port === undefined) {
+    throw new DevFnError("DEVFN_RUNTIME_INVALID", "devfn attach requires --port <port>.");
+  }
+  const hasCommand = args.commandArgs.length > 0;
+  const env = options.env ?? process.env;
+  const handle = await attach({
+    name: args.positionals[0],
+    port: args.port,
+    ...(args.host !== undefined ? { host: args.host } : {}),
+    ...(args.tls !== undefined ? { tls: args.tls as AttachTlsMode } : {}),
+    stateDir,
+    env,
+    waitForHealth: !hasCommand,
+    registerExitHandlers: false,
+    ...(options.signal ? { signal: options.signal } : {}),
+  });
+
+  if (hasCommand) {
+    if (!args.json) plainLines([handle.url], options);
+    const writeStdout = options.stdout ?? ((text: string) => { process.stdout.write(text); });
+    const writeStderr = options.stderr ?? ((text: string) => { process.stderr.write(text); });
+    const pipeOutput = args.json || options.stdout !== undefined || options.stderr !== undefined;
+    let exitCode = 1;
+    try {
+      const child = spawn(args.commandArgs[0], args.commandArgs.slice(1), {
+        cwd,
+        env: { ...env, DEVFN_ATTACH_URL: handle.url, DEVFN_ATTACH_HOSTNAME: handle.hostname },
+        stdio: pipeOutput ? ["ignore", "pipe", "pipe"] : "inherit",
+      });
+      if (pipeOutput) {
+        child.stdout?.on("data", (chunk: Buffer) => {
+          const text = chunk.toString("utf8");
+          if (args.json) writeStderr(text);
+          else writeStdout(text);
+        });
+        child.stderr?.on("data", (chunk: Buffer) => writeStderr(chunk.toString("utf8")));
+      }
+      const forwarders = new Map<NodeJS.Signals, () => void>();
+      const onAbort = () => { try { child.kill("SIGTERM"); } catch { /* exited */ } };
+      for (const signal of START_SIGNALS) {
+        const handler = () => { try { child.kill(signal); } catch { /* exited */ } };
+        forwarders.set(signal, handler);
+        process.on(signal, handler);
+      }
+      options.signal?.addEventListener("abort", onAbort, { once: true });
+      try {
+        const outcome = await new Promise<{ code: number | null; signal: NodeJS.Signals | null } | { error: Error }>((resolve) => {
+          child.once("error", (error) => resolve({ error }));
+          child.once("exit", (code, signal) => resolve({ code, signal }));
+        });
+        if ("error" in outcome) {
+          throw new DevFnError("DEVFN_RUNTIME_INVALID", `Could not start command ${args.commandArgs[0]}: ${outcome.error.message}`);
+        }
+        exitCode = outcome.code !== null
+          ? outcome.code
+          : outcome.signal
+            ? 128 + (osConstants.signals[outcome.signal] ?? 1)
+            : 1;
+      } finally {
+        for (const [signal, handler] of forwarders) process.removeListener(signal, handler);
+        options.signal?.removeEventListener("abort", onAbort);
+      }
+    } finally {
+      await handle.release();
+    }
+    if (args.json) {
+      output.json(redactResult({
+        ok: exitCode === 0,
+        name: handle.name,
+        hostname: handle.hostname,
+        url: handle.url,
+        urls: handle.urls,
+        targetHost: handle.targetHost,
+        targetPort: handle.targetPort,
+        tls: handle.tls,
+        pid: handle.pid,
+        forward443: handle.forward443,
+        exitCode,
+      }, false));
+    }
+    return exitCode;
+  }
+
+  try {
+    if (args.json) {
+      output.json(redactResult({
+        ok: true,
+        name: handle.name,
+        hostname: handle.hostname,
+        url: handle.url,
+        urls: handle.urls,
+        targetHost: handle.targetHost,
+        targetPort: handle.targetPort,
+        tls: handle.tls,
+        pid: handle.pid,
+        forward443: handle.forward443,
+      }, false));
+    } else {
+      plainLines([handle.url], options);
+    }
+    await new Promise<void>((resolve) => {
+      if (options.signal?.aborted) { resolve(); return; }
+      const handlers = new Map<NodeJS.Signals, () => void>();
+      const done = () => {
+        for (const [signal, handler] of handlers) process.removeListener(signal, handler);
+        options.signal?.removeEventListener("abort", done);
+        resolve();
+      };
+      for (const signal of START_SIGNALS) {
+        handlers.set(signal, done);
+        process.on(signal, done);
+      }
+      options.signal?.addEventListener("abort", done, { once: true });
+    });
+  } finally {
+    await handle.release();
+  }
+  return 0;
+}
+
+async function portsGc(stateDir: string, env: NodeJS.ProcessEnv): Promise<Record<string, unknown>> {
+  const registry = new FilePortRegistry(path.join(stateDir, "registry.json"));
+  const reclaimedAttaches = await reclaimDeadAttaches(stateDir, { env, ignoreUnreadable: true });
+  // Orphaned routes go first so their target ports and listener claims can
+  // be collected in the same run.
+  // An owner whose public withdrawal fails keeps its routes, which hold its
+  // ports; every other lease is still collected before that is reported.
+  const recovery: { recovered: string[]; error?: DevFnError } = await recoverOrphanedProxyRoutes(stateDir).then((recovered) => ({ recovered }), (error: unknown) => {
+    if (!(error instanceof DevFnError) || !Array.isArray(error.details?.recovered)) throw error;
+    return { recovered: error.details.recovered as string[], error };
+  });
+  await registry.reconcile();
+  const removed = await registry.gc();
+  const recoveredRoutes = [...new Set([...reclaimedAttaches.map((item) => item.instanceId), ...recovery.recovered])];
+  if (recovery.error) throw new DevFnError(recovery.error.code, recovery.error.message, { ...recovery.error.details, removed, recovered: recoveredRoutes });
+  return { ok: true, removed, recoveredRoutes };
+}
+
+async function portsCommand(args: ParsedArgs, cwd: string, stateDir: string, loaded: LoadedConfig | undefined, env: NodeJS.ProcessEnv): Promise<unknown> {
   const registry = new FilePortRegistry(path.join(stateDir, "registry.json"));
   const action = args.positionals[0];
-  if (action === "gc") {
-    // Orphaned routes go first so their target ports and listener claims can
-    // be collected in the same run.
-    // An owner whose public withdrawal fails keeps its routes, which hold its
-    // ports; every other lease is still collected before that is reported.
-    const recovery: { recovered: string[]; error?: DevFnError } = await recoverOrphanedProxyRoutes(stateDir).then((recovered) => ({ recovered }), (error: unknown) => {
-      if (!(error instanceof DevFnError) || !Array.isArray(error.details?.recovered)) throw error;
-      return { recovered: error.details.recovered as string[], error };
-    });
-    await registry.reconcile();
-    const removed = await registry.gc();
-    if (recovery.error) throw new DevFnError(recovery.error.code, recovery.error.message, { ...recovery.error.details, removed });
-    return { ok: true, removed, recoveredRoutes: recovery.recovered };
-  }
+  if (action === "gc") return await portsGc(stateDir, env);
   if (action !== undefined && action !== "report") throw new DevFnError("DEVFN_RUNTIME_INVALID", `Unknown ports action ${action}. Expected gc or report.`);
   const state = await registry.reconcile();
   if (action === undefined) return { ok: true, revision: state.revision, allocations: state.allocations.filter((item) => item.state !== "released") };
+  if (!loaded) throw new DevFnConfigError("DEVFN_CONFIG_NOT_FOUND", "No DevFn manifest found.");
   const { loadDevFnPolicy } = await import("@devfn/config");
   const { renderPolicyInventory } = await import("@devfn/ports");
   const policy = await loadDevFnPolicy(loaded.root, loaded.config.policy);
@@ -408,13 +585,24 @@ async function portsCommand(args: ParsedArgs, cwd: string, stateDir: string, loa
   return { ok: true, report, ...(reportPath ? { output: reportPath } : {}) };
 }
 
-async function urlCommand(args: ParsedArgs, orchestrator: DevFnOrchestrator, loaded: LoadedConfig): Promise<unknown> {
-  const status = await orchestrator.status({ config: loaded.config, root: loaded.root, probeRoutes: false, ...(args.runtime ? { runtime: args.runtime } : {}) }) as { urls?: Record<string, string> };
+async function urlCommand(args: ParsedArgs, orchestrator: DevFnOrchestrator, loaded: LoadedConfig | undefined, stateDir: string, env: NodeJS.ProcessEnv): Promise<unknown> {
+  const attached = await listAttachedNames(stateDir, { env, ignoreUnreadable: true });
+  const status = loaded
+    ? await orchestrator.status({ config: loaded.config, root: loaded.root, probeRoutes: false, ...(args.runtime ? { runtime: args.runtime } : {}) }) as { urls?: Record<string, string> }
+    : undefined;
   const name = args.positionals[0];
-  if (!name) return { ok: true, urls: status.urls ?? {} };
-  const url = status.urls?.[name];
-  if (!url) throw new DevFnError("DEVFN_URL_NOT_FOUND", `No HTTP or proxy URL is resolved for ${name}. Inspect devfn ports for its transport allocation.`);
-  return { ok: true, name, url };
+  if (!name) {
+    const urls: Record<string, string> = { ...(status?.urls ?? {}) };
+    for (const item of attached) {
+      if (!(item.name in urls)) urls[item.name] = item.url;
+    }
+    return { ok: true, urls, ...(attached.length ? { attached: formatAttachedSummary(attached) } : {}) };
+  }
+  const url = status?.urls?.[name];
+  if (url) return { ok: true, name, url };
+  const attachedMatch = attached.find((item) => item.name === name || item.hostname === name);
+  if (attachedMatch) return { ok: true, name: attachedMatch.name, url: attachedMatch.url, pid: attachedMatch.pid, holder: `pid ${attachedMatch.pid}` };
+  throw new DevFnError("DEVFN_URL_NOT_FOUND", `No HTTP or proxy URL is resolved for ${name}. Inspect devfn ports for its transport allocation.`);
 }
 
 async function domainsCommand(args: ParsedArgs, cwd: string, stateDir: string, loaded: LoadedConfig): Promise<unknown> {
@@ -524,26 +712,64 @@ function startCancellation(args: ParsedArgs): { signal: AbortSignal; dispose: ()
   return { signal: controller.signal, dispose: () => { release(); if (timer) clearTimeout(timer); } };
 }
 
-async function executeCommand(args: ParsedArgs, cwd: string, stateDir: string, loaded: LoadedConfig, signal?: AbortSignal): Promise<unknown> {
+async function doctorAttachDiagnostics(stateDir: string, env: NodeJS.ProcessEnv) {
+  const reclaimed = await reclaimDeadAttaches(stateDir, { env, ignoreUnreadable: true });
+  const attached = await listAttachedNames(stateDir, { reclaim: false, env, ignoreUnreadable: true });
+  const diagnostics: Array<{ code: string; severity: "error" | "warning" | "info"; message: string; details?: unknown }> = [
+    ...reclaimed.map((item) => ({
+      code: "DEVFN_ATTACH_RECLAIMED",
+      severity: "info" as const,
+      message: `Reclaimed stale attach claim for ${item.hostname}${item.pid !== undefined ? ` (dead pid ${item.pid})` : ""}.`,
+      details: item,
+    })),
+    ...attached.map((item) => ({
+      code: "DEVFN_ATTACH_ACTIVE",
+      severity: "info" as const,
+      message: `Attached name ${item.hostname} -> ${item.url} held by pid ${item.pid}.`,
+      details: { name: item.name, hostname: item.hostname, url: item.url, targetHost: item.targetHost, targetPort: item.targetPort, tls: item.tls, pid: item.pid },
+    })),
+  ];
+  return { reclaimed, attached, diagnostics };
+}
+
+async function executeCommand(args: ParsedArgs, cwd: string, stateDir: string, loaded: LoadedConfig, env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<unknown> {
   if (args.command === "domains") return await domainsCommand(args, cwd, stateDir, loaded);
   if (args.command === "tunnel") return await tunnelCommand(args, cwd, stateDir, loaded);
   const orchestrator = new DevFnOrchestrator();
   const lifecycle = { config: loaded.config, root: loaded.root, stateDir, ...(args.runtime ? { runtime: args.runtime } : {}) };
-  const start = async (replace: boolean) => await orchestrator.up({ ...lifecycle, profile: args.profile, allowPublic: args.allowPublic,
-    ...(replace ? { replace } : {}), ...(args.rerunTasks.length ? { rerunTasks: args.rerunTasks } : {}), ...(Object.keys(args.localNames).length ? { localNames: args.localNames } : {}), ...(signal ? { signal } : {}) });
+  const start = async (replace: boolean) => {
+    await reclaimDeadAttaches(stateDir, { env, ignoreUnreadable: true }).catch(() => undefined);
+    return await orchestrator.up({ ...lifecycle, profile: args.profile, allowPublic: args.allowPublic,
+      ...(replace ? { replace } : {}), ...(args.rerunTasks.length ? { rerunTasks: args.rerunTasks } : {}), ...(Object.keys(args.localNames).length ? { localNames: args.localNames } : {}), ...(signal ? { signal } : {}) });
+  };
   const handlers: Record<string, () => Promise<unknown>> = {
     up: async () => { const receipt = await start(false); return { ok: receipt.state === "ready", ...receipt }; },
-    down: async () => { const receipt = await orchestrator.down(lifecycle); return { ok: receipt.state === "stopped", ...receipt }; },
+    down: async () => {
+      await reclaimDeadAttaches(stateDir, { env, ignoreUnreadable: true }).catch(() => undefined);
+      const receipt = await orchestrator.down(lifecycle);
+      return { ok: receipt.state === "stopped", ...receipt };
+    },
     restart: async () => { const receipt = await start(true); return { ok: receipt.state === "ready", ...receipt }; },
-    status: async () => await orchestrator.status(lifecycle),
-    doctor: async () => await orchestrator.doctor({ ...lifecycle, profile: args.profile }),
+    status: async () => {
+      const [status, attached] = await Promise.all([orchestrator.status(lifecycle), listAttachedNames(stateDir, { env, ignoreUnreadable: true })]);
+      return attached.length ? { ...status, attached: formatAttachedSummary(attached) } : status;
+    },
+    doctor: async () => {
+      const attachInfo = await doctorAttachDiagnostics(stateDir, env);
+      const report = await orchestrator.doctor({ ...lifecycle, profile: args.profile });
+      return {
+        ...report,
+        diagnostics: [...report.diagnostics, ...attachInfo.diagnostics],
+        ...(attachInfo.attached.length ? { attached: formatAttachedSummary(attachInfo.attached) } : {}),
+      };
+    },
     logs: async () => ({ ok: true, runtime: args.runtime && args.runtime !== "default" ? args.runtime : null, logs: await orchestrator.logs({ config: loaded.config, root: loaded.root, name: args.positionals[0], tail: args.tail, ...(args.runtime ? { runtime: args.runtime } : {}) }) }),
     runtimes: async () => {
       if (args.positionals.length) throw new DevFnError("DEVFN_RUNTIME_INVALID", "runtimes takes no arguments.");
       return { ok: true, runtimes: await listRuntimeReceipts(loaded.config, loaded.root) };
     },
-    ports: async () => await portsCommand(args, cwd, stateDir, loaded),
-    url: async () => await urlCommand(args, orchestrator, loaded),
+    ports: async () => await portsCommand(args, cwd, stateDir, loaded, env),
+    url: async () => await urlCommand(args, orchestrator, loaded, stateDir, env),
   };
   const handler = Object.prototype.hasOwnProperty.call(handlers, args.command) ? handlers[args.command] : undefined;
   if (!handler) throw new DevFnError("DEVFN_RUNTIME_INVALID", `Unknown command ${args.command}.`);
@@ -625,6 +851,7 @@ function statusLines(result: Record<string, unknown>): string[] {
   const urls = Object.entries((result.urls ?? {}) as Record<string, string>);
   const names = Object.entries((result.names ?? {}) as Record<string, string>);
   const publicUrls = Object.entries((result.publicUrls ?? {}) as Record<string, string>);
+  const attached = (Array.isArray(result.attached) ? result.attached : []) as AttachedSummaryItem[];
   const environmentChanged = (Array.isArray(result.environmentChanged) ? result.environmentChanged : []) as Array<{ name: string; variables: string[] }>;
   const oneLine = (value: string) => value.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
   return [
@@ -641,6 +868,7 @@ function statusLines(result: Record<string, unknown>): string[] {
     ...named(result.tasks, "task", "status"),
     ...routes.map((route) => `route ${route.name} (${route.hostname}): ${route.health === "not-configured" ? route.message : `${route.health}, ${route.message}`}`),
     ...names.map(([route, hostname]) => `name ${route}: ${hostname}`),
+    ...attached.map((item) => `attached ${item.name} (${item.hostname}): ${item.url} (pid ${item.pid})`),
     ...proxyLines(result.proxy),
     ...urls.map(([name, url]) => `url ${name}: ${url}`),
     ...publicUrls.map(([name, url]) => `public url ${name}: ${url}${result.publicUrlsChanged === true ? " (changed since start)" : ""}`),
@@ -674,18 +902,24 @@ function packageManifest(): { name: string; version: string } {
 
 export async function runCli(argv: readonly string[], options: CliOptions = {}): Promise<number> {
   const cwd = path.resolve(options.cwd ?? process.cwd());
+  const separatorIndex = argv.indexOf("--");
+  const devfnArgv = separatorIndex >= 0 ? argv.slice(0, separatorIndex) : argv;
   let args: ParsedArgs;
   try { args = parse(argv); } catch (error) {
-    const output = createOutput({ mode: argv.includes("--json") ? "json" : "text", stdout: options.stdout, stderr: options.stderr, color: false });
-    const failure = errorPayload(error); argv.includes("--json") ? output.json({ ok: false, error: failure }) : output.error(`${failure.code}: ${failure.message}`); return 1;
+    const jsonMode = devfnArgv.includes("--json");
+    const output = createOutput({ mode: jsonMode ? "json" : "text", stdout: options.stdout, stderr: options.stderr, color: false });
+    const failure = errorPayload(error); jsonMode ? output.json({ ok: false, error: failure }) : output.error(`${failure.code}: ${failure.message}`); return 1;
   }
   const output = createOutput({ mode: args.json ? "json" : "text", stdout: options.stdout, stderr: options.stderr, color: false });
-  const stateDir = path.resolve(args.stateDir ?? defaultStateDir(options.env));
+  const env = options.env ?? process.env;
+  const stateDir = path.resolve(args.stateDir ?? defaultStateDir(env));
   try {
     // Before any command dispatches, so none silently ignores it.
     if (args.timeoutSeconds !== undefined && args.command !== "up" && args.command !== "restart") throw new DevFnError("DEVFN_RUNTIME_INVALID", "--timeout applies only to up and restart.");
     if (args.rerunTasks.length && args.command !== "up" && args.command !== "restart") throw new DevFnError("DEVFN_RUNTIME_INVALID", "--rerun-task applies only to up and restart.");
     if (Object.keys(args.localNames).length && args.command !== "up" && args.command !== "restart") throw new DevFnError("DEVFN_RUNTIME_INVALID", "--name applies only to up and restart.");
+    if (args.port !== undefined && args.command !== "attach") throw new DevFnError("DEVFN_RUNTIME_INVALID", "--port applies only to attach.");
+    if (args.commandArgs.length && args.command !== "attach") throw new DevFnError("DEVFN_RUNTIME_INVALID", "-- <command> applies only to attach.");
     if (args.runtime !== undefined) {
       // Machine-wide commands act on every runtime alike; selecting one there would be ignored.
       if (!RUNTIME_COMMANDS.has(args.command) && !(args.command === "tunnel" && args.positionals[0] === "urls")) {
@@ -698,9 +932,12 @@ export async function runCli(argv: readonly string[], options: CliOptions = {}):
     if (args.command === "init") {
       const result = await initCommand(args, cwd); if (args.json) output.json(result); else { if (!result.written) output.info(String(result.preview)); output.success(result.written ? `Created ${result.manifest}` : String(result.confirmationRequired)); } return 0;
     }
+    if (args.command === "attach") {
+      return await attachCommand(args, cwd, stateDir, options, output);
+    }
     if (args.command === "forward-443") {
       if (args.positionals.length > 1) throw new DevFnError("DEVFN_RUNTIME_INVALID", "forward-443 takes one action: install, check, undo or print.");
-      const { result, exitCode } = await forwardCommand({ action: args.positionals[0], ipv6: args.ipv6, checkHost: args.checkHost, dryRun: args.dryRun, json: args.json, stateDir, env: options.env ?? process.env });
+      const { result, exitCode } = await forwardCommand({ action: args.positionals[0], ipv6: args.ipv6, checkHost: args.checkHost, dryRun: args.dryRun, json: args.json, stateDir, env });
       if (args.json) output.json(result);
       else if (typeof result.script === "string" || typeof result.rules === "string") (options.stdout ?? ((text: string) => { process.stdout.write(text); }))(`${String(result.script ?? result.rules).trimEnd()}\n`);
       else if (args.positionals[0] === "check") {
@@ -716,7 +953,36 @@ export async function runCli(argv: readonly string[], options: CliOptions = {}):
     const load = () => trustedConfig(args, cwd, stateDir);
     const cancellation = args.command === "up" || args.command === "restart" ? startCancellation(args) : undefined;
     try {
-      const result = args.command === "oauth-relay" ? await oauthRelayCommand(args, stateDir, load) : await executeCommand(args, cwd, stateDir, await load(), cancellation?.signal);
+      let result: unknown;
+      if (args.command === "oauth-relay") {
+        result = await oauthRelayCommand(args, stateDir, load);
+      } else {
+        let loaded: LoadedConfig | undefined;
+        try {
+          loaded = await load();
+        } catch (error) {
+          const noManifest = error instanceof DevFnConfigError && error.code === "DEVFN_CONFIG_NOT_FOUND" && args.configPath === undefined;
+          if (!noManifest) throw error;
+          if (args.command === "ports" && args.positionals[0] === "gc") {
+            result = await portsGc(stateDir, env);
+          } else if (args.command === "status") {
+            const attached = await listAttachedNames(stateDir, { env, ignoreUnreadable: true });
+            if (!attached.length) throw error;
+            result = { ok: true, state: "attached", runtime: "default", processes: [], services: [], urls: Object.fromEntries(attached.map((item) => [item.name, item.url])), attached: formatAttachedSummary(attached) };
+          } else if (args.command === "url") {
+            const attached = await listAttachedNames(stateDir, { env, ignoreUnreadable: true });
+            if (!attached.length) throw error;
+            result = await urlCommand(args, new DevFnOrchestrator(), undefined, stateDir, env);
+          } else if (args.command === "doctor") {
+            const attachInfo = await doctorAttachDiagnostics(stateDir, env);
+            if (!attachInfo.reclaimed.length && !attachInfo.attached.length) throw error;
+            result = { ok: true, diagnostics: attachInfo.diagnostics, ...(attachInfo.attached.length ? { attached: formatAttachedSummary(attachInfo.attached) } : {}) };
+          } else {
+            throw error;
+          }
+        }
+        if (loaded) result = await executeCommand(args, cwd, stateDir, loaded, env, cancellation?.signal);
+      }
       renderResult(args, result, output, options);
       return args.command === "doctor" && !(result as { ok?: boolean }).ok ? 1 : 0;
     } finally { cancellation?.dispose(); }
