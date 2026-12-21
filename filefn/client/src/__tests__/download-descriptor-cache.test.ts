@@ -590,6 +590,79 @@ describe('createDownloadDescriptorCache', () => {
       expect(cloneCacheRef.size).toBe(0);
       expect(cloneCacheRef.peek({ fileId: 'file_reentrant_2', intent: 'preview' })).toBeUndefined();
     });
+
+    it.each([
+      ['invalidate', (c: ReturnType<typeof createDownloadDescriptorCache>) => c.invalidate({ fileId: 'file_hit' }), 'FILEFN_DESCRIPTOR_CACHE_STALE_RESPONSE'],
+      ['clear', (c: ReturnType<typeof createDownloadDescriptorCache>) => c.clear(), 'FILEFN_DESCRIPTOR_CACHE_STALE_RESPONSE'],
+      ['scope switch', (c: ReturnType<typeof createDownloadDescriptorCache>) => c.setScope(SCOPE_B_PRINCIPAL), 'FILEFN_DESCRIPTOR_CACHE_STALE_RESPONSE'],
+      ['sign-out', (c: ReturnType<typeof createDownloadDescriptorCache>) => c.setScope(null), 'FILEFN_DESCRIPTOR_CACHE_STALE_RESPONSE'],
+      ['dispose', (c: ReturnType<typeof createDownloadDescriptorCache>) => c.dispose(), 'FILEFN_DESCRIPTOR_CACHE_DISPOSED'],
+    ] as const)('rejects warm hit and suppresses peek when clone synchronously triggers %s', async (_label, mutate, expectedCode) => {
+      const clock = createClock();
+      let armed = false;
+      let cache!: ReturnType<typeof createDownloadDescriptorCache<DownloadDescriptor>>;
+      cache = createDownloadDescriptorCache<DownloadDescriptor>({
+        scope: SCOPE_A,
+        now: clock.now,
+        defaultTtlMs: 60_000,
+        clone: (value) => {
+          if (armed) mutate(cache);
+          return { url: value.url, headers: value.headers ? { ...value.headers } : undefined };
+        },
+      });
+      const req = { fileId: 'file_hit', intent: 'preview' as const };
+      await cache.resolve(req, async () => makeBoundResult('warm', SCOPE_A));
+      expect(cache.size).toBe(1);
+
+      armed = true;
+      await expect(cache.resolve(req, async () => makeBoundResult('unused', SCOPE_A))).rejects.toMatchObject({
+        code: expectedCode,
+      });
+      expect(cache.size).toBe(0);
+
+      // Same check on peek(): never returns a descriptor invalidated/disposed/switched by clone.
+      let peekArmed = false;
+      let peekCache!: ReturnType<typeof createDownloadDescriptorCache<DownloadDescriptor>>;
+      peekCache = createDownloadDescriptorCache<DownloadDescriptor>({
+        scope: SCOPE_A,
+        now: clock.now,
+        defaultTtlMs: 60_000,
+        clone: (value) => {
+          if (peekArmed) mutate(peekCache);
+          return { url: value.url, headers: value.headers ? { ...value.headers } : undefined };
+        },
+      });
+      await peekCache.resolve(req, async () => makeBoundResult('warm-peek', SCOPE_A));
+      peekArmed = true;
+      expect(peekCache.peek(req)).toBeUndefined();
+      expect(peekCache.size).toBe(0);
+    });
+
+    it('reloads instead of serving stale entry if clone advances clock past expiry', async () => {
+      const clock = createClock(100_000);
+      let advanceOnClone = false;
+      const cache = createDownloadDescriptorCache({
+        scope: SCOPE_A,
+        now: clock.now,
+        defaultTtlMs: 20_000,
+        expirySkewMs: 5_000,
+        clone: (value) => {
+          if (advanceOnClone) {
+            advanceOnClone = false;
+            clock.advance(16_000);
+          }
+          return { url: value.url, headers: value.headers ? { ...value.headers } : undefined };
+        },
+      });
+      const req = { fileId: 'file_clock_clone', intent: 'preview' as const };
+      let calls = 0;
+      const loader = vi.fn(async () => makeBoundResult(`v${++calls}`, SCOPE_A));
+
+      expect((await cache.resolve(req, loader)).url).toContain('/v1');
+      advanceOnClone = true;
+      expect((await cache.resolve(req, loader)).url).toContain('/v2');
+      expect(loader).toHaveBeenCalledTimes(2);
+    });
   });
 
   describe('stale response fencing across scope switches, session transitions, invalidation, and disposal', () => {
@@ -684,6 +757,71 @@ describe('createDownloadDescriptorCache', () => {
         cache.resolve({ fileId: 'file_bad', intent: 'preview' }, async () => makeBoundResult('x', SCOPE_A)),
       ).rejects.toMatchObject({ code: 'FILEFN_DESCRIPTOR_CACHE_INVALID_SCOPE' });
       expect(cache.size).toBe(0);
+    });
+
+    it('fences sign-out and same-principal re-sign-in that occur entirely between getScope polls', async () => {
+      const clock = createClock();
+      let currentScope: PolledDownloadDescriptorCacheScope | null = { ...SCOPE_A, sessionGeneration: 'auth-1' };
+      const cache = createDownloadDescriptorCache({
+        getScope: () => currentScope,
+        now: clock.now,
+        defaultTtlMs: 60_000,
+      });
+
+      await cache.resolve({ fileId: 'file_cached', intent: 'download' }, async (ctx) => makeBoundResult('s1-cached', ctx.scope));
+      const inflight = createDeferred<ResolvedDownloadDescriptor>();
+      const pending = cache.resolve({ fileId: 'file_reauth', intent: 'download' }, () => inflight.promise);
+
+      // Sign out and re-sign-in as the exact same principal with a new sessionGeneration between polls.
+      currentScope = null;
+      currentScope = { ...SCOPE_A, sessionGeneration: 'auth-2' };
+
+      inflight.resolve(makeBoundResult('s1-inflight', { ...SCOPE_A, sessionGeneration: 'auth-1' }));
+      await expect(pending).rejects.toMatchObject({ code: 'FILEFN_DESCRIPTOR_CACHE_STALE_RESPONSE' });
+      expect(cache.size).toBe(0);
+      expect(cache.peek({ fileId: 'file_cached', intent: 'download' })).toBeUndefined();
+      expect(cache.getActiveScope()).toEqual({ ...SCOPE_A, sessionGeneration: 'auth-2' });
+    });
+
+    it('keeps scope transitions atomic when an abort listener re-entrantly signs out, switches scope, or disposes', async () => {
+      const clock = createClock();
+
+      // Re-entrant sign-out during setScope(SCOPE_B) wins over the outer switch.
+      const c1 = createDownloadDescriptorCache({ scope: SCOPE_A, now: clock.now, defaultTtlMs: 60_000 });
+      const d1 = createDeferred<ResolvedDownloadDescriptor>();
+      const p1 = c1.resolve({ fileId: 'file_reentrant_signout', intent: 'download' }, (ctx) => {
+        ctx.signal.addEventListener('abort', () => c1.setScope(null), { once: true });
+        return d1.promise;
+      });
+      c1.setScope(SCOPE_B_PRINCIPAL);
+      await expect(p1).rejects.toMatchObject({ code: 'FILEFN_DESCRIPTOR_CACHE_STALE_RESPONSE' });
+      expect(c1.getActiveScope()).toBeNull();
+      await expect(
+        c1.resolve({ fileId: 'file_after_signout', intent: 'download' }, async () => makeBoundResult('nope', SCOPE_B_PRINCIPAL)),
+      ).rejects.toMatchObject({ code: 'FILEFN_DESCRIPTOR_CACHE_SCOPE_REQUIRED' });
+
+      // Re-entrant switch to SCOPE_B_TENANT during setScope(SCOPE_B_PRINCIPAL) wins.
+      const c2 = createDownloadDescriptorCache({ scope: SCOPE_A, now: clock.now, defaultTtlMs: 60_000 });
+      const d2 = createDeferred<ResolvedDownloadDescriptor>();
+      const p2 = c2.resolve({ fileId: 'file_reentrant_switch', intent: 'download' }, (ctx) => {
+        ctx.signal.addEventListener('abort', () => c2.setScope(SCOPE_B_TENANT), { once: true });
+        return d2.promise;
+      });
+      c2.setScope(SCOPE_B_PRINCIPAL);
+      await expect(p2).rejects.toMatchObject({ code: 'FILEFN_DESCRIPTOR_CACHE_STALE_RESPONSE' });
+      expect(c2.getActiveScope()).toEqual({ ...SCOPE_B_TENANT, sessionGeneration: null });
+
+      // Re-entrant dispose() during setScope(SCOPE_B_PRINCIPAL) wins.
+      const c3 = createDownloadDescriptorCache({ scope: SCOPE_A, now: clock.now, defaultTtlMs: 60_000 });
+      const d3 = createDeferred<ResolvedDownloadDescriptor>();
+      const p3 = c3.resolve({ fileId: 'file_reentrant_dispose', intent: 'download' }, (ctx) => {
+        ctx.signal.addEventListener('abort', () => c3.dispose(), { once: true });
+        return d3.promise;
+      });
+      c3.setScope(SCOPE_B_PRINCIPAL);
+      await expect(p3).rejects.toMatchObject({ code: 'FILEFN_DESCRIPTOR_CACHE_STALE_RESPONSE' });
+      expect(c3.disposed).toBe(true);
+      expect(c3.getActiveScope()).toBeNull();
     });
 
     it('supports subscribeScope with getScope for eager mid-flight abort and cleans up on dispose', async () => {
@@ -813,7 +951,8 @@ describe('createDownloadDescriptorCache', () => {
       ).rejects.toMatchObject({ code: 'FILEFN_DESCRIPTOR_CACHE_SCOPE_MISMATCH' });
       expect(cache.size).toBe(0);
 
-      // Bound credentials mode passes frozen scope-bound authHeaders + credentials: 'omit'.
+      // Even when getAuthHeaders is configured, a custom loader returning a bare
+      // descriptor without authenticatedScope or verifyBinding fails closed.
       let seenContext: DownloadDescriptorResolveContext | undefined;
       const boundCache = createDownloadDescriptorCache({
         scope: SCOPE_A,
@@ -821,14 +960,22 @@ describe('createDownloadDescriptorCache', () => {
         defaultTtlMs: 60_000,
         getAuthHeaders: (scope) => testAuthHeaders(scope),
       });
-      const res = await boundCache.resolve({ fileId: 'file_bound', intent: 'download' }, async (ctx) => {
-        seenContext = ctx;
-        return makeDescriptor('bound-ok');
-      });
-      expect(res).toEqual(makeDescriptor('bound-ok'));
+      await expect(
+        boundCache.resolve({ fileId: 'file_unbound_custom', intent: 'download' }, async (ctx) => {
+          seenContext = ctx;
+          return makeDescriptor('ignored-headers');
+        }),
+      ).rejects.toMatchObject({ code: 'FILEFN_DESCRIPTOR_CACHE_BINDING_REQUIRED' });
       expect(seenContext?.credentials).toBe('omit');
       expect(seenContext?.authHeaders).toEqual({ authorization: 'Bearer test-user_alice-tenant_1' });
       expect(Object.isFrozen(seenContext?.authHeaders)).toBe(true);
+      expect(boundCache.size).toBe(0);
+
+      // A custom loader with getAuthHeaders succeeds once it returns matching authenticatedScope.
+      const customBound = await boundCache.resolve({ fileId: 'file_bound_custom', intent: 'download' }, async (ctx) =>
+        makeBoundResult('bound-ok', ctx.scope),
+      );
+      expect(customBound).toEqual(makeDescriptor('bound-ok'));
 
       // Even with getAuthHeaders, a mismatched authenticatedScope is still refused.
       await expect(
@@ -836,7 +983,7 @@ describe('createDownloadDescriptorCache', () => {
       ).rejects.toMatchObject({ code: 'FILEFN_DESCRIPTOR_CACHE_SCOPE_MISMATCH' });
 
       // Missing credentials from getAuthHeaders fail closed before invoking the resolver.
-      const loaderNeverCalled = vi.fn(async () => makeDescriptor('never'));
+      const loaderNeverCalled = vi.fn(async () => makeBoundResult('never', SCOPE_A));
       const noCredsCache = createDownloadDescriptorCache({
         scope: SCOPE_A,
         now: clock.now,
@@ -883,6 +1030,85 @@ describe('createDownloadDescriptorCache', () => {
       expect(
         await verifiedCache.resolve({ fileId: 'file_verify', intent: 'preview' }, async () => makeDescriptor('verified-ok')),
       ).toEqual(makeDescriptor('verified-ok'));
+    });
+
+    it('binds authority, auth headers, credentials omit, and pre-send fencing through built-in downloadDescriptor transport', async () => {
+      const clock = createClock(400_000);
+      const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
+      const fakeFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+        const url = String(input);
+        calls.push({ url, init });
+        const auth = (init?.headers as Record<string, string> | undefined)?.authorization ?? 'none';
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: { url: `https://storage.example.test/signed?for=${encodeURIComponent(auth)}` },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      });
+
+      const cache = createDownloadDescriptorCache({
+        scope: SCOPE_A,
+        now: clock.now,
+        defaultTtlMs: 30_000,
+        expirySkewMs: 5_000,
+        getAuthHeaders: (scope) => testAuthHeaders(scope),
+        fetch: fakeFetch as unknown as typeof fetch,
+      });
+
+      const req = { fileId: 'file_http', versionId: 'ver_1', intent: 'download' as const };
+      const first = await cache.resolve(req);
+      expect(first.url).toBe('https://storage.example.test/signed?for=Bearer%20test-user_alice-tenant_1');
+      expect(calls).toHaveLength(1);
+      expect(calls[0]!.url).toBe('https://files-a.example.test/file_http/versions/ver_1/download');
+      expect(calls[0]!.init?.credentials).toBe('omit');
+      expect(calls[0]!.init?.redirect).toBe('error');
+      expect(calls[0]!.init?.headers).toEqual({ authorization: 'Bearer test-user_alice-tenant_1' });
+
+      // Warm hit reuses cached descriptor without hitting fetch again.
+      expect(await cache.resolve(req)).toEqual(first);
+      expect(calls).toHaveLength(1);
+
+      // Switching authority/principal clears cache and sends the new scope's URL and headers.
+      cache.setScope(SCOPE_B_AUTHORITY);
+      const second = await cache.resolve(req);
+      expect(second.url).toBe('https://storage.example.test/signed?for=Bearer%20test-user_alice-tenant_1');
+      expect(calls).toHaveLength(2);
+      expect(calls[1]!.url).toBe('https://files-b.example.test/file_http/versions/ver_1/download');
+
+      // Built-in transport refuses non-HTTP authority and variant keys.
+      await expect(cache.resolve({ fileId: 'file_http', variant: 'thumb', intent: 'preview' })).rejects.toMatchObject({
+        code: 'FILEFN_DESCRIPTOR_CACHE_INVALID_KEY',
+      });
+      cache.setScope({ authority: 'filefn-logical-id', principalId: 'user_alice' });
+      await expect(cache.resolve({ fileId: 'file_http', intent: 'download' })).rejects.toMatchObject({
+        code: 'FILEFN_DESCRIPTOR_CACHE_INVALID_SCOPE',
+      });
+
+      // Built-in transport fences mid-flight fetch on scope switch.
+      const deferredResp = createDeferred<Response>();
+      const fetchEntered = createDeferred<void>();
+      let fetchSignal: AbortSignal | undefined;
+      const slowCache = createDownloadDescriptorCache({
+        scope: SCOPE_A,
+        now: clock.now,
+        defaultTtlMs: 30_000,
+        getAuthHeaders: (scope) => testAuthHeaders(scope),
+        fetch: ((_input: RequestInfo | URL, init?: RequestInit) => {
+          fetchSignal = init?.signal ?? undefined;
+          fetchEntered.resolve();
+          return deferredResp.promise;
+        }) as unknown as typeof fetch,
+      });
+      const pending = slowCache.resolve({ fileId: 'file_slow_http', intent: 'download' });
+      await fetchEntered.promise;
+      slowCache.setScope(SCOPE_B_PRINCIPAL);
+      expect(fetchSignal?.aborted).toBe(true);
+      await expect(pending).rejects.toMatchObject({ code: 'FILEFN_DESCRIPTOR_CACHE_STALE_RESPONSE' });
+      deferredResp.resolve(new Response(JSON.stringify({ ok: true, data: { url: 'https://storage.example.test/late' } }), { status: 200 }));
+      await Promise.resolve();
+      expect(slowCache.size).toBe(0);
     });
 
     it.each([
@@ -938,6 +1164,11 @@ describe('createDownloadDescriptorCache', () => {
 
       for (const badWrapper of [
         { descriptor: makeDescriptor('ok'), authenticatedScope: SCOPE_A, expiresAt: '2026-12-21T12:00:00' },
+        { descriptor: makeDescriptor('ok'), authenticatedScope: SCOPE_A, expiresAt: '+002026-12-21T12:00:00' },
+        { descriptor: makeDescriptor('ok'), authenticatedScope: SCOPE_A, expiresAt: '-002026-12-21T12:00:00' },
+        { descriptor: makeDescriptor('ok'), authenticatedScope: SCOPE_A, expiresAt: '2026-12-21' },
+        { descriptor: makeDescriptor('ok'), authenticatedScope: SCOPE_A, expiresAt: 'Dec 21, 2026 12:00:00' },
+        { descriptor: makeDescriptor('ok'), authenticatedScope: SCOPE_A, expiresAt: '2026-12-21T12:00:00+25:00' },
         { descriptor: makeDescriptor('ok'), authenticatedScope: SCOPE_A, expiresAt: 'not-a-date' },
         { descriptor: makeDescriptor('ok'), authenticatedScope: SCOPE_A, ttlMs: -1 },
         { descriptor: makeDescriptor('ok'), authenticatedScope: SCOPE_A, ttlMs: Number.NaN },
@@ -947,6 +1178,17 @@ describe('createDownloadDescriptorCache', () => {
         ).rejects.toBeInstanceOf(DownloadDescriptorCacheError);
       }
       expect(cache.size).toBe(0);
+
+      // Explicit-timezone ISO (including expanded year and numeric offset) and HTTP GMT dates parse deterministically.
+      const tzCache = createDownloadDescriptorCache({ scope: SCOPE_A, now: () => Date.parse('2026-12-21T11:00:00Z'), expirySkewMs: 0 });
+      for (const [id, expiresAt] of [
+        ['tz_offset', '2026-12-21T17:30:00+05:30'],
+        ['tz_expanded', '+002026-12-21T12:00:00Z'],
+        ['tz_http', 'Mon, 21 Dec 2026 12:00:00 GMT'],
+      ] as const) {
+        await tzCache.resolve({ fileId: id, intent: 'preview' }, async () => makeBoundResult(id, SCOPE_A, { expiresAt }));
+        expect(tzCache.peek({ fileId: id, intent: 'preview' })).toBeDefined();
+      }
     });
 
     it('allows custom descriptor types with shouldCache to keep local/queued descriptors outside the shared cache', async () => {

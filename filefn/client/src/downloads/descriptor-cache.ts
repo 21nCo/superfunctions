@@ -1,3 +1,4 @@
+import { createHttpClient } from '../client.js';
 import { descriptorIdentity, validateDescriptor } from '../download-descriptor.js';
 import type { DownloadDescriptor } from '../types.js';
 
@@ -86,8 +87,7 @@ export interface ResolvedDownloadDescriptor<TDescriptor = DownloadDescriptor> {
   descriptor: TDescriptor;
   /**
    * Server- or host-verified authenticated scope that authorized this response.
-   * Required unless the cache binds credentials via `getAuthHeaders` or verifies
-   * bindings via `verifyBinding`.
+   * Required for custom resolvers unless `verifyBinding` is configured.
    */
   authenticatedScope?: DownloadDescriptorCacheScope;
   expiresAt?: number | string | Date | null;
@@ -123,9 +123,25 @@ export interface DownloadDescriptorCacheOptions<TDescriptor = DownloadDescriptor
   scope?: DownloadDescriptorCacheScope | null;
   getScope?: () => PolledDownloadDescriptorCacheScope | null | undefined;
   subscribeScope?: (onScopeChange: () => void) => (() => void) | void;
+  /**
+   * Scope-bound auth headers provider. Used by the built-in FileFn
+   * `downloadDescriptor` transport (with `credentials: 'omit'` and a pre-send
+   * scope fence) when no custom `resolve` or per-call `loader` is supplied, and
+   * forwarded on `context.authHeaders` to custom resolvers. Custom resolvers
+   * still require `authenticatedScope` or `verifyBinding`.
+   */
   getAuthHeaders?: DownloadDescriptorAuthHeadersProvider;
   verifyBinding?: DownloadDescriptorBindingVerifier<TDescriptor>;
   resolve?: DownloadDescriptorResolver<TDescriptor>;
+  /**
+   * Fetch implementation for the built-in FileFn `downloadDescriptor`
+   * transport (requires `getAuthHeaders` and cannot be combined with `resolve`).
+   */
+  fetch?: typeof fetch;
+  /** Deadline (ms) for the built-in FileFn `downloadDescriptor` transport. */
+  timeoutMs?: number;
+  /** Maximum decoded response bytes for the built-in `downloadDescriptor` transport. */
+  maxResponseBytes?: number;
   maxEntries?: number;
   /**
    * Host-supplied lifetime (ms) tied to the signer for descriptors without
@@ -184,6 +200,7 @@ interface InFlightRecord<TDescriptor> extends ScopedTarget {
   isRefresh: boolean;
   controller: AbortController;
   waiters: Set<InFlightWaiter<TDescriptor>>;
+  completing: boolean;
   stale: boolean;
   settled: boolean;
 }
@@ -191,7 +208,11 @@ interface InFlightRecord<TDescriptor> extends ScopedTarget {
 const VISIBLE_ASCII = /^[\x21-\x7e]{1,1024}$/;
 const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 const FORBIDDEN_SCHEME = /^(?:javascript|data|blob|file|vbscript|about|http|https):/i;
-const ZONELESS_ISO = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)?$/;
+const HTTP_AUTHORITY = /^https?:\/\//i;
+const EXPLICIT_TZ_ISO =
+  /^(?:\d{4}|[+-]\d{6})-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d)$/i;
+const HTTP_GMT_DATE =
+  /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2} GMT$/;
 
 const cacheError = (code: DownloadDescriptorCacheErrorCode, message: string) => new DownloadDescriptorCacheError(code, message);
 const createAbortError = () => new DOMException('Download descriptor cache resolve aborted', 'AbortError');
@@ -356,7 +377,7 @@ function parseExpiresAt(value: unknown): number {
   }
   if (typeof value === 'string') {
     const trimmed = value.trim();
-    const ms = trimmed && !ZONELESS_ISO.test(trimmed) ? Date.parse(trimmed) : Number.NaN;
+    const ms = trimmed && (EXPLICIT_TZ_ISO.test(trimmed) || HTTP_GMT_DATE.test(trimmed)) ? Date.parse(trimmed) : Number.NaN;
     if (!Number.isFinite(ms)) throw cacheError('FILEFN_DESCRIPTOR_CACHE_INVALID_EXPIRY', 'Descriptor expiresAt string is invalid or missing timezone');
     return ms;
   }
@@ -424,10 +445,28 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
   if (options.subscribeScope !== undefined && options.getScope === undefined) {
     throw new TypeError('subscribeScope requires getScope');
   }
-  for (const key of ['getScope', 'subscribeScope', 'getAuthHeaders', 'verifyBinding', 'resolve', 'now', 'validate', 'shouldCache', 'clone'] as const) {
+  for (const key of ['getScope', 'subscribeScope', 'getAuthHeaders', 'verifyBinding', 'resolve', 'fetch', 'now', 'validate', 'shouldCache', 'clone'] as const) {
     if (options[key] !== undefined && typeof options[key] !== 'function') {
       throw new TypeError(`${key} must be a function`);
     }
+  }
+  const hasTransportOptions =
+    options.fetch !== undefined || options.timeoutMs !== undefined || options.maxResponseBytes !== undefined;
+  if (hasTransportOptions && options.resolve !== undefined) {
+    throw new TypeError('Provide either resolve or built-in fetch transport options, not both');
+  }
+  if (hasTransportOptions && options.getAuthHeaders === undefined) {
+    throw new TypeError('Built-in download descriptor transport requires getAuthHeaders');
+  }
+  const transportTimeoutMs =
+    options.timeoutMs === undefined ? undefined : normalizeInt(options.timeoutMs, 10_000, 1, 'timeoutMs');
+  if (transportTimeoutMs !== undefined && transportTimeoutMs > 2_147_483_647) {
+    throw new TypeError('Invalid download descriptor cache timeoutMs');
+  }
+  const transportMaxResponseBytes =
+    options.maxResponseBytes === undefined ? undefined : normalizeInt(options.maxResponseBytes, 65_536, 1, 'maxResponseBytes');
+  if (transportMaxResponseBytes !== undefined && transportMaxResponseBytes > 16_777_216) {
+    throw new TypeError('Invalid download descriptor cache maxResponseBytes');
   }
 
   const maxEntries = normalizeInt(options.maxEntries, DEFAULT_DOWNLOAD_DESCRIPTOR_CACHE_MAX_ENTRIES, 1, 'maxEntries');
@@ -447,6 +486,7 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
   const getAuthHeadersFn = options.getAuthHeaders;
   const verifyBindingFn = options.verifyBinding;
   const defaultResolver = options.resolve;
+  const transportFetch = options.fetch;
   const validateFn = (options.validate ?? validateDescriptor) as (descriptor: unknown) => TDescriptor;
   const shouldCacheFn = options.shouldCache ?? (() => true);
   const cloneFn = options.clone ?? defaultClone;
@@ -491,26 +531,74 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
     }
   }
 
-  function fenceAll(error: DownloadDescriptorCacheError): void {
+  function abortRecords(records: InFlightRecord<TDescriptor>[], error: unknown): void {
+    let firstError: unknown;
+    let hasError = false;
+    for (const record of records) {
+      try {
+        record.controller.abort(error);
+      } catch (abortError) {
+        if (!hasError) {
+          hasError = true;
+          firstError = abortError;
+        }
+      }
+    }
+    if (hasError) throw firstError;
+  }
+
+  function transitionState(
+    updateScope: boolean,
+    nextScope: Readonly<NormalizedDownloadDescriptorCacheScope> | null,
+    nextKey: string | null,
+    error: DownloadDescriptorCacheError,
+  ): void {
+    // Apply all state transitions atomically before running abort listeners so
+    // any re-entrant setScope(null), setScope(other), or dispose() wins.
+    if (updateScope) {
+      activeScope = nextScope;
+      activeScopeKey = nextKey;
+    }
     generation += 1;
     entries.clear();
     inFlight.clear();
-    for (const record of Array.from(activeRecords)) settleRecordError(record, error, true);
+    const toFence = Array.from(activeRecords);
+    activeRecords.clear();
+    for (const record of toFence) {
+      record.stale = true;
+      if (!record.settled) {
+        record.settled = true;
+        const waiters = Array.from(record.waiters);
+        record.waiters.clear();
+        for (const waiter of waiters) {
+          waiter.cleanup();
+          waiter.reject(error);
+        }
+      }
+    }
+    abortRecords(toFence, error);
+  }
+
+  function fenceAll(error: DownloadDescriptorCacheError): void {
+    transitionState(false, null, null, error);
   }
 
   function clearScopeIfDirty(message: string): void {
     if (activeScopeKey !== null || entries.size > 0 || activeRecords.size > 0) {
+      transitionState(true, null, null, cacheError('FILEFN_DESCRIPTOR_CACHE_STALE_RESPONSE', message));
+    } else {
       activeScope = null;
       activeScopeKey = null;
-      fenceAll(cacheError('FILEFN_DESCRIPTOR_CACHE_STALE_RESPONSE', message));
     }
   }
 
   function syncScope(): Readonly<NormalizedDownloadDescriptorCacheScope> | null {
+    if (disposed) return null;
     if (!getScopeFn) return activeScope;
     let raw: PolledDownloadDescriptorCacheScope | null | undefined;
     try { raw = getScopeFn(); }
     catch (error) { clearScopeIfDirty('Download descriptor invalidated by scope change'); throw error; }
+    if (disposed) return null;
     if (raw === null || raw === undefined) {
       clearScopeIfDirty('Download descriptor invalidated by scope sign-out');
       return null;
@@ -520,13 +608,20 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
     catch (error) { clearScopeIfDirty('Download descriptor invalidated by invalid scope'); throw error; }
     const nextKey = scopeKeyOf(next);
     if (nextKey !== activeScopeKey) {
+      const frozenNext = Object.freeze(next);
       if (activeScopeKey !== null || entries.size > 0 || activeRecords.size > 0) {
-        fenceAll(cacheError('FILEFN_DESCRIPTOR_CACHE_STALE_RESPONSE', 'Download descriptor invalidated by scope switch'));
+        transitionState(
+          true,
+          frozenNext,
+          nextKey,
+          cacheError('FILEFN_DESCRIPTOR_CACHE_STALE_RESPONSE', 'Download descriptor invalidated by scope switch'),
+        );
+      } else {
+        activeScope = frozenNext;
+        activeScopeKey = nextKey;
       }
-      activeScope = Object.freeze(next);
-      activeScopeKey = nextKey;
     }
-    return activeScope;
+    return disposed ? null : activeScope;
   }
 
   function isRecordLive(record: InFlightRecord<TDescriptor>): boolean {
@@ -566,6 +661,10 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
       throw cacheError('FILEFN_DESCRIPTOR_CACHE_INVALID_KEY', 'Download descriptor cache request must be an object');
     }
     const current = syncScope();
+    if (disposed) {
+      if (strictScope) throw cacheError('FILEFN_DESCRIPTOR_CACHE_DISPOSED', 'Download descriptor cache was disposed');
+      return null;
+    }
     let scope: NormalizedDownloadDescriptorCacheScope | null;
     if (!current) {
       if (strictScope) throw cacheError('FILEFN_DESCRIPTOR_CACHE_SCOPE_REQUIRED', 'Host-selected authenticated cache scope is required');
@@ -632,9 +731,9 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
     wrapper: ResolvedDownloadDescriptor<TDescriptor> | null,
     record: InFlightRecord<TDescriptor>,
     context: DownloadDescriptorResolveContext,
-    hasBoundCredentials: boolean,
+    usedBoundTransport: boolean,
   ): Promise<void> {
-    let verified = hasBoundCredentials;
+    let verified = usedBoundTransport;
     if (wrapper !== null && 'authenticatedScope' in wrapper && wrapper.authenticatedScope !== undefined) {
       const resolvedScope = normalizeScope(wrapper.authenticatedScope);
       if (!scopesMatch(record.scope, resolvedScope)) {
@@ -658,7 +757,7 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
     if (!verified) {
       throw cacheError(
         'FILEFN_DESCRIPTOR_CACHE_BINDING_REQUIRED',
-        'Resolved descriptor requires authenticatedScope, verifyBinding, or scope-bound getAuthHeaders',
+        'Custom descriptor resolver requires authenticatedScope or verifyBinding',
       );
     }
   }
@@ -701,17 +800,79 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
     });
   }
 
+  function assertLookupLive(
+    target: { key: string; scopeKey: string },
+    expectedGen: number,
+    signal: AbortSignal | undefined,
+    expectedEntry?: CacheEntry<TDescriptor>,
+  ): void {
+    if (disposed) throw cacheError('FILEFN_DESCRIPTOR_CACHE_DISPOSED', 'Download descriptor cache was disposed');
+    if (signal?.aborted) throw abortReason(signal);
+    syncScope();
+    if (disposed) throw cacheError('FILEFN_DESCRIPTOR_CACHE_DISPOSED', 'Download descriptor cache was disposed');
+    if (
+      generation !== expectedGen ||
+      activeScopeKey !== target.scopeKey ||
+      (expectedEntry !== undefined && entries.get(target.key) !== expectedEntry)
+    ) {
+      throw cacheError(
+        'FILEFN_DESCRIPTOR_CACHE_STALE_RESPONSE',
+        expectedEntry !== undefined
+          ? 'Download descriptor invalidated during cache hit'
+          : 'Download descriptor invalidated by scope change',
+      );
+    }
+  }
+
+  function isPeekEntryLive(
+    target: { key: string; scopeKey: string },
+    expectedGen: number,
+    expectedEntry: CacheEntry<TDescriptor>,
+  ): boolean {
+    if (disposed) return false;
+    syncScope();
+    return (
+      !disposed &&
+      generation === expectedGen &&
+      activeScopeKey === target.scopeKey &&
+      entries.get(target.key) === expectedEntry
+    );
+  }
+
   return {
     async resolve(request, loader) {
       if (disposed) throw cacheError('FILEFN_DESCRIPTOR_CACHE_DISPOSED', 'Download descriptor cache was disposed');
       assertAbortSignal(request?.signal);
       if (request?.signal?.aborted) throw abortReason(request.signal);
       const effectiveLoader = loader ?? defaultResolver;
-      if (typeof effectiveLoader !== 'function') throw new TypeError('Download descriptor cache requires a resolver function');
+      const useBuiltInTransport = effectiveLoader === undefined;
+      if (useBuiltInTransport) {
+        if (!getAuthHeadersFn) {
+          throw new TypeError('Download descriptor cache requires a resolver function or getAuthHeaders');
+        }
+      } else if (typeof effectiveLoader !== 'function') {
+        throw new TypeError('Download descriptor cache requires a resolver function');
+      }
 
       const target = resolveTarget(request, true)!;
-      const startedAt = readNow();
-      if (request.signal?.aborted) throw abortReason(request.signal);
+      if (useBuiltInTransport) {
+        if (!HTTP_AUTHORITY.test(target.scope.authority)) {
+          throw cacheError(
+            'FILEFN_DESCRIPTOR_CACHE_INVALID_SCOPE',
+            'Built-in download descriptor transport requires an HTTP(S) authority URL',
+          );
+        }
+        if (target.variant !== null) {
+          throw cacheError(
+            'FILEFN_DESCRIPTOR_CACHE_INVALID_KEY',
+            'Built-in download descriptor transport does not support variant; provide a custom resolver',
+          );
+        }
+      }
+
+      const targetGen = generation;
+      let startedAt = readNow();
+      assertLookupLive(target, targetGen, request.signal);
       const forceRefresh = Boolean(request.forceRefresh);
 
       if (forceRefresh) {
@@ -721,16 +882,29 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
         if (cached) {
           if (startedAt < cached.freshUntilMs) {
             const cloned = cloneFn(cached.descriptor);
-            entries.delete(target.key);
-            entries.set(target.key, cached);
-            return cloned;
+            assertLookupLive(target, targetGen, request.signal, cached);
+            const hitNowMs = readNow();
+            assertLookupLive(target, targetGen, request.signal, cached);
+            if (hitNowMs < cached.freshUntilMs) {
+              entries.delete(target.key);
+              entries.set(target.key, cached);
+              return cloned;
+            }
+            startedAt = hitNowMs;
           }
-          entries.delete(target.key);
+          if (entries.get(target.key) === cached) entries.delete(target.key);
         }
       }
 
       const existing = inFlight.get(target.key);
-      if (existing && !existing.stale && !existing.settled && existing.generation === generation && (!forceRefresh || existing.isRefresh)) {
+      if (
+        existing &&
+        !existing.completing &&
+        !existing.stale &&
+        !existing.settled &&
+        existing.generation === generation &&
+        (!forceRefresh || existing.isRefresh)
+      ) {
         return attachWaiter(existing, request.signal);
       }
 
@@ -740,6 +914,7 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
         isRefresh: forceRefresh,
         controller: new AbortController(),
         waiters: new Set(),
+        completing: false,
         stale: false,
         settled: false,
       };
@@ -754,12 +929,10 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
       void (async () => {
         try {
           let boundAuthHeaders: Readonly<Record<string, string>> | undefined;
-          let hasBoundCredentials = false;
           if (getAuthHeadersFn) {
             const rawHeaders = await getAuthHeadersFn(frozenScope, record.controller.signal);
             if (!ensureLiveOrSettle(record)) return;
             boundAuthHeaders = normalizeAuthHeaders(rawHeaders);
-            hasBoundCredentials = true;
           }
 
           const context: DownloadDescriptorResolveContext = Object.freeze({
@@ -773,14 +946,35 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
             credentials: 'omit',
           });
 
-          const rawResult = await effectiveLoader(context);
+          const rawResult: unknown = useBuiltInTransport
+            ? await createHttpClient(
+                {
+                  baseUrl: target.scope.authority,
+                  fetch: transportFetch,
+                  credentials: 'omit',
+                },
+                {
+                  authHeaders: async () => ({ ...boundAuthHeaders! }),
+                  beforeSend: async () => {
+                    if (!ensureLiveOrSettle(record)) {
+                      throw staleOrDisposedError();
+                    }
+                  },
+                },
+              ).downloadDescriptor(target.fileId, {
+                ...(target.versionId !== null ? { versionId: target.versionId } : {}),
+                signal: record.controller.signal,
+                ...(transportTimeoutMs !== undefined ? { timeoutMs: transportTimeoutMs } : {}),
+                ...(transportMaxResponseBytes !== undefined ? { maxResponseBytes: transportMaxResponseBytes } : {}),
+              })
+            : await effectiveLoader(context);
           if (!ensureLiveOrSettle(record)) return;
 
-          const wrapper = isResolvedWrapper<TDescriptor>(rawResult) ? rawResult : null;
+          const wrapper = !useBuiltInTransport && isResolvedWrapper<TDescriptor>(rawResult) ? rawResult : null;
           const validated = validateFn(wrapper ? wrapper.descriptor : rawResult);
           if (!ensureLiveOrSettle(record)) return;
 
-          await verifyResolvedBinding(validated, wrapper, record, context, hasBoundCredentials);
+          await verifyResolvedBinding(validated, wrapper, record, context, useBuiltInTransport);
           if (!ensureLiveOrSettle(record)) return;
 
           const expiry = computeExpiry(startedAt, wrapper);
@@ -795,6 +989,8 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
             return;
           }
 
+          record.completing = true;
+
           let cachedClone: TDescriptor | undefined;
           let shouldStore = false;
           if (expiry.freshUntilMs !== undefined && nowMs < expiry.freshUntilMs && inFlight.get(target.key) === record) {
@@ -807,18 +1003,11 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
           if (!ensureLiveOrSettle(record)) return;
 
           const waiterClones = new Map<InFlightWaiter<TDescriptor>, TDescriptor>();
-          while (true) {
-            let nextWaiter: InFlightWaiter<TDescriptor> | undefined;
-            for (const waiter of record.waiters) {
-              if (!waiterClones.has(waiter)) {
-                nextWaiter = waiter;
-                break;
-              }
-            }
-            if (!nextWaiter) break;
+          for (const waiter of Array.from(record.waiters)) {
+            if (!record.waiters.has(waiter)) continue;
             const cloned = cloneFn(validated);
             if (!ensureLiveOrSettle(record)) return;
-            waiterClones.set(nextWaiter, cloned);
+            waiterClones.set(waiter, cloned);
           }
 
           const storeNowMs = readNow();
@@ -836,7 +1025,7 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
             storeEntry(target.key, { ...target, descriptor: cachedClone!, freshUntilMs: expiry.freshUntilMs }, storeNowMs);
           }
           drainRecord(record, (waiter) => {
-            waiter.resolve(waiterClones.has(waiter) ? waiterClones.get(waiter)! : cloneFn(validated));
+            waiter.resolve(waiterClones.get(waiter)!);
           });
         } catch (error) {
           if (record.stale || record.settled) return;
@@ -853,13 +1042,24 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
       if (disposed) return undefined;
       const target = resolveTarget(request, false);
       if (!target) return undefined;
+      const peekGen = generation;
       const cached = entries.get(target.key);
       if (!cached) return undefined;
-      if (readNow() >= cached.freshUntilMs) {
+      const nowMs = readNow();
+      if (!isPeekEntryLive(target, peekGen, cached)) return undefined;
+      if (nowMs >= cached.freshUntilMs) {
         entries.delete(target.key);
         return undefined;
       }
-      return cloneFn(cached.descriptor);
+      const cloned = cloneFn(cached.descriptor);
+      if (!isPeekEntryLive(target, peekGen, cached)) return undefined;
+      const afterCloneNowMs = readNow();
+      if (!isPeekEntryLive(target, peekGen, cached)) return undefined;
+      if (afterCloneNowMs >= cached.freshUntilMs) {
+        entries.delete(target.key);
+        return undefined;
+      }
+      return cloned;
     },
 
     setScope(scope) {
@@ -877,11 +1077,18 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
       catch (error) { clearScopeIfDirty('Download descriptor invalidated by invalid scope'); throw error; }
       const nextKey = scopeKeyOf(next);
       if (nextKey !== activeScopeKey) {
+        const frozenNext = Object.freeze(next);
         if (activeScopeKey !== null || entries.size > 0 || activeRecords.size > 0) {
-          fenceAll(cacheError('FILEFN_DESCRIPTOR_CACHE_STALE_RESPONSE', 'Download descriptor invalidated by scope switch'));
+          transitionState(
+            true,
+            frozenNext,
+            nextKey,
+            cacheError('FILEFN_DESCRIPTOR_CACHE_STALE_RESPONSE', 'Download descriptor invalidated by scope switch'),
+          );
+        } else {
+          activeScope = frozenNext;
+          activeScopeKey = nextKey;
         }
-        activeScope = Object.freeze(next);
-        activeScopeKey = nextKey;
       }
     },
 
@@ -923,9 +1130,16 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
       for (const [key, entry] of entries) {
         if (matches(entry)) entries.delete(key);
       }
+      const matchedRecords: InFlightRecord<TDescriptor>[] = [];
       for (const record of Array.from(activeRecords)) {
-        if (matches(record)) settleRecordError(record, staleError, true);
+        if (matches(record)) {
+          record.stale = true;
+          if (drainRecord(record, (waiter) => waiter.reject(staleError))) {
+            matchedRecords.push(record);
+          }
+        }
       }
+      abortRecords(matchedRecords, staleError);
     },
 
     clear() {
@@ -935,10 +1149,11 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
     dispose() {
       if (disposed) return;
       disposed = true;
-      activeScope = null;
-      activeScopeKey = null;
-      fenceAll(cacheError('FILEFN_DESCRIPTOR_CACHE_DISPOSED', 'Download descriptor cache was disposed'));
-      unsubscribeScope?.();
+      try {
+        transitionState(true, null, null, cacheError('FILEFN_DESCRIPTOR_CACHE_DISPOSED', 'Download descriptor cache was disposed'));
+      } finally {
+        unsubscribeScope?.();
+      }
     },
 
     get size() { return entries.size; },
