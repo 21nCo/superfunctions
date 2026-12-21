@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.16
+
+- Update exact UIfn dependencies for theme stylesheet validation.
+
 ## 0.0.15
 
 - Update exact UIfn package versions for the new theme color roles.

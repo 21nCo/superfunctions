@@ -21,7 +21,7 @@
   },
   "dependencies": {
     "@uifn/core": "0.0.34",
-    "@uifn/theme": "0.0.14"
+    "@uifn/theme": "0.0.15"
   },
   "devDependencies": {
     "@types/node": "^20.0.0",

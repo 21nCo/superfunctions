@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.35
+
+- Update exact UIfn dependencies for theme stylesheet validation.
+
 ## 0.0.34
 
 - Refresh preset pins and the delivery catalog for the shared core primitive runtime.

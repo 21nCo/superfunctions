@@ -2,7 +2,7 @@ import { cssVariableName, flattenTokens, resolveTokenReferences, type DesignToke
 import { COARSE_POINTER_QUERY, controlSizeOverrides, mountInlineThemeVars } from './control-sizes';
 import { getTheme, type FirstPartyThemeName } from './provider';
 
-export type ThemeErrorCode = 'UIFN_THEME_SCOPE_INVALID';
+export type ThemeErrorCode = 'UIFN_THEME_SCOPE_INVALID' | 'UIFN_THEME_VAR_NAME_INVALID' | 'UIFN_THEME_VAR_VALUE_INVALID';
 
 export class UIFnThemeError extends Error {
   readonly name = 'UIFnThemeError';
@@ -56,12 +56,64 @@ export interface MountedTheme {
 }
 
 const UNSAFE_SCOPE_PATTERN = /(^|\s)(html|body)\s+body|html\s+body|\*/i;
+// `--uifn-` followed by CSS name code points only: no whitespace, delimiters or escapes.
+const THEME_VAR_NAME = /^--uifn-[A-Za-z0-9_\-\u0080-\u{10FFFF}]+$/u;
+const CLOSING_BRACKETS: Readonly<Record<string, string>> = { ')': '(', ']': '[' };
+
+/**
+ * True when the text stays inside one declaration value or one selector list.
+ * `<` is rejected anywhere so the CSS cannot close a `<style>` element. Outside
+ * quoted strings the delimiters, even escaped, and comments are rejected; inside
+ * a string they are plain text. Quotes and brackets must balance, and no escape
+ * may consume the delimiter written after the text.
+ */
+function staysInsideRule(text: string, delimiters: string): boolean {
+  if (text.includes('<')) return false;
+  const open: string[] = [];
+  let quote: string | undefined;
+  for (let index = 0; index < text.length; index += 1) {
+    const character = text[index];
+    if (character === '\\') {
+      const escaped = text[index + 1];
+      if (escaped === undefined) return false;
+      if (!quote && (/[\r\n\f]/.test(escaped) || delimiters.includes(escaped))) return false;
+      index += escaped === '\r' && text[index + 2] === '\n' ? 2 : 1;
+    } else if (quote) {
+      if (character === quote) quote = undefined;
+      else if (/[\r\n\f]/.test(character)) return false;
+    } else if (delimiters.includes(character) || (character === '/' && text[index + 1] === '*')) {
+      return false;
+    } else if (character === '"' || character === "'") {
+      quote = character;
+    } else if (character === '(' || character === '[') {
+      open.push(character);
+    } else if (character in CLOSING_BRACKETS) {
+      if (open.pop() !== CLOSING_BRACKETS[character]) return false;
+    }
+  }
+  return !quote && open.length === 0;
+}
 
 export function assertSafeThemeScope(scope: string): void {
-  if (!scope.trim() || UNSAFE_SCOPE_PATTERN.test(scope)) {
+  if (typeof scope !== 'string' || !scope.trim() || UNSAFE_SCOPE_PATTERN.test(scope) || !staysInsideRule(scope, ';{}@')) {
     throw new UIFnThemeError('UIFN_THEME_SCOPE_INVALID', 'Theme scope selector is unsafe.', {
       scope,
     });
+  }
+}
+
+function assertSafeThemeVars(vars: Readonly<Record<string, string>>): void {
+  for (const [name, value] of Object.entries(vars)) {
+    if (!THEME_VAR_NAME.test(name)) {
+      throw new UIFnThemeError('UIFN_THEME_VAR_NAME_INVALID', 'Theme token name is not a valid CSS custom property.', {
+        name,
+      });
+    }
+    if (!staysInsideRule(value, ';{}')) {
+      throw new UIFnThemeError('UIFN_THEME_VAR_VALUE_INVALID', 'Theme token value could end its CSS declaration.', {
+        name,
+      });
+    }
   }
 }
 
@@ -70,12 +122,14 @@ export function themeToVars(theme: DesignTokenTheme): Record<`--uifn-${string}`,
   const resolved = tokens.some(({ token }) => typeof token.$value === 'string' && /^\{[^}]+\}$/.test(token.$value))
     ? flattenTokens(resolveTokenReferences(theme).theme.tokens)
     : tokens;
-  return Object.fromEntries(
+  const vars = Object.fromEntries(
     resolved.map(({ path, token }) => [
       cssVariableName(path),
       String(token.$value),
     ])
   ) as Record<`--uifn-${string}`, string>;
+  assertSafeThemeVars(vars);
+  return vars;
 }
 
 function scopedCss(vars: ReturnType<typeof themeToVars>, scope: string): string {

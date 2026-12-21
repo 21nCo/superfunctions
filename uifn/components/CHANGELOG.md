@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.24
+
+- Update exact UIfn dependencies for theme stylesheet validation.
+
 ## 0.0.23
 
 - The Command input draws its focus ring inside the input, with corners matching the root, so the root no longer clips it to a sliver on its left edge.
