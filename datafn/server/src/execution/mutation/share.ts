@@ -466,6 +466,41 @@ async function removeLegacyGrantWithRetries(input: {
   throw lastError;
 }
 
+async function removeLegacyGrantIfCanonicalAbsentWithRetries(input: {
+  db: Adapter;
+  namespace: string;
+  permissionId: string;
+  resource: string;
+  resourceId: string | null;
+  principalId: string;
+}): Promise<void> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      await input.db.transaction(async (trx) => {
+        const liveCanonical = await trx.findOne({
+          model: getPermissionsTableName(),
+          where: [{ field: "id", operator: "eq", value: input.permissionId }],
+          namespace: input.namespace,
+        });
+        if (!liveCanonical) {
+          await removeLegacyV1Grant({
+            db: trx as unknown as Adapter,
+            namespace: input.namespace,
+            resource: input.resource,
+            resourceId: input.resourceId,
+            principalId: input.principalId,
+          });
+        }
+      });
+      return;
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw lastError;
+}
+
 function isPrincipalInNamespace(
   principalId: string,
   namespace: string,
@@ -1100,7 +1135,6 @@ export async function rollbackDatafnPermissionGrantAfterFailedShare(
     namespace,
   });
   if (
-    (!current && snapshot.canonical) ||
     !isLegacyGrantIncarnation(current?.grantIncarnation) || !isLegacyGrantIncarnation(snapshot.canonical?.grantIncarnation) ||
     (current && !(await conditionallyRestoreGrantRecord(
       db, getPermissionsTableName(), current, snapshot.canonical, CANONICAL_GRANT_OWNERSHIP_FIELDS, namespace,
@@ -1111,7 +1145,7 @@ export async function rollbackDatafnPermissionGrantAfterFailedShare(
   }
   if (snapshot.legacyManaged) {
     const legacyId = `${mutation.resource}:${resourceId ?? "*"}:${principal.principalId}`;
-    if (snapshot.legacy) {
+    if (current && snapshot.canonical && snapshot.legacy) {
       await restoreGrantRecord(
         db,
         getLegacyPermissionsTable(mutation.resource),
@@ -1119,6 +1153,21 @@ export async function rollbackDatafnPermissionGrantAfterFailedShare(
         snapshot.legacy,
         namespace,
       );
+    } else if (
+      !current &&
+      db.capabilities?.transactions?.supported !== false &&
+      typeof db.transaction === "function"
+    ) {
+      // Canonical is absent: never resurrect a prior legacy mirror, and remove
+      // any surviving mirror from the failed share while canonical stays absent.
+      await removeLegacyGrantIfCanonicalAbsentWithRetries({
+        db,
+        namespace,
+        permissionId,
+        resource: mutation.resource,
+        resourceId,
+        principalId: principal.principalId,
+      });
     } else {
       // A failed dual-write share must not leave its legacy representation
       // active. Immediate retries handle transient failures; a caller-owned

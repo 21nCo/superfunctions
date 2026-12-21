@@ -250,7 +250,7 @@ export {
   ADD_GRANT_INCARNATION_SQL,
   classifyLegacyGrantIdentities,
   readLegacyGrantClassification,
-  readLegacyGrantStorageFingerprint,
+  readStoredLegacyGrantClassification,
 } from "./execution/migration/grant-identity.js";
 export type {
   ClassifyLegacyGrantIdentitiesOptions,
@@ -258,6 +258,6 @@ export type {
   LegacyGrantClassificationResult,
   QualifiedRecordGrantIdentity,
   ReadLegacyGrantClassificationOptions,
-  ReadLegacyGrantStorageFingerprintOptions,
+  ReadStoredLegacyGrantClassificationOptions,
 } from "./execution/migration/grant-identity.js";
 export * from "./regional-tickets.js";

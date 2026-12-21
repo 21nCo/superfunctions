@@ -26,7 +26,7 @@ const SNAPSHOT_FIELDS = [
   "id", "resourceType", "resourceNs", "resourceId", "principalId", "level",
   "grantKind", "sourceRef", "grantedBy", "grantedAt", "revokedAt", "grantIncarnation",
 ] as const;
-const CLASSIFICATION_VERSION = 2;
+const CLASSIFICATION_VERSION = 3;
 const LEGACY_CLASSIFICATION_PREFIX = "legacy-classification:";
 const SQL_PROJECTION_ALIASES = ["__locator", "__snapshot", "__key"];
 const MAX_SAFE_TIMESTAMP = BigInt(Number.MAX_SAFE_INTEGER);
@@ -44,11 +44,9 @@ interface GrantStorageOptions {
 export interface ReadLegacyGrantClassificationOptions extends GrantStorageOptions {
   /** Wrapped projections cannot establish the stored discriminator. */
   wrappedRow?: boolean;
-  /** Lossless storage fingerprint from `readLegacyGrantStorageFingerprint` for SQLite rows. */
-  storageFingerprint?: string | null;
 }
 
-export interface ReadLegacyGrantStorageFingerprintOptions extends GrantStorageOptions {
+export interface ReadStoredLegacyGrantClassificationOptions extends GrantStorageOptions {
   /** Server-selected namespace partition, or resource namespace when disabled. */
   namespace: string;
   /** Physical SQL column if the adapter maps the discriminator to another name. */
@@ -221,7 +219,7 @@ function matchesDecodedSqliteFingerprint(
     if (type === "null") return value === null && rawValue === null;
     if (typeof rawValue !== "string") return false;
     if (type === "text") {
-      const text = field === "grantedAt" && typeof value !== "string"
+      const text = (field === "grantedAt" || field === "revokedAt") && typeof value !== "string"
         ? (typeof timestampIdentity(value) === "string" ? timestampIdentity(value) : null)
         : value;
       if (typeof text !== "string" || hasLossyUnicode(text)) return false;
@@ -237,15 +235,26 @@ function matchesDecodedSqliteFingerprint(
       }
       return false;
     }
+    if (type === "real") {
+      if (field === "grantedAt" || field === "revokedAt") {
+        const ts = timestampIdentity(value);
+        return typeof ts === "string" && ts === rawValue;
+      }
+      return typeof value === "number" && !Number.isNaN(value) &&
+        (Object.is(value, -0) ? "-0" : String(value)) === rawValue;
+    }
+    if (type === "blob") {
+      return value instanceof Uint8Array && bytesToHex(value) === rawValue;
+    }
     return false;
   });
 }
 
-/** Read from a complete stored row and the trusted namespace used to load it. */
-export function readLegacyGrantClassification(
+function verifyLegacyGrantClassification(
   row: GrantRow,
   namespace: string,
   options: ReadLegacyGrantClassificationOptions,
+  liveSqliteFingerprint?: SqliteStorageFingerprint | null,
 ): LegacyGrantClassification {
   if (!isRegionField(options?.regionField) || !isGrantIdentityPart(namespace) || typeof row.grantIdentity !== "string") {
     return { status: "unclassified" };
@@ -293,8 +302,12 @@ export function readLegacyGrantClassification(
   const scope = recordScope(snapshot);
   const principalId = snapshot.principalId;
   if (!scope || !isGrantPrincipalId(principalId)) return { status: "quarantined" };
-  if (options.storageFingerprint !== undefined) {
-    if (markerFingerprint === undefined || options.storageFingerprint !== JSON.stringify(markerFingerprint)) {
+  if (liveSqliteFingerprint !== undefined) {
+    if (
+      markerFingerprint === undefined ||
+      liveSqliteFingerprint === null ||
+      JSON.stringify(liveSqliteFingerprint) !== JSON.stringify(markerFingerprint)
+    ) {
       return { status: "unclassified" };
     }
   } else if (markerFingerprint !== undefined && !matchesDecodedSqliteFingerprint(markerFingerprint, snapshot)) {
@@ -304,6 +317,15 @@ export function readLegacyGrantClassification(
     status: "qualified",
     identity: { recipient: { namespace: recipientNs, principalId }, scope },
   };
+}
+
+/** Read from a complete stored row and the trusted namespace used to load it. */
+export function readLegacyGrantClassification(
+  row: GrantRow,
+  namespace: string,
+  options: ReadLegacyGrantClassificationOptions,
+): LegacyGrantClassification {
+  return verifyLegacyGrantClassification(row, namespace, options);
 }
 
 export interface ClassifyLegacyGrantIdentitiesOptions extends GrantStorageOptions {
@@ -344,10 +366,18 @@ type GrantCandidate = {
 const utf8 = new TextEncoder();
 type SqliteTextEncoding = "UTF-8" | "UTF-16le" | "UTF-16be";
 
+function bytesToHex(bytes: Uint8Array): string {
+  let out = "";
+  for (let index = 0; index < bytes.length; index += 1) {
+    out += bytes[index].toString(16).padStart(2, "0");
+  }
+  return out.toUpperCase();
+}
+
 /** Hex of a string in the SQLite database text encoding, as `hex(CAST(x AS blob))` shows it. */
 function sqliteTextHex(value: string, encoding: SqliteTextEncoding): string {
+  if (encoding === "UTF-8") return bytesToHex(utf8.encode(value));
   const hex = (byte: number) => byte.toString(16).padStart(2, "0");
-  if (encoding === "UTF-8") return Array.from(utf8.encode(value), hex).join("").toUpperCase();
   let out = "";
   for (let index = 0; index < value.length; index++) {
     const unit = value.charCodeAt(index);
@@ -443,10 +473,8 @@ function buildSqliteStorageFingerprint(
     if (typeof hex !== "string") return null;
     if (type === "real") {
       const rawValue = row[sourceKey];
-      if (typeof rawValue !== "number") return null;
-      const exact = Number.isFinite(rawValue)
-        ? (Object.is(rawValue, -0) ? "-0" : String(rawValue))
-        : hex;
+      if (typeof rawValue !== "number" || Number.isNaN(rawValue)) return null;
+      const exact = Object.is(rawValue, -0) ? "-0" : String(rawValue);
       entries.push([logicalField, "real", exact]);
       continue;
     }
@@ -498,49 +526,84 @@ function sqlGrantProjectionAndSnapshot(
   };
 }
 
-/** Read the lossless SQLite storage fingerprint of an active grant row before calling `readLegacyGrantClassification`. */
-export async function readLegacyGrantStorageFingerprint(
-  db: Partial<Pick<Adapter, "rawSql">>,
+/** Read and verify a grant classification from raw storage in a single snapshot.
+ * Required on SQLite to verify qualified text values that contain U+FFFD or unpaired surrogates. */
+export async function readStoredLegacyGrantClassification(
+  db: GrantStore,
   id: string,
-  options: ReadLegacyGrantStorageFingerprintOptions,
-): Promise<string | null | undefined> {
+  options: ReadStoredLegacyGrantClassificationOptions,
+): Promise<LegacyGrantClassification> {
   const { namespace, regionField, storagePartitionColumn } = options;
   if (!isGrantIdentityPart(namespace)) throw new TypeError("Invalid grant migration namespace");
   if (!isRegionField(regionField)) throw new TypeError("Invalid grant migration regionField");
   const column = partitionColumn(options.rowLevelNamespace);
   const physicalPartition = validatePhysicalPartition(column, storagePartitionColumn);
-  const sql = db.rawSql;
-  if (!sql || sql.dialect !== "sqlite") return undefined;
-  if (typeof id !== "string") return null;
-  const fields: Record<string, string> = {};
-  for (const field of SNAPSHOT_FIELDS) fields[field] = SQL_FIELDS[field];
-  if (column && physicalPartition) fields[column] = physicalPartition;
-  if (regionField) fields[regionField] = "resource_region";
-  const { table, stored, equalText, projections, snapshot } = sqlGrantProjectionAndSnapshot(fields, true);
-  const partition = physicalPartition ? stored(physicalPartition) : null;
-  const predicate = partition
-    ? `${equalText(stored("id"))} AND ${equalText(partition)}`
-    : equalText(stored("id"));
-  const encoding = await sqliteTextEncoding(sql);
-  const rows = await sql.query(
-    `SELECT ${projections.join(", ")}, ${snapshot} AS "__snapshot"
-     FROM ${table} AS g WHERE g."revoked_at" IS NULL AND ${predicate}`,
-    partition ? [id, namespace] : [id],
-  );
-  if (rows.length !== 1) return null;
-  const { __snapshot, ...row } = rows[0];
-  if (typeof __snapshot !== "string") return null;
-  let storedSnapshot: unknown;
-  try {
-    storedSnapshot = JSON.parse(__snapshot);
-  } catch {
-    return null;
+  const readOptions: ReadLegacyGrantClassificationOptions = {
+    rowLevelNamespace: options.rowLevelNamespace,
+    regionField,
+  };
+  if (db.rawSql) {
+    const sql = db.rawSql;
+    const sqlite = sql.dialect === "sqlite";
+    if (!sqlite && sql.dialect !== "postgres") {
+      throw new TypeError("Grant classification requires SQLite or PostgreSQL raw storage");
+    }
+    if (typeof id !== "string") return { status: "unclassified" };
+    const fields = {
+      ...SQL_FIELDS,
+      ...(column && physicalPartition && { [column]: physicalPartition }),
+      ...(regionField && { [regionField]: "resource_region" }),
+    };
+    const fieldKeys = Object.keys(fields);
+    const { table, stored, equalText, projections, snapshot } = sqlGrantProjectionAndSnapshot(fields, sqlite);
+    const partition = physicalPartition ? stored(physicalPartition) : null;
+    const scope = partition
+      ? `(${equalText(stored("resource_ns"))} OR ${equalText(partition)})`
+      : equalText(stored("resource_ns"));
+    const encoding = sqlite ? await sqliteTextEncoding(sql) : null;
+    const rows = await sql.query(
+      `SELECT ${projections.join(", ")}${sqlite ? `, ${snapshot} AS "__snapshot"` : ""}
+       FROM ${table} AS g WHERE g."revoked_at" IS NULL AND ${equalText(stored("id"))} AND ${scope}`,
+      partition ? [id, namespace, namespace] : [id, namespace],
+    );
+    const matching = rows.filter((entry) => isSweepCandidate(entry, namespace, column));
+    if (matching.length !== 1) return { status: "unclassified" };
+    const { __snapshot, ...row } = matching[0];
+    for (const field of ["grantedAt", "revokedAt"] as const) {
+      if (typeof timestampIdentity(row[field]) === "string") row[field] = Number(row[field]);
+    }
+    if (!sqlite) return verifyLegacyGrantClassification(row, namespace, readOptions);
+    let liveFingerprint: SqliteStorageFingerprint | null = null;
+    if (typeof __snapshot === "string") {
+      try {
+        const storedSnapshot: unknown = JSON.parse(__snapshot);
+        if (Array.isArray(storedSnapshot)) {
+          liveFingerprint = buildSqliteStorageFingerprint(
+            encoding!, storedSnapshot, fieldKeys, row, column, regionField,
+          );
+        }
+      } catch {
+        liveFingerprint = null;
+      }
+    }
+    return verifyLegacyGrantClassification(row, namespace, readOptions, liveFingerprint);
   }
-  if (!Array.isArray(storedSnapshot)) return null;
-  const fingerprint = buildSqliteStorageFingerprint(
-    encoding, storedSnapshot, Object.keys(fields), row, column, regionField,
-  );
-  return fingerprint ? JSON.stringify(fingerprint) : null;
+  if (db.id !== "memory") throw new TypeError("Grant classification requires access to raw storage");
+  if (typeof id !== "string") return { status: "unclassified" };
+  const rows = await db.findMany<GrantRow>({
+    model: GLOBAL_PERMISSIONS_TABLE,
+    namespace,
+    where: [
+      { field: "id", operator: "eq", value: id },
+      { field: "revokedAt", operator: "eq", value: null },
+    ],
+  });
+  if (column && rows.some((row) => !hasOwnProperty.call(row, column) || row[column] === undefined)) {
+    throw new TypeError("Grant classification requires raw memory rows with the stored partition column");
+  }
+  const matching = rows.filter((row) => isSweepCandidate(row, namespace, column));
+  if (matching.length !== 1) return { status: "unclassified" };
+  return verifyLegacyGrantClassification(matching[0], namespace, readOptions);
 }
 
 async function selectSqlGrants(
@@ -669,19 +732,21 @@ async function selectGrantCandidates(
       }
       return hasOwnProperty.call(current, field) === present && Object.is(current[field], value);
     });
-    const lookupWhere: WhereClause[] =
-      typeof row.id === "string" || (typeof row.id === "number" && !Number.isNaN(row.id))
+    const lookupWhere: WhereClause[] = typeof row.id === "number" && Number.isNaN(row.id)
+      ? [{ field: "id", operator: "in", value: [Number.NaN] }]
+      : typeof row.id === "string" || typeof row.id === "number"
         ? [{ field: "id", operator: "eq", value: row.id }]
         : [];
-    const updateWhere: WhereClause[] = expected.flatMap(({ field, present, value }) => {
+    const updateWhere: WhereClause[] = expected.map(({ field, present, value }) => {
       if (OPTIONAL_MIGRATION_FIELDS.has(field)) {
         const normalized = value ?? null;
         return typeof normalized === "number" && Number.isNaN(normalized)
-          ? []
-          : [{ field, operator: "eq" as const, value: normalized }];
+          ? { field, operator: "in" as const, value: [Number.NaN] }
+          : { field, operator: "eq" as const, value: normalized };
       }
-      if (!present || value === undefined || (typeof value === "number" && Number.isNaN(value))) return [];
-      return [{ field, operator: "eq" as const, value }];
+      // memoryAdapter evaluates `in` with Array.prototype.includes (SameValueZero),
+      // atomically enforcing NaN, null (distinct from undefined), and undefined.
+      return { field, operator: "in" as const, value: [present ? value : undefined] };
     });
     const runCompareAndSet = async (
       store: Pick<Adapter, "findMany" | "updateMany">,

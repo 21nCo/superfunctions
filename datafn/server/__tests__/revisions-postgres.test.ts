@@ -16,7 +16,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { bumpRevision, configureRevisions, ensureRevisionsTable, readRevisions, readWithRevisions, withWriteEvidence } from "../src/execution/revisions.js";
 import { ChangeTrackingService } from "../src/execution/sync/change-tracking.js";
 import { executeTransaction } from "../src/execution/transact.js";
-import { ADD_GRANT_IDENTITY_SQL, ADD_GRANT_INCARNATION_SQL, classifyLegacyGrantIdentities, readLegacyGrantStorageFingerprint } from "../src/execution/migration/grant-identity.js";
+import { ADD_GRANT_IDENTITY_SQL, ADD_GRANT_INCARNATION_SQL, classifyLegacyGrantIdentities } from "../src/execution/migration/grant-identity.js";
 import { GLOBAL_PERMISSIONS_TABLE, getLegacyPermissionsTable, setSpv2MigrationRuntimeConfig } from "../src/execution/migration/spv2.js";
 import { rollbackDatafnPermissionGrantAfterFailedShare } from "../src/execution/mutation/share.js";
 import { grantNamespace, loadGrant, proveGrantRecipient, rehearseInterruptedGrantClassification, rehearseLegacyRollbackWithoutCanonicalRow, seedLegacyGrant } from "./helpers/grant-classification-rehearsal.js";
@@ -342,9 +342,6 @@ it("DATA-157 item 4: legacy rollback without compensationExpectedCanonical skips
     schema: { [model]: model, [legacyTableName]: legacyTableName },
   }) as Adapter;
   try {
-    expect(await readLegacyGrantStorageFingerprint(db, "missing", {
-      namespace: grantNamespace, rowLevelNamespace: false, regionField: false,
-    })).toBeUndefined();
     await rehearseLegacyRollbackWithoutCanonicalRow(db);
   } finally {
     setSpv2MigrationRuntimeConfig({ readMode: "v2", writeMode: "v2", warnOnLegacyApi: true });

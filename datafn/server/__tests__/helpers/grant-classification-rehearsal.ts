@@ -122,7 +122,8 @@ export async function rehearseInterruptedGrantClassification({
 }
 
 /** DATA-157 item 4: legacy rollback without compensationExpectedCanonical must not
- * resurrect the legacy mirror when the canonical row is gone. */
+ * resurrect the legacy mirror when the canonical row is gone, and must clean up any
+ * surviving failed-share legacy mirror while canonical stays absent. */
 export async function rehearseLegacyRollbackWithoutCanonicalRow(db: Adapter): Promise<void> {
   const resource = "notes";
   const legacyTableName = getLegacyPermissionsTable(resource);
@@ -132,71 +133,75 @@ export async function rehearseLegacyRollbackWithoutCanonicalRow(db: Adapter): Pr
   const legacyId = `${resource}:${resourceId}:${principalId}`;
   const directory = createMemoryIndexedDirectoryStore();
   const multiRegionRuntime = { regionId: "region:test", directory };
+  const priorCanonical = {
+    id: permissionId,
+    resourceType: resource,
+    resourceNs: grantNamespace,
+    resourceId,
+    principalId,
+    level: "viewer",
+    grantKind: "record",
+    sourceRef: null,
+    grantedBy: "user:owner",
+    grantedAt: 1,
+    revokedAt: null,
+    grantIncarnation: null,
+  };
+  const priorLegacy = {
+    id: legacyId,
+    resourceId,
+    userId: principalId,
+    level: "viewer",
+    grantedBy: "user:owner",
+    grantedAt: 1,
+    revokedAt: null,
+  };
 
   setSpv2MigrationRuntimeConfig({ readMode: "dual", writeMode: "dual", warnOnLegacyApi: true });
-  await indexDatafnPermissionGrant(
-    {
-      id: permissionId,
-      resourceType: resource,
-      resourceNs: grantNamespace,
-      resourceId,
-      principalId,
-      level: "viewer",
-      grantKind: "record",
-      grantedBy: "user:owner",
-      grantedAt: 1,
-      revokedAt: null,
-    },
-    multiRegionRuntime,
-  );
-  await expect(
-    queryDatafnPermissionGrants({ principalId, resourceType: resource }, multiRegionRuntime),
-  ).resolves.toHaveLength(1);
 
-  await rollbackDatafnPermissionGrantAfterFailedShare(
-    db,
-    { resource, id: resourceId, shareWith: { principalId } },
-    grantNamespace,
-    multiRegionRuntime,
-    {
-      permissionId,
-      resource,
-      resourceId,
-      principalId,
-      canonical: {
-        id: permissionId,
-        resourceType: resource,
-        resourceNs: grantNamespace,
+  const cases = [
+    { seedOrphanMirror: false, snapshotLegacy: priorLegacy },
+    { seedOrphanMirror: true, snapshotLegacy: priorLegacy },
+    { seedOrphanMirror: true, snapshotLegacy: null },
+  ] as const;
+
+  for (const scenario of cases) {
+    await indexDatafnPermissionGrant(priorCanonical, multiRegionRuntime);
+    await expect(
+      queryDatafnPermissionGrants({ principalId, resourceType: resource }, multiRegionRuntime),
+    ).resolves.toHaveLength(1);
+    if (scenario.seedOrphanMirror) {
+      await db.create({
+        model: legacyTableName,
+        namespace: grantNamespace,
+        data: { ...priorLegacy, level: "editor", grantedAt: 2 },
+      });
+    }
+
+    await rollbackDatafnPermissionGrantAfterFailedShare(
+      db,
+      { resource, id: resourceId, shareWith: { principalId } },
+      grantNamespace,
+      multiRegionRuntime,
+      {
+        permissionId,
+        resource,
         resourceId,
         principalId,
-        level: "viewer",
-        grantKind: "record",
-        sourceRef: null,
-        grantedBy: "user:owner",
-        grantedAt: 1,
-        revokedAt: null,
-        grantIncarnation: null,
+        canonical: priorCanonical,
+        legacyManaged: true,
+        legacy: scenario.snapshotLegacy,
       },
-      legacyManaged: true,
-      legacy: {
-        id: legacyId,
-        resourceId,
-        userId: principalId,
-        level: "viewer",
-        grantedBy: "user:owner",
-        grantedAt: 1,
-        revokedAt: null,
-      },
-    },
-  );
+    );
 
-  await expect(
-    db.findMany({ model: GLOBAL_PERMISSIONS_TABLE, where: [], namespace: grantNamespace }),
-  ).resolves.toEqual([]);
-  await expect(
-    db.findMany({ model: legacyTableName, where: [], namespace: grantNamespace }),
-  ).resolves.toEqual([]);
-  await expect(
-    queryDatafnPermissionGrants({ principalId, resourceType: resource }, multiRegionRuntime),
-  ).resolves.toEqual([]);
+    await expect(
+      db.findMany({ model: GLOBAL_PERMISSIONS_TABLE, where: [], namespace: grantNamespace }),
+    ).resolves.toEqual([]);
+    await expect(
+      db.findMany({ model: legacyTableName, where: [], namespace: grantNamespace }),
+    ).resolves.toEqual([]);
+    await expect(
+      queryDatafnPermissionGrants({ principalId, resourceType: resource }, multiRegionRuntime),
+    ).resolves.toEqual([]);
+  }
 }
