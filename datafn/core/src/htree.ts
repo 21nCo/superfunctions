@@ -59,14 +59,22 @@ export function selectHtreeChildren(
   const prefix = anchorPath ? `${anchorPath}-${anchorId}` : anchorId;
   const depth = segmentCount(prefix);
   const rootKeys = new Set<string>();
+  const storedParentsByCoordinate = new Map<string, Set<string>>();
   const rowsById = new Map<string, Row>();
   if (selfTree) {
     for (const row of candidates) {
       if (typeof row.id !== "string") continue;
       if (fkField) rowsById.set(row.id, row);
       const parent = fkField ? row[fkField] : undefined;
-      if (!readHtreePath(row[pathField]) &&
-        (row[pathField] != null || typeof parent !== "string" || !parent)) rootKeys.add(row.id);
+      const storedParent = readHtreePath(row[pathField]);
+      if (storedParent) {
+        const coordinate = `${storedParent}-${row.id}`;
+        const parents = storedParentsByCoordinate.get(coordinate) ?? new Set<string>();
+        parents.add(storedParent);
+        storedParentsByCoordinate.set(coordinate, parents);
+      } else if (row[pathField] != null || typeof parent !== "string" || !parent) {
+        rootKeys.add(row.id);
+      }
     }
   }
   const hasOverlappingRoots = (path: string) => {
@@ -77,7 +85,17 @@ export function selectHtreeChildren(
     }
     return false;
   };
-  const prefixIsCompetingRoot = prefix !== anchorId && rootKeys.has(prefix);
+  const prefixHasAnotherOwner = (prefix !== anchorId && rootKeys.has(prefix)) ||
+    [...(storedParentsByCoordinate.get(prefix) ?? [])].some((parent) => parent !== anchorPath);
+  const crossesAnotherBranch = (path: string) => {
+    // A sibling ID can extend the anchor's ID with hyphens. A coordinate
+    // with a stored parent outside this branch needs explicit corroboration.
+    for (let end = path.length; end > prefix.length; end = path.lastIndexOf("-", end - 1)) {
+      const parents = storedParentsByCoordinate.get(path.slice(0, end));
+      if (parents && [...parents].some((parent) => parent !== prefix && !parent.startsWith(`${prefix}-`))) return true;
+    }
+    return false;
+  };
   const corroboratesMembership = (row: Row) => {
     if (!fkField) return false;
     let cursor = row;
@@ -91,7 +109,7 @@ export function selectHtreeChildren(
       if (path !== (parentPath ? `${parentPath}-${parentId}` : parentId)) return false;
       if (parentId === anchorId) return true;
       if (!deep) return false;
-      if (parentPath === prefix && !prefixIsCompetingRoot && !hasOverlappingRoots(prefix)) return true;
+      if (parentPath === prefix && !prefixHasAnotherOwner && !hasOverlappingRoots(prefix)) return true;
       // Each corroborated parent has a shorter stored path. A pathless
       // intermediate ends the proof without inferring another coordinate.
       cursor = parent;
@@ -121,7 +139,8 @@ export function selectHtreeChildren(
       const grandparent = parentRow && fkField ? parentRow[fkField] : undefined;
       if (parentRow && parentRow[pathField] == null && parent !== anchorId &&
         typeof grandparent === "string" && grandparent && path.endsWith(`-${parent}`)) continue;
-      if ((prefixIsCompetingRoot || hasOverlappingRoots(path)) && !corroboratesMembership(row)) continue;
+      if ((prefixHasAnotherOwner || hasOverlappingRoots(path) || crossesAnotherBranch(path)) &&
+        !corroboratesMembership(row)) continue;
       add(row, path === prefix ? depth : segmentCount(path));
     } else if (stored == null && fkField) {
       const parent = row[fkField];

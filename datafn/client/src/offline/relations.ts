@@ -137,7 +137,11 @@ export async function expandRelation(
   if (relation.type === "htree") {
     const targetResource = firstEndpoint(targetEndpoint);
     let targets: Record<string, unknown>[] = [];
-    const inlineChildren = !relationPage && subSelect.some((token) => token === "*" || token === "**");
+    const inlineChildren = !relationPage && relationName === "children" &&
+      subSelect.some((token) => token === "*" || token === "**");
+    const deep = inlineChildren
+      ? subSelect.lastIndexOf("**") > subSelect.lastIndexOf("*")
+      : subSelect.includes("**");
 
     if (isForward) {
       targets = selectHtreeChildren(
@@ -146,7 +150,7 @@ export async function expandRelation(
         relation,
         schema,
         resource,
-        subSelect.lastIndexOf("**") > subSelect.lastIndexOf("*"),
+        deep,
         { includeAncestorInactive: metadata?.includeAncestorInactive, storedPathsOnly: !inlineChildren },
       );
       targets = filterAncestorInactiveRecords(

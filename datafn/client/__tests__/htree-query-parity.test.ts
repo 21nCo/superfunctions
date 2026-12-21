@@ -246,6 +246,49 @@ describe("public htree query parity", () => {
     await expectChildren(competing, ["children.**"], []);
   });
 
+  it("keeps recursively selected children out of a similarly named sibling branch", async () => {
+    await startFixture(schema);
+    const sibling = `${healthy}-other`;
+    const ownLeaf = "objective:ownLeaf";
+    const siblingLeaf = "objective:siblingLeaf";
+    await seedAndClone([
+      { id: root, lineage: "" },
+      { id: healthy, lineage: root, upperId: root },
+      { id: sibling, lineage: root, upperId: root },
+      { id: ownLeaf, lineage: `${root}-${healthy}`, upperId: healthy },
+      { id: siblingLeaf, lineage: `${root}-${sibling}`, upperId: sibling },
+    ]);
+    await expectChildren(healthy, ["children.**"], [ownLeaf]);
+    await expectChildren(sibling, ["children.**"], [siblingLeaf]);
+  });
+
+  it("limits missing-path fallback to the children selector", async () => {
+    await startFixture({
+      ...schema,
+      relations: [{ ...schema.relations![0], relation: "categoryTree" }],
+    });
+    await seedAndClone([
+      { id: root, lineage: null },
+      { id: legacy, upperId: root },
+    ]);
+    const row = await client.table("objective").select(root, { select: ["categoryTree.*"] });
+    expect(row?.categoryTree).toEqual([]);
+    expect(requests).not.toContain("/datafn/query");
+  });
+
+  it("keeps recursive expansion in relation pages with both wildcards", async () => {
+    await startFixture(schema);
+    const grand = "objective:grand";
+    await seedAndClone([
+      { id: root, lineage: "" },
+      { id: healthy, lineage: root, upperId: root },
+      { id: grand, lineage: `${root}-${healthy}`, upperId: healthy },
+    ]);
+    const page = await client.table("objective").relation("children").query(root, { select: ["**", "*"] });
+    expect(page.data?.map((row) => row.id)).toEqual([healthy, grand]);
+    expect(requests).not.toContain("/datafn/query");
+  });
+
   it("omits raw many-one fields the selection leaves unnamed", async () => {
     const objective = schema.resources[0];
     await startFixture({
