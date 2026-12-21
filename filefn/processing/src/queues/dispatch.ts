@@ -14,14 +14,22 @@ export const MAX_DISPATCH_RETRY_DELAY_SECONDS = 86_400;
 export const MAX_DISPATCH_ATTEMPTS = 1_000_000;
 export const DEFAULT_DISPATCH_MAX_BODY_BYTES = 256 * 1024;
 export const DEFAULT_DISPATCH_MAX_RESPONSE_BYTES = 64 * 1024;
+export const DEFAULT_DISPATCH_MAX_DIAGNOSTIC_STREAM_BYTES = 8 * 1024 * 1024;
 export const MAX_JOB_FIELD_LENGTH = 512;
 
 const MIN_BODY_BYTES = 1_024;
 const MAX_CONFIGURABLE_BODY_BYTES = 16 * 1024 * 1024;
 const MAX_CONFIGURABLE_RESPONSE_BYTES = 1_024 * 1_024;
+const MAX_CONFIGURABLE_DIAGNOSTIC_STREAM_BYTES = 16 * 1024 * 1024;
 const MAX_TIMEOUT_MS = 3_600_000;
 const MAX_ERROR_CODE_LENGTH = 128;
 const MAX_ERROR_MESSAGE_LENGTH = 256;
+const MAX_JSON_NESTING_DEPTH = 32;
+const MAX_RETAINED_DIAGNOSTIC_ERRORS = 32;
+const MAX_RETAINED_DIAGNOSTIC_ERROR_BYTES = 2_048;
+const EMPTY_CHUNK_YIELD_INTERVAL = 8;
+const MAX_CONSECUTIVE_EMPTY_STREAM_CHUNKS = 1_024;
+const STREAM_YIELD_INTERVAL = 512;
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
 const CONTROL_CHARS_GLOBAL = /[\u0000-\u001f\u007f]+/g;
 const PRINTABLE_ASCII = /^[\x21-\x7e]+$/;
@@ -85,8 +93,16 @@ export type ProcessingJobAuthorizationDecision =
        */
       readonly tenantId?: string;
       /**
+       * Optional authoritative idempotency key for this processing run.
+       * When provided, replaces the envelope's `idempotencyKey` in both the
+       * dispatched container payload and returned `identity` (useful when
+       * authorizing forced jobs whose envelope omitted a run key).
+       */
+      readonly idempotencyKey?: string;
+      /**
        * Explicit host authorization for forced processing (replacing client-supplied artifacts)
-       * on `(fileId, versionId)`. Forced processing is forwarded only when explicitly `true`.
+       * on `(fileId, versionId)`. Forced processing is forwarded only when explicitly `true`
+       * and a valid `idempotencyKey` is present on the envelope or this decision.
        */
       readonly allowForce?: boolean;
     }
@@ -220,18 +236,36 @@ export interface ProcessingContainerDispatcherOptions {
   tenantId?: string;
   /**
    * Authoritative host verifier invoked before contacting the container.
-   * Required whenever `tenantId` scoping is configured or passed per dispatch,
-   * or when a job requests `force: true` (replacing client-supplied artifacts).
+   * Required unless `trustProducerEnvelopes` is explicitly set to `true`.
+   * Always required whenever `tenantId` scoping is configured or passed per
+   * dispatch, or when a job requests `force: true` (replacing client-supplied artifacts).
    */
   authorizeJob?: ProcessingJobAuthorizer;
-  /** Default retry delay in seconds when no valid `Retry-After` header is present (0..86400; default 30). */
+  /**
+   * Explicitly opts out of per-job `authorizeJob` verification for non-forced,
+   * unscoped dispatches when the queue binding only receives envelopes from a
+   * trusted producer sharing the container's trust boundary. `tenantId` scoping
+   * and `force: true` still require `authorizeJob`.
+   */
+  trustProducerEnvelopes?: boolean;
+  /**
+   * Default retry delay in seconds when no valid `Retry-After` header is present
+   * (0..`maxRetryDelaySeconds`; defaults to `min(30, maxRetryDelaySeconds)`).
+   * Explicitly supplied values must not exceed `maxRetryDelaySeconds`.
+   */
   defaultRetryDelaySeconds?: number;
   /** Upper bound on returned `retryAfterSeconds` (0..86400; default 86400). */
   maxRetryDelaySeconds?: number;
   /** Largest serialized `POST /jobs` request body in bytes (1024..16777216; default 262144). */
   maxBodyBytes?: number;
-  /** Largest container response body read in bytes (1024..1048576; default 65536). */
+  /** Largest container response body buffered in memory in bytes (1024..1048576; default 65536). */
   maxResponseBytes?: number;
+  /**
+   * Largest HTTP 200 container outcome stream scanned in bytes when compacting
+   * oversized `outcome.errors` diagnostics into `maxResponseBytes`
+   * (`maxResponseBytes`..16777216; default `max(maxResponseBytes, 8388608)`).
+   */
+  maxDiagnosticStreamBytes?: number;
   /** Optional per-request timeout in milliseconds (1..3600000). */
   timeoutMs?: number;
   /** Clock for HTTP-date `Retry-After` headers; defaults to `Date.now`. */
@@ -280,6 +314,10 @@ function isBoundedId(value: unknown, maxLength = MAX_JOB_FIELD_LENGTH): value is
 
 function isJobField(value: unknown, maxLength = MAX_JOB_FIELD_LENGTH): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= maxLength;
+}
+
+function isTenantId(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0;
 }
 
 function ownProperty(record: Record<string, unknown>, key: string): unknown {
@@ -428,30 +466,459 @@ function cancelReaderNow(reader: ReadableStreamDefaultReader<Uint8Array>): void 
 }
 
 type BoundedBodyReadResult =
-  | { status: 'ok'; text: string }
+  | { status: 'ok'; text: string; truncatedErrors?: boolean }
   | { status: 'too-large' }
   | { status: 'invalid'; message: string }
   | { status: 'aborted' };
+
+function utf8ByteLength(value: string): number {
+  let bytes = 0;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code < 0x80) bytes += 1;
+    else if (code < 0x800) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff && i + 1 < value.length) {
+      const next = value.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i += 1;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
+
+function isHexDigit(code: number): boolean {
+  return (code >= 48 && code <= 57) || (code >= 65 && code <= 70) || (code >= 97 && code <= 102);
+}
+
+function isJsonWhitespace(code: number): boolean {
+  return code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d;
+}
+
+type CompactorFrame =
+  | { type: 'object'; state: 'key-or-end' | 'key' | 'colon' | 'value' | 'comma-or-end'; key?: string }
+  | { type: 'array'; state: 'value-or-end' | 'value' | 'comma-or-end'; retainedItems: number };
+
+type CompactorFailure = { ok: false; status: 'too-large' | 'invalid'; message: string };
+
+/**
+ * Streams an HTTP 200 container JSON response in O(`maxRetainedBytes`) memory,
+ * strictly validating RFC 8259 JSON syntax while bounding oversized strings in
+ * `$.outcome.errors[]` so large container diagnostics (e.g. 1 MiB OCR stderr)
+ * cannot mask a terminal `failed` or `retry` outcome.
+ */
+function createOutcomeJsonCompactor(maxRetainedBytes: number) {
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  const maxErrorsRetainedBytes = Math.floor(maxRetainedBytes / 2);
+  const perErrorMaxBytes = Math.min(
+    MAX_RETAINED_DIAGNOSTIC_ERROR_BYTES,
+    Math.max(128, Math.floor(maxErrorsRetainedBytes / 2)),
+  );
+  const output: string[] = [];
+  let outputBytes = 0;
+  let errorsEmittedBytes = 0;
+  let truncatedErrors = false;
+  const stack: CompactorFrame[] = [];
+  let rootDone = false;
+  let inPrimitive = false;
+  let inString = false;
+  let stringRole: 'key' | 'error-item' | 'other' = 'other';
+  let strEscape: 'none' | 'slash' | 'unicode' = 'none';
+  let unicodeHexLeft = 0;
+  let escBuf = '';
+  let keyBuf = '';
+  let captureKey = false;
+  let droppingErrorItem = false;
+  let truncatingCurrentError = false;
+  let errorItemBytesLeft = 0;
+  let pendingSurrogate = '';
+  let pendingSurrogateKind: 'lit' | 'esc' | '' = '';
+
+  const tooLarge = (): CompactorFailure => ({ ok: false, status: 'too-large', message: 'container response exceeded size limit' });
+  const invalid = (message: string): CompactorFailure => ({ ok: false, status: 'invalid', message });
+
+  const emit = (text: string): boolean => {
+    const bytes = utf8ByteLength(text);
+    if (outputBytes + bytes > maxRetainedBytes) return false;
+    output.push(text);
+    outputBytes += bytes;
+    return true;
+  };
+
+  const isInErrorsArray = (): boolean =>
+    stack.length === 3 &&
+    stack[0].type === 'object' &&
+    stack[0].key === 'outcome' &&
+    stack[1].type === 'object' &&
+    stack[1].key === 'errors' &&
+    stack[2].type === 'array';
+
+  const finishValue = (): void => {
+    if (stack.length === 0) rootDone = true;
+    else stack[stack.length - 1].state = 'comma-or-end';
+  };
+
+  const emitErrorUnit = (unit: string): CompactorFailure | null => {
+    const bytes = utf8ByteLength(unit);
+    if (!truncatingCurrentError && bytes <= errorItemBytesLeft) {
+      if (!emit(unit)) return tooLarge();
+      errorItemBytesLeft -= bytes;
+      errorsEmittedBytes += bytes;
+    } else {
+      truncatingCurrentError = true;
+      truncatedErrors = true;
+    }
+    return null;
+  };
+
+  const flushPendingSurrogate = (): CompactorFailure | null => {
+    if (!pendingSurrogate) return null;
+    const saved = pendingSurrogate;
+    pendingSurrogate = '';
+    pendingSurrogateKind = '';
+    return emitErrorUnit(saved);
+  };
+
+  const handleStringUnit = (unit: string, isUnicodeEscape: boolean): CompactorFailure | null => {
+    if (stringRole === 'other') {
+      return emit(unit) ? null : tooLarge();
+    }
+    if (stringRole === 'key') {
+      if (!emit(unit)) return tooLarge();
+      if (captureKey) keyBuf += unit;
+      return null;
+    }
+    if (droppingErrorItem || truncatingCurrentError) return null;
+
+    let kind: 'lit-high' | 'lit-low' | 'esc-high' | 'esc-low' | '' = '';
+    if (!isUnicodeEscape && unit.length === 1) {
+      const code = unit.charCodeAt(0);
+      if (code >= 0xd800 && code <= 0xdbff) kind = 'lit-high';
+      else if (code >= 0xdc00 && code <= 0xdfff) kind = 'lit-low';
+    } else if (isUnicodeEscape) {
+      const code = Number.parseInt(unit.slice(2), 16);
+      if (code >= 0xd800 && code <= 0xdbff) kind = 'esc-high';
+      else if (code >= 0xdc00 && code <= 0xdfff) kind = 'esc-low';
+    }
+
+    if (pendingSurrogate) {
+      if ((pendingSurrogateKind === 'lit' && kind === 'lit-low') || (pendingSurrogateKind === 'esc' && kind === 'esc-low')) {
+        const pair = pendingSurrogate + unit;
+        pendingSurrogate = '';
+        pendingSurrogateKind = '';
+        return emitErrorUnit(pair);
+      }
+      const flushed = flushPendingSurrogate();
+      if (flushed) return flushed;
+    }
+    if (kind === 'lit-high' || kind === 'esc-high') {
+      pendingSurrogate = unit;
+      pendingSurrogateKind = kind === 'lit-high' ? 'lit' : 'esc';
+      return null;
+    }
+    return emitErrorUnit(unit);
+  };
+
+  const startValue = (ch: string): CompactorFailure | null => {
+    if (ch === '{' || ch === '[') {
+      if (stack.length >= MAX_JSON_NESTING_DEPTH) return invalid('container response JSON nesting depth exceeded');
+      if (!emit(ch)) return tooLarge();
+      stack.push(ch === '{' ? { type: 'object', state: 'key-or-end' } : { type: 'array', state: 'value-or-end', retainedItems: 0 });
+      return null;
+    }
+    if (ch === '"') {
+      if (!emit('"')) return tooLarge();
+      inString = true;
+      strEscape = 'none';
+      stringRole = 'other';
+      return null;
+    }
+    if (ch === '}' || ch === ']' || ch === ',' || ch === ':') {
+      return invalid('container returned malformed JSON outcome payload');
+    }
+    if (!emit(ch)) return tooLarge();
+    inPrimitive = true;
+    return null;
+  };
+
+  const feedText = (text: string): CompactorFailure | null => {
+    for (let i = 0; i < text.length; i += 1) {
+      const ch = text[i];
+      const code = text.charCodeAt(i);
+
+      if (inString) {
+        if (strEscape === 'unicode') {
+          if (!isHexDigit(code)) return invalid('container returned invalid JSON unicode escape');
+          escBuf += ch;
+          unicodeHexLeft -= 1;
+          if (unicodeHexLeft === 0) {
+            strEscape = 'none';
+            const unit = escBuf;
+            escBuf = '';
+            const err = handleStringUnit(unit, true);
+            if (err) return err;
+          }
+          continue;
+        }
+        if (strEscape === 'slash') {
+          if (ch === 'u') {
+            strEscape = 'unicode';
+            unicodeHexLeft = 4;
+            escBuf = '\\u';
+            continue;
+          }
+          if (ch === '"' || ch === '\\' || ch === '/' || ch === 'b' || ch === 'f' || ch === 'n' || ch === 'r' || ch === 't') {
+            strEscape = 'none';
+            const err = handleStringUnit(`\\${ch}`, false);
+            if (err) return err;
+            continue;
+          }
+          return invalid('container returned invalid JSON string escape');
+        }
+        if (code < 0x20) return invalid('container returned unescaped control character in JSON string');
+        if (ch === '\\') {
+          strEscape = 'slash';
+          continue;
+        }
+        if (ch === '"') {
+          if (stringRole === 'error-item') {
+            const flushed = flushPendingSurrogate();
+            if (flushed) return flushed;
+            if (!droppingErrorItem && !emit('"')) return tooLarge();
+            stack[stack.length - 1].state = 'comma-or-end';
+          } else if (stringRole === 'key') {
+            if (!emit('"')) return tooLarge();
+            const top = stack[stack.length - 1];
+            if (top.type === 'object') {
+              if (captureKey) {
+                const parsedKey = parseJsonSafe(`${keyBuf}"`);
+                if (!parsedKey.ok || typeof parsedKey.value !== 'string') {
+                  return invalid('container returned invalid JSON object key');
+                }
+                top.key = parsedKey.value;
+              }
+              top.state = 'colon';
+            }
+          } else {
+            if (!emit('"')) return tooLarge();
+            finishValue();
+          }
+          inString = false;
+          continue;
+        }
+        const err = handleStringUnit(ch, false);
+        if (err) return err;
+        continue;
+      }
+
+      if (inPrimitive) {
+        if (isJsonWhitespace(code) || ch === ',' || ch === ']' || ch === '}') {
+          inPrimitive = false;
+          finishValue();
+        } else {
+          if (!emit(ch)) return tooLarge();
+          continue;
+        }
+      }
+
+      if (isJsonWhitespace(code)) {
+        if (!emit(ch)) return tooLarge();
+        continue;
+      }
+
+      if (isInErrorsArray()) {
+        const arr = stack[2];
+        if (arr.type !== 'array') return invalid('container returned malformed JSON outcome payload');
+        if (ch === ']') {
+          if (arr.state !== 'value-or-end' && arr.state !== 'comma-or-end') {
+            return invalid('container returned malformed JSON outcome payload');
+          }
+          if (!emit(']')) return tooLarge();
+          stack.pop();
+          finishValue();
+          continue;
+        }
+        if (ch === ',') {
+          if (arr.state !== 'comma-or-end') return invalid('container returned malformed JSON outcome payload');
+          arr.state = 'value';
+          continue;
+        }
+        if (ch === '"') {
+          if (arr.state !== 'value-or-end' && arr.state !== 'value') {
+            return invalid('container returned malformed JSON outcome payload');
+          }
+          inString = true;
+          strEscape = 'none';
+          stringRole = 'error-item';
+          truncatingCurrentError = false;
+          pendingSurrogate = '';
+          pendingSurrogateKind = '';
+          const overhead = arr.retainedItems > 0 ? 3 : 2;
+          if (arr.retainedItems >= MAX_RETAINED_DIAGNOSTIC_ERRORS || errorsEmittedBytes + overhead > maxErrorsRetainedBytes) {
+            droppingErrorItem = true;
+            truncatedErrors = true;
+          } else {
+            droppingErrorItem = false;
+            if (arr.retainedItems > 0 && !emit(',')) return tooLarge();
+            if (!emit('"')) return tooLarge();
+            errorsEmittedBytes += overhead;
+            arr.retainedItems += 1;
+            errorItemBytesLeft = Math.min(perErrorMaxBytes, maxErrorsRetainedBytes - errorsEmittedBytes);
+          }
+          continue;
+        }
+        return invalid('container returned non-string entry in outcome errors');
+      }
+
+      if (rootDone) return invalid('container returned trailing data after JSON outcome');
+      if (stack.length === 0) {
+        if (ch !== '{') return invalid('container returned non-object JSON outcome payload');
+        if (!emit('{')) return tooLarge();
+        stack.push({ type: 'object', state: 'key-or-end' });
+        continue;
+      }
+
+      const top = stack[stack.length - 1];
+      if (top.type === 'object') {
+        if (top.state === 'key-or-end' && ch === '}') {
+          if (!emit('}')) return tooLarge();
+          stack.pop();
+          finishValue();
+          continue;
+        }
+        if ((top.state === 'key-or-end' || top.state === 'key') && ch === '"') {
+          if (!emit('"')) return tooLarge();
+          inString = true;
+          strEscape = 'none';
+          stringRole = 'key';
+          captureKey = stack.length <= 2;
+          keyBuf = captureKey ? '"' : '';
+          continue;
+        }
+        if (top.state === 'colon' && ch === ':') {
+          if (!emit(':')) return tooLarge();
+          top.state = 'value';
+          continue;
+        }
+        if (top.state === 'value') {
+          const err = startValue(ch);
+          if (err) return err;
+          continue;
+        }
+        if (top.state === 'comma-or-end' && ch === ',') {
+          if (!emit(',')) return tooLarge();
+          top.state = 'key';
+          top.key = undefined;
+          continue;
+        }
+        if (top.state === 'comma-or-end' && ch === '}') {
+          if (!emit('}')) return tooLarge();
+          stack.pop();
+          finishValue();
+          continue;
+        }
+        return invalid('container returned malformed JSON outcome payload');
+      }
+
+      if (top.state === 'value-or-end' && ch === ']') {
+        if (!emit(']')) return tooLarge();
+        stack.pop();
+        finishValue();
+        continue;
+      }
+      if (top.state === 'value-or-end' || top.state === 'value') {
+        const err = startValue(ch);
+        if (err) return err;
+        continue;
+      }
+      if (top.state === 'comma-or-end' && ch === ',') {
+        if (!emit(',')) return tooLarge();
+        top.state = 'value';
+        continue;
+      }
+      if (top.state === 'comma-or-end' && ch === ']') {
+        if (!emit(']')) return tooLarge();
+        stack.pop();
+        finishValue();
+        continue;
+      }
+      return invalid('container returned malformed JSON outcome payload');
+    }
+    return null;
+  };
+
+  return {
+    push(chunk: Uint8Array): { ok: true } | CompactorFailure {
+      let decoded: string;
+      try {
+        decoded = decoder.decode(chunk, { stream: true });
+      } catch {
+        return invalid('container response contained invalid UTF-8');
+      }
+      const err = feedText(decoded);
+      return err ?? { ok: true };
+    },
+    finish(): { ok: true; text: string; truncatedErrors: boolean } | CompactorFailure {
+      let tail: string;
+      try {
+        tail = decoder.decode();
+      } catch {
+        return invalid('container response contained invalid UTF-8');
+      }
+      if (tail.length > 0) {
+        const err = feedText(tail);
+        if (err) return err;
+      }
+      if (inPrimitive) {
+        inPrimitive = false;
+        finishValue();
+      }
+      if (inString || stack.length !== 0 || !rootDone) {
+        return invalid('container response was truncated or malformed JSON');
+      }
+      return { ok: true, text: output.join(''), truncatedErrors };
+    },
+  };
+}
 
 async function readBoundedText(
   response: ContainerFetchResponse,
   maxBytes: number,
   abortRace: AbortRace,
+  streamOptions?: { allowOutcomeCompaction: boolean; maxStreamBytes: number },
 ): Promise<BoundedBodyReadResult> {
+  const allowCompaction = Boolean(streamOptions?.allowOutcomeCompaction);
+  const hasStreamBody = Boolean(response.body && typeof response.body.getReader === 'function');
+  const wireLimit = allowCompaction && hasStreamBody ? Math.max(maxBytes, streamOptions!.maxStreamBytes) : maxBytes;
   const declared = response.headers.get('content-length')?.trim();
-  if (declared && /^\d+$/.test(declared) && Number(declared) > maxBytes) {
+  const declaredBytes = declared && /^\d+$/.test(declared) ? Number(declared) : undefined;
+  if (declaredBytes !== undefined && declaredBytes > wireLimit) {
     cancelResponseBodyNow(response);
     return { status: 'too-large' };
   }
 
-  if (response.body && typeof response.body.getReader === 'function') {
-    const reader = response.body.getReader();
+  if (hasStreamBody) {
+    const reader = response.body!.getReader();
     const chunks: Uint8Array[] = [];
+    let compactor = allowCompaction && declaredBytes !== undefined && declaredBytes > maxBytes
+      ? createOutcomeJsonCompactor(maxBytes)
+      : undefined;
     let total = 0;
+    let consecutiveEmptyChunks = 0;
+    let chunksSinceYield = 0;
     try {
       while (true) {
+        if (abortRace.aborted()) {
+          cancelReaderNow(reader);
+          return { status: 'aborted' };
+        }
         const readResult = await abortRace.race(reader.read());
-        if (readResult === ABORTED_SENTINEL) {
+        if (readResult === ABORTED_SENTINEL || abortRace.aborted()) {
           cancelReaderNow(reader);
           return { status: 'aborted' };
         }
@@ -461,13 +928,60 @@ async function readBoundedText(
           cancelReaderNow(reader);
           return { status: 'invalid', message: 'container response stream yielded a non-binary chunk' };
         }
-        if (value.byteLength === 0) continue;
+        if (value.byteLength === 0) {
+          consecutiveEmptyChunks += 1;
+          if (consecutiveEmptyChunks > MAX_CONSECUTIVE_EMPTY_STREAM_CHUNKS) {
+            cancelReaderNow(reader);
+            return { status: 'invalid', message: 'container response stream made no progress' };
+          }
+          if (consecutiveEmptyChunks % EMPTY_CHUNK_YIELD_INTERVAL === 0) {
+            const yielded = await abortRace.race(new Promise<void>((resolve) => setTimeout(resolve, 0)));
+            if (yielded === ABORTED_SENTINEL || abortRace.aborted()) {
+              cancelReaderNow(reader);
+              return { status: 'aborted' };
+            }
+          }
+          continue;
+        }
+        consecutiveEmptyChunks = 0;
         total += value.byteLength;
-        if (total > maxBytes) {
+        if (total > wireLimit) {
           cancelReaderNow(reader);
           return { status: 'too-large' };
         }
-        chunks.push(value);
+        if (!compactor && total > maxBytes) {
+          if (!allowCompaction) {
+            cancelReaderNow(reader);
+            return { status: 'too-large' };
+          }
+          compactor = createOutcomeJsonCompactor(maxBytes);
+          for (const buffered of chunks) {
+            const pushed = compactor.push(buffered);
+            if (!pushed.ok) {
+              cancelReaderNow(reader);
+              return pushed.status === 'too-large' ? { status: 'too-large' } : { status: 'invalid', message: pushed.message };
+            }
+          }
+          chunks.length = 0;
+        }
+        if (compactor) {
+          const pushed = compactor.push(value);
+          if (!pushed.ok) {
+            cancelReaderNow(reader);
+            return pushed.status === 'too-large' ? { status: 'too-large' } : { status: 'invalid', message: pushed.message };
+          }
+        } else {
+          chunks.push(value);
+        }
+        chunksSinceYield += 1;
+        if (chunksSinceYield >= STREAM_YIELD_INTERVAL) {
+          chunksSinceYield = 0;
+          const yielded = await abortRace.race(new Promise<void>((resolve) => setTimeout(resolve, 0)));
+          if (yielded === ABORTED_SENTINEL || abortRace.aborted()) {
+            cancelReaderNow(reader);
+            return { status: 'aborted' };
+          }
+        }
       }
     } finally {
       try {
@@ -475,6 +989,13 @@ async function readBoundedText(
       } catch {
         // Pending reads on non-cooperative streams can prevent releasing the lock.
       }
+    }
+    if (compactor) {
+      const finished = compactor.finish();
+      if (!finished.ok) {
+        return finished.status === 'too-large' ? { status: 'too-large' } : { status: 'invalid', message: finished.message };
+      }
+      return { status: 'ok', text: finished.text, truncatedErrors: finished.truncatedErrors };
     }
     const merged = new Uint8Array(total);
     let offset = 0;
@@ -591,11 +1112,12 @@ function buildIdentity(
   job: ProcessingJobEnvelope,
   attempts: number,
   verifiedTenantId?: string,
+  effectiveIdempotencyKey: string | undefined = job.idempotencyKey,
 ): ProcessingJobIdentity {
   return {
     fileId: job.fileId,
     versionId: job.versionId,
-    ...(job.idempotencyKey !== undefined ? { idempotencyKey: job.idempotencyKey } : {}),
+    ...(effectiveIdempotencyKey !== undefined ? { idempotencyKey: effectiveIdempotencyKey } : {}),
     ...(job.jobId !== undefined ? { jobId: job.jobId } : {}),
     ...(job.requestId !== undefined ? { requestId: job.requestId } : {}),
     ...(verifiedTenantId !== undefined ? { tenantId: verifiedTenantId } : {}),
@@ -637,6 +1159,9 @@ function classifyContainerResponse(
     const outcome = parsedJson.ok ? parseContainerOutcome(parsedJson.value) : undefined;
     if (!outcome) {
       return { status: 'retryable', reason: 'invalid-response', identity, httpStatus, retryAfterSeconds, message: 'container returned an invalid job outcome payload' };
+    }
+    if (rawBody.truncatedErrors && outcome.status !== 'failed' && outcome.status !== 'retry') {
+      return { status: 'retryable', reason: 'invalid-response', identity, httpStatus, retryAfterSeconds, message: 'container response exceeded size limit' };
     }
     if (outcome.status === 'completed' || outcome.status === 'duplicate') {
       return { status: 'success', identity, httpStatus: 200, outcome };
@@ -725,10 +1250,14 @@ export function createProcessingContainerDispatcher(
   }
   const authorizeJob = options.authorizeJob;
 
+  if (options.trustProducerEnvelopes !== undefined && typeof options.trustProducerEnvelopes !== 'boolean') {
+    throw new TypeError('FILEFN_QUEUE_DISPATCH_CONFIG_INVALID: trustProducerEnvelopes must be a boolean');
+  }
+
   let configuredTenantId: string | undefined;
   if (options.tenantId !== undefined) {
-    if (!isBoundedId(options.tenantId)) {
-      throw new TypeError(`FILEFN_QUEUE_DISPATCH_CONFIG_INVALID: tenantId must be a non-empty string up to ${MAX_JOB_FIELD_LENGTH} characters`);
+    if (!isTenantId(options.tenantId)) {
+      throw new TypeError('FILEFN_QUEUE_DISPATCH_CONFIG_INVALID: tenantId must be a non-empty string');
     }
     if (!authorizeJob) {
       throw new TypeError('FILEFN_QUEUE_DISPATCH_CONFIG_INVALID: tenantId requires authorizeJob to verify file and version ownership');
@@ -736,10 +1265,21 @@ export function createProcessingContainerDispatcher(
     configuredTenantId = options.tenantId;
   }
 
+  if (!authorizeJob && options.trustProducerEnvelopes !== true) {
+    throw new TypeError('FILEFN_QUEUE_DISPATCH_CONFIG_INVALID: authorizeJob is required unless trustProducerEnvelopes is true');
+  }
+
   const maxRetryDelaySeconds = assertIntegerRange('maxRetryDelaySeconds', options.maxRetryDelaySeconds ?? MAX_DISPATCH_RETRY_DELAY_SECONDS, 0, MAX_DISPATCH_RETRY_DELAY_SECONDS);
-  const defaultRetryDelaySeconds = assertIntegerRange('defaultRetryDelaySeconds', options.defaultRetryDelaySeconds ?? DEFAULT_DISPATCH_RETRY_DELAY_SECONDS, 0, maxRetryDelaySeconds);
+  const implicitDefaultRetryDelay = Math.min(DEFAULT_DISPATCH_RETRY_DELAY_SECONDS, maxRetryDelaySeconds);
+  const defaultRetryDelaySeconds = assertIntegerRange('defaultRetryDelaySeconds', options.defaultRetryDelaySeconds ?? implicitDefaultRetryDelay, 0, maxRetryDelaySeconds);
   const maxBodyBytes = assertIntegerRange('maxBodyBytes', options.maxBodyBytes ?? DEFAULT_DISPATCH_MAX_BODY_BYTES, MIN_BODY_BYTES, MAX_CONFIGURABLE_BODY_BYTES);
   const maxResponseBytes = assertIntegerRange('maxResponseBytes', options.maxResponseBytes ?? DEFAULT_DISPATCH_MAX_RESPONSE_BYTES, MIN_BODY_BYTES, MAX_CONFIGURABLE_RESPONSE_BYTES);
+  const maxDiagnosticStreamBytes = assertIntegerRange(
+    'maxDiagnosticStreamBytes',
+    options.maxDiagnosticStreamBytes ?? Math.max(maxResponseBytes, DEFAULT_DISPATCH_MAX_DIAGNOSTIC_STREAM_BYTES),
+    maxResponseBytes,
+    MAX_CONFIGURABLE_DIAGNOSTIC_STREAM_BYTES,
+  );
   const timeoutMs = options.timeoutMs === undefined ? undefined : assertIntegerRange('timeoutMs', options.timeoutMs, 1, MAX_TIMEOUT_MS);
 
   const now = options.now ?? Date.now;
@@ -758,8 +1298,8 @@ export function createProcessingContainerDispatcher(
     }
 
     const rawCallTenantId = dispatchOptions ? ownProperty(dispatchOptions, 'tenantId') : undefined;
-    if (rawCallTenantId !== undefined && !isBoundedId(rawCallTenantId)) {
-      return { status: 'terminal', reason: 'scope-mismatch', message: `dispatch tenantId must be a non-empty string up to ${MAX_JOB_FIELD_LENGTH} characters` };
+    if (rawCallTenantId !== undefined && !isTenantId(rawCallTenantId)) {
+      return { status: 'terminal', reason: 'scope-mismatch', message: 'dispatch tenantId must be a non-empty string' };
     }
     const callTenantId = rawCallTenantId as string | undefined;
 
@@ -864,6 +1404,7 @@ export function createProcessingContainerDispatcher(
 
     try {
       let authorizedForce = false;
+      let effectiveIdempotencyKey = job.idempotencyKey;
 
       if (authorizeJob) {
         let decision: ProcessingJobAuthorizationDecision | typeof ABORTED_SENTINEL;
@@ -913,18 +1454,23 @@ export function createProcessingContainerDispatcher(
         }
 
         const rawVerifiedTenantId = ownProperty(decision, 'tenantId');
-        if (rawVerifiedTenantId !== undefined && !isBoundedId(rawVerifiedTenantId)) {
+        if (rawVerifiedTenantId !== undefined && !isTenantId(rawVerifiedTenantId)) {
           return authError('job authorizer returned an invalid tenantId');
         }
         const verifiedTenantId = rawVerifiedTenantId as string | undefined;
         if (expectedTenantId !== undefined && verifiedTenantId !== expectedTenantId) {
           return { status: 'terminal', reason: 'scope-mismatch', identity, message: 'authoritative job tenantId does not match configured scope' };
         }
+        const rawVerifiedIdempotencyKey = ownProperty(decision, 'idempotencyKey');
+        if (rawVerifiedIdempotencyKey !== undefined && !isJobField(rawVerifiedIdempotencyKey)) {
+          return authError('job authorizer returned an invalid idempotencyKey');
+        }
         const rawAllowForce = ownProperty(decision, 'allowForce');
         if (rawAllowForce !== undefined && typeof rawAllowForce !== 'boolean') {
           return authError('job authorizer returned an invalid allowForce flag');
         }
-        identity = buildIdentity(job, attempts, verifiedTenantId);
+        effectiveIdempotencyKey = (rawVerifiedIdempotencyKey as string | undefined) ?? job.idempotencyKey;
+        identity = buildIdentity(job, attempts, verifiedTenantId, effectiveIdempotencyKey);
         if (requestedForce) {
           if (rawAllowForce !== true) {
             return {
@@ -934,12 +1480,27 @@ export function createProcessingContainerDispatcher(
               message: 'forced processing requires explicit host authorization',
             };
           }
+          if (effectiveIdempotencyKey === undefined) {
+            return {
+              status: 'terminal',
+              reason: 'invalid-envelope',
+              identity,
+              message: 'forced processing requires a valid idempotencyKey',
+            };
+          }
           authorizedForce = true;
         }
       }
 
-      const wireJob: ProcessingJobEnvelope = authorizedForce ? { ...baseJob, force: true } : baseJob;
+      const wireJob: ProcessingJobEnvelope = {
+        ...baseJob,
+        ...(effectiveIdempotencyKey !== undefined ? { idempotencyKey: effectiveIdempotencyKey } : {}),
+        ...(authorizedForce ? { force: true } : {}),
+      };
       const body = JSON.stringify({ job: wireJob, attempts });
+      if (textEncoder.encode(body).byteLength > maxBodyBytes) {
+        return { status: 'terminal', reason: 'payload-too-large', identity, message: `serialized job payload exceeds ${maxBodyBytes} bytes` };
+      }
 
       let fetchResponse: ContainerFetchResponse | undefined;
       let fetchAbandoned = false;
@@ -1001,7 +1562,10 @@ export function createProcessingContainerDispatcher(
         return { status: 'retryable', reason: 'unexpected-redirect', identity, httpStatus: response.status, retryAfterSeconds, message: `container returned unexpected redirect HTTP ${response.status}` };
       }
 
-      const rawBody = await readBoundedText(response, maxResponseBytes, abortRace);
+      const rawBody = await readBoundedText(response, maxResponseBytes, abortRace, {
+        allowOutcomeCompaction: response.status === 200,
+        maxStreamBytes: maxDiagnosticStreamBytes,
+      });
       if (rawBody.status === 'aborted' || isAborted()) return transportFailure();
 
       return classifyContainerResponse(response.status, rawBody, identity, retryAfterSeconds);

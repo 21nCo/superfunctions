@@ -6,6 +6,7 @@ import * as cloudflareQueues from '../src/queues/cloudflare.js';
 import {
   createProcessingContainerDispatcher,
   DEFAULT_CONTAINER_BASE_URL,
+  DEFAULT_DISPATCH_MAX_DIAGNOSTIC_STREAM_BYTES,
   DEFAULT_DISPATCH_RETRY_DELAY_SECONDS,
   MAX_DISPATCH_ATTEMPTS,
   MAX_DISPATCH_RETRY_DELAY_SECONDS,
@@ -97,9 +98,14 @@ function createDispatcher(
   options: Partial<ProcessingContainerDispatcherOptions> = {},
 ) {
   const fake = createFakeContainer(handler);
+  const authDefaults =
+    options.authorizeJob === undefined && options.trustProducerEnvelopes === undefined
+      ? { authorizeJob: () => ({ authorized: true as const }) }
+      : {};
   const dispatcher = createProcessingContainerDispatcher({
     container: fake.binding,
     token: TEST_TOKEN,
+    ...authDefaults,
     ...options,
   });
   return { dispatcher, ...fake };
@@ -262,12 +268,13 @@ describe('processing container dispatcher: success and identity preservation', (
     });
   });
 
-  it('supports explicit unauthenticated bindings and custom baseUrl paths', async () => {
+  it('supports explicit unauthenticated bindings, trusted-producer opt-in, and custom baseUrl paths', async () => {
     const fake = createFakeContainer(() => jsonResponse({ outcome: { status: 'duplicate' } }));
     const dispatcher = createProcessingContainerDispatcher({
       container: fake.binding,
       baseUrl: 'https://processing.internal/region-eu///',
       allowUnauthenticated: true,
+      trustProducerEnvelopes: true,
     });
 
     const result = await dispatcher.dispatch({ fileId: 'f1', versionId: 'v1' });
@@ -396,7 +403,17 @@ describe('processing container dispatcher: transient and retryable errors', () =
     ['200 completed invalid skippedProcessors', () => jsonResponse({ outcome: { status: 'completed', artifactsCreated: 1, skippedProcessors: [{ processor: 'thumb', instance: 0 }] } })],
     ['200 dropped invalid reason', () => jsonResponse({ outcome: { status: 'dropped', reason: 'unknown' } })],
     ['200 retry non-string errors', () => jsonResponse({ outcome: { status: 'retry', errors: [123] } })],
-    ['200 oversized response body', () => jsonResponse({ outcome: { status: 'retry', errors: ['x'.repeat(2048)] } })],
+    [
+      '200 oversized non-diagnostic response body',
+      () =>
+        jsonResponse({
+          outcome: {
+            status: 'completed',
+            artifactsCreated: 1,
+            skippedProcessors: Array.from({ length: 40 }, (_, i) => ({ processor: 'thumbnail', instance: i + 1 })),
+          },
+        }),
+    ],
   ])('treats malformed %s as retryable invalid-response, never success', async (_label, makeResponse) => {
     const { dispatcher } = createDispatcher(makeResponse, { maxResponseBytes: 1_024 });
     const result = await dispatcher.dispatch(makeEnvelope());
@@ -407,6 +424,137 @@ describe('processing container dispatcher: transient and retryable errors', () =
       httpStatus: 200,
       retryAfterSeconds: DEFAULT_DISPATCH_RETRY_DELAY_SECONDS,
     });
+  });
+
+  it('preserves terminal failed and retry outcomes when container error diagnostics exceed maxResponseBytes', async () => {
+    const ocrStderr = `ocr: tesseract failed: "quoted"\nline2 😀 ${'e'.repeat(1_200_000)}`;
+    const largeFailedBody = JSON.stringify({ outcome: { status: 'failed', errors: [ocrStderr] } });
+    const { dispatcher: defaultCap } = createDispatcher(
+      () =>
+        new Response(largeFailedBody, {
+          status: 200,
+          headers: {
+            'content-type': 'application/json; charset=utf-8',
+            'content-length': String(Buffer.byteLength(largeFailedBody)),
+          },
+        }),
+    );
+    const failedResult = await defaultCap.dispatch(makeEnvelope());
+    expect(failedResult).toMatchObject({
+      status: 'terminal',
+      reason: 'job-failed',
+      httpStatus: 200,
+      outcome: { status: 'failed' },
+    });
+    expect(failedResult.status === 'terminal' ? failedResult.errors?.[0] : '').toMatch(/^ocr: tesseract failed: "quoted"\nline2 😀 e+$/);
+    expect(failedResult.status === 'terminal' ? failedResult.message : '').toContain('ocr: tesseract failed:');
+
+    // Works with small maxResponseBytes, reverse key order, chunked streams, escaped surrogates, and > 32 errors.
+    const emojiPayload = JSON.stringify({
+      outcome: {
+        errors: [
+          `${'a'.repeat(250)}😀\\uD83D\\uDE00${'b'.repeat(2_000)}`,
+          ...Array.from({ length: 40 }, (_, idx) => `err-${idx}-${'z'.repeat(200)}`),
+        ],
+        status: 'failed',
+      },
+    });
+    const encoded = new TextEncoder().encode(emojiPayload);
+    const chunkedEmoji = createDispatcher(
+      () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              for (let offset = 0; offset < encoded.byteLength; offset += 17) {
+                controller.enqueue(encoded.subarray(offset, offset + 17));
+              }
+              controller.close();
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+      { maxResponseBytes: 1_024 },
+    );
+    const chunkedRes = await chunkedEmoji.dispatcher.dispatch(makeEnvelope());
+    expect(chunkedRes).toMatchObject({ status: 'terminal', reason: 'job-failed', httpStatus: 200 });
+
+    // Large retry diagnostics remain retryable container-retry (not invalid-response).
+    const largeRetry = createDispatcher(
+      () => jsonResponse({ outcome: { status: 'retry', errors: [`ocr: transient ${'r'.repeat(100_000)}`] } }),
+      { maxResponseBytes: 1_024 },
+    );
+    expect(await largeRetry.dispatcher.dispatch(makeEnvelope())).toMatchObject({
+      status: 'retryable',
+      reason: 'container-retry',
+      httpStatus: 200,
+    });
+
+    // Truncated, syntactically invalid, non-diagnostic-smuggled, or over-wire-cap 200 streams still fail as invalid-response.
+    const truncated = createDispatcher(
+      () => new Response(`{"outcome":{"status":"failed","errors":["${'x'.repeat(3_000)}`, { status: 200 }),
+      { maxResponseBytes: 1_024 },
+    );
+    expect(await truncated.dispatcher.dispatch(makeEnvelope())).toMatchObject({
+      status: 'retryable',
+      reason: 'invalid-response',
+      httpStatus: 200,
+    });
+
+    const badEscapeAfterCap = createDispatcher(
+      () => new Response(`{"outcome":{"status":"failed","errors":["${'x'.repeat(3_000)}\\q"]}}`, { status: 200 }),
+      { maxResponseBytes: 1_024 },
+    );
+    expect(await badEscapeAfterCap.dispatcher.dispatch(makeEnvelope())).toMatchObject({
+      status: 'retryable',
+      reason: 'invalid-response',
+      httpStatus: 200,
+    });
+
+    const nonStringAfterCap = createDispatcher(
+      () => new Response(`{"outcome":{"status":"failed","errors":["${'x'.repeat(3_000)}",123]}}`, { status: 200 }),
+      { maxResponseBytes: 1_024 },
+    );
+    expect(await nonStringAfterCap.dispatcher.dispatch(makeEnvelope())).toMatchObject({
+      status: 'retryable',
+      reason: 'invalid-response',
+      httpStatus: 200,
+    });
+
+    const smuggledCompleted = createDispatcher(
+      () =>
+        jsonResponse({
+          outcome: { status: 'completed', artifactsCreated: 1, skippedProcessors: [], errors: ['x'.repeat(3_000)] },
+        }),
+      { maxResponseBytes: 1_024 },
+    );
+    expect(await smuggledCompleted.dispatcher.dispatch(makeEnvelope())).toMatchObject({
+      status: 'retryable',
+      reason: 'invalid-response',
+      httpStatus: 200,
+    });
+
+    let streamCapCancelled = false;
+    const overWireCap = createDispatcher(
+      () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            pull(controller) {
+              controller.enqueue(new TextEncoder().encode('{"outcome":{"status":"failed","errors":["' + 'x'.repeat(2_000)));
+            },
+            cancel() {
+              streamCapCancelled = true;
+            },
+          }),
+          { status: 200 },
+        ),
+      { maxResponseBytes: 1_024, maxDiagnosticStreamBytes: 2_048 },
+    );
+    expect(await overWireCap.dispatcher.dispatch(makeEnvelope())).toMatchObject({
+      status: 'retryable',
+      reason: 'invalid-response',
+      httpStatus: 200,
+    });
+    expect(streamCapCancelled).toBe(true);
   });
 
   it('parses Retry-After HTTP-date headers, clamps large delays, and falls back on invalid headers', async () => {
@@ -432,6 +580,19 @@ describe('processing container dispatcher: transient and retryable errors', () =
       const result = await dispatcher.dispatch(makeEnvelope());
       expect(result).toMatchObject({ status: 'retryable', retryAfterSeconds: expectedDelay });
     }
+    // Clamps implicit defaultRetryDelaySeconds when maxRetryDelaySeconds is configured below 30.
+    const lowCap = createDispatcher(() => new Response('', { status: 503 }), { maxRetryDelaySeconds: 10 });
+    expect(await lowCap.dispatcher.dispatch(makeEnvelope())).toMatchObject({
+      status: 'retryable',
+      reason: 'container-busy',
+      retryAfterSeconds: 10,
+    });
+    const zeroCap = createDispatcher(() => new Response('', { status: 503 }), { maxRetryDelaySeconds: 0 });
+    expect(await zeroCap.dispatcher.dispatch(makeEnvelope())).toMatchObject({
+      status: 'retryable',
+      reason: 'container-busy',
+      retryAfterSeconds: 0,
+    });
   });
 
   it('classifies network errors, timeouts, and aborts as retryable without leaking bearer tokens', async () => {
@@ -496,9 +657,11 @@ describe('processing container dispatcher: transient and retryable errors', () =
     expect(preMicrotaskAuthCalls).toBe(0);
     expect(preMicrotask.requests).toHaveLength(0);
 
-    // Same without authorizeJob: caller abort before queued container.fetch runs must not POST to the binding.
+    // Same without authorizeJob (explicit trusted-producer opt-in): caller abort before queued container.fetch runs must not POST.
     const preFetchAbort = new AbortController();
-    const preFetch = createDispatcher(() => jsonResponse({ outcome: { status: 'duplicate' } }));
+    const preFetch = createDispatcher(() => jsonResponse({ outcome: { status: 'duplicate' } }), {
+      trustProducerEnvelopes: true,
+    });
     const preFetchPending = preFetch.dispatcher.dispatch(makeEnvelope(), { signal: preFetchAbort.signal });
     preFetchAbort.abort();
     expect(await preFetchPending).toMatchObject({ status: 'retryable', reason: 'aborted' });
@@ -591,7 +754,7 @@ describe('processing container dispatcher: transient and retryable errors', () =
             new ReadableStream<Uint8Array>({
               cancel: () => onCancel().then(() => Promise.reject(new Error('cancel failed'))),
             }),
-            { status: 200, headers: { 'content-length': '2048' } },
+            { status: 200, headers: { 'content-length': String(DEFAULT_DISPATCH_MAX_DIAGNOSTIC_STREAM_BYTES + 1) } },
           ),
         expectedReason: 'invalid-response',
         expectedStatus: 200,
@@ -628,6 +791,51 @@ describe('processing container dispatcher: transient and retryable errors', () =
       });
       expect(cancelStarted).toBe(true);
     }
+
+    // Stream continuously returning empty Uint8Array chunks must yield to timeoutMs and bound no-progress reads.
+    let emptyTimeoutCancelled = false;
+    const emptyTimeoutStream = createDispatcher(
+      () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            pull(controller) {
+              controller.enqueue(new Uint8Array(0));
+            },
+            cancel() {
+              emptyTimeoutCancelled = true;
+            },
+          }),
+          { status: 200 },
+        ),
+      { timeoutMs: 25 },
+    );
+    expect(await emptyTimeoutStream.dispatcher.dispatch(makeEnvelope())).toMatchObject({
+      status: 'retryable',
+      reason: 'timeout',
+    });
+    expect(emptyTimeoutCancelled).toBe(true);
+
+    let emptyNoTimeoutCancelled = false;
+    const emptyNoTimeoutStream = createDispatcher(
+      () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            pull(controller) {
+              controller.enqueue(new Uint8Array(0));
+            },
+            cancel() {
+              emptyNoTimeoutCancelled = true;
+            },
+          }),
+          { status: 200 },
+        ),
+    );
+    expect(await emptyNoTimeoutStream.dispatcher.dispatch(makeEnvelope())).toMatchObject({
+      status: 'retryable',
+      reason: 'invalid-response',
+      httpStatus: 200,
+    });
+    expect(emptyNoTimeoutCancelled).toBe(true);
   });
 
   it('enforces maxResponseBytes incrementally on streams and bounded readers without calling unbounded text()', async () => {
@@ -909,13 +1117,35 @@ describe('processing container dispatcher: trust boundary and configuration', ()
     ).toMatchObject({ status: 'terminal', reason: 'scope-mismatch' });
     expect(missingVerifiedTenant.requests).toHaveLength(0);
 
-    // Per-call tenantId requires authorizeJob (fails closed as retryable misconfiguration without calling container).
-    const noAuthorizer = createDispatcher(() => jsonResponse({ outcome: { status: 'duplicate' } }));
+    // Per-call tenantId requires authorizeJob even under trustProducerEnvelopes (fails closed without calling container).
+    const noAuthorizer = createDispatcher(() => jsonResponse({ outcome: { status: 'duplicate' } }), {
+      trustProducerEnvelopes: true,
+    });
     expect(await noAuthorizer.dispatcher.dispatch(makeEnvelope(), { tenantId: 'tenant_a' })).toMatchObject({
       status: 'retryable',
       reason: 'authorization-error',
     });
     expect(noAuthorizer.requests).toHaveLength(0);
+
+    // Authoritative tenantId supports FileFn's full string space (>512 chars and control characters) with exact comparison.
+    const longTenantId = `tenant\twith\ncontrol-${'t'.repeat(600)}`;
+    const longTenantDispatcher = createDispatcher(() => jsonResponse({ outcome: { status: 'duplicate' } }), {
+      tenantId: longTenantId,
+      authorizeJob: () => ({ authorized: true, tenantId: longTenantId }),
+    });
+    expect(await longTenantDispatcher.dispatcher.dispatch(makeEnvelope())).toMatchObject({
+      status: 'success',
+      identity: { tenantId: longTenantId },
+    });
+    const longTenantMismatch = createDispatcher(() => jsonResponse({ outcome: { status: 'duplicate' } }), {
+      tenantId: longTenantId,
+      authorizeJob: () => ({ authorized: true, tenantId: `${longTenantId}-other` }),
+    });
+    expect(await longTenantMismatch.dispatcher.dispatch(makeEnvelope())).toMatchObject({
+      status: 'terminal',
+      reason: 'scope-mismatch',
+    });
+    expect(longTenantMismatch.requests).toHaveLength(0);
 
     // Unscoped dispatcher with authorizeJob supports per-call tenantId and treats envelope tenantId as advisory.
     const perCall = createDispatcher(() => jsonResponse({ outcome: { status: 'duplicate' } }), {
@@ -974,6 +1204,78 @@ describe('processing container dispatcher: trust boundary and configuration', ()
     });
     expect(forceInvalidFlag.requests).toHaveLength(0);
 
+    // Forced processing requires a stable idempotencyKey (from envelope or authorizer) so retries never mint fresh nonces.
+    const forceNoKey = createDispatcher(() => jsonResponse({ outcome: { status: 'duplicate' } }), {
+      authorizeJob: () => ({ authorized: true, tenantId: 'tenant_a', allowForce: true }),
+    });
+    expect(
+      await forceNoKey.dispatcher.dispatch({ fileId: 'file_a', versionId: 'ver_a', force: true }),
+    ).toMatchObject({
+      status: 'terminal',
+      reason: 'invalid-envelope',
+      identity: { fileId: 'file_a', versionId: 'ver_a', tenantId: 'tenant_a' },
+    });
+    expect(
+      await forceNoKey.dispatcher.dispatch({
+        fileId: 'file_a',
+        versionId: 'ver_a',
+        idempotencyKey: 'k'.repeat(600),
+        force: true,
+      }),
+    ).toMatchObject({ status: 'terminal', reason: 'invalid-envelope' });
+    expect(forceNoKey.requests).toHaveLength(0);
+
+    // Host authorizer can supply an authoritative idempotencyKey for forced jobs, preserved across redeliveries.
+    const forceHostKey = createDispatcher(() => jsonResponse({ outcome: { status: 'duplicate' } }), {
+      authorizeJob: () => ({
+        authorized: true,
+        tenantId: 'tenant_a',
+        allowForce: true,
+        idempotencyKey: 'host-derived-force-key-1',
+      }),
+    });
+    const forceAttempt1 = await forceHostKey.dispatcher.dispatch(
+      { fileId: 'file_a', versionId: 'ver_a', force: true },
+      { attempts: 1 },
+    );
+    const forceAttempt2 = await forceHostKey.dispatcher.dispatch(
+      { fileId: 'file_a', versionId: 'ver_a', force: true },
+      { attempts: 2 },
+    );
+    expect(forceAttempt1).toMatchObject({
+      status: 'success',
+      identity: { idempotencyKey: 'host-derived-force-key-1', tenantId: 'tenant_a', attempts: 1 },
+    });
+    expect(forceAttempt2).toMatchObject({
+      status: 'success',
+      identity: { idempotencyKey: 'host-derived-force-key-1', tenantId: 'tenant_a', attempts: 2 },
+    });
+    expect(forceHostKey.requests.map((r) => (r.bodyJson as { job: ProcessingJobEnvelope }).job)).toEqual([
+      { fileId: 'file_a', versionId: 'ver_a', idempotencyKey: 'host-derived-force-key-1', force: true },
+      { fileId: 'file_a', versionId: 'ver_a', idempotencyKey: 'host-derived-force-key-1', force: true },
+    ]);
+
+    const invalidAuthKey = createDispatcher(() => jsonResponse({ outcome: { status: 'duplicate' } }), {
+      authorizeJob: () => ({ authorized: true, allowForce: true, idempotencyKey: '' }),
+    });
+    expect(
+      await invalidAuthKey.dispatcher.dispatch({ fileId: 'file_a', versionId: 'ver_a', force: true }),
+    ).toMatchObject({ status: 'retryable', reason: 'authorization-error' });
+    expect(invalidAuthKey.requests).toHaveLength(0);
+
+    const oversizedAuthKey = createDispatcher(() => jsonResponse({ outcome: { status: 'duplicate' } }), {
+      maxBodyBytes: 1_024,
+      authorizeJob: () => ({ authorized: true, allowForce: true, idempotencyKey: 'k'.repeat(500) }),
+    });
+    expect(
+      await oversizedAuthKey.dispatcher.dispatch({
+        fileId: 'f'.repeat(400),
+        versionId: 'v'.repeat(400),
+        force: true,
+      }),
+    ).toMatchObject({ status: 'terminal', reason: 'payload-too-large' });
+    expect(oversizedAuthKey.requests).toHaveLength(0);
+
     // Authorizer returning allowForce: true on a non-forced job does not upgrade the job to force: true.
     const forceAllowedNonForced = createDispatcher(() => jsonResponse({ outcome: { status: 'duplicate' } }), {
       authorizeJob: (ctx) => {
@@ -1025,21 +1327,25 @@ describe('processing container dispatcher: trust boundary and configuration', ()
   });
 
   it.each([
-    ['missing container binding', { container: undefined as never, token: TEST_TOKEN }],
-    ['missing token without allowUnauthenticated', { container: createFakeContainer(() => jsonResponse({})).binding }],
-    ['blank token', { container: createFakeContainer(() => jsonResponse({})).binding, token: '   ' }],
-    ['token with CRLF', { container: createFakeContainer(() => jsonResponse({})).binding, token: 'test\r\nX-Injected: 1' }],
-    ['non-http baseUrl', { container: createFakeContainer(() => jsonResponse({})).binding, token: TEST_TOKEN, baseUrl: 'file:///etc/passwd' }],
-    ['baseUrl with credentials', { container: createFakeContainer(() => jsonResponse({})).binding, token: TEST_TOKEN, baseUrl: Object.assign(new URL('https://container'), { username: 'test-user', password: 'test-password' }).href }],
-    ['baseUrl with query', { container: createFakeContainer(() => jsonResponse({})).binding, token: TEST_TOKEN, baseUrl: 'http://container?foo=bar' }],
-    ['baseUrl with fragment', { container: createFakeContainer(() => jsonResponse({})).binding, token: TEST_TOKEN, baseUrl: 'http://container#frag' }],
-    ['blank tenantId', { container: createFakeContainer(() => jsonResponse({})).binding, token: TEST_TOKEN, tenantId: ' ', authorizeJob: () => ({ authorized: true }) }],
-    ['tenantId without authorizeJob', { container: createFakeContainer(() => jsonResponse({})).binding, token: TEST_TOKEN, tenantId: 'tenant_a' }],
+    ['missing container binding', { container: undefined as never, token: TEST_TOKEN, trustProducerEnvelopes: true }],
+    ['missing token without allowUnauthenticated', { container: createFakeContainer(() => jsonResponse({})).binding, trustProducerEnvelopes: true }],
+    ['missing authorizeJob without trustProducerEnvelopes', { container: createFakeContainer(() => jsonResponse({})).binding, token: TEST_TOKEN }],
+    ['trustProducerEnvelopes false without authorizeJob', { container: createFakeContainer(() => jsonResponse({})).binding, token: TEST_TOKEN, trustProducerEnvelopes: false }],
+    ['non-boolean trustProducerEnvelopes', { container: createFakeContainer(() => jsonResponse({})).binding, token: TEST_TOKEN, trustProducerEnvelopes: 'yes' as never }],
+    ['blank token', { container: createFakeContainer(() => jsonResponse({})).binding, token: '   ', trustProducerEnvelopes: true }],
+    ['token with CRLF', { container: createFakeContainer(() => jsonResponse({})).binding, token: 'test\r\nX-Injected: 1', trustProducerEnvelopes: true }],
+    ['non-http baseUrl', { container: createFakeContainer(() => jsonResponse({})).binding, token: TEST_TOKEN, trustProducerEnvelopes: true, baseUrl: 'file:///etc/passwd' }],
+    ['baseUrl with credentials', { container: createFakeContainer(() => jsonResponse({})).binding, token: TEST_TOKEN, trustProducerEnvelopes: true, baseUrl: Object.assign(new URL('https://container'), { username: 'test-user', password: 'test-password' }).href }],
+    ['baseUrl with query', { container: createFakeContainer(() => jsonResponse({})).binding, token: TEST_TOKEN, trustProducerEnvelopes: true, baseUrl: 'http://container?foo=bar' }],
+    ['baseUrl with fragment', { container: createFakeContainer(() => jsonResponse({})).binding, token: TEST_TOKEN, trustProducerEnvelopes: true, baseUrl: 'http://container#frag' }],
+    ['empty tenantId', { container: createFakeContainer(() => jsonResponse({})).binding, token: TEST_TOKEN, tenantId: '', authorizeJob: () => ({ authorized: true }) }],
+    ['tenantId without authorizeJob', { container: createFakeContainer(() => jsonResponse({})).binding, token: TEST_TOKEN, tenantId: 'tenant_a', trustProducerEnvelopes: true }],
     ['non-function authorizeJob', { container: createFakeContainer(() => jsonResponse({})).binding, token: TEST_TOKEN, authorizeJob: 'yes' as never }],
-    ['delay above Cloudflare max', { container: createFakeContainer(() => jsonResponse({})).binding, token: TEST_TOKEN, defaultRetryDelaySeconds: MAX_DISPATCH_RETRY_DELAY_SECONDS + 1 }],
-    ['default delay above maxRetryDelaySeconds', { container: createFakeContainer(() => jsonResponse({})).binding, token: TEST_TOKEN, defaultRetryDelaySeconds: 60, maxRetryDelaySeconds: 30 }],
-    ['maxBodyBytes too small', { container: createFakeContainer(() => jsonResponse({})).binding, token: TEST_TOKEN, maxBodyBytes: 128 }],
-    ['timeoutMs zero', { container: createFakeContainer(() => jsonResponse({})).binding, token: TEST_TOKEN, timeoutMs: 0 }],
+    ['delay above Cloudflare max', { container: createFakeContainer(() => jsonResponse({})).binding, token: TEST_TOKEN, trustProducerEnvelopes: true, defaultRetryDelaySeconds: MAX_DISPATCH_RETRY_DELAY_SECONDS + 1 }],
+    ['default delay above maxRetryDelaySeconds', { container: createFakeContainer(() => jsonResponse({})).binding, token: TEST_TOKEN, trustProducerEnvelopes: true, defaultRetryDelaySeconds: 60, maxRetryDelaySeconds: 30 }],
+    ['maxBodyBytes too small', { container: createFakeContainer(() => jsonResponse({})).binding, token: TEST_TOKEN, trustProducerEnvelopes: true, maxBodyBytes: 128 }],
+    ['maxDiagnosticStreamBytes below maxResponseBytes', { container: createFakeContainer(() => jsonResponse({})).binding, token: TEST_TOKEN, trustProducerEnvelopes: true, maxResponseBytes: 4_096, maxDiagnosticStreamBytes: 2_048 }],
+    ['timeoutMs zero', { container: createFakeContainer(() => jsonResponse({})).binding, token: TEST_TOKEN, trustProducerEnvelopes: true, timeoutMs: 0 }],
   ])('rejects invalid dispatcher configuration (%s)', (_label, opts) => {
     expect(() => createProcessingContainerDispatcher(opts)).toThrow('FILEFN_QUEUE_DISPATCH_CONFIG_INVALID');
   });
@@ -1047,6 +1353,7 @@ describe('processing container dispatcher: trust boundary and configuration', ()
   it('exports a Workers-safe module with no Node or processor dependencies', () => {
     expect(cloudflareQueues.createProcessingContainerDispatcher).toBe(createProcessingContainerDispatcher);
     expect(cloudflareQueues.parseProcessingJobEnvelope).toBe(parseProcessingJobEnvelope);
+    expect(cloudflareQueues.DEFAULT_DISPATCH_MAX_DIAGNOSTIC_STREAM_BYTES).toBe(DEFAULT_DISPATCH_MAX_DIAGNOSTIC_STREAM_BYTES);
 
     const manifest = JSON.parse(readFileSync(resolve(packageDir, 'package.json'), 'utf8'));
     expect(manifest.exports['./queues/dispatch']).toEqual({
