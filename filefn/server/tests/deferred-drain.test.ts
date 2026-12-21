@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { memoryAdapter } from '@superfunctions/db/adapters/memory';
 import { createLocalStorageAdapter } from '@superfunctions/storage-local';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createFileFn, createProcessingJobHandler, createProcessingService, type Processor } from '../src/index.js';
 import { createBackgroundScheduler } from '../src/runtime.js';
 
@@ -108,11 +108,11 @@ describe('processing job handler drain', () => {
 
     expect(drained).toEqual({ status: 'settled', completed: expect.any(Number), failed: 0, pending: 0 });
     expect(drained.completed).toBeGreaterThan(0);
-    // Everything A handed to its hook settled, including the metric write its processing deferred.
-    await expect(Promise.all(a.deferred)).resolves.toBeDefined();
+    // Drain itself already waited for processing and the metric write its processing deferred.
     expect(a.state.processed).toEqual(['request a']);
     expect(a.state.metrics).toContain('filefn.processing');
     expect(await a.fileFn.services.processing.listArtifactsForFile(fileA.fileId, ctx)).toHaveLength(1);
+    await expect(Promise.all(a.deferred)).resolves.toBeDefined();
 
     // B's work was neither run to completion nor reported by A's drain.
     expect(b.state.processed).toEqual([]);
@@ -209,6 +209,76 @@ describe('createBackgroundScheduler drain', () => {
     expect(theirs.pending()).toBe(1);
     gate.release();
     expect(await theirs.drain()).toEqual({ status: 'settled', completed: 1, failed: 0, pending: 0 });
+  });
+
+  it('never reports interrupted without an abort signal when work arrives around drain completion', async () => {
+    const scheduler = createBackgroundScheduler();
+    const later = createGate();
+
+    // Empty scheduler snapshots settled synchronously even if work is tracked before the caller awaits it.
+    const emptyDrain = scheduler.drain();
+    scheduler.track(later.promise);
+    expect(await emptyDrain).toEqual({ status: 'settled', completed: 0, failed: 0, pending: 0 });
+    expect(scheduler.pending()).toBe(1);
+
+    // Work queued in a microtask right as the previous work finishes is still awaited by the same drain.
+    const followUp = createGate();
+    let drainedFollowUp = false;
+    later.promise.then(() => {
+      scheduler.track(followUp.promise);
+    });
+    const activeDrain = scheduler.drain().then((result) => {
+      drainedFollowUp = true;
+      return result;
+    });
+
+    later.release();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(drainedFollowUp).toBe(false);
+    expect(scheduler.pending()).toBe(1);
+
+    followUp.release();
+    expect(await activeDrain).toEqual({ status: 'settled', completed: 2, failed: 0, pending: 0 });
+  });
+
+  it('accounts for each item in exactly one state across already-aborted drains', async () => {
+    const scheduler = createBackgroundScheduler();
+
+    scheduler.track(Promise.resolve());
+    scheduler.track(Promise.reject(new Error('sink down')));
+    // Same turn before promise reactions run: both are still pending, neither is counted settled yet.
+    expect(await scheduler.drain({ signal: AbortSignal.abort() })).toEqual({
+      status: 'interrupted', completed: 0, failed: 0, pending: 2,
+    });
+
+    // After the single settlement reaction runs, completed/failed and pending update together.
+    await Promise.resolve();
+    expect(await scheduler.drain({ signal: AbortSignal.abort() })).toEqual({
+      status: 'settled', completed: 1, failed: 1, pending: 0,
+    });
+    expect(await scheduler.drain()).toEqual({ status: 'settled', completed: 0, failed: 0, pending: 0 });
+  });
+
+  it('releases interrupted drain wait state and cleans up abort listeners', async () => {
+    const scheduler = createBackgroundScheduler();
+    const gate = createGate();
+    scheduler.track(gate.promise);
+
+    for (let i = 0; i < 25; i += 1) {
+      const controller = new AbortController();
+      const removeSpy = vi.spyOn(controller.signal, 'removeEventListener');
+      const waiting = scheduler.drain({ signal: controller.signal });
+      controller.abort();
+      expect(await waiting).toEqual({ status: 'interrupted', completed: 0, failed: 0, pending: 1 });
+      expect(removeSpy).toHaveBeenCalledWith('abort', expect.any(Function));
+    }
+
+    const finalController = new AbortController();
+    const finalRemoveSpy = vi.spyOn(finalController.signal, 'removeEventListener');
+    const finalDrain = scheduler.drain({ signal: finalController.signal });
+    gate.release();
+    expect(await finalDrain).toEqual({ status: 'settled', completed: 1, failed: 0, pending: 0 });
+    expect(finalRemoveSpy).toHaveBeenCalledWith('abort', expect.any(Function));
   });
 });
 

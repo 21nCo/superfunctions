@@ -80,9 +80,10 @@ export function createBackgroundScheduler(
   runtime?: FileFnRuntime,
   logger?: Logger,
 ): BackgroundScheduler & Required<Pick<BackgroundScheduler, 'pending' | 'drain'>> {
-  const running = new Set<Promise<void>>();
+  let pendingCount = 0;
   let completed = 0;
   let failed = 0;
+  const idleWaiters = new Set<() => void>();
 
   /** Logs a background failure; never throws, so it cannot reject work or break a request. */
   function report(message: string, error: unknown): void {
@@ -94,19 +95,30 @@ export function createBackgroundScheduler(
     }
   }
 
+  function notifyIdle(): void {
+    if (pendingCount !== 0 || idleWaiters.size === 0) return;
+    const waiters = [...idleWaiters];
+    idleWaiters.clear();
+    for (const wake of waiters) {
+      wake();
+    }
+  }
+
   function hand(work: Promise<unknown>): void {
-    const settled: Promise<void> = work.then(
+    pendingCount += 1;
+    const settled: Promise<void> = Promise.resolve(work).then(
       () => {
+        pendingCount -= 1;
         completed += 1;
+        notifyIdle();
       },
       (error: unknown) => {
+        pendingCount -= 1;
         failed += 1;
         report('background work failed', error);
+        notifyIdle();
       },
-    ).then(() => {
-      running.delete(settled);
-    });
-    running.add(settled);
+    );
     if (typeof runtime?.defer !== 'function') return;
     try {
       // Called on `runtime` so a method-style hook keeps its receiver.
@@ -114,23 +126,6 @@ export function createBackgroundScheduler(
     } catch (error) {
       // The work is already running; a failing hook only loses lifetime extension.
       report('runtime.defer hook failed', error);
-    }
-  }
-
-  async function waitForRunning(signal: AbortSignal | undefined): Promise<void> {
-    if (signal?.aborted) return;
-    let stop!: () => void;
-    const stopped = new Promise<void>((resolve) => {
-      stop = resolve;
-    });
-    signal?.addEventListener('abort', stop, { once: true });
-    try {
-      // Work may hand in more work while it runs; wait for that too.
-      while (running.size > 0 && !signal?.aborted) {
-        await Promise.race([Promise.all(running), stopped]);
-      }
-    } finally {
-      signal?.removeEventListener('abort', stop);
     }
   }
 
@@ -142,16 +137,34 @@ export function createBackgroundScheduler(
       hand(pending);
     },
     pending() {
-      return running.size;
+      return pendingCount;
     },
     async drain(options = {}) {
-      await waitForRunning(options.signal);
+      const { signal } = options;
+      // Work may hand in more work while it runs; keep waiting until nothing is
+      // left or the caller's signal aborts, and take the snapshot without
+      // yielding again so later work cannot turn an idle drain into interrupted.
+      while (pendingCount > 0 && !signal?.aborted) {
+        await new Promise<void>((resolve) => {
+          const wake = () => {
+            idleWaiters.delete(wake);
+            try {
+              signal?.removeEventListener('abort', wake);
+            } catch {
+              // Ignore broken custom signal cleanup so work settlement never rejects.
+            }
+            resolve();
+          };
+          signal?.addEventListener('abort', wake, { once: true });
+          idleWaiters.add(wake);
+        });
+      }
       // Report each settlement once: a later drain reports only what settles after this one.
       const result: DeferredDrainResult = {
-        status: running.size === 0 ? 'settled' : 'interrupted',
+        status: pendingCount === 0 ? 'settled' : 'interrupted',
         completed,
         failed,
-        pending: running.size,
+        pending: pendingCount,
       };
       completed = 0;
       failed = 0;
