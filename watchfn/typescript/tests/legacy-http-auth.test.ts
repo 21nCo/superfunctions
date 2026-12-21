@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { WatchFn } from "../src/core/watch-fn";
 import { HttpHandlers } from "../src/http/handlers";
+import { LIMITS } from "../src/validation";
 
 const apiKey = "test-watch-key";
 
@@ -47,6 +48,7 @@ describe.each(["router", "handler"])("legacy HTTP ingestion authorization throug
     { scenario: "an oversized body", started: true, body: { name: "test.event", properties: { data: "x".repeat(1024 * 1024) } }, status: 413 },
     { scenario: "a batch over the event limit", started: true, body: Array.from({ length: 101 }, () => ({ name: "test.event" })), status: 400 },
     { scenario: "a mixed valid and invalid batch", started: true, body: [{ name: "test.event" }, null], status: 400 },
+    { scenario: "a batch with properties over the per-event budget", started: true, body: [{ name: "test.event" }, { name: "test.large", properties: { data: "x".repeat(LIMITS.maxDataBytes) } }], status: 400 },
     { scenario: "a stopped store", started: false, body: { name: "test.event" }, status: 503 },
   ])("does not write on $scenario", async ({ started, body, status }) => {
     const watch = new WatchFn({ name: "test-watch", auth: { apiKey } });

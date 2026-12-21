@@ -1,10 +1,14 @@
 import { createRouteContext, PayloadTooLargeError } from "@superfunctions/http";
 import { z } from "zod";
 import type { WatchFn } from "../core/watch-fn";
-import { LIMITS } from "../validation";
+import { copyData, isPlainObject, LIMITS } from "../validation";
 
-const event = z.object({ name: z.string().min(1), properties: z.record(z.unknown()).optional() });
-const ingestBody = z.union([event, z.array(event).min(1).max(LIMITS.maxBatchSize)]);
+const eventsSchema = z.array(z.object({
+  name: z.string().min(1).max(LIMITS.maxTypeLength),
+  properties: z.custom<Record<string, unknown>>((value) =>
+    isPlainObject(value) && copyData(value, "properties").issues.length === 0,
+  ).optional(),
+}));
 
 export class HttpHandlers {
   constructor(private readonly watch: WatchFn) {}
@@ -31,10 +35,13 @@ export class HttpHandlers {
     if (!this.watch.started) {
       return Response.json({ error: "WatchFn is not started" }, { status: 503 });
     }
-    const result = ingestBody.safeParse(body);
+    const events = Array.isArray(body) ? body : [body];
+    if (events.length === 0 || events.length > LIMITS.maxBatchSize) {
+      return Response.json({ error: "Invalid event" }, { status: 400 });
+    }
+    const result = eventsSchema.safeParse(events);
     if (!result.success) return Response.json({ error: "Invalid event" }, { status: 400 });
-    const events = Array.isArray(result.data) ? result.data : [result.data];
-    for (const item of events) this.watch.track(item.name, item.properties);
+    for (const item of result.data) this.watch.track(item.name, item.properties);
     return Response.json({ success: true });
   }
 }

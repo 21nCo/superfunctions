@@ -16,7 +16,7 @@ This is not a monitoring platform. There is no dashboard, APM, RUM, synthetics o
 
 The main entry imports no HTTP framework, database driver or ORM. Framework adapters are not part of this package. To serve the routes from Express, Fastify, Hono, Next.js or SvelteKit, mount the router with the matching `@superfunctions/http-*` adapter.
 
-The legacy core accepts `{ name, properties? }` events. Start the instance and set `auth.apiKey` to enable `POST /ingest` with a matching bearer key. Missing configuration and explicitly disabled ingest both return 401. A request can contain one event or a batch of up to 100 events, with a 1 MiB body limit. Event queries run in-process through `watch.query()`.
+The legacy core accepts `{ name, properties? }` events. Start the instance and set `auth.apiKey` to enable `POST /ingest` with a matching bearer key. Missing configuration and explicitly disabled ingest both return 401. A request can contain one event or a batch of up to 100 events, with a 1 MiB body limit and a 64 KiB JSON properties limit per event. The store evicts the oldest events at 1,000 events or 16 MiB of serialized events. Event queries run in-process through `watch.query()`.
 
 ## Quick start
 
