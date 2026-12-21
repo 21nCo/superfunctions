@@ -123,7 +123,7 @@ describe('processing container dispatcher: success and identity preservation', (
       authorizeJob: (ctx) => {
         authContexts.push(ctx);
         const owner = authoritativeOwners.get(`${ctx.fileId}:${ctx.versionId}`);
-        return owner ? { authorized: true, tenantId: owner } : { authorized: false };
+        return owner ? { authorized: true, tenantId: owner, allowForce: ctx.force } : { authorized: false };
       },
     });
 
@@ -140,6 +140,7 @@ describe('processing container dispatcher: success and identity preservation', (
         idempotencyKey: 'processing:file_1:ver_1:thumbnail',
         jobId: 'job_1',
         requestId: 'req_1',
+        force: true,
         attempts: 3,
         expectedTenantId: 'tenant_a',
         envelopeTenantId: 'tenant_a',
@@ -480,31 +481,73 @@ describe('processing container dispatcher: transient and retryable errors', () =
       reason: 'timeout',
     });
 
-    // Non-cooperative binding that resolves 200 AFTER caller cancellation must return aborted, never success.
-    let resolveLate!: (res: ContainerFetchResponse) => void;
-    let lateCancelled = false;
-    const lateAbort = new AbortController();
-    const nonCoop = createDispatcher(
-      () =>
-        new Promise<ContainerFetchResponse>((resolve) => {
-          resolveLate = resolve;
-        }),
-    );
-    const latePending = nonCoop.dispatcher.dispatch(makeEnvelope(), { signal: lateAbort.signal });
-    lateAbort.abort();
-    expect(await latePending).toMatchObject({ status: 'retryable', reason: 'aborted' });
-    resolveLate(
-      new Response(
-        new ReadableStream<Uint8Array>({
-          cancel() {
-            lateCancelled = true;
-          },
-        }),
-        { status: 200 },
-      ),
-    );
-    await new Promise((r) => setTimeout(r, 10));
-    expect(lateCancelled).toBe(true);
+    // Caller abort right after dispatch() returns (before queued microtask runs) must never invoke authorizeJob or fetch.
+    const preMicrotaskAbort = new AbortController();
+    let preMicrotaskAuthCalls = 0;
+    const preMicrotask = createDispatcher(() => jsonResponse({ outcome: { status: 'duplicate' } }), {
+      authorizeJob: () => {
+        preMicrotaskAuthCalls += 1;
+        return { authorized: true };
+      },
+    });
+    const preMicrotaskPending = preMicrotask.dispatcher.dispatch(makeEnvelope(), { signal: preMicrotaskAbort.signal });
+    preMicrotaskAbort.abort();
+    expect(await preMicrotaskPending).toMatchObject({ status: 'retryable', reason: 'aborted' });
+    expect(preMicrotaskAuthCalls).toBe(0);
+    expect(preMicrotask.requests).toHaveLength(0);
+
+    // Same without authorizeJob: caller abort before queued container.fetch runs must not POST to the binding.
+    const preFetchAbort = new AbortController();
+    const preFetch = createDispatcher(() => jsonResponse({ outcome: { status: 'duplicate' } }));
+    const preFetchPending = preFetch.dispatcher.dispatch(makeEnvelope(), { signal: preFetchAbort.signal });
+    preFetchAbort.abort();
+    expect(await preFetchPending).toMatchObject({ status: 'retryable', reason: 'aborted' });
+    expect(preFetch.requests).toHaveLength(0);
+
+    // Non-cooperative binding that resolves 200 AFTER caller cancellation (late, or same-turn in either order)
+    // must return aborted and release the abandoned response body exactly once.
+    for (const mode of ['late', 'abort-then-resolve', 'resolve-then-abort'] as const) {
+      let resolvePending!: (res: ContainerFetchResponse) => void;
+      let markStarted!: () => void;
+      const started = new Promise<void>((resolve) => {
+        markStarted = resolve;
+      });
+      let cancelCount = 0;
+      const abortCtrl = new AbortController();
+      const nonCoop = createDispatcher(() => {
+        markStarted();
+        return new Promise<ContainerFetchResponse>((resolve) => {
+          resolvePending = resolve;
+        });
+      });
+      const pendingCall = nonCoop.dispatcher.dispatch(makeEnvelope(), { signal: abortCtrl.signal });
+      await started;
+      const makeCancelTrackedResponse = () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            cancel() {
+              cancelCount += 1;
+            },
+          }),
+          { status: 200 },
+        );
+
+      if (mode === 'late') {
+        abortCtrl.abort();
+        expect(await pendingCall).toMatchObject({ status: 'retryable', reason: 'aborted' });
+        resolvePending(makeCancelTrackedResponse());
+      } else if (mode === 'abort-then-resolve') {
+        abortCtrl.abort();
+        resolvePending(makeCancelTrackedResponse());
+        expect(await pendingCall).toMatchObject({ status: 'retryable', reason: 'aborted' });
+      } else {
+        resolvePending(makeCancelTrackedResponse());
+        abortCtrl.abort();
+        expect(await pendingCall).toMatchObject({ status: 'retryable', reason: 'aborted' });
+      }
+      await new Promise((r) => setTimeout(r, 10));
+      expect(cancelCount).toBe(1);
+    }
 
     // Non-cooperative stream whose read() and cancel() both hang still settles on timeoutMs.
     const stalledStream = new ReadableStream<Uint8Array>({
@@ -524,20 +567,67 @@ describe('processing container dispatcher: transient and retryable errors', () =
       reason: 'timeout',
     });
 
-    // Non-cooperative redirect body cancel() still settles on timeoutMs.
-    const hungRedirectStream = new ReadableStream<Uint8Array>({
-      cancel() {
-        return new Promise(() => {});
+    // Known outcomes (redirect, declared oversized, streamed oversized) return immediately without awaiting hung or rejecting cancel(), even with no timeoutMs.
+    const cleanupCases: Array<{
+      label: string;
+      makeResponse: (onCancel: () => Promise<void>) => Response;
+      expectedReason: 'unexpected-redirect' | 'invalid-response';
+      expectedStatus: number;
+    }> = [
+      {
+        label: 'redirect with hung cancel',
+        makeResponse: (onCancel) =>
+          new Response(new ReadableStream<Uint8Array>({ cancel: onCancel }), {
+            status: 302,
+            headers: { location: 'https://evil.example' },
+          }),
+        expectedReason: 'unexpected-redirect',
+        expectedStatus: 302,
       },
-    });
-    const hungRedirect = createDispatcher(
-      () => new Response(hungRedirectStream, { status: 302, headers: { location: 'https://evil.example' } }),
-      { timeoutMs: 20 },
-    );
-    expect(await hungRedirect.dispatcher.dispatch(makeEnvelope())).toMatchObject({
-      status: 'retryable',
-      reason: 'timeout',
-    });
+      {
+        label: 'declared oversized with rejecting cancel',
+        makeResponse: (onCancel) =>
+          new Response(
+            new ReadableStream<Uint8Array>({
+              cancel: () => onCancel().then(() => Promise.reject(new Error('cancel failed'))),
+            }),
+            { status: 200, headers: { 'content-length': '2048' } },
+          ),
+        expectedReason: 'invalid-response',
+        expectedStatus: 200,
+      },
+      {
+        label: 'streamed oversized with hung cancel',
+        makeResponse: (onCancel) =>
+          new Response(
+            new ReadableStream<Uint8Array>({
+              pull(controller) {
+                controller.enqueue(new Uint8Array(600).fill(65));
+              },
+              cancel: onCancel,
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          ),
+        expectedReason: 'invalid-response',
+        expectedStatus: 200,
+      },
+    ];
+
+    for (const testCase of cleanupCases) {
+      let cancelStarted = false;
+      const onCancel = () => {
+        cancelStarted = true;
+        return testCase.label.includes('rejecting') ? Promise.resolve() : new Promise<void>(() => {});
+      };
+      const disp = createDispatcher(() => testCase.makeResponse(onCancel), { maxResponseBytes: 1_024 });
+      const res = await disp.dispatcher.dispatch(makeEnvelope());
+      expect(res).toMatchObject({
+        status: 'retryable',
+        reason: testCase.expectedReason,
+        httpStatus: testCase.expectedStatus,
+      });
+      expect(cancelStarted).toBe(true);
+    }
   });
 
   it('enforces maxResponseBytes incrementally on streams and bounded readers without calling unbounded text()', async () => {
@@ -770,9 +860,6 @@ describe('processing container dispatcher: trust boundary and configuration', ()
     const forgedLabel = await dispatcher.dispatch(
       makeEnvelope({ fileId: 'file_b', versionId: 'ver_b', tenantId: 'tenant_a' }),
     );
-    const wrongEnvelopeLabel = await dispatcher.dispatch(
-      makeEnvelope({ fileId: 'file_a', versionId: 'ver_a', tenantId: 'tenant_b' }),
-    );
     const conflictingCallScope = await dispatcher.dispatch(
       makeEnvelope({ fileId: 'file_a', versionId: 'ver_a', tenantId: 'tenant_a' }),
       { tenantId: 'tenant_b' },
@@ -780,9 +867,32 @@ describe('processing container dispatcher: trust boundary and configuration', ()
 
     expect(forgedLabel).toMatchObject({ status: 'terminal', reason: 'scope-mismatch', identity: { fileId: 'file_b' } });
     expect(forgedLabel.identity?.tenantId).toBeUndefined();
-    expect(wrongEnvelopeLabel).toMatchObject({ status: 'terminal', reason: 'scope-mismatch' });
     expect(conflictingCallScope).toMatchObject({ status: 'terminal', reason: 'scope-mismatch' });
     expect(requests).toHaveLength(0);
+
+    // Authorized cross-tenant replacement: writer in tenant_b replaces tenant_a's file, so producer emits
+    // advisory tenantId 'tenant_b' while authoritative DB ownership is still 'tenant_a'.
+    const seenAdvisoryContexts: ProcessingJobAuthorizationContext[] = [];
+    const scopedReplacement = createDispatcher(() => jsonResponse({ outcome: { status: 'duplicate' } }), {
+      tenantId: 'tenant_a',
+      authorizeJob: (ctx) => {
+        seenAdvisoryContexts.push(ctx);
+        return authorizeFromDb(ctx);
+      },
+    });
+    const crossTenantReplacement = await scopedReplacement.dispatcher.dispatch(
+      makeEnvelope({ fileId: 'file_a', versionId: 'ver_a', tenantId: 'tenant_b' }),
+    );
+    expect(crossTenantReplacement).toMatchObject({
+      status: 'success',
+      identity: { fileId: 'file_a', versionId: 'ver_a', tenantId: 'tenant_a' },
+    });
+    expect(seenAdvisoryContexts[0]).toMatchObject({
+      expectedTenantId: 'tenant_a',
+      envelopeTenantId: 'tenant_b',
+      force: false,
+    });
+    expect(scopedReplacement.requests).toHaveLength(1);
 
     // Valid envelope omitting tenantId still succeeds once authoritative DB confirms ownership.
     const omittedLabel = await dispatcher.dispatch({ fileId: 'file_a', versionId: 'ver_a' });
@@ -807,19 +917,75 @@ describe('processing container dispatcher: trust boundary and configuration', ()
     });
     expect(noAuthorizer.requests).toHaveLength(0);
 
-    // Unscoped dispatcher with authorizeJob supports per-call tenantId and rejects envelope/DB mismatch.
+    // Unscoped dispatcher with authorizeJob supports per-call tenantId and treats envelope tenantId as advisory.
     const perCall = createDispatcher(() => jsonResponse({ outcome: { status: 'duplicate' } }), {
       authorizeJob: authorizeFromDb,
     });
     expect(
-      await perCall.dispatcher.dispatch(makeEnvelope({ fileId: 'file_b', versionId: 'ver_b', tenantId: 'tenant_a' })),
+      await perCall.dispatcher.dispatch(makeEnvelope({ fileId: 'file_b', versionId: 'ver_b', tenantId: 'tenant_a' }), {
+        tenantId: 'tenant_a',
+      }),
     ).toMatchObject({ status: 'terminal', reason: 'scope-mismatch' });
+    expect(
+      await perCall.dispatcher.dispatch(makeEnvelope({ fileId: 'file_a', versionId: 'ver_a', tenantId: 'tenant_b' })),
+    ).toMatchObject({ status: 'success', identity: { fileId: 'file_a', tenantId: 'tenant_a' } });
     expect(
       await perCall.dispatcher.dispatch(makeEnvelope({ fileId: 'file_a', versionId: 'ver_a', tenantId: 'tenant_a' }), {
         tenantId: 'tenant_a',
       }),
     ).toMatchObject({ status: 'success', identity: { tenantId: 'tenant_a' } });
-    expect(perCall.requests).toHaveLength(1);
+    expect(perCall.requests).toHaveLength(2);
+
+    // Forced processing is bound to explicit host authorization: fail closed without authorizeJob or without allowForce: true.
+    expect(await noAuthorizer.dispatcher.dispatch(makeEnvelope({ force: true }))).toMatchObject({
+      status: 'retryable',
+      reason: 'authorization-error',
+    });
+    expect(noAuthorizer.requests).toHaveLength(0);
+
+    const forceOmitted = createDispatcher(() => jsonResponse({ outcome: { status: 'duplicate' } }), {
+      tenantId: 'tenant_a',
+      authorizeJob: authorizeFromDb,
+    });
+    expect(
+      await forceOmitted.dispatcher.dispatch(makeEnvelope({ fileId: 'file_a', versionId: 'ver_a', force: true })),
+    ).toMatchObject({
+      status: 'terminal',
+      reason: 'authorization-denied',
+      identity: { fileId: 'file_a', versionId: 'ver_a', tenantId: 'tenant_a' },
+    });
+    expect(forceOmitted.requests).toHaveLength(0);
+
+    const forceDenied = createDispatcher(() => jsonResponse({ outcome: { status: 'duplicate' } }), {
+      authorizeJob: () => ({ authorized: true, tenantId: 'tenant_a', allowForce: false }),
+    });
+    expect(await forceDenied.dispatcher.dispatch(makeEnvelope({ force: true }))).toMatchObject({
+      status: 'terminal',
+      reason: 'authorization-denied',
+    });
+    expect(forceDenied.requests).toHaveLength(0);
+
+    const forceInvalidFlag = createDispatcher(() => jsonResponse({ outcome: { status: 'duplicate' } }), {
+      authorizeJob: () => ({ authorized: true, allowForce: 'yes' as unknown as boolean }),
+    });
+    expect(await forceInvalidFlag.dispatcher.dispatch(makeEnvelope({ force: true }))).toMatchObject({
+      status: 'retryable',
+      reason: 'authorization-error',
+    });
+    expect(forceInvalidFlag.requests).toHaveLength(0);
+
+    // Authorizer returning allowForce: true on a non-forced job does not upgrade the job to force: true.
+    const forceAllowedNonForced = createDispatcher(() => jsonResponse({ outcome: { status: 'duplicate' } }), {
+      authorizeJob: (ctx) => {
+        expect(ctx.force).toBe(false);
+        return { authorized: true, tenantId: 'tenant_a', allowForce: true };
+      },
+    });
+    expect(await forceAllowedNonForced.dispatcher.dispatch(makeEnvelope())).toMatchObject({
+      status: 'success',
+      identity: { tenantId: 'tenant_a' },
+    });
+    expect((forceAllowedNonForced.requests[0].bodyJson as { job: ProcessingJobEnvelope }).job.force).toBeUndefined();
 
     // Transient authorizer failure retries without leaking raw error details; hung authorizer respects timeoutMs.
     const dbFailure = createDispatcher(() => jsonResponse({ outcome: { status: 'duplicate' } }), {
