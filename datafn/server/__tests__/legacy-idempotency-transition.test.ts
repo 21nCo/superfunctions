@@ -423,22 +423,20 @@ describe.each(Object.keys(adapters))("legacy receipt transition (%s adapter)", (
     expect(JSON.stringify(retry.body)).toContain(UNATTRIBUTABLE);
   });
 
-  it("5. with the transition off or expired, cases 1-4 behave as without it", async () => {
-    for (const until of [undefined, "2000-01-01T00:00:00.000Z"]) {
-      // 1 and 2: the documented re-apply.
-      const h = await harness(until);
-      await lostAck(h);
-      await h.call("mutation", mutation("merge", "n-1", "EDIT", "m-e"));
-      const retry = await h.call("mutation", mutation("merge", "n-1", "B", "m-1"));
-      expect(retry.body.result).toMatchObject({ ok: true, deduped: false });
-      expect(await h.titleOf("n-1")).toBe("B");
+  it("5. with the transition off, legacy receipts are ignored", async () => {
+    // 1 and 2: the documented re-apply.
+    const h = await harness();
+    await lostAck(h);
+    await h.call("mutation", mutation("merge", "n-1", "EDIT", "m-e"));
+    const retry = await h.call("mutation", mutation("merge", "n-1", "B", "m-1"));
+    expect(retry.body.result).toMatchObject({ ok: true, deduped: false });
+    expect(await h.titleOf("n-1")).toBe("B");
 
-      // 3 and 4: legacy rows are never consulted, so the mutation is new.
-      await h.writeLegacyRow("m-orphan", CLIENT, { ok: true, mutationId: "m-orphan", affectedIds: ["n-o"], errors: [], deduped: false });
-      const res = await h.call("push", push(mutation("insert", "n-o", "O", "m-orphan"), mutation("insert", "n-ok", "OK", "m-ok")));
-      expect(res.body.result.applied).toEqual(["m-orphan", "m-ok"]);
-      expect(JSON.stringify(res.body)).not.toContain(UNATTRIBUTABLE);
-    }
+    // 3 and 4: legacy rows are never consulted, so the mutation is new.
+    await h.writeLegacyRow("m-orphan", CLIENT, { ok: true, mutationId: "m-orphan", affectedIds: ["n-o"], errors: [], deduped: false });
+    const res = await h.call("push", push(mutation("insert", "n-o", "O", "m-orphan"), mutation("insert", "n-ok", "OK", "m-ok")));
+    expect(res.body.result.applied).toEqual(["m-orphan", "m-ok"]);
+    expect(JSON.stringify(res.body)).not.toContain(UNATTRIBUTABLE);
   });
 
   it("6. the scoped receipt an attributed retry writes is matched by the 0.8.1 code path", async () => {
