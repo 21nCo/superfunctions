@@ -179,6 +179,7 @@ export async function writePrimitiveEntries(destination = outputRoot) {
       entry,
       config: false,
       tsconfig: path.join(packageRoot, 'tsconfig.json'),
+      esbuildOptions(options) { options.absWorkingDir = packageRoot; },
       outDir: destination,
       format: ['cjs'],
       outExtension: () => ({ js: '.js' }),
@@ -213,7 +214,6 @@ if (invokedPath && existsSync(invokedPath) && realpathSync(invokedPath) === real
   });
   if (bundled.error) throw bundled.error;
   if (bundled.status !== 0) process.exit(bundled.status ?? 1);
-  process.chdir(packageRoot);
   const primitiveCount = await writePrimitiveEntries();
   console.log(`Built ${primitiveCount} public primitive entrypoints.`);
 }
