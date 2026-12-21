@@ -36,6 +36,14 @@ async function generateSelfSignedCert(host: string, dir: string): Promise<{ cert
   return { cert: await readFile(certPath, "utf8"), key: await readFile(keyPath, "utf8") };
 }
 
+async function freePort(): Promise<number> {
+  const probe = net.createServer();
+  await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
+  const port = (probe.address() as net.AddressInfo).port;
+  await new Promise<void>((resolve) => probe.close(() => resolve()));
+  return port;
+}
+
 async function startUpstreamServer(body = "from-upstream", host: "127.0.0.1" | "::1" = "127.0.0.1"): Promise<{ port: number }> {
   const server = http.createServer((request, response) => {
     response.writeHead(200, { "content-type": "text/plain" });
@@ -434,10 +442,7 @@ describe("@devfn/proxy/attach", () => {
   it("rolls back claim and route when health check fails", async () => {
     const fixture = await createProxyFixture("demo.localhost");
     // Allocate a closed port so the proxy receives ECONNREFUSED -> 502.
-    const probe = net.createServer();
-    await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
-    const closedPort = (probe.address() as net.AddressInfo).port;
-    await new Promise<void>((resolve) => probe.close(() => resolve()));
+    const closedPort = await freePort();
 
     await expect(attach({
       name: "demo",
@@ -482,9 +487,10 @@ describe("@devfn/proxy/attach", () => {
 
   it("refuses ports actively leased by a running DevFn lifecycle and recovers cleanupPending claims after failed rollback", async () => {
     const fixture = await createProxyFixture("demo.localhost");
-    const upstream = await startUpstreamServer();
     const registry = new FilePortRegistry(path.join(fixture.stateDir, "registry.json"));
     const liveSig = (await processBirthSignature(process.pid))!;
+    // The registry leases only a free port; the lease is refused before any health probe, so nothing listens on it.
+    const upstream = { port: await freePort() };
 
     // 1. Active lifecycle TCP lease on upstream.port blocks attach().
     await registry.reserve({
@@ -503,10 +509,7 @@ describe("@devfn/proxy/attach", () => {
     await registry.release({ invocationId: "lifecycle-inv" });
 
     // 2. Health check + rollback removeInstance both fail -> claim marked cleanupPending -> next reclaim cleans it even while holder PID is alive.
-    const probe = net.createServer();
-    await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
-    const closedPort = (probe.address() as net.AddressInfo).port;
-    await new Promise<void>((resolve) => probe.close(() => resolve()));
+    const closedPort = await freePort();
 
     const flakyProxy = new CaddyProxyController(fixture.stateDir);
     const realRemove = flakyProxy.removeInstance.bind(flakyProxy);

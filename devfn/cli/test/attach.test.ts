@@ -3,7 +3,9 @@ import { once } from "node:events";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import http from "node:http";
 import net from "node:net";
+import { createRequire } from "node:module";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { requestedProxySettings, type ProxySettings } from "@devfn/ports";
@@ -15,6 +17,8 @@ import { temporaryDirectories } from "../../test-support/temp-directories.mjs";
 import { runCli } from "../src/index.js";
 
 const cliSourceEntry = path.join(path.resolve(import.meta.dirname, ".."), "src", "index.ts");
+// Resolved here, since the subprocesses run from a temporary directory outside the workspace.
+const tsxLoader = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href;
 const tempDir = temporaryDirectories(afterEach);
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -289,7 +293,7 @@ describe("devfn attach CLI", () => {
     const upstreamPort = await startUpstream();
 
     // 1. Standalone CLI subprocess stays alive rather than exiting with code 13, then cleans up on SIGTERM.
-    const standalone = spawn(process.execPath, ["--import", "tsx", cliSourceEntry, "attach", "demo", "--port", String(upstreamPort), "--tls", "none", "--state-dir", stateDir], {
+    const standalone = spawn(process.execPath, ["--import", tsxLoader, cliSourceEntry, "attach", "demo", "--port", String(upstreamPort), "--tls", "none", "--state-dir", stateDir], {
       cwd,
       env: process.env,
       stdio: ["ignore", "pipe", "pipe"],
@@ -317,7 +321,7 @@ describe("devfn attach CLI", () => {
     const stdinProbe = path.join(cwd, "stdin.txt");
     const wrapped = spawn(
       process.execPath,
-      ["--import", "tsx", cliSourceEntry, "attach", "demo", "--port", String(upstreamPort), "--tls", "none", "--json", "--state-dir", stateDir, "--", process.execPath, "-e", `let d=''; process.stdin.on('data', c => d += c); process.stdin.on('end', () => require('node:fs').writeFileSync(${JSON.stringify(stdinProbe)}, d));`],
+      ["--import", tsxLoader, cliSourceEntry, "attach", "demo", "--port", String(upstreamPort), "--tls", "none", "--json", "--state-dir", stateDir, "--", process.execPath, "-e", `let d=''; process.stdin.on('data', c => d += c); process.stdin.on('end', () => require('node:fs').writeFileSync(${JSON.stringify(stdinProbe)}, d));`],
       { cwd, env: process.env, stdio: ["pipe", "pipe", "pipe"] },
     );
     cleanups.push(() => stopChild(wrapped));
@@ -364,19 +368,29 @@ describe("devfn attach CLI", () => {
         "        except OSError: break",
         "if sys.argv[1] == 'ctrl-c': os.write(master, b'\\x03')",
         "else: os.kill(pid, signal.SIGINT)",
-        "_, status = os.waitpid(pid, 0)",
+        // Keep draining the terminal: macOS holds a closing tty until its output is read.
+        "while True:",
+        "    done, status = os.waitpid(pid, os.WNOHANG)",
+        "    if done: break",
+        "    r, _, _ = select.select([master], [], [], 0.1)",
+        "    if r:",
+        "        try: buf += os.read(master, 4096)",
+        "        except OSError: pass",
+        "sys.stderr.write(buf.decode(errors='replace'))",
         "os.close(master)",
         "sys.exit(os.waitstatus_to_exitcode(status))",
       ].join("\n");
       const runner = spawn("python3", [
         "-c", py, mode,
-        process.execPath, "--import", "tsx", cliSourceEntry,
+        process.execPath, "--import", tsxLoader, cliSourceEntry,
         "attach", "demo", "--port", String(upstreamPort), "--tls", "none", "--state-dir", stateDir,
         "--", process.execPath, childScript,
-      ], { cwd, env: { ...process.env, COUNT_FILE: countFile }, stdio: "ignore" });
+      ], { cwd, env: { ...process.env, COUNT_FILE: countFile }, stdio: ["ignore", "ignore", "pipe"] });
       cleanups.push(() => stopChild(runner));
+      let terminal = "";
+      runner.stderr.on("data", (chunk: Buffer) => { terminal += chunk.toString(); });
       const [code] = await once(runner, "exit");
-      expect(code).toBe(0);
+      expect(code, terminal).toBe(0);
       return Number((await readFile(countFile, "utf8")).trim());
     };
 
