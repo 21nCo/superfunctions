@@ -2094,6 +2094,7 @@ export class SyncEngine {
    * dropped its receipt; "discard" drops the edit and lets repair restore the server's copy of its rows.
    */
   async resolveHeldEdits(action: "send" | "discard", mutationIds?: readonly string[]): Promise<number> {
+    if (action !== "send" && action !== "discard") throw new Error(`Unknown held edit action: ${String(action)}`);
     const resolved = await this.withLocalWrite(async () => {
       const held = (await this.listHeldEdits()).filter((entry) => {
         const id = getChangelogMutationId(entry);

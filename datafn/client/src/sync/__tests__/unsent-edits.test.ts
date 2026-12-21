@@ -188,6 +188,13 @@ describe.each(Object.keys(make) as Array<keyof typeof make>)("unsent offline edi
       expect(sentIds()).toEqual(["test-other-record"]);
     });
 
+    it("rejects an unknown action without touching the journal", async () => {
+      const { engine, enqueue } = await setup(kind);
+      await enqueue(13 * HOUR);
+      await expect(engine.resolveHeldEdits("retry" as never)).rejects.toThrow("Unknown held edit action");
+      expect(await engine.listHeldEdits()).toHaveLength(1);
+    });
+
     it("is sent when the app resends it, and then counts its age from that send", async () => {
       const { storage, engine, enqueue, sentIds } = await setup(kind);
       await enqueue(13 * HOUR);

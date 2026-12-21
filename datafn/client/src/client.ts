@@ -1448,7 +1448,7 @@ function _buildRawClient<S extends DatafnSchema>(
     },
     async listHeldEdits() {
       return (await syncEngine?.listHeldEdits() ?? []).map(({ mutationId, mutation, timestampMs }) =>
-        ({ mutationId: mutationId!, mutation, timestampMs }));
+        ({ mutationId: mutationId!, mutation: structuredClone(mutation), timestampMs }));
     },
     async resolveHeldEdits(action, mutationIds) {
       const resolved = await syncEngine?.resolveHeldEdits(action, mutationIds) ?? 0;
