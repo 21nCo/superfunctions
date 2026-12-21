@@ -34,6 +34,23 @@ Share one resolved environment within each render or request root. Use child sco
 
 Public imports include the package root; the explicit `aria`, `utils`, `errors`, `controller`, `environment`, `parts`, and `primitives` entrypoints; and generated primitive subpaths such as `@uifn/core/primitives/select`. Private source-module paths remain unsupported. See [MIGRATION.md](./MIGRATION.md) for the breaking removal of generic machines, legacy constructors, and process-global ID helpers.
 
+## File selection limits
+
+`createFileUploadController` checks a selection on the client for user feedback only. These checks are not a security boundary.
+
+- `accept` filtering compares the file descriptor's `name` extension and its reported MIME `type` text. Core never reads the file contents, so a renamed file or a wrong reported type passes.
+- Selection defaults to one file. `maxFiles` applies only when `multiple` is set.
+- When `maxSize` is unset, files of any size are accepted. When `multiple` is set and `maxFiles` is unset, there is no limit on the number of files.
+- A selection that breaks a limit is rejected as a whole and reported through `onReject` with `'count'`, `'type'` or `'size'`. The files kept from the previous selection stay unchanged.
+
+Uploads still need server-side enforcement. Check the type, size and count on the server, read the file contents to work out the real type, and limit request size before you store or process anything.
+
+## Diagnostic traces
+
+Runtime trace recording is internal diagnostics for development and tests. Published builds compile it out, so they never record runtime traces in any mode. A scope in `production` mode, the default, discards trace records even when a custom trace sink is configured. `@uifn/core` does not call the environment `trace` callback.
+
+Where traces are recorded, values under sensitive keys such as `password`, `token` or `value` are redacted, but identifiers are not. Custom identifiers also leave core outside traces. IDs returned by `generateId` and the `hydrationSeed` used by the default generator become rendered element IDs, and `scopeId` appears in error details. Keep user data, secrets and personal information out of `scopeId`, `hydrationSeed` and `generateId` results.
+
 ## Overlay contracts
 
 AlertDialog, Dialog, Drawer, FloatingPanel, HoverCard, Popover, Tooltip, and Tour are distinct controllers backed by the reviewed `UIFN_OVERLAY_POLICIES` table. Core owns controlled state, event reasons, delay state, safety rules, and typed anatomy. It does not read the DOM or calculate focus, outside paths, scroll locks, portal placement, presence timing, or floating geometry.
