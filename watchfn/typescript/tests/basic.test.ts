@@ -59,4 +59,26 @@ describe("watchFn", () => {
     expect(results.map((event) => event.name)).toEqual(["later"]);
     watch.stop();
   });
+
+  it.each([
+    { direction: "asc" as const, first: "fast", order: ["fast", "slow", "label", "missing"] },
+    { direction: "desc" as const, first: "slow", order: ["slow", "fast", "label", "missing"] },
+  ])("sorts comparable values before limiting an $direction query", async ({ direction, first, order }) => {
+    const watch = watchFn({ name: "test-app" });
+    watch.start();
+    watch.track("slow", { duration: 30 });
+    watch.track("missing");
+    watch.track("fast", { duration: 10 });
+    watch.track("label", { duration: "unknown" });
+
+    const orderBy = { field: "duration", direction };
+    expect((await watch.query({ orderBy })).map((event) => event.name)).toEqual(order);
+    expect((await watch.query({ orderBy, limit: 1 })).map((event) => event.name)).toEqual([first]);
+    watch.stop();
+  });
+
+  it.each([-1, 1.5, Infinity, NaN])("rejects an invalid query limit of %s", async (limit) => {
+    const watch = watchFn({ name: "test-app" });
+    await expect(watch.query({ limit })).rejects.toThrow(RangeError);
+  });
 });

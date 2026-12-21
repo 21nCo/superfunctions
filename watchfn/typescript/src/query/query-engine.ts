@@ -1,10 +1,17 @@
 import { QueryOptions, QueryResult } from "./types";
 import { StorageAdapter } from "../storage/types";
 
+function comparableValue(value: unknown): number | string | undefined {
+  const normalized = value instanceof Date ? value.getTime() : value;
+  if (typeof normalized === "string") return normalized;
+  if (typeof normalized === "number" && Number.isFinite(normalized)) return normalized;
+  return undefined;
+}
+
 function compareRangeValues(left: unknown, right: unknown): number {
-  const first = left instanceof Date ? left.getTime() : left;
-  const second = right instanceof Date ? right.getTime() : right;
-  if (typeof first === "number" && typeof second === "number" && Number.isFinite(first) && Number.isFinite(second)) {
+  const first = comparableValue(left);
+  const second = comparableValue(right);
+  if (typeof first === "number" && typeof second === "number") {
     return first - second;
   }
   if (typeof first === "string" && typeof second === "string") {
@@ -21,6 +28,9 @@ export class QueryEngine {
   }
 
   async execute(options: QueryOptions): Promise<QueryResult> {
+    if (options.limit !== undefined && (!Number.isSafeInteger(options.limit) || options.limit < 0)) {
+      throw new RangeError("WatchFn query: limit must be a non-negative integer");
+    }
     const start = Date.now();
     let data = [...(await this.storage.getAll?.() ?? [])];
 
@@ -37,11 +47,12 @@ export class QueryEngine {
     if (options.orderBy) {
       const { field, direction } = options.orderBy;
       data.sort((a, b) => {
-        const valA = this.getFieldValue(a, field);
-        const valB = this.getFieldValue(b, field);
-        if (valA < valB) return direction === "asc" ? -1 : 1;
-        if (valA > valB) return direction === "asc" ? 1 : -1;
-        return 0;
+        const first = comparableValue(this.getFieldValue(a, field));
+        const second = comparableValue(this.getFieldValue(b, field));
+        if (first === undefined) return second === undefined ? 0 : 1;
+        if (second === undefined) return -1;
+        if (typeof first !== typeof second) return typeof first === "number" ? -1 : 1;
+        return (direction === "asc" ? 1 : -1) * compareRangeValues(first, second);
       });
     }
 

@@ -18,6 +18,8 @@ The main entry imports no HTTP framework, database driver or ORM. Framework adap
 
 The legacy core accepts `{ name, properties? }` events. Start the instance and set `auth.apiKey` to enable `POST /ingest` with a matching bearer key. Missing configuration and explicitly disabled ingest both return 401. A request can contain one event or a batch of up to 100 events, with a 1 MiB body limit and a 64 KiB JSON properties limit per event. The store evicts the oldest events at 1,000 events or 16 MiB of serialized events. Event queries run in-process through `watch.query()`.
 
+In-process `track()` takes serializable properties. It throws before writing an event that cannot be copied or would exceed the byte budget on its own. Queries place numbers and dates first, then strings, then events with missing or incomparable sort values. The limit, when supplied, must be a non-negative integer.
+
 ## Quick start
 
 <!-- region:usage -->
