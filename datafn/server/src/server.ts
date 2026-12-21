@@ -399,8 +399,9 @@ export interface DatafnServerConfig<TContext = any> {
    * consults the 0.2.x receipt for the same `clientId` and `mutationId`, and
    * is deduplicated only when this namespace's change log ties the receipt
    * to the mutation; otherwise it is rejected with a non-retryable CONFLICT
-   * (`legacy-receipt-unattributable`). Absent or past `until`, receipts behave
-   * as without it. See the idempotency guide, "Upgrading from 0.2.x".
+   * (`legacy-receipt-unattributable`). From `until` onward, a legacy receipt
+   * causes a non-retryable CONFLICT (`legacy-receipt-cutoff`) without
+   * attribution or a write. See the idempotency guide, "Upgrading from 0.2.x".
    */
   idempotency?: { legacyTransition?: { until: string } };
 

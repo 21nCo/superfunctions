@@ -12,6 +12,8 @@ These defaults come from the live implementation:
 | Service namespace | `"billfn"` |
 | Router base path | `"/billfn"` |
 | Router subject without `auth.resolveSubject` | refused (401) unless `auth.allowClientSubject: true` |
+| Router checkout URLs | refused (400) unless allowed by checkout policy |
+| Router checkout contact | resolved by `auth.resolveCustomer` if configured |
 | Router refunds (`/subscriptions/refund`) | refused (403) unless `refunds.authorize` approves |
 | TypeScript client base URL | `"/billfn"` |
 | TypeScript client credentials | `"include"` |
@@ -39,6 +41,7 @@ ba_<ownerType>_<ownerId>
 The core error registry currently defines:
 
 - `BILLFN_VALIDATION_ERROR`
+- `BILLFN_INVALID_REQUEST`
 - `BILLFN_NOT_FOUND`
 - `BILLFN_CONFLICT`
 - `BILLFN_UNAUTHENTICATED`

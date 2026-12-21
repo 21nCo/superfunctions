@@ -48,13 +48,16 @@ def redact_spans(content: str, spans: Iterable[Span]) -> str:
     """Replace each span with a redaction marker per line it covers.
 
     Keeping the line count means line numbers computed against the original
-    content still point at the same lines of the redacted copy.
+    content still point at the same lines of the redacted copy. A line the
+    span covers no text of (a span that starts or ends at a line break) gets
+    no marker.
     """
     output: List[str] = []
     cursor = 0
     for start, end in merge_spans(spans):
         output.append(content[cursor:start])
-        output.append("\n".join(REDACTED for _ in content[start:end].split("\n")))
+        segments = content[start:end].split("\n")
+        output.append("\n".join(REDACTED if segment else "" for segment in segments))
         cursor = end
     output.append(content[cursor:])
     return "".join(output)

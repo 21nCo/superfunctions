@@ -109,6 +109,9 @@ jobs:
       - name: Verify UIFn registry KMS signer
         run: node --test scripts/sign-uifn-registry-kms.test.mjs
 
+      - name: Verify UIFn canvas catalog on Node.js 20
+        run: node --test scripts/uifn-canvas-metadata.test.mjs
+
       - name: Nested package-lock.json files are not tracked
         run: |
           node --test scripts/verify-package-lockfiles.test.mjs
@@ -164,7 +167,7 @@ jobs:
     # Leave headroom for full GitHub-hosted runs, which took 30–48 minutes before the move to Blacksmith.
     timeout-minutes: 90
     # Turbo reads and writes only the local cache this job restores and saves, even if a Turbo remote cache is ever
-    # switched on for the runner (Blacksmith offers one): a push run must run every task, never replay another run's.
+    # enabled by the runner: a push run must run every task on its own commit.
     env:
       TURBO_CACHE: local:rw
     steps:
@@ -177,6 +180,9 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
+
+      - name: Verify UIFn canvas catalog on Node.js 22
+        run: node --test scripts/uifn-canvas-metadata.test.mjs
 
       - name: Verify offline ReviewFn contracts
         run: |
@@ -280,7 +286,7 @@ jobs:
         if: needs.plan.outputs.has_js_test == 'true'
         env:
           NODE_OPTIONS: --import=${{ github.workspace }}/scripts/ci-vitest-junit.mjs
-          TEST_CONCURRENCY: ${{ (github.event_name == 'pull_request' || github.event_name == 'schedule') && 4 || 2 }}
+          TEST_CONCURRENCY: ${{ (github.event_name == 'schedule' || (github.event_name == 'pull_request' && vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true')) && 4 || 2 }}
         run: |
           if [ "$TEST_CONCURRENCY" = 2 ]; then
             # Vitest 1–3 use separate pool limits and can default to more than one minimum worker.

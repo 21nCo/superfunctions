@@ -91,6 +91,8 @@ export function toSvelteUserPartProps(input: Record<string, unknown>): UIFnPartP
 }
 
 export function toSvelteSpreadProps(partProps: UIFnPartProps): Record<string, unknown> {
+  const generatedStyle = toCssStyleString(partProps.style);
+  const inlineStyle = partProps.attributes?.style;
   const result: Record<string, unknown> = {
     ...(partProps.attributes ?? {}),
     role: partProps.role,
@@ -99,7 +101,9 @@ export function toSvelteSpreadProps(partProps: UIFnPartProps): Record<string, un
     hidden: partProps.hidden,
     disabled: partProps.disabled,
     class: partProps.class ?? partProps.className,
-    style: toCssStyleString(partProps.style) ?? partProps.attributes?.style,
+    style: typeof inlineStyle === 'string'
+      ? [generatedStyle, inlineStyle].filter(Boolean).join(';')
+      : generatedStyle ?? inlineStyle,
     ...normalizeAriaAttributes(partProps.aria),
     ...normalizeDataAttributes(partProps.data),
   };
@@ -145,7 +149,19 @@ export function createSveltePartAction(
     let currentRef: UIFnPartRef<unknown> | undefined;
     let appliedAttributes = new Set<string>();
     let appliedStyles = new Set<string>();
+    let inlineStyleParser: CSSStyleDeclaration | undefined;
+    let inlineStyle: { original: string | null; applied: string } | undefined;
     let eventCleanups: Array<() => void> = [];
+
+    const clearAppliedStyles = () => {
+      if (inlineStyle && node.getAttribute('style') === inlineStyle.applied) {
+        setAttribute(node, 'style', inlineStyle.original);
+      } else {
+        appliedStyles.forEach((name) => node.style.removeProperty(name));
+      }
+      inlineStyle = undefined;
+      appliedStyles.clear();
+    };
 
     const apply = (next: UIFnPartProps) => {
       const attributes = toSvelteSpreadProps(next);
@@ -160,15 +176,34 @@ export function createSveltePartAction(
       }
       appliedAttributes = nextAttributes;
 
-      const styleEntries = toCssStyleEntries(next.style);
-      const nextStyles = new Set(styleEntries.map(([name]) => name));
-      for (const name of appliedStyles) {
-        if (!nextStyles.has(name)) node.style.removeProperty(name);
+      if (typeof next.attributes?.style === 'string' && typeof attributes.style === 'string') {
+        // Preserve the declaration list. CSSOM may report an empty value for the
+        // longhands of a shorthand that uses var(). Track names only for cleanup.
+        const parser = inlineStyleParser ??= node.ownerDocument.createElement('span').style;
+        parser.cssText = attributes.style;
+        clearAppliedStyles();
+        const names = Array.from({ length: parser.length }, (_, index) => parser.item(index));
+        appliedStyles = new Set(names.filter((name) => (
+          node.style.getPropertyPriority(name) !== 'important' || parser.getPropertyPriority(name) === 'important'
+        )));
+        // Reading CSSOM's cssText can lose pending longhands from an existing
+        // shorthand with var(). Retain the attribute text supplied by the renderer.
+        const original = node.getAttribute('style');
+        const applied = original === attributes.style ? original : [original, attributes.style].filter(Boolean).join(';');
+        if (applied !== original) node.setAttribute('style', applied);
+        inlineStyle = { original, applied };
+      } else {
+        if (inlineStyle) clearAppliedStyles();
+        const styleEntries = toCssStyleEntries(next.style);
+        const nextStyles = new Set(styleEntries.map(([name]) => name));
+        for (const name of appliedStyles) {
+          if (!nextStyles.has(name)) node.style.removeProperty(name);
+        }
+        for (const [name, value] of styleEntries) {
+          node.style.setProperty(name, value);
+        }
+        appliedStyles = nextStyles;
       }
-      for (const [name, value] of styleEntries) {
-        node.style.setProperty(name, value);
-      }
-      appliedStyles = nextStyles;
 
       eventCleanups.forEach((cleanup) => cleanup());
       eventCleanups = [];
@@ -200,7 +235,7 @@ export function createSveltePartAction(
       destroy() {
         eventCleanups.forEach((cleanup) => cleanup());
         appliedAttributes.forEach((name) => setAttribute(node, name, undefined));
-        appliedStyles.forEach((name) => node.style.removeProperty(name));
+        clearAppliedStyles();
         assignRef(currentRef, null);
         register(null);
       },

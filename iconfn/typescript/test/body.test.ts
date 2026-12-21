@@ -146,6 +146,24 @@ describe("prepareIconBody", () => {
     expect(prepared.body).toContain('display="none" stroke-width="var(--iconfn-inherited-stroke-width, inherit)"');
   });
 
+  it("uses the reveal token for hidden geometry inside a visible use", () => {
+    const body = '<defs><g id="shape"><path display="none" stroke="currentColor" stroke-width="2"/></g></defs>'
+      + '<use href="#shape"/>';
+    const prepared = prepareIconBody(body, "fixture:icon", "FixtureIcon", { strokeTokens: true, stableComponentStrokes: true });
+    expect(prepared.scopedStroke).toBe(true);
+    expect(prepared.visibleScopedStroke).toBeUndefined();
+    expect(prepared.body).toMatch(/--iconfn-use-scope-\d+:var\(--iconfn-inherited-stroke-width\)/);
+    expect(prepared.body).not.toContain("var(--iconfn-stroke-width)");
+  });
+
+  it("keeps masked visible strokes eligible when another reference scopes the artwork", () => {
+    const body = '<defs><mask id="mask"><rect/></mask><g id="shape"><path/></g></defs>'
+      + '<path mask="url(#mask)" stroke="currentColor" stroke-width="2"/><use href="#shape" stroke="currentColor"/>';
+    const prepared = prepareIconBody(body, "fixture:icon", "FixtureIcon", { strokeTokens: true, stableComponentStrokes: true });
+    expect(prepared.visibleScopedStroke).toBe(true);
+    expect(prepared.body).toContain('mask="url(#iconfn-FixtureIcon-1)" stroke="currentColor" stroke-width="var(--iconfn-stroke-width, 2)"');
+  });
+
   it.each([
     '<defs><path id="leaf"/><g id="copy"><use href="#leaf"/></g></defs><use href="#copy" display="none"/>',
     '<defs><path id="leaf"/><mask id="mask"><use href="#leaf" stroke="white"/></mask></defs>',

@@ -28,7 +28,7 @@ vi.mock("@devfn/ports", async (importOriginal) => {
   };
 });
 
-import { isPortAvailable, withFileLock } from "@devfn/ports";
+import { requestedProxySettings, isPortAvailable, withFileLock } from "@devfn/ports";
 import { CaddyProxyController, proxyListenerPorts, registerDomain, type ProxyRoute } from "../src/index.js";
 import { caddyAdminLockPath } from "../../test-support/shared-locks.mjs";
 
@@ -45,7 +45,7 @@ if (process.env.DEVFN_TEST_RUN_MODE === "slow-exit") {
   dgram.createSocket("udp4").bind(Number(process.env.DEVFN_TEST_UDP_PORT), "127.0.0.1", () => writeFileSync(process.env.DEVFN_TEST_PID_FILE, String(process.pid)));
   process.on("SIGTERM", () => setTimeout(() => process.exit(0), 800));
 }
-http.createServer((_request, response) => response.end(readFileSync(process.env.DEVFN_TEST_ADMIN_CONFIG, "utf8"))).listen(2019, "127.0.0.1");
+http.createServer((_request, response) => response.end(readFileSync(process.env.DEVFN_TEST_ADMIN_CONFIG, "utf8"))).listen(Number(process.env.DEVFN_PROXY_ADMIN_PORT), "127.0.0.1");
 if (process.env.DEVFN_TEST_RUN_MODE === "exit-before-pingback") setTimeout(() => process.exit(1), 600);
 else {
   const chunks = [];
@@ -57,6 +57,7 @@ else {
 
 let stateDir: string;
 let toolsDir: string;
+const { adminPort } = requestedProxySettings();
 const originalEnv = { ...process.env };
 const route = (instanceId: string, id = `${instanceId}-app`): Omit<ProxyRoute, "updatedAt"> =>
   ({ id, instanceId, hostname: `${id}.localhost`, targetHost: "127.0.0.1", targetPort: 4100, tls: "off" });
@@ -64,10 +65,10 @@ const route = (instanceId: string, id = `${instanceId}-app`): Omit<ProxyRoute, "
 /** Whether the Caddy admin port is free within a bounded wait. */
 async function adminPortReleased(): Promise<boolean> {
   for (let attempt = 0; attempt < 50; attempt += 1) {
-    if (await isPortAvailable(2019)) return true;
+    if (await isPortAvailable(adminPort)) return true;
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
-  return await isPortAvailable(2019);
+  return await isPortAvailable(adminPort);
 }
 
 /** Stop the recorded owner, if any; resolves whether the admin port was released. */
@@ -90,8 +91,8 @@ for (const match of readFileSync(process.argv[2], "utf8").matchAll(/tls ("[^"]*"
 }
 `);
   // `caddy adapt` of the committed Caddyfile and the live admin config.
-  await writeFile(path.join(toolsDir, "adapted.json"), JSON.stringify({ admin: { listen: "127.0.0.1:2019" } }));
-  await writeFile(path.join(toolsDir, "admin.json"), JSON.stringify({ admin: { listen: "127.0.0.1:2019" } }));
+  await writeFile(path.join(toolsDir, "adapted.json"), JSON.stringify({ admin: { listen: `127.0.0.1:${adminPort}` } }));
+  await writeFile(path.join(toolsDir, "admin.json"), JSON.stringify({ admin: { listen: `127.0.0.1:${adminPort}` } }));
   await writeFile(path.join(toolsDir, "caddy"), `#!/bin/sh
 case "$1" in
   version|reload) exit 0;;
@@ -117,8 +118,6 @@ async function tearDown(): Promise<void> {
   expect(released).toBe(true);
 }
 
-// The controller's admin endpoint is fixed at 127.0.0.1:2019. Fixtures in
-// other DevFn packages that need it free take the same machine-wide lock.
 function adminTest(name: string, body: () => Promise<void>): void {
   it(name, async () => await withFileLock(caddyAdminLockPath(), async () => {
     expect.hasAssertions();
@@ -150,9 +149,9 @@ adminTest("commits a confirmed Caddy start and reports instance routes live only
   accepting = true;
   // Accepting sockets alone do not prove the owner still serves these routes:
   // its live configuration must still be the committed one.
-  await writeFile(path.join(toolsDir, "admin.json"), JSON.stringify({ admin: { listen: "127.0.0.1:2019" }, apps: { http: { servers: {} } } }));
+  await writeFile(path.join(toolsDir, "admin.json"), JSON.stringify({ admin: { listen: `127.0.0.1:${adminPort}` }, apps: { http: { servers: {} } } }));
   expect(await proxy.instanceRoutesLive("fixture", activated)).toBe(false);
-  await writeFile(path.join(toolsDir, "admin.json"), JSON.stringify({ admin: { listen: "127.0.0.1:2019" } }));
+  await writeFile(path.join(toolsDir, "admin.json"), JSON.stringify({ admin: { listen: `127.0.0.1:${adminPort}` } }));
   expect(await proxy.instanceRoutesLive("fixture", activated)).toBe(true);
   await writeFile(path.join(stateDir, "Caddyfile"), "{\n}\n");
   expect(await proxy.instanceRoutesLive("fixture", activated)).toBe(false);
@@ -201,7 +200,7 @@ adminTest("accepts an owner hidden from socket inspection only when its live adm
   expect(probed).toContain(httpPort);
   expect(probed).not.toContain(httpsPort);
   probed.length = 0;
-  await writeFile(path.join(toolsDir, "admin.json"), JSON.stringify({ admin: { listen: "127.0.0.1:2019" }, apps: { foreign: {} } }));
+  await writeFile(path.join(toolsDir, "admin.json"), JSON.stringify({ admin: { listen: `127.0.0.1:${adminPort}` }, apps: { foreign: {} } }));
   await expect(inspected.assertActivationReady([route("sibling")], "sibling")).rejects.toMatchObject({ code: "DEVFN_PROXY_OWNERSHIP_CONFLICT" });
   expect(probed).toEqual([]);
 });

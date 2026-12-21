@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promi
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
+import { requestedProxySettings } from "@devfn/ports";
 
 vi.mock("@devfn/proxy", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@devfn/proxy")>();
@@ -44,7 +45,7 @@ it("binds a state for a lifecycle devfn up started, from its own environment and
     await writeFile(path.join(toolsDir, "caddy"), CADDY_STUB, { mode: 0o700 });
     process.env.PATH = `${toolsDir}${path.delimiter}${originalPath ?? ""}`;
     const self = { pid: process.pid, birthSignature: (await processBirthSignature(process.pid))! };
-    await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify(self));
+    await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ ...self, ports: requestedProxySettings() }));
     // The relay is this process, recorded as `devfn oauth-relay start` records it.
     await writeFile(path.join(stateDir, "oauth-relay", "service.json"), JSON.stringify({ version: 1, ...self, startedAt: new Date().toISOString(), port: 41001,
       origin: RELAY_ORIGIN, hostname: "auth.dev.example.test", domain: "dev.example.test", projectId: "fixture", repositoryIdentity: root, invocationId: "relay" }));

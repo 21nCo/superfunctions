@@ -10,6 +10,20 @@ import { describe, it, expect } from "vitest";
 import { MemoryStorageAdapter } from "../src/adapters/memoryStorage.js";
 
 describe("PER-006: O(1) changelog dedup (MemoryStorageAdapter)", () => {
+  it("retries an optimistic transaction when a pull changes the live record", async () => {
+    const adapter = new MemoryStorageAdapter();
+    const id = "task:optimistic";
+    await adapter.upsertRecord("task", { id, title: "before", rank: 0 });
+    let workCount = 0;
+    await adapter.withOptimisticTransaction(async (transaction) => {
+      const concurrentPull = workCount++ === 0;
+      await transaction.mergeRecord("task", id, { title: "local edit" });
+      if (concurrentPull) await adapter.mergeRecord("task", id, { rank: 1 });
+    });
+    expect(workCount).toBe(2);
+    expect(await adapter.getRecord("task", id)).toEqual({ id, title: "local edit", rank: 1 });
+  });
+
   it("TV-PER-004: dedup call is sub-millisecond even with 1000 existing entries", async () => {
     const adapter = new MemoryStorageAdapter(["tasks"]);
     const ENTRY_COUNT = 1000;

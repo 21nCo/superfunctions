@@ -111,6 +111,7 @@ class BillFnPriceDefinition(BillFnModel):
 class BillFnPlanDefinition(BillFnModel):
     product_key: str = Field(alias="productKey")
     plan_key: str = Field(alias="planKey")
+    family: Optional[str] = None
     display_name: str = Field(alias="displayName")
     description: Optional[str] = None
     features: Dict[str, bool]
@@ -251,6 +252,7 @@ class BillFnCreateCheckoutResponseData(BillFnModel):
     checkout_session: BillFnCheckoutSession = Field(alias="checkoutSession")
     billing_account: BillFnBillingAccount = Field(alias="billingAccount")
     plan: Dict[str, Any]
+    trial_applied: Optional[bool] = Field(default=None, alias="trialApplied")
 
 
 class BillFnVerifyCheckoutResponseData(BillFnModel):

@@ -60,19 +60,27 @@ Current provider support:
 
 ## Checkout Request Example
 
+Configure `https://app.example.com` in `checkout.allowedReturnOrigins` to use
+this request. A supplied `returnUrl`, `successUrl`, or `cancelUrl` that fails
+the policy returns `400 BILLFN_INVALID_REQUEST` with the field in `error.details.field`.
+Omit the URLs to use any defaults configured by the host's provider adapter.
+BillFn gets the contact from `auth.resolveCustomer` by default. See
+[checkout setup](/docs/server/setup#checkout-through-the-router) for the opt-in settings.
+
 ```json
 {
   "planKey": "pro",
   "provider": "dodo",
   "interval": "month",
-  "customer": {
-    "email": "user@example.com",
-    "name": "Ada Lovelace"
-  },
   "successUrl": "https://app.example.com/settings/billing/success",
   "cancelUrl": "https://app.example.com/settings/billing/cancel"
 }
 ```
+
+The checkout response includes `data.trialApplied`. A value of `true` means
+BillFn applied the catalog trial to the checkout. A value of `false` means
+BillFn did not apply a catalog trial. See [checkout trial setup](/docs/server/setup#checkout-trials)
+for family eligibility and provider-managed offers.
 
 ## Requests
 
@@ -88,7 +96,8 @@ Successful responses use the shared envelope shape:
   "data": {
     "checkoutSession": {
       "checkoutSessionId": "chk_123"
-    }
+    },
+    "trialApplied": false
   },
   "meta": {
     "timestamp": "2026-04-20T00:00:00.000Z"

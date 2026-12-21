@@ -1,0 +1,54 @@
+# Changelog
+
+## 0.2.1
+
+Patch release of `@datafn/client` only; `@datafn/server` stays at 0.10.0.
+
+### Fixed
+
+- An offline edit that was never sent is no longer dropped because of its age.
+  0.2.0 expired an edit 12 hours after it was written, so an edit made offline
+  and sent after a longer gap was replaced by the server's copy without ever being
+  sent. Age now only expires an edit that was sent at least once and whose outcome
+  is unknown, counted from that first send; an edit never sent is kept and sent
+  when the client is online (DATA-189). Each journal entry records `sentAt` for
+  this. Adapters without `changelogUpdate` cannot store it across a restart and
+  keep expiring by queued age.
+- An entry queued by 0.2.0 or earlier has no `sentAt`. If it is younger than
+  `sync.pushMaxAgeMs` (counted from when it was queued) it is sent; if it is older
+  it is held instead of being sent or dropped, because a resend could apply twice
+  once the server's receipt has expired. Held edits show in `getStatus().needsReview` and are settled with
+  `client.sync.listHeldEdits()` and `client.sync.resolveHeldEdits("send" | "discard")`.
+
+## 0.2.0
+
+Pairs with `@datafn/server` 0.10.0. Repair of an edit that has related records needs the server's `strictPage` support, so deploy `@datafn/server` 0.10.0 before rolling out this client; against an older server such an edit stays queued.
+
+### Added
+
+- Offline repair. A queued edit that expired, was refused because it is past the
+  legacy-receipt cutoff, or was left ambiguous by a compacted delete is
+  repaired: the client reads the affected records, their related records and the
+  records a local delete cascaded into from the server, replaces the local rows,
+  replays the edits still waiting to be sent in queue order, and then updates
+  the search index. Each table and join store read in pages must report the same
+  position on every page (positions are not compared across stores, and separate
+  single-record queries share none), and a read is
+  discarded and retried when a local write, pull, clone or clear changes what it
+  replaces. The design and its known limits are in
+  `datafn/client/OFFLINE-REPAIR.md` in the repository (DATA-171, DATA-174).
+
+### Changed
+
+- Automatic offline retries stop after 12 hours by default
+  (`sync.pushMaxAgeMs`; keep it shorter than the server's receipt retention).
+  Expired and cutoff-refused edits are kept for repair instead of being sent
+  (DATA-171). With an adapter that stores `changelogUpdate` durably (the IndexedDB
+  adapter does) these outcomes survive a restart; the memory adapter and
+  adapters without `changelogUpdate` lose them with the process.
+- The outbox keeps dependent edits behind repair work; pending changes, deferred
+  writes and queries before a repair are reported consistently.
+- Breaking: `switchContext` to a different namespace needs separate storage for
+  each namespace (for IndexedDB, a different database name). Reusing the same
+  storage adapter now fails with `DFQL_INVALID` and the client stays in the
+  previous namespace (DATA-171).

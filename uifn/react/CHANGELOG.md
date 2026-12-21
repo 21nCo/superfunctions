@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.36
+
+- Update exact UIfn pins for the styled Svelte string-style update.
+
+## 0.0.35
+
+- Update dependency pins for the shared core primitive runtime.
+
 ## 0.0.34
 
 - Align exact UIfn dependencies with the @uifn/core editable selection fixes and the @uifn/adapter-kit shared event translation.
