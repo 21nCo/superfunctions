@@ -10,6 +10,14 @@ const BRIEF_BUDGET_BYTES = 1024 * 1024;
 const ASSERTION_OVERHEAD_BYTES = 16;
 const FRAME_OVERHEAD_BYTES = 64;
 
+const typedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype);
+const typedArrayBuffer = Object.getOwnPropertyDescriptor(typedArrayPrototype, "buffer")!.get!;
+const dataViewBuffer = Object.getOwnPropertyDescriptor(DataView.prototype, "buffer")!.get!;
+const typedArrayLength = Object.getOwnPropertyDescriptor(typedArrayPrototype, "byteLength")!.get!;
+const dataViewLength = Object.getOwnPropertyDescriptor(DataView.prototype, "byteLength")!.get!;
+const arrayBufferLength = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, "byteLength")!.get!;
+const sharedBufferLength = Object.getOwnPropertyDescriptor(SharedArrayBuffer.prototype, "byteLength")!.get!;
+
 export function boundedDiagnostic(text: string, limit = MAX_TEXT_CHARS): string {
   return text.length <= limit ? text : text.slice(0, limit - 1) + "…";
 }
@@ -18,8 +26,9 @@ export function boundedDiagnostic(text: string, limit = MAX_TEXT_CHARS): string 
  * Conservative preflight for script diagnostics and cookie frames. Stop before
  * cloning large values, and never invoke a getter to calculate a frame size.
  */
-export function fitsCloneBudget(value: unknown, limit: number): boolean {
+function estimateCloneBytes(value: unknown, budget: number, cloneBackingBuffers = false): number {
   const seen = new WeakSet<object>();
+  let limit = budget;
   function visit(value: unknown, depth: number): boolean {
     if ((limit -= 8) < 0 || depth > 128) return false;
     if (typeof value === "string") return (limit -= value.length * 2) >= 0;
@@ -32,8 +41,17 @@ export function fitsCloneBudget(value: unknown, limit: number): boolean {
     if (typeof value !== "object" || value === null || seen.has(value)) return true;
     if (types.isProxy(value)) return false;
     seen.add(value);
-    if (types.isTypedArray(value) || types.isAnyArrayBuffer(value) || types.isDataView(value)) {
-      return (limit -= value.byteLength) >= 0;
+    if (types.isTypedArray(value) || types.isDataView(value)) {
+      const typed = types.isTypedArray(value);
+      if (cloneBackingBuffers) {
+        const backing = (typed ? typedArrayBuffer : dataViewBuffer).call(value);
+        return visit(backing, depth + 1);
+      }
+      return (limit -= (typed ? typedArrayLength : dataViewLength).call(value)) >= 0;
+    }
+    if (types.isAnyArrayBuffer(value)) {
+      const length = types.isSharedArrayBuffer(value) ? sharedBufferLength : arrayBufferLength;
+      return (limit -= length.call(value)) >= 0;
     }
     if (types.isMap(value)) {
       for (const [key, item] of Map.prototype.entries.call(value)) {
@@ -57,13 +75,16 @@ export function fitsCloneBudget(value: unknown, limit: number): boolean {
     }
     return true;
   }
-  return visit(value, 0);
+  return visit(value, 0) ? budget - limit : Infinity;
 }
 
 /** Cookie traffic shares the same maximum message size as other worker data. */
 export function requireCookieFrame(value: unknown, meter: ReturnType<typeof createMeter>): void {
-  if (!fitsCloneBudget(value, TRANSPORT_CHUNK_BYTES)) throw new RangeError("Cookie data exceeds the script transport chunk limit");
-  const bytes = serialize(value).byteLength;
+  // postMessage can clone the full backing buffer of a typed view even when
+  // v8.serialize only measures its visible range.
+  const estimated = estimateCloneBytes(value, TRANSPORT_CHUNK_BYTES, true);
+  if (!Number.isFinite(estimated)) throw new RangeError("Cookie data exceeds the script transport chunk limit");
+  const bytes = Math.max(estimated, serialize(value).byteLength);
   if (bytes > TRANSPORT_CHUNK_BYTES) throw new RangeError("Cookie data exceeds the script transport chunk limit");
   meter.spend(bytes);
 }
@@ -71,7 +92,7 @@ export function requireCookieFrame(value: unknown, meter: ReturnType<typeof crea
 function bounded(value: unknown): unknown {
   try {
     if (value === undefined) return value;
-    if (!fitsCloneBudget(value, MAX_DIAGNOSTIC_BYTES * 2)) return "[value too large or cannot be reported]";
+    if (!Number.isFinite(estimateCloneBytes(value, MAX_DIAGNOSTIC_BYTES * 2))) return "[value too large or cannot be reported]";
     const bytes = serialize(value);
     if (bytes.byteLength <= MAX_DIAGNOSTIC_BYTES) return deserialize(bytes);
     return "[value too large to report]";

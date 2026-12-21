@@ -109,10 +109,14 @@ function sanitizeError(error: unknown): ScriptExecutionError {
   return { message: String(error) };
 }
 
+type CollectionPrototype = Pick<Map<unknown, unknown>, "delete" | "clear">;
+type ConfigureCollections = (map: CollectionPrototype, set: CollectionPrototype) => void;
+
 async function runInSandbox(
   code: string,
   contextValues: Record<string, unknown>,
-  timeoutMs: number
+  timeoutMs: number,
+  configureCollections?: ConfigureCollections,
 ): Promise<void> {
   const context = vm.createContext(
     {
@@ -157,6 +161,11 @@ async function runInSandbox(
       },
     }
   );
+
+  if (configureCollections) {
+    const [map, set] = vm.runInContext("[Map.prototype, Set.prototype]", context) as [CollectionPrototype, CollectionPrototype];
+    configureCollections(map, set);
+  }
 
   const wrappedCode = `"use strict"; (async () => { ${code}\n })()`;
   const script = new vm.Script(wrappedCode, {
@@ -212,7 +221,8 @@ export async function executePreRequestScript(
 }
 
 export async function executeTestScriptInline(
-  options: ExecuteTestScriptOptions
+  options: ExecuteTestScriptOptions,
+  configureCollections?: ConfigureCollections,
 ): Promise<{ error?: ScriptExecutionError }> {
   const env = createEnvProxy(options.env);
   const assertionRuntime = createAssertionRuntime();
@@ -234,7 +244,8 @@ export async function executeTestScriptInline(
         expect: assertionRuntime.expect,
         test: assertionRuntime.test,
       },
-      options.timeoutMs ?? SCRIPT_TIMEOUT_MS
+      options.timeoutMs ?? SCRIPT_TIMEOUT_MS,
+      configureCollections,
     );
   } catch (error) {
     options.assertionResults.push({

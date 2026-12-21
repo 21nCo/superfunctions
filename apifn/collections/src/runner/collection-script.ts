@@ -117,7 +117,8 @@ async function runScriptWorker(
               const reply: CookieReply = {
                 error: detail(message),
                 name: error instanceof Error ? detail(error.name) : undefined,
-                code: typeof rawCode === "string" ? detail(rawCode) : undefined,
+                code: !tests || typeof rawCode === "number" ? rawCode
+                  : typeof rawCode === "string" ? boundedDiagnostic(rawCode) : undefined,
               };
               if (tests) requireCookieFrame(reply, cookieReplies);
               worker.postMessage(reply);
@@ -179,6 +180,9 @@ export async function executeCollectionTestScript(
 ): Promise<{ error?: ScriptExecutionError }> {
   const { req, res, env, assertionResults } = options;
   try {
+    const source = createMeter("Test script source");
+    source.reserve(options.code.length);
+    source.spend(Buffer.byteLength(options.code));
     const workerThreads = await loadWorkerThreads();
     if (!workerThreads) return await executeTestScriptInline(options);
     let live: object[] = [];

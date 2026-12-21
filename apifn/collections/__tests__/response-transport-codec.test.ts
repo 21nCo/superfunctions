@@ -4,6 +4,7 @@ import {
   applyTransportOps,
   encodeGraph,
   resolveTransportValue,
+  snapshotGraph,
   TRANSPORT_CHUNK_BYTES,
 } from "../src/runner/response-transport.js";
 
@@ -40,4 +41,45 @@ it("keeps a failed assertion reportable when its diagnostic exceeds the frame bu
   for (const assertions of frames) {
     expect(serialize({ kind: "assertions", assertions }).byteLength).toBeLessThanOrEqual(TRANSPORT_CHUNK_BYTES);
   }
+});
+
+it("applies collection reinsertion as an indivisible edit", () => {
+  const original = new Map([["first", 1], ["last", 2]]);
+  const worker = new Map(original);
+  const collect = snapshotGraph([worker]);
+  worker.set("added", 3);
+  worker.delete("last");
+  worker.set("last", 4);
+  const { edits, skipped } = collect();
+
+  expect(skipped).toBe(0);
+  for (const op of edits) {
+    applyTransportOps([original], [op]);
+    expect(original.has("last")).toBe(true);
+  }
+  expect([...original]).toEqual([["first", 1], ["added", 3], ["last", 4]]);
+});
+
+it("copies and edits Date and URL data through their native accessors", async () => {
+  const href = Object.getOwnPropertyDescriptor(URL.prototype, "href")!;
+  const date = new Date(100);
+  const url = new URL("https://example.test/start");
+  for (const [object, key] of [[date, "getTime"], [date, "setTime"], [url, "href"]] as const) {
+    Object.defineProperty(object, key, {
+      get() { throw new Error("custom getter"); },
+      set() { throw new Error("custom setter"); },
+    });
+  }
+  const objects: object[] = [];
+  await encodeGraph([date, url], (ops) => { applyTransportOps(objects, ops); }, async () => {});
+  const collect = snapshotGraph(objects);
+
+  Date.prototype.setTime.call(objects[0], 200);
+  href.set!.call(objects[1], "https://example.test/finish");
+  const { edits, skipped } = collect();
+
+  expect(skipped).toBe(0);
+  expect(applyTransportOps([date, url], edits)).toBe(0);
+  expect(Date.prototype.getTime.call(date)).toBe(200);
+  expect(href.get!.call(url)).toBe("https://example.test/finish");
 });

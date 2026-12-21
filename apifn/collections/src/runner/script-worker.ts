@@ -75,19 +75,19 @@ function receiveGraph(): Promise<{ objects: object[]; roots: unknown[] }> {
   });
 }
 
+type CollectionPrototype = Pick<Map<unknown, unknown>, "delete" | "clear">;
+
 /**
  * Track explicit deletion of original entries so replay can reproduce a
  * reinsertion whose final position otherwise looks unchanged in the worker.
  * Only collection objects transferred from the caller participate.
  */
 async function trackCollectionRemovals<T>(
-  objects: object[], removed: WeakMap<object, { keys: Set<unknown>; cleared: boolean }>, runScript: () => Promise<T>,
+  objects: object[],
+  removed: WeakMap<object, { keys: Set<unknown>; cleared: boolean }>,
+  runScript: (configure: (map: CollectionPrototype, set: CollectionPrototype) => void) => Promise<T>,
 ): Promise<T> {
   const tracked = new WeakMap<object, Set<unknown>>();
-  const mapDelete = Map.prototype.delete;
-  const setDelete = Set.prototype.delete;
-  const mapClear = Map.prototype.clear;
-  const setClear = Set.prototype.clear;
   for (const object of objects) {
     if (object instanceof Map) tracked.set(object, new Set(Map.prototype.keys.call(object)));
     else if (object instanceof Set) tracked.set(object, new Set(Set.prototype.values.call(object)));
@@ -104,31 +104,34 @@ async function trackCollectionRemovals<T>(
     if (tracked.has(object)) state(object).cleared = true;
   };
 
-  Map.prototype.delete = function (this: Map<unknown, unknown>, key: unknown) {
-    const deleted = mapDelete.call(this, key);
-    if (deleted) noteDeletion(this, key);
-    return deleted;
+  const instrument = (prototype: CollectionPrototype) => {
+    const { delete: deleteEntry, clear } = prototype;
+    prototype.delete = function (this: object, key: unknown) {
+      const deleted = deleteEntry.call(this, key);
+      if (deleted) noteDeletion(this, key);
+      return deleted;
+    };
+    prototype.clear = function (this: object) {
+      clear.call(this);
+      noteClear(this);
+    };
+    return () => {
+      prototype.delete = deleteEntry;
+      prototype.clear = clear;
+    };
   };
-  Set.prototype.delete = function (this: Set<unknown>, key: unknown) {
-    const deleted = setDelete.call(this, key);
-    if (deleted) noteDeletion(this, key);
-    return deleted;
-  };
-  Map.prototype.clear = function (this: Map<unknown, unknown>) {
-    mapClear.call(this);
-    noteClear(this);
-  };
-  Set.prototype.clear = function (this: Set<unknown>) {
-    setClear.call(this);
-    noteClear(this);
-  };
+
+  const restoreMap = instrument(Map.prototype);
+  const restoreSet = instrument(Set.prototype);
   try {
-    return await runScript();
+    return await runScript((map, set) => {
+      // The context has distinct intrinsics used by explicit prototype calls.
+      instrument(map);
+      instrument(set);
+    });
   } finally {
-    Map.prototype.delete = mapDelete;
-    Set.prototype.delete = setDelete;
-    Map.prototype.clear = mapClear;
-    Set.prototype.clear = setClear;
+    restoreSet();
+    restoreMap();
   }
 }
 
@@ -152,8 +155,8 @@ async function run(): Promise<void> {
   const results: AssertionResult[] = [];
   const req = roots[2] as ScriptRequestContext;
   const res = { ...tests, headers: roots[0] as Record<string, string>, body: roots[1] };
-  const { error } = await trackCollectionRemovals(objects, removed, () =>
-    executeTestScriptInline({ code, req, env, cookies, timeoutMs, res, assertionResults: results }),
+  const { error } = await trackCollectionRemovals(objects, removed, (configure) =>
+    executeTestScriptInline({ code, req, env, cookies, timeoutMs, res, assertionResults: results }, configure),
   );
   // Edits that cannot be carried back are reported as a failed assertion; the rest of the result still returns.
   const editFrames: Array<Extract<ScriptWorkerMessage, { kind: "edits" }>> = [];

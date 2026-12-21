@@ -1,4 +1,5 @@
 import { serialize } from "node:v8";
+import { executeCollectionPreRequestScript } from "../src/runner/collection-script.js";
 import { executeTestScript } from "../src/runner/script-sandbox.js";
 import type { ExecuteTestScriptOptions } from "../src/runner/script-sandbox.js";
 import type { AssertionResult } from "../src/types.js";
@@ -514,13 +515,13 @@ describe("executeTestScript worker transport", () => {
     expect(bindings.created).toBe(body.newItem);
   });
 
-  it("preserves live properties when the script assigns enumerable accessors", async () => {
+  it.each([true, false])("preserves live properties when the script assigns accessors with enumerable=%s", async (enumerable) => {
     const body = { keep: "original", list: [1], nested: { prior: true } };
     const { result, assertionResults } = await run(
-      `const accessor = { get: () => "script value", enumerable: true, configurable: true };
+      `const accessor = { get: () => "script value", enumerable: ${enumerable}, configurable: true };
        Object.defineProperty(res.body, "keep", accessor);
        Object.defineProperty(res.body.list, "0", accessor);
-       res.body.nested = Object.defineProperty({}, "child", accessor);`,
+       res.body.nested = Object.defineProperty({}, "child", { ...accessor, enumerable: true });`,
       { body },
     );
 
@@ -532,11 +533,14 @@ describe("executeTestScript worker transport", () => {
     }]);
   });
 
-  it("replays a last-entry reinsertion after an independent live append", async () => {
+  it.each([
+    "map.delete('b'); set.delete('b');",
+    "Map.prototype.delete.call(map, 'b'); Set.prototype.delete.call(set, 'b');",
+  ])("replays a last-entry reinsertion after an independent live append (%s)", async (remove) => {
     const body = { map: new Map([["a", 1], ["b", 2]]), set: new Set(["a", "b"]) };
     const pending = run(
       `${spin(450)} const { map, set } = res.body;
-       map.delete("b"); map.set("b", 2); set.delete("b"); set.add("b");`,
+       ${remove} map.set("b", 2); set.add("b");`,
       { body },
     );
     await new Promise((resolve) => setTimeout(resolve, 150));
@@ -578,6 +582,38 @@ describe("executeTestScript worker transport", () => {
     expect(rejectedRequest.result.error?.message).toContain("Cookie data exceeds the script transport chunk limit");
     expect(rejectedReply.result.error?.message).toContain("Cookie data exceeds the script transport chunk limit");
     expect(cookies.set).not.toHaveBeenCalled();
+  });
+
+  it("counts cookie view backing storage before replying to the script", async () => {
+    const thumbnail = new Uint8Array(new ArrayBuffer(300 * 1024), 0, 1);
+    const cookies = { toJSON: () => [{ name: "sample", value: "demo", thumbnail }] };
+    const { result } = await run("cookies.toJSON()", {}, { cookies: cookies as never });
+
+    expect(result.error?.message).toContain("Cookie data exceeds the script transport chunk limit");
+  });
+
+  it("rejects an oversized test script before it starts a worker", async () => {
+    const source = "/*" + "s".repeat(10 * 1024 * 1024) + "*/";
+    const { result, assertionResults } = await run(source);
+
+    expect(result.error?.message).toContain("Test script source exceeds the 10 MiB script transport limit");
+    expect(assertionResults[0]).toMatchObject({ name: "script execution", passed: false });
+    expect(transport.workerData).toHaveLength(0);
+  });
+
+  it("preserves numeric error codes from custom cookies in pre-request scripts", async () => {
+    const env: Record<string, string> = {};
+    const { error } = await executeCollectionPreRequestScript({
+      code: `try { cookies.get("demo"); } catch (error) { env.set("seen", typeof error.code + ":" + error.code); }`,
+      req: { method: "GET", url: "http://localhost/items", headers: {} },
+      env,
+      cookies: {
+        get() { throw Object.assign(new Error("sample failure"), { code: 42 }); },
+      } as never,
+    });
+
+    expect(error).toBeUndefined();
+    expect(env.seen).toBe("number:42");
   });
 
   it("returns a short diagnostic for a large binary assertion value", async () => {

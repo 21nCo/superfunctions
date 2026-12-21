@@ -36,7 +36,7 @@ export type ScriptWorkerMessage =
 export type CookieReply =
   | { value: unknown }
   | { returnsJar: true }
-  | { error: string; name?: string; code?: string };
+  | { error: string; name?: string; code?: unknown };
 
 type ScriptArgument = { kind: "value"; value: unknown } | { kind: "url"; href: string };
 

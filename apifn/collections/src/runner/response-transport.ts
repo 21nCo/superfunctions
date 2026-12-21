@@ -23,6 +23,10 @@ const BIGINT_LIMIT = 1n << BigInt(TEXT_PIECE_CHARS * 4);
 const NEGATIVE_BIGINT_LIMIT = -(BIGINT_LIMIT >> 4n);
 /** Smallest serialized property: an empty name, its quotes and colon, and a one-byte value. */
 const MIN_PROPERTY_BYTES = 4;
+const urlHref = Object.getOwnPropertyDescriptor(URL.prototype, "href")!;
+const { getTime, setTime } = Date.prototype;
+const readTime = (date: object): number => getTime.call(date);
+const readHref = (url: object): string => urlHref.get!.call(url);
 
 type NodeKind = "object" | "bare" | "array" | "map" | "set" | "date" | "url";
 export type TransportValue = string | number | boolean | bigint | null | undefined | { r: number } | { s: number };
@@ -35,10 +39,10 @@ export type TransportOp =
   | ["g", number, number]
   | ["t", number, string]
   | ["u", number, TransportValue]
-  | ["M", number, TransportValue, TransportValue]
+  | ["M" | "J", number, TransportValue, TransportValue]
   | ["X", number, TransportValue]
   | ["K", number, TransportValue]
-  | ["a", number, TransportValue]
+  | ["a" | "A", number, TransportValue]
   | ["r", number, TransportValue]
   | ["d", number, number];
 
@@ -217,8 +221,8 @@ type Encode = (value: unknown, identity?: boolean) => TransportValue;
 function* describeNode(
   id: number, node: object, kind: NodeKind, encode: Encode, meter: Meter, callerOwned = false,
 ): Generator<TransportOp | number> {
-  if (kind === "date") yield ["d", id, (node as Date).getTime()];
-  else if (kind === "url") yield ["u", id, encode((node as URL).href)];
+  if (kind === "date") yield ["d", id, readTime(node)];
+  else if (kind === "url") yield ["u", id, encode(readHref(node))];
   else if (kind === "map") {
     for (const [key, value] of Map.prototype.entries.call(node)) {
       const encodedKey = encode(key, true);
@@ -379,7 +383,7 @@ function moveToEnd(target: object, key: unknown): void {
 
 function setHref(target: object, href: string): boolean {
   try {
-    (target as URL).href = href;
+    urlHref.set!.call(target, href);
     return true;
   } catch {
     return false;
@@ -411,11 +415,24 @@ export function applyTransportOps(
         break;
       }
       case "M": Map.prototype.set.call(target, resolve(op[2]), resolve(op[3])); break;
+      case "J": {
+        const key = resolve(op[2]);
+        const value = resolve(op[3]);
+        Map.prototype.delete.call(target, key);
+        Map.prototype.set.call(target, key, value);
+        break;
+      }
       case "X": Map.prototype.delete.call(target, resolve(op[2])); break;
       case "K": moveToEnd(target!, resolve(op[2])); break;
       case "a": Set.prototype.add.call(target, resolve(op[2])); break;
+      case "A": {
+        const value = resolve(op[2]);
+        Set.prototype.delete.call(target, value);
+        Set.prototype.add.call(target, value);
+        break;
+      }
       case "r": Set.prototype.delete.call(target, resolve(op[2])); break;
-      case "d": (target as Date).setTime(op[2]); break;
+      case "d": setTime.call(target, op[2]); break;
     }
     if (!applied) {
       refused += 1;
@@ -451,7 +468,7 @@ function snapshot(node: object, kind: NodeKind, original = false): Snapshot {
     indices: original && kind === "array" ? snapshotIndices(node as unknown[]) : undefined,
     entries: kind === "map" ? new Map(Map.prototype.entries.call(node)) : new Map(),
     items: kind === "set" ? new Set(Set.prototype.values.call(node)) : new Set(),
-    scalar: kind === "date" ? (node as Date).getTime() : kind === "url" ? (node as URL).href : undefined,
+    scalar: kind === "date" ? readTime(node) : kind === "url" ? readHref(node) : undefined,
   };
 }
 
@@ -527,7 +544,6 @@ export function snapshotGraph(
     const meter = createMeter("Script edits to the response");
     const declarations: TransportOp[] = [];
     const liveEdits: TransportOp[] = [];
-    const groupSizes = new Map<number, number>();
     // In-memory operations use UTF-16 strings and tuple overhead. Bound that
     // staging separately from the exact serialized replay frames.
     const operationMeter = createMeter("Replay operation storage", 3 * MAX_TRANSPORT_BYTES);
@@ -543,10 +559,7 @@ export function snapshotGraph(
       true,
     );
     const { encode } = registry;
-    const emit = (...ops: TransportOp[]) => {
-      if (ops.length > 1) groupSizes.set(liveEdits.length, ops.length);
-      for (const op of ops) keep(liveEdits, op);
-    };
+    const emit = (op: TransportOp) => keep(liveEdits, op);
 
     for (let id = 0; id < before.length; id += 1) {
       const node = objects[id]!;
@@ -559,7 +572,7 @@ export function snapshotGraph(
         for (let index = 0; index < length; index += 1) {
           const previous = Object.hasOwn(base.indices, index);
           const present = Reflect.getOwnPropertyDescriptor(node, index);
-          if (present?.enumerable) {
+          if (present && (present.enumerable || (previous && !("value" in present)))) {
             const value = "value" in present ? present.value : UNSUPPORTED;
             if (!previous || changed(base.indices[index], value)) {
               spendKey(meter, index);
@@ -585,7 +598,9 @@ export function snapshotGraph(
       for (const key of base.props.keys()) {
         if (!now.props.has(key)) {
           spendKey(meter, key);
-          emit(["x", id, key]);
+          const hidden = Reflect.getOwnPropertyDescriptor(node, key);
+          if (hidden && !("value" in hidden)) emit(["p", id, key, encode(UNSUPPORTED)]);
+          else emit(["x", id, key]);
         }
       }
       // Only appended entries are replayed, in order; untouched entries keep their live values and place.
@@ -599,13 +614,13 @@ export function snapshotGraph(
       for (const key of moved) {
         const value = now.entries.get(key);
         if (base.entries.has(key) && !changed(base.entries.get(key), value)) emit(["K", id, encode(key)]);
-        else emit(["X", id, encode(key)], ["M", id, encode(key), encode(value)]);
+        else emit(["J", id, encode(key), encode(value)]);
       }
 
       for (const item of base.items) if (!now.items.has(item)) emit(["r", id, encode(item)]);
       for (const item of appended(now.items, base.items, removals)) {
         if (base.items.has(item)) emit(["K", id, encode(item)]);
-        else emit(["r", id, encode(item)], ["a", id, encode(item)]);
+        else emit(["A", id, encode(item)]);
       }
 
       if (changed(base.scalar, now.scalar)) {
@@ -618,15 +633,12 @@ export function snapshotGraph(
     const edits = declarations.filter((op) => op[0] !== "n" || !invalid.has(op[1]));
     for (const op of ops) if (!invalid.has(op[1])) edits.push(op);
     let skipped = 0;
-    for (let start = 0; start < liveEdits.length;) {
-      const end = start + (groupSizes.get(start) ?? 1);
-      const group = liveEdits.slice(start, end);
-      const unsafe = group.some((op) => hasUnsupported(op) || op.some(
+    for (const op of liveEdits) {
+      const unsafe = hasUnsupported(op) || op.some(
         (part) => part !== null && typeof part === "object" && "r" in part && invalid.has(part.r),
-      ));
+      );
       if (unsafe) skipped += 1;
-      else edits.push(...group);
-      start = end;
+      else edits.push(op);
     }
     return { edits, skipped };
   };
