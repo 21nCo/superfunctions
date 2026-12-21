@@ -16,10 +16,9 @@ export function oauthDetails(testCase: RedactionCase, input: unknown, value: unk
     details.truncatedAt = truncated ? retained!.length : null;
   }
   if ("marked" in testCase.expect && typeof testCase.expect.marked === "object" && testCase.expect.marked !== null) {
-    const marker = (testCase.context?.options as OAuthRedactionOptions | undefined)?.redactionMarker;
     details.marked = Object.fromEntries(Object.keys(testCase.expect.marked).map((path) => {
       const field = readPath(value, path);
-      return [path, typeof marker === "string" && typeof field === "string" && field.includes(marker)];
+      return [path, typeof field === "string" ? field : null];
     }));
   }
   return details;

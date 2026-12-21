@@ -47,7 +47,7 @@ const unitCases: RedactionCase[] = [
     accessToken: ACCESS, literal: "the application returned [REDACTED]", detail: "Authorization: Bearer test-bearer-token",
   }, [{ path: "accessToken" }, "test-bearer-token"], ["the application returned [REDACTED]"], {
     context: { options: { redactionMarker: "${MCPFN_SECRET}" } },
-    expect: { marked: { accessToken: true, detail: true } },
+    expect: { marked: { accessToken: "${MCPFN_SECRET}", detail: "Authorization: ${MCPFN_SECRET}" } },
   }),
   oauth("bounded-collections", unit("bounds diagnostic collections and strings"), "shipped",
     { values: [1, 2, 3], text: "abcdef" }, [{ path: "text", text: "def" }], ["abc"], { context: { options: { maxArrayEntries: 2, maxStringLength: 3 } } }),

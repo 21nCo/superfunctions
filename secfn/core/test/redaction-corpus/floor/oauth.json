@@ -3,7 +3,7 @@
   "implementation": "@superfunctions/oauth-core 0.2.2 (tag superfunctions-oauth-core-v0.2.2, vendored)",
   "cases": {
     "oauth/nested-credentials": {"hidden":["accessToken:0-17","nested.code_verifier:0-18","nested.state:0-10","nested.apiKey:0-12","nested.x-api-key:0-21","221-236","243-257","268-284"],"missed":[],"kept":["168-175","285-292"],"lost":[]},
-    "oauth/caller-marker": {"hidden":["accessToken:0-17","113-130"],"missed":[],"kept":["44-79"],"lost":[],"details":{"marked":{"accessToken":true,"detail":true}}},
+    "oauth/caller-marker": {"hidden":["accessToken:0-17","113-130"],"missed":[],"kept":["44-79"],"lost":[],"details":{"marked":{"accessToken":"${MCPFN_SECRET}","detail":"Authorization: ${MCPFN_SECRET}"}}},
     "oauth/bounded-collections": {"hidden":["text:3-6"],"missed":[],"kept":["40-43"],"lost":[]},
     "oauth/object-entry-cap-getter": {"hidden":[],"missed":[],"kept":["8-19","31-43"],"lost":[]},
     "oauth/truncation-marker-collision": {"hidden":[],"missed":[],"kept":["14-22","33-44"],"lost":[]},

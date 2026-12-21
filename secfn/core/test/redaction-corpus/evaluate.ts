@@ -66,6 +66,16 @@ const UNREADABLE_STACK_MARKER = `\u0000secfn-unreadable-native-stack:${randomByt
 const SNAPSHOT = Symbol("snapshot");
 const PROTOTYPE_IDS = new WeakMap<object, symbol>();
 const URL_HREF = Object.getOwnPropertyDescriptor(URL.prototype, "href")!.get as (this: URL) => string;
+const NATIVE_STACK_IS_ACCESSOR = (() => {
+  if (Object.getOwnPropertyDescriptor(Error, "prepareStackTrace") !== undefined) return false;
+  const desc = Object.getOwnPropertyDescriptor(new Error(), "stack");
+  return desc !== undefined && !("value" in desc);
+})();
+
+type StackLookup =
+  | { found: false }
+  | { found: true; unreadable: true }
+  | { found: true; unreadable: false; value: unknown };
 
 /** Looks up a property descriptor along the prototype chain without invoking any getter. */
 function propertyDescriptor(value: object, key: string): PropertyDescriptor | undefined {
@@ -80,6 +90,54 @@ function propertyDescriptor(value: object, key: string): PropertyDescriptor | un
 function dataProperty(value: object, key: string): unknown {
   const descriptor = propertyDescriptor(value, key);
   return descriptor && "value" in descriptor ? descriptor.value : undefined;
+}
+
+/**
+ * Looks up a native Error's `stack` descriptor without invoking `Error.prepareStackTrace`
+ * or custom getters. On Node 20+, descriptor lookup returns the accessor directly without
+ * materializing a lazy stack; on older V8 (Node 18), where descriptor lookup can invoke
+ * `prepareStackTrace`, any installed formatter is temporarily suppressed (or, if it cannot
+ * be suppressed, the stack is treated as unreadable).
+ */
+function readErrorStack(error: object): StackLookup {
+  const saved: Array<{ target: object; descriptor: PropertyDescriptor; mode: "delete" | "assign" }> = [];
+  try {
+    if (!NATIVE_STACK_IS_ACCESSOR) {
+      const ctors: object[] = [Error];
+      for (let proto = Object.getPrototypeOf(error); proto !== null; proto = Object.getPrototypeOf(proto)) {
+        const ctor = dataProperty(proto, "constructor");
+        if (typeof ctor === "function" && !ctors.includes(ctor)) ctors.push(ctor);
+      }
+      for (const ctor of ctors) {
+        const desc = Object.getOwnPropertyDescriptor(ctor, "prepareStackTrace");
+        if (!desc || ("value" in desc && desc.value === undefined)) continue;
+        if (desc.configurable && Reflect.deleteProperty(ctor, "prepareStackTrace")) {
+          saved.push({ target: ctor, descriptor: desc, mode: "delete" });
+          continue;
+        }
+        if ("value" in desc && desc.writable) {
+          (ctor as { prepareStackTrace?: unknown }).prepareStackTrace = undefined;
+          saved.push({ target: ctor, descriptor: desc, mode: "assign" });
+          continue;
+        }
+        if (Object.prototype.hasOwnProperty.call(error, "stack") && !Object.prototype.propertyIsEnumerable.call(error, "stack")) {
+          return { found: true, unreadable: true };
+        }
+      }
+    }
+    const stack = propertyDescriptor(error, "stack");
+    if (!stack) return { found: false };
+    if ("value" in stack) return { found: true, unreadable: false, value: stack.value };
+    return { found: true, unreadable: true };
+  } catch {
+    return { found: true, unreadable: true };
+  } finally {
+    for (let i = saved.length - 1; i >= 0; i -= 1) {
+      const entry = saved[i];
+      if (entry.mode === "delete") Object.defineProperty(entry.target, "prepareStackTrace", entry.descriptor);
+      else (entry.target as { prepareStackTrace?: unknown }).prepareStackTrace = entry.descriptor.value;
+    }
+  }
 }
 
 function walkVisible(
@@ -100,23 +158,22 @@ function walkVisible(
     if (seen.has(current)) return false;
     seen.add(current);
     // Built-in accessors and iterators are called directly, so instance overrides never run.
-    if (current instanceof URL) { onText?.(URL_HREF.call(current)); return false; }
-    if (current instanceof URLSearchParams) { onText?.(URLSearchParams.prototype.toString.call(current)); return false; }
-    if (types.isDate(current)) {
+    // Built-ins still fall through to the own-property walk so enumerable own fields (including
+    // on cross-realm built-ins) are never dropped from visible output.
+    if (current instanceof URL) {
+      onText?.(URL_HREF.call(current));
+    } else if (current instanceof URLSearchParams) {
+      onText?.(URLSearchParams.prototype.toString.call(current));
+    } else if (types.isDate(current)) {
       onText?.(Number.isNaN(Date.prototype.getTime.call(current)) ? "Invalid Date" : Date.prototype.toISOString.call(current));
-      return false;
-    }
-    if (types.isMap(current)) {
+    } else if (types.isMap(current)) {
       for (const [key, entry] of Map.prototype.entries.call(current)) {
         if (walk(key) || walk(entry)) return true;
       }
-      return false;
-    }
-    if (types.isSet(current)) {
+    } else if (types.isSet(current)) {
       for (const entry of Set.prototype.values.call(current)) {
         if (walk(entry)) return true;
       }
-      return false;
     }
     const isError = types.isNativeError(current);
     if (isError) {
@@ -125,12 +182,13 @@ function walkVisible(
         if (typeof text === "string") onText?.(text);
       }
       if (stacks) {
-        const stack = propertyDescriptor(current, "stack");
-        if (stack) {
-          if ("value" in stack) {
-            if (typeof stack.value === "string") onText?.(stack.value);
-            else if (stack.value !== undefined && walk(stack.value)) return true;
-          } else if (onUnreadableStack()) {
+        const stack = readErrorStack(current);
+        if (stack.found) {
+          if (stack.unreadable) {
+            if (onUnreadableStack()) return true;
+          } else if (typeof stack.value === "string") {
+            onText?.(stack.value);
+          } else if (stack.value !== undefined && walk(stack.value)) {
             return true;
           }
         }
@@ -246,6 +304,7 @@ export function snapshot(value: unknown): unknown {
     } else if (types.isArrayBufferView(current)) {
       record.kind = "typedArray";
       const view = readTypedArrayView(current);
+      record.tag = view.tag;
       if (view.bytes) record.bytes = view.bytes;
       else record.detached = true;
       skipIndices = view.length;
@@ -371,11 +430,11 @@ export function resolveCase(testCase: RedactionCase, input: unknown): ResolvedCa
 export function evaluate(driver: Driver, spans: ResolvedCase, run: DriverRun): CaseFloor {
   const floor: CaseFloor = { hidden: [], missed: [], kept: [], lost: [] };
   const findings = run.findings ?? [];
-  const unreadableOutput = run.output.includes(UNREADABLE_STACK_MARKER)
-    || (run.value !== undefined && hasUnreadableNativeStack(run.value));
+  let unreadableValue: boolean | undefined;
+  const hasUnreadableValue = () => (unreadableValue ??= run.value !== undefined && hasUnreadableNativeStack(run.value));
   const visibleIn = (output: string, text: string) =>
     output.includes(UNREADABLE_STACK_MARKER) || output.includes(text) || fragments(text).some((part) => output.includes(part));
-  const visible = (text: string) => unreadableOutput || visibleIn(run.output, text);
+  const visible = (text: string) => visibleIn(run.output, text) || hasUnreadableValue();
   // A scoped span whose field is gone from the output is not hidden there: the value may have moved, so it counts as missed.
   const outputAt = (path: string): string | undefined => {
     const scoped = readPath(run.value, path);

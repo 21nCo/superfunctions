@@ -192,6 +192,134 @@ describe("redaction corpus harness hardening", () => {
     expect(foreignStackReads).toBe(0);
   });
 
+  it("inspects enumerable own fields on cross-realm Map, Set, and Date built-ins", () => {
+    let getterCalls = 0;
+    const attachFields = <T extends object>(target: T, secret: string): T => {
+      Object.defineProperty(target, "extra", { value: secret, enumerable: true, configurable: true });
+      Object.defineProperty(target, "trap", {
+        enumerable: true,
+        configurable: true,
+        get() { getterCalls += 1; return "unexpected"; },
+      });
+      return target;
+    };
+    const fixtures = [
+      {
+        secret: "test-cross-realm-map-secret",
+        intrinsic: "map-entry-visible",
+        leaked: () => attachFields(runInNewContext('new Map([["k", "map-entry-visible"]])') as Map<string, string>, "test-cross-realm-map-secret"),
+        cleaned: () => attachFields(runInNewContext('new Map([["k", "map-entry-visible"]])') as Map<string, string>, "[REDACTED]"),
+      },
+      {
+        secret: "test-cross-realm-set-secret",
+        intrinsic: "set-entry-visible",
+        leaked: () => attachFields(runInNewContext('new Set(["set-entry-visible"])') as Set<string>, "test-cross-realm-set-secret"),
+        cleaned: () => attachFields(runInNewContext('new Set(["set-entry-visible"])') as Set<string>, "[REDACTED]"),
+      },
+      {
+        secret: "test-cross-realm-date-secret",
+        intrinsic: "2026-08-26T00:00:00.000Z",
+        leaked: () => attachFields(runInNewContext('new Date("2026-08-26T00:00:00.000Z")') as Date, "test-cross-realm-date-secret"),
+        cleaned: () => attachFields(runInNewContext('new Date("2026-08-26T00:00:00.000Z")') as Date, "[REDACTED]"),
+      },
+    ];
+    const driver = testDriver("redact", async (_tc, input) => ({ output: flatten(input), value: input }));
+    for (const fixture of fixtures) {
+      const leakedValue = fixture.leaked();
+      const cleanedValue = fixture.cleaned();
+      const flattened = flatten(leakedValue);
+      expect(flattened).toContain(fixture.intrinsic);
+      expect(flattened).toContain(fixture.secret);
+      const testCase: RedactionCase = { ...sample(), input: leakedValue, hidden: [fixture.secret], safe: [fixture.intrinsic] };
+      const spans = resolveCase(testCase, leakedValue);
+      const missed = evaluate(driver, spans, { output: flattened, value: leakedValue });
+      expect(missed.hidden).toEqual([]);
+      expect(missed.missed).toHaveLength(1);
+      expect(missed.kept).toHaveLength(1);
+      const hidden = evaluate(driver, spans, { output: flatten(cleanedValue), value: cleanedValue });
+      expect(hidden.hidden).toHaveLength(1);
+      expect(hidden.missed).toEqual([]);
+      expect(hidden.kept).toHaveLength(1);
+    }
+    expect(getterCalls).toBe(0);
+  });
+
+  it("skips stack verification when no hidden verdict needs it and never invokes Error.prepareStackTrace", () => {
+    const redactDriver = testDriver("redact", async (_tc, input) => ({ output: flatten(input), value: input }));
+    const detectDriver = testDriver("detect", async () => ({ output: "", findings: ["test-detect-secret"] }));
+    const nativeStackDesc = Object.getOwnPropertyDescriptor(new Error(), "stack");
+    const nativeStackIsAccessor = nativeStackDesc !== undefined && !("value" in nativeStackDesc);
+    const lazySafe = new Error("lazy-safe-value");
+    const lazyDetect = new Error("lazy-detect-value");
+    const lazyAlreadyLeaked = new Error("lazy-leaked-value");
+    const lazyCleanHidden = new Error("password=[REDACTED]");
+    const lazyThrowingDesc = new Error("password=[REDACTED]");
+    const untouchedErrors = new Set<object>([lazySafe, lazyDetect, lazyAlreadyLeaked]);
+    const untouchedLookups: object[] = [];
+    let prepareCalls = 0;
+    const originalPrepare = Error.prepareStackTrace;
+    const originalDesc = Object.getOwnPropertyDescriptor;
+    const descSpy = vi.spyOn(Object, "getOwnPropertyDescriptor").mockImplementation((target, key) => {
+      if (key === "stack" && typeof target === "object" && target !== null) {
+        if (untouchedErrors.has(target)) untouchedLookups.push(target);
+        if (target === lazyThrowingDesc) throw new Error("simulated Node 18 lazy stack formatter throw");
+      }
+      return originalDesc(target, key);
+    });
+    try {
+      Error.prepareStackTrace = () => {
+        prepareCalls += 1;
+        throw new Error("prepareStackTrace should not be called during evaluation");
+      };
+      // Safe-only case where the driver supplies output independently from its structured value.
+      const safeOnlyCase: RedactionCase = { ...sample(), input: "safe text", hidden: [], safe: ["safe text"] };
+      const safeResult = evaluate(redactDriver, resolveCase(safeOnlyCase, "safe text"), {
+        output: "safe text",
+        value: { err: lazySafe },
+      });
+      expect(safeResult.kept).toHaveLength(1);
+      expect(safeResult.lost).toEqual([]);
+
+      // Detect mode never inspects structured values for stacks.
+      const detectCase: RedactionCase = { ...sample(), input: "token=test-detect-secret", hidden: ["test-detect-secret"], safe: [] };
+      const detectResult = evaluate(detectDriver, resolveCase(detectCase, detectCase.input), {
+        output: "",
+        findings: ["test-detect-secret"],
+        value: { err: lazyDetect },
+      });
+      expect(detectResult.hidden).toHaveLength(1);
+
+      // Output already reveals the hidden span, so structured stack verification is skipped.
+      const leakedCase: RedactionCase = { ...sample(), input: "token=test-leaked-secret", hidden: ["test-leaked-secret"], safe: [] };
+      const leakedResult = evaluate(redactDriver, resolveCase(leakedCase, leakedCase.input), {
+        output: "token=test-leaked-secret",
+        value: { err: lazyAlreadyLeaked },
+      });
+      expect(leakedResult.hidden).toEqual([]);
+      expect(leakedResult.missed).toHaveLength(1);
+
+      // When an unscoped hidden verdict needs verification, lazy or throwing stack lookups never invoke the formatter or abort.
+      const cleanHiddenCase: RedactionCase = { ...sample(), input: "password=test-lazy-secret", hidden: ["test-lazy-secret"], safe: [] };
+      const cleanSpans = resolveCase(cleanHiddenCase, cleanHiddenCase.input);
+      const cleanResult = evaluate(redactDriver, cleanSpans, { output: "password=[REDACTED]", value: lazyCleanHidden });
+      if (nativeStackIsAccessor) {
+        expect(cleanResult.hidden).toEqual([]);
+        expect(cleanResult.missed).toHaveLength(1);
+      } else {
+        expect(cleanResult.hidden.length + cleanResult.missed.length).toBe(1);
+      }
+
+      const throwingResult = evaluate(redactDriver, cleanSpans, { output: "password=[REDACTED]", value: lazyThrowingDesc });
+      expect(throwingResult.hidden).toEqual([]);
+      expect(throwingResult.missed).toHaveLength(1);
+    } finally {
+      Error.prepareStackTrace = originalPrepare;
+      descSpy.mockRestore();
+    }
+    expect(prepareCalls).toBe(0);
+    expect(untouchedLookups).toEqual([]);
+  });
+
   it("snapshots path-only safe fields before the driver runs without invoking getters", async () => {
     // A driver that mutates the input object in place and returns it must lose the safe field.
     const mutatingCase: RedactionCase = {
@@ -432,6 +560,44 @@ describe("redaction corpus harness hardening", () => {
     );
     expect(aggSame.floor.kept).toHaveLength(1);
     expect(aggSame.floor.lost).toEqual([]);
+
+    // TypedArray intrinsic kind is preserved even when raw bytes and immediate prototype match.
+    const sharedTypedArrayProto = Object.getPrototypeOf(Uint8Array.prototype) as object;
+    let typedArrayTagCalls = 0;
+    const makeSharedTypedArray = <T extends ArrayBufferView>(view: T): T => {
+      Object.setPrototypeOf(view, sharedTypedArrayProto);
+      Object.defineProperty(view, Symbol.toStringTag, {
+        configurable: true,
+        get() { typedArrayTagCalls += 1; return "SpoofedArray"; },
+      });
+      return view;
+    };
+    const typedArrayCase: RedactionCase = {
+      ...sample(),
+      input: { build: () => ({ secret: "test-typed-secret", meta: { label: "bytes", data: makeSharedTypedArray(new Int8Array([-1])) } }) },
+      hidden: [{ path: "secret" }],
+      safe: [{ path: "meta" }],
+    };
+    const wrongKind = await runCase(
+      testDriver("redact", async () => {
+        const value = { secret: "[REDACTED]", meta: { label: "bytes", data: makeSharedTypedArray(new Uint8Array([255])) } };
+        return { output: flatten(value), value };
+      }),
+      typedArrayCase,
+    );
+    expect(wrongKind.floor.kept).toEqual([]);
+    expect(wrongKind.floor.lost).toHaveLength(1);
+
+    const sameKind = await runCase(
+      testDriver("redact", async () => {
+        const value = { secret: "[REDACTED]", meta: { label: "bytes", data: makeSharedTypedArray(new Int8Array([-1])) } };
+        return { output: flatten(value), value };
+      }),
+      typedArrayCase,
+    );
+    expect(sameKind.floor.kept).toHaveLength(1);
+    expect(sameKind.floor.lost).toEqual([]);
+    expect(typedArrayTagCalls).toBe(0);
   });
 
   it("snapshots only path-only safe spans so hidden objects with detached buffers reach the driver", async () => {
@@ -646,6 +812,20 @@ describe("redaction corpus harness hardening", () => {
     }), "ignores-detail-marker");
     const partial = await runCase(partialDriver, callerMarker);
     expect(expectedDetails(partial.floor.details, callerMarker.expect!)).not.toEqual(callerMarker.expect);
+
+    // Substring-only matches with extra text in accessToken or an altered Authorization prefix in detail must fail.
+    for (const bad of [
+      { accessToken: "extra-${MCPFN_SECRET}", detail: "Authorization: ${MCPFN_SECRET}" },
+      { accessToken: "${MCPFN_SECRET}", detail: "Bearer: ${MCPFN_SECRET}" },
+    ]) {
+      const substringOnly = await runCase(
+        createOAuthDriver((input) => ({ ...(input as Record<string, unknown>), ...bad }), "substring-only-marker"),
+        callerMarker,
+      );
+      expect(substringOnly.floor.missed).toEqual([]);
+      expect(substringOnly.floor.lost).toEqual([]);
+      expect(expectedDetails(substringOnly.floor.details, callerMarker.expect!)).not.toEqual(callerMarker.expect);
+    }
   });
 
   it("fails record mode before writing when a shipped case exceeds its time bound", async () => {
