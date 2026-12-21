@@ -41,4 +41,28 @@ describe("legacy memory storage", () => {
 
     expect(storage.getAll()[0].properties.nested.value).toBe("recorded");
   });
+
+  it("detaches binary values before exposing them to readers", () => {
+    const storage = new MemoryStorage();
+    const bytes = Buffer.from([1, 2]);
+    const view = Uint8Array.of(3, 4);
+    storage.add({ name: "test.binary", properties: { bytes, view } });
+    bytes[0] = 10;
+    view[0] = 20;
+
+    const [{ properties }] = storage.getAll();
+    expect(properties.bytes[0]).toBe(1);
+    expect(properties.view[0]).toBe(3);
+    properties.bytes[0] = 30;
+    properties.view[0] = 40;
+    storage.query((event) => {
+      event.properties.bytes[1] = 50;
+      event.properties.view[1] = 60;
+      return true;
+    });
+
+    const [saved] = storage.getAll();
+    expect([...saved.properties.bytes]).toEqual([1, 2]);
+    expect([...saved.properties.view]).toEqual([3, 4]);
+  });
 });

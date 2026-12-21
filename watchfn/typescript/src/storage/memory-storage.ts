@@ -33,6 +33,11 @@ export class MemoryStorage implements StorageAdapter {
   }
 
   getAll() {
-    return this.events.map((snapshot) => deserialize(snapshot));
+    return this.events.map((snapshot) => {
+      // The deserializer may return binary views backed by its input.
+      const copy = Buffer.alloc(snapshot.byteLength);
+      snapshot.copy(copy);
+      return deserialize(copy);
+    });
   }
 }
