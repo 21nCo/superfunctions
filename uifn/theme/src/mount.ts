@@ -59,36 +59,132 @@ const UNSAFE_SCOPE_PATTERN = /(^|\s)(html|body)\s+body|html\s+body|\*/i;
 // `--uifn-` followed by CSS name code points only: no whitespace, delimiters or escapes.
 const THEME_VAR_NAME = /^--uifn-[A-Za-z0-9_\-\u0080-\u{10FFFF}]+$/u;
 const CLOSING_BRACKETS: Readonly<Record<string, string>> = { ')': '(', ']': '[' };
+const CSS_WHITESPACE = /[ \t\n\r\f]/;
+const CSS_NEWLINE = /[\r\n\f]/;
+const HEX_DIGIT = /[0-9a-fA-F]/;
+const BAD_URL_CHAR = /["'(\x00-\x08\x0b\x0e-\x1f\x7f]/;
+const STYLE_END_TAG = /<\/style/i;
+
+function isIdentChar(character: string): boolean {
+  const code = character.charCodeAt(0);
+  return (
+    (code >= 0x61 && code <= 0x7a) ||
+    (code >= 0x41 && code <= 0x5a) ||
+    (code >= 0x30 && code <= 0x39) ||
+    character === '_' ||
+    character === '-' ||
+    code >= 0x80
+  );
+}
+
+// CSS Syntax §4.3.7: decode an escape starting at `text[index] === '\\'`.
+function consumeEscape(text: string, index: number, inString: boolean): { decoded: string; nextIndex: number } | null {
+  const first = text[index + 1];
+  if (first === undefined) return null;
+  if (CSS_NEWLINE.test(first)) {
+    if (!inString) return null;
+    const step = first === '\r' && text[index + 2] === '\n' ? 3 : 2;
+    return { decoded: '', nextIndex: index + step };
+  }
+  if (HEX_DIGIT.test(first)) {
+    let end = index + 1;
+    while (end < text.length && end < index + 7 && HEX_DIGIT.test(text[end])) end += 1;
+    const codePoint = Number.parseInt(text.slice(index + 1, end), 16);
+    if (end < text.length && CSS_WHITESPACE.test(text[end])) {
+      end += text[end] === '\r' && text[end + 1] === '\n' ? 2 : 1;
+    }
+    const decoded =
+      codePoint === 0 || codePoint > 0x10ffff || (codePoint >= 0xd800 && codePoint <= 0xdfff)
+        ? '\uFFFD'
+        : String.fromCodePoint(codePoint);
+    return { decoded, nextIndex: end };
+  }
+  return { decoded: first, nextIndex: index + 2 };
+}
+
+// CSS Syntax §4.3.6: consume an unquoted `url(...)` body starting after `url(` and leading whitespace.
+function consumeUnquotedUrl(text: string, start: number, delimiters: string): number {
+  let pos = start;
+  while (pos < text.length) {
+    const ch = text[pos];
+    if (ch === ')') return pos;
+    if (CSS_WHITESPACE.test(ch)) {
+      while (pos < text.length && CSS_WHITESPACE.test(text[pos])) pos += 1;
+      return text[pos] === ')' ? pos : -1;
+    }
+    if (ch === '\\') {
+      const escaped = consumeEscape(text, pos, false);
+      if (!escaped || delimiters.includes(text[pos + 1])) return -1;
+      pos = escaped.nextIndex;
+      continue;
+    }
+    if (BAD_URL_CHAR.test(ch) || ch === '<' || delimiters.includes(ch) || (ch === '/' && text[pos + 1] === '*')) {
+      return -1;
+    }
+    pos += 1;
+  }
+  return -1;
+}
 
 /**
  * True when the text stays inside one declaration value or one selector list.
- * `<` is rejected anywhere so the CSS cannot close a `<style>` element. Outside
- * quoted strings the delimiters, even escaped, and comments are rejected; inside
- * a string they are plain text. Quotes and brackets must balance, and no escape
- * may consume the delimiter written after the text.
+ * `</style` is rejected anywhere so the CSS cannot close a `<style>` element.
+ * Outside quoted strings `<`, delimiters (`;`, `{`, `}`, and `@` for scopes),
+ * comments and bad unquoted `url(` bodies (CSS Syntax §4.3.6) are rejected;
+ * quotes and brackets must balance, and no trailing escape may consume the
+ * delimiter written after the text.
  */
 function staysInsideRule(text: string, delimiters: string): boolean {
-  if (text.includes('<')) return false;
+  if (STYLE_END_TAG.test(text)) return false;
   const open: string[] = [];
   let quote: string | undefined;
+  let ident = '';
   for (let index = 0; index < text.length; index += 1) {
     const character = text[index];
     if (character === '\\') {
-      const escaped = text[index + 1];
-      if (escaped === undefined) return false;
-      if (!quote && (/[\r\n\f]/.test(escaped) || delimiters.includes(escaped))) return false;
-      index += escaped === '\r' && text[index + 2] === '\n' ? 2 : 1;
+      const escaped = consumeEscape(text, index, Boolean(quote));
+      if (!escaped) return false;
+      if (!quote) {
+        if (delimiters.includes(text[index + 1])) return false;
+        if (ident.length <= 4) ident += escaped.decoded;
+      }
+      index = escaped.nextIndex - 1;
     } else if (quote) {
-      if (character === quote) quote = undefined;
-      else if (/[\r\n\f]/.test(character)) return false;
-    } else if (delimiters.includes(character) || (character === '/' && text[index + 1] === '*')) {
+      if (character === quote) {
+        quote = undefined;
+        ident = '';
+      } else if (CSS_NEWLINE.test(character)) {
+        return false;
+      }
+    } else if (character === '<' || delimiters.includes(character) || (character === '/' && text[index + 1] === '*')) {
       return false;
     } else if (character === '"' || character === "'") {
       quote = character;
-    } else if (character === '(' || character === '[') {
+      ident = '';
+    } else if (character === '(') {
+      if (ident.toLowerCase() === 'url') {
+        let afterParen = index + 1;
+        while (afterParen < text.length && CSS_WHITESPACE.test(text[afterParen])) afterParen += 1;
+        if (text[afterParen] !== '"' && text[afterParen] !== "'") {
+          const closeIndex = consumeUnquotedUrl(text, afterParen, delimiters);
+          if (closeIndex < 0) return false;
+          index = closeIndex;
+          ident = '';
+          continue;
+        }
+      }
       open.push(character);
+      ident = '';
+    } else if (character === '[') {
+      open.push(character);
+      ident = '';
     } else if (character in CLOSING_BRACKETS) {
       if (open.pop() !== CLOSING_BRACKETS[character]) return false;
+      ident = '';
+    } else if (isIdentChar(character)) {
+      if (ident.length <= 4) ident += character;
+    } else {
+      ident = '';
     }
   }
   return !quote && open.length === 0;

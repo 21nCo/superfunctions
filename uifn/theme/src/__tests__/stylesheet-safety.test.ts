@@ -23,8 +23,33 @@ function expectThemeError(run: () => unknown, code: string) {
 }
 
 const UNSAFE_KEYS = ['bad;key', 'bad}key', 'bad key'];
-const UNSAFE_VALUES = ['red;color:blue', 'red}html{color:blue', 'red{', 'red/*', '"red', 'red</style><script>'];
-const UNSAFE_SCOPES = [':root{', ':root}', ':root;', '@media print', ':root/*'];
+const UNSAFE_VALUES = [
+  'red;color:blue',
+  'red}',
+  'red}html{color:blue',
+  'red{',
+  'red/*',
+  '"red',
+  'red</style><script>',
+  '"</STYLE>"',
+  'url(a"b)" "}x{color:red}y{" )',
+  'URL(a\'b)\' \'}x{color:red}y{\' )',
+  'url(a"b)" "c)',
+  '\\url(a"b)" "c)',
+  'u\\72 l(a"b)" "c)',
+  'url(a b)',
+  'url(a(b)',
+];
+const UNSAFE_SCOPES = [
+  ':root{',
+  ':root}',
+  ':root;',
+  '@media print',
+  ':root/*',
+  'url(a"b)" "}x{color:red}y{" )',
+  'url(a"b)" "@media screen',
+  '[data-x="</style>"]',
+];
 
 // sha256 of themeToCSS(name) for each first-party theme at the base commit.
 const BASE_CSS_SHA256 = {
@@ -91,7 +116,7 @@ describe('theme stylesheet safety', () => {
     expect(createHash('sha256').update(css).digest('hex')).toBe(digest);
   });
 
-  it.each([':root', '[data-theme="dark"]', ':host', '.example-a .example-b, [data-theme="dark"]'])('accepts the scope %j', scope => {
+  it.each([':root', '[data-theme="dark"]', ':host', '.example-a .example-b, [data-theme="dark"]', '[data-op="<"]'])('accepts the scope %j', scope => {
     expect(themeToCSS('uifn-light', scope).startsWith(`${scope}{--uifn-`)).toBe(true);
   });
 
@@ -100,8 +125,12 @@ describe('theme stylesheet safety', () => {
     expectThemeError(() => themeToCSS('uifn-light', ':root\\'), 'UIFN_THEME_SCOPE_INVALID');
   });
 
-  it('keeps balanced quotes and brackets in values', () => {
-    const value = '"Example Sans", var(--example, rgb(0 0 0))';
+  it.each([
+    '"Example Sans", var(--example, rgb(0 0 0))',
+    '"Font < 2", sans-serif',
+    'url(https://example.test/bg.png)',
+    'url("https://example.test/bg.png")',
+  ])('keeps valid balanced values like %j', value => {
     expect(themeToCSS(colorTheme('example', value))).toBe(`:root{--uifn-color-example:${value};}`);
   });
 });

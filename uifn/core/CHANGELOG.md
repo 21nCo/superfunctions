@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.35
+
+- Align version with the `uifn` front-door package and `@uifn/registry` 0.0.35.
+
 ## 0.0.34
 
 - ESM primitive subpaths share core runtime modules while keeping each primitive tree-shakable. CommonJS subpaths remain self-contained bundles.

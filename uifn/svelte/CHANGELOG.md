@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.36
+
+- Update exact UIfn dependency pins for `@uifn/core` 0.0.35.
+
 ## 0.0.35
 
 - Update dependency pins for the shared core primitive runtime.
