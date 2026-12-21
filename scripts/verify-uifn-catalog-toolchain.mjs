@@ -9,7 +9,34 @@ import { compareSemver } from "./verify-uifn-version-bump.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const CATALOGS_PREFIX = "uifn/catalogs/";
-const DEPENDENCY_FIELDS = ["dependencies", "devDependencies", "optionalDependencies"];
+const ROOT_DEPENDENCY_FIELDS = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"];
+const TRANSITIVE_DEPENDENCY_FIELDS = ["dependencies", "optionalDependencies", "peerDependencies"];
+
+/**
+ * Explicit exclusions from the UIfn catalog toolchain floor check.
+ *
+ * Every guarded package reachable from an in-scope catalog workspace is checked
+ * regardless of whether npm nests or hoists intermediate dependencies; any
+ * exception must be listed here with its justification.
+ */
+export const CATALOG_TOOLCHAIN_EXCLUSIONS = Object.freeze({
+  workspaces: Object.freeze({
+    "uifn/catalogs/solid": Object.freeze({
+      reason:
+        "Out of UIF-196 scope: @solidjs/start and vinxi@0.4.3 depend on root vite@5.x (a separate major line).",
+    }),
+  }),
+  edges: Object.freeze([
+    Object.freeze({
+      fromPackage: "vitefu",
+      field: "peerDependencies",
+      optionalOnly: true,
+      dependency: "vite",
+      reason:
+        "vitefu declares vite only as an optional TypeScript-type peerDependency (import type in src/index.d.ts) and never imports or executes vite at runtime; npm hoists vitefu to root node_modules/vitefu.",
+    }),
+  ]),
+});
 
 /**
  * Minimum advisory-free versions (within each package's current major line) for
@@ -133,6 +160,37 @@ function packageNameFromLockKey(lockKey) {
   return parts.length === 1 ? parts[0] : null;
 }
 
+function packageNameOfLockEntry(lockKey, entry) {
+  if (typeof entry?.name === "string" && entry.name.length > 0) {
+    return entry.name;
+  }
+  return packageNameFromLockKey(lockKey);
+}
+
+function isOptionalEdge(entry, field, depName) {
+  if (field === "optionalDependencies") return true;
+  if (field === "peerDependencies") {
+    return Boolean(entry?.peerDependenciesMeta?.[depName]?.optional);
+  }
+  return false;
+}
+
+function findEdgeExclusion({ fromKey, fromEntry, field, depName, optional, guardedName, exclusions }) {
+  const rules = exclusions?.edges;
+  if (!Array.isArray(rules) || rules.length === 0) return null;
+  const fromPackage = packageNameOfLockEntry(fromKey, fromEntry);
+  for (const rule of rules) {
+    if (!rule || typeof rule !== "object") continue;
+    if (rule.fromPackage && rule.fromPackage !== fromPackage) continue;
+    if (rule.fromLockKey && rule.fromLockKey !== fromKey) continue;
+    if (rule.field && rule.field !== field) continue;
+    if (rule.optionalOnly && !optional) continue;
+    if (rule.dependency && rule.dependency !== guardedName && rule.dependency !== depName) continue;
+    return rule;
+  }
+  return null;
+}
+
 function isVersionBelowFloor(version, floor) {
   if (typeof version !== "string" || version.length === 0) {
     return { ok: false, reason: `missing or non-string version (${JSON.stringify(version)})` };
@@ -150,17 +208,25 @@ function isVersionBelowFloor(version, floor) {
 
 /**
  * Verifies every resolution of the guarded UIfn catalog toolchain packages
- * under `uifn/catalogs/` in a parsed `package-lock.json` document.
+ * reachable from in-scope `uifn/catalogs/` workspaces (whether nested or
+ * hoisted by npm) in a parsed `package-lock.json` document.
  */
-export function verifyCatalogToolchainLockfile(lockfile, floors = CATALOG_TOOLCHAIN_FLOORS) {
+export function verifyCatalogToolchainLockfile(
+  lockfile,
+  floors = CATALOG_TOOLCHAIN_FLOORS,
+  exclusions = CATALOG_TOOLCHAIN_EXCLUSIONS,
+) {
   if (!lockfile || typeof lockfile !== "object" || !lockfile.packages || typeof lockfile.packages !== "object") {
     return {
       ok: false,
       resolutions: [],
+      excluded: [],
       violations: [
         {
           package: null,
+          catalog: null,
           source: null,
+          field: null,
           target: null,
           version: null,
           floor: null,
@@ -172,19 +238,38 @@ export function verifyCatalogToolchainLockfile(lockfile, floors = CATALOG_TOOLCH
 
   const packages = lockfile.packages;
   const resolutions = [];
+  const excluded = [];
   const violations = [];
   const seen = new Set();
+  const seenExcluded = new Set();
   const checkedTargets = new Set();
 
-  const recordCheck = ({ packageName, source, target, policy }) => {
-    const dedupeKey = `${packageName}\0${source}\0${target ?? ""}`;
+  const recordExclusion = (record) => {
+    const key = [
+      record.kind,
+      record.catalog ?? "",
+      record.workspace ?? "",
+      record.package ?? "",
+      record.source ?? "",
+      record.field ?? "",
+      record.target ?? "",
+    ].join("\0");
+    if (seenExcluded.has(key)) return;
+    seenExcluded.add(key);
+    excluded.push(record);
+  };
+
+  const recordCheck = ({ packageName, catalog = null, source, field = null, target, policy }) => {
+    const dedupeKey = `${packageName}\0${catalog ?? ""}\0${source}\0${field ?? ""}\0${target ?? ""}`;
     if (seen.has(dedupeKey)) return;
     seen.add(dedupeKey);
 
     if (!target || !Object.hasOwn(packages, target)) {
       violations.push({
         package: packageName,
+        catalog,
         source,
+        field,
         target: target ?? null,
         version: null,
         floor: policy.floor,
@@ -198,7 +283,9 @@ export function verifyCatalogToolchainLockfile(lockfile, floors = CATALOG_TOOLCH
     const version = packages[target]?.version ?? null;
     resolutions.push({
       package: packageName,
+      catalog,
       source,
+      field,
       target,
       version,
       floor: policy.floor,
@@ -208,7 +295,9 @@ export function verifyCatalogToolchainLockfile(lockfile, floors = CATALOG_TOOLCH
     if (!check.ok) {
       violations.push({
         package: packageName,
+        catalog,
         source,
+        field,
         target,
         version,
         floor: policy.floor,
@@ -218,13 +307,20 @@ export function verifyCatalogToolchainLockfile(lockfile, floors = CATALOG_TOOLCH
     }
   };
 
+  const requiredWorkspaces = new Set();
+  const inScopeWorkspaces = new Set();
+  const excludedWorkspaces = new Set();
+
   // 1. Check required workspace declarations from the floor table.
   for (const [packageName, policy] of Object.entries(floors)) {
+    requiredWorkspaces.add(policy.workspace);
     const workspaceEntry = packages[policy.workspace];
     if (!workspaceEntry || typeof workspaceEntry !== "object") {
       violations.push({
         package: packageName,
+        catalog: policy.workspace,
         source: policy.workspace,
+        field: null,
         target: null,
         version: null,
         floor: policy.floor,
@@ -233,47 +329,164 @@ export function verifyCatalogToolchainLockfile(lockfile, floors = CATALOG_TOOLCH
       });
       continue;
     }
+    inScopeWorkspaces.add(policy.workspace);
     const target = resolveLockEntry(packages, policy.workspace, packageName);
-    recordCheck({ packageName, source: policy.workspace, target, policy });
+    recordCheck({
+      packageName,
+      catalog: policy.workspace,
+      source: policy.workspace,
+      field: null,
+      target,
+      policy,
+    });
   }
 
-  // 2. Check every workspace under uifn/catalogs/ that directly declares any guarded package.
+  // 2. Discover all remaining catalog workspaces under uifn/catalogs/.
+  const workspaceExclusionMap = exclusions?.workspaces ?? {};
   for (const [lockKey, entry] of Object.entries(packages)) {
     if (!lockKey.startsWith(CATALOGS_PREFIX) || lockKey.includes("node_modules/")) continue;
     if (!entry || typeof entry !== "object") continue;
-    for (const field of DEPENDENCY_FIELDS) {
-      const deps = entry[field];
-      if (!deps || typeof deps !== "object") continue;
-      for (const packageName of Object.keys(deps)) {
-        if (!Object.hasOwn(floors, packageName)) continue;
-        const target = resolveLockEntry(packages, lockKey, packageName);
-        recordCheck({ packageName, source: lockKey, target, policy: floors[packageName] });
+    if (!requiredWorkspaces.has(lockKey) && Object.hasOwn(workspaceExclusionMap, lockKey)) {
+      excludedWorkspaces.add(lockKey);
+      recordExclusion({
+        kind: "workspace",
+        workspace: lockKey,
+        reason: workspaceExclusionMap[lockKey]?.reason ?? "explicitly excluded",
+      });
+      continue;
+    }
+    inScopeWorkspaces.add(lockKey);
+  }
+
+  // 3. Walk the full dependency graph reachable from every in-scope catalog
+  //    workspace (including hoisted root node_modules/ entries and linked workspaces).
+  for (const catalogWorkspace of [...inScopeWorkspaces].sort()) {
+    const visited = new Set([catalogWorkspace]);
+    const queue = [catalogWorkspace];
+
+    while (queue.length > 0) {
+      const fromKey = queue.shift();
+      const fromEntry = packages[fromKey];
+      if (!fromEntry || typeof fromEntry !== "object") continue;
+
+      const fields = fromKey === catalogWorkspace ? ROOT_DEPENDENCY_FIELDS : TRANSITIVE_DEPENDENCY_FIELDS;
+      for (const field of fields) {
+        const deps = fromEntry[field];
+        if (!deps || typeof deps !== "object") continue;
+
+        for (const depName of Object.keys(deps)) {
+          const optional = isOptionalEdge(fromEntry, field, depName);
+          const target = resolveLockEntry(packages, fromKey, depName);
+          const targetEntry = target ? packages[target] : null;
+          const resolvedName =
+            targetEntry && typeof targetEntry.name === "string" && targetEntry.name.length > 0
+              ? targetEntry.name
+              : depName;
+          const guardedName = Object.hasOwn(floors, depName)
+            ? depName
+            : Object.hasOwn(floors, resolvedName)
+              ? resolvedName
+              : null;
+
+          if (guardedName) {
+            const exclusion = findEdgeExclusion({
+              fromKey,
+              fromEntry,
+              field,
+              depName,
+              optional,
+              guardedName,
+              exclusions,
+            });
+            if (exclusion) {
+              recordExclusion({
+                kind: "edge",
+                catalog: catalogWorkspace,
+                package: guardedName,
+                source: fromKey,
+                field,
+                target: target ?? null,
+                version: targetEntry?.version ?? null,
+                reason: exclusion.reason ?? "explicitly excluded",
+              });
+              continue;
+            }
+            if (!optional || target) {
+              // Avoid duplicating the direct required-workspace check already recorded in step 1.
+              const alreadyRecordedDirect =
+                fromKey === catalogWorkspace &&
+                seen.has(`${guardedName}\0${catalogWorkspace}\0${catalogWorkspace}\0\0${target ?? ""}`);
+              if (!alreadyRecordedDirect) {
+                recordCheck({
+                  packageName: guardedName,
+                  catalog: catalogWorkspace,
+                  source: fromKey,
+                  field,
+                  target,
+                  policy: floors[guardedName],
+                });
+              }
+            }
+          }
+
+          if (target && !visited.has(target)) {
+            visited.add(target);
+            queue.push(target);
+          }
+        }
       }
     }
   }
 
-  // 3. Check any additional nested lockfile resolutions under uifn/catalogs/**/node_modules/<pkg>.
+  // 4. Defense-in-depth: check any additional nested lockfile resolutions under
+  //    in-scope uifn/catalogs/**/node_modules/<pkg> not already reached above.
+  const isUnderExcludedWorkspace = (lockKey) => {
+    for (const ws of excludedWorkspaces) {
+      if (lockKey === ws || lockKey.startsWith(`${ws}/`)) return true;
+    }
+    return false;
+  };
+
   for (const [lockKey, entry] of Object.entries(packages)) {
     if (!lockKey.startsWith(CATALOGS_PREFIX) || !lockKey.includes("node_modules/")) continue;
-    const packageName = packageNameFromLockKey(lockKey);
+    if (isUnderExcludedWorkspace(lockKey)) continue;
+    const packageName = packageNameOfLockEntry(lockKey, entry);
     if (!packageName || !Object.hasOwn(floors, packageName)) continue;
     const target =
       entry?.link && typeof entry.resolved === "string" && Object.hasOwn(packages, entry.resolved)
         ? entry.resolved
         : lockKey;
     if (checkedTargets.has(`${packageName}\0${target}`)) continue;
-    recordCheck({ packageName, source: lockKey, target, policy: floors[packageName] });
+    recordCheck({
+      packageName,
+      catalog: null,
+      source: lockKey,
+      field: null,
+      target,
+      policy: floors[packageName],
+    });
   }
 
   resolutions.sort((a, b) =>
     a.package.localeCompare(b.package) ||
+    (a.catalog ?? "").localeCompare(b.catalog ?? "") ||
     a.source.localeCompare(b.source) ||
+    (a.field ?? "").localeCompare(b.field ?? "") ||
     a.target.localeCompare(b.target),
+  );
+
+  excluded.sort((a, b) =>
+    a.kind.localeCompare(b.kind) ||
+    (a.workspace ?? "").localeCompare(b.workspace ?? "") ||
+    (a.catalog ?? "").localeCompare(b.catalog ?? "") ||
+    (a.package ?? "").localeCompare(b.package ?? "") ||
+    (a.source ?? "").localeCompare(b.source ?? ""),
   );
 
   return {
     ok: violations.length === 0,
     resolutions,
+    excluded,
     violations,
   };
 }
@@ -312,13 +525,20 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       command: "verify-uifn-catalog-toolchain",
       lockfile: path.relative(repoRoot, lockfilePath) || lockfilePath,
       floors: CATALOG_TOOLCHAIN_FLOORS,
+      exclusions: CATALOG_TOOLCHAIN_EXCLUSIONS,
       resolutions: result.resolutions,
+      excluded: result.excluded,
       violations: result.violations,
     };
     if (!result.ok) {
       console.error("UIfn catalog toolchain lockfile check failed:");
       for (const violation of result.violations) {
-        const where = violation.target ? `${violation.source} -> ${violation.target}` : violation.source ?? "<lockfile>";
+        const origin =
+          violation.catalog && violation.source && violation.catalog !== violation.source
+            ? `${violation.catalog} via ${violation.source}`
+            : violation.source ?? "<lockfile>";
+        const fieldSuffix = violation.field ? ` [${violation.field}]` : "";
+        const where = violation.target ? `${origin}${fieldSuffix} -> ${violation.target}` : `${origin}${fieldSuffix}`;
         const label = violation.package ?? "<lockfile>";
         console.error(`  - ${label} (${where}): ${violation.reason}`);
       }

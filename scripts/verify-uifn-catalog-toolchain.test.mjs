@@ -7,6 +7,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
+  CATALOG_TOOLCHAIN_EXCLUSIONS,
   CATALOG_TOOLCHAIN_FLOORS,
   resolveLockEntry,
   verifyCatalogToolchainLockfile,
@@ -151,4 +152,180 @@ test("CLI passes on the repository lockfile and fails on a drifted lockfile", ()
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test("fails when a hoisted transitive dependency or peer resolves below floor", () => {
+  const lockfile = makePassingLockfile();
+  lockfile.packages["uifn/catalogs/svelte"].devDependencies["@sveltejs/vite-plugin-svelte"] = "^6.2.4";
+  lockfile.packages["node_modules/@sveltejs/vite-plugin-svelte"] = {
+    version: "6.2.4",
+    peerDependencies: { vite: "^6.3.0 || ^7.0.0" },
+  };
+  lockfile.packages["node_modules/vite"] = { version: "5.4.21" };
+
+  const result = verifyCatalogToolchainLockfile(lockfile);
+  assert.equal(result.ok, false);
+  assert.equal(result.violations.length, 1);
+  assert.equal(result.violations[0].package, "vite");
+  assert.equal(result.violations[0].catalog, "uifn/catalogs/svelte");
+  assert.equal(result.violations[0].source, "node_modules/@sveltejs/vite-plugin-svelte");
+  assert.equal(result.violations[0].field, "peerDependencies");
+  assert.equal(result.violations[0].target, "node_modules/vite");
+});
+
+test("fails when a hoisted non-excluded optional peer resolves below floor", () => {
+  const lockfile = makePassingLockfile();
+  lockfile.packages["uifn/catalogs/svelte"].devDependencies["some-hoisted-plugin"] = "^1.0.0";
+  lockfile.packages["node_modules/some-hoisted-plugin"] = {
+    version: "1.0.0",
+    peerDependencies: { vite: "*" },
+    peerDependenciesMeta: { vite: { optional: true } },
+  };
+  lockfile.packages["node_modules/vite"] = { version: "5.4.21" };
+
+  const result = verifyCatalogToolchainLockfile(lockfile);
+  assert.equal(result.ok, false);
+  assert.equal(result.violations.length, 1);
+  assert.equal(result.violations[0].package, "vite");
+  assert.equal(result.violations[0].source, "node_modules/some-hoisted-plugin");
+  assert.equal(result.violations[0].target, "node_modules/vite");
+});
+
+test("excludes only vitefu optional peerDependencies on vite and rejects non-optional or runtime vite edges from vitefu", () => {
+  const excludedLockfile = makePassingLockfile();
+  excludedLockfile.packages["uifn/catalogs/svelte"].devDependencies["@sveltejs/vite-plugin-svelte"] = "^6.2.4";
+  excludedLockfile.packages["uifn/catalogs/svelte/node_modules/@sveltejs/vite-plugin-svelte"] = {
+    version: "6.2.4",
+    dependencies: { vitefu: "^1.1.1" },
+    peerDependencies: { vite: "^7.0.0" },
+  };
+  excludedLockfile.packages["node_modules/vitefu"] = {
+    version: "1.1.3",
+    peerDependencies: { vite: "^5.0.0 || ^7.0.0" },
+    peerDependenciesMeta: { vite: { optional: true } },
+  };
+  excludedLockfile.packages["node_modules/vite"] = { version: "5.4.21" };
+
+  const excludedResult = verifyCatalogToolchainLockfile(excludedLockfile);
+  assert.equal(excludedResult.ok, true);
+  assert.equal(excludedResult.violations.length, 0);
+  assert.ok(
+    excludedResult.excluded.some(
+      (entry) =>
+        entry.kind === "edge" &&
+        entry.source === "node_modules/vitefu" &&
+        entry.package === "vite" &&
+        entry.target === "node_modules/vite",
+    ),
+  );
+
+  // Removing optional: true must fail.
+  const requiredPeerLockfile = structuredClone(excludedLockfile);
+  delete requiredPeerLockfile.packages["node_modules/vitefu"].peerDependenciesMeta;
+  const requiredPeerResult = verifyCatalogToolchainLockfile(requiredPeerLockfile);
+  assert.equal(requiredPeerResult.ok, false);
+  assert.equal(requiredPeerResult.violations.length, 1);
+  assert.equal(requiredPeerResult.violations[0].source, "node_modules/vitefu");
+
+  // Moving vite to runtime dependencies on vitefu must fail.
+  const runtimeDepLockfile = structuredClone(excludedLockfile);
+  delete runtimeDepLockfile.packages["node_modules/vitefu"].peerDependencies;
+  delete runtimeDepLockfile.packages["node_modules/vitefu"].peerDependenciesMeta;
+  runtimeDepLockfile.packages["node_modules/vitefu"].dependencies = { vite: "^5.0.0" };
+  const runtimeDepResult = verifyCatalogToolchainLockfile(runtimeDepLockfile);
+  assert.equal(runtimeDepResult.ok, false);
+  assert.equal(runtimeDepResult.violations.length, 1);
+  assert.equal(runtimeDepResult.violations[0].field, "dependencies");
+});
+
+test("excludes only explicitly excluded catalog workspaces and enforces floors on any other catalog workspace", () => {
+  const lockfile = makePassingLockfile();
+  lockfile.packages["uifn/catalogs/solid"] = {
+    dependencies: { vinxi: "0.4.3" },
+  };
+  lockfile.packages["node_modules/vinxi"] = {
+    version: "0.4.3",
+    dependencies: { vite: "^5.0.0" },
+  };
+  lockfile.packages["node_modules/vite"] = { version: "5.4.21" };
+
+  const withSolidOnly = verifyCatalogToolchainLockfile(lockfile);
+  assert.equal(withSolidOnly.ok, true);
+  assert.ok(
+    withSolidOnly.excluded.some(
+      (entry) => entry.kind === "workspace" && entry.workspace === "uifn/catalogs/solid",
+    ),
+  );
+
+  lockfile.packages["uifn/catalogs/vue"] = {
+    dependencies: { vinxi: "0.4.3" },
+  };
+  const withNonExcludedCatalog = verifyCatalogToolchainLockfile(lockfile);
+  assert.equal(withNonExcludedCatalog.ok, false);
+  assert.equal(withNonExcludedCatalog.violations.length, 1);
+  assert.equal(withNonExcludedCatalog.violations[0].catalog, "uifn/catalogs/vue");
+  assert.equal(withNonExcludedCatalog.violations[0].package, "vite");
+  assert.equal(withNonExcludedCatalog.violations[0].target, "node_modules/vite");
+});
+
+test("fails closed on unresolved required transitive edges and ignores absent optional peers", () => {
+  const lockfile = makePassingLockfile();
+  lockfile.packages["uifn/catalogs/react"].dependencies["helper-pkg"] = "^1.0.0";
+  lockfile.packages["node_modules/helper-pkg"] = {
+    version: "1.0.0",
+    peerDependencies: { "@sveltejs/kit": "^2.0.0" },
+    peerDependenciesMeta: { "@sveltejs/kit": { optional: true } },
+  };
+
+  const optionalAbsent = verifyCatalogToolchainLockfile(lockfile);
+  assert.equal(optionalAbsent.ok, true);
+
+  delete lockfile.packages["node_modules/helper-pkg"].peerDependenciesMeta;
+  const requiredAbsent = verifyCatalogToolchainLockfile(lockfile);
+  assert.equal(requiredAbsent.ok, false);
+  assert.equal(requiredAbsent.violations.length, 1);
+  assert.equal(requiredAbsent.violations[0].package, "@sveltejs/kit");
+  assert.match(requiredAbsent.violations[0].reason, /could not resolve/);
+});
+
+test("checks aliased guarded packages resolved through transitive dependencies", () => {
+  const lockfile = makePassingLockfile();
+  lockfile.packages["uifn/catalogs/react"].dependencies["next-legacy"] = "npm:next@15.5.9";
+  lockfile.packages["node_modules/next-legacy"] = {
+    name: "next",
+    version: "15.5.9",
+  };
+
+  const result = verifyCatalogToolchainLockfile(lockfile);
+  assert.equal(result.ok, false);
+  assert.equal(result.violations.length, 1);
+  assert.equal(result.violations[0].package, "next");
+  assert.equal(result.violations[0].target, "node_modules/next-legacy");
+});
+
+test("declares explicit non-empty justifications for every policy exclusion and reports them on the repo lockfile", () => {
+  assert.ok(Object.keys(CATALOG_TOOLCHAIN_EXCLUSIONS.workspaces).length > 0);
+  for (const [workspace, policy] of Object.entries(CATALOG_TOOLCHAIN_EXCLUSIONS.workspaces)) {
+    assert.ok(policy.reason.length > 0, `${workspace} exclusion must have a reason`);
+  }
+  assert.ok(CATALOG_TOOLCHAIN_EXCLUSIONS.edges.length > 0);
+  for (const rule of CATALOG_TOOLCHAIN_EXCLUSIONS.edges) {
+    assert.ok(rule.reason.length > 0, "edge exclusion must have a reason");
+  }
+
+  const run = spawnSync(process.execPath, [scriptPath], {
+    cwd: repoRoot,
+    encoding: "utf8",
+  });
+  assert.equal(run.status, 0, run.stderr);
+  const parsed = JSON.parse(run.stdout);
+  assert.equal(parsed.ok, true);
+  assert.ok(
+    parsed.excluded.some((entry) => entry.kind === "workspace" && entry.workspace === "uifn/catalogs/solid"),
+  );
+  assert.ok(
+    parsed.excluded.some(
+      (entry) => entry.kind === "edge" && entry.source === "node_modules/vitefu" && entry.package === "vite",
+    ),
+  );
 });
