@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 
 import { ComposeController, composeProjectName, createComposeEnvironment, createComposeReadinessEnvironment, effectiveComposeServiceNetworks, fingerprintComposeSource, selectedComposeEndpointReferences, type ComposeServiceDnsNames, type ManagedComposeService } from "@devfn/compose";
 import { CHECKOUT_STATE_ADAPTERS, defaultStateDir, exactLocalName, isCredentialKey, loadDevFnPolicy, validateDevFnConfig, type DevFnConfig, type HealthCheck } from "@devfn/config";
-import { clientListenerPorts, FilePortRegistry, forwardTargetPortFor, installedForwardTarget, inspectContainerRunning, isPortAvailable, PortRegistryError, resolvePolicy, scanListenerState, withFileLock, withRoutingLock, type ListenerInfo, type ListenerScanResult, type PortAllocation, type RegistryInvocation } from "@devfn/ports";
+import { clientListenerPorts, FilePortRegistry, forwardTargetPortFor, installedForwardTarget, inspectContainerRunning, isPortAvailable, localNamesFile, PortRegistryError, readLocalNameClaims, resolvePolicy, scanListenerState, withFileLock, withRoutingLock, writeLocalNameClaims, type ListenerInfo, type ListenerScanResult, type PortAllocation, type RegistryInvocation, type StoredLocalNameClaim } from "@devfn/ports";
 import { checkReadinessNow, createProcessEnvironment, resolveAdapterCommand, ProcessSupervisor, processExists, type ManagedProcess } from "@devfn/processes";
 import { CaddyProxyController, inspectRouteCertificate, proxySupervisionStatus, inspectRouteDns, proxyHttpsListenerState, PUBLIC_ORIGIN_PORT, proxyListenerPorts, proxyPreflight, readRegisteredDomains, resolveProxySettings, renderCaddyfile, verifyCertificate, verifyLocalDns, type ProxyRoute, type ProxyRouteSnapshot } from "@devfn/proxy";
 import { OAUTH_RELAY_OWNER_ID, recoverOAuthRelayRoute, relayPaths, STATE_DIR_ENV } from "@devfn/proxy/oauth-relay";
@@ -793,7 +793,7 @@ function parseAttachPidFromInstanceId(instanceId: string): number | undefined {
 
 async function findAttachHolderPid(stateDir: string, instanceId: string): Promise<number | undefined> {
   try {
-    const claims = parseLocalNameClaims(JSON.parse(await readFile(path.join(stateDir, "local-names.json"), "utf8")));
+    const { claims } = await readLocalNameClaims(stateDir, { ignoreUnreadable: true });
     const match = claims.find((item) => item.instanceId === instanceId && typeof item.pid === "number");
     if (match && typeof match.pid === "number") return match.pid;
   } catch { /* fall back to instance id */ }
@@ -816,18 +816,6 @@ async function stateDirFlag(stateDir: string): Promise<string> {
   return actual === standard ? "" : ` --state-dir ${JSON.stringify(actual)}`;
 }
 
-type LocalNameClaim = { hostname: string; instanceId: string; invocationId: string; holder: string; holderRuntime?: string; kind?: "attach"; pid?: number };
-
-function parseLocalNameClaims(value: unknown): LocalNameClaim[] {
-  const claims = (value as { version?: unknown; claims?: unknown } | null)?.claims;
-  if (!Array.isArray(claims) || (value as { version?: unknown }).version !== 1) throw new Error("Invalid local name claims.");
-  return claims.map((claim: Record<string, unknown>) => {
-    if (!claim || typeof claim !== "object" || [claim.hostname, claim.instanceId, claim.invocationId, claim.holder].some((field) => typeof field !== "string" || !field) ||
-      (claim.holderRuntime !== undefined && (typeof claim.holderRuntime !== "string" || !claim.holderRuntime))) throw new Error("Invalid local name claim.");
-    return claim as unknown as LocalNameClaim;
-  });
-}
-
 /**
  * Under the routing lock, before a start reserves its ports: every exact name
  * of its selected routes is claimed for its invocation in the state
@@ -838,27 +826,24 @@ function parseLocalNameClaims(value: unknown): LocalNameClaim[] {
  * start's claims once its reservation exists.
  */
 async function claimLocalNamesLocked(registry: FilePortRegistry, stateDir: string, routes: readonly Omit<ProxyRoute, "updatedAt">[], instanceId: string, invocationId: string): Promise<() => Promise<void>> {
-  const file = path.join(stateDir, "local-names.json");
+  const file = localNamesFile(stateDir);
   const wanted = [...new Map(routes.filter((route) => route.holder !== undefined).map((route) => [route.hostname.toLowerCase(), route])).values()];
-  const write = async (next: LocalNameClaim[]) => {
-    const temporary = `${file}.${randomUUID()}.tmp`;
-    await writeFile(temporary, `${JSON.stringify({ version: 1, claims: next }, null, 2)}\n`, { mode: 0o600 });
-    await rename(temporary, file).catch(async (error: unknown) => { await rm(temporary, { force: true }); throw error; });
-  };
-  let claims: LocalNameClaim[] = [];
   if (!wanted.length) {
     // A start without exact names drops this instance's earlier claims with its reservation; an unreadable file never stops it.
-    try { claims = parseLocalNameClaims(JSON.parse(await readFile(file, "utf8"))); } catch { return async () => undefined; }
-    return claims.some((claim) => claim.instanceId === instanceId) ? async () => await write(claims.filter((claim) => claim.instanceId !== instanceId)) : async () => undefined;
+    const { claims, unreadable } = await readLocalNameClaims(stateDir, { ignoreUnreadable: true });
+    if (unreadable) return async () => undefined;
+    return claims.some((claim) => claim.instanceId === instanceId) ? async () => await writeLocalNameClaims(stateDir, claims.filter((claim) => claim.instanceId !== instanceId)) : async () => undefined;
   }
-  try { claims = parseLocalNameClaims(JSON.parse(await readFile(file, "utf8"))); }
+  let claims: StoredLocalNameClaim[];
+  try { claims = (await readLocalNameClaims(stateDir)).claims; }
   catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw new DevFnError("DEVFN_RUNTIME_INVALID", `Local name claims ${file} are unreadable; inspect or remove that file: ${error instanceof Error ? error.message : String(error)}`);
+    throw new DevFnError("DEVFN_RUNTIME_INVALID", `Local name claims ${file} are unreadable; inspect or remove that file: ${error instanceof Error ? error.message : String(error)}`);
   }
   const state = await registry.read();
   const live = new Map<string, boolean>();
-  const others: LocalNameClaim[] = [];
+  const others: StoredLocalNameClaim[] = [];
   for (const claim of claims.filter((item) => item.instanceId !== instanceId)) {
+    if (claim.cleanupPending) continue;
     const invocation = state.invocations.find((item) => item.id === claim.invocationId && item.instanceId === claim.instanceId);
     if (!invocation || invocation.state === "stopped" || invocation.state === "failed") continue;
     if (!live.has(claim.instanceId)) live.set(claim.instanceId, await registry.instanceMayRun(claim.instanceId));
@@ -879,7 +864,7 @@ async function claimLocalNamesLocked(registry: FilePortRegistry, stateDir: strin
     throw new DevFnError("DEVFN_LOCAL_NAME_HELD", `${held.hostname} is held by the DevFn lifecycle in ${held.holder}${held.holderRuntime ? ` (runtime ${held.holderRuntime})` : ""}, which may still be starting. Free it by running devfn down${flags} in ${held.holder}${otherNameHint(routes, held.hostname)}.`,
       { hostname: held.hostname, holderInstanceId: held.instanceId, holder: held.holder, ...(held.holderRuntime ? { holderRuntime: held.holderRuntime } : {}) });
   }
-  return async () => await write([...others, ...wanted.map((route) => ({ hostname: route.hostname.toLowerCase(), instanceId, invocationId, holder: route.holder!, ...(route.holderRuntime ? { holderRuntime: route.holderRuntime } : {}) }))]);
+  return async () => await writeLocalNameClaims(stateDir, [...others, ...wanted.map((route) => ({ hostname: route.hostname.toLowerCase(), instanceId, invocationId, holder: route.holder!, ...(route.holderRuntime ? { holderRuntime: route.holderRuntime } : {}) }))]);
 }
 
 type NoteUnverifiedProcess = (managed: ManagedProcess, errorIndex: number) => void;

@@ -1,4 +1,5 @@
 export { defaultStateDir } from "@devfn/config";
+export { isAttachLocalNameClaim, localNamesFile, parseLocalNameClaims, readLocalNameClaims, writeLocalNameClaims, type LocalNameAttachTlsMode, type StoredLocalNameClaim } from "./local-names.js";
 export { allocateEphemeralPort, bindProbe, connectionRefused, isPortAvailable, parseDockerListeners, parseWindowsNetstatListeners, scanListenerState, scanListeners, type BindProbe } from "./listeners.js";
 export { withFileLock, withRoutingLock } from "./lock.js";
 export { canonicalBirthSignature, isProcessId, parsePersistedProxyRoutes, type PersistedProxyRoute } from "./proxy-state.js";

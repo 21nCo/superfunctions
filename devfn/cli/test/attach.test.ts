@@ -14,7 +14,7 @@ import { spawnSleeper as spawnTestSleeper, stopChild } from "../../test-support/
 import { temporaryDirectories } from "../../test-support/temp-directories.mjs";
 import { runCli } from "../src/index.js";
 
-const cliEntry = path.join(path.resolve(import.meta.dirname, ".."), "dist", "index.js");
+const cliSourceEntry = path.join(path.resolve(import.meta.dirname, ".."), "src", "index.ts");
 const tempDir = temporaryDirectories(afterEach);
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -289,7 +289,7 @@ describe("devfn attach CLI", () => {
     const upstreamPort = await startUpstream();
 
     // 1. Standalone CLI subprocess stays alive rather than exiting with code 13, then cleans up on SIGTERM.
-    const standalone = spawn(process.execPath, [cliEntry, "attach", "demo", "--port", String(upstreamPort), "--tls", "none", "--state-dir", stateDir], {
+    const standalone = spawn(process.execPath, ["--import", "tsx", cliSourceEntry, "attach", "demo", "--port", String(upstreamPort), "--tls", "none", "--state-dir", stateDir], {
       cwd,
       env: process.env,
       stdio: ["ignore", "pipe", "pipe"],
@@ -317,7 +317,7 @@ describe("devfn attach CLI", () => {
     const stdinProbe = path.join(cwd, "stdin.txt");
     const wrapped = spawn(
       process.execPath,
-      [cliEntry, "attach", "demo", "--port", String(upstreamPort), "--tls", "none", "--json", "--state-dir", stateDir, "--", process.execPath, "-e", `let d=''; process.stdin.on('data', c => d += c); process.stdin.on('end', () => require('node:fs').writeFileSync(${JSON.stringify(stdinProbe)}, d));`],
+      ["--import", "tsx", cliSourceEntry, "attach", "demo", "--port", String(upstreamPort), "--tls", "none", "--json", "--state-dir", stateDir, "--", process.execPath, "-e", `let d=''; process.stdin.on('data', c => d += c); process.stdin.on('end', () => require('node:fs').writeFileSync(${JSON.stringify(stdinProbe)}, d));`],
       { cwd, env: process.env, stdio: ["pipe", "pipe", "pipe"] },
     );
     cleanups.push(() => stopChild(wrapped));
@@ -328,5 +328,79 @@ describe("devfn attach CLI", () => {
     expect(wrappedCode).toBe(0);
     expect(JSON.parse(wrappedOut)).toMatchObject({ ok: true, exitCode: 0, hostname: "demo.localhost" });
     expect(await readFile(stdinProbe, "utf8")).toBe("hello-from-stdin");
+  }, 30_000);
+
+  it.skipIf(process.platform === "win32")("delivers exactly one SIGINT to a wrapped child on both PTY Ctrl-C and direct kill -INT", async () => {
+    const { cwd, stateDir } = await setupCliFixture();
+    const upstreamPort = await startUpstream();
+    const childScript = path.join(cwd, "sigint-counter.mjs");
+    await writeFile(childScript, `
+      import { writeFileSync } from "node:fs";
+      let count = 0;
+      process.on("SIGINT", () => {
+        count += 1;
+        setTimeout(() => {
+          writeFileSync(process.env.COUNT_FILE, String(count));
+          process.exit(0);
+        }, 120);
+      });
+      process.stdout.write("CHILD_READY\\n");
+      setInterval(() => {}, 1000);
+    `);
+
+    const runInPty = async (mode: "ctrl-c" | "direct-sigint"): Promise<number> => {
+      const countFile = path.join(cwd, `sigint-${mode}.txt`);
+      const py = [
+        "import os, pty, select, signal, sys, time",
+        "pid, master = pty.fork()",
+        "if pid == 0:",
+        "    os.execvp(sys.argv[2], sys.argv[2:])",
+        "buf = b''",
+        "deadline = time.time() + 15",
+        "while b'CHILD_READY' not in buf and time.time() < deadline:",
+        "    r, _, _ = select.select([master], [], [], 0.1)",
+        "    if r:",
+        "        try: buf += os.read(master, 4096)",
+        "        except OSError: break",
+        "if sys.argv[1] == 'ctrl-c': os.write(master, b'\\x03')",
+        "else: os.kill(pid, signal.SIGINT)",
+        "_, status = os.waitpid(pid, 0)",
+        "os.close(master)",
+        "sys.exit(os.waitstatus_to_exitcode(status))",
+      ].join("\n");
+      const runner = spawn("python3", [
+        "-c", py, mode,
+        process.execPath, "--import", "tsx", cliSourceEntry,
+        "attach", "demo", "--port", String(upstreamPort), "--tls", "none", "--state-dir", stateDir,
+        "--", process.execPath, childScript,
+      ], { cwd, env: { ...process.env, COUNT_FILE: countFile }, stdio: "ignore" });
+      cleanups.push(() => stopChild(runner));
+      const [code] = await once(runner, "exit");
+      expect(code).toBe(0);
+      return Number((await readFile(countFile, "utf8")).trim());
+    };
+
+    expect(await runInPty("ctrl-c")).toBe(1);
+    expect(await runInPty("direct-sigint")).toBe(1);
+    expect(JSON.parse(await readFile(path.join(stateDir, "local-names.json"), "utf8"))).toEqual({ version: 1, claims: [] });
+  }, 30_000);
+
+  it("reports attach reclaim failure as a doctor diagnostic instead of aborting", async () => {
+    const { root, stateDir, invoke } = await setupCliFixture();
+    const upstreamPort = await startUpstream();
+    const child = spawnSleeper();
+    await once(child, "spawn");
+    const sig = (await processBirthSignature(child.pid!))!;
+    await attach({ name: "demo", port: upstreamPort, tls: "none", stateDir, holder: { pid: child.pid!, birthSignature: sig }, registerExitHandlers: false });
+    await stopChild(child);
+
+    // Break the fake caddy stub so proxy.removeInstance throws during doctor reclaim.
+    await writeFile(path.join(root, "tools", "caddy"), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+    const doctorRes = await invoke(["doctor", "--json"]);
+    expect(doctorRes.code).toBe(1);
+    expect(JSON.parse(doctorRes.stdout)).toMatchObject({
+      ok: false,
+      diagnostics: expect.arrayContaining([expect.objectContaining({ code: "DEVFN_ATTACH_RECLAIM_FAILED", severity: "error" })]),
+    });
   }, 30_000);
 });

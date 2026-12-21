@@ -91,6 +91,42 @@ const delay = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve) 
   signal?.addEventListener("abort", onAbort, { once: true });
 });
 
+/** Probe primary and fallback HTTPS ports concurrently, returning as soon as either succeeds and cancelling the other. */
+async function probeRouteWithFallback(
+  input: RouteProbeInput,
+  fallbackHttpsPort: number,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<RouteProbeResult> {
+  const primaryAbort = new AbortController();
+  const fallbackAbort = new AbortController();
+  const onParentAbort = () => { primaryAbort.abort(); fallbackAbort.abort(); };
+  if (signal?.aborted) onParentAbort();
+  else signal?.addEventListener("abort", onParentAbort, { once: true });
+
+  return await new Promise<RouteProbeResult>((resolve) => {
+    let settled = false;
+    let remainingCount = 2;
+    let lastFailure: RouteProbeResult = fail("timeout", "The route was not probed.");
+    const finish = (result: RouteProbeResult) => {
+      if (settled) return;
+      settled = true;
+      signal?.removeEventListener("abort", onParentAbort);
+      primaryAbort.abort();
+      fallbackAbort.abort();
+      resolve(result);
+    };
+    const onCandidate = (result: RouteProbeResult) => {
+      if (result.ok) { finish(result); return; }
+      lastFailure = result;
+      remainingCount -= 1;
+      if (remainingCount === 0) finish(lastFailure);
+    };
+    void probeRoute({ ...input, timeoutMs }, { signal: primaryAbort.signal }).then(onCandidate);
+    void probeRoute({ ...input, httpsPort: fallbackHttpsPort, timeoutMs }, { signal: fallbackAbort.signal }).then(onCandidate);
+  });
+}
+
 /** Probe until healthy or until the wait ends; the result is the last observation. A cancelled wait returns the last observation too. */
 export async function waitForRouteHealth(
   input: RouteProbeInput,
@@ -102,21 +138,10 @@ export async function waitForRouteHealth(
   for (;;) {
     const remaining = deadline - Date.now();
     if (remaining <= 0 || options.signal?.aborted) return last;
-    const primaryTimeout = hasFallback ? Math.min(remaining, 1_500) : remaining;
-    last = await probeRoute({ ...input, timeoutMs: primaryTimeout }, { signal: options.signal });
-    if (last.ok) return last;
-    if (hasFallback && !options.signal?.aborted) {
-      const fallbackRemaining = deadline - Date.now();
-      if (fallbackRemaining > 0) {
-        const fallback = await probeRoute(
-          { ...input, httpsPort: options.fallbackHttpsPort!, timeoutMs: Math.min(fallbackRemaining, 1_500) },
-          { signal: options.signal },
-        );
-        if (fallback.ok) return fallback;
-        last = fallback;
-      }
-    }
-    if (options.signal?.aborted) return last;
+    last = hasFallback
+      ? await probeRouteWithFallback(input, options.fallbackHttpsPort!, remaining, options.signal)
+      : await probeRoute({ ...input, timeoutMs: remaining }, { signal: options.signal });
+    if (last.ok || options.signal?.aborted) return last;
     await delay(Math.min(options.intervalMs ?? 250, Math.max(0, deadline - Date.now())), options.signal);
   }
 }

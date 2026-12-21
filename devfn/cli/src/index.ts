@@ -452,6 +452,13 @@ async function attachCommand(
   };
   for (const signal of START_SIGNALS) {
     const handler = () => {
+      if (cancel.signal.aborted) {
+        // A second signal forces immediate termination, matching `devfn up`.
+        uninstallSetupSignals();
+        options.signal?.removeEventListener("abort", onExternalAbort);
+        try { process.kill(process.pid, signal); } catch { process.exit(128 + (osConstants.signals[signal] ?? 1)); }
+        return;
+      }
       receivedSignal ??= signal;
       cancel.abort();
     };
@@ -495,6 +502,8 @@ async function attachCommand(
         cwd,
         env: { ...env, DEVFN_ATTACH_URL: handle.url, DEVFN_ATTACH_HOSTNAME: handle.hostname },
         stdio: pipeOutput ? ["inherit", "pipe", "pipe"] : "inherit",
+        // Isolate the child in its own process group on POSIX so terminal Ctrl-C hits only devfn and devfn forwards exactly one signal whether from a TTY or direct kill.
+        detached: process.platform !== "win32",
       });
       if (pipeOutput) {
         child.stdout?.on("data", (chunk: Buffer) => {
@@ -507,11 +516,12 @@ async function attachCommand(
       uninstallSetupSignals();
       const forwarders = new Map<NodeJS.Signals, () => void>();
       const forwardToChild = (signal: NodeJS.Signals) => {
-        // When stdin is an interactive TTY, Ctrl-C already sends SIGINT to the child's foreground process group.
-        if (signal === "SIGINT" && process.stdin.isTTY) return;
+        if (process.platform !== "win32" && child.pid) {
+          try { process.kill(-child.pid, signal); return; } catch { /* fall back to direct child signal */ }
+        }
         try { child.kill(signal); } catch { /* exited */ }
       };
-      const onChildAbort = () => { try { child.kill(receivedSignal ?? "SIGTERM"); } catch { /* exited */ } };
+      const onChildAbort = () => forwardToChild(receivedSignal ?? "SIGTERM");
       for (const signal of START_SIGNALS) {
         const handler = () => {
           receivedSignal ??= signal;
@@ -602,7 +612,11 @@ async function attachCommand(
 
 async function portsGc(stateDir: string, env: NodeJS.ProcessEnv): Promise<Record<string, unknown>> {
   const registry = new FilePortRegistry(path.join(stateDir, "registry.json"));
-  const reclaimedAttaches = await reclaimDeadAttaches(stateDir, { env, ignoreUnreadable: true });
+  let attachReclaimError: unknown;
+  const reclaimedAttaches = await reclaimDeadAttaches(stateDir, { env, ignoreUnreadable: true }).catch((error: unknown) => {
+    attachReclaimError = error;
+    return [] as Awaited<ReturnType<typeof reclaimDeadAttaches>>;
+  });
   // Orphaned routes go first so their target ports and listener claims can
   // be collected in the same run.
   // An owner whose public withdrawal fails keeps its routes, which hold its
@@ -614,7 +628,18 @@ async function portsGc(stateDir: string, env: NodeJS.ProcessEnv): Promise<Record
   await registry.reconcile();
   const removed = await registry.gc();
   const recoveredRoutes = [...new Set([...reclaimedAttaches.map((item) => item.instanceId), ...recovery.recovered])];
-  if (recovery.error) throw new DevFnError(recovery.error.code, recovery.error.message, { ...recovery.error.details, removed, recovered: recoveredRoutes });
+  if (recovery.error) {
+    throw new DevFnError(recovery.error.code, recovery.error.message, {
+      ...recovery.error.details,
+      removed,
+      recovered: recoveredRoutes,
+      ...(attachReclaimError ? { attachReclaimError: attachReclaimError instanceof Error ? attachReclaimError.message : String(attachReclaimError) } : {}),
+    });
+  }
+  if (attachReclaimError) {
+    const message = attachReclaimError instanceof Error ? attachReclaimError.message : String(attachReclaimError);
+    throw new DevFnError("DEVFN_RUNTIME_INVALID", `Attach cleanup failed during ports gc: ${message}`, { removed, recovered: recoveredRoutes });
+  }
   return { ok: true, removed, recoveredRoutes };
 }
 
@@ -763,9 +788,28 @@ function startCancellation(args: ParsedArgs): { signal: AbortSignal; dispose: ()
 }
 
 async function doctorAttachDiagnostics(stateDir: string, env: NodeJS.ProcessEnv) {
-  const reclaimed = await reclaimDeadAttaches(stateDir, { env, ignoreUnreadable: true });
-  const attached = await listAttachedNames(stateDir, { reclaim: false, env, ignoreUnreadable: true });
-  const diagnostics: Array<{ code: string; severity: "error" | "warning" | "info"; message: string; details?: unknown }> = [
+  const diagnostics: Array<{ code: string; severity: "error" | "warning" | "info"; message: string; details?: unknown }> = [];
+  let reclaimed: Awaited<ReturnType<typeof reclaimDeadAttaches>> = [];
+  try {
+    reclaimed = await reclaimDeadAttaches(stateDir, { env, ignoreUnreadable: true });
+  } catch (error) {
+    diagnostics.push({
+      code: "DEVFN_ATTACH_RECLAIM_FAILED",
+      severity: "error",
+      message: `Could not reclaim stale attach routes: ${error instanceof Error ? error.message : String(error)}`,
+    });
+  }
+  let attached: AttachedName[] = [];
+  try {
+    attached = await listAttachedNames(stateDir, { reclaim: false, env, ignoreUnreadable: true });
+  } catch (error) {
+    diagnostics.push({
+      code: "DEVFN_ATTACH_INSPECT_FAILED",
+      severity: "error",
+      message: `Could not inspect attached names: ${error instanceof Error ? error.message : String(error)}`,
+    });
+  }
+  diagnostics.push(
     ...reclaimed.map((item) => ({
       code: "DEVFN_ATTACH_RECLAIMED",
       severity: "info" as const,
@@ -778,7 +822,7 @@ async function doctorAttachDiagnostics(stateDir: string, env: NodeJS.ProcessEnv)
       message: `Attached name ${item.hostname} -> ${item.url} held by pid ${item.pid}.`,
       details: { name: item.name, hostname: item.hostname, url: item.url, targetHost: item.targetHost, targetPort: item.targetPort, tls: item.tls, pid: item.pid },
     })),
-  ];
+  );
   return { reclaimed, attached, diagnostics };
 }
 
@@ -807,8 +851,10 @@ async function executeCommand(args: ParsedArgs, cwd: string, stateDir: string, l
     doctor: async () => {
       const attachInfo = await doctorAttachDiagnostics(stateDir, env);
       const report = await orchestrator.doctor({ ...lifecycle, profile: args.profile });
+      const attachError = attachInfo.diagnostics.some((item) => item.severity === "error");
       return {
         ...report,
+        ok: report.ok && !attachError,
         diagnostics: [...report.diagnostics, ...attachInfo.diagnostics],
         ...(attachInfo.attached.length ? { attached: formatAttachedSummary(attachInfo.attached) } : {}),
       };
@@ -1025,8 +1071,9 @@ export async function runCli(argv: readonly string[], options: CliOptions = {}):
             result = await urlCommand(args, new DevFnOrchestrator(), undefined, stateDir, env);
           } else if (args.command === "doctor") {
             const attachInfo = await doctorAttachDiagnostics(stateDir, env);
-            if (!attachInfo.reclaimed.length && !attachInfo.attached.length) throw error;
-            result = { ok: true, diagnostics: attachInfo.diagnostics, ...(attachInfo.attached.length ? { attached: formatAttachedSummary(attachInfo.attached) } : {}) };
+            if (!attachInfo.reclaimed.length && !attachInfo.attached.length && !attachInfo.diagnostics.length) throw error;
+            const ok = !attachInfo.diagnostics.some((item) => item.severity === "error");
+            result = { ok, diagnostics: attachInfo.diagnostics, ...(attachInfo.attached.length ? { attached: formatAttachedSummary(attachInfo.attached) } : {}) };
           } else {
             throw error;
           }

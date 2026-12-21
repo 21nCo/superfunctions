@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import {
@@ -9,12 +8,17 @@ import {
   FilePortRegistry,
   FORWARD_TARGET_PORT,
   installedForwardTarget,
+  isAttachLocalNameClaim,
   isProcessId,
+  localNamesFile,
   proxySettingsConflict,
+  readLocalNameClaims as readSharedLocalNameClaims,
   requestedProxySettings,
   sameProxySettings,
   withRoutingLock,
+  writeLocalNameClaims,
   type ProxySettings,
+  type StoredLocalNameClaim,
 } from "@devfn/ports";
 import { processGroupStatus, processIdentityStatus, startedProcessBirthSignature } from "@devfn/processes";
 
@@ -133,23 +137,6 @@ export interface ReclaimedAttach {
   pid?: number;
 }
 
-interface StoredLocalNameClaim {
-  hostname: string;
-  instanceId: string;
-  invocationId: string;
-  holder: string;
-  holderRuntime?: string;
-  kind?: "attach";
-  pid?: number;
-  birthSignature?: string;
-  recordedAt?: string;
-  targetHost?: "127.0.0.1" | "::1";
-  targetPort?: number;
-  tls?: AttachTlsMode;
-  url?: string;
-  urls?: string[];
-}
-
 export { defaultStateDir as defaultAttachStateDir };
 
 /**
@@ -218,73 +205,16 @@ function validateHealthPath(healthPath: unknown): string {
   return value;
 }
 
-function localNamesFile(stateDir: string): string {
-  return path.join(stateDir, "local-names.json");
-}
-
-function isAttachClaim(claim: StoredLocalNameClaim): claim is StoredLocalNameClaim & {
-  kind: "attach";
-  pid: number;
-  birthSignature: string;
-  recordedAt: string;
-} {
-  return claim.kind === "attach";
-}
-
-function parseClaimsFile(raw: unknown): StoredLocalNameClaim[] {
-  if (!raw || typeof raw !== "object" || (raw as { version?: unknown }).version !== 1 || !Array.isArray((raw as { claims?: unknown }).claims)) {
-    throw new Error("Invalid local name claims.");
-  }
-  return (raw as { claims: unknown[] }).claims.map((entry) => {
-    if (!entry || typeof entry !== "object" || Array.isArray(entry)) throw new Error("Invalid local name claim.");
-    const claim = entry as Record<string, unknown>;
-    if ([claim.hostname, claim.instanceId, claim.invocationId, claim.holder].some((field) => typeof field !== "string" || !field)) {
-      throw new Error("Invalid local name claim.");
-    }
-    if (claim.holderRuntime !== undefined && (typeof claim.holderRuntime !== "string" || !claim.holderRuntime)) {
-      throw new Error("Invalid local name claim.");
-    }
-    if (claim.kind === "attach") {
-      if (!isProcessId(claim.pid) || typeof claim.birthSignature !== "string" || !claim.birthSignature || typeof claim.recordedAt !== "string" || !claim.recordedAt) {
-        throw new Error("Invalid attach local name claim.");
-      }
-      if (claim.targetHost !== undefined && claim.targetHost !== "127.0.0.1" && claim.targetHost !== "::1") {
-        throw new Error("Invalid attach target host.");
-      }
-      if (claim.targetPort !== undefined && (!Number.isInteger(claim.targetPort) || (claim.targetPort as number) < 1 || (claim.targetPort as number) > 65535)) {
-        throw new Error("Invalid attach target port.");
-      }
-      if (claim.tls !== undefined && claim.tls !== "internal" && claim.tls !== "none") {
-        throw new Error("Invalid attach tls mode.");
-      }
-    }
-    return claim as unknown as StoredLocalNameClaim;
-  });
-}
-
 async function readLocalNameClaims(stateDir: string, ignoreUnreadable = false): Promise<{ claims: StoredLocalNameClaim[]; unreadable: boolean }> {
-  const file = localNamesFile(stateDir);
   try {
-    return { claims: parseClaimsFile(JSON.parse(await readFile(file, "utf8"))), unreadable: false };
+    return await readSharedLocalNameClaims(stateDir, { ignoreUnreadable });
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { claims: [], unreadable: false };
-    if (ignoreUnreadable) return { claims: [], unreadable: true };
+    const file = localNamesFile(stateDir);
     throw new AttachError(
       "DEVFN_ATTACH_STATE_INVALID",
       `Local name claims ${file} are unreadable; inspect or remove that file: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
-}
-
-async function writeLocalNameClaims(stateDir: string, claims: readonly StoredLocalNameClaim[]): Promise<void> {
-  await mkdir(stateDir, { recursive: true, mode: 0o700 });
-  const file = localNamesFile(stateDir);
-  const temp = `${file}.${process.pid}.${randomUUID()}.tmp`;
-  await writeFile(temp, `${JSON.stringify({ version: 1, claims }, null, 2)}\n`, { mode: 0o600 });
-  await rename(temp, file).catch(async (error: unknown) => {
-    await rm(temp, { force: true });
-    throw error;
-  });
 }
 
 async function attachHolderMayRun(pid: number, birthSignature: string, recordedAt?: string): Promise<boolean> {
@@ -325,11 +255,11 @@ async function reclaimDeadAttachesLocked(
   const liveAttachInstances = new Set<string>();
 
   for (const claim of claims) {
-    if (!isAttachClaim(claim)) {
+    if (!isAttachLocalNameClaim(claim)) {
       kept.push(claim);
       continue;
     }
-    if (await attachHolderMayRun(claim.pid, claim.birthSignature, claim.recordedAt)) {
+    if (!claim.cleanupPending && await attachHolderMayRun(claim.pid, claim.birthSignature, claim.recordedAt)) {
       kept.push(claim);
       liveAttachInstances.add(claim.instanceId);
     } else {
@@ -360,10 +290,10 @@ async function reclaimDeadAttachesLocked(
     reclaimed.push({ name: attachNameFromHostname(hostname), hostname, instanceId });
   }
 
-  // Also reclaim any attach-* registry invocations left by a crash between markActive and claim/route writes.
+  // Also reclaim any attach-* registry invocations left by a crash before claim/route writes; skip already-ended states.
   const registryState = await registry.read();
   for (const invocation of registryState.invocations) {
-    if (invocation.state === "stopped" || !isAttachInstanceId(invocation.instanceId)) continue;
+    if (invocation.state === "stopped" || invocation.state === "failed" || !isAttachInstanceId(invocation.instanceId)) continue;
     if (liveAttachInstances.has(invocation.instanceId) || handledInstances.has(invocation.instanceId)) continue;
     if (await registry.instanceMayRun(invocation.instanceId)) continue;
     handledInstances.add(invocation.instanceId);
@@ -389,8 +319,9 @@ export async function reclaimDeadAttaches(
   requestedStateDir?: string,
   options: { proxy?: CaddyProxyController; env?: NodeJS.ProcessEnv; ignoreUnreadable?: boolean } = {},
 ): Promise<ReclaimedAttach[]> {
-  const stateDir = path.resolve(requestedStateDir ?? defaultStateDir(options.env));
-  const proxy = options.proxy ?? new CaddyProxyController(stateDir);
+  const env = options.env ?? process.env;
+  const stateDir = path.resolve(requestedStateDir ?? defaultStateDir(env));
+  const proxy = options.proxy ?? new CaddyProxyController(stateDir, undefined, undefined, undefined, undefined, { env });
   const registry = new FilePortRegistry(path.join(stateDir, "registry.json"));
   return await withRoutingLock(stateDir, async () => {
     const { reclaimed } = await reclaimDeadAttachesLocked(stateDir, proxy, registry, options.ignoreUnreadable === true);
@@ -414,11 +345,12 @@ export async function listAttachedNames(
 ): Promise<AttachedName[]> {
   const env = options.env ?? process.env;
   const stateDir = path.resolve(requestedStateDir ?? defaultStateDir(env));
-  const proxy = options.proxy ?? new CaddyProxyController(stateDir);
+  const proxy = options.proxy ?? new CaddyProxyController(stateDir, undefined, undefined, undefined, undefined, { env });
   const registry = new FilePortRegistry(path.join(stateDir, "registry.json"));
   const settings = (await effectiveProxySettings(stateDir, env).catch(() => ({ settings: requestedProxySettings(env) }))).settings;
   const installedTarget = installedForwardTarget({ env });
   const forwardInstalled = installedTarget !== undefined && (installedTarget === settings.httpsPort || installedTarget === FORWARD_TARGET_PORT);
+  const legacyForwardToMain = installedTarget === settings.httpsPort && settings.httpsPort !== 443;
 
   const claims = options.reclaim !== false
     ? await withRoutingLock(stateDir, async () => (await reclaimDeadAttachesLocked(stateDir, proxy, registry, options.ignoreUnreadable === true)).claims)
@@ -426,23 +358,27 @@ export async function listAttachedNames(
       const { claims: raw } = await readLocalNameClaims(stateDir, options.ignoreUnreadable === true);
       const live: StoredLocalNameClaim[] = [];
       for (const claim of raw) {
-        if (isAttachClaim(claim) && await attachHolderMayRun(claim.pid, claim.birthSignature, claim.recordedAt)) live.push(claim);
+        if (isAttachLocalNameClaim(claim) && !claim.cleanupPending && await attachHolderMayRun(claim.pid, claim.birthSignature, claim.recordedAt)) live.push(claim);
       }
       return live;
     })();
 
   const attached: AttachedName[] = [];
   for (const claim of claims) {
-    if (!isAttachClaim(claim)) continue;
+    if (!isAttachLocalNameClaim(claim) || claim.cleanupPending) continue;
     const tlsMode: AttachTlsMode = claim.tls ?? "internal";
     const directUrl = formatDirectUrl(claim.hostname, tlsMode, settings);
+    const portlessUrl = `https://${claim.hostname}`;
     let url = directUrl;
     let urls = [directUrl];
     if (tlsMode === "internal" && settings.httpsPort !== 443 && forwardInstalled) {
-      const check = await (options.checkForward443 ?? checkForward)(claim.hostname).catch(() => ({ ok: false, problems: [] }));
-      if (check.ok) {
-        url = `https://${claim.hostname}`;
-        urls = [url, directUrl];
+      const forwardActive = options.checkForward443
+        ? (await options.checkForward443(claim.hostname).catch(() => ({ ok: false, problems: [] }))).ok
+        : claim.url === portlessUrl;
+      if (forwardActive) {
+        url = portlessUrl;
+        // On macOS a legacy forward targeting settings.httpsPort causes direct connections to that port to hang.
+        urls = legacyForwardToMain ? [portlessUrl] : [portlessUrl, directUrl];
       }
     }
     attached.push({
@@ -466,11 +402,9 @@ async function releaseAttachInternal(stateDir: string, instanceId: string, invoc
   const registry = new FilePortRegistry(path.join(stateDir, "registry.json"));
   await withRoutingLock(stateDir, async () => {
     await proxy.removeInstance(instanceId);
-    const { claims, unreadable } = await readLocalNameClaims(stateDir, true);
-    if (!unreadable) {
-      const remaining = claims.filter((claim) => !(claim.instanceId === instanceId && claim.invocationId === invocationId));
-      if (remaining.length !== claims.length) await writeLocalNameClaims(stateDir, remaining);
-    }
+    const { claims } = await readLocalNameClaims(stateDir, false);
+    const remaining = claims.filter((claim) => !(claim.instanceId === instanceId && claim.invocationId === invocationId));
+    if (remaining.length !== claims.length) await writeLocalNameClaims(stateDir, remaining);
     await registry.release({ invocationId });
   });
 }
@@ -505,15 +439,17 @@ function installProcessExitHandlers(): void {
   process.on("beforeExit", onProcessBeforeExit);
   for (const signal of ATTACH_SIGNALS) {
     const handler = () => {
+      // Because this handler is prepended, host `process.once` listeners are still registered here.
+      const hasHostListeners = process.listeners(signal).some((fn) => fn !== handler);
       const releases = drainActiveReleaseHandlers();
       void Promise.allSettled(releases.map((fn) => fn())).finally(() => {
-        if (process.listenerCount(signal) === 0) {
+        if (!hasHostListeners && process.listenerCount(signal) === 0) {
           try { process.kill(process.pid, signal); } catch { /* exiting */ }
         }
       });
     };
     processSignalHandlers.set(signal, handler);
-    process.on(signal, handler);
+    process.prependListener(signal, handler);
   }
 }
 
@@ -547,12 +483,15 @@ export async function attach(options: AttachOptions): Promise<AttachHandle> {
 
   const env = options.env ?? process.env;
   const stateDir = path.resolve(options.stateDir ?? defaultStateDir(env));
-  const proxy = options.proxy ?? new CaddyProxyController(stateDir);
+  const proxy = options.proxy ?? new CaddyProxyController(stateDir, undefined, undefined, undefined, undefined, { env });
   const registry = new FilePortRegistry(path.join(stateDir, "registry.json"));
 
-  if (options.signal?.aborted) {
-    throw new AttachError("DEVFN_ROUTE_UNHEALTHY", `Attach for ${hostname} was cancelled before starting.`, { hostname });
-  }
+  const checkNotAborted = (phase: string) => {
+    if (options.signal?.aborted) {
+      throw new AttachError("DEVFN_ROUTE_UNHEALTHY", `Attach for ${hostname} was cancelled ${phase}.`, { hostname });
+    }
+  };
+  checkNotAborted("before starting");
 
   const pid = options.holder?.pid ?? process.pid;
   if (!isProcessId(pid)) {
@@ -572,20 +511,35 @@ export async function attach(options: AttachOptions): Promise<AttachHandle> {
   let directUrl!: string;
   let claimPersisted = false;
   let upsertAttempted = false;
+  let registryReserved = false;
 
-  const rollback = async () => {
+  const rollback = async (): Promise<string | undefined> => {
+    if (!upsertAttempted && !claimPersisted && !registryReserved) return undefined;
     try {
+      let rollbackError: string | undefined;
       await withRoutingLock(stateDir, async () => {
-        let routeRemoved = true;
         if (upsertAttempted) {
           try {
             await proxy.removeInstance(instanceId);
-          } catch {
-            routeRemoved = false;
+          } catch (error) {
+            rollbackError = error instanceof Error ? error.message : String(error);
           }
         }
-        // Keep claim and registry invocation intact if route removal failed so the route stays visible and reclaimable.
-        if (!routeRemoved) return;
+        if (rollbackError !== undefined) {
+          // Mark claim cleanup-pending so recovery retries removal under the routing lock even while this PID stays alive.
+          if (claimPersisted) {
+            const { claims, unreadable } = await readLocalNameClaims(stateDir, true);
+            if (!unreadable) {
+              const marked = claims.map((claim) => (
+                claim.instanceId === instanceId && claim.invocationId === invocationId
+                  ? { ...claim, cleanupPending: true as const }
+                  : claim
+              ));
+              await writeLocalNameClaims(stateDir, marked).catch(() => undefined);
+            }
+          }
+          return;
+        }
         if (claimPersisted) {
           const { claims, unreadable } = await readLocalNameClaims(stateDir, true);
           if (!unreadable) {
@@ -593,14 +547,21 @@ export async function attach(options: AttachOptions): Promise<AttachHandle> {
             if (remaining.length !== claims.length) await writeLocalNameClaims(stateDir, remaining);
           }
         }
-        await registry.release({ invocationId, errorCode: "DEVFN_ATTACH_FAILED" }).catch(() => undefined);
+        if (registryReserved) {
+          await registry.release({ invocationId, errorCode: "DEVFN_ATTACH_FAILED" }).catch(() => undefined);
+        }
       });
-    } catch { /* best-effort rollback */ }
+      return rollbackError;
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error);
+    }
   };
 
   try {
     await withRoutingLock(stateDir, async () => {
-      // 1. Reclaim any dead attach claims/routes first.
+      checkNotAborted("while acquiring routing lock");
+
+      // 1. Reclaim any dead or cleanup-pending attach claims/routes first.
       const { claims } = await reclaimDeadAttachesLocked(stateDir, proxy, registry, false);
 
       // 2. Check existing claims in local-names.json (both attach and devfn up --name).
@@ -608,7 +569,7 @@ export async function attach(options: AttachOptions): Promise<AttachHandle> {
       const keptClaims: StoredLocalNameClaim[] = [];
       let claimsPruned = false;
       for (const existing of claims) {
-        if (isAttachClaim(existing)) {
+        if (isAttachLocalNameClaim(existing)) {
           keptClaims.push(existing);
           continue;
         }
@@ -633,7 +594,7 @@ export async function attach(options: AttachOptions): Promise<AttachHandle> {
       const conflictingClaim = keptClaims.find((claim) => claim.hostname.toLowerCase() === hostname);
       if (conflictingClaim) {
         if (claimsPruned) await writeLocalNameClaims(stateDir, keptClaims);
-        if (isAttachClaim(conflictingClaim)) {
+        if (isAttachLocalNameClaim(conflictingClaim)) {
           throw new AttachError(
             "DEVFN_LOCAL_NAME_HELD",
             `${hostname} is held by attach process pid ${conflictingClaim.pid}.`,
@@ -685,7 +646,21 @@ export async function attach(options: AttachOptions): Promise<AttachHandle> {
         }
       }
 
-      // 4. Resolve proxy settings and reserve a ready registry invocation recording holder identity.
+      // 3b. Refuse targeting a TCP port actively leased by a running DevFn lifecycle so `devfn restart` is never blocked by an attach route.
+      for (const allocation of registryState.allocations) {
+        if (allocation.state !== "active" || allocation.protocol !== "tcp" || allocation.port !== targetPort || allocation.instanceId === instanceId) continue;
+        if (await registry.instanceMayRun(allocation.instanceId)) {
+          throw new AttachError(
+            "DEVFN_ATTACH_INVALID",
+            `Port ${targetPort} is leased by running DevFn lifecycle ${allocation.instanceId} (service ${allocation.service}); use devfn up --name <name> instead of devfn attach.`,
+            { targetPort, holderInstanceId: allocation.instanceId, service: allocation.service },
+          );
+        }
+      }
+
+      checkNotAborted("before reserving");
+
+      // 4. Resolve proxy settings and reserve a ready registry invocation recording holder identity atomically.
       const effective = await effectiveProxySettings(stateDir, env);
       // effectiveProxySettings swallows invalid DEVFN_PROXY_* env vars while a Caddy owner is running; validate explicitly so bad overrides fail loudly.
       if (effective.running && effective.requested === undefined) {
@@ -708,9 +683,12 @@ export async function attach(options: AttachOptions): Promise<AttachHandle> {
         profile: "attach",
         requests: [],
         proxyListenerPorts: listenerPorts,
+        owners: [{ node: "attach", process: { pid, birthSignature, recordedAt } }],
+        initialState: "ready",
       });
-      await registry.recordOwners(invocationId, "attach", [{ process: { pid, birthSignature, recordedAt } }]);
-      await registry.markActive(invocationId);
+      registryReserved = true;
+
+      checkNotAborted("before writing claim");
 
       // 5. Persist claim in local-names.json before activating the route.
       const claim: StoredLocalNameClaim = {
@@ -732,6 +710,7 @@ export async function attach(options: AttachOptions): Promise<AttachHandle> {
       claimPersisted = true;
 
       if (options.onClaimWritten) await options.onClaimWritten();
+      checkNotAborted("before activating route");
 
       // 6. Activate route in supervised Caddy.
       upsertAttempted = true;
@@ -743,16 +722,14 @@ export async function attach(options: AttachOptions): Promise<AttachHandle> {
         targetPort,
         tls: routeTls,
       }], instanceId);
-    });
+    }, { signal: options.signal });
 
-    if (options.signal?.aborted) {
-      throw new AttachError("DEVFN_ROUTE_UNHEALTHY", `Attach for ${hostname} was cancelled.`, { hostname });
-    }
+    checkNotAborted("after activating route");
 
     // 7. Wait for route health through the proxy listener (outside routing.lock).
     const installedTarget = installedForwardTarget({ env });
+    const legacyForwardToMain = tlsMode === "internal" && installedTarget === settings.httpsPort && settings.httpsPort !== 443;
     if (options.waitForHealth !== false) {
-      const legacyForwardToMain = tlsMode === "internal" && installedTarget === settings.httpsPort && settings.httpsPort !== 443;
       const health = await waitForRouteHealth(
         {
           hostname,
@@ -775,9 +752,7 @@ export async function attach(options: AttachOptions): Promise<AttachHandle> {
       }
     }
 
-    if (options.signal?.aborted) {
-      throw new AttachError("DEVFN_ROUTE_UNHEALTHY", `Attach for ${hostname} was cancelled.`, { hostname });
-    }
+    checkNotAborted("during health check");
 
     // 8. Determine whether forward-443 is installed and passing (without ever requesting privileges).
     const forwardInstalled = installedTarget !== undefined && (installedTarget === settings.httpsPort || installedTarget === FORWARD_TARGET_PORT);
@@ -790,8 +765,9 @@ export async function attach(options: AttachOptions): Promise<AttachHandle> {
       forward443 = { installed: true, active: check.ok, problems: check.problems };
       if (check.ok) {
         url = `https://${hostname}`;
-        urls = [url, directUrl];
-        // Update stored URL so status/url commands report the active port-less URL.
+        // On macOS a legacy forward targeting settings.httpsPort makes direct connections to that port hang.
+        urls = legacyForwardToMain ? [url] : [url, directUrl];
+        // Update stored URL so status/url commands report the active port-less URL without re-probing.
         await withRoutingLock(stateDir, async () => {
           const { claims, unreadable } = await readLocalNameClaims(stateDir, true);
           if (unreadable) return;
@@ -808,9 +784,7 @@ export async function attach(options: AttachOptions): Promise<AttachHandle> {
       }
     }
 
-    if (options.signal?.aborted) {
-      throw new AttachError("DEVFN_ROUTE_UNHEALTHY", `Attach for ${hostname} was cancelled.`, { hostname });
-    }
+    checkNotAborted("before returning");
 
     let unregisterExitHandlers: () => void = () => undefined;
     let released = false;
@@ -850,7 +824,24 @@ export async function attach(options: AttachOptions): Promise<AttachHandle> {
       release,
     };
   } catch (error) {
-    await rollback();
+    const rollbackError = await rollback();
+    if (rollbackError !== undefined) {
+      if (error instanceof AttachError) {
+        throw new AttachError(
+          error.code,
+          `${error.message} (rollback failed: ${rollbackError}; cleanup marked pending)`,
+          { ...(error.details ?? {}), rollbackError, cleanupPending: true },
+        );
+      }
+      throw new AttachError(
+        "DEVFN_ATTACH_STATE_INVALID",
+        `${error instanceof Error ? error.message : String(error)} (rollback failed: ${rollbackError}; cleanup marked pending)`,
+        { hostname, rollbackError, cleanupPending: true },
+      );
+    }
+    if (options.signal?.aborted && !(error instanceof AttachError)) {
+      throw new AttachError("DEVFN_ROUTE_UNHEALTHY", `Attach for ${hostname} was cancelled.`, { hostname });
+    }
     throw error;
   }
 }
