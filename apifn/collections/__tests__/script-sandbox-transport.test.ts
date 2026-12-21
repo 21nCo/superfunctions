@@ -272,6 +272,24 @@ describe("executeTestScript worker transport", () => {
     }
   });
 
+  it("keeps live values when replay framing exceeds the cumulative budget", async () => {
+    const body = { payload: "original", count: 1 };
+    const { result, assertionResults } = await run(
+      `res.body.count = 2;
+       res.body.payload = "x".repeat(${10 * 1024 * 1024 - 128});
+       test("finished", () => expect(res.body.count).to.equal(2));`,
+      { body },
+    );
+
+    expect(result.error).toBeUndefined();
+    expect(assertionResults).toEqual([
+      { name: "finished", passed: true },
+      { name: "script response edits", passed: false, error: "Response edits were discarded: Replay traffic exceeds the 10 MiB script transport limit" },
+    ]);
+    expect(body).toEqual({ payload: "original", count: 1 });
+    expect(opsMessages(transport.received)).toHaveLength(0);
+  });
+
   it("replays new and re-added map and set entries in order without touching other entries", async () => {
     const map = new Map([["a", 1], ["b", 2], ["c", 3]]);
     const set = new Set(["a", "b", "c"]);

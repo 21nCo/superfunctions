@@ -1,12 +1,13 @@
 import { parentPort, receiveMessageOnPort, workerData } from "node:worker_threads";
+import { serialize } from "node:v8";
 import type { AssertionResult, CookieJar } from "../types.js";
 import { boundAssertions } from "./assertion-transport.js";
 import {
   applyTransportOps,
   chunkOps,
+  createMeter,
   resolveTransportValue,
   snapshotGraph,
-  type CollectedEdits,
   type ResponseFeedMessage,
   type TransportValue,
 } from "./response-transport.js";
@@ -88,20 +89,29 @@ async function run(): Promise<void> {
   const res = { ...tests, headers: roots[0] as Record<string, string>, body: roots[1] };
   const { error } = await executeTestScriptInline({ code, req, env, cookies, timeoutMs, res, assertionResults: results });
   // Edits that cannot be carried back are reported as a failed assertion; the rest of the result still returns.
-  let collected: CollectedEdits = { edits: [], skipped: 0 };
+  const editFrames: Array<Extract<ScriptWorkerMessage, { kind: "edits" }>> = [];
+  let skipped = 0;
   try {
-    collected = collectEdits();
+    const collected = collectEdits();
+    const meter = createMeter("Replay traffic");
+    for (const ops of chunkOps(collected.edits)) {
+      const frame = { kind: "edits", ops } as const;
+      meter.spend(serialize(frame).byteLength);
+      editFrames.push(frame);
+    }
+    skipped = collected.skipped;
   } catch (editError) {
+    editFrames.length = 0;
     results.push({ name: "script response edits", passed: false, error: `Response edits were discarded: ${scriptErrorMessage(editError)}` });
   }
-  if (collected.skipped) {
+  if (skipped) {
     results.push({
       name: "script response edits",
       passed: false,
-      error: `${collected.skipped} edit(s) were not applied because the assigned value cannot be carried back`,
+      error: `${skipped} edit(s) were not applied because the assigned value cannot be carried back`,
     });
   }
-  for (const ops of chunkOps(collected.edits)) port.postMessage({ kind: "edits", ops } satisfies ScriptWorkerMessage);
+  for (const frame of editFrames) port.postMessage(frame);
   port.postMessage({ kind: "result", env, error, assertions: boundAssertions(results) } satisfies ScriptWorkerMessage);
 }
 
