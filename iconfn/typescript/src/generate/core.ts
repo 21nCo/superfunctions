@@ -70,17 +70,12 @@ export async function generate(
           strokeTokens: mode !== "svg",
           secondaryColor: icon.set.source !== "local",
         };
-        const { body, instanceParts, tokenStroke } = prepareIconBody(icon.body, ref, namespace, {
-          ...options, scopeRevealedStrokes: false,
+        const { body, instanceParts, tokenStroke, scopedStroke } = prepareIconBody(icon.body, ref, namespace, {
+          ...options, scopeRevealedStrokes: false, stableComponentStrokes: standalone && mode === "component",
         });
-        // Single-artwork components whose visible geometry has no token can
-        // scope it to geometry that host styles reveal. They keep this
-        // artwork for inline styles.
-        const revealed = standalone && mode === "component" && !tokenStroke
-          ? prepareIconBody(icon.body, ref, namespace, options) : undefined;
         return {
           icon: { ...icon, body }, instanceParts, tokenStroke, license: byRef.get(ref)!,
-          ...(revealed?.scopedStroke ? { revealedParts: revealed.instanceParts } : {}),
+          ...(scopedStroke ? { scopedStroke } : {}),
         };
       }
       preparedIcons = resolved.map(({ name, icon, family }) => {

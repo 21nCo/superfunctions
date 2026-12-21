@@ -1,12 +1,10 @@
 export const strokeProperty = "--iconfn-stroke-width";
 export const inheritedStrokeProperty = "--iconfn-inherited-stroke-width";
 
-export function svelteStrokeStyle(token: string, scoped?: string): string {
+export function svelteStrokeStyle(token: string, property = strokeProperty): string {
   // The private property follows caller CSS, including an earlier important
   // declaration. The referenced public UIfn token remains customizable.
-  // Scoped artwork is only selected when the caller passes no style.
-  const inherited = scoped ? ` + (${scoped} ? " ${inheritedStrokeProperty}: " + ${token} + " !important;" : "")` : "";
-  return `style={${token} ? (rest.style ? rest.style + "; " : "") + "${strokeProperty}: " + ${token} + " !important;"${inherited} : rest.style}`;
+  return `style={${token} ? (rest.style ? rest.style + "; " : "") + "${property}: " + ${token} + " !important;" : rest.style}`;
 }
 
 // Emit the lookup into each component so generated icons remain standalone.

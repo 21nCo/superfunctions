@@ -19,17 +19,14 @@ const types = [
   "",
 ].join("\n");
 
-function component({ name, icon, license, instanceParts, tokenStroke, revealedParts, family }: PreparedIcon): string {
+function component({ name, icon, license, instanceParts, tokenStroke, scopedStroke, family }: PreparedIcon): string {
   const styles = family && familyComponentData(family);
-  // With a stroke token and no caller style, revealed artwork scopes it to its
-  // eligible geometry. A caller style keeps the original artwork and cascade.
-  const revealed = !styles && revealedParts;
+  const revealed = !styles && scopedStroke;
   const withIds = styles?.hasIds ?? instanceParts.length > 1;
   const hasTokenStroke = styles?.hasTokenStroke ?? (tokenStroke || !!revealed);
   const tokenWidth = styles || revealed ? "tokenWidth" : "strokeToken";
   const rootWidth = styles ? "(interaction ? undefined : tokenWidth)" : tokenWidth;
-  const scopedWidth = revealed ? `, ...(scoped ? { "${inheritedStrokeProperty}": tokenWidth } : {})` : "";
-  const parts = (selected: string) => revealed ? `(scoped ? revealedParts : ${selected})` : selected;
+  const widthProperty = revealed ? inheritedStrokeProperty : strokeProperty;
   return [
     header,
     ...(styles?.attribution ?? [attribution(license)]).map((detail) => `// ${detail}`),
@@ -37,10 +34,9 @@ function component({ name, icon, license, instanceParts, tokenStroke, revealedPa
     'import type { IconProps } from "./types.js";',
     ...(styles ? ['import { layoutFlags, renderInlineStates } from "./iconfn-interaction.js";'] : []),
     "",
-    styles?.declaration ?? (withIds || revealed
+    styles?.declaration ?? (withIds
       ? `const bodyParts = ${JSON.stringify(instanceParts)};`
       : `const body = ${JSON.stringify(icon.body)};`),
-    ...(revealed ? [`const revealedParts = ${JSON.stringify(revealed)};`] : []),
     ...(styles ? [`type Props = IconProps & { ${styles.props.join(" ")} };`] : []),
     "",
     sizeLookup,
@@ -51,19 +47,21 @@ function component({ name, icon, license, instanceParts, tokenStroke, revealedPa
     "  ref,",
     ") {",
     ...(styles ? [`  const selected = ${styles.selection};`] : []),
-    ...(revealed ? ["  const scoped = props.style == null && resolveStroke(stroke) !== undefined;"] : []),
     ...(withIds ? [
       '  const instance = React.useId().replace(/[^a-z0-9]/gi, character => "_" + character.charCodeAt(0).toString(16) + "_");',
-      `  const body = ${styles ? "selected.parts" : parts("bodyParts")}.join("iconfn-${name}-" + instance + "-");`,
-    ] : styles ? ["  const body = selected.parts[0];"] : revealed ? [`  const body = ${parts("bodyParts")}[0];`] : []),
+      `  const body = ${styles ? "selected.parts" : "bodyParts"}.join("iconfn-${name}-" + instance + "-");`,
+    ] : styles ? ["  const body = selected.parts[0];"] : []),
     "  const iconSize = resolveSize(size);",
     "  const strokeToken = resolveStroke(stroke);",
-    ...(revealed ? ["  const tokenWidth = scoped ? strokeToken : undefined;"] : []),
+    ...(revealed ? ["  const tokenWidth = props.style == null ? strokeToken : undefined;"] : []),
     ...(styles ? [
       `  const interaction = renderInlineStates(artwork, selected, hoverVariant, activeVariant, ${withIds ? `"iconfn-${name}-" + instance + "-"` : '""'}, props.viewBox, props.preserveAspectRatio);`,
       ...(hasTokenStroke ? ["  const tokenWidth = (interaction?.tokenStroke ?? selected.tokenStroke) ? strokeToken : undefined;"] : []),
     ] : []),
     '  const safeTitle = title?.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");',
+    ...(revealed ? [
+      '  const markup = React.useMemo(() => ({ __html: (safeTitle ? "<title>" + safeTitle + "</title>" : "") + body }), [safeTitle, body]);',
+    ] : []),
     "  return (",
     "    <svg",
     "      {...props}",
@@ -83,13 +81,15 @@ function component({ name, icon, license, instanceParts, tokenStroke, revealedPa
     ...(hasTokenStroke ? [
       // Revealed artwork scopes the token, so the root keeps the caller width.
       ...(revealed ? [] : [`      strokeWidth={${rootWidth} ?? props.strokeWidth}`]),
-      `      style={${tokenWidth} ? { ...props.style, "${strokeProperty}": ${tokenWidth}${scopedWidth} } as React.CSSProperties : props.style}`,
+      `      style={${tokenWidth} ? { ...props.style, "${widthProperty}": ${tokenWidth} } as React.CSSProperties : props.style}`,
     ] : []),
     '      role={title ? "img" : props.role}',
     '      aria-hidden={title ? props["aria-hidden"] : true}',
     '      focusable={title ? props.focusable : "false"}',
     "      tabIndex={title ? tabIndex : undefined}",
-    `      dangerouslySetInnerHTML={{ __html: (title ? "<title>" + safeTitle + "</title>" : "") + ${styles ? "(interaction?.markup ?? body)" : "body"} }}`,
+    revealed
+      ? "      dangerouslySetInnerHTML={markup}"
+      : `      dangerouslySetInnerHTML={{ __html: (title ? "<title>" + safeTitle + "</title>" : "") + ${styles ? "(interaction?.markup ?? body)" : "body"} }}`,
     "    />",
     "  );",
     "});",

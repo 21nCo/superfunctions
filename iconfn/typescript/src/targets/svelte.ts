@@ -2,20 +2,17 @@ import { attribution, generatedBy } from "../generate/headers.js";
 import { componentFile } from "./component-file.js";
 import { familyComponentData } from "./family.js";
 import { interactionFiles } from "./interaction.js";
-import { sizeLookup, strokeLookup, svelteStrokeStyle } from "../component-tokens.js";
+import { inheritedStrokeProperty, sizeLookup, strokeLookup, svelteStrokeStyle } from "../component-tokens.js";
 import type { Emitter, PreparedIcon } from "./index.js";
 
-function component({ name, icon, license, instanceParts, tokenStroke, revealedParts, family }: PreparedIcon): string {
+function component({ name, icon, license, instanceParts, tokenStroke, scopedStroke, family }: PreparedIcon): string {
   const styles = family && familyComponentData(family);
   const details = (styles?.attribution ?? [attribution(license)]).join("\n").replace(/-(?=-)/g, "- ");
-  // With a stroke token and no caller style, revealed artwork scopes it to its
-  // eligible geometry. A caller style keeps the original artwork and cascade.
-  const revealed = !styles && revealedParts;
+  const revealed = !styles && scopedStroke;
   const hasIds = styles?.hasIds ?? instanceParts.length > 1;
   const hasTokenStroke = styles?.hasTokenStroke ?? (tokenStroke || !!revealed);
   const tokenWidth = styles || revealed ? "tokenWidth" : "strokeToken";
   const rootWidth = styles ? "(interaction ? undefined : tokenWidth)" : tokenWidth;
-  const parts = revealed ? `(scoped ? ${JSON.stringify(revealed)} : ${JSON.stringify(instanceParts)})` : JSON.stringify(instanceParts);
   return [
     `<!-- ${generatedBy}\n${details}\n-->`,
     '<script lang="ts">',
@@ -37,8 +34,7 @@ function component({ name, icon, license, instanceParts, tokenStroke, revealedPa
     "  const iconSize = $derived(resolveSize(size));",
     "  const strokeToken = $derived(resolveStroke(stroke));",
     ...(revealed ? [
-      "  const scoped = $derived(rest.style == null && strokeToken !== undefined);",
-      "  const tokenWidth = $derived(scoped ? strokeToken : undefined);",
+      "  const tokenWidth = $derived(rest.style == null ? strokeToken : undefined);",
     ] : []),
     ...(styles ? [`  ${styles.declaration}`, `  const selected = $derived(${styles.selection});`] : []),
     ...(hasIds ? [
@@ -46,8 +42,8 @@ function component({ name, icon, license, instanceParts, tokenStroke, revealedPa
       "  const instanceId = $props.id();",
       "  const instance = encode(instanceId);",
       '  const namespace = $derived(idNamespace ? encode(idNamespace) + "-" : "");',
-      `  const body = $derived(${styles ? "selected.parts" : parts}.join("iconfn-${name}-" + namespace + instance + "-"));`,
-    ] : [styles ? "  const body = $derived(selected.parts[0]);" : revealed ? `  const body = $derived(${parts}[0]);` : `  const body = ${JSON.stringify(icon.body)};`]),
+      `  const body = $derived(${styles ? "selected.parts" : JSON.stringify(instanceParts)}.join("iconfn-${name}-" + namespace + instance + "-"));`,
+    ] : [styles ? "  const body = $derived(selected.parts[0]);" : `  const body = ${JSON.stringify(icon.body)};`]),
     ...(styles ? [
       `  const interaction = $derived(renderInlineStates(artwork, selected, hoverVariant, activeVariant, ${hasIds ? `"iconfn-${name}-" + namespace + instance + "-"` : '""'}, rest.viewBox, rest.preserveAspectRatio));`,
       ...(hasTokenStroke ? ["  const tokenWidth = $derived((interaction?.tokenStroke ?? selected.tokenStroke) ? strokeToken : undefined);"] : []),
@@ -72,7 +68,7 @@ function component({ name, icon, license, instanceParts, tokenStroke, revealedPa
     ...(hasTokenStroke ? [
       // Revealed artwork scopes the token, so the root keeps the caller width.
       ...(revealed ? [] : [`  stroke-width={${rootWidth} ?? rest["stroke-width"]}`]),
-      `  ${svelteStrokeStyle(tokenWidth, revealed ? "scoped" : undefined)}`,
+      `  ${svelteStrokeStyle(tokenWidth, revealed ? inheritedStrokeProperty : undefined)}`,
     ] : []),
     '  role={title ? "img" : rest.role}',
     '  aria-hidden={title ? rest["aria-hidden"] : true}',

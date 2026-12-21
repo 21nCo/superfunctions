@@ -236,3 +236,132 @@ export function revealedStrokeTargets(
   if (!includesHidden || (authoredReferenceWidth && hasCurrentColorStroke(roots, elementsById, localUrl, true))) return;
   return targets;
 }
+
+/** With stable component markup, enable widths through inline CSS and through each eligible use instance. */
+export function componentStrokeTargets(
+  roots: StrokeElement[],
+  elementsById: ReadonlyMap<string, StrokeElement>,
+  localUrl: RegExp,
+  visibleToken: boolean,
+) {
+  type Position = { node: StrokeElement; paint: boolean; hidden: boolean; width?: string };
+  const direct = new Map<StrokeElement, string>();
+  const definitions = new Map<StrokeElement, { property: string; width: string }>();
+  const uses = new Map<StrokeElement, string[]>();
+  const definitionNodes = new Set<StrokeElement>();
+  const collectDefinitions = (node: StrokeElement, defined = false): void => {
+    const insideDefinition = defined || node.element === "defs" || node.element === "symbol";
+    if (insideDefinition) definitionNodes.add(node);
+    for (const child of node.children ?? []) collectDefinitions(child, insideDefinition);
+  };
+  for (const node of roots) collectDefinitions(node);
+  let hiddenTarget = false;
+  let complexReference = false;
+
+  function position(node: StrokeElement, parent?: Position): Position | undefined {
+    const display = presentationDeclaration(node, "display");
+    const hidden = display.value?.toLowerCase() === "none";
+    if (hidden && display.important) return;
+    const stroke = presentationValue(node, "stroke");
+    if (!knownStroke(stroke) || hasComplexPresentation(node, localUrl)) return;
+    return {
+      node,
+      paint: usesCurrentColorStroke(node, parent?.paint ?? false, elementsById, localUrl),
+      hidden: !!(parent?.hidden || hidden),
+      width: ownWidth(node) ?? parent?.width,
+    };
+  }
+
+  function hasUnsupportedAnimation(node: StrokeElement) {
+    return node.children?.some((child) => {
+      if (!animations.has(child.element)) return false;
+      const target = referenceTarget(child);
+      return attribute(child, "attributeName") !== "display" || (target !== undefined && target !== attribute(node, "id"));
+    });
+  }
+
+  function targetWidth({ node, paint, width }: Position) {
+    if (!paintedElements.has(node.element) || !paint || (width !== undefined && !literalWidth(width))) return;
+    // An inline width can be rewritten in place. A presentation attribute
+    // remains available to host selectors even when CSS supplies the width.
+    return ownWidth(node) ?? "inherit";
+  }
+
+  function traceUse(use: Position) {
+    type Reference = { position: Position; trail: ReadonlySet<StrokeElement> };
+    const widths = new Map<StrokeElement, string | undefined>();
+    const pending: Reference[] = [{ position: use, trail: new Set() }];
+    const seen = new Map<StrokeElement, Set<string>>();
+    let complex = false;
+    while (pending.length) {
+      const { position: current, trail } = pending.pop()!;
+      const { node } = current;
+      const key = JSON.stringify([current.paint, current.width]);
+      const variants = seen.get(node) ?? new Set<string>();
+      if (variants.has(key)) continue;
+      variants.add(key);
+      seen.set(node, variants);
+      if (hasUnsupportedAnimation(node)) return;
+      if (paintedElements.has(node.element)) {
+        const width = targetWidth(current);
+        widths.set(node, widths.has(node) && widths.get(node) !== width ? undefined : width);
+      }
+      if (node.element === "use") {
+        const href = referenceTarget(node);
+        const source = href && elementsById.get(href);
+        if (!source || !definitionNodes.has(source) || trail.has(source)) return;
+        complex ||= !paintedElements.has(source.element) || ownWidth(source) !== undefined;
+        const next = position(source, current);
+        if (next) pending.push({ position: next, trail: new Set([...trail, source]) });
+        continue;
+      }
+      for (const child of node.children ?? []) {
+        if (nonRendering.has(child.element) || animations.has(child.element)) continue;
+        const next = position(child, current);
+        if (next) pending.push({ position: next, trail });
+      }
+    }
+    const properties = [];
+    for (const [node, width] of widths) {
+      if (!width) continue;
+      let definition = definitions.get(node);
+      if (!definition) {
+        definition = { property: `--iconfn-use-stroke-width-${definitions.size + 1}`, width };
+        definitions.set(node, definition);
+      }
+      properties.push(definition.property);
+    }
+    if (properties.length) {
+      uses.set(use.node, properties);
+      hiddenTarget ||= use.hidden;
+      complexReference ||= complex;
+    }
+  }
+
+  const walk = (node: StrokeElement, parent?: Position): void => {
+    if (nonRendering.has(node.element) || node.element === "symbol" || animations.has(node.element)) return;
+    const current = position(node, parent);
+    if (node.element === "use" && current && !hasUnsupportedAnimation(node)) {
+      traceUse(current);
+      return;
+    }
+    if (!current) {
+      // Rendering geometry can refer to a local mask or clip path. Its
+      // fixed paint stays outside token selection, without excluding siblings.
+      return;
+    }
+    const width = targetWidth(current);
+    if (width && !hasUnsupportedAnimation(node)) {
+      direct.set(node, width);
+      hiddenTarget ||= current.hidden;
+    }
+    for (const child of node.children ?? []) walk(child, current);
+  };
+  for (const node of roots) walk(node);
+  if (complexReference || (hiddenTarget && !visibleToken)) return { direct, definitions, uses };
+}
+
+export function scopedWidthDeclaration(node: StrokeElement, property: string, fallback: string): string {
+  const important = presentationDeclaration(node, "stroke-width", widthDeclaration).important;
+  return `stroke-width:var(${property}, ${fallback})${important ? " !important" : ""}`;
+}

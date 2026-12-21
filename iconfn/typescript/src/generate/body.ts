@@ -1,7 +1,10 @@
 import { SaxesParser } from "saxes";
 import { inheritedStrokeProperty } from "../component-tokens.js";
 import { duotoneLayers, duotoneRule } from "./duotone.js";
-import { hasCurrentColorStroke, revealedStrokeTargets, tokenizedWidth, type StrokeElement } from "./stroke.js";
+import {
+  componentStrokeTargets, hasCurrentColorStroke, revealedStrokeTargets, scopedWidthDeclaration, tokenizedWidth,
+  type StrokeElement,
+} from "./stroke.js";
 
 const svg = "http://www.w3.org/2000/svg";
 const xlink = "http://www.w3.org/1999/xlink";
@@ -76,7 +79,10 @@ export function checkSvgStyleDeclaration(property: string, value: string): void 
 /** Validate an Iconify fragment and record its ID substitutions for the emitters. */
 export function prepareIconBody(
   body: string, ref: string, component: string,
-  { namespaceMissingReferences = false, strokeTokens = false, secondaryColor = false, scopeRevealedStrokes = true } = {},
+  {
+    namespaceMissingReferences = false, strokeTokens = false, secondaryColor = false,
+    scopeRevealedStrokes = true, stableComponentStrokes = false,
+  } = {},
 ): {
   body: string;
   instanceParts: string[];
@@ -143,9 +149,12 @@ export function prepareIconBody(
     throw new Error(`Unsafe SVG body for ${ref}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
   }
 
-  const scoped = strokeTokens && scopeRevealedStrokes && !namespaceMissingReferences
+  const visibleToken = strokeTokens && hasCurrentColorStroke(roots, elementsById, localUrl, !namespaceMissingReferences);
+  const stable = strokeTokens && stableComponentStrokes
+    ? componentStrokeTargets(roots, elementsById, localUrl, visibleToken) : undefined;
+  const scoped = strokeTokens && scopeRevealedStrokes && !namespaceMissingReferences && !stableComponentStrokes
     ? revealedStrokeTargets(roots, elementsById, localUrl) : undefined;
-  const tokenStroke = !!scoped || (strokeTokens && hasCurrentColorStroke(roots, elementsById, localUrl, !namespaceMissingReferences));
+  const tokenStroke = !!(scoped || stable || visibleToken);
   const secondary = duotone && duotoneLayers(roots, duotone);
   const fragmentId = (id: string) => ids.get(id) ?? (namespaceMissingReferences ? `${instanceMarker}missing-${id}` : undefined);
   const inheritedToken = `var(${inheritedStrokeProperty}, inherit)`;
@@ -182,12 +191,24 @@ export function prepareIconBody(
       attributes = [...attributes.filter(([name]) => name !== paint), [paint, `var(--iconfn-secondary-color, ${fallback})`]];
     }
     const mode = scoped?.get(chunk);
-    const wrapWidth = scoped ? mode === "authored" : tokenStroke;
+    const wrapWidth = scoped ? mode === "authored" : tokenStroke && !stable;
     const inheritWidth = mode === "inherited";
     if (inheritWidth) attributes = [...attributes.filter(([name]) => name !== "stroke-width"), ["stroke-width", inheritedToken]];
-    const attrs = attributes.map(([name, value]) =>
-      ` ${name}="${attributeXml(rewrite(name, value, wrapWidth, inheritWidth))}"`).join("");
+    let rewritten = attributes.map(([name, value]) => [name, rewrite(name, value, wrapWidth, inheritWidth)] as const);
+    if (stable) {
+      const declarations = stable.uses.get(chunk)?.map((property) => `${property}:var(${inheritedStrokeProperty})`) ?? [];
+      const direct = stable.direct.get(chunk);
+      const definition = stable.definitions.get(chunk);
+      if (direct) declarations.push(scopedWidthDeclaration(chunk, inheritedStrokeProperty, direct));
+      if (definition) declarations.push(scopedWidthDeclaration(chunk, definition.property, definition.width));
+      if (declarations.length) {
+        const style = rewritten.find(([name]) => name === "style")?.[1] ?? "";
+        const updated = [style.replace(/;\s*$/, ""), ...declarations].filter(Boolean).join(";");
+        rewritten = [...rewritten.filter(([name]) => name !== "style"), ["style", updated]];
+      }
+    }
+    const attrs = rewritten.map(([name, value]) => ` ${name}="${attributeXml(value)}"`).join("");
     return `<${chunk.element}${attrs}${chunk.selfClosing ? "/" : ""}>`;
   }).join("").split(instanceMarker);
-  return { body: instanceParts.join(`iconfn-${component}-`), instanceParts, tokenStroke, scopedStroke: !!scoped };
+  return { body: instanceParts.join(`iconfn-${component}-`), instanceParts, tokenStroke, scopedStroke: !!(scoped || stable) };
 }
