@@ -1,0 +1,614 @@
+import { describe, expect, it } from "vitest";
+import {
+  OpenAPIRequestValidatorContractError,
+  createOpenAPIRequestValidator,
+  type OpenAPIDocument,
+} from "../index.js";
+
+const TEST_UUID = "00000000-0000-4000-8000-000000000001";
+
+function createTestSpec(): OpenAPIDocument {
+  return {
+    openapi: "3.1.0",
+    info: { title: "Gateway Contract API", version: "1.0.0" },
+    components: {
+      parameters: {
+        TenantHeader: {
+          name: "X-Tenant-Id",
+          in: "header",
+          required: true,
+          schema: { type: "string", format: "uuid" },
+        },
+        ApiVersionHeader: {
+          name: "X-Api-Version",
+          in: "header",
+          required: false,
+          schema: { type: "integer", minimum: 1, maximum: 5 },
+        },
+      },
+      schemas: {
+        PositiveInt: {
+          type: "integer",
+          minimum: 1,
+          maximum: 100,
+        },
+        SortOrder: {
+          type: "string",
+          enum: ["asc", "desc"],
+        },
+      },
+    },
+    paths: {
+      "/users/{id}": {
+        parameters: [
+          {
+            name: "id",
+            in: "path",
+            required: true,
+            schema: { type: "string", format: "uuid" },
+          },
+          { $ref: "#/components/parameters/TenantHeader" },
+        ],
+        get: {
+          operationId: "getUser",
+          parameters: [
+            {
+              name: "include",
+              in: "query",
+              required: false,
+              schema: {
+                type: "array",
+                items: { type: "string", enum: ["profile", "roles", "teams"] },
+                uniqueItems: true,
+                maxItems: 2,
+              },
+            },
+            {
+              name: "limit",
+              in: "query",
+              required: false,
+              schema: { $ref: "#/components/schemas/PositiveInt" },
+            },
+            {
+              name: "active",
+              in: "query",
+              required: false,
+              schema: { type: "boolean" },
+            },
+            { $ref: "#/components/parameters/ApiVersionHeader" },
+          ],
+          responses: { "200": { description: "OK" } },
+        },
+        post: {
+          operationId: "updateUser",
+          parameters: [
+            {
+              // Overrides PathItem-level X-Tenant-Id case-insensitively to be optional.
+              name: "x-tenant-id",
+              in: "header",
+              required: false,
+              schema: { type: "string", minLength: 3 },
+            },
+          ],
+          responses: { "200": { description: "Updated" } },
+        },
+      },
+      "/users/me": {
+        get: {
+          operationId: "getCurrentUser",
+          parameters: [
+            {
+              name: "fields",
+              in: "query",
+              explode: false,
+              schema: {
+                type: "array",
+                minItems: 1,
+                items: { type: "string", minLength: 1 },
+              },
+            },
+          ],
+          responses: { "200": { description: "OK" } },
+        },
+      },
+      "/files/{name}": {
+        get: {
+          operationId: "getRawFile",
+          parameters: [
+            {
+              name: "name",
+              in: "path",
+              required: true,
+              schema: { type: "string", minLength: 1 },
+            },
+          ],
+          responses: { "200": { description: "OK" } },
+        },
+      },
+      "/files/{name}.json": {
+        get: {
+          operationId: "getJsonFile",
+          parameters: [
+            {
+              name: "name",
+              in: "path",
+              required: true,
+              schema: { type: "string", pattern: "^[a-z0-9-]+$" },
+            },
+          ],
+          responses: { "200": { description: "OK" } },
+        },
+      },
+      "/search": {
+        get: {
+          operationId: "searchItems",
+          parameters: [
+            {
+              name: "q",
+              in: "query",
+              required: true,
+              schema: { type: "string", minLength: 2, maxLength: 5 },
+            },
+            {
+              name: "sort",
+              in: "query",
+              schema: { $ref: "#/components/schemas/SortOrder" },
+            },
+            {
+              name: "step",
+              in: "query",
+              schema: { type: "number", exclusiveMinimum: 0, exclusiveMaximum: 10, multipleOf: 0.5 },
+            },
+            {
+              name: "since",
+              in: "query",
+              schema: { type: "string", format: "date" },
+            },
+            {
+              name: "at",
+              in: "query",
+              schema: { type: "string", format: "date-time" },
+            },
+            {
+              name: "filter",
+              in: "query",
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    required: ["kind"],
+                    additionalProperties: false,
+                    properties: {
+                      kind: { type: "string", enum: ["note", "task"] },
+                      score: { type: "integer", format: "int32" },
+                    },
+                  },
+                },
+              },
+            },
+            {
+              name: "version",
+              in: "query",
+              schema: {
+                oneOf: [{ type: "integer", minimum: 1 }, { const: "latest" }],
+              },
+            },
+            {
+              name: "X-Flags",
+              in: "header",
+              schema: { type: "array", items: { type: "string", enum: ["fast", "strict"] } },
+            },
+          ],
+          responses: { "200": { description: "OK" } },
+        },
+      },
+    },
+  };
+}
+
+describe("createOpenAPIRequestValidator", () => {
+  it("accepts valid paths, query params, and header params from a Fetch Request without mutating input spec", async () => {
+    const spec = createTestSpec();
+    const snapshot = structuredClone(spec);
+    const validator = await createOpenAPIRequestValidator(spec);
+
+    const request = new Request(
+      `https://gateway.example.invalid/users/${TEST_UUID}?include=profile&include=roles&limit=25&active=true`,
+      {
+        method: "GET",
+        headers: {
+          "x-tenant-id": TEST_UUID,
+          "X-API-VERSION": "3",
+        },
+      },
+    );
+
+    const result = validator.validate(request);
+
+    expect(result.valid).toBe(true);
+    if (!result.valid) return;
+    expect(result.matched.method).toBe("GET");
+    expect(result.matched.pathTemplate).toBe("/users/{id}");
+    expect(result.matched.operationId).toBe("getUser");
+    expect(result.parameters).toEqual({
+      path: { id: TEST_UUID },
+      query: { include: ["profile", "roles"], limit: 25, active: true },
+      header: { "X-Tenant-Id": TEST_UUID, "X-Api-Version": 3 },
+    });
+    expect(spec).toEqual(snapshot);
+  });
+
+  it("parses YAML, JSON strings, OpenAPI 3.0.x upconversion, and allowlisted external references", async () => {
+    const yamlSpec = `
+openapi: "3.0.3"
+info:
+  title: Legacy YAML API
+  version: "1.0.0"
+paths:
+  /items/{itemId}:
+    get:
+      operationId: getItem
+      parameters:
+        - name: itemId
+          in: path
+          required: true
+          schema:
+            $ref: "https://example.invalid/item-id.json"
+        - name: tag
+          in: query
+          schema:
+            type: string
+            nullable: true
+      responses:
+        "200":
+          description: OK
+`;
+    const externalReferences = new Map([
+      ["https://example.invalid/item-id.json", '{"type":"integer","minimum":1}'],
+    ]);
+    const validator = await createOpenAPIRequestValidator(yamlSpec, { externalReferences });
+
+    const ok = validator.validate({ method: "get", url: "/items/42?tag=alpha" });
+    expect(ok.valid).toBe(true);
+    if (ok.valid) {
+      expect(ok.parameters.path).toEqual({ itemId: 42 });
+      expect(ok.parameters.query).toEqual({ tag: "alpha" });
+    }
+
+    const bad = validator.validate({ method: "GET", url: "/items/0" });
+    expect(bad.valid).toBe(false);
+    if (!bad.valid && bad.code === "invalid_parameters") {
+      expect(bad.issues).toEqual([
+        expect.objectContaining({ code: "invalid_parameter", location: "path", name: "itemId" }),
+      ]);
+    }
+  });
+
+  it("applies OpenAPI route precedence (concrete > partial template > full template) regardless of declaration order", async () => {
+    const validator = await createOpenAPIRequestValidator(createTestSpec());
+
+    const concrete = validator.validate({ method: "GET", url: "/users/me?fields=id,name" });
+    expect(concrete.valid).toBe(true);
+    if (concrete.valid) {
+      expect(concrete.matched.operationId).toBe("getCurrentUser");
+      expect(concrete.matched.pathTemplate).toBe("/users/me");
+      expect(concrete.parameters.query).toEqual({ fields: ["id", "name"] });
+    }
+
+    const partial = validator.validate({ method: "GET", url: "/files/report-1.json" });
+    expect(partial.valid).toBe(true);
+    if (partial.valid) {
+      expect(partial.matched.operationId).toBe("getJsonFile");
+      expect(partial.parameters.path).toEqual({ name: "report-1" });
+    }
+
+    const generic = validator.validate({ method: "GET", url: "/files/archive.tar" });
+    expect(generic.valid).toBe(true);
+    if (generic.valid) {
+      expect(generic.matched.operationId).toBe("getRawFile");
+      expect(generic.parameters.path).toEqual({ name: "archive.tar" });
+    }
+  });
+
+  it("supports percent-decoded path params, operation parameter overrides, JSON query content, union schemas, and basePath", async () => {
+    const validator = await createOpenAPIRequestValidator(createTestSpec(), { basePath: "/api/v1/" });
+
+    // Encoded slash stays inside a single path segment and decodes to "a/b"
+    const encoded = validator.validate({ method: "GET", path: "/api/v1/files/a%2Fb" });
+    expect(encoded.valid).toBe(true);
+    if (encoded.valid) {
+      expect(encoded.parameters.path).toEqual({ name: "a/b" });
+    }
+
+    // POST /users/{id} overrides PathItem X-Tenant-Id to be optional
+    const overridden = validator.validate({ method: "POST", path: `/api/v1/users/${TEST_UUID}` });
+    expect(overridden.valid).toBe(true);
+
+    // Rich query validation: codepoint length, exclusive bounds, multipleOf, date, date-time, JSON content, oneOf, array headers
+    const rich = validator.validate({
+      method: "GET",
+      path: "/api/v1/search",
+      query: {
+        q: "🚀✨", // 2 Unicode code points (4 UTF-16 code units)
+        sort: "asc",
+        step: "1.5",
+        since: "2026-02-28",
+        at: "2026-12-21T10:30:00+05:30",
+        filter: JSON.stringify({ kind: "task", score: 12 }),
+        version: "2",
+      },
+      headers: [
+        ["x-flags", "fast"],
+        ["X-Flags", "strict"],
+      ],
+    });
+    expect(rich.valid).toBe(true);
+    if (rich.valid) {
+      expect(rich.parameters.query).toEqual({
+        q: "🚀✨",
+        sort: "asc",
+        step: 1.5,
+        since: "2026-02-28",
+        at: "2026-12-21T10:30:00+05:30",
+        filter: { kind: "task", score: 12 },
+        version: 2,
+      });
+      expect(rich.parameters.header).toEqual({ "X-Flags": ["fast", "strict"] });
+    }
+
+    // Union string branch also passes
+    const unionString = validator.validate({
+      method: "GET",
+      path: "/api/v1/search",
+      query: { q: "ok", version: "latest" },
+    });
+    expect(unionString.valid).toBe(true);
+    if (unionString.valid) {
+      expect(unionString.parameters.query.version).toBe("latest");
+    }
+
+    // Outside basePath or partial segment prefix must not match
+    const outside = validator.validate({ method: "GET", path: "/api/v10/users/me" });
+    expect(outside.valid).toBe(false);
+    if (!outside.valid) {
+      expect(outside.code).toBe("route_not_found");
+      expect(outside.status).toBe(404);
+    }
+  });
+
+  it("returns typed invalid results naming each failing location across path, query, and header", async () => {
+    const validator = await createOpenAPIRequestValidator(createTestSpec());
+
+    const result = validator.validate({
+      method: "GET",
+      url: "/users/not-a-uuid?limit=1.5&active=yes&include=profile&include=profile",
+      headers: {
+        "x-api-version": "99",
+      },
+    });
+
+    expect(result.valid).toBe(false);
+    if (result.valid || result.code !== "invalid_parameters") {
+      throw new Error(`Expected invalid_parameters result, got ${JSON.stringify(result)}`);
+    }
+    expect(result.status).toBe(400);
+    expect(result.matched.operationId).toBe("getUser");
+
+    expect(result.issues).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ code: "invalid_parameter", location: "path", name: "id" }),
+        expect.objectContaining({ code: "missing_parameter", location: "header", name: "X-Tenant-Id" }),
+        expect.objectContaining({ code: "invalid_parameter", location: "query", name: "include" }),
+        expect.objectContaining({ code: "invalid_parameter", location: "query", name: "limit" }),
+        expect.objectContaining({ code: "invalid_parameter", location: "query", name: "active" }),
+        expect.objectContaining({ code: "invalid_parameter", location: "header", name: "X-Api-Version" }),
+      ]),
+    );
+  });
+
+  it("rejects duplicate scalar query params, malformed percent-encoding, bad formats, and nested JSON query errors", async () => {
+    const validator = await createOpenAPIRequestValidator(createTestSpec());
+
+    // Duplicate scalar query parameter (HPP defense)
+    const duplicate = validator.validate({
+      method: "GET",
+      url: `/users/${TEST_UUID}?limit=10&limit=20`,
+      headers: { "x-tenant-id": TEST_UUID },
+    });
+    expect(duplicate.valid).toBe(false);
+    if (!duplicate.valid && duplicate.code === "invalid_parameters") {
+      expect(duplicate.issues).toEqual([
+        expect.objectContaining({ code: "invalid_parameter", location: "query", name: "limit" }),
+      ]);
+    }
+
+    // Malformed percent-encoding in path segment returns typed result without throwing
+    const badPercent = validator.validate({
+      method: "GET",
+      url: "/files/%E0%A4%A",
+    });
+    expect(badPercent.valid).toBe(false);
+    if (!badPercent.valid && badPercent.code === "invalid_parameters") {
+      expect(badPercent.issues).toEqual([
+        expect.objectContaining({ code: "invalid_parameter", location: "path", name: "name" }),
+      ]);
+    }
+
+    // Invalid calendar date, exclusive bound, multipleOf, JSON content schema additionalProperties + int32
+    const invalidSearch = validator.validate({
+      method: "GET",
+      path: "/search",
+      query: {
+        q: "a",
+        step: "0",
+        since: "2026-02-30",
+        at: "2026-12-21T25:00:00Z",
+        filter: JSON.stringify({ kind: "note", score: 3000000000, extra: true }),
+        version: "invalid",
+      },
+    });
+    expect(invalidSearch.valid).toBe(false);
+    if (!invalidSearch.valid && invalidSearch.code === "invalid_parameters") {
+      expect(invalidSearch.issues).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ code: "invalid_parameter", location: "query", name: "q" }),
+          expect.objectContaining({ code: "invalid_parameter", location: "query", name: "step" }),
+          expect.objectContaining({ code: "invalid_parameter", location: "query", name: "since" }),
+          expect.objectContaining({ code: "invalid_parameter", location: "query", name: "at" }),
+          expect.objectContaining({ code: "invalid_parameter", location: "query", name: "filter", path: "score" }),
+          expect.objectContaining({ code: "invalid_parameter", location: "query", name: "filter", path: "extra" }),
+          expect.objectContaining({ code: "invalid_parameter", location: "query", name: "version" }),
+        ]),
+      );
+    }
+
+    // Malformed JSON in application/json query param
+    const badJson = validator.validate({
+      method: "GET",
+      path: "/search",
+      query: { q: "ok", filter: "{not-json" },
+    });
+    expect(badJson.valid).toBe(false);
+    if (!badJson.valid && badJson.code === "invalid_parameters") {
+      expect(badJson.issues).toEqual([
+        expect.objectContaining({ code: "invalid_parameter", location: "query", name: "filter" }),
+      ]);
+    }
+  });
+
+  it("returns typed results instead of throwing for unknown routes, disallowed methods, and malformed requests", async () => {
+    const validator = await createOpenAPIRequestValidator(createTestSpec());
+
+    const unknownRoute = validator.validate({ method: "GET", url: "/unknown/path" });
+    expect(unknownRoute).toEqual({
+      valid: false,
+      code: "route_not_found",
+      status: 404,
+      path: "/unknown/path",
+      method: "GET",
+      issues: [expect.objectContaining({ code: "route_not_found", location: "route" })],
+    });
+
+    // Protocol-relative URL must not drop the first segment as a host
+    const protoRelative = validator.validate({ method: "GET", url: "//evil.invalid/users/me" });
+    expect(protoRelative.valid).toBe(false);
+    if (!protoRelative.valid) {
+      expect(protoRelative.code).toBe("route_not_found");
+      expect(protoRelative.status).toBe(404);
+    }
+
+    const disallowedMethod = validator.validate({ method: "DELETE", url: `/users/${TEST_UUID}` });
+    expect(disallowedMethod).toEqual({
+      valid: false,
+      code: "method_not_allowed",
+      status: 405,
+      path: `/users/${TEST_UUID}`,
+      pathTemplate: "/users/{id}",
+      method: "DELETE",
+      allowedMethods: ["GET", "POST"],
+      issues: [expect.objectContaining({ code: "method_not_allowed", location: "method", name: "DELETE" })],
+    });
+
+    // Concrete /users/me takes precedence over /users/{id} and rejects POST with 405
+    const concreteWrongMethod = validator.validate({ method: "POST", url: "/users/me" });
+    expect(concreteWrongMethod.valid).toBe(false);
+    if (!concreteWrongMethod.valid && concreteWrongMethod.code === "method_not_allowed") {
+      expect(concreteWrongMethod.pathTemplate).toBe("/users/me");
+      expect(concreteWrongMethod.allowedMethods).toEqual(["GET"]);
+    }
+
+    // Arbitrary unknown HTTP method token returns 405, never throws
+    const customMethod = validator.validate({ method: "PURGE", url: "/users/me" });
+    expect(customMethod.valid).toBe(false);
+    if (!customMethod.valid) {
+      expect(customMethod.code).toBe("method_not_allowed");
+      expect(customMethod.status).toBe(405);
+    }
+
+    // Malformed requests return invalid_request, never throw
+    for (const badInput of [
+      { method: "", url: "/users/me" },
+      { method: "GET BAD", url: "/users/me" },
+      { method: "GET", url: "http://[::1" },
+      { method: "GET", url: "mailto:example@example.invalid" },
+      { method: "GET", url: "relative/no-slash" },
+      { method: "GET", url: "/users/me\r\nInjected: 1" },
+      { method: "GET", url: "/users/me", headers: { "x-bad": 123 as unknown as string } },
+      { method: "GET" },
+      Object.defineProperty({ method: "GET" }, "url", {
+        get() {
+          throw new Error("boom");
+        },
+      }),
+    ]) {
+      const invalid = validator.validate(badInput);
+      expect(invalid.valid).toBe(false);
+      if (!invalid.valid) {
+        expect(invalid.code).toBe("invalid_request");
+        expect(invalid.status).toBe(400);
+        expect(invalid.issues.length).toBeGreaterThan(0);
+      }
+    }
+  });
+
+  it("handles __proto__ parameter names safely without mutating object prototypes", async () => {
+    const validator = await createOpenAPIRequestValidator({
+      openapi: "3.1.0",
+      info: { title: "Proto Safety API", version: "1.0.0" },
+      paths: {
+        "/echo": {
+          get: {
+            parameters: [{ name: "__proto__", in: "query", required: true, schema: { type: "string" } }],
+            responses: { "200": { description: "OK" } },
+          },
+        },
+      },
+    });
+
+    const result = validator.validate({ method: "GET", url: "/echo?__proto__=safe-value" });
+    expect(result.valid).toBe(true);
+    if (!result.valid) return;
+    expect(Object.getPrototypeOf(result.parameters.query)).toBe(Object.prototype);
+    expect(Object.keys(result.parameters.query)).toEqual(["__proto__"]);
+    expect(Reflect.get(result.parameters.query, "__proto__")).toBe("safe-value");
+  });
+
+  it("rejects invalid OpenAPI contracts and malformed path templates at validator creation time", async () => {
+    await expect(
+      createOpenAPIRequestValidator({
+        openapi: "3.1.0",
+        info: { version: "1.0.0" },
+        paths: {},
+      }),
+    ).rejects.toThrow(OpenAPIRequestValidatorContractError);
+
+    await expect(
+      createOpenAPIRequestValidator({
+        openapi: "3.1.0",
+        info: { title: "External Ref API", version: "1.0.0" },
+        paths: {
+          "/items": {
+            get: {
+              parameters: [
+                { name: "id", in: "query", schema: { $ref: "https://example.invalid/unlisted.json" } },
+              ],
+              responses: { "200": { description: "OK" } },
+            },
+          },
+        },
+      }),
+    ).rejects.toThrow(OpenAPIRequestValidatorContractError);
+
+    await expect(
+      createOpenAPIRequestValidator({
+        openapi: "3.1.0",
+        info: { title: "Bad Template API", version: "1.0.0" },
+        paths: {
+          "/items/{unclosed": {
+            get: { responses: { "200": { description: "OK" } } },
+          },
+        },
+      }),
+    ).rejects.toThrow(OpenAPIRequestValidatorContractError);
+  });
+});
