@@ -3,8 +3,13 @@ import { isDeepStrictEqual, types } from "node:util";
 
 import {
   buildInput,
+  readArrayBufferBytes,
+  readBoxedPrimitive,
+  readDataViewBytes,
   readRegExpFlags,
   readRegExpSource,
+  readSharedArrayBufferBytes,
+  readTypedArrayView,
   type CaseEntry,
   type HiddenSpec,
   type Product,
@@ -61,15 +66,6 @@ const UNREADABLE_STACK_MARKER = `\u0000secfn-unreadable-native-stack:${randomByt
 const SNAPSHOT = Symbol("snapshot");
 const PROTOTYPE_IDS = new WeakMap<object, symbol>();
 const URL_HREF = Object.getOwnPropertyDescriptor(URL.prototype, "href")!.get as (this: URL) => string;
-const TYPED_ARRAY_PROTO = Object.getPrototypeOf(Uint8Array.prototype) as object;
-const TYPED_ARRAY_BUFFER = Object.getOwnPropertyDescriptor(TYPED_ARRAY_PROTO, "buffer")!.get as (this: ArrayBufferView) => ArrayBufferLike;
-const TYPED_ARRAY_OFFSET = Object.getOwnPropertyDescriptor(TYPED_ARRAY_PROTO, "byteOffset")!.get as (this: ArrayBufferView) => number;
-const TYPED_ARRAY_BYTE_LENGTH = Object.getOwnPropertyDescriptor(TYPED_ARRAY_PROTO, "byteLength")!.get as (this: ArrayBufferView) => number;
-const TYPED_ARRAY_LENGTH = Object.getOwnPropertyDescriptor(TYPED_ARRAY_PROTO, "length")!.get as (this: ArrayBufferView) => number;
-const DATA_VIEW_BUFFER = Object.getOwnPropertyDescriptor(DataView.prototype, "buffer")!.get as (this: DataView) => ArrayBufferLike;
-const DATA_VIEW_OFFSET = Object.getOwnPropertyDescriptor(DataView.prototype, "byteOffset")!.get as (this: DataView) => number;
-const DATA_VIEW_BYTE_LENGTH = Object.getOwnPropertyDescriptor(DataView.prototype, "byteLength")!.get as (this: DataView) => number;
-const ARRAY_BUFFER_BYTE_LENGTH = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, "byteLength")!.get as (this: ArrayBuffer) => number;
 
 /** Looks up a property descriptor along the prototype chain without invoking any getter. */
 function propertyDescriptor(value: object, key: string): PropertyDescriptor | undefined {
@@ -140,9 +136,11 @@ function walkVisible(
         }
       }
     }
-    for (const [key, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(current))) {
-      if (!descriptor.enumerable && !(isError && key === "cause")) continue;
+    for (const key of Object.getOwnPropertyNames(current)) {
       if (isError && key === "stack") continue;
+      if (!Object.prototype.propertyIsEnumerable.call(current, key) && !(isError && key === "cause")) continue;
+      const descriptor = Object.getOwnPropertyDescriptor(current, key);
+      if (!descriptor || (!descriptor.enumerable && !(isError && key === "cause"))) continue;
       onText?.(key);
       if ("value" in descriptor && walk(descriptor.value)) return true;
     }
@@ -234,21 +232,26 @@ export function snapshot(value: unknown): unknown {
       for (const item of Set.prototype.values.call(current)) items.add(walk(item));
     } else if (types.isArrayBuffer(current)) {
       record.kind = "arrayBuffer";
-      record.bytes = Array.from(new Uint8Array(current, 0, ARRAY_BUFFER_BYTE_LENGTH.call(current)));
+      const bytes = readArrayBufferBytes(current);
+      if (bytes) record.bytes = bytes;
+      else record.detached = true;
+    } else if (types.isSharedArrayBuffer(current)) {
+      record.kind = "sharedArrayBuffer";
+      record.bytes = readSharedArrayBufferBytes(current);
     } else if (types.isDataView(current)) {
       record.kind = "dataView";
-      record.bytes = Array.from(new Uint8Array(DATA_VIEW_BUFFER.call(current), DATA_VIEW_OFFSET.call(current), DATA_VIEW_BYTE_LENGTH.call(current)));
+      const bytes = readDataViewBytes(current);
+      if (bytes) record.bytes = bytes;
+      else record.detached = true;
     } else if (types.isArrayBufferView(current)) {
       record.kind = "typedArray";
-      record.bytes = Array.from(new Uint8Array(TYPED_ARRAY_BUFFER.call(current), TYPED_ARRAY_OFFSET.call(current), TYPED_ARRAY_BYTE_LENGTH.call(current)));
-      skipIndices = TYPED_ARRAY_LENGTH.call(current);
+      const view = readTypedArrayView(current);
+      if (view.bytes) record.bytes = view.bytes;
+      else record.detached = true;
+      skipIndices = view.length;
     } else if (types.isBoxedPrimitive(current)) {
       record.kind = "boxed";
-      record.primitive = types.isBooleanObject(current) ? Boolean.prototype.valueOf.call(current)
-        : types.isNumberObject(current) ? Number.prototype.valueOf.call(current)
-          : types.isStringObject(current) ? String.prototype.valueOf.call(current)
-            : types.isBigIntObject(current) ? BigInt.prototype.valueOf.call(current)
-              : Symbol.prototype.valueOf.call(current);
+      record.primitive = readBoxedPrimitive(current);
     } else if (types.isNativeError(current)) {
       record.kind = "error";
       const descriptorOf = (key: string) => {
@@ -259,6 +262,7 @@ export function snapshot(value: unknown): unknown {
       record.name = descriptorOf("name");
       record.message = descriptorOf("message");
       record.cause = descriptorOf("cause");
+      record.errors = descriptorOf("errors");
     } else {
       record.kind = "object";
     }
@@ -267,6 +271,7 @@ export function snapshot(value: unknown): unknown {
         const index = Number(key);
         if (Number.isInteger(index) && index >= 0 && index < skipIndices && String(index) === key) continue;
       }
+      if (!Object.prototype.propertyIsEnumerable.call(current, key)) continue;
       const descriptor = Object.getOwnPropertyDescriptor(current, key);
       if (!descriptor?.enumerable) continue;
       const entry = "value" in descriptor
@@ -305,7 +310,11 @@ export interface ResolvedSpan {
 }
 
 /** Resolves a hidden or safe spec to the text it names and a stable span label in the original input. */
-export function resolveSpan(input: unknown, spec: HiddenSpec | SafeSpec): ResolvedSpan {
+export function resolveSpan(
+  input: unknown,
+  spec: HiddenSpec | SafeSpec,
+  { captureValue = false }: { captureValue?: boolean } = {},
+): ResolvedSpan {
   const normalized = typeof spec === "string" ? { text: spec } : spec;
   const path = normalized.path;
   const scoped = path === undefined ? input : readPath(input, path);
@@ -325,7 +334,7 @@ export function resolveSpan(input: unknown, spec: HiddenSpec | SafeSpec): Resolv
     label: path === undefined ? range : `${path}:${range}`,
     text,
     ...(path === undefined ? {} : { path }),
-    ...(path !== undefined && normalized.text === undefined ? { value: snapshot(scoped) } : {}),
+    ...(captureValue && path !== undefined && normalized.text === undefined ? { value: snapshot(scoped) } : {}),
     ...((normalized as { scoped?: true }).scoped ? { scoped: true as const } : {}),
   };
 }
@@ -355,7 +364,7 @@ interface ResolvedCase {
 export function resolveCase(testCase: RedactionCase, input: unknown): ResolvedCase {
   return {
     hidden: testCase.hidden.map((spec) => resolveSpan(input, spec)),
-    safe: (testCase.safe ?? []).map((spec) => resolveSpan(input, spec)),
+    safe: (testCase.safe ?? []).map((spec) => resolveSpan(input, spec, { captureValue: true })),
   };
 }
 

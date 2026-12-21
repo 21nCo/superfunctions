@@ -356,6 +356,124 @@ describe("redaction corpus harness hardening", () => {
     expect(flagGetterCalls).toBe(0);
     expect(differentFlags.floor.kept).toEqual([]);
     expect(differentFlags.floor.lost).toHaveLength(1);
+
+    // SharedArrayBuffer bytes and AggregateError.errors are captured getter-free in path-only safe snapshots.
+    let sabLengthCalls = 0;
+    const makeSab = (bytes: readonly number[]): SharedArrayBuffer => {
+      const sab = new SharedArrayBuffer(bytes.length);
+      new Uint8Array(sab).set(bytes);
+      Object.defineProperty(sab, "byteLength", {
+        configurable: true,
+        get() { sabLengthCalls += 1; return 0; },
+      });
+      return sab;
+    };
+    const sabCase: RedactionCase = {
+      ...sample(),
+      input: { build: () => ({ secret: "test-sab-secret", meta: { label: "buf", buf: makeSab([1, 2, 3, 4]) } }) },
+      hidden: [{ path: "secret" }],
+      safe: [{ path: "meta" }],
+    };
+    const sabChanged = await runCase(
+      testDriver("redact", async () => {
+        const value = { secret: "[REDACTED]", meta: { label: "buf", buf: makeSab([1, 2, 3, 9]) } };
+        return { output: flatten(value), value };
+      }),
+      sabCase,
+    );
+    expect(sabChanged.floor.kept).toEqual([]);
+    expect(sabChanged.floor.lost).toHaveLength(1);
+
+    const sabMutated = await runCase(
+      testDriver("redact", async (_tc, input) => {
+        const value = input as { secret: string; meta: { label: string; buf: SharedArrayBuffer } };
+        value.secret = "[REDACTED]";
+        new Uint8Array(value.meta.buf)[0] = 99;
+        return { output: flatten(value), value };
+      }),
+      sabCase,
+    );
+    expect(sabMutated.floor.kept).toEqual([]);
+    expect(sabMutated.floor.lost).toHaveLength(1);
+
+    const sabSame = await runCase(
+      testDriver("redact", async () => {
+        const value = { secret: "[REDACTED]", meta: { label: "buf", buf: makeSab([1, 2, 3, 4]) } };
+        return { output: flatten(value), value };
+      }),
+      sabCase,
+    );
+    expect(sabSame.floor.kept).toHaveLength(1);
+    expect(sabSame.floor.lost).toEqual([]);
+    expect(sabLengthCalls).toBe(0);
+
+    const aggregateCase: RedactionCase = {
+      ...sample(),
+      input: { build: () => ({ secret: "test-agg-secret", meta: new AggregateError([new Error("first")], "summary") }) },
+      hidden: [{ path: "secret" }],
+      safe: [{ path: "meta" }],
+    };
+    const aggChanged = await runCase(
+      testDriver("redact", async () => {
+        const value = { secret: "[REDACTED]", meta: new AggregateError([new Error("second")], "summary") };
+        return { output: flatten(value), value };
+      }),
+      aggregateCase,
+    );
+    expect(aggChanged.floor.kept).toEqual([]);
+    expect(aggChanged.floor.lost).toHaveLength(1);
+
+    const aggSame = await runCase(
+      testDriver("redact", async () => {
+        const value = { secret: "[REDACTED]", meta: new AggregateError([new Error("first")], "summary") };
+        return { output: flatten(value), value };
+      }),
+      aggregateCase,
+    );
+    expect(aggSame.floor.kept).toHaveLength(1);
+    expect(aggSame.floor.lost).toEqual([]);
+  });
+
+  it("snapshots only path-only safe spans so hidden objects with detached buffers reach the driver", async () => {
+    const makeDetachedPayload = () => {
+      const buf = new ArrayBuffer(4);
+      structuredClone(buf, { transfer: [buf] });
+      return { payload: { text: "token=test-detached-secret", raw: buf }, keep: "visible" };
+    };
+    const hiddenDetachedCase: RedactionCase = {
+      ...sample(),
+      input: { build: makeDetachedPayload },
+      hidden: [{ path: "payload" }],
+      safe: [{ path: "keep" }],
+    };
+    const resolved = resolveCase(hiddenDetachedCase, makeDetachedPayload());
+    expect("value" in resolved.hidden[0]).toBe(false);
+    expect("value" in resolved.safe[0]).toBe(true);
+
+    let driverCalls = 0;
+    const redacted = await runCase(
+      testDriver("redact", async () => {
+        driverCalls += 1;
+        const value = { payload: "[REDACTED]", keep: "visible" };
+        return { output: flatten(value), value };
+      }),
+      hiddenDetachedCase,
+    );
+    expect(driverCalls).toBe(1);
+    expect(redacted.floor.hidden).toHaveLength(1);
+    expect(redacted.floor.missed).toEqual([]);
+    expect(redacted.floor.kept).toHaveLength(1);
+
+    const leaked = await runCase(
+      testDriver("redact", async (_tc, input) => {
+        driverCalls += 1;
+        return { output: flatten(input), value: input };
+      }),
+      hiddenDetachedCase,
+    );
+    expect(driverCalls).toBe(2);
+    expect(leaked.floor.hidden).toEqual([]);
+    expect(leaked.floor.missed).toHaveLength(1);
   });
 
   it("detects builders via own data descriptors and fingerprints literal inputs without reading accessors", () => {
@@ -427,6 +545,83 @@ describe("redaction corpus harness hardening", () => {
     ]);
     expect(regExpFlagReads).toBe(0);
     expect(duplicateRegExps.join("\n")).toContain("same input as oauth/regexp-dup-1");
+
+    // Fingerprinting Error literals never materializes lazy native stacks or reads non-enumerable stack descriptors.
+    let prepareStackTraceCalls = 0;
+    const originalPrepareStackTrace = Error.prepareStackTrace;
+    const errA = new Error("test-error-token-a");
+    const errB = new Error("test-error-token-b");
+    const errDup1 = new Error("test-error-token-same");
+    const errDup2 = new Error("test-error-token-same");
+    const ctxErr = new Error("test-context-error");
+    const watchedErrors = new Set<object>([errA, errB, errDup1, errDup2, ctxErr]);
+    const stackDescriptorLookups: unknown[] = [];
+    const originalGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
+    const descSpy = vi.spyOn(Object, "getOwnPropertyDescriptor").mockImplementation((target, key) => {
+      if (key === "stack" && typeof target === "object" && target !== null && watchedErrors.has(target)) {
+        stackDescriptorLookups.push(target);
+      }
+      return originalGetOwnPropertyDescriptor(target, key);
+    });
+    let distinctErrors: string[];
+    let duplicateErrors: string[];
+    try {
+      Error.prepareStackTrace = () => {
+        prepareStackTraceCalls += 1;
+        throw new Error("prepareStackTrace should not be called during manifest validation");
+      };
+      distinctErrors = validateManifest([
+        { ...sample(), id: "oauth/error-a", context: { options: { cause: ctxErr } }, input: { token: "test-error-token", err: errA }, hidden: ["test-error-token"], safe: [] },
+        { ...sample(), id: "oauth/error-b", context: { options: { cause: ctxErr } }, input: { token: "test-error-token", err: errB }, hidden: ["test-error-token"], safe: [] },
+      ]);
+      duplicateErrors = validateManifest([
+        { ...sample(), id: "oauth/error-dup-1", input: { token: "test-error-token", err: errDup1 }, hidden: ["test-error-token"], safe: [] },
+        { ...sample(), id: "oauth/error-dup-2", input: { token: "test-error-token", err: errDup2 }, hidden: ["test-error-token"], safe: [] },
+      ]);
+    } finally {
+      Error.prepareStackTrace = originalPrepareStackTrace;
+      descSpy.mockRestore();
+    }
+    expect(prepareStackTraceCalls).toBe(0);
+    expect(stackDescriptorLookups).toEqual([]);
+    expect(distinctErrors).toEqual([]);
+    expect(duplicateErrors.join("\n")).toContain("same input as oauth/error-dup-1");
+
+    // Boxed primitives are fingerprinted by intrinsic value without invoking instance overrides.
+    let boxedOverrideCalls = 0;
+    const trapBoxed = <T extends object>(boxed: T): T => {
+      for (const prop of ["valueOf", "toJSON"] as const) {
+        Object.defineProperty(boxed, prop, {
+          configurable: true,
+          get() { boxedOverrideCalls += 1; throw new Error(`${prop} override read during manifest validation`); },
+        });
+      }
+      return boxed;
+    };
+    const boxedCase = (id: string, inputVal: object, ctxVal: object): RedactionCase => ({
+      ...sample(),
+      id,
+      context: { options: { boxed: ctxVal } },
+      input: { token: "test-boxed-token", boxed: inputVal },
+      hidden: ["test-boxed-token"],
+      safe: [],
+    });
+    const distinctBoxed = validateManifest([
+      boxedCase("oauth/boxed-num-1", trapBoxed(new Number(1)), trapBoxed(new Boolean(true))),
+      boxedCase("oauth/boxed-num-2", trapBoxed(new Number(2)), trapBoxed(new Boolean(true))),
+      boxedCase("oauth/boxed-neg-zero", trapBoxed(new Number(-0)), trapBoxed(new Boolean(true))),
+      boxedCase("oauth/boxed-pos-zero", trapBoxed(new Number(0)), trapBoxed(new Boolean(true))),
+      boxedCase("oauth/boxed-bool-false", trapBoxed(new Number(1)), trapBoxed(new Boolean(false))),
+    ]);
+    expect(boxedOverrideCalls).toBe(0);
+    expect(distinctBoxed).toEqual([]);
+
+    const duplicateBoxed = validateManifest([
+      boxedCase("oauth/boxed-dup-1", trapBoxed(new Number(7)), trapBoxed(new Boolean(false))),
+      boxedCase("oauth/boxed-dup-2", trapBoxed(new Number(7)), trapBoxed(new Boolean(false))),
+    ]);
+    expect(boxedOverrideCalls).toBe(0);
+    expect(duplicateBoxed.join("\n")).toContain("same input as oauth/boxed-dup-1");
   });
 
   it("requires oauth/caller-marker to emit the configured redactionMarker in accessToken and detail", async () => {

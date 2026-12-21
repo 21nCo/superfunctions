@@ -162,6 +162,19 @@ const REGEXP_FLAG_GETTERS = (
   const getter = Object.getOwnPropertyDescriptor(RegExp.prototype, prop)?.get as ((this: RegExp) => boolean) | undefined;
   return getter ? [[flag, getter] as const] : [];
 });
+const TYPED_ARRAY_PROTO = Object.getPrototypeOf(Uint8Array.prototype) as object;
+const TYPED_ARRAY_BUFFER = Object.getOwnPropertyDescriptor(TYPED_ARRAY_PROTO, "buffer")!.get as (this: ArrayBufferView) => ArrayBufferLike;
+const TYPED_ARRAY_OFFSET = Object.getOwnPropertyDescriptor(TYPED_ARRAY_PROTO, "byteOffset")!.get as (this: ArrayBufferView) => number;
+const TYPED_ARRAY_BYTE_LENGTH = Object.getOwnPropertyDescriptor(TYPED_ARRAY_PROTO, "byteLength")!.get as (this: ArrayBufferView) => number;
+const TYPED_ARRAY_LENGTH = Object.getOwnPropertyDescriptor(TYPED_ARRAY_PROTO, "length")!.get as (this: ArrayBufferView) => number;
+const TYPED_ARRAY_TAG = Object.getOwnPropertyDescriptor(TYPED_ARRAY_PROTO, Symbol.toStringTag)!.get as (this: ArrayBufferView) => string | undefined;
+const DATA_VIEW_BUFFER = Object.getOwnPropertyDescriptor(DataView.prototype, "buffer")!.get as (this: DataView) => ArrayBufferLike;
+const DATA_VIEW_OFFSET = Object.getOwnPropertyDescriptor(DataView.prototype, "byteOffset")!.get as (this: DataView) => number;
+const DATA_VIEW_BYTE_LENGTH = Object.getOwnPropertyDescriptor(DataView.prototype, "byteLength")!.get as (this: DataView) => number;
+const ARRAY_BUFFER_BYTE_LENGTH = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, "byteLength")!.get as (this: ArrayBuffer) => number;
+const SHARED_ARRAY_BUFFER_BYTE_LENGTH = typeof SharedArrayBuffer === "function"
+  ? Object.getOwnPropertyDescriptor(SharedArrayBuffer.prototype, "byteLength")?.get as ((this: SharedArrayBuffer) => number) | undefined
+  : undefined;
 
 /** Reads a RegExp's intrinsic source slot without invoking instance accessors. */
 export function readRegExpSource(value: RegExp): string {
@@ -175,6 +188,51 @@ export function readRegExpFlags(value: RegExp): string {
     if (getter.call(value)) flags += flag;
   }
   return flags;
+}
+
+/** Reads a boxed primitive's intrinsic value slot without invoking instance overrides. */
+export function readBoxedPrimitive(value: object): boolean | number | string | bigint | symbol {
+  if (types.isBooleanObject(value)) return Boolean.prototype.valueOf.call(value);
+  if (types.isNumberObject(value)) return Number.prototype.valueOf.call(value);
+  if (types.isStringObject(value)) return String.prototype.valueOf.call(value);
+  if (types.isBigIntObject(value)) return BigInt.prototype.valueOf.call(value);
+  return Symbol.prototype.valueOf.call(value);
+}
+
+/** Copies an ArrayBuffer's bytes without invoking instance accessors, or returns undefined if detached. */
+export function readArrayBufferBytes(value: ArrayBuffer): number[] | undefined {
+  try {
+    return Array.from(new Uint8Array(value, 0, ARRAY_BUFFER_BYTE_LENGTH.call(value)));
+  } catch {
+    return undefined;
+  }
+}
+
+/** Copies a SharedArrayBuffer's bytes without invoking instance accessors. */
+export function readSharedArrayBufferBytes(value: SharedArrayBuffer): number[] {
+  const byteLength = SHARED_ARRAY_BUFFER_BYTE_LENGTH?.call(value) ?? 0;
+  return Array.from(new Uint8Array(value, 0, byteLength));
+}
+
+/** Copies a DataView's bytes without invoking instance accessors, or returns undefined if detached. */
+export function readDataViewBytes(value: DataView): number[] | undefined {
+  try {
+    return Array.from(new Uint8Array(DATA_VIEW_BUFFER.call(value), DATA_VIEW_OFFSET.call(value), DATA_VIEW_BYTE_LENGTH.call(value)));
+  } catch {
+    return undefined;
+  }
+}
+
+/** Reads a TypedArray's intrinsic tag, length and raw bytes without invoking instance accessors. */
+export function readTypedArrayView(value: ArrayBufferView): { tag: string; length: number; bytes: number[] | undefined } {
+  const tag = TYPED_ARRAY_TAG.call(value) ?? "TypedArray";
+  const length = TYPED_ARRAY_LENGTH.call(value);
+  try {
+    const bytes = Array.from(new Uint8Array(TYPED_ARRAY_BUFFER.call(value), TYPED_ARRAY_OFFSET.call(value), TYPED_ARRAY_BYTE_LENGTH.call(value)));
+    return { tag, length, bytes };
+  } catch {
+    return { tag, length, bytes: undefined };
+  }
 }
 
 function fnSource(fn: unknown): string {
@@ -222,6 +280,7 @@ export function fingerprint(value: unknown): string {
           const index = Number(key);
           if (Number.isInteger(index) && index >= 0 && index < skipArrayLength && String(index) === key) continue;
         }
+        if (!Object.prototype.propertyIsEnumerable.call(current, key)) continue;
         const descriptor = Object.getOwnPropertyDescriptor(current, key);
         if (!descriptor?.enumerable) continue;
         const encodedKey = typeof key === "symbol" ? `y:${Symbol.prototype.toString.call(key)}` : `s:${JSON.stringify(key)}`;
@@ -259,8 +318,26 @@ export function fingerprint(value: unknown): string {
       const items = [...Set.prototype.values.call(current)].map(walk);
       return `set:[${items.join(",")}]{${props()}}`;
     }
+    if (types.isBoxedPrimitive(current)) {
+      return `boxed(${walk(readBoxedPrimitive(current))}){${props()}}`;
+    }
+    if (types.isArrayBuffer(current)) {
+      const bytes = readArrayBufferBytes(current);
+      return `ab:${bytes ? `[${bytes.join(",")}]` : "detached"}{${props()}}`;
+    }
+    if (types.isSharedArrayBuffer(current)) {
+      return `sab:[${readSharedArrayBufferBytes(current).join(",")}]{${props()}}`;
+    }
+    if (types.isDataView(current)) {
+      const bytes = readDataViewBytes(current);
+      return `dv:${bytes ? `[${bytes.join(",")}]` : "detached"}{${props()}}`;
+    }
+    if (types.isArrayBufferView(current)) {
+      const view = readTypedArrayView(current);
+      return `ta(${view.tag}):${view.bytes ? `[${view.bytes.join(",")}]` : "detached"}{${props(view.length)}}`;
+    }
     if (types.isNativeError(current)) {
-      return `err(${errorProp(current, "name")},${errorProp(current, "message")},${errorProp(current, "stack")}){${props()}}`;
+      return `err(${errorProp(current, "name")},${errorProp(current, "message")},${errorProp(current, "cause")},${errorProp(current, "errors")}){${props()}}`;
     }
     return `obj:{${props()}}`;
   };
