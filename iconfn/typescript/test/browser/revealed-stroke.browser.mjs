@@ -217,11 +217,13 @@ for (const framework of ["react", "svelte"]) {
       await expect.poll(() => widths(page, 12, 32)).toEqual([8, 8]);
     });
 
-    test("keeps the host width rule when the token is disabled", async ({ page }) => {
+    test("keeps the host width rule when the token is toggled", async ({ page }) => {
       await render(page, "WidthSelectors", "");
       await page.locator("main").evaluate((main) => main.classList.add("host-width"));
       await reveal(page);
       await expect.poll(() => widths(page, 12, 32)).toEqual([5, 1]);
+      await render(page, "WidthSelectors");
+      await expect.poll(() => widths(page, 12, 32)).toEqual([5, 8]);
     });
   });
 }

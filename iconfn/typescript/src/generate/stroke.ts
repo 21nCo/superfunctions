@@ -398,3 +398,7 @@ export function scopedWidthDeclaration(node: StrokeElement, properties: readonly
     inline && value ? value : "revert-layer");
   return `stroke-width:${width}${important ? " !important" : ""}`;
 }
+
+export function hasInlineStrokeWidth(node: StrokeElement): boolean {
+  return presentationDeclaration(node, "stroke-width", widthDeclaration).inline;
+}

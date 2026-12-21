@@ -2,8 +2,8 @@ import { SaxesParser } from "saxes";
 import { componentIdPrefix, inheritedStrokeProperty } from "../component-tokens.js";
 import { duotoneLayers, duotoneRule } from "./duotone.js";
 import {
-  componentStrokeTargets, hasCurrentColorStroke, revealedStrokeTargets, scopedWidthDeclaration, tokenizedWidth,
-  type StrokeElement,
+  componentStrokeTargets, hasCurrentColorStroke, hasInlineStrokeWidth, revealedStrokeTargets, scopedWidthDeclaration,
+  tokenizedWidth, type StrokeElement,
 } from "./stroke.js";
 
 const svg = "http://www.w3.org/2000/svg";
@@ -188,7 +188,8 @@ export function prepareIconBody(
     return rewritten;
   };
 
-  const instanceParts = chunks.map((chunk) => {
+  const directRules = new Map<string, string>();
+  const markup = chunks.map((chunk) => {
     if (typeof chunk === "string") return chunk;
     let attributes = chunk.attributes;
     if (duotone && secondary?.has(chunk)) {
@@ -210,7 +211,13 @@ export function prepareIconBody(
       });
       const direct = stable.direct.get(chunk);
       const definition = stable.definitions.get(chunk);
-      if (direct || definition) {
+      if (direct && !definition && !hasInlineStrokeWidth(chunk)) {
+        // A layered rule leaves host stroke-width rules above the generated
+        // token while keeping the authored attributes available to selectors.
+        const scope = direct === inheritedStrokeProperty ? "revealed" : "visible";
+        rewritten.push(["data-iconfn-stroke", scope]);
+        directRules.set(scope, `[data-iconfn-stroke="${scope}"]{stroke-width:var(${direct}, revert-layer)}`);
+      } else if (direct || definition) {
         const properties = [...(definition?.values() ?? []), ...(direct ? [direct] : [])];
         declarations.push(scopedWidthDeclaration(chunk, properties));
       }
@@ -222,7 +229,9 @@ export function prepareIconBody(
     }
     const attrs = rewritten.map(([name, value]) => ` ${name}="${attributeXml(value)}"`).join("");
     return `<${chunk.element}${attrs}${chunk.selfClosing ? "/" : ""}>`;
-  }).join("").split(instanceMarker);
+  }).join("");
+  const stylesheet = directRules.size ? `<style>@layer iconfn{${[...directRules.values()].join("")}}</style>` : "";
+  const instanceParts = (stylesheet + markup).split(instanceMarker);
   return {
     body: instanceParts.join(componentIdPrefix(component, timedIds)), instanceParts, tokenStroke,
     scopedStroke: !!(scoped || stable), ...(stable && visibleToken ? { visibleScopedStroke: true } : {}),

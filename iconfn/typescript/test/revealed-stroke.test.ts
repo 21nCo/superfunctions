@@ -9,7 +9,7 @@ import { runCli } from "../src/command.js";
 import { fixtureSet, linkFixturePackage } from "./fixtures/icon-set.js";
 
 const io = { log: () => {}, error: vi.fn() };
-const scopedPath = '<path display="none" stroke="currentColor" style="stroke-width:var(--iconfn-inherited-stroke-width, revert-layer)"/>';
+const scopedPath = '<path display="none" stroke="currentColor" data-iconfn-stroke="revealed"/>';
 const originalPath = '<path display="none" stroke="currentColor"/>';
 let project: string;
 
@@ -39,6 +39,7 @@ function svgStart(markup: string): string {
 
 function expectScoped(markup: string) {
   expect(markup).toContain(scopedPath);
+  expect(markup).toContain('stroke-width:var(--iconfn-inherited-stroke-width, revert-layer)');
   expect(markup).toContain('<path stroke="red" stroke-width="6"/>');
   expect(svgStart(markup)).toMatch(/--iconfn-inherited-stroke-width: ?var\(--uifn-icon-stroke-strong, 2\.25\)/);
   expect(svgStart(markup)).not.toMatch(/stroke-width=/);
