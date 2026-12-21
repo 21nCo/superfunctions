@@ -175,20 +175,11 @@ export function createUIFnPortal(
     });
   };
 
-  const move = () => {
-    const target = resolveUIFnPortalTarget(scope, options.target);
-    releaseBranch();
-    releaseBranch = () => undefined;
-    if (options.disabled || !target) {
-      if (!options.disabled && !target) {
-        throw createUIFnError({
-          code: 'UIFN_DOM_SCOPE_INVALID',
-          package: '@uifn/dom',
-          component: 'Portal',
-          message: `Portal ${options.id} could not resolve its target in the injected root.`,
-          details: { portalId: options.id },
-        });
-      }
+  const move = (nextOptions: UIFnPortalOptions) => {
+    if (nextOptions.disabled) {
+      options = nextOptions;
+      releaseBranch();
+      releaseBranch = () => undefined;
       if (originalParent && placeholder.parentNode === originalParent) {
         originalParent.insertBefore(node, placeholder.nextSibling);
       }
@@ -196,36 +187,49 @@ export function createUIFnPortal(
       clearContext();
       return;
     }
+    const target = resolveUIFnPortalTarget(scope, nextOptions.target);
+    if (!target) {
+      throw createUIFnError({
+        code: 'UIFN_DOM_SCOPE_INVALID',
+        package: '@uifn/dom',
+        component: 'Portal',
+        message: `Portal ${nextOptions.id} could not resolve its target in the injected root.`,
+        details: { portalId: nextOptions.id },
+      });
+    }
     if (element) {
-      const selector = `[data-uifn-portal-id="${escapeAttribute(options.id)}"]`;
+      const selector = `[data-uifn-portal-id="${escapeAttribute(nextOptions.id)}"]`;
       const duplicate = target.querySelector<Element>(selector) ?? scope.query<Element>(selector);
       if (duplicate && duplicate !== element) {
         throw createUIFnError({
           code: 'UIFN_PORTAL_HYDRATION_DUPLICATE',
           package: '@uifn/dom',
           component: 'Portal',
-          message: `Portal ${options.id} would create a duplicate hydrated node.`,
-          details: { portalId: options.id },
+          message: `Portal ${nextOptions.id} would create a duplicate hydrated node.`,
+          details: { portalId: nextOptions.id },
         });
       }
-      element.setAttribute('data-uifn-portal-id', options.id);
     }
+    options = nextOptions;
+    releaseBranch();
+    releaseBranch = () => undefined;
+    if (element) element.setAttribute('data-uifn-portal-id', nextOptions.id);
     target.appendChild(node);
     // Register after the move so shadow-root ownership and composed ancestry are
     // observable to the branch callback.
-    if (element && options.registerBranch) releaseBranch = options.registerBranch(element);
+    if (element && nextOptions.registerBranch) releaseBranch = nextOptions.registerBranch(element);
     mountedTarget = target;
     applyContext();
     scope.environment.trace({
       kind: 'dom-portal',
       operation: 'mount',
       timestamp: scope.environment.now(),
-      details: { portalId: options.id, targetNodeName: target.nodeName },
+      details: { portalId: nextOptions.id, targetNodeName: target.nodeName },
     });
   };
 
   try {
-    move();
+    move(options);
   } catch (error) {
     releaseBranch();
     clearContext();
@@ -252,8 +256,7 @@ export function createUIFnPortal(
     },
     update(next) {
       assertAlive('update portal');
-      options = { ...options, ...next };
-      move();
+      move({ ...options, ...next });
     },
     destroy() {
       if (destroyed) return;

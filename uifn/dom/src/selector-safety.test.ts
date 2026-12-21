@@ -12,6 +12,7 @@ vi.mock('./overlay', () => ({
 }));
 
 const { uifnTourOverlayAdapterBinding } = await import('./adapter-bindings');
+const { createUIFnDismissableLayerStack } = await import('./layers');
 const { createUIFnMenuDomBinding } = await import('./navigation');
 const { createUIFnDomPlatform } = await import('./platform');
 const { createUIFnPortal, resolveUIFnPortalTarget } = await import('./portal');
@@ -73,6 +74,69 @@ describe('malformed caller selectors', () => {
     scope.destroy();
   });
 
+  it.each(malformedSelectors)('updating a mounted portal to %s throws and preserves its mount and branch registration', (selector) => {
+    const scope = createUIFnDomScope({ root: document });
+    const layerElement = document.createElement('div');
+    const source = document.createElement('div');
+    const initialTarget = document.createElement('div');
+    const outside = document.createElement('div');
+    const node = document.createElement('button');
+    source.append(node);
+    document.body.append(layerElement, source, initialTarget, outside);
+
+    let dismissed = false;
+    let branchReleased = 0;
+    const stack = createUIFnDismissableLayerStack(scope);
+    const layer = stack.register({
+      element: layerElement,
+      onDismiss: () => {
+        dismissed = true;
+      },
+    });
+    const portal = createUIFnPortal(scope, {
+      id: 'example-mounted-portal',
+      node,
+      target: initialTarget,
+      registerBranch: (element) => {
+        const release = layer.addBranch(element);
+        return () => {
+          branchReleased += 1;
+          release();
+        };
+      },
+    });
+
+    let thrown: unknown;
+    try {
+      portal.update({ target: selector });
+    } catch (error) {
+      thrown = error;
+    }
+
+    expect(thrown).not.toBeInstanceOf(SyntaxError);
+    expect(isUIFnError(thrown)).toBe(true);
+    expect((thrown as { code: string }).code).toBe('UIFN_DOM_SCOPE_INVALID');
+    expect(branchReleased).toBe(0);
+    expect(portal.mounted).toBe(true);
+    expect(portal.target).toBe(initialTarget);
+    expect(node.parentNode).toBe(initialTarget);
+
+    node.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }));
+    expect(dismissed).toBe(false);
+
+    outside.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }));
+    expect(dismissed).toBe(true);
+
+    portal.update({ restoreOnDestroy: true });
+    expect(portal.target).toBe(initialTarget);
+
+    portal.destroy();
+    expect(branchReleased).toBe(2);
+    layer.destroy();
+    stack.destroy();
+    scope.destroy();
+  });
+
   it('rethrows failures that are not selector syntax errors', async () => {
     const { queryUIFnSelector } = await import('./selector');
     const failure = new TypeError('example failure');
@@ -86,17 +150,19 @@ describe('menu item lookup by data-value', () => {
   it.each([
     ['quote, backslash and line break', awkward],
     ['malformed selector text', '[data-x="'],
+    ['malformed pseudo-element selector text', ':::'],
   ])('focuses the item whose value contains %s, not a prefix match', async (_label, value) => {
+    const prefixValue = value.slice(0, Math.min(4, value.length - 1));
     const platform = createUIFnDomPlatform({ root: document });
     const controller = createMenuController({
       defaultOpen: true,
-      items: [{ id: value.slice(0, 4), textValue: 'Prefix' }, { id: value, textValue: 'Exact' }],
+      items: [{ id: prefixValue, textValue: 'Prefix' }, { id: value, textValue: 'Exact' }],
     });
     controller.actions.focusItem(value);
     const trigger = document.createElement('button');
     const content = document.createElement('div');
     const prefix = document.createElement('button');
-    prefix.setAttribute('data-value', value.slice(0, 4));
+    prefix.setAttribute('data-value', prefixValue);
     const exact = document.createElement('button');
     exact.setAttribute('data-value', value);
     content.append(prefix, exact);
