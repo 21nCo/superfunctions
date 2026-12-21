@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.2.1
+
+Patch release of `@datafn/client` only; `@datafn/server` stays at 0.10.0.
 
 ### Fixed
 
@@ -14,8 +16,8 @@
   keep expiring by queued age.
 - An entry queued by 0.2.0 or earlier has no `sentAt`. If it is younger than
   `sync.pushMaxAgeMs` (counted from when it was queued) it is sent; if it is older
-  it is held instead of being sent or dropped, because a resend could apply twice once the server's receipt has
-  expired. Held edits show in `getStatus().needsReview` and are settled with
+  it is held instead of being sent or dropped, because a resend could apply twice
+  once the server's receipt has expired. Held edits show in `getStatus().needsReview` and are settled with
   `client.sync.listHeldEdits()` and `client.sync.resolveHeldEdits("send" | "discard")`.
 
 ## 0.2.0
