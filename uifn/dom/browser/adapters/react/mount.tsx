@@ -5,8 +5,15 @@ import type { AdapterScenarioModule } from '../scenario';
 import { LongPopupsScenario } from './LongPopupsScenario';
 import { TabsScenario } from './TabsScenario';
 import { TypeaheadScenario } from './TypeaheadScenario';
+import { ToolbarScenario } from './ToolbarScenario';
+import { TOOLBAR_SCENARIOS } from '../toolbar';
 
-const scenarios: Record<string, React.ComponentType> = { 'long-popups': LongPopupsScenario, tabs: TabsScenario, typeahead: TypeaheadScenario };
+const scenarios: Record<string, React.ComponentType> = {
+  'long-popups': LongPopupsScenario,
+  tabs: TabsScenario,
+  typeahead: TypeaheadScenario,
+  ...Object.fromEntries(Object.entries(TOOLBAR_SCENARIOS).map(([name, options]) => [name, () => <ToolbarScenario {...options} />])),
+};
 
 export const mountScenario: AdapterScenarioModule['mountScenario'] = (scenario, target) => {
   const Scenario = scenarios[scenario];

@@ -4,8 +4,17 @@ import type { AdapterScenarioModule } from '../scenario';
 import { LongPopupsScenario } from './LongPopupsScenario';
 import { TabsScenario } from './TabsScenario';
 import { TypeaheadScenario } from './TypeaheadScenario';
+import { ToolbarScenario } from './ToolbarScenario';
+import { TOOLBAR_SCENARIOS } from '../toolbar';
 
-const scenarios: Record<string, Component> = { 'long-popups': LongPopupsScenario, tabs: TabsScenario, typeahead: TypeaheadScenario };
+// The polymorphic case renders a button as a link through React's render prop only.
+const toolbarScenarios = Object.entries(TOOLBAR_SCENARIOS).filter(([, options]) => !options.polymorphic);
+const scenarios: Record<string, Component> = {
+  'long-popups': LongPopupsScenario,
+  tabs: TabsScenario,
+  typeahead: TypeaheadScenario,
+  ...Object.fromEntries(toolbarScenarios.map(([name, options]) => [name, () => <ToolbarScenario {...options} />])),
+};
 
 export const mountScenario: AdapterScenarioModule['mountScenario'] = (scenario, target) => {
   const Scenario = scenarios[scenario];

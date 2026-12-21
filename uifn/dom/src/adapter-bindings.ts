@@ -228,10 +228,10 @@ export function createUIFnRovingFocusAdapterBinding(
           attributeFilter: ['disabled', 'aria-disabled', 'hidden', 'inert', 'class', 'style'],
         }, true);
         add({ destroy: disconnect });
+        // Any ancestor attribute can match a CSS rule that hides or shows the toolbar, such as data-state toggling
+        // visibility, which changes no box size. The binding never writes to ancestors, so this cannot loop.
         for (let ancestor = root.parentElement; ancestor; ancestor = ancestor.parentElement) {
-          add({ destroy: scope.observeMutation(ancestor, syncItems, {
-            attributeFilter: ['disabled', 'hidden', 'inert', 'class', 'style'],
-          }, true) });
+          add({ destroy: scope.observeMutation(ancestor, syncItems, { attributes: true }, true) });
         }
         // A CSS rule can change the box without changing the DOM, such as at a media query breakpoint.
         for (const { element } of getControls()) {
