@@ -1,6 +1,18 @@
 import { QueryOptions, QueryResult } from "./types";
 import { StorageAdapter } from "../storage/types";
 
+function compareRangeValues(left: unknown, right: unknown): number {
+  const first = left instanceof Date ? left.getTime() : left;
+  const second = right instanceof Date ? right.getTime() : right;
+  if (typeof first === "number" && typeof second === "number" && Number.isFinite(first) && Number.isFinite(second)) {
+    return first - second;
+  }
+  if (typeof first === "string" && typeof second === "string") {
+    return first < second ? -1 : first > second ? 1 : 0;
+  }
+  return Number.NaN;
+}
+
 export class QueryEngine {
   private storage: StorageAdapter;
 
@@ -57,10 +69,10 @@ export class QueryEngine {
         // Operator logic
         if ("eq" in f && value !== f.eq) return false;
         if ("neq" in f && value === f.neq) return false;
-        if ("gt" in f && value <= f.gt) return false;
-        if ("gte" in f && value < f.gte) return false;
-        if ("lt" in f && value >= f.lt) return false;
-        if ("lte" in f && value > f.lte) return false;
+        if ("gt" in f && !(compareRangeValues(value, f.gt) > 0)) return false;
+        if ("gte" in f && !(compareRangeValues(value, f.gte) >= 0)) return false;
+        if ("lt" in f && !(compareRangeValues(value, f.lt) < 0)) return false;
+        if ("lte" in f && !(compareRangeValues(value, f.lte) <= 0)) return false;
         if ("contains" in f && !String(value).includes(f.contains)) return false;
         if ("exists" in f && f.exists === (value === undefined || value === null)) return false;
       }
