@@ -9,6 +9,7 @@ import {
   findRelationMatch,
   firstEndpoint,
   getReadableRelationFields,
+  isSelfHtree,
   relationFkFieldForManyOne,
   getJoinStoreKey,
   relationTargetEndpoint,
@@ -137,8 +138,9 @@ export async function expandRelation(
   if (relation.type === "htree") {
     const targetResource = firstEndpoint(targetEndpoint);
     let targets: Record<string, unknown>[] = [];
-    const inlineChildren = !relationPage && relationName === "children" &&
-      subSelect.some((token) => token === "*" || token === "**");
+    const inlineChildren = !relationPage && isForward && relationName === "children" &&
+      isSelfHtree(relation, resource) && wantsExpansion &&
+      subSelect.every((token) => token === "*" || token === "**");
     const deep = inlineChildren
       ? subSelect.lastIndexOf("**") > subSelect.lastIndexOf("*")
       : subSelect.includes("**");
@@ -183,7 +185,7 @@ export async function expandRelation(
     );
     const target = schema.resources.find((entry) => entry.name === targetResource);
     const fields = inlineChildren && isForward && target && getReadableRelationFields(schema, target);
-    if (!fields || !subSelect.every((token) => token === "*" || token === "**")) return result;
+    if (!fields) return result;
     return result.map((row) =>
       Object.fromEntries(Object.entries(row).filter(([key]) => fields.has(key))),
     );

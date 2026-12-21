@@ -276,6 +276,19 @@ describe("public htree query parity", () => {
     expect(requests).not.toContain("/datafn/query");
   });
 
+  it("does not expand FK-only children for mixed projections", async () => {
+    await startFixture(schema);
+    await seedAndClone([
+      { id: root, lineage: null },
+      { id: legacy, upperId: root },
+    ]);
+    const row = await client.table("objective").select(root, {
+      select: ["children.*", "children.privateNote"],
+    });
+    expect(row?.children).toEqual([]);
+    expect(requests).not.toContain("/datafn/query");
+  });
+
   it("keeps recursive expansion in relation pages with both wildcards", async () => {
     await startFixture(schema);
     const grand = "objective:grand";
