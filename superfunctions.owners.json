@@ -280,6 +280,7 @@
     "uifn-theme": "public",
     "uifn-theme-tailwind": "public",
     "uifn-tokens": "public",
+    "watchfn": "public",
     "watchfn-browser": "public",
     "watchfn-core": "public"
   },

@@ -20,6 +20,7 @@ The legacy core accepts `{ name, properties? }` events. Start the instance and s
 
 ## Quick start
 
+<!-- region:usage -->
 ```ts
 import { createMemoryStorage, createWatch } from "@watchfn/core";
 
@@ -40,6 +41,7 @@ const { events, truncated } = await watch.query({
 
 await watch.stop();
 ```
+<!-- endregion:usage -->
 
 ### Durable SQLite storage
 
