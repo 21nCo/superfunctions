@@ -246,12 +246,41 @@ export interface DownloadDescriptor {
 }
 
 /**
+ * Descriptor returned by `DownloadMountFiles.getDownloadUrl`.
+ *
+ * Custom implementations should set `source` explicitly (`'signed'` for a
+ * storage-signed URL or `'proxy'` when storage cannot sign) so routing,
+ * caching and diagnostics follow the descriptor's source regardless of URL
+ * shape. `source` is internal to the mount and omitted from HTTP responses.
+ *
+ * When `source` is omitted (as in `FileService.getDownloadUrl`), only
+ * `FileService`'s exact unsigned fallback (`{ url: '/proxy/files/...' }` with
+ * no own `headers` property) is recognised as `'proxy'`; all other results
+ * are treated as `'signed'`.
+ */
+export interface DownloadMountDescriptor extends DownloadDescriptor {
+  source?: 'signed' | 'proxy';
+}
+
+/** Minimal file record shape returned by `DownloadMountFiles.getFile`. */
+export interface DownloadMountFileRecord {
+  currentVersionId: string;
+}
+
+/**
  * The FileFn calls a download mount makes; `FileService` (`fileFn.services.files`)
  * provides them. Each one authorises the caller in `ctx`.
  */
 export interface DownloadMountFiles<Ctx> {
-  getFile(fileId: string, ctx: Ctx, versionId?: string): Promise<unknown>;
-  getDownloadUrl(fileId: string, versionId: string | undefined, ctx: Ctx): Promise<DownloadDescriptor>;
+  getFile(fileId: string, ctx: Ctx, versionId?: string): Promise<DownloadMountFileRecord>;
+  /** Optional version lookup used to validate the target or current version without signing (`FileService` provides it). */
+  getVersion?(fileId: string, versionId: string, ctx: Ctx): Promise<unknown>;
+  getDownloadUrl(
+    fileId: string,
+    versionId: string | undefined,
+    ctx: Ctx,
+    options?: { disposition: 'inline' | 'attachment' },
+  ): Promise<DownloadMountDescriptor>;
   getDownloadStream(fileId: string, versionId: string | undefined, ctx: Ctx): Promise<DownloadHeadersInput & {
     stream: ReadableStream;
   }>;
@@ -287,9 +316,21 @@ export interface DownloadMountOptions<Ctx> {
    * non-inline-safe types). When `false` (the default), every `describe`
    * descriptor points at `proxyUrl`, so the host's proxy enforces
    * `Content-Disposition`, `X-Content-Type-Options: nosniff` and the
-   * sandboxing CSP. Default false.
+   * sandboxing CSP. Attachment descriptors additionally require
+   * `signerEnforcesAttachment: true`. Default false.
    */
   signerGuaranteesSafeHeaders?: boolean;
+  /**
+   * Set only when the storage signer also enforces `Content-Disposition: attachment`
+   * for attachment downloads (for example through a custom `files.getDownloadUrl`
+   * that applies `options.disposition`, or storage metadata that forces
+   * attachment delivery). FileFn's built-in `FileService.getDownloadUrl` passes
+   * only `responseContentType`, not `Content-Disposition`, so leaving this
+   * `false` (the default) routes omitted and explicit `attachment` descriptors
+   * through `proxyUrl` even when `signerGuaranteesSafeHeaders` is `true`. Has
+   * no effect while `signerGuaranteesSafeHeaders` is `false`. Default false.
+   */
+  signerEnforcesAttachment?: boolean;
   /** Receives diagnostics per request (and on mid-stream proxy failure), with no credentials. */
   onDiagnostic?: (diagnostic: DownloadMountDiagnostic) => void;
 }
@@ -362,23 +403,63 @@ function failureOf(error: unknown): FailureShape {
 }
 
 /**
- * Recognises only `FileService.getDownloadUrl`'s unsigned proxy fallback
- * (`{ url: '/proxy/files/...' }` with no `headers` property). Any actual signer
- * result—including root-relative paths, paths under `/proxy/`, or descriptors
- * with `headers`—is preserved as a signed descriptor.
+ * Determines whether a `getDownloadUrl` result represents an unsigned proxy
+ * fallback. Explicit `source` takes precedence; when omitted (as in
+ * `FileService.getDownloadUrl`), only `FileService`'s exact `/proxy/files/...`
+ * fallback with no own `headers` property counts as a proxy fallback.
  */
-function isFileServiceProxyFallback(
-  resolved: DownloadDescriptor,
+function isProxyFallbackDescriptor(
+  resolved: DownloadMountDescriptor,
   fileId: string,
   versionId: string | undefined,
 ): boolean {
-  if (resolved.headers !== undefined || 'headers' in resolved) {
+  if (resolved.source === 'proxy') {
+    return true;
+  }
+  if (resolved.source === 'signed') {
+    return false;
+  }
+  if (resolved.headers !== undefined || Object.hasOwn(resolved, 'headers')) {
     return false;
   }
   const expected = versionId
     ? `/proxy/files/${fileId}/versions/${versionId}/download`
     : `/proxy/files/${fileId}/download`;
   return resolved.url === expected;
+}
+
+/**
+ * Authorises the caller and verifies that the requested version—or the file's
+ * current version when `versionId` is omitted—exists, without invoking the
+ * storage signer.
+ */
+async function authorizeDownloadTarget<Ctx>(
+  files: DownloadMountFiles<Ctx>,
+  fileId: string,
+  versionId: string | undefined,
+  ctx: Ctx,
+): Promise<void> {
+  if (versionId) {
+    if (typeof files.getVersion === 'function') {
+      await files.getVersion(fileId, versionId, ctx);
+    } else {
+      await files.getFile(fileId, ctx, versionId);
+    }
+    return;
+  }
+  const file = await files.getFile(fileId, ctx);
+  const currentVersionId =
+    file && typeof file === 'object' && typeof file.currentVersionId === 'string'
+      ? file.currentVersionId
+      : '';
+  if (!currentVersionId) {
+    throw new FileFnError(ErrorCodes.NOT_FOUND, 'Version not found', 404);
+  }
+  if (typeof files.getVersion === 'function') {
+    await files.getVersion(fileId, currentVersionId, ctx);
+  } else {
+    await files.getFile(fileId, ctx, currentVersionId);
+  }
 }
 
 function guardDownloadStream(
@@ -448,6 +529,9 @@ function guardDownloadStream(
  *
  * - Unless `signerGuaranteesSafeHeaders` is set, every descriptor points at
  *   the host's hardened proxy (both default `attachment` and `inline`).
+ * - Default and explicit `attachment` descriptors also point at the host's
+ *   proxy unless `signerEnforcesAttachment` is set alongside
+ *   `signerGuaranteesSafeHeaders`.
  * - Any descriptor coming from a storage signer is sent with `no-store`,
  *   regardless of URL shape; host proxy descriptors are `private, no-cache`.
  * - Failures answer with the stable FileFn status and code, or a generic 500,
@@ -455,7 +539,13 @@ function guardDownloadStream(
  *   diagnostics so storage or signer credentials never leak.
  */
 export function createDownloadMount<Ctx>(options: DownloadMountOptions<Ctx>) {
-  const { files, proxyUrl, signerGuaranteesSafeHeaders = false, onDiagnostic } = options;
+  const {
+    files,
+    proxyUrl,
+    signerGuaranteesSafeHeaders = false,
+    signerEnforcesAttachment = false,
+    onDiagnostic,
+  } = options;
 
   function report(diagnostic: DownloadMountDiagnostic): void {
     if (!onDiagnostic) return;
@@ -499,20 +589,31 @@ export function createDownloadMount<Ctx>(options: DownloadMountOptions<Ctx>) {
         let isProxy: boolean;
         let reason: string | undefined;
         if (!signerGuaranteesSafeHeaders) {
-          // Authorise as the download route would, without minting a signed URL
-          // from a signer that cannot guarantee safe delivery headers.
-          await files.getFile(fileId, ctx, versionId);
+          // Authorise and validate the target version without minting a signed
+          // URL from a signer that cannot guarantee safe delivery headers.
+          await authorizeDownloadTarget(files, fileId, versionId, ctx);
           descriptor = { url: proxyUrl(fileId, versionId, disposition) };
           isProxy = true;
           reason = 'signer-headers-unverified';
+        } else if (disposition === 'attachment' && !signerEnforcesAttachment) {
+          // Built-in FileService signing sets responseContentType only, not
+          // Content-Disposition: attachment. Route attachment downloads through
+          // the host proxy unless the signer enforces attachment delivery.
+          await authorizeDownloadTarget(files, fileId, versionId, ctx);
+          descriptor = { url: proxyUrl(fileId, versionId, disposition) };
+          isProxy = true;
+          reason = 'signer-attachment-unverified';
         } else {
-          const resolved = await files.getDownloadUrl(fileId, versionId, ctx);
-          if (isFileServiceProxyFallback(resolved, fileId, versionId)) {
+          const resolved = await files.getDownloadUrl(fileId, versionId, ctx, { disposition });
+          if (isProxyFallbackDescriptor(resolved, fileId, versionId)) {
             descriptor = { url: proxyUrl(fileId, versionId, disposition) };
             isProxy = true;
             reason = 'storage-cannot-sign';
           } else {
-            descriptor = { url: resolved.url, ...(resolved.headers ? { headers: resolved.headers } : {}) };
+            descriptor = {
+              url: resolved.url,
+              ...(resolved.headers !== undefined ? { headers: resolved.headers } : {}),
+            };
             isProxy = false;
           }
         }
@@ -530,15 +631,18 @@ export function createDownloadMount<Ctx>(options: DownloadMountOptions<Ctx>) {
     async proxy(request: DownloadMountRequest<Ctx>): Promise<Response> {
       const { fileId, ctx, requestId } = request;
       const versionId = request.versionId || undefined;
+      let openedStream: ReadableStream | undefined;
+      let openedReader: ReadableStreamDefaultReader<unknown> | undefined;
       try {
         const result = await files.getDownloadStream(fileId, versionId, ctx);
+        openedStream = result.stream;
         const headers = buildDownloadHeaders(result);
         // Inline only when asked for and the type is safe; a download by default.
         if (request.disposition !== 'inline') {
           headers['Content-Disposition'] = contentDisposition('attachment', result.fileName);
         }
-        const reader = result.stream.getReader();
-        const stream = guardDownloadStream(reader, (error) => {
+        openedReader = result.stream.getReader();
+        const stream = guardDownloadStream(openedReader, (error) => {
           const failure = failureOf(error);
           report({
             operation: 'proxy',
@@ -553,12 +657,24 @@ export function createDownloadMount<Ctx>(options: DownloadMountOptions<Ctx>) {
           });
           return new FileFnError(failure.code, failure.message, failure.status);
         });
-        report({ operation: 'proxy', outcome: 'proxy', fileId, versionId, requestId });
-        return new Response(stream, {
+        const response = new Response(stream, {
           status: 200,
           headers: { ...headers, 'Cache-Control': 'private, no-cache' },
         });
+        openedStream = undefined;
+        openedReader = undefined;
+        report({ operation: 'proxy', outcome: 'proxy', fileId, versionId, requestId });
+        return response;
       } catch (error) {
+        try {
+          if (openedReader) {
+            void openedReader.cancel().catch(() => {});
+          } else if (openedStream && typeof openedStream.cancel === 'function') {
+            void openedStream.cancel().catch(() => {});
+          }
+        } catch {
+          // Best-effort cleanup of an unreturned stream.
+        }
         return failed('proxy', request, error);
       }
     },

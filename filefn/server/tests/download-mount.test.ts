@@ -9,7 +9,8 @@ import {
   createDownloadMount,
   createFileFn,
   forbidden,
-  type DownloadDescriptor,
+  notFound,
+  type DownloadMountDescriptor,
   type DownloadMountDiagnostic,
   type DownloadMountFiles,
 } from '../src/index.js';
@@ -45,18 +46,42 @@ const ALL_FAKE_SECRETS = [FAKE_USER, FAKE_PASS, FAKE_PATH_SECRET, FAKE_SIGNATURE
 const OWNER: Ctx = { principalId: 'owner', tenantId: 'tenant-1' };
 const STRANGER: Ctx = { principalId: 'stranger', tenantId: 'tenant-2' };
 
-function fakeFiles(sign: (fileId: string) => Promise<DownloadDescriptor> = async () => ({ url: SIGNED_URL })) {
+function fakeFiles(
+  sign: (fileId: string, options?: { disposition: 'inline' | 'attachment' }) => Promise<DownloadMountDescriptor> = async () => ({
+    url: SIGNED_URL,
+    source: 'signed',
+  }),
+  config: { missingVersions?: Set<string>; omitGetVersion?: boolean } = {},
+) {
   const authorise = (fileId: string, ctx: Ctx) => {
     if (!FIXTURES[fileId]) throw forbidden();
     if (ctx.principalId !== OWNER.principalId) throw forbidden();
     return FIXTURES[fileId];
   };
+  const checkVersion = (fileId: string, versionId: string) => {
+    if (config.missingVersions?.has(`${fileId}:${versionId}`)) {
+      throw notFound('Version');
+    }
+    return { fileId, versionId };
+  };
+  const getFile = vi.fn(async (fileId: string, ctx: Ctx, versionId?: string) => {
+    const fixture = authorise(fileId, ctx);
+    if (versionId) checkVersion(fileId, versionId);
+    return { ...fixture, currentVersionId: 'ver-1' };
+  });
+  const getVersion = vi.fn(async (fileId: string, versionId: string, ctx: Ctx) => {
+    authorise(fileId, ctx);
+    return checkVersion(fileId, versionId);
+  });
   const files = {
-    getFile: vi.fn(async (fileId: string, ctx: Ctx) => authorise(fileId, ctx)),
-    getDownloadUrl: vi.fn(async (fileId: string, _versionId: string | undefined, ctx: Ctx) => {
-      authorise(fileId, ctx);
-      return sign(fileId);
-    }),
+    getFile,
+    ...(config.omitGetVersion ? {} : { getVersion }),
+    getDownloadUrl: vi.fn(
+      async (fileId: string, _versionId: string | undefined, ctx: Ctx, options?: { disposition: 'inline' | 'attachment' }) => {
+        authorise(fileId, ctx);
+        return sign(fileId, options);
+      },
+    ),
     getDownloadStream: vi.fn(async (fileId: string, _versionId: string | undefined, ctx: Ctx) => {
       const fixture = authorise(fileId, ctx);
       return {
@@ -74,6 +99,7 @@ function mountWith(
   files: DownloadMountFiles<Ctx>,
   options: {
     signerGuaranteesSafeHeaders?: boolean;
+    signerEnforcesAttachment?: boolean;
     proxyUrl?: (fileId: string, versionId: string | undefined, disposition: 'inline' | 'attachment') => string;
   } = {},
 ) {
@@ -86,6 +112,7 @@ function mountWith(
         `/app/files/${fileId}${versionId ? `/versions/${versionId}` : ''}/raw?disposition=${disposition}`),
     onDiagnostic: (diagnostic) => diagnostics.push(diagnostic),
     signerGuaranteesSafeHeaders: options.signerGuaranteesSafeHeaders,
+    signerEnforcesAttachment: options.signerEnforcesAttachment,
   });
   return { mount, diagnostics };
 }
@@ -120,7 +147,8 @@ describe('download mount descriptors', () => {
         requestId: 'req-1',
       });
       expect(files.getDownloadUrl).not.toHaveBeenCalled();
-      expect(files.getFile).toHaveBeenCalledWith(fileId, OWNER, undefined);
+      expect(files.getFile).toHaveBeenCalledWith(fileId, OWNER);
+      expect(files.getVersion).toHaveBeenCalledWith(fileId, 'ver-1', OWNER);
       expect(diagnostics).toEqual([
         {
           operation: 'describe',
@@ -135,64 +163,174 @@ describe('download mount descriptors', () => {
   );
 
   it.each([
+    { fileId: 'file-png', disposition: undefined },
+    { fileId: 'file-png', disposition: 'attachment' as const },
+    { fileId: 'file-html', disposition: undefined },
+    { fileId: 'file-svg', disposition: 'attachment' as const },
+  ])(
+    'routes $fileId ($disposition) to proxy when signerGuaranteesSafeHeaders is true but signerEnforcesAttachment is false',
+    async ({ fileId, disposition }) => {
+      const files = fakeFiles();
+      const { mount, diagnostics } = mountWith(files, { signerGuaranteesSafeHeaders: true });
+      const response = await mount.describe({ fileId, ctx: OWNER, disposition, requestId: 'req-att' });
+
+      expect(response.status).toBe(200);
+      expect(response.headers.get('Cache-Control')).toBe('private, no-cache');
+      expect(await response.json()).toEqual({
+        ok: true,
+        data: { url: `/app/files/${fileId}/raw?disposition=attachment` },
+        requestId: 'req-att',
+      });
+      expect(files.getDownloadUrl).not.toHaveBeenCalled();
+      expect(diagnostics[0]).toMatchObject({ outcome: 'proxy', reason: 'signer-attachment-unverified' });
+    },
+  );
+
+  it('ignores signerEnforcesAttachment when signerGuaranteesSafeHeaders is false', async () => {
+    const files = fakeFiles();
+    const { mount, diagnostics } = mountWith(files, {
+      signerGuaranteesSafeHeaders: false,
+      signerEnforcesAttachment: true,
+    });
+    const response = await mount.describe({ fileId: 'file-png', ctx: OWNER, disposition: 'attachment' });
+
+    expect(response.status).toBe(200);
+    expect(files.getDownloadUrl).not.toHaveBeenCalled();
+    expect(diagnostics[0]).toMatchObject({ outcome: 'proxy', reason: 'signer-headers-unverified' });
+  });
+
+  it.each([
     {
-      label: 'absolute signed URL',
-      descriptor: { url: SIGNED_URL },
-      disposition: 'attachment' as const,
+      label: 'inline signed URL when host vouches for safe headers only',
+      descriptor: { url: SIGNED_URL } as DownloadMountDescriptor,
+      expectedData: { url: SIGNED_URL },
+      disposition: 'inline' as const,
+      enforcesAttachment: false,
     },
     {
-      label: 'inline signed URL when host vouches for signer',
-      descriptor: { url: SIGNED_URL },
-      disposition: 'inline' as const,
+      label: 'absolute signed attachment URL when signer enforces attachment',
+      descriptor: { url: SIGNED_URL } as DownloadMountDescriptor,
+      expectedData: { url: SIGNED_URL },
+      disposition: 'attachment' as const,
+      enforcesAttachment: true,
     },
     {
       label: 'descriptor carrying request headers',
-      descriptor: { url: '/storage/object', headers: { 'x-storage-auth': 'test-header-credential' } },
+      descriptor: { url: '/storage/object', headers: { 'x-storage-auth': 'test-header-credential' } } as DownloadMountDescriptor,
+      expectedData: { url: '/storage/object', headers: { 'x-storage-auth': 'test-header-credential' } },
       disposition: 'attachment' as const,
+      enforcesAttachment: true,
     },
     {
       label: 'root-relative signed URL without headers',
-      descriptor: { url: `/signed/object?sig=${FAKE_SIGNATURE}` },
-      disposition: 'attachment' as const,
+      descriptor: { url: `/signed/object?sig=${FAKE_SIGNATURE}` } as DownloadMountDescriptor,
+      expectedData: { url: `/signed/object?sig=${FAKE_SIGNATURE}` },
+      disposition: 'inline' as const,
+      enforcesAttachment: false,
     },
     {
       label: 'signer URL under /proxy/ with query signature',
-      descriptor: { url: `/proxy/files/file-png/download?sig=${FAKE_SIGNATURE}` },
-      disposition: 'attachment' as const,
+      descriptor: { url: `/proxy/files/file-png/download?sig=${FAKE_SIGNATURE}` } as DownloadMountDescriptor,
+      expectedData: { url: `/proxy/files/file-png/download?sig=${FAKE_SIGNATURE}` },
+      disposition: 'inline' as const,
+      enforcesAttachment: false,
     },
     {
       label: 'signer URL under /proxy/ with auth headers',
-      descriptor: { url: '/proxy/files/file-png/download', headers: { 'x-storage-auth': 'test-header-credential' } },
-      disposition: 'attachment' as const,
+      descriptor: { url: '/proxy/files/file-png/download', headers: { 'x-storage-auth': 'test-header-credential' } } as DownloadMountDescriptor,
+      expectedData: { url: '/proxy/files/file-png/download', headers: { 'x-storage-auth': 'test-header-credential' } },
+      disposition: 'inline' as const,
+      enforcesAttachment: false,
+    },
+    {
+      label: 'custom signed URL matching built-in fallback path with explicit source',
+      descriptor: { url: '/proxy/files/file-png/download', source: 'signed' } as DownloadMountDescriptor,
+      expectedData: { url: '/proxy/files/file-png/download' },
+      disposition: 'inline' as const,
+      enforcesAttachment: false,
+    },
+    {
+      label: 'FileService signed URL matching fallback path with own undefined headers key',
+      descriptor: { url: '/proxy/files/file-png/download', headers: undefined } as DownloadMountDescriptor,
+      expectedData: { url: '/proxy/files/file-png/download' },
+      disposition: 'inline' as const,
+      enforcesAttachment: false,
     },
   ])(
-    'preserves $label and marks it no-store when signer safety is guaranteed',
-    async ({ descriptor, disposition }) => {
-      const { mount, diagnostics } = mountWith(
-        fakeFiles(async () => descriptor),
-        { signerGuaranteesSafeHeaders: true },
-      );
+    'preserves $label and marks it no-store',
+    async ({ descriptor, expectedData, disposition, enforcesAttachment }) => {
+      const files = fakeFiles(async () => descriptor);
+      const { mount, diagnostics } = mountWith(files, {
+        signerGuaranteesSafeHeaders: true,
+        signerEnforcesAttachment: enforcesAttachment,
+      });
       const response = await mount.describe({ fileId: 'file-png', ctx: OWNER, disposition, requestId: 'req-2' });
 
       expect(response.status).toBe(200);
       expect(response.headers.get('Cache-Control')).toBe('no-store');
-      expect(await response.json()).toEqual({ ok: true, data: descriptor, requestId: 'req-2' });
+      expect(await response.json()).toEqual({ ok: true, data: expectedData, requestId: 'req-2' });
+      expect(files.getDownloadUrl).toHaveBeenCalledWith('file-png', undefined, OWNER, { disposition });
       expect(diagnostics).toEqual([
         { operation: 'describe', outcome: 'signed', reason: undefined, fileId: 'file-png', versionId: undefined, requestId: 'req-2' },
       ]);
     },
   );
 
-  it("points FileFn's unsigned proxy fallback at the host's proxy route", async () => {
+  it.each([
+    {
+      label: "FileFn's unsigned proxy fallback path",
+      descriptor: { url: '/proxy/files/file-svg/versions/v2/download' } as DownloadMountDescriptor,
+      versionId: 'v2' as string | undefined,
+      expectedUrl: '/app/files/file-svg/versions/v2/raw?disposition=inline',
+    },
+    {
+      label: 'explicit source: proxy descriptor regardless of URL shape',
+      descriptor: { url: 'https://storage.example.test/unsigned', source: 'proxy' } as DownloadMountDescriptor,
+      versionId: undefined,
+      expectedUrl: '/app/files/file-svg/raw?disposition=inline',
+    },
+  ])("points $label at the host's proxy route", async ({ descriptor, versionId, expectedUrl }) => {
     const { mount, diagnostics } = mountWith(
-      fakeFiles(async (fileId) => ({ url: `/proxy/files/${fileId}/versions/v2/download` })),
+      fakeFiles(async () => descriptor),
       { signerGuaranteesSafeHeaders: true },
     );
-    const response = await mount.describe({ fileId: 'file-svg', versionId: 'v2', ctx: OWNER });
+    const response = await mount.describe({ fileId: 'file-svg', versionId, ctx: OWNER, disposition: 'inline' });
 
     expect(response.headers.get('Cache-Control')).toBe('private, no-cache');
-    expect((await response.json()).data).toEqual({ url: '/app/files/file-svg/versions/v2/raw?disposition=attachment' });
+    expect((await response.json()).data).toEqual({ url: expectedUrl });
     expect(diagnostics[0]).toMatchObject({ outcome: 'proxy', reason: 'storage-cannot-sign' });
+  });
+
+  it.each([
+    { label: 'missing current version via getVersion', omitGetVersion: false, versionId: undefined },
+    { label: 'missing current version via getFile fallback', omitGetVersion: true, versionId: undefined },
+    { label: 'missing explicit version', omitGetVersion: false, versionId: 'ver-missing' },
+  ])('returns 404 in unsigned describe when $label is absent', async ({ omitGetVersion, versionId }) => {
+    const files = fakeFiles(undefined, {
+      missingVersions: new Set(['file-png:ver-1', 'file-png:ver-missing']),
+      omitGetVersion,
+    });
+    const { mount } = mountWith(files);
+    const response = await mount.describe({ fileId: 'file-png', versionId, ctx: OWNER });
+
+    expect(response.status).toBe(404);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(await response.json()).toEqual({
+      ok: false,
+      error: { code: 'FILEFN_NOT_FOUND', message: 'Resource not found' },
+    });
+    expect(files.getDownloadUrl).not.toHaveBeenCalled();
+  });
+
+  it('returns 404 in unsigned describe when getFile reports an empty currentVersionId', async () => {
+    const files = fakeFiles();
+    files.getFile.mockResolvedValueOnce({ ...FIXTURES['file-png'], currentVersionId: '' });
+    const { mount } = mountWith(files);
+    const response = await mount.describe({ fileId: 'file-png', ctx: OWNER });
+
+    expect(response.status).toBe(404);
+    expect(await response.json()).toMatchObject({ ok: false, error: { code: 'FILEFN_NOT_FOUND' } });
+    expect(files.getDownloadUrl).not.toHaveBeenCalled();
   });
 
   it('classifies an absolute host proxyUrl as proxy with private, no-cache', async () => {
@@ -258,7 +396,10 @@ describe('download mount failures', () => {
     });
     files.getFile.mockRejectedValueOnce(leakyError());
     files.getDownloadStream.mockRejectedValueOnce(leakyError());
-    const { mount, diagnostics } = mountWith(files, { signerGuaranteesSafeHeaders: true });
+    const { mount, diagnostics } = mountWith(files, {
+      signerGuaranteesSafeHeaders: true,
+      signerEnforcesAttachment: true,
+    });
     const response = await call(mount);
     const body = await response.text();
 
@@ -294,7 +435,10 @@ describe('download mount failures', () => {
         reason: `denied for ${USERINFO_URL} Bearer ${FAKE_BEARER}`,
       }),
     );
-    const { mount, diagnostics } = mountWith(files, { signerGuaranteesSafeHeaders: true });
+    const { mount, diagnostics } = mountWith(files, {
+      signerGuaranteesSafeHeaders: true,
+      signerEnforcesAttachment: true,
+    });
     const response = await mount.describe({ fileId: 'file-png', ctx: OWNER });
     const body = await response.text();
 
@@ -400,6 +544,32 @@ describe('download mount failures', () => {
     ]);
   });
 
+  it('cancels an opened storage stream if setup fails before returning a response', async () => {
+    const files = fakeFiles();
+    const cancel = vi.fn(async () => {});
+    files.getDownloadStream.mockResolvedValueOnce({
+      stream: {
+        getReader() {
+          throw leakyError();
+        },
+        cancel,
+      } as unknown as ReadableStream,
+      contentType: 'image/png',
+      size: PNG_BYTES.byteLength,
+      fileName: 'fixture.png',
+    });
+    const { mount, diagnostics } = mountWith(files);
+    const response = await mount.proxy({ fileId: 'file-png', ctx: OWNER });
+    const body = await response.text();
+
+    expect(response.status).toBe(500);
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expectNoSecrets(body);
+    expectNoSecrets(JSON.stringify(diagnostics));
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0]).toMatchObject({ operation: 'proxy', outcome: 'error', status: 500 });
+  });
+
   it('isolates synchronous throws and async rejections from the diagnostics sink', async () => {
     const unhandled: unknown[] = [];
     const listener = (reason: unknown) => unhandled.push(reason);
@@ -441,23 +611,29 @@ describe('download mount over FileFn services', () => {
     rootDir = undefined;
   });
 
-  it('proxies a tenant-shared HTML file from local storage as an attachment', async () => {
+  async function uploadFixtureToLocalFileFn(fixture: { fileName: string; contentType: string; bytes: Uint8Array }) {
     rootDir = await mkdtemp(join(tmpdir(), 'filefn-download-mount-'));
+    const database = memoryAdapter();
     const fileFn = createFileFn({
-      database: memoryAdapter(),
+      database,
       storage: createLocalStorageAdapter({ rootDir }),
       namespace: 'download_mount_test',
       policies: [{ name: 'shared', visibility: 'shared' }],
       auth: { resolveSession: async () => null },
     });
-    const body = Buffer.from(HTML_BYTES);
+    const body = Buffer.from(fixture.bytes);
     const session = await fileFn.createUploadSession(
-      { policy: 'shared', fileName: 'fixture.html', size: body.length, mimeType: 'text/html' },
+      { policy: 'shared', fileName: fixture.fileName, size: body.length, mimeType: fixture.contentType },
       OWNER,
     );
     const part = await fileFn.services.uploads.uploadPartBytes(session.uploadSessionId, 1, body, body.length, OWNER);
     await fileFn.completeUploadPart({ uploadSessionId: session.uploadSessionId, partNumber: 1, etag: part.etag, size: part.size }, OWNER);
     const file = await fileFn.completeUploadSession({ uploadSessionId: session.uploadSessionId }, OWNER);
+    return { database, fileFn, file };
+  }
+
+  it('proxies a tenant-shared HTML file from local storage as an attachment', async () => {
+    const { fileFn, file } = await uploadFixtureToLocalFileFn(FIXTURES['file-html']);
 
     const sameTenantPeer: Ctx = { principalId: 'peer', tenantId: 'tenant-1' };
     const { mount, diagnostics } = mountWith(fileFn.services.files, { signerGuaranteesSafeHeaders: true });
@@ -477,5 +653,23 @@ describe('download mount over FileFn services', () => {
 
     // Caller in another tenant is denied.
     expect((await mount.proxy({ fileId: file.fileId, ctx: STRANGER })).status).toBe(403);
+  });
+
+  it('returns 404 in unsigned describe when FileFn version rows are already removed (partial delete)', async () => {
+    const { database, fileFn, file } = await uploadFixtureToLocalFileFn(FIXTURES['file-png']);
+
+    // Simulate the mid-delete window where fileVersions are deleted before the files row.
+    await database.deleteMany({
+      model: 'fileVersions',
+      where: [{ field: 'fileId', operator: 'eq', value: file.fileId }],
+      namespace: 'download_mount_test',
+    });
+
+    const unverifiedMount = mountWith(fileFn.services.files).mount;
+    const attachmentFallbackMount = mountWith(fileFn.services.files, { signerGuaranteesSafeHeaders: true }).mount;
+
+    expect((await unverifiedMount.describe({ fileId: file.fileId, ctx: OWNER })).status).toBe(404);
+    expect((await attachmentFallbackMount.describe({ fileId: file.fileId, ctx: OWNER })).status).toBe(404);
+    expect((await unverifiedMount.proxy({ fileId: file.fileId, ctx: OWNER })).status).toBe(404);
   });
 });

@@ -780,7 +780,9 @@ export {
 export type {
   DownloadDescriptor,
   DownloadMount,
+  DownloadMountDescriptor,
   DownloadMountDiagnostic,
+  DownloadMountFileRecord,
   DownloadMountFiles,
   DownloadMountOptions,
   DownloadMountRequest,
