@@ -1,7 +1,7 @@
 import { parentPort, receiveMessageOnPort, workerData } from "node:worker_threads";
 import { serialize } from "node:v8";
 import type { AssertionResult, CookieJar } from "../types.js";
-import { assertionFrames, boundedDiagnostic, requireCookieFrame } from "./assertion-transport.js";
+import { assertionFrames, boundedDiagnostic, decodeCookieFrame, encodeCookieFrame } from "./assertion-transport.js";
 import {
   applyTransportOps,
   chunkOps,
@@ -19,6 +19,7 @@ import {
   encodeScriptRequest,
   scriptErrorMessage,
   type CookieReply,
+  type ScriptCookieCall,
   type ScriptWorkerInput,
   type ScriptWorkerMessage,
 } from "./script-worker-protocol.js";
@@ -30,15 +31,16 @@ port.ref(); // Keep pending scripts alive until the parent reaches the deadline.
 function createCookieProxy(signal: Int32Array, deadline: number, bounded: boolean): CookieJar {
   const traffic = createMeter("Cookie requests");
   function call<K extends keyof CookieJar>(method: K, ...args: Parameters<CookieJar[K]>): ReturnType<CookieJar[K]> {
-    const message = { kind: "cookie", method, args: args.map(encodeScriptArgument) } satisfies ScriptWorkerMessage;
-    if (bounded) requireCookieFrame(message, traffic);
+    const request: ScriptCookieCall = { kind: "cookie", method, args: args.map(encodeScriptArgument) };
+    const message: ScriptWorkerMessage = bounded ? { kind: "cookie-frame", payload: encodeCookieFrame(request, traffic) } : request;
     Atomics.store(signal, 0, 0);
     port.postMessage(message);
     if (Atomics.wait(signal, 0, 0, Math.max(0, deadline - performance.now())) === "timed-out") {
       throw new Error("Script deadline elapsed while calling the cookie jar");
     }
-    const reply = receiveMessageOnPort(port)?.message as CookieReply | undefined;
-    if (!reply) throw new Error("Missing reply from the collection cookie jar");
+    const received = receiveMessageOnPort(port);
+    if (!received) throw new Error("Missing reply from the collection cookie jar");
+    const reply = bounded ? decodeCookieFrame<CookieReply>(received.message) : received.message as CookieReply;
     if ("error" in reply) {
       const error = reply.name === "TypeError" ? new TypeError(reply.error) : new Error(reply.error);
       if (reply.name) error.name = reply.name;

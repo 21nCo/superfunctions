@@ -9,6 +9,7 @@ const BRIEF_TEXT_CHARS = 2_000;
 const BRIEF_BUDGET_BYTES = 1024 * 1024;
 const ASSERTION_OVERHEAD_BYTES = 16;
 const FRAME_OVERHEAD_BYTES = 64;
+const MAX_COOKIE_FRAME_BYTES = TRANSPORT_CHUNK_BYTES - FRAME_OVERHEAD_BYTES;
 
 const typedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype);
 const typedArrayBuffer = Object.getOwnPropertyDescriptor(typedArrayPrototype, "buffer")!.get!;
@@ -78,15 +79,20 @@ function estimateCloneBytes(value: unknown, budget: number, cloneBackingBuffers 
   return visit(value, 0) ? budget - limit : Infinity;
 }
 
-/** Cookie traffic shares the same maximum message size as other worker data. */
-export function requireCookieFrame(value: unknown, meter: ReturnType<typeof createMeter>): void {
-  // postMessage can clone the full backing buffer of a typed view even when
-  // v8.serialize only measures its visible range.
-  const estimated = estimateCloneBytes(value, TRANSPORT_CHUNK_BYTES, true);
+/** Sends the representation we meter, with a backing buffer of exactly that size. */
+export function encodeCookieFrame(value: unknown, meter: ReturnType<typeof createMeter>): Uint8Array {
+  // Refuse large backing storage before serialization does any copying.
+  const estimated = estimateCloneBytes(value, MAX_COOKIE_FRAME_BYTES, true);
   if (!Number.isFinite(estimated)) throw new RangeError("Cookie data exceeds the script transport chunk limit");
-  const bytes = Math.max(estimated, serialize(value).byteLength);
-  if (bytes > TRANSPORT_CHUNK_BYTES) throw new RangeError("Cookie data exceeds the script transport chunk limit");
-  meter.spend(bytes);
+  const bytes = serialize(value);
+  if (bytes.byteLength > MAX_COOKIE_FRAME_BYTES) throw new RangeError("Cookie data exceeds the script transport chunk limit");
+  meter.spend(bytes.byteLength + FRAME_OVERHEAD_BYTES);
+  return Uint8Array.from(bytes);
+}
+
+export function decodeCookieFrame<T>(bytes: Uint8Array): T {
+  if (bytes.byteLength > MAX_COOKIE_FRAME_BYTES) throw new RangeError("Cookie data exceeds the script transport chunk limit");
+  return deserialize(bytes) as T;
 }
 
 function bounded(value: unknown): unknown {

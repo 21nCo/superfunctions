@@ -26,11 +26,18 @@ export interface ScriptWorkerResult extends Partial<ScriptWorkerRequest> {
   error?: ScriptExecutionError;
 }
 
+export interface ScriptCookieCall {
+  kind: "cookie";
+  method: keyof CookieJar;
+  args: ScriptArgument[];
+}
+
 export type ScriptWorkerMessage =
   | ScriptWorkerResult
   | { kind: "edits"; ops: TransportOp[]; target?: "env" }
   | { kind: "assertions"; assertions: AssertionResult[] }
-  | { kind: "cookie"; method: keyof CookieJar; args: ScriptArgument[] }
+  | ScriptCookieCall
+  | { kind: "cookie-frame"; payload: Uint8Array }
   | { kind: "error"; error: string };
 
 export type CookieReply =

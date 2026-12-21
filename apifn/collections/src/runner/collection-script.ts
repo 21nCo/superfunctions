@@ -1,5 +1,5 @@
 import type { AssertionResult, CookieJar } from "../types.js";
-import { boundedDiagnostic, requireCookieFrame } from "./assertion-transport.js";
+import { boundedDiagnostic, decodeCookieFrame, encodeCookieFrame } from "./assertion-transport.js";
 import { applyTransportOps, createMeter, encodeGraph, type ResponseFeedMessage, type TransportOp } from "./response-transport.js";
 import { executePreRequestScript, executeTestScriptInline, SCRIPT_TIMEOUT_MS } from "./script-vm.js";
 import type { ExecutePreRequestScriptOptions, ExecuteTestScriptOptions, ScriptExecutionError } from "./script-vm.js";
@@ -9,6 +9,7 @@ import {
   encodeScriptRequest,
   scriptErrorMessage,
   type CookieReply,
+  type ScriptCookieCall,
   type ScriptWorkerInput,
   type ScriptWorkerMessage,
   type ScriptWorkerResult,
@@ -71,6 +72,9 @@ async function runScriptWorker(
     execArgv: [],
     resourceLimits: { maxOldGenerationSizeMb: 128 },
   });
+  const sendCookieReply = (reply: CookieReply) => {
+    worker.postMessage(tests ? encodeCookieFrame(reply, cookieReplies) : reply);
+  };
   let timer: NodeJS.Timeout | undefined;
   let result: ScriptWorkerResult;
   let settled = false;
@@ -100,16 +104,16 @@ async function runScriptWorker(
           completed = message;
         } else if (message.kind === "error") {
           reject(new Error(message.error));
-        } else if (message.kind === "cookie" && cookies && signal) {
+        } else if ((message.kind === "cookie" || message.kind === "cookie-frame") && cookies && signal) {
           try {
             try {
-              if (!COOKIE_METHODS.has(message.method)) throw new TypeError("Unsupported collection cookie method");
-              const value = Reflect.apply(cookies[message.method], cookies, message.args.map(decodeScriptArgument));
+              const call = message.kind === "cookie-frame" ? decodeCookieFrame<ScriptCookieCall>(message.payload) : message;
+              if (!COOKIE_METHODS.has(call.method)) throw new TypeError("Unsupported collection cookie method");
+              const value = Reflect.apply(cookies[call.method], cookies, call.args.map(decodeScriptArgument));
               const reply: CookieReply = value === cookies
                 ? { returnsJar: true }
-                : { value: COOKIE_MUTATORS.has(message.method) ? undefined : value };
-              if (tests) requireCookieFrame(reply, cookieReplies);
-              worker.postMessage(reply);
+                : { value: COOKIE_MUTATORS.has(call.method) ? undefined : value };
+              sendCookieReply(reply);
             } catch (error) {
               const message = scriptErrorMessage(error);
               const rawCode = error instanceof Error ? (error as NodeJS.ErrnoException).code : undefined;
@@ -120,8 +124,7 @@ async function runScriptWorker(
                 code: !tests || typeof rawCode === "number" ? rawCode
                   : typeof rawCode === "string" ? boundedDiagnostic(rawCode) : undefined,
               };
-              if (tests) requireCookieFrame(reply, cookieReplies);
-              worker.postMessage(reply);
+              sendCookieReply(reply);
             }
           } catch (error) {
             reject(new Error(scriptErrorMessage(error)));
@@ -178,13 +181,14 @@ export async function executeCollectionPreRequestScript(
 export async function executeCollectionTestScript(
   options: ExecuteTestScriptOptions,
 ): Promise<{ error?: ScriptExecutionError }> {
-  const { req, res, env, assertionResults } = options;
+  const { code, req, res, env, cookies, timeoutMs, assertionResults } = options;
+  const script = { code, req, env, cookies, timeoutMs };
   try {
     const source = createMeter("Test script source");
-    source.reserve(options.code.length);
-    source.spend(Buffer.byteLength(options.code));
+    source.reserve(code.length);
+    source.spend(Buffer.byteLength(code));
     const workerThreads = await loadWorkerThreads();
-    if (!workerThreads) return await executeTestScriptInline(options);
+    if (!workerThreads) return await executeTestScriptInline({ ...script, res, assertionResults });
     let live: object[] = [];
     const feed: Feed = async (worker, turn) => {
       const graph = await encodeGraph(
@@ -195,7 +199,7 @@ export async function executeCollectionTestScript(
       live = graph.live;
       worker.postMessage({ kind: "end", roots: graph.roots } satisfies ResponseFeedMessage);
     };
-    const result = await runScriptWorker(workerThreads, options, { status: res.status, responseTime: res.responseTime }, feed);
+    const result = await runScriptWorker(workerThreads, script, { status: res.status, responseTime: res.responseTime }, feed);
     let envRefused = 0;
     let responseRefused = 0;
     const countRefusal = (target: object) => {

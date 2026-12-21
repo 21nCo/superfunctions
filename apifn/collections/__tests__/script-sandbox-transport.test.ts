@@ -1,4 +1,6 @@
 import { serialize } from "node:v8";
+import { decodeCookieFrame } from "../src/runner/assertion-transport.js";
+import { TRANSPORT_CHUNK_BYTES } from "../src/runner/response-transport.js";
 import { executeCollectionPreRequestScript } from "../src/runner/collection-script.js";
 import { executeTestScript } from "../src/runner/script-sandbox.js";
 import type { ExecuteTestScriptOptions } from "../src/runner/script-sandbox.js";
@@ -590,6 +592,45 @@ describe("executeTestScript worker transport", () => {
     const { result } = await run("cookies.toJSON()", {}, { cookies: cookies as never });
 
     expect(result.error?.message).toContain("Cookie data exceeds the script transport chunk limit");
+  });
+
+  it("sends cookie values using the same bounded bytes in each direction", async () => {
+    const preview = new Uint8Array(new ArrayBuffer(128 * 1024), 0, 1);
+    preview[0] = 7;
+    const cookies = { toJSON: () => [{ name: "demo", preview, points: new Set([1.5, 2.5]) }] };
+    const { result, assertionResults } = await run(
+      `const [cookie] = cookies.toJSON();
+       test("points", () => expect(cookie.points.size + cookie.preview[0]).to.equal(9));`,
+      {},
+      { cookies: cookies as never },
+    );
+
+    expect(result.error).toBeUndefined();
+    expect(assertionResults).toEqual([{ name: "points", passed: true }]);
+    const request = transport.received.find((message) => message.kind === "cookie-frame") as { payload?: Uint8Array } | undefined;
+    const reply = transport.messages.find((message) => message instanceof Uint8Array) as unknown as Uint8Array;
+    expect(request?.payload).toBeInstanceOf(Uint8Array);
+    expect(reply).toBeInstanceOf(Uint8Array);
+    expect(reply.buffer.byteLength).toBe(reply.byteLength);
+    expect(reply.byteLength).toBeLessThan(TRANSPORT_CHUNK_BYTES);
+    expect(decodeCookieFrame<{ value: Array<{ name: string }> }>(reply).value[0]?.name).toBe("demo");
+  });
+
+  it("uses the validated source even if the caller reuses the options object", async () => {
+    const code = `test("original source", () => expect(true).to.equal(true));`;
+    const options: ExecuteTestScriptOptions = {
+      code,
+      req: { method: "GET", url: "http://localhost/items", headers: {} },
+      res: { status: 200, headers: {}, body: {}, responseTime: 1 },
+      env: {},
+      assertionResults: [],
+    };
+    const pending = executeTestScript(options);
+    options.code = "/*" + "s".repeat(10 * 1024 * 1024) + "*/";
+
+    expect((await pending).error).toBeUndefined();
+    expect(options.assertionResults).toEqual([{ name: "original source", passed: true }]);
+    expect(transport.workerData[0]).toMatchObject({ code });
   });
 
   it("rejects an oversized test script before it starts a worker", async () => {
