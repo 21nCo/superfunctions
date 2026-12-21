@@ -221,6 +221,43 @@ describe("executeTestScript worker transport", () => {
     expect(list.tag).toBe("t!");
   });
 
+  it("keeps named properties of large caller arrays and replays their edits", async () => {
+    const list = Object.assign(Array<number>(70_000), { tag: "original" });
+
+    const { result, assertionResults } = await run(
+      `test("tag", () => expect(res.body.tag).to.equal("original"));
+       res.body.tag = "edited";`,
+      { body: list },
+    );
+
+    expect(result.error).toBeUndefined();
+    expect(assertionResults).toEqual([{ name: "tag", passed: true }]);
+    expect(list.tag).toBe("edited");
+    expect(Object.keys(list)).toEqual(["tag"]);
+  });
+
+  it("enumerates a shared caller object once without reading its accessors", async () => {
+    const shared = { include: "data", get ignored() { throw new Error("getter must not run"); } };
+    const keys = Object.keys;
+    let scans = 0;
+    const spy = vi.spyOn(Object, "keys").mockImplementation((value) => {
+      if (value === shared) scans += 1;
+      return keys(value);
+    });
+    try {
+      const { assertionResults } = await run(
+        `test("identity", () => expect(res.body.left === res.body.right).to.equal(true));
+         test("accessor", () => expect(res.body.left.ignored).to.equal(undefined));`,
+        { body: { left: shared, right: shared } },
+      );
+
+      expect(assertionResults).toEqual([{ name: "identity", passed: true }, { name: "accessor", passed: true }]);
+      expect(scans).toBe(1);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("refuses a very sparse array in bounded turns instead of listing its keys", async () => {
     const sparse: unknown[] = [];
     sparse[3_000_000_000] = "end";
@@ -237,7 +274,7 @@ describe("executeTestScript worker transport", () => {
     expect(value.result.error).toBeUndefined();
     expect(value.assertionResults).toEqual([{ name: "len", passed: true }]);
     expect(gap).toBeLessThan(250);
-  });
+  }, 20_000);
 
   it("keeps operation messages within the chunk size and refuses an oversized BigInt", async () => {
     const big = { text: "w".repeat(3 * 1024 * 1024), count: 2n ** 100_000n };

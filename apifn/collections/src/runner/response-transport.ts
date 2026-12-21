@@ -19,8 +19,8 @@ const INLINE_TEXT_CHARS = 32 * 1024;
 const MESSAGE_OVERHEAD_BYTES = 64;
 /** Most properties, entries or array slots the runner visits before it yields and checks the deadline. */
 const WORK_SLICE = 16_384;
-/** Arrays longer than this carry their elements only: listing their named keys would list every index too. */
-const NAMED_ARRAY_KEYS_LIMIT = 65_536;
+const BIGINT_LIMIT = 1n << BigInt(TEXT_PIECE_CHARS * 4);
+const NEGATIVE_BIGINT_LIMIT = -(BIGINT_LIMIT >> 4n);
 /** Smallest serialized property: an empty name, its quotes and colon, and a one-byte value. */
 const MIN_PROPERTY_BYTES = 4;
 
@@ -64,9 +64,10 @@ function weigh(value: unknown): number {
 }
 
 function bigintHex(value: bigint): string {
-  const hex = value.toString(16);
-  if (hex.length > TEXT_PIECE_CHARS) throw new RangeError(`A BigInt value exceeds ${TEXT_PIECE_CHARS} hexadecimal digits`);
-  return hex;
+  if (value >= BIGINT_LIMIT || value <= NEGATIVE_BIGINT_LIMIT) {
+    throw new RangeError(`A BigInt value exceeds ${TEXT_PIECE_CHARS} hexadecimal digits`);
+  }
+  return value.toString(16);
 }
 
 /** Property names travel inside one operation, so an oversized name is refused rather than split. */
@@ -165,12 +166,12 @@ const isIndex = (key: string) => /^(?:0|[1-9]\d{0,9})$/.test(key) && Number(key)
  * appear. Numbers in the output count visited slots that carry nothing (holes, accessors)
  * and the size of a key listing, so the caller can end its slice and check the deadline.
  *
- * Arrays are walked by index, so the runner never lists a long array's keys: each slot,
- * hole or not, is charged like a JSON element. Plain objects have no lazy key listing,
- * so their keys are listed once and the node is refused before any property is read
- * when that many properties could not fit in the remaining limit.
+ * Caller-owned objects are trusted for one native key enumeration. JavaScript exposes
+ * no incremental own-key enumeration. The data we encode is still measured before
+ * it joins a frame, and property reads after enumeration are split into bounded turns.
+ * A sparse array's length is checked before its indices or keys are read.
  */
-function* ownProps(node: object, kind: NodeKind, meter: Meter): Generator<[PropKey, unknown] | number> {
+function* ownProps(node: object, kind: NodeKind, meter: Meter, callerOwned: boolean): Generator<[PropKey, unknown] | number> {
   let length = 0;
   if (kind === "array") {
     length = (node as unknown[]).length;
@@ -183,13 +184,15 @@ function* ownProps(node: object, kind: NodeKind, meter: Meter): Generator<[PropK
         yield 1;
       }
     }
-    if (length > NAMED_ARRAY_KEYS_LIMIT) return;
   }
   const keys = Object.keys(node);
   yield keys.length;
-  if (kind !== "array") meter.reserve(keys.length * MIN_PROPERTY_BYTES);
+  if (!callerOwned && kind !== "array") meter.reserve(keys.length * MIN_PROPERTY_BYTES);
   for (const key of keys) {
-    if (kind === "array" && isIndex(key)) continue;
+    if (kind === "array" && isIndex(key)) {
+      yield 1;
+      continue;
+    }
     const descriptor = Reflect.getOwnPropertyDescriptor(node, key);
     if (descriptor && "value" in descriptor) {
       spendKey(meter, key);
@@ -199,8 +202,9 @@ function* ownProps(node: object, kind: NodeKind, meter: Meter): Generator<[PropK
 }
 
 /** Own enumerable data properties, listed at once. Used on the worker, whose heap and deadline bound the work. */
-function* listedProps(node: object): Generator<[PropKey, unknown]> {
+function* listedProps(node: object, kind: NodeKind): Generator<[PropKey, unknown]> {
   for (const key of Object.keys(node)) {
+    if (kind === "array" && isIndex(key)) continue;
     const descriptor = Reflect.getOwnPropertyDescriptor(node, key);
     if (descriptor && "value" in descriptor) yield [key, descriptor.value];
   }
@@ -209,7 +213,9 @@ function* listedProps(node: object): Generator<[PropKey, unknown]> {
 type Encode = (value: unknown, identity?: boolean) => TransportValue;
 
 /** Every operation that rebuilds one node's current state; numbers count work that sent nothing. */
-function* describeNode(id: number, node: object, kind: NodeKind, encode: Encode, meter: Meter): Generator<TransportOp | number> {
+function* describeNode(
+  id: number, node: object, kind: NodeKind, encode: Encode, meter: Meter, callerOwned = false,
+): Generator<TransportOp | number> {
   if (kind === "date") yield ["d", id, (node as Date).getTime()];
   else if (kind === "url") yield ["u", id, encode((node as URL).href)];
   else if (kind === "map") {
@@ -222,7 +228,7 @@ function* describeNode(id: number, node: object, kind: NodeKind, encode: Encode,
   }
   else {
     if (kind === "array") yield ["l", id, (node as unknown[]).length];
-    for (const item of ownProps(node, kind, meter)) yield typeof item === "number" ? item : ["p", id, item[0], encode(item[1])];
+    for (const item of ownProps(node, kind, meter, callerOwned)) yield typeof item === "number" ? item : ["p", id, item[0], encode(item[1])];
   }
 }
 
@@ -299,19 +305,22 @@ export async function encodeGraph(
   let ops: TransportOp[] = [];
   let bytes = MESSAGE_OVERHEAD_BYTES;
   let work = 0;
-  const flush = async () => {
+  const flush = () => {
     if (ops.length) send(ops);
     ops = [];
     bytes = MESSAGE_OVERHEAD_BYTES;
     work = 0;
-    await turn();
+    return turn();
   };
-  const queue = async (op: TransportOp) => {
-    const size = opBytes(op);
-    if (ops.length && bytes + size > TRANSPORT_CHUNK_BYTES) await flush();
+  const enqueue = (op: TransportOp, size: number) => {
     ops.push(op);
     bytes += size;
     work += 1;
+  };
+  const queue = async (op: TransportOp) => {
+    const size = opBytes(op);
+    if (bytes + size > TRANSPORT_CHUNK_BYTES) await flush();
+    enqueue(op, size);
   };
   const announcements: TransportOp[] = [];
   const texts: Array<[number, string]> = [];
@@ -323,12 +332,14 @@ export async function encodeGraph(
   const encoded = roots.map(encode);
   await queuePending();
   for (let id = 0; id < objects.length; id += 1) {
-    for (const item of describeNode(id, objects[id]!, kinds[id]!, encode, meter)) {
+    for (const item of describeNode(id, objects[id]!, kinds[id]!, encode, meter, true)) {
       if (typeof item === "number") work += item;
       else if (hasUnsupported(item)) work += 1;
       else {
-        await queuePending();
-        await queue(item);
+        if (announcements.length || texts.length) await queuePending();
+        const size = opBytes(item);
+        if (bytes + size > TRANSPORT_CHUNK_BYTES) await flush();
+        enqueue(item, size);
       }
       if (work >= WORK_SLICE) await flush();
     }
@@ -410,18 +421,20 @@ export function applyTransportOps(objects: object[], ops: TransportOp[], texts: 
 
 interface Snapshot {
   props: Map<PropKey, unknown>;
-  length: number;
+  indices?: unknown[];
   entries: Map<unknown, unknown>;
   items: Set<unknown>;
   /** A date's time or a URL's href. */
   scalar: unknown;
 }
 
-function snapshot(node: object, kind: NodeKind): Snapshot {
+function snapshot(node: object, kind: NodeKind, original = false): Snapshot {
   const plain = kind === "object" || kind === "bare" || kind === "array";
   return {
-    props: plain ? new Map(listedProps(node)) : new Map(),
-    length: kind === "array" ? (node as unknown[]).length : 0,
+    props: plain ? new Map(listedProps(node, kind)) : new Map(),
+    // Only the freshly reconstructed worker array is copied. It contains own data
+    // properties and holes, so the native shallow copy needs no descriptor map.
+    indices: original && kind === "array" ? (node as unknown[]).slice() : undefined,
     entries: kind === "map" ? new Map(node as Map<unknown, unknown>) : new Map(),
     items: kind === "set" ? new Set(node as Set<unknown>) : new Set(),
     scalar: kind === "date" ? (node as Date).getTime() : kind === "url" ? (node as URL).href : undefined,
@@ -454,7 +467,9 @@ export interface CollectedEdits {
 }
 
 /** Collects newly assigned graph nodes and finds assignments that would lose a descendant. */
-function collectNewNodes(registry: Registry, firstNew: number, meter: Meter) {
+function collectNewNodes(
+  registry: Registry, firstNew: number, meter: Meter, keep: (list: TransportOp[], op: TransportOp) => void,
+) {
   const ops: TransportOp[] = [];
   const invalid = new Set<number>();
   const parents = new Map<number, number[]>();
@@ -466,7 +481,7 @@ function collectNewNodes(registry: Registry, firstNew: number, meter: Meter) {
         invalid.add(id);
         continue;
       }
-      ops.push(op);
+      keep(ops, op);
       for (const part of op) {
         if (part !== null && typeof part === "object" && "r" in part && part.r >= firstNew) {
           const owners = parents.get(part.r);
@@ -486,7 +501,7 @@ function collectNewNodes(registry: Registry, firstNew: number, meter: Meter) {
 /** Records the graph the worker received so its edits can be told apart afterwards. */
 export function snapshotGraph(objects: object[], separate?: object): () => CollectedEdits {
   const kinds = objects.map((object) => kindOf(object) ?? "object");
-  const before = objects.map((node, id) => node === separate ? undefined : snapshot(node, kinds[id]!));
+  const before = objects.map((node, id) => node === separate ? undefined : snapshot(node, kinds[id]!, true));
   const changed = (a: unknown, b: unknown) => !Object.is(a, b);
 
   return function collectEdits() {
@@ -494,13 +509,24 @@ export function snapshotGraph(objects: object[], separate?: object): () => Colle
     const declarations: TransportOp[] = [];
     const liveEdits: TransportOp[] = [];
     const groupSizes = new Map<number, number>();
+    // In-memory operations use UTF-16 strings and tuple overhead. Bound that
+    // staging separately from the exact serialized replay frames.
+    const operationMeter = createMeter("Replay operation storage", 3 * MAX_TRANSPORT_BYTES);
+    const keep = (list: TransportOp[], op: TransportOp) => {
+      operationMeter.spend(hasUnsupported(op) ? 64 : opBytes(op));
+      list.push(op);
+    };
     const registry = createRegistry(
-      meter, objects, (op) => declarations.push(op), (text, value) => declarations.push(...textPieces(text, value)), true,
+      meter,
+      objects,
+      (op) => keep(declarations, op),
+      (id, value) => { for (const piece of textPieces(id, value)) keep(declarations, piece); },
+      true,
     );
     const { encode } = registry;
     const emit = (...ops: TransportOp[]) => {
       if (ops.length > 1) groupSizes.set(liveEdits.length, ops.length);
-      liveEdits.push(...ops);
+      for (const op of ops) keep(liveEdits, op);
     };
 
     for (let id = 0; id < before.length; id += 1) {
@@ -508,6 +534,27 @@ export function snapshotGraph(objects: object[], separate?: object): () => Colle
       const kind = kinds[id]!;
       const base = before[id];
       if (!base) continue;
+      if (base.indices) {
+        const length = (node as unknown[]).length;
+        meter.reserve(length);
+        for (let index = 0; index < length; index += 1) {
+          const previous = Object.hasOwn(base.indices, index);
+          const present = Reflect.getOwnPropertyDescriptor(node, index);
+          if (present && "value" in present && present.enumerable) {
+            if (!previous || changed(base.indices[index], present.value)) {
+              spendKey(meter, index);
+              emit(["p", id, index, encode(present.value)]);
+            }
+          } else if (previous) {
+            spendKey(meter, index);
+            emit(["x", id, index]);
+          }
+        }
+        // Truncating length removes the tail atomically. Growth only extends the live
+        // array so a shorter concurrent result cannot cut off a concurrent extension.
+        if (length < base.indices.length) emit(["l", id, length]);
+        else if (length > base.indices.length) emit(["g", id, length]);
+      }
       const now = snapshot(node, kind);
       for (const [key, value] of now.props) {
         if (!base.props.has(key) || changed(base.props.get(key), value)) {
@@ -521,10 +568,6 @@ export function snapshotGraph(objects: object[], separate?: object): () => Colle
           emit(["x", id, key]);
         }
       }
-      // Growth only extends the live array, so a shorter concurrent result cannot truncate a longer one.
-      if (now.length < base.length) emit(["l", id, now.length]);
-      else if (now.length > base.length) emit(["g", id, now.length]);
-
       // Only appended entries are replayed, in order; untouched entries keep their live values and place.
       const moved = appended(now.entries.keys(), base.entries.keys());
       const movedKeys = new Set(moved);
@@ -550,7 +593,7 @@ export function snapshotGraph(objects: object[], separate?: object): () => Colle
       }
     }
 
-    const { ops, invalid } = collectNewNodes(registry, before.length, meter);
+    const { ops, invalid } = collectNewNodes(registry, before.length, meter, keep);
     const edits = declarations.filter((op) => op[0] !== "n" || !invalid.has(op[1]));
     for (const op of ops) if (!invalid.has(op[1])) edits.push(op);
     let skipped = 0;
