@@ -147,7 +147,35 @@ export const ENTRIES: Record<CaseEntry, Product> = {
 
 const URL_HREF = Object.getOwnPropertyDescriptor(URL.prototype, "href")!.get as (this: URL) => string;
 const REGEXP_SOURCE = Object.getOwnPropertyDescriptor(RegExp.prototype, "source")!.get as (this: RegExp) => string;
-const REGEXP_FLAGS = Object.getOwnPropertyDescriptor(RegExp.prototype, "flags")!.get as (this: RegExp) => string;
+const REGEXP_FLAG_GETTERS = (
+  [
+    ["d", "hasIndices"],
+    ["g", "global"],
+    ["i", "ignoreCase"],
+    ["m", "multiline"],
+    ["s", "dotAll"],
+    ["u", "unicode"],
+    ["v", "unicodeSets"],
+    ["y", "sticky"],
+  ] as const
+).flatMap(([flag, prop]) => {
+  const getter = Object.getOwnPropertyDescriptor(RegExp.prototype, prop)?.get as ((this: RegExp) => boolean) | undefined;
+  return getter ? [[flag, getter] as const] : [];
+});
+
+/** Reads a RegExp's intrinsic source slot without invoking instance accessors. */
+export function readRegExpSource(value: RegExp): string {
+  return REGEXP_SOURCE.call(value);
+}
+
+/** Reads a RegExp's intrinsic flag slots without dispatching through `RegExp.prototype.flags`. */
+export function readRegExpFlags(value: RegExp): string {
+  let flags = "";
+  for (const [flag, getter] of REGEXP_FLAG_GETTERS) {
+    if (getter.call(value)) flags += flag;
+  }
+  return flags;
+}
 
 function fnSource(fn: unknown): string {
   if (typeof fn !== "function") return "";
@@ -216,7 +244,11 @@ export function fingerprint(value: unknown): string {
       return `arr(${current.length}):[${items.join(",")}]${extra ? `{${extra}}` : ""}`;
     }
     if (types.isDate(current)) return `date:${Date.prototype.getTime.call(current)}{${props()}}`;
-    if (types.isRegExp(current)) return `re:${JSON.stringify(REGEXP_SOURCE.call(current))}/${REGEXP_FLAGS.call(current)}{${props()}}`;
+    if (types.isRegExp(current)) {
+      const lastIndex = Object.getOwnPropertyDescriptor(current, "lastIndex");
+      const cursor = lastIndex && "value" in lastIndex ? walk(lastIndex.value) : "none";
+      return `re:${JSON.stringify(readRegExpSource(current))}/${readRegExpFlags(current)}@${cursor}{${props()}}`;
+    }
     if (current instanceof URL) return `url:${JSON.stringify(URL_HREF.call(current))}{${props()}}`;
     if (current instanceof URLSearchParams) return `usp:${JSON.stringify(URLSearchParams.prototype.toString.call(current))}{${props()}}`;
     if (types.isMap(current)) {

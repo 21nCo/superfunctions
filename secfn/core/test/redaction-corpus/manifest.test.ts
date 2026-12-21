@@ -107,9 +107,14 @@ describe("redaction corpus harness hardening", () => {
     });
     const driver = testDriver("redact", async (_tc, input) => ({ output: flatten(input), value: input }));
 
-    // A foreign Error whose message is cleared still keeps its native accessor stack, which cannot be read as data.
-    const clearedForeign = runInNewContext(`new Error("password=${token}")`) as Error;
-    clearedForeign.message = "password=[REDACTED]";
+    // A foreign Error with an explicit accessor stack is unreadable across every Node version and never invokes the getter.
+    let foreignStackReads = 0;
+    const clearedForeign = runInNewContext(`new Error("password=[REDACTED]")`) as Error;
+    expect(clearedForeign instanceof Error).toBe(false);
+    Object.defineProperty(clearedForeign, "stack", {
+      configurable: true,
+      get() { foreignStackReads += 1; return `Error: password=${token}`; },
+    });
     const foreignResult = evaluate(driver, resolveCase(caseFor(foreign), foreign), {
       output: flatten(clearedForeign),
       value: clearedForeign,
@@ -132,7 +137,7 @@ describe("redaction corpus harness hardening", () => {
     expect(valueOnly.hidden).toEqual([]);
     expect(valueOnly.missed).toHaveLength(1);
 
-    // A custom stack getter is never invoked and yields no hidden verdict.
+    // A custom stack getter on a local Error is never invoked and yields no hidden verdict.
     let stackReads = 0;
     const trapping = new Error("password=[REDACTED]");
     Object.defineProperty(trapping, "stack", {
@@ -147,7 +152,7 @@ describe("redaction corpus harness hardening", () => {
     expect(trapResult.hidden).toEqual([]);
     expect(trapResult.missed).toHaveLength(1);
 
-    // Explicit stack data properties are verified normally (redacted -> hidden, leaked -> missed).
+    // Explicit stack data properties are verified normally on both local and foreign Errors (redacted -> hidden, leaked -> missed).
     const redactedErr = new Error("password=[REDACTED]");
     Object.defineProperty(redactedErr, "stack", { value: "Error: password=[REDACTED]", writable: true, configurable: true });
     const verified = evaluate(driver, resolveCase(caseFor(foreign), foreign), {
@@ -156,6 +161,15 @@ describe("redaction corpus harness hardening", () => {
     });
     expect(verified.hidden).toHaveLength(1);
     expect(verified.missed).toEqual([]);
+
+    const foreignDataRedacted = runInNewContext(`new Error("password=[REDACTED]")`) as Error;
+    Object.defineProperty(foreignDataRedacted, "stack", { value: "Error: password=[REDACTED]", writable: true, configurable: true });
+    const foreignDataVerified = evaluate(driver, resolveCase(caseFor(foreign), foreign), {
+      output: flatten(foreignDataRedacted),
+      value: foreignDataRedacted,
+    });
+    expect(foreignDataVerified.hidden).toHaveLength(1);
+    expect(foreignDataVerified.missed).toEqual([]);
 
     const leakedErr = new Error("password=[REDACTED]");
     Object.defineProperty(leakedErr, "stack", { value: `Error: password=${token}`, writable: true, configurable: true });
@@ -175,6 +189,7 @@ describe("redaction corpus harness hardening", () => {
     });
     expect(scopedResult.hidden).toEqual([]);
     expect(scopedResult.missed).toHaveLength(1);
+    expect(foreignStackReads).toBe(0);
   });
 
   it("snapshots path-only safe fields before the driver runs without invoking getters", async () => {
@@ -234,6 +249,113 @@ describe("redaction corpus harness hardening", () => {
     const clean = await runCase(cleanDriver, mutatingCase);
     expect(clean.floor.kept).toEqual(["meta:0-30"]);
     expect(clean.floor.lost).toEqual([]);
+
+    // Prototype identity is preserved: structurally identical sibling classes and cross-realm objects count as lost.
+    class AlphaMeta { status = "ok"; }
+    class BetaMeta { status = "ok"; }
+    const classCase: RedactionCase = {
+      ...sample(),
+      input: { build: () => ({ secret: "test-proto-secret", meta: new AlphaMeta() }) },
+      hidden: [{ path: "secret" }],
+      safe: [{ path: "meta" }],
+    };
+    const siblingClass = await runCase(
+      testDriver("redact", async () => {
+        const value = { secret: "[REDACTED]", meta: new BetaMeta() };
+        return { output: flatten(value), value };
+      }),
+      classCase,
+    );
+    expect(siblingClass.floor.kept).toEqual([]);
+    expect(siblingClass.floor.lost).toHaveLength(1);
+
+    const sameClass = await runCase(
+      testDriver("redact", async () => {
+        const value = { secret: "[REDACTED]", meta: new AlphaMeta() };
+        return { output: flatten(value), value };
+      }),
+      classCase,
+    );
+    expect(sameClass.floor.kept).toHaveLength(1);
+    expect(sameClass.floor.lost).toEqual([]);
+
+    const realmCase: RedactionCase = {
+      ...sample(),
+      input: { build: () => ({ secret: "test-realm-secret", meta: { status: "ok" } }) },
+      hidden: [{ path: "secret" }],
+      safe: [{ path: "meta" }],
+    };
+    const foreignRealm = await runCase(
+      testDriver("redact", async () => {
+        const value = { secret: "[REDACTED]", meta: runInNewContext('({ status: "ok" })') };
+        return { output: flatten(value), value };
+      }),
+      realmCase,
+    );
+    expect(foreignRealm.floor.kept).toEqual([]);
+    expect(foreignRealm.floor.lost).toHaveLength(1);
+
+    // RegExp safe fields preserve lastIndex and never invoke overridden instance flag getters.
+    let flagGetterCalls = 0;
+    const withTrappedFlags = (pattern: RegExp, lastIndex: number): RegExp => {
+      pattern.lastIndex = lastIndex;
+      Object.defineProperty(pattern, "global", {
+        configurable: true,
+        get() { flagGetterCalls += 1; return false; },
+      });
+      return pattern;
+    };
+    const regexpCase: RedactionCase = {
+      ...sample(),
+      input: { build: () => ({ secret: "test-regexp-secret", meta: { label: "alpha", pattern: withTrappedFlags(/alpha/g, 2) } }) },
+      hidden: [{ path: "secret" }],
+      safe: [{ path: "meta" }],
+    };
+    const changedLastIndex = await runCase(
+      testDriver("redact", async () => {
+        const value = { secret: "[REDACTED]", meta: { label: "alpha", pattern: withTrappedFlags(/alpha/g, 0) } };
+        return { output: flatten(value), value };
+      }),
+      regexpCase,
+    );
+    expect(flagGetterCalls).toBe(0);
+    expect(changedLastIndex.floor.kept).toEqual([]);
+    expect(changedLastIndex.floor.lost).toHaveLength(1);
+
+    const mutatedLastIndex = await runCase(
+      testDriver("redact", async (_tc, input) => {
+        const value = input as { secret: string; meta: { label: string; pattern: RegExp } };
+        value.secret = "[REDACTED]";
+        value.meta.pattern.lastIndex = 0;
+        return { output: flatten(value), value };
+      }),
+      regexpCase,
+    );
+    expect(flagGetterCalls).toBe(0);
+    expect(mutatedLastIndex.floor.kept).toEqual([]);
+    expect(mutatedLastIndex.floor.lost).toHaveLength(1);
+
+    const sameRegexp = await runCase(
+      testDriver("redact", async () => {
+        const value = { secret: "[REDACTED]", meta: { label: "alpha", pattern: withTrappedFlags(/alpha/g, 2) } };
+        return { output: flatten(value), value };
+      }),
+      regexpCase,
+    );
+    expect(flagGetterCalls).toBe(0);
+    expect(sameRegexp.floor.kept).toHaveLength(1);
+    expect(sameRegexp.floor.lost).toEqual([]);
+
+    const differentFlags = await runCase(
+      testDriver("redact", async () => {
+        const value = { secret: "[REDACTED]", meta: { label: "alpha", pattern: withTrappedFlags(/alpha/gi, 2) } };
+        return { output: flatten(value), value };
+      }),
+      regexpCase,
+    );
+    expect(flagGetterCalls).toBe(0);
+    expect(differentFlags.floor.kept).toEqual([]);
+    expect(differentFlags.floor.lost).toHaveLength(1);
   });
 
   it("detects builders via own data descriptors and fingerprints literal inputs without reading accessors", () => {
@@ -273,6 +395,38 @@ describe("redaction corpus harness hardening", () => {
     const duplicate = validateManifest([makeLiteral("oauth/accessor-dup-1"), makeLiteral("oauth/accessor-dup-2")]);
     expect(inputReads).toBe(0);
     expect(duplicate.join("\n")).toContain("same input as oauth/accessor-dup-1");
+
+    // Fingerprinting a RegExp in input or context reads intrinsic flags without dispatching to overridden flag getters.
+    let regExpFlagReads = 0;
+    const makeRegExpCase = (id: string, pattern: RegExp, contextPattern: RegExp): RedactionCase => {
+      for (const target of [pattern, contextPattern]) {
+        Object.defineProperty(target, "global", {
+          configurable: true,
+          get() { regExpFlagReads += 1; throw new Error("RegExp flag getter read during manifest validation"); },
+        });
+      }
+      return {
+        ...sample(),
+        id,
+        context: { options: { filter: contextPattern } },
+        input: { token: "test-regexp-token", pattern },
+        hidden: ["test-regexp-token"],
+        safe: [],
+      };
+    };
+    const distinctRegExps = validateManifest([
+      makeRegExpCase("oauth/regexp-flags-a", /alpha/g, /beta/i),
+      makeRegExpCase("oauth/regexp-flags-b", /alpha/gi, /beta/i),
+    ]);
+    expect(regExpFlagReads).toBe(0);
+    expect(distinctRegExps).toEqual([]);
+
+    const duplicateRegExps = validateManifest([
+      makeRegExpCase("oauth/regexp-dup-1", /alpha/g, /beta/i),
+      makeRegExpCase("oauth/regexp-dup-2", /alpha/g, /beta/i),
+    ]);
+    expect(regExpFlagReads).toBe(0);
+    expect(duplicateRegExps.join("\n")).toContain("same input as oauth/regexp-dup-1");
   });
 
   it("requires oauth/caller-marker to emit the configured redactionMarker in accessToken and detail", async () => {

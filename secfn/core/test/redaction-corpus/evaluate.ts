@@ -1,7 +1,16 @@
 import { randomBytes } from "node:crypto";
 import { isDeepStrictEqual, types } from "node:util";
 
-import { buildInput, type CaseEntry, type HiddenSpec, type Product, type RedactionCase, type SafeSpec } from "./schema.js";
+import {
+  buildInput,
+  readRegExpFlags,
+  readRegExpSource,
+  type CaseEntry,
+  type HiddenSpec,
+  type Product,
+  type RedactionCase,
+  type SafeSpec,
+} from "./schema.js";
 
 /** What a reader of the product's output sees, and what a detector flagged. */
 export interface DriverRun {
@@ -50,9 +59,8 @@ export interface CaseFloor {
 const SEPARATOR = "\n\u0000\n";
 const UNREADABLE_STACK_MARKER = `\u0000secfn-unreadable-native-stack:${randomBytes(8).toString("hex")}\u0000`;
 const SNAPSHOT = Symbol("snapshot");
+const PROTOTYPE_IDS = new WeakMap<object, symbol>();
 const URL_HREF = Object.getOwnPropertyDescriptor(URL.prototype, "href")!.get as (this: URL) => string;
-const REGEXP_SOURCE = Object.getOwnPropertyDescriptor(RegExp.prototype, "source")!.get as (this: RegExp) => string;
-const REGEXP_FLAGS = Object.getOwnPropertyDescriptor(RegExp.prototype, "flags")!.get as (this: RegExp) => string;
 const TYPED_ARRAY_PROTO = Object.getPrototypeOf(Uint8Array.prototype) as object;
 const TYPED_ARRAY_BUFFER = Object.getOwnPropertyDescriptor(TYPED_ARRAY_PROTO, "buffer")!.get as (this: ArrayBufferView) => ArrayBufferLike;
 const TYPED_ARRAY_OFFSET = Object.getOwnPropertyDescriptor(TYPED_ARRAY_PROTO, "byteOffset")!.get as (this: ArrayBufferView) => number;
@@ -169,6 +177,17 @@ function isSnapshot(value: unknown): boolean {
   return typeof value === "object" && value !== null && Object.getOwnPropertyDescriptor(value, SNAPSHOT)?.value === true;
 }
 
+/** Maps each distinct prototype object to a unique symbol so snapshot comparisons preserve prototype identity. */
+function prototypeToken(proto: object | null): symbol | null {
+  if (proto === null) return null;
+  let token = PROTOTYPE_IDS.get(proto);
+  if (token === undefined) {
+    token = Symbol("prototype");
+    PROTOTYPE_IDS.set(proto, token);
+  }
+  return token;
+}
+
 /** Captures a getter-free structural snapshot of a value for path-only safe-field equality checks. */
 export function snapshot(value: unknown): unknown {
   if (isSnapshot(value)) return value;
@@ -180,7 +199,7 @@ export function snapshot(value: unknown): unknown {
     const props = Object.create(null) as Record<PropertyKey, unknown>;
     const record: Record<PropertyKey, unknown> = {
       [SNAPSHOT]: true,
-      prototype: Object.getPrototypeOf(current),
+      prototype: prototypeToken(Object.getPrototypeOf(current)),
       props,
     };
     seen.set(current, record);
@@ -193,8 +212,10 @@ export function snapshot(value: unknown): unknown {
       record.time = Date.prototype.getTime.call(current);
     } else if (types.isRegExp(current)) {
       record.kind = "regexp";
-      record.source = REGEXP_SOURCE.call(current);
-      record.flags = REGEXP_FLAGS.call(current);
+      record.source = readRegExpSource(current);
+      record.flags = readRegExpFlags(current);
+      const lastIndex = Object.getOwnPropertyDescriptor(current, "lastIndex");
+      record.lastIndex = lastIndex && "value" in lastIndex ? walk(lastIndex.value) : undefined;
     } else if (current instanceof URL) {
       record.kind = "url";
       record.href = URL_HREF.call(current);
