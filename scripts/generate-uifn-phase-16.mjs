@@ -61,24 +61,31 @@ function isExactNpmVersion(version) {
     && version.split(/[.+-]/, 3).every((part) => Number.isSafeInteger(Number(part)));
 }
 
-function runtimeDependency(packageDir) {
+function readUifnPackage(packageDir) {
   const relative = `uifn/${packageDir}/package.json`;
-  const { name, version } = JSON.parse(readFileSync(path.join(root, relative), 'utf8'));
+  const manifest = JSON.parse(readFileSync(path.join(root, relative), 'utf8'));
+  const { name, version } = manifest;
   if (name !== `@uifn/${packageDir}` || !isExactNpmVersion(version)) {
     throw new Error(`Expected @uifn/${packageDir} and an exact SemVer version in ${relative}`);
   }
+  return manifest;
+}
+
+function runtimeDependency({ name, version }) {
   return { name, version, relationship: 'runtime' };
 }
 
 function dependencies(framework, sharedDependencies) {
-  const values = [...sharedDependencies, runtimeDependency(framework)];
-  if (framework === 'react') values.push(
-    { name: 'react', version: '>=18.2.0 <20', relationship: 'peer' },
-    { name: 'react-dom', version: '>=18.2.0 <20', relationship: 'peer' },
-  );
-  if (framework === 'svelte') values.push({ name: 'svelte', version: '>=5.0.0 <6', relationship: 'peer' });
-  if (framework === 'solid') values.push({ name: 'solid-js', version: '>=1.8.0 <2', relationship: 'peer' });
-  return values;
+  const manifest = readUifnPackage(framework);
+  const peers = Object.entries(manifest.peerDependencies ?? {});
+  if (!peers.length || peers.some(([, range]) => typeof range !== 'string' || !range.trim())) {
+    throw new Error(`Expected peer ranges in uifn/${framework}/package.json`);
+  }
+  return [
+    ...sharedDependencies,
+    runtimeDependency(manifest),
+    ...peers.map(([name, version]) => ({ name, version, relationship: 'peer' })),
+  ];
 }
 
 const delivery = createStyledDelivery(root);
@@ -101,7 +108,7 @@ function existingCatalogHasCanvasMetadata() {
 }
 const definitionSha256 = sha256(definitionSource);
 const frameworks = ['react', 'svelte', 'solid'];
-const sharedDependencies = ['components', 'recipes'].map(runtimeDependency);
+const sharedDependencies = ['components', 'recipes'].map((packageDir) => runtimeDependency(readUifnPackage(packageDir)));
 const dependenciesByFramework = Object.fromEntries(frameworks.map((framework) => [framework, dependencies(framework, sharedDependencies)]));
 const outputs = { ...delivery.outputs };
 

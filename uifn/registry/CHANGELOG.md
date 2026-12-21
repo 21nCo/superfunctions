@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.36
+
+- Generate framework peers from the UIfn adapter manifests and reject unsupported React, React DOM, Svelte, and Solid versions when planning source installs.
+
 ## 0.0.35
 
 - Update styled component and recipe pins in the preset and source-install catalog.
