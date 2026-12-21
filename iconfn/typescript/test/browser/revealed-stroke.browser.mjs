@@ -36,6 +36,14 @@ const artwork = {
     + '<g id="copies"><use href="#line" stroke="currentColor"/>'
     + '<use href="#line" y="20" stroke="red"/></g></defs>'
     + `<use href="#copies" ${display}/>`,
+  DirectAndCloned: '<defs><g id="source" stroke="currentColor" fill="none">'
+    + '<path id="line" d="M8 12H56" stroke-width="2"/>'
+    + '<use href="#line" y="20" stroke="red"/></g></defs>'
+    + `<use href="#source" ${display}/>`,
+  OutsideDefinitions: '<g display="none"><path id="source" d="M8 12H56" stroke-width="2"/></g>'
+    + '<defs><g id="nested"><path d="M8 32H56" stroke-width="2"/></g></defs>'
+    + '<use href="#source" stroke="currentColor" fill="none"/>'
+    + '<use href="#nested" stroke="currentColor" fill="none"/>',
   SharedMask: '<defs><g id="shared"><path d="M8 12H56" stroke-width="2" fill="none"/></g>'
     + '<g id="relay"><use href="#shared"/></g>'
     + '<mask id="stroked-mask" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">'
@@ -176,6 +184,17 @@ for (const framework of ["react", "svelte"]) {
       await expect.poll(() => widths(page, 12, 32)).toEqual([0, 0]);
       await reveal(page);
       await expect.poll(() => widths(page, 12, 32)).toEqual([8, 2]);
+    });
+
+    test("isolates a fixed clone from the same directly rendered source", async ({ page }) => {
+      await render(page, "DirectAndCloned");
+      await reveal(page);
+      await expect.poll(() => widths(page, 12, 32)).toEqual([8, 2]);
+    });
+
+    test("retains a visible reference to a path outside definitions", async ({ page }) => {
+      await render(page, "OutsideDefinitions");
+      await expect.poll(() => widths(page, 12, 32)).toEqual([8, 8]);
     });
 
     test("isolates the shared mask and fixed paint before and after revealing the body", async ({ page }) => {

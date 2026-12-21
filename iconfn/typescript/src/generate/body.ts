@@ -205,6 +205,7 @@ export function prepareIconBody(
     let rewritten = attributes.map(([name, value]) => [name, rewrite(name, value, wrapWidth, inheritWidth)] as const);
     if (stable) {
       const declarations = [...(stable.uses.get(chunk) ?? [])].map(([property, sources]) => {
+        if (sources.has("initial")) return `${property}:initial`;
         const value = [...sources].reduceRight((fallback, source) =>
           fallback ? `var(${source}, ${fallback})` : `var(${source})`, "");
         return `${property}:${value}`;

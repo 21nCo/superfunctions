@@ -325,7 +325,8 @@ export function componentStrokeTargets(
       if (node.element === "use") {
         const href = referenceTarget(node);
         const source = href && elementsById.get(href);
-        if (!source || !definitionNodes.has(source) || trail.has(source)) return;
+        if (!source || trail.has(source)) return;
+        if (!definitionNodes.has(source) && !paintedElements.has(source.element)) return;
         complex ||= !paintedElements.has(source.element) || ownWidth(source) !== undefined;
         const next = position(source, current);
         if (next) pending.push({ position: next, trail: new Set([...trail, source]), chain: [...chain, node] });
@@ -340,10 +341,16 @@ export function componentStrokeTargets(
     const scope = `--iconfn-use-scope-${++scopeIndex}`;
     let active = false;
     for (const [node, variants] of copies) {
-      const fixedGates = new Set(variants.filter(({ eligible }) => !eligible).flatMap(({ chain }) => chain));
+      const fixedCopies = variants.filter(({ eligible }) => !eligible);
+      const fixedGates = new Set(fixedCopies.flatMap(({ chain }) => chain));
       for (const { chain, eligible } of variants) {
         if (!eligible) continue;
-        const gate = chain.find((candidate) => !fixedGates.has(candidate));
+        const isolatedGate = chain.find((candidate) => !fixedGates.has(candidate));
+        // A direct leaf may also be cloned below the same outer use. The
+        // direct leaf gets the outer token, and nested fixed copies reset it.
+        const directLeaf = !isolatedGate && chain.length === 1 &&
+          fixedCopies.every((copy) => copy.chain.length > 1 && copy.chain[0] === chain[0]);
+        const gate = isolatedGate ?? (directLeaf ? chain[0] : undefined);
         if (!gate) continue;
         const gates = definitions.get(node) ?? new Map<StrokeElement, string>();
         let property = gates.get(gate);
@@ -353,6 +360,9 @@ export function componentStrokeTargets(
           definitions.set(node, gates);
         }
         setUseProperty(gate, property, scope);
+        if (directLeaf) {
+          for (const copy of fixedCopies) setUseProperty(copy.chain[1], property, "initial");
+        }
         active = true;
       }
     }
