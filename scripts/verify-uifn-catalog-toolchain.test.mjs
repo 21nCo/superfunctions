@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -136,12 +136,24 @@ test("CLI passes on the repository lockfile and fails on a drifted lockfile", ()
   const parsed = JSON.parse(passRun.stdout);
   assert.equal(parsed.ok, true);
 
+  const viteResolution = parsed.resolutions.find(
+    (entry) =>
+      entry.package === "vite" &&
+      entry.catalog === "uifn/catalogs/svelte" &&
+      entry.source === "uifn/catalogs/svelte",
+  );
+  assert.ok(viteResolution?.target, "expected verifier to report Svelte catalog vite resolution");
+
   const tmpDir = mkdtempSync(path.join(os.tmpdir(), "uifn-catalog-toolchain-test-"));
   try {
-    const drifted = makePassingLockfile();
-    drifted.packages["uifn/catalogs/svelte/node_modules/vite"].version = "7.3.6";
+    const drifted = JSON.parse(readFileSync(path.join(repoRoot, "package-lock.json"), "utf8"));
+    assert.ok(
+      Object.hasOwn(drifted.packages, viteResolution.target),
+      `expected ${viteResolution.target} in package-lock.json`,
+    );
+    drifted.packages[viteResolution.target].version = "7.3.6";
     const tmpLock = path.join(tmpDir, "package-lock.json");
-    writeFileSync(tmpLock, `${JSON.stringify(drifted, null, 2)}\n`);
+    writeFileSync(tmpLock, `${JSON.stringify(drifted)}\n`);
     const failRun = spawnSync(process.execPath, [scriptPath, "--lockfile", tmpLock], {
       cwd: repoRoot,
       encoding: "utf8",
@@ -216,6 +228,24 @@ test("excludes only vitefu optional peerDependencies on vite and rejects non-opt
         entry.source === "node_modules/vitefu" &&
         entry.package === "vite" &&
         entry.target === "node_modules/vite",
+    ),
+  );
+
+  // Nested vitefu optional peerDependencies on vite must also be excluded by package name.
+  const nestedVitefuLockfile = structuredClone(excludedLockfile);
+  nestedVitefuLockfile.packages["uifn/catalogs/svelte/node_modules/vitefu"] =
+    nestedVitefuLockfile.packages["node_modules/vitefu"];
+  delete nestedVitefuLockfile.packages["node_modules/vitefu"];
+  const nestedVitefuResult = verifyCatalogToolchainLockfile(nestedVitefuLockfile);
+  assert.equal(nestedVitefuResult.ok, true);
+  assert.equal(nestedVitefuResult.violations.length, 0);
+  assert.ok(
+    nestedVitefuResult.excluded.some(
+      (entry) =>
+        entry.kind === "edge" &&
+        entry.source === "uifn/catalogs/svelte/node_modules/vitefu" &&
+        entry.field === "peerDependencies" &&
+        entry.package === "vite",
     ),
   );
 
@@ -325,7 +355,12 @@ test("declares explicit non-empty justifications for every policy exclusion and 
   );
   assert.ok(
     parsed.excluded.some(
-      (entry) => entry.kind === "edge" && entry.source === "node_modules/vitefu" && entry.package === "vite",
+      (entry) =>
+        entry.kind === "edge" &&
+        entry.field === "peerDependencies" &&
+        entry.package === "vite" &&
+        typeof entry.source === "string" &&
+        /(?:^|\/)node_modules\/vitefu$/.test(entry.source),
     ),
   );
 });
