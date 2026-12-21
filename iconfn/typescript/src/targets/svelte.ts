@@ -72,7 +72,7 @@ function component({
     "  stroke={strokeToken ? undefined : stroke}",
     ...(hasTokenStroke ? [
       // Revealed artwork scopes the token, so the root keeps the caller width.
-      ...(revealed && !visibleScopedStroke ? [] : [`  stroke-width={${rootWidth} ?? rest["stroke-width"]}`]),
+      ...(revealed ? [] : [`  stroke-width={${rootWidth} ?? rest["stroke-width"]}`]),
       `  ${svelteStrokeStyle(tokenWidth, revealed && !visibleScopedStroke ? inheritedStrokeProperty : undefined, visibleScopedStroke)}`,
     ] : []),
     '  role={title ? "img" : rest.role}',

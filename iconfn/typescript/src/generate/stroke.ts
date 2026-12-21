@@ -150,10 +150,11 @@ function hasComplexStyle(value: string): boolean {
   return inFunction;
 }
 
-function hasComplexPresentation(node: StrokeElement, localUrl: RegExp): boolean {
+function hasComplexPresentation(node: StrokeElement, localUrl: RegExp, allowMaskAndClip = false): boolean {
   // CSS only treats ASCII space characters as whitespace. Keep the legacy
   // cascade for syntax that can mask declaration boundaries.
-  return node.attributes.some(([name, value]) => value.match(localUrl) ||
+  return node.attributes.some(([name, value]) =>
+    (value.match(localUrl) && !(allowMaskAndClip && (name === "mask" || name === "clip-path"))) ||
     (name === "style" && hasComplexStyle(value)) ||
     (/^(?:style|stroke|stroke-width|display)$/.test(name) && /[^\t\r\n\f\x20-\x7e]/.test(value)));
 }
@@ -275,7 +276,7 @@ export function componentStrokeTargets(
     const hidden = display.value?.toLowerCase() === "none";
     if (hidden && display.important) return;
     const stroke = presentationValue(node, "stroke");
-    if (!knownStroke(stroke) || hasComplexPresentation(node, localUrl)) return;
+    if (!knownStroke(stroke) || hasComplexPresentation(node, localUrl, true)) return;
     return {
       node,
       paint: usesCurrentColorStroke(node, parent?.paint ?? false, elementsById, localUrl),
@@ -404,15 +405,8 @@ export function componentStrokeTargets(
   if (complexReference || (hiddenTarget && !visibleToken)) return { direct, definitions, uses };
 }
 
-export function scopedWidthDeclaration(node: StrokeElement, properties: readonly string[]): string {
+export function scopedWidth(node: StrokeElement, properties: readonly string[]) {
   const { value, important, inline } = presentationDeclaration(node, "stroke-width", widthDeclaration);
-  // With no token, roll the added declaration back to the original CSS
-  // cascade. If the author already gave an inline width, retain that value.
-  const width = properties.reduceRight((fallback, property) => `var(${property}, ${fallback})`,
-    inline && value ? value : "revert-layer");
-  return `stroke-width:${width}${important ? " !important" : ""}`;
-}
-
-export function hasInlineStrokeWidth(node: StrokeElement): boolean {
-  return presentationDeclaration(node, "stroke-width", widthDeclaration).inline;
+  const width = properties.reduceRight((fallback, property) => `var(${property}, ${fallback})`, value ?? "inherit");
+  return { width, important, inline };
 }

@@ -87,7 +87,7 @@ function component({
     "      stroke={strokeToken ? undefined : stroke}",
     ...(hasTokenStroke ? [
       // Revealed artwork scopes the token, so the root keeps the caller width.
-      ...(revealed && !visibleScopedStroke ? [] : [`      strokeWidth={${rootWidth} ?? props.strokeWidth}`]),
+      ...(revealed ? [] : [`      strokeWidth={${rootWidth} ?? props.strokeWidth}`]),
       `      style={${tokenWidth} ? { ...props.style, "${widthProperty}": ${tokenWidth}${revealStyle} } as React.CSSProperties : props.style}`,
     ] : []),
     '      role={title ? "img" : props.role}',

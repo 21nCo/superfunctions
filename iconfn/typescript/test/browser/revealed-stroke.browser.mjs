@@ -40,7 +40,7 @@ const artwork = {
   HiddenDefinition: '<defs><g id="source">'
     + `<path ${displayInDefinition} d="M8 12H56" stroke-width="2"/>`
     + '</g></defs><use href="#source" stroke="currentColor" fill="none"/>',
-  MixedVisibility: '<defs><path id="line" d="M8 12H56" stroke-width="2"/>'
+  MixedVisibility: '<defs><path id="line" class="scoped-line" d="M8 12H56"/>'
     + `<g id="copies"><use href="#line"/><use href="#line" y="20" ${displayInDefinition}/></g></defs>`
     + '<use href="#copies" stroke="currentColor" fill="none"/>',
   DirectAndCloned: '<defs><g id="source" stroke="currentColor" fill="none">'
@@ -203,7 +203,9 @@ for (const framework of ["react", "svelte"]) {
       await page.addStyleTag({ content: ".reveal-in-definition { display: inline; }" });
       await expect.poll(() => widths(page, 12, 32)).toEqual([8, 8]);
       await render(page, "MixedVisibility", "strong", true);
-      await expect.poll(() => widths(page, 12, 32)).toEqual([8, 2]);
+      await expect.poll(() => widths(page, 12, 32)).toEqual([8, 1]);
+      await page.addStyleTag({ content: "@layer utilities { .scoped-line { stroke-width: 5px; } }" });
+      await expect.poll(() => widths(page, 12, 32)).toEqual([5, 5]);
     });
 
     test("scopes nested copies of one path by their own stroke paint", async ({ page }) => {

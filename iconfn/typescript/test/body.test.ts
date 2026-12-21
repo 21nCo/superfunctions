@@ -156,6 +156,14 @@ describe("prepareIconBody", () => {
     expect(prepared.body).not.toContain("var(--iconfn-stroke-width)");
   });
 
+  it("keeps masked visible strokes eligible when another reference scopes the artwork", () => {
+    const body = '<defs><mask id="mask"><rect/></mask><g id="shape"><path/></g></defs>'
+      + '<path mask="url(#mask)" stroke="currentColor" stroke-width="2"/><use href="#shape" stroke="currentColor"/>';
+    const prepared = prepareIconBody(body, "fixture:icon", "FixtureIcon", { strokeTokens: true, stableComponentStrokes: true });
+    expect(prepared.visibleScopedStroke).toBe(true);
+    expect(prepared.body).toContain('mask="url(#iconfn-FixtureIcon-1)" stroke="currentColor" stroke-width="var(--iconfn-stroke-width, 2)"');
+  });
+
   it.each([
     '<defs><path id="leaf"/><g id="copy"><use href="#leaf"/></g></defs><use href="#copy" display="none"/>',
     '<defs><path id="leaf"/><mask id="mask"><use href="#leaf" stroke="white"/></mask></defs>',

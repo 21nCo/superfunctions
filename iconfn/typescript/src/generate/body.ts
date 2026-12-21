@@ -2,7 +2,7 @@ import { SaxesParser } from "saxes";
 import { componentIdPrefix, inheritedStrokeProperty } from "../component-tokens.js";
 import { duotoneLayers, duotoneRule } from "./duotone.js";
 import {
-  componentStrokeTargets, hasCurrentColorStroke, hasInlineStrokeWidth, revealedStrokeTargets, scopedWidthDeclaration,
+  componentStrokeTargets, hasCurrentColorStroke, revealedStrokeTargets, scopedWidth,
   tokenizedWidth, type StrokeElement,
 } from "./stroke.js";
 
@@ -188,7 +188,7 @@ export function prepareIconBody(
     return rewritten;
   };
 
-  const directRules = new Map<string, string>();
+  let hasRevealRule = false;
   const markup = chunks.map((chunk) => {
     if (typeof chunk === "string") return chunk;
     let attributes = chunk.attributes;
@@ -212,15 +212,19 @@ export function prepareIconBody(
       });
       const direct = stable.direct.get(chunk);
       const definition = stable.definitions.get(chunk);
-      if (direct && !definition && !hasInlineStrokeWidth(chunk)) {
-        // A layered rule leaves host stroke-width rules above the generated
-        // token while keeping the authored attributes available to selectors.
-        const scope = direct === inheritedStrokeProperty ? "revealed" : "visible";
-        rewritten.push(["data-iconfn-stroke", scope]);
-        directRules.set(scope, `[data-iconfn-stroke="${scope}"]{stroke-width:var(${direct}, revert-layer)}`);
-      } else if (direct || definition) {
+      if (direct || definition) {
         const properties = [...(definition?.values() ?? []), ...(direct ? [direct] : [])];
-        declarations.push(scopedWidthDeclaration(chunk, properties));
+        const { width, inline, important } = scopedWidth(chunk, properties);
+        if (inline) {
+          declarations.push(`stroke-width:${width}${important ? " !important" : ""}`);
+        } else if (definition || direct !== inheritedStrokeProperty) {
+          // Presentation attributes let host style rules override the token.
+          rewritten = [...rewritten.filter(([name]) => name !== "stroke-width"), ["stroke-width", width]];
+        } else {
+          // Keep authored width attributes available to host reveal selectors.
+          rewritten.push(["data-iconfn-stroke", "revealed"]);
+          hasRevealRule = true;
+        }
       }
       if (declarations.length) {
         const style = rewritten.find(([name]) => name === "style")?.[1] ?? "";
@@ -231,7 +235,9 @@ export function prepareIconBody(
     const attrs = rewritten.map(([name, value]) => ` ${name}="${attributeXml(value)}"`).join("");
     return `<${chunk.element}${attrs}${chunk.selfClosing ? "/" : ""}>`;
   }).join("");
-  const stylesheet = directRules.size ? `<style>@layer iconfn{${[...directRules.values()].join("")}}</style>` : "";
+  const stylesheet = hasRevealRule
+    ? `<style>@layer iconfn{[data-iconfn-stroke="revealed"]{stroke-width:var(${inheritedStrokeProperty}, revert-layer)}}</style>`
+    : "";
   const instanceParts = (stylesheet + markup).split(instanceMarker);
   return {
     body: instanceParts.join(componentIdPrefix(component, timedIds)), instanceParts, tokenStroke,
