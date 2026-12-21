@@ -1100,6 +1100,7 @@ export async function rollbackDatafnPermissionGrantAfterFailedShare(
     namespace,
   });
   if (
+    (!current && snapshot.canonical) ||
     !isLegacyGrantIncarnation(current?.grantIncarnation) || !isLegacyGrantIncarnation(snapshot.canonical?.grantIncarnation) ||
     (current && !(await conditionallyRestoreGrantRecord(
       db, getPermissionsTableName(), current, snapshot.canonical, CANONICAL_GRANT_OWNERSHIP_FIELDS, namespace,

@@ -1,11 +1,21 @@
 import { expect } from "vitest";
 import type { Adapter, RawSqlValue } from "@superfunctions/db";
+import { createMemoryIndexedDirectoryStore } from "@superfunctions/db/adapters";
 import {
   classifyLegacyGrantIdentities,
   readLegacyGrantClassification,
   type ClassifyLegacyGrantIdentitiesOptions,
 } from "../../src/execution/migration/grant-identity.js";
-import { GLOBAL_PERMISSIONS_TABLE } from "../../src/execution/migration/spv2.js";
+import {
+  GLOBAL_PERMISSIONS_TABLE,
+  getLegacyPermissionsTable,
+  setSpv2MigrationRuntimeConfig,
+} from "../../src/execution/migration/spv2.js";
+import { rollbackDatafnPermissionGrantAfterFailedShare } from "../../src/execution/mutation/share.js";
+import {
+  indexDatafnPermissionGrant,
+  queryDatafnPermissionGrants,
+} from "../../src/plugins/multi-region.js";
 
 export const grantNamespace = "org:owner";
 const recipient = { namespace: "org:recipient", principalId: "user:sam" };
@@ -109,4 +119,84 @@ export async function rehearseInterruptedGrantClassification({
   expect(readLegacyGrantClassification({ ...classified, grantIncarnation: null }, namespace, {
     rowLevelNamespace, regionField,
   })).toEqual({ status: "unclassified" });
+}
+
+/** DATA-157 item 4: legacy rollback without compensationExpectedCanonical must not
+ * resurrect the legacy mirror when the canonical row is gone. */
+export async function rehearseLegacyRollbackWithoutCanonicalRow(db: Adapter): Promise<void> {
+  const resource = "notes";
+  const legacyTableName = getLegacyPermissionsTable(resource);
+  const resourceId = "note-legacy-rollback";
+  const principalId = "user:partner";
+  const permissionId = `${resource}:${grantNamespace}:${resourceId}:${principalId}`;
+  const legacyId = `${resource}:${resourceId}:${principalId}`;
+  const directory = createMemoryIndexedDirectoryStore();
+  const multiRegionRuntime = { regionId: "region:test", directory };
+
+  setSpv2MigrationRuntimeConfig({ readMode: "dual", writeMode: "dual", warnOnLegacyApi: true });
+  await indexDatafnPermissionGrant(
+    {
+      id: permissionId,
+      resourceType: resource,
+      resourceNs: grantNamespace,
+      resourceId,
+      principalId,
+      level: "viewer",
+      grantKind: "record",
+      grantedBy: "user:owner",
+      grantedAt: 1,
+      revokedAt: null,
+    },
+    multiRegionRuntime,
+  );
+  await expect(
+    queryDatafnPermissionGrants({ principalId, resourceType: resource }, multiRegionRuntime),
+  ).resolves.toHaveLength(1);
+
+  await rollbackDatafnPermissionGrantAfterFailedShare(
+    db,
+    { resource, id: resourceId, shareWith: { principalId } },
+    grantNamespace,
+    multiRegionRuntime,
+    {
+      permissionId,
+      resource,
+      resourceId,
+      principalId,
+      canonical: {
+        id: permissionId,
+        resourceType: resource,
+        resourceNs: grantNamespace,
+        resourceId,
+        principalId,
+        level: "viewer",
+        grantKind: "record",
+        sourceRef: null,
+        grantedBy: "user:owner",
+        grantedAt: 1,
+        revokedAt: null,
+        grantIncarnation: null,
+      },
+      legacyManaged: true,
+      legacy: {
+        id: legacyId,
+        resourceId,
+        userId: principalId,
+        level: "viewer",
+        grantedBy: "user:owner",
+        grantedAt: 1,
+        revokedAt: null,
+      },
+    },
+  );
+
+  await expect(
+    db.findMany({ model: GLOBAL_PERMISSIONS_TABLE, where: [], namespace: grantNamespace }),
+  ).resolves.toEqual([]);
+  await expect(
+    db.findMany({ model: legacyTableName, where: [], namespace: grantNamespace }),
+  ).resolves.toEqual([]);
+  await expect(
+    queryDatafnPermissionGrants({ principalId, resourceType: resource }, multiRegionRuntime),
+  ).resolves.toEqual([]);
 }

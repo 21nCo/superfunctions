@@ -16,10 +16,10 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { bumpRevision, configureRevisions, ensureRevisionsTable, readRevisions, readWithRevisions, withWriteEvidence } from "../src/execution/revisions.js";
 import { ChangeTrackingService } from "../src/execution/sync/change-tracking.js";
 import { executeTransaction } from "../src/execution/transact.js";
-import { ADD_GRANT_IDENTITY_SQL, ADD_GRANT_INCARNATION_SQL, classifyLegacyGrantIdentities } from "../src/execution/migration/grant-identity.js";
-import { GLOBAL_PERMISSIONS_TABLE } from "../src/execution/migration/spv2.js";
+import { ADD_GRANT_IDENTITY_SQL, ADD_GRANT_INCARNATION_SQL, classifyLegacyGrantIdentities, readLegacyGrantStorageFingerprint } from "../src/execution/migration/grant-identity.js";
+import { GLOBAL_PERMISSIONS_TABLE, getLegacyPermissionsTable, setSpv2MigrationRuntimeConfig } from "../src/execution/migration/spv2.js";
 import { rollbackDatafnPermissionGrantAfterFailedShare } from "../src/execution/mutation/share.js";
-import { grantNamespace, loadGrant, proveGrantRecipient, rehearseInterruptedGrantClassification, seedLegacyGrant } from "./helpers/grant-classification-rehearsal.js";
+import { grantNamespace, loadGrant, proveGrantRecipient, rehearseInterruptedGrantClassification, rehearseLegacyRollbackWithoutCanonicalRow, seedLegacyGrant } from "./helpers/grant-classification-rehearsal.js";
 import {
   inspectPostgresNamespaceStorage,
   quotePostgresIdentifier,
@@ -320,3 +320,33 @@ describe("DATA-41 revisions: direct executeTransaction on PostgreSQL (round 12)"
     PG_TIMEOUT_MS,
   );
 });
+
+it("DATA-157 item 4: legacy rollback without compensationExpectedCanonical skips legacy mirror restore when canonical row is gone on PostgreSQL", async () => {
+  const model = GLOBAL_PERMISSIONS_TABLE;
+  const legacyTableName = getLegacyPermissionsTable("notes");
+  await pg.exec(`
+    CREATE TABLE "${model}" (
+      "id" text PRIMARY KEY, "resourceType" text NOT NULL, "resourceNs" text NOT NULL,
+      "resourceId" text, "principalId" text NOT NULL, "level" text NOT NULL, "grantKind" text NOT NULL,
+      "sourceRef" text, "grantedBy" text NOT NULL, "grantedAt" bigint NOT NULL, "revokedAt" bigint,
+      "grantIdentity" text, "grantIncarnation" text
+    );
+    CREATE TABLE "${legacyTableName}" (
+      "id" text PRIMARY KEY, "resourceId" text, "userId" text NOT NULL, "level" text NOT NULL,
+      "grantedBy" text NOT NULL, "grantedAt" bigint NOT NULL, "revokedAt" bigint
+    );
+  `);
+  const db = kyselyAdapter({
+    db: kysely,
+    dialect: "postgres",
+    schema: { [model]: model, [legacyTableName]: legacyTableName },
+  }) as Adapter;
+  try {
+    expect(await readLegacyGrantStorageFingerprint(db, "missing", {
+      namespace: grantNamespace, rowLevelNamespace: false, regionField: false,
+    })).toBeUndefined();
+    await rehearseLegacyRollbackWithoutCanonicalRow(db);
+  } finally {
+    setSpv2MigrationRuntimeConfig({ readMode: "v2", writeMode: "v2", warnOnLegacyApi: true });
+  }
+}, PG_TIMEOUT_MS);
