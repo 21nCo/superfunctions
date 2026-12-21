@@ -280,6 +280,57 @@ describe('createBackgroundScheduler drain', () => {
     expect(await finalDrain).toEqual({ status: 'settled', completed: 1, failed: 0, pending: 0 });
     expect(finalRemoveSpy).toHaveBeenCalledWith('abort', expect.any(Function));
   });
+
+  it('wakes on abort even when an earlier listener stops the abort event', async () => {
+    const scheduler = createBackgroundScheduler();
+    const gate = createGate();
+    scheduler.track(gate.promise);
+    const controller = new AbortController();
+    controller.signal.addEventListener('abort', (event) => event.stopImmediatePropagation());
+
+    const waiting = scheduler.drain({ signal: controller.signal });
+    controller.abort();
+    expect(await waiting).toEqual({ status: 'interrupted', completed: 0, failed: 0, pending: 1 });
+
+    gate.release();
+    expect(await scheduler.drain()).toEqual({ status: 'settled', completed: 1, failed: 0, pending: 0 });
+  });
+
+  it('leaves work handed in after an abort on an idle scheduler to a later drain', async () => {
+    const scheduler = createBackgroundScheduler();
+    const first = createGate();
+    const next = createGate();
+    const controller = new AbortController();
+    scheduler.track(first.promise);
+    // Queued before the drain's wake resumes: abort while idle, then hand in more work.
+    first.promise.then(() => {
+      controller.abort();
+      scheduler.track(next.promise);
+    });
+
+    const waiting = scheduler.drain({ signal: controller.signal });
+    first.release();
+    expect(await waiting).toEqual({ status: 'settled', completed: 1, failed: 0, pending: 0 });
+    expect(scheduler.pending()).toBe(1);
+
+    next.release();
+    expect(await scheduler.drain()).toEqual({ status: 'settled', completed: 1, failed: 0, pending: 0 });
+  });
+
+  it('reports each settlement to only one of several concurrent drains', async () => {
+    const scheduler = createBackgroundScheduler();
+    const gate = createGate();
+    scheduler.track(gate.promise);
+    scheduler.track(Promise.reject(new Error('sink down')));
+
+    const drains = [scheduler.drain(), scheduler.drain()];
+    gate.release();
+    const results = await Promise.all(drains);
+    expect(results.every((result) => result.status === 'settled' && result.pending === 0)).toBe(true);
+    expect(results.reduce((sum, result) => sum + result.completed, 0)).toBe(1);
+    expect(results.reduce((sum, result) => sum + result.failed, 0)).toBe(1);
+    expect(await scheduler.drain()).toEqual({ status: 'settled', completed: 0, failed: 0, pending: 0 });
+  });
 });
 
 describe('ProcessingService.drainDeferred', () => {

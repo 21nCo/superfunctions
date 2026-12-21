@@ -71,6 +71,52 @@ function nextTurn(): Promise<void> {
   });
 }
 
+/** Scheduler totals at one instant; a drain reports the part not yet reported. */
+interface DrainSnapshot {
+  /** All work that finished since the scheduler was created. */
+  completed: number;
+  /** All work that rejected since the scheduler was created. */
+  failed: number;
+  pending: number;
+}
+
+/**
+ * Calls `onAbort` when `signal` aborts and returns the cleanup. Besides a
+ * listener on the signal itself, it listens on a dependent signal
+ * (`AbortSignal.any`) where available: the runtime aborts dependents directly,
+ * so an earlier host listener calling `stopImmediatePropagation()` cannot keep
+ * a drain waiting. Broken custom signals are tolerated so a drain never rejects.
+ */
+function watchAbort(signal: AbortSignal | undefined, onAbort: () => void): () => void {
+  if (!signal) return () => {};
+  const targets: AbortSignal[] = [signal];
+  const any = (AbortSignal as { any?: (signals: AbortSignal[]) => AbortSignal }).any;
+  if (typeof any === 'function') {
+    try {
+      targets.push(any.call(AbortSignal, [signal]));
+    } catch {
+      // Not a native signal: its own listener is all there is.
+    }
+  }
+  const watching = targets.filter((target) => {
+    try {
+      target.addEventListener('abort', onAbort, { once: true });
+      return true;
+    } catch {
+      return false;
+    }
+  });
+  return () => {
+    for (const target of watching) {
+      try {
+        target.removeEventListener('abort', onAbort);
+      } catch {
+        // Ignore broken custom signal cleanup so work settlement never rejects.
+      }
+    }
+  };
+}
+
 /**
  * Creates the scheduler for one FileFn instance. It tracks the work it hands
  * out, so `drain` observes exactly that instance's work: a host that creates
@@ -81,9 +127,18 @@ export function createBackgroundScheduler(
   logger?: Logger,
 ): BackgroundScheduler & Required<Pick<BackgroundScheduler, 'pending' | 'drain'>> {
   let pendingCount = 0;
+  // Running totals, and how much of them drains have already reported, so
+  // concurrent drains sharing one snapshot still report each settlement once.
   let completed = 0;
   let failed = 0;
-  const idleWaiters = new Set<() => void>();
+  let reportedCompleted = 0;
+  let reportedFailed = 0;
+  /** Active drains waiting for this scheduler; each gets the snapshot taken when it went idle. */
+  const idleWaiters = new Set<(idle: DrainSnapshot) => void>();
+
+  function snapshot(): DrainSnapshot {
+    return { completed, failed, pending: pendingCount };
+  }
 
   /** Logs a background failure; never throws, so it cannot reject work or break a request. */
   function report(message: string, error: unknown): void {
@@ -99,8 +154,9 @@ export function createBackgroundScheduler(
     if (pendingCount !== 0 || idleWaiters.size === 0) return;
     const waiters = [...idleWaiters];
     idleWaiters.clear();
+    const idle = snapshot();
     for (const wake of waiters) {
-      wake();
+      wake(idle);
     }
   }
 
@@ -141,34 +197,58 @@ export function createBackgroundScheduler(
     },
     async drain(options = {}) {
       const { signal } = options;
-      // Work may hand in more work while it runs; keep waiting until nothing is
-      // left or the caller's signal aborts, and take the snapshot without
-      // yielding again so later work cannot turn an idle drain into interrupted.
-      while (pendingCount > 0 && !signal?.aborted) {
-        await new Promise<void>((resolve) => {
-          const wake = () => {
-            idleWaiters.delete(wake);
-            try {
-              signal?.removeEventListener('abort', wake);
-            } catch {
-              // Ignore broken custom signal cleanup so work settlement never rejects.
-            }
-            resolve();
-          };
-          signal?.addEventListener('abort', wake, { once: true });
-          idleWaiters.add(wake);
-        });
-      }
-      // Report each settlement once: a later drain reports only what settles after this one.
-      const result: DeferredDrainResult = {
-        status: pendingCount === 0 ? 'settled' : 'interrupted',
-        completed,
-        failed,
-        pending: pendingCount,
+      // Each drain reports one consistent snapshot, taken at the boundary that
+      // ended it: when the scheduler went idle or when the signal aborted.
+      // Work handed in after that boundary belongs to a later drain.
+      let aborted: DrainSnapshot | undefined;
+      let interrupt: (() => void) | undefined;
+      const onAbort = () => {
+        aborted ??= snapshot();
+        interrupt?.();
       };
-      completed = 0;
-      failed = 0;
-      return result;
+      const watched = watchAbort(signal, onAbort);
+      let result: DrainSnapshot;
+      try {
+        let idle: DrainSnapshot | undefined;
+        for (;;) {
+          if (aborted) {
+            result = aborted;
+            break;
+          }
+          if (pendingCount === 0) {
+            result = snapshot();
+            break;
+          }
+          if (signal?.aborted) {
+            // Aborted without the listener reporting it (already aborted, or an
+            // unobservable custom signal): the last idle boundary, if any, wins.
+            result = idle ?? snapshot();
+            break;
+          }
+          // Work handed in after an idle wake keeps this drain waiting.
+          idle = await new Promise<DrainSnapshot | undefined>((resolve) => {
+            const wake = (atIdle?: DrainSnapshot) => {
+              idleWaiters.delete(wake);
+              interrupt = undefined;
+              resolve(atIdle);
+            };
+            interrupt = () => wake();
+            idleWaiters.add(wake);
+          });
+        }
+      } finally {
+        watched();
+      }
+      // Report each settlement once: a later drain reports what settled after this snapshot.
+      const drained: DeferredDrainResult = {
+        status: result.pending === 0 ? 'settled' : 'interrupted',
+        completed: Math.max(0, result.completed - reportedCompleted),
+        failed: Math.max(0, result.failed - reportedFailed),
+        pending: result.pending,
+      };
+      reportedCompleted = Math.max(reportedCompleted, result.completed);
+      reportedFailed = Math.max(reportedFailed, result.failed);
+      return drained;
     },
   };
 }
