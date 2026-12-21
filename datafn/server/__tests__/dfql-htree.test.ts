@@ -148,6 +148,39 @@ describe("DFQL Htree (Phase 13)", () => {
     expect(await response.json()).toMatchObject({ ok: true, result: { data: [] } });
   });
 
+  it("keeps inverse children expansion on stored paths", async () => {
+    const inverseSchema: DatafnSchema = {
+      ...schema,
+      relations: [{ ...schema.relations![0], relation: "parent", inverse: "children" }],
+    };
+    const inverseServer = await createDatafnServer({
+      allowUnknownResources: true,
+      database: adapter,
+      schema: inverseSchema,
+    });
+    await seedFixture(adapter, { records: { goal: [
+      { id: "goal:pathless", label: "Pathless", ancestry: null },
+      { id: "goal:linked", label: "Linked", parentId: "goal:pathless" },
+      { id: "goal:stored", label: "Stored", ancestry: "goal:pathless" },
+      { id: "goal:legacy", label: "Legacy", parentId: "goal:g1" },
+    ] } });
+
+    const expand = async (id: string) => {
+      const response = await inverseServer.router.handle(new Request("http://localhost/datafn/query", {
+        method: "POST",
+        body: JSON.stringify({ resource: "goal", version: 1, filters: { id }, select: ["id", "children.*"] }),
+      }), {});
+      expect(response.status).toBe(200);
+      const body = await response.json();
+      expect(body.ok).toBe(true);
+      return body.result.data;
+    };
+
+    expect(await expand("goal:pathless")).toEqual([{ id: "goal:pathless" }]);
+    const [root] = await expand("goal:g1");
+    expect(root.children.map((child: { id: string }) => child.id)).toEqual(["goal:g2"]);
+  });
+
   // TV-HTREE-002: Unsupported htree token forms are rejected
   it("TV-HTREE-002: Rejects parent.**", async () => {
     const req = new Request("http://localhost/datafn/query", {

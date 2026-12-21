@@ -300,10 +300,11 @@ export function materializeSelect(
     const htreeRelation = findRelation(schema, resource, parsed.baseName);
     if (htreeRelation?.relation.type === "htree") {
       if (parsed.baseName === "children") {
-        if ((options?.relationPage || !isSelfHtree(htreeRelation.relation, resource)) &&
+        const storedPathsOnly = options?.relationPage === true || htreeRelation.direction === "inverse";
+        if ((storedPathsOnly || !isSelfHtree(htreeRelation.relation, resource)) &&
           !hasHtreePath(record, htreeRelation.relation)) continue;
         if (parsed.directive === "*" || parsed.directive === "**") {
-          const fields = options?.relationPage ? readableRelationFields : getReadableRelationFields(schema, resourceSchema);
+          const fields = storedPathsOnly ? readableRelationFields : getReadableRelationFields(schema, resourceSchema);
           result[parsed.baseName] = filterAncestorInactiveRecords(
             selectHtreeChildren(
               record,
@@ -312,7 +313,7 @@ export function materializeSelect(
               schema,
               resource,
               parsed.directive === "**",
-              { includeAncestorInactive: metadata?.includeAncestorInactive, storedPathsOnly: options?.relationPage },
+              { includeAncestorInactive: metadata?.includeAncestorInactive, storedPathsOnly },
             ),
             htreeRelation,
             metadata,
