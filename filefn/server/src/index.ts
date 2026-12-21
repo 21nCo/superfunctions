@@ -773,6 +773,15 @@ export {
   INLINE_SAFE_CONTENT_TYPES,
   buildDownloadHeaders,
   contentDisposition,
+  createDownloadMount,
   isInlineSafeContentType,
   signedDownloadConstraints,
+} from './download-headers.js';
+export type {
+  DownloadDescriptor,
+  DownloadMount,
+  DownloadMountDiagnostic,
+  DownloadMountFiles,
+  DownloadMountOptions,
+  DownloadMountRequest,
 } from './download-headers.js';

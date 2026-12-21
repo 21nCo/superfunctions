@@ -66,6 +66,39 @@ Signed URLs always carry an explicit response content type: the type itself for 
 
 Serving downloads from a separate origin (a dedicated download domain or the storage provider's) is still the stronger option when users upload arbitrary files.
 
+## Mounting downloads in your own routes
+
+When your app serves downloads from its own routes instead of FileFn's router, mount them with `createDownloadMount` from `@filefn/server`. It wraps `fileFn.services.files` and returns two handlers that answer with standard `Response` objects, so they run on Node and Workers alike:
+
+```ts
+import { createDownloadMount } from "@filefn/server";
+
+const downloads = createDownloadMount({
+  files: fileFn.services.files,
+  // Where your app routes proxied bytes; `proxy` gets the disposition back.
+  proxyUrl: (fileId, versionId, disposition) =>
+    `/files/${fileId}${versionId ? `/versions/${versionId}` : ""}/raw?disposition=${disposition}`,
+  // Leave unset unless your signer is known to serve the content type FileFn
+  // signs for, from an origin isolated from your app.
+  signerGuaranteesSafeHeaders: false,
+  // Optional. Signed URLs, tokens and storage query strings are removed first.
+  onDiagnostic: (diagnostic) => logger.info("filefn.download", diagnostic),
+});
+
+// GET /files/:fileId/download?disposition=inline|attachment
+const descriptor = await downloads.describe({ fileId, ctx: { principalId: session.userId }, disposition, requestId });
+
+// GET /files/:fileId/raw?disposition=inline|attachment
+const bytes = await downloads.proxy({ fileId, ctx: { principalId: session.userId }, disposition, requestId });
+```
+
+Build `ctx` from the session your app has verified, never from values in the request. The handlers behave as follows:
+
+- **Descriptors.** `describe` answers with the same envelope as `GET /:fileId/download`: `{ ok: true, data: { url, headers? }, requestId }`. A descriptor that names a signed storage URL or carries headers is sent with `Cache-Control: no-store`. A descriptor that points at your proxy is sent with `private, no-cache`.
+- **Inline previews.** Unless `signerGuaranteesSafeHeaders` is set, an `inline` descriptor always points at your proxy route, and no URL is signed for it. The caller is still authorised first. When the storage can't sign at all, every descriptor points at your proxy route.
+- **Proxied bytes.** `proxy` sends the headers listed above (`nosniff`, a sandboxing CSP, `application/octet-stream` for unsafe types). Every response is an `attachment` unless the caller asks for `inline` *and* the type is inline-safe. HTML and SVG are always attachments.
+- **Failures.** A FileFn error keeps its status and code. Any other failure, such as a storage or signer error, becomes `500 FILEFN_DOWNLOAD_UNAVAILABLE` with a generic message. Neither the response nor the diagnostic carries a signed URL, bearer token or query string. If `onDiagnostic` throws, the response is unchanged.
+
 ## Authorization
 
 `auth.resolveSession` is required for `private` and `shared` files. The default `Authorizer` checks ownership and grants. See [Visibility](../core-concepts/visibility) for the matrix.
