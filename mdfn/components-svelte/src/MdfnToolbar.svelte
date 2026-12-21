@@ -17,7 +17,7 @@
     <span role="group" aria-label={group.label} data-mdfn-toolbar-group={group.id}>
       {#each group.actions as action (action.id)}
         <ToolbarButton value={JSON.stringify([group.id, action.id])} type="button" disabled={action.disabled} aria-label={action.label} aria-pressed={action.pressed} title={action.shortcut ? `${action.label} (${action.shortcut})` : action.label}
-          onmousedown={(event) => {
+          onmousedown={(event: MouseEvent & { currentTarget: HTMLElement }) => {
             if (event.button !== 0) return;
             const root = event.currentTarget.getRootNode() as Document | ShadowRoot;
             let active = root.activeElement;
