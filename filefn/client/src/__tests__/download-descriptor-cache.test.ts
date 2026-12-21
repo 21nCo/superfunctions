@@ -1378,5 +1378,148 @@ describe('createDownloadDescriptorCache', () => {
       clock.advance(1);
       expect(cache.peek(req)).toBeUndefined();
     });
+
+    it('never joins a built-in lookup to a custom load that does not enforce the built-in deadline', async () => {
+      vi.useFakeTimers();
+      try {
+        const clock = createClock(800_000);
+        const fetchSpy = vi.fn(async () =>
+          new Response(JSON.stringify({ ok: true, data: { url: 'https://storage.example.test/built-in' } }), { status: 200 }),
+        );
+        const cache = createDownloadDescriptorCache({
+          scope: SCOPE_A, now: clock.now, defaultTtlMs: 30_000, timeoutMs: 50,
+          getAuthHeaders: (scope) => testAuthHeaders(scope),
+          fetch: fetchSpy as unknown as typeof fetch,
+        });
+        const req = { fileId: 'file_mixed_join', intent: 'download' as const };
+        const stalledCustom = cache.resolve(req, () => new Promise<ResolvedDownloadDescriptor>(() => {}));
+        void stalledCustom.catch(() => {});
+
+        await expect(cache.resolve(req)).resolves.toEqual({ url: 'https://storage.example.test/built-in' });
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+        // A built-in load that stalls still rejects at its own deadline while a custom load is pending.
+        const stallingCache = createDownloadDescriptorCache({
+          scope: SCOPE_A, now: clock.now, defaultTtlMs: 30_000, timeoutMs: 50,
+          getAuthHeaders: (scope) => testAuthHeaders(scope),
+          fetch: (() => new Promise<Response>(() => {})) as unknown as typeof fetch,
+        });
+        void stallingCache.resolve(req, () => new Promise<ResolvedDownloadDescriptor>(() => {})).catch(() => {});
+        const builtIn = stallingCache.resolve(req).then(() => null, (err) => err);
+        await vi.advanceTimersByTimeAsync(50);
+        expect(await builtIn).toMatchObject({ name: 'TimeoutError' });
+
+        // Custom lookups may still join a built-in load, which is bounded.
+        const joinFetch = createDeferred<Response>();
+        const joinCache = createDownloadDescriptorCache({
+          scope: SCOPE_A, now: clock.now, defaultTtlMs: 30_000, timeoutMs: 50,
+          getAuthHeaders: (scope) => testAuthHeaders(scope),
+          fetch: (() => joinFetch.promise) as unknown as typeof fetch,
+        });
+        const customLoader = vi.fn(async () => makeBoundResult('custom-joiner', SCOPE_A));
+        const first = joinCache.resolve(req);
+        const joined = joinCache.resolve(req, customLoader);
+        joinFetch.resolve(new Response(JSON.stringify({ ok: true, data: { url: 'https://storage.example.test/shared' } }), { status: 200 }));
+        expect(await Promise.all([first, joined])).toEqual([
+          { url: 'https://storage.example.test/shared' },
+          { url: 'https://storage.example.test/shared' },
+        ]);
+        expect(customLoader).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('does not forward built-in credential provider errors to cache callers', async () => {
+      const clock = createClock(900_000);
+      const fetchSpy = vi.fn(async () => new Response('{}', { status: 200 }));
+      for (const getAuthHeaders of [
+        async () => { throw new Error('provider failed for fake-bearer-token-value'); },
+        () => { throw new Error('provider failed for fake-bearer-token-value'); },
+        async () => Promise.reject({ status: 401, body: 'fake-bearer-token-value' }),
+      ]) {
+        const cache = createDownloadDescriptorCache({
+          scope: SCOPE_A, now: clock.now, defaultTtlMs: 30_000, timeoutMs: 50,
+          getAuthHeaders, fetch: fetchSpy as unknown as typeof fetch,
+        });
+        const req = { fileId: 'file_auth_error', intent: 'download' as const };
+        const [e1, e2] = await Promise.all([
+          cache.resolve(req).then(() => null, (err: unknown) => err),
+          cache.resolve(req).then(() => null, (err: unknown) => err),
+        ]);
+        for (const error of [e1, e2]) {
+          expect(error).toBeInstanceOf(Error);
+          expect((error as Error).message).toBe('Download descriptor request failed');
+          expect(JSON.stringify(error)).not.toContain('fake-bearer-token-value');
+          expect(String((error as Error).stack ?? '')).not.toContain('fake-bearer-token-value');
+          expect((error as { cause?: unknown }).cause).toBeUndefined();
+        }
+      }
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      // Cancellation from the caller still surfaces as an AbortError, not the generic failure.
+      const pending = createDeferred<Record<string, string>>();
+      const abortCache = createDownloadDescriptorCache({
+        scope: SCOPE_A, now: clock.now, defaultTtlMs: 30_000, timeoutMs: 5_000,
+        getAuthHeaders: () => pending.promise, fetch: fetchSpy as unknown as typeof fetch,
+      });
+      const controller = new AbortController();
+      const aborted = abortCache.resolve({ fileId: 'file_auth_abort', intent: 'download', signal: controller.signal });
+      controller.abort();
+      pending.reject(new Error('fake-bearer-token-value'));
+      await expect(aborted).rejects.toMatchObject({ name: 'AbortError' });
+    });
+
+    it('bounds reuse by elapsed monotonic time so a backward wall-clock adjustment cannot extend expiry', async () => {
+      const wall = createClock(Date.parse('2026-12-21T12:00:00Z'));
+      const mono = createClock(1_000);
+      const cache = createDownloadDescriptorCache({
+        scope: SCOPE_A, now: wall.now, monotonicNow: mono.now, defaultTtlMs: 60_000, expirySkewMs: 0,
+      });
+      const relReq = { fileId: 'file_rollback_ttl', intent: 'preview' as const };
+      const absReq = { fileId: 'file_rollback_abs', intent: 'preview' as const };
+      const capReq = { fileId: 'file_rollback_cap', intent: 'preview' as const };
+      await cache.resolve(relReq, async () => makeBoundResult('rel', SCOPE_A, { ttlMs: 30_000 }));
+      await cache.resolve(absReq, async () => makeBoundResult('abs', SCOPE_A, { expiresAt: '2026-12-21T12:00:40Z' }));
+      await cache.resolve(capReq, async () => makeBoundResult('cap', SCOPE_A));
+
+      // Wall clock jumps back an hour while 29s really elapse: everything is still fresh.
+      wall.advance(-3_600_000);
+      mono.advance(29_999);
+      expect(cache.peek(relReq)).toEqual(makeDescriptor('rel'));
+      mono.advance(1);
+      expect(cache.peek(relReq)).toBeUndefined();
+      const reload = vi.fn(async () => makeBoundResult('rel-reloaded', SCOPE_A, { ttlMs: 30_000 }));
+      expect(await cache.resolve(relReq, reload)).toEqual(makeDescriptor('rel-reloaded'));
+      expect(reload).toHaveBeenCalledTimes(1);
+
+      mono.advance(9_999);
+      expect(cache.peek(absReq)).toEqual(makeDescriptor('abs'));
+      mono.advance(1);
+      expect(cache.peek(absReq)).toBeUndefined();
+
+      mono.advance(19_999);
+      expect(cache.peek(capReq)).toEqual(makeDescriptor('cap'));
+      mono.advance(1);
+      expect(cache.peek(capReq)).toBeUndefined();
+      const capReload = vi.fn(async () => makeBoundResult('cap-reloaded', SCOPE_A));
+      await cache.resolve(capReq, capReload);
+      expect(capReload).toHaveBeenCalledTimes(1);
+
+      // A forward wall-clock jump still expires authoritative absolute deadlines.
+      const forward = createDownloadDescriptorCache({
+        scope: SCOPE_A, now: wall.now, monotonicNow: mono.now, defaultTtlMs: 60_000, expirySkewMs: 0,
+      });
+      wall.set(Date.parse('2026-12-21T12:00:00Z'));
+      await forward.resolve(absReq, async () => makeBoundResult('abs2', SCOPE_A, { expiresAt: '2026-12-21T12:00:40Z' }));
+      wall.advance(40_000);
+      expect(forward.peek(absReq)).toBeUndefined();
+
+      expect(() => createDownloadDescriptorCache({ monotonicNow: 5 as unknown as () => number })).toThrow(TypeError);
+      const badMono = createDownloadDescriptorCache({ scope: SCOPE_A, now: wall.now, monotonicNow: () => Number.NaN, defaultTtlMs: 60_000 });
+      await expect(
+        badMono.resolve({ fileId: 'file_bad_mono', intent: 'preview' }, async () => makeBoundResult('bad-mono', SCOPE_A)),
+      ).rejects.toMatchObject({ code: 'FILEFN_DESCRIPTOR_CACHE_INVALID_EXPIRY' });
+    });
   });
 });
