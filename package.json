@@ -64,6 +64,7 @@
     "logfn/docs",
     "watchfn/docs",
     "watchfn/agents/browser",
+    "watchfn/bare",
     "secfn/docs"
   ],
   "scripts": {
