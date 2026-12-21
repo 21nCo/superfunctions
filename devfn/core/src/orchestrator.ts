@@ -761,12 +761,43 @@ async function claimLocalNames(stateDir: string, routes: readonly Omit<ProxyRout
   if (reclaimed) holders = await proxy.hostnameHolders(hostnames, instanceId);
   if (!holders.length) return;
   const held = holders.sort((a, b) => compareNames(a.hostname.toLowerCase(), b.hostname.toLowerCase()))[0];
+  if (held.instanceId.startsWith("attach-")) {
+    const claimPid = await findAttachHolderPid(stateDir, held.instanceId);
+    const pidLabel = claimPid !== undefined ? ` pid ${claimPid}` : "";
+    throw new DevFnError(
+      "DEVFN_LOCAL_NAME_HELD",
+      `${held.hostname} is held by \`devfn attach\` process${pidLabel} (${held.instanceId}). Free it by stopping that process${otherNameHint(routes, held.hostname)}.`,
+      {
+        hostname: held.hostname,
+        holderInstanceId: held.instanceId,
+        holderKind: "attach",
+        ...(claimPid !== undefined ? { holderPid: claimPid } : {}),
+        ...(failures.length ? { reclaimFailures: failures } : {}),
+      },
+    );
+  }
   const flags = `${held.holderRuntime ? ` --runtime ${held.holderRuntime}` : ""}${await stateDirFlag(stateDir)}`;
   const where = held.holder
     ? `the DevFn lifecycle in ${held.holder}${held.holderRuntime ? ` (runtime ${held.holderRuntime})` : ""}. Free it by running devfn down${flags} in ${held.holder}`
     : `DevFn instance ${held.instanceId}. Free it by stopping that lifecycle with devfn down${flags}`;
   throw new DevFnError("DEVFN_LOCAL_NAME_HELD", `${held.hostname} is held by ${where}${otherNameHint(routes, held.hostname)}.`,
     { hostname: held.hostname, holderInstanceId: held.instanceId, ...(held.holder ? { holder: held.holder } : {}), ...(held.holderRuntime ? { holderRuntime: held.holderRuntime } : {}), ...(failures.length ? { reclaimFailures: failures } : {}) });
+}
+
+function parseAttachPidFromInstanceId(instanceId: string): number | undefined {
+  const match = /^attach-.+-pid-(\d+)-/.exec(instanceId);
+  if (!match) return undefined;
+  const pid = Number(match[1]);
+  return Number.isSafeInteger(pid) && pid > 0 ? pid : undefined;
+}
+
+async function findAttachHolderPid(stateDir: string, instanceId: string): Promise<number | undefined> {
+  try {
+    const claims = parseLocalNameClaims(JSON.parse(await readFile(path.join(stateDir, "local-names.json"), "utf8")));
+    const match = claims.find((item) => item.instanceId === instanceId && typeof item.pid === "number");
+    if (match && typeof match.pid === "number") return match.pid;
+  } catch { /* fall back to instance id */ }
+  return parseAttachPidFromInstanceId(instanceId);
 }
 
 /**
@@ -785,7 +816,7 @@ async function stateDirFlag(stateDir: string): Promise<string> {
   return actual === standard ? "" : ` --state-dir ${JSON.stringify(actual)}`;
 }
 
-type LocalNameClaim = { hostname: string; instanceId: string; invocationId: string; holder: string; holderRuntime?: string };
+type LocalNameClaim = { hostname: string; instanceId: string; invocationId: string; holder: string; holderRuntime?: string; kind?: "attach"; pid?: number };
 
 function parseLocalNameClaims(value: unknown): LocalNameClaim[] {
   const claims = (value as { version?: unknown; claims?: unknown } | null)?.claims;
@@ -835,6 +866,15 @@ async function claimLocalNamesLocked(registry: FilePortRegistry, stateDir: strin
   }
   const held = others.find((claim) => wanted.some((route) => route.hostname.toLowerCase() === claim.hostname));
   if (held) {
+    if (held.kind === "attach" || held.instanceId.startsWith("attach-")) {
+      const attachPid = typeof held.pid === "number" ? held.pid : parseAttachPidFromInstanceId(held.instanceId);
+      const pidLabel = attachPid !== undefined ? ` pid ${attachPid}` : "";
+      throw new DevFnError(
+        "DEVFN_LOCAL_NAME_HELD",
+        `${held.hostname} is held by \`devfn attach\` process${pidLabel} (${held.instanceId}). Free it by stopping that process${otherNameHint(routes, held.hostname)}.`,
+        { hostname: held.hostname, holderInstanceId: held.instanceId, holder: held.holder, holderKind: "attach", ...(attachPid !== undefined ? { holderPid: attachPid } : {}) },
+      );
+    }
     const flags = `${held.holderRuntime ? ` --runtime ${held.holderRuntime}` : ""}${await stateDirFlag(stateDir)}`;
     throw new DevFnError("DEVFN_LOCAL_NAME_HELD", `${held.hostname} is held by the DevFn lifecycle in ${held.holder}${held.holderRuntime ? ` (runtime ${held.holderRuntime})` : ""}, which may still be starting. Free it by running devfn down${flags} in ${held.holder}${otherNameHint(routes, held.hostname)}.`,
       { hostname: held.hostname, holderInstanceId: held.instanceId, holder: held.holder, ...(held.holderRuntime ? { holderRuntime: held.holderRuntime } : {}) });

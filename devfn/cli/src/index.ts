@@ -435,29 +435,66 @@ async function attachCommand(
   }
   const hasCommand = args.commandArgs.length > 0;
   const env = options.env ?? process.env;
-  const handle = await attach({
-    name: args.positionals[0],
-    port: args.port,
-    ...(args.host !== undefined ? { host: args.host } : {}),
-    ...(args.tls !== undefined ? { tls: args.tls as AttachTlsMode } : {}),
-    stateDir,
-    env,
-    waitForHealth: !hasCommand,
-    registerExitHandlers: false,
-    ...(options.signal ? { signal: options.signal } : {}),
-  });
+
+  const cancel = new AbortController();
+  let receivedSignal: NodeJS.Signals | undefined;
+  const onExternalAbort = () => cancel.abort();
+  if (options.signal?.aborted) {
+    cancel.abort();
+    return 1;
+  }
+  options.signal?.addEventListener("abort", onExternalAbort, { once: true });
+
+  const setupSignalHandlers = new Map<NodeJS.Signals, () => void>();
+  const uninstallSetupSignals = () => {
+    for (const [signal, handler] of setupSignalHandlers) process.removeListener(signal, handler);
+    setupSignalHandlers.clear();
+  };
+  for (const signal of START_SIGNALS) {
+    const handler = () => {
+      receivedSignal ??= signal;
+      cancel.abort();
+    };
+    setupSignalHandlers.set(signal, handler);
+    process.on(signal, handler);
+  }
+
+  let handle: Awaited<ReturnType<typeof attach>>;
+  try {
+    handle = await attach({
+      name: args.positionals[0],
+      port: args.port,
+      ...(args.host !== undefined ? { host: args.host } : {}),
+      ...(args.tls !== undefined ? { tls: args.tls as AttachTlsMode } : {}),
+      stateDir,
+      env,
+      waitForHealth: !hasCommand,
+      registerExitHandlers: false,
+      signal: cancel.signal,
+    });
+  } catch (error) {
+    uninstallSetupSignals();
+    options.signal?.removeEventListener("abort", onExternalAbort);
+    if (cancel.signal.aborted) {
+      return receivedSignal ? 128 + (osConstants.signals[receivedSignal] ?? 1) : 1;
+    }
+    throw error;
+  }
 
   if (hasCommand) {
-    if (!args.json) plainLines([handle.url], options);
-    const writeStdout = options.stdout ?? ((text: string) => { process.stdout.write(text); });
-    const writeStderr = options.stderr ?? ((text: string) => { process.stderr.write(text); });
-    const pipeOutput = args.json || options.stdout !== undefined || options.stderr !== undefined;
     let exitCode = 1;
     try {
+      if (cancel.signal.aborted) {
+        return receivedSignal ? 128 + (osConstants.signals[receivedSignal] ?? 1) : 1;
+      }
+      if (!args.json) plainLines([handle.url], options);
+      const writeStdout = options.stdout ?? ((text: string) => { process.stdout.write(text); });
+      const writeStderr = options.stderr ?? ((text: string) => { process.stderr.write(text); });
+      const pipeOutput = args.json || options.stdout !== undefined || options.stderr !== undefined;
       const child = spawn(args.commandArgs[0], args.commandArgs.slice(1), {
         cwd,
         env: { ...env, DEVFN_ATTACH_URL: handle.url, DEVFN_ATTACH_HOSTNAME: handle.hostname },
-        stdio: pipeOutput ? ["ignore", "pipe", "pipe"] : "inherit",
+        stdio: pipeOutput ? ["inherit", "pipe", "pipe"] : "inherit",
       });
       if (pipeOutput) {
         child.stdout?.on("data", (chunk: Buffer) => {
@@ -467,14 +504,24 @@ async function attachCommand(
         });
         child.stderr?.on("data", (chunk: Buffer) => writeStderr(chunk.toString("utf8")));
       }
+      uninstallSetupSignals();
       const forwarders = new Map<NodeJS.Signals, () => void>();
-      const onAbort = () => { try { child.kill("SIGTERM"); } catch { /* exited */ } };
+      const forwardToChild = (signal: NodeJS.Signals) => {
+        // When stdin is an interactive TTY, Ctrl-C already sends SIGINT to the child's foreground process group.
+        if (signal === "SIGINT" && process.stdin.isTTY) return;
+        try { child.kill(signal); } catch { /* exited */ }
+      };
+      const onChildAbort = () => { try { child.kill(receivedSignal ?? "SIGTERM"); } catch { /* exited */ } };
       for (const signal of START_SIGNALS) {
-        const handler = () => { try { child.kill(signal); } catch { /* exited */ } };
+        const handler = () => {
+          receivedSignal ??= signal;
+          forwardToChild(signal);
+        };
         forwarders.set(signal, handler);
         process.on(signal, handler);
       }
-      options.signal?.addEventListener("abort", onAbort, { once: true });
+      if (cancel.signal.aborted) onChildAbort();
+      else cancel.signal.addEventListener("abort", onChildAbort, { once: true });
       try {
         const outcome = await new Promise<{ code: number | null; signal: NodeJS.Signals | null } | { error: Error }>((resolve) => {
           child.once("error", (error) => resolve({ error }));
@@ -490,9 +537,11 @@ async function attachCommand(
             : 1;
       } finally {
         for (const [signal, handler] of forwarders) process.removeListener(signal, handler);
-        options.signal?.removeEventListener("abort", onAbort);
+        cancel.signal.removeEventListener("abort", onChildAbort);
       }
     } finally {
+      uninstallSetupSignals();
+      options.signal?.removeEventListener("abort", onExternalAbort);
       await handle.release();
     }
     if (args.json) {
@@ -514,37 +563,38 @@ async function attachCommand(
   }
 
   try {
-    if (args.json) {
-      output.json(redactResult({
-        ok: true,
-        name: handle.name,
-        hostname: handle.hostname,
-        url: handle.url,
-        urls: handle.urls,
-        targetHost: handle.targetHost,
-        targetPort: handle.targetPort,
-        tls: handle.tls,
-        pid: handle.pid,
-        forward443: handle.forward443,
-      }, false));
-    } else {
-      plainLines([handle.url], options);
-    }
-    await new Promise<void>((resolve) => {
-      if (options.signal?.aborted) { resolve(); return; }
-      const handlers = new Map<NodeJS.Signals, () => void>();
-      const done = () => {
-        for (const [signal, handler] of handlers) process.removeListener(signal, handler);
-        options.signal?.removeEventListener("abort", done);
-        resolve();
-      };
-      for (const signal of START_SIGNALS) {
-        handlers.set(signal, done);
-        process.on(signal, done);
+    if (!cancel.signal.aborted) {
+      if (args.json) {
+        output.json(redactResult({
+          ok: true,
+          name: handle.name,
+          hostname: handle.hostname,
+          url: handle.url,
+          urls: handle.urls,
+          targetHost: handle.targetHost,
+          targetPort: handle.targetPort,
+          tls: handle.tls,
+          pid: handle.pid,
+          forward443: handle.forward443,
+        }, false));
+      } else {
+        plainLines([handle.url], options);
       }
-      options.signal?.addEventListener("abort", done, { once: true });
-    });
+      await new Promise<void>((resolve) => {
+        if (cancel.signal.aborted) { resolve(); return; }
+        // Keep the Node event loop alive while holding the attached route until a signal or abort arrives.
+        const keepAlive = setInterval(() => {}, 60_000);
+        const done = () => {
+          clearInterval(keepAlive);
+          cancel.signal.removeEventListener("abort", done);
+          resolve();
+        };
+        cancel.signal.addEventListener("abort", done, { once: true });
+      });
+    }
   } finally {
+    uninstallSetupSignals();
+    options.signal?.removeEventListener("abort", onExternalAbort);
     await handle.release();
   }
   return 0;
@@ -586,7 +636,7 @@ async function portsCommand(args: ParsedArgs, cwd: string, stateDir: string, loa
 }
 
 async function urlCommand(args: ParsedArgs, orchestrator: DevFnOrchestrator, loaded: LoadedConfig | undefined, stateDir: string, env: NodeJS.ProcessEnv): Promise<unknown> {
-  const attached = await listAttachedNames(stateDir, { env, ignoreUnreadable: true });
+  const attached = await listAttachedNames(stateDir, { reclaim: false, env, ignoreUnreadable: true });
   const status = loaded
     ? await orchestrator.status({ config: loaded.config, root: loaded.root, probeRoutes: false, ...(args.runtime ? { runtime: args.runtime } : {}) }) as { urls?: Record<string, string> }
     : undefined;
@@ -594,11 +644,11 @@ async function urlCommand(args: ParsedArgs, orchestrator: DevFnOrchestrator, loa
   if (!name) {
     const urls: Record<string, string> = { ...(status?.urls ?? {}) };
     for (const item of attached) {
-      if (!(item.name in urls)) urls[item.name] = item.url;
+      if (!Object.prototype.hasOwnProperty.call(urls, item.name)) urls[item.name] = item.url;
     }
     return { ok: true, urls, ...(attached.length ? { attached: formatAttachedSummary(attached) } : {}) };
   }
-  const url = status?.urls?.[name];
+  const url = status?.urls && Object.prototype.hasOwnProperty.call(status.urls, name) ? status.urls[name] : undefined;
   if (url) return { ok: true, name, url };
   const attachedMatch = attached.find((item) => item.name === name || item.hostname === name);
   if (attachedMatch) return { ok: true, name: attachedMatch.name, url: attachedMatch.url, pid: attachedMatch.pid, holder: `pid ${attachedMatch.pid}` };
@@ -751,7 +801,7 @@ async function executeCommand(args: ParsedArgs, cwd: string, stateDir: string, l
     },
     restart: async () => { const receipt = await start(true); return { ok: receipt.state === "ready", ...receipt }; },
     status: async () => {
-      const [status, attached] = await Promise.all([orchestrator.status(lifecycle), listAttachedNames(stateDir, { env, ignoreUnreadable: true })]);
+      const [status, attached] = await Promise.all([orchestrator.status(lifecycle), listAttachedNames(stateDir, { reclaim: false, env, ignoreUnreadable: true })]);
       return attached.length ? { ...status, attached: formatAttachedSummary(attached) } : status;
     },
     doctor: async () => {
@@ -966,11 +1016,11 @@ export async function runCli(argv: readonly string[], options: CliOptions = {}):
           if (args.command === "ports" && args.positionals[0] === "gc") {
             result = await portsGc(stateDir, env);
           } else if (args.command === "status") {
-            const attached = await listAttachedNames(stateDir, { env, ignoreUnreadable: true });
+            const attached = await listAttachedNames(stateDir, { reclaim: false, env, ignoreUnreadable: true });
             if (!attached.length) throw error;
             result = { ok: true, state: "attached", runtime: "default", processes: [], services: [], urls: Object.fromEntries(attached.map((item) => [item.name, item.url])), attached: formatAttachedSummary(attached) };
           } else if (args.command === "url") {
-            const attached = await listAttachedNames(stateDir, { env, ignoreUnreadable: true });
+            const attached = await listAttachedNames(stateDir, { reclaim: false, env, ignoreUnreadable: true });
             if (!attached.length) throw error;
             result = await urlCommand(args, new DevFnOrchestrator(), undefined, stateDir, env);
           } else if (args.command === "doctor") {

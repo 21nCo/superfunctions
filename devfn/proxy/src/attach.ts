@@ -1,14 +1,10 @@
-import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import http from "node:http";
-import https from "node:https";
-import os from "node:os";
 import path from "node:path";
-import tls from "node:tls";
-import { promisify } from "node:util";
 
 import {
+  checkForward,
+  defaultStateDir,
   effectiveProxySettings,
   FilePortRegistry,
   FORWARD_TARGET_PORT,
@@ -23,13 +19,11 @@ import {
 import { processGroupStatus, processIdentityStatus, startedProcessBirthSignature } from "@devfn/processes";
 
 import { CaddyProxyController, proxyListenerPortsFor, type ProxyRoute } from "./index.js";
-
-const execFileAsync = promisify(execFile);
+import { waitForRouteHealth } from "./route-health.js";
 
 const SINGLE_LOCAL_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const DEFAULT_HEALTH_TIMEOUT_MS = 10_000;
 const DEFAULT_HEALTH_INTERVAL_MS = 100;
-const FORWARD_PROBE_TIMEOUT_MS = 3_000;
 const ATTACH_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 
 export type AttachTlsMode = "internal" | "none";
@@ -156,9 +150,7 @@ interface StoredLocalNameClaim {
   urls?: string[];
 }
 
-export function defaultAttachStateDir(env: NodeJS.ProcessEnv = process.env): string {
-  return env.XDG_STATE_HOME ? path.join(env.XDG_STATE_HOME, "devfn") : path.join(os.homedir(), ".local", "state", "devfn");
-}
+export { defaultStateDir as defaultAttachStateDir };
 
 /**
  * Validate a plain `.localhost` attach name: one lowercase DNS label (1-63 chars,
@@ -362,9 +354,24 @@ async function reclaimDeadAttachesLocked(
     if (await registry.instanceMayRun(instanceId)) continue;
     const state = await proxy.instanceRouteState(instanceId);
     const hostname = [...state.committed, ...(state.pending ?? [])][0]?.hostname ?? `${instanceId}.localhost`;
+    handledInstances.add(instanceId);
     await proxy.removeInstance(instanceId);
     await registry.release({ instanceId });
     reclaimed.push({ name: attachNameFromHostname(hostname), hostname, instanceId });
+  }
+
+  // Also reclaim any attach-* registry invocations left by a crash between markActive and claim/route writes.
+  const registryState = await registry.read();
+  for (const invocation of registryState.invocations) {
+    if (invocation.state === "stopped" || !isAttachInstanceId(invocation.instanceId)) continue;
+    if (liveAttachInstances.has(invocation.instanceId) || handledInstances.has(invocation.instanceId)) continue;
+    if (await registry.instanceMayRun(invocation.instanceId)) continue;
+    handledInstances.add(invocation.instanceId);
+    await proxy.removeInstance(invocation.instanceId);
+    await registry.release({ invocationId: invocation.id });
+    const nameMatch = /^attach-(.+)-pid-\d+-[^-]+$/.exec(invocation.instanceId);
+    const name = nameMatch ? nameMatch[1] : invocation.instanceId;
+    reclaimed.push({ name, hostname: `${name}.localhost`, instanceId: invocation.instanceId });
   }
 
   if (deadClaims.length > 0 && !unreadable) {
@@ -382,7 +389,7 @@ export async function reclaimDeadAttaches(
   requestedStateDir?: string,
   options: { proxy?: CaddyProxyController; env?: NodeJS.ProcessEnv; ignoreUnreadable?: boolean } = {},
 ): Promise<ReclaimedAttach[]> {
-  const stateDir = path.resolve(requestedStateDir ?? defaultAttachStateDir(options.env));
+  const stateDir = path.resolve(requestedStateDir ?? defaultStateDir(options.env));
   const proxy = options.proxy ?? new CaddyProxyController(stateDir);
   const registry = new FilePortRegistry(path.join(stateDir, "registry.json"));
   return await withRoutingLock(stateDir, async () => {
@@ -397,32 +404,47 @@ export async function reclaimDeadAttaches(
  */
 export async function listAttachedNames(
   requestedStateDir?: string,
-  options: { reclaim?: boolean; proxy?: CaddyProxyController; env?: NodeJS.ProcessEnv; ignoreUnreadable?: boolean } = {},
+  options: {
+    reclaim?: boolean;
+    proxy?: CaddyProxyController;
+    env?: NodeJS.ProcessEnv;
+    ignoreUnreadable?: boolean;
+    checkForward443?: (hostname: string) => Promise<{ ok: boolean; problems: string[] }>;
+  } = {},
 ): Promise<AttachedName[]> {
-  const stateDir = path.resolve(requestedStateDir ?? defaultAttachStateDir(options.env));
+  const env = options.env ?? process.env;
+  const stateDir = path.resolve(requestedStateDir ?? defaultStateDir(env));
   const proxy = options.proxy ?? new CaddyProxyController(stateDir);
   const registry = new FilePortRegistry(path.join(stateDir, "registry.json"));
-  const settings = (await effectiveProxySettings(stateDir).catch(() => ({ settings: requestedProxySettings() }))).settings;
+  const settings = (await effectiveProxySettings(stateDir, env).catch(() => ({ settings: requestedProxySettings(env) }))).settings;
+  const installedTarget = installedForwardTarget({ env });
+  const forwardInstalled = installedTarget !== undefined && (installedTarget === settings.httpsPort || installedTarget === FORWARD_TARGET_PORT);
 
-  const claims = await withRoutingLock(stateDir, async () => {
-    if (options.reclaim !== false) {
-      return (await reclaimDeadAttachesLocked(stateDir, proxy, registry, options.ignoreUnreadable === true)).claims;
-    }
-    const { claims: raw } = await readLocalNameClaims(stateDir, options.ignoreUnreadable === true);
-    const live: StoredLocalNameClaim[] = [];
-    for (const claim of raw) {
-      if (isAttachClaim(claim) && await attachHolderMayRun(claim.pid, claim.birthSignature, claim.recordedAt)) live.push(claim);
-    }
-    return live;
-  });
+  const claims = options.reclaim !== false
+    ? await withRoutingLock(stateDir, async () => (await reclaimDeadAttachesLocked(stateDir, proxy, registry, options.ignoreUnreadable === true)).claims)
+    : await (async () => {
+      const { claims: raw } = await readLocalNameClaims(stateDir, options.ignoreUnreadable === true);
+      const live: StoredLocalNameClaim[] = [];
+      for (const claim of raw) {
+        if (isAttachClaim(claim) && await attachHolderMayRun(claim.pid, claim.birthSignature, claim.recordedAt)) live.push(claim);
+      }
+      return live;
+    })();
 
   const attached: AttachedName[] = [];
   for (const claim of claims) {
     if (!isAttachClaim(claim)) continue;
     const tlsMode: AttachTlsMode = claim.tls ?? "internal";
     const directUrl = formatDirectUrl(claim.hostname, tlsMode, settings);
-    const url = claim.url ?? directUrl;
-    const urls = claim.urls?.length ? claim.urls : url === directUrl ? [url] : [url, directUrl];
+    let url = directUrl;
+    let urls = [directUrl];
+    if (tlsMode === "internal" && settings.httpsPort !== 443 && forwardInstalled) {
+      const check = await (options.checkForward443 ?? checkForward)(claim.hostname).catch(() => ({ ok: false, problems: [] }));
+      if (check.ok) {
+        url = `https://${claim.hostname}`;
+        urls = [url, directUrl];
+      }
+    }
     attached.push({
       name: attachNameFromHostname(claim.hostname),
       hostname: claim.hostname,
@@ -453,170 +475,55 @@ async function releaseAttachInternal(stateDir: string, instanceId: string, invoc
   });
 }
 
-async function probeAttachRouteOnce(input: {
-  hostname: string;
-  tls: AttachTlsMode;
-  port: number;
-  path: string;
-  expectedStatus?: number;
-  timeoutMs: number;
-  signal?: AbortSignal;
-}): Promise<{ ok: boolean; status?: number; reason: string }> {
-  const secure = input.tls === "internal";
-  const defaultPort = secure ? 443 : 80;
-  const hostHeader = input.port === defaultPort ? input.hostname : `${input.hostname}:${input.port}`;
-  const timeoutMs = Math.max(1, input.timeoutMs);
-  return await new Promise((resolve) => {
-    let settled = false;
-    const finish = (result: { ok: boolean; status?: number; reason: string }) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      input.signal?.removeEventListener("abort", onAbort);
-      request.destroy();
-      resolve(result);
-    };
-    const onAbort = () => finish({ ok: false, reason: "Attach route health check was cancelled." });
-    const timer = setTimeout(() => finish({ ok: false, reason: `Timed out after ${timeoutMs} ms waiting for ${input.hostname}.` }), timeoutMs);
-    const options = {
-      host: "127.0.0.1",
-      port: input.port,
-      method: "GET",
-      path: input.path,
-      agent: false as const,
-      headers: { Host: hostHeader, Accept: "*/*", Connection: "close" },
-    };
-    const onResponse = (response: http.IncomingMessage) => {
-      response.resume();
-      const status = response.statusCode ?? 0;
-      if (input.expectedStatus !== undefined) {
-        finish(status === input.expectedStatus
-          ? { ok: true, status, reason: `HTTP ${status}` }
-          : { ok: false, status, reason: `Expected HTTP ${input.expectedStatus} through proxy, got ${status}.` });
-        return;
-      }
-      if (status === 502 || status === 503 || status === 504 || status < 100) {
-        finish({ ok: false, status, reason: `Proxy returned HTTP ${status} for ${input.hostname}.` });
-        return;
-      }
-      finish({ ok: true, status, reason: `HTTP ${status}` });
-    };
-    const request = secure
-      ? https.request({ ...options, servername: input.hostname, rejectUnauthorized: false }, onResponse)
-      : http.request(options, onResponse);
-    request.once("error", (error: NodeJS.ErrnoException) => {
-      finish({ ok: false, reason: `Could not reach proxy listener 127.0.0.1:${input.port} (${error.code ?? error.message}).` });
-    });
-    if (input.signal?.aborted) onAbort();
-    else input.signal?.addEventListener("abort", onAbort, { once: true });
-    request.end();
-  });
+const activeReleaseHandlers = new Set<() => Promise<void>>();
+let exitHandlersInstalled = false;
+const processSignalHandlers = new Map<NodeJS.Signals, () => void>();
+
+function uninstallProcessExitHandlers(): void {
+  if (!exitHandlersInstalled) return;
+  exitHandlersInstalled = false;
+  process.removeListener("beforeExit", onProcessBeforeExit);
+  for (const [signal, handler] of processSignalHandlers) process.removeListener(signal, handler);
+  processSignalHandlers.clear();
 }
 
-async function waitForAttachHealth(input: {
-  hostname: string;
-  tls: AttachTlsMode;
-  port: number;
-  path: string;
-  expectedStatus?: number;
-  timeoutMs: number;
-  intervalMs: number;
-  signal?: AbortSignal;
-}): Promise<void> {
-  const deadline = Date.now() + Math.max(1, input.timeoutMs);
-  let lastReason = `Route ${input.hostname} did not become healthy.`;
-  for (;;) {
-    const remaining = deadline - Date.now();
-    if (remaining <= 0 || input.signal?.aborted) {
-      throw new AttachError("DEVFN_ROUTE_UNHEALTHY", `Attached route ${input.hostname} failed health check: ${lastReason}`, { hostname: input.hostname });
-    }
-    const result = await probeAttachRouteOnce({ ...input, timeoutMs: remaining });
-    if (result.ok) return;
-    lastReason = result.reason;
-    const waitMs = Math.min(input.intervalMs, Math.max(0, deadline - Date.now()));
-    if (waitMs > 0) await new Promise<void>((resolve) => setTimeout(resolve, waitMs));
-  }
+function drainActiveReleaseHandlers(): Array<() => Promise<void>> {
+  const releases = [...activeReleaseHandlers];
+  activeReleaseHandlers.clear();
+  uninstallProcessExitHandlers();
+  return releases;
 }
 
-/**
- * Unprivileged check equivalent to `devfn forward-443 check`: verifies that
- * `127.0.0.1:443` completes TLS+HTTP for `hostname` and that no process listens
- * directly on port 443 (a pf redirect creates no listener). Never uses sudo or
- * changes system settings.
- */
-async function defaultCheckForward443(hostname: string): Promise<{ ok: boolean; problems: string[] }> {
-  const problems: string[] = [];
-  const handshake = await new Promise<{ ok: true } | { ok: false; error: string }>((resolve) => {
-    const socket = tls.connect({ host: "127.0.0.1", port: 443, servername: hostname, rejectUnauthorized: false, timeout: FORWARD_PROBE_TIMEOUT_MS }, () => {
-      socket.end();
-      resolve({ ok: true });
-    });
-    socket.once("error", (error) => resolve({ ok: false, error: error.message }));
-    socket.once("timeout", () => { socket.destroy(); resolve({ ok: false, error: "timed out" }); });
-  });
-  if (!handshake.ok) {
-    problems.push(`https://${hostname} did not complete TLS through 127.0.0.1:443 (${handshake.error}).`);
-  } else {
-    const responseOk = await new Promise<string | undefined>((resolve) => {
-      const req = https.request(
-        { host: "127.0.0.1", port: 443, servername: hostname, headers: { Host: hostname }, path: "/", method: "HEAD", rejectUnauthorized: false, timeout: FORWARD_PROBE_TIMEOUT_MS },
-        (response) => { response.resume(); resolve(undefined); },
-      );
-      req.once("error", (error) => resolve(error.message));
-      req.once("timeout", () => { req.destroy(); resolve("timed out"); });
-      req.end();
-    });
-    if (responseOk) problems.push(`https://${hostname} did not answer through 127.0.0.1:443 (${responseOk}).`);
-  }
-
-  try {
-    const { stdout, stderr } = await execFileAsync("netstat", ["-an", "-p", "tcp"], { timeout: 5_000, maxBuffer: 16 * 1024 * 1024 });
-    if (stderr.trim() !== "" || !/^Proto\s/m.test(stdout)) {
-      problems.push("Could not verify port 443 listeners with netstat.");
-    } else {
-      for (const line of stdout.split("\n")) {
-        const fields = line.trim().split(/\s+/);
-        if (fields.length < 6 || !fields[0].startsWith("tcp") || fields[fields.length - 1] !== "LISTEN") continue;
-        const match = /^(.*)[.:]443$/.exec(fields[3]);
-        if (match) problems.push(`A process listens directly on ${match[1]}:443 instead of the pf forward.`);
-      }
-    }
-  } catch (error) {
-    problems.push(`Could not list port 443 listeners with netstat: ${error instanceof Error ? error.message : String(error)}`);
-  }
-
-  return { ok: problems.length === 0, problems };
+function onProcessBeforeExit(): void {
+  const releases = drainActiveReleaseHandlers();
+  if (releases.length) void Promise.allSettled(releases.map((fn) => fn()));
 }
 
-function registerProcessExitRelease(release: () => Promise<void>): () => void {
-  let active = true;
-  const onBeforeExit = () => {
-    if (!active) return;
-    unregister();
-    void release();
-  };
-  const signalHandlers = new Map<NodeJS.Signals, () => void>();
-  const unregister = () => {
-    if (!active) return;
-    active = false;
-    process.removeListener("beforeExit", onBeforeExit);
-    for (const [signal, handler] of signalHandlers) process.removeListener(signal, handler);
-    signalHandlers.clear();
-  };
-  process.on("beforeExit", onBeforeExit);
+function installProcessExitHandlers(): void {
+  if (exitHandlersInstalled) return;
+  exitHandlersInstalled = true;
+  process.on("beforeExit", onProcessBeforeExit);
   for (const signal of ATTACH_SIGNALS) {
     const handler = () => {
-      unregister();
-      void release().finally(() => {
+      const releases = drainActiveReleaseHandlers();
+      void Promise.allSettled(releases.map((fn) => fn())).finally(() => {
         if (process.listenerCount(signal) === 0) {
           try { process.kill(process.pid, signal); } catch { /* exiting */ }
         }
       });
     };
-    signalHandlers.set(signal, handler);
+    processSignalHandlers.set(signal, handler);
     process.on(signal, handler);
   }
-  return unregister;
+}
+
+function registerProcessExitRelease(release: () => Promise<void>): () => void {
+  activeReleaseHandlers.add(release);
+  installProcessExitHandlers();
+  return () => {
+    activeReleaseHandlers.delete(release);
+    if (activeReleaseHandlers.size === 0) uninstallProcessExitHandlers();
+  };
 }
 
 /**
@@ -638,9 +545,14 @@ export async function attach(options: AttachOptions): Promise<AttachHandle> {
     throw new AttachError("DEVFN_ATTACH_INVALID", "healthIntervalMs must be a positive number.");
   }
 
-  const stateDir = path.resolve(options.stateDir ?? defaultAttachStateDir(options.env));
+  const env = options.env ?? process.env;
+  const stateDir = path.resolve(options.stateDir ?? defaultStateDir(env));
   const proxy = options.proxy ?? new CaddyProxyController(stateDir);
   const registry = new FilePortRegistry(path.join(stateDir, "registry.json"));
+
+  if (options.signal?.aborted) {
+    throw new AttachError("DEVFN_ROUTE_UNHEALTHY", `Attach for ${hostname} was cancelled before starting.`, { hostname });
+  }
 
   const pid = options.holder?.pid ?? process.pid;
   if (!isProcessId(pid)) {
@@ -664,7 +576,16 @@ export async function attach(options: AttachOptions): Promise<AttachHandle> {
   const rollback = async () => {
     try {
       await withRoutingLock(stateDir, async () => {
-        if (upsertAttempted) await proxy.removeInstance(instanceId).catch(() => undefined);
+        let routeRemoved = true;
+        if (upsertAttempted) {
+          try {
+            await proxy.removeInstance(instanceId);
+          } catch {
+            routeRemoved = false;
+          }
+        }
+        // Keep claim and registry invocation intact if route removal failed so the route stays visible and reclaimable.
+        if (!routeRemoved) return;
         if (claimPersisted) {
           const { claims, unreadable } = await readLocalNameClaims(stateDir, true);
           if (!unreadable) {
@@ -765,8 +686,14 @@ export async function attach(options: AttachOptions): Promise<AttachHandle> {
       }
 
       // 4. Resolve proxy settings and reserve a ready registry invocation recording holder identity.
-      const effective = await effectiveProxySettings(stateDir);
-      if (effective.running && effective.requested === undefined) requestedProxySettings();
+      const effective = await effectiveProxySettings(stateDir, env);
+      // effectiveProxySettings swallows invalid DEVFN_PROXY_* env vars while a Caddy owner is running; validate explicitly so bad overrides fail loudly.
+      if (effective.running && effective.requested === undefined) {
+        const validated = requestedProxySettings(env);
+        if (!sameProxySettings(effective.settings, validated)) {
+          throw proxySettingsConflict(effective.settings, validated, effective.owner?.pid);
+        }
+      }
       if (effective.running && effective.requested && !sameProxySettings(effective.settings, effective.requested)) {
         throw proxySettingsConflict(effective.settings, effective.requested, effective.owner?.pid);
       }
@@ -818,22 +745,38 @@ export async function attach(options: AttachOptions): Promise<AttachHandle> {
       }], instanceId);
     });
 
+    if (options.signal?.aborted) {
+      throw new AttachError("DEVFN_ROUTE_UNHEALTHY", `Attach for ${hostname} was cancelled.`, { hostname });
+    }
+
     // 7. Wait for route health through the proxy listener (outside routing.lock).
-    const installedTarget = installedForwardTarget({ env: options.env ?? process.env });
+    const installedTarget = installedForwardTarget({ env });
     if (options.waitForHealth !== false) {
-      const probePort = tlsMode === "none"
-        ? settings.httpPort
-        : installedTarget === settings.httpsPort ? 443 : settings.httpsPort;
-      await waitForAttachHealth({
-        hostname,
-        tls: tlsMode,
-        port: probePort,
-        path: healthPath,
-        expectedStatus: options.healthExpectedStatus,
-        timeoutMs: healthTimeoutMs,
-        intervalMs: healthIntervalMs,
-        signal: options.signal,
-      });
+      const legacyForwardToMain = tlsMode === "internal" && installedTarget === settings.httpsPort && settings.httpsPort !== 443;
+      const health = await waitForRouteHealth(
+        {
+          hostname,
+          tls: routeTls,
+          path: healthPath,
+          ...(options.healthExpectedStatus !== undefined ? { expectedStatus: options.healthExpectedStatus } : {}),
+          rejectUnauthorized: false,
+          timeoutMs: healthTimeoutMs,
+          httpPort: settings.httpPort,
+          httpsPort: legacyForwardToMain ? 443 : settings.httpsPort,
+        },
+        {
+          intervalMs: healthIntervalMs,
+          ...(options.signal ? { signal: options.signal } : {}),
+          ...(legacyForwardToMain ? { fallbackHttpsPort: settings.httpsPort } : {}),
+        },
+      );
+      if (!health.ok) {
+        throw new AttachError("DEVFN_ROUTE_UNHEALTHY", `Attached route ${hostname} failed health check: ${health.message}`, { hostname, probe: health });
+      }
+    }
+
+    if (options.signal?.aborted) {
+      throw new AttachError("DEVFN_ROUTE_UNHEALTHY", `Attach for ${hostname} was cancelled.`, { hostname });
     }
 
     // 8. Determine whether forward-443 is installed and passing (without ever requesting privileges).
@@ -843,7 +786,7 @@ export async function attach(options: AttachOptions): Promise<AttachHandle> {
     let urls = [directUrl];
 
     if (tlsMode === "internal" && settings.httpsPort !== 443 && forwardInstalled) {
-      const check = await (options.checkForward443 ?? defaultCheckForward443)(hostname);
+      const check = await (options.checkForward443 ?? checkForward)(hostname);
       forward443 = { installed: true, active: check.ok, problems: check.problems };
       if (check.ok) {
         url = `https://${hostname}`;
@@ -865,14 +808,27 @@ export async function attach(options: AttachOptions): Promise<AttachHandle> {
       }
     }
 
+    if (options.signal?.aborted) {
+      throw new AttachError("DEVFN_ROUTE_UNHEALTHY", `Attach for ${hostname} was cancelled.`, { hostname });
+    }
+
     let unregisterExitHandlers: () => void = () => undefined;
-    let releasePromise: Promise<void> | undefined;
+    let released = false;
+    let inFlightRelease: Promise<void> | undefined;
     const release = (): Promise<void> => {
-      releasePromise ??= (async () => {
-        unregisterExitHandlers();
-        await releaseAttachInternal(stateDir, instanceId, invocationId, proxy);
+      if (released) return Promise.resolve();
+      if (inFlightRelease) return inFlightRelease;
+      const run = (async () => {
+        try {
+          await releaseAttachInternal(stateDir, instanceId, invocationId, proxy);
+          released = true;
+          unregisterExitHandlers();
+        } finally {
+          inFlightRelease = undefined;
+        }
       })();
-      return releasePromise;
+      inFlightRelease = run;
+      return run;
     };
 
     if (options.registerExitHandlers !== false) {

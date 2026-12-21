@@ -43,9 +43,9 @@ The target port is fixed at 8445. If a DevFn release changes it, run `install` a
 Apps started from their own command (without a `devfn.config` manifest or `devfn up`) can claim a single-label `<name>.localhost` route for a loopback port while the process runs, via the CLI or the `@devfn/proxy/attach` Node API:
 
 ```bash
-npx devfn attach diffpanel --port 7377                  # holds the name until Ctrl-C
-npx devfn attach diffpanel --port 7377 -- node app.js   # holds while app.js runs, exits with its status
-npx devfn attach diffpanel --port 7377 --tls none       # plain http://diffpanel.localhost:<httpPort>
+npx @devfn/cli attach diffpanel --port 7377                  # holds the name until Ctrl-C
+npx @devfn/cli attach diffpanel --port 7377 -- node app.js   # holds while app.js runs, exits with its status
+npx @devfn/cli attach diffpanel --port 7377 --tls none       # plain http://diffpanel.localhost:<httpPort>
 ```
 
 ```ts

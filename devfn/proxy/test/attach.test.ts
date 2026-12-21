@@ -1,6 +1,6 @@
-import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
 import https from "node:https";
 import net from "node:net";
@@ -8,8 +8,9 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { requestedProxySettings, type ProxySettings } from "@devfn/ports";
+import { FilePortRegistry, requestedProxySettings, type ProxySettings } from "@devfn/ports";
 import { processBirthSignature, processExists } from "@devfn/processes";
+import { spawnSleeper as spawnTestSleeper, stopChild } from "../../test-support/child-processes.mjs";
 import { temporaryDirectories } from "../../test-support/temp-directories.mjs";
 import { CaddyProxyController, type ProxyRoute } from "../src/index.js";
 import { attach, AttachError, listAttachedNames, reclaimDeadAttaches, validateAttachName, validateAttachTarget } from "../src/attach.js";
@@ -22,18 +23,7 @@ afterEach(async () => {
   while (cleanups.length) await cleanups.pop()!();
 });
 
-async function stopChild(child: ChildProcess): Promise<void> {
-  if (child.exitCode !== null || child.signalCode !== null) return;
-  const exited = once(child, "exit");
-  child.kill("SIGKILL");
-  await exited;
-}
-
-function spawnSleeper(): ChildProcess {
-  const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
-  cleanups.push(() => stopChild(child));
-  return child;
-}
+const spawnSleeper = () => spawnTestSleeper((cleanup) => cleanups.push(cleanup));
 
 async function generateSelfSignedCert(host: string, dir: string): Promise<{ cert: string; key: string }> {
   const keyPath = path.join(dir, "fixture-key.pem");
@@ -219,8 +209,18 @@ describe("@devfn/proxy/attach", () => {
     expect(passing.url).toBe("https://demo.localhost");
     expect(passing.urls).toEqual(["https://demo.localhost", `https://demo.localhost:${fixture.ports.httpsPort}`]);
     expect(passing.forward443).toEqual({ installed: true, active: true, problems: [] });
+
+    // After forward-443 undo removes the anchor file, listAttachedNames immediately advertises the direct HTTPS port.
+    await rm(anchorFile, { force: true });
+    const listedAfterUndo = await listAttachedNames(fixture.stateDir, { reclaim: false, env: envWithAnchor });
+    expect(listedAfterUndo).toMatchObject([{
+      name: "demo",
+      url: `https://demo.localhost:${fixture.ports.httpsPort}`,
+      urls: [`https://demo.localhost:${fixture.ports.httpsPort}`],
+    }]);
     await passing.release();
 
+    await writeFile(anchorFile, "rdr on lo0 inet proto tcp from any to 127.0.0.1 port 443 -> 127.0.0.1 port 8445\n");
     const failing = await attach({
       name: "demo",
       port: upstream.port,
@@ -233,6 +233,19 @@ describe("@devfn/proxy/attach", () => {
     expect(failing.urls).toEqual([`https://demo.localhost:${fixture.ports.httpsPort}`]);
     expect(failing.forward443).toEqual({ installed: true, active: false, problems: ["pf anchor is not loaded"] });
     await failing.release();
+
+    // An inactive legacy forward pointing at the main HTTPS port falls back to probing the direct HTTPS listener.
+    await writeFile(anchorFile, `rdr on lo0 inet proto tcp from any to 127.0.0.1 port 443 -> 127.0.0.1 port ${fixture.ports.httpsPort}\n`);
+    const legacyFallback = await attach({
+      name: "demo",
+      port: upstream.port,
+      stateDir: fixture.stateDir,
+      env: envWithAnchor,
+      checkForward443: async () => ({ ok: false, problems: ["pf is inactive"] }),
+    });
+    cleanups.push(() => legacyFallback.release());
+    expect(legacyFallback.url).toBe(`https://demo.localhost:${fixture.ports.httpsPort}`);
+    await legacyFallback.release();
   });
 
   it("refuses a second attach and concurrent attaches for the same name with DEVFN_LOCAL_NAME_HELD, then allows reuse after release", async () => {
@@ -413,4 +426,80 @@ describe("@devfn/proxy/attach", () => {
     expect(JSON.parse(await readFile(path.join(fixture.stateDir, "local-names.json"), "utf8"))).toEqual({ version: 1, claims: [] });
     expect(await new CaddyProxyController(fixture.stateDir).routes()).toEqual([]);
   });
+
+  it("keeps release retryable after a transient proxy removal failure", async () => {
+    const fixture = await createProxyFixture("demo.localhost");
+    const upstream = await startUpstreamServer();
+    const proxy = new CaddyProxyController(fixture.stateDir);
+    const originalRemove = proxy.removeInstance.bind(proxy);
+    let failOnce = true;
+    proxy.removeInstance = async (instanceId) => {
+      if (failOnce) {
+        failOnce = false;
+        throw new Error("transient caddy reload failure");
+      }
+      return await originalRemove(instanceId);
+    };
+
+    const handle = await attach({ name: "demo", port: upstream.port, tls: "none", stateDir: fixture.stateDir, proxy, registerExitHandlers: false });
+    await expect(handle.release()).rejects.toThrow("transient caddy reload failure");
+    // Claim and route remain intact until release succeeds.
+    expect((JSON.parse(await readFile(path.join(fixture.stateDir, "local-names.json"), "utf8")) as { claims: unknown[] }).claims).toHaveLength(1);
+    await handle.release();
+    expect(JSON.parse(await readFile(path.join(fixture.stateDir, "local-names.json"), "utf8"))).toEqual({ version: 1, claims: [] });
+    expect(await new CaddyProxyController(fixture.stateDir).routes()).toEqual([]);
+  });
+
+  it("reclaims a dead attach registry invocation left before claim or route writes", async () => {
+    const fixture = await createProxyFixture("demo.localhost");
+    const dead = spawnSleeper();
+    await once(dead, "spawn");
+    const deadSig = (await processBirthSignature(dead.pid!))!;
+    const registry = new FilePortRegistry(path.join(fixture.stateDir, "registry.json"));
+    const deadInstanceId = `attach-orphan-pid-${dead.pid}-12345678`;
+    await registry.reserve({
+      projectId: "attach",
+      instanceId: deadInstanceId,
+      invocationId: "orphan-inv",
+      profile: "attach",
+      requests: [],
+      proxyListenerPorts: [fixture.ports.httpPort],
+    });
+    await registry.recordOwners("orphan-inv", "attach", [{ process: { pid: dead.pid!, birthSignature: deadSig, recordedAt: new Date().toISOString() } }]);
+    await registry.markActive("orphan-inv");
+    await stopChild(dead);
+
+    const swept = await reclaimDeadAttaches(fixture.stateDir);
+    expect(swept).toMatchObject([{ name: "orphan", hostname: "orphan.localhost", instanceId: deadInstanceId }]);
+    const after = await registry.read();
+    expect(after.invocations.find((inv) => inv.id === "orphan-inv")?.state).toBe("stopped");
+  });
+
+  it.skipIf(process.platform === "win32")("releases all attached handles on SIGTERM before exiting when one process holds multiple names", async () => {
+    const fixture = await createProxyFixture("web.localhost");
+    const upstream = await startUpstreamServer();
+    const attachModuleUrl = new URL("../dist/attach.js", import.meta.url).href;
+    const holderScript = path.join(fixture.root, "multi-attach.mjs");
+    await writeFile(holderScript, `
+      import { attach } from ${JSON.stringify(attachModuleUrl)};
+      await attach({ name: "web", port: ${upstream.port}, tls: "none", stateDir: ${JSON.stringify(fixture.stateDir)} });
+      await attach({ name: "api", port: ${upstream.port}, tls: "none", stateDir: ${JSON.stringify(fixture.stateDir)} });
+      process.stdout.write("READY\\n");
+      setInterval(() => {}, 1000);
+    `);
+    const child = spawn(process.execPath, [holderScript], { env: process.env, stdio: ["ignore", "pipe", "pipe"] });
+    cleanups.push(() => stopChild(child));
+    await new Promise<void>((resolve, reject) => {
+      let out = "";
+      let err = "";
+      child.stdout.on("data", (chunk: Buffer) => { out += chunk.toString(); if (out.includes("READY")) resolve(); });
+      child.stderr.on("data", (chunk: Buffer) => { err += chunk.toString(); });
+      child.once("exit", (code, signal) => reject(new Error(`holder exited early (${code}/${signal}): ${err}`)));
+    });
+    const exited = once(child, "exit");
+    child.kill("SIGTERM");
+    await exited;
+    expect(JSON.parse(await readFile(path.join(fixture.stateDir, "local-names.json"), "utf8"))).toEqual({ version: 1, claims: [] });
+    expect(await new CaddyProxyController(fixture.stateDir).routes()).toEqual([]);
+  }, 30_000);
 });

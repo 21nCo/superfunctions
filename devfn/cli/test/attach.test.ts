@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import http from "node:http";
@@ -10,9 +10,11 @@ import { requestedProxySettings, type ProxySettings } from "@devfn/ports";
 import { processBirthSignature } from "@devfn/processes";
 import { CaddyProxyController } from "@devfn/proxy";
 import { attach } from "@devfn/proxy/attach";
+import { spawnSleeper as spawnTestSleeper, stopChild } from "../../test-support/child-processes.mjs";
 import { temporaryDirectories } from "../../test-support/temp-directories.mjs";
 import { runCli } from "../src/index.js";
 
+const cliEntry = path.join(path.resolve(import.meta.dirname, ".."), "dist", "index.js");
 const tempDir = temporaryDirectories(afterEach);
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -20,12 +22,7 @@ afterEach(async () => {
   while (cleanups.length) await cleanups.pop()!();
 });
 
-async function stopChild(child: ChildProcess): Promise<void> {
-  if (child.exitCode !== null || child.signalCode !== null) return;
-  const exited = once(child, "exit");
-  child.kill("SIGKILL");
-  await exited;
-}
+const spawnSleeper = () => spawnTestSleeper((cleanup) => cleanups.push(cleanup));
 
 async function setupCliFixture() {
   const root = tempDir("devfn-cli-attach-");
@@ -179,10 +176,16 @@ describe("devfn attach CLI", () => {
 
     const upConflict = await invoke(["up", "--name", "demo", "--trust", "--json"]);
     expect(upConflict.code).toBe(1);
-    expect(JSON.parse(upConflict.stdout)).toMatchObject({
+    const conflictPayload = JSON.parse(upConflict.stdout) as { ok: boolean; error: { code: string; message: string; details?: Record<string, unknown> } };
+    expect(conflictPayload).toMatchObject({
       ok: false,
-      error: { code: "DEVFN_LOCAL_NAME_HELD", message: expect.stringContaining(`pid-${process.pid}`) },
+      error: {
+        code: "DEVFN_LOCAL_NAME_HELD",
+        message: expect.stringMatching(/devfn attach.*stopping that process/i),
+        details: expect.objectContaining({ holderKind: "attach", holderPid: process.pid }),
+      },
     });
+    expect(conflictPayload.error.message).not.toContain("devfn down");
 
     await handle.release();
 
@@ -207,13 +210,17 @@ describe("devfn attach CLI", () => {
     const { stateDir, invoke } = await setupCliFixture();
     const upstreamPort = await startUpstream();
 
-    // Case 1: reclaimed by devfn ports gc.
-    const child1 = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
-    cleanups.push(() => stopChild(child1));
+    // Case 1: reclaimed by devfn ports gc (while status/url stay read-only and do not mutate routes).
+    const child1 = spawnSleeper();
     await once(child1, "spawn");
     const sig1 = (await processBirthSignature(child1.pid!))!;
     const held1 = await attach({ name: "demo", port: upstreamPort, tls: "none", stateDir, holder: { pid: child1.pid!, birthSignature: sig1 }, registerExitHandlers: false });
     await stopChild(child1);
+
+    // Read-only status/url must not remove routes or rewrite local-names.json.
+    await invoke(["status", "--json"]);
+    expect((JSON.parse(await readFile(path.join(stateDir, "local-names.json"), "utf8")) as { claims: unknown[] }).claims).toHaveLength(1);
+    expect(await new CaddyProxyController(stateDir).routes()).toHaveLength(1);
 
     const gcRes = await invoke(["ports", "gc", "--json"]);
     expect(gcRes.code).toBe(0);
@@ -222,8 +229,7 @@ describe("devfn attach CLI", () => {
     expect(await new CaddyProxyController(stateDir).routes()).toEqual([]);
 
     // Case 2: reclaimed by devfn doctor.
-    const child2 = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
-    cleanups.push(() => stopChild(child2));
+    const child2 = spawnSleeper();
     await once(child2, "spawn");
     const sig2 = (await processBirthSignature(child2.pid!))!;
     await attach({ name: "demo", port: upstreamPort, tls: "none", stateDir, holder: { pid: child2.pid!, birthSignature: sig2 }, registerExitHandlers: false });
@@ -254,4 +260,73 @@ describe("devfn attach CLI", () => {
     }
     expect(await readdir(emptyState)).toEqual([]);
   });
+
+  it("handles an attachment named constructor in devfn url and honors pre-aborted signals in wrapped mode", async () => {
+    const { cwd, stateDir, ports, invoke } = await setupCliFixture();
+    const upstreamPort = await startUpstream();
+    const handle = await attach({ name: "constructor", port: upstreamPort, tls: "none", stateDir, registerExitHandlers: false });
+    cleanups.push(() => handle.release());
+
+    const allUrls = await invoke(["url", "--json"]);
+    expect(allUrls.code).toBe(0);
+    expect(JSON.parse(allUrls.stdout).urls.constructor).toBe(`http://constructor.localhost:${ports.httpPort}`);
+
+    const oneUrl = await invoke(["url", "constructor", "--json"]);
+    expect(oneUrl.code).toBe(0);
+    expect(JSON.parse(oneUrl.stdout)).toMatchObject({ ok: true, name: "constructor", url: `http://constructor.localhost:${ports.httpPort}` });
+    await handle.release();
+
+    const marker = path.join(cwd, "should-not-run");
+    const aborted = new AbortController();
+    aborted.abort();
+    const cancelled = await invoke(["attach", "demo", "--port", String(upstreamPort), "--tls", "none", "--", process.execPath, "-e", `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'ran')`], { signal: aborted.signal });
+    expect(cancelled.code).toBe(1);
+    expect(await readdir(cwd)).not.toContain("should-not-run");
+  });
+
+  it.skipIf(process.platform === "win32")("keeps standalone CLI subprocess alive until SIGTERM and preserves stdin in wrapped --json mode", async () => {
+    const { cwd, stateDir, ports } = await setupCliFixture();
+    const upstreamPort = await startUpstream();
+
+    // 1. Standalone CLI subprocess stays alive rather than exiting with code 13, then cleans up on SIGTERM.
+    const standalone = spawn(process.execPath, [cliEntry, "attach", "demo", "--port", String(upstreamPort), "--tls", "none", "--state-dir", stateDir], {
+      cwd,
+      env: process.env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    cleanups.push(() => stopChild(standalone));
+    let standaloneOut = "";
+    let standaloneErr = "";
+    await new Promise<void>((resolve, reject) => {
+      standalone.stdout.on("data", (chunk: Buffer) => { standaloneOut += chunk.toString(); if (standaloneOut.includes("demo.localhost")) resolve(); });
+      standalone.stderr.on("data", (chunk: Buffer) => { standaloneErr += chunk.toString(); });
+      standalone.once("exit", (code, signal) => reject(new Error(`standalone exited prematurely (${code}/${signal}): ${standaloneErr}`)));
+    });
+    expect(standaloneOut.trim()).toBe(`http://demo.localhost:${ports.httpPort}`);
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    expect(standalone.exitCode).toBeNull();
+    expect((JSON.parse(await readFile(path.join(stateDir, "local-names.json"), "utf8")) as { claims: unknown[] }).claims).toHaveLength(1);
+    const standaloneExited = once(standalone, "exit");
+    standalone.kill("SIGTERM");
+    const [standaloneCode] = await standaloneExited;
+    expect(standaloneCode).toBe(0);
+    expect(JSON.parse(await readFile(path.join(stateDir, "local-names.json"), "utf8"))).toEqual({ version: 1, claims: [] });
+    expect(await new CaddyProxyController(stateDir).routes()).toEqual([]);
+
+    // 2. Wrapped --json mode preserves piped stdin for the child process.
+    const stdinProbe = path.join(cwd, "stdin.txt");
+    const wrapped = spawn(
+      process.execPath,
+      [cliEntry, "attach", "demo", "--port", String(upstreamPort), "--tls", "none", "--json", "--state-dir", stateDir, "--", process.execPath, "-e", `let d=''; process.stdin.on('data', c => d += c); process.stdin.on('end', () => require('node:fs').writeFileSync(${JSON.stringify(stdinProbe)}, d));`],
+      { cwd, env: process.env, stdio: ["pipe", "pipe", "pipe"] },
+    );
+    cleanups.push(() => stopChild(wrapped));
+    let wrappedOut = "";
+    wrapped.stdout.on("data", (chunk: Buffer) => { wrappedOut += chunk.toString(); });
+    wrapped.stdin.end("hello-from-stdin");
+    const [wrappedCode] = await once(wrapped, "exit");
+    expect(wrappedCode).toBe(0);
+    expect(JSON.parse(wrappedOut)).toMatchObject({ ok: true, exitCode: 0, hostname: "demo.localhost" });
+    expect(await readFile(stdinProbe, "utf8")).toBe("hello-from-stdin");
+  }, 30_000);
 });
