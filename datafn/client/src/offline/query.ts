@@ -104,6 +104,7 @@ async function executeLocalRelationQuery(
     [record],
     relationQuerySelectTokens(relationName, query.select),
     query.metadata as Record<string, unknown> | undefined,
+    true,
   );
   let data = normalizeRelationQueryValue(materialized[0]?.[relationName]);
   if (Array.isArray(query.sort)) {

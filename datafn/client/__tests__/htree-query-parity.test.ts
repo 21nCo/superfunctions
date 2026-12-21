@@ -168,10 +168,7 @@ describe("public htree query parity", () => {
     expect(requests).not.toContain("/datafn/query");
   });
 
-  it.each([
-    { hidden: "upperId", expected: [healthy] },
-    { hidden: "lineage", expected: [] },
-  ])("does not infer new edges when $hidden is unreadable", async ({ hidden, expected }) => {
+  it.each(["upperId", "lineage"])("does not infer new edges when %s is unreadable", async (hidden) => {
     await startFixture({
       ...schema,
       resources: [{
@@ -189,9 +186,9 @@ describe("public htree query parity", () => {
       { id: unrelated, lineage: "" },
       { id: "objective:storedChild", lineage: unrelated },
     ]);
-    await expectChildren(root, ["children.*"], expected);
-    await expectChildren(root, ["children.**"], hidden === "lineage" ? [] : [healthy, "objective:grand"]);
-    await expectChildren(healthy, ["children.*"], hidden === "lineage" ? [] : ["objective:grand"]);
+    await expectChildren(root, ["children.*"], []);
+    await expectChildren(root, ["children.**"], []);
+    if (hidden === "upperId") await expectChildren(healthy, ["children.*"], ["objective:grand"]);
     await expectChildren(unrelated, ["children.**"], hidden === "lineage" ? [] : ["objective:storedChild"]);
     expect(requests).not.toContain("/datafn/query");
   });
@@ -212,19 +209,41 @@ describe("public htree query parity", () => {
     await expectChildren(competing, ["children.*"], ["objective:otherChild"]);
   });
 
+  it("keeps FK fallback in inline selection and out of relation pages", async () => {
+    await startFixture(schema);
+    await seedAndClone([
+      { id: root, lineage: null },
+      { id: legacy, upperId: root },
+    ]);
+    await expectChildren(root, ["children.*"], [legacy]);
+
+    const query = { resource: "objective", version: 1, id: root, relation: "children" };
+    const response = await server.router.handle(new Request(`${baseUrl}/query`, {
+      method: "POST",
+      body: JSON.stringify(query),
+    }), {});
+    expect(await response.json()).toMatchObject({ ok: true, result: { data: [] } });
+    const local = await client.table("objective").relation("children").query(root);
+    expect(local.data).toEqual([]);
+    expect(requests).not.toContain("/datafn/query");
+  });
+
   it("keeps corroborated stored paths in their own tree", async () => {
     await startFixture(schema);
     const competing = `${root}-${healthy}`;
     const leaf = "objective:leaf";
+    const lower = "objective:lower";
     await seedAndClone([
       { id: root, lineage: "" },
       { id: healthy, lineage: root, upperId: root },
       { id: competing, lineage: "" },
       { id: leaf, lineage: competing, upperId: healthy },
+      { id: lower, lineage: `${competing}-${leaf}`, upperId: leaf },
     ]);
-    await expectChildren(root, ["children.**"], [healthy, leaf]);
+    await expectChildren(root, ["children.**"], [healthy, leaf, lower]);
     await expectChildren(healthy, ["children.*"], [leaf]);
     await expectChildren(competing, ["children.*"], []);
+    await expectChildren(competing, ["children.**"], []);
   });
 
   it("omits raw many-one fields the selection leaves unnamed", async () => {

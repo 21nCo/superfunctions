@@ -303,7 +303,7 @@ export function materializeSelect(
         if ((options?.relationPage || !isSelfHtree(htreeRelation.relation, resource)) &&
           !hasHtreePath(record, htreeRelation.relation)) continue;
         if (parsed.directive === "*" || parsed.directive === "**") {
-          const fields = getReadableRelationFields(schema, resourceSchema);
+          const fields = options?.relationPage ? readableRelationFields : getReadableRelationFields(schema, resourceSchema);
           result[parsed.baseName] = filterAncestorInactiveRecords(
             selectHtreeChildren(
               record,
@@ -312,7 +312,7 @@ export function materializeSelect(
               schema,
               resource,
               parsed.directive === "**",
-              metadata?.includeAncestorInactive,
+              { includeAncestorInactive: metadata?.includeAncestorInactive, storedPathsOnly: options?.relationPage },
             ),
             htreeRelation,
             metadata,
@@ -564,7 +564,7 @@ function getRelationIds(
       return filterAncestorInactiveRecords(
         selectHtreeChildren(
           record, store.getRecords(firstEndpoint(targetEndpointFor(match))), relation, schema, resource, false,
-          metadata?.includeAncestorInactive,
+          { storedPathsOnly: true },
         ),
         match,
         metadata,

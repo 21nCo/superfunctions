@@ -112,6 +112,7 @@ export async function expandRelation(
   relationName: string,
   subSelect: string[],
   metadata?: QueryMetadata,
+  relationPage = false,
 ): Promise<unknown> {
   const match = findRelationMatch(schema, resource, relationName);
 
@@ -136,6 +137,7 @@ export async function expandRelation(
   if (relation.type === "htree") {
     const targetResource = firstEndpoint(targetEndpoint);
     let targets: Record<string, unknown>[] = [];
+    const inlineChildren = !relationPage && subSelect.some((token) => token === "*" || token === "**");
 
     if (isForward) {
       targets = selectHtreeChildren(
@@ -145,7 +147,7 @@ export async function expandRelation(
         schema,
         resource,
         subSelect.lastIndexOf("**") > subSelect.lastIndexOf("*"),
-        metadata?.includeAncestorInactive,
+        { includeAncestorInactive: metadata?.includeAncestorInactive, storedPathsOnly: !inlineChildren },
       );
       targets = filterAncestorInactiveRecords(
         targets,
@@ -176,7 +178,7 @@ export async function expandRelation(
       metadata,
     );
     const target = schema.resources.find((entry) => entry.name === targetResource);
-    const fields = isForward && target && getReadableRelationFields(schema, target);
+    const fields = inlineChildren && isForward && target && getReadableRelationFields(schema, target);
     if (!fields || !subSelect.every((token) => token === "*" || token === "**")) return result;
     return result.map((row) =>
       Object.fromEntries(Object.entries(row).filter(([key]) => fields.has(key))),
@@ -314,6 +316,7 @@ export async function materializeSelect(
   records: Record<string, unknown>[],
   select: string[],
   metadata?: QueryMetadata,
+  relationPage = false,
 ): Promise<Record<string, unknown>[]> {
   // Group tokens
   const expansions = new Map<string, string[]>();
@@ -382,6 +385,7 @@ export async function materializeSelect(
         key,
         subSelect,
         metadata,
+        relationPage,
       );
     }
 

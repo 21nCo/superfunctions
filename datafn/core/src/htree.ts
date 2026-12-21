@@ -35,7 +35,7 @@ export function selectHtreeChildren(
   schema: DatafnSchema,
   resource: string,
   deep: boolean,
-  includeAncestorInactive = false,
+  { includeAncestorInactive = false, storedPathsOnly = false } = {},
 ): Row[] {
   const anchorId = anchor.id;
   if (typeof anchorId !== "string" || !anchorId) return [];
@@ -43,12 +43,16 @@ export function selectHtreeChildren(
   const fk = relationFkFieldForHtree(relation);
   const definition = schema.resources.find((entry) => entry.name === resource);
   const readable = definition && getReadableRelationFields(schema, definition);
-  const selfTree = isSelfHtree(relation, resource);
+  const selfTree = !storedPathsOnly && isSelfHtree(relation, resource);
   const hidesInactive = relation.inheritsInactive === true && !includeAncestorInactive &&
     readable && !readable.has(ANCESTOR_INACTIVE_FIELD);
-  if (selfTree && (hidesInactive || (readable && !readable.has(pathField)))) return [];
+  // Preserve stored-path direct lookups. The new recursive and missing-path
+  // cases require the same readable evidence on the server and client.
+  if (selfTree && (deep || anchor[pathField] == null) &&
+    (hidesInactive || (readable && !readable.has(pathField)))) return [];
   const fkField = selfTree && !hidesInactive &&
     (!readable || (readable.has(pathField) && readable.has(fk))) ? fk : undefined;
+  if (selfTree && anchor[pathField] == null && !fkField) return [];
   const anchorPath = readHtreePath(anchor[pathField]);
   const hasExplicitParent = anchor[pathField] == null && fkField &&
     typeof anchor[fkField] === "string" && anchor[fkField] !== "";
@@ -59,13 +63,39 @@ export function selectHtreeChildren(
   if (selfTree) {
     for (const row of candidates) {
       if (typeof row.id !== "string") continue;
-      if (!readHtreePath(row[pathField])) rootKeys.add(row.id);
       if (fkField) rowsById.set(row.id, row);
+      const parent = fkField ? row[fkField] : undefined;
+      if (!readHtreePath(row[pathField]) &&
+        (row[pathField] != null || typeof parent !== "string" || !parent)) rootKeys.add(row.id);
     }
   }
-  const hasCompetingRoot = (path: string, prefixLength: number) => {
-    for (let end = path.length; end > prefixLength; end = path.lastIndexOf("-", end - 1)) {
-      if (rootKeys.has(path.slice(0, end))) return true;
+  const hasOverlappingRoots = (path: string) => {
+    if (rootKeys.size < 2) return false;
+    let roots = 0;
+    for (let end = path.length; end > 0; end = path.lastIndexOf("-", end - 1)) {
+      if (rootKeys.has(path.slice(0, end)) && ++roots === 2) return true;
+    }
+    return false;
+  };
+  const prefixIsCompetingRoot = prefix !== anchorId && rootKeys.has(prefix);
+  const corroboratesMembership = (row: Row) => {
+    if (!fkField) return false;
+    let cursor = row;
+    let path = readHtreePath(cursor[pathField]);
+    while (path) {
+      const parentId = cursor[fkField];
+      if (typeof parentId !== "string") return false;
+      const parent = parentId === anchorId ? anchor : rowsById.get(parentId);
+      if (!parent) return false;
+      const parentPath = readHtreePath(parent[pathField]);
+      if (path !== (parentPath ? `${parentPath}-${parentId}` : parentId)) return false;
+      if (parentId === anchorId) return true;
+      if (!deep) return false;
+      if (parentPath === prefix && !prefixIsCompetingRoot && !hasOverlappingRoots(prefix)) return true;
+      // Each corroborated parent has a shorter stored path. A pathless
+      // intermediate ends the proof without inferring another coordinate.
+      cursor = parent;
+      path = parentPath;
     }
     return false;
   };
@@ -79,31 +109,20 @@ export function selectHtreeChildren(
   };
 
   const byFk = new Map<string, Row[]>();
-  const prefixIsCompetingRoot = prefix !== anchorId && rootKeys.has(prefix);
   for (const row of candidates) {
     const stored = row[pathField];
     const path = readHtreePath(stored);
     if (path) {
       if (hasExplicitParent) continue;
+      const matchesPrefix = path === prefix || (deep && path.startsWith(`${prefix}-`));
+      if (!matchesPrefix) continue;
       const parent = fkField ? row[fkField] : undefined;
       const parentRow = typeof parent === "string" ? rowsById.get(parent) : undefined;
-      const parentPath = parentRow ? readHtreePath(parentRow[pathField]) : "";
-      const parentMatchesPath = parentPath !== "" && path === `${parentPath}-${parent}`;
-      if (path === prefix) {
-        if (parentMatchesPath && parent !== anchorId) continue;
-        if (prefixIsCompetingRoot && parent !== anchorId) continue;
-        // A path ending at a pathless non-root needs a verified coordinate.
-        const grandparent = parentRow && fkField ? parentRow[fkField] : undefined;
-        if (parentRow && parentRow[pathField] == null && parent !== anchorId &&
-          typeof grandparent === "string" && grandparent && path.endsWith(`-${parent}`)) continue;
-        add(row, depth);
-      } else if (deep && !prefixIsCompetingRoot && path.startsWith(`${prefix}-`)) {
-        // If the stored path also names a root, its declared parent must
-        // corroborate the path from this anchor to the parent.
-        const parentUnderAnchor = parentMatchesPath && (parentPath === prefix ||
-          (parentPath.startsWith(`${prefix}-`) && !hasCompetingRoot(parentPath, prefix.length)));
-        if (parentUnderAnchor || !hasCompetingRoot(path, prefix.length)) add(row, segmentCount(path));
-      }
+      const grandparent = parentRow && fkField ? parentRow[fkField] : undefined;
+      if (parentRow && parentRow[pathField] == null && parent !== anchorId &&
+        typeof grandparent === "string" && grandparent && path.endsWith(`-${parent}`)) continue;
+      if ((prefixIsCompetingRoot || hasOverlappingRoots(path)) && !corroboratesMembership(row)) continue;
+      add(row, path === prefix ? depth : segmentCount(path));
     } else if (stored == null && fkField) {
       const parent = row[fkField];
       if (typeof parent !== "string" || !parent || (!deep && parent !== anchorId)) continue;
