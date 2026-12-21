@@ -174,6 +174,7 @@ function* ownProps(node: object, kind: NodeKind, meter: Meter): Generator<[PropK
   let length = 0;
   if (kind === "array") {
     length = (node as unknown[]).length;
+    meter.reserve(length);
     for (let index = 0; index < length; index += 1) {
       const descriptor = Reflect.getOwnPropertyDescriptor(node, index);
       if (descriptor && "value" in descriptor) yield [index, descriptor.value];
@@ -205,14 +206,20 @@ function* listedProps(node: object): Generator<[PropKey, unknown]> {
   }
 }
 
-type Encode = (value: unknown) => TransportValue;
+type Encode = (value: unknown, identity?: boolean) => TransportValue;
 
 /** Every operation that rebuilds one node's current state; numbers count work that sent nothing. */
 function* describeNode(id: number, node: object, kind: NodeKind, encode: Encode, meter: Meter): Generator<TransportOp | number> {
   if (kind === "date") yield ["d", id, (node as Date).getTime()];
   else if (kind === "url") yield ["u", id, encode((node as URL).href)];
-  else if (kind === "map") for (const [key, value] of node as Map<unknown, unknown>) yield ["M", id, encode(key), encode(value)];
-  else if (kind === "set") for (const value of node as Set<unknown>) yield ["a", id, encode(value)];
+  else if (kind === "map") {
+    for (const [key, value] of node as Map<unknown, unknown>) {
+      const encodedKey = encode(key, true);
+      yield ["M", id, encodedKey, encodedKey === UNSUPPORTED ? undefined : encode(value)];
+    }
+  } else if (kind === "set") {
+    for (const value of node as Set<unknown>) yield ["a", id, encode(value, true)];
+  }
   else {
     if (kind === "array") yield ["l", id, (node as unknown[]).length];
     for (const item of ownProps(node, kind, meter)) yield typeof item === "number" ? item : ["p", id, item[0], encode(item[1])];
@@ -228,6 +235,8 @@ interface Registry {
 /** Marks a value the edit path cannot carry back, so its edit is skipped instead of clearing the live value. */
 const UNSUPPORTED = Symbol("unsupported") as unknown as TransportValue;
 
+const hasUnsupported = (op: TransportOp): boolean => op.some((part) => part === UNSUPPORTED);
+
 /** Shared by both directions: primitives pass through, objects become `{ r: id }`, long strings `{ s: id }`. */
 function createRegistry(
   meter: Meter,
@@ -240,13 +249,12 @@ function createRegistry(
   const objects = [...known];
   const kinds: NodeKind[] = known.map((object) => kindOf(object) ?? "object");
   let texts = 0;
-  const unsupported = () => {
-    if (strict) return UNSUPPORTED;
+  const unsupported = (identity: boolean) => {
     meter.spend(1);
-    return undefined;
+    return strict || identity ? UNSUPPORTED : undefined;
   };
-  const encode: Encode = (value) => {
-    if (typeof value === "function" || typeof value === "symbol") return unsupported();
+  const encode: Encode = (value, identity = false) => {
+    if (typeof value === "function" || typeof value === "symbol") return unsupported(identity);
     if (typeof value !== "object" || value === null) {
       if (typeof value === "string") meter.reserve(value.length + 3);
       meter.spend(weigh(value));
@@ -260,7 +268,7 @@ function createRegistry(
     let id = ids.get(value);
     if (id === undefined) {
       const kind = kindOf(value);
-      if (!kind) return unsupported();
+      if (!kind) return unsupported(identity);
       id = objects.length;
       ids.set(value, id);
       objects.push(value);
@@ -317,6 +325,7 @@ export async function encodeGraph(
   for (let id = 0; id < objects.length; id += 1) {
     for (const item of describeNode(id, objects[id]!, kinds[id]!, encode, meter)) {
       if (typeof item === "number") work += item;
+      else if (hasUnsupported(item)) work += 1;
       else {
         await queuePending();
         await queue(item);
@@ -444,29 +453,61 @@ export interface CollectedEdits {
   skipped: number;
 }
 
+/** Collects newly assigned graph nodes and finds assignments that would lose a descendant. */
+function collectNewNodes(registry: Registry, firstNew: number, meter: Meter) {
+  const ops: TransportOp[] = [];
+  const invalid = new Set<number>();
+  const parents = new Map<number, number[]>();
+
+  for (let id = firstNew; id < registry.objects.length; id += 1) {
+    for (const op of describeNode(id, registry.objects[id]!, registry.kinds[id]!, registry.encode, meter)) {
+      if (typeof op === "number") continue;
+      if (hasUnsupported(op)) {
+        invalid.add(id);
+        continue;
+      }
+      ops.push(op);
+      for (const part of op) {
+        if (part !== null && typeof part === "object" && "r" in part && part.r >= firstNew) {
+          const owners = parents.get(part.r);
+          if (owners) owners.push(id);
+          else parents.set(part.r, [id]);
+        }
+      }
+    }
+  }
+
+  // A shared or cyclic new node can have several owners. Set iteration visits each
+  // added owner once, so all paths to an unsupported descendant are rejected.
+  for (const id of invalid) for (const parent of parents.get(id) ?? []) invalid.add(parent);
+  return { ops, invalid };
+}
+
 /** Records the graph the worker received so its edits can be told apart afterwards. */
-export function snapshotGraph(objects: object[]): () => CollectedEdits {
+export function snapshotGraph(objects: object[], separate?: object): () => CollectedEdits {
   const kinds = objects.map((object) => kindOf(object) ?? "object");
-  const before = objects.map((node, id) => snapshot(node, kinds[id]!));
+  const before = objects.map((node, id) => node === separate ? undefined : snapshot(node, kinds[id]!));
   const changed = (a: unknown, b: unknown) => !Object.is(a, b);
 
   return function collectEdits() {
     const meter = createMeter("Script edits to the response");
-    const edits: TransportOp[] = [];
-    let skipped = 0;
+    const declarations: TransportOp[] = [];
+    const liveEdits: TransportOp[] = [];
+    const groupSizes = new Map<number, number>();
     const registry = createRegistry(
-      meter, objects, (op) => edits.push(op), (text, value) => edits.push(...textPieces(text, value)), true,
+      meter, objects, (op) => declarations.push(op), (text, value) => declarations.push(...textPieces(text, value)), true,
     );
     const { encode } = registry;
     const emit = (...ops: TransportOp[]) => {
-      if (ops.some((op) => (op as unknown[]).includes(UNSUPPORTED))) skipped += 1;
-      else edits.push(...ops);
+      if (ops.length > 1) groupSizes.set(liveEdits.length, ops.length);
+      liveEdits.push(...ops);
     };
 
     for (let id = 0; id < before.length; id += 1) {
       const node = objects[id]!;
       const kind = kinds[id]!;
-      const base = before[id]!;
+      const base = before[id];
+      if (!base) continue;
       const now = snapshot(node, kind);
       for (const [key, value] of now.props) {
         if (!base.props.has(key) || changed(base.props.get(key), value)) {
@@ -509,11 +550,19 @@ export function snapshotGraph(objects: object[]): () => CollectedEdits {
       }
     }
 
-    // Objects the script created are described in full; they are new to the caller.
-    for (let id = before.length; id < registry.objects.length; id += 1) {
-      for (const op of describeNode(id, registry.objects[id]!, registry.kinds[id]!, encode, meter)) {
-        if (typeof op !== "number") emit(op);
-      }
+    const { ops, invalid } = collectNewNodes(registry, before.length, meter);
+    const edits = declarations.filter((op) => op[0] !== "n" || !invalid.has(op[1]));
+    for (const op of ops) if (!invalid.has(op[1])) edits.push(op);
+    let skipped = 0;
+    for (let start = 0; start < liveEdits.length;) {
+      const end = start + (groupSizes.get(start) ?? 1);
+      const group = liveEdits.slice(start, end);
+      const unsafe = group.some((op) => hasUnsupported(op) || op.some(
+        (part) => part !== null && typeof part === "object" && "r" in part && invalid.has(part.r),
+      ));
+      if (unsafe) skipped += 1;
+      else edits.push(...group);
+      start = end;
     }
     return { edits, skipped };
   };

@@ -10,26 +10,26 @@ interface ScriptWorkerRequest {
 /** Pre-request scripts receive the request here; test scripts receive it with the response graph. */
 export interface ScriptWorkerInput extends Partial<ScriptWorkerRequest> {
   code: string;
-  env: Record<string, string>;
+  env?: Record<string, string>;
   cookieSignal?: Int32Array;
   deadline: number;
   timeoutMs: number;
-  /** Present for test scripts: the request and response graph follows as `ResponseFeedMessage`s. */
+  /** Present for test scripts: the request, response and environment follow as `ResponseFeedMessage`s. */
   tests?: { status: number; responseTime: number };
 }
 
-/** Test-script results leave out the request: its edits arrive as bounded `edits` messages first. */
+/** Test scripts send edits and assertions in separate frames before their completion message. */
 export interface ScriptWorkerResult extends Partial<ScriptWorkerRequest> {
   kind: "result";
-  env: Record<string, string>;
+  env?: Record<string, string>;
   originalHeaders?: ScriptRequestContext["headers"];
   error?: ScriptExecutionError;
-  assertions?: AssertionResult[];
 }
 
 export type ScriptWorkerMessage =
   | ScriptWorkerResult
-  | { kind: "edits"; ops: TransportOp[] }
+  | { kind: "edits"; ops: TransportOp[]; target?: "env" }
+  | { kind: "assertions"; assertions: AssertionResult[] }
   | { kind: "cookie"; method: keyof CookieJar; args: ScriptArgument[] }
   | { kind: "error"; error: string };
 

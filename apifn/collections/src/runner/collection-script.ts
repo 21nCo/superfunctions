@@ -1,4 +1,4 @@
-import type { CookieJar } from "../types.js";
+import type { AssertionResult, CookieJar } from "../types.js";
 import { applyTransportOps, encodeGraph, type ResponseFeedMessage, type TransportOp } from "./response-transport.js";
 import { executePreRequestScript, executeTestScriptInline, SCRIPT_TIMEOUT_MS } from "./script-vm.js";
 import type { ExecutePreRequestScriptOptions, ExecuteTestScriptOptions, ScriptExecutionError } from "./script-vm.js";
@@ -39,27 +39,31 @@ async function loadWorkerThreads(): Promise<WorkerThreads | undefined> {
 }
 
 /**
- * Runs one script in a deadline-bound worker and applies its environment edits. A pre-request
- * script also receives and returns the request here; a test script's `feed` streams the
- * request with the response, and its edits come back as the returned chunks.
+ * Runs one script in a deadline-bound worker. Pre-request scripts exchange the
+ * request and environment directly. Test scripts stream these with the response
+ * graph and return edit and assertion frames before completion.
  */
 async function runScriptWorker(
   workerThreads: WorkerThreads,
   { code, req, env, cookies, timeoutMs = SCRIPT_TIMEOUT_MS }: ExecutePreRequestScriptOptions,
   tests?: ScriptWorkerInput["tests"],
   feed?: Feed,
-): Promise<ScriptWorkerResult & { editChunks: TransportOp[][] }> {
+): Promise<ScriptWorkerResult & {
+  editChunks: TransportOp[][];
+  envChunks: TransportOp[][];
+  assertionChunks: AssertionResult[][];
+}> {
   const entry = new URL(await getScriptWorkerUrl());
   const deadline = performance.now() + timeoutMs;
   const requestHeaders = tests ? undefined : req.headers;
-  const before = tests
-    ? { env: { ...env } }
-    : { req: { ...req }, env: { ...env }, headers: { ...requestHeaders } };
+  const before = tests ? undefined : { req: { ...req }, env: { ...env }, headers: { ...requestHeaders } };
   const signal = cookies && new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
   const workerData: ScriptWorkerInput = {
-    code, ...(tests ? {} : encodeScriptRequest(req)), env, timeoutMs, deadline, cookieSignal: signal, tests,
+    code, ...(tests ? {} : { ...encodeScriptRequest(req), env }), timeoutMs, deadline, cookieSignal: signal, tests,
   };
   const editChunks: TransportOp[][] = [];
+  const envChunks: TransportOp[][] = [];
+  const assertionChunks: AssertionResult[][] = [];
   const worker = new workerThreads.Worker(entry, {
     workerData,
     execArgv: [],
@@ -87,7 +91,9 @@ async function runScriptWorker(
         if (performance.now() >= deadline) {
           reachDeadline();
         } else if (message.kind === "edits") {
-          editChunks.push(message.ops);
+          (message.target === "env" ? envChunks : editChunks).push(message.ops);
+        } else if (message.kind === "assertions") {
+          assertionChunks.push(message.assertions);
         } else if (message.kind === "result") {
           completed = message;
         } else if (message.kind === "error") {
@@ -132,14 +138,14 @@ async function runScriptWorker(
     await worker.terminate();
   }
 
-  applyPropertyChanges(env, before.env, result.env);
-  if (before.req && before.headers && requestHeaders && result.req && result.originalHeaders) {
+  if (before && result.env) applyPropertyChanges(env, before.env, result.env);
+  if (before && requestHeaders && result.req && result.originalHeaders) {
     applyPropertyChanges(requestHeaders, before.headers, result.originalHeaders);
     const request = decodeScriptRequest({ req: result.req, urlIsObject: result.urlIsObject ?? false });
     if (request.headers === result.originalHeaders) request.headers = requestHeaders;
     applyPropertyChanges(req, before.req, request);
   }
-  return { ...result, editChunks };
+  return { ...result, editChunks, envChunks, assertionChunks };
 }
 
 export async function executeCollectionPreRequestScript(
@@ -163,14 +169,14 @@ export async function executeCollectionPreRequestScript(
 export async function executeCollectionTestScript(
   options: ExecuteTestScriptOptions,
 ): Promise<{ error?: ScriptExecutionError }> {
-  const { req, res, assertionResults } = options;
+  const { req, res, env, assertionResults } = options;
   try {
     const workerThreads = await loadWorkerThreads();
     if (!workerThreads) return await executeTestScriptInline(options);
     let live: object[] = [];
     const feed: Feed = async (worker, turn) => {
       const graph = await encodeGraph(
-        [res.headers, res.body, req],
+        [res.headers, res.body, req, env],
         (ops) => worker.postMessage({ kind: "ops", ops } satisfies ResponseFeedMessage),
         turn,
       );
@@ -178,13 +184,22 @@ export async function executeCollectionTestScript(
       worker.postMessage({ kind: "end", roots: graph.roots } satisfies ResponseFeedMessage);
     };
     const result = await runScriptWorker(workerThreads, options, { status: res.status, responseTime: res.responseTime }, feed);
-    const texts: string[][] = [];
+    const replay = [
+      { objects: [env], chunks: result.envChunks },
+      { objects: live, chunks: result.editChunks },
+    ];
     let refused = 0;
-    for (const ops of result.editChunks) {
-      refused += applyTransportOps(live, ops, texts);
+    for (const { objects, chunks } of replay) {
+      const texts: string[][] = [];
+      for (const ops of chunks) {
+        refused += applyTransportOps(objects, ops, texts);
+        await new Promise((next) => setImmediate(next));
+      }
+    }
+    for (const assertions of result.assertionChunks) {
+      assertionResults.push(...assertions);
       await new Promise((next) => setImmediate(next));
     }
-    assertionResults.push(...(result.assertions ?? []));
     if (refused) {
       assertionResults.push({
         name: "script response edits",

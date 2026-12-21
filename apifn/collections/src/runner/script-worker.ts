@@ -1,7 +1,7 @@
 import { parentPort, receiveMessageOnPort, workerData } from "node:worker_threads";
 import { serialize } from "node:v8";
 import type { AssertionResult, CookieJar } from "../types.js";
-import { boundAssertions } from "./assertion-transport.js";
+import { assertionFrames, boundedDiagnostic } from "./assertion-transport.js";
 import {
   applyTransportOps,
   chunkOps,
@@ -9,6 +9,7 @@ import {
   resolveTransportValue,
   snapshotGraph,
   type ResponseFeedMessage,
+  type TransportOp,
   type TransportValue,
 } from "./response-transport.js";
 import { executePreRequestScript, executeTestScriptInline, type ScriptRequestContext } from "./script-vm.js";
@@ -73,35 +74,52 @@ function receiveGraph(): Promise<{ objects: object[]; roots: unknown[] }> {
 
 async function run(): Promise<void> {
   const input = workerData as ScriptWorkerInput;
-  const { code, env, cookieSignal, deadline, timeoutMs, tests } = input;
+  const { code, cookieSignal, deadline, timeoutMs, tests } = input;
   const cookies = cookieSignal && createCookieProxy(cookieSignal, deadline);
   if (!tests) {
     const req = decodeScriptRequest({ req: input.req!, urlIsObject: input.urlIsObject! });
+    const env = input.env!;
     const originalHeaders = req.headers;
     const { error } = await executePreRequestScript({ code, req, env, cookies, timeoutMs });
     port.postMessage({ kind: "result", ...encodeScriptRequest(req), env, originalHeaders, error } satisfies ScriptWorkerMessage);
     return;
   }
   const { objects, roots } = await receiveGraph();
-  const collectEdits = snapshotGraph(objects);
+  const env = roots[3] as Record<string, string>;
+  const collectEnvEdits = snapshotGraph([env]);
+  const collectEdits = snapshotGraph(objects, env);
   const results: AssertionResult[] = [];
   const req = roots[2] as ScriptRequestContext;
   const res = { ...tests, headers: roots[0] as Record<string, string>, body: roots[1] };
   const { error } = await executeTestScriptInline({ code, req, env, cookies, timeoutMs, res, assertionResults: results });
   // Edits that cannot be carried back are reported as a failed assertion; the rest of the result still returns.
   const editFrames: Array<Extract<ScriptWorkerMessage, { kind: "edits" }>> = [];
+  const meter = createMeter("Replay traffic");
+  const stage = (edits: TransportOp[], target?: "env") => {
+    const frames = [];
+    let bytes = 0;
+    for (const ops of chunkOps(edits)) {
+      const frame = { kind: "edits", ops, target } as const;
+      bytes += serialize(frame).byteLength;
+      meter.reserve(bytes);
+      frames.push(frame);
+    }
+    meter.spend(bytes);
+    for (const frame of frames) editFrames.push(frame);
+  };
   let skipped = 0;
   try {
-    const collected = collectEdits();
-    const meter = createMeter("Replay traffic");
-    for (const ops of chunkOps(collected.edits)) {
-      const frame = { kind: "edits", ops } as const;
-      meter.spend(serialize(frame).byteLength);
-      editFrames.push(frame);
-    }
-    skipped = collected.skipped;
+    const collected = collectEnvEdits();
+    stage(collected.edits, "env");
+    skipped += collected.skipped;
   } catch (editError) {
-    editFrames.length = 0;
+    results.push({ name: "script environment edits", passed: false, error: `Environment edits were discarded: ${scriptErrorMessage(editError)}` });
+  }
+  try {
+    const collected = collectEdits();
+    stage(collected.edits);
+    skipped += collected.skipped;
+  } catch (editError) {
     results.push({ name: "script response edits", passed: false, error: `Response edits were discarded: ${scriptErrorMessage(editError)}` });
   }
   if (skipped) {
@@ -112,11 +130,17 @@ async function run(): Promise<void> {
     });
   }
   for (const frame of editFrames) port.postMessage(frame);
-  port.postMessage({ kind: "result", env, error, assertions: boundAssertions(results) } satisfies ScriptWorkerMessage);
+  for (const assertions of assertionFrames(results)) {
+    port.postMessage({ kind: "assertions", assertions } satisfies ScriptWorkerMessage);
+  }
+  port.postMessage({
+    kind: "result",
+    error: error ? { message: boundedDiagnostic(error.message) } : undefined,
+  } satisfies ScriptWorkerMessage);
 }
 
 void run()
   .catch((error) => {
-    port.postMessage({ kind: "error", error: scriptErrorMessage(error) } satisfies ScriptWorkerMessage);
+    port.postMessage({ kind: "error", error: boundedDiagnostic(scriptErrorMessage(error)) } satisfies ScriptWorkerMessage);
   })
   .finally(() => port.close());

@@ -318,6 +318,45 @@ describe("executeTestScript worker transport", () => {
     ]);
   });
 
+  it("skips a nested unsupported assignment without applying part of a map reorder", async () => {
+    const original = { value: 1 };
+    const map = new Map([["first", original], ["second", { value: 2 }]]);
+    const body: { original: unknown; map: typeof map; valid?: { self: unknown } } = { original, map };
+    const { result, assertionResults } = await run(
+      `const bad = { deep: { value: () => 1 } }; bad.self = bad;
+       const valid = {}; valid.self = valid;
+       res.body.original = bad;
+       res.body.map.delete("first"); res.body.map.set("first", bad);
+       res.body.valid = valid;`,
+      { body },
+    );
+
+    expect(result.error).toBeUndefined();
+    expect(body.original).toBe(original);
+    expect([...map.keys()]).toEqual(["first", "second"]);
+    expect(map.get("first")).toBe(original);
+    expect(body.valid?.self).toBe(body.valid);
+    expect(assertionResults).toEqual([
+      { name: "script response edits", passed: false, error: "2 edit(s) were not applied because the assigned value cannot be carried back" },
+    ]);
+  });
+
+  it("keeps unsupported collection identities distinct from undefined", async () => {
+    const unsupported = () => "caller owned";
+    const map = new Map<unknown, string>([[undefined, "visible"], [unsupported, "original"]]);
+    const set = new Set<unknown>([unsupported, undefined]);
+    const { result, assertionResults } = await run(
+      `test("keys", () => expect(res.body.map.get(undefined)).to.equal("visible"));
+       res.body.map.delete(undefined); res.body.set.delete(undefined);`,
+      { body: { map, set } },
+    );
+
+    expect(result.error).toBeUndefined();
+    expect(assertionResults).toEqual([{ name: "keys", passed: true }]);
+    expect([...map]).toEqual([[unsupported, "original"]]);
+    expect([...set]).toEqual([unsupported]);
+  });
+
   it("omits proxies, including revoked and array proxies, without running their traps", async () => {
     let traps = 0;
     const handler = { get: () => (traps += 1), ownKeys: () => (traps += 1, []) };
@@ -468,5 +507,28 @@ describe("executeTestScript worker transport", () => {
 
     expect(result.error?.message).toBe("Test script failed: Error: boom");
     expect(assertionResults).toEqual([{ name: "script execution", passed: false, error: "Test script failed: Error: boom" }]);
+  });
+
+  it("streams large diagnostics and environment edits separately from completion", async () => {
+    const env: Record<string, string> = {};
+    const { result, assertionResults } = await run(
+      `const detail = "d".repeat(38 * 1024);
+       env.set("sample", "x".repeat(300 * 1024));
+       for (let i = 0; i < 12; i++) test("check " + i, () => expect(detail + i).to.equal("expected"));`,
+      {},
+      { env },
+    );
+
+    expect(env.sample).toHaveLength(300 * 1024);
+    expect(result.error).toBeUndefined();
+    expect(assertionResults).toHaveLength(12);
+    expect(assertionResults[0]).toMatchObject({ name: "check 0", passed: false });
+    expect(transport.received.filter((message) => message.kind === "assertions").length).toBeGreaterThan(1);
+    expect(transport.received.at(-1)).toEqual({ kind: "result", error: undefined });
+    expect(Math.max(...transport.received.map((message) => serialize(message).byteLength))).toBeLessThanOrEqual(256 * 1024);
+
+    const failed = await run('throw new Error("e".repeat(300 * 1024))');
+    expect(failed.result.error?.message).toMatch(/…$/);
+    expect(serialize(transport.received.at(-1)).byteLength).toBeLessThanOrEqual(256 * 1024);
   });
 });
