@@ -84,7 +84,6 @@ async function trackCollectionRemovals<T>(
   objects: object[], removed: WeakMap<object, { keys: Set<unknown>; cleared: boolean }>, runScript: () => Promise<T>,
 ): Promise<T> {
   const tracked = new WeakMap<object, Set<unknown>>();
-  const removed = new WeakMap<object, { keys: Set<unknown>; cleared: boolean }>();
   const mapDelete = Map.prototype.delete;
   const setDelete = Set.prototype.delete;
   const mapClear = Map.prototype.clear;
