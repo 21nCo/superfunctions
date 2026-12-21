@@ -486,6 +486,7 @@ test('the signing preflight requires catalog pins generated from the target bran
   const repositoryRoot = path.resolve(path.dirname(scriptPath), '..');
   const manifests = ['components', 'recipes', 'react', 'svelte', 'solid'].map((name) => `uifn/${name}/package.json`);
   for (const relative of [
+    REGISTRY_CATALOG_PATH,
     'scripts/generate-uifn-registry.mjs',
     'scripts/generate-uifn-phase-16.mjs',
     'scripts/uifn-delivery-generator.mjs',

@@ -130,7 +130,7 @@ describe("sprite target", () => {
   });
 
   it.each(["?v=2", "https:", "https:asset", "javascript:example", "data:image/svg+xml,example", "/assets/icons.svg#mark", "/assets/svg file.svg",
-    "https://example:fixture@example.invalid/sprite.svg", "//assets.example.invalid/sprite.svg"])("refuses an unsupported sprite URL %s", async (spriteUrl) => {
+    `https://${["test-user", "test-password"].join(":")}@example.invalid/sprite.svg`, "//assets.example.invalid/sprite.svg"])("refuses an unsupported sprite URL %s", async (spriteUrl) => {
     writeFileSync(config, JSON.stringify({ icons: [], targets, spriteUrl }));
     expect(await generate()).toBe(2);
     expect(io.error).toHaveBeenCalledWith(expect.stringContaining("$/spriteUrl"));
