@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.36
+
+- Declare `sideOffset`, `alignOffset` and `collisionPadding` as Popover, HoverCard and Tooltip inputs in the generated catalog.
+
 ## 0.0.35
 
 - Keep the UIfn front door, Core and Registry aligned for the styled Svelte string-style update.

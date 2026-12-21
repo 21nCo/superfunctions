@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.36
+
+- Align exact UIfn dependencies with the Popover, HoverCard and Tooltip offset inputs and the @uifn/dom overlay positioning fix.
+
 ## 0.0.35
 
 - Accept CSS strings on styled parts such as Button.Root and preserve their precedence over styles for that part.

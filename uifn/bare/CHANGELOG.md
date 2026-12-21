@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.36
+
+- Align exact UIfn dependencies with the Popover, HoverCard and Tooltip offset inputs and the @uifn/dom overlay positioning fix.
+
 ## 0.0.35
 
 - Keep the UIfn front door, Core and Registry aligned for the styled Svelte string-style update.

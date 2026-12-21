@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.36
+
+- Regenerate the registry catalog with the Popover, HoverCard and Tooltip offset inputs.
+
 ## 0.0.35
 
 - Update styled component and recipe pins in the preset and source-install catalog.

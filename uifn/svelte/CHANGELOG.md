@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.37
+
+- Accept `sideOffset`, `alignOffset` and `collisionPadding` as Popover, HoverCard and Tooltip inputs.
+
 ## 0.0.36
 
 - Apply inline CSS strings after generated part styles, including during reactive updates.

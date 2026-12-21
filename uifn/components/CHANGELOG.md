@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.25
+
+- Document `sideOffset`, `alignOffset` and `collisionPadding` as Popover, HoverCard and Tooltip props in the generated catalog.
+
 ## 0.0.24
 
 - Align the styled recipe contracts with @uifn/recipes 0.0.16.

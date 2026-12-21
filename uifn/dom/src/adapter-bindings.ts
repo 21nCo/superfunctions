@@ -68,8 +68,17 @@ function overlayBinding(trigger: OverlayTrigger): UIFnAdapterDomBinding {
       portalNode: bridge.getElement('portal') ?? bridge.getElement('positioner') ?? content,
       portalManagedExternally: context.portalManagedExternally,
       validateAccessibleName: true,
+      // The controller state is the single source; overlays without these fields (dialogs) fall back to the positioner defaults.
+      sideOffset: () => stateNumber(controller, 'sideOffset'),
+      alignOffset: () => stateNumber(controller, 'alignOffset'),
+      collisionPadding: () => stateNumber(controller, 'collisionPadding'),
     }));
   };
+}
+
+function stateNumber(controller: { getState(): unknown }, key: string): number | undefined {
+  const value = (controller.getState() as Record<string, unknown>)[key];
+  return typeof value === 'number' ? value : undefined;
 }
 
 /** Modal and non-modal overlays whose focus returns to the `trigger` part. */

@@ -36,9 +36,10 @@ export interface UIFnOverlayDomBindingOptions<TState extends UIFnOverlayBaseStat
   readonly initialFocus?: HTMLElement | (() => HTMLElement | null) | null;
   readonly fallbackFocus?: HTMLElement | (() => HTMLElement | null) | null;
   readonly forceMount?: boolean;
-  readonly sideOffset?: number;
-  readonly alignOffset?: number;
-  readonly collisionPadding?: number;
+  /** A number, or a reader called on every sync so the positioner follows controller state. */
+  readonly sideOffset?: number | (() => number | undefined);
+  readonly alignOffset?: number | (() => number | undefined);
+  readonly collisionPadding?: number | (() => number | undefined);
   readonly strategy?: 'absolute' | 'fixed';
   readonly validateAccessibleName?: boolean;
   readonly onPresenceChange?: (state: UIFnPresenceState) => void;
@@ -79,6 +80,11 @@ function partTarget(
   }
   if (state.policy.initialFocus === 'content') return content;
   return null;
+}
+
+function readOffset(value: number | (() => number | undefined) | undefined): number | undefined {
+  const read = typeof value === 'function' ? value() : value;
+  return typeof read === 'number' && Number.isFinite(read) ? read : undefined;
 }
 
 function elementNode(value: Node | null | undefined): Element | null {
@@ -216,6 +222,19 @@ export function createUIFnOverlayDomBinding<TState extends UIFnOverlayBaseState>
     },
   });
 
+  const positionOffsets = () => ({
+    sideOffset: readOffset(options.sideOffset),
+    alignOffset: readOffset(options.alignOffset),
+    collisionPadding: readOffset(options.collisionPadding),
+  });
+  let appliedOffsets = positionOffsets();
+  // The positioner reads these on every computation, so a later change needs only a recompute.
+  const livePositionOffsets = {
+    sideOffset: () => positionOffsets().sideOffset,
+    alignOffset: () => positionOffsets().alignOffset,
+    collisionPadding: () => positionOffsets().collisionPadding,
+  };
+
   const reference = options.reference ?? trigger();
   if (policy.position !== 'none' && reference && floating()) {
     positioner = createUIFnPositioner(scope, {
@@ -224,9 +243,7 @@ export function createUIFnOverlayDomBinding<TState extends UIFnOverlayBaseState>
       arrow: options.arrow,
       placement: state().placement,
       strategy: options.strategy,
-      sideOffset: options.sideOffset,
-      alignOffset: options.alignOffset,
-      collisionPadding: options.collisionPadding,
+      ...livePositionOffsets,
       autoUpdate: true,
       onUpdate(result) {
         options.onPosition?.({ x: result.x, y: result.y, placement: result.placement });
@@ -299,8 +316,16 @@ export function createUIFnOverlayDomBinding<TState extends UIFnOverlayBaseState>
       dismissOnEscape: current.closeOnEscape,
     });
     presence?.update({ present: current.open, forceMount: options.forceMount ?? current.forceMount });
+    const offsets = positionOffsets();
+    const offsetsChanged = offsets.sideOffset !== appliedOffsets.sideOffset
+      || offsets.alignOffset !== appliedOffsets.alignOffset
+      || offsets.collisionPadding !== appliedOffsets.collisionPadding;
+    appliedOffsets = offsets;
     if (current.open && !open) openResources();
     else if (!current.open && open) closeResources();
+    else if (offsetsChanged && current.open && positioner?.running) {
+      void positioner.update().catch((error) => scope.environment.error(error));
+    }
     open = current.open;
     schedulePending();
   };
