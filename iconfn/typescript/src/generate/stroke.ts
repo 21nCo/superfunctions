@@ -150,13 +150,20 @@ function hasComplexStyle(value: string): boolean {
   return inFunction;
 }
 
-function hasComplexPresentation(node: StrokeElement, localUrl: RegExp, allowMaskAndClip = false): boolean {
+function hasComplexPresentation(node: StrokeElement, localUrl: RegExp, allowNonStrokeReferences = false): boolean {
   // CSS only treats ASCII space characters as whitespace. Keep the legacy
   // cascade for syntax that can mask declaration boundaries.
-  return node.attributes.some(([name, value]) =>
-    (value.match(localUrl) && !(allowMaskAndClip && (name === "mask" || name === "clip-path"))) ||
-    (name === "style" && hasComplexStyle(value)) ||
-    (/^(?:style|stroke|stroke-width|display)$/.test(name) && /[^\t\r\n\f\x20-\x7e]/.test(value)));
+  return node.attributes.some(([name, value]) => {
+    let checked = value;
+    if (allowNonStrokeReferences && /^(?:fill|mask|clip-path)$/.test(name)) {
+      checked = value.replace(localUrl, "");
+    } else if (allowNonStrokeReferences && name === "style") {
+      checked = value.replace(/(^|;)([ \t\r\n\f]*(?:fill|mask|clip-path)[ \t\r\n\f]*:[^;]*)/gi,
+        (_match, separator: string, declaration: string) => separator + declaration.replace(localUrl, ""));
+    }
+    return checked.match(localUrl) || (name === "style" && hasComplexStyle(checked)) ||
+      (/^(?:style|stroke|stroke-width|display)$/.test(name) && /[^\t\r\n\f\x20-\x7e]/.test(value));
+  });
 }
 
 function knownStroke(paint: string | undefined): boolean {
@@ -245,11 +252,12 @@ export function componentStrokeTargets(
   localUrl: RegExp,
   visibleToken: boolean,
 ) {
-  type Position = { node: StrokeElement; paint: boolean; hidden: boolean; width?: string };
+  type Position = { node: StrokeElement; paint: boolean; hidden: boolean; width?: string; ownsWidth: boolean };
   type Copy = { chain: readonly StrokeElement[]; source?: string };
   const direct = new Map<StrokeElement, string>();
   const definitions = new Map<StrokeElement, Map<StrokeElement, string>>();
   const uses = new Map<StrokeElement, Map<string, Set<string>>>();
+  const inheritedSources = new Map<StrokeElement, Set<string | undefined>>();
   const definitionNodes = new Set<StrokeElement>();
   const animationTargets = new Set<StrokeElement>();
   let elementCount = 0;
@@ -277,11 +285,13 @@ export function componentStrokeTargets(
     if (hidden && display.important) return;
     const stroke = presentationValue(node, "stroke");
     if (!knownStroke(stroke) || hasComplexPresentation(node, localUrl, true)) return;
+    const width = ownWidth(node);
     return {
       node,
       paint: usesCurrentColorStroke(node, parent?.paint ?? false, elementsById, localUrl),
       hidden: !!(parent?.hidden || hidden),
-      width: ownWidth(node) ?? parent?.width,
+      width: width ?? parent?.width,
+      ownsWidth: width !== undefined,
     };
   }
 
@@ -305,39 +315,51 @@ export function componentStrokeTargets(
     uses.set(node, properties);
   }
 
-  function traceUse(use: Position) {
+  function recordInherited(owner: StrokeElement, source?: string) {
+    const sources = inheritedSources.get(owner) ?? new Set<string | undefined>();
+    sources.add(source);
+    inheritedSources.set(owner, sources);
+  }
+
+  function traceUse(use: Position, owner: StrokeElement): boolean {
     type Reference = { position: Position; trail: ReadonlySet<StrokeElement>; chain: readonly StrokeElement[] };
     const copies = new Map<StrokeElement, Copy[]>();
+    const sources = new Set<string | undefined>();
     const pending: Reference[] = [{ position: use, trail: new Set(), chain: [] }];
     let remaining = elementCount;
     let complex = false;
+    let hasPaint = false;
     while (pending.length) {
       // A shared graph can expand exponentially. Keep unsupported graphs on
       // their original cascade instead of walking an unbounded clone tree.
-      if (--remaining < 0) return;
+      if (--remaining < 0) return false;
       const { position: current, trail, chain } = pending.pop()!;
       const { node } = current;
-      if (hasUnsupportedAnimation(node)) return;
+      if (hasUnsupportedAnimation(node)) return false;
       if (paintedElements.has(node.element)) {
+        hasPaint ||= current.paint;
         const variants = copies.get(node) ?? [];
-        const source = current.hidden ? inheritedStrokeProperty : strokeProperty;
-        variants.push({ chain, source: hasTokenWidth(current) ? source : undefined });
+        const source = hasTokenWidth(current) ? (current.hidden ? inheritedStrokeProperty : strokeProperty) : undefined;
+        if (current.width === undefined) sources.add(source);
+        variants.push({ chain, source: current.ownsWidth ? source : undefined });
         copies.set(node, variants);
       }
       if (node.element === "use") {
         const href = referenceTarget(node);
         const source = href && elementsById.get(href);
-        if (!source || trail.has(source)) return;
-        if (!definitionNodes.has(source) && !paintedElements.has(source.element)) return;
+        if (!source || trail.has(source)) return false;
+        if (!definitionNodes.has(source) && !paintedElements.has(source.element)) return false;
         complex ||= !paintedElements.has(source.element) || ownWidth(source) !== undefined;
         const next = position(source, current);
         if (next) pending.push({ position: next, trail: new Set([...trail, source]), chain: [...chain, node] });
+        else sources.add(undefined);
         continue;
       }
       for (const child of node.children ?? []) {
         if (nonRendering.has(child.element) || animations.has(child.element)) continue;
         const next = position(child, current);
         if (next) pending.push({ position: next, trail, chain });
+        else sources.add(undefined);
       }
     }
     for (const source of [strokeProperty, inheritedStrokeProperty]) {
@@ -376,32 +398,50 @@ export function componentStrokeTargets(
         complexReference ||= complex;
       }
     }
+    for (const source of sources) recordInherited(owner, source);
+    complexReference ||= complex && hasPaint && visibleToken;
+    return true;
   }
 
-  const walk = (node: StrokeElement, parent?: Position): void => {
+  const walk = (node: StrokeElement, owner: StrokeElement, parent?: Position): void => {
     if (nonRendering.has(node.element) || node.element === "symbol" || animations.has(node.element)) return;
     const current = position(node, parent);
-    if (node.element === "use" && current && !hasUnsupportedAnimation(node)) {
+    if (!current) {
+      recordInherited(owner);
+      return;
+    }
+    if (node.element === "use") {
       const href = referenceTarget(node);
-      if (href && !elementsById.has(href)) {
-        if (!current.hidden && hasTokenWidth(current)) direct.set(node, strokeProperty);
-      } else {
-        traceUse(current);
+      if (hasUnsupportedAnimation(node)) {
+        recordInherited(owner);
+      } else if (href && !elementsById.has(href)) {
+        if (current.width === undefined) recordInherited(owner, !current.hidden && current.paint ? strokeProperty : undefined);
+      } else if (!traceUse(current, owner)) {
+        recordInherited(owner);
       }
       return;
     }
-    if (!current) {
-      // Rendering geometry can refer to a local mask or clip path. Its
-      // fixed paint stays outside token selection, without excluding siblings.
-      return;
+    if (paintedElements.has(node.element)) {
+      const eligible = hasTokenWidth(current) && !hasUnsupportedAnimation(node);
+      const source = current.hidden ? inheritedStrokeProperty : strokeProperty;
+      if (current.width === undefined) recordInherited(owner, eligible ? source : undefined);
+      if (current.ownsWidth && eligible) {
+        direct.set(node, source);
+        hiddenTarget ||= current.hidden;
+      }
     }
-    if (paintedElements.has(node.element) && hasTokenWidth(current) && !hasUnsupportedAnimation(node)) {
-      direct.set(node, current.hidden ? inheritedStrokeProperty : strokeProperty);
-      hiddenTarget ||= current.hidden;
-    }
-    for (const child of node.children ?? []) walk(child, current);
+    for (const child of node.children ?? []) walk(child, owner, current);
   };
-  for (const node of roots) walk(node);
+  for (const node of roots) walk(node, node);
+  // An inherited token belongs above the paths, so host widths on groups
+  // and use elements still cascade. Mixed visibility shares the reveal token,
+  // which the caller can disable without affecting a fixed-width sibling.
+  for (const [owner, sources] of inheritedSources) {
+    if (sources.has(undefined) || presentationDeclaration(owner, "stroke-width", widthDeclaration).value !== undefined) continue;
+    const source = sources.has(inheritedStrokeProperty) ? inheritedStrokeProperty : strokeProperty;
+    direct.set(owner, source);
+    hiddenTarget ||= source === inheritedStrokeProperty;
+  }
   if (complexReference || (hiddenTarget && !visibleToken)) return { direct, definitions, uses };
 }
 

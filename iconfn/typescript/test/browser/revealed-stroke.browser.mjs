@@ -30,6 +30,12 @@ function animatedUse(target) {
     + `</use>${otherUse}`;
 }
 
+function mixedVisibility(width = "") {
+  return `<defs><path id="line" class="scoped-line" d="M8 12H56" ${width}/>`
+    + `<g id="copies"><use href="#line"/><use href="#line" y="20" ${displayInDefinition}/></g></defs>`
+    + '<use class="mixed-width" href="#copies" stroke="currentColor" fill="none"/>';
+}
+
 const artwork = {
   NestedHidden: nestedWidths(true),
   NestedVisible: nestedWidths(false),
@@ -40,9 +46,15 @@ const artwork = {
   HiddenDefinition: '<defs><g id="source">'
     + `<path ${displayInDefinition} d="M8 12H56" stroke-width="2"/>`
     + '</g></defs><use href="#source" stroke="currentColor" fill="none"/>',
-  MixedVisibility: '<defs><path id="line" class="scoped-line" d="M8 12H56"/>'
-    + `<g id="copies"><use href="#line"/><use href="#line" y="20" ${displayInDefinition}/></g></defs>`
-    + '<use href="#copies" stroke="currentColor" fill="none"/>',
+  MixedVisibility: mixedVisibility('stroke-width="2"'),
+  InheritedVisibility: mixedVisibility(),
+  InheritedWidths: '<defs><g id="shape"><path d="M8 28H56"/><path d="M8 48H56" stroke-width="2"/></g></defs>'
+    + '<g class="group-width" stroke="currentColor" fill="none"><path d="M8 8H56"/><use class="use-width" href="#shape"/></g>',
+  GradientFill: '<defs><linearGradient id="paint"><stop stop-color="red"/></linearGradient>'
+    + '<g id="shape"><path d="M8 12H56" stroke-width="2"/></g></defs>'
+    + '<use href="#shape" stroke="currentColor" fill="none"/>'
+    + '<path fill="url(#paint)" stroke="currentColor" stroke-width="2" d="M8 32H56"/>'
+    + '<path style="fill:url(#paint)" stroke="currentColor" stroke-width="2" d="M8 52H56"/>',
   DirectAndCloned: '<defs><g id="source" stroke="currentColor" fill="none">'
     + '<path id="line" d="M8 12H56" stroke-width="2"/>'
     + '<use href="#line" y="20" stroke="red"/></g></defs>'
@@ -203,8 +215,30 @@ for (const framework of ["react", "svelte"]) {
       await page.addStyleTag({ content: ".reveal-in-definition { display: inline; }" });
       await expect.poll(() => widths(page, 12, 32)).toEqual([8, 8]);
       await render(page, "MixedVisibility", "strong", true);
-      await expect.poll(() => widths(page, 12, 32)).toEqual([8, 1]);
+      await expect.poll(() => widths(page, 12, 32)).toEqual([8, 2]);
       await page.addStyleTag({ content: "@layer utilities { .scoped-line { stroke-width: 5px; } }" });
+      await expect.poll(() => widths(page, 12, 32)).toEqual([5, 5]);
+    });
+
+    test("inherits host widths through groups and uses unless the leaf sets a width", async ({ page }) => {
+      await render(page, "InheritedWidths");
+      await expect.poll(() => widths(page, 8, 28, 48)).toEqual([8, 8, 8]);
+      await page.addStyleTag({ content: ".group-width { stroke-width: 3px; }" });
+      await expect.poll(() => widths(page, 8, 28, 48)).toEqual([3, 3, 8]);
+      await page.addStyleTag({ content: ".use-width { stroke-width: 5px; }" });
+      await expect.poll(() => widths(page, 8, 28, 48)).toEqual([3, 5, 8]);
+    });
+
+    test("keeps the visible stroke token on gradient-filled paths in scoped mode", async ({ page }) => {
+      await render(page, "GradientFill");
+      await expect.poll(() => widths(page, 12, 32, 52)).toEqual([8, 8, 8]);
+    });
+
+    test("lets a use supply the width shared by visible and hidden copies", async ({ page }) => {
+      await render(page, "InheritedVisibility");
+      await page.addStyleTag({ content: ".reveal-in-definition { display: inline; }" });
+      await expect.poll(() => widths(page, 12, 32)).toEqual([8, 8]);
+      await page.addStyleTag({ content: ".mixed-width { stroke-width: 5px; }" });
       await expect.poll(() => widths(page, 12, 32)).toEqual([5, 5]);
     });
 

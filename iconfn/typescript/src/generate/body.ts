@@ -217,7 +217,7 @@ export function prepareIconBody(
         const { width, inline, important } = scopedWidth(chunk, properties);
         if (inline) {
           declarations.push(`stroke-width:${width}${important ? " !important" : ""}`);
-        } else if (definition || direct !== inheritedStrokeProperty) {
+        } else if (definition || direct !== inheritedStrokeProperty || chunk.element === "g" || chunk.element === "use") {
           // Presentation attributes let host style rules override the token.
           rewritten = [...rewritten.filter(([name]) => name !== "stroke-width"), ["stroke-width", width]];
         } else {
