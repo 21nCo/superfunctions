@@ -7,6 +7,7 @@ import { scriptErrorMessage } from "./script-worker-protocol.js";
 const MAX_DIAGNOSTIC_BYTES = 64 * 1024;
 const MAX_TEXT_CHARS = 16 * 1024;
 const BRIEF_TEXT_CHARS = 2_000;
+const MINIMAL_TEXT_CHARS = 100;
 const BRIEF_BUDGET_BYTES = 1024 * 1024;
 const MAX_DEPTH = 128;
 /** Structured-clone framing around one byte array inside a message. */
@@ -24,6 +25,7 @@ const typedArrayName = getter(typedArrayPrototype, Symbol.toStringTag)!;
 const typedArray = viewGetters(typedArrayPrototype);
 const dataView = viewGetters(DataView.prototype);
 const arrayBufferLength = getter(ArrayBuffer.prototype, "byteLength")!;
+const isEnumerable = Object.prototype.propertyIsEnumerable;
 const arrayBufferResizable = getter(ArrayBuffer.prototype, "resizable");
 
 function viewGetters(prototype: object) {
@@ -109,10 +111,12 @@ class FrameWriter {
   }
 
   private bytes(buffer: ArrayBufferLike, offset: number, length: number): void {
+    // Made even when only measuring, because this is what fails for a detached buffer.
+    const content = new Uint8Array(buffer, offset, length);
     this.byte(Tag.Buffer);
     this.count(length);
     const at = this.take(length);
-    this.out?.set(new Uint8Array(buffer, offset, length), at);
+    this.out?.set(content, at);
   }
 
   private view(view: object, depth: number): void {
@@ -139,7 +143,7 @@ class FrameWriter {
     const room = this.limit - this.size;
     if (length > room) {
       let index = 0;
-      while (index <= room && Object.hasOwn(array, index)) index++;
+      while (index <= room && isEnumerable.call(array, index)) index++;
       if (index > room) this.take(index);
     }
     const keys = Object.keys(array);
@@ -372,39 +376,52 @@ function reportable(value: unknown): unknown {
   }
 }
 
-/** Encodes a result, giving up detail only as far as needed to fit: values, then error text, then the name. */
-function encodeAssertion(result: AssertionResult, brief: boolean): Uint8Array {
-  const { passed, expected, actual, error } = result;
-  // The type declares a string, but JavaScript scripts can name a test with any value.
-  const name = typeof result.name === "string" ? result.name : scriptErrorMessage(result.name);
-  const assertion: AssertionResult = { name: brief ? boundedDiagnostic(name, BRIEF_TEXT_CHARS) : name, passed };
-  if (!brief && expected !== undefined) assertion.expected = reportable(expected);
-  if (!brief && actual !== undefined) assertion.actual = reportable(actual);
-  if (error !== undefined) assertion.error = boundedDiagnostic(error, brief ? BRIEF_TEXT_CHARS : MAX_TEXT_CHARS);
-  // The result itself is one level above its values, which may already use the full depth.
-  const attempt = () => encode(assertion, MAX_FRAME_BYTES - ASSERTION_OVERHEAD_BYTES, true, -1);
+/** Scripts written in JavaScript can use any value where the types declare text. */
+function asText(value: unknown): string {
+  return typeof value === "string" ? value : scriptErrorMessage(value);
+}
 
-  const reductions = [
-    () => {
-      if ("expected" in assertion) assertion.expected = TOO_LARGE;
-      if ("actual" in assertion) assertion.actual = TOO_LARGE;
-    },
-    () => {
-      if (error !== undefined) assertion.error = boundedDiagnostic(error, BRIEF_TEXT_CHARS);
-    },
-    () => {
-      assertion.name = boundedDiagnostic(name);
-    },
-  ];
-  for (const reduce of reductions) {
+/**
+ * Encodes a result, giving up detail only as far as needed to fit: values, then error text,
+ * then both, then the end of the name. A value that fails to encode is given up the same
+ * way, so that one result never costs the others.
+ */
+function encodeAssertion(result: AssertionResult, brief: boolean): Uint8Array {
+  const { passed, expected, actual } = result;
+  const name = asText(result.name);
+  const error = result.error === undefined ? undefined : asText(result.error);
+  let omitted = TOO_LARGE;
+
+  const outcome = (label: string): AssertionResult => ({ name: label, passed });
+  const withError = (assertion: AssertionResult, limit: number): AssertionResult =>
+    error === undefined ? assertion : { ...assertion, error: boundedDiagnostic(error, limit) };
+  const withValues = (label: string, describe: (value: unknown) => unknown): AssertionResult => {
+    const assertion = outcome(label);
+    if (expected !== undefined) assertion.expected = describe(expected);
+    if (actual !== undefined) assertion.actual = describe(actual);
+    return assertion;
+  };
+  const omit = () => omitted;
+
+  const attempts = brief
+    ? [() => withError(outcome(boundedDiagnostic(name, BRIEF_TEXT_CHARS)), BRIEF_TEXT_CHARS)]
+    : [
+        () => withError(withValues(name, reportable), MAX_TEXT_CHARS),
+        ...[MAX_TEXT_CHARS, BRIEF_TEXT_CHARS, MINIMAL_TEXT_CHARS, 1].map((limit) => () => withError(withValues(name, omit), limit)),
+        () => outcome(name),
+        () => withError(withValues(boundedDiagnostic(name), omit), BRIEF_TEXT_CHARS),
+      ];
+  const last = attempts.pop()!;
+  // The result itself is one level above its values, which may already use the full depth.
+  const attempt = (create: () => AssertionResult) => encode(create(), MAX_FRAME_BYTES - ASSERTION_OVERHEAD_BYTES, true, -1);
+  for (const create of attempts) {
     try {
-      return attempt();
-    } catch (error) {
-      if (!(error instanceof FrameTooLargeError)) throw error;
-      reduce();
+      return attempt(create);
+    } catch (failure) {
+      if (!(failure instanceof FrameTooLargeError)) omitted = NOT_REPORTABLE;
     }
   }
-  return attempt();
+  return attempt(last);
 }
 
 /**
@@ -444,8 +461,10 @@ function* encodeAssertions(results: AssertionResult[]): Generator<Uint8Array> {
 }
 
 /**
- * Groups encoded results into messages. The worker sends these bytes rather than the
- * values, so the metered size is the size sent, whatever buffers the values refer to.
+ * Groups encoded results into messages. Each message is to carry these bytes rather than
+ * the values, so that the metered size is the size sent, whatever buffers the values refer
+ * to. This is only the codec: the runner does not call it yet, and the script worker sends
+ * no assertion messages until test scripts move there in a later change.
  */
 export function* assertionFrames(results: AssertionResult[]): Generator<Uint8Array[]> {
   let frame: Uint8Array[] = [];

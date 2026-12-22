@@ -93,6 +93,49 @@ describe("assertion frames", () => {
     expect(send("n".repeat(300 * KIB))).toMatchObject({ name: `${"n".repeat(16 * KIB - 1)}…`, passed: false });
   });
 
+  it("shortens the error text as far as needed before the name", () => {
+    const limit = TRANSPORT_CHUNK_BYTES;
+    const send = (length: number) =>
+      transmit([{ name: "n".repeat(length), passed: false, actual: new Uint8Array(100 * KIB), error: "e".repeat(20 * KIB) }]);
+
+    for (const [room, errorLength] of [[1_000, 100], [200, 1]]) {
+      const { received, sizes } = send(limit - room);
+      expect(received).toEqual([{
+        name: "n".repeat(limit - room), passed: false, actual: "[value too large to report]", error: `${"e".repeat(errorLength - 1)}…`,
+      }]);
+      expect(sizes[0]).toBeLessThanOrEqual(limit);
+    }
+    // With room for nothing else, the whole name and the outcome still arrive.
+    expect(send(limit - 110).received).toEqual([{ name: "n".repeat(limit - 110), passed: false }]);
+    // A name that is cut leaves room for the error text again.
+    const [cut] = send(limit).received;
+    expect(cut.name).toBe(`${"n".repeat(16 * KIB - 1)}…`);
+    expect(cut.error).toHaveLength(2_000);
+  });
+
+  it("sends the other results when one holds a detached buffer or an error that is not text", () => {
+    const view = new Uint8Array(8);
+    const data = new DataView(new ArrayBuffer(8));
+    const buffer = new ArrayBuffer(8);
+    structuredClone(null, { transfer: [view.buffer, data.buffer, buffer] });
+    const { received } = transmit([
+      { name: "detached", passed: false, expected: { view }, actual: buffer },
+      { name: "data view", passed: false, actual: data },
+      { name: "number", passed: false, error: 42 as never },
+      { name: "unreadable", passed: false, error: { toString: null, valueOf: null } as never },
+      { name: "next", passed: true },
+    ]);
+
+    const text = "[value cannot be reported]";
+    expect(received).toEqual([
+      { name: "detached", passed: false, expected: text, actual: text },
+      { name: "data view", passed: false, actual: text },
+      { name: "number", passed: false, error: "42" },
+      { name: "unreadable", passed: false, error: expect.any(String) },
+      { name: "next", passed: true },
+    ]);
+  });
+
   it("reports sparse arrays and values at the deepest supported level", () => {
     const sparse: number[] = [];
     sparse[300_000] = 1;
@@ -197,6 +240,21 @@ describe("cookie frames", () => {
     const decoded = decodeCookieFrame<unknown[][]>(encodeCookieFrame([sparse, new Array(150 * KIB)], meter()));
 
     expect(decoded.map((array) => [array.length, Object.keys(array)])).toEqual([[300_001, ["300000"]], [150 * KIB, []]]);
+  });
+
+  it("ignores array items that are not enumerable when refusing long arrays", () => {
+    const hidden: number[] = [];
+    for (let index = 0; index < 300 * KIB; index++) Object.defineProperty(hidden, index, { value: 0, configurable: true });
+    hidden[300 * KIB] = 1;
+    const decoded = decodeCookieFrame<number[]>(encodeCookieFrame(hidden, meter()));
+
+    expect([decoded.length, Object.keys(decoded)]).toEqual([300 * KIB + 1, [String(300 * KIB)]]);
+  });
+
+  it("refuses detached buffers", () => {
+    const view = new Uint8Array(8);
+    structuredClone(null, { transfer: [view.buffer] });
+    for (const value of [view, view.buffer]) expect(() => encodeCookieFrame(value, meter())).toThrow("cannot be sent");
   });
 
   it("accepts a frame of exactly the limit and refuses one more byte without serializing it", () => {
