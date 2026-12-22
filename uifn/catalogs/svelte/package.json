@@ -9,7 +9,7 @@
     "build": "vite build"
   },
   "dependencies": {
-    "@sveltejs/kit": "2.69.3",
+    "@sveltejs/kit": "2.70.4",
     "@uifn/components": "*",
     "@uifn/components-svelte": "*",
     "@uifn/examples-shared": "*",
