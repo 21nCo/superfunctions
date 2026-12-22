@@ -515,23 +515,28 @@ async function attachCommand(
       }
       uninstallSetupSignals();
       const forwarders = new Map<NodeJS.Signals, () => void>();
+      let hangupTimer: NodeJS.Timeout | undefined;
+      let terminating = false;
       const forwardToChild = (signal: NodeJS.Signals) => {
+        // Any forwarded signal replaces a hangup that is still waiting.
+        clearTimeout(hangupTimer);
+        hangupTimer = undefined;
+        if (signal === "SIGTERM") terminating = true;
         try { child.kill(signal); } catch { /* exited */ }
       };
       // On an interactive terminal, Ctrl-C already reaches the child through the shared foreground process group.
       // Sending it again would force-stop commands that treat a second SIGINT that way (docker compose, turbo), so
       // SIGINT is never forwarded there. Closing the terminal usually hangs up the whole group too, but can reach
       // devfn alone when it leads the session, so SIGHUP is forwarded only if the child is still running after a
-      // grace period. SIGTERM is always forwarded at once.
+      // grace period, and never after a SIGTERM, which could cut a shutdown short. SIGTERM is always forwarded at once.
       const interactive = process.platform !== "win32" && Boolean(process.stdin.isTTY || process.stdout.isTTY || process.stderr.isTTY);
-      let hangupTimer: NodeJS.Timeout | undefined;
       const onChildAbort = () => forwardToChild(receivedSignal ?? "SIGTERM");
       for (const signal of START_SIGNALS) {
         const handler = () => {
           receivedSignal ??= signal;
           if (interactive && signal === "SIGINT") return;
           if (interactive && signal === "SIGHUP") {
-            hangupTimer ??= setTimeout(() => forwardToChild(signal), TERMINAL_HANGUP_GRACE_MS);
+            if (!terminating) hangupTimer ??= setTimeout(() => forwardToChild(signal), TERMINAL_HANGUP_GRACE_MS);
             return;
           }
           forwardToChild(signal);

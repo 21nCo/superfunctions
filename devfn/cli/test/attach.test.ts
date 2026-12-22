@@ -341,11 +341,15 @@ describe("devfn attach CLI", () => {
   }, 30_000);
 
   it.skipIf(process.platform === "win32").each([
-    ["Ctrl-C", "ctrl-c", "SIGINT"],
-    ["SIGTERM sent to devfn", "SIGTERM", "SIGTERM"],
-    ["SIGHUP sent to devfn", "SIGHUP", "SIGHUP"],
-    ["a hangup of the whole job", "group-hangup", "SIGHUP"],
-  ])("on a terminal, delivers %s to a wrapped child exactly once", async (_label, mode, expected) => {
+    ["Ctrl-C", "ctrl-c", "SIGINT", 1500],
+    ["SIGTERM sent to devfn", "SIGTERM", "SIGTERM", 1500],
+    ["SIGHUP sent to devfn", "SIGHUP", "SIGHUP", 1500],
+    ["a hangup of the whole job", "group-hangup", "SIGHUP", 1500],
+    // These shutdowns outlast the 5 s hangup grace period, so a hangup that is wrongly kept would be recorded.
+    ["each of two SIGHUPs sent to devfn", "SIGHUP,received,SIGHUP", "SIGHUP,SIGHUP", 8000],
+    ["only SIGTERM when it follows a waiting SIGHUP", "SIGHUP,pause,SIGTERM", "SIGTERM", 7000],
+    ["only SIGTERM when a SIGHUP follows it", "SIGTERM,received,SIGHUP", "SIGTERM", 7000],
+  ])("on a terminal, delivers %s to a wrapped child exactly once", async (_label, steps, expected, shutdownMs) => {
     const { cwd, stateDir } = await setupCliFixture();
     const upstreamPort = await startUpstream();
     const childScript = path.join(cwd, "signal-recorder.mjs");
@@ -356,34 +360,41 @@ describe("devfn attach CLI", () => {
       const received = [];
       for (const name of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(name, () => {
         received.push(name);
+        process.stdout.write("CHILD_RECEIVED\\n");
         // A slow shutdown, long enough for a second signal to arrive.
         if (received.length === 1) setTimeout(() => {
           writeFileSync(process.env.SIGNALS_FILE, received.join(","));
           process.exit(0);
-        }, 1500);
+        }, ${shutdownMs});
       });
       process.stdout.write("CHILD_READY\\n");
       setInterval(() => {}, 1000);
     `);
 
-    const signalsFile = path.join(cwd, `signals-${mode}.txt`);
-    const ttyFile = path.join(cwd, `tty-${mode}.txt`);
+    const signalsFile = path.join(cwd, "signals.txt");
+    const ttyFile = path.join(cwd, "tty.txt");
     const py = [
       "import os, pty, select, signal, sys, time",
       "pid, master = pty.fork()",
       "if pid == 0:",
       "    os.execvp(sys.argv[2], sys.argv[2:])",
       "buf = b''",
-      "deadline = time.time() + 15",
-      "while b'CHILD_READY' not in buf and time.time() < deadline:",
-      "    r, _, _ = select.select([master], [], [], 0.1)",
-      "    if r:",
-      "        try: buf += os.read(master, 4096)",
-      "        except OSError: break",
-      "if sys.argv[1] == 'ctrl-c': os.write(master, b'\\x03')",
+      "def read_until(text):",
+      "    global buf",
+      "    deadline = time.time() + 15",
+      "    while text not in buf and time.time() < deadline:",
+      "        r, _, _ = select.select([master], [], [], 0.1)",
+      "        if r:",
+      "            try: buf += os.read(master, 4096)",
+      "            except OSError: break",
+      "read_until(b'CHILD_READY')",
+      "for step in sys.argv[1].split(','):",
+      "    if step == 'ctrl-c': os.write(master, b'\\x03')",
       // devfn leads the session here, so its process group is the terminal's foreground job.
-      "elif sys.argv[1] == 'group-hangup': os.killpg(pid, signal.SIGHUP)",
-      "else: os.kill(pid, getattr(signal, sys.argv[1]))",
+      "    elif step == 'group-hangup': os.killpg(pid, signal.SIGHUP)",
+      "    elif step == 'received': read_until(b'CHILD_RECEIVED')",
+      "    elif step == 'pause': time.sleep(0.5)",
+      "    else: os.kill(pid, getattr(signal, step))",
       // Keep draining the terminal: macOS holds a closing tty until its output is read.
       "while True:",
       "    done, status = os.waitpid(pid, os.WNOHANG)",
@@ -397,7 +408,7 @@ describe("devfn attach CLI", () => {
       "sys.exit(os.waitstatus_to_exitcode(status))",
     ].join("\n");
     const runner = spawn("python3", [
-      "-c", py, mode,
+      "-c", py, steps,
       process.execPath, ...sourceCli,
       "attach", "demo", "--port", String(upstreamPort), "--tls", "none", "--state-dir", stateDir,
       "--", process.execPath, childScript,

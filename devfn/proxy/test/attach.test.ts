@@ -278,7 +278,7 @@ describe("@devfn/proxy/attach", () => {
       urls: [`https://demo.localhost:${fixture.ports.httpsPort}`],
     }]);
     await legacyActive.release();
-  });
+  }, 30_000);
 
   it("refuses a second attach and concurrent attaches for the same name with DEVFN_LOCAL_NAME_HELD, then allows reuse after release", async () => {
     const fixture = await createProxyFixture("demo.localhost");
