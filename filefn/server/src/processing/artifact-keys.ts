@@ -1,17 +1,20 @@
 /**
  * Storage keys and limits for artifacts a processor generates.
  *
- * A processor proposes a `storageKey`, but the server stores the object under
- * a key of its own: one per (file, version, kind), built from an opaque ID
- * derived from the namespace, file, version and kind (not the row's
- * `artifactId`). The key has a fixed length, so a long source key cannot push it
- * past a storage limit, and no two versions or kinds share it, even when their
- * sources share one object (deduplicated uploads). The prefix is reserved:
- * `importObject` refuses a key under it, so an imported object is never
- * overwritten by a generated one.
+ * A processor proposes a `storageKey`, which is validated before anything is
+ * written, but the server stores the object under a key of its own, bound to
+ * the namespace, the file's tenant and owner, the file, its source version,
+ * the processor instance and the kind (see `versionBoundArtifactKey`). The key
+ * has a bounded length, so a long source key cannot push it past a storage
+ * limit, and no two of those scopes share it, even when their sources share
+ * one object (deduplicated uploads). The prefix is reserved: `importObject`
+ * refuses a key under it, so an imported object is never overwritten by a
+ * generated one.
  */
 
+import { createHash } from 'node:crypto';
 import { INLINE_SAFE_CONTENT_TYPES, contentTypeEssence } from '../download-headers.js';
+import { unsafeStorageKeyReason } from '../policies.js';
 import { isValidMimeTypeDeclaration } from '../upload-sessions/input.js';
 
 /** Reserved key prefix of generated artifact objects. */
@@ -47,14 +50,73 @@ export function isGeneratedArtifactKey(key: string): boolean {
   return `${key.replace(/\\/g, '/').split('/').filter(Boolean).join('/').toLowerCase()}/`.startsWith(GENERATED_ARTIFACT_KEY_PREFIX);
 }
 
+/** Crockford base32, lowercase, matching the alphabet of generated FileFn IDs. */
+const ID_ALPHABET = '0123456789abcdefghjkmnpqrstvwxyz';
+
+/** `length` (at most 32) ID characters derived from `parts`, five digest bits each. */
+export function derivedIdSuffix(parts: (string | number | null)[], length = 20): string {
+  // JSON keeps the parts apart whatever characters they contain.
+  const digest = createHash('sha256').update(JSON.stringify(parts)).digest();
+  let suffix = '';
+  for (let index = 0; index < length; index += 1) {
+    suffix += ID_ALPHABET[digest[index] & 31];
+  }
+  return suffix;
+}
+
+/** Why the key a processor proposes is refused, or `undefined` when it is accepted. */
+export function refusedProcessorKeyReason(key: string, sourceKey: string): string | undefined {
+  let checked = key;
+  if (unsafeStorageKeyReason(sourceKey) !== null) {
+    // An imported source may have a key FileFn would not create (`/a.png`). A key built on it, as the bundled
+    // processors build theirs, is checked only from where it leaves the source's key.
+    const base = [sourceKey, sourceKey.replace(/\.[^/.]+$/, '')].find((candidate) => candidate !== '' && key.startsWith(candidate));
+    if (base !== undefined) checked = `${base.endsWith('/') ? 'source/' : 'source'}${key.slice(base.length)}`;
+  }
+  const unsafe = unsafeStorageKeyReason(checked);
+  if (unsafe !== null) return unsafe;
+  // Only a source imported under the prefix before it was reserved leads a processor there.
+  if (isGeneratedArtifactKey(key) && !isGeneratedArtifactKey(sourceKey)) return 'reserved namespace';
+  return undefined;
+}
+
+/** What a generated artifact's key is bound to, from FileFn's own records and configuration, never from processor output. */
+export interface ArtifactKeyScope {
+  namespace: string;
+  /** Null when the file has no tenant. */
+  tenantId: string | null;
+  /** Null only when a standalone service processes a version without a file row. */
+  ownerId: string | null;
+  fileId: string;
+  versionId: string;
+  processor: string;
+  /** 1-based position among the configured processors with that name. */
+  instance: number;
+}
+
 /**
- * The key a generated artifact is stored under: an opaque derived ID (unique to the
- * namespace, file, version and kind), the kind for readability (letters, digits, `_` and
- * `-` only, at most 64 characters) and the processor's own extension (letters
- * and digits only, at most 10), kept for download file names.
+ * The key a generated artifact is stored under: `art_v2` and 32 characters
+ * derived from its scope and kind, the kind for readability (letters, digits,
+ * `_` and `-` only, at most 64 characters) and the extension of the
+ * processor's own file name (letters and digits only, at most 10), kept for
+ * download file names. Earlier keys have exactly 20 characters after `art_`,
+ * so the two forms never overlap; an object stored under an earlier key is
+ * still read through the key its row names. The same scope, kind and file
+ * extension always give the same key, so a retry replaces its own object.
  */
-export function generatedArtifactKey(artifactId: string, kind: string, processorKey: string): string {
+export function versionBoundArtifactKey(scope: ArtifactKeyScope, kind: string, processorKey: string): string {
+  const id = derivedIdSuffix([
+    'artifact-key-v2',
+    scope.namespace,
+    scope.tenantId,
+    scope.ownerId,
+    scope.fileId,
+    scope.versionId,
+    scope.processor,
+    scope.instance,
+    kind,
+  ], 32);
   const extension = /\.[A-Za-z0-9]{1,10}$/.exec(processorKey.split('/').pop() ?? '')?.[0] ?? '';
   const label = kind.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, MAX_ARTIFACT_KIND_LENGTH);
-  return `${GENERATED_ARTIFACT_KEY_PREFIX}${artifactId}-${label}${extension}`;
+  return `${GENERATED_ARTIFACT_KEY_PREFIX}art_v2${id}-${label}${extension}`;
 }

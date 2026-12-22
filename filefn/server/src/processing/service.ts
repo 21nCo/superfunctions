@@ -22,8 +22,11 @@ import {
   MAX_ARTIFACT_KIND_LENGTH,
   RASTER_ARTIFACT_KINDS,
   isInlineRasterMimeType,
-  generatedArtifactKey,
+  derivedIdSuffix,
   hasValidMediaType,
+  refusedProcessorKeyReason,
+  versionBoundArtifactKey,
+  type ArtifactKeyScope,
 } from './artifact-keys.js';
 import { isGrantExpired } from '../authz/grant-expiry.js';
 import { isFileOwner } from '../authz/ownership.js';
@@ -335,17 +338,8 @@ interface FileVersionRecord {
   size: number;
 }
 
-/** Crockford base32, lowercase, matching the alphabet of generated FileFn IDs. */
-const ID_ALPHABET = '0123456789abcdefghjkmnpqrstvwxyz';
-
 function derivedId(prefix: string, parts: (string | number)[]): string {
-  // JSON keeps the parts apart whatever characters they contain.
-  const digest = createHash('sha256').update(JSON.stringify(parts)).digest();
-  let suffix = '';
-  for (let index = 0; index < 20; index += 1) {
-    suffix += ID_ALPHABET[digest[index] & 31];
-  }
-  return `${prefix}_${suffix}`;
+  return `${prefix}_${derivedIdSuffix(parts)}`;
 }
 
 /**
@@ -400,9 +394,10 @@ function isNonEmptyString(value: unknown): value is string {
  * Why a processor's result cannot be accepted, or `undefined` when it can.
  * `success` must be a boolean; a success needs an `artifacts` array whose
  * every artifact can be stored, under a kind other than the reserved run
- * kind. Nothing is uploaded or recorded for a result this rejects.
+ * kind and with an accepted key (see `refusedProcessorKeyReason`). Nothing is
+ * uploaded or recorded for a result this rejects.
  */
-function invalidProcessorResult(result: unknown): string | undefined {
+function invalidProcessorResult(result: unknown, sourceKey: string): string | undefined {
   if (typeof result !== 'object' || result === null) return 'processor returned an invalid result';
   const { success, artifacts } = result as Partial<ProcessorResult>;
   if (typeof success !== 'boolean') return 'processor returned an invalid result';
@@ -415,6 +410,8 @@ function invalidProcessorResult(result: unknown): string | undefined {
     if (!isNonEmptyString(kind) || !isNonEmptyString(storageKey) || typeof mimeType !== 'string' || !(data instanceof Uint8Array)) {
       return 'processor returned an invalid artifact';
     }
+    const refusedKey = refusedProcessorKeyReason(storageKey, sourceKey);
+    if (refusedKey) return `processor emitted an unsafe storage key for ${kind}: ${refusedKey}`;
     // One artifact per kind: two would share the version's object for that kind.
     if (kinds.has(kind)) return `processor emitted the artifact kind ${kind} more than once`;
     kinds.add(kind);
@@ -438,12 +435,13 @@ async function executeProcessor(
 ): Promise<{ result?: ProcessorResult; error?: string; durationMs: number }> {
   const startedAt = Date.now();
   try {
+    // A copy, so a processor that changes its input cannot redirect what is stored to another file or version.
     // A processor matched only by essence (case or parameters aside) gets the essence, so its own exact checks accept it.
     const exact = processor.supportedMimeTypes.includes('*/*') || processor.supportedMimeTypes.includes(input.mimeType);
-    const result = await processor.process(exact ? input : { ...input, mimeType: normalizeMimeType(input.mimeType) }, getData);
+    const result = await processor.process({ ...input, mimeType: exact ? input.mimeType : normalizeMimeType(input.mimeType) }, getData);
     const durationMs = Math.max(0, Date.now() - startedAt);
     // An invalid result is a processor failure, never a skip or a success.
-    const invalid = invalidProcessorResult(result);
+    const invalid = invalidProcessorResult(result, input.storageKey);
     if (invalid) {
       return { error: invalid, durationMs };
     }
@@ -1329,8 +1327,8 @@ export function createProcessingService(config: ProcessingServiceConfig) {
    * a kind the client supplied keeps the client's artifact and nothing is
    * uploaded for it.
    *
-   * The object goes to a key the server derives for this version and kind
-   * (see `generatedArtifactKey`), never the processor's own. Each row
+   * The object goes to a key the server derives for this owner, version,
+   * processor instance and kind (see `versionBoundArtifactKey`), never the processor's own. Each row
    * write is conditional on the row it read (see `replaceIfUnchanged`); when
    * the row changed in between, it is read again and the decision is made
    * afresh. An object the row stops naming, and a server object this run
@@ -1340,7 +1338,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
    * `discardDisplacedObject`).
    */
   async function recordArtifact(
-    input: Pick<ProcessorInput, 'fileId' | 'versionId'>,
+    input: ArtifactKeyScope,
     artifact: ProcessorOutputArtifact,
     target: string,
     processing: ArtifactProcessingMetadata,
@@ -1349,8 +1347,8 @@ export function createProcessingService(config: ProcessingServiceConfig) {
   ): Promise<void> {
     const keepsClientArtifact = (row: FileArtifactRecord) => !force && artifactSourceOf(row) === 'client';
     const artifactId = artifactIdFor(input.fileId, input.versionId, artifact.kind);
-    // The processor's key is only a suggestion (its extension is kept): the server's key is unique to this version and kind.
-    const storageKey = generatedArtifactKey(derivedId('art', ['generated-key', namespace, input.fileId, input.versionId, artifact.kind]), artifact.kind, artifact.storageKey);
+    // The processor's key is only a suggestion (its extension is kept): the server's key is bound to the scope in `input`.
+    const storageKey = versionBoundArtifactKey(input, artifact.kind, artifact.storageKey);
     const fields = {
       storageKey,
       mimeType: artifact.mimeType,
@@ -1364,7 +1362,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
         // The client's artifact stays; nothing of this run is recorded for
         // it, but an object it already stored stays findable by cleanup.
         if (uploaded) {
-          await journalDisplaced({ ...input, storageKey, metadata: fields.metadata }, target);
+          await journalDisplaced({ fileId: input.fileId, versionId: input.versionId, storageKey, metadata: fields.metadata }, target);
         }
         return;
       }
@@ -1422,7 +1420,8 @@ export function createProcessingService(config: ProcessingServiceConfig) {
    */
   async function recordArtifacts(
     input: Pick<ProcessorInput, 'fileId' | 'versionId'>,
-    processor: Processor,
+    file: Pick<FileRecord, 'tenantId' | 'ownerId'> | null,
+    instance: ProcessorInstance,
     run: { result?: ProcessorResult; durationMs: number },
     target: string,
     idempotencyKey: string,
@@ -1431,13 +1430,21 @@ export function createProcessingService(config: ProcessingServiceConfig) {
   ): Promise<void> {
     const processing: ArtifactProcessingMetadata = {
       source: 'server',
-      processor: processor.name,
+      processor: instance.processor,
       durationMs: run.durationMs,
       idempotencyKey,
       storageTarget: target,
     };
+    const scope: ArtifactKeyScope = {
+      namespace,
+      tenantId: file?.tenantId ?? null,
+      ownerId: file?.ownerId ?? null,
+      fileId: input.fileId,
+      versionId: input.versionId,
+      ...instance,
+    };
     for (const artifact of run.result?.artifacts ?? []) {
-      await recordArtifact(input, artifact, target, processing, writes, force);
+      await recordArtifact(scope, artifact, target, processing, writes, force);
     }
   }
 
@@ -1708,7 +1715,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
       }
       const recordedBefore = writes.artifactsRecorded;
       try {
-        await recordArtifacts(input, entry.processor, run, artifactStorageTarget, idempotencyKey, writes, force);
+        await recordArtifacts(input, file, entry.instance, run, artifactStorageTarget, idempotencyKey, writes, force);
         await recordRunRow(input, runIdFor(entry), {
           processingRun: {
             ...entry.instance,
@@ -1861,15 +1868,15 @@ export function createProcessingService(config: ProcessingServiceConfig) {
       options: { force?: boolean } = {},
     ): Promise<{ artifactsCreated: number; errors: string[] }> {
       const force = options.force === true;
-      const supportedProcessors = processors.filter((p) =>
-        supportsProcessor(p, input.mimeType)
+      const supportedProcessors = processorEntriesFor(processors).filter((entry) =>
+        supportsProcessor(entry.processor, input.mimeType)
       );
 
       if (supportedProcessors.length === 0) {
         return { artifactsCreated: 0, errors: [] };
       }
       const clientKinds = force ? new Set<string>() : await findClientSuppliedKinds(input.fileId, input.versionId);
-      const applicableProcessors = excludeClientCovered(supportedProcessors, (p) => p, clientKinds, force);
+      const applicableProcessors = excludeClientCovered(supportedProcessors, (entry) => entry.processor, clientKinds, force);
 
       const file = await db.findOne<FileRecord>({
         model: 'files',
@@ -1885,7 +1892,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
       let artifactsCreated = 0;
       const startedAt = Date.now();
 
-      for (const processor of applicableProcessors) {
+      for (const { processor, instance } of applicableProcessors) {
         const run = await executeProcessor(processor, input, getData);
         if (!run.result) {
           processingErrors.push(`${processor.name}: ${run.error || 'processor reported failure'}`);
@@ -1893,7 +1900,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
         }
         const writes = emptyWrites();
         try {
-          await recordArtifacts(input, processor, run, artifactStorageTarget, idempotencyKey, writes, force);
+          await recordArtifacts(input, file, instance, run, artifactStorageTarget, idempotencyKey, writes, force);
         } catch (error) {
           processingErrors.push(`${processor.name}: ${error instanceof Error ? error.message : 'Unknown error'}`);
         }
