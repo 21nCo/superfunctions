@@ -27,6 +27,7 @@ import type {
   OrderBy,
 } from '../../adapter/types.js';
 import { exactTextSql } from '../exact-text-sql.js';
+import { icontainsSql } from '../icontains-sql.js';
 import { createAdapterFactory, wrapDeleteManyReturning } from '../../adapter/factory.js';
 import { getDeleteReturningScopes } from '../../adapter/delete-returning-scope.js';
 import { NotFoundError, OperationNotSupportedError } from '../../adapter/errors.js';
@@ -65,6 +66,19 @@ function escapeLikeWildcards(value: string): string {
 }
 
 /**
+ * Reference a column inside a raw SQL fragment.
+ */
+function textColumn(eb: any, field: string, dialect: KyselyDialect, table: string): any {
+  if (dialect !== 'sqlite' || field.includes('.')) return eb.ref(field);
+  // An unknown unqualified identifier can be interpreted as a string literal.
+  const sql = getKyselySql();
+  const [tableName, alias] = table.split(' as ');
+  const qualifier = alias === undefined ? sql.table(tableName) : sql.id(alias.trim());
+  // Kysely's dotted reference parser trims its parts. Preserve the bare field's spelling.
+  return sql`${qualifier}.${sql.id(field)}`;
+}
+
+/**
  * Apply where clauses to Kysely query builder
  */
 /**
@@ -74,18 +88,8 @@ function buildClauseExpression(eb: any, clause: WhereClause, dialect: KyselyDial
   const { field, operator, value } = clause;
 
   switch (operator) {
-    case 'eq_exact': {
-      const sql = getKyselySql();
-      let column = eb.ref(field);
-      if (dialect === 'sqlite' && !field.includes('.')) {
-        // An unknown unqualified identifier can be interpreted as a string literal.
-        const [tableName, alias] = table.split(' as ');
-        const qualifier = alias === undefined ? sql.table(tableName) : sql.id(alias.trim());
-        // Kysely's dotted reference parser trims its parts. Preserve the bare field's spelling.
-        column = sql`${qualifier}.${sql.id(field)}`;
-      }
-      return exactTextSql(sql, dialect, column, value);
-    }
+    case 'eq_exact':
+      return exactTextSql(getKyselySql(), dialect, textColumn(eb, field, dialect, table), value);
     case 'eq':
       return value === null ? eb(field, 'is', null) : eb(field, '=', value);
     case 'ne':
@@ -108,6 +112,8 @@ function buildClauseExpression(eb: any, clause: WhereClause, dialect: KyselyDial
       return eb(field, 'like', `${escapeLikeWildcards(String(value))}%`);
     case 'ends_with':
       return eb(field, 'like', `%${escapeLikeWildcards(String(value))}`);
+    case 'icontains':
+      return icontainsSql(getKyselySql(), dialect, textColumn(eb, field, dialect, table), value);
     case 'json_array_contains_any': {
       if (dialect !== 'postgres') throw new OperationNotSupportedError(JSON_ARRAY_CONTAINS_ANY, 'kysely');
       assertJsonArrayMembershipValue(field, value);
@@ -566,7 +572,7 @@ export function kyselyAdapter(config: KyselyAdapterConfig): Adapter {
       namespace: config.namespace,
       capabilities: {
         types: { json: true, dates: true, booleans: config.dialect !== 'sqlite', bigint: true, uuid: true, enum: true },
-        operations: { batch: true, upsert: true, streaming: false, fulltext: false, returning: config.dialect !== 'mysql', strictUpdateNotFound: true, exactStringEquality: config.dialect !== 'mysql', jsonArrayMembership: config.dialect === 'postgres' },
+        operations: { batch: true, upsert: true, streaming: false, fulltext: false, returning: config.dialect !== 'mysql', strictUpdateNotFound: true, exactStringEquality: config.dialect !== 'mysql', jsonArrayMembership: config.dialect === 'postgres', caseInsensitiveContains: true },
         transactions: {
           supported: true,
           nested: false,

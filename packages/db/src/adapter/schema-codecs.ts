@@ -28,6 +28,7 @@ import {
   JSON_ARRAY_CONTAINS_ANY,
   rejectJsonArrayMembershipInDeleteReturning,
 } from "./json-array-membership.js";
+import { ICONTAINS, rejectIcontainsInDeleteReturning } from "./icontains.js";
 import type { FindRelatedPageParams, RelatedPageFilter } from "./related-page.js";
 
 export function validateExactText(value: unknown): void {
@@ -167,6 +168,8 @@ export function transformWhereForStorage(
     if (jsonText && !["eq", "ne", "in", "not_in"].includes(clause.operator)) {
       throw new TypeError(`${model}.${clause.field} does not support ${clause.operator} for JSON text`);
     }
+    // The value is search text, never a stored date or boolean to encode.
+    if (clause.operator === ICONTAINS) return clause;
     const integerBoolean = field?.type === "boolean" && field.booleanStorageType === "integer";
     if (!isDateField(field) && !jsonText && !integerBoolean) {
       return clause;
@@ -330,6 +333,7 @@ function wrapAdapterBaseWithSchema(
     ...(executeDelete && {
       async deleteManyReturning<T = any>(params: DeleteManyParams): Promise<T[]> {
         rejectJsonArrayMembershipInDeleteReturning(params.where);
+        rejectIcontainsInDeleteReturning(params.where);
         validateExactTextWhere(params.where);
         // An inner namespace wrapper turns the namespace into an exact-text predicate after these codecs run.
         if (params.namespace && params.where?.some(({ operator }) => operator === 'eq_exact')) {

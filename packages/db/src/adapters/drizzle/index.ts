@@ -34,6 +34,7 @@ import { isOrdinaryPostgresIdentifier, isPostgresSystemColumn } from '../postgre
 import { createPostgresRelatedPage } from '../related-page-sql.js';
 import { hasRelatedPageIndexes, unsupportedRelatedPage } from '../../adapter/related-page.js';
 import { exactTextSql } from '../exact-text-sql.js';
+import { escapeLikeWildcards, icontainsSql } from '../icontains-sql.js';
 import { createAdapterFactory, wrapDeleteManyReturning } from '../../adapter/factory.js';
 import { NotFoundError, OperationNotSupportedError } from '../../adapter/errors.js';
 import { assertJsonArrayMembershipValue, JSON_ARRAY_CONTAINS_ANY, postgresTextArrayLiteral } from '../../adapter/json-array-membership.js';
@@ -67,15 +68,6 @@ export interface DrizzleAdapterConfig {
   adapterSchema?: AdapterSchemaInput;
   namespace?: AdapterFactoryOptions['config']['namespace'];
   debug?: boolean;
-}
-
-/**
- * Escape SQL LIKE wildcards to prevent SQL injection
- * Uses ! as an explicit SQL LIKE escape character and escapes every input
- * character that could otherwise alter the pattern, including backslashes.
- */
-function escapeLikeWildcards(value: string): string {
-  return value.replace(/[\\!%_]/g, '!$&');
 }
 
 function loadDrizzleOps(): typeof import('drizzle-orm') {
@@ -153,6 +145,8 @@ function buildWhere(
         return sql`${col} LIKE ${escapeLikeWildcards(String(val)) + '%'} ESCAPE '!'`;
       case 'ends_with':
         return sql`${col} LIKE ${'%' + escapeLikeWildcards(String(val))} ESCAPE '!'`;
+      case 'icontains':
+        return icontainsSql(sql, dialect, col, val);
       case 'json_array_contains_any':
         if (dialect !== 'postgres') throw new OperationNotSupportedError(JSON_ARRAY_CONTAINS_ANY, 'drizzle');
         assertJsonArrayMembershipValue(clause.field, val);
@@ -603,7 +597,7 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
       namespace: config.namespace,
       capabilities: {
         types: { json: true, dates: true, booleans: true, bigint: true, uuid: true, enum: true },
-        operations: { batch: true, upsert: true, streaming: false, fulltext: true, returning: config.dialect !== 'mysql', strictUpdateNotFound: true, exactStringEquality: config.dialect !== 'mysql', jsonArrayMembership: config.dialect === 'postgres' },
+        operations: { batch: true, upsert: true, streaming: false, fulltext: true, returning: config.dialect !== 'mysql', strictUpdateNotFound: true, exactStringEquality: config.dialect !== 'mysql', jsonArrayMembership: config.dialect === 'postgres', caseInsensitiveContains: true },
         transactions: { supported: config.dialect !== 'sqlite', nested: false, configurableIsolation: config.dialect === 'postgres', isolation: config.dialect === 'postgres' ? [...postgresIsolationLevels] : undefined },
         performance: { supportsJoins: true, supportsPreparedStatements: true },
         schema: { migrations: false, constraints: true, indexes: true },

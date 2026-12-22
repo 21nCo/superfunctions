@@ -5,6 +5,8 @@
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { mysqlTable, varchar } from 'drizzle-orm/mysql-core';
+import { drizzle as drizzleMysql } from 'drizzle-orm/mysql-proxy';
 import { sqliteTable, text, integer } from 'drizzle-orm/sqlite-core';
 import Database from 'better-sqlite3';
 import { drizzleAdapter } from './index.js';
@@ -697,6 +699,17 @@ describe('DrizzleAdapter - Postgres/MySQL Dialect Support', () => {
     expect(executeCalls.length).toBeGreaterThan(0);
     expect(executeCalls[0].type).toBe('execute');
   });
+});
+
+it('compiles icontains to the guarded lower() form on MySQL', async () => {
+  const books = mysqlTable('books', { title: varchar('title', { length: 255 }) });
+  const query = vi.fn(async (_sql: string, _params: unknown[]) => ({ rows: [] }));
+  const adapter = drizzleAdapter({ db: drizzleMysql(query, { schema: { books } }), dialect: 'mysql' });
+  await adapter.findMany({ model: 'books', where: [{ field: 'title', operator: 'icontains', value: '50%_!\\' }] });
+  expect(query.mock.calls.map(([sql, params]) => ({ sql, params }))).toEqual([{
+    sql: "select `title` from `books` where (charset(`books`.`title`) <> 'binary' AND lower(`books`.`title`) LIKE lower(?) ESCAPE '!')",
+    params: ['%50!%!_!!!\\%'],
+  }]);
 });
 
 it('omits delete results in a MySQL transaction', async () => {

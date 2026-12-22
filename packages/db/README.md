@@ -186,6 +186,38 @@ index. To narrow an indexed lookup on a text column, callers can add an ordinary
 `eq` clause for the same text alongside `eq_exact`. The exact clause still
 determines whether a collating alias matches.
 
+### Case-insensitive substring filters
+
+Use `operator: 'icontains'` with a string value to select rows whose text field
+contains the value in any letter case. It works with `findOne`, `findMany`,
+`count`, `update`, `updateMany`, `delete`, and `deleteMany`. The older `contains`
+follows each database's own `LIKE` rules, so its case sensitivity varies.
+
+```typescript
+const books = await adapter.findMany({
+  model: 'books',
+  where: [{ field: 'title', operator: 'icontains', value: 'atomic' }],
+});
+```
+
+- `%`, `_`, `!` and `\` in the value match literally. An empty string matches
+  every row whose field holds text.
+- `NULL` and fields that hold no text, such as numbers and dates, never match.
+- Results agree between databases for ASCII letters. Other letters fold as the
+  database's `lower()` does; SQLite's built-in `lower()` folds ASCII only.
+- A value that is not a string, or that has a NUL character or an unpaired
+  surrogate, is rejected with `SchemaValidationError` before any query runs.
+- `upsert` and the transaction-only `deleteManyReturning` reject the operator
+  with `OperationNotSupportedError`. Fields stored as JSON text
+  (`jsonStorageType: 'json-text'`) are rejected too.
+
+Check `adapter.capabilities.operations.caseInsensitiveContains === true` before
+using this operator. Memory, Drizzle and Kysely support it on every dialect.
+Prisma throws `OperationNotSupportedError`.
+
+SQL adapters compile it to `lower(<column>) LIKE lower(?) ESCAPE '!'` with a
+column type check. An ordinary index on the column does not serve it.
+
 ### JSON array membership filters
 
 Use `operator: 'json_array_contains_any'` with a `string[]` value to select rows
@@ -398,6 +430,7 @@ const adapter = drizzleAdapter({
 - Transactions (async for Postgres/MySQL)
 - Upsert with conflict resolution
 - All where operators: eq, ne, gt, gte, lt, lte, in, not_in, contains, starts_with, ends_with
+- `icontains` on every dialect (see [Case-insensitive substring filters](#case-insensitive-substring-filters))
 - `json_array_contains_any` on PostgreSQL `jsonb` columns (see [JSON array membership filters](#json-array-membership-filters))
 
 ### Prisma Adapter

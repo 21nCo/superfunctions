@@ -1,0 +1,229 @@
+import { PGlite } from '@electric-sql/pglite';
+import Database from 'better-sqlite3';
+import { drizzle as drizzleSqlite } from 'drizzle-orm/better-sqlite3';
+import { integer as pgInteger, pgTable, text as pgText } from 'drizzle-orm/pg-core';
+import { drizzle as drizzlePglite } from 'drizzle-orm/pglite';
+import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import {
+  DummyDriver, Kysely, MysqlAdapter, MysqlIntrospector, MysqlQueryCompiler, PostgresDialect, SqliteDialect,
+} from 'kysely';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { OperationNotSupportedError, SchemaValidationError } from '../adapter/errors.js';
+import { wrapDeleteManyReturning } from '../adapter/factory.js';
+import { wrapWithRowLevelNamespace } from '../adapter/row-level-namespace.js';
+import { wrapWithSchema } from '../adapter/schema-codecs.js';
+import type { Adapter, TableSchemaMap, WhereClause } from '../adapter/types.js';
+import { drizzleAdapter } from '../adapters/drizzle/index.js';
+import { kyselyAdapter } from '../adapters/kysely/index.js';
+import { memoryAdapter } from '../adapters/memory/index.js';
+import { prismaAdapter } from '../adapters/prisma/index.js';
+import { pgliteAsPool } from '../testing/pglite-pool.mjs';
+
+const model = 'books';
+const icontains = (value: unknown, field = 'title', connector?: 'AND' | 'OR'): WhereClause =>
+  ({ field, operator: 'icontains', value, ...(connector && { connector }) });
+
+const rows = [
+  { id: 'habits', title: 'Atomic Habits', pages: 1231 },
+  { id: 'upper', title: 'ATOMIC', pages: 5 },
+  { id: 'inner', title: 'subatomic', pages: 5 },
+  { id: 'short', title: 'Atom', pages: 5 },
+  { id: 'percent', title: 'Save 50% Now', pages: 5 },
+  { id: 'percent-decoy', title: 'Save 50 Right Now', pages: 5 },
+  { id: 'underscore', title: 'Snake_Case', pages: 5 },
+  { id: 'underscore-decoy', title: 'SnakeXCase', pages: 5 },
+  { id: 'bang', title: 'Oh!No', pages: 5 },
+  { id: 'bang-decoy', title: 'OhNo', pages: 5 },
+  { id: 'backslash', title: 'C:\\Path', pages: 5 },
+  { id: 'backslash-decoy', title: 'C:Path', pages: 5 },
+  { id: 'none', title: null, pages: null },
+];
+const stringRowIds = rows.filter(({ title }) => title !== null).map(({ id }) => id);
+
+const matches: Array<[name: string, where: WhereClause[], ids: string[]]> = [
+  ['a lowercase value', [icontains('atomic')], ['habits', 'upper', 'inner']],
+  ['an uppercase value', [icontains('ATOMIC')], ['habits', 'upper', 'inner']],
+  ['% literally', [icontains('50% n')], ['percent']],
+  ['_ literally', [icontains('SNAKE_c')], ['underscore']],
+  ['! literally', [icontains('H!n')], ['bang']],
+  ['\\ literally', [icontains(':\\p')], ['backslash']],
+  ['an empty value against every string', [icontains('')], stringRowIds],
+  ['no integer column', [icontains('23', 'pages')], []],
+  ['no column with an empty value unless it holds text', [icontains('', 'pages')], []],
+  ['clauses joined by OR', [icontains('HABITS'), icontains('snake_', 'title', 'OR')], ['habits', 'underscore']],
+];
+
+interface Fixture { adapter: Adapter; close: () => Promise<void> }
+
+const createTable = 'CREATE TABLE books (id TEXT PRIMARY KEY, __ns TEXT, title TEXT, pages INTEGER)';
+
+function openSqlite(): Database.Database {
+  const sqlite = new Database(':memory:');
+  sqlite.exec(createTable);
+  return sqlite;
+}
+
+async function openPglite(): Promise<PGlite> {
+  const client = new PGlite();
+  await client.exec(createTable);
+  return client;
+}
+
+const fixtures: Array<[name: string, open: () => Promise<Fixture>]> = [
+  ['memory', async () => {
+    const adapter = memoryAdapter();
+    return { adapter, close: () => adapter.close() };
+  }],
+  ['Drizzle SQLite', async () => {
+    const sqlite = openSqlite();
+    const books = sqliteTable(model, {
+      id: text('id').primaryKey(), __ns: text('__ns'), title: text('title'), pages: integer('pages'),
+    });
+    const db = drizzleSqlite(sqlite, { schema: { books } });
+    return { adapter: drizzleAdapter({ db, dialect: 'sqlite' }), close: async () => { sqlite.close(); } };
+  }],
+  ['Kysely SQLite', async () => {
+    const db = new Kysely<any>({ dialect: new SqliteDialect({ database: openSqlite() }) });
+    return { adapter: kyselyAdapter({ db, dialect: 'sqlite', schema: { books: model } }), close: () => db.destroy() };
+  }],
+  ['Drizzle PostgreSQL', async () => {
+    const client = await openPglite();
+    const books = pgTable(model, {
+      id: pgText('id').primaryKey(), __ns: pgText('__ns'), title: pgText('title'), pages: pgInteger('pages'),
+    });
+    const db = drizzlePglite(client, { schema: { books } });
+    return { adapter: drizzleAdapter({ db, dialect: 'postgres' }), close: () => client.close() };
+  }],
+  ['Kysely PostgreSQL', async () => {
+    const db = new Kysely<any>({ dialect: new PostgresDialect({ pool: pgliteAsPool(await openPglite()) as any }) });
+    return { adapter: kyselyAdapter({ db, dialect: 'postgres', schema: { books: model } }), close: () => db.destroy() };
+  }],
+];
+
+describe.each(fixtures)('icontains on %s', (_name, open) => {
+  let fixture: Fixture;
+  beforeAll(async () => {
+    fixture = await open();
+    await fixture.adapter.createMany({ model, data: rows });
+  }, 30_000);
+  afterAll(async () => { await fixture?.close(); });
+
+  it('reports the capability', () => {
+    expect(fixture.adapter.capabilities.operations.caseInsensitiveContains).toBe(true);
+  });
+
+  it.each(matches)('matches %s', async (_case, where, ids) => {
+    const found = await fixture.adapter.findMany<{ id: string }>({ model, where });
+    expect(found.map(({ id }) => id).sort()).toEqual([...ids].sort());
+    expect(await fixture.adapter.count({ model, where })).toBe(ids.length);
+  });
+
+  it('rejects a value that is not a well-formed string, and upsert', async () => {
+    for (const value of [null, 5, ['atomic'], 'a\0', '\uD800']) {
+      await expect(fixture.adapter.findMany({ model, where: [icontains(value)] }))
+        .rejects.toBeInstanceOf(SchemaValidationError);
+    }
+    await expect(fixture.adapter.upsert({
+      model, where: [icontains('atomic')], create: { id: 'new' }, update: { title: 'changed' },
+    })).rejects.toBeInstanceOf(OperationNotSupportedError);
+  });
+
+  it('stays inside the namespace', async () => {
+    const adapter = wrapWithRowLevelNamespace(fixture.adapter, { enabled: true });
+    await adapter.create({ model, data: { id: 'ns-alpha', title: 'Scoped Alpha' }, namespace: 'alpha' });
+    await adapter.create({ model, data: { id: 'ns-beta', title: 'Scoped Beta' }, namespace: 'beta' });
+    const search = (where: WhereClause[], namespace: string) => adapter.findMany({ model, where, namespace });
+
+    expect(await search([icontains('SCOPED')], 'alpha')).toMatchObject([{ id: 'ns-alpha' }]);
+    expect(await search([icontains('SCOPED'), icontains('beta', 'title', 'OR')], 'alpha'))
+      .toMatchObject([{ id: 'ns-alpha' }]);
+    expect(await search([icontains('beta')], 'alpha')).toEqual([]);
+
+    expect(await adapter.updateMany({
+      model, where: [icontains('SCOPED')], data: { pages: 9 }, namespace: 'alpha',
+    })).toBe(1);
+    expect(await adapter.deleteMany({ model, where: [icontains('SCOPED')], namespace: 'beta' })).toBe(1);
+    expect(await adapter.deleteMany({ model, where: [icontains('SCOPED')], namespace: 'alpha' })).toBe(1);
+  });
+});
+
+it('matches PostgreSQL varchar, char, enum and text domain columns, but not uuid or jsonb', async () => {
+  const client = new PGlite();
+  await client.exec(`
+    CREATE TYPE mood AS ENUM ('Atomic');
+    CREATE DOMAIN label AS TEXT;
+    CREATE TABLE kinds (v VARCHAR(20), c CHAR(20), e mood, d label, u UUID, j JSONB);
+    INSERT INTO kinds VALUES ('Atomic', 'Atomic', 'Atomic', 'Atomic', '00000000-0000-4000-8000-00000000000a', '"Atomic"');
+  `);
+  const db = new Kysely<any>({ dialect: new PostgresDialect({ pool: pgliteAsPool(client) as any }) });
+  try {
+    const adapter = kyselyAdapter({ db, dialect: 'postgres', schema: { kinds: 'kinds' } });
+    const counts: Record<string, number> = {};
+    for (const field of ['v', 'c', 'e', 'd', 'u', 'j']) {
+      counts[field] = await adapter.count({ model: 'kinds', where: [icontains('A', field)] });
+    }
+    expect(counts).toEqual({ v: 1, c: 1, e: 1, d: 1, u: 0, j: 0 });
+  } finally {
+    await db.destroy();
+  }
+}, 30_000);
+
+it('compiles the guarded lower() form on Kysely MySQL', async () => {
+  const queries: Array<{ sql: string; parameters: readonly unknown[] }> = [];
+  const db = new Kysely<any>({
+    dialect: {
+      createAdapter: () => new MysqlAdapter(),
+      createDriver: () => new DummyDriver(),
+      createIntrospector: (instance) => new MysqlIntrospector(instance),
+      createQueryCompiler: () => new MysqlQueryCompiler(),
+    },
+    log: ({ query }) => { queries.push({ sql: query.sql, parameters: query.parameters }); },
+  });
+  const adapter = kyselyAdapter({ db, dialect: 'mysql', schema: { books: model } });
+  expect(adapter.capabilities.operations.caseInsensitiveContains).toBe(true);
+  await adapter.findMany({ model, where: [icontains('50%_!\\')] });
+  expect(queries).toEqual([{
+    sql: "select * from `books` where (charset(`title`) <> 'binary' AND lower(`title`) LIKE lower(?) ESCAPE '!')",
+    parameters: ['%50!%!_!!!\\%'],
+  }]);
+});
+
+it('is refused by Prisma before any query runs', async () => {
+  const dispatched = vi.fn();
+  const adapter = prismaAdapter({
+    prisma: { books: { findMany: dispatched, count: dispatched, deleteMany: dispatched } },
+    provider: 'postgresql',
+    modelMap: { books: model },
+  });
+  expect(adapter.capabilities.operations.caseInsensitiveContains).toBeUndefined();
+  const scope = { model, where: [icontains('atomic')] };
+  await expect(adapter.findMany(scope)).rejects.toBeInstanceOf(OperationNotSupportedError);
+  await expect(adapter.count(scope)).rejects.toBeInstanceOf(OperationNotSupportedError);
+  await expect(adapter.deleteMany(scope)).rejects.toBeInstanceOf(OperationNotSupportedError);
+  expect(dispatched).not.toHaveBeenCalled();
+});
+
+it('is refused by deleteManyReturning before the delete runs', async () => {
+  const execute = vi.fn(async () => []);
+  const context = { log: { debug() {} }, schema: {}, transformOutput: async (row: unknown) => row } as any;
+  await expect(wrapDeleteManyReturning(context, execute)({ model, where: [icontains('atomic')] }))
+    .rejects.toBeInstanceOf(OperationNotSupportedError);
+  expect(execute).not.toHaveBeenCalled();
+});
+
+it('keeps the search text as given through the schema codecs', async () => {
+  const schema: TableSchemaMap = {
+    books: {
+      modelName: model,
+      fields: {
+        id: { type: 'string' }, title: { type: 'string' }, addedAt: { type: 'date' },
+        extra: { type: 'json', jsonStorageType: 'json-text' },
+      },
+    },
+  };
+  const adapter = wrapWithSchema(memoryAdapter(), schema);
+  await adapter.create({ model, data: { id: 'one', title: 'Atomic', addedAt: new Date(0) } });
+  expect(await adapter.findMany({ model, where: [icontains('atomic')] })).toMatchObject([{ id: 'one' }]);
+  expect(await adapter.findMany({ model, where: [icontains('atomic', 'addedAt')] })).toEqual([]);
+  await expect(adapter.findMany({ model, where: [icontains('atomic', 'extra')] })).rejects.toThrow('for JSON text');
+});
