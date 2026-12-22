@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.34
+
+- Align exact dependencies with @uifn/components and @uifn/recipes.
+
 ## 0.0.33
 
 - Update dependency pins for the shared core primitive runtime.
