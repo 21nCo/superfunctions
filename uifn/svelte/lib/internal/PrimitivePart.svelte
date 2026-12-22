@@ -151,6 +151,8 @@
 {:else}
   <PrimitiveElement {element} {spreadProps} {action} actionParams={partProps} bind:ref>
     {@render children?.()}
+    <!-- Svelte drops the whitespace here inside a component, and inline layout such as table columns depends on it. -->
+    {' '}
     {#if fallbackContent && typeof fallbackContent === 'object' && fallbackContent.kind === 'svg-path'}
       <path d={fallbackContent.d} fill="currentColor"></path>
     {:else if partBehavior && fallbackContent && typeof fallbackContent === 'object' && fallbackContent.kind === partBehavior.contentKind}
