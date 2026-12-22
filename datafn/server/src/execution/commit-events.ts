@@ -11,6 +11,7 @@ import type { Adapter } from "@superfunctions/db";
 
 import type { DatafnPlugin, DatafnRelationSchema, DatafnSchema } from "../core-types.js";
 import type { DatafnLogger } from "../logger.js";
+import { runNamespaceWriteTransaction, type NamespaceWriteFence } from "../namespace-erase-state.js";
 import { adapterIdentity, ensureInternalTable, registerAdapterWrapper } from "./internal-tables.js";
 import {
   commitEventSealKeys,
@@ -368,7 +369,8 @@ export function canProtectCommitEventDeletes(db: Adapter): boolean {
   // MySQL and other SQL dialects cannot return the removed rows.
   const transactions = db.capabilities?.transactions;
   return (db.id === "memory" && !dialect) ||
-    (dialect === "postgres" && transactions?.supported !== false && typeof db.transaction === "function");
+    (dialect === "postgres" && db.id !== "prisma" &&
+      transactions?.supported !== false && typeof db.transaction === "function");
 }
 
 export function assertCommitEventDeleteSupport(db: Adapter): void {
@@ -381,15 +383,18 @@ type DeleteReturningAdapter = Adapter & {
 
 export async function runCommitEventTransaction<T>(
   db: Adapter,
-  { captureDeletes, fenceNamespace }: { captureDeletes: boolean; fenceNamespace?: string },
+  { captureDeletes, fenceNamespace, eraseFence }: {
+    captureDeletes: boolean;
+    fenceNamespace?: string;
+    eraseFence?: NamespaceWriteFence;
+  },
   run: (tx: Adapter) => Promise<T>,
 ): Promise<T> {
   if (captureDeletes) assertCommitEventDeleteSupport(db);
   const postgres = captureDeletes && db.rawSql?.dialect === "postgres";
   // READ COMMITTED: each delete is one statement that returns the rows it removed.
   const options = postgres ? { isolationLevel: "read_committed" as const } : undefined;
-  return db.transaction(async (transaction) => {
-    const tx = transaction as unknown as Adapter;
+  return runNamespaceWriteTransaction(db, eraseFence, async (tx) => {
     if (captureDeletes) verifyCommitEventDeleteTransaction(db, tx);
     if (fenceNamespace !== undefined) await takeCommitEventFence(tx, fenceNamespace);
     if (!captureDeletes) return run(tx);
@@ -443,8 +448,8 @@ export async function ensureCommitEventTables(db: Adapter, namespace?: string): 
  * tables use InnoDB. On a nontransactional engine (MyISAM, say) an event or
  * decision does not roll back with its write, and updating the fence row
  * locks nothing, so a later cleanup decision could rest on a stale read.
- * Other dialects are always transactional; an adapter without `rawSql`
- * (Prisma) cannot be checked, which stays the host's precondition.
+ * Other dialects are always transactional. When the adapter exposes no raw
+ * SQL, verifying the engine stays the host's precondition.
  */
 async function assertTransactionalEngine(db: Adapter): Promise<void> {
   const rawSql = db.rawSql;

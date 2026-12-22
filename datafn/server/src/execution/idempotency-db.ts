@@ -23,6 +23,7 @@ import { toEpochMs } from "@datafn/core";
 import { ensureInternalTable } from "./internal-tables.js";
 import { isKvValueMerge, mergeKvValue } from "./mutation/kv-merge.js";
 import type { DatafnLogger } from "../logger.js";
+import { verifyNamespaceReceiptTransaction } from "../namespace-erase-state.js";
 
 /** The idempotency rows of an unfinished namespace erase (see namespace-erase.ts): its plan and its tombstone cursors. */
 export const NAMESPACE_ERASE_PLAN_MARKER = "datafn.namespace-erase.plan";
@@ -109,7 +110,7 @@ export class DbIdempotencyStore implements IdempotencyStore {
    * Shared by every scoped view of the same adapter, so the table is ensured
    * once per server rather than once per request-scoped view.
    */
-  private readiness: { ensured: boolean };
+  private readiness: { ensured: boolean; verifiedTransaction?: boolean };
   private logger?: DatafnLogger;
 
   constructor(
@@ -155,6 +156,11 @@ export class DbIdempotencyStore implements IdempotencyStore {
       await ensureInternalTable(this.db, "__datafn_idempotency");
       this.readiness.ensured = true;
     }
+  }
+
+  async verifyWriteTransaction(): Promise<void> {
+    await verifyNamespaceReceiptTransaction(this.db);
+    this.readiness.verifiedTransaction = true;
   }
 
   async get(
@@ -405,6 +411,7 @@ export class DbIdempotencyStore implements IdempotencyStore {
         created_at: new Date().toISOString(),
       });
     } catch (error: any) {
+      if (this.readiness.verifiedTransaction) throw error;
       // Duplicate key errors are expected on replay — stay silent
       const code = error?.code;
       const msg = (error?.message || "").toLowerCase();

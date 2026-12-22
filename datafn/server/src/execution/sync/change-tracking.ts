@@ -348,7 +348,7 @@ export class ChangeTrackingService {
    * then do change rows certify their row as the state at their revision.
    */
   withDb(txDb: Adapter, emitChanges = true, inTransaction = false): ChangeTrackingService {
-    const sequenceStore = this.sequenceStore?.withDb?.(txDb) ?? this.sequenceStore;
+    const sequenceStore = this.sequenceStore?.withDb?.(txDb, inTransaction) ?? this.sequenceStore;
     const bound = new ChangeTrackingService(
       txDb,
       this.namespace,
@@ -427,6 +427,7 @@ export class ChangeTrackingService {
               });
               return Array.from({ length: count }, (_, i) => 1 + i);
             } catch (createError) {
+              if (this.inTransaction) throw createError;
               continue;
             }
           } else {
@@ -449,10 +450,12 @@ export class ChangeTrackingService {
 
               return Array.from({ length: count }, (_, i) => currentSeq + i);
             } catch (updateError) {
+              if (this.inTransaction) throw updateError;
               continue;
             }
           }
         } catch (error) {
+          if (this.inTransaction) throw error;
           if (attempt === MAX_RETRIES - 1) {
             this.logger?.error("Failed to get next serverSeq after max retries", {
               error: String(error),

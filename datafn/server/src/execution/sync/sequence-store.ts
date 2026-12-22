@@ -32,7 +32,7 @@ export interface SequenceStore {
   ensureMinSeq?(namespace: string, minSeq: number): Promise<void>;
 
   /** Return an equivalent store bound to a transaction-scoped adapter. */
-  withDb?(db: Adapter): SequenceStore;
+  withDb?(db: Adapter, inTransaction?: boolean): SequenceStore;
 
   /** Check if the store is healthy/available */
   isHealthy?(): Promise<boolean>;
@@ -96,12 +96,13 @@ export class DatabaseSequenceStore implements SequenceStore {
     private db: Adapter,
     private logger?: DatafnLogger,
     ensured = false,
+    private inTransaction = false,
   ) {
     this.ensured = ensured;
   }
 
-  withDb(db: Adapter): SequenceStore {
-    return new DatabaseSequenceStore(db, this.logger, this.ensured);
+  withDb(db: Adapter, inTransaction = false): SequenceStore {
+    return new DatabaseSequenceStore(db, this.logger, this.ensured, inTransaction);
   }
 
   async ensureReady(): Promise<void> {
@@ -130,7 +131,8 @@ export class DatabaseSequenceStore implements SequenceStore {
               namespace,
               next_server_seq: needed,
             });
-          } catch {
+          } catch (error) {
+            if (this.inTransaction) throw error;
             const currentMeta = await this.db.internal.findOne("__datafn_meta", [
               { field: "namespace", op: "eq", value: namespace },
             ]);
@@ -165,7 +167,7 @@ export class DatabaseSequenceStore implements SequenceStore {
         error: String(error),
         operation: "ensureMinSeq",
       });
-      throw error;
+      throw this.inTransaction ? new TransactionSequenceError(error) : error;
     }
   }
 
@@ -198,6 +200,7 @@ export class DatabaseSequenceStore implements SequenceStore {
               });
               return Array.from({ length: count }, (_, i) => 1 + i);
             } catch (error) {
+              if (this.inTransaction) throw error;
               this.logger?.warn("Sequence allocation create retry", {
                 attempt,
                 error: String(error),
@@ -224,6 +227,7 @@ export class DatabaseSequenceStore implements SequenceStore {
 
               return Array.from({ length: count }, (_, i) => currentSeq + i);
             } catch (error) {
+              if (this.inTransaction) throw error;
               this.logger?.warn("Sequence allocation CAS retry", {
                 attempt,
                 error: String(error),
@@ -233,6 +237,9 @@ export class DatabaseSequenceStore implements SequenceStore {
             }
           }
         } catch (error) {
+          // InnoDB can roll back the whole transaction on a deadlock. Never
+          // issue a subsequent statement on that connection from this write.
+          if (this.inTransaction) throw new TransactionSequenceError(error);
           if (attempt === MAX_RETRIES - 1) {
             this.logger?.error("Failed to get next serverSeq after max retries", {
               error: String(error),
@@ -266,8 +273,14 @@ export class DatabaseSequenceStore implements SequenceStore {
         operation: "getCurrent",
         resource: "__datafn_meta",
       });
-      throw error;
+      throw this.inTransaction ? new TransactionSequenceError(error) : error;
     }
+  }
+}
+
+class TransactionSequenceError extends Error {
+  constructor(readonly cause: unknown) {
+    super("Sequence allocation failed inside a database transaction");
   }
 }
 
@@ -285,10 +298,10 @@ export class ChainedSequenceStore implements SequenceStore {
     private lastKnownPrimarySeq = new Map<string, number>(),
   ) {}
 
-  withDb(db: Adapter): SequenceStore {
+  withDb(db: Adapter, inTransaction = false): SequenceStore {
     return new ChainedSequenceStore(
       this.primary,
-      this.secondary.withDb?.(db) ?? this.secondary,
+      this.secondary.withDb?.(db, inTransaction) ?? this.secondary,
       this.logger,
       // Primary allocations are external to the database transaction. Share
       // their high-water marks so a transaction-bound fallback can never
@@ -385,6 +398,7 @@ export class ChainedSequenceStore implements SequenceStore {
       await this.persistPrimaryHighWater(namespace, seqs[seqs.length - 1]);
       return seqs;
     } catch (error) {
+      if (error instanceof TransactionSequenceError) throw error;
       this.logger?.warn("Primary sequence store failed, using database sequence path", {
         error: String(error),
         operation: "getNextN",
@@ -405,6 +419,7 @@ export class ChainedSequenceStore implements SequenceStore {
       }
       return await this.primary.getCurrent(namespace);
     } catch (error) {
+      if (error instanceof TransactionSequenceError) throw error;
       this.logger?.warn("Primary sequence store failed for getCurrent, using database sequence path", {
         error: String(error),
         operation: "getCurrent",

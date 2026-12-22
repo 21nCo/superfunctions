@@ -223,11 +223,11 @@ const ABSENT_COLUMN = "__datafn_absent_column_probe";
 
 async function addChangesRevColumns(adapter: Adapter): Promise<boolean> {
   const rawSql = adapter.rawSql;
-  if (!rawSql) {
+  if (!rawSql || adapter.id === "prisma") {
     // Stores without a fixed schema (memory, KV) keep any column.
     if (adapter.capabilities?.schema?.constraints !== true) return true;
-    // A SQL database reached without raw SQL (Prisma) cannot be altered
-    // here: change rows carry `rev` only if the table already has both
+    // SQL schemas managed by Prisma or reached without raw SQL may be owned
+    // by another role. Change rows carry `rev` only if the table already has both
     // columns. A probe is trusted only when the same probe on a column that
     // cannot exist fails (a driver that reads an unknown quoted name as a
     // string literal accepts both), otherwise no change row records `rev`.

@@ -61,7 +61,11 @@ import {
   endNamespaceErase,
   namespaceEraseGeneration,
   namespaceEraseScrubCursor,
+  namespaceEraseStorageId,
+  prepareNamespaceEraseFence,
+  runNamespaceFenceTransaction,
   saveNamespaceEraseScrubCursor,
+  supportsNamespaceEraseFence,
 } from "./namespace-erase-state.js";
 import { ACTOR_REVOCATIONS_RESOURCE } from "./execution/sync/pull.js";
 import { COMMIT_EVENT_FENCE_TABLE } from "./execution/commit-events.js";
@@ -582,6 +586,15 @@ export async function eraseDatafnNamespace(
 ): Promise<DatafnNamespaceEraseResult> {
   assertErasableNamespace(input.namespace);
   const { namespace, db, crossNamespaceDb, schema } = input;
+  let erase: RunningNamespaceErase | undefined;
+  const fenced = supportsNamespaceEraseFence(db);
+  if (fenced) {
+    // Claim the odd generation before any plugin or database deletion. The
+    // claim waits for earlier writers, and later writers refuse that generation.
+    await prepareNamespaceEraseFence(db, namespace);
+    await ensureInternalTable(db, CHANGES_TABLE);
+    erase = await runNamespaceFenceTransaction(db, namespace, (tx) => beginNamespaceErase(tx, namespace, true));
+  }
   const principals = [
     ...new Set(
       (input.options?.principalIds ?? [namespace])
@@ -685,13 +698,14 @@ export async function eraseDatafnNamespace(
   // found by their changes (catchUp). Clones of the namespace are refused
   // from before the first tombstone until the erase has finished (see
   // namespace-erase-state.ts).
-  const erase = await beginNamespaceErase(db, namespace);
+  erase ??= await beginNamespaceErase(db, namespace);
+  const generation = erase.generation;
   // Rows are tombstoned and deleted only while this call still owns the
   // erase (checked before each write); each destructive statement is also
   // bounded by the fence below, so a call another one took over cannot
   // remove what was written after it (see namespace-erase-state.ts).
   const assertEraseOwner = async () => {
-    if (await namespaceEraseGeneration(db, namespace, true) !== erase.generation) {
+    if (await namespaceEraseGeneration(db, namespace, true) !== generation) {
       throw new DatafnNamespaceEraseError("DATAFN_NAMESPACE_ERASE_SUPERSEDED", "another call took this erase over; retry to complete it");
     }
   };
@@ -800,7 +814,11 @@ export async function eraseDatafnNamespace(
     ]));
     if (table === CHANGES_TABLE && writeTombstones) await scrubDeleteChanges(input, fence);
   }
-  if (!(await endNamespaceErase(db, namespace, erase))) {
+  const completedErase = erase;
+  const ended = fenced
+    ? await runNamespaceFenceTransaction(db, namespace, (tx) => endNamespaceErase(tx, namespace, completedErase))
+    : await endNamespaceErase(db, namespace, completedErase);
+  if (!ended) {
     throw new DatafnNamespaceEraseError("DATAFN_NAMESPACE_ERASE_SUPERSEDED", "another call took this erase over; retry to complete it");
   }
 
@@ -1349,7 +1367,13 @@ const cursorId = (namespace: string, key: string) => `${ERASE_CURSOR_MARKER}:${J
  * a rescan (and repeated delete changes), never a missed row.
  */
 async function readCursor(input: NamespaceEraseInput, key: string, start: number): Promise<EraseCursor | undefined> {
-  const row = await input.db.internal.findOne(IDEMPOTENCY_TABLE, [{ field: "id", op: "eq", value: cursorId(input.namespace, key) }]);
+  const legacyId = cursorId(input.namespace, key);
+  const id = namespaceEraseStorageId(input.db, legacyId);
+  const find = async (id: string) => {
+    const row = await input.db.internal.findOne(IDEMPOTENCY_TABLE, [{ field: "id", op: "eq", value: id }]);
+    return row?.id === id ? row : undefined;
+  };
+  const row = (await find(id)) ?? (id !== legacyId ? await find(legacyId) : undefined);
   try {
     const cursor = row ? JSON.parse(String(row.result)) as EraseCursor : undefined;
     return cursor?.start === start ? cursor : undefined;
@@ -1359,7 +1383,7 @@ async function readCursor(input: NamespaceEraseInput, key: string, start: number
 }
 
 async function saveCursor(input: NamespaceEraseInput, key: string, cursor: EraseCursor): Promise<void> {
-  const id = cursorId(input.namespace, key);
+  const id = namespaceEraseStorageId(input.db, cursorId(input.namespace, key));
   const result = JSON.stringify(cursor);
   if (await input.db.internal.update(IDEMPOTENCY_TABLE, [{ field: "id", op: "eq", value: id }], { result }) > 0) return;
   await input.db.internal.create(IDEMPOTENCY_TABLE, {

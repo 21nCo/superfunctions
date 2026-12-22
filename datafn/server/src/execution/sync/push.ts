@@ -71,6 +71,7 @@ import {
   withCommitEvents,
   type DatafnCommitEventsConfig,
 } from "../commit-events.js";
+import { NamespaceEraseFenceError, prepareNamespaceWriteFence } from "../../namespace-erase-state.js";
 import { validateShareableOperationAccess } from "../../validation/authz.js";
 import type { DatafnPushRevision } from "@datafn/core";
 import {
@@ -1377,6 +1378,17 @@ export async function executePush(
       continue;
     }
 
+    let eraseFence: Awaited<ReturnType<typeof prepareNamespaceWriteFence>>;
+    if (hasTransaction) {
+      try {
+        eraseFence = await prepareNamespaceWriteFence(db, namespace);
+      } catch (error) {
+        if (!(error instanceof NamespaceEraseFenceError)) throw error;
+        await recordMutationFailure(mut, error.code, error.message, "$", { remember: false, retryable: error.retryable });
+        continue;
+      }
+    }
+
     const shareableAuthz = await validateShareableOperationAccess({
       db,
       schema,
@@ -1453,14 +1465,14 @@ export async function executePush(
       const pendingChangeEvents: number[] = [];
       // Settle replays and store their successful results under the same fence as capture.
       const useCommitEventFence = canTakeCommitEventFence && (mut.operation !== "unrelate" || captureDeletes);
-      const txIdempotency = useCommitEventFence && idempotencyStore.withDb ? idempotencyStore : null;
+      const txIdempotency = (useCommitEventFence || eraseFence) && idempotencyStore.withDb ? idempotencyStore : null;
       let txReplay: MutationResult | null = null;
       let txReceiptConflict = false;
       let storedWithWrite = false;
       try {
-        if (useCommitEventFence) {
+        if (useCommitEventFence || eraseFence) {
           // Initialize durable tables before any transaction starts.
-          await ensureCommitEventTables(db, namespace);
+          if (useCommitEventFence) await ensureCommitEventTables(db, namespace);
           try {
             await txIdempotency?.ensureReady?.();
           } catch (error) {
@@ -1468,9 +1480,10 @@ export async function executePush(
           }
         }
         const fenceNamespace = useCommitEventFence ? namespace : undefined;
-        await runCommitEventTransaction(db, { captureDeletes, fenceNamespace }, async (txAdapter) => {
+        await runCommitEventTransaction(db, { captureDeletes, fenceNamespace, eraseFence }, async (txAdapter) => {
           const txStore = txIdempotency?.withDb!(txAdapter);
           if (txStore) {
+            await txStore.verifyWriteTransaction?.();
             let stored: MutationResult | null;
             try {
               stored = await txStore.get(mut.clientId, mut.mutationId, mut);
@@ -1564,7 +1577,9 @@ export async function executePush(
         mutationSucceeded = true;
       } catch (err: any) {
         try {
-          if (err?.__opFailed) {
+          if (err instanceof NamespaceEraseFenceError) {
+            await recordMutationFailure(mut, err.code, err.message, "$", { remember: false, retryable: err.retryable });
+          } else if (err?.__opFailed) {
             await recordMutationFailure(mut, err.code, err.message, err.path);
           } else if (isCommitEventsUnavailable(err)) {
             // DATA-54: the commit-event fence could not be taken, so nothing
