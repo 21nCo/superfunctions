@@ -14,7 +14,7 @@ import { catchfnDriver } from "./drivers/catchfn.js";
 import { logfnDriver, logfnPythonDriver, probePython, pythonRequest, unredactedHooks } from "./drivers/logfn.js";
 import { evaluate, resolveCase, resolveSpan, runCase, type Driver } from "./evaluate.js";
 import { RECORD, describeFloor, expectCoverage, expectSpansLocated, readFloor } from "./floor-suite.js";
-import { decodeLogfnPythonCase, readLogfnPythonCases, writeLogfnPythonCases } from "./logfn-python-export.js";
+import { decodeExportValue, decodeLogfnPythonCase, encodeString, readLogfnPythonCases, writeLogfnPythonCases } from "./logfn-python-export.js";
 import { buildInput, validateManifest } from "./schema.js";
 
 /**
@@ -157,6 +157,12 @@ describe("LogFn and CatchFn corpus cases", () => {
     // Exact check ignores shared fragments (`example.com`), catches exact `cy@example.com`, and handles text absent from input.
     const keptFragmentOnly = evaluate(stubDriver, spans, { output: "example.com\n\u0000\n[redacted]", value: {} });
     expect(keptFragmentOnly.missed).toEqual([]);
+    // The parts that identify each address stay checked, so a key that keeps one still fails.
+    const distinctiveParts = spans.hidden.filter((span) => !span.exact).map((span) => span.text);
+    expect(distinctiveParts).toEqual(["ada", "bob"]);
+    for (const part of distinctiveParts) {
+      expect(evaluate(stubDriver, spans, { output: `${part}@[redacted]`, value: {} }).missed, part).toHaveLength(1);
+    }
     const leakedExact = evaluate(stubDriver, spans, { output: "cy@example.com", value: {} });
     expect(leakedExact.missed).toEqual(["exact:cy@example.com"]);
     const customCase = logfnCases.find((entry) => entry.id === "logfn/vector/custom-replacement")!;
@@ -170,6 +176,7 @@ describe("LogFn and CatchFn corpus cases", () => {
     const input = buildInput(allowlisted);
     const spans = resolveCase(allowlisted, input);
     expect(spans.hidden.map((span) => [span.path, span.text, span.scoped])).toEqual([
+      [undefined, "bob", undefined],
       ["msg", "ada@example.com", true],
       ["ctx.support.password", "pw", true],
       ["ctx.other", "bob@example.com", true],
@@ -186,6 +193,15 @@ describe("LogFn and CatchFn corpus cases", () => {
     expect(evaluate(stubDriver, spans, { output: JSON.stringify(leakedMsg), value: leakedMsg }).missed).toEqual(["msg:8-23"]);
     const leakedPw = { msg: "contact [redacted]", ctx: { support: { email: "help@example.com", password: "pw" }, other: "[redacted]" }, userId: "ada@example.com" };
     expect(evaluate(stubDriver, spans, { output: JSON.stringify(leakedPw), value: leakedPw }).missed).toEqual(["ctx.support.password:0-2"]);
+  });
+
+  it("checks exact spans in the serialized event as well as the flattened text", async () => {
+    const testCase = logfnCases.find((entry) => entry.id === "logfn/vector/custom-replacement")!;
+    const run = await logfnDriver.run(testCase, buildInput(testCase));
+    expect(JSON.parse(run.serialized!)).toEqual(run.value);
+    const serialized = JSON.stringify({ msg: 'say "hi"' });
+    const spans = { hidden: [{ label: "escaped", text: '\\"hi\\"', exact: true as const }, { label: "key", text: '"msg":', exact: true as const }], safe: [] };
+    expect(evaluate(logfnDriver, spans, { output: 'msg\n\u0000\nsay "hi"', value: JSON.parse(serialized), serialized }).missed).toEqual(["escaped", "key"]);
   });
 
   it("imports the CatchFn expanding and many-key byte-budget fixtures and measures outputBytes", async () => {
@@ -217,6 +233,16 @@ describe("LogFn and CatchFn corpus cases", () => {
       expect(performance.now() - started).toBeLessThan(5_000);
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("never splits a surrogate pair when exporting text to Python", () => {
+    const face = "\u{1F600}";
+    for (const text of [`ab${face}cd`, `a${face}`.repeat(4), `a${face.repeat(300)}b`, `${face}x`.repeat(200)]) {
+      const encoded = encodeString(text, true);
+      expect(encoded).not.toBe(text);
+      expect(JSON.stringify(encoded)).not.toMatch(/\\ud[89a-f]/i);
+      expect(decodeExportValue(encoded)).toBe(text);
     }
   });
 

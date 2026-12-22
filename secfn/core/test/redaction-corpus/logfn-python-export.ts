@@ -43,9 +43,11 @@ export interface ExportedLogfnPythonFile {
   cases: ExportedLogfnPythonCase[];
 }
 
+/** Chunks by code point: Python never rejoins a surrogate pair split across two JSON strings. */
 function splitChunks(text: string, size = 3): { $cat: string[] } {
+  const points = Array.from(text);
   const parts: string[] = [];
-  for (let index = 0; index < text.length; index += size) parts.push(text.slice(index, index + size));
+  for (let index = 0; index < points.length; index += size) parts.push(points.slice(index, index + size).join(""));
   return { $cat: parts };
 }
 
@@ -58,23 +60,30 @@ function shouldChunk(text: string, underSecretKey: boolean): boolean {
   return scanner.scanContent(text, { path: "export.json" }).length > 0;
 }
 
-/** Compresses long repeated runs (e.g. 64 KiB adversarial strings) into `$repeat` and chunks credential-shaped literals into `$cat`. */
-function encodeString(text: string, underSecretKey = false): unknown {
+/**
+ * Compresses long repeated runs (e.g. 64 KiB adversarial strings) into `$repeat` and chunks credential-shaped
+ * literals into `$cat`. Every cut falls between code points, so no part holds half a surrogate pair.
+ */
+export function encodeString(text: string, underSecretKey = false): unknown {
   if (text.length >= 256) {
-    const mid = Math.floor(text.length / 2);
-    for (let period = 1; period <= 24; period += 1) {
-      const unit = text.slice(mid, mid + period);
-      if (text.slice(mid + period, mid + 2 * period) !== unit) continue;
+    const points = Array.from(text);
+    const mid = Math.floor(points.length / 2);
+    const repeats = (left: number, right: number, period: number) => {
+      for (let offset = 0; offset < period; offset += 1) if (points[left + offset] !== points[right + offset]) return false;
+      return true;
+    };
+    for (let period = 1; period <= 24 && mid + 2 * period <= points.length; period += 1) {
+      if (!repeats(mid, mid + period, period)) continue;
       let start = mid;
-      while (start >= period && text.slice(start - period, start) === unit) start -= period;
+      while (start >= period && repeats(start - period, mid, period)) start -= period;
       let end = mid + period;
-      while (end + period <= text.length && text.slice(end, end + period) === unit) end += period;
+      while (end + period <= points.length && repeats(end, mid, period)) end += period;
       const count = (end - start) / period;
       if (count >= 32) {
         const parts: unknown[] = [];
-        if (start > 0) parts.push(encodeString(text.slice(0, start), underSecretKey));
-        parts.push({ $repeat: [unit, count] });
-        if (end < text.length) parts.push(encodeString(text.slice(end), underSecretKey));
+        if (start > 0) parts.push(encodeString(points.slice(0, start).join(""), underSecretKey));
+        parts.push({ $repeat: [points.slice(mid, mid + period).join(""), count] });
+        if (end < points.length) parts.push(encodeString(points.slice(end).join(""), underSecretKey));
         return parts.length === 1 ? parts[0] : { $cat: parts };
       }
     }

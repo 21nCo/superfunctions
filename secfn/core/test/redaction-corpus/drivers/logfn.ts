@@ -23,7 +23,7 @@ function split(input: unknown): { input: Record<string, unknown>; layers: Redact
 /** Both runtimes see the redacted event as its JSON text, as a sink writes it. */
 function run(json: string): DriverRun {
   const value: unknown = JSON.parse(json);
-  return { output: flatten(value), value };
+  return { output: flatten(value), value, serialized: json };
 }
 
 /**

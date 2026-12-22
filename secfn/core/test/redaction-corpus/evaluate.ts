@@ -6,6 +6,8 @@ import { buildInput, type CaseEntry, type HiddenSpec, type Product, type Redacti
 export interface DriverRun {
   /** Every string a reader of the output can see, joined. */
   output: string;
+  /** The serialized event text a sink writes, when the product has one; global exact spans are checked in it too. */
+  serialized?: string;
   /** Detector entries only: the matched text of each finding. */
   findings?: string[];
   /** Redactor entries: the structured output, for checking named safe fields by path. */
@@ -209,7 +211,9 @@ export function evaluate(driver: Driver, spans: ResolvedCase, run: DriverRun): C
   const findings = run.findings ?? [];
   const visibleIn = (output: string, text: string, exact = false) =>
     output.includes(text) || (!exact && fragments(text).some((part) => output.includes(part)));
-  const visible = (text: string, exact = false) => visibleIn(run.output, text, exact);
+  // Flattening drops JSON escapes and punctuation, so an exact text is looked for in the serialized event as well.
+  const visible = (text: string, exact = false) =>
+    visibleIn(run.output, text, exact) || (exact && run.serialized !== undefined && run.serialized.includes(text));
   // A scoped span whose field is gone from the output is not hidden there: the value may have moved, so it counts as missed.
   const outputAt = (path: string): string | undefined => {
     const scoped = readPath(run.value, path);

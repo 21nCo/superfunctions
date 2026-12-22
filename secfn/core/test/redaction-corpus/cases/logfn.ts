@@ -251,7 +251,8 @@ export const VECTORS_WITHOUT_HIDDEN: Record<string, string> = {};
 
 /**
  * A vector's hidden spans are:
- * - every `absent` entry as an exact-output spec (independent of input offsets and fragments);
+ * - every `absent` entry as an exact-output spec (independent of input offsets and fragments), plus the entry or
+ *   its distinctive parts as ordinary spans, so a surviving fragment still counts;
  * - its `$match.excludes` texts and the input text its expected output replaces with the marker, checked
  *   globally when distinctive and not kept elsewhere, or scoped to its own path when an allowlisted copy
  *   survives elsewhere or the replaced value is short / shares a fragment with another field.
@@ -270,7 +271,8 @@ function vectorCase(vector: Vector, defaultMarker: string): RedactionCase {
   const unscopedHidden = new Set<string>();
   const scopedHidden = new Map<string, { text: string; path: string; scoped: true }>();
 
-  for (const span of excluded(vector.expected)) {
+  // An exact spec has no fragment checks, so the distinctive parts of each `absent` entry stay checked on their own.
+  for (const span of [...(vector.absent ?? []), ...excluded(vector.expected)]) {
     for (const item of checkable(span, text, marker, kept)) unscopedHidden.add(item);
   }
   for (const { path, text: span } of replacedSpans(event, vector.expected, marker)) {
@@ -285,8 +287,8 @@ function vectorCase(vector: Vector, defaultMarker: string): RedactionCase {
     const expectedText = atExpected === undefined ? "" : typeof atExpected === "string" ? atExpected : flatten(atExpected, { stacks: false });
     if (scopeText !== undefined && scopeText.includes(span) && !expectedText.includes(span) && distinctive(span, scopeText)) {
       scopedHidden.set(`${path}\0${span}`, { text: span, path, scoped: true });
-      continue;
     }
+    // The distinctive parts of a scoped span must still leave the whole output, not only its own field.
     for (const item of checkable(span, text, marker, kept)) unscopedHidden.add(item);
   }
 

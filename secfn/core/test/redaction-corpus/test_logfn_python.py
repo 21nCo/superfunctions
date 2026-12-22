@@ -9,11 +9,17 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
 import subprocess
 import sys
+import tempfile
+import threading
+import time
 from pathlib import Path
 from typing import Any
+
+import pytest
 
 CORPUS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = CORPUS_DIR.parents[3]
@@ -24,7 +30,11 @@ CASES_FILE = CORPUS_DIR / "floor" / "logfn-python-cases.json"
 FLOOR_FILE = CORPUS_DIR / "floor" / "logfn-python.json"
 
 SEPARATOR = "\n\u0000\n"
-FRAGMENT_SPLIT = re.compile(r'[\s\ufeff,;&#"\'=:/@?]+')
+# Longest wait for one reply, as in `drivers/logfn.ts`: a hung redactor fails its case instead of stalling the job.
+REPLY_TIMEOUT_SECONDS = 120.0
+# JavaScript's `\s`, spelled out: Python's also matches U+001C-U+001F and U+0085 and omits U+FEFF.
+JS_WHITESPACE = r"\t-\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+FRAGMENT_SPLIT = re.compile(rf"[{JS_WHITESPACE},;&#\"'=:/@?]+")
 _MISSING = object()
 
 
@@ -101,7 +111,8 @@ def read_path(value: Any, path: str) -> Any:
 
 def fragments(text: str) -> list[str]:
     """Mirrors `fragments` in `evaluate.ts`."""
-    return [part for part in FRAGMENT_SPLIT.split(text) if len(part) >= 3 and part != text]
+    # Lengths are UTF-16 code units, as in JavaScript.
+    return [part for part in FRAGMENT_SPLIT.split(text) if len(part.encode("utf-16-le", "surrogatepass")) >= 6 and part != text]
 
 
 def strict_equal(left: Any, right: Any) -> bool:
@@ -119,8 +130,9 @@ def visible_in(output: str, text: str, exact: bool = False) -> bool:
     return text in output or (not exact and any(part in output for part in fragments(text)))
 
 
-def evaluate_case(case: dict[str, Any], value: Any) -> dict[str, list[str]]:
-    """Mirrors `evaluate` in `evaluate.ts` for `mode: 'redact'`."""
+def evaluate_case(case: dict[str, Any], serialized: str) -> dict[str, list[str]]:
+    """Mirrors `evaluate` in `evaluate.ts` for `mode: 'redact'`; `serialized` is the event's JSON text."""
+    value = json.loads(serialized)
     output = flatten(value)
     hidden: list[str] = []
     missed: list[str] = []
@@ -138,7 +150,8 @@ def evaluate_case(case: dict[str, Any], value: Any) -> dict[str, list[str]]:
                 scoped_text = scoped if isinstance(scoped, str) else flatten(scoped)
                 visible = visible_in(scoped_text, text, exact)
         else:
-            visible = visible_in(output, text, exact)
+            # Flattening drops JSON escapes and punctuation, so an exact text is looked for in the serialized event as well.
+            visible = visible_in(output, text, exact) or (exact and text in serialized)
         (missed if visible else hidden).append(span["label"])
 
     for span in case["safe"]:
@@ -158,38 +171,100 @@ def evaluate_case(case: dict[str, Any], value: Any) -> dict[str, list[str]]:
     return {"hidden": hidden, "missed": missed, "kept": kept, "lost": lost}
 
 
-def run_driver(requests: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Runs `drivers/logfn_python.py` once over `requests` and cleanly terminates it."""
-    proc = subprocess.Popen(
-        [sys.executable, "-I", str(DRIVER), str(LOGFN_SRC), str(LOGFN_TESTS)],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-    )
-    assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
+def run_driver(
+    case_ids: list[str],
+    requests: list[dict[str, Any]],
+    *,
+    command: list[str] | None = None,
+    timeout: float = REPLY_TIMEOUT_SECONDS,
+) -> list[dict[str, Any]]:
+    """Runs one worker over `requests`; a worker that stops replying is killed and its case named."""
     replies: list[dict[str, Any]] = []
-    try:
-        for request in requests:
-            proc.stdin.write(json.dumps(request) + "\n")
-            proc.stdin.flush()
-            line = proc.stdout.readline()
-            assert line, f"logfn_python.py exited early: {proc.stderr.read()}"
-            reply = json.loads(line)
-            assert "error" not in reply, f"logfn_python.py error: {reply['error']}"
-            replies.append(reply)
-    finally:
+    # stderr goes to a file, so a chatty worker never blocks on a full pipe.
+    with tempfile.TemporaryFile() as stderr:
+        proc = subprocess.Popen(
+            command or [sys.executable, "-I", str(DRIVER), str(LOGFN_SRC), str(LOGFN_TESTS)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=stderr,
+            text=True,
+            encoding="utf-8",
+        )
+        assert proc.stdin is not None and proc.stdout is not None
         try:
-            proc.stdin.close()
-        except OSError:
-            pass
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait(timeout=5)
+            for case_id, request in zip(case_ids, requests, strict=True):
+                expired = threading.Event()
+
+                def expire(expired: threading.Event = expired) -> None:
+                    expired.set()
+                    proc.kill()
+
+                # Killing the worker ends a blocked write or read alike.
+                timer = threading.Timer(timeout, expire)
+                timer.start()
+                try:
+                    proc.stdin.write(json.dumps(request) + "\n")
+                    proc.stdin.flush()
+                    line = proc.stdout.readline()
+                except OSError:
+                    line = ""
+                finally:
+                    timer.cancel()
+                    timer.join()
+                if expired.is_set():
+                    pytest.fail(f"{case_id}: logfn_python.py did not reply within {timeout:g}s")
+                if not line:
+                    proc.wait(timeout=5)
+                    stderr.seek(0)
+                    pytest.fail(f"{case_id}: logfn_python.py exited early: {stderr.read().decode('utf-8', 'replace')}")
+                reply = json.loads(line)
+                assert "error" not in reply, f"{case_id}: logfn_python.py error: {reply['error']}"
+                replies.append(reply)
+        finally:
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+            proc.stdout.close()
     return replies
+
+
+def test_worker_that_stops_replying_fails_its_case_and_is_reaped(tmp_path: Path) -> None:
+    pid_file = tmp_path / "pid"
+    stalled = (
+        "import os, pathlib, sys, time\n"
+        "pathlib.Path(sys.argv[1]).write_text(str(os.getpid()))\n"
+        "sys.stdin.readline()\n"
+        "print('{\"output\": \"{}\"}', flush=True)\n"
+        "time.sleep(60)\n"
+    )
+    started = time.monotonic()
+    with pytest.raises(pytest.fail.Exception, match=r"logfn/second: .* did not reply within 2s"):
+        run_driver(["logfn/first", "logfn/second"], [{}, {}], command=[sys.executable, "-I", "-c", stalled, str(pid_file)], timeout=2)
+    assert time.monotonic() - started < 30
+    with pytest.raises(ProcessLookupError):
+        os.kill(int(pid_file.read_text()), 0)
+
+
+def test_worker_that_exits_early_reports_its_case_and_stderr() -> None:
+    with pytest.raises(pytest.fail.Exception, match="logfn/only: .*exited early: test failure"):
+        run_driver(["logfn/only"], [{}], command=[sys.executable, "-I", "-c", "import sys; sys.exit('test failure')"])
+
+
+def test_exact_spans_are_checked_in_the_serialized_event() -> None:
+    serialized = json.dumps({"msg": 'say "hi"'})
+    case = {"hidden": [{"label": "exact", "text": '\\"hi\\"', "exact": True}, {"label": "key", "text": '"msg":', "exact": True}], "safe": []}
+    assert evaluate_case(case, serialized)["missed"] == ["exact", "key"]
+
+
+def test_fragments_match_javascript_whitespace_and_length() -> None:
+    assert fragments("abc\x85def ghi\ufeffjkl") == ["abc\x85def", "ghi", "jkl"]
+    assert fragments("\U0001f600\U0001f600 a") == ["\U0001f600\U0001f600"]
 
 
 def test_logfn_python_exported_cases_match_recorded_floor() -> None:
@@ -208,10 +283,10 @@ def test_logfn_python_exported_cases_match_recorded_floor() -> None:
         }
         for case in cases
     ]
-    replies = run_driver(requests)
+    replies = run_driver([case["id"] for case in cases], requests)
     recorded: dict[str, dict[str, list[str]]] = {}
     for case, reply in zip(cases, replies, strict=True):
-        entry = evaluate_case(case, json.loads(reply["output"]))
+        entry = evaluate_case(case, reply["output"])
         recorded[case["id"]] = entry
         if case["status"] == "shipped":
             assert entry["missed"] == [] and entry["lost"] == [], case["id"]
@@ -236,7 +311,7 @@ def test_logfn_python_subclass_hooks_reach_unredacted_output() -> None:
         }
         for case in subclass_cases
     ]
-    replies = run_driver(requests)
+    replies = run_driver([case["id"] for case in subclass_cases], requests)
     by_id = {case["id"]: reply["hooks"] for case, reply in zip(subclass_cases, replies, strict=True)}
 
     basic = by_id["logfn/subclass-serialization"]
