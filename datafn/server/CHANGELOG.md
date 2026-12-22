@@ -7,13 +7,14 @@ with `@datafn/client` 0.2.1.
 
 ### Fixed
 
-- `/query` with `children.*` on a forward self-referential htree relation
-  applies the resource's policy to each direct child (DATA-172):
+- Inline `children.*` on a forward self-referential htree relation, in `/query`
+  and in `/transact` query steps, applies the resource's policy to each direct
+  child (DATA-172):
   - Only fields the read policy allows are returned, and the implicit order uses
     only those fields.
   - On resources with the `archivable` or `trash` capability, archived and
-    trashed children are left out unless the query sets `includeArchived` or
-    `includeTrashed`.
+    trashed children are left out unless the query sets
+    `metadata.includeArchived` or `metadata.includeTrashed`.
 
   Unchanged: children are matched by their stored path, so a row linked only by
   its foreign key is not returned, and a readable record with a stored path and
