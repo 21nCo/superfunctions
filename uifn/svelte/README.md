@@ -76,6 +76,8 @@ Parts reference other parts of the same primitive by id: `aria-labelledby`, `ari
 
 An app's own value is kept when the part accepts it. A non-blank `aria-label` without `aria-labelledby` also removes the generated `aria-labelledby`, unless the part requires that reference (for example `Accordion.Content`). A part that protects an attribute keeps its own reference, which is then pruned like any other generated reference. Ids the app passes through `descriptionId` or `errorId` are the app's to render and are never removed from `aria-describedby` or `aria-errormessage`. These rules apply during SSR too.
 
+`Switch.Control` is named by the rendered `Switch.Label`, with no ids to write; an `aria-label` or `aria-labelledby` on the control wins. When it is mounted with none of the three and the switch's environment `mode` is `development`, the environment's `warn` and the console report `UIFN_ACCESSIBLE_NAME_MISSING` once.
+
 SSR output keeps the generated references, because the server cannot know whether a later child renders that part. Hydration removes the ones whose target is missing.
 
 ## Field controls

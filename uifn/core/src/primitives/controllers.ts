@@ -560,6 +560,7 @@ export function createSwitchController(
             checked: state.ariaChecked,
             disabled: state.disabled,
             required: state.required,
+            labelledby: ids.label,
           },
           data: {
             state: checkedState(state.checked),
@@ -592,7 +593,6 @@ export function createSwitchController(
       'label',
       () => ({
         id: ids.label,
-        attributes: { for: ids.control },
         data: { disabled: machine.getState().disabled },
       }),
       { id: true }

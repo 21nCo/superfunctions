@@ -9,4 +9,5 @@ export const SwitchDefinition: SveltePrimitiveDefinition<SwitchProps> = {
   inputNames: ["checked","defaultChecked","name","value","disabled","readOnly","required"],
   contextKey: Symbol('uifn.Switch'),
   createController: createSwitchController as never,
+  namedPart: 'control',
 };

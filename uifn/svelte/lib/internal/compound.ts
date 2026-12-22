@@ -57,6 +57,8 @@ export interface SveltePrimitiveDefinition<TInputs extends object = AnyRecord> {
    * inside a field, the primitive becomes that field's control.
    */
   readonly fieldRole?: 'field' | 'control';
+  /** The part that needs an accessible name; development mode warns when it is mounted without one. */
+  readonly namedPart?: string;
 }
 
 /** Svelte context through which a field's bridge reaches the controls rendered inside it. */
@@ -149,6 +151,11 @@ const LABELLEDBY_PROBE = '\u0000uifn-labelledby-probe';
 
 function elementKey(part: string, value: unknown): string {
   return `${part}:${value === undefined ? '' : String(value)}`;
+}
+
+/** Whether a non-blank `aria-label` or `aria-labelledby` names the part. */
+function hasAccessibleName(label: unknown, labelledby: unknown): boolean {
+  return [label, labelledby].some((value) => typeof value === 'string' && value.trim() !== '');
 }
 
 /**
@@ -322,6 +329,8 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
   /** The field control's own id when it differs from the generated control id. */
   private fieldControlId: string | null = null;
   private idReferenceChangePending = false;
+  private nameCheckQueued = false;
+  private missingNameWarned = false;
 
   constructor(
     readonly definition: SveltePrimitiveDefinition<TInputs>,
@@ -528,7 +537,41 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
     }
     let projected = project(userProps);
     if (this.definition.fieldRole === 'field') projected = this.projectFieldControlClaim(part, projected, userProps, source);
-    return this.reconcileIdReferences(projected, userProps, project, source ?? elementKey(part, value));
+    const reconciled = this.reconcileIdReferences(projected, userProps, project, source ?? elementKey(part, value));
+    if (part === this.definition.namedPart && !hasAccessibleName(reconciled.aria?.label, reconciled.aria?.labelledby)) {
+      this.scheduleNameCheck(part);
+    }
+    return reconciled;
+  }
+
+  /**
+   * Warn once, in development mode, when the part is still mounted without a
+   * name after the current render settles. The element is read rather than the
+   * projection, so a name a custom renderer writes on it counts.
+   */
+  private scheduleNameCheck(part: string): void {
+    if (this.environment.mode !== 'development' || this.missingNameWarned || this.nameCheckQueued) return;
+    if (typeof globalThis.document === 'undefined') return;
+    this.nameCheckQueued = true;
+    globalThis.queueMicrotask(() => {
+      this.nameCheckQueued = false;
+      const element = this.destroyed ? null : this.getElement(part);
+      if (!element?.isConnected) return;
+      if (hasAccessibleName(element.getAttribute('aria-label'), element.getAttribute('aria-labelledby'))) return;
+      this.missingNameWarned = true;
+      const name = `${this.definition.name}.${part[0]!.toUpperCase()}${part.slice(1)}`;
+      this.warn(
+        'UIFN_ACCESSIBLE_NAME_MISSING',
+        part,
+        `${name} has no accessible name. Render ${this.definition.name}.Label, or set aria-label or aria-labelledby on ${name}.`,
+      );
+    });
+  }
+
+  /** Report through the environment's `warn`, and on the console in development mode. */
+  private warn(code: string, part: string, message: string, details?: Readonly<Record<string, unknown>>): void {
+    this.environment.warn?.({ code, component: this.definition.name, part, message, ...(details ? { details } : {}) });
+    if (this.environment.mode === 'development') console.warn(`[uifn] ${message}`);
   }
 
   /**
@@ -590,14 +633,7 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
 
   private warnFieldControlDuplicate(control: string, refused: string): void {
     const message = `${refused} is not used as the ${this.definition.name}'s control: ${control} was rendered first. Render one control per ${this.definition.name}.`;
-    this.environment.warn?.({
-      code: 'UIFN_FIELD_CONTROL_DUPLICATE',
-      component: this.definition.name,
-      part: 'control',
-      message,
-      details: { control, refused },
-    });
-    if (this.environment.mode === 'development') console.warn(`[uifn] ${message}`);
+    this.warn('UIFN_FIELD_CONTROL_DUPLICATE', 'control', message, { control, refused });
   }
 
   /**

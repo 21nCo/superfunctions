@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.37
+
+- `Switch.Control` is named by the rendered `Switch.Label`; an explicit `aria-label` or `aria-labelledby` on the control wins. In development mode a control mounted with no name is reported once as `UIFN_ACCESSIBLE_NAME_MISSING`.
+
 ## 0.0.36
 
 - Apply inline CSS strings after generated part styles, including during reactive updates.

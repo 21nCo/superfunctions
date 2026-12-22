@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { createSwitchController } from './controllers';
 import { createSwitchRuntime } from './switch';
 
 describe('switch primitive', () => {
@@ -44,5 +45,15 @@ describe('switch primitive', () => {
     expect(machine.state.checked).toBe(true);
     expect(machine.state.ariaChecked).toBe('true');
     expect(machine.state.pressed).toBe(true);
+  });
+
+  it('names the control with the label part, which renders as a span and has no for', () => {
+    const { control, label } = createSwitchController({}, { scopeId: 'alerts' }).parts;
+    const labelProps = label.getProps();
+
+    expect(labelProps.id).toBeTruthy();
+    expect(control.getProps().aria?.labelledby).toBe(labelProps.id);
+    expect(labelProps.attributes?.for).toBeUndefined();
+    expect(control.getProps({ aria: { labelledby: 'app-heading' } }).aria?.labelledby).toBe('app-heading');
   });
 });
