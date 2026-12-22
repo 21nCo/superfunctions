@@ -1888,5 +1888,159 @@ describe('createDownloadDescriptorCache', () => {
       second.headers.range.values.push('mutated');
       expect(cache.peek(req)).toEqual(expected);
     });
+
+    it('never starts the built-in fetch when the final scope poll blocks past the deadline', async () => {
+      let perfMs = 1_000;
+      const perfSpy = vi.spyOn(performance, 'now').mockImplementation(() => perfMs);
+      try {
+        const polledScope: PolledDownloadDescriptorCacheScope = { ...SCOPE_A, sessionGeneration: 'gen-1' };
+        let polls = 0;
+        let slowPoll = 0;
+        let pollsAtFetch = 0;
+        const fetchSpy = vi.fn(async () => {
+          pollsAtFetch = polls;
+          return new Response(JSON.stringify({ ok: true, result: makeDescriptor('deadline') }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        });
+        const cache = createDownloadDescriptorCache({
+          getScope: () => {
+            polls += 1;
+            if (polls === slowPoll) perfMs += 60;
+            return polledScope;
+          },
+          timeoutMs: 50,
+          getAuthHeaders: (scope) => testAuthHeaders(scope),
+          fetch: fetchSpy as unknown as typeof fetch,
+        });
+        const req = { fileId: 'file_slow_final_poll', intent: 'download' as const };
+        await cache.resolve(req).catch(() => undefined);
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+        fetchSpy.mockClear();
+        polls = 0;
+        slowPoll = pollsAtFetch;
+        await expect(cache.resolve(req)).rejects.toMatchObject({ name: 'TimeoutError' });
+        expect(polls).toBeGreaterThanOrEqual(slowPoll);
+        expect(fetchSpy).not.toHaveBeenCalled();
+      } finally {
+        perfSpy.mockRestore();
+      }
+    });
+
+    it.each(['forceRefresh', 'signal', 'variant', 'scope'] as const)(
+      'never starts a custom resolver when the request %s accessor signs out',
+      async (field) => {
+        const cache = createDownloadDescriptorCache({ scope: SCOPE_A, now: createClock().now, defaultTtlMs: 60_000 });
+        const request = { fileId: 'file_request_accessor', intent: 'download' as const };
+        Object.defineProperty(request, field, {
+          enumerable: true,
+          get() { cache.setScope(null); return undefined; },
+        });
+        const loader = vi.fn(async () => makeBoundResult('must-not-load', SCOPE_A));
+        await expect(cache.resolve(request, loader)).rejects.toMatchObject({ code: 'FILEFN_DESCRIPTOR_CACHE_SCOPE_REQUIRED' });
+        expect(loader).not.toHaveBeenCalled();
+        expect(cache.size).toBe(0);
+      },
+    );
+
+    it.each(['resolver', 'auth header provider'] as const)('never starts a custom %s when attaching to the caller signal signs out', async (kind) => {
+      const cache = createDownloadDescriptorCache({
+        scope: SCOPE_A,
+        now: createClock().now,
+        defaultTtlMs: 60_000,
+        ...(kind === 'resolver' ? {} : { getAuthHeaders: () => { started(); return { authorization: 'Bearer test-token' }; } }),
+      });
+      const started = vi.fn();
+      const { signal } = new AbortController();
+      const addEventListener = signal.addEventListener.bind(signal);
+      vi.spyOn(signal, 'addEventListener').mockImplementation((...args: Parameters<typeof addEventListener>) => {
+        cache.setScope(null);
+        addEventListener(...args);
+      });
+      await expect(
+        cache.resolve({ fileId: 'file_signal_signout', intent: 'download', signal }, async () => {
+          started();
+          return makeBoundResult('must-not-load', SCOPE_A);
+        }),
+      ).rejects.toMatchObject({ code: 'FILEFN_DESCRIPTOR_CACHE_STALE_RESPONSE' });
+      expect(started).not.toHaveBeenCalled();
+    });
+
+    it('stores and delivers the verified contents when the resolver result changes during verification', async () => {
+      const verdict = createDeferred<boolean>();
+      const seen: DownloadDescriptor[] = [];
+      const clock = createClock();
+      const cache = createDownloadDescriptorCache({
+        scope: SCOPE_A,
+        now: clock.now,
+        expirySkewMs: 0,
+        validate: (value) => value as DownloadDescriptor,
+        verifyBinding: (descriptor) => {
+          seen.push(descriptor);
+          return verdict.promise;
+        },
+        shouldCache: (descriptor) => {
+          descriptor.url = 'https://storage.example.test/changed-by-predicate';
+          return true;
+        },
+      });
+      const expiresAt = new Date(clock.now() + 60_000);
+      const shared = { descriptor: makeDescriptor('verified'), expiresAt, ttlMs: 60_000 };
+      const req = { fileId: 'file_shared_result', intent: 'download' as const };
+      const pending = cache.resolve(req, async () => shared);
+      await vi.waitFor(() => expect(seen).toEqual([makeDescriptor('verified')]));
+
+      shared.descriptor.url = 'https://storage.example.test/changed-by-resolver';
+      shared.descriptor.headers!['x-download-token'] = 'test-changed';
+      seen[0].url = 'https://storage.example.test/changed-by-verifier';
+      expiresAt.setTime(clock.now() + 3_600_000);
+      shared.ttlMs = 3_600_000;
+      verdict.resolve(true);
+
+      expect(await pending).toEqual(makeDescriptor('verified'));
+      expect(cache.peek(req)).toEqual(makeDescriptor('verified'));
+      clock.advance(60_000);
+      expect(cache.peek(req)).toBeUndefined();
+    });
+
+    it('does not share a header value that a getter changes between reads', async () => {
+      interface GetterDescriptor { url: string; headers: Record<string, unknown> }
+      const nested = { values: ['bytes=0-1'] };
+      const cache = createDownloadDescriptorCache<GetterDescriptor>({
+        scope: SCOPE_A,
+        now: createClock().now,
+        defaultTtlMs: 60_000,
+        validate: (value) => value as GetterDescriptor,
+      });
+      const req = { fileId: 'file_getter_headers', intent: 'preview' as const };
+      let reads = 0;
+      const first = await cache.resolve(req, async () => ({
+        descriptor: {
+          url: 'https://storage.example.test/getter',
+          headers: { get range() { reads += 1; return reads === 1 ? 'bytes=0-1' : nested; } },
+        },
+        authenticatedScope: SCOPE_A,
+      }));
+      nested.values.push('mutated');
+      expect(first.headers).toEqual({ range: 'bytes=0-1' });
+      expect(cache.peek(req)!.headers).toEqual({ range: 'bytes=0-1' });
+    });
+
+    it('applies maxTtlMs to reuse only when defaultTtlMs states the lifetime', async () => {
+      const clock = createClock();
+      const cache = createDownloadDescriptorCache({
+        scope: SCOPE_A, now: clock.now, defaultTtlMs: 300_000, maxTtlMs: 5_000, expirySkewMs: 0,
+      });
+      const req = { fileId: 'file_slow_host_ttl', intent: 'preview' as const };
+      const load = (elapsedMs: number) => cache.resolve(req, async () => {
+        clock.advance(elapsedMs);
+        return makeBoundResult('slow-host-ttl', SCOPE_A);
+      });
+      expect(await load(6_000)).toEqual(makeDescriptor('slow-host-ttl'));
+      expect(cache.size).toBe(0);
+      await expect(load(300_000)).rejects.toMatchObject({ code: 'FILEFN_DESCRIPTOR_CACHE_EXPIRED' });
+    });
   });
 });

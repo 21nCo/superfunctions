@@ -180,6 +180,10 @@ export interface DownloadDescriptorCacheOptions<TDescriptor = DownloadDescriptor
   monotonicNow?: () => number;
   validate?: (descriptor: unknown) => TDescriptor;
   shouldCache?: (descriptor: TDescriptor) => boolean;
+  /**
+   * Must return an independent copy. The cache keeps a private copy of each validated
+   * descriptor; `verifyBinding`, `shouldCache` and every caller receive their own.
+   */
   clone?: (descriptor: TDescriptor) => TDescriptor;
 }
 
@@ -530,27 +534,48 @@ function fallbackClone<T>(value: T, seen = new WeakMap<object, unknown>()): T {
   return out as T;
 }
 
-function isStringRecord(value: unknown): value is Record<string, string> {
-  if (!value || typeof value !== 'object') return false;
-  const proto = Object.getPrototypeOf(value);
-  return (proto === Object.prototype || proto === null) && Object.values(value).every((item) => typeof item === 'string');
-}
-
 function defaultClone<T>(value: T): T {
-  if (
-    value &&
-    typeof value === 'object' &&
-    !Array.isArray(value) &&
-    'url' in value &&
-    typeof (value as { url?: unknown }).url === 'string' &&
-    Object.keys(value).every((k) => k === 'url' || k === 'headers')
-  ) {
-    const d = value as unknown as DownloadDescriptor;
-    if (d.headers === undefined) return { url: d.url } as unknown as T;
-    // Only flat string headers are safe to copy shallowly; custom shapes are deep-cloned below.
-    if (isStringRecord(d.headers)) return { url: d.url, headers: { ...d.headers } } as unknown as T;
+  if (value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).every((k) => k === 'url' || k === 'headers')) {
+    // Each field is read once, so the values checked are the values copied.
+    const { url, headers } = value as { url?: unknown; headers?: unknown };
+    if (typeof url === 'string') {
+      if (headers === undefined) return { url } as unknown as T;
+      const proto: unknown = headers && typeof headers === 'object' ? Object.getPrototypeOf(headers) : undefined;
+      if (proto === Object.prototype || proto === null) {
+        // Only flat string headers are safe to copy shallowly; custom shapes are deep-cloned below.
+        const copied = Object.entries(headers as object);
+        if (copied.every(([, item]) => typeof item === 'string')) return { url, headers: Object.fromEntries(copied) } as unknown as T;
+      }
+    }
   }
   return typeof structuredClone === 'function' ? structuredClone(value) : fallbackClone(value);
+}
+
+/** Reads each scope field once; validation happens later in `normalizeScope`. */
+function captureScope<T>(scope: T): T {
+  if (!scope || typeof scope !== 'object' || Array.isArray(scope)) return scope;
+  const { authority, principalId, tenantId, sessionGeneration } = scope as unknown as DownloadDescriptorCacheScope;
+  return { authority, principalId, tenantId, sessionGeneration } as unknown as T;
+}
+
+/** Reads each request field once, so accessors cannot run between a scope check and its use. */
+function captureRequest(request: DownloadDescriptorCacheRequest): DownloadDescriptorCacheRequest {
+  if (!request || typeof request !== 'object') {
+    throw cacheError('FILEFN_DESCRIPTOR_CACHE_INVALID_KEY', 'Download descriptor cache request must be an object');
+  }
+  const { scope, fileId, versionId, variant, intent, signal, forceRefresh } = request;
+  return { scope: captureScope(scope), fileId, versionId, variant, intent, signal, forceRefresh: Boolean(forceRefresh) };
+}
+
+/** Copies the resolver's metadata so later changes to its object cannot alter binding or expiry. */
+function captureWrapper<TDescriptor>(wrapper: ResolvedDownloadDescriptor<TDescriptor>): ResolvedDownloadDescriptor<TDescriptor> {
+  const { descriptor, authenticatedScope, expiresAt, ttlMs } = wrapper;
+  return {
+    descriptor,
+    authenticatedScope: captureScope(authenticatedScope),
+    expiresAt: expiresAt instanceof Date ? new Date(expiresAt.getTime()) : expiresAt,
+    ttlMs,
+  };
 }
 
 export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
@@ -612,7 +637,7 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
   const defaultResolver = options.resolve;
   const transportFetch = options.fetch;
   const validateFn = (options.validate ?? validateDescriptor) as (descriptor: unknown) => TDescriptor;
-  const shouldCacheFn = options.shouldCache ?? (() => true);
+  const shouldCacheFn = options.shouldCache;
   const cloneFn = options.clone ?? defaultClone;
 
   const entries = new Map<string, CacheEntry<TDescriptor>>();
@@ -824,9 +849,6 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
   const unsubscribeScope = typeof rawUnsubscribe === 'function' ? rawUnsubscribe : undefined;
 
   function resolveTarget(request: DownloadDescriptorCacheKey, strictScope: boolean): (ScopedTarget & { key: string; scopeKey: string }) | null {
-    if (!request || typeof request !== 'object') {
-      throw cacheError('FILEFN_DESCRIPTOR_CACHE_INVALID_KEY', 'Download descriptor cache request must be an object');
-    }
     const current = syncScope();
     if (disposed) {
       if (strictScope) throw cacheError('FILEFN_DESCRIPTOR_CACHE_DISPOSED', 'Download descriptor cache was disposed');
@@ -882,7 +904,7 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
     }
 
     const hasAuthoritative = absExpiresAtMs !== undefined || relativeTtlMs !== undefined;
-    const effectiveRelativeHardMs = hasAuthoritative ? relativeTtlMs : hostTtlMs;
+    const effectiveRelativeHardMs = hasAuthoritative ? relativeTtlMs : (defaultTtlMs ?? maxTtlMs);
     if (absExpiresAtMs === undefined && effectiveRelativeHardMs === undefined) {
       return { hardExpiresAt: undefined, freshUntil: undefined };
     }
@@ -898,7 +920,7 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
       };
     }
 
-    // Relative lifetimes (`ttlMs`, `hostTtlMs`) and reuse caps (`maxTtlMs`) are evaluated
+    // Relative lifetimes (`ttlMs`, `defaultTtlMs`) and reuse caps (`maxTtlMs`) are evaluated
     // on elapsed monotonic time; wall-clock bounds apply only to authoritative `expiresAt`.
     let hardMono: number | undefined;
     if (absExpiresAtMs !== undefined) {
@@ -927,8 +949,12 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
     return { hardExpiresAt, freshUntil };
   }
 
+  /**
+   * `snapshot` is the cache's private copy: the verifier gets its own copy, so nothing
+   * outside the cache can change the verified contents before they are stored or delivered.
+   */
   async function verifyResolvedBinding(
-    validated: TDescriptor,
+    snapshot: TDescriptor,
     wrapper: ResolvedDownloadDescriptor<TDescriptor> | null,
     record: InFlightRecord<TDescriptor>,
     context: DownloadDescriptorResolveContext,
@@ -936,7 +962,7 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
     bounds?: DescriptorBounds,
   ): Promise<void> {
     let verified = usedBoundTransport;
-    if (wrapper !== null && 'authenticatedScope' in wrapper && wrapper.authenticatedScope !== undefined) {
+    if (wrapper !== null && wrapper.authenticatedScope !== undefined) {
       const resolvedScope = normalizeScope(wrapper.authenticatedScope);
       if (!scopesMatch(record.scope, resolvedScope)) {
         throw cacheError('FILEFN_DESCRIPTOR_CACHE_SCOPE_MISMATCH', 'Resolved descriptor authenticated scope does not match active cache scope');
@@ -944,7 +970,11 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
       verified = true;
     }
     if (verifyBindingFn) {
-      const pending = verifyBindingFn(validated, context);
+      const verifierCopy = cloneFn(snapshot);
+      bounds?.check();
+      if (!ensureLiveOrSettle(record)) return;
+      bounds?.check();
+      const pending = verifyBindingFn(verifierCopy, context);
       const result = bounds ? await untilCancelled(pending, bounds) : await pending;
       bounds?.check();
       if (result === false) {
@@ -1073,10 +1103,11 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
   }
 
   return {
-    async resolve(request, loader) {
+    async resolve(rawRequest, loader) {
       if (disposed) throw cacheError('FILEFN_DESCRIPTOR_CACHE_DISPOSED', 'Download descriptor cache was disposed');
-      assertAbortSignal(request?.signal);
-      if (request?.signal?.aborted) throw abortReason(request.signal);
+      const request = captureRequest(rawRequest);
+      assertAbortSignal(request.signal);
+      if (request.signal?.aborted) throw abortReason(request.signal);
       const effectiveLoader = loader ?? defaultResolver;
       const useBuiltInTransport = effectiveLoader === undefined;
       if (useBuiltInTransport) {
@@ -1106,7 +1137,7 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
       const targetGen = generation;
       let startedAt = readNow();
       assertLookupLive(target, targetGen, request.signal);
-      const forceRefresh = Boolean(request.forceRefresh);
+      const forceRefresh = request.forceRefresh === true;
 
       if (forceRefresh) {
         entries.delete(target.key);
@@ -1151,7 +1182,8 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
 
       const record: InFlightRecord<TDescriptor> = {
         ...target,
-        generation,
+        // The generation the lookup was checked against, so any later transition fences this load.
+        generation: targetGen,
         isRefresh: forceRefresh,
         builtIn: useBuiltInTransport,
         controller: new AbortController(),
@@ -1192,31 +1224,33 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
               ...(transportMaxResponseBytes !== undefined ? { maxResponseBytes: transportMaxResponseBytes } : {}),
             };
             const builtInValidated = await descriptorOperation({ signal: record.controller.signal, ...transportBounds }, async (bounds) => {
-              bounds.check();
-              if (!ensureLiveOrSettle(record)) return undefined;
+              // The scope poll is host code that can block past the deadline, so it is checked on both sides.
+              const isLive = (): boolean => {
+                bounds.check();
+                if (!ensureLiveOrSettle(record)) return false;
+                bounds.check();
+                return true;
+              };
+              if (!isLive()) return undefined;
               let rawHeaders: unknown;
               try {
                 rawHeaders = await untilCancelled(getAuthHeadersFn!(frozenScope, bounds.transportSignal), bounds);
               } catch {
                 // Deadline and cancellation reasons win; a provider's own error (which may carry
                 // credentials or response details) is never forwarded to cache callers.
-                bounds.check();
-                if (!ensureLiveOrSettle(record)) return undefined;
+                if (!isLive()) return undefined;
                 throw new Error('Download descriptor request failed');
               }
-              bounds.check();
-              if (!ensureLiveOrSettle(record)) return undefined;
+              if (!isLive()) return undefined;
               try {
                 boundAuthHeaders = normalizeAuthHeaders(rawHeaders, true);
               } catch (error) {
-                bounds.check();
-                if (!ensureLiveOrSettle(record)) return undefined;
+                if (!isLive()) return undefined;
                 throw error;
               }
               bounds.check();
               const boundFetch: typeof fetch = (input, init) => {
-                bounds.check();
-                if (!ensureLiveOrSettle(record)) throw staleOrDisposedError();
+                if (!isLive()) throw staleOrDisposedError();
                 const nextInit: RequestInit = { ...init, credentials: 'omit', redirect: 'error', cache: 'no-store' };
                 if (transportFetch) return transportFetch(input, nextInit);
                 if (typeof globalThis.fetch !== 'function') throw new TypeError('Fetch implementation is not available');
@@ -1227,8 +1261,7 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
                 {
                   authHeaders: async () => ({ ...boundAuthHeaders! }),
                   beforeSend: async () => {
-                    bounds.check();
-                    if (!ensureLiveOrSettle(record)) throw staleOrDisposedError();
+                    if (!isLive()) throw staleOrDisposedError();
                   },
                 },
               ).downloadDescriptor(target.fileId, {
@@ -1236,19 +1269,18 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
                 signal: bounds.signal,
                 ...transportBounds,
               });
-              bounds.check();
-              if (!ensureLiveOrSettle(record)) return undefined;
-              const descriptor = validateFn(rawDescriptor);
-              bounds.check();
-              if (!ensureLiveOrSettle(record)) return undefined;
+              if (!isLive()) return undefined;
+              const descriptor = cloneFn(validateFn(rawDescriptor));
+              if (!isLive()) return undefined;
               await verifyResolvedBinding(descriptor, null, record, makeContext(bounds.transportSignal), true, bounds);
-              bounds.check();
-              if (!ensureLiveOrSettle(record)) return undefined;
+              if (!isLive()) return undefined;
               return descriptor;
             });
             if (!ensureLiveOrSettle(record)) return;
             validated = builtInValidated as TDescriptor;
           } else {
+            // Host code (the caller's signal, a scope poll) may have ended the session since the lookup check.
+            if (!ensureLiveOrSettle(record)) return;
             if (getAuthHeadersFn) {
               const rawHeaders = await getAuthHeadersFn(frozenScope, record.controller.signal);
               if (!ensureLiveOrSettle(record)) return;
@@ -1259,8 +1291,8 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
             const context = makeContext(record.controller.signal);
             const rawResult = await effectiveLoader(context);
             if (!ensureLiveOrSettle(record)) return;
-            wrapper = isResolvedWrapper<TDescriptor>(rawResult) ? rawResult : null;
-            validated = validateFn(wrapper ? wrapper.descriptor : rawResult);
+            wrapper = isResolvedWrapper<TDescriptor>(rawResult) ? captureWrapper(rawResult) : null;
+            validated = cloneFn(validateFn(wrapper ? wrapper.descriptor : rawResult));
             if (!ensureLiveOrSettle(record)) return;
             await verifyResolvedBinding(validated, wrapper, record, context, false);
             if (!ensureLiveOrSettle(record)) return;
@@ -1280,14 +1312,9 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
 
           record.completing = true;
 
-          let cachedClone: TDescriptor | undefined;
           let shouldStore = false;
           if (expiry.freshUntil !== undefined && !reached(expiry.freshUntil, nowMs) && inFlight.get(target.key) === record) {
-            if (shouldCacheFn(validated)) {
-              if (!ensureLiveOrSettle(record)) return;
-              cachedClone = cloneFn(validated);
-              shouldStore = true;
-            }
+            shouldStore = shouldCacheFn === undefined || Boolean(shouldCacheFn(cloneFn(validated)));
           }
           if (!ensureLiveOrSettle(record)) return;
 
@@ -1319,7 +1346,7 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
           }
 
           if (shouldStore && expiry.freshUntil !== undefined && !reached(expiry.freshUntil, storeNowMs) && inFlight.get(target.key) === record) {
-            storeEntry(target.key, { ...target, descriptor: cachedClone!, freshUntil: expiry.freshUntil }, storeNowMs);
+            storeEntry(target.key, { ...target, descriptor: validated, freshUntil: expiry.freshUntil }, storeNowMs);
           }
           drainRecord(record, (waiter) => {
             if (waiter.signal?.aborted) {
@@ -1342,7 +1369,7 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
 
     peek(request) {
       if (disposed) return undefined;
-      const target = resolveTarget(request, false);
+      const target = resolveTarget(captureRequest(request), false);
       if (!target) return undefined;
       const peekGen = generation;
       const cached = entries.get(target.key);
