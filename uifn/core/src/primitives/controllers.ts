@@ -74,19 +74,30 @@ function itemId(rootId: string, part: string, value: string | number): string {
 function staticPart(
   component: string,
   name: string,
-  getGeneratedProps: () => UIFnPartProps,
+  getGeneratedProps: (userProps?: UIFnPartProps) => UIFnPartProps,
   required?: UIFnRequiredPartProps
 ): StaticPart {
   return {
     name,
     getProps(userProps) {
-      return mergePartProps(getGeneratedProps(), userProps, {
+      return mergePartProps(getGeneratedProps(userProps), userProps, {
         component,
         part: name,
         required,
       });
     },
   };
+}
+
+/**
+ * Whether the caller names the part itself, in the `aria` group or through the
+ * flat `aria-*` props the React adapter passes. A blank `aria-label` names nothing.
+ */
+function hasCallerName(userProps: UIFnPartProps | undefined): boolean {
+  const flat = userProps as Readonly<Record<string, unknown>> | undefined;
+  const label = userProps?.aria?.label ?? flat?.['aria-label'];
+  const labelledby = userProps?.aria?.labelledby ?? flat?.['aria-labelledby'];
+  return (labelledby ?? null) !== null || String(label ?? '').trim() !== '';
 }
 
 function createControllerFromRuntime<TState, TActions extends object, TParts extends object, TMeta = unknown>(
@@ -549,7 +560,7 @@ export function createSwitchController(
     control: staticPart(
       'Switch',
       'control',
-      () => {
+      (userProps) => {
         const state = machine.getState();
         return {
           role: 'switch',
@@ -560,7 +571,7 @@ export function createSwitchController(
             checked: state.ariaChecked,
             disabled: state.disabled,
             required: state.required,
-            labelledby: ids.label,
+            labelledby: hasCallerName(userProps) ? undefined : ids.label,
           },
           data: {
             state: checkedState(state.checked),

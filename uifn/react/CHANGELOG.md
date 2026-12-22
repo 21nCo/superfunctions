@@ -2,6 +2,7 @@
 
 ## 0.0.37
 
+- `Switch.Control` references `Switch.Label` for its name; an explicit `aria-label` or `aria-labelledby` on the control wins.
 - Update exact UIfn pins for the Switch accessible name fix.
 
 ## 0.0.36

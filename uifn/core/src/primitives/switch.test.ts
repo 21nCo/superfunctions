@@ -56,4 +56,21 @@ describe('switch primitive', () => {
     expect(labelProps.attributes?.for).toBeUndefined();
     expect(control.getProps({ aria: { labelledby: 'app-heading' } }).aria?.labelledby).toBe('app-heading');
   });
+
+  it.each([
+    ['an aria group label', { aria: { label: 'Email alerts' } }],
+    ['a flat aria-label', { 'aria-label': 'Email alerts' }],
+    ['a flat aria-labelledby', { 'aria-labelledby': 'app-heading' }],
+  ])('leaves the generated reference out for %s', (_source, userProps) => {
+    const { control } = createSwitchController({}, { scopeId: 'alerts' }).parts;
+    expect(control.getProps(userProps).aria).not.toHaveProperty('labelledby');
+  });
+
+  it.each([
+    ['blank', { 'aria-label': ' ' }],
+    ['undefined', { 'aria-label': undefined, 'aria-labelledby': undefined }],
+  ])('keeps the generated reference for a name that is %s', (_source, userProps) => {
+    const { control, label } = createSwitchController({}, { scopeId: 'alerts' }).parts;
+    expect(control.getProps(userProps).aria?.labelledby).toBe(label.getProps().id);
+  });
 });

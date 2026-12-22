@@ -2,7 +2,7 @@
 
 ## 0.0.36
 
-- `Switch.Control` carries `aria-labelledby` naming the `Switch.Label` part, so the label's text names the `role="switch"` control. `Switch.Label`, which renders as a `span`, no longer carries a `for`.
+- `Switch.Control` carries `aria-labelledby` naming the `Switch.Label` part, so the label's text names the `role="switch"` control. An explicit `aria-label` or `aria-labelledby` on the control wins. `Switch.Label`, which renders as a `span`, no longer carries a `for`.
 
 ## 0.0.35
 

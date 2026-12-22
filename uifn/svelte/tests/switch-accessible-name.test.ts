@@ -81,6 +81,25 @@ describe('Switch.Control accessible name', () => {
     expect(screen.getByRole('switch', { name: 'Notify me' })).toBeTruthy();
   });
 
+  it('does not warn when a label mounts in the update that removes the aria-label', async () => {
+    const view = await renderSwitch({ ariaLabel: 'Email alerts' });
+    await view.rerender({ label: 'after', ariaLabel: undefined });
+    await settle();
+    expect(screen.getByRole('switch', { name: 'Notify me' })).toBeTruthy();
+    expectNoWarning();
+
+    await view.rerender({ label: undefined });
+    await settle();
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it('warns when the aria-label is removed and no label mounts', async () => {
+    const view = await renderSwitch({ ariaLabel: 'Email alerts' });
+    await view.rerender({ ariaLabel: undefined });
+    await settle();
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
   it.each([undefined, 'production'] as const)('does not warn when the mode is %s', async (mode) => {
     await renderSwitch({ environment: { mode, warn } });
     expect(screen.getByRole('switch').hasAttribute('aria-labelledby')).toBe(false);
