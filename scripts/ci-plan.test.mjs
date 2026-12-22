@@ -255,7 +255,7 @@ test("a change to package Markdown alone runs only the packages that read it", (
     "devfn/proxy/template/package.json": JSON.stringify({ name: "template" }),
     "devfn/proxy/template/README.md": "# Template\n",
     "otherfn/cli/README.md": "# Other\n",
-    "otherfn/cli/src/docs.ts": 'files.filter((file) => file.endsWith(".md"));\nread("../../devfn/proxy/README.md");\nread("elsewhere/core/README.md");\n',
+    "otherfn/cli/src/docs.ts": 'files.filter((file) => file.endsWith(".md"));\nread("../../devfn/proxy/README.md");\nread("elsewhere/core/README.md");\nread("./README.md");\n',
     "example/python/pyproject.toml": '[project]\nname = "example-python"\nreadme = "README.md"\n',
     "example/python/README.md": "# Python\n",
     "mcpfn/core/package.json": JSON.stringify({ name: "@mcpfn/core", files: ["dist", "README.md"], scripts: { test: "vitest run" } }),

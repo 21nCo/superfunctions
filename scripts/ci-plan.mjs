@@ -523,15 +523,16 @@ const PACKAGE_DOC = /^(?!CHANGELOG)[^/]+\.md$/i;
 // nothing reads. A docs site's package renders its Markdown and a nested package can be another package's template, so
 // neither counts. A document counts as read when a file or script of its package names it or handles `.md` files in
 // general (`*.md`, `endsWith(".md")`), or when any tracked file names it with its folder (`packages/http/README.md`,
-// `../http/README.md`); it then selects packages like any other file. A path built from other values is not seen; the
-// full run on the push to dev covers it.
+// `../http/README.md`); it then selects packages like any other file. The `files` and `readme` entries of package.json
+// and pyproject.toml only copy a document into the package. A path built from other values is not seen; the full run on
+// the push to dev covers it.
 function collectUnreadDocs(entries, packageDirs, scriptsByDir) {
   const isDocEntry = ({ status, paths }) => /^[AM]/.test(status) && paths.every((file) => file.endsWith(".md"));
   if (!entries.every(isDocEntry)) {
     return new Set();
   }
 
-  const matches = (pattern, dir, ...excluded) => {
+  const matches = (pattern, dir, excluded) => {
     try {
       const exclusions = ["**/*.md", LOCKFILE, ...excluded].map((glob) => `:(exclude,glob)${glob}`);
       return git(["grep", "-hoIP", pattern, "--", dir, ...exclusions], { maxBuffer: 256 * 1024 * 1024 }).split("\n");
@@ -541,6 +542,7 @@ function collectUnreadDocs(entries, packageDirs, scriptsByDir) {
     }
   };
   const escape = (text) => text.replace(/[^\w/]/g, "\\$&");
+  let named;
 
   return new Set(entries.flatMap((entry) => entry.paths).filter((file) => {
     const owner = findNearestManifestDir(file, packageDirs);
@@ -556,13 +558,19 @@ function collectUnreadDocs(entries, packageDirs, scriptsByDir) {
     const own = `(?<![\\w.-])${escape(path.posix.basename(file))}|(?<![\\w-])\\\\?\\.mdx?\\b`;
     if (
       new RegExp(own).test(Object.values(scriptsByDir.get(owner) || {}).join("\n")) ||
-      matches(own, owner, "**/package.json", "**/pyproject.toml")?.length !== 0
+      matches(own, owner, ["**/package.json", "**/pyproject.toml"])?.length !== 0
     ) {
       return false;
     }
 
-    const named = matches(`[\\w@./-]*(?<![\\w.-])${escape(file.split("/").slice(-2).join("/"))}`, ".");
-    return named !== null && !named.some((name) => `/${file}`.endsWith(`/${name.replace(/^[./]*\//, "")}`));
+    // One search serves every document: each `folder/name.md`, without leading `./` or `../`. It skips the planner and
+    // its tests, whose examples name real paths.
+    named ??= matches("[\\w@./-]*[\\w@-]/[\\w@.-]+\\.md", ".", ["scripts/ci-plan.mjs", "scripts/ci-plan.test.mjs"]) ?? "failed";
+    return (
+      named !== "failed" &&
+      /^[\w@./-]+$/.test(file) &&
+      !named.some((name) => `/${file}`.endsWith(`/${name.replace(/^[./]*\//, "")}`))
+    );
   }));
 }
 
