@@ -189,7 +189,7 @@ describe("real local startup fixtures", () => {
       const first = await orchestrator.up({ config, root, stateDir });
       expect((await readFile(path.join(root, "observed.json"), "utf8"))).toContain('"mode":"one"');
       process.env.MODE = "two";
-      // The running lifecycle is unchanged: status names the variable, never its value, and up still replaces it.
+      // The running lifecycle is unchanged: status names the variable, never its value, and a replacement still starts.
       const status = await orchestrator.status({ config, root });
       expect(status).toMatchObject({ ok: true, state: "ready", urls: first.urls, environmentChanged: [{ name: "native", variables: ["MODE"] }] });
       expect(JSON.stringify(status)).not.toMatch(/"(one|two)"/);

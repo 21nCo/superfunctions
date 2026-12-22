@@ -114,7 +114,7 @@ it("shows a route that degrades after startup as unhealthy while its process kee
   expect(degraded).toMatchObject({ ok: false, state: "degraded", processes: [{ name: "app", state: "running" }],
     routes: [{ name: "app", health: "unhealthy", state: "unexpected-status", status: 500 }] });
   expect(Object.keys((degraded as { urls: object }).urls)).toEqual(["app"]);
-  // A running lifecycle whose checked route fails is replaced by up, not reported as already running.
+  // A running lifecycle whose checked route fails is never reported as already running.
   // The route recovers once the failing probe was answered, so the replacement is what becomes ready.
   const before = (await orchestrator.status({ config: checked, root, probeRoutes: false }) as { instanceId: string }).instanceId;
   proxy.afterAnswer.run = () => { proxy.answer.value = 200; proxy.afterAnswer.run = undefined; };

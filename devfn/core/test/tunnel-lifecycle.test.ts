@@ -219,7 +219,7 @@ it("ends a receiptless owner's public exposure before a private start takes a le
   await orchestrator.down({ config, root, stateDir });
 }, 60_000);
 
-it.skipIf(process.platform === "win32")("republishes, rather than reports already running, a ready public lifecycle whose connector exited", async () => {
+it.skipIf(process.platform === "win32")("republishes, on an explicit replacement, a ready public lifecycle whose connector exited", async () => {
   await registerPreview();
   await stubLifecycleHost();
   const orchestrator = new DevFnOrchestrator(overrides);

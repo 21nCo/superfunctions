@@ -244,7 +244,7 @@ it("keeps a reserved endpoint's pre-start URL for consumers across replacement a
   const replaced = await orchestrator.up({ config, root, profile: "share", stateDir, allowPublic: true, replace: true });
   expect((await startedEnv()).CALLBACK_URL).toBe(`${planned}/callback`);
   expect(replaced.publicUrls).toEqual({ web: planned });
-  // A crashed consumer is recovered by a plain up through the same replacement validation.
+  // A crashed consumer is recovered by an explicit replacement through the same replacement validation.
   process.kill(-replaced.processes[0].pid, "SIGKILL");
   // Gone as DevFn judges a group: a zombie a non-reaping PID 1 keeps has exited, a live member has not.
   await vi.waitFor(async () => expect(await processGroupStatus(replaced.processes[0].pid)).toBe("exited"), { timeout: 5_000 });

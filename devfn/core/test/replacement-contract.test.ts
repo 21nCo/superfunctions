@@ -143,7 +143,7 @@ it("completes an interrupted down before a same-worktree restart or up", async (
     const restarted = await orchestrator.up({ config, root, stateDir, replace: true });
     expect(restarted.invocationId).not.toBe(first.invocationId);
     expect((await liveLeases(stateDir)).invocations.map((item) => item.id)).toEqual([restarted.invocationId]);
-    // Interrupted after stopping the process: a plain up completes the stop.
+    // Interrupted after stopping the process: the next replacement completes the stop.
     await registry.updateInvocation(restarted.invocationId, { state: "stopping" });
     await new ProcessSupervisor().stop(restarted.processes[0]);
     const again = await orchestrator.up({ config, root, stateDir, replace: true });
