@@ -71,7 +71,7 @@ import {
   withCommitEvents,
   type DatafnCommitEventsConfig,
 } from "../commit-events.js";
-import { NamespaceEraseFenceError, prepareNamespaceWriteFence } from "../../namespace-erase-state.js";
+import { NamespaceEraseFenceError, prepareNamespaceWriteFence, requiresNamespaceEraseFence } from "../../namespace-erase-state.js";
 import { validateShareableOperationAccess } from "../../validation/authz.js";
 import type { DatafnPushRevision } from "@datafn/core";
 import {
@@ -376,14 +376,18 @@ export async function executePush(
   if (hasTransaction) {
     // Some adapters (notably drizzle+better-sqlite3) expose transaction support but
     // reject async callbacks. Probe once and downgrade to non-atomic mode when needed.
+    // A write outside a transaction would skip the namespace erase fence, so an
+    // adapter that has one fails the push here, before any write or receipt.
     try {
       await (db as any).transaction(() => Promise.resolve(undefined));
     } catch (error) {
       const txMsg = String((error as any)?.message || error).toLowerCase();
       if (
-        txMsg.includes("cannot return a promise") ||
-        txMsg.includes("not supported") ||
-        txMsg.includes("not implemented")
+        !requiresNamespaceEraseFence(db) && (
+          txMsg.includes("cannot return a promise") ||
+          txMsg.includes("not supported") ||
+          txMsg.includes("not implemented")
+        )
       ) {
         hasTransaction = false;
       } else {

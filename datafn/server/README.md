@@ -878,6 +878,9 @@ Behavior:
   adapter that exposes its dialect. On MySQL, `__datafn_meta` must use
   InnoDB. A database that cannot provide the fence refuses writes with
   `retryable: false`.
+  A push fails as a whole, with nothing written, when such an
+  adapter's connection rejects transactions; only an adapter without the fence
+  falls back to writing outside one.
 - With a transactional adapter, an unfinished erase also refuses these writes,
   with a retryable `CONFLICT`, until a later call completes it. An erase that
   can never finish is refused before it blocks writes, where DataFn can tell

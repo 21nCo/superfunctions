@@ -632,12 +632,15 @@ export async function eraseDatafnNamespace(
   if (fenced) {
     await prepareNamespaceEraseFence(db, namespace);
     await ensureInternalTable(db, CHANGES_TABLE);
-    // A claimed generation refuses writes until the erase completes, so a
-    // refusal every retry would repeat comes before the claim.
-    await refuseUndeletableCycles(input, plan, await latestChangeSeq(db, namespace, true));
     // Claim the odd generation before any plugin or database deletion. The
-    // claim waits for earlier writers, and later writers refuse that generation.
-    erase = await runNamespaceFenceTransaction(db, namespace, (tx) => beginNamespaceErase(tx, namespace, true), undefined, true);
+    // claim waits for earlier writers, and later writers refuse that generation
+    // until the erase completes. So a refusal every retry would repeat rolls
+    // the claim back: the cycle check runs under the fence, where no writer can
+    // add a cycle after it, and reads only through the claim's transaction.
+    erase = await runNamespaceFenceTransaction(db, namespace, async (tx) => {
+      await refuseUndeletableCycles({ ...input, db: tx, crossNamespaceDb: tx }, plan, await latestChangeSeq(tx, namespace, true));
+      return beginNamespaceErase(tx, namespace, true);
+    }, undefined, true);
   }
   const claimed = erase?.generation;
   const owned: OwnedDelete = (target, work, options) => claimed === undefined

@@ -164,6 +164,29 @@ describe("namespace fence without database services", () => {
     await expectNoMutation(db);
   });
 
+  it.each([
+    { fenced: true, message: "Transactions are not supported by this test connection" },
+    { fenced: true, message: "Transaction function cannot return a promise" },
+    { fenced: true, message: "transaction not implemented" },
+    { fenced: false, message: "Transactions are not supported by this test connection" },
+  ])("pushes outside a transaction only without an erase fence (fenced: $fenced, $message)", async ({ fenced, message }) => {
+    const transactions = { ...db.capabilities.transactions, supported: fenced ? true : undefined as unknown as boolean };
+    server = await serve({
+      ...db,
+      capabilities: { ...db.capabilities, transactions },
+      transaction: async () => { throw new Error(message); },
+    });
+    const response = await post(server, "push", { clientId: mutation.clientId, mutations: [mutation] });
+    if (!fenced) {
+      expect(response).toMatchObject({ ok: true, result: { applied: [mutation.mutationId] } });
+      return;
+    }
+    expect(response).toMatchObject({ ok: false, error: { code: "INTERNAL" } });
+    // The client drops a queued edit only on a final refusal.
+    expect(response.error.details?.retryable).not.toBe(false);
+    await expectNoMutation(db);
+  });
+
   it.each(["direct", "database", "chained"])("stops %s sequence allocation after a transaction storage failure", async (mode) => {
     const store = new DatabaseSequenceStore(db);
     const unavailable = async () => { throw new Error("test primary unavailable"); };
@@ -283,13 +306,15 @@ describe("namespace fence without database services", () => {
     expect(await db.findMany({ model: "note", where: [] })).toMatchObject([{ id: recordId }]);
   });
 
-  it.each(["legacy grant table", "restricted cycle"])("refuses an erase it can never finish (%s) before it blocks writes", async (reason) => {
-    const cycle = reason === "restricted cycle";
+  it.each(["legacy grant table", "restricted cycle", "restricted cycle written as the erase starts"])("refuses an erase it can never finish (%s) before it blocks writes", async (reason) => {
+    const cycle = reason !== "legacy grant table";
+    const late = reason === "restricted cycle written as the erase starts";
     await db.rawSql!.execute(cycle
       ? 'CREATE TABLE step (id text, __ns text, prevId text NOT NULL, PRIMARY KEY (__ns, id), UNIQUE (__ns, prevId), ' +
         "FOREIGN KEY (__ns, prevId) REFERENCES step (__ns, id) ON DELETE RESTRICT)"
       : "CREATE TABLE __datafn_permissions_test (id text PRIMARY KEY, __ns text)");
-    if (cycle) await db.rawSql!.execute("INSERT INTO step VALUES ('step:a', ?, 'step:b'), ('step:b', ?, 'step:a')", [namespace, namespace]);
+    const writeCycle = () => db.rawSql!.execute("INSERT INTO step VALUES ('step:a', ?, 'step:b'), ('step:b', ?, 'step:a')", [namespace, namespace]);
+    if (cycle && !late) await writeCycle();
     const stepSchema: DatafnSchema = {
       resources: [...schema.resources, {
         name: "step", version: 1, idPrefix: "step", fields: [{ name: "prevId", type: "string", required: true, unique: true }],
@@ -297,10 +322,19 @@ describe("namespace fence without database services", () => {
       relations: [{ from: "step", to: "step", type: "many-one", relation: "prev", fkField: "prevId", onDelete: "restrict" }],
       relationIntegrity: "database",
     };
-    server = await serve(kyselyAdapter({ db: connection, dialect: "sqlite", schema: { note: "note", step: "step" } }), {
-      schema: cycle ? stepSchema : schema,
-    });
+    const mapped = kyselyAdapter({ db: connection, dialect: "sqlite", schema: { note: "note", step: "step" } });
+    let beforeClaim: (() => Promise<unknown>) | undefined;
+    server = await serve({
+      ...mapped,
+      async transaction(work, options) {
+        const write = beforeClaim;
+        beforeClaim = undefined;
+        await write?.();
+        return mapped.transaction(work, options);
+      },
+    }, { schema: cycle ? stepSchema : schema });
     expect(await post(server, "mutation")).toMatchObject({ ok: true, result: { ok: true } });
+    if (late) beforeClaim = writeCycle;
 
     await expect(server.eraseNamespace(namespace)).rejects.toMatchObject({ code: "DATAFN_NAMESPACE_ERASE_UNSUPPORTED" });
     expect(await namespaceEraseGeneration(db, namespace)).toBe(0);

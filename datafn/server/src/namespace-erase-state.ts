@@ -64,6 +64,11 @@ export function enableNamespaceEraseFence(db: Adapter): void {
   if (supportsNamespaceEraseFence(db)) fencedAdapters.add(db);
 }
 
+/** Whether every write through `db` must hold the erase fence, so none may run outside a transaction. */
+export function requiresNamespaceEraseFence(db: Adapter): boolean {
+  return fencedAdapters.has(db);
+}
+
 export interface NamespaceWriteFence {
   namespace: string;
   generation: number;
@@ -190,7 +195,7 @@ async function takeNamespaceEraseFence(tx: TransactionAdapter, namespace: string
 
 /** Observe one generation outside every transaction attempt. */
 export async function prepareNamespaceWriteFence(db: Adapter, namespace: string): Promise<NamespaceWriteFence | undefined> {
-  if (!fencedAdapters.has(db)) return undefined;
+  if (!requiresNamespaceEraseFence(db)) return undefined;
   await prepareNamespaceEraseFence(db, namespace);
   let generation: number;
   try {
