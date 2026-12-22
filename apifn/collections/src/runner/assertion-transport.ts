@@ -1,5 +1,5 @@
 import { types } from "node:util";
-import { serialize } from "node:v8";
+import { DefaultSerializer } from "node:v8";
 import type { AssertionResult } from "../types.js";
 import { createMeter, MAX_TRANSPORT_BYTES, TRANSPORT_CHUNK_BYTES, type Meter } from "./response-transport.js";
 import { scriptErrorMessage } from "./script-worker-protocol.js";
@@ -214,12 +214,34 @@ class FrameWriter {
     }
     if (types.isRegExp(value) || types.isNativeError(value) || types.isBoxedPrimitive(value)) throw unsupported();
     if (Array.isArray(value)) return this.array(value, depth);
-    const keys = Object.keys(value);
-    // Lets the platform refuse objects such as promises, which would otherwise arrive as {}.
-    if (keys.length === 0) serialize(value);
+    if (UNCLONEABLE_CLASSES.some((type) => value instanceof type)) throw unsupported();
     this.byte(Tag.Object);
-    this.properties(value, keys, depth);
+    this.properties(value, Object.keys(value), depth);
   }
+}
+
+/** Classes that the platform check below lets through, although their content would be lost. */
+const UNCLONEABLE_CLASSES = [URL, URLSearchParams, (globalThis as Record<string, any>).WebAssembly.Module];
+
+/**
+ * Lets the platform refuse objects such as promises, whatever properties they carry. They
+ * would otherwise arrive as plain objects. Views are skipped so that no buffer behind one is copied.
+ */
+class PlatformCheck extends DefaultSerializer {
+  _writeHostObject(object: object): void {
+    if (!ArrayBuffer.isView(object)) throw unsupported();
+  }
+}
+
+/**
+ * Returns the exact encoded size, or throws when the value is too large or unsupported. The
+ * platform check comes second: by then the value is known to be small and free of getters.
+ */
+function measure(value: unknown, limit: number, visibleOnly: boolean, depth = 0): number {
+  const writer = new FrameWriter(limit, visibleOnly);
+  writer.write(value, depth);
+  new PlatformCheck().writeValue(value);
+  return writer.size;
 }
 
 function unsupported(): TypeError {
@@ -238,10 +260,9 @@ function ownValue(object: object, key: string): unknown {
 
 /** Returns the bytes in a buffer of exactly their size, because posting a view sends its whole buffer. */
 function encode(value: unknown, limit: number, visibleOnly: boolean, depth = 0): Uint8Array {
-  const measured = new FrameWriter(limit, visibleOnly);
-  measured.write(value, depth);
-  const bytes = new Uint8Array(measured.size);
-  new FrameWriter(measured.size, visibleOnly, Buffer.from(bytes.buffer)).write(value, depth);
+  const size = measure(value, limit, visibleOnly, depth);
+  const bytes = new Uint8Array(size);
+  new FrameWriter(size, visibleOnly, Buffer.from(bytes.buffer)).write(value, depth);
   return bytes;
 }
 
@@ -369,7 +390,7 @@ export function decodeCookieFrame<T>(bytes: Uint8Array): T {
 /** Returns the value when it can be reported in full, and a short description otherwise. */
 function reportable(value: unknown): unknown {
   try {
-    new FrameWriter(MAX_DIAGNOSTIC_BYTES, true).write(value);
+    measure(value, MAX_DIAGNOSTIC_BYTES, true);
     return value;
   } catch (error) {
     return error instanceof FrameTooLargeError ? TOO_LARGE : NOT_REPORTABLE;

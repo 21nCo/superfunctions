@@ -1,4 +1,5 @@
 import { Serializer } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { MessageChannel, receiveMessageOnPort } from "node:worker_threads";
 import {
   assertionFrames,
@@ -35,6 +36,26 @@ function transmit(results: AssertionResult[]) {
 }
 
 const smallView = (backingBytes: number) => new Uint8Array(new ArrayBuffer(backingBytes), 32, 16).fill(7);
+
+/** Objects whose content cannot be sent, by label. */
+const unsupportedObjects: [string, () => object][] = [
+  ["a promise", () => Promise.resolve()],
+  ["a promise from another context", () => runInNewContext("Promise.resolve()")],
+  ["a WeakMap", () => new WeakMap()],
+  ["a WeakRef", () => new WeakRef({})],
+  ["a generator", () => (function* () {})()],
+  ["an array iterator", () => [1].values()],
+  ["a number format", () => new Intl.NumberFormat("en")],
+  ["a URL", () => new URL("https://example.test/")],
+  ["URL parameters", () => new URLSearchParams("a=1")],
+  ["a WebAssembly module", () => new WebAssembly.Module(Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0))],
+];
+/** The object as it is, with a property of its own, and nested beside a view. */
+const variants = (create: () => object) => [
+  create(),
+  Object.assign(create(), { a: 1 }),
+  { list: [new Uint8Array(4), new Map([["key", Object.assign(create(), { a: 1 })]])] },
+];
 
 describe("assertion frames", () => {
   it("sends a small view without the buffer behind it", () => {
@@ -172,6 +193,20 @@ describe("assertion frames", () => {
     ]);
   });
 
+  it.each(unsupportedObjects)("abbreviates %s with or without properties", (_label, create) => {
+    const { received } = transmit(variants(create).map((actual) => ({ name: "sample", passed: false, actual })));
+
+    expect(received).toEqual(Array(3).fill({ name: "sample", passed: false, actual: "[value cannot be reported]" }));
+  });
+
+  it("reports class instances and small views of large or shared buffers", () => {
+    class Point { x = 1; }
+    const actual = { point: new Point(), bare: Object.create(null), views: [smallView(1024 * KIB), new Uint8Array(new SharedArrayBuffer(4))] };
+    const { received } = transmit([{ name: "sample", passed: false, actual }]);
+
+    expect(received[0].actual).toEqual({ point: { x: 1 }, bare: {}, views: [new Uint8Array(16).fill(7), new Uint8Array(4)] });
+  });
+
   it("does not run getters and accepts a test name that is not a string", () => {
     const read = vi.fn();
     const actual = Object.defineProperty({}, "value", { enumerable: true, get: read });
@@ -249,6 +284,10 @@ describe("cookie frames", () => {
     const decoded = decodeCookieFrame<number[]>(encodeCookieFrame(hidden, meter()));
 
     expect([decoded.length, Object.keys(decoded)]).toEqual([300 * KIB + 1, [String(300 * KIB)]]);
+  });
+
+  it.each(unsupportedObjects)("refuses %s with or without properties", (_label, create) => {
+    for (const value of variants(create)) expect(() => encodeCookieFrame(value, meter())).toThrow("cannot be sent");
   });
 
   it("refuses detached buffers", () => {
