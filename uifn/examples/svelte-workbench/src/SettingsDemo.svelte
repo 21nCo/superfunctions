@@ -15,22 +15,19 @@
     definePolicy,
     parseAppearance,
     resolveAppearance,
-    type AppearanceProfileRegistry,
     type SavedAppearance,
   } from "@uifn/theme";
-  import { catalogThemeStyle } from "@uifn/examples-shared";
+  import {
+    WORKBENCH_APPEARANCE_REGISTRY,
+    catalogThemeStyle,
+    createWorkbenchAppearanceStore,
+    seedAppearance,
+  } from "@uifn/examples-shared";
 
   // `scheme` shows a policy where only the colour scheme is editable; otherwise every axis is.
   let { theme, shape, policyName }: { theme: string; shape?: string; policyName: "all" | "scheme" } = $props();
 
-  const registry: AppearanceProfileRegistry = {
-    typefaces: [
-      { id: "system", label: "System", family: "system-ui, sans-serif" },
-      { id: "serif", label: "Serif", family: "ui-serif, Georgia, serif" },
-      { id: "mono", label: "Monospace", family: "ui-monospace, monospace" },
-    ],
-    defaults: { typeface: "system" },
-  };
+  const registry = WORKBENCH_APPEARANCE_REGISTRY;
   const policy = $derived(policyName === "scheme"
     ? definePolicy({
         shape: { mode: "fixed", value: shape ?? "soft" },
@@ -40,16 +37,13 @@
       }, registry)
     : definePolicy({}, registry));
   const defaults = parseAppearance("{}", registry).appearance;
+  const appearanceStore = createWorkbenchAppearanceStore();
 
-  // Starts from the page's theme and shape, then follows every choice live.
-  const highContrast = theme.startsWith("high-contrast");
-  let appearance = $state<SavedAppearance>({
-    scheme: {
-      mode: theme.endsWith("dark") ? "dark" : "light",
-      ...(highContrast ? { light: "uifn-high-contrast-light", dark: "uifn-high-contrast-dark" } : {}),
-    },
-    ...(shape ? { shape } : {}),
-  });
+  // Saved choices win over the page's query; the query seeds the page only while nothing has been saved.
+  let appearance = $state<SavedAppearance>(
+    seedAppearance(appearanceStore.load(), { theme, shape }),
+  );
+  let persistError = $state(false);
   const effective = $derived(resolveAppearance(policy, appearance, defaults).value);
 
   let preview: HTMLElement | undefined = $state();
@@ -106,7 +100,14 @@
 {/snippet}
 
 {#snippet appearanceSection()}
-  <AppearanceSettings bind:appearance {policy} {registry} />
+  <AppearanceSettings
+    bind:appearance
+    {policy}
+    {registry}
+    store={appearanceStore}
+    onchange={() => { persistError = false; }}
+    onerror={() => { persistError = true; }}
+  />
 {/snippet}
 
 {#snippet notifications()}
@@ -122,6 +123,7 @@
     data-uifn-workbench="svelte"
     data-uifn-loaded="true"
     data-uifn-settings-demo={policyName}
+    data-uifn-appearance-persist-error={persistError ? "true" : undefined}
   >
   <AppShell {layout} {sidebar} {topbar} mainLabel="Settings">
     <SettingsLayout
