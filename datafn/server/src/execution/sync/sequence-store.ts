@@ -8,6 +8,7 @@
 
 import type { Adapter } from "@superfunctions/db";
 import type { AtomicKVStoreAdapter, RuntimeStores } from "@superfunctions/db";
+import type { InternalWhereClause } from "@superfunctions/db/types";
 import { ensureInternalTable } from "../internal-tables.js";
 import type { DatafnLogger } from "../../logger.js";
 import { withAdapterNamespaceLock } from "./namespace-lock.js";
@@ -86,6 +87,28 @@ export class AtomicSequenceStore implements SequenceStore {
 }
 
 /**
+ * The compare-and-set filter for a namespace's sequence row.
+ *
+ * `namespace` has no index, so on MySQL a filter without the primary key makes
+ * InnoDB lock every `__datafn_meta` row, including other namespaces' erase
+ * fences, and two fenced writers deadlock. The ID is the one stored on the row
+ * just read, which may differ from `meta:<namespace>` in older data.
+ */
+export function sequenceCasWhere(
+  db: Adapter,
+  namespace: string,
+  row: Record<string, unknown> | null,
+  value: number,
+): InternalWhereClause[] {
+  return [
+    ...(db.rawSql?.dialect === "mysql" && typeof row?.id === "string"
+      ? [{ field: "id", op: "eq" as const, value: row.id }] : []),
+    { field: "namespace", op: "eq", value: namespace },
+    { field: "next_server_seq", op: "eq", value },
+  ];
+}
+
+/**
  * Database-based sequence store using CAS retry loop
  * Uses the main database adapter
  */
@@ -140,10 +163,7 @@ export class DatabaseSequenceStore implements SequenceStore {
             if (current < needed) {
               await this.db.internal.update(
                 "__datafn_meta",
-                [
-                  { field: "namespace", op: "eq", value: namespace },
-                  { field: "next_server_seq", op: "eq", value: current },
-                ],
+                sequenceCasWhere(this.db, namespace, currentMeta, current),
                 { next_server_seq: needed },
               );
             }
@@ -153,10 +173,7 @@ export class DatabaseSequenceStore implements SequenceStore {
           if (current < needed) {
             await this.db.internal.update(
               "__datafn_meta",
-              [
-                { field: "namespace", op: "eq", value: namespace },
-                { field: "next_server_seq", op: "eq", value: current },
-              ],
+              sequenceCasWhere(this.db, namespace, meta, current),
               { next_server_seq: needed },
             );
           }
@@ -214,10 +231,7 @@ export class DatabaseSequenceStore implements SequenceStore {
             try {
               const affected = await this.db.internal.update(
                 "__datafn_meta",
-                [
-                  { field: "namespace", op: "eq", value: namespace },
-                  { field: "next_server_seq", op: "eq", value: currentSeq },
-                ],
+                sequenceCasWhere(this.db, namespace, meta, currentSeq),
                 { next_server_seq: currentSeq + count },
               );
 

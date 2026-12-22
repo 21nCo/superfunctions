@@ -178,6 +178,27 @@ describe("namespace fence without database services", () => {
     ], { next_server_seq: 2 });
   });
 
+  it.each(["direct", "database"])("allocates a %s MySQL sequence by the stored row's primary key", async (mode) => {
+    const id = "meta:test-legacy-id";
+    await db.internal.create(meta, { id, namespace, next_server_seq: 4 });
+    const update = vi.fn(db.internal.update);
+    const mysqlView = { ...db, rawSql: { ...db.rawSql!, dialect: "mysql" as const }, internal: { ...db.internal, update } };
+    const store = new DatabaseSequenceStore(db);
+    const tracking = new ChangeTrackingService(db, namespace, mode === "direct" ? undefined : store);
+    await tracking.ensureReady();
+    expect(await tracking.withDb(mysqlView, true, true).getNextServerSeq()).toBe(4);
+    await store.withDb(mysqlView, true).ensureMinSeq!(namespace, 9);
+    const where = (value: number) => [
+      { field: "id", op: "eq", value: id },
+      { field: "namespace", op: "eq", value: namespace },
+      { field: "next_server_seq", op: "eq", value },
+    ];
+    expect(update.mock.calls).toEqual([
+      [meta, where(4), { next_server_seq: 5 }],
+      [meta, where(5), { next_server_seq: 10 }],
+    ]);
+  });
+
   it("keeps change-log revision columns optional on a host-managed Prisma schema", async () => {
     await ensureInternalTable(db, "__datafn_changes");
     await db.rawSql!.execute('ALTER TABLE "__datafn_changes" DROP COLUMN "rev"');
@@ -385,6 +406,24 @@ describe.skipIf(!mysqlUrl)("namespace fence on MySQL", { timeout: 15_000 }, () =
     });
     await expectNoMutation(owner);
     expect(await post(server, "mutation")).toMatchObject({ ok: true, result: { ok: true } });
+  });
+
+  it.each(["direct", "database"])("allocates a %s sequence while another namespace holds its fence", async (mode) => {
+    const writer = connect(uri);
+    await writer.rawSql!.execute("SET SESSION innodb_lock_wait_timeout = 1");
+    const other = "team:Green";
+    const store = new DatabaseSequenceStore(writer);
+    const tracking = new ChangeTrackingService(writer, namespace, mode === "direct" ? undefined : store);
+    await tracking.ensureReady();
+    for (const ns of [namespace, other]) await prepareNamespaceEraseFence(owner, ns);
+
+    await runNamespaceFenceTransaction(owner, other, async () => {
+      await runNamespaceFenceTransaction(writer, namespace, async (tx) => {
+        expect(await tracking.withDb(tx, true, true).getNextServerSeq()).toBe(1);
+        await store.withDb(tx, true).ensureMinSeq!(namespace, 5);
+      });
+    });
+    expect(await store.getCurrent(namespace)).toBe(5);
   });
 
   it("refuses writes that cannot commit their receipts in the same transaction", async () => {
