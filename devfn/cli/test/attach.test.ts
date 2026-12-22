@@ -344,6 +344,7 @@ describe("devfn attach CLI", () => {
     ["Ctrl-C", "ctrl-c", "SIGINT"],
     ["SIGTERM sent to devfn", "SIGTERM", "SIGTERM"],
     ["SIGHUP sent to devfn", "SIGHUP", "SIGHUP"],
+    ["a hangup of the whole job", "group-hangup", "SIGHUP"],
   ])("on a terminal, delivers %s to a wrapped child exactly once", async (_label, mode, expected) => {
     const { cwd, stateDir } = await setupCliFixture();
     const upstreamPort = await startUpstream();
@@ -380,6 +381,8 @@ describe("devfn attach CLI", () => {
       "        try: buf += os.read(master, 4096)",
       "        except OSError: break",
       "if sys.argv[1] == 'ctrl-c': os.write(master, b'\\x03')",
+      // devfn leads the session here, so its process group is the terminal's foreground job.
+      "elif sys.argv[1] == 'group-hangup': os.killpg(pid, signal.SIGHUP)",
       "else: os.kill(pid, getattr(signal, sys.argv[1]))",
       // Keep draining the terminal: macOS holds a closing tty until its output is read.
       "while True:",
