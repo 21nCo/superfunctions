@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.37
+
+- Update exact UIfn pins for the styled table accessibility fixes.
+
 ## 0.0.36
 
 - Apply inline CSS strings after generated part styles, including during reactive updates.

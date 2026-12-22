@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.36
+
+- Refresh the catalog pins for the styled table accessibility fixes.
+
 ## 0.0.35
 
 - Update styled component and recipe pins in the preset and source-install catalog.

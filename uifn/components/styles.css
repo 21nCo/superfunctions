@@ -795,6 +795,7 @@
     --uifn-data-selected-bg: var(--uifn-color-accent-subtle, var(--uifn-component-bg-muted));
     --uifn-data-selected-fg: var(--uifn-color-accent-text, var(--uifn-component-fg));
     --uifn-data-selected-border: var(--uifn-color-accent-border, var(--uifn-component-accent));
+    --uifn-data-selected-marker: var(--uifn-color-accent-text, var(--uifn-color-accent-solid, var(--uifn-component-fg)));
     --uifn-data-transition: background-color var(--uifn-motion-duration-fast, 120ms) var(--uifn-motion-easing-standard, ease),
       border-color var(--uifn-motion-duration-fast, 120ms) var(--uifn-motion-easing-standard, ease),
       color var(--uifn-motion-duration-fast, 120ms) var(--uifn-motion-easing-standard, ease),
@@ -2903,7 +2904,9 @@
   }
 
   /*
-   * Table: the root scrolls (cap it with --uifn-table-max-block-size) under a sticky column header. Body rows
+   * Table: the root scrolls (cap it with --uifn-table-max-block-size) under a sticky column header. The header
+   * row's height, plus room for a focus ring, is the root's scroll padding, so focus moving backward never stops
+   * under the header; set --uifn-table-header-block-size on the root when the header is taller than a row. Body rows
    * highlight on hover and take the selected fill with an inline-start marker when selected (aria-selected,
    * data-selected or data-state="selected"). A sortable header (aria-sort) draws its direction; numeric
    * columns (data-numeric or data-align="end") align to the end with tabular figures. An empty or failed
@@ -2913,6 +2916,7 @@
     inline-size: 100%;
     max-block-size: var(--uifn-table-max-block-size, none);
     overflow: auto;
+    scroll-padding-block-start: calc(var(--uifn-table-header-block-size, var(--uifn-data-row-size)) + var(--uifn-space-1, .25rem));
     border: var(--uifn-component-border-width) solid var(--uifn-component-border);
     border-radius: var(--uifn-component-panel-radius, var(--uifn-component-radius-lg));
     background: var(--uifn-component-bg);
@@ -2975,6 +2979,7 @@
     position: sticky;
     z-index: 1;
     inset-block-start: 0;
+    block-size: var(--uifn-table-header-block-size, var(--uifn-data-row-size));
   }
 
   :where([data-uifn-component="table"][data-uifn-part="head"][aria-sort]) {
@@ -3067,12 +3072,10 @@
     color: var(--uifn-data-selected-fg);
   }
 
+  /* The marker is a logical border, so it mirrors in RTL; the padding gives its width back to keep columns aligned. */
   :where([data-uifn-component="table"][data-uifn-part="row"]:is([aria-selected="true"], [data-state="selected"], [data-selected]:not([data-selected="false"])):not([data-uifn-unstyled="true"]) > [data-uifn-component="table"]:is([data-uifn-part="cell"], [data-uifn-part="head"]):first-child) {
-    box-shadow: inset var(--uifn-border-width-strong, 2px) 0 0 0 var(--uifn-data-selected-border);
-  }
-
-  :where([data-uifn-component="table"][data-uifn-part="row"]:is([aria-selected="true"], [data-state="selected"], [data-selected]:not([data-selected="false"])):not([data-uifn-unstyled="true"]) > [data-uifn-component="table"]:is([data-uifn-part="cell"], [data-uifn-part="head"]):first-child:dir(rtl)) {
-    box-shadow: inset calc(var(--uifn-border-width-strong, 2px) * -1) 0 0 0 var(--uifn-data-selected-border);
+    border-inline-start: var(--uifn-border-width-strong, 2px) solid var(--uifn-data-selected-marker);
+    padding-inline-start: max(0px, calc(var(--uifn-data-padding-inline) - var(--uifn-border-width-strong, 2px)));
   }
 
   :where([data-uifn-component="table"][data-uifn-part="row"]:is([aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))) {
@@ -4544,6 +4547,11 @@
     /* On a selected row's Highlight fill the dashed border uses HighlightText, like the row's text. */
     :where([data-uifn-component="table"][data-uifn-part="row"]:is([aria-selected="true"], [data-state="selected"], [data-selected]:not([data-selected="false"])):not([data-uifn-unstyled="true"]) > [data-uifn-component="table"][data-uifn-part="cell"][aria-invalid="true"]:not([data-uifn-unstyled="true"])) {
       border-color: HighlightText;
+    }
+
+    /* The selected-row marker takes HighlightText on the Highlight fill, and stays solid on an invalid first cell. */
+    :where([data-uifn-component="table"][data-uifn-part="row"]:is([aria-selected="true"], [data-state="selected"], [data-selected]:not([data-selected="false"])):not([data-uifn-unstyled="true"]) > [data-uifn-component="table"]:is([data-uifn-part="cell"], [data-uifn-part="head"]):not([data-uifn-unstyled="true"]):first-child) {
+      border-inline-start: var(--uifn-border-width-strong, 2px) solid HighlightText;
     }
 
     /* Selected cards keep a marker: forced colors drop the inset shadow and recolour the border. */

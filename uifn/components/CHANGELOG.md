@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.25
+
+- Styled tables keep keyboard focus clear of the sticky column header: the scrolling root pads by the header height, which `--uifn-table-header-block-size` sets.
+- The selected-row marker is at least 3:1 against the selected fill in light and dark, mirrors in RTL, and uses `HighlightText` in forced colors.
+
 ## 0.0.24
 
 - Align the styled recipe contracts with @uifn/recipes 0.0.16.

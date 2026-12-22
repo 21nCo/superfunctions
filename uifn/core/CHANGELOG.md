@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.36
+
+- Align the Core version with the UIfn front door and Registry for the styled table accessibility fixes.
+
 ## 0.0.35
 
 - Keep the UIfn front door, Core and Registry aligned for the styled Svelte string-style update.
