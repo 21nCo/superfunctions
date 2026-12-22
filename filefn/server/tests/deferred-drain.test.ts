@@ -33,15 +33,16 @@ function createGate() {
  * `runtime.defer` hook, over the database and storage every request shares.
  * Its processor waits on `gate`, and its metric sink defers a slow write.
  */
-function requestScope(shared: { database: ReturnType<typeof memoryAdapter>; rootDir: string }, name: string) {
+function requestScope(shared: { database: ReturnType<typeof memoryAdapter>; rootDir: string }, name: string, processorError?: string) {
   const gate = createGate();
   const deferred: Promise<unknown>[] = [];
-  const state = { processed: [] as string[], metrics: [] as string[] };
+  const state = { processed: [] as string[], metrics: [] as string[], processingOk: [] as (boolean | undefined)[] };
   const processor: Processor = {
     name: `gated-${name}`,
     supportedMimeTypes: ['text/plain'],
     async process(input, getData) {
       await gate.promise;
+      if (processorError) throw new Error(processorError);
       const source = new TextDecoder().decode(await getData());
       state.processed.push(source);
       return {
@@ -67,6 +68,7 @@ function requestScope(shared: { database: ReturnType<typeof memoryAdapter>; root
           // A deferred write that outlasts the processing that triggered it.
           await new Promise((resolve) => setTimeout(resolve, 20));
           state.metrics.push(metric.kind);
+          if (metric.kind === 'filefn.processing') state.processingOk.push(metric.ok);
         },
       },
     },
@@ -170,6 +172,18 @@ describe('processing job handler drain', () => {
     a.gate.release();
     expect((await a.handler.drain()).status).toBe('settled');
     expect(a.state.processed).toEqual(['request a']);
+  });
+
+  it('counts a run whose processor failed as completed and leaves its outcome to the metric', async () => {
+    const failing = requestScope({ database: memoryAdapter(), rootDir }, 'failing', 'processor down');
+    await uploadNote(failing.fileFn, 'request a');
+    failing.gate.release();
+
+    const drained = await failing.handler.drain();
+
+    expect(drained).toMatchObject({ status: 'settled', failed: 0, pending: 0 });
+    expect(drained.completed).toBeGreaterThan(0);
+    expect(failing.state.processingOk).toEqual([false]);
   });
 
   it('settles a drain with nothing deferred', async () => {
@@ -333,6 +347,24 @@ describe('createBackgroundScheduler drain', () => {
 
     gate.release();
     expect(await scheduler.drain()).toEqual({ status: 'settled', completed: 2, failed: 0, pending: 0 });
+  });
+
+  it('returns when the signal aborts while the drain is adding its listener', async () => {
+    const scheduler = createBackgroundScheduler();
+    const gate = createGate();
+    scheduler.track(gate.promise);
+    const controller = new AbortController();
+    const { signal } = controller;
+    const addEventListener = signal.addEventListener.bind(signal);
+    vi.spyOn(signal, 'addEventListener').mockImplementation((...args: Parameters<typeof addEventListener>) => {
+      addEventListener(...args);
+      controller.abort();
+    });
+
+    expect(await scheduler.drain({ signal })).toEqual({ status: 'interrupted', completed: 0, failed: 0, pending: 1 });
+
+    gate.release();
+    expect(await scheduler.drain()).toEqual({ status: 'settled', completed: 1, failed: 0, pending: 0 });
   });
 
   it('ignores an abort event dispatched on a signal that has not aborted', async () => {

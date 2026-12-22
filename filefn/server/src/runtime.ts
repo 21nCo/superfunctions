@@ -29,18 +29,28 @@ export interface DeferredDrainOptions {
   signal?: AbortSignal;
 }
 
-/** Settlement a drain observed for one scheduler's deferred work. */
+/**
+ * Settlement of one scheduler's deferred work, as of the instant that ended
+ * the drain: finding nothing left running, or its signal's abort. Work that
+ * settles after that instant, even before the drain's promise resolves, is
+ * reported by a later drain.
+ *
+ * Counts cover promises handed to the scheduler, not what the work achieved.
+ * Queue-less processing handles its own failures, so a failed run counts as
+ * `completed`: a processor failure shows as `ok: false` on the
+ * `filefn.processing` metric, and a run that threw as `processing.failed`.
+ */
 export interface DeferredDrainResult {
   /**
-   * `settled` when nothing was left running, `interrupted` when the drain
-   * stopped (its signal aborted) while work was still running.
+   * `settled` when nothing was running at that instant, `interrupted` when
+   * the signal aborted while work was still running.
    */
   status: 'settled' | 'interrupted';
-  /** Work that finished since the previous drain returned. */
+  /** Work that fulfilled by that instant and no earlier drain reported. */
   completed: number;
-  /** Work that rejected since the previous drain returned; each was logged. */
+  /** Work that rejected by that instant and no earlier drain reported; each is logged. */
   failed: number;
-  /** Work still running when the drain returned. */
+  /** Work still running at that instant. */
   pending: number;
 }
 
@@ -232,6 +242,8 @@ export function createBackgroundScheduler(
           do {
             await new Promise<void>((resolve) => {
               waiting.wake = resolve;
+              // An abort raised while the listener was being added had no wake to call.
+              if (waiting.aborted) resolve();
             });
             waiting.observeAbort();
           } while (!waiting.aborted && pendingCount > 0);

@@ -68,7 +68,9 @@ export interface ProcessingJobHandler {
    * per request (as on Workers) so a drain covers only that request's work;
    * another instance's work is never awaited or reported. Pass `signal` to
    * stop waiting: the drain then resolves `interrupted` with the work still
-   * running, and a later drain reports its settlement. Binding the work's
+   * running, and a later drain reports its settlement. A failed
+   * processing run still counts as `completed`; see
+   * {@link DeferredDrainResult}. Binding the work's
    * lifetime (`runtime.defer`, e.g. `ctx.waitUntil`) and when to drain stay
    * with the host.
    */
