@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 
 import { afterAll, describe, expect, it } from "vitest";
 
-import { declaredLabels, flatten, fragments, readPath, resolveSpan, runCase, type CaseFloor, type Driver } from "./evaluate.js";
+import { declaredLabels, flatten, fragments, readPath, resolveSpan, runCase, SERIALIZED_ENTRIES, serializedHolds, type CaseFloor, type Driver } from "./evaluate.js";
 import { buildInput, type RedactionCase } from "./schema.js";
 
 const here = (path: string) => fileURLToPath(new URL(path, import.meta.url));
@@ -62,9 +62,11 @@ export function expectSpansLocated(cases: readonly RedactionCase[]): void {
     const input = buildInput(testCase);
     const safe = (testCase.safe ?? []).map((spec) => resolveSpan(input, spec));
     for (const spec of testCase.hidden) {
-      const { text, path, scoped } = resolveSpan(input, spec);
+      const { text, path, scoped, exact } = resolveSpan(input, spec);
+      // A global exact span is checked in the serialized event when the driver reports one, so safe text overlaps it only there.
+      const inSerialized = exact && !scoped && SERIALIZED_ENTRIES.has(testCase.entry);
       // A scoped span only has to stay out of its own field, so safe text at another path may hold it.
-      const overlapping = safe.filter((kept) => (!scoped || kept.path === undefined || kept.path === path || kept.path.startsWith(`${path}.`) || path!.startsWith(`${kept.path}.`)) && kept.text.includes(text));
+      const overlapping = safe.filter((kept) => (!scoped || kept.path === undefined || kept.path === path || kept.path.startsWith(`${path}.`) || path!.startsWith(`${kept.path}.`)) && (inSerialized ? serializedHolds(kept.text, text) : kept.text.includes(text)));
       expect(overlapping.map((kept) => kept.text), `${testCase.id}: ${text}`).toEqual([]);
     }
     // Fragment checks need distinctive parts: each part of a delimited secret is checkable and occurs only inside it.

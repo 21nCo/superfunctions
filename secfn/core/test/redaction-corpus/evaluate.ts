@@ -189,6 +189,14 @@ export function fragments(text: string): string[] {
   return text.split(/[\s,;&#"'=:/@?]+/).filter((part) => part.length >= 3 && part !== text);
 }
 
+/** Entries whose driver reports the `serialized` event, where global exact spans are checked. */
+export const SERIALIZED_ENTRIES: ReadonlySet<CaseEntry> = new Set<CaseEntry>(["logfn.redactEvent"]);
+
+/** Whether text that survives unchanged puts an exact span in the serialized event, where JSON escapes the text. */
+export function serializedHolds(kept: string, exactText: string): boolean {
+  return JSON.stringify(kept).slice(1, -1).includes(exactText);
+}
+
 /** Span labels a case declares, in manifest order, for checking a floor entry accounts for each exactly once. */
 export function declaredLabels(testCase: RedactionCase, input: unknown): { hidden: string[]; safe: string[] } {
   return {

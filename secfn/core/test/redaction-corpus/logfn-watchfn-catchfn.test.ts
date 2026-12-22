@@ -8,11 +8,11 @@ import { afterAll, describe, expect, it } from "vitest";
 import { MAX_ENTRY_BYTES } from "../../../../catchfn/typescript/src/utils/serialization.js";
 import { catchfnCases } from "./cases/catchfn.js";
 import { FAMILIES, KEY_TABLE, SEPARATOR_CODE_POINTS, sampleIndices } from "./cases/logfn-generators.js";
-import { RUNTIME_DISAGREEMENTS, SAMPLE_SIZES, SEED, VECTOR_PATHS, VECTORS_WITHOUT_HIDDEN, familyCases, logfnCases } from "./cases/logfn.js";
+import { RUNTIME_DISAGREEMENTS, SAMPLE_SIZES, SEED, VECTOR_PATHS, VECTORS_WITHOUT_HIDDEN, familyCases, logfnCases, vectorCase } from "./cases/logfn.js";
 import { allCases } from "./cases/index.js";
 import { catchfnDriver } from "./drivers/catchfn.js";
 import { logfnDriver, logfnPythonDriver, probePython, pythonRequest, unredactedHooks } from "./drivers/logfn.js";
-import { evaluate, flatten, measureOutputBytes, resolveCase, resolveSpan, runCase, type Driver } from "./evaluate.js";
+import { evaluate, flatten, measureOutputBytes, resolveCase, resolveSpan, runCase, SERIALIZED_ENTRIES, type Driver } from "./evaluate.js";
 import { RECORD, describeFloor, expectCoverage, expectSpansLocated, readFloor } from "./floor-suite.js";
 import { decodeExportValue, decodeLogfnPythonCase, encodeString, readLogfnPythonCases, writeLogfnPythonCases } from "./logfn-python-export.js";
 import { buildInput, validateManifest } from "./schema.js";
@@ -205,6 +205,41 @@ describe("LogFn and CatchFn corpus cases", () => {
     // Text that only decoding produces is not in the event a sink writes; an ordinary span still counts it.
     const decoded = { hidden: [{ label: "exact", text: 'say "hi"', exact: true as const }, { label: "plain", text: 'say "hi"' }], safe: [] };
     expect(evaluate(logfnDriver, decoded, { output: 'msg\n\u0000\nsay "hi"', value: JSON.parse(serialized), serialized })).toMatchObject({ hidden: ["exact"], missed: ["plain"] });
+  });
+
+  it("keeps safe text that holds an absent entry only before JSON escaping", async () => {
+    const msg = 'say "hi" twice';
+    const quoted = (absent: string[]) => vectorCase({
+      id: "quoted-safe-text", input: { msg, ctx: { password: "test-password" } }, expected: { msg, ctx: { password: "[redacted]" } }, absent,
+    }, "[redacted]");
+    const testCase = quoted(['say "hi"', "test-password"]);
+    expect(testCase.safe).toEqual([{ path: "msg" }]);
+    expect(() => expectSpansLocated([testCase])).not.toThrow();
+    const input = buildInput(testCase);
+    const spans = resolveCase(testCase, input);
+    const run = await logfnDriver.run(testCase, input);
+    expect(evaluate(logfnDriver, spans, run)).toMatchObject({ missed: [], kept: ["msg:0-14"], lost: [] });
+    // Losing the field is now caught.
+    const { msg: _dropped, ...rest } = run.value as Record<string, unknown>;
+    expect(evaluate(logfnDriver, spans, { output: flatten(rest), value: rest, serialized: JSON.stringify(rest) }).lost).toEqual(["msg:0-14"]);
+
+    // An entry in the escaped form does conflict with the safe text, and so does one with no escapes.
+    for (const absent of ['say \\"hi\\"', "twice"]) {
+      const conflicting = quoted([absent]);
+      expect(conflicting.safe, absent).toEqual([]);
+      expect(() => expectSpansLocated([{ ...conflicting, safe: [{ path: "msg" }] }]), absent).toThrow();
+    }
+    // Scoped exact spans and entries with no serialized event are checked in decoded text, so the overlap still counts there.
+    expect(() => expectSpansLocated([{ ...testCase, hidden: [{ text: 'say "hi"', path: "msg", scoped: true, exact: true }] }])).toThrow();
+    expect(() => expectSpansLocated([{ ...testCase, product: "catchfn", entry: "catchfn.redactObject" }])).toThrow();
+  });
+
+  it("lists the entries whose driver reports the serialized event", async () => {
+    for (const driver of [logfnDriver, catchfnDriver]) {
+      const testCase = cases.find((entry) => driver.entries.includes(entry.entry))!;
+      const run = await driver.run(testCase, buildInput(testCase));
+      expect(run.serialized !== undefined, testCase.entry).toBe(SERIALIZED_ENTRIES.has(testCase.entry));
+    }
   });
 
   it("imports the CatchFn expanding and many-key byte-budget fixtures and measures outputBytes", async () => {

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-import { flatten, fragments, readPath } from "../evaluate.js";
+import { flatten, fragments, readPath, serializedHolds } from "../evaluate.js";
 import { fake, type CaseContext, type CaseOrigin, type HiddenSpec, type RedactionCase, type SafeSpec } from "../schema.js";
 import { FAMILIES, sampleIndices, type Family } from "./logfn-generators.js";
 
@@ -256,10 +256,11 @@ export const VECTORS_WITHOUT_HIDDEN: Record<string, string> = {};
  * - its `$match.excludes` texts and the input text its expected output replaces with the marker, checked
  *   globally when distinctive and not kept elsewhere, or scoped to its own path when an allowlisted copy
  *   survives elsewhere or the replaced value is short / shares a fragment with another field.
- * Expected strings with no marker that the input already holds are safe (by `{ path }` when at that exact path).
+ * Expected strings with no marker that the input already holds are safe (by `{ path }` when at that exact path),
+ * unless a hidden span is in them; an `absent` entry is looked for in their JSON-escaped form, as in the event.
  * Caller layers travel in the input as `$layers`, so their secrets are spans too.
  */
-function vectorCase(vector: Vector, defaultMarker: string): RedactionCase {
+export function vectorCase(vector: Vector, defaultMarker: string): RedactionCase {
   const marker = typeof vector.options?.replacement === "string" ? vector.options.replacement : defaultMarker;
   const input = { ...vector.input, ...(vector.layers ? { $layers: vector.layers } : {}) };
   const layers = (vector.layers ?? {}) as Record<string, Record<string, unknown> | undefined>;
@@ -293,13 +294,12 @@ function vectorCase(vector: Vector, defaultMarker: string): RedactionCase {
   }
 
   const hidden: HiddenSpec[] = [...exactHidden, ...unscopedHidden, ...scopedHidden.values()];
-  const globalHiddenTexts = [...exactHidden.map((spec) => spec.text), ...unscopedHidden];
   const scopedList = [...scopedHidden.values()];
   const safe: SafeSpec[] = [];
   const seenSafe = new Set<string>();
   for (const { path, text: leaf } of pathLeaves(vector.expected)) {
     if (leaf.length < 3 || leaf.includes(marker) || leaf.startsWith("[")) continue;
-    if (globalHiddenTexts.some((span) => leaf.includes(span))) continue;
+    if (exactHidden.some((spec) => serializedHolds(leaf, spec.text)) || [...unscopedHidden].some((span) => leaf.includes(span))) continue;
     if (path && readPath(input, path) === leaf) {
       if (scopedList.some((spec) => pathOverlaps(path, spec.path) && leaf.includes(spec.text))) continue;
       if (!seenSafe.has(`path:${path}`)) {
