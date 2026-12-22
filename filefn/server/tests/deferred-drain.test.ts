@@ -296,16 +296,18 @@ describe('createBackgroundScheduler drain', () => {
     expect(await scheduler.drain()).toEqual({ status: 'settled', completed: 1, failed: 0, pending: 0 });
   });
 
-  it('leaves work handed in after an abort on an idle scheduler to a later drain', async () => {
+  it.each(['after the abort', 'by an earlier abort listener'])('leaves work handed in %s on an idle scheduler to a later drain', async (when) => {
     const scheduler = createBackgroundScheduler();
     const first = createGate();
     const next = createGate();
     const controller = new AbortController();
     scheduler.track(first.promise);
+    const handIn = () => scheduler.track(next.promise);
+    if (when === 'by an earlier abort listener') controller.signal.addEventListener('abort', handIn);
     // Queued before the drain's wake resumes: abort while idle, then hand in more work.
     first.promise.then(() => {
       controller.abort();
-      scheduler.track(next.promise);
+      if (when === 'after the abort') handIn();
     });
 
     const waiting = scheduler.drain({ signal: controller.signal });
@@ -314,6 +316,43 @@ describe('createBackgroundScheduler drain', () => {
     expect(scheduler.pending()).toBe(1);
 
     next.release();
+    expect(await scheduler.drain()).toEqual({ status: 'settled', completed: 1, failed: 0, pending: 0 });
+  });
+
+  it('notices an abort whose event is never delivered', async () => {
+    const scheduler = createBackgroundScheduler();
+    const gate = createGate();
+    scheduler.track(gate.promise);
+    const signal = { aborted: false, addEventListener() {}, removeEventListener() {} };
+
+    const waiting = scheduler.drain({ signal: signal as unknown as AbortSignal });
+    signal.aborted = true;
+    // The totals at the abort are reported, not those when the abort is noticed.
+    scheduler.track(Promise.resolve());
+    expect(await waiting).toEqual({ status: 'interrupted', completed: 0, failed: 0, pending: 1 });
+
+    gate.release();
+    expect(await scheduler.drain()).toEqual({ status: 'settled', completed: 2, failed: 0, pending: 0 });
+  });
+
+  it('ignores an abort event dispatched on a signal that has not aborted', async () => {
+    const scheduler = createBackgroundScheduler();
+    const gate = createGate();
+    scheduler.track(gate.promise);
+    const controller = new AbortController();
+    let returned = false;
+    const waiting = scheduler.drain({ signal: controller.signal }).finally(() => {
+      returned = true;
+    });
+
+    controller.signal.dispatchEvent(new Event('abort'));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(returned).toBe(false);
+
+    // The drain still observes the genuine abort that follows.
+    controller.abort();
+    expect(await waiting).toEqual({ status: 'interrupted', completed: 0, failed: 0, pending: 1 });
+    gate.release();
     expect(await scheduler.drain()).toEqual({ status: 'settled', completed: 1, failed: 0, pending: 0 });
   });
 

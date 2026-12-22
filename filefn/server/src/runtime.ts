@@ -80,39 +80,50 @@ interface DrainSnapshot {
   pending: number;
 }
 
-/**
- * Calls `onAbort` when `signal` aborts and returns the cleanup. Besides a
- * listener on the signal itself, it listens on a dependent signal
- * (`AbortSignal.any`) where available: the runtime aborts dependents directly,
- * so an earlier host listener calling `stopImmediatePropagation()` cannot keep
- * a drain waiting. Broken custom signals are tolerated so a drain never rejects.
- */
-function watchAbort(signal: AbortSignal | undefined, onAbort: () => void): () => void {
-  if (!signal) return () => {};
-  const targets: AbortSignal[] = [signal];
-  const any = (AbortSignal as { any?: (signals: AbortSignal[]) => AbortSignal }).any;
-  if (typeof any === 'function') {
-    try {
-      targets.push(any.call(AbortSignal, [signal]));
-    } catch {
-      // Not a native signal: its own listener is all there is.
-    }
+/** One drain that is waiting for its scheduler to go idle or its signal to abort. */
+interface WaitingDrain {
+  /** Totals when the signal aborted; set at most once. */
+  aborted?: DrainSnapshot;
+  /** Resumes the drain, which then rechecks its state. */
+  wake?: () => void;
+  /** Records the abort boundary if the signal has aborted, and resumes the drain. */
+  observeAbort(): void;
+}
+
+/** How often a waiting drain rechecks a signal whose abort event never arrived. */
+const ABORT_RECHECK_MS = 50;
+
+/** Whether `signal` is aborted; a broken custom signal counts as not aborted. */
+function isAborted(signal: AbortSignal | undefined): boolean {
+  try {
+    return signal?.aborted === true;
+  } catch {
+    return false;
   }
-  const watching = targets.filter((target) => {
-    try {
-      target.addEventListener('abort', onAbort, { once: true });
-      return true;
-    } catch {
-      return false;
-    }
-  });
+}
+
+/**
+ * Calls `check` on the signal's abort event and on a timer, and returns the
+ * cleanup. The timer is needed because an earlier host listener calling
+ * `stopImmediatePropagation()` hides the event; on Workers it hides it from
+ * `AbortSignal.any` dependents too. `check` must read `signal.aborted` itself.
+ */
+function watchAbort(signal: AbortSignal | undefined, check: () => void): () => void {
+  if (!signal) return () => {};
+  const timer = setInterval(check, ABORT_RECHECK_MS);
+  // On Node, waiting for an abort must not keep the process alive.
+  (timer as { unref?: () => void }).unref?.();
+  try {
+    signal.addEventListener('abort', check);
+  } catch {
+    // A broken custom signal is still covered by the timer.
+  }
   return () => {
-    for (const target of watching) {
-      try {
-        target.removeEventListener('abort', onAbort);
-      } catch {
-        // Ignore broken custom signal cleanup so work settlement never rejects.
-      }
+    clearInterval(timer);
+    try {
+      signal.removeEventListener('abort', check);
+    } catch {
+      // Ignore broken custom signal cleanup so a drain never rejects.
     }
   };
 }
@@ -133,8 +144,7 @@ export function createBackgroundScheduler(
   let failed = 0;
   let reportedCompleted = 0;
   let reportedFailed = 0;
-  /** Active drains waiting for this scheduler; each gets the snapshot taken when it went idle. */
-  const idleWaiters = new Set<(idle: DrainSnapshot) => void>();
+  const waitingDrains = new Set<WaitingDrain>();
 
   function snapshot(): DrainSnapshot {
     return { completed, failed, pending: pendingCount };
@@ -150,29 +160,36 @@ export function createBackgroundScheduler(
     }
   }
 
-  function notifyIdle(): void {
-    if (pendingCount !== 0 || idleWaiters.size === 0) return;
-    const waiters = [...idleWaiters];
-    idleWaiters.clear();
-    const idle = snapshot();
-    for (const wake of waiters) {
-      wake(idle);
+  /**
+   * Runs before every change to the totals, so a drain whose signal has already
+   * aborted keeps the totals as they were at the abort, even when its abort
+   * event has not been delivered yet.
+   */
+  function observeAborts(): void {
+    for (const drain of waitingDrains) {
+      drain.observeAbort();
+    }
+  }
+
+  function settle(outcome: 'completed' | 'failed'): void {
+    observeAborts();
+    pendingCount -= 1;
+    if (outcome === 'completed') completed += 1;
+    else failed += 1;
+    if (pendingCount !== 0) return;
+    for (const drain of waitingDrains) {
+      drain.wake?.();
     }
   }
 
   function hand(work: Promise<unknown>): void {
+    observeAborts();
     pendingCount += 1;
     const settled: Promise<void> = Promise.resolve(work).then(
-      () => {
-        pendingCount -= 1;
-        completed += 1;
-        notifyIdle();
-      },
+      () => settle('completed'),
       (error: unknown) => {
-        pendingCount -= 1;
-        failed += 1;
+        settle('failed');
         report('background work failed', error);
-        notifyIdle();
       },
     );
     if (typeof runtime?.defer !== 'function') return;
@@ -197,48 +214,33 @@ export function createBackgroundScheduler(
     },
     async drain(options = {}) {
       const { signal } = options;
-      // Each drain reports one consistent snapshot, taken at the boundary that
-      // ended it: when the scheduler went idle or when the signal aborted.
-      // Work handed in after that boundary belongs to a later drain.
-      let aborted: DrainSnapshot | undefined;
-      let interrupt: (() => void) | undefined;
-      const onAbort = () => {
-        aborted ??= snapshot();
-        interrupt?.();
+      // Each drain reports the totals at the boundary that ended it: the signal's
+      // abort, or finding the scheduler idle. Later work belongs to a later drain.
+      const waiting: WaitingDrain = {
+        observeAbort() {
+          if (waiting.aborted || !isAborted(signal)) return;
+          waiting.aborted = snapshot();
+          waiting.wake?.();
+        },
       };
-      const watched = watchAbort(signal, onAbort);
-      let result: DrainSnapshot;
-      try {
-        let idle: DrainSnapshot | undefined;
-        for (;;) {
-          if (aborted) {
-            result = aborted;
-            break;
-          }
-          if (pendingCount === 0) {
-            result = snapshot();
-            break;
-          }
-          if (signal?.aborted) {
-            // Aborted without the listener reporting it (already aborted, or an
-            // unobservable custom signal): the last idle boundary, if any, wins.
-            result = idle ?? snapshot();
-            break;
-          }
+      waiting.observeAbort();
+      if (!waiting.aborted && pendingCount > 0) {
+        waitingDrains.add(waiting);
+        const stopWatching = watchAbort(signal, waiting.observeAbort);
+        try {
           // Work handed in after an idle wake keeps this drain waiting.
-          idle = await new Promise<DrainSnapshot | undefined>((resolve) => {
-            const wake = (atIdle?: DrainSnapshot) => {
-              idleWaiters.delete(wake);
-              interrupt = undefined;
-              resolve(atIdle);
-            };
-            interrupt = () => wake();
-            idleWaiters.add(wake);
-          });
+          do {
+            await new Promise<void>((resolve) => {
+              waiting.wake = resolve;
+            });
+            waiting.observeAbort();
+          } while (!waiting.aborted && pendingCount > 0);
+        } finally {
+          stopWatching();
+          waitingDrains.delete(waiting);
         }
-      } finally {
-        watched();
       }
+      const result = waiting.aborted ?? snapshot();
       // Report each settlement once: a later drain reports what settled after this snapshot.
       const drained: DeferredDrainResult = {
         status: result.pending === 0 ? 'settled' : 'interrupted',
