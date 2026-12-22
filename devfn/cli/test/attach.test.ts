@@ -340,73 +340,73 @@ describe("devfn attach CLI", () => {
     expect(await readFile(stdinProbe, "utf8")).toBe("hello-from-stdin");
   }, 30_000);
 
-  it.skipIf(process.platform === "win32")("delivers exactly one SIGINT to a wrapped child on both PTY Ctrl-C and direct kill -INT", async () => {
+  it.skipIf(process.platform === "win32").each([
+    ["Ctrl-C", "ctrl-c", "SIGINT"],
+    ["SIGTERM sent to devfn", "SIGTERM", "SIGTERM"],
+    ["SIGHUP sent to devfn", "SIGHUP", "SIGHUP"],
+  ])("on a terminal, delivers %s to a wrapped child exactly once", async (_label, mode, expected) => {
     const { cwd, stateDir } = await setupCliFixture();
     const upstreamPort = await startUpstream();
-    const childScript = path.join(cwd, "sigint-counter.mjs");
+    const childScript = path.join(cwd, "signal-recorder.mjs");
     await writeFile(childScript, `
       import { closeSync, openSync, writeFileSync } from "node:fs";
       try { closeSync(openSync("/dev/tty", "r")); writeFileSync(process.env.TTY_FILE, "ok"); }
       catch (error) { writeFileSync(process.env.TTY_FILE, String(error && error.code)); }
-      let count = 0;
-      process.on("SIGINT", () => {
-        count += 1;
-        setTimeout(() => {
-          writeFileSync(process.env.COUNT_FILE, String(count));
+      const received = [];
+      for (const name of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(name, () => {
+        received.push(name);
+        // A slow shutdown, long enough for a second signal to arrive.
+        if (received.length === 1) setTimeout(() => {
+          writeFileSync(process.env.SIGNALS_FILE, received.join(","));
           process.exit(0);
-        }, 120);
+        }, 1500);
       });
       process.stdout.write("CHILD_READY\\n");
       setInterval(() => {}, 1000);
     `);
 
-    const runInPty = async (mode: "ctrl-c" | "direct-sigint"): Promise<number> => {
-      const countFile = path.join(cwd, `sigint-${mode}.txt`);
-      const ttyFile = path.join(cwd, `tty-${mode}.txt`);
-      const py = [
-        "import os, pty, select, signal, sys, time",
-        "pid, master = pty.fork()",
-        "if pid == 0:",
-        "    os.execvp(sys.argv[2], sys.argv[2:])",
-        "buf = b''",
-        "deadline = time.time() + 15",
-        "while b'CHILD_READY' not in buf and time.time() < deadline:",
-        "    r, _, _ = select.select([master], [], [], 0.1)",
-        "    if r:",
-        "        try: buf += os.read(master, 4096)",
-        "        except OSError: break",
-        "if sys.argv[1] == 'ctrl-c': os.write(master, b'\\x03')",
-        "else: os.kill(pid, signal.SIGINT)",
-        // Keep draining the terminal: macOS holds a closing tty until its output is read.
-        "while True:",
-        "    done, status = os.waitpid(pid, os.WNOHANG)",
-        "    if done: break",
-        "    r, _, _ = select.select([master], [], [], 0.1)",
-        "    if r:",
-        "        try: buf += os.read(master, 4096)",
-        "        except OSError: pass",
-        "sys.stderr.write(buf.decode(errors='replace'))",
-        "os.close(master)",
-        "sys.exit(os.waitstatus_to_exitcode(status))",
-      ].join("\n");
-      const runner = spawn("python3", [
-        "-c", py, mode,
-        process.execPath, ...sourceCli,
-        "attach", "demo", "--port", String(upstreamPort), "--tls", "none", "--state-dir", stateDir,
-        "--", process.execPath, childScript,
-      ], { cwd, env: { ...process.env, COUNT_FILE: countFile, TTY_FILE: ttyFile }, stdio: ["ignore", "ignore", "pipe"] });
-      cleanups.push(() => stopChild(runner));
-      let terminal = "";
-      runner.stderr.on("data", (chunk: Buffer) => { terminal += chunk.toString(); });
-      const [code] = await once(runner, "exit");
-      expect(code, terminal).toBe(0);
-      // The wrapped command keeps devfn's controlling terminal (password prompts and TUIs open /dev/tty).
-      expect(await readFile(ttyFile, "utf8")).toBe("ok");
-      return Number((await readFile(countFile, "utf8")).trim());
-    };
-
-    expect(await runInPty("ctrl-c")).toBe(1);
-    expect(await runInPty("direct-sigint")).toBe(1);
+    const signalsFile = path.join(cwd, `signals-${mode}.txt`);
+    const ttyFile = path.join(cwd, `tty-${mode}.txt`);
+    const py = [
+      "import os, pty, select, signal, sys, time",
+      "pid, master = pty.fork()",
+      "if pid == 0:",
+      "    os.execvp(sys.argv[2], sys.argv[2:])",
+      "buf = b''",
+      "deadline = time.time() + 15",
+      "while b'CHILD_READY' not in buf and time.time() < deadline:",
+      "    r, _, _ = select.select([master], [], [], 0.1)",
+      "    if r:",
+      "        try: buf += os.read(master, 4096)",
+      "        except OSError: break",
+      "if sys.argv[1] == 'ctrl-c': os.write(master, b'\\x03')",
+      "else: os.kill(pid, getattr(signal, sys.argv[1]))",
+      // Keep draining the terminal: macOS holds a closing tty until its output is read.
+      "while True:",
+      "    done, status = os.waitpid(pid, os.WNOHANG)",
+      "    if done: break",
+      "    r, _, _ = select.select([master], [], [], 0.1)",
+      "    if r:",
+      "        try: buf += os.read(master, 4096)",
+      "        except OSError: pass",
+      "sys.stderr.write(buf.decode(errors='replace'))",
+      "os.close(master)",
+      "sys.exit(os.waitstatus_to_exitcode(status))",
+    ].join("\n");
+    const runner = spawn("python3", [
+      "-c", py, mode,
+      process.execPath, ...sourceCli,
+      "attach", "demo", "--port", String(upstreamPort), "--tls", "none", "--state-dir", stateDir,
+      "--", process.execPath, childScript,
+    ], { cwd, env: { ...process.env, SIGNALS_FILE: signalsFile, TTY_FILE: ttyFile }, stdio: ["ignore", "ignore", "pipe"] });
+    cleanups.push(() => stopChild(runner));
+    let terminal = "";
+    runner.stderr.on("data", (chunk: Buffer) => { terminal += chunk.toString(); });
+    const [code] = await once(runner, "exit");
+    expect(code, terminal).toBe(0);
+    // The wrapped command keeps devfn's controlling terminal (password prompts and TUIs open /dev/tty).
+    expect(await readFile(ttyFile, "utf8")).toBe("ok");
+    expect(await readFile(signalsFile, "utf8")).toBe(expected);
     expect(JSON.parse(await readFile(path.join(stateDir, "local-names.json"), "utf8"))).toEqual({ version: 1, claims: [] });
   }, 30_000);
 
