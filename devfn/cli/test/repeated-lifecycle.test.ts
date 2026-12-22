@@ -2,28 +2,26 @@ import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 
-import { trustProject } from "@devfn/config";
+import { trustProject, type DevFnConfig } from "@devfn/config";
 import { resolveInstanceIdentity, writeReceipt, type LifecycleReceipt } from "@devfn/core";
 import { FilePortRegistry } from "@devfn/ports";
 import { processExists, ProcessSupervisor } from "@devfn/processes";
 import { temporaryDirectories } from "../../test-support/temp-directories.mjs";
+import { fixtureConfig, writeFixtureProject } from "../../testing/src/index.js";
 import { runCli } from "../src/index.js";
 
 const tempDir = temporaryDirectories(afterEach);
 
-const baseConfig = (id: string) => ({
-  version: 1, project: { id }, ports: { app: { ephemeral: true } },
-  processes: { app: { adapter: "command", command: [process.execPath, "app.mjs"], ports: ["app"], health: { type: "tcp", port: "app", timeoutMs: 5000 } } },
-  profiles: { default: { processes: ["app"] } },
-});
+const baseConfig = (id: string) => {
+  const config = fixtureConfig({ project: { id }, ports: { app: { ephemeral: true, env: "PORT" } } });
+  return { ...config, processes: { app: config.processes!.app } };
+};
 
-async function fixture(config: object, runtime?: string) {
+async function fixture(config: DevFnConfig, runtime?: string) {
   const cwd = tempDir("devfn-repeat-lifecycle-");
   const stateDir = path.join(cwd, "state");
   const manifest = path.join(cwd, "devfn.config.json");
-  await writeFile(manifest, JSON.stringify(config));
-  await writeFile(path.join(cwd, "app.mjs"), `import { createServer } from "node:net";
-    createServer((socket) => socket.end()).listen(Number(process.env.DEVFN_PORT_APP), "127.0.0.1");`);
+  await writeFixtureProject(cwd, config);
   await trustProject(cwd, manifest, stateDir);
 
   const run = async (args: string[], json = true, selectedStateDir = stateDir) => {
@@ -37,7 +35,7 @@ async function fixture(config: object, runtime?: string) {
 
 it.each([undefined, "review"])("keeps one verified invocation and reports lifecycle exit codes for runtime %s", async (runtime) => {
   const base = baseConfig("repeat-lifecycle");
-  const config = { ...base,
+  const config: DevFnConfig = { ...base,
     processes: {
       app: { ...base.processes.app, dependsOn: ["setup"] },
       setup: { adapter: "command", command: [process.execPath, "-e", "require('node:fs').appendFileSync('setup-count', 'setup\\n')"],
@@ -93,7 +91,11 @@ it.each([undefined, "review"])("keeps one verified invocation and reports lifecy
     expect(await readFile(registryPath, "utf8")).toBe(registryBefore);
 
     // A changed readiness check is a changed input, whatever the earlier check proved.
-    await writeFile(manifest, JSON.stringify({ ...config, processes: { ...config.processes, app: { ...config.processes.app, health: { ...base.processes.app.health, timeoutMs: 6000 } } } }));
+    await writeFile(manifest, JSON.stringify({ ...config, processes: { ...config.processes, app: { ...config.processes!.app, health: { ...base.processes.app.health!, timeoutMs: 6000 } } } }));
+    await trustProject(cwd, manifest, stateDir);
+    expect((await run(["up"])).result).toMatchObject({ ok: false, error: { code: "DEVFN_RUNTIME_DRIFT" } });
+    // So is a changed rerun policy, although the task's input revision is the same.
+    await writeFile(manifest, JSON.stringify({ ...config, processes: { ...config.processes, setup: { ...config.processes!.setup, task: { idempotent: true } } } }));
     await trustProject(cwd, manifest, stateDir);
     expect((await run(["up"])).result).toMatchObject({ ok: false, error: { code: "DEVFN_RUNTIME_DRIFT" } });
 
@@ -209,7 +211,7 @@ it("refuses another state directory while the one that started the runtime still
 it.skipIf(process.platform === "win32")("compares the tool an adapter runs although the manifest lists no prerequisite", async () => {
   const base = baseConfig("repeat-adapter-tool");
   const { cwd, run } = await fixture({ ...base, processes: { app: { adapter: "npm", script: "dev", ports: ["app"], health: base.processes.app.health } } });
-  await writeFile(path.join(cwd, "package.json"), JSON.stringify({ private: true, scripts: { dev: "node app.mjs" } }));
+  await writeFile(path.join(cwd, "package.json"), JSON.stringify({ private: true, scripts: { dev: "node server.mjs" } }));
   const originalPath = process.env.PATH ?? "";
   const tools = path.join(cwd, "tools");
   await mkdir(tools);

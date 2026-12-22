@@ -331,9 +331,11 @@ function lifecycleFingerprint(config: DevFnConfig, plan: LifecyclePlan, runtimeD
       artifacts: config.processes?.[name].artifacts,
       shutdownTimeoutMs: config.processes?.[name].shutdownTimeoutMs,
       health: config.processes?.[name].health,
+      task: config.processes?.[name].task,
     } : {
       persistent: config.services?.[name].persistent,
       health: config.services?.[name].health,
+      task: config.services?.[name].task,
     }),
     portPolicy: { ...ranges, protectedPorts: [...protectedPorts].sort((a, b) => a - b), excludedPorts: [...excludedPorts].sort((a, b) => a - b) },
     routes: Object.entries(config.hostnames ?? {}).filter(([, route]) => plan.proxy && (!route.profiles || route.profiles.includes(plan.profile)))
@@ -395,12 +397,27 @@ const LIVE_INVOCATIONS: ReadonlySet<RegistryInvocation["state"]> = new Set(["pla
 
 const liveReceipt = (receipt: LifecycleReceipt | null): LifecycleReceipt | undefined => receipt && receipt.state !== "stopped" ? receipt : undefined;
 
-/** This instance's invocations that still claim the runtime or its ports, except the one a live receipt accounts for. */
-function unrecordedClaims(instanceId: string, state: RegistryState, receipt: LifecycleReceipt | null): RegistryInvocation[] {
+/**
+ * This instance's invocations that still claim the runtime or its ports,
+ * except the one a live receipt accounts for. An interrupted one that expired
+ * without its ports keeps claiming the runtime while what it started may run.
+ */
+async function unrecordedClaims(instanceId: string, registry: FilePortRegistry, state: RegistryState, receipt: LifecycleReceipt | null): Promise<RegistryInvocation[]> {
   const recorded = liveReceipt(receipt)?.invocationId;
-  return state.invocations.filter((item) => item.instanceId === instanceId && item.id !== recorded && (LIVE_INVOCATIONS.has(item.state) ||
-    state.allocations.some((allocation) => allocation.invocationId === item.id && (allocation.state === "planned" || allocation.state === "active"))));
+  const claims: RegistryInvocation[] = [];
+  for (const item of state.invocations) {
+    if (item.instanceId !== instanceId || item.id === recorded) continue;
+    if (LIVE_INVOCATIONS.has(item.state) || state.allocations.some((allocation) => allocation.invocationId === item.id && (allocation.state === "planned" || allocation.state === "active")) ||
+        (item.state === "failed" && item.errorCode === "DEVFN_INTERRUPTED" && await registry.invocationMayRun(item.id))) claims.push(item);
+  }
+  return claims;
 }
+
+/** A path that does not exist, or lies below something that is not a directory; any other failure to read it proves nothing. */
+const absentPath = (error: NodeJS.ErrnoException): undefined => {
+  if (error.code === "ENOENT" || error.code === "ENOTDIR") return undefined;
+  throw error;
+};
 
 /**
  * End the claims an interrupted command, or a lifecycle whose receipt was
@@ -409,24 +426,25 @@ function unrecordedClaims(instanceId: string, state: RegistryState, receipt: Lif
  * exposure and proxy routes such a lifecycle left end before its ports are
  * freed. The caller holds the instance's lifecycle lock, so no command works
  * on them. A stop also ends an interrupted Compose launch, as it does for a
- * recorded lifecycle.
+ * recorded lifecycle, and keeps the claims, returning what is left, while a
+ * public route still awaits withdrawal.
  */
-async function endAbandonedClaims(stateDir: string, root: string, identity: InstanceIdentity, receipt: LifecycleReceipt | null, tunnelOverrides: TunnelOverrides, stopping = false): Promise<void> {
+async function endAbandonedClaims(stateDir: string, root: string, identity: InstanceIdentity, receipt: LifecycleReceipt | null, tunnelOverrides: TunnelOverrides, stopping = false): Promise<CleanupResult | undefined> {
   if (!liveReceipt(receipt)) {
     // Without a live receipt, the checkout's own claim still names the state directory that holds the lifecycle's evidence.
     const held = await heldStateDirectory(root, identity.instanceId);
-    if (held && held !== await realpath(stateDir).catch(() => path.resolve(stateDir)) &&
-        unrecordedClaims(identity.instanceId, await new FilePortRegistry(path.join(held, "registry.json")).read(), receipt).length) {
+    const recording = held && held !== await realpath(stateDir).catch(() => path.resolve(stateDir)) ? new FilePortRegistry(path.join(held, "registry.json")) : undefined;
+    if (recording && (await unrecordedClaims(identity.instanceId, recording, await recording.read(), receipt)).length) {
       throw new DevFnError("DEVFN_RUNTIME_INVALID", `${describeInstance(identity)} was started with state directory ${held}, which still records it; rerun with that same --state-dir.`);
     }
   }
   const file = path.join(stateDir, "registry.json");
   // A state directory not created yet, or one that cannot be, holds no claims; creating it reports the latter.
-  if (!await lstat(file).catch(() => undefined)) return;
+  if (!await lstat(file).catch(absentPath)) return;
   const registry = new FilePortRegistry(file);
   const state = await registry.read();
   if (receipt) assertReceiptOwner(receipt, identity, state);
-  const claims = unrecordedClaims(identity.instanceId, state, receipt);
+  const claims = await unrecordedClaims(identity.instanceId, registry, state, receipt);
   for (const claim of claims) {
     const launches = stopping ? Object.entries(claim.composeLaunches ?? {}) : [];
     for (const [name, launch] of launches) await new ComposeController().stopLaunch({ name, ...launch });
@@ -442,12 +460,13 @@ async function endAbandonedClaims(stateDir: string, root: string, identity: Inst
     }
   }
   if (!liveReceipt(receipt) && (claims.length || stopping)) {
-    const { outstanding } = await withdrawLifecycleTunnel(stateDir, identity.instanceId, tunnelOverrides);
-    if (stopping && outstanding.length) {
-      throw new DevFnError("DEVFN_RUNTIME_NOT_READY", `Public routes of ${describeInstance(identity)} await withdrawal: ${outstanding.join(", ")}. Run devfn down again to complete it.`, { runtime: runtimeOf(identity), publicOutstanding: outstanding });
-    }
+    const { withdrawn, outstanding } = await withdrawLifecycleTunnel(stateDir, identity.instanceId, tunnelOverrides);
     const proxy = new CaddyProxyController(stateDir);
-    if (await proxy.hasInstanceRoutes(identity.instanceId)) await proxy.removeInstance(identity.instanceId);
+    const removedProxy = await proxy.hasInstanceRoutes(identity.instanceId);
+    if (removedProxy) await proxy.removeInstance(identity.instanceId);
+    if (stopping && outstanding.length) {
+      return { stoppedProcesses: [], stoppedServices: claims.flatMap((claim) => Object.keys(claim.composeLaunches ?? {})), withdrawnPublicHostnames: withdrawn, publicOutstanding: outstanding, removedProxy, releasedPorts: false, errors: [] };
+    }
   }
   for (const claim of claims) await registry.release({ invocationId: claim.id, errorCode: "DEVFN_INTERRUPTED" });
 }
@@ -1743,7 +1762,8 @@ export class DevFnOrchestrator {
     return await withInstanceLifecycleLock<DownResult>(options.root, identity.instanceId, async () => {
       const receipt = await readReceipt(options.config, options.root, identity.instanceId, runtimeOf(identity));
       if (!receipt || receipt.state === "stopped") {
-        await endAbandonedClaims(requestedStateDir, options.root, identity, receipt, this.tunnelOverrides, true);
+        const cleanup = await endAbandonedClaims(requestedStateDir, options.root, identity, receipt, this.tunnelOverrides, true);
+        if (cleanup) return { state: "degraded", runtime: runtimeOf(identity), cleanup };
         await releaseEnvironmentOutputs(options.root, identity.instanceId);
         const otherRuntimes = (await listRuntimeReceipts(options.config, options.root))
           .filter((item) => item.instanceId !== identity.instanceId && item.state !== "stopped").map((item) => item.runtime);
@@ -1824,7 +1844,7 @@ export class DevFnOrchestrator {
     const registry = new FilePortRegistry(path.join(liveReceipt(receipt)?.stateDir ?? await heldStateDirectory(options.root, identity.instanceId) ?? options.stateDir ?? receipt?.stateDir ?? defaultStateDir(), "registry.json"));
     const generation = await registry.read();
     const inProgress = commandInProgress(identity.instanceId, generation, receipt);
-    const abandoned = !liveReceipt(receipt) && unrecordedClaims(identity.instanceId, generation, receipt).length > 0;
+    const abandoned = !liveReceipt(receipt) && (await unrecordedClaims(identity.instanceId, registry, generation, receipt)).length > 0;
     if (!receipt) {
       const state = inProgress ?? (abandoned ? "degraded" : "stopped");
       return { ok: state === "stopped", state, instanceId: identity.instanceId, runtime: runtimeOf(identity), processes: [], services: [], urls: {} };

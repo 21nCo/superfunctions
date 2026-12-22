@@ -1,6 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -419,6 +419,31 @@ it("removes the routes and ends the interrupted Compose launch of a lifecycle wh
     expect(await routedInstances(stateDir)).toEqual([]);
     expect((await registry.read()).allocations.map((item) => item.state)).toEqual(["released"]);
     expect(await orchestrator.status({ config, root, stateDir })).toMatchObject({ ok: true, state: "stopped" });
+  });
+}, 60_000);
+
+it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("keeps what an expired interrupted start left running, and an unreadable registry, from being reported stopped", async () => {
+  await withLifecycle("devfn-teardown-expired-start-", async ({ root, stateDir, registry }) => {
+    const orchestrator = new DevFnOrchestrator();
+    const ready = await orchestrator.up({ config, root, stateDir });
+    await rm(path.join(root, ".devfn"), { recursive: true });
+    // Its ports expired and were collected; its journal still names the running process.
+    await registry.transaction((state) => {
+      Object.assign(state.invocations[0], { state: "failed", errorCode: "DEVFN_INTERRUPTED" });
+      state.allocations = [];
+    });
+    const pids = [ready.processes[0].pid];
+    try {
+      expect(await orchestrator.status({ config, root, stateDir })).toMatchObject({ ok: false, state: "degraded" });
+      await expect(orchestrator.up({ config, root, stateDir })).rejects.toMatchObject({ code: "DEVFN_RUNTIME_NOT_READY", details: { pids } });
+      await expect(orchestrator.down({ config, root, stateDir })).rejects.toMatchObject({ code: "DEVFN_RUNTIME_NOT_READY", details: { pids } });
+      await chmod(stateDir, 0o000);
+      await expect(orchestrator.down({ config, root, stateDir })).rejects.toMatchObject({ code: "EACCES" });
+    } finally {
+      await chmod(stateDir, 0o700);
+      await new ProcessSupervisor().stop(ready.processes[0]);
+    }
+    expect(await orchestrator.down({ config, root, stateDir })).toMatchObject({ state: "stopped", alreadyStopped: true });
   });
 }, 60_000);
 

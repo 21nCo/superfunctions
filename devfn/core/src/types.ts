@@ -112,6 +112,11 @@ export type DownResult = LifecycleReceipt | {
   alreadyStopped: true;
   runtime: string;
   otherRuntimes?: string[];
+} | {
+  /** A lifecycle without a receipt whose public routes still await withdrawal; its claim stays for the next stop. */
+  state: "degraded";
+  runtime: string;
+  cleanup: CleanupResult;
 };
 
 export type UpResult = LifecycleReceipt & { alreadyRunning?: true };

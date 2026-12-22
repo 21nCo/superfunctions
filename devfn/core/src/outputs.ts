@@ -161,7 +161,10 @@ export async function heldStateDirectory(root: string, instanceId: string): Prom
   const text = await readOwnClaim(root, instanceId);
   const claim = text === undefined ? undefined : parseClaim(text, instanceId);
   if (claim?.runtimeDirectory === undefined || claim.stateDir === undefined) return undefined;
-  return await realpath(claim.stateDir).catch(() => undefined);
+  return await realpath(claim.stateDir).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") return undefined;
+    throw error;
+  });
 }
 
 async function writeClaim(root: string, claim: OutputClaim): Promise<void> {

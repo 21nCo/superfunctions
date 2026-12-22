@@ -260,7 +260,9 @@ it("withdraws the public routes of a lifecycle whose receipt is gone before down
   await rm(path.join(root, ".devfn"), { recursive: true });
   const hostname = started.tunnel!.hostnames[0];
   provider.failRemove.add(hostname);
-  await expect(orchestrator.down({ config, root, stateDir })).rejects.toMatchObject({ code: "DEVFN_RUNTIME_NOT_READY", message: expect.stringContaining(hostname) });
+  expect(await orchestrator.down({ config, root, stateDir })).toMatchObject({ state: "degraded", runtime: "default",
+    cleanup: { removedProxy: true, releasedPorts: false, publicOutstanding: [expect.stringContaining(hostname), expect.stringContaining(hostname)] } });
+  expect(await orchestrator.status({ config, root, stateDir })).toMatchObject({ ok: false, state: "degraded" });
   provider.failRemove.clear();
   expect(await orchestrator.down({ config, root, stateDir })).toMatchObject({ state: "stopped", alreadyStopped: true });
   expect(provider.records.size).toBe(0);
