@@ -831,4 +831,319 @@ paths:
       await expect(createOpenAPIRequestValidator(input as unknown as string)).rejects.toThrow(OpenAPIRequestValidatorContractError);
     }
   });
+
+  it("preserves exact int64 values, rejects rounded numeric constants, and computes exact decimal multipleOf", async () => {
+    const validator = await createOpenAPIRequestValidator({
+      openapi: "3.1.0",
+      info: { title: "Exact Numbers API", version: "1.0.0" },
+      paths: {
+        "/nums": {
+          get: {
+            parameters: [
+              { name: "snowflake", in: "query", schema: { type: "integer", format: "int64", minimum: 1 } },
+              { name: "signed", in: "query", schema: { type: "integer", format: "int64" } },
+              { name: "exactConst", in: "query", schema: { const: 9007199254740992 } },
+              { name: "step", in: "query", schema: { type: "number", multipleOf: 0.5 } },
+              { name: "tenth", in: "query", schema: { type: "number", multipleOf: 0.1 } },
+            ],
+            responses: { "200": { description: "OK" } },
+          },
+        },
+      },
+    });
+
+    const ok = validator.validate({
+      method: "GET",
+      url: "/nums?snowflake=9223372036854775807&signed=-9223372036854775808&exactConst=9007199254740992&step=1000000000000000.5&tenth=0.3",
+    });
+    expect(ok.valid).toBe(true);
+    if (ok.valid) {
+      expect(ok.parameters.query).toEqual({
+        snowflake: 9223372036854775807n,
+        signed: -9223372036854775808n,
+        exactConst: 9007199254740992,
+        step: 1000000000000000.5,
+        tenth: 0.3,
+      });
+    }
+
+    const bad = validator.validate({
+      method: "GET",
+      url: "/nums?snowflake=9223372036854775808&exactConst=9007199254740993&step=1000000000000000.25&tenth=0.35",
+    });
+    expect(bad.valid).toBe(false);
+    if (!bad.valid && bad.code === "invalid_parameters") {
+      expect(bad.issues).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ location: "query", name: "snowflake", message: "Value must be a valid 64-bit integer" }),
+          expect.objectContaining({ location: "query", name: "exactConst" }),
+          expect.objectContaining({ location: "query", name: "step" }),
+          expect.objectContaining({ location: "query", name: "tenth" }),
+        ]),
+      );
+    }
+
+    const sciRounded = validator.validate({ method: "GET", url: "/nums?exactConst=9.007199254740993e15" });
+    expect(sciRounded.valid).toBe(false);
+  });
+
+  it("reads dynamic exploded form object members and rejects ambiguous ownership at creation", async () => {
+    const validator = await createOpenAPIRequestValidator({
+      openapi: "3.1.0",
+      info: { title: "Exploded Form API", version: "1.0.0" },
+      paths: {
+        "/items": {
+          get: {
+            parameters: [
+              {
+                name: "page",
+                in: "query",
+                schema: {
+                  type: "object",
+                  properties: { size: { type: "integer" } },
+                  additionalProperties: { type: "string", minLength: 2 },
+                },
+              },
+              { name: "mode", in: "query", schema: { type: "string" } },
+            ],
+            responses: { "200": { description: "OK" } },
+          },
+        },
+      },
+    });
+
+    const ok = validator.validate({ method: "GET", url: "/items?size=20&cursor=next&mode=fast" });
+    expect(ok.valid).toBe(true);
+    if (ok.valid) {
+      expect(ok.parameters.query).toEqual({ page: { size: 20, cursor: "next" }, mode: "fast" });
+    }
+
+    const badExtra = validator.validate({ method: "GET", url: "/items?size=20&cursor=x" });
+    expect(badExtra.valid).toBe(false);
+    if (!badExtra.valid && badExtra.code === "invalid_parameters") {
+      expect(badExtra.issues).toEqual([
+        expect.objectContaining({ location: "query", name: "page", path: "cursor" }),
+      ]);
+    }
+
+    await expect(
+      createOpenAPIRequestValidator({
+        openapi: "3.1.0",
+        info: { title: "Two Dynamic Objects", version: "1.0.0" },
+        paths: {
+          "/dup": {
+            get: {
+              parameters: [
+                { name: "a", in: "query", schema: { type: "object", properties: { x: { type: "string" } } } },
+                { name: "b", in: "query", schema: { type: "object", properties: { y: { type: "string" } } } },
+              ],
+              responses: { "200": { description: "OK" } },
+            },
+          },
+        },
+      }),
+    ).rejects.toThrow(OpenAPIRequestValidatorContractError);
+  });
+
+  it("bounds uniqueItems validation in linear time and respects maxItems", async () => {
+    const validator = await createOpenAPIRequestValidator({
+      openapi: "3.1.0",
+      info: { title: "Unique Items API", version: "1.0.0" },
+      paths: {
+        "/u": {
+          get: {
+            parameters: [
+              { name: "capped", in: "query", content: { "application/json": { schema: { type: "array", maxItems: 5, uniqueItems: true } } } },
+              { name: "unbounded", in: "query", content: { "application/json": { schema: { type: "array", uniqueItems: true } } } },
+            ],
+            responses: { "200": { description: "OK" } },
+          },
+        },
+      },
+    });
+
+    const t0 = performance.now();
+    const overCap = validator.validate({
+      method: "GET",
+      path: "/u",
+      query: { capped: JSON.stringify(Array.from({ length: 20_000 }, (_, i) => i)) },
+    });
+    expect(performance.now() - t0).toBeLessThan(1_000);
+    expect(overCap.valid).toBe(false);
+
+    const dupObj = validator.validate({
+      method: "GET",
+      path: "/u",
+      query: { unbounded: JSON.stringify([{ a: 1, b: 2 }, { b: 2, a: 1 }]) },
+    });
+    expect(dupObj.valid).toBe(false);
+
+    const t1 = performance.now();
+    const overBudget = validator.validate({
+      method: "GET",
+      path: "/u",
+      query: { unbounded: JSON.stringify(Array.from({ length: 60_000 }, (_, i) => i)) },
+    });
+    expect(performance.now() - t1).toBeLessThan(2_000);
+    expect(overBudget.valid).toBe(false);
+    if (!overBudget.valid && overBudget.code === "invalid_parameters") {
+      expect(overBudget.issues).toEqual([
+        expect.objectContaining({ location: "query", name: "unbounded", message: "Array uniqueness validation exceeded supported work budget" }),
+      ]);
+    }
+  });
+
+  it("handles structured query delimiter boundaries, pipeDelimited %7C, deepObject encoded brackets, and schema-aware coercion", async () => {
+    const validator = await createOpenAPIRequestValidator({
+      openapi: "3.1.0",
+      info: { title: "Coercion & Delimiters API", version: "1.0.0" },
+      paths: {
+        "/c": {
+          get: {
+            parameters: [
+              { name: "ids", in: "query", explode: false, schema: { type: "array", items: { type: "string" } } },
+              { name: "pipes", in: "query", style: "pipeDelimited", schema: { type: "array", items: { type: "integer" } } },
+              {
+                name: "tuple",
+                in: "query",
+                explode: false,
+                schema: { type: "array", prefixItems: [{ type: "integer" }, { type: "boolean" }], items: { type: "string" } },
+              },
+              {
+                name: "meta",
+                in: "query",
+                style: "deepObject",
+                schema: { type: "object", patternProperties: { "^x-": { type: "integer" } } },
+              },
+              {
+                name: "choice",
+                in: "query",
+                style: "deepObject",
+                schema: {
+                  oneOf: [
+                    { type: "object", properties: { kind: { const: "a" }, value: { type: "integer" } }, required: ["kind", "value"] },
+                    { type: "object", properties: { kind: { const: "b" }, value: { type: "string" } }, required: ["kind", "value"] },
+                  ],
+                },
+              },
+              { name: "implicitObj", in: "query", style: "deepObject", schema: { properties: { owner: { type: "integer" } }, required: ["owner"] } },
+              { name: "implicitArr", in: "query", explode: false, schema: { items: { type: "integer" } } },
+              { name: "flat", in: "query", style: "deepObject", schema: { type: "object", additionalProperties: { type: "string" } } },
+            ],
+            responses: { "200": { description: "OK" } },
+          },
+        },
+      },
+    });
+
+    const ok = validator.validate({
+      method: "GET",
+      url: "/c?ids=a%2Cb,c&pipes=1%7C2%7c3&tuple=1,true,ok&meta[x-count]=3&choice[kind]=b&choice[value]=5&implicitObj[owner]=42&implicitArr=7,8&flat[item%5B0%5D]=val",
+    });
+    expect(ok.valid).toBe(true);
+    if (ok.valid) {
+      expect(ok.parameters.query).toEqual({
+        ids: ["a,b", "c"],
+        pipes: [1, 2, 3],
+        tuple: [1, true, "ok"],
+        meta: { "x-count": 3 },
+        choice: { kind: "b", value: "5" },
+        implicitObj: { owner: 42 },
+        implicitArr: [7, 8],
+        flat: { "item[0]": "val" },
+      });
+    }
+
+    const fromSearchParams = validator.validate({
+      method: "GET",
+      path: "/c",
+      query: new URLSearchParams("ids=a%2Cb,c"),
+    });
+    expect(fromSearchParams.valid).toBe(false);
+    if (!fromSearchParams.valid && fromSearchParams.code === "invalid_parameters") {
+      expect(fromSearchParams.issues).toEqual([expect.objectContaining({ location: "query", name: "ids" })]);
+    }
+
+    const nestedDeep = validator.validate({ method: "GET", url: "/c?flat[a][b]=val" });
+    expect(nestedDeep.valid).toBe(false);
+
+    const badImplicit = validator.validate({ method: "GET", url: "/c?implicitObj[owner]=abc" });
+    expect(badImplicit.valid).toBe(false);
+    if (!badImplicit.valid && badImplicit.code === "invalid_parameters") {
+      expect(badImplicit.issues).toEqual([expect.objectContaining({ location: "query", name: "implicitObj", path: "owner" })]);
+    }
+  });
+
+  it("ignores reserved OpenAPI headers, compiles Unicode regex patterns, validates low years, IPv6-IPv4, static path normalization, and rejects allowEmptyValue", async () => {
+    const validator = await createOpenAPIRequestValidator({
+      openapi: "3.1.0",
+      info: { title: "Interop API", version: "1.0.0" },
+      paths: {
+        "/café": {
+          get: {
+            operationId: "getCafe",
+            parameters: [
+              { name: "Authorization", in: "header", required: true, schema: { type: "string" } },
+              { name: "Accept", in: "header", schema: { type: "string", enum: ["application/json"] } },
+              { name: "Content-Type", in: "header", required: true, schema: { type: "string" } },
+              { name: "word", in: "query", schema: { type: "string", pattern: "^\\p{L}+$" } },
+              { name: "glyph", in: "query", schema: { type: "string", pattern: "^.$" } },
+              { name: "d", in: "query", schema: { type: "string", format: "date" } },
+              { name: "dt", in: "query", schema: { type: "string", format: "date-time" } },
+              { name: "ip", in: "query", schema: { type: "string", format: "ipv6" } },
+            ],
+            responses: { "200": { description: "OK" } },
+          },
+        },
+        "/users/me": { get: { operationId: "me", responses: { "200": { description: "OK" } } } },
+        "/users/{id}": {
+          get: {
+            operationId: "userById",
+            parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+            responses: { "200": { description: "OK" } },
+          },
+        },
+      },
+    });
+
+    const cafe = validator.validate(
+      new Request(
+        "https://example.invalid/caf%C3%A9?word=abc&glyph=%F0%9F%9A%80&d=0099-01-01&dt=0050-06-15T00:00:00Z&ip=::ffff:192.0.2.1",
+        { method: "GET", headers: { accept: "application/json, application/problem+json" } },
+      ),
+    );
+    expect(cafe.valid).toBe(true);
+    if (cafe.valid) {
+      expect(cafe.matched.operationId).toBe("getCafe");
+      expect(cafe.parameters.header).toEqual({});
+    }
+
+    const encodedMe = validator.validate({ method: "GET", url: "/users/%6De" });
+    expect(encodedMe.valid).toBe(true);
+    if (encodedMe.valid) expect(encodedMe.matched.operationId).toBe("me");
+
+    const badFormats = validator.validate({ method: "GET", url: "/caf%c3%a9?d=0100-02-29&ip=192.0.2.1::" });
+    expect(badFormats.valid).toBe(false);
+    if (!badFormats.valid && badFormats.code === "invalid_parameters") {
+      expect(badFormats.issues).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ location: "query", name: "d" }),
+          expect.objectContaining({ location: "query", name: "ip" }),
+        ]),
+      );
+    }
+
+    for (const parameter of [
+      { name: "badRe", in: "query", schema: { type: "string", pattern: "[" } },
+      { name: "empty", in: "query", allowEmptyValue: true, schema: { type: "boolean" } },
+    ]) {
+      await expect(
+        createOpenAPIRequestValidator({
+          openapi: "3.1.0",
+          info: { title: "Bad Contract", version: "1.0.0" },
+          paths: { "/x": { get: { parameters: [parameter], responses: { "200": { description: "OK" } } } } },
+        }),
+      ).rejects.toThrow(OpenAPIRequestValidatorContractError);
+    }
+  });
 });
