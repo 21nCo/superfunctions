@@ -138,7 +138,7 @@ describe('a whole refund outlives its notice', () => {
   /** An imported subscription on active renewal B, with a StoreKit whose answer the test sets. */
   async function renewalB(options: { advancedCommerce?: boolean } = {}) {
     const clock = { current: Date.parse('2026-11-10T00:00:00.000Z') };
-    const storeKit = { charge: 'txn_b', start: PERIOD_B, status: 1, beforeAnswer: undefined as undefined | (() => Promise<unknown>) };
+    const storeKit = { charge: 'txn_b', start: PERIOD_B, status: 1, beforeAnswer: undefined as undefined | (() => Promise<unknown>), beforeRevoke: undefined as undefined | (() => Promise<unknown>) };
     const db = memoryAdapter({ debug: false });
     let notification: Record<string, unknown> = {};
     const config: BillFnConfig = {
@@ -153,7 +153,10 @@ describe('a whole refund outlives its notice', () => {
         notificationVerifier: async () => notification,
         ...(options.advancedCommerce ? { advancedCommerce: { enabled: true } } : {}),
         fetch: vi.fn(async (url: RequestInfo | URL) => {
-          if (String(url).includes('/subscription/revoke/')) return Response.json({});
+          if (String(url).includes('/subscription/revoke/')) {
+            await storeKit.beforeRevoke?.();
+            return Response.json({});
+          }
           const { charge, start, status, beforeAnswer } = storeKit;
           storeKit.beforeAnswer = undefined;
           await beforeAnswer?.();
@@ -263,6 +266,39 @@ describe('a whole refund outlives its notice', () => {
       await expectRefused(env, path);
     });
 
+    it('cancels the charge when its refund arrives after a stale read moved the row past it', async () => {
+      const env = await renewalB();
+      const refundedAt = env.clock.current + 1;
+      await expectSynced(env, path, { status: 'active', providerChargeId: 'txn_b' });
+      expect((await env.notify('REFUND', { signedAt: refundedAt })).ok).toBe(true);
+      expect(await env.row()).toMatchObject({ status: 'canceled', providerChargeId: 'txn_b' });
+      expect(await env.billfn.getEntitlements(subject)).toMatchObject({ ok: true, data: { entitlements: { status: 'inactive' } } });
+      await expectRefused(env, path);
+      env.answer('txn_c', PERIOD_LATER);
+      await expectSynced(env, path, { status: 'active', providerChargeId: 'txn_c' });
+    });
+
+    it('keeps a later renewal when the refund of the charge before it arrives late', async () => {
+      const env = await renewalB();
+      const refundedAt = env.clock.current + 1;
+      env.answer('txn_c', PERIOD_LATER);
+      const renewed = { status: 'active', providerChargeId: 'txn_c' };
+      await expectSynced(env, path, renewed);
+      await env.notify('REFUND', { signedAt: refundedAt });
+      expect(await env.row()).toMatchObject(renewed);
+      await expectSynced(env, path, renewed);
+    });
+
+    it('keeps a charge whose reversal arrived before its late refund', async () => {
+      const env = await renewalB();
+      const refundedAt = env.clock.current + 1;
+      await expectSynced(env, path, { status: 'active' });
+      await env.notify('REFUND_REVERSED', { status: 1, signedAt: refundedAt + 1 });
+      await env.notify('REFUND', { signedAt: refundedAt });
+      expect(await env.row()).toMatchObject({ status: 'active', providerChargeId: 'txn_b' });
+      await expectSynced(env, path, { status: 'active', providerChargeId: 'txn_b' });
+    });
+
     it('refuses the charge when its refund applies while StoreKit is read', async () => {
       const env = await renewalB();
       const signedAt = env.clock.current + 1000;
@@ -350,6 +386,28 @@ describe('a whole refund outlives its notice', () => {
         signedAt = before.clock.current;
       });
       await env.notify('REFUND_REVERSED', { status: 1, signedAt });
+      await expectRefused(env, 'public');
+    });
+
+    it('keeps a reversal that arrives before Apple answers the revoke', async () => {
+      const env = await revoked(async (before) => {
+        before.storeKit.beforeRevoke = async () => {
+          await before.notify('REFUND');
+          await before.notify('REFUND_REVERSED', { status: 1 });
+        };
+      });
+      expect(await env.row()).toMatchObject({ status: 'active', providerChargeId: 'txn_b' });
+      await expectSynced(env, 'public', { status: 'active', providerChargeId: 'txn_b' });
+    });
+
+    it('is not undone by an earlier reversal delivered again before Apple answers', async () => {
+      const env = await revoked(async (before) => {
+        await before.notify('REFUND');
+        await before.notify('REFUND_REVERSED', { status: 1 });
+        const signedAt = before.clock.current;
+        before.storeKit.beforeRevoke = () => before.notify('REFUND_REVERSED', { status: 1, signedAt });
+      });
+      expect(await env.row()).toMatchObject({ status: 'canceled' });
       await expectRefused(env, 'public');
     });
 
