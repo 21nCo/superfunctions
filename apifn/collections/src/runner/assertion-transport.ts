@@ -1,5 +1,5 @@
 import { types } from "node:util";
-import { deserialize, serialize } from "node:v8";
+import { serialize } from "node:v8";
 import type { AssertionResult } from "../types.js";
 import { createMeter, MAX_TRANSPORT_BYTES, TRANSPORT_CHUNK_BYTES, type Meter } from "./response-transport.js";
 import { scriptErrorMessage } from "./script-worker-protocol.js";
@@ -18,160 +18,398 @@ const TOO_LARGE = "[value too large to report]";
 const NOT_REPORTABLE = "[value cannot be reported]";
 
 // Read sizes through the built-in getters: a script can shadow the properties.
-const getter = (prototype: object, key: string) => Object.getOwnPropertyDescriptor(prototype, key)!.get!;
+const getter = (prototype: object, key: PropertyKey) => Object.getOwnPropertyDescriptor(prototype, key)?.get;
 const typedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype);
-const typedArrayBuffer = getter(typedArrayPrototype, "buffer");
-const typedArrayLength = getter(typedArrayPrototype, "byteLength");
-const dataViewBuffer = getter(DataView.prototype, "buffer");
-const dataViewLength = getter(DataView.prototype, "byteLength");
-const arrayBufferLength = getter(ArrayBuffer.prototype, "byteLength");
-const sharedBufferLength = getter(SharedArrayBuffer.prototype, "byteLength");
+const typedArrayName = getter(typedArrayPrototype, Symbol.toStringTag)!;
+const typedArray = viewGetters(typedArrayPrototype);
+const dataView = viewGetters(DataView.prototype);
+const arrayBufferLength = getter(ArrayBuffer.prototype, "byteLength")!;
+const arrayBufferResizable = getter(ArrayBuffer.prototype, "resizable");
 
-const bufferLength = (buffer: object): number =>
-  (types.isSharedArrayBuffer(buffer) ? sharedBufferLength : arrayBufferLength).call(buffer);
+function viewGetters(prototype: object) {
+  return {
+    buffer: getter(prototype, "buffer")!,
+    byteOffset: getter(prototype, "byteOffset")!,
+    byteLength: getter(prototype, "byteLength")!,
+  };
+}
 
 export function boundedDiagnostic(text: string, limit = MAX_TEXT_CHARS): string {
   return text.length <= limit ? text : text.slice(0, limit - 1) + "…";
 }
 
-/**
- * Checks a value before serialization copies it, without invoking its getters.
- * Charges never exceed the serialized size, so a value that fits is not refused for
- * its size; callers still check the serialized bytes. The exception is `countBacking`,
- * which also charges the storage behind a view that the serializer would leave out.
- */
-function preflight(value: unknown, budget: number, countBacking: boolean): "ok" | "too-large" | "unsupported" {
-  const seen = new WeakSet<object>();
-  const backings = new WeakSet<object>();
-  let left = budget;
-  let unsupported = false;
+class FrameTooLargeError extends RangeError {}
 
-  const spend = (bytes: number): boolean => (left -= bytes) >= 0;
-  const refuse = (): false => {
-    unsupported = true;
-    return false;
-  };
-  // The length check comes first so that only text within the budget is scanned.
-  const spendText = (text: string): boolean =>
-    spend(text.length + 1) && (!/[^\u0000-\u00ff]/.test(text) || spend(text.length));
-
-  function visitView(view: object): boolean {
-    const typed = types.isTypedArray(view);
-    const length: number = (typed ? typedArrayLength : dataViewLength).call(view);
-    // Every view is written out separately, even when several share one buffer.
-    if (!spend(length)) return false;
-    const backing: object = (typed ? typedArrayBuffer : dataViewBuffer).call(view);
-    if (!countBacking || backings.has(backing)) return true;
-    backings.add(backing);
-    return spend(bufferLength(backing) - length);
-  }
-
-  function visitProperties(value: object, depth: number): boolean {
-    const isArray = Array.isArray(value);
-    if (isArray && value.length > left) return false;
-    const keys = Object.keys(value);
-    if (keys.length > left) return false;
-    // A hole in an array still takes a byte.
-    if (isArray && !spend(Math.max(0, value.length - keys.length))) return false;
-    for (const key of keys) {
-      const isIndex = /^\d+$/.test(key);
-      if (!(isIndex ? spend(isArray ? 0 : 2) : spendText(key))) return false;
-      const descriptor = Reflect.getOwnPropertyDescriptor(value, key);
-      if (!descriptor || !("value" in descriptor)) return refuse();
-      if (!visit(descriptor.value, depth + 1)) return false;
-    }
-    return true;
-  }
-
-  function visit(value: unknown, depth: number): boolean {
-    if (!spend(1)) return false;
-    if (typeof value === "string") return spendText(value);
-    if (typeof value === "bigint") {
-      if (BigInt.asIntN(left * 8 + 1, value) !== value) return false;
-      return spend(Math.floor(value.toString(16).length / 2));
-    }
-    if (typeof value === "symbol" || typeof value === "function") return refuse();
-    if (typeof value !== "object" || value === null || seen.has(value)) return true;
-    if (depth > MAX_DEPTH || types.isProxy(value)) return refuse();
-    seen.add(value);
-    if (types.isArrayBufferView(value)) return visitView(value);
-    if (types.isAnyArrayBuffer(value)) return spend(bufferLength(value));
-    if (types.isMap(value)) {
-      for (const [key, item] of Map.prototype.entries.call(value)) {
-        if (!visit(key, depth + 1) || !visit(item, depth + 1)) return false;
-      }
-      return true;
-    }
-    if (types.isSet(value)) {
-      for (const item of Set.prototype.values.call(value)) if (!visit(item, depth + 1)) return false;
-      return true;
-    }
-    if (types.isDate(value)) return true;
-    if (types.isRegExp(value) || types.isNativeError(value) || types.isBoxedPrimitive(value)) return refuse();
-    return visitProperties(value, depth);
-  }
-
-  if (visit(value, 0)) return "ok";
-  return unsupported ? "unsupported" : "too-large";
+const enum Tag {
+  Undefined, Null, True, False, Integer, Double, Latin1, Utf16, BigInt, NegativeBigInt,
+  Reference, Date, Buffer, View, Map, Set, Array, KeyedArray, Object,
 }
 
-/** Copies the bytes into a buffer of exactly their size, because posting a view sends its whole buffer. */
-function toBytes(value: unknown): Uint8Array {
-  return new Uint8Array(serialize(value));
+const VIEW_TYPES = [
+  "DataView", "Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array",
+  "Uint32Array", "Float16Array", "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array",
+];
+
+/**
+ * Writes one value, or only measures it when there is no buffer to write to. Measuring
+ * takes the same steps as writing, so the measured size is exact and an oversized value
+ * is refused before anything is copied. `v8.serialize` cannot do this: its size depends
+ * on how the engine stores numbers, and it drops the buffer behind a view.
+ */
+class FrameWriter {
+  size = 0;
+  private readonly ids = new Map<object, number>();
+  private nextId = 0;
+
+  /** `visibleOnly` writes the bytes a view shows instead of the whole buffer behind it. */
+  constructor(private readonly limit: number, private readonly visibleOnly: boolean, private readonly out?: Buffer) {}
+
+  private take(bytes: number): number {
+    const start = this.size;
+    this.size += bytes;
+    if (this.size > this.limit) throw new FrameTooLargeError("Value exceeds the script transport chunk limit");
+    return start;
+  }
+
+  private byte(value: number): void {
+    const at = this.take(1);
+    if (this.out) this.out[at] = value;
+  }
+
+  private count(value: number): void {
+    for (; value > 127; value = Math.floor(value / 128)) this.byte((value % 128) + 128);
+    this.byte(value);
+  }
+
+  private double(value: number): void {
+    const at = this.take(8);
+    this.out?.writeDoubleLE(value, at);
+  }
+
+  private text(text: string): void {
+    // The length check comes first so that only text within the limit is scanned.
+    if (text.length > this.limit - this.size) this.take(text.length);
+    const wide = /[^\u0000-\u00ff]/.test(text);
+    this.byte(wide ? Tag.Utf16 : Tag.Latin1);
+    this.count(text.length);
+    const at = this.take(wide ? text.length * 2 : text.length);
+    this.out?.write(text, at, wide ? "utf16le" : "latin1");
+  }
+
+  private bigint(value: bigint): void {
+    // Checked before the conversion to text, which is slow for a huge number.
+    const room = this.limit - this.size;
+    if (BigInt.asIntN(room * 8 + 1, value) !== value) this.take(room + 1);
+    const digits = (value < 0n ? -value : value).toString(16);
+    const hex = digits.length % 2 ? `0${digits}` : digits;
+    this.byte(value < 0n ? Tag.NegativeBigInt : Tag.BigInt);
+    this.count(hex.length / 2);
+    const at = this.take(hex.length / 2);
+    this.out?.write(hex, at, "hex");
+  }
+
+  private bytes(buffer: ArrayBufferLike, offset: number, length: number): void {
+    this.byte(Tag.Buffer);
+    this.count(length);
+    const at = this.take(length);
+    this.out?.set(new Uint8Array(buffer, offset, length), at);
+  }
+
+  private view(view: object, depth: number): void {
+    const typed = types.isTypedArray(view);
+    const getters = typed ? typedArray : dataView;
+    const kind = VIEW_TYPES.indexOf(typed ? typedArrayName.call(view) : "DataView");
+    if (kind < 0) throw unsupported();
+    const [buffer, offset, length] = [getters.buffer.call(view), getters.byteOffset.call(view), getters.byteLength.call(view)];
+    this.byte(Tag.View);
+    this.byte(kind);
+    this.count(this.visibleOnly ? 0 : offset);
+    this.count(length);
+    if (this.visibleOnly) {
+      this.bytes(buffer, offset, length);
+      this.nextId++;
+    } else {
+      this.write(buffer, depth + 1);
+    }
+  }
+
+  private array(array: unknown[], depth: number): void {
+    const { length } = array;
+    // Refuse a long array without holes before listing its keys.
+    const room = this.limit - this.size;
+    if (length > room) {
+      let index = 0;
+      while (index <= room && Object.hasOwn(array, index)) index++;
+      if (index > room) this.take(index);
+    }
+    const keys = Object.keys(array);
+    // Index keys come first, so this holds only for an array with every item and nothing else.
+    const dense = keys.length === length && (length === 0 || keys[length - 1] === String(length - 1));
+    this.byte(dense ? Tag.Array : Tag.KeyedArray);
+    this.count(length);
+    if (dense) for (const key of keys) this.write(ownValue(array, key), depth + 1);
+    else this.properties(array, keys, depth);
+  }
+
+  private properties(object: object, keys: string[], depth: number): void {
+    this.count(keys.length);
+    for (const key of keys) {
+      this.text(key);
+      this.write(ownValue(object, key), depth + 1);
+    }
+  }
+
+  /** Writes a value without invoking its getters. */
+  write(value: unknown, depth = 0): void {
+    if (value === undefined) return this.byte(Tag.Undefined);
+    if (value === null) return this.byte(Tag.Null);
+    if (typeof value === "boolean") return this.byte(value ? Tag.True : Tag.False);
+    if (typeof value === "string") return this.text(value);
+    if (typeof value === "bigint") return this.bigint(value);
+    if (typeof value === "number") {
+      if (Number.isSafeInteger(value) && value >= 0 && !Object.is(value, -0)) {
+        this.byte(Tag.Integer);
+        return this.count(value);
+      }
+      this.byte(Tag.Double);
+      return this.double(value);
+    }
+    if (typeof value !== "object") throw unsupported();
+    const id = this.ids.get(value);
+    if (id !== undefined) {
+      this.byte(Tag.Reference);
+      return this.count(id);
+    }
+    if (depth > MAX_DEPTH || types.isProxy(value)) throw unsupported();
+    this.ids.set(value, this.nextId++);
+
+    if (types.isArrayBufferView(value)) return this.view(value, depth);
+    if (types.isAnyArrayBuffer(value)) {
+      // A copy cannot stay shared or resizable. For a diagnostic only the content matters.
+      if (types.isSharedArrayBuffer(value) || (!this.visibleOnly && arrayBufferResizable?.call(value))) throw unsupported();
+      return this.bytes(value, 0, arrayBufferLength.call(value));
+    }
+    if (types.isMap(value)) {
+      this.byte(Tag.Map);
+      this.count(sizeOf(Map.prototype, value));
+      for (const [key, item] of Map.prototype.entries.call(value)) {
+        this.write(key, depth + 1);
+        this.write(item, depth + 1);
+      }
+      return;
+    }
+    if (types.isSet(value)) {
+      this.byte(Tag.Set);
+      this.count(sizeOf(Set.prototype, value));
+      for (const item of Set.prototype.values.call(value)) this.write(item, depth + 1);
+      return;
+    }
+    if (types.isDate(value)) {
+      this.byte(Tag.Date);
+      return this.double(Date.prototype.getTime.call(value));
+    }
+    if (types.isRegExp(value) || types.isNativeError(value) || types.isBoxedPrimitive(value)) throw unsupported();
+    if (Array.isArray(value)) return this.array(value, depth);
+    const keys = Object.keys(value);
+    // Lets the platform refuse objects such as promises, which would otherwise arrive as {}.
+    if (keys.length === 0) serialize(value);
+    this.byte(Tag.Object);
+    this.properties(value, keys, depth);
+  }
+}
+
+function unsupported(): TypeError {
+  return new TypeError("Value cannot be sent to or from a script");
+}
+
+function sizeOf(prototype: object, collection: object): number {
+  return getter(prototype, "size")!.call(collection);
+}
+
+function ownValue(object: object, key: string): unknown {
+  const descriptor = Reflect.getOwnPropertyDescriptor(object, key);
+  if (!descriptor || !("value" in descriptor)) throw unsupported();
+  return descriptor.value;
+}
+
+/** Returns the bytes in a buffer of exactly their size, because posting a view sends its whole buffer. */
+function encode(value: unknown, limit: number, visibleOnly: boolean, depth = 0): Uint8Array {
+  const measured = new FrameWriter(limit, visibleOnly);
+  measured.write(value, depth);
+  const bytes = new Uint8Array(measured.size);
+  new FrameWriter(measured.size, visibleOnly, Buffer.from(bytes.buffer)).write(value, depth);
+  return bytes;
+}
+
+function decode(bytes: Uint8Array): unknown {
+  const input = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const objects: object[] = [];
+  let position = 0;
+
+  const take = (length: number): number => {
+    const start = position;
+    position += length;
+    if (position > input.length) throw new RangeError("Script transport frame is incomplete");
+    return start;
+  };
+  const byte = () => input[take(1)];
+  const count = (): number => {
+    let value = 0;
+    for (let scale = 1; ; scale *= 128) {
+      const next = byte();
+      value += (next % 128) * scale;
+      if (next < 128) return value;
+    }
+  };
+  const chunk = (length: number, encoding: BufferEncoding) => {
+    const start = take(length);
+    return input.toString(encoding, start, start + length);
+  };
+  const add = <T extends object>(object: T): T => {
+    objects.push(object);
+    return object;
+  };
+  const properties = (object: object) => {
+    for (let left = count(); left > 0; left--) {
+      const key = read() as string;
+      // Defined rather than assigned, so that a "__proto__" key stays a property.
+      Object.defineProperty(object, key, { value: read(), writable: true, enumerable: true, configurable: true });
+    }
+    return object;
+  };
+
+  function read(): unknown {
+    const tag: Tag = byte();
+    switch (tag) {
+      case Tag.Undefined: return undefined;
+      case Tag.Null: return null;
+      case Tag.True: return true;
+      case Tag.False: return false;
+      case Tag.Integer: return count();
+      case Tag.Double: return input.readDoubleLE(take(8));
+      case Tag.Latin1: return chunk(count(), "latin1");
+      case Tag.Utf16: return chunk(count() * 2, "utf16le");
+      case Tag.BigInt: return BigInt(`0x${chunk(count(), "hex")}`);
+      case Tag.NegativeBigInt: return -BigInt(`0x${chunk(count(), "hex")}`);
+      case Tag.Reference: return objects[count()];
+      case Tag.Date: return add(new Date(input.readDoubleLE(take(8))));
+      case Tag.Buffer: {
+        const length = count();
+        const start = take(length);
+        return add(new Uint8Array(input.subarray(start, start + length)).buffer);
+      }
+      case Tag.View: {
+        const id = objects.push({}) - 1;
+        const View = (globalThis as Record<string, any>)[VIEW_TYPES[byte()]];
+        const offset = count();
+        const length = count();
+        return (objects[id] = new View(read(), offset, length / (View.BYTES_PER_ELEMENT ?? 1)));
+      }
+      case Tag.Map: {
+        const map = add(new Map());
+        for (let left = count(); left > 0; left--) {
+          const key = read();
+          map.set(key, read());
+        }
+        return map;
+      }
+      case Tag.Set: {
+        const set = add(new Set());
+        for (let left = count(); left > 0; left--) set.add(read());
+        return set;
+      }
+      case Tag.Array: {
+        const array = add([] as unknown[]);
+        for (let left = count(); left > 0; left--) array.push(read());
+        return array;
+      }
+      case Tag.KeyedArray: {
+        const array = add([] as unknown[]);
+        const length = count();
+        // Setting a far index first keeps storage sparse. Setting the length alone would allocate all of it.
+        if (length > 0) {
+          array[length - 1] = undefined;
+          delete array[length - 1];
+        }
+        return properties(array);
+      }
+      case Tag.Object: return properties(add({}));
+      default: throw new TypeError("Script transport frame is not valid");
+    }
+  }
+  return read();
 }
 
 function cookieFrameTooLarge(): RangeError {
   return new RangeError("Cookie data exceeds the script transport chunk limit");
 }
 
-/** Serializes a cookie call or reply into the bytes that are both metered and sent. */
+/** Encodes a cookie call or reply into the bytes that are both metered and sent. */
 export function encodeCookieFrame(value: unknown, meter: Meter): Uint8Array {
-  const verdict = preflight(value, MAX_FRAME_BYTES, true);
-  if (verdict === "too-large") throw cookieFrameTooLarge();
-  if (verdict === "unsupported") throw new TypeError("Cookie data contains a value that cannot be sent to or from a script");
-  const bytes = toBytes(value);
-  if (bytes.byteLength > MAX_FRAME_BYTES) throw cookieFrameTooLarge();
+  let bytes: Uint8Array;
+  try {
+    bytes = encode(value, MAX_FRAME_BYTES, false);
+  } catch (error) {
+    if (error instanceof FrameTooLargeError) throw cookieFrameTooLarge();
+    throw new TypeError("Cookie data contains a value that cannot be sent to or from a script", { cause: error });
+  }
   meter.spend(bytes.byteLength + FRAME_OVERHEAD_BYTES);
   return bytes;
 }
 
 export function decodeCookieFrame<T>(bytes: Uint8Array): T {
   if (bytes.byteLength > MAX_FRAME_BYTES) throw cookieFrameTooLarge();
-  return deserialize(bytes) as T;
+  return decode(bytes) as T;
 }
 
 /** Returns the value when it can be reported in full, and a short description otherwise. */
 function reportable(value: unknown): unknown {
   try {
-    const verdict = preflight(value, MAX_DIAGNOSTIC_BYTES, false);
-    if (verdict !== "ok") return verdict === "too-large" ? TOO_LARGE : NOT_REPORTABLE;
-    return serialize(value).byteLength <= MAX_DIAGNOSTIC_BYTES ? value : TOO_LARGE;
-  } catch {
-    return NOT_REPORTABLE;
+    new FrameWriter(MAX_DIAGNOSTIC_BYTES, true).write(value);
+    return value;
+  } catch (error) {
+    return error instanceof FrameTooLargeError ? TOO_LARGE : NOT_REPORTABLE;
   }
 }
 
-function encodeAssertion(result: AssertionResult, textLimit: number, withValues: boolean): Uint8Array {
-  const { name, passed, expected, actual, error } = result;
+/** Encodes a result, giving up detail only as far as needed to fit: values, then error text, then the name. */
+function encodeAssertion(result: AssertionResult, brief: boolean): Uint8Array {
+  const { passed, expected, actual, error } = result;
   // The type declares a string, but JavaScript scripts can name a test with any value.
-  const assertion: AssertionResult = {
-    name: boundedDiagnostic(typeof name === "string" ? name : scriptErrorMessage(name), textLimit),
-    passed,
-  };
-  if (withValues && expected !== undefined) assertion.expected = reportable(expected);
-  if (withValues && actual !== undefined) assertion.actual = reportable(actual);
-  if (error !== undefined) assertion.error = boundedDiagnostic(error, textLimit);
-  const bytes = toBytes(assertion);
-  if (bytes.byteLength + ASSERTION_OVERHEAD_BYTES <= MAX_FRAME_BYTES) return bytes;
-  // Repeated references take more bytes in a larger graph, so two values that each fit can overflow together.
-  if ("expected" in assertion) assertion.expected = TOO_LARGE;
-  if ("actual" in assertion) assertion.actual = TOO_LARGE;
-  return toBytes(assertion);
+  const name = typeof result.name === "string" ? result.name : scriptErrorMessage(result.name);
+  const assertion: AssertionResult = { name: brief ? boundedDiagnostic(name, BRIEF_TEXT_CHARS) : name, passed };
+  if (!brief && expected !== undefined) assertion.expected = reportable(expected);
+  if (!brief && actual !== undefined) assertion.actual = reportable(actual);
+  if (error !== undefined) assertion.error = boundedDiagnostic(error, brief ? BRIEF_TEXT_CHARS : MAX_TEXT_CHARS);
+  // The result itself is one level above its values, which may already use the full depth.
+  const attempt = () => encode(assertion, MAX_FRAME_BYTES - ASSERTION_OVERHEAD_BYTES, true, -1);
+
+  const reductions = [
+    () => {
+      if ("expected" in assertion) assertion.expected = TOO_LARGE;
+      if ("actual" in assertion) assertion.actual = TOO_LARGE;
+    },
+    () => {
+      if (error !== undefined) assertion.error = boundedDiagnostic(error, BRIEF_TEXT_CHARS);
+    },
+    () => {
+      assertion.name = boundedDiagnostic(name);
+    },
+  ];
+  for (const reduce of reductions) {
+    try {
+      return attempt();
+    } catch (error) {
+      if (!(error instanceof FrameTooLargeError)) throw error;
+      reduce();
+    }
+  }
+  return attempt();
 }
 
 /**
- * Serializes each result within the transport limit. Once the detail budget is spent,
- * later results keep their name, outcome and a short message, and a final failed result
+ * Encodes each result within the transport limit. Once the detail budget is spent,
+ * later results keep their outcome and a shortened name and message, and a final failed result
  * says so. That result also covers any that no longer fit in the shortened budget.
  */
 function* encodeAssertions(results: AssertionResult[]): Generator<Uint8Array> {
@@ -188,28 +426,25 @@ function* encodeAssertions(results: AssertionResult[]): Generator<Uint8Array> {
   let shortened = false;
   for (const result of results) {
     if (!shortened) {
-      const bytes = encodeAssertion(result, MAX_TEXT_CHARS, true);
+      const bytes = encodeAssertion(result, false);
       if (fits(detailed, bytes)) {
         yield bytes;
         continue;
       }
       shortened = true;
     }
-    const bytes = encodeAssertion(result, BRIEF_TEXT_CHARS, false);
+    const bytes = encodeAssertion(result, true);
     if (!fits(brief, bytes)) break;
     yield bytes;
   }
   if (shortened) {
-    yield toBytes({
-      name: "assertion results",
-      passed: false,
-      error: "Assertion results exceeded the transport limit and were shortened",
-    } satisfies AssertionResult);
+    const error = "Assertion results exceeded the transport limit and were shortened";
+    yield encodeAssertion({ name: "assertion results", passed: false, error }, true);
   }
 }
 
 /**
- * Groups serialized results into messages. The worker sends these bytes rather than the
+ * Groups encoded results into messages. The worker sends these bytes rather than the
  * values, so the metered size is the size sent, whatever buffers the values refer to.
  */
 export function* assertionFrames(results: AssertionResult[]): Generator<Uint8Array[]> {
@@ -229,5 +464,5 @@ export function* assertionFrames(results: AssertionResult[]): Generator<Uint8Arr
 }
 
 export function decodeAssertionFrame(frame: Uint8Array[]): AssertionResult[] {
-  return frame.map((bytes) => deserialize(bytes) as AssertionResult);
+  return frame.map((bytes) => decode(bytes) as AssertionResult);
 }

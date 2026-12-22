@@ -1,4 +1,4 @@
-import { serialize, Serializer } from "node:v8";
+import { Serializer } from "node:v8";
 import { MessageChannel, receiveMessageOnPort } from "node:worker_threads";
 import {
   assertionFrames,
@@ -63,28 +63,49 @@ describe("assertion frames", () => {
   });
 
   it("ends with a failed result when even shortened results do not fit", () => {
-    const { received, total } = transmit(Array.from({ length: 800 }, () => ({ name: "n".repeat(20 * KIB), passed: true })));
+    const { received, total } = transmit(Array.from({ length: 1_200 }, () => ({ name: "n".repeat(20 * KIB), passed: true })));
 
     expect(total).toBeLessThanOrEqual(MAX_TRANSPORT_BYTES);
-    expect(received.length).toBeLessThan(800);
+    expect(received.length).toBeLessThan(1_200);
     expect(received.at(-1)).toMatchObject({ name: "assertion results", passed: false });
   });
 
-  it("shortens a result whose repeated references outgrow the frame only once combined", () => {
-    // Each value fits alone, but object 127 needs a longer reference when other objects come before it.
-    const repeated = (objects: number, references: number) => {
-      const nodes = Array.from({ length: objects }, () => ({}));
-      return [...nodes, ...Array(references).fill(nodes[126])];
-    };
-    const wide = "\u0100".repeat(16 * KIB);
-    const result = { name: wide, passed: false, expected: repeated(16_300, 8_000), actual: repeated(127, 32_000), error: wide };
-    expect(serialize(result.expected).byteLength).toBeLessThanOrEqual(64 * KIB);
-    expect(serialize(result.actual).byteLength).toBeLessThanOrEqual(64 * KIB);
+  it("shortens values that fit alone but not together with the name", () => {
+    const value = "x".repeat(60 * KIB);
+    const result = { name: "n".repeat(150 * KIB), passed: false, expected: value, actual: value, error: "failed" };
     const { received, sizes } = transmit([result, result]);
 
     const text = "[value too large to report]";
     expect(received).toEqual(Array(2).fill({ ...result, expected: text, actual: text }));
     expect(Math.max(...sizes)).toBeLessThanOrEqual(TRANSPORT_CHUNK_BYTES);
+  });
+
+  it("keeps a long name in full whenever it fits without the detail", () => {
+    const value = new Uint8Array(200 * KIB);
+    const error = "\u0100".repeat(20 * KIB);
+    const send = (name: string) => transmit([{ name, passed: false, actual: value, error }]).received[0];
+
+    expect(send("n".repeat(17 * KIB))).toMatchObject({ name: "n".repeat(17 * KIB), passed: false });
+    // This name leaves too little room for the usual error text.
+    const long = send("n".repeat(240 * KIB));
+    expect(long).toMatchObject({ name: "n".repeat(240 * KIB), passed: false });
+    expect(long.error).toHaveLength(2_000);
+    expect(send("n".repeat(300 * KIB))).toMatchObject({ name: `${"n".repeat(16 * KIB - 1)}…`, passed: false });
+  });
+
+  it("reports sparse arrays and values at the deepest supported level", () => {
+    const sparse: number[] = [];
+    sparse[300_000] = 1;
+    let nested: unknown = 1;
+    for (let level = 0; level <= 128; level++) nested = [nested];
+    const result = { name: "sample", passed: false, expected: nested, actual: sparse };
+    const { received, total } = transmit([result, { ...result, expected: [nested] }]);
+
+    expect(received[0].expected).toEqual(nested);
+    expect((received[0].actual as number[]).length).toBe(300_001);
+    expect(Object.keys(received[0].actual as number[])).toEqual(["300000"]);
+    expect(received[1].expected).toBe("[value cannot be reported]");
+    expect(total).toBeLessThan(KIB);
   });
 
   it.each([
@@ -94,6 +115,7 @@ describe("assertion frames", () => {
     ["a BigInt", 1n << 600_000n, "[value too large to report]"],
     ["many views of one buffer", Array(100).fill(new ArrayBuffer(KIB)).map((buffer) => new Uint8Array(buffer)), "[value too large to report]"],
     ["a function", () => {}, "[value cannot be reported]"],
+    ["a promise", Promise.resolve(), "[value cannot be reported]"],
     ["a proxy", new Proxy({}, {}), "[value cannot be reported]"],
   ])("abbreviates %s and keeps the name and outcome", (_label, actual, text) => {
     const { received } = transmit([
@@ -135,28 +157,78 @@ describe("cookie frames", () => {
     expect(decodeCookieFrame(bytes)).toEqual({ value });
   });
 
-  it("charges no more than the serialized size before serializing", () => {
-    const value = Array.from({ length: 2_900 }, (_, index) => ({ id: index, [`k${index}`]: ["", "é", -1, 0.5, 2n ** 70n, null, , true] }));
-    expect(serialize(value).byteLength).toBeLessThan(TRANSPORT_CHUNK_BYTES - 64);
-    expect(decodeCookieFrame(encodeCookieFrame(value, meter()))).toEqual(value);
+  it("round-trips every supported kind of value", () => {
+    const shared = { id: 1 };
+    const value: Record<string, unknown> = {
+      primitives: [undefined, null, true, false, "", "é", "\u0100", "\ud800"],
+      numbers: [0, -0, 1, 127, 128, 2 ** 31, 2 ** 53, -1, 0.5, NaN, Infinity],
+      bigints: [0n, 255n, 256n, -(2n ** 70n)],
+      references: [shared, shared, new Map([[shared, new Set([shared])]])],
+      dates: [new Date(5), new Date(NaN)],
+      holes: [, 1, , "x", ,],
+      named: Object.assign([1, 2], { extra: true }),
+      views: [new Float64Array([0.5, -1]), new BigInt64Array([-5n]), new Uint8Array(0), Uint8Array.of(1, 2).buffer],
+    };
+    value.self = value;
+    Object.defineProperty(value, "__proto__", { value: "own", enumerable: true });
+    const decoded = decodeCookieFrame<Record<string, any>>(encodeCookieFrame(value, meter()));
+
+    expect(decoded).toStrictEqual(value);
+    expect(decoded.self).toBe(decoded);
+    expect(decoded.references[0]).toBe(decoded.references[1]);
+    expect(decoded.references[2].get(decoded.references[0]).has(decoded.references[0])).toBe(true);
+    expect(Object.getPrototypeOf(decoded)).toBe(Object.prototype);
+  });
+
+  it("keeps the buffer behind views, their offsets and their sharing", () => {
+    const buffer = Uint8Array.from({ length: 64 }, (_, index) => index).buffer;
+    const value = { small: new Uint8Array(buffer, 32, 16), wide: new Uint16Array(buffer, 8, 4), data: new DataView(buffer, 3, 5), buffer };
+    const decoded = decodeCookieFrame<typeof value>(encodeCookieFrame(value, meter()));
+
+    expect(decoded).toEqual(value);
+    expect([decoded.small.byteOffset, decoded.wide.byteOffset, decoded.data.byteOffset]).toEqual([32, 8, 3]);
+    expect(new Uint8Array(decoded.buffer)).toEqual(new Uint8Array(buffer));
+    for (const view of [decoded.small, decoded.wide, decoded.data]) expect(view.buffer).toBe(decoded.buffer);
+  });
+
+  it("sends sparse arrays whose items fit", () => {
+    const sparse: number[] = [];
+    sparse[300_000] = 1;
+    const decoded = decodeCookieFrame<unknown[][]>(encodeCookieFrame([sparse, new Array(150 * KIB)], meter()));
+
+    expect(decoded.map((array) => [array.length, Object.keys(array)])).toEqual([[300_001, ["300000"]], [150 * KIB, []]]);
+  });
+
+  it("accepts a frame of exactly the limit and refuses one more byte without serializing it", () => {
+    // One byte for the kind of text and three for its length.
+    const largest = TRANSPORT_CHUNK_BYTES - 64 - 4;
+    expect(encodeCookieFrame("x".repeat(largest), meter()).byteLength).toBe(TRANSPORT_CHUNK_BYTES - 64);
+
+    const allocate = vi.spyOn(Buffer, "from");
+    try {
+      expect(() => encodeCookieFrame("x".repeat(largest + 1), meter())).toThrow("chunk limit");
+      expect(allocate).not.toHaveBeenCalled();
+    } finally {
+      allocate.mockRestore();
+    }
   });
 
   it.each([
     ["one-byte text", () => "x".repeat(257 * KIB)],
     ["two-byte text", () => "\u0100".repeat(129 * KIB)],
     ["the buffer behind a small view", () => smallView(257 * KIB)],
-    ["repeated views of one buffer", () => {
-      const buffer = new ArrayBuffer(100 * KIB);
-      return [new Uint8Array(buffer), new Uint8Array(buffer), new DataView(buffer)];
-    }],
-    ["arrays made of holes", () => [new Array(150 * KIB), new Array(150 * KIB)]],
+    ["fractional numbers", () => Array(200_000).fill(0.5)],
+    ["a long array", () => Array(300 * KIB).fill(0)],
+    ["a long property name made of digits", () => ({ ["1".repeat(257 * KIB)]: 1 })],
   ])("refuses %s above the limit before serializing it", (_label, create) => {
     // The trailing function cannot be sent, so measuring past the oversized value would report that instead.
     expect(() => encodeCookieFrame([create(), () => {}], meter())).toThrow("exceeds the script transport chunk limit");
   });
 
   it("refuses unsupported values and frames past the total budget", () => {
-    expect(() => encodeCookieFrame({ value: () => {} }, meter())).toThrow("cannot be sent");
+    for (const value of [() => {}, new SharedArrayBuffer(8), new WeakRef({}), /x/]) {
+      expect(() => encodeCookieFrame({ value }, meter())).toThrow("cannot be sent");
+    }
     const budget = createMeter("Cookie data", 200 * KIB);
     encodeCookieFrame("x".repeat(150 * KIB), budget);
     expect(() => budget.reserve(100 * KIB)).toThrow("Cookie data exceeds");
