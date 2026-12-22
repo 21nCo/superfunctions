@@ -864,15 +864,28 @@ Behavior:
   a retry completes; pulls keep working and return the deletes. The erase
   state lives in reserved `__datafn_meta` rows with `namespace` NULL, outside
   idempotency retention. The generation and scrub rows stay after the erase,
-  like the sequence counter. Transactional adapters use case-independent
-  encodings of exact namespace keys and read matching legacy rows so an
-  interrupted erase can resume after an upgrade.
+  like the sequence counter. SQL adapters use case-independent encodings of
+  exact namespace keys, the same whichever adapter opens the database, and
+  read matching legacy rows so an interrupted erase can resume after an
+  upgrade. Upgrade every worker that shares the database before you erase a
+  namespace: earlier releases do not read the new rows, so they do not see an
+  erase that a newer worker runs.
 - Transactional mutations, pushes and atomic transacts take the namespace
-  fence before applying changes. A lock timeout or exhausted serialization
-  retry before the write is retryable and leaves no mutation receipt. An
-  erase generation change returns `CONFLICT`. These transactions and the
-  transactional erase require a SQL adapter that exposes its dialect. On
-  MySQL, `__datafn_meta` must use InnoDB.
+  fence before applying changes. A failure to take it (a lock or connection
+  timeout, a lost connection, an exhausted serialization retry) is retryable
+  and leaves no mutation receipt. An erase generation change returns
+  `CONFLICT`. These transactions and the transactional erase require a SQL
+  adapter that exposes its dialect. On MySQL, `__datafn_meta` must use
+  InnoDB. A database that cannot provide the fence refuses writes with
+  `retryable: false`.
+- With a transactional adapter, an unfinished erase also refuses these writes,
+  with a retryable `CONFLICT`, until a later call completes it. An erase that
+  can never finish is refused before it blocks writes, where DataFn can tell
+  in advance (a legacy grant table without the expected columns, or the SQLite
+  cycle below). If a call fails later with
+  `DATAFN_NAMESPACE_ERASE_UNSUPPORTED`, or an earlier release left such an
+  erase unfinished, correct the rows or the table directly in the database,
+  not through DataFn, then call the erase again.
 - Each call takes the erase over. Every delete is bounded by the change-log
   sequence the call read after its tombstones: a record (or change) written
   after it stays. A call another one took over fails with
@@ -901,8 +914,9 @@ Behavior:
   way. An adapter without that method (not SQLite) keeps the
   point-at-themselves fallback. An adapter-confirmed rename for this case is
   tracked in DATA-130.
-  At refusal, grants, links, tombstones and join rows are already erased;
-  no record row has been cleared or deleted.
+  A transactional adapter refuses before anything is erased. With another
+  adapter, grants, links and join rows are already erased and tombstones
+  recorded at refusal; no record row has been cleared or deleted.
 - A grant's permission-directory entry is removed by a durable outbox task
   written before the grant row is deleted and applied after, so a drainer
   writing the entry back concurrently cannot revive it, and a task an
@@ -914,8 +928,12 @@ Behavior:
   tombstones written, the pending directory tasks and the pending plan parts.
 - Stop accepting the namespace's requests first (for example by revoking its
   sessions), and run one erase of a namespace at a time: a write that commits
-  during the erase can leave rows that a second call removes, and the
-  adapters have no conditional write that would fence an overlapping call.
+  during the erase can leave rows that a second call removes. With a
+  transactional adapter, a call another one took over deletes no link, grant,
+  membership or hierarchy edge written since. Other adapters have no
+  conditional write that would fence those deletes of an overlapping call. A
+  plugin's `eraseNamespace` hook gets the same guarantee for the `delete`,
+  `deleteMany` and `transaction` calls it makes on its `database`.
 - Only a table that does not exist (PostgreSQL, MySQL, SQLite, or a model
   the adapter does not map) counts as empty, and only when a plain read of
   that step's own table fails the same way: a trigger or view that

@@ -19,8 +19,9 @@
  *   scrubDeleteChanges). A stripped payload stays stripped, so it is kept and
  *   a later erase under the same join keys continues from it.
  *
- * Transactional adapters store these logical IDs as lowercase digests under
- * `erase-v2:`. Legacy IDs are read only when the stored ID matches exactly.
+ * Every SQL adapter stores these logical IDs as lowercase digests under
+ * `erase-v2:`, so adapters that share a database read each other's state.
+ * Legacy IDs are read only when the stored ID matches exactly.
  *
  * A clone reads the generation before its first read and after its last and
  * is refused when an erase ran in between (see executeClone): it would hold a
@@ -47,11 +48,13 @@ export function supportsNamespaceEraseFence(db: FenceDb): boolean {
   return db.id !== "memory" && db.capabilities?.transactions?.supported === true;
 }
 
-/** Lowercase ASCII keys fit MySQL's bounded primary keys and compare the same under case folding. */
+/**
+ * Lowercase ASCII keys fit MySQL's bounded primary keys and compare the same
+ * under case folding. The format never depends on transaction support: a
+ * database can be reopened through an adapter that lacks it.
+ */
 export function namespaceEraseStorageId(db: FenceDb, legacyId: string): string {
-  return supportsNamespaceEraseFence(db)
-    ? `erase-v2:${createHash("sha256").update(JSON.stringify(legacyId)).digest("hex")}`
-    : legacyId;
+  return db.id === "memory" ? legacyId : `erase-v2:${createHash("sha256").update(JSON.stringify(legacyId)).digest("hex")}`;
 }
 
 const fenceId = (db: FenceDb, namespace: string) => namespaceEraseStorageId(db, `erase-fence:${namespace}`);
@@ -83,63 +86,48 @@ class NamespaceEraseWriteConflict extends NamespaceEraseFenceError {
   }
 }
 
-function unsupportedFence(cause?: unknown): NamespaceEraseFenceError {
+function unsupportedFence(): NamespaceEraseFenceError {
   return new NamespaceEraseFenceError(
-    "INTERNAL", "Could not verify a transactional DataFn namespace erase fence", false, cause,
+    "INTERNAL", "Could not verify a transactional DataFn namespace erase fence", false,
   );
 }
 
-function fenceAcquisitionError(cause: unknown, retryable: boolean): NamespaceEraseFenceError {
+/**
+ * Nothing is written before the fence is held, so any failure to take it is
+ * retryable: a client drops a queued edit on a final refusal. Only a refusal
+ * known to be permanent (`unsupportedFence`) is final.
+ */
+function fenceAcquisitionError(cause: unknown): NamespaceEraseFenceError {
+  if (cause instanceof NamespaceEraseFenceError) return cause;
   return new NamespaceEraseFenceError(
-    "INTERNAL",
-    retryable ? "Could not acquire the DataFn namespace erase fence; retry the write" : "Could not acquire the DataFn namespace erase fence",
-    retryable, cause,
+    "INTERNAL", "Could not acquire the DataFn namespace erase fence; retry the write", true, cause,
   );
 }
 
 const SERIALIZATION_FAILURES = new Set(["40001", "40P01", "ER_LOCK_DEADLOCK", "1213", "P2034"]);
-const TRANSIENT_FAILURES = new Set([
-  "55P03", "57014", "ER_LOCK_WAIT_TIMEOUT", "1205", "SQLITE_BUSY", "SQLITE_BUSY_SNAPSHOT", "SQLITE_LOCKED",
-  "ECONNRESET", "ETIMEDOUT", "P2024",
-]);
-const PRISMA_TRANSACTION_START_TIMEOUT = "Unable to start a transaction in the given time.";
 
-function fenceFailure(error: unknown, allowTransactionStartTimeout = false): "serialize" | "transient" | undefined {
+function isSerializationFailure(error: unknown): boolean {
   for (let depth = 0; depth < 5 && error && typeof error === "object"; depth++) {
-    const { code, meta, message, cause } = error as {
-      code?: unknown; meta?: { code?: unknown; error?: unknown }; message?: unknown; cause?: unknown;
-    };
-    const driverCode = String(code === "P2010" ? meta?.code : code);
-    if (SERIALIZATION_FAILURES.has(driverCode)) return "serialize";
-    if (TRANSIENT_FAILURES.has(driverCode) || /^08\d{3}$/.test(driverCode)) return "transient";
-    // P2028 also covers failures of already-open transactions.
-    if (allowTransactionStartTimeout && code === "P2028" && (
-      meta?.error === PRISMA_TRANSACTION_START_TIMEOUT || message === `Transaction API error: ${PRISMA_TRANSACTION_START_TIMEOUT}`
-    )) return "transient";
+    const { code, meta, cause } = error as { code?: unknown; meta?: { code?: unknown }; cause?: unknown };
+    if (SERIALIZATION_FAILURES.has(String(code === "P2010" ? meta?.code : code))) return true;
     error = cause;
   }
+  return false;
 }
 
 async function assertTransactionalTable(
   raw: NonNullable<Adapter["rawSql"]>,
   table: "__datafn_meta" | "__datafn_idempotency",
 ): Promise<void> {
-  const invalidEngine = (cause?: unknown) => table === META_TABLE
-    ? unsupportedFence(cause)
-    : new NamespaceEraseFenceError("INTERNAL", "The DataFn mutation receipt table must use InnoDB", false, cause);
-  let ddl: unknown;
-  try {
-    const [row] = await raw.query(`SHOW CREATE TABLE \`${table}\``);
-    // Prisma's MySQL connector may label SHOW columns by position.
-    ddl = row?.["Create Table"] ?? row?.f1;
-  } catch (error) {
-    if (fenceFailure(error)) throw error;
-    throw invalidEngine(error);
-  }
+  const [row] = await raw.query(`SHOW CREATE TABLE \`${table}\``);
+  // Prisma's MySQL connector may label SHOW columns by position.
+  const ddl = row?.["Create Table"] ?? row?.f1;
   // SHOW CREATE describes the actual table this session resolves, including
   // temporary shadow tables, which cannot coordinate separate connections.
   if (typeof ddl !== "string" || !ddl.startsWith("CREATE TABLE ") || !/\n\) ENGINE=InnoDB(?:\s|$)/i.test(ddl)) {
-    throw invalidEngine();
+    throw table === META_TABLE
+      ? unsupportedFence()
+      : new NamespaceEraseFenceError("INTERNAL", "The DataFn mutation receipt table must use InnoDB", false);
   }
 }
 
@@ -152,8 +140,7 @@ export async function verifyNamespaceReceiptTransaction(tx: Adapter): Promise<vo
     await raw.query("SELECT id FROM `__datafn_idempotency` LIMIT 0");
     await assertTransactionalTable(raw, "__datafn_idempotency");
   } catch (error) {
-    if (error instanceof NamespaceEraseFenceError) throw error;
-    throw fenceAcquisitionError(error, fenceFailure(error) !== undefined);
+    throw fenceAcquisitionError(error);
   }
 }
 
@@ -167,23 +154,18 @@ export async function prepareNamespaceEraseFence(db: Adapter, namespace: string)
       await assertTransactionalTable(raw, META_TABLE);
       // Lock an existing generation row. An absent key would lock an InnoDB
       // index gap and could block unrelated sequence or namespace inserts.
-      const legacyId = generationId(namespace);
-      const id = namespaceEraseStorageId(db, legacyId);
-      if (await readValue(db, id) === undefined) {
-        await prepareMetaValue(db, id, (await readValue(db, legacyId)) ?? 0);
-      }
+      await prepareMetaRow(db, namespaceEraseStorageId(db, generationId(namespace)));
     }
-    await prepareMetaValue(db, fenceId(db, namespace), 0);
+    await prepareMetaRow(db, fenceId(db, namespace));
   } catch (error) {
-    if (error instanceof NamespaceEraseFenceError) throw error;
-    throw fenceAcquisitionError(error, fenceFailure(error) !== undefined);
+    throw fenceAcquisitionError(error);
   }
 }
 
-async function prepareMetaValue(db: Adapter, id: string, value: number): Promise<void> {
+async function prepareMetaRow(db: Adapter, id: string): Promise<void> {
   if (await readValue(db, id) !== undefined) return;
   try {
-    await db.internal.create(META_TABLE, { id, namespace: null, next_server_seq: value });
+    await db.internal.create(META_TABLE, { id, namespace: null, next_server_seq: 0 });
   } catch (error) {
     if (await readValue(db, id) === undefined) throw error;
   }
@@ -203,7 +185,7 @@ async function takeNamespaceEraseFence(tx: TransactionAdapter, namespace: string
     const changed = await tx.internal.update(META_TABLE, [{ field: "id", op: "eq", value: id }], { next_server_seq: 0 });
     if (changed !== 1 || await readValue(tx, id) === undefined) throw unsupportedFence();
   }
-  return (await readStateValue(tx, generationId(namespace), true)) ?? 0;
+  return (await readGeneration(tx, namespace, true)).generation;
 }
 
 /** Observe one generation outside every transaction attempt. */
@@ -214,7 +196,7 @@ export async function prepareNamespaceWriteFence(db: Adapter, namespace: string)
   try {
     generation = await namespaceEraseGeneration(db, namespace, true);
   } catch (error) {
-    throw fenceAcquisitionError(error, fenceFailure(error) !== undefined);
+    throw fenceAcquisitionError(error);
   }
   if (generation % 2 === 1) throw new NamespaceEraseWriteConflict();
   return { namespace, generation };
@@ -222,28 +204,30 @@ export async function prepareNamespaceWriteFence(db: Adapter, namespace: string)
 
 type TransactionOptions = Parameters<Adapter["transaction"]>[1];
 
-/** Retry serialization only before entering a caller's write callback. */
+/**
+ * Retries serialization failures only before entering the caller's callback,
+ * or in it too when `replayable`: the callback then has no effect outside the
+ * transaction the database rolled back.
+ */
 export async function runNamespaceFenceTransaction<T>(
   db: Adapter,
   namespace: string,
   work: (tx: Adapter, generation: number) => Promise<T>,
   options?: TransactionOptions,
+  replayable = false,
 ): Promise<T> {
   for (let attempt = 1; ; attempt++) {
-    let enteredTransaction = false;
     let enteredWrite = false;
     try {
       return await db.transaction(async (tx) => {
-        enteredTransaction = true;
         if (tx.rawSql?.dialect !== db.rawSql?.dialect) throw unsupportedFence();
         const generation = await takeNamespaceEraseFence(tx, namespace);
         enteredWrite = true;
         return work(tx as unknown as Adapter, generation);
       }, options);
     } catch (error) {
-      if (enteredWrite || error instanceof NamespaceEraseFenceError) throw error;
-      const failure = fenceFailure(error, !enteredTransaction);
-      if (failure !== "serialize" || attempt === 3) throw fenceAcquisitionError(error, failure !== undefined);
+      if ((!enteredWrite || replayable) && attempt < 3 && isSerializationFailure(error)) continue;
+      throw enteredWrite ? error : fenceAcquisitionError(error);
     }
   }
 }
@@ -273,17 +257,44 @@ async function readValue(db: FenceDb, id: string, current = false): Promise<numb
   const row = current && db.rawSql?.dialect === "mysql"
     ? (await db.rawSql.query("SELECT id, namespace, next_server_seq FROM `__datafn_meta` WHERE id = ? FOR UPDATE", [id]))[0]
     : await db.internal.findOne(META_TABLE, [{ field: "id", op: "eq", value: id }]);
+  return metaValue(row, id);
+}
+
+/** The value of `row` when it is exactly `id`'s: a case-insensitive collation also matches others. */
+function metaValue(row: Record<string, unknown> | null | undefined, id: string): number | undefined {
   if (row?.id !== id || row.namespace !== null) return undefined;
   const value = Number(row.next_server_seq);
   return Number.isFinite(value) ? value : 0;
 }
 
-async function readStateValue(db: FenceDb, legacyId: string, current = false): Promise<number | undefined> {
+async function readStateValue(db: FenceDb, legacyId: string): Promise<number | undefined> {
   const id = namespaceEraseStorageId(db, legacyId);
-  const value = await readValue(db, id, current);
-  // Leave legacy state intact. Once a new generation or scrub cursor is
-  // stored, it takes precedence. Old start rows can still resume an erase.
-  return value ?? (id !== legacyId ? await readValue(db, legacyId, current) : undefined);
+  // Leave legacy state intact. Once a new start or scrub cursor is stored, it
+  // takes precedence. Old start rows can still resume an erase.
+  return (await readValue(db, id)) ?? (id !== legacyId ? await readValue(db, legacyId) : undefined);
+}
+
+/**
+ * The namespace's erase generation, and the value stored under its current key
+ * (the one a compare-and-set replaces). An earlier release writes only the
+ * legacy row, so the higher of the two counts. Only the current key is read
+ * with a lock: locking an absent legacy row would lock an InnoDB index gap.
+ */
+async function readGeneration(db: FenceDb, namespace: string, current = false): Promise<{ stored?: number; generation: number }> {
+  const legacyId = generationId(namespace);
+  const id = namespaceEraseStorageId(db, legacyId);
+  let stored: number | undefined;
+  let legacy: number | undefined;
+  if (current || id === legacyId) {
+    stored = await readValue(db, id, current);
+    if (id !== legacyId) legacy = await readValue(db, legacyId);
+  } else {
+    for (const row of await db.internal.findMany(META_TABLE, [{ field: "id", op: "in", value: [id, legacyId] }])) {
+      stored ??= metaValue(row, id);
+      legacy ??= metaValue(row, legacyId);
+    }
+  }
+  return { stored, generation: Math.max(stored ?? 0, legacy ?? 0) };
 }
 
 async function writeValue(db: Adapter, id: string, value: number): Promise<void> {
@@ -299,7 +310,7 @@ async function writeValue(db: Adapter, id: string, value: number): Promise<void>
 /** The erase generation of `namespace`: odd while an erase runs, 0 if none ever ran. */
 export async function namespaceEraseGeneration(db: Adapter, namespace: string, prepared = false): Promise<number> {
   if (!prepared) await ensureInternalTable(db, META_TABLE);
-  return (await readStateValue(db, generationId(namespace))) ?? 0;
+  return (await readGeneration(db, namespace)).generation;
 }
 
 /** The namespace's latest change-log sequence (0 without changes). */
@@ -322,30 +333,30 @@ export async function latestChangeSeq(db: Adapter, namespace: string, prepared =
 export async function beginNamespaceErase(db: Adapter, namespace: string, prepared = false): Promise<RunningNamespaceErase> {
   if (!prepared) await ensureInternalTable(db, META_TABLE);
   return await withAdapterNamespaceLock(db, lockKey(namespace), async () => {
-    const legacyId = generationId(namespace);
-    const id = namespaceEraseStorageId(db, legacyId);
+    const id = namespaceEraseStorageId(db, generationId(namespace));
     for (;;) {
-      const current = await readValue(db, id, prepared);
-      const generation = current ?? (id !== legacyId ? await readValue(db, legacyId, prepared) : undefined) ?? 0;
+      const { stored, generation } = await readGeneration(db, namespace, prepared);
       // A start row missing (written by no claimant) is replaced by the latest
       // sequence: a later start only re-tombstones, never reads older changes.
-      const startSeq = (generation % 2 === 1 ? await readStateValue(db, startId(namespace, generation), prepared) : undefined) ??
+      const startSeq = (generation % 2 === 1 ? await readStateValue(db, startId(namespace, generation)) : undefined) ??
         await latestChangeSeq(db, namespace, prepared);
       const next = generation % 2 === 1 ? generation + 2 : generation + 1;
       const start = namespaceEraseStorageId(db, startId(namespace, next));
       // The start goes first, so a claimed generation always has one; the
-      // first writer's stays (a racing call claims the same generation).
-      const storedStart = await readValue(db, start, prepared);
+      // first writer's stays (a racing call claims the same generation). Read
+      // without a lock: the row is usually absent, and two namespaces' erases
+      // that both locked its InnoDB index gap would deadlock on the insert.
+      const storedStart = await readValue(db, start);
       if (storedStart === undefined) {
         try {
           await db.internal.create(META_TABLE, { id: start, namespace: null, next_server_seq: startSeq });
         } catch (error) {
-          if ((await readValue(db, start, prepared)) === undefined) throw error;
+          if ((await readValue(db, start)) === undefined) throw error;
         }
       }
       // Compare-and-set, so each call owns the generation it took.
       let took = false;
-      if (current === undefined) {
+      if (stored === undefined) {
         try {
           await db.internal.create(META_TABLE, { id, namespace: null, next_server_seq: next });
           took = true;
@@ -356,10 +367,10 @@ export async function beginNamespaceErase(db: Adapter, namespace: string, prepar
       } else {
         took = await db.internal.update(META_TABLE, [
           { field: "id", op: "eq", value: id },
-          { field: "next_server_seq", op: "eq", value: generation },
+          { field: "next_server_seq", op: "eq", value: stored },
         ], { next_server_seq: next }) > 0;
       }
-      if (took) return { generation: next, startSeq: (await readValue(db, start, prepared)) ?? startSeq };
+      if (took) return { generation: next, startSeq: (await readValue(db, start)) ?? startSeq };
     }
   });
 }
@@ -382,6 +393,8 @@ export async function endNamespaceErase(db: Adapter, namespace: string, erase: R
 }
 
 async function endErase(db: Adapter, namespace: string, erase: RunningNamespaceErase): Promise<boolean> {
+  // An earlier release's call takes the erase over in the legacy row alone.
+  if ((await readGeneration(db, namespace)).generation !== erase.generation) return false;
   const ended = await db.internal.update(META_TABLE, [
     { field: "id", op: "eq", value: namespaceEraseStorageId(db, generationId(namespace)) },
     { field: "next_server_seq", op: "eq", value: erase.generation },

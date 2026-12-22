@@ -33,7 +33,7 @@ import {
   type DatafnRelationSchema,
   type DatafnSchema,
 } from "@datafn/core";
-import type { Adapter, RawSqlExecutor } from "@superfunctions/db";
+import type { Adapter, RawSqlExecutor, TransactionAdapter } from "@superfunctions/db";
 import type { InternalWhereClause } from "@superfunctions/db/types";
 
 import {
@@ -182,6 +182,11 @@ export class DatafnNamespaceEraseError extends Error {
  * counts as empty; every other failure must propagate.
  */
 export type DatafnNamespaceEraseHook = (input: {
+  /**
+   * The namespace-scoped adapter. With a transactional erase fence, its
+   * `delete`, `deleteMany` and `transaction` run only while this call owns the
+   * erase, so a call another one took over deletes nothing written since.
+   */
   database: Adapter;
   namespace: string;
   /** Runs a read or delete of `model`; a missing `model` table yields `empty`. */
@@ -492,21 +497,54 @@ function quoteIdentifier(raw: RawSqlExecutor, identifier: string): string {
   return `${quote}${identifier.split(quote).join(quote + quote)}${quote}`;
 }
 
+/**
+ * Runs deletes of `db` while this call owns the erase. With a transactional
+ * erase fence they share a transaction that holds the fence on this call's
+ * generation: another call can take the erase over only before (these deletes
+ * then fail as superseded) or after them. Use only the given adapter in `work`.
+ */
+type OwnedDelete = <T>(
+  db: Adapter,
+  work: (tx: Adapter) => Promise<T>,
+  options?: Parameters<Adapter["transaction"]>[1],
+) => Promise<T>;
+
+function supersededError(): DatafnNamespaceEraseError {
+  return new DatafnNamespaceEraseError("DATAFN_NAMESPACE_ERASE_SUPERSEDED", "another call took this erase over; retry to complete it");
+}
+
+/** `db` as plugin hooks receive it: its deletes and transactions run through `owned`. */
+function ownedAdapter(db: Adapter, owned: OwnedDelete): Adapter {
+  const guarded: Partial<Adapter> = {
+    delete: (params) => owned(db, (tx) => tx.delete(params)),
+    deleteMany: (params) => owned(db, (tx) => tx.deleteMany(params)),
+    transaction: (work, options) => owned(db, (tx) => work(tx as unknown as TransactionAdapter), options),
+  };
+  return new Proxy(db, {
+    get: (target, property) => Reflect.get(Object.prototype.hasOwnProperty.call(guarded, property) ? guarded : target, property),
+  });
+}
+
 /** Deletes the rows of `table` whose `column` is one of `values`, through raw SQL. */
 async function rawDelete(
-  raw: RawSqlExecutor,
+  db: Adapter,
+  owned: OwnedDelete,
   table: string,
   column: string,
   values: readonly string[],
 ): Promise<number> {
   if (values.length === 0) return 0;
-  return whenTargetExists({ probe: () => raw.query(`SELECT 1 FROM ${quoteIdentifier(raw, table)} LIMIT 1`) }, async () => {
+  const reader = db.rawSql!;
+  return whenTargetExists({ probe: () => reader.query(`SELECT 1 FROM ${quoteIdentifier(reader, table)} LIMIT 1`) }, async () => {
     let removed = 0;
     for (const chunk of inChunks(values)) {
-      const where = `${quoteIdentifier(raw, column)} IN (${chunk.map(() => "?").join(", ")})`;
-      const [row] = await raw.query(`SELECT count(*) AS n FROM ${quoteIdentifier(raw, table)} WHERE ${where}`, chunk);
-      await raw.execute(`DELETE FROM ${quoteIdentifier(raw, table)} WHERE ${where}`, chunk);
-      removed += Number(row?.n ?? 0);
+      removed += await owned(db, async (tx) => {
+        const raw = tx.rawSql!;
+        const where = `${quoteIdentifier(raw, column)} IN (${chunk.map(() => "?").join(", ")})`;
+        const [row] = await raw.query(`SELECT count(*) AS n FROM ${quoteIdentifier(raw, table)} WHERE ${where}`, chunk);
+        await raw.execute(`DELETE FROM ${quoteIdentifier(raw, table)} WHERE ${where}`, chunk);
+        return Number(row?.n ?? 0);
+      });
     }
     return removed;
   }, 0);
@@ -586,15 +624,28 @@ export async function eraseDatafnNamespace(
 ): Promise<DatafnNamespaceEraseResult> {
   assertErasableNamespace(input.namespace);
   const { namespace, db, crossNamespaceDb, schema } = input;
+  // Refuses an unsupported legacy grant table before anything is erased.
+  const legacy = await legacyPermissionTables(input);
+  const plan = planResourceErase(schema);
   let erase: RunningNamespaceErase | undefined;
   const fenced = supportsNamespaceEraseFence(db);
   if (fenced) {
-    // Claim the odd generation before any plugin or database deletion. The
-    // claim waits for earlier writers, and later writers refuse that generation.
     await prepareNamespaceEraseFence(db, namespace);
     await ensureInternalTable(db, CHANGES_TABLE);
-    erase = await runNamespaceFenceTransaction(db, namespace, (tx) => beginNamespaceErase(tx, namespace, true));
+    // A claimed generation refuses writes until the erase completes, so a
+    // refusal every retry would repeat comes before the claim.
+    await refuseUndeletableCycles(input, plan, await latestChangeSeq(db, namespace, true));
+    // Claim the odd generation before any plugin or database deletion. The
+    // claim waits for earlier writers, and later writers refuse that generation.
+    erase = await runNamespaceFenceTransaction(db, namespace, (tx) => beginNamespaceErase(tx, namespace, true), undefined, true);
   }
+  const claimed = erase?.generation;
+  const owned: OwnedDelete = (target, work, options) => claimed === undefined
+    ? work(target)
+    : runNamespaceFenceTransaction(target, namespace, async (tx, generation) => {
+      if (generation !== claimed) throw supersededError();
+      return work(tx);
+    }, options);
   const principals = [
     ...new Set(
       (input.options?.principalIds ?? [namespace])
@@ -616,9 +667,15 @@ export async function eraseDatafnNamespace(
   const erasedByHooks = new Set<string>();
   for (const hook of input.pluginHooks) {
     const removed = await hook({
-      database: db,
+      database: claimed === undefined ? db : ownedAdapter(db, owned),
       namespace,
-      whenTableExists: (model, work, empty) => whenTableExists(db, model, namespace, work, empty),
+      whenTableExists: async (model, work, empty) => {
+        const result = await whenTableExists(db, model, namespace, work, empty);
+        // What a hook read (link ids, whose directory entries it then
+        // deletes) was there before any call that took the erase over.
+        if (claimed !== undefined && await namespaceEraseGeneration(db, namespace, true) !== claimed) throw supersededError();
+        return result;
+      },
     });
     for (const [key, count] of Object.entries(removed)) {
       erasedByHooks.add(key);
@@ -630,7 +687,7 @@ export async function eraseDatafnNamespace(
   // its row, so a stale directory entry alone serves nothing.
   if (!erasedByHooks.has(DEFAULT_PUBLIC_LINK_MODEL) && !schema.resources.some((resource) => resource.name === DEFAULT_PUBLIC_LINK_MODEL)) {
     add(DEFAULT_PUBLIC_LINK_MODEL, await whenTableExists(db, DEFAULT_PUBLIC_LINK_MODEL, namespace,
-      () => db.deleteMany({ model: DEFAULT_PUBLIC_LINK_MODEL, where: [], namespace }), 0));
+      () => owned(db, (tx) => tx.deleteMany({ model: DEFAULT_PUBLIC_LINK_MODEL, where: [], namespace })), 0));
   }
 
   // 2. Grants the namespace issued, and its sharing edges. The namespace's own
@@ -646,14 +703,13 @@ export async function eraseDatafnNamespace(
     );
   add(GLOBAL_PERMISSIONS_TABLE, await withDirectoryCleanup(input, namespace, issued, unsettled, () =>
     whenTableExists(db, GLOBAL_PERMISSIONS_TABLE, namespace,
-      () => db.deleteMany({ model: GLOBAL_PERMISSIONS_TABLE, where: [], namespace }), 0)));
-  const legacy = await legacyPermissionTables(input);
-  const raw = crossNamespaceDb.rawSql;
+      () => owned(db, (tx) => tx.deleteMany({ model: GLOBAL_PERMISSIONS_TABLE, where: [], namespace })), 0)));
   for (const table of [...legacy.adapter, PRINCIPAL_MEMBERSHIPS_TABLE, PRINCIPAL_HIERARCHY_TABLE]) {
-    add(table, await whenTableExists(db, table, namespace, () => db.deleteMany({ model: table, where: [], namespace }), 0));
+    add(table, await whenTableExists(db, table, namespace,
+      () => owned(db, (tx) => tx.deleteMany({ model: table, where: [], namespace })), 0));
   }
   for (const { table, namespaceColumn } of legacy.raw) {
-    add(table, await rawDelete(raw!, table, namespaceColumn, [namespace]));
+    add(table, await rawDelete(crossNamespaceDb, owned, table, namespaceColumn, [namespace]));
   }
 
   // 3. Settle the namespace's other permission-directory work. Tasks another
@@ -664,7 +720,7 @@ export async function eraseDatafnNamespace(
   }
   await ensureInternalTable(db, OUTBOX_TABLE);
   if (input.directories.length === 0) {
-    add(OUTBOX_TABLE, await db.internal.delete(OUTBOX_TABLE, [{ field: "namespace", op: "eq", value: namespace }]));
+    add(OUTBOX_TABLE, await owned(db, (tx) => tx.internal.delete(OUTBOX_TABLE, [{ field: "namespace", op: "eq", value: namespace }])));
   }
 
   // 4. Grants, memberships and edges the namespace's principals hold in
@@ -676,16 +732,16 @@ export async function eraseDatafnNamespace(
     // A colon-free principal (`acme`) has no actor: `in ()` is not SQL.
     for (const table of legacy.adapter) {
       for (const chunk of inChunks(actors)) {
-        add(table, await whenTableExists(crossNamespaceDb, table, undefined, () => crossNamespaceDb.deleteMany({
+        add(table, await whenTableExists(crossNamespaceDb, table, undefined, () => owned(crossNamespaceDb, (tx) => tx.deleteMany({
           model: table,
           where: [{ field: "userId", operator: "in", value: chunk }],
-        }), 0));
+        })), 0));
       }
     }
     for (const { table, userColumn } of legacy.raw) {
-      add(table, await rawDelete(raw!, table, userColumn, actors));
+      add(table, await rawDelete(crossNamespaceDb, owned, table, userColumn, actors));
     }
-    await eraseHeldRows(input, principals, actors, unsettled, add);
+    await eraseHeldRows(input, principals, actors, unsettled, add, owned);
   }
   const pendingDirectoryTasks = unsettled.tasks + (input.directories.length === 0
     ? 0
@@ -706,10 +762,9 @@ export async function eraseDatafnNamespace(
   // remove what was written after it (see namespace-erase-state.ts).
   const assertEraseOwner = async () => {
     if (await namespaceEraseGeneration(db, namespace, true) !== generation) {
-      throw new DatafnNamespaceEraseError("DATAFN_NAMESPACE_ERASE_SUPERSEDED", "another call took this erase over; retry to complete it");
+      throw supersededError();
     }
   };
-  const plan = planResourceErase(schema);
   const joins = joinTables(schema).map(({ table, relation }) => joinTableOf(input, table, relation));
   const tables = [...joins, ...plan.order.map((resource) => resourceTableOf(input, resource))];
   await ensureInternalTable(db, IDEMPOTENCY_TABLE);
@@ -816,10 +871,10 @@ export async function eraseDatafnNamespace(
   }
   const completedErase = erase;
   const ended = fenced
-    ? await runNamespaceFenceTransaction(db, namespace, (tx) => endNamespaceErase(tx, namespace, completedErase))
+    ? await runNamespaceFenceTransaction(db, namespace, (tx) => endNamespaceErase(tx, namespace, completedErase), undefined, true)
     : await endNamespaceErase(db, namespace, completedErase);
   if (!ended) {
-    throw new DatafnNamespaceEraseError("DATAFN_NAMESPACE_ERASE_SUPERSEDED", "another call took this erase over; retry to complete it");
+    throw supersededError();
   }
 
   const deleted: Record<string, number> = Object.create(null);
@@ -1001,6 +1056,7 @@ async function persistPlan(
   input: NamespaceEraseInput,
   planned: readonly PlannedRevocation[],
   held: readonly HeldChangePart[],
+  owned: OwnedDelete,
 ): Promise<void> {
   await ensureInternalTable(input.db, IDEMPOTENCY_TABLE);
   const call = globalThis.crypto.randomUUID();
@@ -1011,14 +1067,14 @@ async function persistPlan(
     }
   }
   for (const [index, part] of parts.entries()) {
-    await input.db.internal.create(IDEMPOTENCY_TABLE, {
+    await owned(input.db, (tx) => tx.internal.create(IDEMPOTENCY_TABLE, {
       id: `${ERASE_PLAN_MARKER}:${input.namespace}:${call}:${index}`,
       namespace: input.namespace,
       client_id: null,
       mutation_id: ERASE_PLAN_MARKER,
       result: JSON.stringify(part),
       created_at: new Date().toISOString(),
-    });
+    }));
   }
 }
 
@@ -1045,6 +1101,7 @@ async function eraseHeldRows(
   actors: readonly string[],
   unsettled: { tasks: number },
   add: (table: string, count: number) => void,
+  owned: OwnedDelete,
 ): Promise<void> {
   const { crossNamespaceDb, namespaceColumn } = input;
   const specs: Array<[string, string, readonly string[]]> = [
@@ -1095,7 +1152,7 @@ async function eraseHeldRows(
         .map((key) => [key, row[key]])),
     });
   }
-  await persistPlan(input, await planRevocations(input, principals, actors, surviving), heldChanges);
+  await persistPlan(input, await planRevocations(input, principals, actors, surviving), heldChanges, owned);
 
   for (const { table, row, namespace: rowNamespace } of held.values()) {
     const removed = await withDirectoryCleanup(
@@ -1103,11 +1160,11 @@ async function eraseHeldRows(
       rowNamespace,
       table === GLOBAL_PERMISSIONS_TABLE ? [row] : [],
       unsettled,
-      () => input.db.deleteMany({
+      () => owned(input.db, (tx) => tx.deleteMany({
         model: table,
         where: [{ field: "id", operator: "eq", value: row.id }],
         namespace: rowNamespace,
-      }),
+      })),
     );
     add(table, removed);
   }

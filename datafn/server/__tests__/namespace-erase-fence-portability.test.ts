@@ -2,10 +2,12 @@ import type { DatafnSchema } from "@datafn/core";
 import type { Adapter } from "@superfunctions/db";
 import { drizzleAdapter, kyselyAdapter } from "@superfunctions/db/adapters";
 import BetterSqlite3 from "better-sqlite3";
+import { drizzle as drizzleSqlite } from "drizzle-orm/better-sqlite3";
 import { drizzle } from "drizzle-orm/mysql2";
 import { mysqlTable, primaryKey, text, varchar } from "drizzle-orm/mysql-core";
 import { Kysely, MysqlDialect, SqliteDialect } from "kysely";
 import mysql from "mysql2";
+import { integer, sqliteTable, text as sqliteText } from "drizzle-orm/sqlite-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDatafnServer, type DatafnServer } from "../src/index.js";
 import { ensureChangesRevColumn, ensureInternalTable, INTERNAL_TABLE_SCHEMAS } from "../src/execution/internal-tables.js";
@@ -35,9 +37,9 @@ const mutation = {
   record: { title: "test note" }, clientId: "test-client", mutationId: "test-mutation",
 };
 
-function serve(database: Adapter) {
+function serve(database: Adapter, options: Partial<Parameters<typeof createDatafnServer>[0]> = {}) {
   return createDatafnServer({
-    database, schema, authorize: () => true, allowUnknownResources: true,
+    ...options, database, schema: options.schema ?? schema, authorize: () => true, allowUnknownResources: true,
     namespaceProvider: { getNamespace: () => namespace, getActorId: () => "test-actor" },
   });
 }
@@ -82,12 +84,14 @@ async function verifyExactResumeState(db: Adapter) {
 }
 
 describe("namespace fence without database services", () => {
+  let sqlite: BetterSqlite3.Database;
   let connection: Kysely<any>;
   let db: Adapter;
   let server: DatafnServer | undefined;
 
   beforeEach(async () => {
-    connection = new Kysely({ dialect: new SqliteDialect({ database: new BetterSqlite3(":memory:") }) });
+    sqlite = new BetterSqlite3(":memory:");
+    connection = new Kysely({ dialect: new SqliteDialect({ database: sqlite }) });
     db = kyselyAdapter({ db: connection, dialect: "sqlite", schema: { note: "note" } });
     await db.rawSql!.execute("CREATE TABLE note (id text, __ns text, title text, PRIMARY KEY (__ns, id))");
     await db.rawSql!.execute(
@@ -112,7 +116,8 @@ describe("namespace fence without database services", () => {
     { code: "55P03", attempts: 1, retryable: true },
     { code: "40001", attempts: 3, retryable: true },
     { code: "P2024", attempts: 1, retryable: true },
-    { code: "unexpected", attempts: 1, retryable: false },
+    { code: "PROTOCOL_CONNECTION_LOST", attempts: 1, retryable: true },
+    { code: undefined, attempts: 1, retryable: true },
     { code: "unverified", attempts: 1, retryable: false },
   ])("propagates a pre-write $code fence failure without a receipt", async ({ code, attempts, retryable }) => {
     let count = 0;
@@ -136,16 +141,15 @@ describe("namespace fence without database services", () => {
   });
 
   it.each([
-    { detail: "Unable to start a transaction in the given time.", retryable: true },
-    { detail: "Transaction not found.", retryable: false },
-  ])("classifies Prisma P2028 on push without replaying the transaction ($detail)", async ({ detail, retryable }) => {
-    const error = Object.assign(new Error(`Transaction API error: ${detail}`), {
-      code: "P2028", meta: { error: detail },
-    });
+    { message: "Transaction API error: Unable to start a transaction in the given time.", code: "P2028" },
+    { message: "Transaction API error: Transaction not found.", code: "P2028" },
+    { message: "timeout exceeded when trying to connect", code: undefined },
+    { message: "connect ECONNREFUSED 127.0.0.1", code: "ECONNREFUSED" },
+  ])("keeps a push retryable, without replaying the transaction, when it cannot start ($message)", async ({ message, code }) => {
+    const error = Object.assign(new Error(message), { code });
     let attempts = 0;
     server = await serve({
       ...db,
-      id: "prisma",
       async transaction(work, options) {
         // Allow the push handler's transaction support probe to succeed.
         if (++attempts === 1) return db.transaction(work, options);
@@ -154,7 +158,7 @@ describe("namespace fence without database services", () => {
     });
 
     expect(await post(server, "push", { clientId: mutation.clientId, mutations: [mutation] })).toMatchObject({
-      result: { applied: [], errors: [{ mutationId: mutation.mutationId, code: "INTERNAL", retryable }] },
+      result: { applied: [], errors: [{ mutationId: mutation.mutationId, code: "INTERNAL", retryable: true }] },
     });
     expect(attempts).toBe(2);
     await expectNoMutation(db);
@@ -206,6 +210,123 @@ describe("namespace fence without database services", () => {
     const prismaView = { ...db, id: "prisma", rawSql: { ...db.rawSql!, execute } };
     expect(await ensureChangesRevColumn(prismaView)).toBe(false);
     expect(execute).not.toHaveBeenCalled();
+  });
+
+  it("reads and resumes an erase through another adapter of the same database", async () => {
+    const tables = { __datafn_meta: sqliteTable(meta, { id: sqliteText("id"), namespace: sqliteText("namespace"), next_server_seq: integer("next_server_seq") }) };
+    const reopened = drizzleAdapter({ db: drizzleSqlite(sqlite, { schema: tables }), dialect: "sqlite" });
+    expect(reopened.capabilities.transactions.supported).toBe(false);
+    await prepareNamespaceEraseFence(db, namespace);
+    await ensureInternalTable(db, "__datafn_changes");
+    await runNamespaceFenceTransaction(db, namespace, (tx) => beginNamespaceErase(tx, namespace, true));
+
+    expect(await namespaceEraseGeneration(reopened, namespace)).toBe(1);
+    const resumed = await beginNamespaceErase(reopened, namespace);
+    expect(resumed.generation).toBe(3);
+    expect(await namespaceEraseGeneration(db, namespace)).toBe(3);
+    expect(await endNamespaceErase(reopened, namespace, resumed)).toBe(true);
+    expect(await namespaceEraseGeneration(db, namespace)).toBe(4);
+  });
+
+  it("honours an erase an earlier release starts after this release stored a generation", async () => {
+    server = await serve(db);
+    await ensureInternalTable(db, "__datafn_changes");
+    await prepareNamespaceEraseFence(db, namespace);
+    const begin = () => runNamespaceFenceTransaction(db, namespace, (tx) => beginNamespaceErase(tx, namespace, true));
+    const first = await begin();
+    // The earlier release takes the running erase over in its own rows.
+    await db.internal.create(meta, { id: `erase-start:3:${namespace}`, namespace: null, next_server_seq: 7 });
+    await db.internal.create(meta, { id: `erase:${namespace}`, namespace: null, next_server_seq: 3 });
+
+    expect(await endNamespaceErase(db, namespace, first)).toBe(false);
+    expect(await namespaceEraseGeneration(db, namespace)).toBe(3);
+    expect(await post(server, "mutation")).toMatchObject({ ok: false, error: { code: "CONFLICT", details: { retryable: true } } });
+    const resumed = await begin();
+    expect(resumed).toEqual({ generation: 5, startSeq: 7 });
+    expect(await endNamespaceErase(db, namespace, resumed)).toBe(true);
+    expect(await namespaceEraseGeneration(db, namespace)).toBe(6);
+  });
+
+  it.each(["hook", "grant"])("deletes nothing written after another call finished the erase (%s delete)", async (step) => {
+    const grants = "__datafn_permissions_global";
+    await db.rawSql!.execute(`CREATE TABLE ${grants} (id text PRIMARY KEY, __ns text, principalId text)`);
+    // An unmapped model counts as a missing table, which the erase skips.
+    const mapped = kyselyAdapter({ db: connection, dialect: "sqlite", schema: { note: "note", [grants]: grants } });
+    let reached!: () => void;
+    let release!: () => void;
+    const paused = new Promise<void>((resolve) => { reached = resolve; });
+    let gate: Promise<void> | undefined = new Promise<void>((resolve) => { release = resolve; });
+    server = await serve(mapped, {
+      plugins: [{
+        name: "test-notes",
+        runsOn: ["server"],
+        async eraseNamespace({ database }) {
+          const wait = gate;
+          gate = undefined;
+          if (wait) {
+            reached();
+            await wait;
+          }
+          return step === "hook" ? { note: await database.deleteMany({ model: "note", where: [], namespace }) } : {};
+        },
+      }],
+    });
+    const first = server.eraseNamespace(namespace).then(() => null, (error: Error) => error);
+    await paused;
+    await server.eraseNamespace(namespace);
+    expect(await post(server, "mutation")).toMatchObject({ ok: true, result: { ok: true } });
+    await db.rawSql!.execute(`INSERT INTO ${grants} VALUES ('test-grant', ?, 'user:test')`, [namespace]);
+    release();
+
+    expect(String(await first)).toContain("DATAFN_NAMESPACE_ERASE_SUPERSEDED");
+    expect(await db.rawSql!.query(`SELECT id FROM ${grants}`)).toEqual([{ id: "test-grant" }]);
+    expect(await db.findMany({ model: "note", where: [] })).toMatchObject([{ id: recordId }]);
+  });
+
+  it.each(["legacy grant table", "restricted cycle"])("refuses an erase it can never finish (%s) before it blocks writes", async (reason) => {
+    const cycle = reason === "restricted cycle";
+    await db.rawSql!.execute(cycle
+      ? 'CREATE TABLE step (id text, __ns text, prevId text NOT NULL, PRIMARY KEY (__ns, id), UNIQUE (__ns, prevId), ' +
+        "FOREIGN KEY (__ns, prevId) REFERENCES step (__ns, id) ON DELETE RESTRICT)"
+      : "CREATE TABLE __datafn_permissions_test (id text PRIMARY KEY, __ns text)");
+    if (cycle) await db.rawSql!.execute("INSERT INTO step VALUES ('step:a', ?, 'step:b'), ('step:b', ?, 'step:a')", [namespace, namespace]);
+    const stepSchema: DatafnSchema = {
+      resources: [...schema.resources, {
+        name: "step", version: 1, idPrefix: "step", fields: [{ name: "prevId", type: "string", required: true, unique: true }],
+      }],
+      relations: [{ from: "step", to: "step", type: "many-one", relation: "prev", fkField: "prevId", onDelete: "restrict" }],
+      relationIntegrity: "database",
+    };
+    server = await serve(kyselyAdapter({ db: connection, dialect: "sqlite", schema: { note: "note", step: "step" } }), {
+      schema: cycle ? stepSchema : schema,
+    });
+    expect(await post(server, "mutation")).toMatchObject({ ok: true, result: { ok: true } });
+
+    await expect(server.eraseNamespace(namespace)).rejects.toMatchObject({ code: "DATAFN_NAMESPACE_ERASE_UNSUPPORTED" });
+    expect(await namespaceEraseGeneration(db, namespace)).toBe(0);
+    expect(await post(server, "mutation", { ...mutation, id: "note:second", mutationId: "test-second" }))
+      .toMatchObject({ ok: true, result: { ok: true } });
+    expect(await db.findMany({ model: "note", where: [] })).toHaveLength(2);
+  });
+
+  it("claims an erase again after the database rolls the claim back as a deadlock", async () => {
+    let failures = 0;
+    server = await serve({
+      ...db,
+      transaction: (work, options) => db.transaction((tx) => work({
+        ...tx,
+        internal: {
+          ...tx.internal,
+          async create(table, data) {
+            if (table === meta && failures++ === 0) throw Object.assign(new Error("test deadlock"), { code: "ER_LOCK_DEADLOCK" });
+            return tx.internal.create(table, data);
+          },
+        },
+      }), options),
+    });
+    await expect(server.eraseNamespace(namespace)).resolves.toMatchObject({ namespace });
+    expect(failures).toBeGreaterThan(1);
+    expect(await namespaceEraseGeneration(db, namespace)).toBe(2);
   });
 
   it("rolls back an atomic transact when the receipt store refuses a write", async () => {
@@ -424,6 +545,36 @@ describe.skipIf(!mysqlUrl)("namespace fence on MySQL", { timeout: 15_000 }, () =
       });
     });
     expect(await store.getCurrent(namespace)).toBe(5);
+  });
+
+  it("starts erases of two namespaces at once without a deadlock", async () => {
+    // Their start rows fall in one gap between the prepared primary keys.
+    const namespaces = [namespace, "team:Pink"];
+    for (const ns of namespaces) await prepareNamespaceEraseFence(owner, ns);
+    let attempts = 0;
+    let waiting = 0;
+    let open!: () => void;
+    const both = new Promise<void>((resolve) => { open = resolve; });
+    const claims = await Promise.all(namespaces.map((ns) => {
+      const adapter = connect(uri);
+      return runNamespaceFenceTransaction(adapter, ns, (tx) => {
+        attempts++;
+        return beginNamespaceErase({
+          ...tx,
+          internal: {
+            ...tx.internal,
+            // Both have read their absent start row before either inserts one.
+            async create(table, data) {
+              if (++waiting === namespaces.length) open();
+              await both;
+              return tx.internal.create(table, data);
+            },
+          },
+        }, ns, true);
+      }, undefined, true);
+    }));
+    expect(claims.map(({ generation }) => generation)).toEqual([1, 1]);
+    expect(attempts).toBe(2);
   });
 
   it("refuses writes that cannot commit their receipts in the same transaction", async () => {
