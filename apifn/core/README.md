@@ -123,7 +123,8 @@ const { path, query, header, cookie } = result.parameters;
 
 - **Supported parameters** — A single string, number, integer, boolean or null value, or a list of them.
 - **Out of scope** — Object parameters, `content` parameters, nested lists and combined schemas (`allOf`, `anyOf`, `oneOf`, `not`, `if`). One such parameter makes creation throw `OpenAPIRequestValidatorContractError` for the whole document, so a request is never checked against a rule the validator cannot apply.
-- **Numbers** — Values are never rounded. An `int64` beyond the safe integer range is returned as a `bigint`; any other number that JavaScript cannot hold exactly is an invalid parameter. Pass the contract as JSON or YAML text to keep limits beyond that range exact, because a parsed document already holds them rounded. Creation throws if a parameter uses a number that two different literals in the text round to.
+- **Numbers** — Values are never rounded. An `int64` beyond the safe integer range is returned as a `bigint`; any other number that JavaScript cannot hold exactly is an invalid parameter. Pass the contract as JSON or YAML text to keep limits beyond that range exact, because a parsed document already holds them rounded. Creation throws if a parameter uses a number that two different literals in the text round to, or a decimal literal longer than 400 characters.
+- **Headers** — A header name that is not an HTTP token, or a value with characters HTTP does not allow (such as a line break), makes the whole request `invalid_request`, whether or not the document declares that header.
 
 ### upconvertFrom3_0
 

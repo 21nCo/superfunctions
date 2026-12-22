@@ -1006,6 +1006,13 @@ paths:
       }
     });
 
+    it.each([
+      ["const", contract(`{"type":"number","const":1.${"0".repeat(399)}1}`)],
+      ["YAML maximum", yamlContract(`maximum: 5.${"0".repeat(399)}1`)],
+    ])("refuses a %s literal too long to read exactly", async (_label, text) => {
+      await expect(createOpenAPIRequestValidator(text)).rejects.toThrow(OpenAPIRequestValidatorContractError);
+    });
+
     it("refuses a limit that two different literals round to, only when a parameter uses it", async () => {
       const clash = ',"x-other":9007199254740996,"x-last":9007199254740995';
       await expect(createOpenAPIRequestValidator(contract(int64('"maximum":9007199254740995'), clash))).rejects.toThrow(
@@ -1043,6 +1050,12 @@ paths:
     ["2016-12-31T23:59:60+01:00", false],
     ["2016-12-30T23:59:60Z", false],
     ["2016-12-31T23:59:61Z", false],
+    ["1972-06-30T23:59:60Z", true],
+    ["2030-06-30T23:59:60Z", true],
+    ["2017-12-31T23:59:60Z", false],
+    ["2016-06-30T23:59:60Z", false],
+    ["2026-12-31T23:59:60Z", false],
+    ["1971-12-31T23:59:60Z", false],
   ])("reads the leap second of %s as valid: %s", async (value, valid) => {
     const validator = await createQueryValidator([{ name: "at", in: "query", schema: { type: "string", format: "date-time" } }]);
     expect(validator.validate({ method: "GET", path: "/v", query: { at: value } }).valid).toBe(valid);
@@ -1063,4 +1076,81 @@ paths:
       });
     },
   );
+
+  it("matches malformed percent-encoding outside a partial template's literal as an invalid path parameter", async () => {
+    const parameters = ["name", "ext"].map((name) => ({ name, in: "path", required: true, schema: { type: "string" } }));
+    const single = await createQueryValidator(parameters.slice(0, 1), "/files/{name}.data");
+    const pair = await createQueryValidator(parameters, "/files/{name}-d-{ext}");
+    for (const [validator, url] of [
+      [single, "/files/a%.%64ata"],
+      [pair, "/files/a%-%64-b"],
+    ] as const) {
+      expect(validator.validate({ method: "GET", url }), url).toMatchObject({
+        valid: false,
+        issues: [{ code: "invalid_parameter", location: "path", name: "name" }],
+      });
+    }
+    expect(pair.validate({ method: "GET", url: "/files/\u00e9%2F%2D%64-%62" })).toMatchObject({
+      valid: true,
+      parameters: { path: { name: "\u00e9/", ext: "b" } },
+    });
+    expect(single.validate({ method: "GET", url: "/files/a%2Edat" })).toMatchObject({ code: "route_not_found" });
+  });
+
+  it("does not join a stray percent sign with the text after it to match a literal", async () => {
+    const validator = await createQueryValidator([], "/a%2Fb");
+    expect(validator.validate({ method: "GET", url: "/a%2fb" }).valid).toBe(true);
+    expect(validator.validate({ method: "GET", url: "/a%%32Fb" })).toMatchObject({ code: "route_not_found" });
+  });
+
+  it("orders overlapping templates the same way whatever other routes the document declares", async () => {
+    const paths = ["/documents/{name}", "/accounts", "/a/{id}.jsonl", "/documents/{name}.json"];
+    const route = (path: string) => {
+      const parameters = [...path.matchAll(/\{(\w+)\}/g)].map(([, name]) => ({
+        name,
+        in: "path",
+        required: true,
+        schema: { type: "string" },
+      }));
+      return [path, { get: { parameters, responses: { "200": { description: "OK" } } } }] as const;
+    };
+    for (let shift = 0; shift < paths.length; shift += 1) {
+      const declared = [...paths.slice(shift), ...paths.slice(0, shift)];
+      const validator = await createOpenAPIRequestValidator({
+        openapi: "3.1.0",
+        info: { title: "Order API", version: "1.0.0" },
+        paths: Object.fromEntries(declared.map(route)),
+      });
+      expect(validator.validate({ method: "GET", url: "/documents/report.json" }), declared.join(" ")).toMatchObject({
+        valid: true,
+        matched: { pathTemplate: "/documents/{name}.json" },
+        parameters: { path: { name: "report" } },
+      });
+    }
+  });
+
+  it.each([
+    ["a line break", "x-label", "a\r\nx-role: admin"],
+    ["a trailing line break", "x-label", "a\n"],
+    ["NUL", "x-label", "a\u0000b"],
+    ["DEL", "x-label", "a\u007fb"],
+    ["a character outside Latin-1", "x-label", "\u20ac"],
+    ["a line break in an undeclared header", "x-other", "a\nb"],
+    ["a line break in a cookie", "cookie", "note=a\nb"],
+    ["a name that is not a token", "x label", "a"],
+    ["an empty name", "", "a"],
+  ])("rejects a raw header with %s at the header location", async (_label, name, value) => {
+    const validator = await createQueryValidator([{ name: "X-Label", in: "header", schema: { type: "string" } }]);
+    for (const headers of [{ [name]: value }, new Map([[name, value]]), [[name, value] as const]]) {
+      expect(validator.validate({ method: "GET", url: "/v", headers })).toMatchObject({
+        valid: false,
+        code: "invalid_request",
+        issues: [{ code: "invalid_request", location: "header", name }],
+      });
+    }
+    expect(validator.validate({ method: "GET", url: "/v", headers: { "X-Label": "a\tb\u0080\u00ff" } })).toMatchObject({
+      valid: true,
+      parameters: { header: { "X-Label": "a\tb\u0080\u00ff" } },
+    });
+  });
 });

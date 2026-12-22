@@ -134,21 +134,30 @@ export class OpenAPIRequestValidatorContractError extends Error {
 }
 
 const HTTP_METHODS = ["get", "put", "post", "delete", "options", "head", "patch", "trace"] as const;
-const METHOD_TOKEN_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+const HTTP_TOKEN_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 const CONTROL_CHAR_RE = /[\u0000-\u001F\u007F]/;
+/** The bytes an HTTP field value may hold (RFC 9110, section 5.5): tab, space, visible ASCII and 0x80 to 0xFF. */
+const FIELD_VALUE_RE = /^[\t\u0020-\u007E\u0080-\u00FF]*$/;
 const NUMBER_RE = /^([+-]?)(?:(\d+)(?:\.(\d*))?|\.(\d+))(?:[eE]([+-]?\d+))?$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const DATE_TIME_RE =
   /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?([Zz]|[+-]\d{2}:\d{2})$/;
 const UNRESERVED_BYTE_RE = /^[A-Za-z0-9\-._~]$/;
-const HEX_DIGIT_RE = /^[0-9A-Fa-f]$/;
-const STRAY_PERCENT_RE = /%(?![0-9A-Fa-f]{2})/;
 const PCHAR_NO_PCT_RE = /^[A-Za-z0-9\-._~!$&'()*+,;=:@]$/;
 const IGNORED_HEADER_PARAMETERS = new Set(["accept", "content-type", "authorization"]);
 const INT64_MIN = -(2n ** 63n);
 const INT64_MAX = (2n ** 63n) - 1n;
 const MAX_NUMBER_LENGTH = 400;
+/** Integers in other YAML notations, such as 0x1F. Their digits are never rounded within the safe integer range. */
+const YAML_INTEGER_RE = /^[+-]?(?:0[box][\da-f_]+|[\d_:]+)$/i;
+/** Years whose June or December ended with a leap second, from the IANA leap-seconds.list that expires in June 2027. */
+const JUNE_LEAP_SECONDS = new Set([1972, 1981, 1982, 1983, 1985, 1992, 1993, 1994, 1997, 2012, 2015]);
+const DECEMBER_LEAP_SECONDS = new Set([
+  1972, 1973, 1974, 1975, 1976, 1977, 1978, 1979, 1987, 1989, 1990, 1995, 1998, 2005, 2008, 2016,
+]);
+/** From this year's June on, that list does not say which months end with a leap second. */
+const FIRST_UNLISTED_LEAP_SECOND_YEAR = 2027;
 
 type CompiledSegment =
   | { kind: "static"; literal: string }
@@ -222,41 +231,50 @@ function isIgnoredHeaderParameter(name: string): boolean {
   return IGNORED_HEADER_PARAMETERS.has(name.replace(/[A-Z]/g, (c) => c.toLowerCase()));
 }
 
-/**
- * Normalizes a path segment per RFC 3986: decodes unreserved %XX, uppercases reserved %XX (keeping %2F encoded), and
- * percent-encodes non-ASCII/non-pchar literals. Beside a stray "%", escaped hex digits stay encoded, so the result
- * never holds an escape the client did not send.
- */
-function normalizePathSegment(segment: string): string {
-  const hasStrayPercent = STRAY_PERCENT_RE.test(segment);
-  let out = "";
+interface PathSegmentText {
+  /**
+   * The segment with equivalent spellings made equal, per RFC 3986: unreserved %XX decoded, other %XX in upper case and
+   * other characters percent-encoded. A "%" that starts no escape becomes "%%", so it never forms one with what follows.
+   */
+  key: string;
+  /** The segment as sent, with non-pchar characters percent-encoded. */
+  text: string;
+  /** The offset in `text` for each offset in `key` where a character or escape starts or the segment ends. */
+  textAt: ReadonlyMap<number, number>;
+}
+
+function readPathSegment(segment: string): PathSegmentText {
+  let key = "";
+  let text = "";
+  const textAt = new Map<number, number>([[0, 0]]);
+  const add = (keyPart: string, textPart: string) => {
+    key += keyPart;
+    text += textPart;
+    textAt.set(key.length, text.length);
+  };
   let i = 0;
   while (i < segment.length) {
-    const ch = segment[i]!;
-    if (ch === "%" && i + 2 < segment.length && /^[0-9a-fA-F]{2}$/.test(segment.slice(i + 1, i + 3))) {
-      const hex = segment.slice(i + 1, i + 3).toUpperCase();
-      const byte = parseInt(hex, 16);
-      const decoded = byte < 0x80 ? String.fromCharCode(byte) : "";
-      const decodes = UNRESERVED_BYTE_RE.test(decoded) && !(hasStrayPercent && HEX_DIGIT_RE.test(decoded));
-      out += decodes ? decoded : `%${hex}`;
+    const escape = segment.slice(i, i + 3);
+    if (/^%[0-9a-fA-F]{2}$/.test(escape)) {
+      const decoded = String.fromCharCode(parseInt(escape.slice(1), 16));
+      add(UNRESERVED_BYTE_RE.test(decoded) ? decoded : escape.toUpperCase(), escape);
       i += 3;
       continue;
     }
-    const cp = segment.codePointAt(i)!;
-    const char = String.fromCodePoint(cp);
+    const char = String.fromCodePoint(segment.codePointAt(i)!);
     i += char.length;
-    if (char === "%" || PCHAR_NO_PCT_RE.test(char)) {
-      out += char;
+    if (char === "%") {
+      add("%%", "%");
+    } else if (PCHAR_NO_PCT_RE.test(char) || /^[\uD800-\uDFFF]$/.test(char)) {
+      add(char, char);
     } else {
-      try {
-        out += encodeURIComponent(char);
-      } catch {
-        out += char;
-      }
+      for (const [byte] of encodeURIComponent(char).matchAll(/%../g)) add(byte, byte);
     }
   }
-  return out;
+  return { key, text, textAt };
 }
+
+const normalizePathSegment = (segment: string): string => readPathSegment(segment).key;
 
 function normalizeBasePath(basePath?: string): string {
   if (!basePath) return "";
@@ -331,36 +349,33 @@ function compileSegment(segment: string, pathTemplate: string, seenParams: Set<s
   return { kind: "partial", literals, names, staticLength };
 }
 
-/** True when `index` falls inside a `%XX` escape of a normalized segment, where no literal may start or end. */
-function splitsEscape(segment: string, index: number): boolean {
-  const escapeAt = (start: number) => start >= 0 && /^%[0-9A-F]{2}$/.test(segment.slice(start, start + 3));
-  return escapeAt(index - 1) || escapeAt(index - 2);
-}
-
-/** Matches a partial segment left to right without backtracking, so the work is linear in the segment length. */
-function matchPartialSegment(segment: Extract<CompiledSegment, { kind: "partial" }>, actual: string): string[] | null {
+/**
+ * Matches a partial segment left to right without backtracking, so the work is linear in the segment length. Literals
+ * match by key, only where a character or escape starts; the captured values keep the text that was sent.
+ */
+function matchPartialSegment(
+  segment: Extract<CompiledSegment, { kind: "partial" }>,
+  { key, text, textAt }: PathSegmentText,
+): string[] | null {
   const { literals, names } = segment;
   const head = literals[0]!;
   const tail = literals[names.length]!;
-  if (actual.length < segment.staticLength + names.length || !actual.startsWith(head) || !actual.endsWith(tail)) {
+  const end = key.length - tail.length;
+  if (key.length < segment.staticLength + names.length || !key.startsWith(head) || !key.endsWith(tail) || !textAt.has(end)) {
     return null;
   }
-  const end = actual.length - tail.length;
-  if (splitsEscape(actual, head.length) || splitsEscape(actual, end)) return null;
   const values: string[] = [];
   let pos = head.length;
   for (let i = 1; i < names.length; i += 1) {
     const literal = literals[i]!;
-    let next = actual.indexOf(literal, pos + 1);
-    while (next !== -1 && (splitsEscape(actual, next) || splitsEscape(actual, next + literal.length))) {
-      next = actual.indexOf(literal, next + 1);
-    }
+    let next = key.indexOf(literal, pos + 1);
+    while (next !== -1 && !textAt.has(next)) next = key.indexOf(literal, next + 1);
     if (next === -1 || next >= end) return null;
-    values.push(actual.slice(pos, next));
+    values.push(text.slice(textAt.get(pos), textAt.get(next)));
     pos = next + literal.length;
   }
   if (pos >= end) return null;
-  values.push(actual.slice(pos, end));
+  values.push(text.slice(textAt.get(pos), textAt.get(end)));
   return values;
 }
 
@@ -368,9 +383,10 @@ function segmentRank(segment: CompiledSegment): number {
   return segment.kind === "static" ? 2 : segment.kind === "partial" ? 1 : 0;
 }
 
+/** Orders routes by segment count, then most specific first. Comparing specificity across counts is not transitive. */
 function compareRoutes(a: CompiledRoute, b: CompiledRoute): number {
-  const shared = Math.min(a.segments.length, b.segments.length);
-  for (let i = 0; i < shared; i += 1) {
+  if (a.segments.length !== b.segments.length) return a.segments.length - b.segments.length;
+  for (let i = 0; i < a.segments.length; i += 1) {
     const sa = a.segments[i]!;
     const sb = b.segments[i]!;
     const rankDiff = segmentRank(sb) - segmentRank(sa);
@@ -472,7 +488,7 @@ function matchRoute(
   pathname: string,
 ): { route: CompiledRoute; rawParams: Map<string, string> } | null {
   const segments = splitPathSegments(pathname);
-  const normalizedSegments = segments.map(normalizePathSegment);
+  const segmentTexts = segments.map(readPathSegment);
   for (const route of routes) {
     if (route.segments.length !== segments.length) continue;
     const rawParams = new Map<string, string>();
@@ -480,9 +496,9 @@ function matchRoute(
     for (let i = 0; i < segments.length; i += 1) {
       const expected = route.segments[i]!;
       const raw = segments[i]!;
-      const normalized = normalizedSegments[i]!;
+      const segmentText = segmentTexts[i]!;
       if (expected.kind === "static") {
-        if (normalized !== expected.literal) {
+        if (segmentText.key !== expected.literal) {
           matched = false;
           break;
         }
@@ -493,7 +509,7 @@ function matchRoute(
         }
         rawParams.set(expected.name, raw);
       } else {
-        const result = matchPartialSegment(expected, normalized);
+        const result = matchPartialSegment(expected, segmentText);
         if (!result) {
           matched = false;
           break;
@@ -521,14 +537,24 @@ function isValidCalendarDate(year: number, month: number, day: number): boolean 
   return day <= daysInMonth;
 }
 
-/** True when the minute is the last one, in UTC, of June or December: the only minutes that have held a leap second. */
+/**
+ * True when the minute is the last one, in UTC, of a June or December that ended with a leap second, or that is too far
+ * ahead to know.
+ */
 function canHoldLeapSecond(year: number, month: number, day: number, hour: number, minute: number, offset: number): boolean {
   const next = new Date(0);
   next.setUTCFullYear(year, month - 1, day);
   next.setUTCHours(hour, minute + 1 - offset);
-  return (
-    next.getUTCHours() === 0 && next.getUTCMinutes() === 0 && next.getUTCDate() === 1 && next.getUTCMonth() % 6 === 0
-  );
+  if (next.getUTCHours() !== 0 || next.getUTCMinutes() !== 0 || next.getUTCDate() !== 1) return false;
+  const nextYear = next.getUTCFullYear();
+  switch (next.getUTCMonth()) {
+    case 6:
+      return nextYear >= FIRST_UNLISTED_LEAP_SECOND_YEAR || JUNE_LEAP_SECONDS.has(nextYear);
+    case 0:
+      return nextYear > FIRST_UNLISTED_LEAP_SECOND_YEAR || DECEMBER_LEAP_SECONDS.has(nextYear - 1);
+    default:
+      return false;
+  }
 }
 
 function isValidIPv4(value: string): boolean {
@@ -687,8 +713,9 @@ function collectContractNumbers(
   };
   const addLiteral = (value: number, text: string) => {
     const decimal = parseDecimal(text);
-    // Other YAML notations, such as 0x1F, are exact within the safe range; a literal that underflows to 0 is not.
-    if (decimal === null) add(value, String(value), Number.isSafeInteger(value) ? numberToDecimal(value) : null);
+    // A decimal too long to read exactly may have been rounded, and a literal that underflows to 0 has been.
+    const isExact = Number.isSafeInteger(value) && YAML_INTEGER_RE.test(text);
+    if (decimal === null) add(value, String(value), isExact ? numberToDecimal(value) : null);
     else add(value, text, value === 0 && decimal.mantissa !== 0n ? null : decimal);
   };
   const addText = (text: string) => {
@@ -1135,7 +1162,7 @@ function parseIncomingRequest(
       return invalid("request", "Request must be an object");
     }
     const rawMethod = (request as { method?: unknown }).method;
-    if (typeof rawMethod !== "string" || !METHOD_TOKEN_RE.test(rawMethod)) {
+    if (typeof rawMethod !== "string" || !HTTP_TOKEN_RE.test(rawMethod)) {
       return invalid("method", "Request method must be a valid non-empty HTTP token");
     }
     const method = rawMethod.toUpperCase();
@@ -1211,7 +1238,11 @@ function parseIncomingRequest(
       return invalid("header", "Request headers could not be read");
     }
     const headers = createSource((raw) => raw);
-    for (const [name, value] of headerRead.headers) addWireEntry(headers, name.toLowerCase(), trimOptionalWhitespace(value), false);
+    for (const [name, value] of headerRead.headers) {
+      if (!HTTP_TOKEN_RE.test(name)) return invalid("header", "Request header name must be a valid HTTP token", name);
+      if (!FIELD_VALUE_RE.test(value)) return invalid("header", "Request header value contains characters HTTP does not allow", name);
+      addWireEntry(headers, name.toLowerCase(), trimOptionalWhitespace(value), false);
+    }
 
     const cookies = createSource(decodeURIComponent);
     for (const line of headers.byKey.get("cookie") ?? []) {
