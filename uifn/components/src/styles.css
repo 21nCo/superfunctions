@@ -579,6 +579,8 @@
 
   /* Set while application-composed content is taller than the viewport; its rows keep their own styles. */
   :where([data-uifn-component="context-menu"][data-uifn-part="content"][data-uifn-context-menu-viewport]) {
+    /* A list element's default margins would push the capped menu past the viewport. */
+    margin: 0;
     max-block-size: var(--uifn-position-available-height, 100dvh);
     overflow-y: auto;
   }

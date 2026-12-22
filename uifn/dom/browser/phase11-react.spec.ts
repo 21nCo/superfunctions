@@ -81,20 +81,7 @@ for (const [composition, rows] of [['render', 'section > [data-uifn-part]'], ['a
     }
     await page.waitForTimeout(200);
     expect(await page.evaluate(() => window.scrollY)).toBe(0);
-    await page.keyboard.press('ArrowRight');
-    const archive = page.getByRole('menuitem', { name: 'Archive' });
-    await expect(archive).toBeFocused();
-    await expect.poll(async () => {
-      const box = await archive.boundingBox();
-      return box!.x + box!.width / 2 - await menu.evaluate((element) => element.getBoundingClientRect().right);
-    }).toBeGreaterThan(0);
-    // Playwright clicks only what receives the pointer at that point.
-    await archive.click();
-    await expect(page.locator('body')).toHaveAttribute('data-archived', 'true');
-    await expect(menu).toBeHidden();
 
-    await page.getByText('Project', { exact: true }).click({ button: 'right' });
-    await expect(menu).toBeVisible();
     await page.keyboard.press('Home');
     await page.keyboard.press('Home');
     await expect(action(1)).toBeFocused();
@@ -109,6 +96,21 @@ for (const [composition, rows] of [['render', 'section > [data-uifn-part]'], ['a
     await page.mouse.move(point.x, point.y);
     await expect.poll(() => page.evaluate(({ x, y }) => document.elementFromPoint(x, y) === document.activeElement, point)).toBe(true);
     expect(await scrollTop()).toBe(before);
+
+    await page.mouse.move(620, 340);
+    await page.keyboard.press('End');
+    await expect(action(12)).toBeFocused();
+    await page.keyboard.press('ArrowRight');
+    const archive = page.getByRole('menuitem', { name: 'Archive' });
+    await expect(archive).toBeFocused();
+    await expect.poll(async () => {
+      const box = await archive.boundingBox();
+      return box!.x + box!.width / 2 - await menu.evaluate((element) => element.getBoundingClientRect().right);
+    }).toBeGreaterThan(0);
+    // Playwright clicks only what receives the pointer at that point.
+    await archive.click();
+    await expect(page.locator('body')).toHaveAttribute('data-archived', 'true');
+    await expect(menu).toBeHidden();
     expect(await page.evaluate(() => window.scrollY)).toBe(0);
     expect(await page.evaluate(() => window.__UIFN_PHASE11_REACT__.finish().warnings)).toEqual([]);
   });
