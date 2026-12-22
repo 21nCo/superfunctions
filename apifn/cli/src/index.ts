@@ -14,7 +14,7 @@ import { runServeCommand } from "./commands/serve.js";
 import { runMockCommand } from "./commands/mock.js";
 import { runSnippetCommand } from "./commands/snippet.js";
 import { runSdkGenerateCommand } from "./commands/sdk.js";
-import { parseMcpArgv, runMcpCommand, writeOwnStderr } from "./commands/mcp.js";
+import { parseMcpArgv, ownStderrDrained, runMcpCommand, writeOwnStderr } from "./commands/mcp.js";
 import { mcpCacArgv, McpUsageError, type McpArgs } from "./commands/mcp-args.js";
 import { createOutput } from "./utils/output.js";
 
@@ -586,6 +586,8 @@ export async function runCli(
           writeStderr: runOptions.stderr,
           signal: runOptions.signal,
         });
+        // Until the loader's output is delivered, a signal must still get the owner's drain.
+        if (runOptions.onMcpRunning && !runOptions.stderr) await ownStderrDrained(runOptions.signal);
       } finally {
         runOptions.onMcpRunning?.(false);
       }

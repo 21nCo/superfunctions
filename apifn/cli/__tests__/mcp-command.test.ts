@@ -701,9 +701,13 @@ describe("apifn mcp loader", () => {
     expect(await settleWithin(exited, 5_000)).toEqual({ code: null, signal: "SIGINT" });
   }, 30_000);
 
-  it.each(outputModes)("forwards both loader pipes when stderr stays paused after the loader exits (%s)", async (mode) => {
-    const signaled = mode === "signal";
-    const first = 200_000;
+  // Past the 5.5 s loader exit cap everything is queued in the binary and the run has settled.
+  it.each([
+    ["until past the exit cap", 7_000, false],
+    ...(process.platform === "win32" ? [] : [["until a signal", 300, true], ["until a signal past the exit cap", 7_000, true]] as const),
+  ] as const)("forwards both loader pipes when stderr stays paused after the loader exits (%s)", async (_name, pausedMs, signaled) => {
+    // More than the paused stderr socket holds (about 208 KiB on Linux), but little enough that the loader can exit.
+    const first = process.platform === "linux" ? 300_000 : 200_000;
     const tail = 30_000;
     const cwd = await configDir(
       "apifn-mcp-exited-loader-",
@@ -713,14 +717,15 @@ describe("apifn mcp loader", () => {
         `export default { mcp: { spec: ${JSON.stringify(ONE_SERVER_SPEC)} } };\n`,
     );
     const { child, output, closed } = spawnBin(LIST_ARGV, { cwd });
+    const exited = exitOf(child);
     child.stderr.pause();
     try {
       await vi.waitFor(() => expect(existsSync(path.join(cwd, "loader-exit"))).toBe(true), { timeout: 10_000 });
-      // Past the loader exit cap, or a signal once the loader is gone and a reader that resumes within the drain.
-      await settleWithin(closed, signaled ? 300 : 7_000);
+      expect(await settleWithin(exited, pausedMs)).toBe("still running");
       if (signaled) {
+        // The reader resumes within the two-second drain.
         child.kill("SIGTERM");
-        await settleWithin(closed, 1_000);
+        expect(await settleWithin(exited, 1_000)).toBe("still running");
       }
     } finally {
       child.stderr.resume();

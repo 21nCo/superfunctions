@@ -47,10 +47,22 @@ const PIPE_CAP_MS = 5_000;
  * Writes `text` to process.stderr, ignoring a closed reader (EPIPE), which arrives as an event
  * after write() returns, for this text and for anything still queued before it.
  */
-export function writeOwnStderr(text: string): void {
+export function writeOwnStderr(text: string, written?: () => void): void {
   const ignore = () => {};
   process.stderr.on("error", ignore);
-  process.stderr.write(text, () => setImmediate(() => process.stderr.off("error", ignore)));
+  process.stderr.write(text, () => {
+    setImmediate(() => process.stderr.off("error", ignore));
+    written?.();
+  });
+}
+
+/** Resolves once process.stderr has nothing queued (or its reader is gone), or when `signal` aborts. */
+export async function ownStderrDrained(signal: AbortSignal | undefined): Promise<void> {
+  if (process.stderr.writableLength === 0 || signal?.aborted) return;
+  await new Promise<void>((resolve) => {
+    signal?.addEventListener("abort", () => resolve(), { once: true });
+    writeOwnStderr("", resolve);
+  });
 }
 
 /** An error names the flag, never the value: it may be a credential passed by mistake. */
@@ -200,7 +212,8 @@ async function loadInChild(
     }, PIPE_IDLE_MS).unref());
   };
   // Stopped with the loader gone: read what its pipes still hold into process.stderr's queue, even
-  // if that is blocked, so the exit waits only for the binary's bounded drain (signals.ts).
+  // if that is blocked, for the binary's bounded drain (signals.ts) to deliver. Pipes a descendant
+  // still holds are released after one idle period.
   let exited = false;
   const releaseIfStopped = () => {
     if (!exited || !signal?.aborted) return;
@@ -351,7 +364,7 @@ function formatTools(result: FromOpenApiResult<undefined>): string {
 export async function runMcpCommand(options: McpCommandOptions): Promise<number> {
   const cwd = path.resolve(options.cwd ?? process.cwd());
   const { args } = options;
-  const writeStderr = options.writeStderr ?? writeOwnStderr;
+  const writeStderr = options.writeStderr ?? ((text: string) => writeOwnStderr(text));
   const fail = (error: unknown) => {
     if (error instanceof StderrClosedError) return 2;
     try {
