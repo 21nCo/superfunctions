@@ -60,3 +60,5 @@ The layout is illustrative: `@authfn/svelte` does not ship `./ui` yet, and the n
 - `dependencies` never lists any `@uifn/*` package.
 - Every import of `@uifn/*` in published code sits under `src/ui/`; the root entry never reaches it.
 - Tests and stories may use UIfn as a dev dependency.
+
+<!-- Temporary line for a check test. This branch is never merged. -->
