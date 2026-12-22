@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.36
+
+- Refresh the catalog for the scroll-area thumb fix in @uifn/core.
+
 ## 0.0.35
 
 - Update styled component and recipe pins in the preset and source-install catalog.

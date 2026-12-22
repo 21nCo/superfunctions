@@ -12,6 +12,10 @@ export interface ScrollAreaProps {
 
 export interface ScrollMetrics {
   scrollTop: number;
+  /**
+   * Distance scrolled from the inline start. In RTL the negative `scrollLeft` a browser reports is accepted
+   * and stored as this distance.
+   */
   scrollLeft: number;
   scrollHeight: number;
   scrollWidth: number;
@@ -118,7 +122,8 @@ function toScrollOffset(positionPercent: number, scrollSize: number, clientSize:
   return (clamp(positionPercent, 0, 100) / 100) * maxScroll;
 }
 
-function clampViewport(viewport: ScrollMetrics): ScrollMetrics {
+function clampViewport(viewport: ScrollMetrics, dir: ScrollAreaState['dir']): ScrollMetrics {
+  const scrollLeft = dir === 'rtl' ? Math.abs(viewport.scrollLeft) : viewport.scrollLeft;
   return {
     ...viewport,
     scrollTop: clamp(
@@ -127,7 +132,7 @@ function clampViewport(viewport: ScrollMetrics): ScrollMetrics {
       Math.max(0, viewport.scrollHeight - viewport.clientHeight)
     ),
     scrollLeft: clamp(
-      viewport.scrollLeft,
+      scrollLeft,
       0,
       Math.max(0, viewport.scrollWidth - viewport.clientWidth)
     ),
@@ -157,7 +162,7 @@ export function createScrollAreaRuntime(props: ScrollAreaProps): ScrollAreaRunti
       const nextViewport = clampViewport({
         ...state.viewport,
         ...metrics,
-      });
+      }, state.dir);
       const nextComputed = resolveStateFromViewport(nextViewport);
       store.patchState({
         viewport: nextViewport,
@@ -172,7 +177,7 @@ export function createScrollAreaRuntime(props: ScrollAreaProps): ScrollAreaRunti
         ...state.viewport,
         scrollTop: position.top !== undefined ? position.top : state.viewport.scrollTop,
         scrollLeft: position.left !== undefined ? position.left : state.viewport.scrollLeft,
-      });
+      }, state.dir);
       const nextComputed = resolveStateFromViewport(nextViewport);
       const meta: ChangeMeta<number> = {
         source: 'user',
@@ -201,7 +206,7 @@ export function createScrollAreaRuntime(props: ScrollAreaProps): ScrollAreaRunti
         ...state.viewport,
         scrollTop: position.top !== undefined ? position.top : state.viewport.scrollTop,
         scrollLeft: position.left !== undefined ? position.left : state.viewport.scrollLeft,
-      });
+      }, state.dir);
       const nextComputed = resolveStateFromViewport(nextViewport);
       const meta: ChangeMeta<number> = {
         source: 'programmatic',
@@ -246,7 +251,7 @@ export function createScrollAreaRuntime(props: ScrollAreaProps): ScrollAreaRunti
       const nextViewport = clampViewport({
         ...state.viewport,
         scrollTop: nextScrollTop,
-      });
+      }, state.dir);
       const nextComputed = resolveStateFromViewport(nextViewport);
       const meta: ChangeMeta<number> = {
         source: 'user',
@@ -295,7 +300,7 @@ export function createScrollAreaRuntime(props: ScrollAreaProps): ScrollAreaRunti
       const nextViewport = clampViewport({
         ...state.viewport,
         scrollLeft: nextScrollLeft,
-      });
+      }, state.dir);
       const nextComputed = resolveStateFromViewport(nextViewport);
       const meta: ChangeMeta<number> = {
         source: 'user',
@@ -336,6 +341,8 @@ export function createScrollAreaRuntime(props: ScrollAreaProps): ScrollAreaRunti
       else if (key === 'ArrowUp' || key === 'ArrowLeft') next -= 40;
       else if (key === 'ArrowDown' || key === 'ArrowRight') next += 40;
       else return;
+      // Clamped here because a negative left would read as an RTL browser offset.
+      next = clamp(next, 0, max);
       actions.scrollTo(axis === 'vertical' ? { top: next } : { left: next });
     },
     endInteraction() {

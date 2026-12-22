@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.35
+
+- Update dependency pins for the scroll-area thumb fix in @uifn/core.
+
 ## 0.0.34
 
 - Update exact UIfn pins for the styled Svelte string-style update.

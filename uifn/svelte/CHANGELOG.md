@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.37
+
+- Update dependency pins for the scroll-area thumb fix in @uifn/core.
+
 ## 0.0.36
 
 - Apply inline CSS strings after generated part styles, including during reactive updates.

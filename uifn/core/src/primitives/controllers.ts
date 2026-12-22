@@ -480,6 +480,9 @@ export function createScrollAreaController(
       name: 'thumb',
       getProps(axis, userProps) {
         const state = axisState(axis);
+        // translate percentages are relative to the thumb, so scale the track's free space by the thumb size.
+        const travel = (state.thumbPositionPercent * (100 - state.thumbSizePercent)) / state.thumbSizePercent;
+        const inlineTravel = machine.getState().dir === 'rtl' ? -travel : travel;
         return mergePartProps(
           {
             role: 'presentation',
@@ -490,8 +493,8 @@ export function createScrollAreaController(
             },
             style:
               axis === 'vertical'
-                ? { height: `${state.thumbSizePercent}%`, transform: `translateY(${state.thumbPositionPercent}%)` }
-                : { width: `${state.thumbSizePercent}%`, transform: `translateX(${state.thumbPositionPercent}%)` },
+                ? { height: `${state.thumbSizePercent}%`, transform: `translateY(${travel}%)` }
+                : { width: `${state.thumbSizePercent}%`, transform: `translateX(${inlineTravel}%)` },
             hidden: !state.visible,
           },
           userProps,

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.36
+
+- The scroll-area thumb reaches both ends of its track: its `transform` now scales the scroll position by the space the thumb leaves free, where it used to stop after one thumb length.
+- In an RTL scroll area the horizontal thumb travels from the right edge to the left, and the negative `scrollLeft` a browser reports is accepted. `state.viewport.scrollLeft` holds the distance from the inline start.
+
 ## 0.0.35
 
 - Keep the UIfn front door, Core and Registry aligned for the styled Svelte string-style update.

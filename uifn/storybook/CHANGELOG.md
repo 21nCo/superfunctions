@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.37
+
+- Update dependency pins for the scroll-area thumb fix in @uifn/core.
+
 ## 0.0.36
 
 - Update generated stories for the refreshed registry catalog.
