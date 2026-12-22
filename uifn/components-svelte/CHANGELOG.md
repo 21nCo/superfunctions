@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.36
+
+- Update exact UIfn pins for the forced-colors pagination fix.
+
 ## 0.0.35
 
 - Accept CSS strings on styled parts such as Button.Root and preserve their precedence over styles for that part.

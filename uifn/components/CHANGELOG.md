@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.25
+
+- In forced colors, a disabled current pagination page reads as disabled (`GrayText`) instead of taking the `Highlight` fill.
+
 ## 0.0.24
 
 - Align the styled recipe contracts with @uifn/recipes 0.0.16.
