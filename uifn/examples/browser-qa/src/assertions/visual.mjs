@@ -428,6 +428,24 @@ export function escapesClip(node, clip, readStyle) {
     const { display, position } = readStyle(element);
     return display === "contents" ? "static" : position;
   };
+  // A static box still anchors absolute descendants when it is transformed, filtered or contained (or `will-change`
+  // says it may be). On an inline box only the filters do.
+  const anchorsAbsolute = (element) => {
+    if (positioned(element) !== "static") return true;
+    const style = readStyle(element);
+    if (style.display === "contents") return false;
+    const applies = (...names) => names.some((name) => (style[name] ?? "none") !== "none");
+    const mayChange = (names) => (style.willChange ?? "").split(/,\s*/).some((name) => names.test(name));
+    if (applies("filter", "backdropFilter") || mayChange(/^(filter|backdrop-filter|position)$/)) return true;
+    if (style.display === "inline") return false;
+    return (
+      applies("transform", "translate", "rotate", "scale", "perspective", "offsetPath") ||
+      style.transformStyle === "preserve-3d" ||
+      /paint|layout|content|strict/.test(style.contain ?? "") ||
+      /auto|hidden/.test(style.contentVisibility ?? "") ||
+      mayChange(/^(transform|translate|rotate|scale|perspective|offset-path|transform-style|contain)$/)
+    );
+  };
   for (let current = node; current && current !== clip;) {
     const position = positioned(current);
     if (position === "fixed") return true;
@@ -436,8 +454,8 @@ export function escapesClip(node, clip, readStyle) {
       continue;
     }
     let block = current.parentElement;
-    while (block && block !== clip && positioned(block) === "static") block = block.parentElement;
-    if (block === clip) return positioned(clip) === "static";
+    while (block && block !== clip && !anchorsAbsolute(block)) block = block.parentElement;
+    if (block === clip) return !anchorsAbsolute(clip);
     current = block;
   }
   return false;

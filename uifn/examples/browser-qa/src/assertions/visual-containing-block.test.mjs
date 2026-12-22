@@ -21,6 +21,14 @@ for (const [name, styles, clipIndex, expected] of [
   ["a positioned wrapper with a box still anchors its absolute child inside the clip", [relative, {}, relative, absolute], 1, false],
   ["a positioned ancestor beyond a box-less wrapper still anchors the child inside the clip", [relative, {}, relative, boxless, absolute], 1, false],
   ["a box-less fixed or absolute wrapper does not take its in-flow child out of the clip", [relative, {}, { display: "contents", position: "fixed" }, { display: "contents", position: "absolute" }, {}], 1, false],
+  ["a transformed clip anchors the absolute child of a box-less wrapper", [relative, { transform: "matrix(1, 0, 0, 1, 0, 0)" }, boxless, absolute], 1, false],
+  ["a transformed box inside the clip anchors the absolute child of a box-less wrapper", [relative, {}, { transform: "matrix(1, 0, 0, 1, 0, 0)" }, boxless, absolute], 1, false],
+  ["a transform on a box-less wrapper does not anchor its absolute child", [relative, {}, { ...boxless, transform: "matrix(1, 0, 0, 1, 0, 0)" }, absolute], 1, true],
+  ["a transform on an inline wrapper does not anchor its absolute child", [relative, {}, { display: "inline", transform: "matrix(1, 0, 0, 1, 0, 0)" }, absolute], 1, true],
+  ["a filter on an inline wrapper anchors its absolute child inside the clip", [relative, {}, { display: "inline", filter: "blur(1px)" }, absolute], 1, false],
+  ["layout containment on the clip anchors the absolute child", [relative, { contain: "layout" }, boxless, absolute], 1, false],
+  ["size containment on the clip does not anchor the absolute child", [relative, { contain: "size" }, boxless, absolute], 1, true],
+  ["a will-change transform on the clip anchors the absolute child", [relative, { willChange: "opacity, transform" }, boxless, absolute], 1, false],
   ["a fixed child escapes the clip", [relative, relative, { position: "fixed" }], 1, true],
 ]) {
   test(name, () => {
@@ -34,8 +42,8 @@ test("the page script judges a box escaping past a box-less wrapper on its whole
     delete globalThis.window;
     delete globalThis.document;
   });
-  const clipsWith = async (wrapper) => {
-    const [, scroller, , child] = chain(relative, { overflowX: "auto" }, wrapper, absolute).map((node, index) => {
+  const clipsWith = async (wrapper, clipStyle = {}) => {
+    const [, scroller, , child] = chain(relative, { overflowX: "auto", ...clipStyle }, wrapper, absolute).map((node, index) => {
       const right = index === 3 ? 400 : 300;
       return Object.assign(node, {
         getBoundingClientRect: () => ({ left: 0, x: 0, right, width: right, top: 0, y: 0, bottom: 50, height: 50 }),
@@ -60,4 +68,5 @@ test("the page script judges a box escaping past a box-less wrapper on its whole
   };
   assert.equal(await clipsWith(boxless), true);
   assert.equal(await clipsWith(relative), false);
+  assert.equal(await clipsWith(boxless, { transform: "matrix(1, 0, 0, 1, 0, 0)" }), false);
 });
