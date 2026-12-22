@@ -11,15 +11,15 @@ import { bigint, pgTable, text } from "drizzle-orm/pg-core";
 import { Kysely, PostgresDialect, type PostgresPool, type PostgresPoolClient, type PostgresQueryResult } from "kysely";
 import { kyselyAdapter } from "@superfunctions/db/adapters";
 import { drizzleAdapter } from "@superfunctions/db/adapters/drizzle";
-import { wrapWithRowLevelNamespace, type Adapter, type RawSqlValue } from "@superfunctions/db";
+import type { Adapter, RawSqlValue } from "@superfunctions/db";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { bumpRevision, configureRevisions, ensureRevisionsTable, readRevisions, readWithRevisions, withWriteEvidence } from "../src/execution/revisions.js";
 import { ChangeTrackingService } from "../src/execution/sync/change-tracking.js";
 import { executeTransaction } from "../src/execution/transact.js";
-import { ADD_GRANT_IDENTITY_SQL, ADD_GRANT_INCARNATION_SQL, classifyLegacyGrantIdentities } from "../src/execution/migration/grant-identity.js";
-import { GLOBAL_PERMISSIONS_TABLE, getLegacyPermissionsTable, setSpv2MigrationRuntimeConfig } from "../src/execution/migration/spv2.js";
+import { ADD_GRANT_IDENTITY_SQL, ADD_GRANT_INCARNATION_SQL, classifyLegacyGrantIdentities, readStoredLegacyGrantClassification } from "../src/execution/migration/grant-identity.js";
+import { GLOBAL_PERMISSIONS_TABLE } from "../src/execution/migration/spv2.js";
 import { rollbackDatafnPermissionGrantAfterFailedShare } from "../src/execution/mutation/share.js";
-import { grantNamespace, loadGrant, proveGrantRecipient, rehearseInterruptedGrantClassification, rehearseLegacyRollbackRaces, rehearseLegacyRollbackWithoutCanonicalRow, seedLegacyGrant } from "./helpers/grant-classification-rehearsal.js";
+import { grantNamespace, loadGrant, proveGrantRecipient, rehearseInterruptedGrantClassification, seedLegacyGrant } from "./helpers/grant-classification-rehearsal.js";
 import {
   inspectPostgresNamespaceStorage,
   quotePostgresIdentifier,
@@ -321,42 +321,26 @@ describe("DATA-41 revisions: direct executeTransaction on PostgreSQL (round 12)"
   );
 });
 
-it("DATA-157 item 4: legacy rollback without compensationExpectedCanonical skips legacy mirror restore when canonical row is gone on PostgreSQL", async () => {
-  const model = GLOBAL_PERMISSIONS_TABLE;
-  const legacyTableName = getLegacyPermissionsTable("notes");
+it("DATA-157: resolves a stored grant by its partition and id on PostgreSQL", async () => {
   await pg.exec(`
-    CREATE TABLE "${model}" (
-      "id" text PRIMARY KEY, "resourceType" text NOT NULL, "resourceNs" text NOT NULL,
-      "resourceId" text, "principalId" text NOT NULL, "level" text NOT NULL, "grantKind" text NOT NULL,
-      "sourceRef" text, "grantedBy" text NOT NULL, "grantedAt" bigint NOT NULL, "revokedAt" bigint,
-      "grantIdentity" text, "grantIncarnation" text
+    CREATE TABLE "${GLOBAL_PERMISSIONS_TABLE}" (
+      "id" text NOT NULL, "__ns" text, "resource_type" text NOT NULL, "resource_ns" text NOT NULL,
+      "resource_id" text, "principal_id" text NOT NULL, "level" text NOT NULL, "grant_kind" text NOT NULL,
+      "source_ref" text, "granted_by" text NOT NULL, "granted_at" bigint NOT NULL, "revoked_at" bigint
     );
-    CREATE TABLE "${legacyTableName}" (
-      "id" text PRIMARY KEY, "resourceId" text, "userId" text NOT NULL, "level" text NOT NULL,
-      "grantedBy" text NOT NULL, "grantedAt" bigint NOT NULL, "revokedAt" bigint
-    );
+    ${ADD_GRANT_IDENTITY_SQL};
+    ${ADD_GRANT_INCARNATION_SQL};
+    INSERT INTO "${GLOBAL_PERMISSIONS_TABLE}" VALUES
+      ('shared', '${grantNamespace}', 'notes', '${grantNamespace}', 'note-1', 'user:sam', 'viewer', 'record', NULL, 'user:owner', 1, NULL),
+      ('shared', NULL, 'notes', '${grantNamespace}', 'note-1', 'user:sam', 'viewer', 'record', NULL, 'user:owner', 1, NULL),
+      ('other', 'org:other', 'notes', 'org:other', 'note-2', 'user:sam', 'viewer', 'record', NULL, 'user:owner', 1, NULL);
   `);
-  const db = kyselyAdapter({
-    db: kysely,
-    dialect: "postgres",
-    schema: { [model]: model, [legacyTableName]: legacyTableName },
-  }) as Adapter;
-  try {
-    await rehearseLegacyRollbackWithoutCanonicalRow(db);
+  const policy = { namespace: grantNamespace, regionField: false } as const;
+  await classifyLegacyGrantIdentities(adapter, { ...policy, verifyRecipients: proveGrantRecipient() });
 
-    await rehearseLegacyRollbackRaces(db);
-
-    // The legacy id omits the namespace, so row-level namespaces share it.
-    await pg.exec(`
-      ALTER TABLE "${model}" ADD COLUMN "__ns" text NOT NULL;
-      ALTER TABLE "${legacyTableName}" ADD COLUMN "__ns" text NOT NULL;
-      ALTER TABLE "${legacyTableName}" DROP CONSTRAINT "${legacyTableName}_pkey";
-      ALTER TABLE "${legacyTableName}" ADD PRIMARY KEY ("__ns", "id");
-    `);
-    await rehearseLegacyRollbackRaces(
-      wrapWithRowLevelNamespace(db, { enabled: true }), { partitioned: true },
-    );
-  } finally {
-    setSpv2MigrationRuntimeConfig({ readMode: "v2", writeMode: "v2", warnOnLegacyApi: true });
-  }
+  expect(await readStoredLegacyGrantClassification(adapter, "shared", policy))
+    .toMatchObject({ status: "qualified", identity: { scope: { resourceNs: grantNamespace, resourceId: "note-1" } } });
+  expect(await readStoredLegacyGrantClassification(adapter, "other", policy)).toEqual({ status: "unclassified" });
+  await pg.exec(`DELETE FROM "${GLOBAL_PERMISSIONS_TABLE}" WHERE "__ns" IS NOT NULL`);
+  expect(await readStoredLegacyGrantClassification(adapter, "shared", policy)).toEqual({ status: "quarantined" });
 }, PG_TIMEOUT_MS);

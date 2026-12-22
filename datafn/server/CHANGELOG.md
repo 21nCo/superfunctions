@@ -27,13 +27,6 @@
   semantics, physical-locator quarantine for malformed SQLite grant IDs, lossy
   non-timestamp SQLite integer quarantine, and fail-closed SQLite readback when
   malformed bytes replace a classified text value (DATA-157).
-- Hardened legacy failed-share rollback without `compensationExpectedCanonical`
-  so it does not resurrect a legacy mirror when a prior canonical row is gone,
-  preserves pre-existing V1-only grants when no prior canonical row existed,
-  cleans up failed dual-write mirrors regardless of current `writeMode`, and
-  removes the failed mirror when the canonical row is revoked during the
-  rollback, keeps a mirror written by a concurrent regrant, and stays inside the
-  row-level namespace (DATA-157).
 
 ## 0.10.0
 

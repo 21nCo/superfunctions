@@ -1,10 +1,8 @@
 import Database from "better-sqlite3";
 import { drizzle } from "drizzle-orm/better-sqlite3";
-import { integer, primaryKey, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { afterEach, describe, expect, it } from "vitest";
 import { drizzleAdapter } from "@superfunctions/db/adapters/drizzle";
 import { memoryAdapter } from "@superfunctions/db/adapters";
-import { wrapWithRowLevelNamespace } from "@superfunctions/db";
 import * as datafnServer from "../src/index.js";
 import {
   ADD_GRANT_IDENTITY_SQL,
@@ -12,19 +10,12 @@ import {
   classifyLegacyGrantIdentities,
   readLegacyGrantClassification,
 } from "../src/index.js";
-import { rollbackDatafnPermissionGrantAfterFailedShare } from "../src/execution/mutation/share.js";
-import {
-  GLOBAL_PERMISSIONS_TABLE,
-  getLegacyPermissionsTable,
-  setSpv2MigrationRuntimeConfig,
-} from "../src/execution/migration/spv2.js";
+import { GLOBAL_PERMISSIONS_TABLE } from "../src/execution/migration/spv2.js";
 import { createTableStatements, drizzleSchema, legacyGrantTable, partitionedLegacyGrantTable } from "./drizzle-sqlite/fixture.js";
 import {
   grantNamespace,
   loadGrant,
   proveGrantRecipient,
-  rehearseLegacyRollbackRaces,
-  rehearseLegacyRollbackWithoutCanonicalRow,
   seedLegacyGrant,
 } from "./helpers/grant-classification-rehearsal.js";
 
@@ -34,7 +25,6 @@ afterEach(() => {
   for (const sqlite of openDatabases.splice(0)) {
     sqlite.close();
   }
-  setSpv2MigrationRuntimeConfig({ readMode: "v2", writeMode: "v2", warnOnLegacyApi: true });
 });
 
 function createSqliteGrantStore(
@@ -337,71 +327,6 @@ describe("DATA-157 DataFn grant classifier edge cases", () => {
       .toMatchObject({ status: "qualified", identity: { scope: { resourceId: "note-valid" } } });
   });
 
-  it("item 4: legacy rollback without compensationExpectedCanonical reconciles without restoring legacy mirror when canonical row is gone", async () => {
-    const legacyTableName = getLegacyPermissionsTable("notes");
-    const legacyNotesTable = sqliteTable(legacyTableName, {
-      id: text("id").primaryKey(),
-      resourceId: text("resource_id"),
-      userId: text("user_id").notNull(),
-      level: text("level").notNull(),
-      grantedBy: text("granted_by").notNull(),
-      grantedAt: integer("granted_at").notNull(),
-      revokedAt: integer("revoked_at"),
-    });
-
-    const createSqliteAdapter = () => {
-      const sqlite = new Database(":memory:");
-      openDatabases.push(sqlite);
-      for (const statement of createTableStatements([legacyGrantTable, legacyNotesTable])) {
-        sqlite.exec(statement);
-      }
-      sqlite.exec(ADD_GRANT_IDENTITY_SQL);
-      sqlite.exec(ADD_GRANT_INCARNATION_SQL);
-      return drizzleAdapter({
-        db: drizzle(sqlite, { schema: { ...drizzleSchema, [legacyTableName]: legacyNotesTable } }),
-        dialect: "sqlite",
-      });
-    };
-
-    for (const adapterFactory of [() => memoryAdapter(), createSqliteAdapter]) {
-      await rehearseLegacyRollbackWithoutCanonicalRow(adapterFactory());
-    }
-
-    // Concurrent shares and revokes, without transactions on either adapter.
-    const noTxMemory = memoryAdapter();
-    (noTxMemory.capabilities.transactions as { supported: boolean }).supported = false;
-    const sqliteAdapter = createSqliteAdapter();
-    expect(sqliteAdapter.capabilities.transactions.supported).toBe(false);
-    for (const adapter of [memoryAdapter(), noTxMemory, sqliteAdapter]) {
-      await rehearseLegacyRollbackRaces(adapter);
-    }
-  });
-
-  it("item 4: legacy rollback stays inside its row-level namespace", async () => {
-    const legacyTableName = getLegacyPermissionsTable("notes");
-    const partitionedNotesTable = sqliteTable(legacyTableName, {
-      __ns: text("__ns").notNull(),
-      id: text("id").notNull(),
-      resourceId: text("resource_id"),
-      userId: text("user_id").notNull(),
-      level: text("level").notNull(),
-      grantedBy: text("granted_by").notNull(),
-      grantedAt: integer("granted_at").notNull(),
-      revokedAt: integer("revoked_at"),
-    }, (table) => [primaryKey({ columns: [table.__ns, table.id] })]);
-    const sqlite = new Database(":memory:");
-    openDatabases.push(sqlite);
-    for (const statement of createTableStatements([partitionedLegacyGrantTable, partitionedNotesTable])) {
-      sqlite.exec(statement);
-    }
-    sqlite.exec(ADD_GRANT_IDENTITY_SQL);
-    sqlite.exec(ADD_GRANT_INCARNATION_SQL);
-    await rehearseLegacyRollbackRaces(wrapWithRowLevelNamespace(drizzleAdapter({
-      db: drizzle(sqlite, { schema: { ...drizzleSchema, [legacyTableName]: partitionedNotesTable } }),
-      dialect: "sqlite",
-    }), { enabled: true }), { partitioned: true });
-  });
-
   it("item 5: fails closed on SQLite readback when malformed bytes replace a classified U+FFFD value", async () => {
     const { sqlite, db } = createSqliteGrantStore();
     const policy = { rowLevelNamespace: false, regionField: "resource_region" } as const;
@@ -624,6 +549,27 @@ describe("DATA-157 DataFn grant classifier edge cases", () => {
       .toMatchObject({ status: "qualified", identity: { scope: { resourceId: validResourceId } } });
     sharedId.sqlite.exec(`DELETE FROM "${GLOBAL_PERMISSIONS_TABLE}" WHERE "__ns" IS NOT NULL`);
     expect(await readStored(sharedId.db, "shared", partitionPolicy)).toEqual({ status: "quarantined" });
+
+    // Malformed partition bytes that decode to the requested namespace are a
+    // different stored partition, so they cannot hide or replace its row either.
+    const lossyNamespace = "org:\uFFFD";
+    const lossyPolicy = { namespace: lossyNamespace, regionField: "resource_region" } as const;
+    const lossy = createSqliteGrantStore(undefined, partitionedLegacyGrantTable);
+    await seedLegacyGrant(lossy.db, "shared", "note-exact", 1, { __ns: lossyNamespace, resource_ns: lossyNamespace });
+    await classifyLegacyGrantIdentities(lossy.db, { ...lossyPolicy, verifyRecipients: proveGrantRecipient() });
+    await seedLegacyGrant(lossy.db, "shared", "note-malformed", 1, { __ns: "org:raw", resource_ns: lossyNamespace });
+    lossy.sqlite.exec(`
+      UPDATE "${GLOBAL_PERMISSIONS_TABLE}" SET
+        "__ns" = CAST(X'6F72673A80' AS TEXT),
+        "grant_identity" = (SELECT "grant_identity" FROM "${GLOBAL_PERMISSIONS_TABLE}" WHERE "resource_id" = 'note-exact')
+      WHERE "resource_id" = 'note-malformed'
+    `);
+    expect(lossy.sqlite.prepare(`SELECT "__ns" AS ns FROM "${GLOBAL_PERMISSIONS_TABLE}"`).all())
+      .toEqual([{ ns: lossyNamespace }, { ns: lossyNamespace }]);
+    expect(await readStored(lossy.db, "shared", lossyPolicy))
+      .toMatchObject({ status: "qualified", identity: { scope: { resourceId: "note-exact" } } });
+    lossy.sqlite.exec(`DELETE FROM "${GLOBAL_PERMISSIONS_TABLE}" WHERE "resource_id" = 'note-exact'`);
+    expect(await readStored(lossy.db, "shared", lossyPolicy)).toEqual({ status: "unclassified" });
 
     const memDb = memoryAdapter();
     await memDb.create({

@@ -28,7 +28,7 @@ const SNAPSHOT_FIELDS = [
 ] as const;
 const CLASSIFICATION_VERSION = 3;
 const LEGACY_CLASSIFICATION_PREFIX = "legacy-classification:";
-const SQL_PROJECTION_ALIASES = ["__locator", "__snapshot", "__key"];
+const SQL_PROJECTION_ALIASES = ["__locator", "__snapshot", "__key", "__exact"];
 const MAX_SAFE_TIMESTAMP = BigInt(Number.MAX_SAFE_INTEGER);
 const hasOwnProperty = Object.prototype.hasOwnProperty;
 
@@ -436,12 +436,13 @@ function isSweepCandidate(row: GrantRow, namespace: string, column: string | nul
 }
 
 /** The one row stored for the requested partition. Rows with a malformed
- * partition count only when that partition has none, so they cannot hide it. */
+ * partition count only when that partition has none, so they cannot hide it.
+ * `isExact` compares stored values: malformed text can decode to the same string. */
 function requestedGrant<Row extends GrantRow>(
-  rows: readonly Row[], namespace: string, column: string | null,
+  rows: readonly Row[], namespace: string, column: string | null, isExact: (row: Row) => boolean,
 ): Row | null {
   const candidates = rows.filter((row) => isSweepCandidate(row, namespace, column));
-  const exact = column ? candidates.filter((row) => row[column] === namespace) : candidates;
+  const exact = candidates.filter(isExact);
   const matching = exact.length > 0 ? exact : candidates;
   return matching.length === 1 ? matching[0] : null;
 }
@@ -589,13 +590,14 @@ export async function readStoredLegacyGrantClassification(
       : equalText(stored("resource_ns"));
     const encoding = sqlite ? await sqliteTextEncoding(sql) : null;
     const rows = await sql.query(
-      `SELECT ${projections.join(", ")}${sqlite ? `, ${snapshot} AS "__snapshot"` : ""}
+      `SELECT ${projections.join(", ")}${sqlite ? `, ${snapshot} AS "__snapshot"` : ""},
+         CASE WHEN ${equalText(partition ?? stored("resource_ns"))} THEN 1 ELSE 0 END AS "__exact"
        FROM ${table} AS g WHERE g."revoked_at" IS NULL AND ${equalText(stored("id"))} AND ${scope}`,
-      partition ? [id, namespace, namespace] : [id, namespace],
+      partition ? [namespace, id, namespace, namespace] : [namespace, id, namespace],
     );
-    const match = requestedGrant(rows, namespace, column);
+    const match = requestedGrant(rows, namespace, column, (row) => Number(row.__exact) === 1);
     if (!match) return { status: "unclassified" };
-    const { __snapshot, ...row } = match;
+    const { __snapshot, __exact, ...row } = match;
     for (const field of ["grantedAt", "revokedAt"] as const) {
       if (typeof timestampIdentity(row[field]) === "string") row[field] = Number(row[field]);
     }
@@ -628,7 +630,7 @@ export async function readStoredLegacyGrantClassification(
   if (column && rows.some((row) => !hasOwnProperty.call(row, column) || row[column] === undefined)) {
     throw new TypeError("Grant classification requires raw memory rows with the stored partition column");
   }
-  const match = requestedGrant(rows, namespace, column);
+  const match = requestedGrant(rows, namespace, column, (row) => !column || row[column] === namespace);
   return match
     ? verifyLegacyGrantClassification(match, namespace, readOptions)
     : { status: "unclassified" };

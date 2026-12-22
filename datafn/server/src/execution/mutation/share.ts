@@ -281,6 +281,24 @@ function grantFieldsForRestore(record: Record<string, unknown>): Record<string, 
   return fields;
 }
 
+async function restoreGrantRecord(
+  db: Adapter,
+  model: string,
+  id: string,
+  record: Record<string, unknown>,
+  namespace: string,
+): Promise<void> {
+  const update = grantFieldsForRestore(record);
+  await db.upsert({
+    model,
+    where: [{ field: "id", operator: "eq", value: id }],
+    create: { ...update, id },
+    update,
+    namespace,
+    conflictTarget: "id",
+  });
+}
+
 const CANONICAL_GRANT_OWNERSHIP_FIELDS = [
   "id",
   "resourceType",
@@ -429,129 +447,23 @@ async function reconcileCompensatedGrantDirectory(
   );
 }
 
-function canonicalMatchesSnapshot(
-  current: Record<string, unknown>,
-  expected: Record<string, unknown>,
-): boolean {
-  const fields = CANONICAL_GRANT_OWNERSHIP_FIELDS.filter(
-    (field) =>
-      field !== "resourceRegion" ||
-      Object.prototype.hasOwnProperty.call(expected, field) ||
-      Object.prototype.hasOwnProperty.call(current, field),
-  );
-  return fields.every(
-    (field) =>
-      (current[field] ?? null) === (expected[field] ?? null) ||
-      (field === "grantIncarnation" &&
-        expected[field] == null &&
-        isLegacyGrantIncarnation(current[field])),
-  );
-}
-
-const LEGACY_MIRROR_CLAIM_PREFIX = "compensation-claim:";
-const LEGACY_MIRROR_SETTLE_ATTEMPTS = 8;
-const LEGACY_MIRROR_MAX_FAILURES = 3;
-
-function isClaimedLegacyMirror(record: Record<string, unknown> | null): boolean {
-  return typeof record?.grantedBy === "string" && record.grantedBy.startsWith(LEGACY_MIRROR_CLAIM_PREFIX);
-}
-
-/** The mirror a dual-write share of this canonical row would have written. */
-function legacyMirrorOfCanonical(
-  snapshot: DatafnPermissionGrantSnapshot,
-  canonical: Record<string, unknown>,
-): Record<string, unknown> | null {
-  return ["viewer", "editor", "owner"].includes(String(canonical.level))
-    ? expectedLegacyGrantFromCanonical(snapshot, canonical)
-    : null;
-}
-
-/**
- * Settles the legacy mirror of a failed share against the live canonical row.
- *
- * A share writes its canonical row before its mirror, and the mirror write
- * replaces `grantedBy` and `revokedAt`. Claiming the mirror with a unique,
- * revoked marker and only then reading the canonical row therefore orders this
- * routine against every newer share: a share the read does not see still has
- * to write its mirror, which removes the claim, and each later write here
- * requires the claim. This needs no transaction and goes through the adapter,
- * so row-level namespaces and table mappings apply to every statement.
- *
- * With `restorePrior`, the snapshot's mirror comes back while its canonical
- * state is still live. In every other case an absent canonical row removes the
- * mirror, and a newer canonical row keeps its own.
- */
-async function settleLegacyMirror(
-  db: Adapter,
-  snapshot: DatafnPermissionGrantSnapshot,
-  namespace: string,
-  restorePrior: boolean,
-): Promise<void> {
-  const model = getLegacyPermissionsTable(snapshot.resource);
-  const id = `${snapshot.resource}:${snapshot.resourceId ?? "*"}:${snapshot.principalId}`;
-  const byId: WhereClause[] = [{ field: "id", operator: "eq", value: id }];
-  const prior = isClaimedLegacyMirror(snapshot.legacy) ? null : snapshot.legacy ?? null;
-  let canRestore = restorePrior;
-  /** The mirror to leave in place, or undefined when a newer grant owns it. */
-  const readTarget = async () => {
-    const canonical = (await db.findOne<Record<string, unknown>>({
-      model: getPermissionsTableName(),
-      where: [{ field: "id", operator: "eq", value: snapshot.permissionId }],
-      namespace,
-    })) ?? null;
-    if (canonical === null) {
-      return { canonical, mirror: canRestore && !snapshot.canonical ? prior : null };
-    }
-    if (canRestore && snapshot.canonical && canonicalMatchesSnapshot(canonical, snapshot.canonical)) {
-      return { canonical, mirror: prior };
-    }
-    // Once a newer grant existed, its removal is a revocation.
-    canRestore = false;
-    return { canonical, mirror: undefined };
-  };
-
-  let written: Record<string, unknown> | null | undefined;
-  let failures = 0;
-  for (let attempt = 0; attempt < LEGACY_MIRROR_SETTLE_ATTEMPTS; attempt += 1) {
+async function removeLegacyGrantWithRetries(input: {
+  db: Adapter;
+  namespace: string;
+  resource: string;
+  resourceId: string | null;
+  principalId: string;
+}): Promise<void> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
     try {
-      const target = await readTarget();
-      if (written !== undefined && target.mirror === written) return;
-      const live = (await db.findOne<Record<string, unknown>>({ model, where: byId, namespace })) ?? null;
-      if (!live) {
-        if (!target.mirror) return;
-        await db.create({ model, data: { ...target.mirror, id }, namespace });
-        written = target.mirror;
-        continue;
-      }
-      if (target.mirror === undefined && !isClaimedLegacyMirror(live)) return;
-
-      const claim = LEGACY_MIRROR_CLAIM_PREFIX + randomUUID();
-      const claimed = await db.updateMany({
-        model,
-        where: grantOwnershipWhere(live, LEGACY_GRANT_OWNERSHIP_FIELDS),
-        data: { grantedBy: claim, revokedAt: Date.now() },
-        namespace,
-      });
-      if (!claimed) continue;
-
-      const settled = await readTarget();
-      const mirror = settled.mirror === undefined
-        ? legacyMirrorOfCanonical(snapshot, settled.canonical!)
-        : settled.mirror;
-      const where: WhereClause[] = [...byId, { field: "grantedBy", operator: "eq", value: claim }];
-      // The next pass confirms the outcome: a newer share can have taken the
-      // claim, and the canonical row can be revoked after a restore.
-      if (!mirror) {
-        await db.delete({ model, where, namespace });
-      } else if (await db.updateMany({ model, where, data: grantFieldsForRestore(mirror), namespace })) {
-        written = settled.mirror;
-      }
+      await removeLegacyV1Grant(input);
+      return;
     } catch (error) {
-      failures += 1;
-      if (failures === LEGACY_MIRROR_MAX_FAILURES) throw error;
+      lastError = error;
     }
   }
-  throw new Error("Legacy permission mirror changed repeatedly during compensation");
+  throw lastError;
 }
 
 function isPrincipalInNamespace(
@@ -1193,11 +1105,32 @@ export async function rollbackDatafnPermissionGrantAfterFailedShare(
       db, getPermissionsTableName(), current, snapshot.canonical, CANONICAL_GRANT_OWNERSHIP_FIELDS, namespace,
     )))
   ) {
-    if (snapshot.legacyManaged) await settleLegacyMirror(db, snapshot, namespace, false);
     await reconcileCompensatedGrantDirectory(db, snapshot, namespace, multiRegionRuntime ?? null);
     return;
   }
-  if (snapshot.legacyManaged) await settleLegacyMirror(db, snapshot, namespace, true);
+  if (snapshot.legacyManaged) {
+    const legacyId = `${mutation.resource}:${resourceId ?? "*"}:${principal.principalId}`;
+    if (snapshot.legacy) {
+      await restoreGrantRecord(
+        db,
+        getLegacyPermissionsTable(mutation.resource),
+        legacyId,
+        snapshot.legacy,
+        namespace,
+      );
+    } else {
+      // A failed dual-write share must not leave its legacy representation
+      // active. Immediate retries handle transient failures; a caller-owned
+      // durable compensation task can retry this idempotent routine later.
+      await removeLegacyGrantWithRetries({
+        db,
+        namespace,
+        resource: mutation.resource,
+        resourceId,
+        principalId: principal.principalId,
+      });
+    }
+  }
 
   await reconcileCompensatedGrantDirectory(db, snapshot, namespace, multiRegionRuntime ?? null);
 }
