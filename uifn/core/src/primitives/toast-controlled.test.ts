@@ -1,0 +1,131 @@
+import { describe, expect, it, vi } from 'vitest';
+import { createManualRuntimeScheduler } from '../internal/runtime/scheduler';
+import { createToastController, type ToastProps, type UIFnToastInput } from './toast';
+
+const failed: UIFnToastInput = { id: 'failed', title: 'Could not save', politeness: 'assertive', duration: null };
+const setup = (props: ToastProps = {}) => {
+  const scheduler = createManualRuntimeScheduler();
+  const onDismiss = vi.fn();
+  const onAnnounce = vi.fn();
+  const toast = createToastController({ duration: null, onDismiss, onAnnounce, ...props }, { scheduler, now: scheduler.now });
+  const visible = () => toast.state.visible.map((item) => item.id);
+  const queued = () => toast.state.queued.map((item) => item.id);
+  return { scheduler, onDismiss, onAnnounce, toast, visible, queued };
+};
+
+describe('toast-controlled: the toasts input after creation', () => {
+  it('shows and announces a toast added to an empty list', () => {
+    const { toast, visible, onAnnounce } = setup({ toasts: [] });
+    toast.update({ toasts: [failed] });
+    toast.update({ toasts: [{ ...failed }] });
+    expect(visible()).toEqual(['failed']);
+    expect(toast.parts.root.getProps('failed').role).toBe('alert');
+    expect(onAnnounce.mock.calls).toEqual([['failed', 'assertive']]);
+    expect(toast.state.announcements).toEqual([{ id: 'failed', politeness: 'assertive' }]);
+    toast.destroy();
+  });
+
+  it('queues past the limit and promotes when the first toast is dismissed', () => {
+    const { toast, visible, queued } = setup({ limit: 1, toasts: [{ id: 'a' }] });
+    toast.update({ toasts: [{ id: 'a' }, { id: 'b' }] });
+    expect([visible(), queued()]).toEqual([['a'], ['b']]);
+    toast.actions.dismiss('a');
+    expect([visible(), queued()]).toEqual([['b'], []]);
+    toast.destroy();
+  });
+
+  it('patches a changed toast in place and dismisses a removed one as controlled', () => {
+    const { toast, visible, onDismiss } = setup({ toasts: [{ id: 'a', title: 'Saving', description: 'Please wait' }] });
+    const createdAt = toast.state.visible[0].createdAt;
+    toast.update({ toasts: [{ id: 'a', title: 'Saved' }] });
+    expect(toast.state.visible).toHaveLength(1);
+    expect(toast.state.visible[0]).toMatchObject({ id: 'a', title: 'Saved', description: '', createdAt });
+    toast.update({ toasts: [] });
+    expect(visible()).toEqual([]);
+    expect(onDismiss.mock.calls).toEqual([['a', 'controlled']]);
+    toast.destroy();
+  });
+
+  it('changes nothing when toasts is not passed', () => {
+    const { toast } = setup({ limit: 1, toasts: [{ id: 'a' }, { id: 'b' }] });
+    const before = toast.getSnapshot();
+    toast.update({});
+    toast.update({ toasts: undefined });
+    expect(toast.getSnapshot()).toBe(before);
+    toast.destroy();
+  });
+
+  it('leaves toasts added through actions alone', () => {
+    const { toast, visible } = setup({ toasts: [{ id: 'a' }] });
+    toast.actions.add({ id: 'own' });
+    toast.update({ toasts: [] });
+    expect(visible()).toEqual(['own']);
+    toast.destroy();
+  });
+
+  it('does not bring back a dismissed toast that is still listed', () => {
+    const { toast, visible } = setup({ toasts: [{ id: 'a' }] });
+    toast.actions.dismiss('a', 'close');
+    toast.update({ toasts: [{ id: 'a' }, { id: 'b' }] });
+    expect(visible()).toEqual(['b']);
+    toast.destroy();
+  });
+
+  it('never shows a queued toast removed in the same update, and promotes a patched one as patched', () => {
+    const { toast, visible, onAnnounce, onDismiss } = setup({ limit: 1, toasts: [{ id: 'a' }, { id: 'b' }, { id: 'c' }] });
+    onAnnounce.mockClear();
+    toast.update({ toasts: [{ id: 'c', politeness: 'assertive' }] });
+    expect(visible()).toEqual(['c']);
+    expect(onAnnounce.mock.calls).toEqual([['c', 'assertive']]);
+    expect(onDismiss.mock.calls).toEqual([['a', 'controlled']]);
+    toast.destroy();
+  });
+
+  it('times out a listed toast, and an unchanged list does not restart its timer', () => {
+    const { toast, visible, onDismiss, scheduler } = setup({ duration: 100, toasts: [] });
+    toast.update({ toasts: [{ id: 'a' }] });
+    scheduler.advanceBy(60);
+    toast.update({ toasts: [{ id: 'a' }] });
+    scheduler.advanceBy(40);
+    expect(visible()).toEqual([]);
+    expect(onDismiss.mock.calls).toEqual([['a', 'timeout']]);
+    toast.destroy();
+  });
+
+  it('reports one dismissal when onDismiss passes the shorter list straight back', () => {
+    const calls: string[] = [];
+    const { toast, visible } = setup({
+      limit: 1,
+      toasts: [{ id: 'a' }, { id: 'b' }],
+      onDismiss: (id, reason) => {
+        calls.push(`${id}:${reason}`);
+        toast.update({ toasts: [{ id: 'b' }] });
+      },
+    });
+    toast.actions.dismiss('a', 'close');
+    expect(calls).toEqual(['a:close']);
+    expect(visible()).toEqual(['b']);
+    toast.destroy();
+  });
+
+  it('follows the newest list when onDismiss passes one during an update', () => {
+    const { toast, visible } = setup({
+      toasts: [{ id: 'a' }],
+      onDismiss: () => toast.update({ toasts: [{ id: 'c' }] }),
+    });
+    toast.update({ toasts: [{ id: 'b' }] });
+    expect(visible()).toEqual(['c']);
+    toast.destroy();
+  });
+
+  it('sees a change made by mutating the list it was given', () => {
+    const toasts = [{ id: 'a', title: 'Saving' }];
+    const { toast, visible } = setup({ toasts });
+    toasts[0].title = 'Saved';
+    toasts.push({ id: 'b', title: 'Sent' });
+    toast.update({ toasts });
+    expect(visible()).toEqual(['a', 'b']);
+    expect(toast.state.visible[0].title).toBe('Saved');
+    toast.destroy();
+  });
+});

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.36
+
+- Align the front door with the controlled Toast list in @uifn/core.
+
 ## 0.0.35
 
 - Keep the UIfn front door, Core and Registry aligned for the styled Svelte string-style update.

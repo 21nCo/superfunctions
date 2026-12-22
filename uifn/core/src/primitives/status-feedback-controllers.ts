@@ -147,6 +147,17 @@ function patchToastInput(input: UIFnToastInput, patch: Partial<UIFnToastInput>, 
   const definedPatch = Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined));
   return normalizeToastInput({ ...input, ...definedPatch, id: input.id }, fallback);
 }
+/** What a listed toast falls back to when a later list leaves the field out. */
+function toastInputDefaults(id: string, duration: number | null): UIFnToastInput {
+  return { id, title: '', description: '', politeness: 'polite', duration, dedupeKey: id };
+}
+/** The fields that differ between two list entries for the same toast, or null when none do. */
+function diffToastInput(previous: UIFnToastInput, next: UIFnToastInput, duration: number | null): Partial<UIFnToastInput> | null {
+  const defaults = toastInputDefaults(next.id, duration);
+  const keys = [...new Set([...Object.keys(previous), ...Object.keys(next)])] as (keyof UIFnToastInput)[];
+  const changed = keys.filter((key) => !Object.is(previous[key], next[key]));
+  return changed.length ? Object.fromEntries(changed.map((key) => [key, next[key] === undefined ? defaults[key] : next[key]])) : null;
+}
 export function createToastController(props: ToastProps = {}, env: UIFnEnvironment = {}): ToastController {
   const resolved = createUIFnEnvironment(env); const { id } = createUIFnPhase10Ids('Toast', 'toast', env); const limit = Math.max(1, props.limit ?? 3); const duration = normalizeToastDuration(props.duration, 5000); const timers = new Map<string, { handle: unknown; startedAt: number }>();
   const toRecord = (input: UIFnToastInput): UIFnToastRecord => { const toast = normalizeToastInput(input, duration); return Object.freeze({ ...toast, politeness: toast.politeness ?? 'polite', status: 'visible', remaining: toast.duration ?? null, createdAt: resolved.now(), swipeOffset: 0 }); };
@@ -189,8 +200,35 @@ export function createToastController(props: ToastProps = {}, env: UIFnEnvironme
       on: { click: () => actions.dismiss(toastId, 'close') },
     }), { id: true, aria: ['controls', 'label'] }),
   };
+  // Copies of the last `toasts` list. Diffing against it, not against what is on screen, keeps a toast the user
+  // dismissed from coming back while the app still lists it, and leaves toasts added through actions alone.
+  const copyList = (toasts: readonly UIFnToastInput[]) => new Map(toasts.map((toast) => [toast.id, { ...toast }]));
+  let listed = copyList(props.toasts ?? []);
+  const syncToasts = (toasts: readonly UIFnToastInput[]) => {
+    const previous = listed;
+    const next = listed = copyList(toasts);
+    const removed = [...previous.keys()].filter((toastId) => !next.has(toastId));
+    // Queued removals and patches go first, so a slot freed below never shows a removed or outdated toast.
+    const dropped = new Set(removed);
+    store.patchState({ queued: Object.freeze(store.getState().queued.filter((toast) => !dropped.has(toast.id))) });
+    for (const [toastId, toast] of next) {
+      const before = previous.get(toastId);
+      const patch = before && diffToastInput(before, toast, duration);
+      if (patch) actions.update(toastId, patch);
+    }
+    // onDismiss and onAnnounce can pass a newer list from inside these loops, so each step reads the latest one. An
+    // exiting toast is already being dismissed: the app is dropping it from its list in response.
+    for (const toastId of removed) {
+      const toast = get(toastId);
+      if (toast && toast.status !== 'exiting' && !listed.has(toastId)) actions.dismiss(toastId, 'controlled');
+    }
+    for (const toastId of next.keys()) {
+      const toast = listed.get(toastId);
+      if (toast && !previous.has(toastId)) actions.add(toast);
+    }
+  };
   store.getState().visible.forEach((toast) => { announceToast(toast); schedule(toast); });
-  return createUIFnPhase10Controller({ store, actions, parts, env, destroy() { timers.forEach((timer) => resolved.scheduler.clearTimeout(timer.handle)); timers.clear(); store.patchState({ destroyed: true }); } });
+  return createUIFnPhase10Controller({ store, actions, parts, env, update(inputs: Partial<ToastProps>) { if (inputs.toasts) syncToasts(inputs.toasts); }, destroy() { timers.forEach((timer) => resolved.scheduler.clearTimeout(timer.handle)); timers.clear(); store.patchState({ destroyed: true }); } });
 }
 
 export function assertUIFnAnnouncementBudget(actual: number, maximum: number): void { if (actual <= maximum) return; const error = new Error('UIFN_ANNOUNCEMENT_FLOOD') as Error & { code: string }; error.code = 'UIFN_ANNOUNCEMENT_FLOOD'; throw error; }

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.35
+
+- Update dependency pins for the controlled Toast list in @uifn/core.
+
 ## 0.0.34
 
 - Align exact dependencies with @uifn/components and @uifn/recipes.

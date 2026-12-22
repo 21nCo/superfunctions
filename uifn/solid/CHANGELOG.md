@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.35
+
+- Update dependency pins for the controlled Toast list in @uifn/core.
+
 ## 0.0.34
 
 - Update exact UIfn pins for the styled Svelte string-style update.

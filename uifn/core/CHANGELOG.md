@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.36
+
+- Toast's `toasts` input stays in sync after the controller is created. A toast added to the list is shown or queued like one in the initial list, with its politeness, announcement and timer; a changed one is patched in place; a removed one is dismissed with the reason `controlled`, which `onDismiss` receives. A toast already dismissed does not return while the list still holds it, and toasts added through `actions.add` are left alone. A removed toast that was still queued leaves without an `onDismiss` call.
+
 ## 0.0.35
 
 - Keep the UIfn front door, Core and Registry aligned for the styled Svelte string-style update.
