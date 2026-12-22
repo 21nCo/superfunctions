@@ -58,7 +58,8 @@ export function sqlitePhysicalModel(
       throw new Error(`Cannot resolve the SQLite Drizzle mapping for ${model}: competing runtime keys (${alternatives.join(', ')}). Keep one mapping at ${model}, or set adapter.drizzle.namespace to the runtime adapter's settings, and retry.`);
     }
   }
-  if (definition === undefined) return undefined;
+  // The runtime adapter treats any falsy entry as absent.
+  if (!definition) return undefined;
   const table = definition?.[Symbol.for('drizzle:Name')];
   const columns = definition?.[Symbol.for('drizzle:Columns')];
   if (typeof table !== 'string' || !columns || definition[Symbol.for('drizzle:IsAlias')] ||

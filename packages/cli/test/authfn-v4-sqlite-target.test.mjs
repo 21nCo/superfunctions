@@ -334,7 +334,7 @@ test('fresh install 5. app-owned plain tables the settings do not map are not ev
   const { db } = fixture(t, { version: 0 });
   createTables(db, 'users', 'api_keys');
   await assertFresh(db, freshDrizzle(registryOf('users', 'api_keys', 'default_users'), { enabled: true }), namespace);
-  await assertFresh(db, freshDrizzle(registryOf('tenant_auth_users')), namespace);
+  await assertFresh(db, freshDrizzle({ ...registryOf('tenant_auth_users'), users: null }), namespace);
 });
 
 test('fresh install 6. the resolved keys match the runtime Drizzle adapter', async (t) => {

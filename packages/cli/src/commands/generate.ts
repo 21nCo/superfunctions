@@ -552,7 +552,8 @@ export async function generateMigrations(
       if (connection.dialect === 'sqlite' && isAuthFn(lib)) {
         // Read the version from the tracker the adapter uses, and refuse before any planning or output.
         const adapterVersion = await connection.adapter.getSchemaVersion(lib.namespace); // NOSONAR S9382: Read versions on the shared connection in order.
-        // A target below v4 needs only the fresh-install checks; its upgrades plan as before.
+        // A target below v4 needs only the fresh-install checks; its upgrades plan as before, from this version.
+        preflightVersions.set(lib, adapterVersion);
         if (needsAuthFnMarker(lib, 0) || Number(adapterVersion) === 0) {
           const target = await resolveSQLiteAuthFnTarget(getRawConnection(connection), config.adapter, lib, adapterVersion); // NOSONAR S9382: Read catalogs on the shared connection in order.
           preflightVersions.set(lib, target.version);

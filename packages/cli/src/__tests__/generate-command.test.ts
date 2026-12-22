@@ -515,6 +515,22 @@ describe('generate-migration AuthFn v4 preflight', () => {
       }
     });
 
+    it('plans a target below v4 from the version read in preflight, even if the tracker row is reset later', async () => {
+      const { db } = sqliteFixture({ version: 1 });
+      authFnTargetVersion = 2;
+      try {
+        const connection = await connect.getMockImplementation()!();
+        connection.adapter.getSchemaVersion = vi.fn(async () => 0).mockResolvedValueOnce(1);
+        connect.mockResolvedValue(connection);
+        const { stdout, stderr } = await runCli({ mixed: false, args: ['--dry-run'] });
+        expect(stderr).toBe('');
+        expect(stdout).toContain('Current version: v1');
+        expect(stdout).not.toContain('not installed');
+      } finally {
+        db.close();
+      }
+    });
+
     it('refuses a fresh plan when an AuthFn install commits before introspection', async () => {
       const { db, read } = sqliteFixture({ version: 0 });
       try {
