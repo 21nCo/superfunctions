@@ -359,22 +359,13 @@ async function prerequisiteFingerprint(config: DevFnConfig, plan: LifecyclePlan,
   const requirements = (config.prerequisites ?? []).filter((requirement) => !requirement.profiles || requirement.profiles.includes(plan.profile));
   const prerequisites = await Promise.all(requirements.map(async ({ command, version, optional }) => ({ command, version, optional,
     identity: await executableIdentity(root, command === "pnpm" ? "corepack" : command) })));
-  const pinIn = async (directory: string): Promise<string | null> => await readFile(path.join(directory, "package.json"), "utf8").then((source) => {
-    const pin: unknown = JSON.parse(source).packageManager;
-    return typeof pin === "string" && /^[a-z][a-z0-9-]*@[\w.+-]+$/i.test(pin) ? pin : null;
-  }).catch(() => null);
-  const projectPin = requirements.some(({ version }) => version === "project-pinned") ? await pinIn(root) : undefined;
-  // Corepack runs the pnpm version the package.json nearest each pnpm process pins.
-  const pnpmPins = await Promise.all(plan.nodes.filter((node) => node.kind === "process" && config.processes?.[node.name]?.adapter === "pnpm").map(async ({ name }) => {
-    let directory = path.resolve(root, config.processes![name].cwd ?? ".");
-    for (;;) {
-      const pin = await pinIn(directory);
-      if (pin || directory === path.resolve(root) || path.dirname(directory) === directory) return [name, pin];
-      directory = path.dirname(directory);
-    }
-  }));
+  const projectPin = requirements.some(({ version }) => version === "project-pinned")
+    ? await readFile(path.join(root, "package.json"), "utf8").then((source) => {
+      const pin: unknown = JSON.parse(source).packageManager;
+      return typeof pin === "string" && /^[a-z][a-z0-9-]*@[\w.+-]+$/i.test(pin) ? pin : null;
+    }).catch(() => null) : undefined;
   const adapterTools = await Promise.all([...new Set(implicitAdapterTools(config, plan).map((tool) => tool.file))].map(async (file) => [file, await executableIdentity(root, file)]));
-  return digest({ prerequisites, projectPin, pnpmPins, adapterTools });
+  return digest({ prerequisites, projectPin, adapterTools });
 }
 
 function readyGeneration(receipt: LifecycleReceipt, state: RegistryState): PortAllocation[] | undefined {

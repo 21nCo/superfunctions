@@ -227,29 +227,6 @@ it.skipIf(process.platform === "win32")("compares the tool an adapter runs altho
   }
 }, 30_000);
 
-it.skipIf(process.platform === "win32")("compares the pnpm version pinned for a pnpm process", async () => {
-  const base = baseConfig("repeat-pnpm-pin");
-  const { cwd, run } = await fixture({ ...base, processes: { app: { adapter: "pnpm", script: "dev", cwd: "web", ports: ["app"], health: base.processes.app.health } } });
-  const pinned = async (version: string) => await writeFile(path.join(cwd, "package.json"), JSON.stringify({ private: true, packageManager: `pnpm@${version}` }));
-  await pinned("9.0.0");
-  await mkdir(path.join(cwd, "web"));
-  const tools = path.join(cwd, "tools");
-  await mkdir(tools);
-  await writeFile(path.join(tools, "corepack"), `#!/bin/sh\nexec '${process.execPath}' ../server.mjs\n`, { mode: 0o700 });
-  const originalPath = process.env.PATH ?? "";
-  process.env.PATH = `${tools}${path.delimiter}${originalPath}`;
-  try {
-    const first = await run(["up"]);
-    expect(first.code, JSON.stringify(first.result)).toBe(0);
-    expect((await run(["up"])).result).toMatchObject({ alreadyRunning: true });
-    await pinned("9.0.1");
-    expect((await run(["up"])).result).toMatchObject({ ok: false, error: { code: "DEVFN_RUNTIME_DRIFT" } });
-  } finally {
-    process.env.PATH = originalPath;
-    await run(["down"]);
-  }
-}, 30_000);
-
 it.each(["no receipt", "a stopped receipt"])("reports an interrupted start with %s as transitional only while its claim is refreshed, and down ends it", async (prior) => {
   const { cwd, stateDir, run } = await fixture(baseConfig("repeat-interrupted"));
   const registry = new FilePortRegistry(path.join(stateDir, "registry.json"));
