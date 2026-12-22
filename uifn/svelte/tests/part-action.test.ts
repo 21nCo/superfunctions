@@ -89,6 +89,17 @@ describe('Svelte part action reconciliation', () => {
     expect(node.style.getPropertyValue('min-inline-size')).toBe('66.390625px');
   });
 
+  it('restores a replaced shorthand that uses var() while keeping other declarations', () => {
+    const node = document.createElement('div');
+    const style = 'padding: var(--gap); --gap: 8px; --other-gap: 20px';
+    const action = createSveltePartAction(() => undefined)(node, { attributes: { style } });
+    node.style.setProperty('min-inline-size', '66.390625px');
+    node.style.setProperty('padding', 'var(--other-gap)');
+    action.update({ attributes: { style } });
+    expect(node.style.padding).toBe('var(--gap)');
+    expect(node.style.getPropertyValue('min-inline-size')).toBe('66.390625px');
+  });
+
   it('preserves focus while reactive part attributes are updated', () => {
     const node = document.createElement('div');
     document.body.append(node);

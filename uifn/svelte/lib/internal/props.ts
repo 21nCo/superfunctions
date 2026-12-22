@@ -49,14 +49,28 @@ function declaredNames(style: CSSStyleDeclaration): string[] {
   return Array.from({ length: style.length }, (_, index) => style.item(index));
 }
 
-/** Whether every declaration in `expected` is still in force, unmodified, in `style`. */
-function hasDeclarations(style: CSSStyleDeclaration, expected: CSSStyleDeclaration): boolean {
+/** The presence, value and priority of each named property in `style`. */
+function readDeclarations(style: CSSStyleDeclaration, names: string[]): string {
   const present = new Set(declaredNames(style));
-  return declaredNames(expected).every((name) => (
-    present.has(name)
-    && style.getPropertyValue(name) === expected.getPropertyValue(name)
-    && style.getPropertyPriority(name) === expected.getPropertyPriority(name)
-  ));
+  return JSON.stringify(names.map((name) => (
+    [present.has(name), style.getPropertyValue(name), style.getPropertyPriority(name)]
+  )));
+}
+
+/**
+ * The declarations of `text`, or null when CSSOM cannot show whether they still hold. Browsers list a shorthand that
+ * uses var() as longhands with empty values. Its text is readable only through the shorthand's own name, and not even
+ * there once another declaration overrides one of its longhands. Leaves `parser` changed.
+ */
+function trackDeclarations(parser: CSSStyleDeclaration, text: string): { names: string[]; expected: string } | null {
+  parser.cssText = text;
+  // Matches inside values are harmless: only names the parser reports a value for are kept.
+  const written = (text.match(/[-\w]+(?=\s*:)/g) ?? []).filter((name) => parser.getPropertyValue(name) !== '');
+  const names = [...new Set([...declaredNames(parser), ...written])];
+  const expected = readDeclarations(parser, names);
+  written.forEach((name) => parser.removeProperty(name));
+  const unreadable = declaredNames(parser).some((name) => !name.startsWith('--') && parser.getPropertyValue(name) === '');
+  return unreadable ? null : { names, expected };
 }
 
 function eventNameFromProp(key: string): string | null {
@@ -164,7 +178,12 @@ export function createSveltePartAction(
     let appliedAttributes = new Set<string>();
     let appliedStyles = new Set<string>();
     let inlineStyleParser: CSSStyleDeclaration | undefined;
-    let inlineStyle: { text: string; original: string | null; applied: string } | undefined;
+    let inlineStyle: {
+      text: string;
+      original: string | null;
+      applied: string;
+      tracked: ReturnType<typeof trackDeclarations>;
+    } | undefined;
     let eventCleanups: Array<() => void> = [];
 
     const clearAppliedStyles = () => {
@@ -194,7 +213,8 @@ export function createSveltePartAction(
         const parser = inlineStyleParser ??= node.ownerDocument.createElement('span').style;
         // Rewriting the attribute rounds values other code set through CSSOM (a popup's measured
         // position and width), so leave it alone while the string's declarations still hold.
-        if (inlineStyle?.text !== attributes.style || !hasDeclarations(node.style, parser)) {
+        const tracked = inlineStyle?.text === attributes.style ? inlineStyle.tracked : null;
+        if (!tracked || readDeclarations(node.style, tracked.names) !== tracked.expected) {
           // Preserve the declaration list. CSSOM may report an empty value for the
           // longhands of a shorthand that uses var(). Track names only for cleanup.
           parser.cssText = attributes.style;
@@ -207,7 +227,9 @@ export function createSveltePartAction(
           const original = node.getAttribute('style');
           const applied = original === attributes.style ? original : [original, attributes.style].filter(Boolean).join(';');
           if (applied !== original) node.setAttribute('style', applied);
-          inlineStyle = { text: attributes.style, original, applied };
+          inlineStyle = {
+            text: attributes.style, original, applied, tracked: trackDeclarations(parser, attributes.style),
+          };
         }
       } else {
         if (inlineStyle) clearAppliedStyles();

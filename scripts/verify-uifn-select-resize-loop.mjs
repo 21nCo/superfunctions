@@ -33,15 +33,20 @@ function block(text, start) {
 // 1. The fix: an unchanged style string never rewrites the style attribute.
 const propsFile = 'uifn/svelte/lib/internal/props.ts';
 const props = code(propsFile);
-const guarded = block(props, 'if (inlineStyle?.text !== attributes.style || !hasDeclarations(node.style, parser)) {');
+const guarded = block(props, 'if (!tracked || readDeclarations(node.style, tracked.names) !== tracked.expected) {');
+check(props.includes('const tracked = inlineStyle?.text === attributes.style ? inlineStyle.tracked : null; if (!tracked ||'),
+  `${propsFile}: the declarations kept for the last string must be compared only while the string is unchanged`);
 const rewrite = "node.setAttribute('style', applied)";
 check(guarded.includes(rewrite) && count(props, rewrite) === 1,
   `${propsFile}: the style attribute must be rewritten only when the string changed or a declaration was lost`);
-check(guarded.includes('clearAppliedStyles();') && guarded.includes('inlineStyle = { text: attributes.style, original, applied };'),
+check(guarded.includes('clearAppliedStyles();') && guarded.includes('inlineStyle = { text: attributes.style, original, applied, tracked: trackDeclarations(parser, attributes.style), };'),
   `${propsFile}: the applied string must be cleared and remembered inside that same condition`);
-check(block(props, 'function hasDeclarations(style: CSSStyleDeclaration, expected: CSSStyleDeclaration): boolean {')
-  === '{ const present = new Set(declaredNames(style)); return declaredNames(expected).every((name) => ( present.has(name) && style.getPropertyValue(name) === expected.getPropertyValue(name) && style.getPropertyPriority(name) === expected.getPropertyPriority(name) )); }',
-`${propsFile}: hasDeclarations() must compare every declared name, value and priority`);
+check(block(props, 'function readDeclarations(style: CSSStyleDeclaration, names: string[]): string {')
+  === '{ const present = new Set(declaredNames(style)); return JSON.stringify(names.map((name) => ( [present.has(name), style.getPropertyValue(name), style.getPropertyPriority(name)] ))); }',
+`${propsFile}: readDeclarations() must read every name's presence, value and priority`);
+const track = block(props, 'function trackDeclarations(parser: CSSStyleDeclaration, text: string): { names: string[]; expected: string } | null {');
+check(track.includes('const names = [...new Set([...declaredNames(parser), ...written])];') && track.endsWith('return unreadable ? null : { names, expected }; }'),
+  `${propsFile}: trackDeclarations() must cover listed names and written shorthands, and give up when CSSOM hides a value`);
 
 // 2. The cases run for Svelte and are neither skipped nor expected to fail.
 const scenarioFile = 'uifn/dom/browser/adapters/scenario.ts';
