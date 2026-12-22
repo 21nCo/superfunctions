@@ -66,6 +66,94 @@ describe("DFQL Htree (Phase 13)", () => {
     router = server.router;
   });
 
+  async function storedChildren(
+    handler: typeof router,
+    id: string,
+    metadata?: { includeArchived?: boolean; includeTrashed?: boolean; includeAncestorInactive?: boolean | null },
+  ) {
+    const response = await handler.handle(new Request("http://localhost/datafn/query", {
+      method: "POST",
+      body: JSON.stringify({ resource: "goal", version: 1, filters: { id }, select: ["children.*"], metadata }),
+    }), {});
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(body.ok).toBe(true);
+    return body.result.data[0].children;
+  }
+
+  it("keeps exact stored-path children with shared-prefix roots and excludes FK-only rows", async () => {
+    const root = "goal:g1-alt";
+    await seedFixture(adapter, { records: { goal: [
+      { id: root, label: "Another root", ancestry: "" },
+      { id: "goal:stored", label: "Stored child", ancestry: root },
+      { id: "goal:linked", label: "FK-only child", parentId: root },
+    ] } });
+    expect(await storedChildren(router, root, { includeAncestorInactive: null }))
+      .toMatchObject([{ id: "goal:stored" }]);
+    expect(await storedChildren(router, "goal:stored")).toEqual([]);
+  });
+
+  it("checks each direct child's lifecycle and projects only readable fields", async () => {
+    const [goal, task] = schema.resources;
+    const restricted = await createDatafnServer({
+      allowUnknownResources: true,
+      database: adapter,
+      schema: {
+        resources: [{
+          ...goal,
+          fields: [...goal.fields, { name: "sortOrder", type: "number" }],
+          capabilities: ["archivable", "trash"],
+          permissions: { read: { fields: ["label", "ancestry"] } },
+        }, task],
+        relations: [{ ...schema.relations![0], inheritsInactive: true }],
+      },
+    });
+    await seedFixture(adapter, { records: { goal: [
+      { id: "goal:z-visible", label: "Second child", ancestry: "goal:g1", sortOrder: -1 },
+      { id: "goal:archived", label: "Archived", ancestry: "goal:g1", isArchived: true },
+      { id: "goal:trashed", label: "Trashed", ancestry: "goal:g1", trashedAt: "2026-01-01T00:00:00.000Z" },
+      { id: "goal:both", label: "Archived and trashed", ancestry: "goal:g1", isArchived: true, trashedAt: "2026-01-01T00:00:00.000Z" },
+      { id: "goal:inherited", label: "Inherited inactive", ancestry: "goal:g1", isAncestorInactive: true },
+    ] } });
+
+    expect(await storedChildren(restricted.router, "goal:g1")).toEqual([
+      { id: "goal:g2", label: "Child", ancestry: "goal:g1" },
+      { id: "goal:z-visible", label: "Second child", ancestry: "goal:g1" },
+    ]);
+    const cases = [
+      [{ includeArchived: true }, ["goal:archived"]],
+      [{ includeTrashed: true }, ["goal:trashed"]],
+      [{ includeArchived: true, includeTrashed: true }, ["goal:archived", "goal:both", "goal:trashed"]],
+      [{ includeAncestorInactive: true }, ["goal:inherited"]],
+    ] as const;
+    for (const [metadata, additional] of cases) {
+      const children = await storedChildren(restricted.router, "goal:g1", metadata);
+      expect(children.map(({ id }: { id: string }) => id).sort())
+        .toEqual(["goal:g2", "goal:z-visible", ...additional].sort());
+    }
+  });
+
+  it("keeps recursive authorization under the resource read policy", async () => {
+    const [goal, task] = schema.resources;
+    const restricted = await createDatafnServer({
+      allowUnknownResources: true,
+      database: adapter,
+      schema: {
+        ...schema,
+        resources: [{ ...goal, permissions: { read: { fields: ["label", "ancestry"] } } }, task],
+      },
+    });
+    const query = { resource: "goal", version: 1, filters: { id: "goal:g1" }, select: ["children.**"] };
+    for (const [route, body] of [["query", query], ["transact", { steps: [query] }]] as const) {
+      const response = await restricted.router.handle(new Request(`http://localhost/datafn/${route}`, {
+        method: "POST",
+        body: JSON.stringify(body),
+      }), {});
+      expect(response.status).toBe(403);
+      expect(await response.json()).toMatchObject({ ok: false, error: { code: "FORBIDDEN" } });
+    }
+  });
+
   // TV-HTREE-001
   it("TV-HTREE-001: Correctly expands parent.* and children.**", async () => {
     // Request 1: Get g3 and its ancestors (parent.*)
