@@ -249,8 +249,9 @@ export function createToolbarRuntime(props: ToolbarProps): ToolbarRuntime {
     getPartVersion() {
       const { tabStop, tabStopPart } = store.getState();
       // Mounted controls report the disabled state they render, so re-enabling a configured item can leave public
-      // state unchanged; the configured flags feed part props and must invalidate them on their own.
-      const configuredDisabled = configuredItems.filter((item) => item.disabled).map((item) => item.id);
+      // state unchanged; the configured flags feed part props and must invalidate them on their own. Only which items
+      // are disabled matters, so their order is left out.
+      const configuredDisabled = configuredItems.filter((item) => item.disabled).map((item) => item.id).sort();
       return JSON.stringify([tabStop === null ? null : `${tabStopPart ?? ''}:${tabStop}`, configuredDisabled]);
     },
     getState: () => publicState(store.getState()),

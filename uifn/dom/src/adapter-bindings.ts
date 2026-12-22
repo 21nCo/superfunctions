@@ -233,6 +233,19 @@ export function createUIFnRovingFocusAdapterBinding(
         for (let ancestor = root.parentElement; ancestor; ancestor = ancestor.parentElement) {
           add({ destroy: scope.observeMutation(ancestor, syncItems, { attributes: true }, true) });
         }
+        // A fade keeps visibility at its old value when the attribute above changes, so check again once it ends.
+        const treeRoot = root.getRootNode();
+        const syncAfterMotion = (event: Event) => {
+          const target = event.target as Node;
+          if (!target.contains(root) && !root.contains(target)) return;
+          if ('propertyName' in event && event.propertyName !== 'visibility') return;
+          syncItems();
+        };
+        const motionEnds = ['transitionend', 'transitioncancel', 'animationend', 'animationcancel'];
+        for (const type of motionEnds) treeRoot.addEventListener(type, syncAfterMotion, true);
+        add({ destroy: scope.track('listener', () => {
+          for (const type of motionEnds) treeRoot.removeEventListener(type, syncAfterMotion, true);
+        }) });
         // A CSS rule can change the box without changing the DOM, such as at a media query breakpoint.
         for (const { element } of getControls()) {
           add({ destroy: scope.observeResize(element, syncItems, true) });
