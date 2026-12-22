@@ -398,6 +398,64 @@ describe("redaction corpus harness hardening", () => {
     expect(lengthReads).toBe(0);
   });
 
+  it("keeps evaluating when a driver's structured value cannot be inspected", () => {
+    const refuse = () => { throw new Error("inspection refused"); };
+    const refusals: Array<[string, ProxyHandler<object>]> = [
+      ["ownKeys", { ownKeys: refuse }],
+      ["getPrototypeOf", { getPrototypeOf: refuse }],
+      ["getOwnPropertyDescriptor", { getOwnPropertyDescriptor: refuse }],
+    ];
+    const input = { secret: "test-uninspectable-secret", meta: { status: "ok" } };
+    const verdict = (mode: Driver["mode"], spec: Pick<RedactionCase, "hidden" | "safe">, value: unknown) =>
+      evaluate(testDriver(mode, async () => ({ output: "" })), resolveCase({ ...sample(), input, ...spec }, input), {
+        output: "secret=[REDACTED]",
+        findings: ["unrelated finding"],
+        value,
+      });
+    for (const [trap, handler] of refusals) {
+      const nested = { secret: "[REDACTED]", meta: { status: new Proxy({ status: "ok" }, handler) } };
+      for (const mode of ["redact", "report"] as const) {
+        const unscoped = verdict(mode, { hidden: [{ path: "secret" }], safe: [] }, nested);
+        expect(unscoped.hidden, `${mode} ${trap}`).toEqual([]);
+        expect(unscoped.missed, `${mode} ${trap}`).toHaveLength(1);
+      }
+      const scoped = verdict("redact", { hidden: [{ path: "secret", scoped: true }], safe: [] }, { secret: nested.meta });
+      expect(scoped.hidden, trap).toEqual([]);
+      expect(scoped.missed, trap).toHaveLength(1);
+      for (const safe of [{ path: "meta" }, { path: "meta", text: "ok" }]) {
+        const lost = verdict("redact", { hidden: [], safe: [safe] }, nested);
+        expect(lost.kept, trap).toEqual([]);
+        expect(lost.lost, trap).toHaveLength(1);
+      }
+    }
+    // The same clean output with an inspectable value is still credited.
+    expect(verdict("redact", { hidden: [{ path: "secret" }], safe: [] }, { secret: "[REDACTED]" }).hidden).toHaveLength(1);
+  });
+
+  it("compares non-enumerable array elements in path-only safe fields without invoking getters", () => {
+    let getterCalls = 0;
+    const list = (element?: PropertyDescriptor): unknown[] => {
+      const items: unknown[] = ["first"];
+      items.length = 2;
+      if (element) Object.defineProperty(items, 1, { ...element, enumerable: false, configurable: true });
+      return items;
+    };
+    const getter = { get() { getterCalls += 1; return "keep"; } };
+    const keptAfter = (before: unknown[], after: unknown[]) => {
+      const testCase: RedactionCase = { ...sample(), input: { items: before }, hidden: [], safe: [{ path: "items" }] };
+      const spans = resolveCase(testCase, testCase.input);
+      return evaluate(testDriver("redact", async () => ({ output: "" })), spans, { output: "", value: { items: after } }).kept.length === 1;
+    };
+    expect(keptAfter(list({ value: "keep" }), list({ value: "keep" }))).toBe(true);
+    expect(keptAfter(list({ value: "keep" }), list({ value: "changed" }))).toBe(false);
+    // An occupied slot holding undefined is not a hole.
+    expect(keptAfter(list({ value: undefined }), list())).toBe(false);
+    expect(keptAfter(list(), list())).toBe(true);
+    expect(keptAfter(list(getter), list(getter))).toBe(true);
+    expect(keptAfter(list(getter), list({ value: "keep" }))).toBe(false);
+    expect(getterCalls).toBe(0);
+  });
+
   it("snapshots path-only safe fields before the driver runs without invoking getters", async () => {
     // A driver that mutates the input object in place and returns it must lose the safe field.
     const mutatingCase: RedactionCase = {

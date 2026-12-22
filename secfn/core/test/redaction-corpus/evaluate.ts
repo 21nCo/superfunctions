@@ -3,6 +3,7 @@ import { isDeepStrictEqual, types } from "node:util";
 
 import {
   buildInput,
+  isIndexBelow,
   readArrayBufferBytes,
   readArrayLength,
   readBoxedPrimitive,
@@ -247,10 +248,12 @@ export function snapshot(value: unknown): unknown {
       props,
     };
     seen.set(current, record);
-    let skipIndices = -1;
+    let skipIndices = 0;
+    let elements = 0;
     if (Array.isArray(current)) {
       record.kind = "array";
-      record.length = readArrayLength(current);
+      elements = readArrayLength(current);
+      record.length = elements;
     } else if (types.isDate(current)) {
       record.kind = "date";
       record.time = Date.prototype.getTime.call(current);
@@ -314,13 +317,12 @@ export function snapshot(value: unknown): unknown {
       record.kind = "object";
     }
     for (const key of Reflect.ownKeys(current)) {
-      if (skipIndices > 0 && typeof key === "string") {
-        const index = Number(key);
-        if (Number.isInteger(index) && index >= 0 && index < skipIndices && String(index) === key) continue;
-      }
-      if (!Object.prototype.propertyIsEnumerable.call(current, key)) continue;
+      if (isIndexBelow(key, skipIndices)) continue;
+      // An occupied array slot is an element whether or not it is enumerable; a hole has no own key.
+      const isElement = isIndexBelow(key, elements);
+      if (!isElement && !Object.prototype.propertyIsEnumerable.call(current, key)) continue;
       const descriptor = Object.getOwnPropertyDescriptor(current, key);
-      if (!descriptor?.enumerable) continue;
+      if (!descriptor || (!isElement && !descriptor.enumerable)) continue;
       const entry = "value" in descriptor
         ? { data: walk(descriptor.value) }
         : { accessor: [descriptor.get, descriptor.set] };
@@ -415,19 +417,30 @@ export function resolveCase(testCase: RedactionCase, input: unknown): ResolvedCa
   };
 }
 
+/** Inspects a driver's structured value, which may refuse inspection (a proxy whose traps throw), without aborting the case. */
+function inspect<T>(read: () => T, whenUninspectable: T): T {
+  try {
+    return read();
+  } catch {
+    return whenUninspectable;
+  }
+}
+
 export function evaluate(driver: Driver, spans: ResolvedCase, run: DriverRun): CaseFloor {
   const floor: CaseFloor = { hidden: [], missed: [], kept: [], lost: [] };
   const findings = run.findings ?? [];
   let unreadableValue: boolean | undefined;
-  const hasUnreadableValue = () => (unreadableValue ??= run.value !== undefined && hasUnreadableNativeStack(run.value));
+  // A value that cannot be walked may hold an unreadable stack, so it is unverified too.
+  const hasUnreadableValue = () => (unreadableValue ??= run.value !== undefined && inspect(() => hasUnreadableNativeStack(run.value), true));
   const visibleIn = (output: string, text: string) =>
     output.includes(UNREADABLE_STACK_MARKER) || output.includes(text) || fragments(text).some((part) => output.includes(part));
   const visible = (text: string) => visibleIn(run.output, text) || hasUnreadableValue();
-  // A scoped span whose field is gone from the output is not hidden there: the value may have moved, so it counts as missed.
-  const outputAt = (path: string): string | undefined => {
+  // A scoped span whose field is gone from the output, or cannot be inspected, is not hidden there: the value may
+  // have moved, so it counts as missed. Safe text there counts as lost.
+  const outputAt = (path: string): string | undefined => inspect(() => {
     const scoped = readPath(run.value, path);
     return scoped === undefined ? undefined : typeof scoped === "string" ? scoped : flatten(scoped);
-  };
+  }, undefined);
   const visibleAt = (path: string, text: string) => {
     const scoped = outputAt(path);
     return scoped === undefined || visibleIn(scoped, text);
@@ -449,10 +462,10 @@ export function evaluate(driver: Driver, spans: ResolvedCase, run: DriverRun): C
       kept = !findings.some((match) => match.includes(span.text) || span.text.includes(match));
     } else if (span.path !== undefined && "value" in span) {
       // A named field must survive at its own path with an equal value of the same type.
-      kept = isDeepStrictEqual(snapshot(readPath(run.value, span.path)), snapshot(span.value));
+      const { path, value } = span;
+      kept = inspect(() => isDeepStrictEqual(snapshot(readPath(run.value, path)), snapshot(value)), false);
     } else if (span.path !== undefined) {
-      const scoped = readPath(run.value, span.path);
-      kept = keepsText(typeof scoped === "string" ? scoped : flatten(scoped), span.text);
+      kept = keepsText(outputAt(span.path) ?? "", span.text);
     } else {
       kept = keepsText(run.output, span.text);
     }

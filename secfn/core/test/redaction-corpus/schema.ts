@@ -181,6 +181,13 @@ export function readArrayLength(value: readonly unknown[]): number {
   return Object.getOwnPropertyDescriptor(value, "length")!.value as number;
 }
 
+/** Whether a property key is a canonical element index below `length`. */
+export function isIndexBelow(key: string | symbol, length: number): boolean {
+  if (typeof key !== "string") return false;
+  const index = Number(key);
+  return Number.isInteger(index) && index >= 0 && index < length && String(index) === key;
+}
+
 /** Reads a RegExp's intrinsic source slot without invoking instance accessors. */
 export function readRegExpSource(value: RegExp): string {
   return REGEXP_SOURCE.call(value);
@@ -278,13 +285,10 @@ export function fingerprint(value: unknown): string {
       }
       return "none";
     };
-    const props = (skipArrayLength = -1): string => {
+    const props = (skipArrayLength = 0): string => {
       const entries: string[] = [];
       for (const key of Reflect.ownKeys(current)) {
-        if (skipArrayLength >= 0 && typeof key === "string") {
-          const index = Number(key);
-          if (Number.isInteger(index) && index >= 0 && index < skipArrayLength && String(index) === key) continue;
-        }
+        if (isIndexBelow(key, skipArrayLength)) continue;
         if (!Object.prototype.propertyIsEnumerable.call(current, key)) continue;
         const descriptor = Object.getOwnPropertyDescriptor(current, key);
         if (!descriptor?.enumerable) continue;
