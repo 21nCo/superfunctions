@@ -5302,7 +5302,13 @@ The scope registry is the `scopes` option on `authfn()` itself, not a plugin opt
 
 | Table | Purpose |
 | --- | --- |
-| `authfn_api_keys` | One row per key: `{ id, userId, secretHash, name, scopes, metadata, expiresAt, revokedAt, lastUsedAt, createdAt, updatedAt }`. |
+| `authfn_api_keys` | One row per key: `{ id, userId, externalIdentity, secretHash, displayPrefix, enabled, name, scopes, metadata, expiresAt, revokedAt, lastUsedAt, createdAt, updatedAt }`. |
+
+`externalIdentity`, `displayPrefix` and `enabled` were added in AuthFn schema version 5 and are nullable. Add them before deploying the release that declares them; a key created earlier has no value in them, counts as enabled and keeps working. See the [changelog](../reference/changelog).
+
+- `externalIdentity` names the customer, organization or tenant a key is for, in your application's own terms (at most 255 characters). Trusted server code sets it with `createApiKey(config, { userId, name, externalIdentity })`. Several keys may share one, and it is scoped to the key's owner: `listApiKeysForUser(config, userId, { externalIdentity })` returns only that owner's keys.
+- `displayPrefix` is the secret prefix and the first six random characters, for telling keys apart in a list. It never authenticates.
+- `enabled` set to `false` stops the key from authenticating without revoking it.
 
 ## Authentication via API key
 
@@ -5310,7 +5316,7 @@ When a request carries `Authorization: Bearer <secret>`, the TypeScript `authfn`
 
 1. Looks up the key by `secretHash`; returns `null` if no key matches.
 2. Throws `AUTHFN_API_KEY_REVOKED` if `revokedAt` is set.
-3. Returns `null` if `expiresAt` is at or before the current time.
+3. Returns `null` if `enabled` is `false` or `expiresAt` is at or before the current time.
 4. For a user-owned key, loads the owner; returns `null` if the owner was deleted or is disabled (`metadata.disabled === true` on the user record). Such a key fails authentication (401) and no session is issued, and the key is not marked as used. Session cookies and bearer session tokens of a disabled user are refused the same way while the flag is set (including for placement contexts). The session records are kept, so clearing the flag restores bearer tokens; a browser whose cookies were cleared by a `GET /session` in the meantime signs in again.
 5. Updates `lastUsedAt`.
 6. Synthesizes an `AuthFnSession` with `type: 'api-key'`, `methods: ['api-key']`, `scopes` set to the key's stored scopes that the registry can grant (`[]` when it has none), and `credential: { type: 'api-key', id: <keyId> }`.
@@ -10170,6 +10176,15 @@ The Node kernel package is **`authfn`**. Plugin packages (`@authfn/password`, `@
 
 The Python kernel keeps a package changelog at `authfn/python/CHANGELOG.md`.
 
+## Unreleased
+
+- API keys can carry an owner-scoped `externalIdentity` (a customer, organization or tenant), store a public `displayPrefix` that never authenticates, and have an `enabled` flag; a key stored with `enabled: false` fails authentication. `listApiKeysForUser` and `GET /auth/api-keys` return the three fields. See [API keys](../plugins/api-keys#schema).
+
+### Migration
+
+1. Every host of `@authfn/api-keys` adds three nullable columns to `api_keys` before deploying the release: `external_identity` (at most 255 characters), `display_prefix` (text) and `enabled` (boolean; an integer on SQLite and D1), and the index `idx_authfn_api_keys_external_identity_created_at` on `(external_identity, created_at)`. Regenerate the schema with `@superfunctions/cli generate-schema`, then generate and apply the migration with your migration tool. The AuthFn schema version is now 5. `superfunctions generate-migration` may leave plugin tables out, so check that its output adds the columns. Existing keys need no backfill: they count as enabled and keep authenticating.
+2. A custom `schema` passed to `authFnApiKeyPlugin` gets the three columns added where it has none. Add the index to it yourself.
+
 ## authfn 0.13.0, @authfn/multi-region 0.4.0, @authfn/api-keys 0.3.4 and @authfn/oauth-provider 0.6.0
 
 - `@authfn/oauth-provider` cells that opt in to credential placement must set `credentialPlacement.indexId`. Grant revocations and disconnects record the rotated refresh tokens they retire, so a retry after a timeout skips them.
@@ -10984,7 +10999,10 @@ Tracking tables for consent records and (rare) provider revocation failures. Use
 | `id` | text PK |  |
 | `userId` | text FK |  |
 | `name` | text |  |
+| `externalIdentity` | text | Nullable. The customer, organization or tenant the key is for, scoped to `userId`. |
 | `secretHash` | text | SHA-256 of the key. |
+| `displayPrefix` | text | Nullable. Leading characters of the key, for display only. |
+| `enabled` | boolean | Nullable; no value means enabled. |
 | `scopes` | json |  |
 | `expiresAt` | timestamp |  |
 | `revokedAt` | timestamp |  |

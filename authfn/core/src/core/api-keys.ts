@@ -29,6 +29,11 @@ export interface CreateApiKeyInput {
   userId: string | null;
   name: string;
   /**
+   * The customer, organization or tenant this key is for, as your application
+   * names it (at most 255 characters). Scoped to `userId`; keys may share it.
+   */
+  externalIdentity?: string;
+  /**
    * Each entry must be a scope from `config.scopes`, `<owner>:*` for a
    * registered owner, or `*`; anything else is rejected with
    * `AUTHFN_VALIDATION_ERROR`. Omitted scopes grant nothing.
@@ -48,6 +53,10 @@ export interface SanitizedApiKey {
   id: string;
   userId?: string | null;
   name?: string;
+  externalIdentity: string | null;
+  /** Leading characters of the secret; null for a key created before schema v5. */
+  displayPrefix: string | null;
+  enabled: boolean;
   scopes?: string[];
   metadata?: Record<string, unknown>;
   expiresAt?: Date | null;
@@ -75,6 +84,7 @@ export async function createApiKey(
 ): Promise<CreatedApiKey> {
   assertValidApiKeyName(input.name);
   assertValidApiKeyExpiry(input.expiresAt);
+  assertValidExternalIdentity(input.externalIdentity);
   const scopes = input.scopes === undefined
     ? undefined
     : assertRegisteredScopes(config.scopes, input.scopes);
@@ -98,12 +108,15 @@ export async function createApiKey(
       : assertAuthFnDatabaseKeyLength(userId, 'userId');
   }
   const now = options?.now?.() ?? new Date();
-  const secret = createApiKeySecret(options?.secretPrefix);
+  const { secret, displayPrefix } = createApiKeySecret(options?.secretPrefix);
   const record: AuthFnApiKeyRecord = {
     id: createIdentifier('key'),
     userId,
     name: input.name,
+    externalIdentity: input.externalIdentity ?? null,
     secretHash: hashSecret(secret),
+    displayPrefix,
+    enabled: true,
     scopes,
     metadata: input.metadata,
     expiresAt: input.expiresAt ?? null,
@@ -143,11 +156,22 @@ export async function createApiKey(
 
 export async function listApiKeysForUser(
   config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace'>,
-  userId: string
+  userId: string,
+  options?: {
+    /** Returns only the keys that this owner issued for the identity. */
+    externalIdentity?: string;
+  }
 ): Promise<SanitizedApiKey[]> {
+  const externalIdentity = options?.externalIdentity;
+  assertValidExternalIdentity(externalIdentity);
   const records = await config.database.findMany<AuthFnApiKeyRecord>({
     model: 'api_keys',
-    where: [{ field: 'userId', operator: 'eq', value: userId }],
+    where: [
+      { field: 'userId', operator: 'eq', value: userId },
+      ...(externalIdentity === undefined
+        ? []
+        : [{ field: 'externalIdentity', operator: 'eq' as const, value: externalIdentity }])
+    ],
     orderBy: [
       { field: 'createdAt', direction: 'asc' },
       { field: 'id', direction: 'asc' }
@@ -237,6 +261,10 @@ export async function authenticateApiKey(
     });
   }
 
+  if (!isApiKeyEnabled(record)) {
+    return null;
+  }
+
   const now = options?.now?.() ?? new Date();
   if (record.expiresAt && record.expiresAt.getTime() <= now.getTime()) {
     return null;
@@ -304,8 +332,8 @@ export { isAuthFnUserDisabled } from './users.js';
  * paged by key ID. A key is live unless it is revoked or expired, or orphaned
  * when its owner no longer exists (an account deletion keeps a key's revoked
  * row until its entry is retired; the backfill then deletes it). A disabled
- * owner's key stays live here: `authenticateApiKey` checks the owner on
- * every use.
+ * key, or a disabled owner's key, stays live here: `authenticateApiKey` checks
+ * both on every use.
  */
 export function createApiKeyCredentialPlacementSource(
   config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace'>
@@ -381,11 +409,24 @@ export async function findActiveApiKeyOwner(
   return owner;
 }
 
+/**
+ * Whether the key's enabled flag lets it authenticate. A key stored before the
+ * flag existed has no value and is enabled. Any stored false value disables
+ * the key, including the 0 some SQL drivers return for a boolean column.
+ * Shared by every API-key authentication path.
+ */
+export function isApiKeyEnabled(record: Pick<AuthFnApiKeyRecord, 'enabled'>): boolean {
+  return record.enabled == null || Boolean(record.enabled);
+}
+
 export function sanitizeApiKeyRecord(record: AuthFnApiKeyRecord): SanitizedApiKey {
   return {
     id: record.id,
     userId: record.userId,
     name: record.name,
+    externalIdentity: record.externalIdentity ?? null,
+    displayPrefix: record.displayPrefix ?? null,
+    enabled: isApiKeyEnabled(record),
     scopes: record.scopes,
     metadata: record.metadata,
     expiresAt: record.expiresAt ?? null,
@@ -396,8 +437,15 @@ export function sanitizeApiKeyRecord(record: AuthFnApiKeyRecord): SanitizedApiKe
   };
 }
 
-function createApiKeySecret(prefix: string = 'ak'): string {
-  return `${prefix}_${randomBytes(24).toString('base64url')}`;
+/** Random characters of the secret shown in its display prefix; the other 26 (156 bits) stay secret. */
+const DISPLAY_PREFIX_RANDOM_LENGTH = 6;
+
+function createApiKeySecret(prefix: string = 'ak'): { secret: string; displayPrefix: string } {
+  const random = randomBytes(24).toString('base64url');
+  return {
+    secret: `${prefix}_${random}`,
+    displayPrefix: `${prefix}_${random.slice(0, DISPLAY_PREFIX_RANDOM_LENGTH)}`
+  };
 }
 
 function createIdentifier(prefix: string): string {
@@ -423,6 +471,18 @@ function assertValidApiKeyName(name: string): void {
       receivedBytes: bytes
     });
   }
+}
+
+function assertValidExternalIdentity(externalIdentity: string | undefined): void {
+  if (externalIdentity === undefined) {
+    return;
+  }
+  if (typeof externalIdentity !== 'string' || externalIdentity.trim().length === 0) {
+    throw new AuthFnValidationError('API key external identity must be a non-empty string', {
+      field: 'externalIdentity'
+    });
+  }
+  assertAuthFnDatabaseKeyLength(externalIdentity, 'externalIdentity');
 }
 
 function assertValidApiKeyExpiry(expiresAt: Date | undefined): void {
