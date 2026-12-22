@@ -5706,6 +5706,8 @@ This component previews files from the image uploader above. It fetches FileFn p
     message = "";
     const client = getFilefnClient(session);
     if (!session || !client) return;
+    // Copied before any await, so an in-place session update cannot change the preview's account.
+    const account = { userId: session.userId, tenantId: session.tenantId };
 
     const controller = new AbortController();
     const { signal } = controller;
@@ -5715,7 +5717,7 @@ This component previews files from the image uploader above. It fetches FileFn p
         const { state, source } = await client.resolveRenderable({ fileId: id, intent: "preview", preferLocal: true });
         if (signal.aborted) return;
         if ((state === "ready" || state === "pending-local") && source.mode !== "placeholder") {
-          const preview = await loadPreviewSource(source.url, session, signal);
+          const preview = await loadPreviewSource(source.url, account, signal);
           if (signal.aborted) return;
           src = typeof preview === "string" ? preview : (objectUrl = URL.createObjectURL(preview));
         } else {
