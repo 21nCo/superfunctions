@@ -66,6 +66,35 @@ describe('packed @uifn/components-svelte', () => {
     expect(trigger?.[1]?.split(/<[^>]*>/).join('').trim()).toBe('One');
   });
 
+  it('accepts native string styles and omitted recipe props in a packed Svelte consumer', () => {
+    const consumer = path.join(workDir, 'consumer', 'string-style');
+    mkdirSync(consumer);
+    const fixture = 'StringStyle.svelte';
+    writeFileSync(path.join(consumer, fixture), `<script lang="ts">
+  import { Button } from '@uifn/components-svelte/button';
+  import { Dialog } from '@uifn/components-svelte/dialog';
+  import { Input } from '@uifn/components-svelte/input';
+</script>
+
+<Button.Root type="button" style="width: 40%">Save</Button.Root>
+<Dialog.Root><Dialog.Content>Details</Dialog.Content></Dialog.Root>
+<Input.Root style={{ width: '20%' }} aria-label="Name" />
+`);
+    const config = 'tsconfig.string-style.json';
+    writeFileSync(path.join(consumer, config), JSON.stringify({
+      compilerOptions: { target: 'ES2022', module: 'ESNext', moduleResolution: 'Bundler', strict: true, noEmit: true, types: [] },
+      files: [fixture],
+    }));
+    run('npm', ['exec', '--offline', '--', 'svelte-check', '--tsconfig', config], consumer);
+  }, CHILD_TIMEOUT_MS);
+
+  it('server-renders a string style from the packed Button with caller declarations last', async () => {
+    const { Button } = await import(/* @vite-ignore */ pathToFileURL(path.join(installed, 'dist', 'generated', 'button', 'index.js')).href) as typeof import('../src/generated/button/index.js');
+    const { render } = await import('svelte/server');
+    const { body } = render(Button.Root, { props: { style: 'width: 40%', styles: { root: { width: 24, opacity: 0.5 } } } });
+    expect(body).toContain('style="width:24px;opacity:0.5;width: 40%"');
+  });
+
   // A consumer type-checks against the published declarations, not the package source the workspace resolves. A
   // generated part takes every styled prop as optional and still rejects a value outside its recipe's types.
   it('type-checks a Svelte consumer against the packed declarations', () => {

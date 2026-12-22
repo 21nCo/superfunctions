@@ -1,7 +1,31 @@
 #!/usr/bin/env node
 
 import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { inspectPhase16 } from './verify-uifn-phase-16.mjs';
+import { verifyRegistryCanvasMetadata } from '../uifn/registry/trust/canvas-metadata.mjs';
+
+const args = process.argv.slice(2);
+if (args[0] === '--canvas-metadata') {
+  if (args.length !== 2) {
+    console.error('Usage: node scripts/verify-uifn-registry.mjs --canvas-metadata <file>');
+    process.exit(2);
+  }
+  const readRegistry = (relative) => readFileSync(new URL(`../uifn/registry/${relative}`, import.meta.url));
+  try {
+    const result = verifyRegistryCanvasMetadata(
+      readFileSync(args[1]),
+      readRegistry('generated/catalog.json'),
+      JSON.parse(readRegistry('generated/catalog-signature.json').toString('utf8')),
+      readRegistry('trust/registry-ed25519-public.pem').toString('utf8'),
+    );
+    (result.ok ? console.log : console.error)(JSON.stringify(result));
+    process.exit(result.ok ? 0 : 1);
+  } catch (error) {
+    console.error(error.message);
+    process.exit(1);
+  }
+}
 
 const npm = process.env.UIFN_NPM_PATH ?? (process.platform === 'win32' ? 'npm.cmd' : 'npm');
 const checks = ['typecheck', 'test', 'build'].map((script) => {

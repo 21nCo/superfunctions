@@ -135,6 +135,20 @@ describe("switchContext with namespace (NS-011)", () => {
     expect(factoryArg).toBe("new-org:new-user");
   });
 
+  it("rejects switching an offline client to another namespace on the same storage", async () => {
+    const storage = new MemoryStorageAdapter(["task"]);
+    const client = createDatafnClient({
+      schema, storage, clientId: "test-client", namespace: "before",
+      sync: { mode: "sync", offlinability: true, remote: "https://example.test" },
+    });
+    try {
+      await expect(client.switchContext({ namespace: "after" })).rejects.toMatchObject({ code: "DFQL_INVALID" });
+      expect(client.currentNamespace()).toBe("before");
+    } finally {
+      await client.destroy();
+    }
+  });
+
   it("preserves the current client when rebuilding the next context fails", async () => {
     const client = createDatafnClient({
       schema,

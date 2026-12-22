@@ -64,6 +64,7 @@ function isRateLimitErrorBody(result: unknown): boolean {
  */
 export class DefaultHttpTransport implements DatafnRemoteAdapter {
   private customFetch: typeof fetch;
+  private readonly outboxGuards = new WeakMap<object, () => void | Promise<void>>();
   readonly regionalRoutes?: DatafnRegionalRouteCache;
 
   dispose(): void { this.regionalRoutes?.dispose(); }
@@ -112,6 +113,16 @@ export class DefaultHttpTransport implements DatafnRemoteAdapter {
     return this.post("push", payload);
   }
 
+  async pushOutbox(payload: unknown, beforeSend: () => void | Promise<void>): Promise<unknown> {
+    if (typeof payload !== "object" || payload === null) throw new Error("Invalid outbox payload");
+    this.outboxGuards.set(payload, beforeSend);
+    try {
+      return await this.push(payload);
+    } finally {
+      this.outboxGuards.delete(payload);
+    }
+  }
+
   async reconcile(payload: unknown): Promise<unknown> {
     return this.post("reconcile", payload);
   }
@@ -135,6 +146,7 @@ export class DefaultHttpTransport implements DatafnRemoteAdapter {
     canRetryAuth = true,
     canRetryRoute = true,
     serializedBody = this.serializeBody(body),
+    beforeSend = typeof body === "object" && body !== null ? this.outboxGuards.get(body) : undefined,
   ): Promise<unknown> {
     try {
       const headers = await this.resolveHeaders();
@@ -146,11 +158,14 @@ export class DefaultHttpTransport implements DatafnRemoteAdapter {
         headers.delete("cookie");
         headers.set(DATAFN_ROUTE_TICKET_HEADER, route.ticket);
       }
+      const credentials = route ? "omit" : await this.resolveCredentials();
+      await beforeSend?.();
       const response = await this.customFetch(url, {
         method: "POST",
         headers,
-        credentials: route ? "omit" : await this.resolveCredentials(),
-        ...(route ? { redirect: "error" as const, cache: "no-store" as const } : {}),
+        credentials,
+        ...(route || beforeSend ? { redirect: "error" as const } : {}),
+        ...(route ? { cache: "no-store" as const } : {}),
         body: serializedBody,
         signal,
       }).catch(error => {
@@ -184,7 +199,7 @@ export class DefaultHttpTransport implements DatafnRemoteAdapter {
           if (canRetryRoute && result?.error?.details?.executionStarted === false &&
             ((response.status === 401 && routingCode === "DATAFN_ROUTE_TICKET_EXPIRED") ||
               (response.status === 409 && routingCode !== "DATAFN_ROUTE_TICKET_EXPIRED"))) {
-            return this.post(endpoint, body, signal, canRetryAuth, false, serializedBody);
+            return this.post(endpoint, body, signal, canRetryAuth, false, serializedBody, beforeSend);
           }
         }
         if (route && typeof routingCode === "string" && routingCode.startsWith("DATAFN_ROUTE_")) {
@@ -199,7 +214,7 @@ export class DefaultHttpTransport implements DatafnRemoteAdapter {
         ) {
           const decision = await this.options.auth.onUnauthorized(event);
           if (decision === "retry") {
-            return this.post(endpoint, body, signal, false, canRetryRoute, serializedBody);
+            return this.post(endpoint, body, signal, false, canRetryRoute, serializedBody, beforeSend);
           }
         }
         this.options.onError?.(event);
