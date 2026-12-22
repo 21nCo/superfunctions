@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 
 import {
@@ -312,21 +313,43 @@ async function reclaimDeadAttachesLocked(
 }
 
 /**
+ * Whether any claim, unfinished registry invocation or route belongs to an attach. Read without the routing lock:
+ * each file is replaced atomically, and one that cannot be read counts as evidence, so the locked sweep decides.
+ */
+async function hasAttachState(stateDir: string, registry: FilePortRegistry): Promise<boolean> {
+  try {
+    if ((await readSharedLocalNameClaims(stateDir)).claims.some(isAttachLocalNameClaim)) return true;
+    if ((await registry.read()).invocations.some((item) => item.state !== "stopped" && item.state !== "failed" && isAttachInstanceId(item.instanceId))) return true;
+    for (const file of ["proxy-routes.json", "proxy-routes.pending.json"]) {
+      const text = await readFile(path.join(stateDir, file), "utf8").catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return "";
+        throw error;
+      });
+      if (/"instanceId"\s*:\s*"attach-/.test(text)) return true;
+    }
+    return false;
+  } catch { return true; }
+}
+
+/**
  * Reclaim attach claims and proxy routes whose holder is verified dead (exited
  * or PID reused). Safe to call from `attach`, `up`, `down`, `ports gc`, and `doctor`.
+ * Without any attach state it returns at once, so a command never waits for the
+ * routing lock here; `signal` ends a wait that is needed.
  */
 export async function reclaimDeadAttaches(
   requestedStateDir?: string,
-  options: { proxy?: CaddyProxyController; env?: NodeJS.ProcessEnv; ignoreUnreadable?: boolean } = {},
+  options: { proxy?: CaddyProxyController; env?: NodeJS.ProcessEnv; ignoreUnreadable?: boolean; signal?: AbortSignal } = {},
 ): Promise<ReclaimedAttach[]> {
   const env = options.env ?? process.env;
   const stateDir = path.resolve(requestedStateDir ?? defaultStateDir(env));
   const proxy = options.proxy ?? new CaddyProxyController(stateDir, undefined, undefined, undefined, undefined, { env });
   const registry = new FilePortRegistry(path.join(stateDir, "registry.json"));
+  if (!await hasAttachState(stateDir, registry)) return [];
   return await withRoutingLock(stateDir, async () => {
     const { reclaimed } = await reclaimDeadAttachesLocked(stateDir, proxy, registry, options.ignoreUnreadable === true);
     return reclaimed;
-  });
+  }, options.signal ? { signal: options.signal } : {});
 }
 
 /**

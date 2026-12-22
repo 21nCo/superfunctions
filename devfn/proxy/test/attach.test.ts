@@ -8,7 +8,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { FilePortRegistry, requestedProxySettings, type ProxySettings } from "@devfn/ports";
+import { FilePortRegistry, requestedProxySettings, withRoutingLock, type ProxySettings } from "@devfn/ports";
 import { processBirthSignature, processExists } from "@devfn/processes";
 import { spawnSleeper as spawnTestSleeper, stopChild } from "../../test-support/child-processes.mjs";
 import { temporaryDirectories } from "../../test-support/temp-directories.mjs";
@@ -642,4 +642,32 @@ describe("@devfn/proxy/attach", () => {
     expect(hostOut).toContain("HOST_DONE");
     expect(JSON.parse(await readFile(path.join(fixture.stateDir, "local-names.json"), "utf8"))).toEqual({ version: 1, claims: [] });
   }, 30_000);
+
+  it("sweeps without waiting for a held routing lock when nothing is attached, and ends a needed wait on abort", async () => {
+    const fixture = await createProxyFixture();
+    const upstream = await startUpstreamServer();
+    const whileLocked = async (action: () => Promise<void>) => {
+      let release!: () => void;
+      const released = new Promise<void>((resolve) => { release = resolve; });
+      let holder!: Promise<void>;
+      await new Promise<void>((locked) => { holder = withRoutingLock(fixture.stateDir, async () => { locked(); await released; }); });
+      try { await action(); } finally { release(); await holder; }
+    };
+
+    // Released attaches leave only ended registry records, which need no sweep.
+    const ended = await attach({ name: "demo", port: upstream.port, tls: "none", stateDir: fixture.stateDir, registerExitHandlers: false });
+    await ended.release();
+    await whileLocked(async () => { expect(await reclaimDeadAttaches(fixture.stateDir)).toEqual([]); });
+
+    // A dead holder's claim needs the lock: the wait ends on abort, and the next sweep reclaims it.
+    const child = spawnSleeper();
+    await once(child, "spawn");
+    const birthSignature = (await processBirthSignature(child.pid!))!;
+    await attach({ name: "demo", port: upstream.port, tls: "none", stateDir: fixture.stateDir, holder: { pid: child.pid!, birthSignature }, registerExitHandlers: false });
+    await stopChild(child);
+    await whileLocked(async () => {
+      await expect(reclaimDeadAttaches(fixture.stateDir, { signal: AbortSignal.timeout(200) })).rejects.toMatchObject({ name: "TimeoutError" });
+    });
+    expect(await reclaimDeadAttaches(fixture.stateDir)).toMatchObject([{ hostname: "demo.localhost", pid: child.pid }]);
+  }, 20_000);
 });

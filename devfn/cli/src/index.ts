@@ -843,7 +843,7 @@ async function executeCommand(args: ParsedArgs, cwd: string, stateDir: string, l
   const orchestrator = new DevFnOrchestrator();
   const lifecycle = { config: loaded.config, root: loaded.root, stateDir, ...(args.runtime ? { runtime: args.runtime } : {}) };
   const start = async (replace: boolean) => {
-    await reclaimDeadAttaches(stateDir, { env, ignoreUnreadable: true }).catch(() => undefined);
+    await reclaimDeadAttaches(stateDir, { env, ignoreUnreadable: true, ...(signal ? { signal } : {}) }).catch(() => undefined);
     return await orchestrator.up({ ...lifecycle, profile: args.profile, allowPublic: args.allowPublic,
       ...(replace ? { replace } : {}), ...(args.rerunTasks.length ? { rerunTasks: args.rerunTasks } : {}), ...(Object.keys(args.localNames).length ? { localNames: args.localNames } : {}), ...(signal ? { signal } : {}) });
   };
