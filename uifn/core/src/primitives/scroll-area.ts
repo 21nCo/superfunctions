@@ -333,13 +333,14 @@ export function createScrollAreaRuntime(props: ScrollAreaProps): ScrollAreaRunti
       const max = axis === 'vertical'
         ? Math.max(0, viewport.scrollHeight - viewport.clientHeight)
         : Math.max(0, viewport.scrollWidth - viewport.clientWidth);
+      const mirrored = axis === 'horizontal' && state.dir === 'rtl';
       let next = current;
       if (key === 'Home') next = 0;
       else if (key === 'End') next = max;
       else if (key === 'PageUp') next -= axis === 'vertical' ? viewport.clientHeight : viewport.clientWidth;
       else if (key === 'PageDown') next += axis === 'vertical' ? viewport.clientHeight : viewport.clientWidth;
-      else if (key === 'ArrowUp' || key === 'ArrowLeft') next -= 40;
-      else if (key === 'ArrowDown' || key === 'ArrowRight') next += 40;
+      else if (key === 'ArrowUp' || key === (mirrored ? 'ArrowRight' : 'ArrowLeft')) next -= 40;
+      else if (key === 'ArrowDown' || key === (mirrored ? 'ArrowLeft' : 'ArrowRight')) next += 40;
       else return;
       // Clamped here because a negative left would read as an RTL browser offset.
       next = clamp(next, 0, max);

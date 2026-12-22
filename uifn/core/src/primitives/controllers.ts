@@ -410,6 +410,8 @@ export function createScrollAreaController(
       () => ({
         role: 'presentation',
         id: ids.root,
+        // An explicit direction reaches the DOM, so the browser anchors the thumb and signs scrollLeft to match.
+        attributes: props.dir ? { dir: props.dir } : {},
         data: {
           type: machine.getState().type,
           corner: machine.getState().cornerVisible,
