@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.35
+## 0.0.36
 
 - Update dependency pins for the @uifn/dom selector safety fixes.
+
+## 0.0.35
+
+- Accept CSS strings on styled parts such as Button.Root and preserve their precedence over styles for that part.
 
 ## 0.0.34
 

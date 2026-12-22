@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.36
+## 0.0.37
 
 - Update dependency pins for the @uifn/dom selector safety fixes.
+
+## 0.0.36
+
+- Apply inline CSS strings after generated part styles, including during reactive updates.
 
 ## 0.0.35
 

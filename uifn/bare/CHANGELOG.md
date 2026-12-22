@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.35
+## 0.0.36
 
 - Align the front-door package with @uifn/core and @uifn/registry 0.0.35.
+
+## 0.0.35
+
+- Keep the UIfn front door, Core and Registry aligned for the styled Svelte string-style update.
 
 ## 0.0.34
 

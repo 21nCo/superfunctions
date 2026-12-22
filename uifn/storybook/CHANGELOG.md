@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.36
+## 0.0.37
 
 - Update dependency pins for the @uifn/dom selector safety fixes.
+
+## 0.0.36
+
+- Update generated stories for the refreshed registry catalog.
 
 ## 0.0.35
 

@@ -1,9 +1,13 @@
 # Changelog
 
-## 0.0.34
+## 0.0.35
 
 - Treat a malformed tour anchor or portal target selector as a missing target instead of throwing a raw `SyntaxError`; a portal reports it through its typed missing-target error.
 - Find menu items by comparing `data-value` exactly, so values with quotes, backslashes or line breaks resolve without building a selector.
+
+## 0.0.34
+
+- Update exact UIfn pins for the styled Svelte string-style update.
 
 ## 0.0.33
 

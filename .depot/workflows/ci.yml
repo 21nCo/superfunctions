@@ -117,6 +117,11 @@ jobs:
           node --test scripts/verify-package-lockfiles.test.mjs
           node scripts/verify-package-lockfiles.mjs
 
+      - name: UIFn catalog toolchain lockfile floors
+        run: |
+          node --test scripts/verify-uifn-catalog-toolchain.test.mjs
+          node scripts/verify-uifn-catalog-toolchain.mjs
+
       # Ownership manifests (SFNS-122) with public semantics: superfunctions.owners.json must list every top-level path,
       # root file, release slug and Python project, and every workflow outside the shared list carries the repository
       # guard (SFNS-123). This job is guarded, so it never runs on 21nCo/super-functions.next; next runs

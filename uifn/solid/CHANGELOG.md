@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.34
+## 0.0.35
 
 - Update dependency pins for the @uifn/dom selector safety fixes.
+
+## 0.0.34
+
+- Update exact UIfn pins for the styled Svelte string-style update.
 
 ## 0.0.33
 

@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.34
+## 0.0.35
 
 - Update dependency pins for the @uifn/dom selector safety fixes.
+
+## 0.0.34
+
+- Align exact dependencies with @uifn/components and @uifn/recipes.
 
 ## 0.0.33
 

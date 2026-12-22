@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.35
+## 0.0.36
 
 - Release alongside @uifn/registry and the uifn front door for the @uifn/dom selector safety fixes.
+
+## 0.0.35
+
+- Keep the UIfn front door, Core and Registry aligned for the styled Svelte string-style update.
 
 ## 0.0.34
 
