@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { fromOpenAPI, httpExecutor, type FromOpenApiResult, type OpenApiDocumentFields, type OpenApiSkipCode } from "@mcpfn/core/openapi";
 import type { ApifnMcpConfig } from "../config.js";
-import { McpUsageError, parseMcpArgv as parseRawMcpArgv, type McpArgs } from "./mcp-args.js";
+import { HEADER_NAME, McpUsageError, parseMcpArgv as parseRawMcpArgv, type McpArgs } from "./mcp-args.js";
 import type { McpLoadRequest, McpLoadResult } from "./mcp-loader.js";
 
 export interface McpCommandOptions {
@@ -308,30 +308,56 @@ function resolveBaseUrl(doc: Record<string, unknown>, baseUrl: string | undefine
   if (typeof server?.url !== "string") throw new McpUsageError("The spec's server has no url; pass --base-url <url>.");
   const url = server.url.replace(/\{([^{}]+)\}/g, (match, name: string) => {
     const value = server.variables?.[name]?.default;
-    if (typeof value !== "string") throw new McpUsageError(`The spec's server variable '${name}' has no default; pass --base-url <url>.`);
+    if (typeof value !== "string") throw new McpUsageError(`The spec's server variable '${printable(name)}' has no default; pass --base-url <url>.`);
     return value;
   });
   if (!/^https?:\/\//i.test(url)) {
-    throw new McpUsageError(`The spec's server URL '${url}' is not an absolute http(s) URL; pass --base-url <url>.`);
+    throw new McpUsageError(`The spec's server URL '${printable(url)}' is not an absolute http(s) URL; pass --base-url <url>.`);
   }
   return url;
 }
 
-/** Reads each header's value from its environment variable; an error names the variable, never a value. */
+/** What the executor accepts as a header value. */
+const HEADER_VALUE = /^[\t\x20-\x7e]*$/;
+
+/**
+ * Reads each header's value from its environment variable. An error names the variable only: a value
+ * is a credential, and so may be text given as a header name by mistake. Names and values the
+ * executor would refuse fail here, because its own errors repeat the name.
+ */
 function resolveHeaders(settings: McpSettings, env: Readonly<Record<string, string | undefined>>): Record<string, string> {
   // A null-prototype record keeps a header named `__proto__`; only the environment's own
   // variables count, so an unset `toString` is missing rather than Object.prototype.toString.
   const headers: Record<string, string> = Object.create(null) as Record<string, string>;
   for (const [header, variable] of settings.headers.values()) {
+    if (!HEADER_NAME.test(header)) throw new McpUsageError(`The header read from environment variable ${variable} has an invalid name`);
     const value = Object.hasOwn(env, variable) ? env[variable] : undefined;
-    if (typeof value !== "string") throw new McpUsageError(`Environment variable ${variable} (for header ${header}) is not set`);
+    if (typeof value !== "string") throw new McpUsageError(`Environment variable ${variable} is not set`);
+    if (!HEADER_VALUE.test(value)) {
+      throw new McpUsageError(`Environment variable ${variable} must hold only printable ASCII characters to be sent as a header`);
+    }
     headers[header] = value;
   }
   return headers;
 }
 
+/** Control, format (bidirectional and zero-width), line and paragraph separator characters, and lone surrogates. */
+const UNPRINTABLE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/gu;
+
+/**
+ * Text from the API description, for display only: each unprintable character becomes a visible
+ * escape (`\x0a`, `\u202e`), so it can neither end its line nor drive or reorder the terminal.
+ */
+function printable(text: string): string {
+  return text.replace(UNPRINTABLE, (char) => {
+    const code = char.codePointAt(0)!;
+    if (code <= 0xff) return `\\x${code.toString(16).padStart(2, "0")}`;
+    return code <= 0xffff ? `\\u${code.toString(16).padStart(4, "0")}` : `\\u{${code.toString(16)}}`;
+  });
+}
+
 function describeOperation(operation: { method?: string; path: string; operationId?: string }): string {
-  return `${operation.method ?? "*"} ${operation.path}${operation.operationId ? ` (${operation.operationId})` : ""}`;
+  return printable(`${operation.method ?? "*"} ${operation.path}${operation.operationId ? ` (${operation.operationId})` : ""}`);
 }
 
 /** The `apifn mcp` flag for the `fromOpenAPI` option a skip reason names. */
@@ -346,17 +372,21 @@ function formatSkipped(result: FromOpenApiResult<undefined>): string {
   if (result.skipped.length === 0) return "";
   const lines = result.skipped.map((entry) => {
     const hint = FLAG_HINTS[entry.code] ? ` (${FLAG_HINTS[entry.code]})` : "";
-    return `  ${describeOperation(entry.operation)}: [${entry.code}] ${entry.reason}${hint}`;
+    return `  ${describeOperation(entry.operation)}: [${entry.code}] ${printable(entry.reason)}${hint}`;
   });
   return `Skipped operations (${result.skipped.length}):\n${lines.join("\n")}\n`;
 }
 
 function formatTools(result: FromOpenApiResult<undefined>): string {
-  const width = Math.max(0, ...result.tools.map((tool) => tool.name.length));
-  const opWidth = Math.max(0, ...result.tools.map((tool) => describeOperation(tool.operation).length));
-  const lines = result.tools.map((tool) => {
-    const access = tool.annotations.readOnlyHint ? "read-only" : "mutating";
-    return `  ${tool.name.padEnd(width)}  ${describeOperation(tool.operation).padEnd(opWidth)}  ${access}`;
+  const rows = result.tools.map((tool) => ({
+    name: printable(tool.name),
+    operation: describeOperation(tool.operation),
+    access: tool.annotations.readOnlyHint ? "read-only" : "mutating",
+  }));
+  const width = Math.max(0, ...rows.map((row) => row.name.length));
+  const opWidth = Math.max(0, ...rows.map((row) => row.operation.length));
+  const lines = rows.map(({ name, operation, access }) => {
+    return `  ${name.padEnd(width)}  ${operation.padEnd(opWidth)}  ${access}`;
   });
   return `Tools (${result.tools.length}):\n${lines.join("\n")}${lines.length ? "\n" : ""}`;
 }
@@ -372,7 +402,9 @@ export async function runMcpCommand(options: McpCommandOptions): Promise<number>
   const fail = (error: unknown) => {
     if (error instanceof StderrClosedError) return 2;
     try {
-      writeStderr(`${error instanceof Error ? error.message : String(error)}\n`);
+      // An error can quote the API description; its own line breaks (a YAML excerpt, say) stay.
+      const message = error instanceof Error ? error.message : String(error);
+      writeStderr(`${message.split("\n").map(printable).join("\n")}\n`);
     } catch {
       // A broken stderr sink still gets the exit code.
     }

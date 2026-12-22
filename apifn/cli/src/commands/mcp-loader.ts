@@ -82,22 +82,27 @@ async function load(request: McpLoadRequest): Promise<{ doc: Record<string, unkn
       "Config field openapi.security is not applied to router documents; declare security on each route's meta instead."
     );
   }
-  const unsecured: UnsecuredRoute[] = [];
+  const checked: CheckedRoute[] = [];
   let snapshot: Router<unknown> | undefined;
   const { doc } = await buildSpecFromRouter({
     routerPath: request.routerPath,
     cwd,
     config,
-    prepareRouter: (router) => (snapshot = snapshotRouter(router, unsecured)),
+    prepareRouter: (router) => (snapshot = snapshotRouter(router, checked)),
     securitySchemes: mcp.securitySchemes,
   });
-  // The document used the snapshot; changes to its unsecured routes could invalidate it.
-  for (const { listed, index, route, meta, name } of unsecured) {
+  // The document used the snapshot: a requirement declared since would be missing from the listing.
+  for (const { listed, index, route, meta, security, name } of checked) {
     const where = `Route ${name}`;
     if (ownData(listed, String(index), where)?.value !== route || !Object.is(ownData(route, "meta", where)?.value, meta)) {
       throw new Error(`${where}: its route or meta was replaced while the document was built`);
     }
-    if (isMetaObject(meta) && ownData(meta, "security", `${where}: meta`)?.value !== undefined) {
+    const now = isMetaObject(meta) ? ownData(meta, "security", `${where}: meta`)?.value : undefined;
+    // An absent or empty list adds no requirement: the operation keeps the one that was checked.
+    if (now === undefined || isEmptyList(now)) continue;
+    // Plain data first, so comparing it runs no router code; cloned, as the checked copy was.
+    assertSecurityRequirements(now, `${where}: meta.security`);
+    if (!isDeepStrictEqual(structuredClone(now), security)) {
       throw new Error(`${where}: its meta gained security while the document was built; declare it up front`);
     }
   }
@@ -106,11 +111,13 @@ async function load(request: McpLoadRequest): Promise<{ doc: Record<string, unkn
   return { doc: plainDocument(doc, "The router's OpenAPI document"), mcp };
 }
 
-interface UnsecuredRoute {
+/** A route as the snapshot read it, with the frozen copy of its `security` (undefined when absent). */
+interface CheckedRoute {
   listed: unknown[];
   index: number;
   route: object;
   meta: unknown;
+  security: unknown;
   name: string;
 }
 
@@ -120,7 +127,7 @@ interface UnsecuredRoute {
  * frozen. The document is built from this snapshot alone, so nothing the router does before or
  * after can change what was checked. Fails unless every `security` is absent or well-formed.
  */
-function snapshotRouter(router: Router<unknown>, unsecured: UnsecuredRoute[]): Router<unknown> {
+function snapshotRouter(router: Router<unknown>, checked: CheckedRoute[]): Router<unknown> {
   const listed: unknown = router.getRoutes();
   // Read by index, as the introspector's for...of iterates only a plain array with the built-in iterator.
   if (!Array.isArray(listed) || types.isProxy(listed) || !iteratesByIndex(listed)) {
@@ -135,8 +142,9 @@ function snapshotRouter(router: Router<unknown>, unsecured: UnsecuredRoute[]): R
     if (typeof method !== "string" || typeof routePath !== "string") throw new Error(`${where}: method and path must be strings`);
     const name = `${method.toUpperCase()} ${routePath}`;
     const security = isMetaObject(meta) ? ownData(meta, "security", `Route ${name}: meta`) : undefined;
-    if (security?.value === undefined) unsecured.push({ listed, index, route, meta, name });
-    return { method, path: routePath, meta: snapshotMeta(meta, name, security) };
+    const copy = snapshotMeta(meta, name, security);
+    checked.push({ listed, index, route, meta, security: security?.value === undefined ? undefined : (copy as { security: unknown }).security, name });
+    return { method, path: routePath, meta: copy };
   });
   return { getRoutes: () => routes } as unknown as Router<unknown>;
 }
@@ -190,6 +198,10 @@ const DESCRIPTOR_KEYS = [
   "headers",
   "security",
 ] as const;
+
+function isEmptyList(value: unknown): boolean {
+  return Array.isArray(value) && !types.isProxy(value) && value.length === 0;
+}
 
 function isMetaObject(meta: unknown): meta is object {
   return meta !== null && (typeof meta === "object" || typeof meta === "function");

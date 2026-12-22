@@ -63,6 +63,8 @@ const FLAGS: Record<string, "allowMutations" | "includeDeprecated" | "list" | nu
 };
 
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+/** An HTTP header name (an RFC 9110 token), as the executor requires. */
+export const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 
 function takesValue(name: string): boolean {
   return Object.hasOwn(SINGLE_OPTIONS, name) || REPEATED_OPTIONS.has(name);
@@ -77,7 +79,7 @@ function parseHeaderEnv(value: string): [string, string] {
   const eq = value.indexOf("=");
   const header = eq < 0 ? "" : value.slice(0, eq);
   const variable = eq < 0 ? "" : value.slice(eq + 1);
-  if (!header || !ENV_NAME.test(variable)) {
+  if (!HEADER_NAME.test(header) || !ENV_NAME.test(variable)) {
     throw new McpUsageError("--header-env expects <Header>=<ENV_VAR>, where <ENV_VAR> names an environment variable");
   }
   return [header, variable];

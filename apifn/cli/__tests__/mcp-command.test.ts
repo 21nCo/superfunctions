@@ -255,7 +255,7 @@ describe("apifn mcp --list and setup errors (built CLI)", () => {
       ["mcp", "--base-url", BASE, "--header-env", `X-Upstream-Key=${KEY_ENV}`, "--header-env", "X-Other=APIFN_MCP_TEST_MISSING", "--list"],
       { env: childEnv({ [KEY_ENV]: UPSTREAM_KEY }) }
     );
-    expectUsageFailure(result, "Environment variable APIFN_MCP_TEST_MISSING (for header X-Other) is not set");
+    expectUsageFailure(result, "Environment variable APIFN_MCP_TEST_MISSING is not set");
     expect(result.stderr + result.stdout).not.toContain(UPSTREAM_KEY);
   }, 30_000);
 
@@ -273,6 +273,64 @@ describe("apifn mcp --list and setup errors (built CLI)", () => {
 });
 
 describe("apifn mcp options and config (in process)", () => {
+  it("names the environment variable, never the header text or a value, when a header cannot be used", async () => {
+    const syntax = "--header-env expects <Header>=<ENV_VAR>";
+    const spaced = "Bearer test-header-text";
+    const token = "test-header-text";
+    const list = (cwd: string, ...argv: string[]) => runCaptured(["mcp", "--list", "--base-url", BASE, ...argv], { cwd });
+    vi.stubEnv(KEY_ENV, "test-value-\u00e9");
+    try {
+      const configured = await fixtureRouterConfig("apifn-mcp-header-name-", "", { headers: { [spaced]: KEY_ENV } });
+      for (const [result, message] of [
+        [await list(FIXTURE_DIR, "--header-env", `${spaced}=${KEY_ENV}`), syntax],
+        [await list(FIXTURE_DIR, "--header-env", `${spaced}=APIFN_MCP_TEST_MISSING`), syntax],
+        [await list(FIXTURE_DIR, "--header-env", `${token}=APIFN_MCP_TEST_MISSING`), "Environment variable APIFN_MCP_TEST_MISSING is not set"],
+        [await list(FIXTURE_DIR, "--header-env", `${token}=${KEY_ENV}`), `Environment variable ${KEY_ENV} must hold only printable ASCII`],
+        [await list(configured), `The header read from environment variable ${KEY_ENV} has an invalid name`],
+      ] as const) {
+        expectUsageFailure(result, message);
+        expect(result.stderr).not.toContain(token);
+        expect(result.stderr).not.toContain("test-value");
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  }, 60_000);
+
+  it("shows control and formatting characters of a spec as escapes, one row per operation, and selects tools as before", async () => {
+    const dir = await tempDir("apifn-mcp-display-");
+    const operationId = "first\nsecond\u001b\u202e";
+    const shown = "first\\x0asecond\\x1b\\u202e";
+    const spec = (server: string) => JSON.stringify({
+      openapi: "3.1.0",
+      info: { title: "Spec API", version: "0.9.0" },
+      servers: [{ url: server }],
+      paths: {
+        "/ping": { get: { operationId, responses: { 200: { description: "Pong" } } } },
+        "/skipped": {
+          get: { operationId: "skipped", parameters: [{ name: "a\nb", in: "cookie", required: true, schema: { type: "string" } }], responses: { 200: { description: "OK" } } },
+        },
+      },
+    });
+    await writeFile(path.join(dir, "openapi.json"), spec(BASE));
+    const list = (...argv: string[]) => runCaptured(["mcp", "--spec", "openapi.json", "--list", ...argv], { cwd: dir });
+    const all = await list();
+    expectToolTable(all, 1);
+    expect(all.stdout.split("\n")).toEqual([
+      "Tools (1):",
+      expect.stringContaining(`GET /ping (${shown})  read-only`),
+      "Skipped operations (1):",
+      expect.stringContaining("a\\x0ab"),
+      "",
+    ]);
+    expect(all.stdout.replaceAll("\n", "")).not.toMatch(/[\p{Cc}\p{Cf}]/u);
+    // Selectors still match the operationId as the spec writes it, not as it is shown.
+    expectToolTable(await list("--include", operationId), 1);
+    expectToolTable(await list("--exclude", operationId), 0);
+    await writeFile(path.join(dir, "openapi.json"), spec("ftp://example.test/\n\u001b"));
+    expectUsageFailure(await list(), "server URL 'ftp://example.test/\\x0a\\x1b' is not an absolute http(s) URL");
+  }, 60_000);
+
   it("lists a router's secured route through the mcp block's securitySchemes", async () => {
     const dir = await tempDir("apifn-mcp-schemes-");
     await writeFile(
@@ -355,7 +413,7 @@ describe("apifn mcp options and config (in process)", () => {
       [["--list", "--http", "8080", "--base-url", BASE], "Unknown option `--http`"],
       [["--list", "--timeout", "2147483648", "--base-url", BASE], "--timeout must be an integer from 1 to 2147483647"],
       // Only the environment's own variables count: Object.prototype.toString is not a value.
-      [["--list", "--header-env", "X-Odd=toString", "--base-url", BASE], "Environment variable toString (for header X-Odd) is not set"],
+      [["--list", "--header-env", "X-Odd=toString", "--base-url", BASE], "Environment variable toString is not set"],
       [["--base-url", BASE], SERVING_UNAVAILABLE],
     ];
     for (const [argv, message] of cases) {
@@ -927,6 +985,19 @@ describe("apifn mcp loader", () => {
       ];
     }).map(([file, source, methodPath]) =>
       [file, source, `Route ${methodPath}: its meta gained security while the document was built`]);
+    // Security already declared, then replaced or changed in place, is compared with what was checked.
+    for (const [file, declared, effect] of [
+      ["late-empty.ts", "[]", "meta.security = [{ keyAuth: [] }]"],
+      ["late-empty-push.ts", "[]", "meta.security.push({ keyAuth: [] })"],
+      ["late-optional.ts", "[{}]", "meta.security[0].keyAuth = []"],
+      ["late-second-scheme.ts", "[{ keyAuth: [] }]", "meta.security[0].otherAuth = []"],
+    ]) {
+      lateRouters.push([
+        file,
+        metaRouter(`const meta = { operationId: "getSecret", security: ${declared}, responses: ${lateDescription(effect, "Secret")} };\n`),
+        "Route GET /secret: its meta gained security while the document was built",
+      ]);
+    }
     const securedMeta = `{ security: [{ keyAuth: [] }] }`;
     const replacements = [
       ["late-replace-meta.ts", `first.meta = ${securedMeta}`],
@@ -941,7 +1012,8 @@ describe("apifn mcp loader", () => {
       ]);
     }
     for (const [file, source] of lateRouters) await writeFile(path.join(dir, file), source);
-    await writeFile(path.join(dir, "unchanged-undefined.ts"), router("undefined"));
+    const openRouters = [["unchanged-undefined.ts", "undefined"], ["unchanged-empty.ts", "[]"], ["unchanged-optional.ts", "[{}]"]];
+    for (const [file, security] of openRouters) await writeFile(path.join(dir, file), router(security));
     // A checked meta whose response removes its security while the document is built: served as checked.
     await writeFile(
       path.join(dir, "late-delete.ts"),
@@ -1038,7 +1110,9 @@ describe("apifn mcp loader", () => {
       expectToolTable(valid, 0, { file });
       expect(valid.stdout).toMatch(/GET \/secret \(getSecret\): \[unsupported-by-executor\] the security scheme "keyAuth"/);
     }
-    expectToolTable(await runCaptured(["mcp", "unchanged-undefined.ts", "--base-url", BASE, "--list"], { cwd: dir }), 1);
+    for (const [file] of openRouters) {
+      expectToolTable(await runCaptured(["mcp", file, "--base-url", BASE, "--list"], { cwd: dir }), 1, { file });
+    }
 
     for (const [argv, cwd, message] of [
       ...securityRouters.flatMap(([file, , message]) =>
