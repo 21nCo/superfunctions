@@ -4,7 +4,7 @@
  */
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { build } from "tsup";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -418,12 +418,13 @@ describe("apifn mcp dispatch and process state", () => {
     [["mcp", "--timeout", "soon", "--help"], "--timeout must be an integer"],
     [["mcp", "--max-response-bytes", "0", "-h"], "--max-response-bytes must be an integer"],
     [["--unknown", "mcp", "--list"], "Unknown option `--unknown`"],
+    [["--base-ulr", BASE, "mcp", "--list"], "Unknown option `--base-ulr`"],
     [["--allow-mutations", "mcp", "init", "--timeout", "0", "--help"], "--timeout must be an integer"],
     [["--noColor", "mcp", "init", "--timeout", "0", "--help"], "--timeout must be an integer"],
     [["--include-deprecated", "mcp", "generate", "--timeout", "bad", "--help"], "--timeout must be an integer"],
     [["--allow-mutations", "mcp", "check", "--timeout", "bad", "-h"], "--timeout must be an integer"],
     [["--prefix=", "mcp", "init", "--help"], "--prefix requires a value"],
-    [["--http=", "mcp", "init", "--help"], "Unknown option `--http=`"],
+    [["--http=", "mcp", "init", "--help"], "Unknown option `--http`"],
     [["--allow-mutations=", "mcp", "init", "--help"], "--allow-mutations takes no value"],
     [["--typo", "mcp", "init", "--help"], "Unknown option `--typo`"],
     [["--allow-mutations", "--typo", "mcp", "init", "--help"], "Unknown option `--typo`"],
@@ -434,6 +435,17 @@ describe("apifn mcp dispatch and process state", () => {
     const result = await runBin(argv);
     expectUsageFailure(result, message);
     expect(result.stderr.trimEnd().split("\n")).toHaveLength(1);
+  });
+
+  it.each([
+    ["--header-env", `Authorization=Bearer ${UPSTREAM_KEY}`],
+    ["--header-env", UPSTREAM_KEY],
+    [`--header-envs=Authorization=${UPSTREAM_KEY}`],
+    ["router.ts", UPSTREAM_KEY],
+  ])("never repeats a credential passed by mistake (%s)", async (...argv) => {
+    const result = await runBin([...LIST_ARGV, ...argv]);
+    expectUsageFailure(result, /--header-env expects|Unknown option `--header-envs`|at most one \[routerPath\], got 2/);
+    expect(result.stderr).not.toContain(UPSTREAM_KEY);
   });
 
   it("treats a sibling command name after MCP as the router path", async () => {
@@ -600,6 +612,17 @@ describe("apifn mcp loader", () => {
     expect(output.stdout).not.toContain("\uFFFD");
   }, 30_000);
 
+  /** The binary with a loader that writes its pid to a file, then prints without end. */
+  async function blockedStderr() {
+    const cwd = await configDir(
+      "apifn-mcp-blocked-stderr-",
+      `import { writeFileSync } from "node:fs";\nprocess.on("SIGTERM", () => {});\n` +
+        `writeFileSync("loader-writing", String(process.pid));\n` +
+        `for (;;) await new Promise((resolve) => process.stderr.write("^".repeat(65536), () => setTimeout(resolve, 1)));\n`,
+    );
+    return { ...spawnBin(LIST_ARGV, { cwd }), cwd };
+  }
+
   const outputModes = process.platform === "win32" ? ["list"] : ["list", "signal"];
   it.each(outputModes)("applies stderr backpressure during loader output (%s)", async (mode) => {
     const size = 16 * 1024 * 1024;
@@ -634,6 +657,23 @@ describe("apifn mcp loader", () => {
       expect(existsSync(path.join(cwd, "loader-flushed"))).toBe(true);
     }
     expect(output.stdout).not.toContain("^");
+  }, 30_000);
+
+  itWithSignals("ends by the signal after the two-second drain when stderr stays blocked", async () => {
+    const { child, cwd } = await blockedStderr();
+    child.stderr.pause();
+    await vi.waitFor(() => expect(existsSync(path.join(cwd, "loader-writing"))).toBe(true), { timeout: 10_000 });
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    await expectEndsBySignal(child, "SIGTERM", 4_000);
+  }, 30_000);
+
+  it("exits 2, leaving no loader behind, when the reader of the binary's stderr closes it", async () => {
+    const { child, cwd } = await blockedStderr();
+    const exited = exitOf(child);
+    await vi.waitFor(() => expect(existsSync(path.join(cwd, "loader-writing"))).toBe(true), { timeout: 10_000 });
+    child.stderr.destroy();
+    expect(await settleWithin(exited, LOADER_KILL_GRACE_MS + 5_000)).toEqual({ code: 2, signal: null });
+    expectProcessGone(Number(await readFile(path.join(cwd, "loader-writing"), "utf8")));
   }, 30_000);
 
   it("forwards both loader pipes when stderr stays paused past the loader exit cap", async () => {

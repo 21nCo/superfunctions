@@ -264,7 +264,7 @@ function plainDocument(doc: unknown, source: string): Record<string, unknown> {
 
 /**
  * Exits once everything written to stdout and stderr so far has been handed to the pipes the
- * server reads: on platforms where pipe writes are asynchronous, `process.exit` would drop it.
+ * command reads: on platforms where pipe writes are asynchronous, `process.exit` would drop it.
  * Data already in a pipe survives the exit; the command reads it to end of file.
  */
 function flushThenExit(): void {

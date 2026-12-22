@@ -7,9 +7,13 @@
  *     [--include <selector>]... [--exclude <selector>]... [--allow-mutations] [--include-deprecated]
  *     [--prefix <prefix>] [--header-env <Header>=<ENV_VAR>]... [--timeout <ms>]
  *     [--max-response-bytes <n>] [--list]
+ *
+ * The token rules are check's (argv.ts). The option reader is its own: options here can repeat,
+ * and no error repeats an argument's value, which may be a credential passed by mistake.
  */
 
 import type { CAC } from "cac";
+import { attachSeparateValues, isSeparateValue, kebab, SHORT_FLAGS } from "./argv.js";
 
 export class McpUsageError extends Error {}
 
@@ -58,21 +62,15 @@ const FLAGS: Record<string, "allowMutations" | "includeDeprecated" | "list" | nu
   version: null,
 };
 
-const SHORT_FLAGS = new Set(["-h", "-v"]);
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
-
-/** cac accepts `--baseUrl` for `--base-url`; compare names in kebab case. */
-function kebab(name: string): string {
-  return name.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
-}
 
 function takesValue(name: string): boolean {
   return Object.hasOwn(SINGLE_OPTIONS, name) || REPEATED_OPTIONS.has(name);
 }
 
-/** A separate value is anything but a `--` option or a short flag, so `--prefix -x` is a value. */
-function isSeparateValue(next: string | undefined): next is string {
-  return next !== undefined && !next.startsWith("--") && !SHORT_FLAGS.has(next);
+/** Names the option only: what follows `=` may be a credential. */
+function unknownOption(token: string): McpUsageError {
+  return new McpUsageError(`Unknown option \`${token.split("=", 1)[0]}\``);
 }
 
 function parseHeaderEnv(value: string): [string, string] {
@@ -80,7 +78,7 @@ function parseHeaderEnv(value: string): [string, string] {
   const header = eq < 0 ? "" : value.slice(0, eq);
   const variable = eq < 0 ? "" : value.slice(eq + 1);
   if (!header || !ENV_NAME.test(variable)) {
-    throw new McpUsageError(`--header-env expects <Header>=<ENV_VAR>, got '${value}'`);
+    throw new McpUsageError("--header-env expects <Header>=<ENV_VAR>, where <ENV_VAR> names an environment variable");
   }
   return [header, variable];
 }
@@ -105,7 +103,7 @@ function readLongOption(argv: string[], i: number, args: McpArgs, given: Set<str
     }
     return separate ? 2 : 1;
   }
-  if (!Object.hasOwn(FLAGS, name)) throw new McpUsageError(`Unknown option \`${token}\``);
+  if (!Object.hasOwn(FLAGS, name)) throw unknownOption(token);
   if (eq !== -1) throw new McpUsageError(`--${name} takes no value`);
   const next = argv[i + 1];
   if (next === "true" || next === "false") {
@@ -131,7 +129,7 @@ export function parseMcpArgv(argv: string[]): McpArgs {
       continue;
     }
     if (token.startsWith("-") && token !== "-" && !SHORT_FLAGS.has(token)) {
-      throw new McpUsageError(`Unknown option \`${token}\``);
+      throw unknownOption(token);
     }
     if (!SHORT_FLAGS.has(token)) positionals.push(token);
     i += 1;
@@ -140,7 +138,7 @@ export function parseMcpArgv(argv: string[]): McpArgs {
   if (positionals[0] !== "mcp") throw new McpUsageError("apifn mcp: the command name must be the first operand");
   const operands = positionals.slice(1);
   if (operands.length > 1) {
-    throw new McpUsageError(`apifn mcp takes at most one [routerPath], got ${operands.length}: ${operands.join(" ")}`);
+    throw new McpUsageError(`apifn mcp takes at most one [routerPath], got ${operands.length}`);
   }
   args.routerPath = operands[0];
   if (args.routerPath !== undefined && args.specPath !== undefined) {
@@ -150,7 +148,7 @@ export function parseMcpArgv(argv: string[]): McpArgs {
 }
 
 export function mcpCacArgv(cli: CAC, argv: string[]): string[] | undefined {
-  const attached = attachMcpValues(argv);
+  const attached = attachSeparateValues(argv, takesValue);
   const operand = attached.findIndex((arg) => arg === "--" || arg === "-" || !arg.startsWith("-"));
   if (attached[operand] !== "mcp") return;
   const previous = kebab(attached[operand - 1] ?? "");
@@ -158,19 +156,4 @@ export function mcpCacArgv(cli: CAC, argv: string[]): string[] | undefined {
     (option) => !option.isBoolean && option.names.some((name) => previous === (name.length === 1 ? `-${name}` : `--${kebab(name)}`))
   )) return;
   return ["mcp", ...argv.filter((arg) => SHORT_FLAGS.has(arg) || ["--help", "--version", "--quiet"].includes(arg))];
-}
-
-export function attachMcpValues(argv: string[]): string[] {
-  const attached: string[] = [];
-  for (let i = 0; i < argv.length; i += 1) {
-    const token = argv[i];
-    const plain = token.startsWith("--") && !token.includes("=");
-    if (plain && takesValue(kebab(token.slice(2))) && isSeparateValue(argv[i + 1])) {
-      attached.push(`${token}=${argv[i + 1]}`);
-      i += 1;
-    } else {
-      attached.push(token);
-    }
-  }
-  return attached;
 }

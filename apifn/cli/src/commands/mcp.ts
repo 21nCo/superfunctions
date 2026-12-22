@@ -37,6 +37,9 @@ interface McpSettings {
 const MAX_TIMEOUT_MS = 2_147_483_647;
 /** How long a stopped loader has to exit after SIGTERM before it gets SIGKILL. */
 export const LOADER_KILL_GRACE_MS = 1_000;
+/** This process's stderr broke (its reader closed it), so an error cannot be reported there either. */
+class StderrClosedError extends McpUsageError {}
+
 const PIPE_IDLE_MS = 500;
 const PIPE_CAP_MS = 5_000;
 
@@ -142,6 +145,12 @@ async function loadInChild(
   // exception: the first failure stops the loader and fails the load.
   let forwardError: unknown;
   let finalRead = false;
+  // process.stderr reports a closed reader (EPIPE) as an event, after write() has returned.
+  const onStderrError = (error: Error) => {
+    forwardError ??= new StderrClosedError(error.message);
+    terminate();
+  };
+  if (!writeStderr) process.stderr.on("error", onStderrError);
   const output = [child.stdout, child.stderr].filter((stream) => stream !== null);
   const resumeOutput = () => output.forEach((stream) => stream.resume());
   for (const stream of output) {
@@ -161,6 +170,12 @@ async function loadInChild(
       }
     });
   }
+  // Stopped while stderr is blocked: what the paused pipes hold cannot be delivered, so waiting
+  // for it would only delay the exit.
+  let exited = false;
+  const releaseIfStopped = () => {
+    if (exited && signal?.aborted && output.some((stream) => stream.isPaused())) output.forEach((stream) => stream.destroy());
+  };
   // At the cap, let queued reads reach stderr even if it is backpressured, then release inherited pipes.
   let reads = 0;
   let pipeTimer: NodeJS.Timeout | undefined;
@@ -170,8 +185,8 @@ async function loadInChild(
       setImmediate(() => {
         if (output.every((stream) => stream.closed)) return;
         const busy = reads !== seen || output.some((stream) => !stream.closed && stream.isPaused());
-        if (busy && Date.now() < deadline && forwardError === undefined) checkPipesAfterIdle(deadline);
-        else if (!finalRead && !signal?.aborted && forwardError === undefined && busy) {
+        if (busy && !signal?.aborted && Date.now() < deadline && forwardError === undefined) checkPipesAfterIdle(deadline);
+        else if (busy && !finalRead && !signal?.aborted && forwardError === undefined) {
           finalRead = true;
           resumeOutput();
           checkPipesAfterIdle(deadline);
@@ -179,13 +194,18 @@ async function loadInChild(
       });
     }, PIPE_IDLE_MS).unref();
   };
-  child.once("exit", () => checkPipesAfterIdle(Date.now() + PIPE_CAP_MS));
+  child.once("exit", () => {
+    exited = true;
+    checkPipesAfterIdle(Date.now() + PIPE_CAP_MS);
+    releaseIfStopped();
+  });
   for (const stream of output) {
     stream.once("close", () => {
       if (output.every((each) => each.closed)) clearTimeout(pipeTimer);
     });
   }
   signal?.addEventListener("abort", terminate, { once: true });
+  signal?.addEventListener("abort", releaseIfStopped, { once: true });
   try {
     const { result, code, spawnError } = await new Promise<{ result?: McpLoadResult; code: number | null; spawnError?: Error }>(
       (resolve) => {
@@ -213,6 +233,7 @@ async function loadInChild(
     );
     if (signal?.aborted) return undefined;
     if (spawnError) throw new McpUsageError(`apifn mcp could not start its loader: ${spawnError.message}`);
+    if (forwardError instanceof StderrClosedError) throw forwardError;
     if (forwardError !== undefined) {
       const reason = forwardError instanceof Error ? forwardError.message : String(forwardError);
       throw new McpUsageError(`apifn mcp could not forward the loader's output: ${reason}`);
@@ -223,7 +244,8 @@ async function loadInChild(
     if (result?.ok === false) throw new McpUsageError(String(result.error));
     throw new McpUsageError(`Loading the config and router stopped before it finished (exit code ${code ?? "none"})`);
   } finally {
-    process.stderr.off("drain", resumeOutput);
+    process.stderr.off("drain", resumeOutput).off("error", onStderrError);
+    signal?.removeEventListener("abort", releaseIfStopped);
     signal?.removeEventListener("abort", terminate);
     // Every path, a throw included, leaves no loader behind waiting on its IPC channel.
     terminate();
@@ -315,6 +337,7 @@ export async function runMcpCommand(options: McpCommandOptions): Promise<number>
   const { args } = options;
   const writeStderr = options.writeStderr ?? ((text: string) => process.stderr.write(text));
   const fail = (error: unknown) => {
+    if (error instanceof StderrClosedError) return 2;
     try {
       writeStderr(`${error instanceof Error ? error.message : String(error)}\n`);
     } catch {

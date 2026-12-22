@@ -15,7 +15,7 @@ import { runMockCommand } from "./commands/mock.js";
 import { runSnippetCommand } from "./commands/snippet.js";
 import { runSdkGenerateCommand } from "./commands/sdk.js";
 import { parseMcpArgv, runMcpCommand } from "./commands/mcp.js";
-import { mcpCacArgv, type McpArgs } from "./commands/mcp-args.js";
+import { mcpCacArgv, McpUsageError, type McpArgs } from "./commands/mcp-args.js";
 import { createOutput } from "./utils/output.js";
 
 export { defineConfig, loadConfig };
@@ -606,7 +606,15 @@ export async function runCli(
   );
   const checkInvocation = isCheckInvocation(argv);
   const mcpArgv = mcpCacArgv(cli, argv);
-  if (!mcpArgv) mcpCommand.isMatched = () => false;
+  // cac gives an unknown option the next token, so it can claim `--typo value mcp`, which is not
+  // an mcp invocation here: remember the claim, to report the option if no command takes argv.
+  let mcpClaimed = false;
+  if (!mcpArgv) {
+    mcpCommand.isMatched = (name) => {
+      mcpClaimed = name === "mcp";
+      return false;
+    };
+  }
   let trustOptions: ReturnType<typeof readCollectionTrustOptions>;
   try {
     trustOptions = readCollectionTrustOptions(argv);
@@ -619,6 +627,7 @@ export async function runCli(
     }
 
     cli.parse(["node", "apifn", ...cacArgv], { run: false });
+    if (mcpClaimed && !cli.matchedCommand && !cli.options.help && !cli.options.version) parseMcpArgv(argv);
     await cli.runMatchedCommand();
   } catch (error) {
     const usageExit = ["check", "test", "mcp"].includes(cli.matchedCommandName ?? "") ? 2 : 1;
@@ -629,7 +638,7 @@ export async function runCli(
       color: false,
     });
     output.error(message);
-    return cli.rawArgs.length ? usageExit : 2;
+    return error instanceof McpUsageError || !cli.rawArgs.length ? 2 : usageExit;
   }
 
   return exitCode;
