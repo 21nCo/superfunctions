@@ -156,6 +156,8 @@ export interface DownloadDescriptorCacheOptions<TDescriptor = DownloadDescriptor
   maxTtlMs?: number;
   expirySkewMs?: number;
   now?: () => number;
+  /** Optional monotonic elapsed-time clock (ms). Defaults to `performance.now` when `now` is omitted. */
+  monotonicNow?: () => number;
   validate?: (descriptor: unknown) => TDescriptor;
   shouldCache?: (descriptor: TDescriptor) => boolean;
   clone?: (descriptor: TDescriptor) => TDescriptor;
@@ -182,9 +184,25 @@ interface ScopedTarget {
   intent: DownloadDescriptorIntent;
 }
 
+interface ClockReading {
+  wallMs: number;
+  monoMs: number | undefined;
+  clockEpoch: number;
+}
+
+interface EntryExpiry {
+  clockEpoch: number;
+  wallHardExpiresAtMs: number | undefined;
+  monoHardExpiresAtMs: number | undefined;
+  wallFreshUntilMs: number | undefined;
+  monoFreshUntilMs: number | undefined;
+}
+
 interface CacheEntry<TDescriptor> extends ScopedTarget {
   descriptor: TDescriptor;
-  freshUntilMs: number;
+  clockEpoch: number;
+  wallFreshUntilMs: number | undefined;
+  monoFreshUntilMs: number | undefined;
 }
 
 interface InFlightWaiter<TDescriptor> {
@@ -199,6 +217,7 @@ interface InFlightRecord<TDescriptor> extends ScopedTarget {
   scopeKey: string;
   generation: number;
   isRefresh: boolean;
+  isBuiltIn: boolean;
   controller: AbortController;
   waiters: Set<InFlightWaiter<TDescriptor>>;
   completing: boolean;
@@ -500,7 +519,7 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
   if (options.subscribeScope !== undefined && options.getScope === undefined) {
     throw new TypeError('subscribeScope requires getScope');
   }
-  for (const key of ['getScope', 'subscribeScope', 'getAuthHeaders', 'verifyBinding', 'resolve', 'fetch', 'now', 'validate', 'shouldCache', 'clone'] as const) {
+  for (const key of ['getScope', 'subscribeScope', 'getAuthHeaders', 'verifyBinding', 'resolve', 'fetch', 'now', 'monotonicNow', 'validate', 'shouldCache', 'clone'] as const) {
     if (options[key] !== undefined && typeof options[key] !== 'function') {
       throw new TypeError(`${key} must be a function`);
     }
@@ -536,7 +555,9 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
       ? Math.min(DEFAULT_DOWNLOAD_DESCRIPTOR_CACHE_EXPIRY_SKEW_MS, Math.floor(hostTtlMs / 5))
       : DEFAULT_DOWNLOAD_DESCRIPTOR_CACHE_EXPIRY_SKEW_MS;
   const expirySkewMs = normalizeInt(options.expirySkewMs, defaultSkew, 0, 'expirySkewMs');
-  const nowFn = options.now ?? Date.now;
+  const wallNowFn = options.now ?? (() => Date.now());
+  const explicitMonoNowFn = options.monotonicNow;
+  const useDefaultPerformanceNow = options.now === undefined && explicitMonoNowFn === undefined;
   const getScopeFn = options.getScope;
   const getAuthHeadersFn = options.getAuthHeaders;
   const verifyBindingFn = options.verifyBinding;
@@ -555,13 +576,55 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
   let activeScopeKey: string | null = activeScope ? scopeKeyOf(activeScope) : null;
   let generation = 0;
   let disposed = false;
+  let lastWallMs: number | undefined;
+  let lastMonoMs: number | undefined;
+  let clockEpoch = 0;
 
-  function readNow(): number {
-    const value = nowFn();
-    if (typeof value !== 'number' || !Number.isFinite(value)) {
+  function readClock(): ClockReading {
+    const wallMs = wallNowFn();
+    if (typeof wallMs !== 'number' || !Number.isFinite(wallMs)) {
       throw cacheError('FILEFN_DESCRIPTOR_CACHE_INVALID_EXPIRY', 'Clock returned a non-finite timestamp');
     }
-    return value;
+    let monoMs: number | undefined;
+    if (explicitMonoNowFn) {
+      const rawMono = explicitMonoNowFn();
+      if (typeof rawMono !== 'number' || !Number.isFinite(rawMono)) {
+        throw cacheError('FILEFN_DESCRIPTOR_CACHE_INVALID_EXPIRY', 'Monotonic clock returned a non-finite timestamp');
+      }
+      monoMs = rawMono;
+    } else if (useDefaultPerformanceNow && typeof performance !== 'undefined' && typeof performance.now === 'function') {
+      const rawMono = performance.now();
+      if (typeof rawMono !== 'number' || !Number.isFinite(rawMono)) {
+        throw cacheError('FILEFN_DESCRIPTOR_CACHE_INVALID_EXPIRY', 'Monotonic clock returned a non-finite timestamp');
+      }
+      monoMs = rawMono;
+    }
+    if (monoMs !== undefined) {
+      if (lastMonoMs !== undefined && monoMs < lastMonoMs) clockEpoch += 1;
+      lastMonoMs = monoMs;
+    } else if (lastWallMs !== undefined && wallMs < lastWallMs) {
+      clockEpoch += 1;
+    }
+    lastWallMs = wallMs;
+    return { wallMs, monoMs, clockEpoch };
+  }
+
+  function isFresh(
+    expiry: { clockEpoch: number; wallFreshUntilMs: number | undefined; monoFreshUntilMs: number | undefined },
+    now: ClockReading,
+  ): boolean {
+    if (expiry.clockEpoch !== now.clockEpoch) return false;
+    if (expiry.wallFreshUntilMs !== undefined && now.wallMs >= expiry.wallFreshUntilMs) return false;
+    if (expiry.monoFreshUntilMs !== undefined && (now.monoMs === undefined || now.monoMs >= expiry.monoFreshUntilMs)) return false;
+    return expiry.wallFreshUntilMs !== undefined || expiry.monoFreshUntilMs !== undefined;
+  }
+
+  function isHardExpired(expiry: EntryExpiry, now: ClockReading): boolean {
+    if (expiry.wallHardExpiresAtMs === undefined && expiry.monoHardExpiresAtMs === undefined) return false;
+    if (expiry.clockEpoch !== now.clockEpoch) return true;
+    if (expiry.wallHardExpiresAtMs !== undefined && now.wallMs >= expiry.wallHardExpiresAtMs) return true;
+    if (expiry.monoHardExpiresAtMs !== undefined && (now.monoMs === undefined || now.monoMs >= expiry.monoHardExpiresAtMs)) return true;
+    return false;
   }
 
   function drainRecord(record: InFlightRecord<TDescriptor>, deliver: (waiter: InFlightWaiter<TDescriptor>) => void): boolean {
@@ -762,11 +825,11 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
     return { ...target, key: entryKeyOf(target), scopeKey: scopeKeyOf(scope) };
   }
 
-  function storeEntry(key: string, entry: CacheEntry<TDescriptor>, nowMs: number): void {
+  function storeEntry(key: string, entry: CacheEntry<TDescriptor>, now: ClockReading): void {
     entries.delete(key);
     if (entries.size >= maxEntries) {
       for (const [k, existing] of entries) {
-        if (nowMs >= existing.freshUntilMs) entries.delete(k);
+        if (!isFresh(existing, now)) entries.delete(k);
       }
     }
     while (entries.size >= maxEntries) {
@@ -778,29 +841,56 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
   }
 
   function computeExpiry(
-    startedAt: number,
+    started: ClockReading,
     wrapper: ResolvedDownloadDescriptor<TDescriptor> | null,
-  ): { hardExpiresAtMs: number | undefined; freshUntilMs: number | undefined } {
-    let authoritativeExpiresAtMs =
+  ): EntryExpiry {
+    let wallHardExpiresAtMs =
       wrapper?.expiresAt !== undefined && wrapper.expiresAt !== null ? parseExpiresAt(wrapper.expiresAt) : undefined;
+    let monoHardExpiresAtMs =
+      wallHardExpiresAtMs !== undefined && started.monoMs !== undefined
+        ? started.monoMs + (wallHardExpiresAtMs - started.wallMs)
+        : undefined;
     if (wrapper?.ttlMs !== undefined) {
       if (typeof wrapper.ttlMs !== 'number' || !Number.isFinite(wrapper.ttlMs) || wrapper.ttlMs < 0) {
         throw cacheError('FILEFN_DESCRIPTOR_CACHE_INVALID_EXPIRY', 'Descriptor ttlMs must be a non-negative finite number');
       }
-      const fromTtl = startedAt + wrapper.ttlMs;
-      authoritativeExpiresAtMs = authoritativeExpiresAtMs === undefined ? fromTtl : Math.min(authoritativeExpiresAtMs, fromTtl);
+      const wallFromTtl = started.wallMs + wrapper.ttlMs;
+      wallHardExpiresAtMs = wallHardExpiresAtMs === undefined ? wallFromTtl : Math.min(wallHardExpiresAtMs, wallFromTtl);
+      if (started.monoMs !== undefined) {
+        const monoFromTtl = started.monoMs + wrapper.ttlMs;
+        monoHardExpiresAtMs = monoHardExpiresAtMs === undefined ? monoFromTtl : Math.min(monoHardExpiresAtMs, monoFromTtl);
+      }
     }
-    const hardExpiresAtMs =
-      authoritativeExpiresAtMs !== undefined
-        ? authoritativeExpiresAtMs
-        : hostTtlMs !== undefined
-          ? startedAt + hostTtlMs
-          : undefined;
-    if (hardExpiresAtMs === undefined) {
-      return { hardExpiresAtMs: undefined, freshUntilMs: undefined };
+    if (wallHardExpiresAtMs === undefined && hostTtlMs !== undefined) {
+      wallHardExpiresAtMs = started.wallMs + hostTtlMs;
+      if (started.monoMs !== undefined) {
+        monoHardExpiresAtMs = started.monoMs + hostTtlMs;
+      }
     }
-    const cacheExpiresAtMs = maxTtlMs !== undefined ? Math.min(hardExpiresAtMs, startedAt + maxTtlMs) : hardExpiresAtMs;
-    return { hardExpiresAtMs, freshUntilMs: cacheExpiresAtMs - expirySkewMs };
+    if (wallHardExpiresAtMs === undefined) {
+      return {
+        clockEpoch: started.clockEpoch,
+        wallHardExpiresAtMs: undefined,
+        monoHardExpiresAtMs: undefined,
+        wallFreshUntilMs: undefined,
+        monoFreshUntilMs: undefined,
+      };
+    }
+    const wallCacheExpiresAtMs =
+      maxTtlMs !== undefined ? Math.min(wallHardExpiresAtMs, started.wallMs + maxTtlMs) : wallHardExpiresAtMs;
+    const monoCacheExpiresAtMs =
+      monoHardExpiresAtMs !== undefined
+        ? maxTtlMs !== undefined
+          ? Math.min(monoHardExpiresAtMs, started.monoMs! + maxTtlMs)
+          : monoHardExpiresAtMs
+        : undefined;
+    return {
+      clockEpoch: started.clockEpoch,
+      wallHardExpiresAtMs,
+      monoHardExpiresAtMs,
+      wallFreshUntilMs: wallCacheExpiresAtMs - expirySkewMs,
+      monoFreshUntilMs: monoCacheExpiresAtMs !== undefined ? monoCacheExpiresAtMs - expirySkewMs : undefined,
+    };
   }
 
   async function verifyResolvedBinding(
@@ -958,7 +1048,7 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
       }
 
       const targetGen = generation;
-      let startedAt = readNow();
+      let started = readClock();
       assertLookupLive(target, targetGen, request.signal);
       const forceRefresh = Boolean(request.forceRefresh);
 
@@ -967,17 +1057,17 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
       } else {
         const cached = entries.get(target.key);
         if (cached) {
-          if (startedAt < cached.freshUntilMs) {
+          if (isFresh(cached, started)) {
             const cloned = cloneFn(cached.descriptor);
             assertLookupLive(target, targetGen, request.signal, cached);
-            const hitNowMs = readNow();
+            const hitNow = readClock();
             assertLookupLive(target, targetGen, request.signal, cached);
-            if (hitNowMs < cached.freshUntilMs) {
+            if (isFresh(cached, hitNow)) {
               entries.delete(target.key);
               entries.set(target.key, cached);
               return cloned;
             }
-            startedAt = hitNowMs;
+            started = hitNow;
           }
           if (entries.get(target.key) === cached) entries.delete(target.key);
         }
@@ -990,7 +1080,8 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
         !existing.stale &&
         !existing.settled &&
         existing.generation === generation &&
-        (!forceRefresh || existing.isRefresh)
+        (!forceRefresh || existing.isRefresh) &&
+        (!useBuiltInTransport || existing.isBuiltIn)
       ) {
         if (pruneAbortedWaiters(existing)) {
           return attachWaiter(existing, request.signal);
@@ -1002,6 +1093,7 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
         ...target,
         generation,
         isRefresh: forceRefresh,
+        isBuiltIn: useBuiltInTransport,
         controller: new AbortController(),
         waiters: new Set(),
         completing: false,
@@ -1029,10 +1121,24 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
             rawResult = await descriptorOperation({ signal: record.controller.signal, ...transportBounds }, async (bounds) => {
               bounds.check();
               if (!ensureLiveOrSettle(record)) return undefined;
-              const rawHeaders = await untilCancelled(getAuthHeadersFn!(frozenScope, bounds.transportSignal), bounds);
+              let rawHeaders: Record<string, string> | null | undefined;
+              try {
+                rawHeaders = await untilCancelled(getAuthHeadersFn!(frozenScope, bounds.transportSignal), bounds);
+              } catch {
+                bounds.check();
+                if (!ensureLiveOrSettle(record)) return undefined;
+                throw new Error('Download descriptor request failed');
+              }
               bounds.check();
               if (!ensureLiveOrSettle(record)) return undefined;
-              boundAuthHeaders = normalizeAuthHeaders(rawHeaders);
+              try {
+                boundAuthHeaders = normalizeAuthHeaders(rawHeaders);
+              } catch (error) {
+                if (error instanceof DownloadDescriptorCacheError) throw error;
+                bounds.check();
+                if (!ensureLiveOrSettle(record)) return undefined;
+                throw new Error('Download descriptor request failed');
+              }
               bounds.check();
               const boundFetch: typeof fetch = (input, init) => {
                 bounds.check();
@@ -1087,10 +1193,10 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
           await verifyResolvedBinding(validated, wrapper, record, context, useBuiltInTransport);
           if (!ensureLiveOrSettle(record)) return;
 
-          const expiry = computeExpiry(startedAt, wrapper);
-          const nowMs = readNow();
+          const expiry = computeExpiry(started, wrapper);
+          const now = readClock();
           if (!ensureLiveOrSettle(record)) return;
-          if (expiry.hardExpiresAtMs !== undefined && nowMs >= expiry.hardExpiresAtMs) {
+          if (isHardExpired(expiry, now)) {
             settleRecordError(
               record,
               cacheError('FILEFN_DESCRIPTOR_CACHE_EXPIRED', 'Resolved download descriptor has already expired'),
@@ -1103,7 +1209,7 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
 
           let cachedClone: TDescriptor | undefined;
           let shouldStore = false;
-          if (expiry.freshUntilMs !== undefined && nowMs < expiry.freshUntilMs && inFlight.get(target.key) === record) {
+          if (isFresh(expiry, now) && inFlight.get(target.key) === record) {
             if (shouldCacheFn(validated)) {
               if (!ensureLiveOrSettle(record)) return;
               cachedClone = cloneFn(validated);
@@ -1125,9 +1231,9 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
             waiterClones.set(waiter, cloned);
           }
 
-          const storeNowMs = readNow();
+          const storeNow = readClock();
           if (!ensureLiveOrSettle(record)) return;
-          if (expiry.hardExpiresAtMs !== undefined && storeNowMs >= expiry.hardExpiresAtMs) {
+          if (isHardExpired(expiry, storeNow)) {
             settleRecordError(
               record,
               cacheError('FILEFN_DESCRIPTOR_CACHE_EXPIRED', 'Resolved download descriptor has already expired'),
@@ -1136,8 +1242,18 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
             return;
           }
 
-          if (shouldStore && expiry.freshUntilMs !== undefined && storeNowMs < expiry.freshUntilMs && inFlight.get(target.key) === record) {
-            storeEntry(target.key, { ...target, descriptor: cachedClone!, freshUntilMs: expiry.freshUntilMs }, storeNowMs);
+          if (shouldStore && isFresh(expiry, storeNow) && inFlight.get(target.key) === record) {
+            storeEntry(
+              target.key,
+              {
+                ...target,
+                descriptor: cachedClone!,
+                clockEpoch: expiry.clockEpoch,
+                wallFreshUntilMs: expiry.wallFreshUntilMs,
+                monoFreshUntilMs: expiry.monoFreshUntilMs,
+              },
+              storeNow,
+            );
           }
           drainRecord(record, (waiter) => {
             if (waiter.signal?.aborted) {
@@ -1165,17 +1281,17 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
       const peekGen = generation;
       const cached = entries.get(target.key);
       if (!cached) return undefined;
-      const nowMs = readNow();
+      const now = readClock();
       if (!isPeekEntryLive(target, peekGen, cached)) return undefined;
-      if (nowMs >= cached.freshUntilMs) {
+      if (!isFresh(cached, now)) {
         entries.delete(target.key);
         return undefined;
       }
       const cloned = cloneFn(cached.descriptor);
       if (!isPeekEntryLive(target, peekGen, cached)) return undefined;
-      const afterCloneNowMs = readNow();
+      const afterCloneNow = readClock();
       if (!isPeekEntryLive(target, peekGen, cached)) return undefined;
-      if (afterCloneNowMs >= cached.freshUntilMs) {
+      if (!isFresh(cached, afterCloneNow)) {
         entries.delete(target.key);
         return undefined;
       }

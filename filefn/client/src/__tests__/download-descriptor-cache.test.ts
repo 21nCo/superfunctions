@@ -1378,5 +1378,190 @@ describe('createDownloadDescriptorCache', () => {
       clock.advance(1);
       expect(cache.peek(req)).toBeUndefined();
     });
+
+    it('does not coalesce built-in lookups onto an unbounded custom loader and enforces built-in timeoutMs', async () => {
+      vi.useFakeTimers();
+      try {
+        const clock = createClock(800_000);
+        const stalledCustom = createDeferred<ResolvedDownloadDescriptor>();
+        const req = { fileId: 'file_mixed_coalesce', intent: 'download' as const };
+        const fetchSpy = vi.fn(async () =>
+          new Response(JSON.stringify({ ok: true, data: { url: 'https://storage.example.test/builtin-fast' } }), { status: 200 }),
+        );
+        const cache = createDownloadDescriptorCache({
+          scope: SCOPE_A, now: clock.now, defaultTtlMs: 30_000, timeoutMs: 50,
+          getAuthHeaders: (scope) => testAuthHeaders(scope),
+          fetch: fetchSpy as unknown as typeof fetch,
+        });
+
+        const customPending = cache.resolve(req, () => stalledCustom.promise);
+        const [b1, b2] = await Promise.all([cache.resolve(req), cache.resolve(req)]);
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+        expect(b1.url).toBe('https://storage.example.test/builtin-fast');
+        expect(b2).toEqual(b1);
+
+        // Late custom completion still delivers to its waiter without clobbering the built-in cache entry.
+        stalledCustom.resolve(makeBoundResult('late-custom', SCOPE_A));
+        expect((await customPending).url).toContain('late-custom');
+        expect(cache.peek(req)?.url).toBe('https://storage.example.test/builtin-fast');
+
+        // When the built-in transport itself stalls after a stalled custom loader, built-in still hits timeoutMs.
+        const stallingCache = createDownloadDescriptorCache({
+          scope: SCOPE_A, now: clock.now, defaultTtlMs: 30_000, timeoutMs: 50,
+          getAuthHeaders: (scope) => testAuthHeaders(scope),
+          fetch: (() => new Promise<Response>(() => {})) as unknown as typeof fetch,
+        });
+        const stalledCustom2 = createDeferred<ResolvedDownloadDescriptor>();
+        const customPending2 = stallingCache.resolve(req, () => stalledCustom2.promise);
+        const builtInSettled = stallingCache.resolve(req).then(() => null, (err) => err);
+        await vi.advanceTimersByTimeAsync(50);
+        expect(await builtInSettled).toMatchObject({ name: 'TimeoutError' });
+        stallingCache.setScope(SCOPE_B_PRINCIPAL);
+        await expect(customPending2).rejects.toMatchObject({ code: 'FILEFN_DESCRIPTOR_CACHE_STALE_RESPONSE' });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('sanitizes built-in getAuthHeaders failures while preserving cancellation, scope-switch, and binding errors', async () => {
+      const clock = createClock(850_000);
+      const fetchSpy = vi.fn();
+      const sensitive = 'test-sensitive-auth-payload';
+      const req = { fileId: 'file_auth_err', intent: 'download' as const };
+
+      // Async rejection and coalesced waiters receive a sanitized error without provider text.
+      const asyncRejectCache = createDownloadDescriptorCache({
+        scope: SCOPE_A, now: clock.now, defaultTtlMs: 30_000,
+        getAuthHeaders: async () => { throw new Error(`Provider failed: ${sensitive}`); },
+        fetch: fetchSpy as unknown as typeof fetch,
+      });
+      const errs = await Promise.all([
+        asyncRejectCache.resolve(req).then(() => null, (e) => e),
+        asyncRejectCache.resolve(req).then(() => null, (e) => e),
+      ]);
+      for (const err of errs) {
+        expect(err).toBeInstanceOf(Error);
+        expect((err as Error).message).toBe('Download descriptor request failed');
+        expect((err as Error).message).not.toContain(sensitive);
+      }
+
+      // Synchronous throw and throwing header getters are also sanitized.
+      for (const provider of [
+        () => { throw new Error(`Sync failure: ${sensitive}`); },
+        () => ({ get authorization(): string { throw new Error(`Getter failure: ${sensitive}`); } }),
+      ]) {
+        const c = createDownloadDescriptorCache({
+          scope: SCOPE_A, now: clock.now, defaultTtlMs: 30_000,
+          getAuthHeaders: provider as unknown as () => Record<string, string>,
+          fetch: fetchSpy as unknown as typeof fetch,
+        });
+        await expect(c.resolve(req)).rejects.toThrow('Download descriptor request failed');
+      }
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      // Cancellation during pending getAuthHeaders preserves AbortError; scope switch preserves STALE_RESPONSE.
+      const pendingAuth = createDeferred<Record<string, string>>();
+      const liveCache = createDownloadDescriptorCache({
+        scope: SCOPE_A, now: clock.now, defaultTtlMs: 30_000,
+        getAuthHeaders: () => pendingAuth.promise,
+        fetch: fetchSpy as unknown as typeof fetch,
+      });
+      const ac = new AbortController();
+      const pAbort = liveCache.resolve({ ...req, signal: ac.signal });
+      ac.abort();
+      await expect(pAbort).rejects.toMatchObject({ name: 'AbortError' });
+
+      let polled: PolledDownloadDescriptorCacheScope = { ...SCOPE_A, sessionGeneration: 1 };
+      const switchThrowCache = createDownloadDescriptorCache({
+        getScope: () => polled, now: clock.now, defaultTtlMs: 30_000,
+        getAuthHeaders: () => {
+          polled = { ...SCOPE_B_PRINCIPAL, sessionGeneration: 2 };
+          throw new Error(`Switched failure: ${sensitive}`);
+        },
+        fetch: fetchSpy as unknown as typeof fetch,
+      });
+      await expect(switchThrowCache.resolve(req)).rejects.toMatchObject({ code: 'FILEFN_DESCRIPTOR_CACHE_STALE_RESPONSE' });
+    });
+
+    it('uses elapsed time and prevents backward wall-clock adjustments from extending expiry windows', async () => {
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(1_700_000_000_000);
+        const cache = createDownloadDescriptorCache({
+          scope: SCOPE_A, defaultTtlMs: 30_000, maxTtlMs: 30_000, expirySkewMs: 5_000,
+        });
+        const cases = [
+          { fileId: 'file_rel_ttl', make: () => makeBoundResult('rel', SCOPE_A, { ttlMs: 30_000 }) },
+          { fileId: 'file_default_ttl', make: () => makeBoundResult('def', SCOPE_A) },
+          { fileId: 'file_max_cap', make: () => makeBoundResult('cap', SCOPE_A, { expiresAt: Date.now() + 120_000 }) },
+          { fileId: 'file_abs_exp', make: () => makeBoundResult('abs', SCOPE_A, { expiresAt: Date.now() + 30_000 }) },
+        ];
+        for (const item of cases) {
+          await cache.resolve({ fileId: item.fileId, intent: 'preview' }, async () => item.make());
+        }
+
+        vi.advanceTimersByTime(10_000);
+        // Simulate NTP backward wall-clock step of 60 seconds during reuse window.
+        vi.setSystemTime(Date.now() - 60_000);
+        vi.advanceTimersByTime(14_999);
+        for (const item of cases) {
+          expect(cache.peek({ fileId: item.fileId, intent: 'preview' })).toBeDefined();
+        }
+
+        vi.advanceTimersByTime(1);
+        for (const item of cases) {
+          expect(cache.peek({ fileId: item.fileId, intent: 'preview' })).toBeUndefined();
+          const refreshed = await cache.resolve(
+            { fileId: item.fileId, intent: 'preview' },
+            async () => makeBoundResult(`fresh-${item.fileId}`, SCOPE_A, { ttlMs: 30_000 }),
+          );
+          expect(refreshed.url).toContain(`fresh-${item.fileId}`);
+        }
+
+        // In-flight load past hard expiry rejects even after a backward wall-clock adjustment.
+        const slow = createDeferred<ResolvedDownloadDescriptor>();
+        const pending = cache.resolve({ fileId: 'file_inflight_rollback', intent: 'download' }, () => slow.promise);
+        vi.advanceTimersByTime(15_000);
+        vi.setSystemTime(Date.now() - 60_000);
+        vi.advanceTimersByTime(15_000);
+        slow.resolve(makeBoundResult('expired-despite-rollback', SCOPE_A, { ttlMs: 30_000 }));
+        await expect(pending).rejects.toMatchObject({ code: 'FILEFN_DESCRIPTOR_CACHE_EXPIRED' });
+      } finally {
+        vi.useRealTimers();
+      }
+
+      // Custom wall + monotonic clock respects elapsed time on wall rollback and fails closed if monotonic moves backward.
+      const wall = createClock(1_700_000_000_000);
+      const mono = createClock(10_000);
+      const dualCache = createDownloadDescriptorCache({
+        scope: SCOPE_A, now: wall.now, monotonicNow: mono.now, defaultTtlMs: 20_000, expirySkewMs: 5_000,
+      });
+      const req = { fileId: 'file_dual', intent: 'preview' as const };
+      await dualCache.resolve(req, async () => makeBoundResult('dual-1', SCOPE_A));
+      wall.set(1_699_999_900_000);
+      mono.advance(14_999);
+      expect(dualCache.peek(req)).toBeDefined();
+      mono.advance(1);
+      expect(dualCache.peek(req)).toBeUndefined();
+
+      await dualCache.resolve(req, async () => makeBoundResult('dual-2', SCOPE_A));
+      mono.set(mono.now() - 1);
+      expect(dualCache.peek(req)).toBeUndefined();
+
+      // Custom wall clock without monotonicNow fails closed when rolled backward.
+      const wallOnly = createClock(1_700_000_000_000);
+      const wallOnlyCache = createDownloadDescriptorCache({
+        scope: SCOPE_A, now: wallOnly.now, defaultTtlMs: 30_000, expirySkewMs: 5_000,
+      });
+      await wallOnlyCache.resolve(req, async () => makeBoundResult('wall-only-1', SCOPE_A));
+      wallOnly.set(1_699_999_950_000);
+      expect(wallOnlyCache.peek(req)).toBeUndefined();
+
+      const inflightWall = createDeferred<ResolvedDownloadDescriptor>();
+      const pendingWall = wallOnlyCache.resolve(req, () => inflightWall.promise);
+      wallOnly.set(1_699_999_900_000);
+      inflightWall.resolve(makeBoundResult('wall-only-rollback', SCOPE_A, { ttlMs: 30_000 }));
+      await expect(pendingWall).rejects.toMatchObject({ code: 'FILEFN_DESCRIPTOR_CACHE_EXPIRED' });
+    });
   });
 });
