@@ -400,6 +400,33 @@ describe("redaction corpus harness hardening", () => {
     expect(lengthReads).toBe(0);
   });
 
+  it("validates context proxies without running a prototype trap or stopping at one it cannot read", () => {
+    let prototypeReads = 0;
+    const getPrototypeOf = () => { prototypeReads += 1; throw new Error("prototype read during manifest validation"); };
+    const refuse = () => { throw new Error("inspection refused"); };
+    const revoked = () => { const { proxy, revoke } = Proxy.revocable({}, {}); revoke(); return proxy; };
+    const withContext = (id: string, filter: unknown): RedactionCase => ({ ...sample(), id, context: { options: { filter } } });
+    const validatePair = (first: unknown, second: unknown) =>
+      validateManifest([withContext("oauth/context-1", first), withContext("oauth/context-2", second)]);
+    const duplicate = ["oauth/context-2: same input as oauth/context-1"];
+
+    const proxied = (mode: string) => new Proxy({ mode }, { getPrototypeOf });
+    const inheriting = (mode: string) => Object.assign(Object.create(proxied("parent")) as object, { mode });
+    const inheritingError = (message: string) => Object.setPrototypeOf(new Error(message), proxied("parent")) as object;
+    for (const make of [proxied, inheriting, inheritingError]) {
+      expect(validatePair(make("one"), make("two")), make.name).toEqual([]);
+      expect(validatePair(make("one"), make("one")), make.name).toEqual(duplicate);
+    }
+    expect(prototypeReads).toBe(0);
+
+    // A proxy whose fields cannot be read matches only itself.
+    for (const make of [() => new Proxy({}, { ownKeys: refuse }), () => new Proxy({ mode: "one" }, { getOwnPropertyDescriptor: refuse }), revoked]) {
+      const unreadable = make();
+      expect(validatePair(unreadable, make())).toEqual([]);
+      expect(validatePair(unreadable, unreadable)).toEqual(duplicate);
+    }
+  });
+
   it("keeps evaluating when a driver's structured value cannot be inspected", () => {
     const refuse = () => { throw new Error("inspection refused"); };
     const refusals: Array<[string, ProxyHandler<object>]> = [

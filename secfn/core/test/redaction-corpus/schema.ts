@@ -256,7 +256,37 @@ function fnSource(fn: unknown): string {
   }
 }
 
-/** Fingerprints a literal value for duplicate-input detection without invoking any getter or `toJSON`. */
+const UNREADABLE_IDS = new WeakMap<object, number>();
+let nextUnreadableId = 0;
+
+/** Names a value whose contents cannot be read by its identity, so it only ever matches itself. */
+function unreadableFingerprint(value: object): string {
+  let id = UNREADABLE_IDS.get(value);
+  if (id === undefined) {
+    id = nextUnreadableId;
+    nextUnreadableId += 1;
+    UNREADABLE_IDS.set(value, id);
+  }
+  return `unreadable:${id}`;
+}
+
+/** The next object on a prototype chain, or null at its end or at a proxy, so no `getPrototypeOf` trap ever runs. */
+function plainPrototypeOf(value: object): object | null {
+  const parent = Object.getPrototypeOf(value) as object | null;
+  return parent && types.isProxy(parent) ? null : parent;
+}
+
+function inheritsFrom(value: object, prototype: object): boolean {
+  for (let current = plainPrototypeOf(value); current; current = plainPrototypeOf(current)) {
+    if (current === prototype) return true;
+  }
+  return false;
+}
+
+/**
+ * Fingerprints a literal value for duplicate-input detection without invoking any getter or `toJSON`.
+ * A proxy is compared by its own fields, never its prototype, and by identity when those cannot be read.
+ */
 export function fingerprint(value: unknown): string {
   const seen = new Map<object, number>();
   let nextId = 0;
@@ -275,7 +305,7 @@ export function fingerprint(value: unknown): string {
     nextId += 1;
     seen.set(current, id);
     const errorProp = (target: object, key: string): string => {
-      for (let cursor: object | null = target; cursor; cursor = Object.getPrototypeOf(cursor)) {
+      for (let cursor: object | null = target; cursor; cursor = plainPrototypeOf(cursor)) {
         const descriptor = Object.getOwnPropertyDescriptor(cursor, key);
         if (descriptor) {
           return "value" in descriptor
@@ -300,26 +330,34 @@ export function fingerprint(value: unknown): string {
       }
       return entries.join(",");
     };
-    if (Array.isArray(current)) {
+    const arrayShape = (array: readonly unknown[]): string => {
       const items: string[] = [];
-      const length = readArrayLength(current);
+      const length = readArrayLength(array);
       for (let i = 0; i < length; i += 1) {
-        const descriptor = Object.getOwnPropertyDescriptor(current, String(i));
+        const descriptor = Object.getOwnPropertyDescriptor(array, String(i));
         if (!descriptor) items.push("hole");
         else if ("value" in descriptor) items.push(`d:${walk(descriptor.value)}`);
         else items.push(`a:${JSON.stringify(fnSource(descriptor.get))}:${JSON.stringify(fnSource(descriptor.set))}`);
       }
       const extra = props(length);
       return `arr(${length}):[${items.join(",")}]${extra ? `{${extra}}` : ""}`;
+    };
+    if (types.isProxy(current)) {
+      try {
+        return Array.isArray(current) ? arrayShape(current) : `obj:{${props()}}`;
+      } catch {
+        return unreadableFingerprint(current);
+      }
     }
+    if (Array.isArray(current)) return arrayShape(current);
     if (types.isDate(current)) return `date:${Date.prototype.getTime.call(current)}{${props()}}`;
     if (types.isRegExp(current)) {
       const lastIndex = Object.getOwnPropertyDescriptor(current, "lastIndex");
       const cursor = lastIndex && "value" in lastIndex ? walk(lastIndex.value) : "none";
       return `re:${JSON.stringify(readRegExpSource(current))}/${readRegExpFlags(current)}@${cursor}{${props()}}`;
     }
-    if (current instanceof URL) return `url:${JSON.stringify(URL_HREF.call(current))}{${props()}}`;
-    if (current instanceof URLSearchParams) return `usp:${JSON.stringify(URLSearchParams.prototype.toString.call(current))}{${props()}}`;
+    if (inheritsFrom(current, URL.prototype)) return `url:${JSON.stringify(URL_HREF.call(current as URL))}{${props()}}`;
+    if (inheritsFrom(current, URLSearchParams.prototype)) return `usp:${JSON.stringify(URLSearchParams.prototype.toString.call(current))}{${props()}}`;
     if (types.isMap(current)) {
       const pairs = [...Map.prototype.entries.call(current)].map(([k, v]) => `${walk(k)}=>${walk(v)}`);
       return `map:[${pairs.join(",")}]{${props()}}`;
