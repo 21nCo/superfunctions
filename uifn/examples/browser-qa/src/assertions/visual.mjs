@@ -420,8 +420,32 @@ function resolveBaseline(key, hash, robustHashes, screenshot, buffer, requireBas
   };
 }
 
+// A fixed box, or an absolute one whose containing block sits outside the clip, escapes the clip (a popup
+// rendered inside a table cell, say), so it is judged on its whole box. A `display: contents` element generates
+// no box, so its position never applies. The page script receives this function's source, so it must stay self-contained.
+export function escapesClip(node, clip, readStyle) {
+  const positioned = (element) => {
+    const { display, position } = readStyle(element);
+    return display === "contents" ? "static" : position;
+  };
+  for (let current = node; current && current !== clip;) {
+    const position = positioned(current);
+    if (position === "fixed") return true;
+    if (position !== "absolute") {
+      current = current.parentElement;
+      continue;
+    }
+    let block = current.parentElement;
+    while (block && block !== clip && positioned(block) === "static") block = block.parentElement;
+    if (block === clip) return positioned(clip) === "static";
+    current = block;
+  }
+  return false;
+}
+
 export async function inspectVisualDom(page, foregroundSelector) {
-  return await page.evaluate((foreground) => {
+  return await page.evaluate(({ foreground, escapesClipSource }) => {
+    const escapesScroller = new Function(`return (${escapesClipSource});`)();
     const viewport = { width: window.innerWidth, height: window.innerHeight };
     const pageCanScrollVertically =
       document.documentElement.scrollHeight > viewport.height + 8 ||
@@ -493,24 +517,7 @@ export async function inspectVisualDom(page, foregroundSelector) {
           if (/^(auto|scroll)$/.test(scrollStyle.overflowX) || /^(auto|scroll)$/.test(scrollStyle.overflowY)) break;
           scroller = scroller.parentElement?.closest("[data-uifn-part]") ?? null;
         }
-        // A fixed box, or an absolute one whose containing block sits outside the scroller, escapes its clip
-        // (a popup rendered inside a table cell, say), so it is judged on its whole box.
-        const escapesClip = (node, clip) => {
-          for (let current = node; current && current !== clip;) {
-            const position = window.getComputedStyle(current).position;
-            if (position === "fixed") return true;
-            if (position !== "absolute") {
-              current = current.parentElement;
-              continue;
-            }
-            let block = current.parentElement;
-            while (block && block !== clip && window.getComputedStyle(block).position === "static") block = block.parentElement;
-            if (block === clip) return window.getComputedStyle(clip).position === "static";
-            current = block;
-          }
-          return false;
-        };
-        if (scroller && escapesClip(element, scroller)) scroller = null;
+        if (scroller && escapesScroller(element, scroller, (node) => window.getComputedStyle(node))) scroller = null;
         const scrollerRect = scroller?.getBoundingClientRect();
         // Only an axis the user can scroll reveals the rest of the box; a hidden axis still clips for good. Scrolling
         // can't reveal what an outer hidden or clipped ancestor cuts off either (at its padding box), so an axis counts
@@ -650,7 +657,7 @@ export async function inspectVisualDom(page, foregroundSelector) {
           .map((entry) => ({ selector: entry.selector, vars: Object.keys(entry.themeVars) })),
       },
     };
-  }, foregroundSelector);
+  }, { foreground: foregroundSelector, escapesClipSource: escapesClip.toString() });
 }
 
 export async function assertVisual(page, key = {}) {
