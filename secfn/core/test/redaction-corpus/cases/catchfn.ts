@@ -28,6 +28,8 @@ function cardGroups(input: string, card: string): HiddenSpec[] {
   return specs;
 }
 
+/** CatchFn's marker, which its byte-budget test requires in place of each number. */
+const MARKER = "[REDACTED]";
 const NESTED = "redacts sensitive keys in nested objects and arrays";
 const BYTE_BUDGET = `stays within ${MAX_ENTRY_BYTES} bytes when redaction makes values longer`;
 const CARDS = "masks card numbers";
@@ -52,11 +54,11 @@ export const catchfnCases: RedactionCase[] = [
     ["hidden-value"], [{ path: "publicData" }], { context: { options: { patterns: [/customField/i] } } }),
   catchfn("byte-budget-expanding", BYTE_BUDGET, "catchfn.redactObject",
     { build: () => ({ password: 0, token: 0, secret: 0, auth: 0, text: "x".repeat(20_000) }) },
-    [{ path: "password", scoped: true }, { path: "token", scoped: true }, { path: "secret", scoped: true }, { path: "auth", scoped: true }],
+    ["password", "token", "secret", "auth"].map((path) => ({ path, scoped: true as const, maskedAs: MARKER })),
     [{ text: "x".repeat(32), path: "text" }], { bounds: { maxOutputBytes: MAX_ENTRY_BYTES } }),
   catchfn("byte-budget-many-keys", BYTE_BUDGET, "catchfn.redactObject",
     { build: () => ({ many: Object.fromEntries(Array.from({ length: 150 }, (_, index) => [`token${index}`, index])), filler: "y".repeat(9_000) }) },
-    Array.from({ length: 150 }, (_, index) => ({ path: `many.token${index}`, scoped: true as const })),
+    Array.from({ length: 150 }, (_, index) => ({ path: `many.token${index}`, scoped: true as const, maskedAs: MARKER })),
     [{ text: "y".repeat(32), path: "filler" }], { bounds: { maxOutputBytes: MAX_ENTRY_BYTES } }),
   catchfn("prototype-key", "redacts an own __proto__ key's contents without touching prototypes", "catchfn.redactObject",
     { build: () => JSON.parse(`{"__proto__":{"secret":"${fake("proto-", "hidden")}"},"note":"proto-kept"}`) }, ["proto-hidden"], [{ path: "note" }]),

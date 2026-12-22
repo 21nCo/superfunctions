@@ -6,7 +6,7 @@ import { buildInput, type CaseEntry, type HiddenSpec, type Product, type Redacti
 export interface DriverRun {
   /** Every string a reader of the output can see, joined. */
   output: string;
-  /** The serialized event text a sink writes, when the product has one; global exact spans are checked in it too. */
+  /** The serialized event text a sink writes, when the product has one; global exact spans are checked in it instead of `output`. */
   serialized?: string;
   /** Detector entries only: the matched text of each finding. */
   findings?: string[];
@@ -136,6 +136,8 @@ export interface ResolvedSpan {
   scoped?: true;
   /** A hidden span checked as an exact substring in the output, without input offsets or fragment checks. */
   exact?: true;
+  /** A scoped hidden span is hidden only when the output holds exactly this value at its path. */
+  maskedAs?: string;
 }
 
 /** Resolves a hidden or safe spec to the text it names and a stable span label in the original input. */
@@ -144,6 +146,7 @@ export function resolveSpan(input: unknown, spec: HiddenSpec | SafeSpec): Resolv
   const path = normalized.path;
   const isExact = Boolean((normalized as { exact?: true }).exact);
   const isScoped = Boolean((normalized as { scoped?: true }).scoped);
+  const maskedAs = (normalized as { maskedAs?: string }).maskedAs;
   if (isExact) {
     const text = normalized.text;
     if (!text) throw new Error(`span ${JSON.stringify(spec)} resolves to no text`);
@@ -174,6 +177,7 @@ export function resolveSpan(input: unknown, spec: HiddenSpec | SafeSpec): Resolv
     ...(path === undefined ? {} : { path }),
     ...(path !== undefined && normalized.text === undefined ? { value: scoped } : {}),
     ...(isScoped ? { scoped: true as const } : {}),
+    ...(maskedAs === undefined ? {} : { maskedAs }),
   };
 }
 
@@ -211,9 +215,9 @@ export function evaluate(driver: Driver, spans: ResolvedCase, run: DriverRun): C
   const findings = run.findings ?? [];
   const visibleIn = (output: string, text: string, exact = false) =>
     output.includes(text) || (!exact && fragments(text).some((part) => output.includes(part)));
-  // Flattening drops JSON escapes and punctuation, so an exact text is looked for in the serialized event as well.
-  const visible = (text: string, exact = false) =>
-    visibleIn(run.output, text, exact) || (exact && run.serialized !== undefined && run.serialized.includes(text));
+  // An exact text is looked for in the serialized event alone, as the conformance suites do: decoding drops JSON
+  // escapes and punctuation, so the flattened output both misses and invents matches.
+  const visible = (text: string, exact = false) => visibleIn(exact ? run.serialized ?? run.output : run.output, text, exact);
   // A scoped span whose field is gone from the output is not hidden there: the value may have moved, so it counts as missed.
   const outputAt = (path: string): string | undefined => {
     const scoped = readPath(run.value, path);
@@ -229,6 +233,7 @@ export function evaluate(driver: Driver, spans: ResolvedCase, run: DriverRun): C
     const flagged = findings.some((match) => match.includes(span.text));
     const hidden = driver.mode === "redact"
       ? !(span.scoped ? visibleAt(span.path!, span.text, span.exact) : visible(span.text, span.exact))
+        && (span.maskedAs === undefined || readPath(run.value, span.path!) === span.maskedAs)
       : driver.mode === "report" ? findings.length > 0 && !visible(span.text, span.exact)
         : flagged;
     (hidden ? floor.hidden : floor.missed).push(span.label);
@@ -256,6 +261,7 @@ export function evaluate(driver: Driver, spans: ResolvedCase, run: DriverRun): C
 
 export function measureOutputBytes(run: DriverRun): number {
   if (run.outputBytes !== undefined) return run.outputBytes;
+  if (run.serialized !== undefined) return Buffer.byteLength(run.serialized, "utf8");
   if (run.value !== undefined) {
     try {
       const serialized = JSON.stringify(run.value);

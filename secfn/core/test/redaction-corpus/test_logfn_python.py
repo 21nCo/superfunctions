@@ -16,6 +16,7 @@ import sys
 import tempfile
 import threading
 import time
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -55,10 +56,37 @@ def decode_value(value: Any) -> Any:
     return value
 
 
+def reject_constant(name: str) -> Any:
+    raise ValueError(f"{name} is not JSON")
+
+
+def parse_event(serialized: str) -> Any:
+    """Mirrors `JSON.parse`: every number is a double, and NaN and Infinity are rejected."""
+    return json.loads(serialized, parse_int=float, parse_constant=reject_constant)
+
+
 def format_number(value: float) -> str:
-    if isinstance(value, float) and math.isfinite(value) and value.is_integer():
-        return str(int(value))
-    return str(value)
+    """Mirrors JavaScript's `String(number)`, so a number reads the same as in the exported span texts."""
+    number = float(value)
+    if not math.isfinite(number):
+        return "NaN" if math.isnan(number) else "Infinity" if number > 0 else "-Infinity"
+    if number == 0:
+        return "0"
+    sign = "-" if number < 0 else ""
+    # repr() gives the shortest digits that round-trip, as JavaScript does; only the layout differs.
+    _, digit_tuple, exponent = Decimal(repr(abs(number))).as_tuple()
+    assert isinstance(exponent, int)
+    digits = "".join(map(str, digit_tuple))
+    point = len(digits) + exponent
+    digits = digits.rstrip("0")
+    if len(digits) <= point <= 21:
+        return sign + digits.ljust(point, "0")
+    if 0 < point <= 21:
+        return f"{sign}{digits[:point]}.{digits[point:]}"
+    if -6 < point <= 0:
+        return f"{sign}0.{'0' * -point}{digits}"
+    mantissa = digits[0] + (f".{digits[1:]}" if len(digits) > 1 else "")
+    return f"{sign}{mantissa}e{point - 1:+d}"
 
 
 def flatten(value: Any) -> str:
@@ -116,9 +144,11 @@ def fragments(text: str) -> list[str]:
 
 
 def strict_equal(left: Any, right: Any) -> bool:
-    """Mirrors `isDeepStrictEqual` for JSON values (distinguishing bool from int)."""
+    """Mirrors `isDeepStrictEqual` for JSON values (distinguishing bool from number, and -0 from 0)."""
     if isinstance(left, bool) or isinstance(right, bool):
         return type(left) is type(right) and left == right
+    if isinstance(left, (int, float)) and isinstance(right, (int, float)):
+        return float(left) == float(right) and math.copysign(1, left) == math.copysign(1, right)
     if isinstance(left, list) and isinstance(right, list):
         return len(left) == len(right) and all(strict_equal(a, b) for a, b in zip(left, right, strict=True))
     if isinstance(left, dict) and isinstance(right, dict):
@@ -132,7 +162,7 @@ def visible_in(output: str, text: str, exact: bool = False) -> bool:
 
 def evaluate_case(case: dict[str, Any], serialized: str) -> dict[str, list[str]]:
     """Mirrors `evaluate` in `evaluate.ts` for `mode: 'redact'`; `serialized` is the event's JSON text."""
-    value = json.loads(serialized)
+    value = parse_event(serialized)
     output = flatten(value)
     hidden: list[str] = []
     missed: list[str] = []
@@ -150,8 +180,8 @@ def evaluate_case(case: dict[str, Any], serialized: str) -> dict[str, list[str]]
                 scoped_text = scoped if isinstance(scoped, str) else flatten(scoped)
                 visible = visible_in(scoped_text, text, exact)
         else:
-            # Flattening drops JSON escapes and punctuation, so an exact text is looked for in the serialized event as well.
-            visible = visible_in(output, text, exact) or (exact and text in serialized)
+            # An exact text is looked for in the serialized event alone, as the conformance suites do.
+            visible = visible_in(serialized if exact else output, text, exact)
         (missed if visible else hidden).append(span["label"])
 
     for span in case["safe"]:
@@ -260,6 +290,32 @@ def test_exact_spans_are_checked_in_the_serialized_event() -> None:
     serialized = json.dumps({"msg": 'say "hi"'})
     case = {"hidden": [{"label": "exact", "text": '\\"hi\\"', "exact": True}, {"label": "key", "text": '"msg":', "exact": True}], "safe": []}
     assert evaluate_case(case, serialized)["missed"] == ["exact", "key"]
+    # Text that only decoding produces is not in the event a sink writes; an ordinary span still counts it.
+    decoded = {"hidden": [{"label": "exact", "text": 'say "hi"', "exact": True}, {"label": "plain", "text": 'say "hi"'}], "safe": []}
+    assert evaluate_case(decoded, serialized) == {"hidden": ["exact"], "missed": ["plain"], "kept": [], "lost": []}
+
+
+@pytest.mark.parametrize(
+    ("serialized", "text"),
+    [
+        ("1e-07", "1e-7"), ("1.5e-07", "1.5e-7"), ("1e-06", "0.000001"), ("0.00012", "0.00012"), ("-1.25", "-1.25"),
+        ("120.0", "120"), ("-0.0", "0"), ("1e+16", "10000000000000000"), ("1.5e+16", "15000000000000000"),
+        ("123456789012345678901", "123456789012345680000"), ("1e+21", "1e+21"), ("1.25e+22", "1.25e+22"), ("1e400", "Infinity"),
+    ],
+)
+def test_surviving_numbers_read_as_in_javascript(serialized: str, text: str) -> None:
+    event = f'{{"count": {serialized}}}'
+    assert flatten(parse_event(event)) == f"count{SEPARATOR}{text}"
+    case = {"hidden": [{"label": "number", "text": text}, {"label": "scoped", "text": text, "path": "count", "scoped": True}], "safe": []}
+    assert evaluate_case(case, event)["missed"] == ["number", "scoped"]
+
+
+def test_safe_numbers_compare_as_javascript_doubles() -> None:
+    case = {"hidden": [], "safe": [{"label": "count", "text": "1", "path": "count", "value": 1, "hasValue": True}]}
+    assert evaluate_case(case, '{"count": 1.0}')["kept"] == ["count"]
+    assert evaluate_case(case, '{"count": true}')["lost"] == ["count"]
+    with pytest.raises(ValueError, match="NaN is not JSON"):
+        evaluate_case(case, '{"count": NaN}')
 
 
 def test_fragments_match_javascript_whitespace_and_length() -> None:

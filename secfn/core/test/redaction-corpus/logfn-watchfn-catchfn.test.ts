@@ -12,7 +12,7 @@ import { RUNTIME_DISAGREEMENTS, SAMPLE_SIZES, SEED, VECTOR_PATHS, VECTORS_WITHOU
 import { allCases } from "./cases/index.js";
 import { catchfnDriver } from "./drivers/catchfn.js";
 import { logfnDriver, logfnPythonDriver, probePython, pythonRequest, unredactedHooks } from "./drivers/logfn.js";
-import { evaluate, resolveCase, resolveSpan, runCase, type Driver } from "./evaluate.js";
+import { evaluate, flatten, measureOutputBytes, resolveCase, resolveSpan, runCase, type Driver } from "./evaluate.js";
 import { RECORD, describeFloor, expectCoverage, expectSpansLocated, readFloor } from "./floor-suite.js";
 import { decodeExportValue, decodeLogfnPythonCase, encodeString, readLogfnPythonCases, writeLogfnPythonCases } from "./logfn-python-export.js";
 import { buildInput, validateManifest } from "./schema.js";
@@ -195,13 +195,16 @@ describe("LogFn and CatchFn corpus cases", () => {
     expect(evaluate(stubDriver, spans, { output: JSON.stringify(leakedPw), value: leakedPw }).missed).toEqual(["ctx.support.password:0-2"]);
   });
 
-  it("checks exact spans in the serialized event as well as the flattened text", async () => {
+  it("checks exact spans in the serialized event, not in decoded text", async () => {
     const testCase = logfnCases.find((entry) => entry.id === "logfn/vector/custom-replacement")!;
     const run = await logfnDriver.run(testCase, buildInput(testCase));
     expect(JSON.parse(run.serialized!)).toEqual(run.value);
     const serialized = JSON.stringify({ msg: 'say "hi"' });
     const spans = { hidden: [{ label: "escaped", text: '\\"hi\\"', exact: true as const }, { label: "key", text: '"msg":', exact: true as const }], safe: [] };
     expect(evaluate(logfnDriver, spans, { output: 'msg\n\u0000\nsay "hi"', value: JSON.parse(serialized), serialized }).missed).toEqual(["escaped", "key"]);
+    // Text that only decoding produces is not in the event a sink writes; an ordinary span still counts it.
+    const decoded = { hidden: [{ label: "exact", text: 'say "hi"', exact: true as const }, { label: "plain", text: 'say "hi"' }], safe: [] };
+    expect(evaluate(logfnDriver, decoded, { output: 'msg\n\u0000\nsay "hi"', value: JSON.parse(serialized), serialized })).toMatchObject({ hidden: ["exact"], missed: ["plain"] });
   });
 
   it("imports the CatchFn expanding and many-key byte-budget fixtures and measures outputBytes", async () => {
@@ -213,6 +216,28 @@ describe("LogFn and CatchFn corpus cases", () => {
       expect(floor.lost, id).toEqual([]);
       expect(outputBytes, id).toBeLessThanOrEqual(MAX_ENTRY_BYTES);
     }
+  });
+
+  it("counts a changed but unmasked number in the CatchFn byte-budget fixtures as missed", async () => {
+    const changed: Record<string, [path: string, change: (value: any) => void]> = {
+      "catchfn/byte-budget-expanding": ["password", (value) => { value.password = 7; }],
+      "catchfn/byte-budget-many-keys": ["many.token5", (value) => { value.many.token5 = 7; }],
+    };
+    for (const [id, [path, change]] of Object.entries(changed)) {
+      const testCase = catchfnCases.find((entry) => entry.id === id)!;
+      const input = buildInput(testCase);
+      const { value } = await catchfnDriver.run(testCase, input);
+      change(value);
+      expect(evaluate(catchfnDriver, resolveCase(testCase, input), { output: flatten(value), value }).missed, id).toEqual([`${path}:0-1`]);
+    }
+  });
+
+  it("measures the serialized event a driver supplies, not a re-encoding of its value", () => {
+    const serialized = '{"msg": "é", "ok": true}';
+    const run = { output: "", value: JSON.parse(serialized), serialized };
+    expect(measureOutputBytes(run)).toBe(Buffer.byteLength(serialized, "utf8"));
+    expect(measureOutputBytes(run)).toBeGreaterThan(Buffer.byteLength(JSON.stringify(run.value), "utf8"));
+    expect(measureOutputBytes({ ...run, outputBytes: 3 })).toBe(3);
   });
 
   it("resolves CatchFn card-multiple digit groups to their exact non-overlapping offsets", () => {
