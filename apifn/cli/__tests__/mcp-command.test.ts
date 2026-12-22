@@ -6,6 +6,7 @@ import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { getDefaultHighWaterMark } from "node:stream";
 import { build } from "tsup";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { LOADER_KILL_GRACE_MS, parseMcpArgv, runMcpCommand } from "../src/commands/mcp.js";
@@ -717,9 +718,11 @@ describe("apifn mcp loader", () => {
         for (const size of [1024, 1]) try { for (;;) { writeSync(2, ".".repeat(size)); wrote = true; } } catch {}
       }`;
     const nodeArgs = process.platform === "win32" ? [] : ["--import", `data:text/javascript,${encodeURIComponent(fill)}`];
-    // Little enough that the loader can exit while nothing is read.
-    const first = process.platform === "win32" ? 200_000 : 60_000;
-    const tail = 30_000;
+    // Enough to pause the binary's reads, and little enough for its stream buffers alone, whose size
+    // depends on the Node version, to let the loader exit while nothing is read.
+    const buffer = getDefaultHighWaterMark(false);
+    const first = process.platform === "win32" ? 200_000 : Math.floor(buffer * 1.25);
+    const tail = Math.floor(buffer / 2);
     const cwd = await configDir(
       "apifn-mcp-exited-loader-",
       `import { writeFileSync } from "node:fs";\n` +

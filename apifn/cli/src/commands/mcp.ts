@@ -60,8 +60,12 @@ export function writeOwnStderr(text: string, written?: () => void): void {
 export async function ownStderrDrained(signal: AbortSignal | undefined): Promise<void> {
   if (process.stderr.writableLength === 0 || signal?.aborted) return;
   await new Promise<void>((resolve) => {
-    signal?.addEventListener("abort", () => resolve(), { once: true });
-    writeOwnStderr("", resolve);
+    const done = () => {
+      signal?.removeEventListener("abort", done);
+      resolve();
+    };
+    signal?.addEventListener("abort", done, { once: true });
+    writeOwnStderr("", done);
   });
 }
 
