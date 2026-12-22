@@ -237,7 +237,20 @@ function queryResultRows(result: unknown): unknown[] | null {
 const ALL_CHANGELOG_ENTRIES = 0xffffffff;
 
 async function listPendingChanges(storage: DatafnStorageAdapter): Promise<DatafnChangelogEntry[]> {
-  return storage.changelogList({ limit: ALL_CHANGELOG_ENTRIES });
+  return (await storage.changelogList({ limit: ALL_CHANGELOG_ENTRIES, includeDeferred: true }))
+    .filter((entry) => !entry.settled && !entry.repairPending && !entry.staging);
+}
+
+/**
+ * One read of the journal: the edits still to be sent, and the ids of records whose edits were
+ * refused or expired and now wait for repair.
+ */
+async function listOutboxChanges(storage: DatafnStorageAdapter, resource: unknown) {
+  const entries = await storage.changelogList({ limit: ALL_CHANGELOG_ENTRIES, includeDeferred: true });
+  return {
+    pending: entries.filter((entry) => !entry.settled && !entry.repairPending && !entry.staging),
+    repairIds: pendingIdsForResource(entries.filter((entry) => entry.repairPending && !entry.settled), resource),
+  };
 }
 
 function pendingIdsForResource(changes: readonly DatafnChangelogEntry[], resource: unknown): Set<string> {
@@ -1284,6 +1297,7 @@ function mergeQueryDataById(
   localResult: unknown,
   query: Record<string, unknown>,
   pendingLocalIds: ReadonlySet<string>,
+  repairIds: ReadonlySet<string> = new Set(),
 ): unknown {
   const remoteEnvelope =
     remoteResult && typeof remoteResult === "object" && !Array.isArray(remoteResult)
@@ -1326,7 +1340,8 @@ function mergeQueryDataById(
     if (typeof id === "string") {
       seen.add(id);
       const localRecord = localById.get(id);
-      if (localRecord !== undefined) {
+      // A refused or expired edit shows nothing until its repair: the server's row stands.
+      if (localRecord !== undefined && !repairIds.has(id)) {
         merged.push(localRecord);
       } else if (!pendingLocalIds.has(id)) {
         merged.push(record);
@@ -1336,7 +1351,7 @@ function mergeQueryDataById(
     }
   }
   for (const [id, record] of localById) {
-    if (!seen.has(id)) merged.push(record);
+    if (!seen.has(id) && !repairIds.has(id)) merged.push(record);
   }
   merged.push(...localWithoutId);
 
@@ -1393,7 +1408,7 @@ async function overlayLocalQueryResult(
       ...unpaginatedQuery
     } = query;
     const localQuery = injectLocalCapabilityAutoFilters(unpaginatedQuery, schema);
-    const [localResult, pendingChanges] = await Promise.all([
+    const [localResult, { pending: pendingChanges, repairIds }] = await Promise.all([
       executeLocalQuery(
         storage,
         schema,
@@ -1401,10 +1416,11 @@ async function overlayLocalQueryResult(
         schemaIndex,
         temporal,
       ),
-      listPendingChanges(storage),
+      listOutboxChanges(storage, query.resource),
     ]);
     const pendingLocalIds = pendingIdsForResource(pendingChanges, query.resource);
-    return mergeQueryDataById(remoteResult, localResult, query, pendingLocalIds);
+    for (const id of pendingLocalIds) repairIds.delete(id);
+    return mergeQueryDataById(remoteResult, localResult, query, pendingLocalIds, repairIds);
   } catch {
     return remoteResult;
   }

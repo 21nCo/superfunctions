@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.35
+
+- Keep the UIfn front door, Core and Registry aligned for the styled Svelte string-style update.
+
+## 0.0.34
+
+- ESM primitive subpaths share core runtime modules while keeping each primitive tree-shakable. CommonJS subpaths remain self-contained bundles.
+
 ## 0.0.33
 
 - Enter in an editable Command, Combobox or Autocomplete with `multiple` and `nullable: false` is no longer cancelled when it would toggle off the last selected option, which the control rejects, so a form submits and an enclosing shortcut runs.
