@@ -2,7 +2,7 @@
 
 import { isUtf8 } from "node:buffer";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, lstatSync, readFileSync } from "node:fs";
 import path from "node:path";
 
 import {
@@ -516,10 +516,11 @@ function collectSourceReferences(packageDirs) {
   return references;
 }
 
-// Python build backends decode a README, so one that is not valid UTF-8 fails the build.
+// Python build backends decode a README, so one that is not valid UTF-8 fails the build. A symlink is not followed.
 function isUtf8File(file) {
   try {
-    return isUtf8(readFileSync(path.join(repoRoot, file)));
+    const absolute = path.join(repoRoot, file);
+    return lstatSync(absolute).isFile() && isUtf8(readFileSync(absolute));
   } catch {
     return false;
   }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -300,6 +300,7 @@ test("a change to package Markdown alone runs only the packages that read it", (
     assert.match(plan("filefn/server/README.md").js_build_filters, /--filter=\.\/clifn\/core/, "a Turbo input that covers Markdown");
     const invalid = plan(({ put }) => put("example/python/README.md", Buffer.from([0x63, 0x61, 0x66, 0xe9])));
     assert.equal(invalid.run_python, "true", "a README that is not UTF-8 fails the Python build");
+    assert.equal(plan(() => symlinkSync("README.md", path.join(root, "filefn/core/LINK.md"))).run_js, "true", "a symlink");
     // A docs site runs alone when the other changed documents are not read.
     assert.equal(plan(append("filefn/core/README.md", "filefn/docs/content/index.md")).js_build_filters, "--filter=..../filefn/docs");
     // A full plan skips nothing.
