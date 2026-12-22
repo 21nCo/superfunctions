@@ -1,6 +1,6 @@
 {
   "name": "@watchfn/core",
-  "version": "0.0.3",
+  "version": "0.0.5",
   "description": "WatchFn event runtime: explicit ingestion, memory and SQLite storage, queries by time range and attributes",
   "type": "module",
   "main": "./dist/index.cjs",
@@ -42,7 +42,11 @@
         "default": "./dist/collectors.cjs"
       }
     },
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./legacy": {
+      "types": "./dist/legacy.d.ts",
+      "import": "./dist/legacy.js"
+    }
   },
   "files": [
     "dist",
@@ -58,7 +62,8 @@
     "verify:packed": "node scripts/verify-packed.mjs"
   },
   "dependencies": {
-    "@superfunctions/http": "0.3.1"
+    "@superfunctions/http": "0.3.1",
+    "zod": "^3.22.4"
   },
   "peerDependencies": {
     "@superfunctions/db": "^0.3.2 || ^0.4.0"
@@ -69,7 +74,7 @@
     }
   },
   "devDependencies": {
-    "@superfunctions/db": "0.4.0",
+    "@superfunctions/db": "0.4.4",
     "@types/better-sqlite3": "^7.6.13",
     "@types/node": "^20.0.0",
     "better-sqlite3": "^12.5.0",

@@ -219,5 +219,7 @@
   { "slug": "iconfn-core", "path": "iconfn/typescript", "name": "@iconfn/core" },
   { "slug": "iconfn-cli", "path": "iconfn/cli", "name": "@iconfn/cli" },
   { "slug": "probefn-cli", "path": "probefn/bare", "name": "@probefn/cli" },
-  { "slug": "watchfn-browser", "path": "watchfn/agents/browser", "name": "@watchfn/browser" }
+  { "slug": "watchfn-browser", "path": "watchfn/agents/browser", "name": "@watchfn/browser" },
+  { "slug": "watchfn-core", "path": "watchfn/typescript", "name": "@watchfn/core" },
+  { "slug": "watchfn", "path": "watchfn/bare", "name": "watchfn", "kind": "bare", "core": "watchfn-core" }
 ]

@@ -1,0 +1,59 @@
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import ts from 'typescript';
+import { expect, test } from 'vitest';
+import { writePrimitiveEntries } from '../scripts/build.mjs';
+
+function esmDependencyCode(file: string, visited = new Set<string>()): string {
+  if (visited.has(file)) return '';
+  visited.add(file);
+  const code = readFileSync(file, 'utf8');
+  const imports = ts.preProcessFile(code, true).importedFiles;
+  const dependencies = imports.filter(({ fileName }) => fileName.startsWith('.'));
+  return [code, ...dependencies.map(({ fileName }) =>
+    esmDependencyCode(path.resolve(path.dirname(file), fileName), visited))].join('\n');
+}
+
+test('primitive entry builds produce identical bytes in independent output directories', async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'uifn-core-entry-test-'));
+  try {
+    const first = path.join(root, 'first');
+    const second = path.join(root, 'second');
+    await writePrimitiveEntries(first);
+    await writePrimitiveEntries(second);
+
+    const files = (directory: string): string[] => readdirSync(directory, { withFileTypes: true })
+      .flatMap((entry) => entry.isDirectory()
+        ? files(path.join(directory, entry.name)).map((file) => `${entry.name}/${file}`)
+        : [entry.name])
+      .sort();
+    const expected = files(first);
+    expect(expected).toContain('primitive-entries/dialog.mjs');
+    expect(expected).toContain('primitive-entries/dialog.js');
+    expect(expected).toContain('primitive-entries/dialog.d.ts');
+    expect(expected.some((file) => file.startsWith('primitive-runtime/'))).toBe(true);
+    expect(files(second)).toEqual(expected);
+    let errorTables = 0;
+    for (const file of expected) {
+      const bytes = readFileSync(path.join(first, file));
+      expect(readFileSync(path.join(second, file)).equals(bytes), file).toBe(true);
+      if (file.endsWith('.mjs')) {
+        errorTables += bytes.toString('utf8').split('An overlay requiring an accessible name has none.').length - 1;
+      }
+    }
+    expect(errorTables).toBe(1);
+    const meterGraph = esmDependencyCode(path.join(first, 'primitive-entries/meter.mjs'));
+    expect(/createStepsController|createToastController/.test(meterGraph)).toBe(false);
+    const dialogGraph = esmDependencyCode(path.join(first, 'primitive-entries/dialog.mjs'));
+    expect(dialogGraph.match(/\bfunction createRuntimeService\w*\(/g)).toHaveLength(1);
+    expect(dialogGraph.includes('[REDACTED]')).toBe(false);
+
+    const require = createRequire(import.meta.url);
+    const dialog = require(path.join(first, 'primitive-entries/dialog.js'));
+    expect(Object.getOwnPropertyDescriptor(dialog, 'createDialogController')?.writable).toBe(true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30_000);

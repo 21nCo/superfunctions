@@ -2001,8 +2001,12 @@ describe('refund settlements the provider dated the same', () => {
   });
 });
 
+type LegacyRefundFixture = Partial<Omit<BillFnRefund, 'operationStatus'>> & Pick<BillFnRefund, 'id'> & {
+  operationStatus?: BillFnRefund['operationStatus'] | 'pending';
+};
+
 /** Stores a refund as BillFn wrote it before charge ledgers existed: after its dispatch, with no dispatchReference. */
-async function storeLegacyRefund(env: Awaited<ReturnType<typeof setup>>, refund: Partial<BillFnRefund> & Pick<BillFnRefund, 'id'>) {
+async function storeLegacyRefund(env: Awaited<ReturnType<typeof setup>>, refund: LegacyRefundFixture) {
   const [subscription] = await env.rows<BillFnSubscription>('subscriptions');
   await env.db.create({
     model: 'refunds',
@@ -2024,6 +2028,20 @@ async function storeLegacyRefund(env: Awaited<ReturnType<typeof setup>>, refund:
 }
 
 describe('refunds stored before charge ledgers existed', () => {
+  it('does not attach an earlier same-amount event to an unnamed legacy refund', async () => {
+    const env = await setup();
+    await storeLegacyRefund(env, {
+      id: 'rfd_legacy_unnamed', mode: 'custom', status: 'pending', operationStatus: 'unknown',
+      amount: 300, createdAt: ADMITTED_AT, updatedAt: ADMITTED_AT
+    });
+    const occurredAt = new Date(Date.parse(ADMITTED_AT) - 75_000).toISOString();
+    await env.deliver([refundEvent('evt_earlier', env.charge, { providerRefundId: 'ref_earlier', outcome: 'failed', amount: 300 }, occurredAt)]);
+
+    const [refund] = await env.refunds();
+    expect(refund?.status).toBe('pending');
+    expect(refund?.providerRefundId).toBeUndefined();
+  });
+
   it('refuses a full refund of a charge a legacy full refund refunded, with no provider call', async () => {
     const env = await setup();
     await storeLegacyRefund(env, { id: 'rfd_legacy_full', providerRefundId: 'ref_legacy_full' });
@@ -3178,10 +3196,20 @@ describe('full refund events correlated by the BillFn refund the provider record
     entries[refundId] = ledger!.entries[refundId]!;
     await env.db.updateMany({ model: 'refundLedgers', where: [{ field: 'id', operator: 'eq', value: ledger!.id }], data: { entries }, namespace: 'billfn' });
 
+    let correlationReads = 0;
+    const countCorrelationRead = ({ model }: DbArgs) => {
+      if (model === 'refundLedgers' || model === 'refunds') correlationReads += 1;
+    };
+    env.hooks.afterFindOne = countCorrelationRead;
+    env.hooks.afterFindMany = countCorrelationRead;
     const started = performance.now();
     await env.deliver([refundEvent('evt_unmarked', env.charge, { providerRefundId: 'ref_unmarked', outcome: 'succeeded', amount: 19_990_000 })]);
 
     expect(performance.now() - started).toBeLessThan(1_000);
+    // Two ledger snapshots confirm the ambiguous result without one store lookup per entry.
+    expect(correlationReads).toBeLessThanOrEqual(8);
+    env.hooks.afterFindOne = undefined;
+    env.hooks.afterFindMany = undefined;
     expect((await env.refunds()).find((row) => row.mode === 'full')).toMatchObject({ status: 'pending', operationStatus: 'unknown' });
     await env.deliver([
       refundEvent('evt_full', env.charge, { providerRefundId: 'ref_full', outcome: 'succeeded', amount: 19_990_000, billfnRefundId: refundId })
