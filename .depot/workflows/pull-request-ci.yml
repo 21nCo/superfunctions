@@ -8,7 +8,8 @@
 #
 # - A fork's pull request runs no job here; ci.yml still runs its checks on GitHub. To merge it, a maintainer opens a
 #   pull request from a branch of this repository.
-# - An edit runs the checks only when it changed the base branch, so a pull request retargeted into dev gets them.
+# - An edit starts no run: even a run that skips every job would replace this commit's results. So a pull request
+#   retargeted into dev has no results, and cannot merge, until its next push.
 # - `depot ci run` (event "api") can carry a local patch, so it runs no job. `depot ci dispatch` tests exactly the pushed
 #   ref, with the full plan.
 #
@@ -21,21 +22,21 @@ name: Pull request CI
 on:
   pull_request:
     branches: [dev]
-    types: [opened, synchronize, reopened, edited]
+    types: [opened, synchronize, reopened]
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# A newer push cancels the older run. An edit that changes nothing gets a group of its own, so it cancels nothing.
+# A newer push cancels the older run.
 concurrency:
-  group: pull-request-ci-${{ github.event_name == 'pull_request' && (github.event.action != 'edited' || github.event.changes.base.ref.from != '') && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' && (github.event.action != 'edited' || github.event.changes.base.ref.from != '') }}
+  group: pull-request-ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   plan:
-    name: ${{ (github.event_name == 'workflow_dispatch' || vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository && github.event_name == 'pull_request' && (github.event.action != 'edited' || github.event.changes.base.ref.from != '')) && 'Plan' || 'Plan (not run)' }}
-    if: github.repository == '21nCo/superfunctions' && (github.event_name == 'workflow_dispatch' || vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository && github.event_name == 'pull_request' && (github.event.action != 'edited' || github.event.changes.base.ref.from != ''))
+    name: ${{ (github.event_name == 'workflow_dispatch' || vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository) && 'Plan' || 'Plan (not run)' }}
+    if: github.repository == '21nCo/superfunctions' && (github.event_name == 'workflow_dispatch' || vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: depot-ubuntu-24.04
     outputs:
       plan_mode: ${{ steps.plan.outputs.plan_mode }}
@@ -162,7 +163,7 @@ jobs:
   javascript:
     name: JavaScript packages
     needs: plan
-    if: github.repository == '21nCo/superfunctions' && (github.event_name == 'workflow_dispatch' || vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository && github.event_name == 'pull_request' && (github.event.action != 'edited' || github.event.changes.base.ref.from != '')) && (needs.plan.outputs.run_js == 'true' && needs.plan.outputs.mcpfn_only != 'true')
+    if: github.repository == '21nCo/superfunctions' && (github.event_name == 'workflow_dispatch' || vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository) && (needs.plan.outputs.run_js == 'true' && needs.plan.outputs.mcpfn_only != 'true')
     runs-on: depot-ubuntu-24.04-4
     # Leave headroom for full GitHub-hosted runs, which took 30–48 minutes before the move to Blacksmith.
     timeout-minutes: 90
@@ -320,9 +321,9 @@ jobs:
           exit "$status"
 
   javascript-result:
-    name: ${{ (github.event_name == 'workflow_dispatch' || vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository && github.event_name == 'pull_request' && (github.event.action != 'edited' || github.event.changes.base.ref.from != '')) && 'JavaScript' || 'JavaScript (not run)' }}
+    name: ${{ (github.event_name == 'workflow_dispatch' || vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository) && 'JavaScript' || 'JavaScript (not run)' }}
     needs: [plan, javascript]
-    if: github.repository == '21nCo/superfunctions' && (github.event_name == 'workflow_dispatch' || vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository && github.event_name == 'pull_request' && (github.event.action != 'edited' || github.event.changes.base.ref.from != '')) && (always())
+    if: github.repository == '21nCo/superfunctions' && (github.event_name == 'workflow_dispatch' || vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository) && (always())
     runs-on: depot-ubuntu-24.04
     env:
       TURBO_CACHE: local:rw
@@ -342,7 +343,7 @@ jobs:
   python:
     name: Python package (${{ matrix.package.path }})
     needs: plan
-    if: github.repository == '21nCo/superfunctions' && (github.event_name == 'workflow_dispatch' || vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository && github.event_name == 'pull_request' && (github.event.action != 'edited' || github.event.changes.base.ref.from != '')) && (needs.plan.outputs.run_python == 'true' && needs.plan.outputs.mcpfn_only != 'true')
+    if: github.repository == '21nCo/superfunctions' && (github.event_name == 'workflow_dispatch' || vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository) && (needs.plan.outputs.run_python == 'true' && needs.plan.outputs.mcpfn_only != 'true')
     runs-on: depot-ubuntu-24.04
     strategy:
       fail-fast: false
@@ -373,9 +374,9 @@ jobs:
         run: node scripts/ci-run-python-package.mjs "${{ matrix.package.path }}"
 
   python-result:
-    name: ${{ (github.event_name == 'workflow_dispatch' || vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository && github.event_name == 'pull_request' && (github.event.action != 'edited' || github.event.changes.base.ref.from != '')) && 'Python' || 'Python (not run)' }}
+    name: ${{ (github.event_name == 'workflow_dispatch' || vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository) && 'Python' || 'Python (not run)' }}
     needs: [plan, python]
-    if: github.repository == '21nCo/superfunctions' && (github.event_name == 'workflow_dispatch' || vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository && github.event_name == 'pull_request' && (github.event.action != 'edited' || github.event.changes.base.ref.from != '')) && (always())
+    if: github.repository == '21nCo/superfunctions' && (github.event_name == 'workflow_dispatch' || vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository) && (always())
     runs-on: depot-ubuntu-24.04
     env:
       TURBO_CACHE: local:rw

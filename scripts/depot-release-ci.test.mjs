@@ -164,7 +164,7 @@ function evaluate(expression, { github, vars = {}, env = {}, needs = {} }) {
   const get = dotted => dotted.split('.').reduce((value, key) => value?.[key] ?? null, { github, vars, env, needs });
   const js = expression.replace(/'[^']*'|\b(?:github|vars|env|needs)(?:\.[A-Za-z_-]+)+/g, token =>
     token.startsWith("'") ? token : `(get(${JSON.stringify(token)}) ?? '')`);
-  return new Function('get', 'format', 'always', `return ${js}`)(get, (text, value) => text.replace('{0}', value), () => true);
+  return new Function('get', 'always', `return ${js}`)(get, () => true);
 }
 const field = (block, key) => new RegExp(`^ {2,6}${key}: (?:\\$\\{\\{ (.+) \\}\\}|(.+))$`, 'm').exec(block);
 const evaluateField = (block, key, context) => {
@@ -173,8 +173,8 @@ const evaluateField = (block, key, context) => {
 };
 
 const REPO = '21nCo/superfunctions';
-const pullRequest = ({ action = 'synchronize', base = 'dev', head = REPO, changes, on = 'true' } = {}) => ({
-  github: { repository: REPO, event_name: 'pull_request', base_ref: base, run_id: 7, event: { action, changes, pull_request: { number: 12, head: { repo: { full_name: head } } } } },
+const pullRequest = ({ action = 'synchronize', base = 'dev', head = REPO, on = 'true' } = {}) => ({
+  github: { repository: REPO, event_name: 'pull_request', base_ref: base, run_id: 7, event: { action, pull_request: { number: 12, head: { repo: { full_name: head } } } } },
   vars: on === null ? {} : { CI_PR_CHECKS_ON_DEPOT: on },
 });
 const planned = { plan: { outputs: { run_js: 'true', run_python: 'true', mcpfn_only: 'false' } } };
@@ -184,7 +184,7 @@ test('the pull request workflow runs the required checks of ci.yml and only thos
   const text = generatePullRequest(source);
   const ids = [...text.slice(text.indexOf('\njobs:\n')).matchAll(/^ {2}([A-Za-z0-9_-]+):$/gm)].map(match => match[1]);
   assert.deepEqual(ids, ['plan', 'javascript', 'javascript-result', 'python', 'python-result']);
-  assert.match(text, /^on:\n {2}pull_request:\n {4}branches: \[dev\]\n {4}types: \[opened, synchronize, reopened, edited\]\n {2}workflow_dispatch:\n\npermissions:\n {2}contents: read\n/m);
+  assert.match(text, /^on:\n {2}pull_request:\n {4}branches: \[dev\]\n {4}types: \[opened, synchronize, reopened\]\n {2}workflow_dispatch:\n\npermissions:\n {2}contents: read\n/m);
   assert.doesNotMatch(text, /secrets\.|depot_run|SELECT_ONLY|\n{3}/);
   // Each job keeps every step of ci.yml's job but the cross-run cache ones, and the affected-package selection.
   const dropped = /Refresh common target branches|Turbo cache( key)?$|the restored (Turbo )?cache/;
@@ -199,12 +199,9 @@ test('the pull request workflow runs the required checks of ci.yml and only thos
 
 test('only a pull request event in scope, or a dispatch of a pushed ref, runs a job or reports a required name', () => {
   const text = generatePullRequest(source);
-  const retargeted = { base: { ref: { from: 'main' } } };
   for (const [context, inScope, why] of [
     [pullRequest(), true, 'a push'],
     [pullRequest({ action: 'opened' }), true, 'a new pull request'],
-    [pullRequest({ action: 'edited', changes: retargeted }), true, 'a pull request retargeted into dev'],
-    [pullRequest({ action: 'edited', changes: { title: { from: 'old' } } }), false, 'a title edit'],
     [pullRequest({ base: 'main' }), false, 'another base branch'],
     [pullRequest({ head: 'someone/superfunctions' }), false, 'a fork'],
     [pullRequest({ on: null }), false, 'the variable unset'],
@@ -219,9 +216,9 @@ test('only a pull request event in scope, or a dispatch of a pushed ref, runs a 
       else assert.ok(!Object.values(REQUIRED).includes(/^ {4}name: (.+)$/m.exec(block)[1]), id);
     }
     const head = text.slice(0, text.indexOf('\njobs:\n'));
-    const supersedes = context.github.event_name === 'pull_request' && !(context.github.event.changes?.title);
+    const supersedes = context.github.event_name === 'pull_request';
     assert.equal(evaluateField(head, 'cancel-in-progress', context), supersedes, why);
-    assert.equal(/group: pull-request-ci-\$\{\{ (.+) \}\}$/m.exec(head) && evaluate(/group: pull-request-ci-\$\{\{ (.+) \}\}$/m.exec(head)[1], context), supersedes ? 'pr-12' : 'run-7', why);
+    assert.equal(evaluate(/group: pull-request-ci-\$\{\{ (.+) \}\}$/m.exec(head)[1], context), supersedes ? 12 : 7, why);
   }
 });
 
