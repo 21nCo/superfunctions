@@ -4334,6 +4334,57 @@ describe('expiry cleanup keeps its record until storage confirms removal', () =>
     expect(await fileRows(database, CLIENT_ID)).toHaveLength(0);
   });
 
+  it.each([
+    { label: 'default key', mode: 'multipart' as const, storagePath: undefined, suffix: '' },
+    {
+      label: 'custom upload path',
+      mode: 'multipart' as const,
+      storagePath: (ctx: { versionId: string }) => `custom/${ctx.versionId}.txt`,
+      suffix: '',
+    },
+    { label: 'stitched key', mode: 'proxy' as const, storagePath: undefined, suffix: '.ctest01' },
+  ])('refuses an import of an upload\'s own object between the sweep\'s reference lookup and its delete ($label)', async ({ mode, storagePath, suffix }) => {
+    const database = memoryAdapter();
+    const app = createApp({ mode, database });
+    if (storagePath) app.fileFn.definePolicy('doc', { contentTypes: ['text/plain'], visibility: 'private', storagePath });
+    const text = 'finalized, never published';
+    const { uploadSessionId } = await app.stage('user_a', CLIENT_ID, text);
+    const key = `${(await rawSession(database, uploadSessionId))!.storageKey}${suffix}`;
+    // A completion wrote its object, then crashed before publishing it.
+    app.fixture.objects.set(key, Buffer.from(text));
+    await database.update({
+      model: 'uploadSessions',
+      where: [{ field: 'uploadSessionId', operator: 'eq', value: uploadSessionId }],
+      data: { status: 'completing', completionClaim: '2020-01-01T00:00:00.000Z test01 retake' },
+      namespace: 'filefn',
+    });
+    await expire(database, uploadSessionId);
+
+    const deleteObject = app.fixture.storage.deleteObject.bind(app.fixture.storage);
+    let importAttempt: unknown;
+    app.fixture.storage.deleteObject = async (input) => {
+      if (input.key === key) {
+        importAttempt = await app.fileFn.services.files.importObject({
+          storageKey: key,
+          principalId: 'user_a',
+          tenantId: null,
+          fileName: 'note.txt',
+          mimeType: 'text/plain',
+          size: Buffer.byteLength(text),
+          policy: 'doc',
+        }).catch((error: unknown) => error);
+      }
+      return deleteObject(input);
+    };
+
+    expect(await app.fileFn.services.uploads.cleanupExpiredSessions()).toMatchObject({ deletedSessions: 1 });
+    expect(importAttempt).toMatchObject({ code: 'FILEFN_INVALID_REQUEST', details: { field: 'storageKey' } });
+    expect(app.fixture.objects.has(key)).toBe(false);
+    for (const model of ['files', 'fileVersions']) {
+      expect(await database.findMany({ model, where: [], namespace: 'filefn' })).toEqual([]);
+    }
+  });
+
   it('keeps the record of an unpublished object while its policy, and so its storage target, is unknown', async () => {
     const { database, storageFixture, app, session, key } = await releasedFinalizedSession();
     const setPolicy = (policy: string) => database.update({

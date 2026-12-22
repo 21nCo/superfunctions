@@ -1,4 +1,4 @@
-import { randomFillSync } from 'node:crypto';
+import { createHash, randomFillSync } from 'node:crypto';
 
 /** Prefixes of the opaque identifiers FileFn generates. */
 export type FileFnIdPrefix = 'upl' | 'file' | 'ver' | 'art';
@@ -6,6 +6,32 @@ export type FileFnIdPrefix = 'upl' | 'file' | 'ver' | 'art';
 /** Crockford base32, lowercase: 32 symbols, so `byte & 31` maps uniformly. */
 const ALPHABET = '0123456789abcdefghjkmnpqrstvwxyz';
 const RANDOM_LENGTH = 20;
+// Any letter case: storage on a case-insensitive file system would resolve a
+// re-cased key to the same object.
+const VERSION_ID_IN_KEY = new RegExp(`ver_[${ALPHABET}]{${RANDOM_LENGTH}}`, 'i');
+
+/**
+ * Whether a storage key contains a version ID. Every upload key does (upload
+ * init refuses a custom path that leaves it out), and so do the part and
+ * stitched keys derived from it.
+ */
+export function containsFileFnVersionId(key: string): boolean {
+  return VERSION_ID_IN_KEY.test(key);
+}
+
+/**
+ * Stable `<prefix>_<20 base32 chars>` ID of one imported object (its
+ * `storageRef`), the format `generateFileFnId` produces, so every import of the
+ * object names the same version (and, without a caller file ID, the same file).
+ */
+export function deriveImportId(prefix: 'file' | 'ver', ref: string): string {
+  const digest = createHash('sha256').update(`filefn-import\u0000${prefix}\u0000${ref}`).digest();
+  let suffix = '';
+  for (let index = 0; index < RANDOM_LENGTH; index += 1) {
+    suffix += ALPHABET[digest[index] & 31];
+  }
+  return `${prefix}_${suffix}`;
+}
 
 /**
  * Generates an opaque `<prefix>_<random>` identifier from the `node:crypto`
