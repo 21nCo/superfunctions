@@ -5,6 +5,8 @@ import { findUIFnItemScrollport, revealUIFnItemInScrollport } from './scrollport
 
 /** Marks content that the stylesheet caps to the viewport without restyling its rows. */
 const VIEWPORT_ATTRIBUTE = 'data-uifn-context-menu-viewport';
+/** The keys that move the highlight and that browsers also use to scroll. */
+const MOVE_KEYS = /^(?:Home|End|ArrowUp|ArrowDown)$/;
 const FLYOUT_STYLES = ['position', 'left', 'top', 'right', 'bottom'] as const;
 
 /**
@@ -132,6 +134,27 @@ export function createUIFnContextMenuViewport(
     flyouts.clear();
   };
 
+  // The framework commits the new row state before the next frame.
+  const schedule = () => {
+    cancelFrame();
+    cancelFrame = scope.requestAnimationFrame(() => {
+      placeFlyout();
+      if (keyboardItem !== null) reveal();
+    });
+  };
+
+  // Runs after the menu's own handler. A move that has nowhere to go leaves the state unchanged, and the
+  // browser would then scroll the menu away from the highlighted row, or the page behind it.
+  const releaseKeyDown = scope.on('keydown', (raw) => {
+    const event = raw as KeyboardEvent;
+    const target = event.target as HTMLElement;
+    if (!active || event.defaultPrevented || !MOVE_KEYS.test(event.key) || !content.contains(target)) return;
+    if (target.isContentEditable || target.matches('input, textarea, select')) return;
+    event.preventDefault();
+    keyboardItem = getState().activeItem;
+    schedule();
+  });
+
   return {
     open() { revealOnFit = handoff === null; },
     fit(availableHeight) {
@@ -158,15 +181,11 @@ export function createUIFnContextMenuViewport(
       // Focusing the row reports the same row again; a pointer move reports another one.
       if (keyboard) keyboardItem = activeItem;
       else if (keyboardItem !== activeItem) keyboardItem = null;
-      cancelFrame();
-      // The framework commits the new row state before the next frame.
-      cancelFrame = scope.requestAnimationFrame(() => {
-        placeFlyout();
-        if (keyboardItem !== null) reveal();
-      });
+      schedule();
     },
     destroy() {
       cancelFrame();
+      releaseKeyDown();
       if (getState().open) {
         handoffs.set(content, {
           scrollTop: handoff?.scrollTop ?? content.scrollTop,

@@ -73,9 +73,14 @@ for (const [composition, rows] of [['render', 'section > [data-uifn-part]'], ['a
     await expect(page.locator(rows)).toHaveCount(15);
     await expect(action(1)).toHaveCSS('margin-inline-start', '3px');
 
-    await page.keyboard.press('End');
-    await expect(action(12)).toBeFocused();
-    await expect(action(12)).toBeInViewport({ ratio: 1 });
+    // The second press has nowhere to go: it must not scroll the page or the row out of view.
+    for (let press = 0; press < 2; press += 1) {
+      await page.keyboard.press('End');
+      await expect(action(12)).toBeFocused();
+      await expect(action(12)).toBeInViewport({ ratio: 1 });
+    }
+    await page.waitForTimeout(200);
+    expect(await page.evaluate(() => window.scrollY)).toBe(0);
     await page.keyboard.press('ArrowRight');
     const archive = page.getByRole('menuitem', { name: 'Archive' });
     await expect(archive).toBeFocused();
@@ -90,6 +95,7 @@ for (const [composition, rows] of [['render', 'section > [data-uifn-part]'], ['a
 
     await page.getByText('Project', { exact: true }).click({ button: 'right' });
     await expect(menu).toBeVisible();
+    await page.keyboard.press('Home');
     await page.keyboard.press('Home');
     await expect(action(1)).toBeFocused();
     await expect(action(1)).toBeInViewport({ ratio: 1 });

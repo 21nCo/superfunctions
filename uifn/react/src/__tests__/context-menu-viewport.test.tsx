@@ -102,10 +102,10 @@ async function renderMenu(composition: Composition, options: MenuOptions = {}) {
 }
 
 async function press(key: string) {
-  await act(async () => {
-    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
-  });
+  const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+  await act(async () => { document.activeElement!.dispatchEvent(event); });
   await settle();
+  return event;
 }
 
 async function hover(id: string) {
@@ -142,6 +142,16 @@ describe.each(['render', 'asChild'] as const)('long React ContextMenu content co
     expect(content().scrollTop).toBe(ROW);
     expect(document.documentElement.scrollTop).toBe(25);
     expect(document.body.scrollTop).toBe(0);
+  });
+
+  it('keeps a repeated End from scrolling the page and reveals the row again', async () => {
+    await renderMenu(composition);
+    await press('End');
+    content().scrollTop = 0;
+    const repeated = await press('End');
+    expect(repeated.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(row('action-10'));
+    expect(content().scrollTop).toBe(11 * ROW - CAPPED);
   });
 
   it('keeps the scroll position under a hovering pointer', async () => {
