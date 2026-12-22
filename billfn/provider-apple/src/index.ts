@@ -11,6 +11,7 @@ import type {
   BillFnPriceDefinition,
   BillFnProviderAdapter,
   BillFnProviderOperationResult,
+  BillFnProviderRefundResult,
   BillFnRefundChargeInput,
   BillFnRefundDispatchPhase,
   BillFnRestorePurchasesInput,
@@ -406,8 +407,11 @@ export function createAppleProvider(providerConfig: AppleProviderConfig): BillFn
           })
         }
       );
+      const revoked = decodeSignedPayload(response, 'signedTransactionInfo') ?? {};
       return {
         operationStatus: 'applied',
+        // Apple's own time for the revoke, which tells its reversal from that of an earlier refund.
+        providerRefundedAt: millisToIso(readTimestamp(revoked, ['revocationDate']) ?? readTimestamp(revoked, ['signedDate'])) ?? undefined,
         providerRefundId: readString(response, ['requestReferenceId', 'refundId']) ?? undefined,
         billingState: input.subscription
           ? {
@@ -422,7 +426,7 @@ export function createAppleProvider(providerConfig: AppleProviderConfig): BillFn
             }
           : undefined,
         raw: response
-      } satisfies BillFnProviderOperationResult;
+      } satisfies BillFnProviderRefundResult;
     },
     async restorePurchases(input: BillFnRestorePurchasesInput) {
       const bundleId = readPriceBundleId(config, input.price);

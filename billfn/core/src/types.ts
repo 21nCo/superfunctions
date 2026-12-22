@@ -507,6 +507,8 @@ export interface BillFnProviderRefundResult extends Omit<BillFnProviderOperation
    * when `BillFnRefundChargeInput.acceptsPendingResult` is set.
    */
   operationStatus: BillFnRefundOperationStatus;
+  /** When the provider applied the refund, by the provider's own clock, when its answer says so. */
+  providerRefundedAt?: string;
 }
 
 /**
