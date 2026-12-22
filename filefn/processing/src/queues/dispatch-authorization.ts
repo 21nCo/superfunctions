@@ -199,7 +199,11 @@ function resolveDecision(
 
   const { authorized, retryable, tenantId, idempotencyKey, attestEnvelopeKey, force = false } =
     decision as Record<string, unknown>;
-  if (authorized === false) return refuse('denied', 'the host denied the job', retryable === true);
+  if (authorized === false) {
+    // Read as a final denial, a malformed flag could make the caller drop a job the host meant to retry.
+    if (!isOptionalBoolean(retryable)) return invalid('has an invalid retryable');
+    return refuse('denied', 'the host denied the job', retryable);
+  }
   if (authorized !== true) return invalid('must set authorized to true or false');
   if (tenantId !== undefined && !isTenantId(tenantId)) return invalid('has an invalid tenantId');
   if (typeof force !== 'boolean') return invalid('has an invalid force');

@@ -259,6 +259,7 @@ describe('message parsing', () => {
 describe('host decision', () => {
   it.each([
     ['for good', undefined, false],
+    ['for good, explicitly', false, false],
     ['for now', true, true],
   ])('refuses a job the host denies %s', async (_case, retryable, expected) => {
     const { build } = hostDecides({ authorized: false, retryable, idempotencyKey: HOST_KEY });
@@ -290,6 +291,16 @@ describe('host decision', () => {
     ['an empty tenant', { authorized: true, idempotencyKey: HOST_KEY, tenantId: '' }],
   ])('refuses a decision that is or has %s', async (_case, decision) => {
     const { build } = hostDecides(decision);
+
+    expect(await build(job)).toMatchObject({ status: 'refused', reason: 'invalid-decision', retryable: true });
+  });
+
+  it.each([
+    ['a string', 'true'],
+    ['a number', 1],
+    ['null', null],
+  ])('keeps a denied job retryable when its retryable flag is %s', async (_case, retryable) => {
+    const { build } = hostDecides({ authorized: false, retryable });
 
     expect(await build(job)).toMatchObject({ status: 'refused', reason: 'invalid-decision', retryable: true });
   });
