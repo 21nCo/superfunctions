@@ -68,8 +68,8 @@ function childEnv(extra: Record<string, string> = {}): Record<string, string> {
  * Spawns the built CLI and registers it for cleanup, collecting what it prints. `stdin: "pipe"`
  * keeps its stdin an open pipe the test never writes or ends.
  */
-function spawnBin(args: string[], options: { cwd?: string; env?: Record<string, string>; stdin?: "ignore" | "pipe" } = {}) {
-  const child = spawn(process.execPath, [BIN, ...args], { cwd: options.cwd ?? FIXTURE_DIR, env: options.env ?? childEnv(), stdio: [options.stdin ?? "ignore", "pipe", "pipe"] });
+function spawnBin(args: string[], options: { cwd?: string; env?: Record<string, string>; stdin?: "ignore" | "pipe"; nodeArgs?: string[] } = {}) {
+  const child = spawn(process.execPath, [...(options.nodeArgs ?? []), BIN, ...args], { cwd: options.cwd ?? FIXTURE_DIR, env: options.env ?? childEnv(), stdio: [options.stdin ?? "ignore", "pipe", "pipe"] });
   children.push(child);
   const closed = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) =>
     child.once("close", (code, signal) => resolve({ code, signal }))
@@ -706,8 +706,12 @@ describe("apifn mcp loader", () => {
     ["until past the exit cap", 7_000, false],
     ...(process.platform === "win32" ? [] : [["until a signal", 300, true], ["until a signal past the exit cap", 7_000, true]] as const),
   ] as const)("forwards both loader pipes when stderr stays paused after the loader exits (%s)", async (_name, pausedMs, signaled) => {
-    // More than the paused stderr socket holds (about 208 KiB on Linux), but little enough that the loader can exit.
-    const first = process.platform === "linux" ? 300_000 : 200_000;
+    // Fills the binary's stderr before it starts, so what the loader prints stays undelivered whatever
+    // the socket holds. Opening process.stderr makes the descriptor non-blocking: a full one throws.
+    const fill = `import { writeSync } from "node:fs"; process.stderr; for (const size of [1024, 1]) try { for (;;) writeSync(2, ".".repeat(size)); } catch {}`;
+    const nodeArgs = process.platform === "win32" ? [] : ["--import", `data:text/javascript,${encodeURIComponent(fill)}`];
+    // Little enough that the loader can exit while nothing is read.
+    const first = process.platform === "win32" ? 200_000 : 60_000;
     const tail = 30_000;
     const cwd = await configDir(
       "apifn-mcp-exited-loader-",
@@ -716,7 +720,7 @@ describe("apifn mcp loader", () => {
         `process.stderr.write(${JSON.stringify(STDERR_MARK)}.repeat(${first}));\n${printBoth(tail)}` +
         `export default { mcp: { spec: ${JSON.stringify(ONE_SERVER_SPEC)} } };\n`,
     );
-    const { child, output, closed } = spawnBin(LIST_ARGV, { cwd });
+    const { child, output, closed } = spawnBin(LIST_ARGV, { cwd, nodeArgs });
     const exited = exitOf(child);
     child.stderr.pause();
     try {
