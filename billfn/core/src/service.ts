@@ -276,8 +276,11 @@ type WindowEvent = {
   chargeBinding?: string | null;
   chargeNotice?: ChargeNotice;
 };
-/** Evidence that an Apple charge was wholly refunded, or that its refund was reversed, and when Apple said so. */
-type ChargeNotice = { chargeId: string; at: string; reversed?: boolean };
+/**
+ * Evidence that an Apple charge was wholly refunded, or that its refund was reversed. `at` is only ever Apple's signed
+ * time: a revoke BillFn requested has none of its own, and the host's clock may disagree with Apple's.
+ */
+type ChargeNotice = { chargeId: string; at?: string; reversed?: boolean };
 
 type VerifiedBillingState = NonNullable<Awaited<ReturnType<NonNullable<BillFnProviderAdapter['verifyCheckout']>>>>;
 type ApplyVerificationStateInput = {
@@ -1863,6 +1866,10 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       }
 
       const timestamp = toIsoString(deps.now());
+      // Without a stored charge, Apple revokes the original transaction.
+      const revokedChargeId = subscription.provider === 'apple' && operation.operationStatus === 'applied' && mode === 'full'
+        ? providerChargeId ?? subscription.providerSubscriptionId
+        : undefined;
       const refund = omitInactiveRefundAction(await recordRefundDispatchResult(deps, ledgerKey, reservation.refund, operation));
 
       let projectedSubscription: BillFnSubscription | null = subscription;
@@ -1879,9 +1886,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
           liveStateObservedAt,
           committedAt: timestamp,
           // Apple's own answer to a revoke; its REFUND notice may arrive much later.
-          ...(subscription.provider === 'apple' && operation.operationStatus === 'applied' && mode === 'full' && operation.billingState.providerChargeId
-            ? { chargeNotice: { chargeId: operation.billingState.providerChargeId, at: timestamp } }
-            : {})
+          ...(revokedChargeId ? { chargeNotice: { chargeId: revokedChargeId } } : {})
         });
         projectedSubscription = projection.subscription;
         projectedEntitlements = projection.entitlements;
@@ -2627,7 +2632,7 @@ export function createBillFnReconciliationWorker(config: BillFnConfig) {
             (isWindowReadFailure(error) && claimed.attempt < WEBHOOK_EVENT_MAX_QUEUE_ATTEMPTS) ||
             (leaseConflict && claimed.attempt < RECONCILIATION_QUEUE_MAX_LEASE_CONFLICT_ATTEMPTS)
           ) {
-            // Retry an unread mutation window or wait for a competing runner's lease.
+            // Retry an unread mutation window or a refused stale read, or wait for a competing runner's lease.
             await queue.fail(claimed.id, {
               retryAt: now().getTime() + RECONCILIATION_JOB_CLAIM_LEASE_MS,
               reason,
@@ -4472,11 +4477,7 @@ async function applyVerificationState(
     if (baseSubscription && input.price && input.liveStateObservedAt && !input.committedAt &&
       restoresRefundedCharge(baseSubscription, input.state, chargeNotices)) {
       // Checked against the row each attempt writes over, so a refund applied while the provider was read counts too.
-      throw createBillFnError({
-        code: 'BILLFN_PROVIDER_ERROR',
-        message: 'The provider returned state older than a refund already applied; the read can be retried',
-        retryable: true
-      });
+      throw refundedReadRefused();
     }
     // A state write closes the window of an earlier committed mutation; a committed mutation opens its own.
     const merged = input.price
@@ -7212,14 +7213,18 @@ function chargeNoticesOf(subscription: BillFnSubscription | null): readonly Char
 /** The row's notices with `notice` in place of its charge's earlier one; the same array when nothing changes. */
 function withChargeNotice(subscription: BillFnSubscription | null, notice: ChargeNotice | undefined): readonly ChargeNotice[] {
   const notices = chargeNoticesOf(subscription);
-  const saved = notice && notices.find((entry) => entry.chargeId === notice.chargeId);
-  // Apple's signed time decides, so a refund delivered after its own reversal never undoes it.
-  if (!notice || (saved && (
-    (saved.at === notice.at && saved.reversed === notice.reversed) || laterProviderEventTime(notice.at, saved.at) !== notice.at
-  ))) {
+  if (!notice) return notices;
+  const saved = notices.find((entry) => entry.chargeId === notice.chargeId);
+  const others = notices.filter((entry) => entry !== saved);
+  if (!notice.at) {
+    // A revoke BillFn requested keeps the last signed time, so any notice Apple signed after that one can replace it.
+    return saved && !saved.reversed ? notices : [...others, { ...notice, ...(saved?.at ? { at: saved.at } : {}) }];
+  }
+  // Apple's signed time decides, so a refund delivered after its own reversal, or a notice delivered again, changes nothing.
+  if (saved?.at && laterProviderEventTime(saved.at, notice.at) === saved.at) {
     return notices;
   }
-  return [...notices.filter((entry) => entry !== saved), notice];
+  return [...others, notice];
 }
 
 function withChargeNotices(subscription: BillFnSubscription, notices: readonly ChargeNotice[], updatedAt: string): BillFnSubscription {
@@ -8740,6 +8745,7 @@ function readMutationStartedAt(subscription: BillFnSubscription) {
   return metadata ? readString(metadata, PROVIDER_MUTATION_STARTED_AT_METADATA_KEY) : null;
 }
 
+/** Failed reads that a queue delivery retries and a retained event waits for. */
 const windowReadFailures = new WeakSet<object>();
 
 /** No provider read succeeded for an event inside a committed mutation's window and no sync could be queued. */
@@ -8749,6 +8755,17 @@ function windowReadFailed(cause: unknown) {
     message: `Provider read for an event inside a committed mutation window failed: ${
       cause instanceof Error ? cause.message : String(cause)
     }`
+  });
+  windowReadFailures.add(error);
+  return error;
+}
+
+/** A read that would restore a refunded charge. A queued job reads again later, when the provider may have caught up. */
+function refundedReadRefused() {
+  const error = createBillFnError({
+    code: 'BILLFN_PROVIDER_ERROR',
+    message: 'The provider returned state older than a refund already applied; the read can be retried',
+    retryable: true
   });
   windowReadFailures.add(error);
   return error;
