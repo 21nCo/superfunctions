@@ -1,3 +1,5 @@
+// Covers DATA-157 items 1, 2, 3 and 5. Item 4 (undo of a failed share) was moved by
+// decision to DATA-205 and DATA-206, so share.ts is unchanged here.
 import Database from "better-sqlite3";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
@@ -374,7 +376,8 @@ describe("DATA-157 DataFn grant classifier edge cases", () => {
     const validResourceId = "n-\uFFFD";
     await seedLegacyGrant(db, "ufffd", validResourceId, 1);
     await seedLegacyGrant(db, "other-ns", "note-other", 1, { resource_ns: "org:other" });
-    await seedLegacyGrant(db, "blob-region", "note-blob", 1, { resource_region: Buffer.from([0x0a, 0x0b]) });
+    await seedLegacyGrant(db, "blob-region", "note-blob", 1);
+    sqlite.exec(`UPDATE "${GLOBAL_PERMISSIONS_TABLE}" SET "resource_region" = X'0A0B' WHERE "id" = 'blob-region'`);
     expect(
       sqlite.prepare(`SELECT typeof(resource_region) AS t FROM "${GLOBAL_PERMISSIONS_TABLE}" WHERE id = 'blob-region'`).get(),
     ).toEqual({ t: "blob" });
@@ -608,5 +611,106 @@ describe("DATA-157 DataFn grant classifier edge cases", () => {
       regionField: false,
       verifyRecipients: proveGrantRecipient(),
     })).toEqual([{ id: "mem-ok", storagePartition: null, status: "qualified", outcome: "written" }]);
+  });
+
+  it("item 1: treats signed-zero SQLite REAL values as one value in the guard and both readers", async () => {
+    const sqlite = new Database(":memory:");
+    openDatabases.push(sqlite);
+    // Untyped columns keep the sign of a REAL zero; INTEGER affinity would drop it.
+    sqlite.exec(`
+      CREATE TABLE "${GLOBAL_PERMISSIONS_TABLE}" (
+        id text PRIMARY KEY, __ns text, tenant_key text, resource_type text, resource_ns text, resource_id text,
+        resource_region, principal_id text, level text, grant_kind text, source_ref text, granted_by text,
+        granted_at, revoked_at integer
+      );
+      ${ADD_GRANT_IDENTITY_SQL};
+      ${ADD_GRANT_INCARNATION_SQL};
+    `);
+    const db = drizzleAdapter({ db: drizzle(sqlite, { schema: drizzleSchema }), dialect: "sqlite" });
+    const policy = { namespace: grantNamespace, rowLevelNamespace: false, regionField: "resource_region" } as const;
+    const ids = ["flip-negative", "flip-positive", "stable-negative"];
+    await seedLegacyGrant(db, "flip-negative", "note-1", 0, { resource_region: 0 });
+    await seedLegacyGrant(db, "flip-positive", "note-2", -0, { resource_region: -0 });
+    await seedLegacyGrant(db, "stable-negative", "note-3", -0, { resource_region: -0 });
+    const flip = sqlite.prepare(
+      `UPDATE "${GLOBAL_PERMISSIONS_TABLE}" SET granted_at = ?, resource_region = ? WHERE id = ?`,
+    );
+
+    expect(await classifyLegacyGrantIdentities(db, {
+      ...policy,
+      verifyRecipients: proveGrantRecipient((row) => {
+        if (row.id === "flip-negative") flip.run(-0, -0, row.id);
+        if (row.id === "flip-positive") flip.run(0, 0, row.id);
+      }),
+    })).toEqual(ids.map((id) => ({ id, storagePartition: null, status: "qualified", outcome: "written" })));
+
+    const stored = sqlite.prepare(`
+      SELECT granted_at AS ts, resource_region AS region, typeof(granted_at) AS type
+      FROM "${GLOBAL_PERMISSIONS_TABLE}" ORDER BY id
+    `).all();
+    expect(stored).toEqual([
+      { ts: -0, region: -0, type: "real" },
+      { ts: 0, region: 0, type: "real" },
+      { ts: -0, region: -0, type: "real" },
+    ]);
+    for (const id of ids) {
+      expect(readLegacyGrantClassification(await loadGrant(db, id), grantNamespace, policy))
+        .toMatchObject({ status: "qualified" });
+      expect(await datafnServer.readStoredLegacyGrantClassification(db, id, policy))
+        .toMatchObject({ status: "qualified" });
+    }
+  });
+
+  it("item 5: requires the storage-backed reader for text ending in a lone high surrogate", async () => {
+    const { db } = createSqliteGrantStore("UTF-16le");
+    const policy = { namespace: grantNamespace, rowLevelNamespace: false, regionField: "resource_region" } as const;
+    await seedLegacyGrant(db, "utf16", "note-A", 1);
+    await classifyLegacyGrantIdentities(db, { ...policy, verifyRecipients: proveGrantRecipient() });
+    const row = await loadGrant(db, "utf16");
+    const [version, snapshot, recipientNs, [dialect, encoding, entries]] = JSON.parse(String(row.grantIdentity));
+
+    // better-sqlite3 decodes through UTF-8, so build the row and its matching
+    // marker as a driver that returns UTF-16 code units would.
+    const readAs = (resourceId: string) => {
+      const hex = Buffer.from(resourceId, "utf16le").toString("hex").toUpperCase();
+      const storedEntries = entries.map((entry: unknown[]) => entry[0] === "resourceId" ? ["resourceId", "text", hex] : entry);
+      return readLegacyGrantClassification({
+        ...row,
+        resourceId,
+        grantIdentity: JSON.stringify([version, { ...snapshot, resourceId }, recipientNs, [dialect, encoding, storedEntries]]),
+      }, grantNamespace, policy);
+    };
+    expect(readAs("note-\u{1F600}")).toMatchObject({ status: "qualified" });
+    expect(readAs("note-\uD83D")).toEqual({ status: "unclassified" });
+    expect(readAs("note-\uD83D!")).toEqual({ status: "unclassified" });
+  });
+
+  it.each([
+    { name: "unpartitioned", table: legacyGrantTable, rowLevelNamespace: false },
+    { name: "partitioned", table: partitionedLegacyGrantTable, rowLevelNamespace: undefined },
+  ] as const)("reads one stored grant through the $name id index", async ({ table, rowLevelNamespace }) => {
+    const { sqlite, db } = createSqliteGrantStore(undefined, table);
+    await seedLegacyGrant(db, "indexed", "note-1", 1, { __ns: grantNamespace });
+    const policy = { namespace: grantNamespace, rowLevelNamespace, regionField: "resource_region" } as const;
+    await classifyLegacyGrantIdentities(db, { ...policy, verifyRecipients: proveGrantRecipient() });
+
+    const raw = db.rawSql!;
+    const reads: Array<Parameters<typeof raw.query>> = [];
+    const capturing = Object.assign(Object.create(db), {
+      rawSql: {
+        dialect: raw.dialect,
+        execute: raw.execute.bind(raw),
+        query: (...args: Parameters<typeof raw.query>) => {
+          if (args[0].startsWith("SELECT")) reads.push(args);
+          return raw.query(...args);
+        },
+      },
+    }) as typeof db;
+    expect(await datafnServer.readStoredLegacyGrantClassification(capturing, "indexed", policy))
+      .toMatchObject({ status: "qualified" });
+    expect(reads).toHaveLength(1);
+    const [[statement, params = []]] = reads;
+    const plan = sqlite.prepare(`EXPLAIN QUERY PLAN ${statement}`).all(...params) as Array<{ detail: string }>;
+    expect(plan.map(({ detail }) => detail)).toEqual([expect.stringMatching(/^SEARCH g USING INDEX .*\(id=\?\)$/)]);
   });
 });

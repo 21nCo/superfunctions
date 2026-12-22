@@ -330,6 +330,7 @@ it("DATA-157: resolves a stored grant by its partition and id on PostgreSQL", as
     );
     ${ADD_GRANT_IDENTITY_SQL};
     ${ADD_GRANT_INCARNATION_SQL};
+    CREATE UNIQUE INDEX "grant_id_idx" ON "${GLOBAL_PERMISSIONS_TABLE}" ("id", "__ns");
     INSERT INTO "${GLOBAL_PERMISSIONS_TABLE}" VALUES
       ('shared', '${grantNamespace}', 'notes', '${grantNamespace}', 'note-1', 'user:sam', 'viewer', 'record', NULL, 'user:owner', 1, NULL),
       ('shared', NULL, 'notes', '${grantNamespace}', 'note-1', 'user:sam', 'viewer', 'record', NULL, 'user:owner', 1, NULL),
@@ -341,6 +342,33 @@ it("DATA-157: resolves a stored grant by its partition and id on PostgreSQL", as
   expect(await readStoredLegacyGrantClassification(adapter, "shared", policy))
     .toMatchObject({ status: "qualified", identity: { scope: { resourceNs: grantNamespace, resourceId: "note-1" } } });
   expect(await readStoredLegacyGrantClassification(adapter, "other", policy)).toEqual({ status: "unclassified" });
+
+  // A single-grant read is an index lookup.
+  const raw = adapter.rawSql!;
+  const reads: Array<Parameters<typeof raw.query>> = [];
+  const capturing = Object.assign(Object.create(adapter), {
+    rawSql: {
+      dialect: raw.dialect,
+      execute: raw.execute.bind(raw),
+      query: (...args: Parameters<typeof raw.query>) => {
+        reads.push(args);
+        return raw.query(...args);
+      },
+    },
+  }) as Adapter;
+  expect(await readStoredLegacyGrantClassification(capturing, "shared", policy)).toMatchObject({ status: "qualified" });
+  expect(reads).toHaveLength(1);
+  const [[statement, params]] = reads;
+  await pg.exec("SET enable_seqscan = off");
+  try {
+    const plan = JSON.stringify(await raw.query(`EXPLAIN (FORMAT JSON) ${statement}`, params));
+    expect(plan).toContain("grant_id_idx");
+    expect(plan).toContain("Index Cond");
+    expect(plan).not.toContain("Seq Scan");
+  } finally {
+    await pg.exec("RESET enable_seqscan");
+  }
+
   await pg.exec(`DELETE FROM "${GLOBAL_PERMISSIONS_TABLE}" WHERE "__ns" IS NOT NULL`);
   expect(await readStoredLegacyGrantClassification(adapter, "shared", policy)).toEqual({ status: "quarantined" });
 }, PG_TIMEOUT_MS);

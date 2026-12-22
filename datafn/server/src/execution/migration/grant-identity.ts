@@ -200,7 +200,8 @@ function hasLossyUnicode(value: string): boolean {
     if (code === 0xfffd) return true;
     if (code >= 0xd800 && code <= 0xdbff) {
       const next = value.charCodeAt(index + 1);
-      if (next < 0xdc00 || next > 0xdfff) return true;
+      // A high surrogate at the end of the string reads NaN here and is unpaired too.
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return true;
       index += 1;
     } else if (code >= 0xdc00 && code <= 0xdfff) {
       return true;
@@ -240,8 +241,7 @@ function matchesDecodedSqliteFingerprint(
         const ts = timestampIdentity(value);
         return typeof ts === "string" && ts === rawValue;
       }
-      return typeof value === "number" && !Number.isNaN(value) &&
-        (Object.is(value, -0) ? "-0" : String(value)) === rawValue;
+      return typeof value === "number" && sqliteRealText(value) === rawValue;
     }
     if (type === "blob") {
       return value instanceof Uint8Array && bytesToHex(value) === rawValue;
@@ -387,6 +387,12 @@ function sqliteTextHex(value: string, encoding: SqliteTextEncoding): string {
   return out.toUpperCase();
 }
 
+/** Exact text of a stored REAL. SQLite compares 0.0 and -0.0 as equal and shows
+ * no sign for either, so a guarded write cannot tell them apart and both are "0". */
+function sqliteRealText(value: number): string | null {
+  return Number.isNaN(value) ? null : String(value);
+}
+
 /** Hosts that refuse the pragma (such as D1) store UTF-8. Assuming UTF-8 for an
  * unknown encoding can only quarantine a grant, never qualify a different value. */
 async function sqliteTextEncoding(sql: NonNullable<Adapter["rawSql"]>): Promise<SqliteTextEncoding> {
@@ -501,8 +507,8 @@ function buildSqliteStorageFingerprint(
     if (typeof hex !== "string") return null;
     if (type === "real") {
       const rawValue = row[sourceKey];
-      if (typeof rawValue !== "number" || Number.isNaN(rawValue)) return null;
-      const exact = Object.is(rawValue, -0) ? "-0" : String(rawValue);
+      const exact = typeof rawValue === "number" ? sqliteRealText(rawValue) : null;
+      if (exact === null) return null;
       entries.push([logicalField, "real", exact]);
       continue;
     }
@@ -589,11 +595,13 @@ export async function readStoredLegacyGrantClassification(
       ? `(${equalText(stored("resource_ns"))} OR ${equalText(partition)})`
       : equalText(stored("resource_ns"));
     const encoding = sqlite ? await sqliteTextEncoding(sql) : null;
+    // The plain id predicate allows an index lookup. The exact comparisons decide the match.
     const rows = await sql.query(
       `SELECT ${projections.join(", ")}${sqlite ? `, ${snapshot} AS "__snapshot"` : ""},
          CASE WHEN ${equalText(partition ?? stored("resource_ns"))} THEN 1 ELSE 0 END AS "__exact"
-       FROM ${table} AS g WHERE g."revoked_at" IS NULL AND ${equalText(stored("id"))} AND ${scope}`,
-      partition ? [namespace, id, namespace, namespace] : [namespace, id, namespace],
+       FROM ${table} AS g WHERE g."revoked_at" IS NULL AND ${stored("id")} = ?
+         AND ${equalText(stored("id"))} AND ${scope}`,
+      [namespace, id, id, namespace, ...(partition ? [namespace] : [])],
     );
     const match = requestedGrant(rows, namespace, column, (row) => Number(row.__exact) === 1);
     if (!match) return { status: "unclassified" };
