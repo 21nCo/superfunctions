@@ -13,6 +13,7 @@ function chain(...styles) {
 
 const relative = { position: "relative" };
 const absolute = { position: "absolute" };
+const transformed = { transform: "matrix(1, 0, 0, 1, 0, 0)" };
 const boxless = { display: "contents", position: "relative" };
 
 for (const [name, styles, clipIndex, expected] of [
@@ -40,6 +41,17 @@ for (const [name, styles, clipIndex, expected] of [
   ["layout containment on a table cell anchors its absolute child inside the clip", [relative, {}, { display: "table-row" }, { display: "table-cell", contain: "layout" }, absolute], 1, false],
   ["a transform on a table row anchors its absolute child inside the clip", [relative, {}, { display: "table-row", transform: "matrix(1, 0, 0, 1, 0, 0)" }, { display: "table-cell" }, absolute], 1, false],
   ["a transform on a ruby box does not anchor its absolute child", [relative, {}, { display: "ruby", transform: "matrix(1, 0, 0, 1, 0, 0)" }, absolute], 1, true],
+  ["a transformed box with paint containment does not anchor its absolute child", [relative, {}, { ...transformed, contain: "paint" }, absolute], 1, true],
+  ["a filtered box with skipped content does not anchor its absolute child", [relative, {}, { filter: "blur(1px)", contentVisibility: "auto" }, absolute], 1, true],
+  ["a transformed box around a paint-contained one does not anchor the absolute child", [relative, {}, transformed, { contain: "paint" }, absolute], 1, true],
+  ["a transformed box inside a paint-contained one does not anchor its absolute child", [relative, {}, { contain: "paint" }, transformed, absolute], 1, true],
+  ["a transformed clip does not anchor an absolute child past a paint-contained box", [relative, transformed, { contain: "paint" }, absolute], 1, true],
+  ["a transformed box with a clip path does not anchor its absolute child", [relative, {}, { ...transformed, clipPath: "inset(0px)" }, absolute], 1, true],
+  ["a transformed box with a mask does not anchor its absolute child", [relative, {}, { ...transformed, maskImage: "linear-gradient(black, black)" }, absolute], 1, true],
+  ["a positioned clip still anchors an absolute child past a transformed, paint-contained box", [relative, relative, { ...transformed, contain: "paint" }, absolute], 1, false],
+  ["a transformed clip with paint containment anchors its absolute child", [relative, { ...transformed, contain: "paint" }, absolute], 1, false],
+  ["paint containment on a table row, where it has no effect, leaves a transform anchoring", [relative, {}, { ...transformed, display: "table-row", contain: "paint" }, { display: "table-cell" }, absolute], 1, false],
+  ["paint containment on a box-less wrapper leaves a transform anchoring", [relative, {}, transformed, { ...boxless, contain: "paint" }, absolute], 1, false],
   ["a fixed child escapes the clip", [relative, relative, { position: "fixed" }], 1, true],
 ]) {
   test(name, () => {
@@ -83,4 +95,6 @@ test("the page script judges a box escaping past a box-less wrapper on its whole
   assert.equal(await clipsWith({ display: "table-row", contain: "layout" }), true);
   assert.equal(await clipsWith({ contain: "layout" }), false);
   assert.equal(await clipsWith({ contain: "paint" }), true);
+  assert.equal(await clipsWith(transformed), false);
+  assert.equal(await clipsWith({ ...transformed, contain: "paint" }), true);
 });

@@ -449,19 +449,34 @@ export function escapesClip(node, clip, readStyle) {
     if (/paint|content|strict/.test(style.contain ?? "") || /auto|hidden/.test(style.contentVisibility ?? "")) return false;
     return /layout/.test(style.contain ?? "") || mayChange(/^contain$/);
   };
-  for (let current = node; current && current !== clip;) {
-    const position = positioned(current);
-    if (position === "fixed") return true;
-    if (position !== "absolute") {
-      current = current.parentElement;
-      continue;
+  const escapes = (anchors) => {
+    for (let current = node; current && current !== clip;) {
+      const position = positioned(current);
+      if (position === "fixed") return true;
+      if (position !== "absolute") {
+        current = current.parentElement;
+        continue;
+      }
+      let block = current.parentElement;
+      while (block && block !== clip && !anchors(block)) block = block.parentElement;
+      if (block === clip) return !anchors(clip);
+      current = block;
     }
-    let block = current.parentElement;
-    while (block && block !== clip && !anchorsAbsolute(block)) block = block.parentElement;
-    if (block === clip) return !anchorsAbsolute(clip);
-    current = block;
+    return false;
+  };
+  // Paint containment, a clip path or a mask can cut the box for good without any overflow to measure. With one of
+  // them between the box and the clip, only positioned boxes anchor, so a static anchor never hides that cut.
+  const cutsUnmeasured = (element) => {
+    const style = readStyle(element);
+    if (style.display === "contents") return false;
+    if ((style.clipPath ?? "none") !== "none" || (style.maskImage ?? "none") !== "none") return true;
+    if (/^(inline|ruby|ruby-text|table-(row|row-group|header-group|footer-group))$/.test(style.display)) return false;
+    return /paint|content|strict/.test(style.contain ?? "") || /auto|hidden/.test(style.contentVisibility ?? "");
+  };
+  for (let between = node.parentElement; between && between !== clip; between = between.parentElement) {
+    if (cutsUnmeasured(between)) return escapes((element) => positioned(element) !== "static");
   }
-  return false;
+  return escapes(anchorsAbsolute);
 }
 
 export async function inspectVisualDom(page, foregroundSelector) {
