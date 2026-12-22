@@ -26,8 +26,20 @@ export function setupFileFn(
   readLocalSession: () => Account | null,
   readStoredAccessToken: (userId: string, tenantId?: string) => string | null,
 ) {
+  function headersFor(userId: string, tenantId?: string): Record<string, string> | null {
+    const token = readStoredAccessToken(userId, tenantId);
+    return token ? { Authorization: `Bearer ${token}` } : null;
+  }
+
   const client = createFileFnClient({
     baseUrl: "/filefn",
+    credentials: "omit",
+    // Online requests act for the same account as the partition.
+    getAuthHeaders: () => {
+      const headers = headersFor(session.userId, session.tenantId);
+      if (!headers) throw new Error("No credentials for this account");
+      return headers;
+    },
     offline: {
       enabled: true,
       // Trusted: from your own session, never from the URL or user input.
@@ -38,10 +50,8 @@ export function setupFileFn(
         return live ? { kind: "user", principalId: live.userId, tenantId: live.tenantId } : null;
       },
       // Queued replays send this token and no cookies.
-      getAuthHeaders: (principal) => {
-        const token = principal.kind === "user" ? readStoredAccessToken(principal.principalId, principal.tenantId) : null;
-        return token ? { Authorization: `Bearer ${token}` } : null;
-      },
+      getAuthHeaders: (principal) =>
+        principal.kind === "user" ? headersFor(principal.principalId, principal.tenantId) : null,
     },
   });
 

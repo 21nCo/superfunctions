@@ -148,13 +148,33 @@ Call the getter from the root layout so a reload starts replay even on pages wit
 
 ## Upload component
 
+Signing out or switching accounts disposes the client, so a staged upload's `done()` rejects while its queued work stays with that account. The component handles the rejection and clears its state when the account changes.
+
 ```svelte
 <!-- src/lib/components/FileUpload.svelte -->
 <script lang="ts">
   import { getFilefnClient } from "$lib/client/filefn";
+  import { localSession } from "$lib/client/session";
 
   let progress = $state(0);
   let result = $state<{ fileId: string; versionId: string } | null>(null);
+  let message = $state("");
+  let activeUpload = 0;
+  // A token refresh keeps the same account, so it does not clear the upload.
+  const account = $derived($localSession ? JSON.stringify([$localSession.userId, $localSession.tenantId ?? null]) : null);
+
+  function resetUpload(): number {
+    progress = 0;
+    result = null;
+    message = "";
+    return ++activeUpload; // earlier uploads no longer update this component
+  }
+
+  $effect(() => {
+    void account;
+    resetUpload();
+    return () => { activeUpload++; };
+  });
 
   async function handleSelect(event: Event) {
     const input = event.currentTarget as HTMLInputElement;
@@ -162,17 +182,27 @@ Call the getter from the root layout so a reload starts replay even on pages wit
     const filefnClient = getFilefnClient();
     if (!file || !filefnClient) return;
 
-    const handle = filefnClient.uploadFile({ policy: "nucleus-durable-default", file });
-    handle.onProgress(({ bytesUploaded, bytesTotal }) => {
-      progress = (bytesUploaded / bytesTotal) * 100;
-    });
-    result = await handle.done();
+    const upload = resetUpload();
+    try {
+      const handle = filefnClient.uploadFile({ policy: "nucleus-durable-default", file });
+      handle.onProgress(({ bytesUploaded, bytesTotal }) => {
+        if (upload === activeUpload) progress = (bytesUploaded / bytesTotal) * 100;
+      });
+      const uploaded = await handle.done();
+      if (upload === activeUpload) result = uploaded;
+    } catch {
+      if (upload === activeUpload) {
+        progress = 0;
+        message = "Upload did not finish";
+      }
+    }
   }
 </script>
 
-<input type="file" accept="image/*" on:change={handleSelect} />
-{#if progress > 0 && progress < 100}<progress value={progress} max="100" />{/if}
+<input type="file" accept="image/*" onchange={handleSelect} />
+{#if progress > 0 && progress < 100}<progress value={progress} max="100"></progress>{/if}
 {#if result}Uploaded: {result.fileId}{/if}
+{#if message}<p>{message}</p>{/if}
 ```
 
 ## Renderable previews

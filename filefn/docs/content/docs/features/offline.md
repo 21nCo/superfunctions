@@ -9,7 +9,7 @@ See [Core Concepts › Offline](../core-concepts/offline) for the overview. This
 
 ## Enabling
 
-Keep the user and tenant from your local authenticated session in the partition. Look up replay credentials for that exact account.
+Keep the user and tenant from your local authenticated session in the partition. Bind both online requests and queued replays to credentials for that exact account.
 
 ```ts
 import { createFileFnClient, type OfflineQueueHooks, type OfflineQueuePrincipal } from "@filefn/client";
@@ -22,12 +22,20 @@ export function setupFileFn(
   headersIssuedFor: (principal: OfflineQueuePrincipal) => Record<string, string> | null,
   hooks: OfflineQueueHooks,
 ) {
+  // Trusted identifiers from your session, never from user input.
+  const account: OfflineQueuePrincipal = { kind: "user", principalId: session.userId, tenantId: session.tenantId };
   return createFileFnClient({
     baseUrl: "/filefn",
+    credentials: "omit",
+    // Online requests act for the same account as the partition.
+    getAuthHeaders: () => {
+      const headers = headersIssuedFor(account);
+      if (!headers) throw new Error("No credentials for this account");
+      return headers;
+    },
     offline: {
       enabled: true,
-      // Trusted identifiers from your session, never from user input.
-      partition: { serviceId: "notes", principal: { kind: "user", principalId: session.userId, tenantId: session.tenantId } },
+      partition: { serviceId: "notes", principal: account },
       // Or a guest: { kind: "guest", namespace: guestNamespaceId } with a custom uploader.
       // Called offline too, so read from local state.
       currentPrincipal: () => {
@@ -119,7 +127,7 @@ Each replay is also bound to one account on the server, from its first request o
 
 - If the replayed `upload/init` reports the session `in_progress` with `completionStarted: true` (its completion was decided: a completion claim, or a publication an earlier FileFn left that the server adopted, which may have no part records left), no part is signed again: the completion call finishes it. A status read that reports the session `completed` (another tab finished it after the init answered) is settled by replaying `upload/init` under the same key and reconciling the recorded version, also with no part and no second completion. A status read that reports it `expired` or `aborted` sends nothing more; the next attempt's `upload/init` settles it.
 
-- Every FileFn answer (init, status, part signing, a proxied part upload through FileFn, part completion, completion and the version readback) goes through one decoder. It accepts a non-redirected 2xx with a body of `{ ok: true, data }` with no `error` (or a bare legacy body with neither `ok` nor `error`) and the expected payload shape (well-formed session, file and version IDs where required, a known status, and a completed session naming its file and version). A coded refusal is read only from the FileFn route that was called, never from a redirected answer or another URL (a part request to FileFn's route follows no redirect). Anything else is an unknown outcome: the generation stays provisional (`ambiguous`) under the same key, and a 4xx without a trusted FileFn code never fails it. A custom `offline.uploader`'s result passes the same envelope and schema check.
+- Every FileFn answer (init, status, part signing, a proxied part upload through FileFn, part completion, completion and the version readback) goes through one decoder. It accepts a non-redirected 2xx with a body of `{ ok: true, data }` with no `error` (or, with neither `ok` nor `error`, a legacy `{ data }` envelope or a bare legacy body) and the expected payload shape (well-formed session, file and version IDs where required, a known status, and a completed session naming its file and version). A coded refusal is read only from the FileFn route that was called, never from a redirected answer or another URL (a part request to FileFn's route follows no redirect). Anything else is an unknown outcome: the generation stays provisional (`ambiguous`) under the same key, and a 4xx without a trusted FileFn code never fails it. A custom `offline.uploader`'s result passes the same envelope and schema check.
 - A part PUT to a signed storage URL with a 2xx response whose content type contains `application/json` goes through the same decoder. It takes the `etag` from the decoded payload. For other content types, a non-redirected 2xx uses the response's `ETag` header. An unsuccessful response is handled as an HTTP error without trusting a FileFn error code from storage.
 - If the server reports the session `completed`, the client records the recorded version without signing any part again. A server 0.8 or later checks, for the session's owner, that the version is still stored under its file and says so with `versionConfirmed: true`; the client settles on that without reading the file, so an uploader with write but no read permission (an inbox or quarantine policy) is not left ambiguous. When a file delete marked the session first, the server answers `409 FILEFN_UPLOAD_ALREADY_COMPLETED` (or `versionConfirmed: false` from a custom server path); either way the client reads nothing back and the generation stays provisional under its key. Without the flag (an older server, or a read the server could not finish) the client reads the version back (`GET /{fileId}/versions/{versionId}`). A version that no longer exists (its file was deleted, even if the ID was reused since) is never confirmed either way: the generation stays provisional. A hold, a principal switch or a disposal that stops the read-back is not an attempt: a held generation returns `held` and, once released, the read-back runs under the same key.
 - A completed session that did not record its own version (completed by a server before 0.8) is not confirmed either: the file's current version may come from a later upload. The generation stays provisional.
