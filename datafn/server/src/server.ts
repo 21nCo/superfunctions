@@ -2497,23 +2497,38 @@ export async function createDatafnServer<TContext = any>(
   }
 
   // Create router
+  const observabilityMiddleware = observabilityScope
+    ? [
+        createObservabilityMiddleware({
+          observability: observabilityScope,
+          serverTiming: true,
+          headers: { prefix: "x-datafn" },
+        }),
+      ]
+    : [];
   const router = createRouter<TContext>({
     routes,
     basePath: "/",
     context: config.context,
-    middleware: observabilityScope
-      ? [
-          createObservabilityMiddleware({
-            observability: observabilityScope,
-            serverTiming: true,
-            headers: { prefix: "x-datafn" },
-          }),
-        ]
-      : undefined,
+    middleware: [...observabilityMiddleware],
   });
   if (publicLinkBodyLimit !== undefined && boundedResolveRoute) {
-    const handle = router.handle;
+    const { handle, use } = router;
     const resolveRoute = boundedResolveRoute;
+    // The prepared request already enforces publicLinkBodyLimit on every read,
+    // so the shared parsers must not add a lower limit or their own 413 body.
+    // A router of its own keeps that to this route.
+    const resolveRouter = createRouter<TContext>({
+      routes: [resolveRoute],
+      basePath: "/",
+      context: config.context,
+      middleware: [...observabilityMiddleware],
+      maxBodyBytes: Number.MAX_SAFE_INTEGER,
+    });
+    router.use = (middleware) => {
+      use(middleware);
+      resolveRouter.use(middleware);
+    };
     const handleBoundedResolve = async (request: Request): Promise<Response> => {
       const path = new URL(request.url).pathname;
       if (request.method !== "POST" ||
@@ -2521,7 +2536,7 @@ export async function createDatafnServer<TContext = any>(
           router.match(request.method, path)?.route !== resolveRoute) {
         return handle(request);
       }
-      return handle(preparePublicLinkResolveRequest(request, publicLinkBodyLimit));
+      return resolveRouter.handle(preparePublicLinkResolveRequest(request, publicLinkBodyLimit));
     };
     router.handle = handleBoundedResolve;
     router.handler = handleBoundedResolve;

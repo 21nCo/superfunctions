@@ -194,6 +194,65 @@ describe("public link resolve limits", () => {
     expect(headerOnly.body.result.resource).toBe("linkTag");
   });
 
+  describe("with a configured limit above 1 MiB", () => {
+    const limit = 2 * 1_048_576;
+    const cases = [
+      { framing: "declared", firstReader: "handler" },
+      { framing: "declared", firstReader: "middleware" },
+      { framing: "streamed", firstReader: "handler" },
+      { framing: "streamed", firstReader: "middleware" },
+    ];
+
+    async function resolvePadded(firstReader: string, framing: string, bytes: number) {
+      const server = await start({ limits: { maxPayloadBytes: limit } });
+      const token = await createToken(server);
+      let parsed: unknown;
+      if (firstReader === "middleware") {
+        server.router.use(async (_request, context, next) => {
+          parsed = await context.json();
+          return next();
+        });
+      }
+      const unpadded = JSON.stringify({ token, padding: "" }).length;
+      const payload = new TextEncoder().encode(
+        JSON.stringify({ token, padding: "x".repeat(bytes - unpadded) }),
+      );
+      expect(payload.byteLength).toBe(bytes);
+      let offset = 0;
+      const init: RequestInit & { duplex: "half" } = {
+        method: "POST",
+        headers: framing === "declared" ? { "content-length": String(bytes) } : {},
+        body: new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (offset === bytes) return controller.close();
+            const chunk = payload.slice(offset, offset + 65_536);
+            offset += chunk.byteLength;
+            controller.enqueue(chunk);
+          },
+        }),
+        duplex: "half",
+      };
+      const response = await server.router.handle(
+        new Request("http://localhost/datafn/public-links/resolve", init),
+      );
+      return { result: await read(response), token, parsed };
+    }
+
+    it.each(cases)("resolves a $framing body at the limit read first by the $firstReader", async ({ framing, firstReader }) => {
+      const { result, token, parsed } = await resolvePadded(firstReader, framing, limit);
+      expect(result.status).toBe(200);
+      expect(result.body.result.resource).toBe("linkTag");
+      if (firstReader === "middleware") expect(parsed).toMatchObject({ token });
+    });
+
+    it.each(cases)("rejects a $framing body over the limit read first by the $firstReader", async ({ framing, firstReader }) => {
+      const { result, parsed } = await resolvePadded(firstReader, framing, limit + 1);
+      expect(result.status).toBe(413);
+      expect(result.body.error).toMatchObject({ code: "LIMIT_EXCEEDED", details: { path: "$", max: limit } });
+      expect(parsed).toBeUndefined();
+    });
+  });
+
   it("forwards cancellation when middleware discards a body without reading it", async () => {
     const server = await start();
     let canceled = false;
