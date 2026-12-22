@@ -353,14 +353,6 @@ test("declares explicit non-empty justifications for every policy exclusion and 
   assert.ok(
     parsed.excluded.some((entry) => entry.kind === "workspace" && entry.workspace === "uifn/catalogs/solid"),
   );
-  assert.ok(
-    parsed.excluded.some(
-      (entry) =>
-        entry.kind === "edge" &&
-        entry.field === "peerDependencies" &&
-        entry.package === "vite" &&
-        typeof entry.source === "string" &&
-        /(?:^|\/)node_modules\/vitefu$/.test(entry.source),
-    ),
-  );
+  // The vitefu edge exclusion appears only while the installed vitefu declares its optional Vite peer,
+  // so it is required by the synthetic fixtures above and not by the repository lockfile.
 });
