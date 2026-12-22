@@ -257,6 +257,7 @@ describe('styled presentation contract', () => {
     const fills = find(pageTrigger, 'background: Highlight;');
     expect(fills).toHaveLength(1);
     expect(fills[0].selectors).toContain(`${pageTrigger}:is([aria-current="page"], [data-selected]:not([data-selected="false"])):where(:not(${disabled}))`);
+    expect(fills[0].declarations).toMatch(/^\s*color: HighlightText;/m);
     const grayed = find(pageTrigger, 'color: GrayText;');
     expect(grayed).toHaveLength(1);
     expect(grayed[0].selectors).toContain(`${pageTrigger}:is(${disabled})`);
