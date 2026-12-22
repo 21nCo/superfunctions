@@ -7,7 +7,7 @@ import { promisify } from "node:util";
 
 import { ComposeController, composeProjectName, createComposeEnvironment, createComposeReadinessEnvironment, effectiveComposeServiceNetworks, fingerprintComposeSource, selectedComposeEndpointReferences, type ComposeServiceDnsNames, type ManagedComposeService } from "@devfn/compose";
 import { CHECKOUT_STATE_ADAPTERS, defaultStateDir, exactLocalName, isCredentialKey, loadDevFnPolicy, validateDevFnConfig, type DevFnConfig, type HealthCheck } from "@devfn/config";
-import { clientListenerPorts, FilePortRegistry, forwardTargetPortFor, installedForwardTarget, inspectContainerRunning, isPortAvailable, PortRegistryError, resolvePolicy, scanListenerState, withFileLock, withRoutingLock, type ListenerInfo, type ListenerScanResult, type PortAllocation, type RegistryInvocation, type RegistryState } from "@devfn/ports";
+import { clientListenerPorts, FilePortRegistry, forwardTargetPortFor, installedForwardTarget, inspectContainerRunning, isPortAvailable, PortRegistryError, recentlyRefreshed, resolvePolicy, scanListenerState, withFileLock, withRoutingLock, type ListenerInfo, type ListenerScanResult, type PortAllocation, type RegistryInvocation, type RegistryState } from "@devfn/ports";
 import { checkReadinessNow, createProcessEnvironment, resolveAdapterCommand, ProcessSupervisor, processExists, type ManagedProcess } from "@devfn/processes";
 import { CaddyProxyController, inspectRouteCertificate, proxySupervisionStatus, inspectRouteDns, proxyHttpsListenerState, PUBLIC_ORIGIN_PORT, proxyListenerPorts, proxyPreflight, readRegisteredDomains, resolveProxySettings, renderCaddyfile, verifyCertificate, verifyLocalDns, type ProxyRoute, type ProxyRouteSnapshot } from "@devfn/proxy";
 import { OAUTH_RELAY_OWNER_ID, recoverOAuthRelayRoute, relayPaths, STATE_DIR_ENV } from "@devfn/proxy/oauth-relay";
@@ -23,7 +23,7 @@ import { assertEnvironmentOutputsAvailable, claimEnvironmentOutputs, LIFECYCLE_L
 import { orphanSummary } from "./orphan.js";
 import { listRuntimeReceipts, newRuntimeId, readReceipt, readRuntimeId, recordRuntimeId, refuseWithoutHardLinks, secureRuntimeDirectory, sharedEnvironmentOutputs, writeEnvironmentOutputs, writeReceipt, type RuntimePath } from "./runtime.js";
 import { preflightTasks, runTask, taskInputRevision, type TaskReceipt } from "./tasks.js";
-import { DevFnError, type CleanupResult, type DownResult, type InstanceIdentity, type RoutingIdentity, type LifecyclePlan, type LifecycleReceipt, type StartupEnvironmentDigests, type UpOptions, type UpResult } from "./types.js";
+import { DevFnError, type CleanupResult, type DownResult, type InstanceIdentity, type RoutingIdentity, type LifecyclePlan, type LifecycleReceipt, type LifecycleState, type StartupEnvironmentDigests, type UpOptions, type UpResult } from "./types.js";
 
 /** The runtime name of an identity; the default runtime records none. */
 const runtimeOf = (identity: Pick<InstanceIdentity, "runtime">): string => identity.runtime ?? DEFAULT_RUNTIME;
@@ -321,20 +321,12 @@ async function executableIdentity(root: string, command: string): Promise<string
   return null;
 }
 
-async function lifecycleFingerprint(config: DevFnConfig, plan: LifecyclePlan, root: string, runtimeDir: string, policy: Parameters<typeof resolvePolicy>[0]): Promise<string> {
+/** Selected settings the per-node and port fingerprints do not cover. */
+function lifecycleFingerprint(config: DevFnConfig, plan: LifecyclePlan, runtimeDir: string, policy: Parameters<typeof resolvePolicy>[0]): string {
   const { protectedPorts, excludedPorts, ...ranges } = resolvePolicy(policy, config.project.id);
-  const requirements = (config.prerequisites ?? []).filter((requirement) => !requirement.profiles || requirement.profiles.includes(plan.profile));
-  const prerequisites = await Promise.all(requirements.map(async ({ command, version, optional }) => ({ command, version, optional,
-    identity: await executableIdentity(root, command === "pnpm" ? "corepack" : command) })));
-  const projectPin = requirements.some(({ version }) => version === "project-pinned")
-    ? await readFile(path.join(root, "package.json"), "utf8").then((source) => {
-      const pin: unknown = JSON.parse(source).packageManager;
-      return typeof pin === "string" && /^[a-z][a-z0-9-]*@[\w.+-]+$/i.test(pin) ? pin : null;
-    }).catch(() => null) : undefined;
   return digest({
     runtimeDir, plan,
     outputs: config.environmentOutputs ?? [],
-    prerequisites, projectPin,
     nodes: plan.nodes.map(({ name, kind }) => kind === "process" ? {
       artifacts: config.processes?.[name].artifacts,
       shutdownTimeoutMs: config.processes?.[name].shutdownTimeoutMs,
@@ -349,10 +341,24 @@ async function lifecycleFingerprint(config: DevFnConfig, plan: LifecyclePlan, ro
   });
 }
 
+/** The selected prerequisites and the executables this shell's PATH finds for them; status, which may run in another shell, never compares it. */
+async function prerequisiteFingerprint(config: DevFnConfig, profile: string, root: string): Promise<string> {
+  const requirements = (config.prerequisites ?? []).filter((requirement) => !requirement.profiles || requirement.profiles.includes(profile));
+  const prerequisites = await Promise.all(requirements.map(async ({ command, version, optional }) => ({ command, version, optional,
+    identity: await executableIdentity(root, command === "pnpm" ? "corepack" : command) })));
+  const projectPin = requirements.some(({ version }) => version === "project-pinned")
+    ? await readFile(path.join(root, "package.json"), "utf8").then((source) => {
+      const pin: unknown = JSON.parse(source).packageManager;
+      return typeof pin === "string" && /^[a-z][a-z0-9-]*@[\w.+-]+$/i.test(pin) ? pin : null;
+    }).catch(() => null) : undefined;
+  return digest({ prerequisites, projectPin });
+}
+
 function readyGeneration(receipt: LifecycleReceipt, state: RegistryState): PortAllocation[] | undefined {
-  const live = state.invocations.filter((item) => item.instanceId === receipt.instanceId && ["planning", "starting", "ready", "stopping"].includes(item.state));
-  const [invocation] = live;
-  if (live.length !== 1 || invocation.id !== receipt.invocationId || invocation.state !== "ready" ||
+  const live = state.invocations.filter((item) => item.instanceId === receipt.instanceId && LIVE_INVOCATIONS.has(item.state));
+  const invocation = live.find((item) => item.id === receipt.invocationId);
+  // A replacement still being planned leaves the recorded generation in place; a second running one does not.
+  if (invocation?.state !== "ready" || live.some((item) => item !== invocation && (item.state === "ready" || item.state === "stopping")) ||
       invocation.projectId !== receipt.projectId || invocation.profile !== receipt.profile || invocation.launching?.length || invocation.composeLaunches) return;
   const active = state.allocations.filter((item) => (item.instanceId === receipt.instanceId || item.invocationId === receipt.invocationId) && item.state === "active");
   if (active.length !== receipt.allocations.length) return;
@@ -373,10 +379,37 @@ function readyGeneration(receipt: LifecycleReceipt, state: RegistryState): PortA
   return verified;
 }
 
-function hasRuntimeClaims(instanceId: string, state: RegistryState): boolean {
-  return state.invocations.some((item) => item.instanceId === instanceId &&
-    (["planning", "starting", "ready", "stopping"].includes(item.state) || item.proxyClaimRetained || item.launching?.length)) ||
-    state.allocations.some((item) => item.instanceId === instanceId && (item.state === "planned" || item.state === "active"));
+const LIVE_INVOCATIONS: ReadonlySet<RegistryInvocation["state"]> = new Set(["planning", "starting", "ready", "stopping"]);
+
+/** This instance's invocations that still claim the runtime or its ports, except the one a live receipt accounts for. */
+function unrecordedClaims(instanceId: string, state: RegistryState, receipt: LifecycleReceipt | null): RegistryInvocation[] {
+  const recorded = receipt && receipt.state !== "stopped" ? receipt.invocationId : undefined;
+  return state.invocations.filter((item) => item.instanceId === instanceId && item.id !== recorded && (LIVE_INVOCATIONS.has(item.state) ||
+    state.allocations.some((allocation) => allocation.invocationId === item.id && (allocation.state === "planned" || allocation.state === "active"))));
+}
+
+/**
+ * End the claims an interrupted command, or a lifecycle whose receipt was
+ * removed, left behind. Only a claim whose journal proves nothing it launched
+ * still runs is ended; any other is refused, never duplicated. The caller
+ * holds the instance's lifecycle lock, so no command works on them.
+ */
+async function endAbandonedClaims(stateDir: string, identity: InstanceIdentity, receipt: LifecycleReceipt | null): Promise<void> {
+  const file = path.join(stateDir, "registry.json");
+  // A state directory not created yet, or one that cannot be, holds no claims; creating it reports the latter.
+  if (!await lstat(file).catch(() => undefined)) return;
+  const registry = new FilePortRegistry(file);
+  if (receipt) assertReceiptOwner(receipt, identity, await registry.read());
+  for (const claim of unrecordedClaims(identity.instanceId, await registry.read(), receipt)) {
+    if (await registry.invocationMayRun(claim.id)) {
+      const pids = [...new Set((claim.owners ?? []).flatMap((owner) => owner.process ? [owner.process.pid] : []))];
+      const containers = [...new Set((claim.owners ?? []).flatMap((owner) => owner.container ? [owner.container.id] : []))];
+      const owners = [...(pids.length ? [`process groups ${pids.join(", ")}`] : []), ...(containers.length ? [`containers ${containers.join(", ")}`] : [])].join(" and ");
+      throw new DevFnError("DEVFN_RUNTIME_NOT_READY", `Invocation ${claim.id} of ${describeInstance(identity)} has no live receipt, but what it started may still run${owners ? ` (${owners})` : ""}. Check that it belongs to this checkout and stop it, then retry.`,
+        { runtime: runtimeOf(identity), invocationId: claim.id, ...(pids.length ? { pids } : {}), ...(containers.length ? { containers } : {}) });
+    }
+    await registry.release({ invocationId: claim.id, errorCode: "DEVFN_INTERRUPTED" });
+  }
 }
 
 function assertReceiptOwner(receipt: LifecycleReceipt, identity: InstanceIdentity, state: RegistryState): void {
@@ -388,7 +421,11 @@ function assertReceiptOwner(receipt: LifecycleReceipt, identity: InstanceIdentit
   }
 }
 
-type LiveReadiness = { publicUrls?: Record<string, string>; environmentChanged?: Record<string, string[]>; failure?: "configuration" | "health" };
+/** A failed start whose rollback stopped everything and released its ports leaves nothing to recover. */
+const rolledBack = (receipt: LifecycleReceipt): boolean => receipt.state === "failed" && receipt.cleanup?.releasedPorts === true &&
+  !receipt.cleanup.errors.length && !receipt.cleanup.publicOutstanding?.length;
+
+type LiveReadiness = { publicUrls?: Record<string, string>; environmentChanged?: Record<string, string[]>; failure?: "configuration" | "health"; error?: unknown };
 
 function isDockerProxyListener(processName?: string): boolean {
   return Boolean(processName && /^(?:docker-proxy|com\.docker|vpnkit)/i.test(processName));
@@ -603,7 +640,8 @@ async function receiptIsReady(config: DevFnConfig, root: string, receipt: Lifecy
     const runtimeId = config.resources ? await readRuntimeId(receipt.stateDir ?? defaultStateDir()) : undefined;
     const identity: RoutingIdentity = { ...await resolveInstanceIdentity(config.project.id, root, receipt.runtime), ...(runtimeId ? { runtimeId } : {}) };
     identity.runtimeDir = await secureRuntimeDirectory(config, root, identity.instanceId);
-    if (receipt.lifecycleFingerprint && receipt.lifecycleFingerprint !== await lifecycleFingerprint(config, plan, root, identity.runtimeDir, loadedPolicy?.policy ?? null)) return false;
+    if (receipt.lifecycleFingerprint && receipt.lifecycleFingerprint !== lifecycleFingerprint(config, plan, identity.runtimeDir, loadedPolicy?.policy ?? null)) return false;
+    if (!tolerateEnvironment && receipt.prerequisiteFingerprint && receipt.prerequisiteFingerprint !== await prerequisiteFingerprint(config, plan.profile, root)) return false;
     resolved = await resolveWithComposeNetworks(config, plan, root, identity, ports, loadedPolicy?.policy.hostnameSuffix,
       await publicTemplateInputs(config, plan, identity, receipt.stateDir ?? defaultStateDir()));
     if (!receiptRoutesMatch(receipt, await selectedProxyRoutes(config, plan, identity, root, ports,
@@ -651,6 +689,7 @@ async function receiptIsReady(config: DevFnConfig, root: string, receipt: Lifecy
   } catch (error) {
     // A busy proxy proves nothing about this lifecycle; never replace it on that basis.
     if (error && typeof error === "object" && "code" in error && error.code === "DEVFN_REGISTRY_LOCK_TIMEOUT") throw error;
+    live.error = error;
     return false;
   }
   const compose = new ComposeController();
@@ -1048,28 +1087,22 @@ export class DevFnOrchestrator {
       const receipt = await readReceipt(options.config, options.root, identity.instanceId, runtimeOf(identity));
       const stateDir = await realpath(requestedStateDir).catch(() => path.resolve(requestedStateDir));
       if (receipt && receipt.state !== "stopped") assertReceiptStateDir(receipt, stateDir);
-      const registry = await new FilePortRegistry(path.join(stateDir, "registry.json")).read();
-      if (receipt) assertReceiptOwner(receipt, identity, registry);
-      if (!options.replace) {
-        const reused = await this.reuseExisting(options, plan, identity, receipt, registry);
+      await endAbandonedClaims(stateDir, identity, receipt);
+      if (!options.replace && receipt && receipt.state !== "stopped" && !rolledBack(receipt)) {
+        const reused = await this.reuseExisting(options, plan, identity, receipt, stateDir);
         checkpoint("DevFn startup was cancelled during verification; nothing was started.");
-        if (reused) return reused;
-      } else if (registry.invocations.some((item) => item.instanceId === identity.instanceId && item.id !== receipt?.invocationId && (item.state === "ready" || item.state === "stopping"))) {
-        throw new DevFnError("DEVFN_RUNTIME_NOT_READY", `Another generation of ${describeInstance(identity)} still owns registry claims. Inspect devfn status and devfn ports before attempting a replacement.`, { runtime: runtimeOf(identity) });
+        return reused;
       }
       return await this.startNew(options, plan, identity, requestedStateDir);
     });
   }
 
-  private async reuseExisting(options: UpOptions, plan: LifecyclePlan, identity: InstanceIdentity, receipt: LifecycleReceipt | null, registry: RegistryState): Promise<UpResult | undefined> {
-    const safeFailedStart = receipt?.state === "failed" && receipt.cleanup?.releasedPorts && !receipt.cleanup.errors.length && !receipt.cleanup.publicOutstanding?.length;
-    if ((!receipt || receipt.state === "stopped" || safeFailedStart) && !hasRuntimeClaims(identity.instanceId, registry)) return;
-    const details = { runtime: runtimeOf(identity), ...(receipt ? { invocationId: receipt.invocationId } : {}) };
+  /** The recorded lifecycle of a repeated start, verified ready with unchanged inputs; anything else is refused without changing it. */
+  private async reuseExisting(options: UpOptions, plan: LifecyclePlan, identity: InstanceIdentity, receipt: LifecycleReceipt, stateDir: string): Promise<UpResult> {
+    const details = { runtime: runtimeOf(identity), invocationId: receipt.invocationId };
     const notReady = () => new DevFnError("DEVFN_RUNTIME_NOT_READY", `${describeInstance(identity)} could not be verified ready. Inspect it with devfn status, then use devfn down to recover it or devfn restart to replace it with the same runtime and state directory.`, details);
-    if (!receipt || receipt.state !== "ready") throw notReady();
-    const allocations = readyGeneration(receipt, registry);
+    const allocations = receipt.state === "ready" ? readyGeneration(receipt, await new FilePortRegistry(path.join(stateDir, "registry.json")).read()) : undefined;
     if (!allocations) throw notReady();
-    if (options.rerunTasks?.length) throw new DevFnError("DEVFN_TASK_RERUN_REQUIRED", "Rerunning a setup task in a running lifecycle requires devfn restart with the same options.", details);
     const drift = () => new DevFnError("DEVFN_RUNTIME_DRIFT", `Startup inputs for ${describeInstance(identity)} have changed. Review them, then repeat this invocation with restart in place of up to apply the changes.`, details);
     if (plan.profile !== receipt.profile) throw drift();
     const supervisor = new ProcessSupervisor();
@@ -1081,11 +1114,18 @@ export class DevFnOrchestrator {
     if (processStates.some((state) => state !== "running") || serviceStates.some((state) => state !== "running")) throw notReady();
     const live: LiveReadiness = {};
     if (!await receiptIsReady(options.config, options.root, receipt, processStates, serviceStates, live)) {
-      if (live.failure === "configuration") throw drift();
+      // Inputs that cannot be resolved at all (a literal credential, a removed certificate) are reported as a start reports them, not as drift a restart would apply.
+      if (live.failure === "configuration") throw live.error ?? drift();
       throw notReady();
     }
     if (!await routesAnswer(options.config, receipt)) throw notReady();
-    return { ...receipt, allocations, ...(live.publicUrls ? { publicUrls: live.publicUrls } : {}), alreadyRunning: true };
+    if (options.rerunTasks?.length) throw new DevFnError("DEVFN_ALREADY_RUNNING", `${describeInstance(identity)} is already running. A task reruns on a start; replace this lifecycle with devfn restart ${options.rerunTasks.map((name) => `--rerun-task ${name}`).join(" ")}.`, details);
+    // Public URLs a shared connector restart reassigned are recorded; the lifecycle and every connector are kept.
+    if (live.publicUrls && !sameUrls(live.publicUrls, receipt.publicUrls)) {
+      receipt = { ...receipt, publicUrls: live.publicUrls, updatedAt: new Date().toISOString() };
+      await writeReceipt(receipt);
+    }
+    return { ...receipt, allocations, alreadyRunning: true };
   }
 
   /** Prepare a start or an explicit replacement while the checkout-wide lifecycle lock is held. */
@@ -1243,10 +1283,10 @@ export class DevFnOrchestrator {
     }
     const environment = resolved.environment;
     let fingerprints: Awaited<ReturnType<typeof startupFingerprints>>;
-    let fingerprint: string;
+    let prerequisites: string;
     try {
       fingerprints = await startupFingerprints(options.config, options.root, resolved, randomBytes(16).toString("hex"));
-      fingerprint = await lifecycleFingerprint(options.config, plan, options.root, runtimeDir, loadedPolicy?.policy ?? null);
+      prerequisites = await prerequisiteFingerprint(options.config, plan.profile, options.root);
     }
     catch (error) {
       await registry.release({ invocationId, errorCode: "DEVFN_STARTUP_FINGERPRINT_FAILED" });
@@ -1304,7 +1344,8 @@ export class DevFnOrchestrator {
       startupFingerprints: fingerprints.fingerprints,
       ...(Object.keys(fingerprints.environment.nodes).length ? { startupEnvironment: fingerprints.environment } : {}),
       portSpecFingerprints: portSpecFingerprints(options.config, plan.portNames),
-      lifecycleFingerprint: fingerprint,
+      lifecycleFingerprint: lifecycleFingerprint(options.config, plan, runtimeDir, loadedPolicy?.policy ?? null),
+      prerequisiteFingerprint: prerequisites,
       ...(options.localNames ? { localNames: options.localNames } : {}),
       ...(resolved.resources ? { resources: resolved.resources } : {}),
     };
@@ -1477,7 +1518,8 @@ export class DevFnOrchestrator {
       }
       const processStates = await Promise.all(existing.processes.map((item) => new ProcessSupervisor().status(item)));
       const serviceStates = await Promise.all(existing.services.map((item) => new ComposeController().status(item)));
-      const allRunning = processStates.every((state) => state === "running") && serviceStates.every((state) => state === "running");
+      // A lifecycle of only setup tasks has nothing running once they completed; one that never started anything is cleaned up first.
+      const allRunning = (processStates.length + serviceStates.length > 0 || (existing.tasks?.length ?? 0) > 0) && processStates.every((state) => state === "running") && serviceStates.every((state) => state === "running");
       // Validate the replacement while the old lifecycle still owns its ports
       // and containers. A malformed source must never turn a ready service off.
       const replacementPlan = createPlan(options.config, options.profile);
@@ -1648,10 +1690,7 @@ export class DevFnOrchestrator {
     return await withInstanceLifecycleLock<DownResult>(options.root, identity.instanceId, async () => {
       const receipt = await readReceipt(options.config, options.root, identity.instanceId, runtimeOf(identity));
       if (!receipt || receipt.state === "stopped") {
-        const registry = await new FilePortRegistry(path.join(receipt?.stateDir ?? requestedStateDir, "registry.json")).read();
-        if (hasRuntimeClaims(identity.instanceId, registry)) {
-          throw new DevFnError("DEVFN_RUNTIME_NOT_READY", `${describeInstance(identity)} has registry claims without a live receipt. Inspect devfn status and devfn ports before recovering it.`, { runtime: runtimeOf(identity) });
-        }
+        await endAbandonedClaims(requestedStateDir, identity, receipt);
         const otherRuntimes = (await listRuntimeReceipts(options.config, options.root))
           .filter((item) => item.instanceId !== identity.instanceId && item.state !== "stopped").map((item) => item.runtime);
         return { state: "stopped", alreadyStopped: true, runtime: runtimeOf(identity), ...(otherRuntimes.length ? { otherRuntimes } : {}) };
@@ -1729,9 +1768,11 @@ export class DevFnOrchestrator {
     const receipt = await readReceipt(options.config, options.root, identity.instanceId, runtimeOf(identity));
     const registry = new FilePortRegistry(path.join(receipt?.stateDir ?? options.stateDir ?? defaultStateDir(), "registry.json"));
     const generation = await registry.read();
+    // A command refreshes its claim while it works; a claim no longer refreshed was interrupted, which is a degraded runtime, not a transition to wait for.
+    // While a ready lifecycle is recorded, only its own claim is its transition: a replacement being planned has not touched it yet.
+    const inProgress = generation.invocations.find((item) => item.instanceId === identity.instanceId && (receipt?.state !== "ready" || item.id === receipt.invocationId) && LIVE_INVOCATIONS.has(item.state) && item.state !== "ready" && recentlyRefreshed(item))?.state as LifecycleState | undefined;
     if (!receipt) {
-      const pending = generation.invocations.find((item) => item.instanceId === identity.instanceId && (item.state === "planning" || item.state === "starting" || item.state === "stopping"));
-      const state = pending?.state ?? (hasRuntimeClaims(identity.instanceId, generation) ? "degraded" : "stopped");
+      const state = inProgress ?? (unrecordedClaims(identity.instanceId, generation, null).length ? "degraded" : "stopped");
       return { ok: state === "stopped", state, instanceId: identity.instanceId, runtime: runtimeOf(identity), processes: [], services: [], urls: {} };
     }
     // A start given exact names is judged against the manifest as that start applied it.
@@ -1745,17 +1786,16 @@ export class DevFnOrchestrator {
     const compose = new ComposeController();
     const services = await Promise.all(receipt.services.map(async (managed) => ({ ...managed, state: await compose.status(managed) })));
     const live: LiveReadiness = {};
-    const stopping = generation.invocations.some((item) => item.id === receipt.invocationId && item.instanceId === receipt.instanceId && item.state === "stopping");
     const verifiedReadiness = receipt.state === "ready" && readyGeneration(receipt, generation) &&
       await receiptIsReady(options.config, options.root, receipt, processes.map((item) => item.state), services.map((item) => item.state), live, true);
     const activeAllocations = verifiedReadiness ? readyGeneration(receipt, await registry.read()) : undefined;
     const runtimeReady = activeAllocations !== undefined;
-    const degraded = receipt.state === "ready" && !runtimeReady;
+    const degraded = !inProgress && (receipt.state === "planning" || receipt.state === "starting" || (receipt.state === "ready" && !runtimeReady));
     // A configured route check is observed through the proxy now; a running process can sit behind an unhealthy route.
     const routes = options.probeRoutes !== false && receipt.state === "ready" && receipt.routes.length && !degraded
       ? await reportRouteHealth(options.config, receipt.profile, receipt.instanceId, receipt.routes, await resolveProxySettings(receipt.stateDir ?? defaultStateDir())).catch(() => undefined) : undefined;
     const routeDegraded = routes?.some((route) => route.health === "unhealthy") === true;
-    const state = stopping ? "stopping" : degraded || routeDegraded ? "degraded" : receipt.state;
+    const state = inProgress ?? (degraded || routeDegraded ? "degraded" : receipt.state);
     // The shared Caddy behind this lifecycle's routes: whether it runs, its supervisor and its recent exits and restarts.
     const proxy = receipt.routes.length ? await proxySupervisionStatus(receipt.stateDir ?? defaultStateDir()).catch(() => undefined) : undefined;
     // Public URLs are the ones served now; publicUrlsChanged marks those reassigned since the receipt recorded them.

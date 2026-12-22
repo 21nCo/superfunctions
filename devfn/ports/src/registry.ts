@@ -358,7 +358,7 @@ function active(allocation: PortAllocation): boolean {
 
 // Lifecycle commands refresh their invocation while they run. Protection
 // that depends on a running command expires when that refresh stops.
-function recentlyRefreshed(invocation: RegistryInvocation): boolean {
+export function recentlyRefreshed(invocation: Pick<RegistryInvocation, "updatedAt">): boolean {
   return Date.now() - Date.parse(invocation.updatedAt) <= ABANDONED_CLAIM_MS;
 }
 
@@ -813,6 +813,19 @@ export class FilePortRegistry {
       if (await journalMayRun(state, invocation)) return true;
     }
     return false;
+  }
+
+  /**
+   * Whether anything one invocation launched may still run, from its owner
+   * journal alone (see journalMayRun). Unlike instanceMayRun it gives a recent
+   * refresh no weight, so callers hold the instance's lifecycle lock, which
+   * excludes a command still working on the invocation. An unknown invocation
+   * proves nothing and may run.
+   */
+  public async invocationMayRun(invocationId: string): Promise<boolean> {
+    const state = await this.read();
+    const invocation = state.invocations.find((item) => item.id === invocationId);
+    return !invocation || await journalMayRun(state, invocation);
   }
 
   /**

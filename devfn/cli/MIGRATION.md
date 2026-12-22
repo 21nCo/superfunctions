@@ -23,4 +23,6 @@ An unchanged healthy runtime now returns its existing receipt from `up` with `al
 
 `down` on a missing or stopped runtime now exits 0 with `{ "ok": true, "state": "stopped", "alreadyStopped": true, "runtime": "default" }` for the default runtime. If other runtimes have live receipts, their names appear in `otherRuntimes`. `logs <name>` exits 1 with `DEVFN_LOG_SOURCE_NOT_FOUND` for a name absent from the receipt and lists available names. A known source with no log output still exits 0.
 
+The same applies to `@devfn/core`: `DevFnOrchestrator.up` resolves with `alreadyRunning: true` instead of rejecting, and rejects with the two codes above instead of replacing a changed or degraded runtime unless `replace: true` is given. `down` resolves with `alreadyStopped: true` and no receipt fields when nothing runs. `up --rerun-task` on a ready runtime still fails with `DEVFN_ALREADY_RUNNING`; use `restart --rerun-task`.
+
 Text and JSON use the same exit codes. `status` exits 0 for `ready` or `stopped`, 2 for `degraded` or `failed`, and 3 for `planning`, `starting` or `stopping`. `down` exits 2 when cleanup leaves the runtime degraded. `up` and `restart` exit 2 if their result is degraded. Command errors use exit 1. `doctor` still exits 1 when `ok` is false.

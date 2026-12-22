@@ -224,10 +224,10 @@ it.skipIf(process.platform === "win32")("republishes, rather than reports alread
   await stubLifecycleHost();
   const orchestrator = new DevFnOrchestrator(overrides);
   const started = await orchestrator.up({ config, root, stateDir, profile: "share", allowPublic: true });
-  await expect(orchestrator.up({ config, root, stateDir, profile: "share", allowPublic: true })).rejects.toMatchObject({ code: "DEVFN_ALREADY_RUNNING" });
+  await expect(orchestrator.up({ config, root, stateDir, profile: "share", allowPublic: true })).resolves.toMatchObject({ alreadyRunning: true });
   const crashed = (await readTunnelState(stateDir, "preview")).connector!;
   process.kill(-crashed.pid, "SIGKILL");
-  expect(await orchestrator.up({ config, root, stateDir, profile: "share", allowPublic: true })).toMatchObject({ state: "ready", tunnel: started.tunnel });
+  expect(await orchestrator.up({ config, root, stateDir, profile: "share", allowPublic: true, replace: true })).toMatchObject({ state: "ready", tunnel: started.tunnel });
   const state = await readTunnelState(stateDir, "preview");
   expect(state.connector!.pid).not.toBe(crashed.pid);
   expect(state.connector!.hostnames).toEqual(started.tunnel!.hostnames);

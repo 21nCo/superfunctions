@@ -6,5 +6,5 @@ export { ADMIN_PORT_ENV, FIXED_PUBLIC_ORIGIN_PORT, HTTP_PORT_ENV, HTTPS_PORT_ENV
 export { FORWARD_ANCHOR_FILE, FORWARD_TARGET_PORT, forwardTargetPortFor, FORWARD_ANCHOR_FILE_ENV, clientHttpsPort, clientListenerPorts, installedForwardTarget, type ForwardDetection } from "./forward.js";
 export { renderPolicyInventory, resolvePolicy } from "./policy.js";
 export { isFetchBlockedPort } from "./blocked.js";
-export { FilePortRegistry, inspectContainerRunning, isProcessAlive, renderPortInventory } from "./registry.js";
+export { FilePortRegistry, inspectContainerRunning, isProcessAlive, recentlyRefreshed, renderPortInventory } from "./registry.js";
 export * from "./types.js";

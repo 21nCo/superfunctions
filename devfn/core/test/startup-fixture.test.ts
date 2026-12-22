@@ -81,7 +81,7 @@ it.skipIf(process.env.DEVFN_REAL_PROXY !== "1")("replaces selected proxy routes 
     config.hostnames!.native.hostname = "failed.localhost";
     // The failure happens after the prior lifecycle stopped; its routes and
     // leases are released rather than claimed as restored.
-    await expect(orchestrator.up({ config, root, stateDir })).rejects.toMatchObject({ code: "DEVFN_START_FAILED",
+    await expect(orchestrator.up({ config, root, stateDir, replace: true })).rejects.toMatchObject({ code: "DEVFN_START_FAILED",
       details: { priorInvocationId: first.invocationId, priorStopped: true } });
     expect((await readReceipt(config, root, first.instanceId))?.state).toBe("failed");
     await expect(fetch(`http://127.0.0.1:${first.allocations[0].port}/health`)).rejects.toThrow();
@@ -101,38 +101,38 @@ it.skipIf(process.env.DEVFN_REAL_PROXY !== "1")("replaces selected proxy routes 
     await writeFile(path.join(toolsDir, "caddy"), `#!/bin/sh\ncase "$1" in version|validate) exit 0;; reload) [ -e '${rejected}' ] && PATH='${originalPath ?? ""}' exec caddy "$@"; : > '${rejected}'; exit 1;; esac\nexit 1\n`, { mode: 0o700 });
     try {
       process.env.PATH = `${toolsDir}${path.delimiter}${originalPath ?? ""}`;
-      await expect(orchestrator.up({ config, root, stateDir })).rejects.toMatchObject({ code: "DEVFN_PROXY_RELOAD_FAILED" });
+      await expect(orchestrator.up({ config, root, stateDir, replace: true })).rejects.toMatchObject({ code: "DEVFN_PROXY_RELOAD_FAILED" });
     } finally { restorePath(originalPath); }
     expect((await readReceipt(config, root, first.instanceId))?.state).toBe("ready");
     expect((await readReceipt(config, root, first.instanceId))?.invocationId).toBe(restarted.invocationId);
     expect(await fetch(`http://127.0.0.1:${restarted.allocations[0].port}/health`).then((response) => response.text())).toBe("ok");
     expect(JSON.parse(await readFile(path.join(stateDir, "proxy-routes.json"), "utf8")).routes[0].hostname).toBe(first.routes[0].hostname);
-    const second = await orchestrator.up({ config, root, stateDir });
+    const second = await orchestrator.up({ config, root, stateDir, replace: true });
     expect(second.invocationId).not.toBe(restarted.invocationId);
     expect(second.routes[0].hostname).toContain("second.");
     expect(second.routes[0].hostname).not.toBe(first.routes[0].hostname);
     expect(await orchestrator.status({ config, root })).toMatchObject({ ok: true, state: "ready" });
     config.hostnames!.native.target = "missing";
     expect(await orchestrator.status({ config, root })).toMatchObject({ ok: false, state: "degraded", urls: {} });
-    await expect(orchestrator.up({ config, root, stateDir })).rejects.toThrow();
+    await expect(orchestrator.up({ config, root, stateDir, replace: true })).rejects.toThrow();
     expect((await readReceipt(config, root, second.instanceId))?.invocationId).toBe(second.invocationId);
     config.hostnames!.native.target = "native";
     expect(await orchestrator.status({ config, root })).toMatchObject({ ok: true, state: "ready" });
     config.hostnames!.native.tls = "internal";
     expect(await orchestrator.status({ config, root })).toMatchObject({ ok: false, state: "degraded", urls: {} });
-    const third = await orchestrator.up({ config, root, stateDir });
+    const third = await orchestrator.up({ config, root, stateDir, replace: true });
     expect(third.routes[0].tls).toBe("internal");
     config.profiles.default.proxy = false;
     expect(await orchestrator.status({ config, root })).toMatchObject({ ok: false, state: "degraded", urls: {} });
     await rm(rejected);
     try {
       process.env.PATH = `${toolsDir}${path.delimiter}${originalPath ?? ""}`;
-      await expect(orchestrator.up({ config, root, stateDir })).rejects.toMatchObject({ code: "DEVFN_PROXY_RELOAD_FAILED" });
+      await expect(orchestrator.up({ config, root, stateDir, replace: true })).rejects.toMatchObject({ code: "DEVFN_PROXY_RELOAD_FAILED" });
     } finally { restorePath(originalPath); }
     expect((await readReceipt(config, root, third.instanceId))?.invocationId).toBe(third.invocationId);
     expect((await readReceipt(config, root, third.instanceId))?.state).toBe("ready");
     expect(JSON.parse(await readFile(path.join(stateDir, "proxy-routes.json"), "utf8")).routes[0].hostname).toBe(third.routes[0].hostname);
-    const withoutProxy = await orchestrator.up({ config, root, stateDir });
+    const withoutProxy = await orchestrator.up({ config, root, stateDir, replace: true });
     expect(withoutProxy.routes).toEqual([]);
     expect(await orchestrator.status({ config, root })).toMatchObject({ ok: true, state: "ready" });
   } finally {
@@ -160,7 +160,7 @@ describe("real local startup fixtures", () => {
       await writeFile(path.join(root, "compose.yaml"), "services:\n  api:\n    image: busybox\n    command: [sleep, '1800']\n");
       const replacement = validateDevFnConfig({ ...original,
         services: { api: { ...original.services!.api, health: { type: "command", command: ["sh", "-c", "exit 1"], timeoutMs: 1500 } } } });
-      await expect(orchestrator.up({ config: replacement, root, stateDir })).rejects.toMatchObject({ code: "DEVFN_START_FAILED",
+      await expect(orchestrator.up({ config: replacement, root, stateDir, replace: true })).rejects.toMatchObject({ code: "DEVFN_START_FAILED",
         details: { priorInvocationId: first.invocationId, priorStopped: true } });
       expect(await readReceipt(original, root, first.instanceId)).toMatchObject({ state: "failed" });
       expect(await orchestrator.status({ config: original, root })).toMatchObject({ ok: false, state: "failed" });
@@ -193,7 +193,7 @@ describe("real local startup fixtures", () => {
       const status = await orchestrator.status({ config, root });
       expect(status).toMatchObject({ ok: true, state: "ready", urls: first.urls, environmentChanged: [{ name: "native", variables: ["MODE"] }] });
       expect(JSON.stringify(status)).not.toMatch(/"(one|two)"/);
-      const second = await orchestrator.up({ config, root, stateDir });
+      const second = await orchestrator.up({ config, root, stateDir, replace: true });
       expect(second.invocationId).not.toBe(first.invocationId);
       expect((await readFile(path.join(root, "observed.json"), "utf8"))).toContain('"mode":"two"');
     } finally {
@@ -313,17 +313,17 @@ configs:
       expect((await execFileAsync("docker", ["exec", first.services[0].containerIds[0], "cat", "/app/settings.txt"])).stdout).toBe("one");
       process.env.DELAY = "20";
       expect(await orchestrator.status({ config, root })).toMatchObject({ ok: true, state: "ready" });
-      await expect(orchestrator.up({ config, root, stateDir })).rejects.toMatchObject({ code: "DEVFN_ALREADY_RUNNING" });
+      await expect(orchestrator.up({ config, root, stateDir })).resolves.toMatchObject({ alreadyRunning: true });
       expect(JSON.stringify(await readReceipt(config, root, first.instanceId))).not.toContain("20s");
       await writeFile(path.join(root, ".env"), "APP_CONFIG=two\n");
       expect(await orchestrator.status({ config, root })).toMatchObject({ ok: false, state: "degraded" });
-      const second = await orchestrator.up({ config, root, stateDir });
+      const second = await orchestrator.up({ config, root, stateDir, replace: true });
       containers.add(second.services[0].containerIds[0]);
       expect(second.services[0].containerIds[0]).not.toBe(first.services[0].containerIds[0]);
       await expect(execFileAsync("docker", ["inspect", first.services[0].containerIds[0]])).rejects.toThrow();
       expect((await execFileAsync("docker", ["exec", second.services[0].containerIds[0], "cat", "/app/settings.txt"])).stdout).toBe("two");
       await writeFile(path.join(root, "compose.yaml"), "services:\n  api: [invalid\n");
-      await expect(orchestrator.up({ config, root, stateDir })).rejects.toThrow();
+      await expect(orchestrator.up({ config, root, stateDir, replace: true })).rejects.toThrow();
       expect((await readReceipt(config, root, second.instanceId))?.invocationId).toBe(second.invocationId);
       expect((await execFileAsync("docker", ["inspect", "--format", "{{.State.Running}}", second.services[0].containerIds[0]])).stdout.trim()).toBe("true");
     } finally {
@@ -365,17 +365,17 @@ configs:
       expect(await inspect(first.services[0].containerIds[0])).toEqual(expect.arrayContaining(["CUSTOM=private-one", "MODE=one"]));
       await writeFile(path.join(leaf, ".env"), "CUSTOM=private-two\n");
       expect(await orchestrator.status({ config, root })).toMatchObject({ ok: true, state: "ready" });
-      await expect(orchestrator.up({ config, root, stateDir })).rejects.toMatchObject({ code: "DEVFN_ALREADY_RUNNING" });
+      await expect(orchestrator.up({ config, root, stateDir })).resolves.toMatchObject({ alreadyRunning: true });
       expect(JSON.stringify(await readReceipt(config, root, first.instanceId))).not.toContain("private-two");
       await writeFile(path.join(root, "child", "scope.env"), "MODE=two\n");
       expect(await orchestrator.status({ config, root })).toMatchObject({ ok: false, state: "degraded" });
-      const second = await orchestrator.up({ config, root, stateDir });
+      const second = await orchestrator.up({ config, root, stateDir, replace: true });
       observedContainers.add(second.services[0].containerIds[0]);
       await expect(execFileAsync("docker", ["inspect", first.services[0].containerIds[0]])).rejects.toThrow();
       expect(second.invocationId).not.toBe(first.invocationId);
       expect(await inspect(second.services[0].containerIds[0])).toEqual(expect.arrayContaining(["CUSTOM=private-two", "MODE=two"]));
       await writeFile(path.join(leaf, "compose.yaml"), "services:\n  api: [invalid\n");
-      await expect(orchestrator.up({ config, root, stateDir })).rejects.toThrow();
+      await expect(orchestrator.up({ config, root, stateDir, replace: true })).rejects.toThrow();
       expect((await readReceipt(config, root, second.instanceId))?.invocationId).toBe(second.invocationId);
       expect((await execFileAsync("docker", ["inspect", "--format", "{{.State.Running}}", second.services[0].containerIds[0]])).stdout.trim()).toBe("true");
     } finally {
@@ -417,21 +417,21 @@ configs:
       process.env.CUSTOM = "SYNTHETIC_DO_NOT_USE";
       await writeFile(path.join(root, ".env"), "MODE=one\nAPI_TOKEN=SYNTHETIC_DO_NOT_USE\n");
       expect(await orchestrator.status({ config, root })).toMatchObject({ ok: true, state: "ready" });
-      await expect(orchestrator.up({ config, root, stateDir })).rejects.toMatchObject({ code: "DEVFN_ALREADY_RUNNING" });
+      await expect(orchestrator.up({ config, root, stateDir })).resolves.toMatchObject({ alreadyRunning: true });
       expect((await readReceipt(config, root, first.instanceId))?.invocationId).toBe(first.invocationId);
       await writeFile(path.join(root, ".env"), "MODE=two\nAPI_TOKEN=SYNTHETIC_DO_NOT_USE\n");
       expect(await orchestrator.status({ config, root })).toMatchObject({ ok: false, state: "degraded" });
-      const replacedForMode = await orchestrator.up({ config, root, stateDir });
+      const replacedForMode = await orchestrator.up({ config, root, stateDir, replace: true });
       expect(replacedForMode.invocationId).not.toBe(first.invocationId);
       await writeFile(envFile, "CUSTOM=${CUSTOM}\nALIAS=prefix-${CUSTOM}\nMODE=11\nLITERAL=\"\\$HOME\"\nLABEL='one'\n");
       expect(await orchestrator.status({ config, root })).toMatchObject({ ok: false, state: "degraded" });
-      const next = await orchestrator.up({ config, root, stateDir });
+      const next = await orchestrator.up({ config, root, stateDir, replace: true });
       expect(next.invocationId).not.toBe(replacedForMode.invocationId);
       expect(await inspect(next.services[0].containerIds[0])).toEqual(expect.arrayContaining(["CUSTOM=SYNTHETIC_DO_NOT_USE", "ALIAS=prefix-SYNTHETIC_DO_NOT_USE", "MODE=11"]));
       expect(JSON.stringify(await readReceipt(config, root, next.instanceId))).not.toContain("SYNTHETIC_DO_NOT_USE");
       await writeFile(envFile, "CUSTOM=${CUSTOM}\nALIAS=prefix-${CUSTOM}\nMODE=11\nLITERAL=\"\\$HOME\"\nLABEL='two'\n");
       expect(await orchestrator.status({ config, root })).toMatchObject({ ok: false, state: "degraded" });
-      const quotedEdit = await orchestrator.up({ config, root, stateDir });
+      const quotedEdit = await orchestrator.up({ config, root, stateDir, replace: true });
       expect(quotedEdit.invocationId).not.toBe(next.invocationId);
       expect(await inspect(quotedEdit.services[0].containerIds[0])).toEqual(expect.arrayContaining(["LABEL=two"]));
     } finally {
@@ -467,17 +467,17 @@ configs:
       expect(await containerEnv(lastId)).toContain("ALIAS=guessable-one-one");
       await writeFile(path.join(root, ".env"), "API_TOKEN=guessable-two\n");
       expect(await orchestrator.status({ config, root })).toMatchObject({ ok: true, state: "ready" });
-      await expect(orchestrator.up({ config, root, stateDir })).rejects.toMatchObject({ code: "DEVFN_ALREADY_RUNNING" });
+      await expect(orchestrator.up({ config, root, stateDir })).resolves.toMatchObject({ alreadyRunning: true });
       expect(JSON.stringify(await readReceipt(config, root, first.instanceId))).not.toContain("guessable-one");
       expect(JSON.stringify(await readReceipt(config, root, first.instanceId))).not.toContain("guessable-two");
       await writeFile(envFile, "ACTIVATE=yes\nMODE=two\nALIAS=${ACTIVATE:+${API_TOKEN}}-${MODE}\n");
       expect(await orchestrator.status({ config, root })).toMatchObject({ ok: false, state: "degraded" });
-      const next = await orchestrator.up({ config, root, stateDir });
+      const next = await orchestrator.up({ config, root, stateDir, replace: true });
       lastId = next.services[0].containerIds[0];
       expect(next.invocationId).not.toBe(first.invocationId);
       expect(await containerEnv(lastId)).toEqual(expect.arrayContaining(["ALIAS=guessable-two-two", "MODE=two"]));
       await writeFile(source, "services:\n  api: [invalid\n");
-      await expect(orchestrator.up({ config, root, stateDir })).rejects.toThrow();
+      await expect(orchestrator.up({ config, root, stateDir, replace: true })).rejects.toThrow();
       expect((await readReceipt(config, root, next.instanceId))?.invocationId).toBe(next.invocationId);
       expect((await execFileAsync("docker", ["inspect", "--format", "{{.State.Running}}", lastId])).stdout.trim()).toBe("true");
     } finally {
@@ -510,34 +510,34 @@ configs:
       containerId = receipt.services[0].containerIds[0];
       observedContainers.add(containerId);
       await writeFile(source, "services:\n  api: [invalid\n");
-      await expect(orchestrator.up({ config, root, stateDir }))
+      await expect(orchestrator.up({ config, root, stateDir, replace: true }))
         .rejects.toMatchObject({ code: "DEVFN_COMPOSE_START_FAILED" });
       const inspection = await execFileAsync("docker", ["inspect", "--format", "{{.State.Running}}", containerId]);
       expect(inspection.stdout.trim()).toBe("true");
       expect((await readReceipt(config, root, receipt.instanceId))?.invocationId).toBe(receipt.invocationId);
       await writeFile(path.join(root, ".env"), "ALIAS=${HOME}\n");
       await writeFile(source, "services:\n  api:\n    image: busybox\n    command: [sleep, '3600']\n    environment:\n      ALIAS: ${ALIAS}\n");
-      await expect(orchestrator.up({ config, root, stateDir }))
+      await expect(orchestrator.up({ config, root, stateDir, replace: true }))
         .rejects.toMatchObject({ code: "DEVFN_COMPOSE_START_FAILED" });
       expect((await execFileAsync("docker", ["inspect", "--format", "{{.State.Running}}", containerId])).stdout.trim()).toBe("true");
       expect((await readReceipt(config, root, receipt.instanceId))?.invocationId).toBe(receipt.invocationId);
       await writeFile(path.join(root, ".env"), "A=${HOME}\nB=${A}\nA=safe\nC=${A}\n");
       await writeFile(source, "services:\n  api:\n    image: busybox\n    command: [sleep, '3600']\n    environment:\n      MODE: ${B}${C}\n");
-      await expect(orchestrator.up({ config, root, stateDir }))
+      await expect(orchestrator.up({ config, root, stateDir, replace: true }))
         .rejects.toMatchObject({ code: "DEVFN_COMPOSE_START_FAILED" });
       expect((await execFileAsync("docker", ["inspect", "--format", "{{.State.Running}}", containerId])).stdout.trim()).toBe("true");
       expect((await readReceipt(config, root, receipt.instanceId))?.invocationId).toBe(receipt.invocationId);
       await writeFile(path.join(root, ".env"), "SET=yes\nALIAS=${HOME}\n");
       await writeFile(source, "services:\n  api:\n    image: busybox\n    command: [sleep, '3600']\n    environment:\n      MODE: ${SET:-${ALIAS}}\n");
       expect(await orchestrator.status({ config, root })).toMatchObject({ ok: false, state: "degraded" });
-      const replaced = await orchestrator.up({ config, root, stateDir });
+      const replaced = await orchestrator.up({ config, root, stateDir, replace: true });
       containerId = replaced.services[0].containerIds[0];
       observedContainers.add(containerId);
       expect(JSON.parse((await execFileAsync("docker", ["inspect", "--format", "{{json .Config.Env}}", containerId])).stdout) as string[])
         .toContain("MODE=yes");
       expect(await orchestrator.status({ config, root })).toMatchObject({ ok: true, state: "ready" });
       await writeFile(path.join(root, ".env"), "SET=\nALIAS=${HOME}\n");
-      await expect(orchestrator.up({ config, root, stateDir }))
+      await expect(orchestrator.up({ config, root, stateDir, replace: true }))
         .rejects.toMatchObject({ code: "DEVFN_COMPOSE_START_FAILED" });
       expect((await execFileAsync("docker", ["inspect", "--format", "{{.State.Running}}", containerId])).stdout.trim()).toBe("true");
       expect((await readReceipt(config, root, replaced.instanceId))?.invocationId).toBe(replaced.invocationId);
@@ -594,7 +594,7 @@ configs:
       process.env.CUSTOM = "20";
       await writeFile(source, document("20"));
       expect(await orchestrator.status({ config, root })).toMatchObject({ ok: false, state: "degraded" });
-      const next = await orchestrator.up({ config, root, stateDir });
+      const next = await orchestrator.up({ config, root, stateDir, replace: true });
       expect(next.invocationId).not.toBe(first.invocationId);
       expect(next.services[0].containerIds[0]).not.toBe(first.services[0].containerIds[0]);
       expect(await orchestrator.status({ config, root })).toMatchObject({ ok: true, state: "ready" });
@@ -743,7 +743,7 @@ for (const key of ["DEVFN_PORT_WEB", "DEVFN_PORT_EXTRA"]) {
     try {
       const old = await orchestrator.up({ config: original, root, stateDir });
       expect(await orchestrator.status({ config: changed, root })).toMatchObject({ state: "degraded", ok: false });
-      const next = await orchestrator.up({ config: changed, root, stateDir });
+      const next = await orchestrator.up({ config: changed, root, stateDir, replace: true });
       active = changed;
       expect(next.invocationId).not.toBe(old.invocationId);
       expect(next.allocations).toHaveLength(2);
@@ -841,7 +841,7 @@ for (const key of ["DEVFN_PORT_WEB", "DEVFN_PORT_EXTRA"]) {
       await writeReceipt(receipt);
       expect(await orchestrator.status({ config, root })).toMatchObject({ ok: true, state: "ready" });
       await expect(orchestrator.up({ config, root, stateDir: path.join(root, "state") }))
-        .rejects.toMatchObject({ code: "DEVFN_ALREADY_RUNNING" });
+        .resolves.toMatchObject({ alreadyRunning: true });
       receipt.startupFingerprints = fingerprints;
       receipt.portSpecFingerprints = portFingerprints;
       await writeReceipt(receipt);
@@ -921,16 +921,16 @@ for (const key of ["DEVFN_PORT_WEB", "DEVFN_PORT_EXTRA"]) {
         const port = withTls ? proxyListenerPorts().httpsPort : proxyListenerPorts().httpPort;
         expect(receipt.urls.native).toBe(`${withTls ? "https" : "http"}://${resolveLocalHostname(undefined, "native", "endpoint-fixture", owner, ".test.localhost")}${port === (withTls ? 443 : 80) ? "" : `:${port}`}`);
       }
-      await expect(orchestrator.up({ config, root, stateDir: path.join(root, "state") })).rejects.toMatchObject({ code: "DEVFN_ALREADY_RUNNING" });
+      await expect(orchestrator.up({ config, root, stateDir: path.join(root, "state") })).resolves.toMatchObject({ alreadyRunning: true });
       expect(await orchestrator.status({ config, root })).toMatchObject({ ok: true, state: "ready" });
       config.profiles.default.environment = { MODE: "profile", PROFILE_ONLY: "second" };
       expect(await orchestrator.status({ config, root })).toMatchObject({ ok: false, state: "degraded" });
-      const profileRestart = await orchestrator.up({ config, root, stateDir: path.join(root, "state") });
+      const profileRestart = await orchestrator.up({ config, root, stateDir: path.join(root, "state"), replace: true });
       expect(profileRestart.processes[0].pid).not.toBe(receipt.processes[0].pid);
       expect(JSON.parse(await readFile(observed, "utf8")).profileOnly).toBe("second");
       config.processes!.native.command![3] = "changed literal $HOME `id` ; & |";
       expect(await orchestrator.status({ config, root })).toMatchObject({ ok: false, state: "degraded" });
-      const argvRestart = await orchestrator.up({ config, root, stateDir: path.join(root, "state") });
+      const argvRestart = await orchestrator.up({ config, root, stateDir: path.join(root, "state"), replace: true });
       expect(argvRestart.processes[0].pid).not.toBe(profileRestart.processes[0].pid);
       expect(JSON.parse(await readFile(observed, "utf8")).argv[1]).toBe("changed literal $HOME `id` ; & |");
       expect(await orchestrator.status({ config, root })).toMatchObject({ ok: true, state: "ready" });
@@ -1093,18 +1093,18 @@ createServer((_request, response) => { response.writeHead(200); response.end("ok
         const port = withTls ? proxyListenerPorts().httpsPort : proxyListenerPorts().httpPort;
         expect(receipt.urls.web).toBe(`${withTls ? "https" : "http"}://${resolveLocalHostname("web.localhost", "web", "compose-endpoint-fixture", owner)}${port === (withTls ? 443 : 80) ? "" : `:${port}`}`);
       }
-      await expect(orchestrator.up({ config, root, stateDir: path.join(root, "state") })).rejects.toMatchObject({ code: "DEVFN_ALREADY_RUNNING" });
+      await expect(orchestrator.up({ config, root, stateDir: path.join(root, "state") })).resolves.toMatchObject({ alreadyRunning: true });
       expect(await orchestrator.status({ config, root })).toMatchObject({ ok: true, state: "ready" });
       config.services!.web.env!.MODE = "service-next";
       expect(await orchestrator.status({ config, root })).toMatchObject({ ok: false, state: "degraded" });
-      const restarted = await orchestrator.up({ config, root, stateDir: path.join(root, "state") });
+      const restarted = await orchestrator.up({ config, root, stateDir: path.join(root, "state"), replace: true });
       expect(restarted.services[0].containerIds[0]).not.toBe(receipt.services[0].containerIds[0]);
       expect(JSON.parse(await readFile(path.join(observed, "web.json"), "utf8")).mode).toBe("service-next");
       expect(await orchestrator.status({ config, root })).toMatchObject({ ok: true, state: "ready" });
       const composeFile = path.join(root, "compose.yaml");
       await writeFile(composeFile, (await readFile(composeFile, "utf8")).replace('OBSERVED_MODE: "${MODE}"', 'OBSERVED_MODE: "source-next"'));
       expect(await orchestrator.status({ config, root })).toMatchObject({ ok: false, state: "degraded", urls: {} });
-      const sourceRestarted = await orchestrator.up({ config, root, stateDir: path.join(root, "state") });
+      const sourceRestarted = await orchestrator.up({ config, root, stateDir: path.join(root, "state"), replace: true });
       expect(sourceRestarted.services[0].containerIds[0]).not.toBe(restarted.services[0].containerIds[0]);
       expect(JSON.parse(await readFile(path.join(observed, "web.json"), "utf8")).mode).toBe("source-next");
       expect(await orchestrator.status({ config, root })).toMatchObject({ ok: true, state: "ready" });
@@ -1171,7 +1171,7 @@ server.listen(8080, "0.0.0.0", async () => {
         expect(actual).toEqual({ url: `http://${name}:8080`, port: String(receipt.allocations.find((port) => port.service === name)!.port), status: 200 });
       }
       expect(await orchestrator.status({ config, root })).toMatchObject({ ok: true, state: "ready" });
-      await expect(orchestrator.up({ config, root, stateDir })).rejects.toMatchObject({ code: "DEVFN_ALREADY_RUNNING" });
+      await expect(orchestrator.up({ config, root, stateDir })).resolves.toMatchObject({ alreadyRunning: true });
     } finally {
       await orchestrator.down({ config, root, stateDir }).catch(() => undefined);
       const identity = await resolveInstanceIdentity(config.project.id, root);

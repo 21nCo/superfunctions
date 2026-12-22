@@ -86,6 +86,8 @@ export interface LifecycleReceipt {
   portSpecFingerprints?: Record<string, string>;
   /** Selected lifecycle settings that are not present in the per-node and port fingerprints. */
   lifecycleFingerprint?: string;
+  /** The selected prerequisites and the identity of the executables found for them at startup. */
+  prerequisiteFingerprint?: string;
   /**
    * Public hostnames this lifecycle published through a machine tunnel
    * binding, when their URLs were known (urlTiming, absent in receipts of

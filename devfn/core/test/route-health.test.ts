@@ -118,7 +118,7 @@ it("shows a route that degrades after startup as unhealthy while its process kee
   // The route recovers once the failing probe was answered, so the replacement is what becomes ready.
   const before = (await orchestrator.status({ config: checked, root, probeRoutes: false }) as { instanceId: string }).instanceId;
   proxy.afterAnswer.run = () => { proxy.answer.value = 200; proxy.afterAnswer.run = undefined; };
-  const replacement = await orchestrator.up({ config: checked, root, stateDir });
+  const replacement = await orchestrator.up({ config: checked, root, stateDir, replace: true });
   expect(replacement).toMatchObject({ state: "ready", instanceId: before });
   expect(proxy.answer.value).toBe(200);
   proxy.answer.value = "hang";

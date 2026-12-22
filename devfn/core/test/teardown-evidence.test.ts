@@ -169,9 +169,8 @@ it.skipIf(process.platform !== "darwin")("keeps an owner whose identity cannot b
     expect(processExists(pid)).toBe(true);
     expect(await routedInstances(stateDir)).toEqual([instanceId]);
 
-    for (const replace of [false, true]) {
-      await expect(orchestrator.up({ config, root, stateDir, replace })).rejects.toMatchObject({ code: "DEVFN_RUNTIME_INVALID", details: { priorStopped: false } });
-    }
+    await expect(orchestrator.up({ config, root, stateDir })).rejects.toMatchObject({ code: "DEVFN_RUNTIME_NOT_READY" });
+    await expect(orchestrator.up({ config, root, stateDir, replace: true })).rejects.toMatchObject({ code: "DEVFN_RUNTIME_INVALID", details: { priorStopped: false } });
     expect(await readReceipt(config, root, instanceId)).toMatchObject({ invocationId: ready.invocationId, state: "degraded" });
     // Long after down stopped refreshing, a sibling's `devfn ports` and
     // `ports gc` keep the evidence and the routes.
@@ -214,9 +213,8 @@ it.skipIf(process.platform === "win32")("keeps a native owner whose wrapper died
       expect(down.state).toBe("degraded");
       expect(down.cleanup).toMatchObject({ removedProxy: false, releasedPorts: false, stoppedProcesses: [] });
       expect(down.cleanup?.errors.join("\n")).toMatch(/process group/);
-      for (const replace of [false, true]) {
-        await expect(orchestrator.up({ config, root, stateDir, replace })).rejects.toMatchObject({ code: "DEVFN_RUNTIME_INVALID", details: { priorStopped: false } });
-      }
+      await expect(orchestrator.up({ config, root, stateDir })).rejects.toMatchObject({ code: "DEVFN_RUNTIME_NOT_READY" });
+      await expect(orchestrator.up({ config, root, stateDir, replace: true })).rejects.toMatchObject({ code: "DEVFN_RUNTIME_INVALID", details: { priorStopped: false } });
       const aged = await registry.read();
       for (const item of [...aged.invocations, ...aged.allocations]) item.updatedAt = "2020-01-01T00:00:00.000Z";
       await writeFile(registry.filePath, JSON.stringify(aged));
