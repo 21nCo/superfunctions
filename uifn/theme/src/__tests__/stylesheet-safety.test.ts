@@ -22,7 +22,16 @@ function expectThemeError(run: () => unknown, code: string) {
   expect((caught as UIFnThemeError).code).toBe(code);
 }
 
-const UNSAFE_KEYS = ['bad;key', 'bad}key', 'bad key'];
+const UNSAFE_KEYS = [
+  'bad;key',
+  'bad}key',
+  'bad key',
+  'bad\u00a0key',
+  'bad\u0085key',
+  'bad\u2003key',
+  'bad\u3000key',
+  'bad\ufeffkey',
+];
 const UNSAFE_VALUES = [
   'red;color:blue',
   'red}',
@@ -46,6 +55,15 @@ const UNSAFE_VALUES = [
   '@url([)',
   '1url([)',
   '#\\75 rl([)',
+  '"red{"',
+  '"red}"',
+  '"red/*"',
+  '"red\\}"',
+  '\u00a0url(a"b)" ";color:red;" )',
+  'ab\u00a0url(a"b)" ";color:red;" )',
+  '\u00a0\\75 rl(a"b)" ";color:red;" )',
+  '\u00d7url([)',
+  '\0url([)',
 ];
 const UNSAFE_SCOPES = [
   ':root{',
@@ -61,6 +79,14 @@ const UNSAFE_SCOPES = [
   '[data-x="</style>"]',
   '[data-x="</style foo>"]',
   '[data-x="</style/>"]',
+  '[data-x="{"]',
+  '[data-x="}"]',
+  '[data-x=";"]',
+  '[data-x="/*"]',
+  '[data-x="@media print"]',
+  '[data-x="@MEDIA print"]',
+  '\u00a0url(a"b)" "c)',
+  '\0url([)',
 ];
 
 // sha256 of themeToCSS(name) for each first-party theme at the base commit.
@@ -105,6 +131,21 @@ describe('theme stylesheet safety', () => {
     expectThemeError(() => themeToCSS(colorTheme('example', value)), 'UIFN_THEME_VAR_VALUE_INVALID');
   });
 
+  it('rejects an unsafe value that a later token with the same property name overwrites', () => {
+    const theme = exampleTheme({
+      color: {
+        'example-name': { $type: 'color', $value: 'red;color:blue' },
+        example: { name: { $type: 'color', $value: 'red' } },
+      },
+    });
+    const target = exampleTarget();
+    const before = target.snapshot();
+
+    expectThemeError(() => themeToCSS(theme), 'UIFN_THEME_VAR_VALUE_INVALID');
+    expectThemeError(() => mountTheme(theme, target), 'UIFN_THEME_VAR_VALUE_INVALID');
+    expect(target.snapshot()).toEqual(before);
+  });
+
   it.each(UNSAFE_SCOPES)('rejects the scope %j', scope => {
     expectThemeError(() => themeToCSS('uifn-light', scope), 'UIFN_THEME_SCOPE_INVALID');
   });
@@ -128,7 +169,7 @@ describe('theme stylesheet safety', () => {
     expect(createHash('sha256').update(css).digest('hex')).toBe(digest);
   });
 
-  it.each([':root', '[data-theme="dark"]', ':host', '.example-a .example-b, [data-theme="dark"]', '[data-op="<"]', '[data-example="</stylesheet>"]'])('accepts the scope %j', scope => {
+  it.each([':root', '[data-theme="dark"]', ':host', '.example-a .example-b, [data-theme="dark"]', '[data-op="<"]', '[data-example="a@example.test"]', '[data-example="</stylesheet>"]'])('accepts the scope %j', scope => {
     expect(themeToCSS('uifn-light', scope).startsWith(`${scope}{--uifn-`)).toBe(true);
   });
 
@@ -140,6 +181,9 @@ describe('theme stylesheet safety', () => {
   it.each([
     '"Example Sans", var(--example, rgb(0 0 0))',
     '"Font < 2", sans-serif',
+    '"Example; Sans", sans-serif',
+    '\u00a0url("https://example.test/bg.png")',
+    '"Example\u00a0Sans", 例url(a)',
     '"</stylesheet>", sans-serif',
     'url(https://example.test/bg.png)',
     'url("https://example.test/bg.png")',

@@ -56,8 +56,12 @@ export interface MountedTheme {
 }
 
 const UNSAFE_SCOPE_PATTERN = /(^|\s)(html|body)\s+body|html\s+body|\*/i;
-// `--uifn-` followed by CSS name code points only: no whitespace, delimiters or escapes.
-const THEME_VAR_NAME = /^--uifn-[A-Za-z0-9_\-\u0080-\u{10FFFF}]+$/u;
+// `--uifn-` followed by CSS name code points only: no whitespace (ASCII or Unicode), delimiters or escapes.
+const THEME_VAR_NAME = /^--uifn-(?:(?![\s\p{White_Space}])[A-Za-z0-9_\-\u0080-\u{10FFFF}])+$/u;
+// Rejected anywhere, inside quotes too. A quoted `;` stays valid in values because
+// font-family names may contain one; staysInsideRule rejects it outside quotes.
+const FORBIDDEN_IN_VALUE = /[{}\0]|\/\*/;
+const FORBIDDEN_IN_SCOPE = /[;{}\0]|\/\*|@media/i;
 const CLOSING_BRACKETS: Readonly<Record<string, string>> = { ')': '(', ']': '[' };
 const CSS_WHITESPACE = /[ \t\n\r\f]/;
 const CSS_NEWLINE = /[\r\n\f]/;
@@ -76,6 +80,11 @@ function isIdentChar(character: string): boolean {
     code >= 0x80
   );
 }
+
+// Non-ASCII code units the CSS Syntax draft excludes from identifiers, but engines
+// following the 2021 Recommendation accept. Surrogates count as identifier characters.
+const AMBIGUOUS_IDENT_CHAR =
+  /[\u0080-\u00b6\u00b8-\u00bf\u00d7\u00f7\u037e\u2000-\u200b\u200e-\u203e\u2041-\u206f\u2190-\u2bff\u2ff0-\u3000\ue000-\uf8ff\ufdd0-\ufdef\ufffe\uffff]/;
 
 // CSS Syntax §4.3.7: decode an escape starting at `text[index] === '\\'`.
 function consumeEscape(text: string, index: number, inString: boolean): { decoded: string; nextIndex: number } | null {
@@ -133,13 +142,15 @@ function consumeUnquotedUrl(text: string, start: number, delimiters: string): nu
  * Outside quoted strings `<`, delimiters (`;`, `{`, `}`, and `@` for scopes),
  * comments and bad unquoted `url(` bodies (CSS Syntax §4.3.6) are rejected;
  * quotes and brackets must balance, and no trailing escape may consume the
- * delimiter written after the text.
+ * delimiter written after the text. An unquoted `url(` directly after an
+ * ambiguous identifier character is rejected: engines disagree on its token.
  */
 function staysInsideRule(text: string, delimiters: string): boolean {
   if (STYLE_END_TAG.test(text)) return false;
   const open: string[] = [];
   let quote: string | undefined;
   let ident = '';
+  let afterAmbiguous = false;
   for (let index = 0; index < text.length; index += 1) {
     const character = text[index];
     if (character === '\\') {
@@ -167,6 +178,7 @@ function staysInsideRule(text: string, delimiters: string): boolean {
         let afterParen = index + 1;
         while (afterParen < text.length && CSS_WHITESPACE.test(text[afterParen])) afterParen += 1;
         if (text[afterParen] !== '"' && text[afterParen] !== "'") {
+          if (afterAmbiguous) return false;
           const closeIndex = consumeUnquotedUrl(text, afterParen, delimiters);
           if (closeIndex < 0) return false;
           index = closeIndex;
@@ -182,6 +194,10 @@ function staysInsideRule(text: string, delimiters: string): boolean {
     } else if (character in CLOSING_BRACKETS) {
       if (open.pop() !== CLOSING_BRACKETS[character]) return false;
       ident = '';
+    } else if (AMBIGUOUS_IDENT_CHAR.test(character)) {
+      ident = '';
+      afterAmbiguous = true;
+      continue;
     } else if (isIdentChar(character)) {
       if (ident.length <= 4) ident += character;
     } else if (character === '#' || character === '@') {
@@ -189,26 +205,33 @@ function staysInsideRule(text: string, delimiters: string): boolean {
     } else {
       ident = '';
     }
+    if (!ident) afterAmbiguous = false;
   }
   return !quote && open.length === 0;
 }
 
 export function assertSafeThemeScope(scope: string): void {
-  if (typeof scope !== 'string' || !scope.trim() || UNSAFE_SCOPE_PATTERN.test(scope) || !staysInsideRule(scope, ';{}@')) {
+  if (
+    typeof scope !== 'string' ||
+    !scope.trim() ||
+    UNSAFE_SCOPE_PATTERN.test(scope) ||
+    FORBIDDEN_IN_SCOPE.test(scope) ||
+    !staysInsideRule(scope, ';{}@')
+  ) {
     throw new UIFnThemeError('UIFN_THEME_SCOPE_INVALID', 'Theme scope selector is unsafe.', {
       scope,
     });
   }
 }
 
-function assertSafeThemeVars(vars: Readonly<Record<string, string>>): void {
-  for (const [name, value] of Object.entries(vars)) {
+function assertSafeThemeVars(entries: ReadonlyArray<readonly [name: string, value: string]>): void {
+  for (const [name, value] of entries) {
     if (!THEME_VAR_NAME.test(name)) {
       throw new UIFnThemeError('UIFN_THEME_VAR_NAME_INVALID', 'Theme token name is not a valid CSS custom property.', {
         name,
       });
     }
-    if (!staysInsideRule(value, ';{}')) {
+    if (FORBIDDEN_IN_VALUE.test(value) || !staysInsideRule(value, ';{}')) {
       throw new UIFnThemeError('UIFN_THEME_VAR_VALUE_INVALID', 'Theme token value could end its CSS declaration.', {
         name,
       });
@@ -221,14 +244,10 @@ export function themeToVars(theme: DesignTokenTheme): Record<`--uifn-${string}`,
   const resolved = tokens.some(({ token }) => typeof token.$value === 'string' && /^\{[^}]+\}$/.test(token.$value))
     ? flattenTokens(resolveTokenReferences(theme).theme.tokens)
     : tokens;
-  const vars = Object.fromEntries(
-    resolved.map(({ path, token }) => [
-      cssVariableName(path),
-      String(token.$value),
-    ])
-  ) as Record<`--uifn-${string}`, string>;
-  assertSafeThemeVars(vars);
-  return vars;
+  const entries = resolved.map(({ path, token }) => [cssVariableName(path), String(token.$value)] as const);
+  // Check every token before entries that share a property name collapse into one.
+  assertSafeThemeVars(entries);
+  return Object.fromEntries(entries) as Record<`--uifn-${string}`, string>;
 }
 
 function scopedCss(vars: ReturnType<typeof themeToVars>, scope: string): string {
