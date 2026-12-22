@@ -72,6 +72,25 @@ function nextTurn(): Promise<void> {
 }
 
 /**
+ * Derives a private AbortSignal via `AbortSignal.any` when available so an
+ * earlier listener on the caller's signal calling `stopImmediatePropagation()`
+ * cannot suppress our drain abort notification.
+ */
+function observeAbortSignal(signal: AbortSignal): AbortSignal {
+  if (typeof AbortSignal === 'function') {
+    const anySignal = (AbortSignal as unknown as { any?: (signals: AbortSignal[]) => AbortSignal }).any;
+    if (typeof anySignal === 'function') {
+      try {
+        return anySignal.call(AbortSignal, [signal]);
+      } catch {
+        // Fall back to the caller's signal for custom duck-typed AbortSignals.
+      }
+    }
+  }
+  return signal;
+}
+
+/**
  * Creates the scheduler for one FileFn instance. It tracks the work it hands
  * out, so `drain` observes exactly that instance's work: a host that creates
  * FileFn per request (as on Workers) drains only that request's work.
@@ -129,6 +148,19 @@ export function createBackgroundScheduler(
     }
   }
 
+  function takeSnapshot(): DeferredDrainResult {
+    // Report each settlement once: a later drain reports only what settles after this one.
+    const result: DeferredDrainResult = {
+      status: pendingCount === 0 ? 'settled' : 'interrupted',
+      completed,
+      failed,
+      pending: pendingCount,
+    };
+    completed = 0;
+    failed = 0;
+    return result;
+  }
+
   return {
     schedule(task) {
       hand(nextTurn().then(task));
@@ -141,34 +173,70 @@ export function createBackgroundScheduler(
     },
     async drain(options = {}) {
       const { signal } = options;
-      // Work may hand in more work while it runs; keep waiting until nothing is
-      // left or the caller's signal aborts, and take the snapshot without
-      // yielding again so later work cannot turn an idle drain into interrupted.
-      while (pendingCount > 0 && !signal?.aborted) {
-        await new Promise<void>((resolve) => {
-          const wake = () => {
-            idleWaiters.delete(wake);
-            try {
-              signal?.removeEventListener('abort', wake);
-            } catch {
-              // Ignore broken custom signal cleanup so work settlement never rejects.
-            }
-            resolve();
-          };
-          signal?.addEventListener('abort', wake, { once: true });
-          idleWaiters.add(wake);
-        });
+      // Snapshot synchronously when nothing is pending or the signal is already
+      // aborted so later work cannot turn an idle drain into interrupted.
+      if (pendingCount === 0 || signal?.aborted) {
+        return takeSnapshot();
       }
-      // Report each settlement once: a later drain reports only what settles after this one.
-      const result: DeferredDrainResult = {
-        status: pendingCount === 0 ? 'settled' : 'interrupted',
-        completed,
-        failed,
-        pending: pendingCount,
+
+      let snapshot: DeferredDrainResult | undefined;
+      let wakeCurrent: (() => void) | undefined;
+      const watchSignal = signal ? observeAbortSignal(signal) : undefined;
+      let abortListenerAttached = false;
+
+      // Keep the abort listener active across the wait loop until drain exits so
+      // an abort occurring right after idle captures a settled snapshot even if
+      // more work is queued before drain resumes.
+      const onAbort = () => {
+        if (snapshot !== undefined) return;
+        snapshot = takeSnapshot();
+        const wake = wakeCurrent;
+        wakeCurrent = undefined;
+        wake?.();
       };
-      completed = 0;
-      failed = 0;
-      return result;
+
+      if (watchSignal) {
+        try {
+          watchSignal.addEventListener('abort', onAbort, { once: true });
+          abortListenerAttached = true;
+        } catch {
+          // Ignore broken custom signal listener registration so drain never rejects.
+        }
+        if (watchSignal.aborted || signal?.aborted) {
+          onAbort();
+        }
+      }
+
+      try {
+        // Work may hand in more work while it runs; keep waiting until nothing is
+        // left or the caller's signal aborts.
+        while (snapshot === undefined && pendingCount > 0 && !signal?.aborted && !watchSignal?.aborted) {
+          await new Promise<void>((resolve) => {
+            const wake = () => {
+              idleWaiters.delete(wake);
+              if (wakeCurrent === wake) {
+                wakeCurrent = undefined;
+              }
+              resolve();
+            };
+            wakeCurrent = wake;
+            idleWaiters.add(wake);
+          });
+        }
+        return snapshot ?? takeSnapshot();
+      } finally {
+        if (wakeCurrent) {
+          idleWaiters.delete(wakeCurrent);
+          wakeCurrent = undefined;
+        }
+        if (watchSignal && abortListenerAttached) {
+          try {
+            watchSignal.removeEventListener('abort', onAbort);
+          } catch {
+            // Ignore broken custom signal cleanup so work settlement never rejects.
+          }
+        }
+      }
     },
   };
 }

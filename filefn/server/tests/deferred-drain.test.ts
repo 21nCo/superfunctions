@@ -1,3 +1,4 @@
+import { getEventListeners } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -263,22 +264,118 @@ describe('createBackgroundScheduler drain', () => {
     const scheduler = createBackgroundScheduler();
     const gate = createGate();
     scheduler.track(gate.promise);
+    const protoRemoveSpy = vi.spyOn(AbortSignal.prototype, 'removeEventListener');
 
-    for (let i = 0; i < 25; i += 1) {
-      const controller = new AbortController();
-      const removeSpy = vi.spyOn(controller.signal, 'removeEventListener');
-      const waiting = scheduler.drain({ signal: controller.signal });
-      controller.abort();
-      expect(await waiting).toEqual({ status: 'interrupted', completed: 0, failed: 0, pending: 1 });
-      expect(removeSpy).toHaveBeenCalledWith('abort', expect.any(Function));
+    try {
+      for (let i = 0; i < 25; i += 1) {
+        const controller = new AbortController();
+        const waiting = scheduler.drain({ signal: controller.signal });
+        controller.abort();
+        expect(await waiting).toEqual({ status: 'interrupted', completed: 0, failed: 0, pending: 1 });
+        expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0);
+      }
+
+      const finalController = new AbortController();
+      const finalDrain = scheduler.drain({ signal: finalController.signal });
+      gate.release();
+      expect(await finalDrain).toEqual({ status: 'settled', completed: 1, failed: 0, pending: 0 });
+      expect(getEventListeners(finalController.signal, 'abort')).toHaveLength(0);
+      expect(protoRemoveSpy).toHaveBeenCalledTimes(26);
+    } finally {
+      protoRemoveSpy.mockRestore();
     }
 
-    const finalController = new AbortController();
-    const finalRemoveSpy = vi.spyOn(finalController.signal, 'removeEventListener');
-    const finalDrain = scheduler.drain({ signal: finalController.signal });
+    // Fallback path for a custom duck-typed signal that AbortSignal.any rejects.
+    const customGate = createGate();
+    scheduler.track(customGate.promise);
+    const customSignal = {
+      aborted: false,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    } as unknown as AbortSignal;
+    const customDrain = scheduler.drain({ signal: customSignal });
+    customGate.release();
+    expect(await customDrain).toEqual({ status: 'settled', completed: 1, failed: 0, pending: 0 });
+    expect(customSignal.removeEventListener).toHaveBeenCalledWith('abort', expect.any(Function));
+  });
+
+  it('wakes an interrupted drain even when an earlier abort listener stops propagation', async () => {
+    const scheduler = createBackgroundScheduler();
+    const gate = createGate();
+    const controller = new AbortController();
+    let suppressedSecondListener = false;
+
+    controller.signal.addEventListener('abort', (event) => {
+      event.stopImmediatePropagation();
+    });
+    controller.signal.addEventListener('abort', () => {
+      suppressedSecondListener = true;
+    });
+
+    scheduler.track(gate.promise);
+    const waiting = scheduler.drain({ signal: controller.signal });
+    controller.abort();
+
+    expect(await waiting).toEqual({ status: 'interrupted', completed: 0, failed: 0, pending: 1 });
+    expect(suppressedSecondListener).toBe(false);
+    expect(scheduler.pending()).toBe(1);
+
     gate.release();
-    expect(await finalDrain).toEqual({ status: 'settled', completed: 1, failed: 0, pending: 0 });
-    expect(finalRemoveSpy).toHaveBeenCalledWith('abort', expect.any(Function));
+    expect(await scheduler.drain()).toEqual({ status: 'settled', completed: 1, failed: 0, pending: 0 });
+  });
+
+  it('captures a consistent snapshot at the idle and abort boundary', async () => {
+    // Abort while empty before later work is queued: current drain is settled, later work stays pending.
+    const settledScheduler = createBackgroundScheduler();
+    const first = createGate();
+    const second = createGate();
+    const controller = new AbortController();
+    settledScheduler.track(first.promise);
+    first.promise.then(() => {
+      controller.abort();
+      settledScheduler.track(second.promise);
+    });
+    const settledDrain = settledScheduler.drain({ signal: controller.signal });
+    first.release();
+
+    expect(await settledDrain).toEqual({ status: 'settled', completed: 1, failed: 0, pending: 0 });
+    expect(settledScheduler.pending()).toBe(1);
+    second.release();
+    expect(await settledScheduler.drain()).toEqual({ status: 'settled', completed: 1, failed: 0, pending: 0 });
+
+    // Queue later work before aborting: current drain observes that work as pending on interruption.
+    const interruptedScheduler = createBackgroundScheduler();
+    const third = createGate();
+    const fourth = createGate();
+    const secondController = new AbortController();
+    interruptedScheduler.track(third.promise);
+    third.promise.then(() => {
+      interruptedScheduler.track(fourth.promise);
+      secondController.abort();
+    });
+    const interruptedDrain = interruptedScheduler.drain({ signal: secondController.signal });
+    third.release();
+
+    expect(await interruptedDrain).toEqual({ status: 'interrupted', completed: 1, failed: 0, pending: 1 });
+    fourth.release();
+    expect(await interruptedScheduler.drain()).toEqual({ status: 'settled', completed: 1, failed: 0, pending: 0 });
+  });
+
+  it('never rejects when a custom AbortSignal throws from addEventListener', async () => {
+    const scheduler = createBackgroundScheduler();
+    const gate = createGate();
+    scheduler.track(gate.promise);
+    const brokenSignal = {
+      aborted: false,
+      addEventListener() {
+        throw new Error('listener registration failed');
+      },
+      removeEventListener() {},
+    } as unknown as AbortSignal;
+
+    const waiting = scheduler.drain({ signal: brokenSignal });
+    gate.release();
+    await expect(waiting).resolves.toEqual({ status: 'settled', completed: 1, failed: 0, pending: 0 });
   });
 });
 
