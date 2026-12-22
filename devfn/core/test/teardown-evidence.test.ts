@@ -166,6 +166,7 @@ it.skipIf(process.platform !== "darwin")("keeps an owner whose identity cannot b
     expect(down.state).toBe("degraded");
     expect(down.cleanup?.errors.join("\n")).toMatch(/identity cannot be verified/);
     expect(down.cleanup).toMatchObject({ removedProxy: false, releasedPorts: false });
+    expect(await orchestrator.status({ config, root, stateDir })).toMatchObject({ ok: false, state: "degraded" });
     expect(processExists(pid)).toBe(true);
     expect(await routedInstances(stateDir)).toEqual([instanceId]);
 
@@ -396,6 +397,30 @@ exit 1
     expect(await routedInstances(stateDir)).toEqual([]);
   });
 }, 120_000);
+
+it("removes the routes and ends the interrupted Compose launch of a lifecycle whose receipt is gone before it reports stopped", async () => {
+  await withLifecycle("devfn-teardown-lost-receipt-", async ({ root, stateDir, toolsDir, registry, instanceId }) => {
+    const orchestrator = new DevFnOrchestrator();
+    const ready = await orchestrator.up({ config, root, stateDir });
+    await registry.beginLaunch(ready.invocationId, "db", { projectName: "devfn-fixture", composeService: "db", preExisting: false, existingContainerIds: [], runningContainerIds: [] });
+    await new ProcessSupervisor().stop(ready.processes[0]);
+    await rm(path.join(root, ".devfn"), { recursive: true });
+    const docker = path.join(toolsDir, "docker");
+    await writeFile(docker, "#!/bin/sh\necho 'Cannot connect to the Docker daemon' >&2\nexit 1\n", { mode: 0o700 });
+
+    // What the launch created cannot be read yet: nothing is freed or reported stopped.
+    await expect(orchestrator.up({ config, root, stateDir })).rejects.toMatchObject({ code: "DEVFN_RUNTIME_NOT_READY", message: expect.stringContaining("devfn down") });
+    await expect(orchestrator.down({ config, root, stateDir })).rejects.toThrow(/Compose service db/);
+    expect(await routedInstances(stateDir)).toEqual([instanceId]);
+    expect((await registry.read()).allocations.map((item) => item.state)).toEqual(["active"]);
+
+    await writeFile(docker, "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+    expect(await orchestrator.down({ config, root, stateDir })).toMatchObject({ state: "stopped", alreadyStopped: true });
+    expect(await routedInstances(stateDir)).toEqual([]);
+    expect((await registry.read()).allocations.map((item) => item.state)).toEqual(["released"]);
+    expect(await orchestrator.status({ config, root, stateDir })).toMatchObject({ ok: true, state: "stopped" });
+  });
+}, 60_000);
 
 it("keeps an owner that is still running after its stop was refused on identity grounds, through down, replace and gc", async () => {
   await withLifecycle("devfn-teardown-refused-stop-", async ({ root, stateDir, registry, instanceId }) => {

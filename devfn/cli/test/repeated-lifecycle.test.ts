@@ -1,4 +1,4 @@
-import { access, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 
@@ -26,9 +26,9 @@ async function fixture(config: object, runtime?: string) {
     createServer((socket) => socket.end()).listen(Number(process.env.DEVFN_PORT_APP), "127.0.0.1");`);
   await trustProject(cwd, manifest, stateDir);
 
-  const run = async (args: string[], json = true) => {
+  const run = async (args: string[], json = true, selectedStateDir = stateDir) => {
     let output = "";
-    const flags = ["--state-dir", stateDir, ...(runtime ? ["--runtime", runtime] : []), ...(json ? ["--json"] : [])];
+    const flags = ["--state-dir", selectedStateDir, ...(runtime ? ["--runtime", runtime] : []), ...(json ? ["--json"] : [])];
     const code = await runCli([...args, ...flags], { cwd, stdout: (chunk) => { output += chunk; }, stderr: (chunk) => { output += chunk; } });
     return { code, result: json ? JSON.parse(output) : undefined };
   };
@@ -92,6 +92,11 @@ it.each([undefined, "review"])("keeps one verified invocation and reports lifecy
     expect(await expectExit(["status"], 2)).toMatchObject({ ok: false, state: "degraded" });
     expect(await readFile(registryPath, "utf8")).toBe(registryBefore);
 
+    // A changed readiness check is a changed input, whatever the earlier check proved.
+    await writeFile(manifest, JSON.stringify({ ...config, processes: { ...config.processes, app: { ...config.processes.app, health: { ...base.processes.app.health, timeoutMs: 6000 } } } }));
+    await trustProject(cwd, manifest, stateDir);
+    expect((await run(["up"])).result).toMatchObject({ ok: false, error: { code: "DEVFN_RUNTIME_DRIFT" } });
+
     await writeFile(manifest, JSON.stringify(config));
     await trustProject(cwd, manifest, stateDir);
     expect((await run(["up"])).result).toMatchObject({ alreadyRunning: true });
@@ -100,6 +105,14 @@ it.each([undefined, "review"])("keeps one verified invocation and reports lifecy
     // The running lifecycle is unaffected, and status may run in a shell that finds other executables.
     expect(await expectExit(["status"], 0)).toMatchObject({ ok: true, state: "ready" });
 
+    // A replacement leaves the ready lifecycle in place while it is planned, and is stopping it once it starts.
+    const replacement = "test-replacement-invocation";
+    await registry.reserve({ instanceId, projectId: config.project.id, invocationId: replacement, profile: "default", requests: [], replacingInvocationId: first.invocationId });
+    expect(await expectExit(["status"], 0)).toMatchObject({ ok: true, state: "ready" });
+    await registry.updateInvocation(replacement, { state: "starting" });
+    expect(await expectExit(["status"], 3)).toMatchObject({ ok: false, state: "starting" });
+    await registry.release({ invocationId: replacement });
+
     await registry.updateInvocation(first.invocationId, { state: "stopping" });
     expect(await expectExit(["status"], 3)).toMatchObject({ ok: false, state: "stopping" });
     expect(await expectExit(["up"], 1)).toMatchObject({ ok: false, error: { code: "DEVFN_RUNTIME_NOT_READY" } });
@@ -107,6 +120,8 @@ it.each([undefined, "review"])("keeps one verified invocation and reports lifecy
     try {
       expect(await expectExit(["down"], 2)).toMatchObject({ ok: false, state: "degraded", cleanup: { releasedPorts: false } });
       expect((await registry.read()).allocations).toMatchObject([{ invocationId: first.invocationId, state: "active" }]);
+      // The stop ended, so nothing is in progress although its claim is recent.
+      expect(await expectExit(["status"], 2)).toMatchObject({ ok: false, state: "degraded" });
     } finally {
       stop.mockRestore();
     }
@@ -167,15 +182,62 @@ it("ends a claim whose receipt is gone only once what it started is verified dea
   }
 }, 30_000);
 
-it("reports an interrupted start without a receipt as transitional only while its claim is refreshed, and down ends it", async () => {
+it("refuses another state directory while the one that started the runtime still records it", async () => {
+  const { cwd, stateDir, manifest, run } = await fixture(baseConfig("repeat-state-directory"));
+  const other = path.join(cwd, "other-state");
+  await trustProject(cwd, manifest, other);
+  let managed: LifecycleReceipt["processes"][number] | undefined;
+  try {
+    const lost = (await run(["up"])).result as LifecycleReceipt;
+    [managed] = lost.processes;
+    // Both receipt copies are gone; the checkout's output claim is not.
+    await rm(path.join(lost.runtimeDir, "receipt.json"));
+    await rm(path.join(cwd, ".devfn", "receipts", `${lost.instanceId}.json`));
+    for (const command of ["up", "down"]) {
+      expect(await run([command], true, other), command).toMatchObject({ code: 1, result: { error: { code: "DEVFN_RUNTIME_INVALID", message: expect.stringContaining(stateDir) } } });
+    }
+    expect(await run(["status"], true, other)).toMatchObject({ code: 2, result: { state: "degraded" } });
+    await new ProcessSupervisor().stop(managed);
+    expect(await run(["down"])).toMatchObject({ code: 0, result: { alreadyStopped: true } });
+    expect(await run(["down"], true, other)).toMatchObject({ code: 0, result: { alreadyStopped: true } });
+  } finally {
+    if (managed) await new ProcessSupervisor().stop(managed).catch(() => undefined);
+    await run(["down"]);
+  }
+}, 30_000);
+
+it.skipIf(process.platform === "win32")("compares the tool an adapter runs although the manifest lists no prerequisite", async () => {
+  const base = baseConfig("repeat-adapter-tool");
+  const { cwd, run } = await fixture({ ...base, processes: { app: { adapter: "npm", script: "dev", ports: ["app"], health: base.processes.app.health } } });
+  await writeFile(path.join(cwd, "package.json"), JSON.stringify({ private: true, scripts: { dev: "node app.mjs" } }));
+  const originalPath = process.env.PATH ?? "";
+  const tools = path.join(cwd, "tools");
+  await mkdir(tools);
+  await writeFile(path.join(tools, "npm"), `#!/bin/sh\nPATH='${originalPath}' exec npm "$@"\n`, { mode: 0o700 });
+  try {
+    expect((await run(["up"])).code).toBe(0);
+    expect((await run(["up"])).result).toMatchObject({ alreadyRunning: true });
+    process.env.PATH = `${tools}${path.delimiter}${originalPath}`;
+    expect((await run(["up"])).result).toMatchObject({ ok: false, error: { code: "DEVFN_RUNTIME_DRIFT" } });
+  } finally {
+    process.env.PATH = originalPath;
+    await run(["down"]);
+  }
+}, 30_000);
+
+it.each(["no receipt", "a stopped receipt"])("reports an interrupted start with %s as transitional only while its claim is refreshed, and down ends it", async (prior) => {
   const { cwd, stateDir, run } = await fixture(baseConfig("repeat-interrupted"));
   const registry = new FilePortRegistry(path.join(stateDir, "registry.json"));
   const { instanceId } = await resolveInstanceIdentity("repeat-interrupted", cwd);
+  if (prior === "a stopped receipt") {
+    expect((await run(["up"])).code).toBe(0);
+    expect((await run(["down"])).code).toBe(0);
+  }
   await registry.reserve({ instanceId, projectId: "repeat-interrupted", invocationId: "test-interrupted", profile: "default", requests: [{ name: "app", spec: { ephemeral: true } }] });
   expect(await run(["status"])).toMatchObject({ code: 3, result: { state: "planning" } });
-  await registry.transaction((state) => { state.invocations[0].updatedAt = "2020-01-01T00:00:00.000Z"; });
+  await registry.transaction((state) => { state.invocations.find((item) => item.id === "test-interrupted")!.updatedAt = "2020-01-01T00:00:00.000Z"; });
   expect(await run(["status"])).toMatchObject({ code: 2, result: { ok: false, state: "degraded" } });
   expect(await run(["down"])).toMatchObject({ code: 0, result: { alreadyStopped: true } });
   expect(await run(["status"])).toMatchObject({ code: 0, result: { state: "stopped" } });
-  expect((await registry.read()).allocations).toMatchObject([{ state: "released" }]);
-});
+  expect((await registry.read()).allocations.filter((item) => item.state !== "released")).toEqual([]);
+}, 20_000);

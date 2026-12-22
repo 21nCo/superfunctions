@@ -18,7 +18,7 @@ vi.mock("@devfn/proxy", async (importOriginal) => {
 
 import { validateDevFnConfig } from "@devfn/config";
 import { requestedProxySettings, FilePortRegistry, withFileLock } from "@devfn/ports";
-import { processBirthSignature } from "@devfn/processes";
+import { processBirthSignature, ProcessSupervisor } from "@devfn/processes";
 import { markOwnerBinding, publishTunnelRoutes, readOwnerBindings, readTunnelState, registerTunnelBinding, tunnelPaths, type TunnelServiceOptions } from "@devfn/proxy/tunnel";
 import { DevFnOrchestrator, planPublicUrls, recoverOrphanedProxyRoutes, resolveInstanceIdentity, type TunnelOverrides } from "../src/index.js";
 import { readClaims } from "../src/outputs.js";
@@ -247,6 +247,22 @@ it("completes local teardown once the connector no longer routes the names, repo
   expect(await readOwnerBindings(stateDir, started.instanceId)).toEqual(["preview"]);
   provider.failRemove.clear();
   expect(await orchestrator.down({ config, root, stateDir })).toMatchObject({ state: "stopped", cleanup: { errors: [] } });
+  expect(provider.records.size).toBe(0);
+  expect(await readOwnerBindings(stateDir, started.instanceId)).toEqual([]);
+}, 90_000);
+
+it("withdraws the public routes of a lifecycle whose receipt is gone before down reports it stopped", async () => {
+  await registerPreview();
+  await stubLifecycleHost();
+  const orchestrator = new DevFnOrchestrator(overrides);
+  const started = await orchestrator.up({ config, root, stateDir, profile: "share", allowPublic: true });
+  await new ProcessSupervisor().stop(started.processes[0]);
+  await rm(path.join(root, ".devfn"), { recursive: true });
+  const hostname = started.tunnel!.hostnames[0];
+  provider.failRemove.add(hostname);
+  await expect(orchestrator.down({ config, root, stateDir })).rejects.toMatchObject({ code: "DEVFN_RUNTIME_NOT_READY", message: expect.stringContaining(hostname) });
+  provider.failRemove.clear();
+  expect(await orchestrator.down({ config, root, stateDir })).toMatchObject({ state: "stopped", alreadyStopped: true });
   expect(provider.records.size).toBe(0);
   expect(await readOwnerBindings(stateDir, started.instanceId)).toEqual([]);
 }, 90_000);

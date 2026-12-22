@@ -820,12 +820,13 @@ export class FilePortRegistry {
    * journal alone (see journalMayRun). Unlike instanceMayRun it gives a recent
    * refresh no weight, so callers hold the instance's lifecycle lock, which
    * excludes a command still working on the invocation. An unknown invocation
-   * proves nothing and may run.
+   * proves nothing and may run. Interrupted launches the caller has since
+   * ended are named in endedLaunches.
    */
-  public async invocationMayRun(invocationId: string): Promise<boolean> {
+  public async invocationMayRun(invocationId: string, endedLaunches: readonly string[] = []): Promise<boolean> {
     const state = await this.read();
     const invocation = state.invocations.find((item) => item.id === invocationId);
-    return !invocation || await journalMayRun(state, invocation);
+    return !invocation || await journalMayRun(state, { ...invocation, launching: invocation.launching?.filter((node) => !endedLaunches.includes(node)) });
   }
 
   /**
