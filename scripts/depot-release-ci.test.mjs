@@ -187,10 +187,11 @@ test('the pull request workflow runs the required checks of ci.yml and only thos
   assert.match(text, /^on:\n {2}pull_request:\n {4}branches: \[dev\]\n {4}types: \[opened, synchronize, reopened, edited\]\n {2}workflow_dispatch:\n\npermissions:\n {2}contents: read\n/m);
   assert.doesNotMatch(text, /secrets\.|depot_run|SELECT_ONLY|\n{3}/);
   // Each job keeps every step of ci.yml's job but the cross-run cache ones, and the affected-package selection.
+  assert.deepEqual(stepNames(jobBlock(text, 'python-result')), ['Require the planned Python checks to pass']);
   const dropped = /Refresh common target branches|Turbo cache( key)?$|the restored (Turbo )?cache/;
   for (const [id, runner] of Object.entries(PULL_REQUEST_RUNNERS)) {
     const block = jobBlock(text, id);
-    assert.deepEqual(stepNames(block).filter(name => name !== 'Cache npm downloads'), stepNames(jobBlock(source, id)).filter(name => !dropped.test(name)), id);
+    assert.deepEqual(stepNames(block), stepNames(jobBlock(source, id)).filter(name => !dropped.test(name)), id);
     assert.match(block, new RegExp(`^ {4}runs-on: ${runner}$`, 'm'), id);
     assert.equal([...block.matchAll(/TURBO_CACHE: local:rw$/gm)].length, 1, id);
   }
@@ -237,9 +238,13 @@ test('ci.yml stops its copies exactly for the pull requests Depot CI checks, and
     for (const id of ['javascript', 'python', 'python-result']) {
       assert.equal(Boolean(evaluateField(jobBlock(source, id), 'if', { ...context, needs: planned })), !stopped, `${id}: ${why}`);
     }
-    for (const [id, name] of [['plan', 'Plan'], ['javascript', 'JavaScript'], ['python-result', 'Python']]) {
+    for (const [id, name] of [['plan', 'Plan'], ['python-result', 'Python']]) {
       assert.equal(evaluateField(jobBlock(source, id), 'name', context) === name, !stopped, `${id}: ${why}`);
+      // GitHub does not evaluate a skipped job's name, so a job with an expression name must run whatever Plan selects.
+      assert.equal(Boolean(evaluateField(jobBlock(source, id), 'if', { ...context, needs: {} })), id === 'plan' || !stopped, `${id}: ${why}`);
     }
+    // The JavaScript job is skipped when Plan selects no JavaScript, and that skip must still report as JavaScript.
+    assert.equal(evaluateField(jobBlock(source, 'javascript'), 'name', context), 'JavaScript', why);
     assert.equal(evaluateField(jobBlock(source, 'plan'), 'SELECT_ONLY', context), stopped, why);
   }
   // While they are stopped, Plan runs no check: only its setup and the package selection.
@@ -248,9 +253,13 @@ test('ci.yml stops its copies exactly for the pull requests Depot CI checks, and
   assert.deepEqual(always, ['Checkout', 'Setup Node.js', 'Refresh common target branches', 'Build CI plan']);
 });
 
-test('the JavaScript result passes only when Plan passed and every selected JavaScript check did', () => {
-  const block = jobBlock(generatePullRequest(source), 'javascript-result');
+test('a result job passes only when Plan passed and every check it selected did', () => {
+  const text = generatePullRequest(source);
+  const [block, python] = ['javascript-result', 'python-result'].map(id => jobBlock(text, id));
   const script = block.split('        run: |\n')[1].replace(/^ {10}/gm, '');
+  assert.equal(python.split('        run: |\n')[1].replace(/^ {10}/gm, '').replace('Python', 'JavaScript').trim(), script.trim());
+  assert.match(block, /SELECTED: \$\{\{ needs\.plan\.outputs\.run_js == 'true' && needs\.plan\.outputs\.mcpfn_only != 'true' \}\}/);
+  assert.match(python, /SELECTED: \$\{\{ needs\.plan\.outputs\.run_python == 'true' && needs\.plan\.outputs\.mcpfn_only != 'true' \}\}/);
   for (const [plan, selected, javascript, passes] of [
     ['success', 'true', 'success', true],
     ['success', 'false', 'skipped', true],
@@ -261,7 +270,7 @@ test('the JavaScript result passes only when Plan passed and every selected Java
     ['cancelled', 'false', 'skipped', false],
     ['', '', '', false],
   ]) {
-    const { status } = spawnSync('bash', ['-e', '-c', script], { env: { ...process.env, PLAN_RESULT: plan, SELECTED: selected, JAVASCRIPT_RESULT: javascript } });
+    const { status } = spawnSync('bash', ['-e', '-c', script], { env: { ...process.env, PLAN_RESULT: plan, SELECTED: selected, CHECKS_RESULT: javascript } });
     assert.equal(status === 0, passes, `${plan}/${selected}/${javascript}`);
   }
 });
@@ -273,7 +282,7 @@ test('generate refuses a change to how ci.yml hands its checks to Depot CI that 
     assert.throws(() => port(changed), /line about Depot CI pull requests the port does not know/);
     assert.throws(() => port(source.replace("env.SELECT_ONLY != 'true'", "env.SELECT_ONLY == 'false'")), /line about Depot CI pull requests the port does not know/);
   }
-  assert.throws(() => generatePullRequest(source.replace('  python-result:\n', '  python-verdict:\n')), /has no python-result job for the pull request checks/);
+  assert.throws(() => generatePullRequest(source.replace('  python:\n', '  python-packages:\n')), /has no python job for the pull request checks/);
 });
 
 test('decide runs the release CI on a release tag push while ci.depot is on, unless a run of the commit passed it', () => {

@@ -32,8 +32,8 @@ concurrency:
 # The checks the dev ruleset requires (Plan, JavaScript, Python) can run on Depot CI instead, from
 # .depot/workflows/pull-request-ci.yml, which scripts/depot-release-ci.mjs generates from this file. While the repository
 # variable CI_PR_CHECKS_ON_DEPOT is true, a pull request into dev from a branch of this repository runs them only there:
-# here the JavaScript and Python jobs do not run, Plan only selects packages for the DevFn and McpFn jobs, and none of
-# the three uses its usual name, so nothing here can stand in for the real check. Forks' pull requests always run here.
+# here the JavaScript and Python jobs do not run, and Plan only selects packages for the DevFn and McpFn jobs, under
+# another name. Forks' pull requests always run here.
 jobs:
   plan:
     name: ${{ vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository && 'Plan (DevFn and McpFn only)' || 'Plan' }}
@@ -86,6 +86,14 @@ jobs:
       - name: Verify workflow action pins
         if: env.SELECT_ONLY != 'true'
         run: node --test scripts/workflow-pins.test.mjs scripts/agent-check-guards.test.mjs
+
+      # The Depot workflows are generated from this file: the required pull request checks, and the release CI (until
+      # January 1, 2027).
+      - name: Verify the Depot CI workflows match this one
+        if: env.SELECT_ONLY != 'true'
+        run: |
+          node --test scripts/depot-release-ci.test.mjs
+          node scripts/depot-release-ci.mjs check
 
       # The standalone-script list (SFNS-307) must match turbo.json's global inputs and no package may use a script on
       # it. These checks need no Turbo, so every pull request runs them, whatever the plan selects. The file's Turbo
@@ -176,7 +184,7 @@ jobs:
           CI_PLAN_MODE: ${{ github.event_name == 'pull_request' && 'affected' || 'full' }}
         run: node scripts/ci-plan.mjs
 
-  # uifn-version-bump-retarget.yml reruns this job when a PR is edited, which is how a PR retargeted to dev gets it.
+  # uifn-version-bump-retarget.yml reruns this job when a PR's base branch changes, which is how a PR retargeted to dev gets it.
   uifn-version-bump:
     name: UIFn version bump
     if: github.repository == '21nCo/superfunctions' && (github.event_name == 'pull_request' && github.base_ref == 'dev')
@@ -219,7 +227,8 @@ jobs:
         run: node scripts/verify-uifn-version-bump.mjs --since-published --head "$UIFN_BASE"
 
   javascript:
-    name: ${{ vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository && 'JavaScript (on Depot CI)' || 'JavaScript' }}
+    # A plain name: GitHub reports a skipped job under its unevaluated name, and a plan without JavaScript skips this one.
+    name: JavaScript
     needs: plan
     if: github.repository == '21nCo/superfunctions' && (needs.plan.outputs.run_js == 'true' && needs.plan.outputs.mcpfn_only != 'true' && !(vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository))
     # Pull requests and the nightly run use 8 vCPUs; dev pushes and GitHub-hosted runs use 4.
@@ -663,12 +672,6 @@ jobs:
 
       - name: Release owner and CI gates (SFNS-124)
         run: node --test scripts/assert-release-owner.test.mjs scripts/assert-release-ci.test.mjs scripts/release-gate-workflows.test.mjs
-
-      # .depot/workflows/ci.yml, the release CI on Depot CI until January 1, 2027, is generated from this file.
-      - name: Release CI on Depot CI matches this workflow
-        run: |
-          node --test scripts/depot-release-ci.test.mjs
-          node scripts/depot-release-ci.mjs check
 
       - name: Python release targets
         run: |
