@@ -1,12 +1,13 @@
+import type { ChildProcess } from "node:child_process";
 import { readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 import { matchesProcessIdentity, processBirthSignature } from "@devfn/processes";
-import { CADDY_LOG_MAX_BYTES, ensureProxySupervisor, readSupervisorRecord } from "../src/index.js";
+import { CADDY_LOG_MAX_BYTES, ensureProxySupervisor, readSupervisorRecord, type SupervisorController } from "../src/index.js";
 import { logSupervisorLineSync, recordSupervisorCrashSync } from "../src/supervision.js";
 
-import { route, supervisionFixture, waitFor, writeRoutes } from "./supervision-fixture.js";
+import { route, stopChild, supervisionFixture, waitFor, writeRoutes } from "./supervision-fixture.js";
 
 /** Runs once an identity check has its answer, before the caller sees it. */
 let afterIdentityCheck: (() => void) | undefined;
@@ -19,6 +20,33 @@ vi.mock("@devfn/processes", async (importOriginal) => {
       afterIdentityCheck?.();
       return status;
     },
+  };
+});
+
+/** Runs once, when the supervisor opens the Caddy log to quote its last lines for an exit. */
+let onLogRead: (() => void) | undefined;
+/** Runs once, right after a rotation copied the log. */
+let afterLogCopy: (() => void) | undefined;
+function runOnce(hook: "onLogRead" | "afterLogCopy"): void {
+  const action = hook === "onLogRead" ? onLogRead : afterLogCopy;
+  if (hook === "onLogRead") onLogRead = undefined; else afterLogCopy = undefined;
+  action?.();
+}
+vi.mock("node:fs", async (importOriginal) => {
+  const original = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...original,
+    // A synchronous copy lets callbacks run as soon as its caller yields.
+    copyFileSync: (...args: Parameters<typeof original.copyFileSync>) => { original.copyFileSync(...args); queueMicrotask(() => runOnce("afterLogCopy")); },
+  };
+});
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const original = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...original,
+    // An asynchronous copy always lets them run before its caller resumes.
+    copyFile: async (...args: Parameters<typeof original.copyFile>) => { await original.copyFile(...args); runOnce("afterLogCopy"); },
+    open: async (...args: Parameters<typeof original.open>) => { runOnce("onLogRead"); return await original.open(...args); },
   };
 });
 
@@ -43,6 +71,20 @@ async function supervisorMidRestart(stateDir: string, heartbeatMs?: number) {
   await waitFor(async () => restarting);
   return { abort, running, finish };
 }
+
+/** A process recorded as the running Caddy, which no supervisor started. */
+async function recordedCaddy(stateDir: string): Promise<ChildProcess> {
+  const caddy = spawnFixture();
+  const birthSignature = await processBirthSignature(caddy.pid!);
+  await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ pid: caddy.pid, birthSignature, startedAt: new Date().toISOString() }));
+  return caddy;
+}
+
+/** For supervisors that never get as far as a restart. */
+const runningCaddyController = (): SupervisorController => ({
+  async restartIfStopped() { throw new Error("no restart expected"); },
+  async whileRoutingLocked<T>(action: () => Promise<T>) { return await action(); },
+});
 
 /** Activate supervision with a stand-in successor, which is stopped at teardown. */
 async function activate(stateDir: string): Promise<number | undefined> {
@@ -107,31 +149,33 @@ describe("supervisor handoff and terminal records", () => {
     expect(await readSupervisorRecord(stateDir)).toEqual(crashed);
   });
 
-  it("keeps every supervisor line written while the log rotates under a running Caddy", async () => {
+  it("records an exit it was still examining when a signal stops it", async () => {
     const stateDir = await stateDirectory();
     await writeRoutes(stateDir, [route]);
-    const caddy = spawnFixture();
-    await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ pid: caddy.pid, birthSignature: await processBirthSignature(caddy.pid!), startedAt: new Date().toISOString() }));
+    const caddy = await recordedCaddy(stateDir);
+    await stopChild(caddy);
+    const { abort, running } = startSupervisor(stateDir, { createController: runningCaddyController, pollMs: 5, abortReason: () => signalReason });
+    onLogRead = () => abort.abort();
+    await running;
+    expect(await readSupervisorRecord(stateDir)).toMatchObject({ state: "stopped", reason: signalReason, events: [{ pid: caddy.pid, code: null, signal: null }] });
+    expect((await readSupervisorRecord(stateDir))!.events).toHaveLength(1);
+    expect(await readFile(path.join(stateDir, "caddy.log"), "utf8")).toMatch(new RegExp(`"msg":"supervision stopped".*"exit":\\{.*"pid":${caddy.pid}`));
+  });
+
+  it("keeps a supervisor line written during a rotation under a running Caddy", async () => {
+    const stateDir = await stateDirectory();
+    await writeRoutes(stateDir, [route]);
+    await recordedCaddy(stateDir);
     const logPath = path.join(stateDir, "caddy.log");
     await writeFile(logPath, `${"a".repeat(CADDY_LOG_MAX_BYTES)}\n`);
-    // Exit and signal callbacks log from the event loop, so write on every turn of it until the rotation is over.
-    let written = 0;
-    let writing = true;
-    const write = (): void => {
-      if (!writing) return;
-      logSupervisorLineSync(stateDir, "test line", { line: written++ });
-      setImmediate(write);
-    };
-    write();
-    try {
-      startSupervisor(stateDir, {
-        createController: () => ({ async restartIfStopped() { throw new Error("Caddy is running"); }, async whileRoutingLocked<T>(action: () => Promise<T>) { return await action(); } }),
-        pollMs: 5,
-      });
-      await waitFor(async () => (await stat(`${logPath}.1`).catch(() => undefined)) !== undefined && (await stat(logPath)).size < CADDY_LOG_MAX_BYTES);
-    } finally { writing = false; }
+    // An exit or signal callback that logs at the first chance after the copy: were the truncation not part of the same step, it would erase this line.
+    let written = false;
+    afterLogCopy = () => { logSupervisorLineSync(stateDir, "line during rotation"); written = true; };
+    const { abort, running } = startSupervisor(stateDir, { createController: runningCaddyController, pollMs: 5 });
+    await waitFor(async () => written && (await stat(logPath)).size < CADDY_LOG_MAX_BYTES);
+    abort.abort();
+    await running;
     const logged = `${await readFile(`${logPath}.1`, "utf8")}${await readFile(logPath, "utf8")}`;
-    const lines = [...logged.matchAll(/"msg":"test line","line":(\d+)/g)].map((match) => Number(match[1]));
-    expect(lines).toEqual(Array.from({ length: written }, (_, index) => index));
+    expect(logged.match(/"msg":"line during rotation"/g)).toHaveLength(1);
   });
 });

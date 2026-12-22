@@ -435,13 +435,15 @@ export async function runProxySupervisor(stateDir: string, options: SupervisorOp
   };
   // One outage, from a Caddy exit until a Caddy runs again, is one event: failed retries update it rather than add exits.
   let outage = false;
-  const withEvent = (events: ProxyExitEvent[], event?: ProxyExitEvent): ProxyExitEvent[] =>
-    !event ? events : outage && events.length ? [...events.slice(0, -1), event] : [...events, event];
+  // An exit seen but not yet in the record, so a signal that arrives meanwhile records it together with the stop.
+  let pendingExit: ProxyExitEvent | undefined;
   const update = (change: Partial<ProxySupervisorRecord>, event?: ProxyExitEvent): boolean => {
     const record = readOwnSupervisorRecord(stateDir);
     // A stop is final: work still in flight cannot return the record to watching, and a successor may be replacing it.
     if (!record || supervisionEnded(record)) return false;
-    writeSupervisorRecord(stateDir, { ...record, ...change, updatedAt: new Date().toISOString(), events: withEvent(record.events, event) });
+    const events = !event ? record.events : outage && record.events.length ? [...record.events.slice(0, -1), event] : [...record.events, event];
+    writeSupervisorRecord(stateDir, { ...record, ...change, updatedAt: new Date().toISOString(), events });
+    if (event) pendingExit = undefined;
     return true;
   };
   const stopFor = async (reason: string, event?: ProxyExitEvent): Promise<void> => {
@@ -449,12 +451,10 @@ export async function runProxySupervisor(stateDir: string, options: SupervisorOp
   };
   // Synchronous, so the stop is published before the signal's handler returns: an activation never reuses a supervisor that is
   // stopping, however long its pending lock wait or restart takes. A stop already recorded keeps its cause.
-  // Pass `event` only under the routing locks, where no successor can be publishing its record.
-  const stopForAbort = (event?: ProxyExitEvent): void => {
+  const stopForAbort = (): void => {
     const reason = options.abortReason?.() ?? "Supervision was aborted.";
-    if (update({ state: "stopped", reason }, event)) { logSupervisorLineSync(stateDir, "supervision stopped", { reason }); return; }
-    const record = event && readOwnSupervisorRecord(stateDir);
-    if (record) writeSupervisorRecord(stateDir, { ...record, events: withEvent(record.events, event) });
+    const exit = pendingExit;
+    if (update({ state: "stopped", reason }, exit)) logSupervisorLineSync(stateDir, "supervision stopped", { reason, ...(exit ? { exit } : {}) });
   };
   const onAbort = (): void => {
     try { stopForAbort(); } catch { /* recorded again when supervision ends */ }
@@ -546,6 +546,7 @@ export async function runProxySupervisor(stateDir: string, options: SupervisorOp
       if (owner?.ports) lastPorts = owner.ports;
       if (owner && alive) {
         outage = false;
+        pendingExit = undefined;
         lastPid = owner.pid;
         // A Caddy another command started during an outage ends it in the record too.
         const record = await own();
@@ -558,16 +559,19 @@ export async function runProxySupervisor(stateDir: string, options: SupervisorOp
       const goneDetected = new Date().toISOString();
       const goneAt = Date.now();
       const pid = owner?.pid ?? lastPid;
-      if (pid !== undefined && !exits.has(pid) && owner && status === "dead") await sleep(Math.min(pollMs, 200));
-      const exit = pid !== undefined ? exits.get(pid) : undefined;
-      const event: ProxyExitEvent = {
+      const describeExit = (exit = pid !== undefined ? exits.get(pid) : undefined): ProxyExitEvent => ({
         at: goneDetected, ...(pid !== undefined ? { pid } : {}), code: exit?.code ?? null, signal: exit?.signal ?? null,
         detail: exit ? (exit.signal ? `Caddy was stopped by ${exit.signal}.` : `Caddy exited with code ${exit.code}.`)
           : !owner ? "No live DevFn Caddy is recorded."
             : status === "identity-mismatch" ? "Caddy exited; its PID now belongs to another process. Its exit status was not observable: it was not started by this supervisor."
               : "Caddy exited. Its exit status was not observable: it was not started by this supervisor.",
-        lastLog: await lastCaddyLines(stateDir),
-      };
+      });
+      // Within an outage the record already holds the exit that started it.
+      if (!outage) pendingExit = describeExit();
+      if (pid !== undefined && !exits.has(pid) && owner && status === "dead") await sleep(Math.min(pollMs, 200));
+      const event = describeExit();
+      if (!outage && !options.signal?.aborted) pendingExit = event;
+      event.lastLog = await lastCaddyLines(stateDir);
       if (pid !== undefined) exits.delete(pid);
       // A retry within the same outage keeps the exit that started it and only refreshes the outcome.
       if (outage) {
@@ -584,7 +588,7 @@ export async function runProxySupervisor(stateDir: string, options: SupervisorOp
           if (current && (await ownerAlive(current)).alive) return false;
           // A signal that arrived while waiting for the locks is recorded instead of the limit, and logged as such below.
           bySignal = options.signal?.aborted === true;
-          if (bySignal) stopForAbort(event);
+          if (bySignal) stopForAbort();
           else update({ state: "gave-up", reason }, event);
           return true;
         });
@@ -604,7 +608,7 @@ export async function runProxySupervisor(stateDir: string, options: SupervisorOp
         // The no-routes stop is recorded under the same locks, so a devfn up that follows sees it and starts a new supervisor.
         const result = await controller.restartIfStopped({ ...(lastPorts ? { ports: lastPorts } : {}), proceed: async () => !options.signal?.aborted && await own() !== undefined,
           // A signal that arrived while waiting for the locks is the reason the supervisor stops, so it is the one recorded.
-          onNoRoutes: async () => options.signal?.aborted ? stopForAbort(event)
+          onNoRoutes: async () => options.signal?.aborted ? stopForAbort()
             : await stopFor("Every route belongs to a service that has exited; the next devfn up starts Caddy again.",
               { ...event, detail: `${event.detail} Every route belongs to a service that has exited, so Caddy was not started.` }) });
         if (result.outcome === "cancelled" || result.outcome === "no-routes") return;
