@@ -1,9 +1,9 @@
 name: UIFn version bump on edit
 
 # Changing a PR's base branch only emits `edited`, which ci.yml does not run on, so a PR retargeted to dev
-# would never meet the version gate. This reruns only that job, under the same check name, on every edit
-# to a PR into dev: skipping it on title or body edits would leave a newer skipped check that hides a
-# failed one, and adding `edited` to ci.yml would rerun all of CI on every edit. Its steps match the ci.yml job.
+# would never meet the version gate. This reruns only that job, under the same check name, when an edit changes the
+# base branch. Title and body edits skip the job under another check name, so the skipped check cannot hide a failed
+# one, and get a concurrency group of their own, so they cannot cancel a running one. Its steps match the ci.yml job.
 on:
   pull_request:
     types: [edited]
@@ -14,13 +14,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: uifn-version-bump-edit-${{ github.event.pull_request.number }}
+  group: uifn-version-bump-edit-${{ github.event.changes.base && github.event.pull_request.number || format('run-{0}', github.run_id) }}
   cancel-in-progress: true
 
 jobs:
   uifn-version-bump:
-    name: UIFn version bump
-    if: github.repository == '21nCo/superfunctions'
+    name: ${{ github.event.changes.base && 'UIFn version bump' || 'UIFn version bump (base unchanged)' }}
+    if: github.repository == '21nCo/superfunctions' && (github.event.changes.base != null)
     runs-on: ${{ vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) && 'depot-ubuntu-24.04' || 'ubuntu-latest' }}
     steps:
       # The PR merge ref, which holds the checker even for a branch made before it, with every branch's history.

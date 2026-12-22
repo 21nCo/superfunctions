@@ -515,6 +515,57 @@ function collectSourceReferences(packageDirs) {
   return references;
 }
 
+// Markdown at a package's root, which can be left untested. A changelog feeds release tooling, and Markdown in a folder
+// (docs/, src/, tests, fixtures) can be a build or test input that other files name only by its folder.
+const PACKAGE_DOC = /^(?!CHANGELOG)[^/]+\.md$/i;
+
+// The changed files that select no package: when a change only adds or edits Markdown, each package document that
+// nothing reads. A docs site's package renders its Markdown and a nested package can be another package's template, so
+// neither counts. A document counts as read when a file or script of its package names it or handles `.md` files in
+// general (`*.md`, `endsWith(".md")`), or when any tracked file names it with its folder (`packages/http/README.md`,
+// `../http/README.md`); it then selects packages like any other file. A path built from other values is not seen; the
+// full run on the push to dev covers it.
+function collectUnreadDocs(entries, packageDirs, scriptsByDir) {
+  const isDocEntry = ({ status, paths }) => /^[AM]/.test(status) && paths.every((file) => file.endsWith(".md"));
+  if (!entries.every(isDocEntry)) {
+    return new Set();
+  }
+
+  const matches = (pattern, dir, ...excluded) => {
+    try {
+      const exclusions = ["**/*.md", LOCKFILE, ...excluded].map((glob) => `:(exclude,glob)${glob}`);
+      return git(["grep", "-hoIP", pattern, "--", dir, ...exclusions], { maxBuffer: 256 * 1024 * 1024 }).split("\n");
+    } catch (error) {
+      // Exit status 1 means no match; on any other failure the document counts as read.
+      return error.status === 1 ? [] : null;
+    }
+  };
+  const escape = (text) => text.replace(/[^\w/]/g, "\\$&");
+
+  return new Set(entries.flatMap((entry) => entry.paths).filter((file) => {
+    const owner = findNearestManifestDir(file, packageDirs);
+    if (
+      !owner ||
+      owner.split("/").includes("docs") ||
+      findNearestManifestDir(path.posix.dirname(owner), packageDirs) ||
+      !PACKAGE_DOC.test(file.slice(owner.length + 1))
+    ) {
+      return false;
+    }
+
+    const own = `(?<![\\w.-])${escape(path.posix.basename(file))}|(?<![\\w-])\\\\?\\.mdx?\\b`;
+    if (
+      new RegExp(own).test(Object.values(scriptsByDir.get(owner) || {}).join("\n")) ||
+      matches(own, owner, "**/package.json", "**/pyproject.toml")?.length !== 0
+    ) {
+      return false;
+    }
+
+    const named = matches(`[\\w@./-]*(?<![\\w.-])${escape(file.split("/").slice(-2).join("/"))}`, ".");
+    return named !== null && !named.some((name) => `/${file}`.endsWith(`/${name.replace(/^[./]*\//, "")}`));
+  }));
+}
+
 function addReference(map, key, owner) {
   if (!map.has(key)) {
     map.set(key, new Set());
@@ -747,7 +798,16 @@ const changedJsDirs = new Set();
 const consumerJsDirs = new Set();
 const changedPythonNames = new Set();
 const fullPlan = PLAN_MODE === "full";
-const runMcpfn = fullPlan || changedPaths.some((changedPath) => matchesAny(MCPFN_PATTERNS, changedPath));
+const unreadDocs = fullPlan
+  ? new Set()
+  : collectUnreadDocs(
+      changedEntries,
+      new Set([...jsDirs, ...pythonDirs]),
+      new Map(jsPackages.map((manifest) => [manifest.dir, manifest.scripts]))
+    );
+const runMcpfn =
+  fullPlan ||
+  changedPaths.some((changedPath) => matchesAny(MCPFN_PATTERNS, changedPath) && !unreadDocs.has(changedPath));
 let lockfile = null;
 
 const turboRootInputs = fullPlan ? [] : collectTurboRootInputs(jsDirs);
@@ -810,6 +870,10 @@ for (const entry of changedEntries) {
 
     if (matchesAny(PYTHON_GLOBAL_PATTERNS, changedPath)) {
       fullPython = true;
+    }
+
+    if (unreadDocs.has(changedPath)) {
+      continue;
     }
 
     const jsDir = findNearestManifestDir(changedPath, jsDirs);
@@ -940,6 +1004,7 @@ const summary = {
   mode: PLAN_MODE,
   baseRef,
   changedFiles: changedPaths,
+  unreadDocs: [...unreadDocs].sort(compareStrings),
   lockfile: lockfile && {
     global: lockfile.global,
     reason: lockfile.reason || undefined,
