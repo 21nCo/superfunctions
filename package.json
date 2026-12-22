@@ -194,10 +194,8 @@
     "@modelcontextprotocol/sdk": "$@modelcontextprotocol/sdk",
     "undici@7.14.0": "7.30.5",
     "ws@8": "8.23.4",
-    "solid-js": {
-      "seroval": "~1.6.11",
-      "seroval-plugins": "~1.6.8"
-    },
+    "seroval": "~1.6.11",
+    "seroval-plugins": "~1.6.8",
     "undici@6.21.3": "6.29.2"
   },
   "engines": {
