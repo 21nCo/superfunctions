@@ -17,6 +17,7 @@ import time
 import types
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Tuple
+from urllib.parse import unquote
 
 PLAIN_SCHEMES = ("postgres", "postgresql", "mysql", "mongodb", "mongodb+srv", "redis", "rediss")
 DRIVER_SCHEMES = (
@@ -111,6 +112,57 @@ def check_separate_echo_groups(scan: Callable[[str], List[Any]]) -> None:
     assert result.context.startswith("start ") and " end\n" in result.context
 
 
+def check_legacy_match_echo(scan: Callable[[str], List[Any]]) -> None:
+    """A driver URL in front must not hide the full text of the match behind it."""
+    legacy = url("postgres", "test-second", "private-host/a?key=test-query-value")
+    line = f"{url('mysql+pymysql', 'test-first')},{legacy}"
+    # The letter in front stops the pattern itself from matching the copy.
+    [result] = scan(f"DATABASE_URL={line}\nbefore x{legacy} after\n")
+    for part in ("private-host", "test-query-value"):
+        assert part not in result.context, f"{part} is visible in a copy of the match"
+    assert "before x" in result.context and " after" in result.context
+
+
+def check_many_shared_passwords(scan: Callable[[str], List[Any]]) -> None:
+    """Every URL start before one "@" can start the password, however many there are."""
+    for count in (8, 9, 10, 40, 1000):
+        for label in ("part-{}", "part%20%40-{}"):
+            starts = [f"redis://{label.format(i)}:" for i in range(count)]
+            for front in ("", "postgres://h/a,", url("mysql+pymysql", "test-first") + ","):
+                line = front + "".join(starts) + "test-last@h/a"
+                for index in {0, 1, count // 2, count - 9, count - 8, count - 1} & set(
+                    range(count)
+                ):
+                    password = "".join(starts[index + 1 :]) + "test-last"
+                    for echo in (password, unquote(password)):
+                        for text in (
+                            f"before {echo} after {line}\n",
+                            f"{line}\nbefore {echo} after\n",
+                            f"{line}\n\nbefore {echo} after\n",
+                        ):
+                            context = scan(text)[0].context
+                            where = f"{index} of {count}"
+                            assert "part" not in context, f"{where}: a password start is visible"
+                            assert "test-last" not in context, f"{where}: an echo is visible"
+                            assert " after" in context, f"{where}: context is lost"
+
+
+def check_shared_password_past_the_search(scan: Callable[[str], List[Any]]) -> None:
+    """The echo starts in searched text, and its ending is outside of it."""
+    # Decoded, the ending is far below the returned lines.
+    starts = [f"redis://part-{i}%0A%0A:" for i in range(40)]
+    echo = unquote("".join(starts[5:]) + "test-last")
+    context = scan("".join(starts) + f"test-last@h/a\nbefore {echo} after\n")[0].context
+    assert "part" not in context, "a start above the window is visible"
+
+    # The echo runs into a URL of its own, long enough to be left out of the search.
+    starts = [f"redis://part%20{i}:" for i in range(40)]
+    ending = "redis://u:test-last@h/a"
+    echo = unquote("".join(starts[5:])) + ending + "x" * 5000
+    context = scan(f"{''.join(starts)}{ending}\nbefore {echo} after\n")[0].context
+    assert "part" not in context, "a start before a URL is visible"
+
+
 def _random_line(rng: random.Random) -> str:
     schemes = (*PLAIN_SCHEMES, *DRIVER_SCHEMES, "mongodb+postgres", "postgres+srv", "https", "amqp")
     passwords = ("p", "test-pw", "a%40b", "q'r", 'q"r', "redis://x:y", "a:b", "")
@@ -141,7 +193,7 @@ def check_against_base_pattern(scanner_class: Any, patterns: Any, runs: int = 40
         line = _random_line(rng)
         spans: List[Tuple[int, int]] = []
         values: set = set()
-        matches = scanner_class._find_database_urls(line, spans, values)
+        matches = scanner_class._find_database_urls(line, spans, values, {})
         assert matches == [match.span() for match in pattern.finditer(line)], repr(line)
 
         # Every offset the published pattern matches at, overlaps included.
@@ -154,7 +206,7 @@ def check_against_base_pattern(scanner_class: Any, patterns: Any, runs: int = 40
         for match in BASE_PATTERN.finditer(line):
             base_matches += 1
             assert any(s <= match.start() and match.end() <= e for s, e in spans), repr(line)
-            assert match["secret"] in values, repr(line)
+            assert {match[0], match["secret"], unquote(match["secret"])} <= values, repr(line)
     assert base_matches > runs // 2, "the sample has too few database URLs"
 
 
@@ -174,6 +226,17 @@ def long_lines() -> Dict[str, str]:
         "without passwords, with a driver": repeat("postgresql+psycopg2://h:5432/db,"),
         "heads": repeat("postgres://u:"),
         "heads sharing one password": repeat("postgres://u:") + "test-pw@h",
+        "heads sharing one password beside a copy": repeat("postgres://u:")[: PROBE_SIZE // 2]
+        + "test-pw@h "
+        + repeat("postgres://u:")[: PROBE_SIZE // 2],
+        "many groups of heads": ",".join(
+            "redis://u:" * 10 + f"test-{i:06}@h" for i in range(PROBE_SIZE // 115)
+        ),
+        "many groups of heads beside text": ",".join(
+            "redis://u:" * 10 + f"test-{i:06}@h" for i in range(PROBE_SIZE // 230)
+        )
+        + " "
+        + "plain words " * (PROBE_SIZE // 24),
     }
 
 
@@ -230,6 +293,9 @@ def main() -> None:
         (check_echoes, (scan,)),
         (check_url_past_the_match_end, (scan,)),
         (check_separate_echo_groups, (scan,)),
+        (check_legacy_match_echo, (scan,)),
+        (check_many_shared_passwords, (scan,)),
+        (check_shared_password_past_the_search, (scan,)),
         (check_against_base_pattern, (scanner.SecretScanner, patterns)),
         (check_long_lines, (scan,)),
     )

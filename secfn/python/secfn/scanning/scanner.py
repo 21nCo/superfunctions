@@ -20,8 +20,9 @@ from .redaction import Span, merge_spans, occurrence_spans, private_key_spans, r
 MIN_CAPTURED_VALUE = 8
 
 # Database URL heads that share one "@" are ambiguous: each could start the
-# password. This many of the innermost ones are learned, which keeps the
-# learned text proportional to the input.
+# password. This many of the innermost ones are learned whole, which keeps the
+# learned text proportional to the input. All longer ones end with the longest
+# of these, so their echoes are found by that ending.
 MAX_SHARED_PASSWORDS = 8
 
 # The echo search skips an already redacted span at least this long. A shorter
@@ -129,10 +130,11 @@ class SecretScanner:
         found: List[Tuple[SecretPattern, int, int, float]] = []
 
         values: Set[str] = set()
+        endings: Dict[str, int] = {}
 
         for pattern_def, compiled_pattern in self.compiled_patterns:
             if pattern_def.pattern == DATABASE_URL_PATTERN:
-                matches = self._find_database_urls(content, spans, values)
+                matches = self._find_database_urls(content, spans, values, endings)
             else:
                 matches = self._find_matches(compiled_pattern, content, spans, values)
 
@@ -155,7 +157,8 @@ class SecretScanner:
         for value in values:
             values_by_length.setdefault(len(value), set()).add(value)
         windows = self._context_windows(content, found)
-        for start, end in self._without_long_spans(windows, merge_spans(spans)):
+        searched = list(self._without_long_spans(windows, merge_spans(spans)))
+        for start, end in searched:
             for length, group in values_by_length.items():
                 spans.extend(
                     self._echo_spans(
@@ -166,6 +169,8 @@ class SecretScanner:
                         min(len(content), end + length - 1),
                     )
                 )
+        for ending, lead in endings.items():
+            spans.extend(self._ending_spans(content, ending, lead, searched))
         redacted_content = redact_spans(content, spans + private_key_spans(content))
 
         for pattern_def, start, end, entropy in found:
@@ -217,27 +222,39 @@ class SecretScanner:
         return matches
 
     @staticmethod
-    def _find_database_urls(content: str, spans: List[Span], values: Set[str]) -> List[Span]:
-        """Return DATABASE_URL_PATTERN's matches, adding what to redact to spans and values.
+    def _find_database_urls(
+        content: str, spans: List[Span], values: Set[str], endings: Dict[str, int]
+    ) -> List[Span]:
+        """Return DATABASE_URL_PATTERN's matches, adding what to redact to the other arguments.
 
         One match runs to the next whitespace or quote, so it can cover a list
         of URLs or a nested one. The password of every URL in it is learned,
         and a URL that starts inside a match but ends after it extends the
-        redacted span.
+        redacted span. Passwords too many to learn whole are added to endings:
+        the ending they share, with the most characters any has before it.
         """
         matches: List[Span] = []
         shared: Deque[DatabaseUrl] = deque(maxlen=MAX_SHARED_PASSWORDS)
         covered: Optional[Span] = None
-        match_end = plain_end = 0
+        match_end = plain_end = longest_start = 0
 
         def learn(url: DatabaseUrl) -> None:
             _learn_password(content[url.password_start : url.password_end], values)
 
+        def learn_shared() -> None:
+            for candidate in shared:
+                learn(candidate)
+            if shared and longest_start < shared[0].password_start:
+                longest = content[longest_start : shared[0].password_end]
+                ending = content[shared[0].password_start : shared[0].password_end]
+                for whole, part in ((longest, ending), (unquote(longest), unquote(ending))):
+                    endings[part] = max(endings.get(part, 0), len(whole) - len(part))
+
         for url in iter_database_urls(content):
-            if shared and shared[-1].password_end != url.password_end:
-                for candidate in shared:
-                    learn(candidate)
+            if not shared or shared[-1].password_end != url.password_end:
+                learn_shared()
                 shared.clear()
+                longest_start = url.password_start
             shared.append(url)
 
             if covered and url.start < covered[1]:
@@ -249,7 +266,7 @@ class SecretScanner:
 
             # Matches do not overlap. Those of the URLs without a driver are
             # followed separately: a driver URL in front must not hide the
-            # password that would be learned without it.
+            # text and password that would be learned without it.
             if url.start >= match_end:
                 match_end = url.end
                 matches.append((url.start, url.end))
@@ -257,10 +274,10 @@ class SecretScanner:
                 learn(url)
             if not url.has_driver and url.start >= plain_end:
                 plain_end = url.end
+                values.add(content[url.start : url.end])
                 learn(url)
 
-        for candidate in shared:
-            learn(candidate)
+        learn_shared()
         if covered:
             spans.append(covered)
         return matches
@@ -360,6 +377,24 @@ class SecretScanner:
         else:
             for value in group:
                 yield from occurrence_spans(content, value, start, end)
+
+    @staticmethod
+    def _ending_spans(
+        content: str, ending: str, lead: int, searched: List[Span]
+    ) -> Iterator[Span]:
+        """Yield every occurrence of ending with the lead characters before it.
+
+        The lead is that of the longest password, so text before a shorter one
+        can be redacted with it. The ending can lie past a searched range that
+        its lead reaches into.
+        """
+        length = len(ending)
+        for start, end in merge_spans(
+            (max(0, start - length + 1), min(len(content), end + lead + length - 1))
+            for start, end in searched
+        ):
+            for found_start, found_end in occurrence_spans(content, ending, start, end):
+                yield max(0, found_start - lead), found_end
 
     @staticmethod
     def _without_long_spans(windows: List[Span], covered: List[Span]) -> Iterator[Span]:
