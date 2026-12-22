@@ -1,3 +1,4 @@
+import { isScalar, parseDocument, visit } from "yaml";
 import { readHeaderMap } from "../header-map.js";
 import type {
   OpenAPIDocument,
@@ -113,8 +114,9 @@ export interface OpenAPIRequestValidatorOptions extends OpenAPIValidationOptions
  * OpenAPIRequestValidatorContractError for every other parameter: objects, `content`, nested lists and
  * combined schemas (`allOf`, `anyOf`, `oneOf`, `not`, `if`).
  *
- * A numeric value is returned as a number only when that number equals, or prints as, what the client sent. An `int64`
- * beyond the safe integer range is returned as a bigint; any other inexact number is an invalid parameter.
+ * A numeric value is returned as a number only when that number equals the integer, or prints as the fraction, that the
+ * client sent. An `int64` beyond the safe integer range is returned as a bigint; any other inexact number is an invalid
+ * parameter. Limits, `const` and `enum` numbers in contract text are compared as written.
  */
 export interface OpenAPIRequestValidator {
   readonly document: OpenAPIDocument;
@@ -140,6 +142,8 @@ const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const DATE_TIME_RE =
   /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?([Zz]|[+-]\d{2}:\d{2})$/;
 const UNRESERVED_BYTE_RE = /^[A-Za-z0-9\-._~]$/;
+const HEX_DIGIT_RE = /^[0-9A-Fa-f]$/;
+const STRAY_PERCENT_RE = /%(?![0-9A-Fa-f]{2})/;
 const PCHAR_NO_PCT_RE = /^[A-Za-z0-9\-._~!$&'()*+,;=:@]$/;
 const IGNORED_HEADER_PARAMETERS = new Set(["accept", "content-type", "authorization"]);
 const INT64_MIN = -(2n ** 63n);
@@ -218,8 +222,13 @@ function isIgnoredHeaderParameter(name: string): boolean {
   return IGNORED_HEADER_PARAMETERS.has(name.replace(/[A-Z]/g, (c) => c.toLowerCase()));
 }
 
-/** Normalizes a path segment per RFC 3986: decodes unreserved %XX, uppercases reserved %XX (keeping %2F encoded), and percent-encodes non-ASCII/non-pchar literals. */
+/**
+ * Normalizes a path segment per RFC 3986: decodes unreserved %XX, uppercases reserved %XX (keeping %2F encoded), and
+ * percent-encodes non-ASCII/non-pchar literals. Beside a stray "%", escaped hex digits stay encoded, so the result
+ * never holds an escape the client did not send.
+ */
 function normalizePathSegment(segment: string): string {
+  const hasStrayPercent = STRAY_PERCENT_RE.test(segment);
   let out = "";
   let i = 0;
   while (i < segment.length) {
@@ -228,7 +237,8 @@ function normalizePathSegment(segment: string): string {
       const hex = segment.slice(i + 1, i + 3).toUpperCase();
       const byte = parseInt(hex, 16);
       const decoded = byte < 0x80 ? String.fromCharCode(byte) : "";
-      out += decoded && UNRESERVED_BYTE_RE.test(decoded) ? decoded : `%${hex}`;
+      const decodes = UNRESERVED_BYTE_RE.test(decoded) && !(hasStrayPercent && HEX_DIGIT_RE.test(decoded));
+      out += decodes ? decoded : `%${hex}`;
       i += 3;
       continue;
     }
@@ -397,7 +407,7 @@ function mergeParameters(
   return [...merged.values()];
 }
 
-function compileRoutes(document: OpenAPIDocument): CompiledRoute[] {
+function compileRoutes(document: OpenAPIDocument, numbers: ContractNumbers): CompiledRoute[] {
   const routes: CompiledRoute[] = [];
   let order = 0;
 
@@ -423,7 +433,7 @@ function compileRoutes(document: OpenAPIDocument): CompiledRoute[] {
             `Path parameter '${param.name}' does not appear in the path template '${pathTemplate}'`,
           );
         }
-        return compileParameter(param, pathTemplate);
+        return compileParameter(param, pathTemplate, numbers);
       });
       operations.set(method, {
         matched: { method, pathTemplate, operationId: operation.operationId, operation },
@@ -511,6 +521,16 @@ function isValidCalendarDate(year: number, month: number, day: number): boolean 
   return day <= daysInMonth;
 }
 
+/** True when the minute is the last one, in UTC, of June or December: the only minutes that have held a leap second. */
+function canHoldLeapSecond(year: number, month: number, day: number, hour: number, minute: number, offset: number): boolean {
+  const next = new Date(0);
+  next.setUTCFullYear(year, month - 1, day);
+  next.setUTCHours(hour, minute + 1 - offset);
+  return (
+    next.getUTCHours() === 0 && next.getUTCMinutes() === 0 && next.getUTCDate() === 1 && next.getUTCMonth() % 6 === 0
+  );
+}
+
 function isValidIPv4(value: string): boolean {
   const parts = value.split(".");
   if (parts.length !== 4) return false;
@@ -569,11 +589,14 @@ function checkStringFormat(value: string, format: string): string | null {
       const minute = Number(m[5]);
       const second = Number(m[6]);
       const tz = m[7]!;
-      const tzOk =
-        tz === "Z" ||
-        tz === "z" ||
-        (Number(tz.slice(1, 3)) <= 23 && Number(tz.slice(4, 6)) <= 59);
-      return hour <= 23 && minute <= 59 && second <= 60 && tzOk
+      const isUtc = tz === "Z" || tz === "z";
+      const tzHour = isUtc ? 0 : Number(tz.slice(1, 3));
+      const tzMinute = isUtc ? 0 : Number(tz.slice(4, 6));
+      const offset = (tz.startsWith("-") ? -1 : 1) * (tzHour * 60 + tzMinute);
+      const secondOk =
+        second <= 59 ||
+        (second === 60 && canHoldLeapSecond(Number(m[1]), Number(m[2]), Number(m[3]), hour, minute, offset));
+      return hour <= 23 && minute <= 59 && tzHour <= 23 && tzMinute <= 59 && secondOk
         ? null
         : "Value must be a valid RFC 3339 date-time";
     }
@@ -626,9 +649,77 @@ function alignDecimals(a: Decimal, b: Decimal): [bigint, bigint] {
   return [scale(a), scale(b)];
 }
 
-/** True when `value` equals the decimal the client sent, or prints as it (as `0.1` and `1e23` do). */
-function keepsNumber(value: number, sent: Decimal): boolean {
-  return Number.isFinite(value) && (sameDecimal(numberToDecimal(value), sent) || sameDecimal(parseDecimal(String(value))!, sent));
+/** A number of the contract: the decimal its text states, and that text for messages. */
+interface ContractNumber {
+  decimal: Decimal;
+  text: string;
+}
+
+/** Contract numbers by parsed value; null when the contract text does not settle which decimal that value stands for. */
+type ContractNumbers = ReadonlyMap<number, ContractNumber | null>;
+
+const JSON_STRING_OR_NUMBER_RE = /"(?:[^"\\]+|\\.)*"|-?\d[\d.eE+-]*/g;
+
+function isJson(text: string): boolean {
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Collects the exact decimals behind the numbers of a contract, which parsing rounds. Two literals that round to one
+ * number cannot be told apart after parsing, so that number becomes null and a parameter that uses it is refused.
+ */
+function collectContractNumbers(
+  input: string | object,
+  externalReferences: ReadonlyMap<string, string> | undefined,
+): ContractNumbers {
+  const numbers = new Map<number, ContractNumber | null>();
+  const add = (value: number, text: string, decimal: Decimal | null) => {
+    if (!Number.isFinite(value)) return;
+    const known = numbers.get(value);
+    const settled = decimal !== null && known !== null && (known === undefined || sameDecimal(known.decimal, decimal));
+    if (!settled) numbers.set(value, null);
+    else if (known === undefined) numbers.set(value, { decimal, text });
+  };
+  const addLiteral = (value: number, text: string) => {
+    const decimal = parseDecimal(text);
+    // Other YAML notations, such as 0x1F, are exact within the safe range; a literal that underflows to 0 is not.
+    if (decimal === null) add(value, String(value), Number.isSafeInteger(value) ? numberToDecimal(value) : null);
+    else add(value, text, value === 0 && decimal.mantissa !== 0n ? null : decimal);
+  };
+  const addText = (text: string) => {
+    if (isJson(text)) {
+      for (const [token] of text.matchAll(JSON_STRING_OR_NUMBER_RE)) {
+        if (!token.startsWith('"')) addLiteral(Number(token), token);
+      }
+      return;
+    }
+    visit(parseDocument(text), {
+      Scalar: (_key, node) => {
+        if (isScalar(node) && typeof node.value === "number") addLiteral(node.value, node.source ?? "");
+      },
+    });
+  };
+
+  if (typeof input === "string") {
+    addText(input);
+  } else if (externalReferences?.size) {
+    const seen = new Set<object>();
+    const pending: unknown[] = [input];
+    while (pending.length > 0) {
+      const value = pending.pop();
+      if (typeof value === "number" && Number.isFinite(value)) add(value, String(value), numberToDecimal(value));
+      if (typeof value !== "object" || value === null || seen.has(value)) continue;
+      seen.add(value);
+      for (const child of Object.values(value)) pending.push(child);
+    }
+  }
+  for (const text of externalReferences?.values() ?? []) addText(text);
+  return numbers;
 }
 
 function compareDecimals(a: Decimal, b: Decimal): number {
@@ -665,14 +756,15 @@ function readNumber(raw: string, rule: ScalarRule): ReadResult<ScalarValue> | nu
 
   const parsed = sent.mantissa === 0n ? 0 : Number(raw);
   let value: number | bigint = parsed;
-  let decimal = sent;
   if (rule.format === "int64") {
     const integer = isInteger && Number.isFinite(parsed) ? sent.mantissa * 10n ** BigInt(sent.exponent) : null;
     if (integer === null || integer < INT64_MIN || integer > INT64_MAX) return rejected("Value must be a valid 64-bit integer");
     if (!Number.isSafeInteger(parsed)) value = integer;
-  } else if (keepsNumber(parsed, sent) && (rule.types.has("number") || Number.isSafeInteger(parsed))) {
-    decimal = numberToDecimal(parsed);
-  } else {
+  } else if (
+    !Number.isFinite(parsed) ||
+    !sameDecimal(numberToDecimal(parsed), sent) ||
+    !(rule.types.has("number") || Number.isSafeInteger(parsed))
+  ) {
     return rejected(
       isInteger
         ? "Integer value is outside the exactly representable range"
@@ -680,12 +772,12 @@ function readNumber(raw: string, rule: ScalarRule): ReadResult<ScalarValue> | nu
     );
   }
 
-  const key = scalarKey(decimal);
+  const key = scalarKey(sent);
   const messages = checkAllowed(key, rule);
   for (const { accepts, limit, message } of rule.bounds) {
-    if (!accepts(compareDecimals(decimal, limit))) messages.push(message);
+    if (!accepts(compareDecimals(sent, limit))) messages.push(message);
   }
-  if (rule.multipleOf && !isMultipleOf(decimal, rule.multipleOf.divisor)) messages.push(rule.multipleOf.message);
+  if (rule.multipleOf && !isMultipleOf(sent, rule.multipleOf.divisor)) messages.push(rule.multipleOf.message);
   if (rule.format === "int32" && (!isInteger || parsed < -2147483648 || parsed > 2147483647)) {
     messages.push("Value must be a 32-bit signed integer");
   }
@@ -766,15 +858,21 @@ function readSchema(schema: unknown, where: string): Record<string, unknown> {
   return schema;
 }
 
-function compileScalar(schema: Record<string, unknown>, where: string): ScalarRule {
+function compileScalar(schema: Record<string, unknown>, where: string, numbers: ContractNumbers): ScalarRule {
   const refuse = (detail: string) => new OpenAPIRequestValidatorContractError(`Unsupported schema for ${where}: ${detail}`);
+  const exact = (value: number): ContractNumber => {
+    const known = numbers.get(value);
+    if (known === null) throw refuse(`the contract text does not give one exact value for the number ${value}`);
+    return known ?? { decimal: numberToDecimal(value), text: String(value) };
+  };
+  const print = (value: unknown) => (typeof value === "number" ? exact(value).text : JSON.stringify(value));
 
   const constants: Array<{ values: unknown[]; message: string }> = [];
   if (Object.hasOwn(schema, "const")) {
-    constants.push({ values: [schema.const], message: `Value must equal ${JSON.stringify(schema.const)}` });
+    constants.push({ values: [schema.const], message: `Value must equal ${print(schema.const)}` });
   }
   if (Array.isArray(schema.enum)) {
-    constants.push({ values: schema.enum, message: `Value must be one of ${JSON.stringify(schema.enum)}` });
+    constants.push({ values: schema.enum, message: `Value must be one of [${schema.enum.map(print).join(",")}]` });
   }
   const types = new Set<ScalarType>();
   const allowed = constants.map(({ values, message }) => {
@@ -783,7 +881,7 @@ function compileScalar(schema: Record<string, unknown>, where: string): ScalarRu
         throw refuse("const and enum values must be scalars");
       }
       if (schema.type === undefined) types.add(value === null ? "null" : (typeof value as ScalarType));
-      return scalarKey(typeof value === "number" ? numberToDecimal(value) : (value as string | boolean | null));
+      return scalarKey(typeof value === "number" ? exact(value).decimal : (value as string | boolean | null));
     });
     return { keys: new Set(keys), message };
   });
@@ -796,7 +894,9 @@ function compileScalar(schema: Record<string, unknown>, where: string): ScalarRu
   const bounds: Array<ScalarRule["bounds"][number]> = [];
   const { minimum, maximum, exclusiveMinimum, exclusiveMaximum, multipleOf } = schema;
   const bound = (limit: unknown, accepts: (order: number) => boolean, label: string) => {
-    if (typeof limit === "number") bounds.push({ accepts, limit: numberToDecimal(limit), message: `Value must be ${label} ${limit}` });
+    if (typeof limit !== "number") return;
+    const { decimal, text } = exact(limit);
+    bounds.push({ accepts, limit: decimal, message: `Value must be ${label} ${text}` });
   };
   const above = (order: number) => order > 0;
   const below = (order: number) => order < 0;
@@ -820,7 +920,7 @@ function compileScalar(schema: Record<string, unknown>, where: string): ScalarRu
     allowed,
     bounds,
     ...(typeof multipleOf === "number"
-      ? { multipleOf: { divisor: numberToDecimal(multipleOf), message: `Value must be a multiple of ${multipleOf}` } }
+      ? { multipleOf: { divisor: exact(multipleOf).decimal, message: `Value must be a multiple of ${exact(multipleOf).text}` } }
       : {}),
     minLength: schema.minLength as number | undefined,
     maxLength: schema.maxLength as number | undefined,
@@ -843,7 +943,11 @@ const DELIMITERS: Record<string, RegExp | string> = {
 };
 
 /** Compiles one parameter, refusing any declaration this validator cannot read exactly. */
-function compileParameter(param: SupportedParameterObject, pathTemplate: string): CompiledParameter {
+function compileParameter(
+  param: SupportedParameterObject,
+  pathTemplate: string,
+  numbers: ContractNumbers,
+): CompiledParameter {
   const where = `${param.in} parameter '${param.name}' of '${pathTemplate}'`;
   const refuse = (detail: string) => new OpenAPIRequestValidatorContractError(`Unsupported ${detail} for ${where}`);
   if (param.content !== undefined) throw refuse("content");
@@ -863,7 +967,7 @@ function compileParameter(param: SupportedParameterObject, pathTemplate: string)
     required: param.required === true || param.in === "path",
     allowReserved: param.in === "query" && param.allowReserved === true,
   };
-  if (!isList) return { ...compiled, rule: { kind: "scalar", scalar: compileScalar(schema, where) } };
+  if (!isList) return { ...compiled, rule: { kind: "scalar", scalar: compileScalar(schema, where, numbers) } };
 
   if (Object.hasOwn(schema, "const") || schema.enum !== undefined) throw refuse("const or enum on a list");
   const exploded = formLocation && (param.explode ?? style === "form");
@@ -874,7 +978,7 @@ function compileParameter(param: SupportedParameterObject, pathTemplate: string)
     rule: {
       kind: "list",
       list: {
-        item: compileScalar(readSchema(schema.items, `the items of ${where}`), `the items of ${where}`),
+        item: compileScalar(readSchema(schema.items, `the items of ${where}`), `the items of ${where}`, numbers),
         minItems: schema.minItems as number | undefined,
         maxItems: schema.maxItems as number | undefined,
         uniqueItems: schema.uniqueItems === true,
@@ -897,10 +1001,20 @@ interface ParameterSource {
 
 const decodeQueryComponent = (raw: string) => decodeURIComponent(raw.replace(/\+/g, " "));
 
+/** Strips HTTP optional whitespace (space and tab) only; trim() would also remove field data such as U+00A0. */
+function trimOptionalWhitespace(value: string): string {
+  const isOptional = (index: number) => value[index] === " " || value[index] === "\t";
+  let start = 0;
+  let end = value.length;
+  while (start < end && isOptional(start)) start += 1;
+  while (end > start && isOptional(end - 1)) end -= 1;
+  return value.slice(start, end);
+}
+
 /** Splits a parameter's own wire entries into decoded items. Throws URIError on malformed encoding. */
 function listParts(param: CompiledParameter, list: ListRule, own: WireEntry[], decode: (entry: WireEntry) => string): string[] | string {
   const { delimiter } = list;
-  if (param.in === "header") return own.flatMap((entry) => entry.value.split(",").map((part) => part.trim()));
+  if (param.in === "header") return own.flatMap((entry) => entry.value.split(",").map(trimOptionalWhitespace));
   if (delimiter === undefined) return own.map(decode);
   if (own.length > 1) return `Duplicate values are not allowed for non-exploded ${param.in} parameter '${param.name}'`;
   const { value, encoded } = own[0]!;
@@ -1096,16 +1210,16 @@ function parseIncomingRequest(
     if (!headerRead.complete) {
       return invalid("header", "Request headers could not be read");
     }
-    const headers = createSource((raw) => raw.trim());
-    for (const [name, value] of headerRead.headers) addWireEntry(headers, name.toLowerCase(), value.trim(), false);
+    const headers = createSource((raw) => raw);
+    for (const [name, value] of headerRead.headers) addWireEntry(headers, name.toLowerCase(), trimOptionalWhitespace(value), false);
 
     const cookies = createSource(decodeURIComponent);
     for (const line of headers.byKey.get("cookie") ?? []) {
       for (const pair of line.value.split(";")) {
         const eq = pair.indexOf("=");
         if (eq <= 0) continue;
-        const k = pair.slice(0, eq).trim();
-        addWireEntry(cookies, k, pair.slice(eq + 1).trim(), true);
+        const k = trimOptionalWhitespace(pair.slice(0, eq));
+        addWireEntry(cookies, k, trimOptionalWhitespace(pair.slice(eq + 1)), true);
       }
     }
 
@@ -1153,7 +1267,7 @@ export async function createOpenAPIRequestValidator(
 ): Promise<OpenAPIRequestValidator> {
   const document = await loadContract(input, options);
   const basePath = normalizeBasePath(options?.basePath);
-  const routes = compileRoutes(document);
+  const routes = compileRoutes(document, collectContractNumbers(input, options?.externalReferences));
 
   return {
     document,

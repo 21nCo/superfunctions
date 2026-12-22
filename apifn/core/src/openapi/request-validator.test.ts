@@ -816,8 +816,9 @@ paths:
       ["id=1e3", 1000],
       ["n=0.1", 0.1],
       ["n=1000000000.5", 1000000000.5],
-      ["n=1e23", 1e23],
-      ["n=1.7976931348623157e308", Number.MAX_VALUE],
+      ["n=1e22", 1e22],
+      ["n=99999999999999991611392", 1e23],
+      [`n=${BigInt(Number.MAX_VALUE)}`, Number.MAX_VALUE],
       ["n=0e999999999999", 0],
       ["list=9007199254740993&list=9007199254740992", [9007199254740993n, 9007199254740992n]],
     ] as const) {
@@ -831,6 +832,8 @@ paths:
       "n=1.00000000000000001",
       "n=9007199254740993",
       "n=9007199254740992.5",
+      "n=1e23",
+      "n=1.7976931348623157e308",
       "n=1e400",
       "n=1e-400",
       "n=1e99999999999999999999",
@@ -934,4 +937,130 @@ paths:
       );
     }
   });
+
+  it("checks a large number against the exact value sent, not a rounded one", async () => {
+    const validator = await createQueryValidator([
+      { name: "tens", in: "query", schema: { type: "number", multipleOf: 10 } },
+    ]);
+    expect(validator.validate({ method: "GET", url: "/v?tens=1e22" })).toMatchObject({
+      valid: true,
+      parameters: { query: { tens: 1e22 } },
+    });
+    expect(validator.validate({ method: "GET", url: "/v?tens=1e23" })).toMatchObject({
+      valid: false,
+      issues: [{ location: "query", name: "tens", message: "Integer value is outside the exactly representable range" }],
+    });
+  });
+
+  describe("numeric literals in contract text", () => {
+    const externalUrl = "https://example.invalid/id.json";
+    const contract = (schema: string, extra = "") =>
+      `{"openapi":"3.1.0","info":{"title":"Say \\"9007199254740996\\"","version":"1.0.0"${extra}},"paths":{"/v":{"get":{` +
+      `"parameters":[{"name":"id","in":"query","schema":${schema}}],"responses":{"200":{"description":"OK"}}}}}}`;
+    const int64 = (rule: string) => `{"type":"integer","format":"int64",${rule}}`;
+    const yamlContract = (rule: string) => `
+openapi: "3.1.0"
+info: { title: YAML API, version: "1.0.0" }
+paths:
+  /v:
+    get:
+      parameters:
+        - { name: id, in: query, schema: { type: integer, format: int64, ${rule} } }
+      responses: { "200": { description: OK } }
+`;
+
+    it.each([
+      ["maximum", contract(int64('"maximum":9007199254740995')), "9007199254740995", "9007199254740996"],
+      ["exclusiveMinimum", contract(int64('"exclusiveMinimum":9007199254740995')), "9007199254740996", "9007199254740995"],
+      ["const", contract(int64('"const":9007199254740993')), "9007199254740993", "9007199254740992"],
+      ["enum", contract(int64('"enum":[1,9007199254740993]')), "9007199254740993", "9007199254740992"],
+      ["multipleOf", contract(int64('"multipleOf":9007199254740993')), "9007199254740993", "9007199254740992"],
+      ["the int64 maximum", contract(int64('"maximum":9223372036854775807')), "9223372036854775807", "9223372036854775808"],
+      ["a YAML maximum", yamlContract("maximum: 9007199254740995"), "9007199254740995", "9007199254740996"],
+      ["a YAML hexadecimal maximum", yamlContract("maximum: 0x1F"), "31", "32"],
+    ])("compares %s as written", async (_label, text, accepted, refused) => {
+      const validator = await createOpenAPIRequestValidator(text);
+      expect(validator.validate({ method: "GET", url: `/v?id=${accepted}` }).valid).toBe(true);
+      expect(validator.validate({ method: "GET", url: `/v?id=${refused}` })).toMatchObject({
+        valid: false,
+        issues: [{ code: "invalid_parameter", location: "query", name: "id" }],
+      });
+    });
+
+    it("names the written limit in the message", async () => {
+      const validator = await createOpenAPIRequestValidator(contract(int64('"maximum":9007199254740995')));
+      expect(validator.validate({ method: "GET", url: "/v?id=9007199254740996" })).toMatchObject({
+        valid: false,
+        issues: [{ message: "Value must be at most 9007199254740995" }],
+      });
+    });
+
+    it("compares a limit from an allowlisted external document as written", async () => {
+      const external = int64('"maximum":9007199254740995');
+      const options = { externalReferences: new Map([[externalUrl, external]]) };
+      const text = contract(`{"$ref":"${externalUrl}"}`);
+      for (const input of [text, JSON.parse(text) as Record<string, unknown>]) {
+        const validator = await createOpenAPIRequestValidator(input, options);
+        expect(validator.validate({ method: "GET", url: "/v?id=9007199254740995" }).valid).toBe(true);
+        expect(validator.validate({ method: "GET", url: "/v?id=9007199254740996" }).valid).toBe(false);
+      }
+    });
+
+    it("refuses a limit that two different literals round to, only when a parameter uses it", async () => {
+      const clash = ',"x-other":9007199254740996,"x-last":9007199254740995';
+      await expect(createOpenAPIRequestValidator(contract(int64('"maximum":9007199254740995'), clash))).rejects.toThrow(
+        OpenAPIRequestValidatorContractError,
+      );
+      const unused = await createOpenAPIRequestValidator(contract(int64('"maximum":5'), clash));
+      expect(unused.validate({ method: "GET", url: "/v?id=5" }).valid).toBe(true);
+    });
+  });
+
+  it("strips only HTTP optional whitespace from header and cookie values", async () => {
+    const validator = await createQueryValidator([
+      { name: "X-Label", in: "header", schema: { type: "string", enum: ["\u00a0label\u00a0"] } },
+      { name: "X-List", in: "header", schema: { type: "array", items: { type: "string" } } },
+      { name: "note", in: "cookie", schema: { type: "string" } },
+    ]);
+    const headers = { "x-label": " \t\u00a0label\u00a0\t ", "x-list": "\u00a0a \t,\t b\u00a0", cookie: "a=1; note=\u00a0n " };
+    expect(validator.validate({ method: "GET", url: "/v", headers })).toMatchObject({
+      valid: true,
+      parameters: { header: { "X-Label": "\u00a0label\u00a0", "X-List": ["\u00a0a", "b\u00a0"] }, cookie: { note: "\u00a0n" } },
+    });
+
+    const started = performance.now();
+    validator.validate({ method: "GET", url: "/v", headers: { "x-list": `a${" ".repeat(200_000)}b` } });
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
+
+  it.each([
+    ["2016-12-31T23:59:60Z", true],
+    ["2015-06-30T23:59:60.5z", true],
+    ["1998-12-31T15:59:60-08:00", true],
+    ["2017-01-01T05:29:60+05:30", true],
+    ["2026-06-15T12:34:60Z", false],
+    ["2016-12-31T23:58:60Z", false],
+    ["2016-12-31T23:59:60+01:00", false],
+    ["2016-12-30T23:59:60Z", false],
+    ["2016-12-31T23:59:61Z", false],
+  ])("reads the leap second of %s as valid: %s", async (value, valid) => {
+    const validator = await createQueryValidator([{ name: "at", in: "query", schema: { type: "string", format: "date-time" } }]);
+    expect(validator.validate({ method: "GET", path: "/v", query: { at: value } }).valid).toBe(valid);
+  });
+
+  it.each(["%%36d", "%6%34", "%%36d%2Ejson", "a%"])(
+    "reports malformed percent-encoding in the partial segment value %s instead of decoding it twice",
+    async (raw) => {
+      const name = { name: "name", in: "path", required: true, schema: { type: "string" } };
+      const validator = await createQueryValidator([name], "/files/{name}.json");
+      expect(validator.validate({ method: "GET", url: `/files/${raw}.json` })).toMatchObject({
+        valid: false,
+        issues: [{ code: "invalid_parameter", location: "path", name: "name" }],
+      });
+      expect(validator.validate({ method: "GET", url: "/files/%6D%2Ejson" })).toMatchObject({
+        valid: true,
+        parameters: { path: { name: "m" } },
+      });
+    },
+  );
 });
