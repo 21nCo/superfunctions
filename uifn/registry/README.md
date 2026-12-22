@@ -87,6 +87,26 @@ If any check fails, the signer writes nothing and exits non-zero. Replacing the 
 
 A push made with the workflow's `GITHUB_TOKEN` does not start other workflows. After the signature commit lands, re-run the pull request's checks, for example by pushing a reviewed follow-up commit, so CI covers the signed head.
 
+### Signing canvas metadata
+
+After the generator changes land on `dev`, prepare the release branch with
+`node scripts/generate-uifn-registry.mjs --write --canvas-metadata`. Commit the
+generated registry files and use the protected signing workflow above. Subsequent
+registry generation carries the canvas digest forward from the existing catalog.
+Use the explicit `--canvas-metadata` flag again if the canvas catalog needs to be
+recreated after its JSON is lost or unreadable.
+
+Build the metadata with `npm run build --workspace @uifn/catalog`. Distribute
+`uifn/catalog/dist/canvas-metadata.json` with the matching registry payload and
+detached signature. Verify the build output offline from the signed checkout:
+
+```sh
+node scripts/verify-uifn-registry.mjs --canvas-metadata uifn/catalog/dist/canvas-metadata.json
+```
+
+Catalogs signed before canvas metadata retain their existing signature
+verification. Verifying a canvas file requires a digest in the signed catalog.
+
 ## CLI
 
 <!-- region:commands -->

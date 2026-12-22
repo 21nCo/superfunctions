@@ -9,7 +9,7 @@
 // the npm cache or registry; better-sqlite3 runs its install script to fetch
 // or build its native binding. `--keep` keeps the temp directory.
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -31,6 +31,7 @@ const rootVersion = (name) => readJson(path.join(repoRoot, "node_modules", name,
 // Workspace packages @watchfn/core needs at run time, packed from this checkout
 // because their current versions are not on the registry.
 const WORKSPACE_PACKAGES = ["watchfn/typescript", "packages/http", "packages/observability", "packages/db"];
+const FRAMEWORKS = ["express", "fastify", "hono", "next", "@sveltejs/kit"];
 
 const esmConsumer = `
 import assert from "node:assert/strict";
@@ -40,6 +41,10 @@ import { drizzleAdapter } from "@superfunctions/db/adapters/drizzle";
 import { createMemoryStorage, createWatch } from "@watchfn/core";
 import { createSqliteStorage } from "@watchfn/core/sqlite";
 import { createWatchRouter } from "@watchfn/core/http";
+import { WatchFn } from "@watchfn/core/legacy";
+
+const legacy = new WatchFn({ name: "packed-legacy", storage: "memory" });
+assert.equal((await legacy.httpRouter.handle(new Request("http://local/health"))).status, 200);
 
 // Memory adapter (test fixture, not durable).
 const memory = createWatch({ storage: createMemoryStorage() });
@@ -109,6 +114,7 @@ assert.equal(typeof core.createWatch, "function");
 assert.equal(typeof require("@watchfn/core/sqlite").createSqliteStorage, "function");
 // The HTTP routes are ESM only, like @superfunctions/http.
 assert.throws(() => require("@watchfn/core/http"), { code: "ERR_PACKAGE_PATH_NOT_EXPORTED" });
+assert.throws(() => require("@watchfn/core/legacy"), { code: "ERR_PACKAGE_PATH_NOT_EXPORTED" });
 assert.equal(typeof require("@watchfn/core/collectors").processMetricsCollector, "function");
 (async () => {
   const watch = core.createWatch({ storage: core.createMemoryStorage() });
@@ -128,6 +134,7 @@ const typedConsumer = `
 import { createMemoryStorage, createWatch, type EventQueryResult, type IngestReceipt, type StorageAdapter, type Watch } from "@watchfn/core";
 import { createSqliteStorage } from "@watchfn/core/sqlite";
 import { createWatchRouter } from "@watchfn/core/http";
+import { watchFn, type WatchFn } from "@watchfn/core/legacy";
 import { processMetricsCollector } from "@watchfn/core/collectors";
 import type { Adapter } from "@superfunctions/db";
 
@@ -143,6 +150,7 @@ export async function run(adapter: Adapter): Promise<EventQueryResult> {
   return result;
 }
 export const memory = createWatch({ storage: createMemoryStorage({ maxEvents: 10 }) });
+export const legacy: WatchFn = watchFn({ name: "typed-legacy", storage: "memory" });
 `;
 
 try {
@@ -154,10 +162,10 @@ try {
       const files = packed[0].files.map((entry) => entry.path).sort();
       console.log(`packed ${packed[0].filename}: ${files.join(", ")}`);
       const expected = ["index", "sqlite", "collectors"].flatMap((entry) => [".js", ".cjs", ".d.ts", ".d.cts"].map((suffix) => `dist/${entry}${suffix}`));
-      for (const file of [...expected, "dist/http.js", "dist/http.d.ts", "README.md", "package.json"]) {
+      for (const file of [...expected, "dist/http.js", "dist/http.d.ts", "dist/legacy.js", "dist/legacy.d.ts", "README.md", "package.json"]) {
         if (!files.includes(file)) throw new Error(`tarball is missing ${file}`);
       }
-      const unexpected = files.filter((file) => /^(src|test|scripts)\//.test(file));
+      const unexpected = files.filter((file) => /^(src|test|scripts|dist\/legacy)\//.test(file));
       if (unexpected.length > 0) throw new Error(`tarball ships ${unexpected.join(", ")}`);
     } else {
       console.log(`packed ${packed[0].filename}`);
@@ -188,6 +196,11 @@ try {
   for (const name of ["@watchfn/core", "@superfunctions/db", "@superfunctions/http", "better-sqlite3"]) {
     const installed = realpathSync(path.join(consumer, "node_modules", name));
     if (!installed.startsWith(consumer)) throw new Error(`${name} resolved outside the consumer: ${installed}`);
+  }
+  for (const framework of FRAMEWORKS) {
+    if (existsSync(path.join(consumer, "node_modules", framework))) {
+      throw new Error(`core install pulls in the optional framework ${framework}`);
+    }
   }
   const manifest = readJson(path.join(consumer, "node_modules/@watchfn/core/package.json"));
   console.log(`installed @watchfn/core@${manifest.version} with dependencies ${JSON.stringify(manifest.dependencies)}`);

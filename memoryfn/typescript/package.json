@@ -53,7 +53,7 @@
   },
   "peerDependencies": {
     "@superfunctions/auth": "0.2.1",
-    "@watchfn/core": "0.0.3",
+    "@watchfn/core": "0.0.3 || 0.0.5",
     "secfn": "*"
   },
   "devDependencies": {

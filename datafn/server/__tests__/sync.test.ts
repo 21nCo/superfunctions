@@ -1,7 +1,9 @@
 import { memoryAdapter } from "@superfunctions/db/adapters";
 import { describe, it, expect, beforeEach } from "vitest";
+import { getJoinStoreKey, getRelationJoinTableName } from "@datafn/core";
 import { createDatafnServer } from "../src/server.js";
-import { fixtureF1Schema } from "./fixtures/f1.js";
+import { fixtureF1Data, fixtureF1Schema } from "./fixtures/f1.js";
+import { mutationRoutes } from "./helpers/mutation-routes.js";
 
 describe("/datafn/sync endpoints (Phase 04)", () => {
   let db: any;
@@ -20,6 +22,40 @@ describe("/datafn/sync endpoints (Phase 04)", () => {
       database: db,
     });
   }
+
+  it.each(["table", "join"])("does not return a strict clone page when the %s read fails", async (source) => {
+    const server = await createF1Server(db);
+    try {
+      await db.create({ model: "task", data: fixtureF1Data.records.task[0] });
+      const route = mutationRoutes(server);
+      const request = { clientId: "test-client", tables: ["task"], includeJoins: true,
+        page: { table: "task", afterId: null, limit: 100 }, strictPage: true };
+      expect((await route.send("clone", request)).body.result).toMatchObject({ ok: true, completePage: true });
+      const failedTable = source === "table" ? "task" : getRelationJoinTableName(fixtureF1Schema.relations![1], "task");
+      const findMany = db.findMany.bind(db);
+      vi.spyOn(db, "findMany").mockImplementation((input: unknown) => {
+        if ((input as { model: string }).model === failedTable) throw new Error("test read failure");
+        return findMany(input);
+      });
+      const failed = await route.send("clone", request);
+      expect(failed.status).toBe(500);
+      expect(failed.body).toMatchObject({ ok: false, error: { code: "INTERNAL" } });
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("reports the join store position on a strict clone page", async () => {
+    const server = await createF1Server(db);
+    try {
+      await db.create({ model: "task", data: fixtureF1Data.records.task[0] });
+      const { body } = await mutationRoutes(server).send("clone", { clientId: "test-client", tables: ["task"], includeJoins: true,
+        page: { table: "task", afterId: null, limit: 100 }, strictPage: true });
+      expect(Object.keys(body.result.cursors)).toEqual(["task", getJoinStoreKey("task", "tags", "tag")]);
+    } finally {
+      await server.close();
+    }
+  });
 
   it("PROTO-PUSH-001: Push returns cursor", async () => {
     const server = await createF1Server(db);
