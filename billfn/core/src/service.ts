@@ -311,7 +311,8 @@ type ApplyVerificationStateInput = {
   chargeBinding?: string | null;
   /**
    * Set for an Apple read a signed revocation triggered: a write, including a retry after a lost write, never gives
-   * access back to a row that lost it after the read started, unless the read shows a later period start.
+   * access back to a row that lost it after the read started, unless the read shows a later period start, and never
+   * takes access away from a row that regained it after the read started.
    */
   revocationRead?: boolean;
   /** An Apple REFUND that does not cover the whole transaction: the charge it names keeps access. */
@@ -4376,6 +4377,11 @@ async function applyVerificationState(
       // notice is retried, so it settles only once a read confirms it against the current row.
       throw windowReadFailed('Access was removed while the provider was read; the notice is retried against the current row');
     }
+    if (input.revocationRead && baseSubscription && input.subscription && regainedAccessSinceRead(input.subscription, baseSubscription, input.state)) {
+      // The read was accepted against a row without access. A concurrent write restored it, so the notice is retried and
+      // the provider's answer is judged against the row that has access.
+      throw windowReadFailed('Access was restored while the provider was read; the notice is retried against the current row');
+    }
     if (!input.importReference && isImportPending(baseSubscription)) {
       // Only the import settles its pending row; anything else applies once it is accepted (or deleted).
       throw importPendingConflict();
@@ -4394,7 +4400,9 @@ async function applyVerificationState(
       });
     }
     const order = baseSubscription && input.occurredAt ? orderProviderEvent(baseSubscription, input.occurredAt) : 'apply';
-    if (baseSubscription && order === 'skip') {
+    // A newer event on the charge the row holds does not outdate a revocation the provider confirmed for another charge.
+    const confirmedOtherCharge = input.revocationRead && baseSubscription?.providerChargeId !== input.state.providerChargeId;
+    if (baseSubscription && order === 'skip' && !confirmedOtherCharge) {
       // The older event's state is skipped, but a reference it adds still belongs to this subscription.
       if (input.price) {
         await linkSkippedEventReferences(deps, baseSubscription, input.state);
@@ -7073,10 +7081,11 @@ async function applyParsedWebhookEvent(
   const requiredReference = accessReduced || (retired && order === 'reconcile') ? reference : undefined;
   if (subscription && requiredReference && !matchesProviderStateReference(subscription, state, requiredReference, Boolean(projection.price))) {
     if (
-      providerName === 'apple' && requiredReference === 'providerChargeId' && order !== 'skip' && state.providerChargeId &&
+      providerName === 'apple' && requiredReference === 'providerChargeId' && state.providerChargeId &&
       matchesProviderStateReference(subscription, state, 'providerSubscriptionId')
     ) {
       // The notice may name a renewal BillFn has not linked yet; the provider read shows whether that charge is current.
+      // The row's event time belongs to the charge it holds, so a newer event there does not settle this notice unread.
       await reconcileMutationWindowEvent(deps, subscription, projection.price
         ? { billingAccount, ...((await resolveProviderEventPriceReference(deps, providerName, event, subscription)) ?? requireProjectionSelection(deps, projection)), subscription, state, requiredReference, occurredAt: event.occurredAt, providerEventId: event.providerEventId, partialRevocation }
         : { billingAccount, subscription, state, requiredReference, occurredAt: event.occurredAt, providerEventId: event.providerEventId, partialRevocation });
@@ -7148,6 +7157,11 @@ function lostAccessSinceRead(atRead: BillFnSubscription, current: BillFnSubscrip
   const grants = (status: SubscriptionStatus) => entitlementStatus(status) !== 'inactive';
   const laterPeriod = Date.parse(state.currentPeriodStart ?? '') > Date.parse(current.currentPeriodStart ?? '');
   return grants(atRead.status) && !grants(current.status) && grants(state.subscriptionStatus) && !laterPeriod;
+}
+
+/** Whether `current` regained the access `atRead` lacked, while `state` takes access away. */
+function regainedAccessSinceRead(atRead: BillFnSubscription, current: BillFnSubscription, state: VerifiedBillingState) {
+  return entitlementStatus(atRead.status) === 'inactive' && entitlementStatus(current.status) !== 'inactive' && reducesAccess(state);
 }
 
 /** StoreKit revocations and access-preserving observations must describe the bound charge. */
