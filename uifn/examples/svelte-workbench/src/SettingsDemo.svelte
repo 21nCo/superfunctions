@@ -30,8 +30,20 @@
 
   const registry = WORKBENCH_APPEARANCE_REGISTRY;
   const defaults = parseAppearance("{}", registry).appearance;
-  const appearanceStore = createWorkbenchAppearanceStore(undefined, { theme, shape });
-  const saved = appearanceStore.load();
+  const workbenchStore = createWorkbenchAppearanceStore(
+    undefined,
+    { theme, shape },
+    policyName === "scheme" ? schemeOnlyPolicy(undefined, { shape }) : undefined,
+  );
+  let saved = $state.raw<SavedAppearance | undefined>(workbenchStore.load());
+  const appearanceStore = {
+    save(next: SavedAppearance) {
+      const stored = workbenchStore.save(next);
+      // From the first save on, the query no longer sets the scheme-only page's shape, as after a reload.
+      if (stored) saved = next;
+      return stored;
+    },
+  };
   const policy = $derived(policyName === "scheme" ? schemeOnlyPolicy(saved, { shape }) : definePolicy({}, registry));
 
   // Saved choices win over the page's query; the query seeds the page only while nothing has been saved.

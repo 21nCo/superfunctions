@@ -7,6 +7,7 @@ import {
   definePolicy,
   parseAppearance,
   resolveAppearance,
+  type AppearancePolicy,
   type SavedAppearance,
 } from '@uifn/theme';
 import {
@@ -36,8 +37,8 @@ function fakeLocalStorage(initial?: string) {
 }
 
 type FakeStorage = ReturnType<typeof fakeLocalStorage>;
-const openStore = (storage: FakeStorage, query?: { theme?: string; shape?: string }) =>
-  createWorkbenchAppearanceStore(createLocalStorageProfileStorage(storage), query);
+const openStore = (storage: FakeStorage, query?: { theme?: string; shape?: string }, policy?: AppearancePolicy) =>
+  createWorkbenchAppearanceStore(createLocalStorageProfileStorage(storage), query, policy);
 const openProfiles = (storage: FakeStorage) =>
   createProfileStore(createLocalStorageProfileStorage(storage), WORKBENCH_APPEARANCE_REGISTRY);
 const storedValue = (storage: FakeStorage) => storage.getItem(APPEARANCE_PROFILE_STORAGE_KEY);
@@ -152,6 +153,46 @@ describe('workbench appearance store', () => {
       expect(stale.save({})).toBe(true);
       expect(openStore(storage).load()).toEqual(defaults);
     });
+
+    it('resets only the colour scheme from the scheme-only page', () => {
+      const storage = fakeLocalStorage();
+      const query = { theme: 'light' };
+      const stale = openStore(storage, query, schemeOnlyPolicy(undefined, query));
+      stale.load();
+      openStore(storage).save(choices);
+
+      expect(stale.save({})).toBe(true);
+      expect(openStore(storage).load()).toEqual({ ...defaults, ...choices, scheme: defaults.scheme });
+    });
+
+    it('does not take a choice switched back after a failed save for a reset', () => {
+      const storage = fakeLocalStorage();
+      const query = { theme: 'light' };
+      let full = true;
+      const stale = openStore({
+        ...storage,
+        setItem: (key, value) => {
+          if (full) throw new DOMException('Quota exceeded', 'QuotaExceededError');
+          storage.setItem(key, value);
+        },
+      }, query);
+      stale.load();
+      openStore(storage).save(choices);
+
+      expect(stale.save({ scheme: { mode: 'dark' } })).toBe(false);
+      full = false;
+      expect(stale.save({ scheme: { mode: 'light' } })).toBe(true);
+      expect(openStore(storage).load()).toMatchObject({ shape: 'round', typeface: 'serif', size: 1.125, density: 'compact' });
+    });
+  });
+
+  it('keeps a stored direction and contrast on a reset', () => {
+    const storage = fakeLocalStorage();
+    openStore(storage).save({ ...choices, direction: 'rtl', contrast: 'more' });
+    const store = openStore(storage);
+    const { direction, contrast } = store.load()!;
+    expect(store.save({ direction, contrast })).toBe(true);
+    expect(openStore(storage).load()).toEqual({ ...defaults, direction: 'rtl', contrast: 'more' });
   });
 
   it('includes a change that failed to save in the next save', () => {
@@ -205,7 +246,14 @@ describe('workbench appearance store', () => {
       updatedAt: '2026-01-01T00:00:00.000Z',
     }],
   });
+  const withVersion = (schemaVersion: unknown) => JSON.stringify({
+    schemaVersion,
+    activeId: 'test-profile',
+    profiles: [{ id: 'test-profile', name: 'Example', appearance: choices, updatedAt: '2026-01-01T00:00:00.000Z' }],
+  });
   it.each([
+    ['a version that is not a number', withVersion('1')],
+    ['a missing version', withVersion(undefined)],
     ['invalid JSON', '{not-json'],
     ['a foreign object', '{"unrelated":true}'],
     ['a foreign array', '["unrelated"]'],
@@ -224,6 +272,10 @@ describe('workbench appearance store', () => {
     const storage = fakeLocalStorage();
     openProfiles(storage).save('Example', defaults);
     expect(openStore(storage).load()).toBeUndefined();
+  });
+
+  it('loads the active profile of a newer schema version', () => {
+    expect(openStore(fakeLocalStorage(withVersion(2))).load()).toMatchObject(choices);
   });
 
   it('does not overwrite a value from a newer schema version', () => {

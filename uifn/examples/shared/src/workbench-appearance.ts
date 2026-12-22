@@ -6,6 +6,7 @@ import {
   createMemoryProfileStorage,
   createProfileStore,
   definePolicy,
+  editableAxes,
   parseAppearance,
   resolveAppearance,
   type AppearanceAxis,
@@ -81,17 +82,34 @@ function axisValues({ scheme, ...rest }: SavedAppearance): AxisValues {
   return { ...rest, 'scheme.mode': scheme?.mode, 'scheme.light': scheme?.light, 'scheme.dark': scheme?.dark };
 }
 
+/** The axes the settings offer under `policy`. They have no direction or contrast setting, and a reset keeps both. */
+function offeredAxes(policy: AppearancePolicy): readonly AppearanceAxis[] {
+  return editableAxes(policy).filter((axis) => axis !== 'direction' && axis !== 'contrast');
+}
+
 /** `latest` with the axes that differ between `previous` and `next`. An axis `next` leaves out returns to its default. */
-function mergeChanges(latest: SavedAppearance, previous: SavedAppearance, next: SavedAppearance): SavedAppearance {
+function mergeChanges(
+  latest: SavedAppearance,
+  previous: SavedAppearance,
+  next: SavedAppearance,
+  offered: readonly AppearanceAxis[],
+): SavedAppearance {
   const before = axisValues(previous);
   const after = axisValues(next);
-  let changed = APPEARANCE_AXES.filter((axis) => before[axis] !== after[axis]);
-  // A reset sets no axis, it only leaves them out, so it covers every axis left out and not just those this page knew.
-  if (changed.every((axis) => after[axis] === undefined)) changed = APPEARANCE_AXES.filter((axis) => after[axis] === undefined);
+  // A choice sets at least one offered axis and a reset leaves them all out. A reset covers every offered axis, not
+  // just those this page knew, and no other axis.
+  const isReset = offered.every((axis) => after[axis] === undefined);
+  const changed = isReset ? offered : APPEARANCE_AXES.filter((axis) => before[axis] !== after[axis]);
   const merged = axisValues(latest);
   for (const axis of changed) merged[axis] = after[axis];
   const { 'scheme.mode': mode, 'scheme.light': light, 'scheme.dark': dark, ...rest } = merged;
   return { ...rest, scheme: { mode, light, dark } } as SavedAppearance;
+}
+
+/** Whether a stored object the profile store could parse comes from a newer schema version than 1. */
+function isNewerVersion(stored: string | null | undefined): boolean {
+  const { schemaVersion } = JSON.parse(stored ?? '{}') as { schemaVersion?: unknown };
+  return typeof schemaVersion === 'number' && schemaVersion > 1;
 }
 
 /** Saves under the workbench name, or the first free numbered one when another profile already uses it. */
@@ -108,19 +126,25 @@ function saveProfile(profiles: AppearanceProfileStore, appearance: AppearanceVal
 
 /**
  * Keeps the workbench appearance as the active profile of the profile store, the form `appearanceBootScript` reads.
- * `query` is what the page was seeded with, so its seeded choices do not count as changes the user made.
+ * `query` is what the page was seeded with, so its seeded choices do not count as changes the user made. `pagePolicy` is
+ * the page's own policy: a reset clears only the axes it lets the user edit.
  */
 export function createWorkbenchAppearanceStore(
   storage: AppearanceProfileStorage = createLocalStorageProfileStorage(),
   query: WorkbenchAppearanceQuery = {},
+  pagePolicy: AppearancePolicy = definePolicy({}, WORKBENCH_APPEARANCE_REGISTRY),
 ): WorkbenchAppearanceStore {
   const registry = WORKBENCH_APPEARANCE_REGISTRY;
   const policy = definePolicy({}, registry);
   const defaults = parseAppearance('{}', registry).appearance;
+  const offered = offeredAxes(pagePolicy);
   // The choices this page last loaded or saved. A failed save leaves it, so the next save includes that change.
   let previous = seedAppearance(undefined, query);
 
   function readSaved(profiles: AppearanceProfileStore, stored: string | null | undefined): AppearanceValue | undefined {
+    // The profile store still offers the rows of a value whose version it does not know. Only a newer version is trusted.
+    const unknownVersion = profiles.repairs.some((repair) => repair.path === 'schemaVersion');
+    if (unknownVersion && !isNewerVersion(stored)) return defaults;
     if (profiles.active) return profiles.active.appearance;
     if (profiles.repairs.length > 0) return defaults;
     // The profile store does not report a missing activeId. With no repairs, the value is an object it could read.
@@ -149,7 +173,7 @@ export function createWorkbenchAppearanceStore(
         // failed or interrupted save leaves the previous choices in place.
         const { draft, profiles } = openDraft(stored);
         const latest = readSaved(profiles, stored);
-        const choices = latest ? mergeChanges(latest, previous, appearance) : appearance;
+        const choices = latest ? mergeChanges(latest, previous, appearance, offered) : appearance;
         profiles.remove(WORKBENCH_PROFILE_ID);
         profiles.select(saveProfile(profiles, resolveAppearance(policy, choices, defaults).value).id);
         const next = draft.get(APPEARANCE_PROFILE_STORAGE_KEY);
