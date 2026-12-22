@@ -9192,7 +9192,7 @@ filefn ships seven tables, all prefixed with `namespace` (default `filefn`).
 | Column | Type | Notes |
 | --- | --- | --- |
 | `uploadSessionId` | string (PK) | |
-| `status` | string | `"pending" | "in_progress" | "completing" | "publishing" | "completed" | "aborted" | "refused"`. `completing` is held by one completion call; `publishing` has a recorded publication that any completion call finishes; `refused` is a completion refused for permission (one refused after its move to `publishing` keeps its row for good, the expiry sweep's record of rows a late completion call may still write). The status route reports `completing` and `publishing` as `in_progress` and `refused` as `aborted`. |
+| `status` | string | `"pending"`, `"in_progress"`, `"completing"`, `"publishing"`, `"completed"`, `"aborted"`, or `"refused"`. One completion call holds a `completing` session. A `publishing` session has a recorded publication that any completion call can finish. The status route reports both as `in_progress`. A permission refusal stores `status = "refused"` and reports `aborted`. A refusal after the move to `publishing` keeps its row for good as the expiry sweep's record of rows a late completion call may still write. A session with recorded expiry stores `status = "refused"` and `admission = "expired"` and reports `expired`. |
 | `policy` | string | |
 | `fileId` | string? | Set on completion. |
 | `fileName` | string | |
