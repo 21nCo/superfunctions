@@ -249,6 +249,9 @@ test("a change to package Markdown alone runs only the packages that read it", (
     "filefn/docs/package.json": JSON.stringify({ name: "@filefn/docs", scripts: { build: "next build" } }),
     "filefn/docs/content/index.md": "# Docs\n",
     "clifn/core/README.md": "# CliFn\n",
+    "clifn/core/turbo.json": JSON.stringify({ extends: ["//"], tasks: { test: { inputs: ["$TURBO_ROOT$/devfn/config/**/*.{ts,js}", "$TURBO_ROOT$/devfn/*/package.json", "$TURBO_ROOT$/filefn/server/**"] } } }),
+    "filefn/server/package.json": JSON.stringify({ name: "@filefn/server" }),
+    "filefn/server/README.md": "# Server\n",
     "clifn/core/tests/readme.test.ts": 'readFileSync(path.join(root, "README.md"));\n',
     "devfn/config/README.md": "# Config\n",
     "devfn/proxy/README.md": "# Proxy\n",
@@ -294,6 +297,9 @@ test("a change to package Markdown alone runs only the packages that read it", (
       assert.equal(outputs.run_js, "true", String(files));
       assert.ok(outputs.js_build_filters.split(" ").includes(`--filter=..../${dir}`), `${files}: ${outputs.js_build_filters}`);
     }
+    assert.match(plan("filefn/server/README.md").js_build_filters, /--filter=\.\/clifn\/core/, "a Turbo input that covers Markdown");
+    const invalid = plan(({ put }) => put("example/python/README.md", Buffer.from([0x63, 0x61, 0x66, 0xe9])));
+    assert.equal(invalid.run_python, "true", "a README that is not UTF-8 fails the Python build");
     // A docs site runs alone when the other changed documents are not read.
     assert.equal(plan(append("filefn/core/README.md", "filefn/docs/content/index.md")).js_build_filters, "--filter=..../filefn/docs");
     // A full plan skips nothing.

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { isUtf8 } from "node:buffer";
 import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -515,6 +516,15 @@ function collectSourceReferences(packageDirs) {
   return references;
 }
 
+// Python build backends decode a README, so one that is not valid UTF-8 fails the build.
+function isUtf8File(file) {
+  try {
+    return isUtf8(readFileSync(path.join(repoRoot, file)));
+  } catch {
+    return false;
+  }
+}
+
 // Markdown at a package's root, which can be left untested. A changelog feeds release tooling, and Markdown in a folder
 // (docs/, src/, tests, fixtures) can be a build or test input that other files name only by its folder.
 const PACKAGE_DOC = /^(?!CHANGELOG)[^/]+\.md$/i;
@@ -550,7 +560,8 @@ function collectUnreadDocs(entries, packageDirs, scriptsByDir) {
       !owner ||
       owner.split("/").includes("docs") ||
       findNearestManifestDir(path.posix.dirname(owner), packageDirs) ||
-      !PACKAGE_DOC.test(file.slice(owner.length + 1))
+      !PACKAGE_DOC.test(file.slice(owner.length + 1)) ||
+      !isUtf8File(file)
     ) {
       return false;
     }
@@ -642,9 +653,9 @@ function tasksReachableFrom(start, tasks) {
 }
 
 // Package turbo.json files can name inputs in other packages ("$TURBO_ROOT$/extfn/cli/**/*.ts" in clifn/core, whose
-// contract test scans those CLIs). Returns [owner package dir, path prefix, kind] entries: a changed file under a prefix
-// selects the owner, with its dependents unless the task only checks the package (test, lint or typecheck by name, and
-// not something its build depends on). The prefix is the glob's literal part, so it can only over-select.
+// contract test scans those CLIs). Returns [owner package dir, path prefix, kind, glob] entries: a changed file under a
+// prefix selects the owner, with its dependents unless the task only checks the package (test, lint or typecheck by
+// name, and not something its build depends on). The prefix is the glob's literal part, so it can only over-select.
 function collectTurboRootInputs(packageDirs) {
   const inputs = [];
   let rootTasks = {};
@@ -658,7 +669,8 @@ function collectTurboRootInputs(packageDirs) {
   for (const task of Object.values(rootTasks)) {
     for (const input of Array.isArray(task?.inputs) ? task.inputs : []) {
       if (typeof input === "string" && input.startsWith("$TURBO_ROOT$/")) {
-        inputs.push(["*", input.slice("$TURBO_ROOT$/".length).split(/[*?{[!]/, 1)[0], "build"]);
+        const glob = input.slice("$TURBO_ROOT$/".length);
+        inputs.push(["*", glob.split(/[*?{[!]/, 1)[0], "build", glob]);
       }
     }
   }
@@ -699,7 +711,7 @@ function collectTurboRootInputs(packageDirs) {
         }
         const glob = input.slice("$TURBO_ROOT$/".length);
         const literal = glob.split(/[*?{[!]/, 1)[0];
-        inputs.push([owner, literal, checkOnly ? "test" : "build"]);
+        inputs.push([owner, literal, checkOnly ? "test" : "build", glob]);
       }
     }
   }
@@ -825,8 +837,9 @@ const sourceReferences = fullPlan
 
 for (const entry of changedEntries) {
   for (const changedPath of entry.paths) {
-    for (const [owner, prefix, kind] of turboRootInputs) {
-      if (!changedPath.startsWith(prefix)) {
+    for (const [owner, prefix, kind, glob] of turboRootInputs) {
+      // An unread document is no input of a glob that ends in other file extensions (`devfn/**/*.{ts,js}`).
+      if (!changedPath.startsWith(prefix) || (unreadDocs.has(changedPath) && /\.(?!.*\bmdx?\b)(?:\w+|\{[\w,]+\})$/i.test(glob))) {
         continue;
       }
       if (owner === "*") {
