@@ -16,6 +16,9 @@
  *
  * A read that shows a later period start of another charge is a real renewal and is accepted, so the notice applies once
  * StoreKit catches up. A partial refund keeps the charge it names, so `refunded-charge` does not apply to it.
+ *
+ * These rules need the notice, so they cover only the read it triggers. BillFn core saves a whole refund on the row and
+ * refuses any later read that would undo it, such as a plain sync, a verification or a restore.
  */
 
 export type StaleReadReason = 'refunded-charge' | 'no-access' | 'earlier-charge';

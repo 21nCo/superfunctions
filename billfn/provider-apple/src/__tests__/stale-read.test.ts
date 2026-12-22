@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
-import { test } from 'vitest';
+import { memoryAdapter } from '@superfunctions/db/testing';
+import { createBillFn } from '@billfn/core';
+import { describe, expect, it, test, vi } from 'vitest';
+import { createAppleProvider } from '../index.js';
 import { grantsAccess, isStaleRevocationRead, staleRevocationReadReason } from '../stale-read.js';
 
 // Fixed dates, so no decision depends on when the test runs.
@@ -114,4 +117,200 @@ test('refuses a read of an unrecorded charge whose period starts strictly earlie
   assert.equal(staleRevocationReadReason(activeRow, read('txn_m', undefined, 'canceled'), notice), null);
   // A row without access loses nothing, so the refund still settles.
   assert.equal(staleRevocationReadReason(refundedRow, read('txn_m', PERIOD_A, 'canceled'), notice), null);
+});
+
+describe('a whole refund outlives its notice', () => {
+  const ACCOUNT_ID = 'ba_user_refund_user';
+  const subject = { principalId: 'refund_user' };
+  let appAccountToken: unknown;
+  const signed = (payload: Record<string, unknown>) =>
+    ['{}', JSON.stringify(payload)].map((part) => Buffer.from(part).toString('base64url')).concat('signature').join('.');
+  const transaction = (transactionId: string, start: string, extra: Record<string, unknown> = {}) => signed({
+    originalTransactionId: 'orig',
+    transactionId,
+    productId: 'apple.pro.month',
+    appAccountToken,
+    purchaseDate: Date.parse(start),
+    expiresDate: Date.parse(start) + 30 * 24 * 60 * 60 * 1000,
+    ...extra
+  });
+
+  /** An imported subscription on active renewal B, with a StoreKit whose answer the test sets. */
+  async function renewalB(options: { advancedCommerce?: boolean } = {}) {
+    const clock = { current: Date.parse('2026-11-10T00:00:00.000Z') };
+    const storeKit = { charge: 'txn_b', start: PERIOD_B, status: 1, beforeAnswer: undefined as undefined | (() => Promise<unknown>) };
+    const db = memoryAdapter({ debug: false });
+    let notification: Record<string, unknown> = {};
+    const billfn = createBillFn({
+      db,
+      now: () => new Date(clock.current),
+      catalog: { plans: [{
+        productKey: 'nucleus', planKey: 'pro', displayName: 'Pro', features: {}, limits: {},
+        prices: [{ priceId: 'price_apple', provider: 'apple', providerProductId: 'apple.pro.month', currency: 'USD', amount: 1200, kind: 'subscription', interval: 'month' }]
+      }] },
+      providers: { apple: createAppleProvider({
+        tokenProvider: async () => 'test-storekit-token',
+        notificationVerifier: async () => notification,
+        ...(options.advancedCommerce ? { advancedCommerce: { enabled: true } } : {}),
+        fetch: vi.fn(async (url: RequestInfo | URL) => {
+          if (String(url).includes('/subscription/revoke/')) return Response.json({});
+          const { charge, start, status, beforeAnswer } = storeKit;
+          storeKit.beforeAnswer = undefined;
+          await beforeAnswer?.();
+          return Response.json({ data: [{ lastTransactions: [{
+            status, signedTransactionInfo: transaction(charge, start), signedRenewalInfo: signed({ autoRenewStatus: 1 })
+          }] }] });
+        }) as unknown as typeof fetch
+      }) }
+    });
+    const checkout = await billfn.createCheckout({ subject, planKey: 'pro', provider: 'apple', interval: 'month' });
+    appAccountToken = checkout.ok && checkout.data.checkoutSession.clientAction?.metadata?.appAccountToken;
+    const imported = await billfn.services.subscriptions.import({
+      provider: 'apple', originalTransactionId: 'orig', planKey: 'pro',
+      billingAccountId: ACCOUNT_ID, subject, operator: { id: 'test-operator' }
+    });
+    if (!imported.ok) throw new Error('expected an imported subscription');
+    const where = [{ field: 'providerSubscriptionId', operator: 'eq' as const, value: 'orig' }];
+    const row = () => db.findOne<Record<string, any>>({ model: 'subscriptions', namespace: 'billfn', where });
+    const subscriptionId = String((await row())?.id);
+    /** Delivers a notice about charge B, or `charge`, signed at `signedAt` (now by default), a second after the last step. */
+    const notify = async (type: string, input: { signedAt?: number; status?: number; charge?: [string, string]; fields?: Record<string, unknown> } = {}) => {
+      clock.current += 1000;
+      notification = {
+        notificationUUID: `test-${type}-${clock.current}`, notificationType: type, signedDate: input.signedAt ?? clock.current,
+        data: { environment: 'Production', status: input.status ?? 5, signedTransactionInfo: transaction(...(input.charge ?? ['txn_b', PERIOD_B] as const), input.fields) }
+      };
+      return billfn.handleWebhook({ provider: 'apple', headers: new Headers(), rawBody: JSON.stringify({ signedPayload: 'signed' }) });
+    };
+    const answer = (charge: string, start: string, status = 1) => Object.assign(storeKit, { charge, start, status });
+    const syncs = {
+      public: () => billfn.syncSubscription({ subject, subscriptionId }),
+      queued: async () => {
+        const queued = await billfn.enqueueReconciliationJob({ kind: 'subscription-sync', provider: 'apple', subscriptionId });
+        if (!queued.ok) throw new Error('expected a queued sync');
+        return billfn.runReconciliationJob({ jobId: queued.data.job.id });
+      }
+    };
+    const sync = (path: keyof typeof syncs) => {
+      clock.current += 1000;
+      return syncs[path]();
+    };
+    return { billfn, clock, db, storeKit, row, where, notify, answer, sync };
+  }
+
+  type Env = Awaited<ReturnType<typeof renewalB>>;
+  const REFUSED = { code: 'BILLFN_PROVIDER_ERROR', message: expect.stringContaining('older than a refund already applied') };
+
+  async function expectRefused(env: Env, path: 'public' | 'queued', held: Record<string, unknown> = { status: 'canceled', providerChargeId: 'txn_b' }) {
+    await expect(env.sync(path)).rejects.toMatchObject(REFUSED);
+    expect(await env.row()).toMatchObject(held);
+  }
+
+  async function expectSynced(env: Env, path: 'public' | 'queued', state: Record<string, unknown>) {
+    expect((await env.sync(path)).ok).toBe(true);
+    expect(await env.row()).toMatchObject(state);
+  }
+
+  describe.each(['public', 'queued'] as const)('on a %s sync', (path) => {
+    it('keeps the refunded charge canceled until a later renewal, and never returns to it after that', async () => {
+      const env = await renewalB();
+      expect((await env.notify('REFUND')).ok).toBe(true);
+      await expectRefused(env, path);
+      const inactive = { ok: true, data: { entitlements: { status: 'inactive' } } };
+      expect(await env.billfn.getEntitlements(subject)).toMatchObject(inactive);
+      // The charge before the refunded one is just as old.
+      env.answer('txn_a', PERIOD_A);
+      await expectRefused(env, path);
+
+      env.answer('txn_c', PERIOD_LATER);
+      const renewed = { status: 'active', providerChargeId: 'txn_c' };
+      await expectSynced(env, path, renewed);
+      env.answer('txn_b', PERIOD_B);
+      await expectRefused(env, path, renewed);
+    });
+
+    it('applies a refund reversal, whose charge later reads keep active', async () => {
+      const env = await renewalB();
+      await env.notify('REFUND');
+      expect((await env.notify('REFUND_REVERSED', { status: 1 })).ok).toBe(true);
+      expect(await env.row()).toMatchObject({ status: 'active', providerChargeId: 'txn_b' });
+      await expectSynced(env, path, { status: 'active', providerChargeId: 'txn_b' });
+    });
+
+    it('lets a read restore the charge after a reversal that was delivered behind a newer read', async () => {
+      const env = await renewalB();
+      await env.notify('REFUND');
+      const reversedAt = env.clock.current + 1;
+      env.answer('txn_b', PERIOD_B, 5);
+      await expectSynced(env, path, { status: 'canceled' });
+      await env.notify('REFUND_REVERSED', { status: 1, signedAt: reversedAt });
+      expect(await env.row()).toMatchObject({ status: 'canceled' });
+      env.answer('txn_b', PERIOD_B);
+      await expectSynced(env, path, { status: 'active', providerChargeId: 'txn_b' });
+      // A refund signed before the reversal says nothing new, however late it arrives.
+      await env.notify('REFUND', { signedAt: reversedAt - 1 });
+      await expectSynced(env, path, { status: 'active', providerChargeId: 'txn_b' });
+    });
+
+    it('remembers a refund delivered behind a newer read that already showed it', async () => {
+      const env = await renewalB();
+      const refundedAt = env.clock.current + 1;
+      env.answer('txn_b', PERIOD_B, 5);
+      await expectSynced(env, path, { status: 'canceled' });
+      await env.notify('REFUND', { signedAt: refundedAt });
+      env.answer('txn_b', PERIOD_B);
+      await expectRefused(env, path);
+    });
+
+    it('refuses the charge when its refund applies while StoreKit is read', async () => {
+      const env = await renewalB();
+      const signedAt = env.clock.current + 1000;
+      env.storeKit.beforeAnswer = () => env.notify('REFUND', { signedAt });
+      await expectRefused(env, path);
+    });
+
+    it('refuses a refunded renewal that only a StoreKit read had shown BillFn', async () => {
+      const env = await renewalB();
+      env.answer('txn_c', PERIOD_LATER, 5);
+      await env.notify('REFUND', { charge: ['txn_c', PERIOD_LATER] });
+      env.answer('txn_c', PERIOD_LATER);
+      await expectRefused(env, path, { status: 'canceled', providerChargeId: 'txn_c' });
+    });
+
+    it('does not hold a partial refund against its charge', async () => {
+      const env = await renewalB();
+      await env.notify('REFUND', { fields: { revocationPercentage: 40_000 } });
+      await expectSynced(env, path, { status: 'active', providerChargeId: 'txn_b' });
+    });
+
+    it('refuses the charge after Advanced Commerce revoked it, before any notice arrives', async () => {
+      const env = await renewalB({ advancedCommerce: true });
+      env.clock.current += 1000;
+      expect((await env.billfn.refundCharge({ subject })).ok).toBe(true);
+      await expectRefused(env, path);
+    });
+  });
+
+  it('refuses the refunded charge on a restore', async () => {
+    const env = await renewalB();
+    await env.notify('REFUND');
+    env.clock.current += 1000;
+    await expect(env.billfn.restorePurchases({ subject, provider: 'apple', planKey: 'pro', purchaseReference: 'orig' }))
+      .rejects.toMatchObject(REFUSED);
+    expect(await env.row()).toMatchObject({ status: 'canceled' });
+  });
+
+  it('applies a reversal reconciled by a read inside a committed mutation window', async () => {
+    const env = await renewalB();
+    await env.notify('REFUND');
+    const startedAt = env.clock.current;
+    const current = await env.row();
+    await env.db.updateMany({ model: 'subscriptions', namespace: 'billfn', where: env.where, data: { metadata: {
+      ...current?.metadata,
+      billfnProviderMutationStartedAt: new Date(startedAt).toISOString(),
+      billfnProviderEventOccurredAt: new Date(startedAt + 500).toISOString()
+    } } });
+    expect((await env.notify('REFUND_REVERSED', { status: 1, signedAt: startedAt + 200 })).ok).toBe(true);
+    expect(await env.row()).toMatchObject({ status: 'active', providerChargeId: 'txn_b' });
+  });
 });

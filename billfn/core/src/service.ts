@@ -135,6 +135,8 @@ const REFUND_SETTLEMENT_METADATA_KEY = 'billfnSettlement';
 const PROVIDER_MUTATION_STARTED_AT_METADATA_KEY = 'billfnProviderMutationStartedAt';
 /** References a committed mutation's write dropped but could not record as replaced (`replacedReferencesPending`). */
 const PENDING_REPLACED_REFERENCES_METADATA_KEY = 'billfnPendingReplacedReferences';
+/** The latest signed refund or reversal of each Apple charge (`ChargeNotice[]`), which outlives the notice that set it. */
+const CHARGE_NOTICES_METADATA_KEY = 'billfnChargeNotices';
 const WEBHOOK_RECEIPT_CLAIM_LEASE_MS = 15 * 60 * 1000;
 const WEBHOOK_RUN_CLAIM_SEPARATOR = ':attempt:';
 const WEBHOOK_DELIVERY_HANDOFF = 'webhookDeliveryHandedOff';
@@ -272,7 +274,10 @@ type WindowEvent = {
   partialRevocation?: boolean;
   /** With `revocation`: the charge the row held when the event was classified (null for none). */
   chargeBinding?: string | null;
+  chargeNotice?: ChargeNotice;
 };
+/** Evidence that an Apple charge was wholly refunded, or that its refund was reversed, and when Apple said so. */
+type ChargeNotice = { chargeId: string; at: string; reversed?: boolean };
 
 type VerifiedBillingState = NonNullable<Awaited<ReturnType<NonNullable<BillFnProviderAdapter['verifyCheckout']>>>>;
 type ApplyVerificationStateInput = {
@@ -316,6 +321,8 @@ type ApplyVerificationStateInput = {
   revocationRead?: boolean;
   /** An Apple REFUND that does not cover the whole transaction: the charge it names keeps access. */
   partialRevocation?: boolean;
+  /** The whole refund or reversal this state applies, saved with it so no later read restores a refunded charge. */
+  chargeNotice?: ChargeNotice;
   /** Metadata keys written only when the subscription lacks them (the provider record's keys still win). */
   metadataDefaults?: Record<string, unknown>;
   /**
@@ -705,7 +712,8 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       });
       // Keep an unconfirmed Apple refund with its original receipt and charge.
       // A refused stale read of an Apple revocation stays with it too: a queued sync would read without the notice.
-      if (!deps.queue || !event.selection || (subscription.provider === 'apple' && (event.requiredReference === 'providerChargeId' || event.revocation))) {
+      // So does a refund reversal, whose notice is what lets a read restore the charge.
+      if (!deps.queue || !event.selection || (subscription.provider === 'apple' && (event.requiredReference === 'providerChargeId' || event.revocation || event.chargeNotice))) {
         throw windowReadFailed(error_);
       }
       await scheduleSubscriptionSync(subscription, event.selection, event.eventChargeId);
@@ -729,6 +737,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
                 : {})
             }
           : {}),
+        chargeNotice: event.chargeNotice,
         keepMutationWindow: true,
         providerEventId: event.providerEventId ? `${event.providerEventId}#window-read` : undefined
       });
@@ -1868,7 +1877,11 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
           subscription,
           state: operation.billingState,
           liveStateObservedAt,
-          committedAt: timestamp
+          committedAt: timestamp,
+          // Apple's own answer to a revoke; its REFUND notice may arrive much later.
+          ...(subscription.provider === 'apple' && operation.operationStatus === 'applied' && mode === 'full' && operation.billingState.providerChargeId
+            ? { chargeNotice: { chargeId: operation.billingState.providerChargeId, at: timestamp } }
+            : {})
         });
         projectedSubscription = projection.subscription;
         projectedEntitlements = projection.entitlements;
@@ -4395,6 +4408,7 @@ async function applyVerificationState(
     }
     const order = baseSubscription && input.occurredAt ? orderProviderEvent(baseSubscription, input.occurredAt) : 'apply';
     if (baseSubscription && order === 'skip') {
+      if (input.chargeNotice) baseSubscription = await saveChargeNotice(deps, baseSubscription, input.chargeNotice);
       // The older event's state is skipped, but a reference it adds still belongs to this subscription.
       if (input.price) {
         await linkSkippedEventReferences(deps, baseSubscription, input.state);
@@ -4429,8 +4443,12 @@ async function applyVerificationState(
         ? { priceId: baseSubscription.priceId }
         : undefined;
     timestamp = nextSubscriptionUpdatedAt(deps.now(), baseSubscription?.updatedAt);
+    const chargeNotices = withChargeNotice(baseSubscription, input.chargeNotice);
     if (baseSubscription && liveStateSuperseded) {
-      const linked = input.price ? linkLiveReadReferences(baseSubscription, input, timestamp) : null;
+      const references = input.price ? linkLiveReadReferences(baseSubscription, input, timestamp) : null;
+      const linked = chargeNotices === chargeNoticesOf(baseSubscription)
+        ? references
+        : withChargeNotices(references ?? baseSubscription, chargeNotices, timestamp);
       if (!linked) {
         subscription = baseSubscription;
         break;
@@ -4450,6 +4468,15 @@ async function applyVerificationState(
       baseSubscription = current;
       await Promise.resolve();
       continue;
+    }
+    if (baseSubscription && input.price && input.liveStateObservedAt && !input.committedAt &&
+      restoresRefundedCharge(baseSubscription, input.state, chargeNotices)) {
+      // Checked against the row each attempt writes over, so a refund applied while the provider was read counts too.
+      throw createBillFnError({
+        code: 'BILLFN_PROVIDER_ERROR',
+        message: 'The provider returned state older than a refund already applied; the read can be retried',
+        retryable: true
+      });
     }
     // A state write closes the window of an earlier committed mutation; a committed mutation opens its own.
     const merged = input.price
@@ -4478,7 +4505,8 @@ async function applyVerificationState(
           }
         : {}),
       // A row an import creates stays pending until `settleImportBinding` accepts it.
-      ...(input.importReference && !baseSubscription ? { [BILLFN_IMPORT_PENDING_METADATA_KEY]: true } : {})
+      ...(input.importReference && !baseSubscription ? { [BILLFN_IMPORT_PENDING_METADATA_KEY]: true } : {}),
+      ...(chargeNotices.length > 0 ? { [CHARGE_NOTICES_METADATA_KEY]: chargeNotices } : {})
     };
 
     const subscriptionId = baseSubscription?.id ?? deps.generateId('sub');
@@ -7055,9 +7083,15 @@ async function applyParsedWebhookEvent(
   projection: ProviderProjectionContext,
   retained = false
 ) {
-  const { subscription, billingAccount } = projection;
+  const { billingAccount } = projection;
+  let subscription = projection.subscription;
   const state = event.billingState;
   const order = subscription && event.occurredAt ? orderProviderEvent(subscription, event.occurredAt) : 'apply';
+  const chargeNotice = chargeNoticeOf(deps, providerName, event);
+  if (subscription && chargeNotice && order === 'skip') {
+    // A read may have moved the row past the notice, but what it says about its charge still holds.
+    subscription = await saveChargeNotice(deps, subscription, chargeNotice);
+  }
   const accessReduced = reducesAccess(state);
   const transactionScoped = accessReduced && (
     event.refund?.scope === 'transaction' || (providerName === 'apple' && state.subscriptionStatus === 'canceled') ||
@@ -7078,8 +7112,8 @@ async function applyParsedWebhookEvent(
     ) {
       // The notice may name a renewal BillFn has not linked yet; the provider read shows whether that charge is current.
       await reconcileMutationWindowEvent(deps, subscription, projection.price
-        ? { billingAccount, ...((await resolveProviderEventPriceReference(deps, providerName, event, subscription)) ?? requireProjectionSelection(deps, projection)), subscription, state, requiredReference, occurredAt: event.occurredAt, providerEventId: event.providerEventId, partialRevocation }
-        : { billingAccount, subscription, state, requiredReference, occurredAt: event.occurredAt, providerEventId: event.providerEventId, partialRevocation });
+        ? { billingAccount, ...((await resolveProviderEventPriceReference(deps, providerName, event, subscription)) ?? requireProjectionSelection(deps, projection)), subscription, state, requiredReference, occurredAt: event.occurredAt, providerEventId: event.providerEventId, partialRevocation, chargeNotice }
+        : { billingAccount, subscription, state, requiredReference, occurredAt: event.occurredAt, providerEventId: event.providerEventId, partialRevocation, chargeNotice });
     }
     // An earlier delivery may have saved the revocation before its snapshot write failed; a redelivery finishes it.
     if (providerName === 'apple' && accessReduced) await projectSubscriptionEntitlements(deps, subscription.billingAccountId);
@@ -7087,7 +7121,7 @@ async function applyParsedWebhookEvent(
   }
   if (subscription && retired && requiredReference) {
     const applied = await applyVerificationState(deps, {
-      billingAccount, subscription, state, requiredReference, occurredAt: event.occurredAt, providerEventId: event.providerEventId, partialRevocation
+      billingAccount, subscription, state, requiredReference, occurredAt: event.occurredAt, providerEventId: event.providerEventId, partialRevocation, chargeNotice
     });
     // A skipped Apple revocation may follow a saved state whose snapshot write failed.
     if (!applied && providerName === 'apple' && accessReduced) await projectSubscriptionEntitlements(deps, subscription.billingAccountId);
@@ -7116,13 +7150,14 @@ async function applyParsedWebhookEvent(
     billingAccount: projection.billingAccount,
     ...(eventPrice ?? selection),
     checkoutSession: projection.checkoutSession ?? undefined,
-    subscription: projection.subscription ?? undefined,
+    subscription: subscription ?? undefined,
     state: event.billingState,
     requiredReference: subscription ? requiredReference : undefined,
     occurredAt: event.occurredAt,
     // The provider event keys its lifecycle entry, so a delivery and a replay of it record it once.
     providerEventId: event.providerEventId,
-    partialRevocation
+    partialRevocation,
+    chargeNotice
   });
   if (!applied) {
     deps.metrics.track('reconciliation.event.skipped', {
@@ -7148,6 +7183,89 @@ function lostAccessSinceRead(atRead: BillFnSubscription, current: BillFnSubscrip
   const grants = (status: SubscriptionStatus) => entitlementStatus(status) !== 'inactive';
   const laterPeriod = Date.parse(state.currentPeriodStart ?? '') > Date.parse(current.currentPeriodStart ?? '');
   return grants(atRead.status) && !grants(current.status) && grants(state.subscriptionStatus) && !laterPeriod;
+}
+
+/**
+ * What an Apple event says about its whole charge: a refund of the whole transaction, or the reversal of a refund. A
+ * partial refund keeps its charge, and any other revocation says nothing here.
+ */
+function chargeNoticeOf(
+  deps: ServiceDeps,
+  provider: BillingProviderName,
+  event: ParsedProviderEvent & { billingState: VerifiedBillingState }
+): ChargeNotice | undefined {
+  const chargeId = event.billingState.providerChargeId;
+  const reversed = /^REFUND_REVERSED(\.|$)/.test(event.type);
+  if (provider !== 'apple' || !chargeId || (!reversed && event.refund?.scope !== 'transaction')) {
+    return undefined;
+  }
+  return { chargeId, at: event.occurredAt ?? toIsoString(deps.now()), ...(reversed ? { reversed } : {}) };
+}
+
+const NO_CHARGE_NOTICES: readonly ChargeNotice[] = [];
+
+function chargeNoticesOf(subscription: BillFnSubscription | null): readonly ChargeNotice[] {
+  const notices = subscription?.metadata?.[CHARGE_NOTICES_METADATA_KEY];
+  return Array.isArray(notices) ? (notices as ChargeNotice[]) : NO_CHARGE_NOTICES;
+}
+
+/** The row's notices with `notice` in place of its charge's earlier one; the same array when nothing changes. */
+function withChargeNotice(subscription: BillFnSubscription | null, notice: ChargeNotice | undefined): readonly ChargeNotice[] {
+  const notices = chargeNoticesOf(subscription);
+  const saved = notice && notices.find((entry) => entry.chargeId === notice.chargeId);
+  // Apple's signed time decides, so a refund delivered after its own reversal never undoes it.
+  if (!notice || (saved && (
+    (saved.at === notice.at && saved.reversed === notice.reversed) || laterProviderEventTime(notice.at, saved.at) !== notice.at
+  ))) {
+    return notices;
+  }
+  return [...notices.filter((entry) => entry !== saved), notice];
+}
+
+function withChargeNotices(subscription: BillFnSubscription, notices: readonly ChargeNotice[], updatedAt: string): BillFnSubscription {
+  return { ...subscription, metadata: { ...subscription.metadata, [CHARGE_NOTICES_METADATA_KEY]: notices }, updatedAt };
+}
+
+/** Saves a notice whose state was skipped as older than the row's. Returns the row after the write. */
+async function saveChargeNotice(deps: ServiceDeps, subscription: BillFnSubscription, notice: ChargeNotice): Promise<BillFnSubscription> {
+  let current = subscription;
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    const notices = withChargeNotice(current, notice);
+    if (notices === chargeNoticesOf(current)) {
+      return current;
+    }
+    const next = withChargeNotices(current, notices, nextSubscriptionUpdatedAt(deps.now(), current.updatedAt));
+    if (await writeOrderedSubscription(deps, current, next)) {
+      return next;
+    }
+    const reread = await getSubscriptionById(deps, current.id);
+    if (!reread) {
+      return current;
+    }
+    current = reread;
+    await Promise.resolve();
+  }
+  throw createBillFnError({
+    code: 'BILLFN_CONFLICT',
+    message: 'Unable to save the refund notice after multiple retries'
+  });
+}
+
+/**
+ * Whether a provider read gives access back that a whole refund took: it shows a refunded charge active, or the row
+ * lost its access to such a refund and the read shows no later period start than the refunded one.
+ */
+function restoresRefundedCharge(row: BillFnSubscription, state: VerifiedBillingState, notices: readonly ChargeNotice[]) {
+  if (entitlementStatus(state.subscriptionStatus) === 'inactive') {
+    return false;
+  }
+  // An Apple row or read with no charge has only its original transaction, which is also its first charge.
+  const refunded = (charge: string | null | undefined) => notices.some((entry) => entry.chargeId === charge && !entry.reversed);
+  if (refunded(state.providerChargeId ?? state.providerSubscriptionId)) {
+    return true;
+  }
+  return entitlementStatus(row.status) === 'inactive' && refunded(row.providerChargeId ?? row.providerSubscriptionId) &&
+    !(Date.parse(state.currentPeriodStart ?? '') > Date.parse(row.currentPeriodStart ?? ''));
 }
 
 /** StoreKit revocations and access-preserving observations must describe the bound charge. */
@@ -8680,6 +8798,7 @@ async function reconcileMutationWindowEvent(
       selection: input.price ? { plan: input.plan, price: input.price } : undefined,
       eventChargeId: input.state.providerChargeId,
       occurredAt: input.occurredAt,
+      chargeNotice: input.chargeNotice,
       // Only an event inside the window counts as covered by it; one signed after the mutation committed does not.
       ...(readMutationStartedAt(subscription) && input.occurredAt && orderProviderEvent(subscription, input.occurredAt) === 'reconcile'
         ? { windowStartedAt: readMutationStartedAt(subscription)! }

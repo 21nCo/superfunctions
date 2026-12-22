@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A StoreKit read no longer restores an Apple charge after its full refund,
+  whatever triggered the read: a sync, a queued sync job, a verification or a
+  restore. Such a read fails with a retryable `BILLFN_PROVIDER_ERROR` until
+  StoreKit catches up. A renewal with a later period and a refund reversal
+  (`REFUND_REVERSED`) still apply.
 - Breaking. The HTTP checkout route rejects caller-supplied return URLs by
   default. List the permitted origins in `checkout.allowedReturnOrigins` or
   explicitly allow caller-chosen origins with `checkout.allowAnyReturnUrl`.
