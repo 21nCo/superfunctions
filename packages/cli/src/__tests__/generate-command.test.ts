@@ -515,17 +515,30 @@ describe('generate-migration AuthFn v4 preflight', () => {
       }
     });
 
-    it('plans a target below v4 from the version read in preflight, even if the tracker row is reset later', async () => {
+    it('still plans an upgrade of a target below v4 from its recorded version', async () => {
+      const { db } = sqliteFixture({ version: 1 });
+      authFnTargetVersion = 2;
+      try {
+        const { stdout, stderr } = await runCli({ mixed: false, args: ['--dry-run'] });
+        expect(stderr).toBe('');
+        expect(stdout).toContain('Current version: v1');
+        expect(stdout).toContain('File: ');
+      } finally {
+        db.close();
+      }
+    });
+
+    it.each([0, 3])('refuses a target below v4 when its version changes from v1 to v%i while planning', async (later) => {
       const { db } = sqliteFixture({ version: 1 });
       authFnTargetVersion = 2;
       try {
         const connection = await connect.getMockImplementation()!();
-        connection.adapter.getSchemaVersion = vi.fn(async () => 0).mockResolvedValueOnce(1);
+        connection.adapter.getSchemaVersion = vi.fn(async () => later).mockResolvedValueOnce(1);
         connect.mockResolvedValue(connection);
         const { stdout, stderr } = await runCli({ mixed: false, args: ['--dry-run'] });
-        expect(stderr).toBe('');
-        expect(stdout).toContain('Current version: v1');
-        expect(stdout).not.toContain('not installed');
+        expect(process.exitCode).toBe(1);
+        expect(stderr).toContain(`changed from v1 to v${later} while planning`);
+        expect(stdout).not.toMatch(/File:|From version/);
       } finally {
         db.close();
       }
