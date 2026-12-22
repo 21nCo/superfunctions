@@ -64,7 +64,8 @@ export interface CaseFloor {
 }
 
 const SEPARATOR = "\n\u0000\n";
-const UNREADABLE_STACK_MARKER = `\u0000secfn-unreadable-native-stack:${randomBytes(8).toString("hex")}\u0000`;
+/** Stands for state the harness cannot read. Text holding it is unknown: never credited as hidden or kept. */
+const UNKNOWN_MARKER = `\u0000secfn-unknown:${randomBytes(8).toString("hex")}\u0000`;
 const SNAPSHOT = Symbol("snapshot");
 const PROTOTYPE_IDS = new WeakMap<object, symbol>();
 const URL_HREF = Object.getOwnPropertyDescriptor(URL.prototype, "href")!.get as (this: URL) => string;
@@ -94,12 +95,6 @@ function propertyDescriptor(value: object, key: string): PropertyDescriptor | un
   return undefined;
 }
 
-/** Reads a data property through the prototype chain without invoking a getter. */
-function dataProperty(value: object, key: string): unknown {
-  const descriptor = propertyDescriptor(value, key);
-  return descriptor && "value" in descriptor ? descriptor.value : undefined;
-}
-
 /**
  * Looks up an Error's `stack` without running a stack formatter or a custom getter. Where native stacks
  * look like data properties, a non-enumerable one may still be lazy, and reading it would run whichever
@@ -124,14 +119,65 @@ function readErrorStack(error: object): StackLookup {
   }
 }
 
+/** JS-implemented built-ins with private state that `snapshot` and `flatten` read through intrinsics. */
+const READABLE_PROTOTYPES = new Set<object>([URL.prototype, URLSearchParams.prototype, Buffer.prototype]);
+
+/** Symbol fields Node 18 keeps on every URL and URLSearchParams; the intrinsics already read the state behind them. */
+const URL_INTERNAL_KEYS = new Set<PropertyKey>((() => {
+  const url = new URL("https://example.test/?q=1");
+  return [url.searchParams, url].flatMap((value) => Object.getOwnPropertySymbols(value));
+})());
+
+/** Built-ins whose internal state `snapshot` reads through intrinsics. */
+function isReadableBuiltIn(value: object): boolean {
+  return Array.isArray(value) || types.isDate(value) || types.isRegExp(value) || value instanceof URL || value instanceof URLSearchParams
+    || types.isMap(value) || types.isSet(value) || types.isAnyArrayBuffer(value) || types.isArrayBufferView(value)
+    || types.isBoxedPrimitive(value) || types.isNativeError(value);
+}
+
+/**
+ * Whether an object may hold state the harness cannot read. Only recognised built-ins and ordinary objects are
+ * readable. Anything else is unknown: an arguments object, a key, a promise, an instance of any other native type,
+ * a class with private fields, or an object with non-enumerable own fields. Runs no getter; a proxy may throw.
+ */
+function holdsUnreadableState(value: object): boolean {
+  const builtIn = isReadableBuiltIn(value);
+  if (!builtIn) {
+    if (types.isArgumentsObject(value) || types.isKeyObject(value) || types.isCryptoKey(value) || types.isPromise(value)
+      || types.isWeakMap(value) || types.isWeakSet(value) || types.isGeneratorObject(value) || types.isExternal(value)
+      || types.isModuleNamespaceObject(value)) return true;
+    if (Reflect.ownKeys(value).some((key) => !Object.prototype.propertyIsEnumerable.call(value, key))) return true;
+  }
+  let proto = Object.getPrototypeOf(value) as object | null;
+  while (proto && !READABLE_PROTOTYPES.has(proto)) {
+    const parent = Object.getPrototypeOf(proto) as object | null;
+    // The only built-in prototype without a parent is a realm's Object.prototype, which holds no state.
+    if (!parent) break;
+    const constructor = Object.getOwnPropertyDescriptor(proto, "constructor")?.value as unknown;
+    const source = typeof constructor === "function" ? Function.prototype.toString.call(constructor) : undefined;
+    const isNative = source === undefined || /\{\s*\[native code\]\s*\}\s*$/.test(source);
+    if (isNative ? !builtIn : /#[\p{ID_Start}$_]/u.test(source)) return true;
+    proto = parent;
+  }
+  return false;
+}
+
+/** Walks what a reader could see. `onUnknown` hears of each value that cannot be fully read; returning true stops the walk. */
 function walkVisible(
   value: unknown,
   stacks: boolean,
   onText: ((text: string) => void) | undefined,
-  onUnreadableStack: () => boolean,
+  onUnknown: () => boolean,
 ): boolean {
   const seen = new WeakSet<object>();
   const walk = (current: unknown): boolean => {
+    try {
+      return walkValue(current);
+    } catch {
+      return onUnknown();
+    }
+  };
+  const walkValue = (current: unknown): boolean => {
     if (typeof current === "string") { onText?.(current); return false; }
     if (typeof current === "number" || typeof current === "boolean" || typeof current === "bigint") {
       onText?.(String(current));
@@ -141,6 +187,8 @@ function walkVisible(
     if (!current || typeof current !== "object") return false;
     if (seen.has(current)) return false;
     seen.add(current);
+    // What can be read of an unknown value is still walked, so text it shows is found.
+    if (holdsUnreadableState(current) && onUnknown()) return true;
     // Built-in accessors and iterators are called directly, so instance overrides never run.
     // Built-ins still fall through to the own-property walk so enumerable own fields (including
     // on cross-realm built-ins) are never dropped from visible output.
@@ -162,14 +210,16 @@ function walkVisible(
     const isError = types.isNativeError(current);
     if (isError) {
       for (const key of ["name", "message"]) {
-        const text = dataProperty(current, key);
-        if (typeof text === "string") onText?.(text);
+        const descriptor = propertyDescriptor(current, key);
+        if (descriptor && !("value" in descriptor)) {
+          if (onUnknown()) return true;
+        } else if (typeof descriptor?.value === "string") onText?.(descriptor.value);
       }
       if (stacks) {
         const stack = readErrorStack(current);
         if (stack.found) {
           if (stack.unreadable) {
-            if (onUnreadableStack()) return true;
+            if (onUnknown()) return true;
           } else if (typeof stack.value === "string") {
             onText?.(stack.value);
           } else if (stack.value !== undefined && walk(stack.value)) {
@@ -191,7 +241,7 @@ function walkVisible(
   return walk(value);
 }
 
-function hasUnreadableNativeStack(value: unknown): boolean {
+function holdsUnknown(value: unknown): boolean {
   return walkVisible(value, true, undefined, () => true);
 }
 
@@ -199,8 +249,8 @@ function hasUnreadableNativeStack(value: unknown): boolean {
  * Collects every string a reader could see in a value, without invoking getters.
  * `stacks: false` leaves Error stacks out: they hold machine paths, so span offsets
  * are located without them, while the output a reader sees keeps them.
- * A native Error whose `stack` cannot be read as a data property marks the output
- * unverified so no hidden span is credited as hidden.
+ * A value that cannot be fully read (a lazy or accessor stack, a proxy that throws, an
+ * object with internal state) adds a marker, so no hidden span is credited as hidden.
  */
 export function flatten(value: unknown, { stacks = true }: { stacks?: boolean } = {}): string {
   const parts: string[] = [];
@@ -208,14 +258,14 @@ export function flatten(value: unknown, { stacks = true }: { stacks?: boolean } 
     value,
     stacks,
     (text) => void parts.push(text),
-    () => { parts.push(UNREADABLE_STACK_MARKER); return false; },
+    () => { parts.push(UNKNOWN_MARKER); return false; },
   );
   return parts.join(SEPARATOR);
 }
 
-/** Whether safe text is in the output itself, not in the marker `flatten` adds for an unreadable stack. */
+/** Whether safe text is in the output itself, not in the marker `flatten` adds for an unknown value. */
 function keepsText(output: string, text: string): boolean {
-  return output.split(UNREADABLE_STACK_MARKER).some((part) => part.includes(text));
+  return output.split(UNKNOWN_MARKER).some((part) => part.includes(text));
 }
 
 function isSnapshot(value: unknown): boolean {
@@ -233,21 +283,31 @@ function prototypeToken(proto: object | null): symbol | null {
   return token;
 }
 
-/** Captures a getter-free structural snapshot of a value for path-only safe-field equality checks. */
+/**
+ * Captures a getter-free structural snapshot of a value for path-only safe-field equality checks. A value that
+ * cannot be fully read gets a unique `unknown` symbol, so its snapshot equals no other. Never throws.
+ */
 export function snapshot(value: unknown): unknown {
-  if (isSnapshot(value)) return value;
   const seen = new Map<object, object>();
   const walk = (current: unknown): unknown => {
     if (current === null || typeof current !== "object") return current;
     const existing = seen.get(current);
     if (existing) return existing;
-    const props = Object.create(null) as Record<PropertyKey, unknown>;
-    const record: Record<PropertyKey, unknown> = {
-      [SNAPSHOT]: true,
-      prototype: prototypeToken(Object.getPrototypeOf(current)),
-      props,
-    };
+    const record: Record<PropertyKey, unknown> = { [SNAPSHOT]: true };
     seen.set(current, record);
+    try {
+      if (isSnapshot(current)) return current;
+      if (holdsUnreadableState(current)) record.unknown = Symbol("unknown");
+      else capture(current, record);
+    } catch {
+      record.unknown = Symbol("unknown");
+    }
+    return record;
+  };
+  const capture = (current: object, record: Record<PropertyKey, unknown>): void => {
+    const props = Object.create(null) as Record<PropertyKey, unknown>;
+    record.prototype = prototypeToken(Object.getPrototypeOf(current));
+    record.props = props;
     let skipIndices = 0;
     let elements = 0;
     if (Array.isArray(current)) {
@@ -307,7 +367,8 @@ export function snapshot(value: unknown): unknown {
       const descriptorOf = (key: string) => {
         const desc = propertyDescriptor(current, key);
         if (!desc) return undefined;
-        return "value" in desc ? { data: walk(desc.value) } : { accessor: [desc.get, desc.set] };
+        // An accessor here (DOMException) computes the text from state that is not read.
+        return "value" in desc ? { data: walk(desc.value) } : { unknown: Symbol("unknown") };
       };
       record.name = descriptorOf("name");
       record.message = descriptorOf("message");
@@ -318,6 +379,7 @@ export function snapshot(value: unknown): unknown {
     }
     for (const key of Reflect.ownKeys(current)) {
       if (isIndexBelow(key, skipIndices)) continue;
+      if (URL_INTERNAL_KEYS.has(key) && (current instanceof URL || current instanceof URLSearchParams)) continue;
       // An occupied array slot is an element whether or not it is enumerable; a hole has no own key.
       const isElement = isIndexBelow(key, elements);
       if (!isElement && !Object.prototype.propertyIsEnumerable.call(current, key)) continue;
@@ -328,22 +390,25 @@ export function snapshot(value: unknown): unknown {
         : { accessor: [descriptor.get, descriptor.set] };
       Object.defineProperty(props, key, { value: entry, enumerable: true, configurable: true, writable: true });
     }
-    return record;
   };
   return walk(value);
 }
 
-/** Reads a dot path (`nested.0.token`) through data descriptors only. */
+/** Reads a dot path (`nested.0.token`) through data descriptors only. A path that throws reads as the unknown marker. */
 export function readPath(value: unknown, path: string): unknown {
   let current = value;
-  for (const segment of path.split(".")) {
-    if (!current || typeof current !== "object") return undefined;
-    if (current instanceof Map) {
-      current = Map.prototype.get.call(current, segment);
-      continue;
+  try {
+    for (const segment of path.split(".")) {
+      if (!current || typeof current !== "object") return undefined;
+      if (current instanceof Map) {
+        current = Map.prototype.get.call(current, segment);
+        continue;
+      }
+      const descriptor = Object.getOwnPropertyDescriptor(current, segment);
+      current = descriptor && "value" in descriptor ? descriptor.value : undefined;
     }
-    const descriptor = Object.getOwnPropertyDescriptor(current, segment);
-    current = descriptor && "value" in descriptor ? descriptor.value : undefined;
+  } catch {
+    return UNKNOWN_MARKER;
   }
   return current;
 }
@@ -417,30 +482,20 @@ export function resolveCase(testCase: RedactionCase, input: unknown): ResolvedCa
   };
 }
 
-/** Inspects a driver's structured value, which may refuse inspection (a proxy whose traps throw), without aborting the case. */
-function inspect<T>(read: () => T, whenUninspectable: T): T {
-  try {
-    return read();
-  } catch {
-    return whenUninspectable;
-  }
-}
-
 export function evaluate(driver: Driver, spans: ResolvedCase, run: DriverRun): CaseFloor {
   const floor: CaseFloor = { hidden: [], missed: [], kept: [], lost: [] };
   const findings = run.findings ?? [];
-  let unreadableValue: boolean | undefined;
-  // A value that cannot be walked may hold an unreadable stack, so it is unverified too.
-  const hasUnreadableValue = () => (unreadableValue ??= run.value !== undefined && inspect(() => hasUnreadableNativeStack(run.value), true));
+  let unknownValue: boolean | undefined;
+  const hasUnknownValue = () => (unknownValue ??= run.value !== undefined && holdsUnknown(run.value));
   const visibleIn = (output: string, text: string) =>
-    output.includes(UNREADABLE_STACK_MARKER) || output.includes(text) || fragments(text).some((part) => output.includes(part));
-  const visible = (text: string) => visibleIn(run.output, text) || hasUnreadableValue();
-  // A scoped span whose field is gone from the output, or cannot be inspected, is not hidden there: the value may
+    output.includes(UNKNOWN_MARKER) || text.includes(UNKNOWN_MARKER) || output.includes(text) || fragments(text).some((part) => output.includes(part));
+  const visible = (text: string) => visibleIn(run.output, text) || hasUnknownValue();
+  // A scoped span whose field is gone from the output is not hidden there: the value may
   // have moved, so it counts as missed. Safe text there counts as lost.
-  const outputAt = (path: string): string | undefined => inspect(() => {
+  const outputAt = (path: string): string | undefined => {
     const scoped = readPath(run.value, path);
     return scoped === undefined ? undefined : typeof scoped === "string" ? scoped : flatten(scoped);
-  }, undefined);
+  };
   const visibleAt = (path: string, text: string) => {
     const scoped = outputAt(path);
     return scoped === undefined || visibleIn(scoped, text);
@@ -459,11 +514,10 @@ export function evaluate(driver: Driver, spans: ResolvedCase, run: DriverRun): C
     let kept: boolean;
     if (driver.mode !== "redact") {
       // Scanners never print the scanned text, so safe means no finding flags it.
-      kept = !findings.some((match) => match.includes(span.text) || span.text.includes(match));
+      kept = !span.text.includes(UNKNOWN_MARKER) && !findings.some((match) => match.includes(span.text) || span.text.includes(match));
     } else if (span.path !== undefined && "value" in span) {
       // A named field must survive at its own path with an equal value of the same type.
-      const { path, value } = span;
-      kept = inspect(() => isDeepStrictEqual(snapshot(readPath(run.value, path)), snapshot(value)), false);
+      kept = isDeepStrictEqual(snapshot(readPath(run.value, span.path)), snapshot(span.value));
     } else if (span.path !== undefined) {
       kept = keepsText(outputAt(span.path) ?? "", span.text);
     } else {

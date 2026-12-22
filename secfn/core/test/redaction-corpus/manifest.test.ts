@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, createSecretKey, webcrypto } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
@@ -15,6 +15,8 @@ import { fake, isBuilder, validateCase, validateManifest, type RedactionCase } f
 import { findSecretLiterals } from "./secret-literals.js";
 
 const here = (path: string) => fileURLToPath(new URL(path, import.meta.url));
+
+const cryptoKey = await webcrypto.subtle.importKey("raw", Buffer.from("test-hmac-key"), { name: "HMAC", hash: "SHA-256" }, true, ["sign"]);
 
 const sample = (): RedactionCase => structuredClone({ ...allCases[0], input: "token=test-sample-token" }) as RedactionCase;
 
@@ -430,6 +432,100 @@ describe("redaction corpus harness hardening", () => {
     }
     // The same clean output with an inspectable value is still credited.
     expect(verdict("redact", { hidden: [{ path: "secret" }], safe: [] }, { secret: "[REDACTED]" }).hidden).toHaveLength(1);
+  });
+
+  describe("values the harness cannot fully read", () => {
+    const refuse = () => { throw new Error("inspection refused"); };
+    const throwing = () => new Proxy({}, { ownKeys: refuse });
+    const revoked = () => { const { proxy, revoke } = Proxy.revocable({}, {}); revoke(); return proxy; };
+    const argumentsOf = (...values: unknown[]): unknown => (function () { return arguments; }).apply(undefined, values as []);
+    class PrivateState { #state: string; constructor(state: string) { this.#state = state; } same(other: string) { return this.#state === other; } }
+    const unknowns: Array<[string, () => unknown]> = [
+      ["throwing proxy", throwing],
+      ["revoked proxy", revoked],
+      ["arguments object", () => argumentsOf("keep")],
+      ["KeyObject", () => createSecretKey(Buffer.from("test-key-object"))],
+      ["CryptoKey", () => cryptoKey],
+      ["Promise", () => Promise.resolve("keep")],
+      ["WeakMap", () => new WeakMap()],
+      ["WeakRef", () => new WeakRef({})],
+      ["array iterator", () => ["keep"].values()],
+      ["private fields", () => new PrivateState("keep")],
+      ["Map subclass with private fields", () => new (class extends Map { #state = "keep"; same(other: string) { return this.#state === other; } })()],
+      ["Map with an unreadable own field", () => Object.assign(new Map([["k", "v"]]), { extra: throwing() })],
+      ["DOMException", () => new DOMException("keep", "AbortError")],
+    ];
+
+    it.each(unknowns)("never counts a %s as hidden or kept, and never aborts the case", async (_label, make) => {
+      const shared = make();
+      // A distinct value, and the very same value returned unchanged.
+      for (const next of [make, () => shared]) {
+        const { floor } = await runCase(
+          createOAuthDriver(() => ({ secret: "[REDACTED]", status: "ok", meta: { label: "same", state: next() } })),
+          {
+            ...sample(),
+            input: { build: () => ({ secret: "test-unknown-secret", status: "ok", meta: { label: "same", state: shared } }) },
+            hidden: [{ path: "secret" }],
+            safe: [{ path: "meta" }, { path: "status" }],
+          },
+        );
+        expect(floor.hidden).toEqual([]);
+        expect(floor.missed).toHaveLength(1);
+        expect(floor.lost).toHaveLength(1);
+        expect(floor.lost[0]).toMatch(/^meta:/);
+        // Readable fields beside the unknown value keep their own verdict.
+        expect(floor.kept).toEqual(["status:0-2"]);
+      }
+    });
+
+    it("loses a safe arguments object replaced by a plain object with the same entries", async () => {
+      const { floor } = await runCase(createOAuthDriver(() => ({ items: { 0: "keep" } })), {
+        ...sample(),
+        input: { build: () => ({ items: argumentsOf("keep") }) },
+        hidden: [],
+        safe: [{ path: "items" }],
+      });
+      expect(floor.kept).toEqual([]);
+      expect(floor.lost).toHaveLength(1);
+    });
+
+    it("gives no verdict credit when the declared span itself is unknown", () => {
+      const input = { state: throwing() };
+      const spec = { ...sample(), input, hidden: [{ path: "state" }], safe: [{ path: "state" }] };
+      for (const mode of ["redact", "detect", "report"] as const) {
+        const floor = evaluate(testDriver(mode, async () => ({ output: "" })), resolveCase(spec, input), { output: "", findings: ["other"], value: {} });
+        expect(floor.hidden, mode).toEqual([]);
+        expect(floor.kept, mode).toEqual([]);
+      }
+    });
+
+    it("still credits readable built-ins and class instances", async () => {
+      class Labelled { label = "keep"; }
+      const makers: Array<[string, () => unknown]> = [
+        ["Buffer", () => Buffer.from("keep")],
+        ["URL", () => new URL("https://example.test/keep")],
+        ["URLSearchParams", () => new URLSearchParams("q=keep")],
+        ["Map", () => new Map([["k", "keep"]])],
+        ["Set", () => new Set(["keep"])],
+        ["Date", () => new Date(0)],
+        ["RegExp", () => /keep/g],
+        ["class instance", () => new Labelled()],
+        ["null prototype", () => Object.assign(Object.create(null) as object, { label: "keep" })],
+      ];
+      for (const [label, make] of makers) {
+        const { floor } = await runCase(
+          createOAuthDriver(() => ({ secret: "[REDACTED]", meta: { label: "same", state: make() } })),
+          {
+            ...sample(),
+            input: { build: () => ({ secret: "test-readable-secret", meta: { label: "same", state: make() } }) },
+            hidden: [{ path: "secret" }],
+            safe: [{ path: "meta" }],
+          },
+        );
+        expect(floor.hidden, label).toHaveLength(1);
+        expect(floor.kept, label).toHaveLength(1);
+      }
+    });
   });
 
   it("compares non-enumerable array elements in path-only safe fields without invoking getters", () => {
