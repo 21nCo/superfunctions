@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.35
+
+- Update exact UIfn pins for the React context menu viewport update.
+
 ## 0.0.34
 
 - Update exact UIfn pins for the styled Svelte string-style update.

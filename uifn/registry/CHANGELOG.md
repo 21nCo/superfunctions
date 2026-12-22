@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.36
+
+- Update exact UIfn pins for the React context menu viewport update.
+
 ## 0.0.35
 
 - Update styled component and recipe pins in the preset and source-install catalog.

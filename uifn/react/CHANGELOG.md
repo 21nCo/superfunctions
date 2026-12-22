@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.37
+
+- Keep long ContextMenu lists built with `render` or `asChild` reachable in a short viewport, with their nested flyouts visible and clickable. Menus that fit keep their own layout.
+
 ## 0.0.36
 
 - Update exact UIfn pins for the styled Svelte string-style update.

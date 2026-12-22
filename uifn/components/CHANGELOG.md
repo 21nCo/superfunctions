@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.25
+
+- Cap application-composed context menu content to the viewport while it scrolls, without restyling its rows.
+
 ## 0.0.24
 
 - Align the styled recipe contracts with @uifn/recipes 0.0.16.

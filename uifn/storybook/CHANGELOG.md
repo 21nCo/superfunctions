@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.37
+
+- Update exact UIfn pins for the React context menu viewport update.
+
 ## 0.0.36
 
 - Update generated stories for the refreshed registry catalog.

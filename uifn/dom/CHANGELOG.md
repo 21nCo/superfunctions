@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.35
+
+- Let context menu content that the application composes scroll while it is taller than the viewport, keep its open flyout outside the scrolling area, and reveal the row a keyboard move highlights without scrolling the page.
+
 ## 0.0.34
 
 - Update exact UIfn pins for the styled Svelte string-style update.
