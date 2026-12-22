@@ -135,14 +135,21 @@ export function createDodoProvider(config: DodoProviderConfig): DodoProviderAdap
       return { items: allocateDodoPartialRefund(input.amount, lineItems, currency), currency };
     }
     if (input.mode === 'full' && input.recordChargeTotal) {
-      // A full refund records the payment's total too, so BillFn can refuse it when partial refunds (including
-      // ones it stored before it kept charge totals) already returned all of it. A total in a currency other than
-      // the catalog one is not comparable with BillFn's partial amounts and is not recorded.
+      // Only record totals comparable with BillFn's refund amounts. After a price currency change, the payment's
+      // own refund history can still establish coverage in the original paid currency.
       const payment = await getPayment(paymentId);
       const chargeTotal = readDodoChargeAmount(payment);
       const paid = readString(payment, ['currency'])?.toUpperCase();
-      if (chargeTotal !== undefined && paid && paid === input.currency?.toUpperCase()) {
-        await input.recordChargeTotal(chargeTotal);
+      if (chargeTotal !== undefined && paid) {
+        if (paid === input.currency?.toUpperCase()) {
+          await input.recordChargeTotal(chargeTotal);
+        } else if (dodoPartialRefundsCoverPayment(payment, paymentId, paid, chargeTotal)) {
+          throw createBillFnError({
+            code: 'BILLFN_CONFLICT',
+            message: 'Partial refunds already cover the charge',
+            details: { reason: 'partial_refunds_cover_charge' }
+          });
+        }
       }
     }
     return {};
@@ -337,6 +344,7 @@ export function createDodoProvider(config: DodoProviderConfig): DodoProviderAdap
     provider: 'dodo',
     capabilities: {
       createCheckout: true,
+      checkoutTrialOverride: true,
       verifyCheckout: true,
       cancelSubscription: true,
       syncSubscription: true,
@@ -888,7 +896,8 @@ function createDodoCheckoutSessionBody(input: BillFnCreateCheckoutInput): Record
   }
   const trialDays = input.price.trialDays;
   if (input.price.kind === 'subscription' && typeof trialDays === 'number' && Number.isSafeInteger(trialDays) && trialDays > 0) {
-    body.subscription_data = { trial_period_days: trialDays };
+    // Old cores do not send a decision. Only an explicit denial overrides the trial with zero.
+    body.subscription_data = { trial_period_days: input.applyTrial === false ? 0 : trialDays };
   }
   return body;
 }
@@ -1285,8 +1294,43 @@ function withRefundDispatchPhase(error: unknown, phase: BillFnRefundDispatchPhas
 
 /** A payment's `total_amount` when it is a positive integer in minor units. */
 function readDodoChargeAmount(payment: Record<string, unknown>): number | undefined {
-  const total = payment.total_amount;
-  return typeof total === 'number' && Number.isSafeInteger(total) && total > 0 ? total : undefined;
+  return readDodoPositiveAmount(payment.total_amount);
+}
+
+function readDodoPositiveAmount(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
+
+/** The original payment lists its refunds. Count only distinct, comparable, succeeded partial refunds. */
+function dodoPartialRefundsCoverPayment(payment: Record<string, unknown>, paymentId: string, currency: string, total: number): boolean {
+  const refunds = Array.isArray(payment.refunds) ? payment.refunds : [];
+  const amounts = new Map<string, { amount: number; currency: string } | null>();
+  for (const refund of refunds) {
+    const summary = readDodoPartialAmount(refund, paymentId);
+    if (!summary) continue;
+    const previous = amounts.get(summary.id);
+    if (previous === undefined) {
+      amounts.set(summary.id, summary);
+    } else if (previous && (previous.amount !== summary.amount || previous.currency !== summary.currency)) {
+      amounts.set(summary.id, null);
+    }
+  }
+  let remainder = total;
+  for (const summary of amounts.values()) {
+    if (summary?.currency !== currency) continue;
+    remainder -= summary.amount;
+    if (remainder <= 0) return true;
+  }
+  return false;
+}
+
+function readDodoPartialAmount(value: unknown, paymentId: string) {
+  const refund = asPlainRecord(value);
+  if (!refund || refund.is_partial !== true || refund.status !== 'succeeded' || refund.payment_id !== paymentId) return undefined;
+  const id = readString(refund, ['refund_id']);
+  const currency = readString(refund, ['currency'])?.toUpperCase();
+  const amount = readDodoPositiveAmount(refund.amount);
+  return id && currency && amount !== undefined ? { id, amount, currency } : undefined;
 }
 
 /** Dodo's `SubscriptionStatus` values (and `paused`, which older answers report for a held subscription). */

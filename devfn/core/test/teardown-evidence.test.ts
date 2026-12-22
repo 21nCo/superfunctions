@@ -22,7 +22,7 @@ vi.mock("@devfn/proxy", async (importOriginal) => {
 });
 
 import { validateDevFnConfig } from "@devfn/config";
-import { FilePortRegistry } from "@devfn/ports";
+import { requestedProxySettings, FilePortRegistry } from "@devfn/ports";
 import { gatedLauncherStatus, processBirthSignature, processExists, ProcessError, ProcessSupervisor } from "@devfn/processes";
 import { DevFnOrchestrator, readReceipt, recoverOrphanedProxyRoutes, resolveInstanceIdentity } from "../src/index.js";
 import { writeReceipt } from "../src/runtime.js";
@@ -61,7 +61,7 @@ async function withLifecycle(prefix: string, action: (fixture: { root: string; s
     process.env.PATH = `${toolsDir}${path.delimiter}${originalPath ?? ""}`;
     const birthSignature = await processBirthSignature(process.pid);
     if (!birthSignature) throw new Error("Fixture process has no birth signature.");
-    await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, birthSignature }));
+    await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, birthSignature, ports: requestedProxySettings() }));
     const { instanceId } = await resolveInstanceIdentity(config.project.id, root);
     await action({ root, stateDir, toolsDir, registry: new FilePortRegistry(path.join(stateDir, "registry.json")), instanceId });
   } finally {
@@ -99,6 +99,35 @@ await runGatedCommand(process.execPath, ["-e", ${JSON.stringify(command)}], { on
   if (exit !== 9) throw new Error(`The launching CLI exited with ${exit}.`);
   return JSON.parse(await readFile(launcherFile, "utf8")) as { pid: number; birthSignature?: string };
 }
+
+it.skipIf(process.platform !== "darwin" && process.platform !== "linux")("reports an orphan when stop fails after the wrapper exits", async () => {
+  await withLifecycle("devfn-teardown-stop-failed-orphan-", async ({ root, stateDir }) => {
+    const orchestrator = new DevFnOrchestrator();
+    const ready = await orchestrator.up({ config, root, stateDir });
+    const wrapper = ready.processes[0];
+    const application = Number(await readFile(path.join(root, "app.pid"), "utf8"));
+    const birth = await processBirthSignature(application);
+    const stop = vi.spyOn(ProcessSupervisor.prototype, "stop").mockImplementationOnce(async () => {
+      expect(await processBirthSignature(wrapper.pid)).toBe(wrapper.birthSignature);
+      process.kill(wrapper.pid, "SIGKILL");
+      expect(await waitFor(() => !processExists(wrapper.pid))).toBe(true);
+      throw new ProcessError("DEVFN_PROCESS_STOP_FAILED", "Fixture process stop failed.");
+    });
+    try {
+      const stopped = await orchestrator.down({ config, root, stateDir });
+      expect(stopped).toMatchObject({ state: "degraded", cleanup: {
+        releasedPorts: false, errors: [expect.stringContaining("Fixture process stop failed.")],
+        orphans: [{ orphan: { processGroup: wrapper.pid, members: [expect.objectContaining({ pid: application })] } }],
+      } });
+      expect(stopped.cleanup?.errors[0]).toContain("repeat this devfn down invocation with the same options.");
+      expect(processExists(application)).toBe(true);
+    } finally {
+      stop.mockRestore();
+      if (birth && await processBirthSignature(application) === birth) process.kill(application, "SIGTERM");
+      await waitFor(() => !processExists(application));
+    }
+  });
+}, 60_000);
 
 it("runs a process command only after its identity is recorded, so an interrupted launch never starts it", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "devfn-launch-gate-"));

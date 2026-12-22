@@ -12,6 +12,7 @@ import {
   relationKeyFor,
   relationTargetEndpoint,
   relationFkFieldForManyOne,
+  resolveCapabilities,
   resolveEndpointResource,
   resourceNameFromId,
   stripNullsForNonNullableFields,
@@ -22,14 +23,11 @@ import type { DataStore } from "../store.js";
 import { getReadableRelationFields, isPrivateShareableResource } from "../../validation/authz.js";
 import { fkResourceFieldForRelation } from "../relations/foreign-key.js";
 import { foreignKeyTargetResolver, getForeignKeyRelatedRecords, hasPredicateField, isPolymorphicForeignKey, resolvePredicateEndpoint } from "./filters.js";
+import type { QueryMetadata } from "./pushdown.js";
 
 export type { SelectToken } from "@datafn/core";
 
 export { parseSelectToken };
-
-type QueryMetadata = {
-  includeAncestorInactive?: boolean;
-};
 
 function relationInheritsInactiveToTarget(
   relation: DatafnRelationSchema,
@@ -196,6 +194,7 @@ function htreeChildren(
   relation: DatafnRelationSchema,
   store: DataStore,
   deep: boolean,
+  readSortOrder = true,
 ): Record<string, unknown>[] {
   const allRecords = store.getRecords(resource);
   const currentId = record.id as string;
@@ -208,8 +207,8 @@ function htreeChildren(
       : candidatePath === prefix;
   });
   return records.sort((a, b) => {
-    const aOrder = typeof a.sortOrder === "number" ? a.sortOrder : undefined;
-    const bOrder = typeof b.sortOrder === "number" ? b.sortOrder : undefined;
+    const aOrder = readSortOrder && typeof a.sortOrder === "number" ? a.sortOrder : undefined;
+    const bOrder = readSortOrder && typeof b.sortOrder === "number" ? b.sortOrder : undefined;
     if (aOrder !== undefined || bOrder !== undefined) {
       if (aOrder === undefined) return 1;
       if (bOrder === undefined) return -1;
@@ -266,7 +265,7 @@ export function materializeSelect(
   store: DataStore,
   omit?: string[],
   metadata?: QueryMetadata,
-  options?: { visibleJoinRowsOnly?: boolean; enforceRelationFields?: boolean },
+  options?: { visibleJoinRowsOnly?: boolean; enforceRelationFields?: boolean; relationPage?: boolean },
 ): Record<string, unknown> {
   const resourceSchema = schema.resources.find((r) => r.name === resource);
   if (!resourceSchema) return { id: record.id };
@@ -276,11 +275,11 @@ export function materializeSelect(
   const canProjectField = (field: string) => !readableRelationFields || readableRelationFields.has(field);
   const hidesRelationField = (field: string) => !canProjectField(field) &&
     hasPredicateField(schema, resourceSchema, field);
-  const projectHtreeRecord = (child: Record<string, unknown>) => {
+  const projectHtreeRecord = (child: Record<string, unknown>, fields = readableRelationFields) => {
     const normalized = stripNullsForNonNullableFields(child, resourceSchema);
-    if (!readableRelationFields) return applyOmit(normalized, omit);
+    if (!fields) return applyOmit(normalized, omit);
     const readable = Object.fromEntries(Object.entries(normalized).filter(([field]) =>
-      canProjectField(field),
+      fields.has(field),
     ));
     return applyOmit(readable, omit);
   };
@@ -421,17 +420,24 @@ export function materializeSelect(
       if (!hasHtreePath(record, htreeRelation.relation)) continue;
       if (parsed.baseName === "children") {
         if (parsed.directive === "*") {
+          const { relation, direction } = htreeRelation;
+          const from = endpointList(relation.from);
+          const to = endpointList(relation.to);
+          const inline = !options?.relationPage && !options?.enforceRelationFields &&
+            direction === "forward" && from.length === 1 && from[0] === resource &&
+            to.length === 1 && to[0] === resource;
+          const fields = inline ? getReadableRelationFields(schema, resourceSchema) : readableRelationFields;
+          const readSortOrder = !inline || !fields || fields.has("sortOrder");
+          const capabilities = inline ? resolveCapabilities(schema.capabilities, resourceSchema.capabilities) : [];
+          const hidesArchived = metadata?.includeArchived !== true && capabilities.includes("archivable");
+          const hidesTrashed = metadata?.includeTrashed !== true && capabilities.includes("trash");
+          const children = htreeChildren(record, resource, relation, store, false, readSortOrder)
+            .filter((child) => (!hidesArchived || child.isArchived !== true) && (!hidesTrashed || child.trashedAt == null));
           result[parsed.baseName] = filterAncestorInactiveRecords(
-            htreeChildren(
-              record,
-              resource,
-              htreeRelation.relation,
-              store,
-              false,
-            ),
+            children,
             htreeRelation,
             metadata,
-          ).map(projectHtreeRecord);
+          ).map((child) => projectHtreeRecord(child, fields));
         } else if (parsed.directive === "**") {
           result[parsed.baseName] = filterAncestorInactiveRecords(
             htreeChildren(
@@ -443,7 +449,7 @@ export function materializeSelect(
             ),
             htreeRelation,
             metadata,
-          ).map(projectHtreeRecord);
+          ).map((child) => projectHtreeRecord(child));
         }
         includedFields.add(parsed.baseName);
       } else if (parsed.baseName === "parent") {
@@ -452,7 +458,7 @@ export function materializeSelect(
           resource,
           htreeRelation.relation,
           store,
-        ).map(projectHtreeRecord);
+        ).map((ancestor) => projectHtreeRecord(ancestor));
         includedFields.add(parsed.baseName);
       }
       continue;

@@ -1,9 +1,12 @@
+import { toCssStyleString } from '../../adapter-kit/src/merge-props';
+
 export type ComponentRecipeVariant = 'default' | 'primary' | 'secondary' | 'outline' | 'ghost' | 'danger' | 'danger-outline' | 'destructive' | 'success' | 'link';
 export type ComponentRecipeSize = 'sm' | 'md' | 'lg' | 'icon-sm' | 'icon-md' | 'icon-lg' | number;
 export type ComponentRecipeDensity = 'compact' | 'comfortable' | 'spacious';
-export type ComponentRecipeStyle = Record<string, string | number | undefined>;
+type ComponentRecipeStyleObject = Record<string, string | number | undefined>;
+export type ComponentRecipeStyle = string | ComponentRecipeStyleObject;
 export type ComponentRecipeClasses = Readonly<Record<string, string | undefined>>;
-export type ComponentRecipeStyles = Readonly<Record<string, ComponentRecipeStyle | undefined>>;
+export type ComponentRecipeStyles = Readonly<Record<string, ComponentRecipeStyleObject | undefined>>;
 
 /** Styling props consumed by generated framework wrappers without catalog metadata. */
 export interface ComponentRecipeProps {
@@ -13,17 +16,27 @@ export interface ComponentRecipeProps {
   unstyled?: boolean;
   classes?: ComponentRecipeClasses;
   styles?: ComponentRecipeStyles;
-  style?: ComponentRecipeStyle;
+  style?: ComponentRecipeStyleObject;
 }
 
-export interface OpenComponentRecipeOptions extends ComponentRecipeProps {
+export interface OpenComponentRecipeOptions extends Omit<ComponentRecipeProps, 'style'> {
+  style?: ComponentRecipeStyle;
   className?: string;
   vars?: Record<`--uifn-${string}`, string>;
   state?: string;
 }
 
+type ComponentPartRecipe<Style> = Omit<ReturnType<typeof resolveComponentPartRecipe>, 'style'> & { readonly style: Style };
+
 /** Framework-neutral recipe used by package wrappers and registry-installed source. */
+export function openComponentPartRecipe(component: string, part: string, options?: OpenComponentRecipeOptions & { style?: ComponentRecipeStyleObject }): ComponentPartRecipe<ComponentRecipeStyleObject>;
+export function openComponentPartRecipe(component: string, part: string, options: OpenComponentRecipeOptions & { style: string }): ComponentPartRecipe<string>;
+export function openComponentPartRecipe(component: string, part: string, options?: OpenComponentRecipeOptions): ComponentPartRecipe<ComponentRecipeStyle>;
 export function openComponentPartRecipe(component: string, part: string, options: OpenComponentRecipeOptions = {}) {
+  return resolveComponentPartRecipe(component, part, options);
+}
+
+function resolveComponentPartRecipe(component: string, part: string, options: OpenComponentRecipeOptions) {
   const namedSize = typeof options.size === 'string' ? options.size : undefined;
   const publicClasses = options.unstyled
     ? []
@@ -35,11 +48,10 @@ export function openComponentPartRecipe(component: string, part: string, options
         part === 'root' && options.density ? `uifn-${component}--density-${options.density}` : undefined,
       ];
   const className = [...publicClasses, options.classes?.[part], options.className].filter(Boolean).join(' ');
-  const style = {
-    ...(options.styles?.[part] ?? {}),
-    ...(options.style ?? {}),
-    ...(options.vars ?? {}),
-  };
+  const partStyle = options.styles?.[part];
+  const style = typeof options.style === 'string'
+    ? [toCssStyleString({ ...partStyle, ...options.vars }), options.style].filter(Boolean).join(';')
+    : { ...partStyle, ...options.style, ...options.vars };
   return {
     className,
     style,

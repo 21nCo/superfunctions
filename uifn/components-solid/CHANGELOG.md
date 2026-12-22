@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.34
+
+- Align exact dependencies with @uifn/components and @uifn/recipes.
+
+## 0.0.33
+
+- Update dependency pins for the shared core primitive runtime.
+
 ## 0.0.32
 
 - Align exact UIfn dependencies with the @uifn/core editable selection fixes and the @uifn/adapter-kit shared event translation.

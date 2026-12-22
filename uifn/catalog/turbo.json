@@ -2,6 +2,18 @@
   "$schema": "https://turbo.build/schema.json",
   "extends": ["//"],
   "tasks": {
+    "build": {
+      "dependsOn": ["^build"],
+      "outputs": ["dist/**"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/scripts/generate-uifn-catalog.mjs",
+        "$TURBO_ROOT$/scripts/uifn-delivery-generator.mjs",
+        "$TURBO_ROOT$/scripts/uifn-component-fixtures.mjs",
+        "$TURBO_ROOT$/uifn/components/src/styles.css",
+        "$TURBO_ROOT$/uifn/registry/generated/catalog.json"
+      ]
+    },
     "test": {
       "dependsOn": ["^build"],
       "outputs": ["coverage/**"],

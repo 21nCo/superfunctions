@@ -102,6 +102,26 @@ def test_sync_client_parses_catalog_and_checkout() -> None:
     assert checkout.checkout_session.checkout_session_id == "chk_123"
 
 
+@pytest.mark.parametrize(
+    ("trial_fields", "expected"),
+    [({}, None), ({"trialApplied": True}, True), ({"trialApplied": False}, False)],
+)
+def test_sync_client_parses_checkout_trial_decision(
+    trial_fields: dict[str, bool], expected: bool | None
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = _handler(request).json()
+        payload["data"].update(trial_fields)
+        return httpx.Response(200, json=payload)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http_client:
+        client = BillFnClient(base_url="https://billfn.example.test/billfn", client=http_client)
+        checkout = client.create_checkout(
+            BillFnCheckoutCreateRequest(plan_key="pro", provider="dodo", interval="month")
+        ).unwrap()
+    assert checkout.trial_applied is expected
+
+
 def test_sync_client_sends_checkout_price_id_and_reads_price_eligibility() -> None:
     bodies: list[Any] = []
 
