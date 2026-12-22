@@ -50,7 +50,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   };
 });
 
-const { cleanups, stateDirectory, spawnFixture, startSupervisor } = supervisionFixture();
+const { cleanups, stateDirectory, spawnFixture, startSupervisor, fakeController } = supervisionFixture();
 const signalReason = "Supervisor received SIGTERM and stopped.";
 
 /** A supervisor in this process whose Caddy restart is in flight until `finish` is called. */
@@ -160,6 +160,24 @@ describe("supervisor handoff and terminal records", () => {
     expect(await readSupervisorRecord(stateDir)).toMatchObject({ state: "stopped", reason: signalReason, events: [{ pid: caddy.pid, code: null, signal: null }] });
     expect((await readSupervisorRecord(stateDir))!.events).toHaveLength(1);
     expect(await readFile(path.join(stateDir, "caddy.log"), "utf8")).toMatch(new RegExp(`"msg":"supervision stopped".*"exit":\\{.*"pid":${caddy.pid}`));
+  });
+
+  it("records the exit of its own Caddy when a signal follows at once", async () => {
+    const stateDir = await stateDirectory();
+    await writeRoutes(stateDir, [route]);
+    let controller: ReturnType<ReturnType<typeof fakeController>> | undefined;
+    const create = fakeController(stateDir);
+    const { abort, running } = startSupervisor(stateDir, { createController: (onStarted) => (controller = create(onStarted)), pollMs: 5, backoffBaseMs: 1, abortReason: () => signalReason });
+    await waitFor(async () => (await readSupervisorRecord(stateDir))?.events.at(-1)?.restartedPid !== undefined);
+    const caddy = controller!.children[0]!;
+    // Runs right after the supervisor's own exit listener, before any poll can look at the exit.
+    caddy.once("exit", () => abort.abort());
+    await stopChild(caddy);
+    await running;
+    const record = (await readSupervisorRecord(stateDir))!;
+    expect(record).toMatchObject({ state: "stopped", reason: signalReason });
+    expect(record.events).toHaveLength(2);
+    expect(record.events[1]).toMatchObject({ pid: caddy.pid, code: null, signal: "SIGKILL", detail: "Caddy was stopped by SIGKILL." });
   });
 
   it("keeps a supervisor line written during a rotation under a running Caddy", async () => {

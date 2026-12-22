@@ -297,7 +297,8 @@ export async function ensureProxySupervisor(stateDir: string, command = defaultS
     // A signal can end this supervisor during the identity check; one that recorded its stop is replaced, not reused.
     const current = await readSupervisorRecord(directory);
     if (current?.pid === previous.pid && !supervisionEnded(current)) return current.pid;
-    previous = current;
+    // An unreadable record is replaced too, keeping the exits already read.
+    previous = current ?? previous;
   }
   const launcher = await describeSupervisorLauncher();
   // A Caddy runs and holds the log, so it is not renamed here.
@@ -381,6 +382,10 @@ export interface SupervisorOptions {
   heartbeatMs?: number;
 }
 
+function exitDetail(code: number | null, signal: string | null): string {
+  return signal ? `Caddy was stopped by ${signal}.` : `Caddy exited with code ${code}.`;
+}
+
 /** Polls between full identity checks of a running Caddy; the polls in between only probe its PID. */
 const IDENTITY_RECHECK_POLLS = 30;
 
@@ -406,6 +411,11 @@ export async function runProxySupervisor(stateDir: string, options: SupervisorOp
   let supervising = true;
   let lastSpawned: number | undefined;
   let wake: (() => void) | undefined;
+  // One outage, from a Caddy exit until a Caddy runs again, is one event: failed retries update it rather than add exits.
+  let outage = false;
+  // An exit seen but not yet in the record, so a signal that arrives meanwhile records it together with the stop.
+  // Never set within an outage: the record already holds the exit that started it.
+  let pendingExit: ProxyExitEvent | undefined;
   const onSpawned = (child: ChildProcess): void => {
     if (!supervising || !child.pid) return;
     const pid = child.pid;
@@ -413,6 +423,7 @@ export async function runProxySupervisor(stateDir: string, options: SupervisorOp
     const onExit = (code: number | null, signal: NodeJS.Signals | null): void => {
       exitListeners.delete(child);
       exits.set(pid, { code, signal });
+      if (!outage) pendingExit = { at: new Date().toISOString(), pid, code, signal, detail: exitDetail(code, signal) };
       logSupervisorLineSync(stateDir, "Caddy process exited", { pid, code, signal });
       wake?.();
     };
@@ -433,10 +444,6 @@ export async function runProxySupervisor(stateDir: string, options: SupervisorOp
     const record = await readSupervisorRecord(stateDir);
     return record?.pid === process.pid ? record : undefined;
   };
-  // One outage, from a Caddy exit until a Caddy runs again, is one event: failed retries update it rather than add exits.
-  let outage = false;
-  // An exit seen but not yet in the record, so a signal that arrives meanwhile records it together with the stop.
-  let pendingExit: ProxyExitEvent | undefined;
   const update = (change: Partial<ProxySupervisorRecord>, event?: ProxyExitEvent): boolean => {
     const record = readOwnSupervisorRecord(stateDir);
     // A stop is final: work still in flight cannot return the record to watching, and a successor may be replacing it.
@@ -546,7 +553,8 @@ export async function runProxySupervisor(stateDir: string, options: SupervisorOp
       if (owner?.ports) lastPorts = owner.ports;
       if (owner && alive) {
         outage = false;
-        pendingExit = undefined;
+        // An exit during the check above is examined on the next poll.
+        if (!exits.has(owner.pid)) pendingExit = undefined;
         lastPid = owner.pid;
         // A Caddy another command started during an outage ends it in the record too.
         const record = await own();
@@ -561,12 +569,11 @@ export async function runProxySupervisor(stateDir: string, options: SupervisorOp
       const pid = owner?.pid ?? lastPid;
       const describeExit = (exit = pid !== undefined ? exits.get(pid) : undefined): ProxyExitEvent => ({
         at: goneDetected, ...(pid !== undefined ? { pid } : {}), code: exit?.code ?? null, signal: exit?.signal ?? null,
-        detail: exit ? (exit.signal ? `Caddy was stopped by ${exit.signal}.` : `Caddy exited with code ${exit.code}.`)
+        detail: exit ? exitDetail(exit.code, exit.signal)
           : !owner ? "No live DevFn Caddy is recorded."
             : status === "identity-mismatch" ? "Caddy exited; its PID now belongs to another process. Its exit status was not observable: it was not started by this supervisor."
               : "Caddy exited. Its exit status was not observable: it was not started by this supervisor.",
       });
-      // Within an outage the record already holds the exit that started it.
       if (!outage) pendingExit = describeExit();
       if (pid !== undefined && !exits.has(pid) && owner && status === "dead") await sleep(Math.min(pollMs, 200));
       const event = describeExit();
