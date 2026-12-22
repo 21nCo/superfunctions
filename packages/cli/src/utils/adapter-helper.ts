@@ -48,9 +48,8 @@ export function sqlitePhysicalModel(
   }
   if (config.type !== 'drizzle') return undefined;
   const registry = config.drizzle?.schema;
-  const registryKey = drizzleRegistryKey(config.drizzle, model);
-  const definition = tracker ? config.drizzle?.schemaVersionsTable
-    : registry && Object.hasOwn(registry, registryKey) ? registry[registryKey] : undefined;
+  // Read the key as the runtime adapter does: a plain property lookup.
+  const definition = tracker ? config.drizzle?.schemaVersionsTable : registry?.[drizzleRegistryKey(config.drizzle, model)];
   if (!tracker && registry && !exactKey) {
     // The CLI config has the runtime registry but does not state its namespace settings.
     const alternatives = Object.keys(registry).filter((key) => key !== model && (key.endsWith(model) ||

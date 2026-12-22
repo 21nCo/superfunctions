@@ -463,8 +463,9 @@ drizzle: {
 
 With these settings the `users` model is read only from the `acme_default_users` registry key; with namespacing disabled
 or omitted, only from `users`. Other keys and tables, such as an app's own `users` table, never block the install. Set
-`name` only when your adapter comes from a custom adapter factory that passes its own library namespace. One config
-describes one runtime adapter, so use a separate config file for each adapter with different settings.
+`name` only when your adapter comes from a custom adapter factory that passes its own library namespace. Model
+names pluralized by such a factory (`usePlural`) are not supported. One config describes one runtime adapter, so use a
+separate config file for each adapter with different settings.
 
 Prisma tables come from `adapter.prisma.modelMap`. The check can't run for Drizzle without `schema`, or for Kysely, whose
 CLI config has no model-to-table mapping.

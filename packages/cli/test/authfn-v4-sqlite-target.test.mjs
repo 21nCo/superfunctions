@@ -306,6 +306,8 @@ test('fresh install 3. with namespacing disabled or omitted, plain keys over leg
     const schema = { ...registryOf('tenant_auth_users', 'tenant_auth_sessions'), users: idTable('legacy_users'), sessions: idTable('legacy_sessions') };
     for (const settings of [{ enabled: false, prefix: 'other', name: namespace }, undefined]) {
       await assertInstalled(db, freshDrizzle(schema, settings), namespace, model, table);
+      // The runtime also reads a key the registry inherits.
+      await assertInstalled(db, freshDrizzle(Object.create(schema), settings), namespace, model, table);
     }
   }
 });
@@ -321,6 +323,8 @@ test('fresh install 4. Prisma delegates resolve uppercase-initial model first, i
   createTables(db, 'exact_users', 'users');
   db.exec("ATTACH DATABASE ':memory:' AS other; CREATE TABLE other.mapped_users (id TEXT); CREATE TEMP TABLE mapped_users (id TEXT)");
   await run(both, assertFresh);
+  // A client generated before the AuthFn models were added has no delegate, so no table to use.
+  await run({ ...both, prisma: { ...both.prisma, modelMap: { users: 'missingDelegate' } } }, assertFresh);
   await run(exact, assertInstalled, 'users', 'exact_users');
   db.exec('CREATE TABLE main.mapped_users (id TEXT PRIMARY KEY)');
   await run(both, assertInstalled, 'users', 'mapped_users');

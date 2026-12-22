@@ -493,8 +493,9 @@ describe('generate-migration AuthFn v4 preflight', () => {
       }
     });
 
-    it('refuses a fresh install over an existing AuthFn table with no files and no dry-run content', async () => {
+    it.each([4, 2])('refuses a fresh v%i install over an existing AuthFn table with no files and no dry-run content', async (targetVersion) => {
       const { db, catalog } = sqliteFixture({ version: 0 });
+      authFnTargetVersion = targetVersion;
       try {
         postgresAdapter!.drizzle!.schema = { [tokenTable]: sqliteToken };
         postgresAdapter!.drizzle!.namespace = { enabled: true, name: authNamespace };

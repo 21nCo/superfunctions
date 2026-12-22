@@ -120,6 +120,9 @@ export async function resolveSQLiteAuthFnTarget(
     // Not installed according to the tracker. A model with no mapping has no table the runtime could
     // use; for the others only the exact runtime key counts, never one that merely looks similar.
     for (const { modelName } of library.tables) {
+      const delegate = adapter.prisma?.modelMap?.[modelName];
+      // A mapped delegate the client does not have yet is undefined at runtime too.
+      if (adapter.type === 'prisma' && (!delegate || !adapter.prisma?.prisma?.[delegate])) continue;
       const model = mapping(modelName, true);
       const table = model && resolve(`${modelName} table`, model.table, qualifier);
       if (!table?.exists) continue;
