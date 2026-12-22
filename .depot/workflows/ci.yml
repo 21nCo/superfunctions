@@ -172,8 +172,7 @@ jobs:
         run: node scripts/ci-plan.mjs
 
   javascript:
-    # A plain name: GitHub reports a skipped job under its unevaluated name, and a plan without JavaScript skips this one.
-    name: JavaScript
+    name: JavaScript packages
     needs: plan
     if: github.repository == '21nCo/superfunctions' && needs.plan.outputs.depot_run == 'true' && (needs.plan.outputs.run_js == 'true' && needs.plan.outputs.mcpfn_only != 'true')
     runs-on: depot-ubuntu-24.04-4
@@ -331,6 +330,26 @@ jobs:
             ./node_modules/.bin/turbo run lint --concurrency=100% --summarize ${{ needs.plan.outputs.js_lint_filters }} || status=$?
           fi
           exit "$status"
+
+  javascript-result:
+    name: JavaScript
+    needs: [plan, javascript]
+    if: github.repository == '21nCo/superfunctions' && needs.plan.outputs.depot_run == 'true' && (always())
+    runs-on: depot-ubuntu-24.04
+    env:
+      TURBO_CACHE: local:rw
+    steps:
+      - name: Require the planned JavaScript checks to pass
+        env:
+          PLAN_RESULT: ${{ needs.plan.result }}
+          SELECTED: ${{ needs.plan.outputs.run_js == 'true' && needs.plan.outputs.mcpfn_only != 'true' }}
+          CHECKS_RESULT: ${{ needs.javascript.result }}
+        run: |
+          echo "plan: ${PLAN_RESULT}, selected: ${SELECTED}, JavaScript checks: ${CHECKS_RESULT}"
+          case "${PLAN_RESULT}/${SELECTED}/${CHECKS_RESULT}" in
+            success/true/success|success/false/skipped) ;;
+            *) exit 1 ;;
+          esac
 
   # DevFn's real-process tests (SFNS-293) run one package at a time, apart from every other package's tests. The plan
   # selects the DevFn part of the JavaScript test selection: a full run selects every DevFn package. Like the JavaScript
@@ -542,22 +561,16 @@ jobs:
     env:
       TURBO_CACHE: local:rw
     steps:
-      - name: Require every planned Python package check to pass
+      - name: Require the planned Python checks to pass
         env:
           PLAN_RESULT: ${{ needs.plan.result }}
-          PYTHON_RESULT: ${{ needs.python.result }}
+          SELECTED: ${{ needs.plan.outputs.run_python == 'true' && needs.plan.outputs.mcpfn_only != 'true' }}
+          CHECKS_RESULT: ${{ needs.python.result }}
         run: |
-          echo "plan: ${PLAN_RESULT}, python packages: ${PYTHON_RESULT}"
-          if [ "${PLAN_RESULT}" != "success" ]; then
-            echo "The CI plan did not succeed." >&2
-            exit 1
-          fi
-          case "${PYTHON_RESULT}" in
-            success|skipped) ;;
-            *)
-              echo "A Python package check ended ${PYTHON_RESULT}." >&2
-              exit 1
-              ;;
+          echo "plan: ${PLAN_RESULT}, selected: ${SELECTED}, Python checks: ${CHECKS_RESULT}"
+          case "${PLAN_RESULT}/${SELECTED}/${CHECKS_RESULT}" in
+            success/true/success|success/false/skipped) ;;
+            *) exit 1 ;;
           esac
 
   mcpfn:
@@ -646,7 +659,7 @@ jobs:
 
   release-ci-passed:
     name: Release CI passed
-    needs: [plan, javascript, devfn, mcpfn-node20, public-boundary, release-scripts, python, python-result, mcpfn, mcpfn-node18-cjs]
+    needs: [plan, javascript, javascript-result, devfn, mcpfn-node20, public-boundary, release-scripts, python, python-result, mcpfn, mcpfn-node18-cjs]
     if: github.repository == '21nCo/superfunctions' && needs.plan.outputs.depot_run == 'true'
     runs-on: depot-ubuntu-24.04
     env:

@@ -34,6 +34,9 @@ concurrency:
 # variable CI_PR_CHECKS_ON_DEPOT is true, a pull request into dev from a branch of this repository runs them only there:
 # here the JavaScript and Python jobs do not run, and Plan only selects packages for the DevFn and McpFn jobs, under
 # another name. Forks' pull requests always run here.
+#
+# Both providers report a skipped job without evaluating its name, and a skipped check counts as passed. So each required
+# name is an expression, on a job that is skipped only when it must report nothing: Plan and the two result jobs.
 jobs:
   plan:
     name: ${{ vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository && 'Plan (DevFn and McpFn only)' || 'Plan' }}
@@ -227,8 +230,7 @@ jobs:
         run: node scripts/verify-uifn-version-bump.mjs --since-published --head "$UIFN_BASE"
 
   javascript:
-    # A plain name: GitHub reports a skipped job under its unevaluated name, and a plan without JavaScript skips this one.
-    name: JavaScript
+    name: JavaScript packages
     needs: plan
     if: github.repository == '21nCo/superfunctions' && (needs.plan.outputs.run_js == 'true' && needs.plan.outputs.mcpfn_only != 'true' && !(vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository))
     # Pull requests and the nightly run use 8 vCPUs; dev pushes and GitHub-hosted runs use 4.
@@ -460,6 +462,24 @@ jobs:
         with:
           path: .turbo/cache
           key: ${{ steps.turbo-cache-restore.outputs.cache-primary-key }}
+
+  javascript-result:
+    name: ${{ vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository && 'JavaScript (on Depot CI)' || 'JavaScript' }}
+    needs: [plan, javascript]
+    if: github.repository == '21nCo/superfunctions' && (always() && !(vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository))
+    runs-on: ${{ vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) && 'depot-ubuntu-24.04' || 'ubuntu-latest' }}
+    steps:
+      - name: Require the planned JavaScript checks to pass
+        env:
+          PLAN_RESULT: ${{ needs.plan.result }}
+          SELECTED: ${{ needs.plan.outputs.run_js == 'true' && needs.plan.outputs.mcpfn_only != 'true' }}
+          CHECKS_RESULT: ${{ needs.javascript.result }}
+        run: |
+          echo "plan: ${PLAN_RESULT}, selected: ${SELECTED}, JavaScript checks: ${CHECKS_RESULT}"
+          case "${PLAN_RESULT}/${SELECTED}/${CHECKS_RESULT}" in
+            success/true/success|success/false/skipped) ;;
+            *) exit 1 ;;
+          esac
 
   # DevFn's real-process tests (SFNS-293) run one package at a time, apart from every other package's tests. The plan
   # selects the DevFn part of the JavaScript test selection: a full run selects every DevFn package. Like the JavaScript
@@ -724,22 +744,16 @@ jobs:
     if: github.repository == '21nCo/superfunctions' && (always() && !(vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository))
     runs-on: ${{ vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) && 'depot-ubuntu-24.04' || 'ubuntu-latest' }}
     steps:
-      - name: Require every planned Python package check to pass
+      - name: Require the planned Python checks to pass
         env:
           PLAN_RESULT: ${{ needs.plan.result }}
-          PYTHON_RESULT: ${{ needs.python.result }}
+          SELECTED: ${{ needs.plan.outputs.run_python == 'true' && needs.plan.outputs.mcpfn_only != 'true' }}
+          CHECKS_RESULT: ${{ needs.python.result }}
         run: |
-          echo "plan: ${PLAN_RESULT}, python packages: ${PYTHON_RESULT}"
-          if [ "${PLAN_RESULT}" != "success" ]; then
-            echo "The CI plan did not succeed." >&2
-            exit 1
-          fi
-          case "${PYTHON_RESULT}" in
-            success|skipped) ;;
-            *)
-              echo "A Python package check ended ${PYTHON_RESULT}." >&2
-              exit 1
-              ;;
+          echo "plan: ${PLAN_RESULT}, selected: ${SELECTED}, Python checks: ${CHECKS_RESULT}"
+          case "${PLAN_RESULT}/${SELECTED}/${CHECKS_RESULT}" in
+            success/true/success|success/false/skipped) ;;
+            *) exit 1 ;;
           esac
 
   mcpfn:

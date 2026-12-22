@@ -187,7 +187,6 @@ test('the pull request workflow runs the required checks of ci.yml and only thos
   assert.match(text, /^on:\n {2}pull_request:\n {4}branches: \[dev\]\n {4}types: \[opened, synchronize, reopened, edited\]\n {2}workflow_dispatch:\n\npermissions:\n {2}contents: read\n/m);
   assert.doesNotMatch(text, /secrets\.|depot_run|SELECT_ONLY|\n{3}/);
   // Each job keeps every step of ci.yml's job but the cross-run cache ones, and the affected-package selection.
-  assert.deepEqual(stepNames(jobBlock(text, 'python-result')), ['Require the planned Python checks to pass']);
   const dropped = /Refresh common target branches|Turbo cache( key)?$|the restored (Turbo )?cache/;
   for (const [id, runner] of Object.entries(PULL_REQUEST_RUNNERS)) {
     const block = jobBlock(text, id);
@@ -235,18 +234,18 @@ test('ci.yml stops its copies exactly for the pull requests Depot CI checks, and
     [pullRequest({ base: 'main' }), false, 'another base branch'],
     [{ github: { repository: REPO, event_name: 'push', event: {} }, vars: { CI_PR_CHECKS_ON_DEPOT: 'true' } }, false, 'a push'],
   ]) {
-    for (const id of ['javascript', 'python', 'python-result']) {
+    for (const id of ['javascript', 'javascript-result', 'python', 'python-result']) {
       assert.equal(Boolean(evaluateField(jobBlock(source, id), 'if', { ...context, needs: planned })), !stopped, `${id}: ${why}`);
     }
-    for (const [id, name] of [['plan', 'Plan'], ['python-result', 'Python']]) {
+    for (const [id, name] of Object.entries(REQUIRED)) {
       assert.equal(evaluateField(jobBlock(source, id), 'name', context) === name, !stopped, `${id}: ${why}`);
-      // GitHub does not evaluate a skipped job's name, so a job with an expression name must run whatever Plan selects.
-      assert.equal(Boolean(evaluateField(jobBlock(source, id), 'if', { ...context, needs: {} })), id === 'plan' || !stopped, `${id}: ${why}`);
+      // GitHub does not evaluate a skipped job's name either: while a name is required here, its job runs whatever Plan selects.
+      if (!stopped) assert.ok(evaluateField(jobBlock(source, id), 'if', { ...context, needs: {} }), `${id}: ${why}`);
     }
-    // The JavaScript job is skipped when Plan selects no JavaScript, and that skip must still report as JavaScript.
-    assert.equal(evaluateField(jobBlock(source, 'javascript'), 'name', context), 'JavaScript', why);
     assert.equal(evaluateField(jobBlock(source, 'plan'), 'SELECT_ONLY', context), stopped, why);
   }
+  // A plain name is reported even when the job is skipped, so no job in ci.yml has a required one.
+  assert.doesNotMatch(source, /^ {4}name: (Plan|JavaScript|Python)$/m);
   // While they are stopped, Plan runs no check: only its setup and the package selection.
   const steps = jobBlock(source, 'plan').split(/^ {6}- name: /m).slice(1);
   const always = steps.filter(step => !step.includes("\n        if: env.SELECT_ONLY != 'true'\n")).map(step => step.split('\n')[0]);

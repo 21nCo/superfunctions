@@ -14,7 +14,7 @@
 #
 # Depot reports a skipped job under its plain name, or under its job key when the name is an expression, and GitHub
 # counts a skipped check as passed. So each required name is an expression, on a job that runs whenever the event is in
-# scope: JavaScript and Python are small result jobs, which fail unless Plan succeeded and every selected check passed.
+# scope: Plan and the two result jobs, which fail unless Plan succeeded and every selected check passed.
 
 name: Pull request CI
 
@@ -160,7 +160,6 @@ jobs:
         run: node scripts/ci-plan.mjs
 
   javascript:
-    # A plain name: GitHub reports a skipped job under its unevaluated name, and a plan without JavaScript skips this one.
     name: JavaScript packages
     needs: plan
     if: github.repository == '21nCo/superfunctions' && (github.event_name == 'workflow_dispatch' || vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository && github.event_name == 'pull_request' && (github.event.action != 'edited' || github.event.changes.base.ref.from != '')) && (needs.plan.outputs.run_js == 'true' && needs.plan.outputs.mcpfn_only != 'true')
@@ -325,6 +324,8 @@ jobs:
     needs: [plan, javascript]
     if: github.repository == '21nCo/superfunctions' && (github.event_name == 'workflow_dispatch' || vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository && github.event_name == 'pull_request' && (github.event.action != 'edited' || github.event.changes.base.ref.from != '')) && (always())
     runs-on: depot-ubuntu-24.04
+    env:
+      TURBO_CACHE: local:rw
     steps:
       - name: Require the planned JavaScript checks to pass
         env:
@@ -370,11 +371,14 @@ jobs:
 
       - name: Check package
         run: node scripts/ci-run-python-package.mjs "${{ matrix.package.path }}"
+
   python-result:
     name: ${{ (github.event_name == 'workflow_dispatch' || vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository && github.event_name == 'pull_request' && (github.event.action != 'edited' || github.event.changes.base.ref.from != '')) && 'Python' || 'Python (not run)' }}
     needs: [plan, python]
     if: github.repository == '21nCo/superfunctions' && (github.event_name == 'workflow_dispatch' || vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository && github.event_name == 'pull_request' && (github.event.action != 'edited' || github.event.changes.base.ref.from != '')) && (always())
     runs-on: depot-ubuntu-24.04
+    env:
+      TURBO_CACHE: local:rw
     steps:
       - name: Require the planned Python checks to pass
         env:
