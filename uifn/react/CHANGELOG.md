@@ -2,7 +2,7 @@
 
 ## 0.0.37
 
-- `Switch.Control` references `Switch.Label` for its name; an explicit `aria-label` or `aria-labelledby` on the control wins.
+- `Switch.Control` references `Switch.Label` for its name; an explicit `aria-label` or `aria-labelledby` on the control, or on the element it is composed onto (`asChild` or a `render` element), wins.
 - Update exact UIfn pins for the Switch accessible name fix.
 
 ## 0.0.36

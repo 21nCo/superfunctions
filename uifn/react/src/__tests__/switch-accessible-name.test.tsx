@@ -32,4 +32,51 @@ describe('React Switch.Control accessible name', () => {
     expect(control.getAttribute('aria-label')).toBe('Email alerts');
     expect(control.hasAttribute('aria-labelledby')).toBe(false);
   });
+
+  describe.each(['asChild', 'render'] as const)('with the control composed through %s', (composition) => {
+    function renderComposedSwitch(
+      targetProps: React.ComponentProps<'button'>,
+      { withLabel = true, controlProps = {} }: { withLabel?: boolean; controlProps?: Record<string, string | undefined> } = {},
+    ) {
+      const target = <button role="switch" {...targetProps} />;
+      render(
+        <Switch.Root>
+          <Switch.HiddenInput />
+          {composition === 'asChild'
+            ? <Switch.Control {...controlProps} asChild>{target}</Switch.Control>
+            : <Switch.Control {...controlProps} render={target} />}
+          {withLabel ? <Switch.Label>Notify me</Switch.Label> : null}
+        </Switch.Root>,
+      );
+      return screen.getByRole('switch');
+    }
+
+    it('is the text of the rendered Switch.Label when the target has no name', () => {
+      const control = renderComposedSwitch({ 'aria-label': ' ' });
+      expect(control.getAttribute('aria-labelledby')).toBe(screen.getByText('Notify me').id);
+    });
+
+    it.each([true, false])('keeps the target\'s aria-labelledby (Switch.Label: %s)', (withLabel) => {
+      const control = renderComposedSwitch({ 'aria-labelledby': 'app-heading' }, { withLabel });
+      expect(control.getAttribute('aria-labelledby')).toBe('app-heading');
+    });
+
+    it.each([true, false])('is the target\'s aria-label (Switch.Label: %s)', (withLabel) => {
+      const control = renderComposedSwitch(
+        { 'aria-label': 'Email alerts' },
+        { withLabel, controlProps: { 'aria-label': undefined } },
+      );
+      expect(control.getAttribute('aria-label')).toBe('Email alerts');
+      expect(control.hasAttribute('aria-labelledby')).toBe(false);
+    });
+
+    it('prefers a name on Switch.Control to the same attribute on the target', () => {
+      const control = renderComposedSwitch(
+        { 'aria-label': 'Target name' },
+        { controlProps: { 'aria-label': 'Email alerts' } },
+      );
+      expect(control.getAttribute('aria-label')).toBe('Email alerts');
+      expect(control.hasAttribute('aria-labelledby')).toBe(false);
+    });
+  });
 });

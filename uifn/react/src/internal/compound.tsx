@@ -487,6 +487,20 @@ function renderComposed(
   return React.createElement(element, props, children);
 }
 
+/**
+ * The accessible name written on the element a part is composed onto (the
+ * `asChild` child or the `render` element), where the part's own props leave
+ * it out. Core needs it to leave its generated `aria-labelledby` out.
+ */
+function targetNameProps(userProps: AnyRecord, { asChild, render, children }: ReactPrimitiveCompositionProps): AnyRecord {
+  const target = React.isValidElement(render) ? render : asChild && typeof render !== 'function' ? children : null;
+  if (!React.isValidElement(target)) return {};
+  const targetProps = target.props as AnyRecord;
+  return Object.fromEntries(['aria-label', 'aria-labelledby']
+    .filter((name) => userProps[name] === undefined && targetProps[name] !== undefined)
+    .map((name) => [name, targetProps[name]]));
+}
+
 function renderReactDefaultPartContent(content: UIFnDefaultPartContent | undefined): React.ReactNode {
   if (content && typeof content === 'object' && content.kind === 'svg-path') {
     return <path d={content.d} fill="currentColor" />;
@@ -596,7 +610,10 @@ export function ReactPrimitivePart({
   if (many && value === undefined) {
     throw new TypeError(`${definition.name}.${part} requires a value prop.`);
   }
-  const coreProps = bridge.getPartProps(part, many ? value : undefined, userProps);
+  const coreProps = bridge.getPartProps(part, many ? value : undefined, {
+    ...userProps,
+    ...targetNameProps(userProps, { asChild, render, children }),
+  });
   if (forceMount) delete coreProps.hidden;
   const coreRef = coreProps.ref;
   delete coreProps.ref;
