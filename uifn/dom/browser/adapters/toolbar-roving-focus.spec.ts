@@ -80,6 +80,42 @@ for (const { framework, description, scenario } of scenarios) {
   });
 }
 
+for (const framework of ADAPTER_FRAMEWORKS) {
+  for (const fade of ['transition', 'animation']) {
+    test(`${framework} Toolbar is reachable by Tab after its panel fades in with a CSS ${fade}`, async ({ page }) => {
+      await mountAdapterScenario(page, framework, 'toolbar');
+      const first = page.getByRole('toolbar').getByRole('button', { name: 'First' });
+      const panel = page.locator('#toolbar-panel');
+      const setState = (state: string) => panel.evaluate((element: HTMLElement, next) => { element.dataset.state = next; }, state);
+      const expectTabReachesToolbar = async () => {
+        await expect(panel).toBeVisible();
+        await panel.evaluate((element) => Promise.all(element.getAnimations().map(({ finished }) => finished)));
+        await page.getByRole('button', { name: 'Before toolbar' }).focus();
+        await page.keyboard.press('Tab');
+        await expect(first).toBeFocused();
+      };
+
+      // The panel starts closed, so no button is reachable before the first fade.
+      await panel.evaluate((element: HTMLElement, value) => {
+        element.dataset.fade = value;
+        element.dataset.state = 'closed';
+        element.hidden = false;
+        element.querySelector('fieldset')!.disabled = false;
+      }, fade);
+      await expect(panel).toBeHidden();
+      await setState('open');
+      await expectTabReachesToolbar();
+
+      await setState('closed');
+      await expect(panel).toBeHidden();
+      await setState('open');
+      await expectTabReachesToolbar();
+
+      await unmountAdapterScenario(page);
+    });
+  }
+}
+
 test('a disabled React toolbar button rendered as a link suppresses activation', async ({ page }) => {
   await mountAdapterScenario(page, 'react', 'toolbar-polymorphic');
   await page.locator('#toolbar-panel').evaluate((panel: HTMLElement) => { panel.hidden = false; });
