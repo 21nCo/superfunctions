@@ -25,11 +25,16 @@ export function toolbarItems({ explicit }: ToolbarFixtureOptions): { id: string 
 }
 
 // CSS alone hides the first control and, below 700px, keeps it hidden by visibility; an ancestor's data-state hides
-// the whole toolbar by visibility, which changes no box size.
+// the whole toolbar by visibility, which changes no box size. With data-fade the panel fades between the two states,
+// so its visibility still reads hidden when data-state changes to open.
 const TOOLBAR_CSS = `
   [data-value="hidden"] { display: none; }
   @media (max-width: 700px) { [data-value="hidden"] { visibility: hidden; } }
   #toolbar-panel[data-state="closed"] { visibility: hidden; }
+  #toolbar-panel[data-fade="transition"] { transition: visibility 200ms, opacity 200ms; }
+  #toolbar-panel[data-fade="transition"][data-state="closed"] { opacity: 0; }
+  #toolbar-panel[data-fade="animation"][data-state="open"] { animation: toolbar-fade-in 200ms; }
+  @keyframes toolbar-fade-in { from { visibility: hidden; opacity: 0; } }
 `;
 
 /** Adds the fixture's style sheet once per page. */
