@@ -8,7 +8,8 @@ support it, reported by `capabilities.operations.caseInsensitiveContains`. It
 returns the same rows on each for ASCII text, matches LIKE wildcards literally,
 and never matches `NULL` or non-text columns. Prisma, `upsert` and
 `deleteManyReturning` throw `OperationNotSupportedError`, and invalid values
-throw `SchemaValidationError` before any query runs. `contains` is unchanged.
+throw `SchemaValidationError` before any query runs. On D1, a value is limited to
+48 bytes, less one for each LIKE wildcard in it. `contains` is unchanged.
 
 ## 0.4.4
 

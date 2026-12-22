@@ -203,20 +203,29 @@ const books = await adapter.findMany({
 - `%`, `_`, `!` and `\` in the value match literally. An empty string matches
   every row whose field holds text.
 - `NULL` and fields that hold no text, such as numbers and dates, never match.
+  A field the adapter schema declares as anything but `string` never matches,
+  even when it is stored as text.
 - Results agree between databases for ASCII letters. Other letters fold as the
   database's `lower()` does; SQLite's built-in `lower()` folds ASCII only.
+  Accents count: `cafe` does not match `Café`.
+- Cloudflare D1 limits a LIKE pattern to 50 bytes, which leaves 48 for the value;
+  each `%`, `_`, `!` and `\` in it takes one more. Drizzle rejects a longer value
+  with `SchemaValidationError`; with Kysely, D1 itself fails the query.
+- SQLite's `LIKE` reads stored text only up to a NUL character, so a match after
+  one is not found.
 - A value that is not a string, or that has a NUL character or an unpaired
   surrogate, is rejected with `SchemaValidationError` before any query runs.
 - `upsert` and the transaction-only `deleteManyReturning` reject the operator
   with `OperationNotSupportedError`. Fields stored as JSON text
-  (`jsonStorageType: 'json-text'`) are rejected too.
+  (`jsonStorageType: 'json-text'`) and the managed namespace column of
+  `wrapWithRowLevelNamespace` are rejected with a `TypeError`.
 
 Check `adapter.capabilities.operations.caseInsensitiveContains === true` before
 using this operator. Memory, Drizzle and Kysely support it on every dialect.
 Prisma throws `OperationNotSupportedError`.
 
 SQL adapters compile it to `lower(<column>) LIKE lower(?) ESCAPE '!'` with a
-column type check. An ordinary index on the column does not serve it.
+column type check and, on PostgreSQL and MySQL, fixed collations. An ordinary index on the column does not serve it.
 
 ### JSON array membership filters
 

@@ -110,6 +110,9 @@ function removeNamespaceWhere(
     if (clause.operator === 'json_array_contains_any') {
       throw new TypeError('The namespace column does not hold a JSON array; use the namespace parameter');
     }
+    if (clause.operator === 'icontains') {
+      throw new TypeError('The namespace column cannot be searched; use the namespace parameter');
+    }
     return false;
   });
 }

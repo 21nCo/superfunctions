@@ -34,7 +34,7 @@ import { isOrdinaryPostgresIdentifier, isPostgresSystemColumn } from '../postgre
 import { createPostgresRelatedPage } from '../related-page-sql.js';
 import { hasRelatedPageIndexes, unsupportedRelatedPage } from '../../adapter/related-page.js';
 import { exactTextSql } from '../exact-text-sql.js';
-import { escapeLikeWildcards, icontainsSql } from '../icontains-sql.js';
+import { assertD1IcontainsValue, escapeLikeWildcards, icontainsSql } from '../icontains-sql.js';
 import { createAdapterFactory, wrapDeleteManyReturning } from '../../adapter/factory.js';
 import { NotFoundError, OperationNotSupportedError } from '../../adapter/errors.js';
 import { assertJsonArrayMembershipValue, JSON_ARRAY_CONTAINS_ANY, postgresTextArrayLiteral } from '../../adapter/json-array-membership.js';
@@ -91,9 +91,10 @@ function buildWhere(
   drizzleOps: typeof import('drizzle-orm'),
   tbl: any,
   where: WhereClause[] | undefined,
-  dialect: DrizzleDialect,
+  platform: DrizzleDialect | 'd1',
   requireBoundValues = false,
 ) {
+  const dialect = platform === 'd1' ? 'sqlite' : platform;
   if (!where || where.length === 0) return undefined;
   const { and, or, not, eq, ne, gt, gte, lt, lte, inArray, isNull, isNotNull, sql } = drizzleOps;
   const parts = where.map((clause) => {
@@ -146,6 +147,7 @@ function buildWhere(
       case 'ends_with':
         return sql`${col} LIKE ${'%' + escapeLikeWildcards(String(val))} ESCAPE '!'`;
       case 'icontains':
+        if (platform === 'd1') assertD1IcontainsValue(clause.field, val);
         return icontainsSql(sql, dialect, col, val);
       case 'json_array_contains_any':
         if (dialect !== 'postgres') throw new OperationNotSupportedError(JSON_ARRAY_CONTAINS_ANY, 'drizzle');
@@ -192,6 +194,7 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
     // withReplicas routes reads and writes to different SQLite connections.
     const canInspectSqlite = dialect === 'sqlite' && !db.$primary;
     const sqlitePlatform = drizzleOps.is(db, DrizzleD1Database) ? 'd1' : 'sqlite';
+    const platform = sqlitePlatform === 'd1' ? 'd1' : dialect;
 
     const resolveTable = (model: string, connection = db) => {
       // Read schema from Drizzle's internal registry
@@ -221,7 +224,7 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
 
     const buildDeleteMany = (connection: typeof db, { model, where }: DeleteManyParams) => {
       const table = resolveTable(model, connection);
-      const condition = buildWhere(drizzleOps, table, where, dialect);
+      const condition = buildWhere(drizzleOps, table, where, platform);
       return connection.delete(table).where(condition);
     };
 
@@ -322,7 +325,7 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
         const tbl = resolveTable(model);
         const selection = select && select.length > 0 ? Object.fromEntries(select.map((k) => [k, (tbl as any)[k]])) : undefined;
         const q = db.select(selection as any).from(tbl);
-        const cond = buildWhere(drizzleOps, tbl, where, dialect);
+        const cond = buildWhere(drizzleOps, tbl, where, platform);
         const rows = await q.where(cond).limit(1).execute();
         return rows?.[0] ?? null;
       },
@@ -331,7 +334,7 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
         const tbl = resolveTable(model);
         const selection = select && select.length > 0 ? Object.fromEntries(select.map((k) => [k, (tbl as any)[k]])) : undefined;
         let q = db.select(selection as any).from(tbl);
-        const cond = buildWhere(drizzleOps, tbl, where, dialect);
+        const cond = buildWhere(drizzleOps, tbl, where, platform);
         if (cond) q = q.where(cond) as any;
         const order = buildOrder(drizzleOps, tbl, orderBy);
         if (order && order.length > 0) q = q.orderBy(...order) as any;
@@ -346,7 +349,7 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
         if (!where || where.length === 0) {
           throw new Error('update requires a non-empty where clause; use updateMany to update all rows');
         }
-        const cond = buildWhere(drizzleOps, tbl, where, dialect);
+        const cond = buildWhere(drizzleOps, tbl, where, platform);
         const q = db.update(tbl).set(data as any).where(cond);
         if (dialect === 'mysql') {
           await q.execute();
@@ -364,7 +367,7 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
 
       async updateMany({ model, where, data }: UpdateManyParams): Promise<number> {
         const tbl = resolveTable(model);
-        const cond = buildWhere(drizzleOps, tbl, where, dialect);
+        const cond = buildWhere(drizzleOps, tbl, where, platform);
         const q = db.update(tbl).set(data as any).where(cond);
         const result = await q.execute();
         // drizzle returns driver-dependent result; for better-sqlite3 it's { changes: N, lastInsertRowid: X }
@@ -376,7 +379,7 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
         if (!where || where.length === 0) {
           throw new Error('delete requires a non-empty where clause; use deleteMany to delete all rows');
         }
-        const cond = buildWhere(drizzleOps, tbl, where, dialect);
+        const cond = buildWhere(drizzleOps, tbl, where, platform);
         await db.delete(tbl).where(cond).execute();
       },
 
@@ -461,7 +464,7 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
       async count({ model, where }: CountParams): Promise<number> {
         const tbl = resolveTable(model);
         const { sql } = drizzleOps;
-        const cond = buildWhere(drizzleOps, tbl, where, dialect);
+        const cond = buildWhere(drizzleOps, tbl, where, platform);
         const rows = await db
           .select({ value: sql<number>`count(*)`.as('value') })
           .from(tbl)

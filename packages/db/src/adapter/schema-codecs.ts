@@ -28,7 +28,7 @@ import {
   JSON_ARRAY_CONTAINS_ANY,
   rejectJsonArrayMembershipInDeleteReturning,
 } from "./json-array-membership.js";
-import { ICONTAINS, rejectIcontainsInDeleteReturning } from "./icontains.js";
+import { assertIcontainsClause, ICONTAINS, NEVER_STORED_TEXT, rejectIcontainsInDeleteReturning } from "./icontains.js";
 import type { FindRelatedPageParams, RelatedPageFilter } from "./related-page.js";
 
 export function validateExactText(value: unknown): void {
@@ -168,8 +168,10 @@ export function transformWhereForStorage(
     if (jsonText && !["eq", "ne", "in", "not_in"].includes(clause.operator)) {
       throw new TypeError(`${model}.${clause.field} does not support ${clause.operator} for JSON text`);
     }
-    // The value is search text, never a stored date or boolean to encode.
-    if (clause.operator === ICONTAINS) return clause;
+    if (clause.operator === ICONTAINS) {
+      // The value is search text, never a stored date or boolean to encode.
+      return field && field.type !== "string" ? { ...clause, value: NEVER_STORED_TEXT } : clause;
+    }
     const integerBoolean = field?.type === "boolean" && field.booleanStorageType === "integer";
     if (!isDateField(field) && !jsonText && !integerBoolean) {
       return clause;
@@ -232,9 +234,14 @@ function wrapAdapterBaseWithSchema(
   const executeDelete = typeof deleteManyReturning === "function"
     ? deleteManyReturning.bind(adapter)
     : undefined;
-  // Report an unsupported membership filter as the adapter would, before the schema checks its fields.
+  // Report an unsupported membership or icontains filter as the adapter would, before the schema checks its fields.
   const storageWhere = (model: string, where: WhereClause[] | undefined, upsert = false) => {
     for (const clause of where ?? []) {
+      if (clause.operator === ICONTAINS) {
+        assertIcontainsClause(
+          clause, { id: adapter.id, supported: adapter.capabilities?.operations?.caseInsensitiveContains }, upsert,
+        );
+      }
       if (clause.operator !== JSON_ARRAY_CONTAINS_ANY) continue;
       if (upsert || !adapter.capabilities?.operations?.jsonArrayMembership) {
         throw new OperationNotSupportedError(

@@ -36,6 +36,7 @@ const rows = [
   { id: 'bang-decoy', title: 'OhNo', pages: 5 },
   { id: 'backslash', title: 'C:\\Path', pages: 5 },
   { id: 'backslash-decoy', title: 'C:Path', pages: 5 },
+  { id: 'accent', title: 'Café', pages: 5 },
   { id: 'none', title: null, pages: null },
 ];
 const stringRowIds = rows.filter(({ title }) => title !== null).map(({ id }) => id);
@@ -47,6 +48,8 @@ const matches: Array<[name: string, where: WhereClause[], ids: string[]]> = [
   ['_ literally', [icontains('SNAKE_c')], ['underscore']],
   ['! literally', [icontains('H!n')], ['bang']],
   ['\\ literally', [icontains(':\\p')], ['backslash']],
+  ['accents exactly', [icontains('cafe')], []],
+  ['ASCII letters beside an accent', [icontains('CAF')], ['accent']],
   ['an empty value against every string', [icontains('')], stringRowIds],
   ['no integer column', [icontains('23', 'pages')], []],
   ['no column with an empty value unless it holds text', [icontains('', 'pages')], []],
@@ -139,6 +142,10 @@ describe.each(fixtures)('icontains on %s', (_name, open) => {
       .toMatchObject([{ id: 'ns-alpha' }]);
     expect(await search([icontains('beta')], 'alpha')).toEqual([]);
 
+    // Dropping the clause would widen the delete to the whole namespace.
+    await expect(adapter.deleteMany({ model, where: [icontains('nomatch', '__ns')], namespace: 'alpha' }))
+      .rejects.toThrow('namespace column');
+
     expect(await adapter.updateMany({
       model, where: [icontains('SCOPED')], data: { pages: 9 }, namespace: 'alpha',
     })).toBe(1);
@@ -177,13 +184,15 @@ it('compiles the guarded lower() form on Kysely MySQL', async () => {
       createIntrospector: (instance) => new MysqlIntrospector(instance),
       createQueryCompiler: () => new MysqlQueryCompiler(),
     },
-    log: ({ query }) => { queries.push({ sql: query.sql, parameters: query.parameters }); },
+    log: ({ query }) => { queries.push({ sql: query.sql.replace(/\s+/g, ' '), parameters: query.parameters }); },
   });
   const adapter = kyselyAdapter({ db, dialect: 'mysql', schema: { books: model } });
   expect(adapter.capabilities.operations.caseInsensitiveContains).toBe(true);
   await adapter.findMany({ model, where: [icontains('50%_!\\')] });
   expect(queries).toEqual([{
-    sql: "select * from `books` where (charset(`title`) <> 'binary' AND lower(`title`) LIKE lower(?) ESCAPE '!')",
+    sql: "select * from `books` where (charset(`title`) <> 'binary' "
+      + 'AND lower(CONVERT(`title` USING utf8mb4) COLLATE utf8mb4_bin) '
+      + "LIKE lower(CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin) ESCAPE '!')",
     parameters: ['%50!%!_!!!\\%'],
   }]);
 });
@@ -202,6 +211,23 @@ it('is refused by Prisma before any query runs', async () => {
   await expect(adapter.deleteMany(scope)).rejects.toBeInstanceOf(OperationNotSupportedError);
   expect(dispatched).not.toHaveBeenCalled();
 });
+
+it('folds ASCII letters in the "C" collation on PostgreSQL, whatever the locale', async () => {
+  const queries: string[] = [];
+  const client = await openPglite();
+  const db = new Kysely<any>({
+    dialect: new PostgresDialect({ pool: pgliteAsPool(client) as any }),
+    log: ({ query }) => { queries.push(query.sql.replace(/\s+/g, ' ')); },
+  });
+  try {
+    const adapter = kyselyAdapter({ db, dialect: 'postgres', schema: { books: model } });
+    await adapter.findMany({ model, where: [icontains('atomic')] });
+    expect(queries[0]).toContain('lower(lower("title"::text COLLATE "C") COLLATE "default") '
+      + 'LIKE lower(lower($1::text COLLATE "C") COLLATE "default") ESCAPE');
+  } finally {
+    await db.destroy();
+  }
+}, 30_000);
 
 it('is refused by deleteManyReturning before the delete runs', async () => {
   const execute = vi.fn(async () => []);
@@ -226,4 +252,41 @@ it('keeps the search text as given through the schema codecs', async () => {
   expect(await adapter.findMany({ model, where: [icontains('atomic')] })).toMatchObject([{ id: 'one' }]);
   expect(await adapter.findMany({ model, where: [icontains('atomic', 'addedAt')] })).toEqual([]);
   await expect(adapter.findMany({ model, where: [icontains('atomic', 'extra')] })).rejects.toThrow('for JSON text');
+});
+
+it('never matches a declared non-string field that is stored as text', async () => {
+  const sqlite = openSqlite();
+  const db = new Kysely<any>({ dialect: new SqliteDialect({ database: sqlite }) });
+  const schema: TableSchemaMap = {
+    books: {
+      modelName: model,
+      fields: { id: { type: 'string' }, title: { type: 'date', dateStorageType: 'iso-text' } },
+    },
+  };
+  try {
+    for (const adapter of [
+      wrapWithSchema(memoryAdapter(), schema),
+      wrapWithSchema(kyselyAdapter({ db, dialect: 'sqlite', schema: { books: model } }), schema),
+    ]) {
+      await adapter.create({ model, data: { id: 'dated', title: new Date(0) } });
+      for (const value of ['', '1970']) {
+        expect(await adapter.count({ model, where: [icontains(value)] })).toBe(0);
+        expect(await adapter.deleteMany({ model, where: [icontains(value)] })).toBe(0);
+      }
+      expect(await adapter.count({ model, where: [icontains(''), icontains('dat', 'id', 'OR')] })).toBe(1);
+    }
+  } finally {
+    await db.destroy();
+  }
+});
+
+it('reports an unsupported operation before the schema checks a JSON text field', async () => {
+  const schema: TableSchemaMap = {
+    books: { modelName: model, fields: { extra: { type: 'json', jsonStorageType: 'json-text' } } },
+  };
+  const where = [icontains('atomic', 'extra')];
+  const prisma = wrapWithSchema(prismaAdapter({ prisma: { books: {} }, provider: 'postgresql', modelMap: { books: model } }), schema);
+  await expect(prisma.findMany({ model, where })).rejects.toBeInstanceOf(OperationNotSupportedError);
+  await expect(wrapWithSchema(memoryAdapter(), schema).upsert({ model, where, create: {}, update: {} }))
+    .rejects.toBeInstanceOf(OperationNotSupportedError);
 });

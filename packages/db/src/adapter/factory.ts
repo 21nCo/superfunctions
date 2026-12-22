@@ -6,7 +6,7 @@ import type { FindRelatedPageParams, RelatedPageScope } from './related-page.js'
 import { mergeCapabilities } from './capabilities.js';
 import { carryDeleteReturningScopes } from './delete-returning-scope.js';
 import { OperationNotSupportedError } from './errors.js';
-import { assertIcontainsValue, ICONTAINS, rejectIcontainsInDeleteReturning } from './icontains.js';
+import { assertIcontainsClause, ICONTAINS, rejectIcontainsInDeleteReturning } from './icontains.js';
 import {
   assertJsonArrayMembershipValue,
   JSON_ARRAY_CONTAINS_ANY,
@@ -201,10 +201,9 @@ function wrapAdapter(
         continue;
       }
       if (clause.operator === ICONTAINS) {
-        if (upsert || !capabilities.operations.caseInsensitiveContains) {
-          throw new OperationNotSupportedError(upsert ? `upsert with ${ICONTAINS}` : ICONTAINS, config.adapterId);
-        }
-        assertIcontainsValue(clause.field, clause.value);
+        assertIcontainsClause(
+          clause, { id: config.adapterId, supported: capabilities.operations.caseInsensitiveContains }, upsert,
+        );
         continue;
       }
       if (clause.operator !== 'eq_exact') continue;
