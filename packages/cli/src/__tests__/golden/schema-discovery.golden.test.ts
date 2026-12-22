@@ -102,7 +102,13 @@ describe.each(cases)('$name', (fixture) => {
     expect(console.warn).not.toHaveBeenCalled();
     expect(process.exitCode).toBeUndefined();
     const posixRoot = normalizeSeparators(root);
-    return normalizeSeparators(output.join('\n').replaceAll(root, '.')).replaceAll(posixRoot, '.');
+    // Paths are displayed in single-line messages. Generated migration source is
+    // logged as one multi-line message, so keep it verbatim.
+    return output
+      .map((message) => message.trim().includes('\n')
+        ? message
+        : normalizeSeparators(message.replaceAll(root, '.')).replaceAll(posixRoot, '.'))
+      .join('\n');
   }
 
   it('discovers installed packages, the registry, and library files', async () => {
