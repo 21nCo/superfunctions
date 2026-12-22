@@ -11,6 +11,7 @@ const workflows = [
   '.depot/workflows/agent-check.yml',
   '.depot/workflows/ci.yml',
   '.depot/workflows/javascript.yml',
+  '.depot/workflows/pull-request-ci.yml',
 ];
 
 for (const workflow of workflows) {
