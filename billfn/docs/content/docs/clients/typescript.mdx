@@ -45,6 +45,9 @@ The server decides who the checkout is for through its `auth.resolveSubject`
 (the client sends the browser's cookies by default). A `subject` field is used
 only by a server that sets `auth.allowClientSubject` for trusted callers.
 
+The server also supplies the billing contact and controls which checkout
+return URLs callers may send. See [checkout setup](/docs/server/setup#checkout-through-the-router).
+
 A server that checks a CSRF header on writes (as in
 [Server setup](/docs/server/setup#recommended-production-wiring)) needs the
 client to send it. Pass a `fetch` that adds the header:

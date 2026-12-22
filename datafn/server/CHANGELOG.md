@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.10.0
+
+Requires `@datafn/core` 0.3.0. Pairs with `@datafn/client` 0.2.0.
+
+### Added
+
+- `clone` accepts `strictPage`. With a `page`, it returns a page that is
+  complete (`completePage: true`) or fails, and reports the latest change
+  position of each join store the page involves, so a client can repair its
+  offline edits from pages that were read at one position (DATA-174).
+
+### Changed
+
+- A retry of a mutation whose legacy 0.2.x receipt still exists is refused
+  after the attribution cutoff (`legacy-receipt-cutoff`), and the cutoff is
+  checked again once the change-log evidence has been read, so evidence that
+  arrives after the cutoff no longer counts (DATA-171, DATA-174).
+
+## 0.9.1
+
+### Fixed
+
+- During an upgrade from 0.2.x, set `idempotency.legacyTransition.until` to
+  enable lookup of legacy mutation receipts in the database store (DATA-168).
+  When the change log attributes a receipt to the retry's namespace and write,
+  `/mutation` and `/push` acknowledge the retry without repeating the write and
+  save a scoped receipt. Ambiguous receipts return a non-retryable conflict.
+
 ## 0.9.0
 
 Requires `@datafn/core` 0.3.0.

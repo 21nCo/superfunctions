@@ -1549,7 +1549,9 @@ describe('billfn.services.subscriptions.import', () => {
     const env = setup({
       record: (reference) => {
         if (!available) {
-          throw new TypeError('fetch failed: connect ECONNREFUSED https://dodo.test?api_key=secret');
+          const endpoint = 'https://dodo.test';
+          const query = new URLSearchParams({ api_key: 'secret' });
+          throw new TypeError(`fetch failed: connect ECONNREFUSED ${endpoint}?${query}`);
         }
         return legacyRecord(reference);
       }

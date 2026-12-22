@@ -2,7 +2,7 @@
  * Shared storage adapter validation utilities (STR-001)
  */
 
-import type { DatafnHydrationState } from "../storage.js";
+import type { DatafnHydrationState, DatafnStorageAdapter } from "../storage.js";
 
 export function validateHydrationState(state: string): DatafnHydrationState {
   if (state !== "notStarted" && state !== "hydrating" && state !== "ready") {
@@ -81,4 +81,13 @@ export function cloneForStorage<T>(value: T, seen = new WeakMap<object, unknown>
     output[key] = cloneForStorage(child, seen);
   }
   return output as T;
+}
+
+export function hasWrappedOptimisticMethods(storage: DatafnStorageAdapter, prototype: DatafnStorageAdapter): boolean {
+  const methods = [
+    "getRecord", "listRecords", "findRecords", "getJoinRows", "getJoinRowsInverse",
+    "upsertRecord", "upsertRecords", "deleteRecord", "mergeRecord", "upsertJoinRow", "setJoinRows", "deleteJoinRow",
+    "changelogAppend", "changelogUpdate",
+  ] as const;
+  return methods.some((method) => storage[method] !== prototype[method]);
 }

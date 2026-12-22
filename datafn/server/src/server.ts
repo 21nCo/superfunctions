@@ -390,6 +390,21 @@ export interface DatafnServerConfig<TContext = any> {
   /** Retention policy for __datafn_changes and __datafn_idempotency internal tables. */
   retention?: RetentionConfig;
 
+  /**
+   * Mutation receipt options.
+   *
+   * `legacyTransition` carries receipts written by `@datafn/server` 0.2.x
+   * across an upgrade: until `until` (an ISO date or timestamp, exclusive), a
+   * retried mutation that finds no receipt for its namespace and actor
+   * consults the 0.2.x receipt for the same `clientId` and `mutationId`, and
+   * is deduplicated only when this namespace's change log ties the receipt
+   * to the mutation; otherwise it is rejected with a non-retryable CONFLICT
+   * (`legacy-receipt-unattributable`). From `until` onward, a legacy receipt
+   * causes a non-retryable CONFLICT (`legacy-receipt-cutoff`) without
+   * attribution or a write. See the idempotency guide, "Upgrading from 0.2.x".
+   */
+  idempotency?: { legacyTransition?: { until: string } };
+
   /** Rate-limit policy for DataFn HTTP endpoints. */
   rateLimit?: RateLimitConfig<TContext>;
 
@@ -1080,6 +1095,21 @@ function checkSharedRowRevisions(
 export async function createDatafnServer<TContext = any>(
   config: DatafnServerConfig<TContext>,
 ): Promise<DatafnServer<TContext>> {
+  // Validated before any startup side effect (pruning, timers).
+  const legacyTransitionUntil = config.idempotency?.legacyTransition?.until;
+  if (config.idempotency?.legacyTransition !== undefined) {
+    const day = typeof legacyTransitionUntil === "string"
+      ? /^(\d{4})-(\d{2})-(\d{2})(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2}))?$/.exec(legacyTransitionUntil)
+      : null;
+    const calendar = day ? new Date(0) : null;
+    calendar?.setUTCFullYear(+day![1]!, +day![2]! - 1, +day![3]!);
+    if (
+      !day || !calendar || calendar.getUTCFullYear() !== +day[1]! || calendar.getUTCMonth() !== +day[2]! - 1 ||
+      calendar.getUTCDate() !== +day[3]! || !Number.isFinite(Date.parse(legacyTransitionUntil!))
+    ) {
+      throw new Error("DataFn idempotency.legacyTransition.until must be an ISO date or timestamp");
+    }
+  }
   const plugins = [...(config.plugins ?? [])] as DatafnServerComposablePlugin[];
   if (config.publicLinks && !plugins.includes(config.publicLinks)) {
     plugins.push(config.publicLinks);
@@ -1513,7 +1543,22 @@ export async function createDatafnServer<TContext = any>(
 
   // Create mutation handler and idempotency store
   const idempotencyStore = db
-    ? new DbIdempotencyStore(db, "datafn", logger)
+    ? new DbIdempotencyStore(
+      db,
+      "datafn",
+      logger,
+      false,
+      undefined,
+      legacyTransitionUntil === undefined
+        ? undefined
+        : {
+          untilMs: Date.parse(legacyTransitionUntil),
+          now: () => config.getServerTime?.() ?? Date.now(),
+          dateFields: (resource) =>
+            validatedSchema.resources.find((r) => r.name === resource)?.fields
+              .filter((f) => f.type === "date").map((f) => f.name) ?? [],
+        },
+    )
     : undefined;
 
   const mutationHandler = createMutationHandler(

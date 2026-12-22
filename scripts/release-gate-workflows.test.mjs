@@ -138,7 +138,8 @@ for (const workflow of WORKFLOWS) {
     assert.equal(steps[ci].run, `node "\${RUNNER_TEMP}/release-gates/scripts/assert-release-ci.mjs" "\${{ ${workflow.refOutput} }}" --root "\${GITHUB_WORKSPACE}"`);
     assert.deepEqual(steps[owner].env, workflow.kind === 'npm' ? { CHANNEL_ONLY: '${{ inputs.channel_only }}' } : undefined);
     assert.equal(steps[ci].if, workflow.ciCondition);
-    assert.deepEqual(steps[ci].env, { GITHUB_TOKEN: '${{ github.token }}' });
+    // The Depot token reaches only the CI gate step (ci.depot, until January 1, 2027).
+    assert.deepEqual(steps[ci].env, { GITHUB_TOKEN: '${{ github.token }}', DEPOT_RELEASE_CI_TOKEN: '${{ secrets.DEPOT_RELEASE_CI_TOKEN }}' });
     assert.deepEqual(permissions, { contents: 'read', actions: 'read', checks: 'read' });
   });
 }
@@ -152,6 +153,22 @@ test('publish-tag.yml: the bare package gate runs on the resolved tag before any
   assert.ok(bare < names.indexOf('Install package dependencies'), 'the bare gate runs before any install');
   assert.equal(steps[bare].run, 'node ./scripts/assert-bare-release.mjs "${RELEASE_TAG}"');
   assert.equal(steps[bare].if, '!inputs.channel_only');
+});
+
+test('publish-tag.yml: WatchFn builds its locked workspace dependencies before packing', () => {
+  const { steps } = readJob('publish-tag.yml', 'build');
+  const names = steps.map(step => step.name);
+  const install = names.indexOf('Install locked WatchFn core dependencies');
+  const build = names.indexOf('Build WatchFn core workspace dependencies');
+  assert.ok(install > names.indexOf('Require a bare package to match its published core and CLI'));
+  assert.ok(install < build && build < names.indexOf('Generate, build, typecheck, test and pack exact artifact'));
+  assert.equal(steps[install].if, "!inputs.channel_only && steps.resolve.outputs.pkg_name == '@watchfn/core'");
+  assert.equal(steps[build].if, steps[install].if);
+  for (const name of ['@superfunctions/observability', '@superfunctions/http', '@superfunctions/db']) {
+    assert.ok(steps[install].run.includes(`--workspace ${name}`), name);
+    assert.ok(steps[build].run.includes(`--workspace ${name}`), name);
+  }
+  assert.ok(steps[names.indexOf('Install package dependencies')].if.includes("steps.resolve.outputs.pkg_name != '@watchfn/core'"));
 });
 
 test('the publish jobs depend on the build job, so a refused gate publishes nothing', () => {

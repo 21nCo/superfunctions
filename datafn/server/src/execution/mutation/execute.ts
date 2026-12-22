@@ -13,6 +13,7 @@ import {
   withRevisionTarget,
   type IdempotencyStore,
   type MutationResult,
+  isLegacyRefusal,
 } from "../idempotency.js";
 import { type DFQLMutation, buildReplaceRecord } from "./dfql.js";
 import { findSystemFieldWrite, normalizeRelationFkRecord, resolveCapabilities } from "@datafn/core";
@@ -1425,7 +1426,7 @@ export async function executeMutation(
       // A refusal stored by an earlier release may name a private row.
       errors: publicReplayErrors(schema, cached.errors),
       ...(rev !== undefined && issuesRevisions(schema, mutation.resource) ? { rev } : {}),
-      deduped: true,
+      deduped: !isLegacyRefusal(cached),
     };
   };
   // Recheck the receipt under the fence and store success before commit, so
@@ -1442,7 +1443,7 @@ export async function executeMutation(
     if (!txIdempotencyStore) return false;
     let stored: MutationResult | null;
     try {
-      stored = await txIdempotencyStore.withDb!(txAdapter).get(mutation.clientId!, mutation.mutationId!);
+      stored = await txIdempotencyStore.withDb!(txAdapter).get(mutation.clientId!, mutation.mutationId!, mutation);
     } catch (error) {
       throw commitEventsUnavailable(error);
     }
@@ -1491,6 +1492,7 @@ export async function executeMutation(
     const cached = await idempotencyStore.get(
       mutation.clientId,
       mutation.mutationId,
+      mutation,
     );
     if (cached && scopedKv && !receiptMatchesTarget(cached, mutation)) {
       return {

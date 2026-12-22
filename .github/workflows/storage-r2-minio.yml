@@ -36,7 +36,7 @@ jobs:
   test:
     name: R2 adapter against a MinIO server (Node and workerd)
     if: github.repository == '21nCo/superfunctions'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
     services:
       minio:
         # The upstream minio/minio image needs a `server` argument, which service containers cannot pass; this one starts the server itself.

@@ -12,7 +12,7 @@ import { DefaultHttpTransport } from "../transport/http.js";
  * Implements HOOK-001 and EVT-003: beforeSync/afterSync hooks and sync lifecycle events
  */
 
-import type { DatafnStorageAdapter } from "../storage.js";
+import type { ChangelogUpdate, DatafnChangelogEntry, DatafnStorageAdapter } from "../storage.js";
 import type { DatafnRemoteAdapter, DatafnSyncConfig } from "../client.js";
 import type { EventBus } from "../events/bus.js";
 import type { DatafnFieldSchema, DatafnSchema, DatafnPlugin, SearchProvider } from "@datafn/core";
@@ -26,9 +26,18 @@ import {
   type PullResult,
 } from "./apply.js";
 import { runBeforeSync, runAfterSync } from "../plugins/run-hooks.js";
+import { CLEAR_EPOCH_CURSOR, REPAIR_EPOCH_CURSOR } from "../storage.js";
+import { dependsOnRepair, mutationFootprint, overlaps } from "./outboxOrdering.js";
+import { DEFAULT_PUSH_MAX_AGE_MS, needsReview } from "./outboxReview.js";
+import { applyOptimisticMutationToStorage, validateOfflineMutation } from "../offline/mutate.js";
+import {
+  changelogTarget, fingerprintRepairScope, includeMissingSnapshotRows, OfflineRepairCheckpointMoved,
+  readOfflineRepair,
+} from "./reconcileOfflineRows.js";
 import {
   buildSearchIndexFingerprint,
   clearSearchIndexCurrent,
+  isSearchIndexMarkedCurrent,
   deriveSearchProviderResources,
   markSearchIndexCurrent,
   type DatafnSearchIndexResource,
@@ -43,6 +52,19 @@ import type { DatafnSyncPhase } from "./status.js";
 // CLI-008: buildEvent import removed (was unused)
 
 const ACTOR_FEED_CURSOR_KEY = "__datafn_actor_feed__";
+const PUSH_AGE_LIMIT_REACHED = Symbol("push-age-limit-reached");
+const LEGACY_RECEIPT_CUTOFF = "(legacy-receipt-cutoff)";
+
+const OUTBOX_CONTEXT_CHANGED = Symbol("outbox-context-changed");
+const MAX_REPAIR_TIMER_RETRIES = 6;
+
+/** A repair finished while a snapshot was being read, so the snapshot is stale. */
+class RepairEpochChanged extends Error {
+  constructor() {
+    super("An offline repair finished while this snapshot was read");
+  }
+}
+const REFUSAL_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 
 function isNativeBackedSearchProvider(
   searchProvider: SearchProvider | undefined,
@@ -343,6 +365,10 @@ function sanitizeChangelogMutationForSchema(
   return changed ? nextEntry : mutation;
 }
 
+function getChangelogClientId(entry: DatafnChangelogEntry): string {
+  return typeof entry.mutation?.clientId === "string" ? entry.mutation.clientId : entry.clientId;
+}
+
 function getChangelogMutationId(entry: {
   mutationId?: string;
   mutation?: Record<string, unknown>;
@@ -354,48 +380,6 @@ function getChangelogMutationId(entry: {
   return typeof mutationId === "string" ? mutationId : undefined;
 }
 
-function computeAckThroughSeq(
-  entries: Array<{
-    seq: number;
-    mutationId?: string;
-    mutation?: Record<string, unknown>;
-  }>,
-  result: PushSyncResult | readonly PushSyncResult[],
-  omittedMutationIds: ReadonlySet<string> = new Set(),
-): number | null {
-  const results = Array.isArray(result) ? result : [result];
-  const applied = new Set<string>();
-  const errorsByMutationId = new Map<string, PushMutationError>();
-  for (const currentResult of results) {
-    for (const mutationId of currentResult.applied ?? []) {
-      applied.add(mutationId);
-      errorsByMutationId.delete(mutationId);
-    }
-    for (const error of currentResult.errors ?? []) {
-      if (typeof error.mutationId === "string" && !applied.has(error.mutationId)) {
-        errorsByMutationId.set(error.mutationId, error);
-      }
-    }
-  }
-
-  let throughSeq: number | null = null;
-  for (const entry of entries) {
-    const mutationId = getChangelogMutationId(entry);
-    if (!mutationId) break;
-    if (applied.has(mutationId) || omittedMutationIds.has(mutationId)) {
-      throughSeq = entry.seq;
-      continue;
-    }
-    const error = errorsByMutationId.get(mutationId);
-    if (error?.retryable === false) {
-      throughSeq = entry.seq;
-      continue;
-    }
-    break;
-  }
-  return throughSeq;
-}
-
 function hasTerminalMutationError(result: PushSyncResult): boolean {
   return (result.errors ?? []).some((error) => error.retryable === false);
 }
@@ -403,6 +387,74 @@ function hasTerminalMutationError(result: PushSyncResult): boolean {
 export class SyncEngine {
   private inFlight = false;
   private pullInFlight = false;
+  private readonly localWrites = new Set<Promise<unknown>>();
+  private outboxGeneration = 0;
+  private outboxPaused = false;
+  private contextSwitching = false;
+  private get outboxSuspended() { return this.outboxPaused || this.contextSwitching; }
+  private readonly outboxUpdates = new Map<number, ChangelogUpdate>();
+  private pushAttempt?: Promise<unknown>;
+  private expiryTimer: ReturnType<typeof setTimeout> | undefined;
+  private deferredPushTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Refused or expired entries wait here for an authoritative read. */
+  private repairing?: Promise<Array<[string, string[], boolean]>>;
+  private repairWanted = false;
+  private repairAbort?: AbortController;
+  private repairRetryTimer: ReturnType<typeof setTimeout> | undefined;
+  private repairFailures = 0;
+  private repairFailedAt = 0;
+  private pullRetryTimer: ReturnType<typeof setTimeout> | undefined;
+  /** True from the start of start() until its initial sync ends. */
+  private startingSync = false;
+  /** Repaired rows whose search index waits for the initial sync, which indexes the same resources. */
+  private deferredIndexing: Array<[string, string[], boolean]> = [];
+  /** Counts applied repairs, so a pull that read before one does not write over it. */
+  private repairApplies = 0;
+  /**
+   * Lets a snapshot read now tell, when it applies, whether a repair finished
+   * meanwhile, here or in another client of the same database.
+   */
+  repairEpoch = async () => {
+    const shared = await this.readSharedRepairEpoch();
+    // An odd count means a repair is applying (or stopped before it finished): no
+    // snapshot read meanwhile may be applied, so it never matches another reading.
+    // The clear epoch too: a clear resets the repair counts, which could repeat an earlier reading.
+    return Number(shared) % 2 === 1 ? `busy:${Math.random()}` : `${this.repairApplies}:${shared}:${await this.readClearEpoch()}`;
+  };
+
+  /**
+   * The count other clients of the database share. A failed read is a failure: reading
+   * it as zero would let an older snapshot pass. An adapter that shares no locks
+   * has no other client, so for it a missing or unreadable count is zero.
+   */
+  private async readSharedRepairEpoch(): Promise<string> {
+    try {
+      return await this.storage.getCursor(REPAIR_EPOCH_CURSOR) ?? "0";
+    } catch (error) {
+      if (this.storage.withSyncLock) throw error;
+      return "0";
+    }
+  }
+
+  /** Marks a repair as applying (odd) before it changes rows, and as done (even) after. */
+  private async advanceSharedRepairEpoch(done: boolean, onlyIfApplying = false) {
+    try {
+      const count = Number(await this.readSharedRepairEpoch());
+      if (onlyIfApplying && count % 2 === 0) return;
+      const next = done ? (count % 2 === 1 ? count + 1 : count + 2) : (count % 2 === 1 ? count : count + 1);
+      if (next !== count) await this.storage.setCursor(REPAIR_EPOCH_CURSOR, String(next));
+    } catch (error) {
+      if (this.storage.withSyncLock) throw error;
+    }
+  }
+
+  /** Applies a snapshot read since `epoch` unless a repair finished in between. */
+  private applyUnlessRepaired<T>(epoch: string, apply: () => Promise<T>): Promise<T> {
+    return this.withLocalWrite(async () => {
+      if (await this.repairEpoch() !== epoch) throw new RepairEpochChanged();
+      return apply();
+    });
+  }
   /**
    * Tables a clone pass is writing (with the number of passes writing each).
    * Pulls leave these tables, and the join stores that touch them, to the
@@ -423,6 +475,7 @@ export class SyncEngine {
   private pullAfterReconnect = false;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private pushBatchSize = 100;
+  readonly maxPushAgeMs: number;
   private pushMaxRetries = 3;
   private pushInterval: number | undefined;
   private boundOnVisibilityChange: () => void;
@@ -475,6 +528,7 @@ export class SyncEngine {
   ) {
     this.config = config;
     this.pushBatchSize = config?.pushBatchSize ?? 100;
+    this.maxPushAgeMs = config?.pushMaxAgeMs ?? DEFAULT_PUSH_MAX_AGE_MS;
     this.pushMaxRetries = config?.pushMaxRetries ?? 3;
     this.pushInterval = config?.pushInterval;
     this.boundOnVisibilityChange = this.onVisibilityChange.bind(this);
@@ -515,11 +569,28 @@ export class SyncEngine {
    */
   async start() {
     // REL-005: Guard against duplicate push timers — if start() is called twice, skip
-    if (this.started) return;
+    if (this.started || this.contextSwitching) return;
     this.started = true;
+    this.outboxPaused = false;
     this.wsReconnectEnabled = true;
     const generation = this.wsGeneration;
     const session = ++this.startSession;
+
+    // An interrupted repair leaves the shared epoch odd and no snapshot can apply until it
+    // is finished, so resume it before the initial sync reads anything.
+    this.startingSync = true;
+    const repairApplying = async () => Number(await this.readSharedRepairEpoch().catch(() => "0")) % 2 === 1;
+    for (let attempt = 0; attempt < 3 && !this.outboxSuspended && await repairApplying(); attempt++) {
+      clearTimeout(this.repairRetryTimer);
+      this.repairRetryTimer = undefined;
+      void this.settleRepairs(true).catch(() => {});
+      // The storage part only: indexing the repaired rows does not hold up startup.
+      await this.repairing?.catch(() => {});
+      if (await repairApplying()) await sleep(1_000);
+    }
+
+    // A stop during the repair wait ends this start: it must not go on to read or close storage.
+    if (!this.started || session !== this.startSession) return;
 
     // 1. Initial sync
     try { await this.initializeSync(); }
@@ -528,6 +599,14 @@ export class SyncEngine {
       // stop() superseded must not reset a newer start's state.
       if (session === this.startSession) this.started = false;
       throw error;
+    } finally {
+      // Only the current start owns the queue; a start that stop() superseded leaves it to the next.
+      if (session === this.startSession) {
+        // The repaired rows' search index can be updated now that the initial sync has indexed its own.
+        this.startingSync = false;
+        const deferred = this.deferredIndexing.splice(0);
+        if (deferred.length > 0) void this.indexRepairedRows(deferred, new AbortController().signal).catch(() => {});
+      }
     }
     if (!this.started || generation !== this.wsGeneration) return;
 
@@ -551,6 +630,8 @@ export class SyncEngine {
       window.addEventListener("offline", this.boundOnOffline);
     }
 
+    this.schedulePush();
+
     // 4. Connect WebSocket
     if (this.wsUrl || (this.config?.ws && this.config.routeProvider)) {
       void this.connectWs();
@@ -564,13 +645,20 @@ export class SyncEngine {
     // Disable reconnection
     this.wsReconnectEnabled = false;
     this.started = false;
+    this.outboxPaused = true;
     // Supersede any start() still running its initial sync.
     this.startSession++;
     this.pullAfterReconnect = false;
+    this.pushRerunRequested = false;
     this.wsGeneration++;
+    this.outboxGeneration++;
     this.wsRouteUnsubscribe?.();
     this.wsRouteUnsubscribe = undefined;
     clearTimeout(this.wsExpiryTimer);
+    this.clearDeferredPush();
+    clearTimeout(this.expiryTimer);
+    this.stopRepairs();
+    clearTimeout(this.pullRetryTimer);
     
     // Clear reconnection timer
     if (this.wsReconnectTimer) {
@@ -924,6 +1012,17 @@ export class SyncEngine {
    * Implements HOOK-001 and EVT-003
    */
   private async cloneResources(tables: string[]) {
+    // A repair by another client during the read makes the pages stale: read again.
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.cloneResourcesOnce(tables);
+      } catch (error) {
+        if (!(error instanceof RepairEpochChanged) || attempt >= 2) throw error;
+      }
+    }
+  }
+
+  private async cloneResourcesOnce(tables: string[]) {
     for (const table of tables) {
       this.cloningTables.set(table, (this.cloningTables.get(table) ?? 0) + 1);
       this.cloneStarts.set(table, (this.cloneStarts.get(table) ?? 0) + 1);
@@ -1012,6 +1111,7 @@ export class SyncEngine {
         result = { ok: true, data: {}, cursors: {}, next: {} };
       } else {
         // Clone all at once
+        const epoch = await this.repairEpoch();
         const response: any = await this.cloneWithRateLimitRetry(transformedPayload);
 
         if (response.ok && response.result?.ok) {
@@ -1028,12 +1128,12 @@ export class SyncEngine {
                 (entry): entry is [string, string] => typeof entry[1] === "string",
               )
             : [];
-          await applyCloneResult(this.storage, result, {
+          await this.applyUnlessRepaired(epoch, () => applyCloneResult(this.storage, result, {
             markReady: continuations.length === 0,
             // A clone may restart a table an earlier pass left incomplete;
             // keep that pass's older cursor so a pull replays its gap.
             keepEarliestCursor: true,
-          });
+          }));
           if (shouldManageSearchIndices) {
             if (!skipCloneIndexing) {
               for (const [resource, records] of Object.entries(result.data)) {
@@ -1211,6 +1311,7 @@ export class SyncEngine {
     let searchIndexComplete = initialSearchIndexComplete;
 
     while (hasMore) {
+      const epoch = await this.repairEpoch();
       const response: any = await this.cloneWithRateLimitRetry({
         clientId: this.clientId,
         tables: [table],
@@ -1232,10 +1333,10 @@ export class SyncEngine {
         // table is incomplete, and an interrupted clone must start it again.
         // Pages are read at different server sequences and a pass may resume
         // an interrupted one, so the stored cursor stays at the earliest.
-        await applyCloneResult(this.storage, cloneResult, {
+        await this.applyUnlessRepaired(epoch, () => applyCloneResult(this.storage, cloneResult, {
           markReady: false,
           keepEarliestCursor: true,
-        });
+        }));
         if (indexAfterPage && this.searchProvider && !isNativeBackedSearchProvider(this.searchProvider)) {
           const records = cloneResult.data?.[table] ?? [];
           if (records.length > 0) {
@@ -1507,6 +1608,8 @@ export class SyncEngine {
    * and HOOK-001/EVT-003 once across all iterations.
    */
   private async pullWithPerTableCursors(cursors: Record<string, string>) {
+    // Taken before any request, so a stop while one is out is seen when it returns.
+    const pullGeneration = this.wsGeneration;
     try {
       // Prepare payload for hooks
       // CFG-001: Use configurable pullBatchSize, default to 200
@@ -1544,6 +1647,7 @@ export class SyncEngine {
         // completion only schedules the catch-up pull if this is already set.
         if (leftToClone) this.pullAfterClone = true;
         const clonesStartedBefore = new Map(this.cloneStarts);
+        const repairsBefore = await this.repairEpoch();
         const iterPayload = { ...(transformedPayload as object), cursors: requestCursors };
         const response: any = await this.remote.pull(iterPayload);
 
@@ -1572,16 +1676,35 @@ export class SyncEngine {
             );
             this.pullAfterClone = true;
           }
-          const applying = applyPullResult(this.storage, lastResult);
+          const applying = this.withLocalWrite(async () => {
+            // A repair applied since this response was read would be overwritten with older rows.
+            if (await this.repairEpoch() !== repairsBefore) return false;
+            await applyPullResult(this.storage, lastResult);
+            return true;
+          });
           const applied = applying.then(
             () => undefined,
             () => undefined,
           );
           this.pullApplying = applied;
+          let appliedRows: boolean;
           try {
-            await applying;
+            appliedRows = await applying;
           } finally {
             if (this.pullApplying === applied) this.pullApplying = null;
+          }
+          if (!appliedRows) {
+            lastResult = null;
+            // Stopped while the request was out: no retry.
+            if (pullGeneration !== this.wsGeneration) break;
+            // While a repair is marked as applying, ask again later rather than in a tight loop.
+            const busy = (await this.repairEpoch().catch(() => "")).startsWith("busy:");
+            clearTimeout(this.pullRetryTimer);
+            if (pullGeneration !== this.wsGeneration) break;
+            this.pullRetryTimer = setTimeout(() => {
+              if (pullGeneration === this.wsGeneration) void this.pullNow();
+            }, busy ? 1_000 : 0);
+            break;
           }
           if (this.searchProvider && !isNativeBackedSearchProvider(this.searchProvider) && lastResult) {
             if (lastResult.records) {
@@ -1824,10 +1947,8 @@ export class SyncEngine {
    * If no interval, schedules immediate execution.
    */
   schedulePush() {
-    if (!this.pushInterval) {
-      // Schedule on next tick
-      setTimeout(() => this.processPush(), 0);
-    }
+    if (this.pushInterval || this.inFlight) void this.expireOutbox();
+    if (!this.pushInterval) setTimeout(() => void this.processPush(), 0);
   }
 
   /**
@@ -1856,6 +1977,170 @@ export class SyncEngine {
     return Math.min(exponentialDelay + jitter, backoffConfig.maxDelayMs);
   }
 
+  withLocalWrite<T>(work: () => Promise<T>): Promise<T> {
+    if (this.storage.withSyncLock) return this.storage.withSyncLock("write", work);
+    const operation = Promise.allSettled(this.localWrites).then(work);
+    this.localWrites.add(operation);
+    const release = () => this.localWrites.delete(operation);
+    void operation.then(release, release);
+    return operation;
+  }
+
+  private stopRepairs() {
+    this.repairAbort?.abort();
+    clearTimeout(this.repairRetryTimer);
+    this.repairRetryTimer = undefined;
+  }
+
+  suspendOutbox() {
+    this.contextSwitching = true;
+    this.outboxGeneration++;
+    this.pushRerunRequested = false;
+    this.stopRepairs();
+    return () => {
+      this.contextSwitching = false;
+      if (!this.outboxSuspended) void this.processPush();
+    };
+  }
+
+  private clearDeferredPush() {
+    clearTimeout(this.deferredPushTimer);
+    this.deferredPushTimer = undefined;
+  }
+
+  private async readOutbox(): Promise<DatafnChangelogEntry[]> {
+    const entries = await this.storage.changelogList({ limit: 0xffffffff, includeDeferred: true });
+    return entries.map((entry) => ({ ...entry, ...this.outboxUpdates.get(entry.seq) }));
+  }
+
+  private async updateOutbox(updates: ChangelogUpdate[]) {
+    if (updates.length === 0) return;
+    if (this.storage.changelogUpdate) await this.storage.changelogUpdate(updates);
+    else for (const update of updates) {
+      this.outboxUpdates.set(update.seq, { ...this.outboxUpdates.get(update.seq), ...update });
+    }
+  }
+
+  private async clearSettledPrefix(entries?: DatafnChangelogEntry[]) {
+    let throughSeq: number | undefined;
+    const journal = entries ?? await this.readOutbox();
+    // A locally refused write keeps its identity, and so its original send
+    // deadline, for a retry under the same mutation ID.
+    // Only while this adapter can drop other entries around it, and not for ever.
+    const now = this.getTimestamp();
+    const refusal = (entry: DatafnChangelogEntry) => !!this.storage.changelogPruneSettled && entry.settled && entry.staging &&
+      now < this.pushDeadline(entry) + REFUSAL_RETENTION_MS;
+    if (this.storage.changelogPruneSettled && journal.some((entry) =>
+      (entry.repairPending && !entry.settled) || refusal(entry) || this.held(entry, now))) {
+      const settled = journal.filter((entry) => entry.settled && !refusal(entry)).map(({ seq }) => seq);
+      if (settled.length > 0) await this.storage.changelogPruneSettled(settled);
+      return;
+    }
+    for (const entry of journal) {
+      if (!entry.settled || refusal(entry)) break;
+      throughSeq = entry.seq;
+    }
+    if (throughSeq === undefined) return;
+    await this.storage.changelogAck({ throughSeq });
+    for (const seq of this.outboxUpdates.keys()) if (seq <= throughSeq) this.outboxUpdates.delete(seq);
+  }
+
+  async clearLocalStorage() {
+    this.stopRepairs();
+    await this.withLocalWrite(async () => {
+      this.outboxGeneration++;
+      const epoch = Number(await this.readClearEpoch());
+      await this.storage.clearAll();
+      // Adapters that validate cursor keys keep the identity check alone.
+      await this.storage.setCursor(CLEAR_EPOCH_CURSOR, String(epoch + 1)).catch(() => {});
+      this.outboxUpdates.clear();
+      this.clearDeferredPush();
+      clearTimeout(this.expiryTimer);
+    });
+  }
+
+  private async readClearEpoch(): Promise<string> {
+    return (await this.storage.getCursor(CLEAR_EPOCH_CURSOR).catch(() => null)) ?? "0";
+  }
+
+  /**
+   * When an edit stops being retried. Only an edit that was sent at least once has an unknown outcome
+   * that age can expire, counted from that first send (the server's receipt starts then). An edit that
+   * was never sent never expires. A write whose local apply never finished is never sent either, so it
+   * expires from when it was written. An entry queued by an older client has no mark: it is bounded by
+   * its queued time, and past that it is held rather than expired (see `held`). An adapter that cannot
+   * store the sent mark across a restart keeps the old rule for everything, because after a restart it
+   * cannot tell a resend from a first send, and a resend past the server's receipts would apply twice.
+   */
+  private pushDeadline(entry: DatafnChangelogEntry): number {
+    const queued = Number.isFinite(entry.timestampMs) ? entry.timestampMs + this.maxPushAgeMs : Infinity;
+    if (!this.storage.changelogUpdate) return queued;
+    if (typeof entry.sentAt === "number") return entry.sentAt + this.maxPushAgeMs;
+    return entry.staging || entry.sentAt === undefined ? queued : Infinity;
+  }
+
+  private held(entry: DatafnChangelogEntry, now: number): boolean {
+    return !!this.storage.changelogUpdate && needsReview(entry, now, this.maxPushAgeMs);
+  }
+
+  /** Edits waiting for the app to resend or discard them (see `needsReview`). */
+  async listHeldEdits(): Promise<DatafnChangelogEntry[]> {
+    const now = this.getTimestamp();
+    return (await this.readOutbox()).filter((entry) => this.held(entry, now));
+  }
+
+  /**
+   * Settles held edits. "send" resends them, which applies twice if the server already applied one and
+   * dropped its receipt; "discard" drops the edit and lets repair restore the server's copy of its rows.
+   */
+  async resolveHeldEdits(action: "send" | "discard", mutationIds?: readonly string[]): Promise<number> {
+    if (action !== "send" && action !== "discard") throw new Error(`Unknown held edit action: ${String(action)}`);
+    const resolved = await this.withLocalWrite(async () => {
+      const held = (await this.listHeldEdits()).filter((entry) => {
+        const id = getChangelogMutationId(entry);
+        return !mutationIds || (id !== undefined && mutationIds.includes(id));
+      });
+      await this.updateOutbox(held.map(({ seq }) => action === "send" ? { seq, sentAt: null } : { seq, repairPending: true }));
+      if (action === "discard" && held.length > 0) this.repairWanted = true;
+      return held.length;
+    });
+    if (resolved > 0) this.schedulePush();
+    return resolved;
+  }
+
+  private async expireOutbox() {
+    const generation = this.outboxGeneration;
+    try {
+      await this.withLocalWrite(async () => {
+        if (this.outboxSuspended || generation !== this.outboxGeneration) return;
+        const active = (await this.readOutbox()).filter((entry) => !entry.settled && !entry.repairPending);
+        const now = this.getTimestamp();
+        const expired = active.filter((entry) => this.pushDeadline(entry) <= now && !this.held(entry, now));
+        await this.updateOutbox(expired.map(({ seq, staging }) => ({
+          seq, repairPending: true, deferredUntil: undefined, retryAfter: undefined, ...(staging && { staging: false }),
+        })));
+        const next = active.reduce((delay, entry) => {
+          const age = this.pushDeadline(entry) - now;
+          return age > 0 ? Math.min(age, delay) : delay;
+        }, Infinity);
+        clearTimeout(this.expiryTimer);
+        if (Number.isFinite(next) && !this.outboxSuspended && generation === this.outboxGeneration) {
+          this.expiryTimer = setTimeout(() => void this.expireOutbox().then(() => {
+            if (this.repairWanted && !this.inFlight) void this.settleRepairs();
+          }), Math.min(next, 2 ** 31 - 1));
+          if (typeof this.expiryTimer === "object") this.expiryTimer.unref?.();
+        }
+        if (expired.length > 0) this.repairWanted = true;
+        if (expired.length > 0) this.eventBus.emit({
+          type: "sync_failed", timestampMs: now,
+          context: { phase: "push", error: { code: "CONFLICT", message: "Offline changes exceeded the retry age" } },
+        });
+      });
+    } catch (error) {
+      console.error("Could not expire the DataFn outbox", error);
+    }
+  }
+
   /**
    * Process pending changelog entries
    */
@@ -1864,42 +2149,97 @@ export class SyncEngine {
       this.pushRerunRequested = true;
       return;
     }
-    // Fast-fail: skip push when browser reports offline — saves battery and avoids doomed requests.
-    // The existing retry-with-backoff logic remains authoritative for transport failures.
-    if (!this.isOnline) return;
+    if (this.outboxSuspended) return;
     this.inFlight = true;
+    const generation = this.outboxGeneration;
+    const assertCurrent = () => {
+      if (generation !== this.outboxGeneration) throw OUTBOX_CONTEXT_CHANGED;
+    };
 
-    try {
-      // 1. Read pending changelog
-      const pending = await this.storage.changelogList({
-        limit: this.pushBatchSize,
+    let clearEpoch = "0";
+    // Merges that will create their row, so a creation default can order them.
+    let createsRow = new Set<string>();
+    const pushPending = async () => {
+      assertCurrent();
+      const pending = await this.withLocalWrite(async () => {
+        assertCurrent();
+        clearEpoch = await this.readClearEpoch();
+        const entries = await this.readOutbox();
+        await this.clearSettledPrefix(entries);
+        if (entries.some((entry) => entry.repairPending && !entry.settled)) this.repairWanted = true;
+        const now = this.getTimestamp();
+        const wallTime = Date.now();
+        const active = entries.filter((entry) => !entry.settled);
+        createsRow = this.mergesThatCreate(active);
+        const blocked: ReturnType<typeof mutationFootprint>[] = [];
+        const repairs: ReturnType<typeof mutationFootprint>[] = [];
+        const released: ChangelogUpdate[] = [];
+        const pending: DatafnChangelogEntry[] = [];
+        let wakeAfter = Infinity;
+        for (const entry of active) {
+          if (!this.isOnline) break;
+          const deferDelay = (entry.deferredUntil ?? 0) - wallTime;
+          const retryDelay = (entry.retryAfter ?? 0) - now;
+          const delay = Math.max(deferDelay, retryDelay);
+          const footprint = mutationFootprint(this.schema, entry.mutation, entry.unlinks, entry.cascades);
+          if (entry.staging || entry.repairPending || this.pushDeadline(entry) <= now ||
+              repairs.some((repair) => dependsOnRepair(this.schema, entry.mutation, footprint, repair, createsRow))) {
+            repairs.push(footprint);
+            continue;
+          }
+          if (delay > 0 || blocked.some((previous) => overlaps(previous, footprint))) {
+            if (delay > 0) wakeAfter = Math.min(wakeAfter, delay);
+            blocked.push(footprint);
+            continue;
+          }
+          if (entry.deferredUntil !== undefined) released.push({ seq: entry.seq, deferredUntil: undefined });
+          pending.push(entry);
+        }
+        await this.updateOutbox(released);
+        this.scheduleDeferredPush(wakeAfter);
+        return pending;
       });
-
-      if (pending.length === 0) {
-        this.inFlight = false;
+      if (pending.length === 0 || !this.isOnline) {
+        // A pass that finds nothing eligible must not leave the loop on a one-shot backoff timer.
+        if (pending.length === 0) this.restorePushInterval();
         return;
       }
-
       this.emitSyncStarted("push", { pendingCount: pending.length });
 
-      const firstPending = pending[0];
-      const batchClientId =
-        typeof firstPending.mutation?.clientId === "string"
-          ? firstPending.mutation.clientId
-          : firstPending.clientId;
-      const clientIdMismatchIndex = pending.findIndex((entry) => {
-        const entryClientId =
-          typeof entry.mutation?.clientId === "string"
-            ? entry.mutation.clientId
-            : entry.clientId;
-        return entryClientId !== batchClientId;
+      const batchClientId = getChangelogClientId(pending[0]);
+      const batchEnd = pending.findIndex((entry) => getChangelogClientId(entry) !== batchClientId);
+      const candidates = pending.slice(0, Math.min(
+        this.pushBatchSize, batchEnd === -1 ? pending.length : batchEnd,
+      ));
+      const targetKey = ({ mutation }: DatafnChangelogEntry) => JSON.stringify([mutation.resource, mutation.id]);
+      const compacting = new Set<string>();
+      const deleteTargets = candidates.flatMap(({ mutation: { operation, resource, id } }) =>
+        operation === "delete" && typeof resource === "string" && typeof id === "string" &&
+          this.writableRecordFieldsByResource.has(resource) ? [{ resource, id }] : []);
+      // Independent targets are read together, not one storage round trip at a time.
+      const present = await Promise.all(deleteTargets.map(({ resource, id }) => this.storage.getRecord(resource, id)));
+      deleteTargets.forEach(({ resource, id }, index) => {
+        if (!present[index]) compacting.add(JSON.stringify([resource, id]));
       });
-      const batchPending = pending.slice(
-        0,
-        clientIdMismatchIndex === -1 ? pending.length : clientIdMismatchIndex,
-      );
-
-      const sanitizedMutations = batchPending.map((p) => {
+      const selectBatch = (entries = candidates, allowCompaction = true) => {
+        const selected: Array<{ entry: DatafnChangelogEntry; footprint: ReturnType<typeof mutationFootprint> }> = [];
+        const skipped: ReturnType<typeof mutationFootprint>[] = [];
+        return entries.filter((entry) => {
+          const key = targetKey(entry);
+          const footprint = mutationFootprint(this.schema, entry.mutation, entry.unlinks, entry.cascades);
+          const dependent = selected.some((earlier) =>
+            targetKey(earlier.entry) === key ? !(allowCompaction && compacting.has(key)) :
+              dependsOnRepair(this.schema, entry.mutation, footprint, earlier.footprint, createsRow) ||
+              dependsOnRepair(this.schema, earlier.entry.mutation, earlier.footprint, footprint, createsRow));
+          if (dependent || skipped.some((earlier) => overlaps(earlier, footprint))) {
+            skipped.push(footprint);
+            return false;
+          }
+          selected.push({ entry, footprint });
+          return true;
+        });
+      };
+      const sanitizeBatch = (entries: DatafnChangelogEntry[]) => entries.map((p) => {
         const mutation = sanitizeChangelogMutationForSchema(
           this.writableRecordFieldsByResource,
           this.writableRecordDefaultsByResource,
@@ -1918,90 +2258,163 @@ export class SyncEngine {
         }
         return { ...mutation, mutationId };
       });
-      const compacted = await this.compactDeletedRecordMutations(
-        sanitizedMutations,
-      );
+      let batchPending: DatafnChangelogEntry[];
+      let sanitizedMutations: ReturnType<typeof sanitizeBatch>;
+      let compacted: Awaited<ReturnType<typeof this.compactDeletedRecordMutations>>;
+      for (;;) {
+        batchPending = selectBatch();
+        sanitizedMutations = sanitizeBatch(batchPending);
+        compacted = await this.compactDeletedRecordMutations(sanitizedMutations);
+        const confirmed = new Set(batchPending.filter((entry) =>
+          compacted.omittedMutationIds.has(getChangelogMutationId(entry) ?? ""),
+        ).map(targetKey));
+        const remainingWrites = new Set<string>();
+        for (const entry of batchPending) {
+          if (compacted.omittedMutationIds.has(getChangelogMutationId(entry) ?? "") ||
+              !isRecordMutationOperation(entry.mutation.operation)) continue;
+          const key = targetKey(entry);
+          if (remainingWrites.has(key)) confirmed.delete(key);
+          remainingWrites.add(key);
+        }
+        const invalid = [...compacting].filter((key) => !confirmed.has(key));
+        if (invalid.length === 0) break;
+        // Selection can withhold a replacing delete. Rebuild without any
+        // exception that the actual compacted payload did not earn.
+        for (const key of invalid) compacting.delete(key);
+      }
       let mutations = compacted.mutations;
-      const batchThroughSeq = batchPending[batchPending.length - 1].seq;
+      const retryUntil = batchPending.reduce((deadline, entry) => Math.min(deadline, this.pushDeadline(entry)), Infinity);
 
-      // 2. Push with retries
-      let pushResult = await this.pushWithRetries(mutations, batchClientId);
-      const pushResults: PushSyncResult[] = pushResult ? [pushResult] : [];
+      // The default transport also checks immediately before each fetch.
+      const beforeSend = () => {
+        assertCurrent();
+        if (this.getTimestamp() >= retryUntil) throw PUSH_AGE_LIMIT_REACHED;
+      };
+      const settled = new Set<string>();
+      const refused = new Set<string>();
+      const hasMore = batchPending.length < pending.length;
+      const liveBatch = async () => {
+        // A clear, here or in another tab, ends this batch even if a new entry
+        // reuses its sequence and mutation identity.
+        if (await this.readClearEpoch() !== clearEpoch) return [];
+        const live = new Map((await this.readOutbox()).map((entry) => [entry.seq, entry]));
+        return batchPending.filter(({ seq, clientId, mutationId }) =>
+          live.get(seq)?.clientId === clientId && live.get(seq)?.mutationId === mutationId);
+      };
+      const deferUnresolved = () => this.withLocalWrite(async () => {
+        assertCurrent();
+        const retryAt = this.getTimestamp() + Math.max(1, computeBackoffDelay(this.pushConsecutiveFailures, {
+          baseDelayMs: this.config?.pushRetryBackoff?.baseDelayMs ?? 1_000,
+          multiplier: this.config?.pushRetryBackoff?.multiplier ?? 2,
+          maxDelayMs: this.config?.pushRetryBackoff?.maxDelayMs ?? 60_000,
+          jitterMs: this.config?.pushRetryBackoff?.jitterMs ?? 0,
+        }));
+        const updates = (await liveBatch()).flatMap((entry) => {
+          const id = getChangelogMutationId(entry);
+          if (id && (settled.has(id) || refused.has(id))) return [];
+          return [{ seq: entry.seq, retryAfter: Math.min(retryAt, this.pushDeadline(entry)) }];
+        });
+        if (updates.length > 0 || hasMore) {
+          await this.updateOutbox(updates);
+          this.pushRerunRequested = true;
+        }
+      });
+      const markSent = async (sent: ReadonlySet<string>) => {
+        const marked = await this.withLocalWrite(async () => {
+          assertCurrent();
+          const now = this.getTimestamp();
+          const updates = (await liveBatch()).flatMap((entry) => {
+            const id = getChangelogMutationId(entry);
+            return entry.sentAt === null && id !== undefined && sent.has(id) ? [{ seq: entry.seq, sentAt: now }] : [];
+          });
+          await this.updateOutbox(updates);
+          return updates.length > 0;
+        });
+        // The age limit starts here, so the idle expiry timer has to be set for it.
+        if (marked) void this.expireOutbox();
+      };
+      const persistResult = (result: PushSyncResult, sent: ReadonlySet<string>) => this.withLocalWrite(async () => {
+        const applied = new Set<string | undefined>((result.ok ? mutations.map(getChangelogMutationId) : result.applied ?? [])
+          .filter((id) => id !== undefined && sent.has(id)));
+        const errors = new Map(result.errors?.filter((error) => error.mutationId !== undefined && sent.has(error.mutationId)).map((error) => [error.mutationId, error]));
+        const ambiguousDeletes = new Set<string>();
+        for (const deletes of compacted.replacingDeleteIdsByMutationId.values()) {
+          if ([...deletes].some((id) => applied.has(id))) continue;
+          for (const id of deletes) if (errors.get(id)?.retryable !== false) ambiguousDeletes.add(id);
+        }
+        const updates: ChangelogUpdate[] = [];
+        for (const entry of await liveBatch()) {
+          const id = getChangelogMutationId(entry);
+          if (!id || settled.has(id) || refused.has(id)) continue;
+          const error = errors.get(id);
+          const deletes = compacted.replacingDeleteIdsByMutationId.get(id) ?? [];
+          const successors = compacted.supersedingWriteIdsByMutationId.get(id) ?? [];
+          const superseded = [...deletes, ...successors].some((successor) => applied.has(successor));
+          const cutoffIds = (candidate: string) => errors.get(candidate)?.retryable === false &&
+            errors.get(candidate)?.message?.endsWith(LEGACY_RECEIPT_CUTOFF);
+          if (applied.has(id) || superseded) {
+            settled.add(id);
+            updates.push({ seq: entry.seq, settled: true, retryAfter: undefined });
+          } else if (cutoffIds(id) || ambiguousDeletes.has(id) ||
+              [...deletes].some((candidate) => cutoffIds(candidate) || ambiguousDeletes.has(candidate)) ||
+              (entry.mutation.operation === "delete" && error?.retryable !== false &&
+                batchPending.some((later) => later.seq > entry.seq && targetKey(later) === targetKey(entry) &&
+                  applied.has(getChangelogMutationId(later))))) {
+            // Preserve ambiguous compacted writes for repair. Replaying them
+            // could resurrect a deleted record or delete a confirmed recreate.
+            refused.add(id);
+            this.repairWanted = true;
+            updates.push({ seq: entry.seq, repairPending: true, retryAfter: undefined });
+          } else if (error?.retryable === false) {
+            settled.add(id);
+            updates.push({ seq: entry.seq, settled: true, retryAfter: undefined });
+          }
+        }
+        await this.updateOutbox(updates);
+        await this.clearSettledPrefix();
+      });
+      let pushResult = await this.pushWithRetries(mutations, batchClientId, retryUntil, beforeSend, persistResult, markSent);
+      if (pushResult === PUSH_AGE_LIMIT_REACHED) {
+        this.pushRerunRequested = true;
+        return;
+      }
+      assertCurrent();
 
       if (
         pushResult &&
         !pushResult.ok &&
         compacted.omittedMutationIds.size > 0
       ) {
-        const initiallyApplied = new Set(pushResult.applied ?? []);
-        const preservedByAppliedSuccessor = new Set(
-          [...compacted.supersedingWriteIdsByMutationId.entries()]
-            .filter(([, writeMutationIds]) =>
-              [...writeMutationIds].some(
-                (writeMutationId) => initiallyApplied.has(writeMutationId),
-              )
-            )
-            .map(([mutationId]) => mutationId),
-        );
-        const replayableOmittedMutationIds = new Set(
-          [...compacted.replacingDeleteIdsByMutationId.entries()]
-            .filter(([mutationId, deleteMutationIds]) =>
-              !preservedByAppliedSuccessor.has(mutationId) &&
-              [...deleteMutationIds].every(
-                (deleteMutationId) => !initiallyApplied.has(deleteMutationId),
-              )
-            )
-            .map(([mutationId]) => mutationId),
-        );
-        if (replayableOmittedMutationIds.size > 0) {
-          // Replay only writes whose own replacing delete failed and whose
-          // post-delete successor has not already applied. Replaying a prefix
-          // ahead of an applied successor would let the successor deduplicate
-          // instead of restoring the client's intended final state.
-          mutations = sanitizedMutations.filter((mutation) => {
-            const candidate = mutation as { mutationId?: unknown };
-            const mutationId = typeof candidate.mutationId === "string"
-              ? candidate.mutationId
-              : null;
-            if (!mutationId) return true;
-            return !compacted.omittedMutationIds.has(mutationId) ||
-              replayableOmittedMutationIds.has(mutationId);
+        const unresolved = batchPending.filter((entry) => {
+          const id = getChangelogMutationId(entry);
+          return id !== undefined && !settled.has(id) && !refused.has(id);
+        });
+        if (unresolved.some((entry) => compacted.omittedMutationIds.has(getChangelogMutationId(entry)!)) &&
+            selectBatch(unresolved, false).length === unresolved.length) {
+          // A rejected delete may leave several edits pending on one record.
+          // Let the normal outbox pass handle them if they cannot travel together.
+          mutations = sanitizedMutations.filter((_, index) => {
+            const id = getChangelogMutationId(batchPending[index]);
+            return id === undefined || (!refused.has(id) && (!compacted.omittedMutationIds.has(id) || !settled.has(id)));
           });
-          pushResult = await this.pushWithRetries(mutations, batchClientId);
+          pushResult = await this.pushWithRetries(mutations, batchClientId, retryUntil, beforeSend, persistResult, markSent);
+          if (pushResult === PUSH_AGE_LIMIT_REACHED) {
+            this.pushRerunRequested = true;
+            return;
+          }
           if (!pushResult) {
             this.pushConsecutiveFailures++;
             this.applyPushIntervalBackoff();
             return;
           }
-          pushResults.push(pushResult);
+          assertCurrent();
         }
       }
 
       if (pushResult) {
-        const appliedAcrossAttempts = new Set(
-          pushResults.flatMap((result) => result.applied ?? []),
-        );
-        const acknowledgedOmittedMutationIds = new Set(
-          [...compacted.replacingDeleteIdsByMutationId.entries()]
-            .filter(([mutationId, deleteMutationIds]) =>
-              [...deleteMutationIds].some((deleteMutationId) =>
-                appliedAcrossAttempts.has(deleteMutationId),
-              ) ||
-              [...(compacted.supersedingWriteIdsByMutationId.get(mutationId) ?? [])]
-                .some((writeMutationId) =>
-                  appliedAcrossAttempts.has(writeMutationId),
-                )
-            )
-            .map(([mutationId]) => mutationId),
-        );
-        const throughSeq = pushResult.ok
-          ? batchThroughSeq
-          : computeAckThroughSeq(
-              batchPending,
-              pushResults,
-              acknowledgedOmittedMutationIds,
-            );
-        if (throughSeq === null) {
+        assertCurrent();
+        await deferUnresolved();
+        if (settled.size === 0 && refused.size === 0) {
           this.pushConsecutiveFailures++;
           this.applyPushIntervalBackoff();
           return;
@@ -2011,18 +2424,7 @@ export class SyncEngine {
         this.pushConsecutiveFailures = 0;
 
         // If we were in backoff mode, re-establish the regular interval
-        if (this.pushIntervalBackoffActive && this.pushInterval) {
-          this.pushIntervalBackoffActive = false;
-          // Clear any pending backoff timer
-          if (this.timer) {
-            clearTimeout(this.timer);
-          }
-          // Re-establish the regular interval
-          this.timer = setInterval(() => this.processPush(), this.pushInterval);
-        }
-
-        // 3. Ack applied entries and terminal non-retryable failures
-        await this.storage.changelogAck({ throughSeq });
+        this.restorePushInterval();
 
         // 3a. Advance per-table cursors from push response (FIX-B)
         // This prevents the client from re-fetching its own changes on the next pull.
@@ -2060,29 +2462,274 @@ export class SyncEngine {
           }
         }
 
-        // If we filled the batch, there might be more
-        if (
-          throughSeq < batchThroughSeq ||
-          batchPending.length < pending.length ||
-          pending.length === this.pushBatchSize
-        ) {
-          // Schedule next batch immediately
-          setTimeout(() => this.processPush(), 0);
-        }
       } else {
         // Failure: increment consecutive failures and apply interval backoff
         this.pushConsecutiveFailures++;
         this.applyPushIntervalBackoff();
       }
+    };
+    try {
+      await this.expireOutbox();
+      if (this.storage.withSyncLock) await this.storage.withSyncLock("outbox", pushPending);
+      else await pushPending();
     } catch (err) {
-      console.error("Sync engine internal error", err);
+      if (err !== OUTBOX_CONTEXT_CHANGED) console.error("Sync engine internal error", err);
     } finally {
       this.inFlight = false;
       if (this.pushRerunRequested) {
         this.pushRerunRequested = false;
-        setTimeout(() => this.processPush(), 0);
+        const nextGeneration = this.outboxGeneration;
+        setTimeout(() => {
+          if (nextGeneration === this.outboxGeneration) void this.processPush();
+        }, 0);
       }
     }
+    if (this.repairWanted && generation === this.outboxGeneration) await this.settleRepairs();
+  }
+
+  /**
+   * Repairs refused and expired offline edits from an authoritative read.
+   * The read holds no storage lock. Applying it takes the write lock and fails
+   * if the local rows changed meanwhile, so the repair retries on its timer
+   * instead of mixing states.
+   */
+  private settleRepairs(fromTimer = false): Promise<void> {
+    if (this.repairing) return this.repairing.then(() => {});
+    // An entry with a send in flight has no outcome yet. The push pass ends by coming back here.
+    if (this.pushAttempt) return Promise.resolve();
+    if (this.repairRetryTimer || this.outboxSuspended || !this.isOnline) return Promise.resolve();
+    // Past the timer retries, a push pass may try again, but not on every tick.
+    if (!fromTimer && this.repairFailures > MAX_REPAIR_TIMER_RETRIES && Date.now() - this.repairFailedAt < 60_000) return Promise.resolve();
+    const generation = this.outboxGeneration;
+    const assertCurrent = () => {
+      if (generation !== this.outboxGeneration || this.repairAbort?.signal.aborted) throw OUTBOX_CONTEXT_CHANGED;
+    };
+    const controller = new AbortController();
+    this.repairAbort = controller;
+    const repairing = (async (): Promise<Array<[string, string[], boolean]>> => {
+      try {
+        this.repairWanted = false;
+        const repaired = await this.repairOnce(controller.signal, assertCurrent);
+        this.repairFailures = 0;
+        return repaired;
+      } catch (error) {
+        if (error === OUTBOX_CONTEXT_CHANGED || controller.signal.aborted || generation !== this.outboxGeneration || !this.isOnline) return [];
+        this.repairWanted = true;
+        this.repairFailures++;
+        this.repairFailedAt = Date.now();
+        // After a few attempts the next push pass, reconnect or restart retries.
+        if (this.repairFailures <= MAX_REPAIR_TIMER_RETRIES) {
+          clearTimeout(this.repairRetryTimer);
+          this.repairRetryTimer = setTimeout(() => {
+            this.repairRetryTimer = undefined;
+            void this.settleRepairs(true);
+          }, Math.min(60_000, 1_000 * 2 ** (this.repairFailures - 1)));
+          if (typeof this.repairRetryTimer === "object") this.repairRetryTimer.unref?.();
+        }
+        if (!(error instanceof OfflineRepairCheckpointMoved)) this.eventBus.emit({
+          type: "sync_failed", timestampMs: this.getTimestamp(),
+          context: { phase: "reconcile", error: { message: "Offline changes could not be reconciled" } },
+        });
+        return [];
+      } finally {
+        if (this.repairAbort === controller) this.repairAbort = undefined;
+      }
+    })();
+    // The slot covers the storage work only; indexing below never holds up another repair.
+    this.repairing = repairing;
+    const release = () => { if (this.repairing === repairing) this.repairing = undefined; };
+    void repairing.then(release, release);
+    return repairing.then(async (repaired) => {
+      if (repaired.length === 0) return;
+      this.eventBus.emit({
+        type: "sync_applied", timestampMs: this.getTimestamp(),
+        context: { phase: "reconcile", resources: repaired.map(([resource]) => resource) },
+      });
+      // Dependent edits that waited for the repair can go now.
+      if (!this.outboxSuspended) setTimeout(() => void this.processPush(), 0);
+      if (this.startingSync) {
+        // A slow provider here would queue the initial sync's own index updates behind it.
+        this.deferredIndexing.push(...repaired);
+        return;
+      }
+      await this.indexRepairedRows(repaired, controller.signal);
+    });
+  }
+
+  private async repairOnce(signal: AbortSignal, assertCurrent: () => void): Promise<Array<[string, string[], boolean]>> {
+    const begin = await this.withLocalWrite(async () => {
+      assertCurrent();
+      const outbox = await this.readOutbox();
+      const entries = outbox.filter((entry) => entry.repairPending && !entry.settled);
+      if (entries.length === 0) {
+        // Nothing waits for repair, so an applying marker left by an interrupted one is stale.
+        await this.advanceSharedRepairEpoch(true, true);
+        return undefined;
+      }
+      return {
+        entries, clearEpoch: await this.readClearEpoch(),
+        fingerprint: await fingerprintRepairScope(this.storage, this.schema, entries, outbox),
+      };
+    });
+    if (!begin) return [];
+    const reads = {
+      query: (payload: unknown) => this.readForRepair((_signal) => this.remote.query(payload), signal),
+      clone: (payload: unknown) => this.readForRepair((_signal) => this.remote.clone(payload), signal),
+    };
+    const snapshot = await readOfflineRepair(this.schema, this.e2ee, reads, begin.entries, this.clientId, assertCurrent);
+    // The outbox lock first, as a push pass takes it: a send still in flight, in
+    // this tab or another, must record its outcome before its entry is repaired.
+    const applying = <T>(work: () => Promise<T>) => this.storage.withSyncLock ? this.storage.withSyncLock("outbox", work) : work();
+    return applying(() => this.withLocalWrite(async () => {
+      assertCurrent();
+      const outbox = await this.readOutbox();
+      // A clear in this or another tab since the read began makes it stale, even if the same rows came back.
+      if (await this.readClearEpoch() !== begin.clearEpoch ||
+          await fingerprintRepairScope(this.storage, this.schema, begin.entries, outbox) !== begin.fingerprint) {
+        throw new OfflineRepairCheckpointMoved();
+      }
+      // Before any row changes, so another client's older snapshot cannot overwrite them.
+      await this.advanceSharedRepairEpoch(false);
+      // The index no longer matches once the rows change. Clear its marker now, stored with them, so a
+      // reload before the index update rebuilds it; the update marks it current again.
+      const indexWasCurrent = await this.invalidateSearchIndexes(snapshot.resources);
+      const rejected: DatafnChangelogEntry[] = [];
+      try {
+        await includeMissingSnapshotRows(this.storage, snapshot);
+        await applyPullResult(this.storage, snapshot.changes);
+        for (const entry of outbox) {
+          if (entry.settled || entry.repairPending || entry.staging) continue;
+          const target = changelogTarget(entry);
+          if (!target || (!snapshot.targets.has(target.key) && !snapshot.tables.has(target.resource))) continue;
+          const definition = this.schema.resources.find(({ name }) => name === target.resource);
+          const version = entry.mutation.version;
+          if (!definition || (version !== undefined && version !== definition.version)) {
+            rejected.push(entry);
+            continue;
+          }
+          try {
+            await validateOfflineMutation(this.storage, this.schema, entry.mutation);
+          } catch (error) {
+            const code = (error as { code?: unknown } | null)?.code;
+            if (code !== "NOT_FOUND" && code !== "RELATION_RESTRICTED" &&
+                code !== "DFQL_UNKNOWN_RELATION" && code !== "DFQL_UNSUPPORTED" && code !== "DFQL_INVALID") throw error;
+            // Keep the younger write queued. A discarded predecessor may have
+            // created the relation it depended on, so it cannot be shown locally.
+            continue;
+          }
+          // A storage failure ends this attempt: the repair entries stay pending and it runs again.
+          await applyOptimisticMutationToStorage(
+            this.storage, this.schema, entry.mutation, entry.timestampMs, entry.actorId ?? getChangelogClientId(entry),
+          );
+        }
+        assertCurrent();
+      } catch (error) {
+        // Only this repair's entries stay pending. Leaving the applying mark set would
+        // keep every snapshot of the database from applying for as long as it fails.
+        await this.advanceSharedRepairEpoch(true).catch(() => {});
+        throw error;
+      }
+      // Done: a snapshot another client began while this apply ran is stale too.
+      await this.advanceSharedRepairEpoch(true);
+      this.repairApplies++;
+      await this.updateOutbox([
+        ...begin.entries.map(({ seq }) => ({ seq, settled: true, repairPending: false })),
+        ...rejected.map(({ seq }) => ({ seq, settled: true })),
+      ]);
+      await this.clearSettledPrefix();
+      for (const entry of rejected) this.eventBus.emit({
+        type: "mutation_rejected", resource: entry.mutation.resource, ids: [entry.mutation.id],
+        mutationId: getChangelogMutationId(entry), clientId: getChangelogClientId(entry),
+        timestampMs: this.getTimestamp(), action: entry.mutation.operation,
+        context: { code: "CONFLICT", message: "Offline change was written for an older schema version", path: "$" },
+      } as any);
+      return snapshot.resources.map((resource): [string, string[], boolean] => [resource, [
+        ...recordIds(snapshot.changes.records[resource] ?? []),
+        ...(snapshot.changes.deleted[resource] ?? []),
+      ], indexWasCurrent.has(resource)]);
+    }));
+  }
+
+  private async readForRepair<T>(read: (signal: AbortSignal) => Promise<T>, stopped: AbortSignal): Promise<T> {
+    const controller = new AbortController();
+    const stop = () => controller.abort();
+    stopped.addEventListener("abort", stop);
+    const timer = setTimeout(stop, 15_000);
+    try {
+      if (stopped.aborted) throw OUTBOX_CONTEXT_CHANGED;
+      const interrupted = new Promise<never>((_, reject) => {
+        controller.signal.addEventListener("abort", () => reject(new Error("Offline repair read interrupted")), { once: true });
+      });
+      return await Promise.race([read(controller.signal), interrupted]);
+    } finally {
+      clearTimeout(timer);
+      stopped.removeEventListener("abort", stop);
+    }
+  }
+
+  /** Clears the stored current-marker of each search index among `resources`; returns those that had it. */
+  private async invalidateSearchIndexes(resources: readonly string[]): Promise<Set<string>> {
+    const was = new Set<string>();
+    if (!this.searchProvider || isNativeBackedSearchProvider(this.searchProvider)) return was;
+    for (const resource of resources) {
+      const fingerprint = this.getSearchIndexFingerprint(resource);
+      if (!fingerprint) continue;
+      if (await isSearchIndexMarkedCurrent({ storage: this.storage, resource, fingerprint })) was.add(resource);
+      await this.clearSearchIndexComplete(resource);
+    }
+    return was;
+  }
+
+  private async indexRepairedRows(repaired: Array<[string, string[], boolean]>, signal: AbortSignal) {
+    const searchProvider = this.searchProvider;
+    if (!searchProvider || isNativeBackedSearchProvider(searchProvider)) return;
+    for (const [resource, ids, wasCurrent] of repaired) {
+      if (signal.aborted) return;
+      try {
+        await indexStoredRecords(searchProvider, this.storage, resource, ids);
+        // The marker was cleared when the rows changed, so a reload before this point rebuilds the index.
+        if (wasCurrent) await this.markSearchIndexComplete(resource);
+      } catch {
+        await this.clearSearchIndexComplete(resource);
+      }
+    }
+  }
+
+  private scheduleDeferredPush(delay: number) {
+    this.clearDeferredPush();
+    if (delay === Infinity) return;
+    this.deferredPushTimer = setTimeout(() => void this.processPush(), Math.min(Math.max(0, delay), 2 ** 31 - 1));
+    if (typeof this.deferredPushTimer === "object") this.deferredPushTimer.unref?.();
+  }
+
+  async closeStorage(shouldClose: () => boolean = () => true) {
+    const close = () => this.withLocalWrite(async () => {
+      // Judged under the write lock: a newer client may have taken the adapter meanwhile.
+      if (shouldClose()) await this.storage.close();
+    });
+    if (!this.pushAttempt) return close();
+    // A context switch can finish while its old connection records a reply.
+    void this.pushAttempt.then(close, close).catch(() => {});
+  }
+
+  private async sendOutboxAttempt(
+    payload: unknown,
+    beforeSend: () => void,
+    markSent: () => Promise<void>,
+    record: (response: any) => Promise<void>,
+  ): Promise<any> {
+    beforeSend();
+    const attempt = (async () => {
+      // The sent mark is stored just before the request leaves, after any header, route and credential
+      // setup that can still fail without sending anything.
+      const response = await (this.remote instanceof DefaultHttpTransport
+        ? this.remote.pushOutbox(payload, async () => { beforeSend(); await markSent(); })
+        : markSent().then(() => this.remote.push(payload)));
+      await record(response);
+      return response;
+    })();
+    this.pushAttempt = attempt;
+    try { return await attempt; } finally { this.pushAttempt = undefined; }
   }
 
   /**
@@ -2092,8 +2739,12 @@ export class SyncEngine {
    */
   private async pushWithRetries(
     mutations: any[],
-    clientId = this.clientId,
-  ): Promise<PushSyncResult | null> {
+    clientId: string,
+    retryUntil: number,
+    beforeSend: () => void,
+    persistResult: (result: PushSyncResult, sent: ReadonlySet<string>) => Promise<void>,
+    markSent: (sent: ReadonlySet<string>) => Promise<void>,
+  ): Promise<PushSyncResult | null | typeof PUSH_AGE_LIMIT_REACHED> {
     let attempt = 0;
     // Initial attempt (0) + retries
     const maxAttempts = 1 + this.pushMaxRetries;
@@ -2128,6 +2779,7 @@ export class SyncEngine {
         transformedPayload,
       );
     } catch (err: any) {
+      if (this.getTimestamp() >= retryUntil) return PUSH_AGE_LIMIT_REACHED;
       // beforeSync failed, emit sync_failed and return
       this.eventBus.emit({
         type: "sync_failed",
@@ -2144,13 +2796,27 @@ export class SyncEngine {
     }
 
     while (attempt < maxAttempts) {
+      if (this.getTimestamp() >= retryUntil) return PUSH_AGE_LIMIT_REACHED;
       attempt++;
+      let committing = false;
       try {
-        const response: any = await this.remote.push(payloadForRemote);
+        const sentIds = new Set<string>((payloadForRemote?.mutations ?? [])
+          .map((mutation: { mutationId?: unknown }) => mutation?.mutationId)
+          .filter((id: unknown): id is string => typeof id === "string"));
+        const response: any = await this.sendOutboxAttempt(payloadForRemote, beforeSend, () => markSent(sentIds), async (response) => {
+          const result = response.result;
+          if (result && (response.ok || result.applied?.length || hasTerminalMutationError(result) ||
+            (attempt === maxAttempts && result.errors?.some((error: PushMutationError) => error.retryable === true)))) {
+            committing = true;
+            // A hook may have changed what travels, so only that can be acknowledged.
+            await persistResult(result, new Set<string>((payloadForRemote?.mutations ?? [])
+              .map((mutation: { mutationId?: unknown }) => mutation?.mutationId)
+              .filter((id: unknown): id is string => typeof id === "string")));
+          }
+        });
 
-        if (response.result && (response.ok || hasTerminalMutationError(response.result))) {
+        if (committing) {
           const result = response.result as PushSyncResult;
-
           // Run afterSync hooks (fail-open) (HOOK-001)
           await runAfterSync(
             this.plugins,
@@ -2180,6 +2846,8 @@ export class SyncEngine {
           });
         }
       } catch (err: any) {
+        if (committing || err === OUTBOX_CONTEXT_CHANGED) throw err;
+        if (err === PUSH_AGE_LIMIT_REACHED || this.getTimestamp() >= retryUntil) return PUSH_AGE_LIMIT_REACHED;
         // If this was the last attempt
         if (attempt === maxAttempts || err.retryable === false) {
           this.eventBus.emit({
@@ -2213,12 +2881,26 @@ export class SyncEngine {
         });
         
         // Wait before next retry
-        await sleep(delay);
+        await sleep(Math.min(delay, Math.max(0, retryUntil - this.getTimestamp())));
         // Loop to retry
       }
     }
 
     return null;
+  }
+
+  /** Keys of the records that queued merges create rather than update. Unknown counts as creating. */
+  private mergesThatCreate(entries: readonly DatafnChangelogEntry[]): Set<string> {
+    return new Set(entries.flatMap(({ mutation: { operation, resource, id }, creates }) =>
+      operation === "merge" && creates !== false && typeof resource === "string" && typeof id === "string"
+        ? [JSON.stringify([resource, id])] : []));
+  }
+
+  private restorePushInterval(): void {
+    if (!this.pushIntervalBackoffActive || !this.pushInterval || this.outboxSuspended) return;
+    this.pushIntervalBackoffActive = false;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = setInterval(() => this.processPush(), this.pushInterval);
   }
 
   private applyPushIntervalBackoff(): void {

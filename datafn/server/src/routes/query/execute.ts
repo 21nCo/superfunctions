@@ -169,7 +169,7 @@ async function executeRelationQuery(
     store,
     Array.isArray(query.omit) ? (query.omit as string[]) : undefined,
     query.metadata as Record<string, unknown> | undefined,
-    { visibleJoinRowsOnly: isMetadataOnlyRelationSelect(query.select) },
+    { visibleJoinRowsOnly: isMetadataOnlyRelationSelect(query.select), relationPage: true },
   );
   let data = normalizeRelationQueryValue(materialized[relationName]);
   if (Array.isArray(query.sort)) {

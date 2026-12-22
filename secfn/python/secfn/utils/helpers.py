@@ -83,8 +83,8 @@ def is_expired(expires_at: Optional[int]) -> bool:
 
 
 # Field names (lower-cased, without separators) whose values are always
-# redacted, and name endings that mark a credential, such as "accesstoken" or
-# "clientsecret".
+# redacted, and name endings that mark a credential, such as "accesstoken",
+# "clientsecret", "proxyauthorization", "setcookie" or "secretvalue".
 SENSITIVE_FIELDS = {
     "value",
     "key",
@@ -101,6 +101,10 @@ SENSITIVE_FIELDS = {
     "connectionstring",
 }
 SENSITIVE_SUFFIXES = (
+    "value",
+    "authorization",
+    "cookie",
+    "connectionstring",
     "password",
     "secret",
     "token",

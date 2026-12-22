@@ -19,6 +19,8 @@ type BillFnConfig = {
   queue?: QueueAdapter<{ type: "webhook-event"; provider: BillingProviderName; providerEventId: string }>;
   auth?: {
     resolveSubject?: (request: Request) => Promise<BillableSubject | null> | BillableSubject | null;
+    resolveCustomer?: (subject: BillableSubject, request: Request) =>
+      BillFnCheckoutContact | undefined | Promise<BillFnCheckoutContact | undefined>;
     /** Trust a `subject` sent in the request; only for trusted server-to-server callers. */
     allowClientSubject?: boolean;
   };
@@ -27,6 +29,9 @@ type BillFnConfig = {
     authorize?: (input: BillFnRefundAuthorizationInput) => Promise<boolean> | boolean;
   };
   checkout?: {
+    allowedReturnOrigins?: string[];
+    allowAnyReturnUrl?: boolean;
+    allowClientCustomer?: boolean;
     isPriceEligible?: (input: {
       billingAccountId: string;
       planKey: string;
@@ -116,6 +121,35 @@ needs a subject:
   read or change any account, so use it only when every caller that can reach
   the router is trusted, such as a backend-only deployment behind its own
   authentication.
+
+## Checkout Through the Router
+
+Set `checkout.allowedReturnOrigins` to the exact origins that may receive a
+customer after checkout. Use the origin without a path or trailing slash and
+include any nondefault port. URLs must be absolute and free of credentials.
+Use HTTPS, or explicitly list an HTTP loopback origin for local development.
+
+Set `auth.resolveCustomer` to look up the billing contact using the subject
+resolved by the router. Return the contact's `email`, `name`, or both. Return
+`undefined` to let the checkout provider collect the contact if needed.
+
+```ts
+const billfn = createBillFn({
+  // ...
+  checkout: { allowedReturnOrigins: ["https://app.example.com"] },
+  auth: {
+    resolveSubject,
+    resolveCustomer: (subject) => lookupBillingContact(subject),
+  },
+});
+```
+
+To accept caller-chosen origins, omit the allowlist and set
+`checkout.allowAnyReturnUrl: true`. The same URL format and protocol rules
+apply. For trusted callers, `checkout.allowClientCustomer: true` lets a
+supplied request `customer` take precedence over `auth.resolveCustomer`.
+The `customer` object contains any caller-supplied billing address. Host code
+can supply a billing address directly with `billfn.createCheckout()`.
 
 ## Refunds Through the Router
 
@@ -529,6 +563,31 @@ supplied for a `prorated_remaining_period` refund and does not compute one.
 Production must set `environment: "live_mode"` with a live mode Dodo key. The
 Dodo adapter calls Dodo's test mode (`https://test.dodopayments.com`) when
 `environment` is not set, where a live key is rejected.
+
+## Checkout trials
+
+Set `trialDays` to a positive whole number on a recurring catalog price to
+offer a BillFn-managed trial. A plan's optional `family` groups its trial
+eligibility with other plans, such as `family: "pro"` for Pro Basic and Pro
+Plus. With no `family`, BillFn uses the plan's `planKey`. Use stable family
+keys across catalog changes.
+
+BillFn checks the account's recorded subscriptions when it creates a checkout.
+A subscription linked to a completed BillFn trial checkout counts toward the
+family on that checkout, including after cancellation. A recorded subscription
+in the `trialing` state also counts. Checkouts opened before any completed trial
+is recorded can each offer it.
+
+For Dodo, keep the product trial disabled if all offers should follow the
+BillFn catalog. For prices with a catalog trial, BillFn explicitly asks Dodo
+to disable the trial when the account has used it. Prices without a catalog
+trial use Dodo's product settings. Apple introductory offers are managed by
+the App Store.
+
+Upgrade Core and the Dodo adapter together to use this policy. Adapters opt
+into BillFn-managed trials through `checkoutTrialOverride` and honor the
+checkout decision. For Dodo, a denial uses the zero-day override. Other
+adapters keep their existing checkout behavior.
 
 ## Discounted Prices
 
