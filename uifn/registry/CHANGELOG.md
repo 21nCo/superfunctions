@@ -1,8 +1,12 @@
 # Changelog
 
+## 0.0.36
+
+- Update theme, component and recipe pins in the preset and source-install catalog for theme stylesheet validation.
+
 ## 0.0.35
 
-- Update exact UIfn dependencies for theme stylesheet validation.
+- Update styled component and recipe pins in the preset and source-install catalog.
 
 ## 0.0.34
 

@@ -1,8 +1,12 @@
 # Changelog
 
+## 0.0.37
+
+- Update exact UIfn dependency pins for theme stylesheet validation.
+
 ## 0.0.36
 
-- Update exact UIfn dependency pins for `@uifn/core` 0.0.35.
+- Apply inline CSS strings after generated part styles, including during reactive updates.
 
 ## 0.0.35
 

@@ -1,8 +1,12 @@
 # Changelog
 
+## 0.0.25
+
+- Update exact UIfn dependency pins for theme stylesheet validation.
+
 ## 0.0.24
 
-- Update exact UIfn dependencies for theme stylesheet validation.
+- Align the styled recipe contracts with @uifn/recipes 0.0.16.
 
 ## 0.0.23
 

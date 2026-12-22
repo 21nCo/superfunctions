@@ -1,8 +1,12 @@
 # Changelog
 
+## 0.0.36
+
+- Keep the UIfn front door, Core and Registry aligned for the theme stylesheet validation update.
+
 ## 0.0.35
 
-- Align version with the `uifn` front-door package and `@uifn/registry` 0.0.35.
+- Keep the UIfn front door, Core and Registry aligned for the styled Svelte string-style update.
 
 ## 0.0.34
 

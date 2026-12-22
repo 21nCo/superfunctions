@@ -1,8 +1,12 @@
 # Changelog
 
+## 0.0.37
+
+- Update generated stories for the refreshed registry catalog.
+
 ## 0.0.36
 
-- Update exact UIfn dependencies for theme stylesheet validation.
+- Update generated stories for the refreshed registry catalog.
 
 ## 0.0.35
 

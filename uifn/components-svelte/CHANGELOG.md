@@ -1,8 +1,12 @@
 # Changelog
 
+## 0.0.36
+
+- Update exact UIfn dependency pins for theme stylesheet validation.
+
 ## 0.0.35
 
-- Update exact UIfn dependencies for theme stylesheet validation.
+- Accept CSS strings on styled parts such as Button.Root and preserve their precedence over styles for that part.
 
 ## 0.0.34
 

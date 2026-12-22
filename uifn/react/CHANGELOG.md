@@ -1,8 +1,12 @@
 # Changelog
 
+## 0.0.37
+
+- Update exact UIfn dependency pins for theme stylesheet validation.
+
 ## 0.0.36
 
-- Update exact UIfn dependency pins for `@uifn/core` 0.0.35.
+- Update exact UIfn pins for the styled Svelte string-style update.
 
 ## 0.0.35
 
