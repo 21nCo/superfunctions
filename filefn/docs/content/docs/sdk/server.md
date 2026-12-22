@@ -124,7 +124,8 @@ confirmed the abort or while the session's own object may remain.
 ## Bound domain services
 
 The public `FileFn.services` bundle is available in `@filefn/server` 0.2.0.
-It contains `files`, `uploads`, `grants`, `shares`, `processing`, and `policies`.
+It contains `files`, `downloads`, `uploads`, `grants`, `shares`, `processing`, and `policies`.
+`downloads` is the file source for [`createDownloadMount`](../features/downloads#mounting-downloads-in-your-own-routes).
 These are the same instances used by the facade and router, bound to the same
 schema, namespace, database, storage, policies, quota provider, and event emitter.
 No separately constructed service or table access is needed.

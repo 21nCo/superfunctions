@@ -6,8 +6,11 @@
  * response.
  */
 
+import type { FileProviderContext } from '@superfunctions/files';
+import { getStorageCapabilities, type StorageAdapter } from '@superfunctions/storage';
 import { ErrorCodes, FileFnError } from './errors.js';
-import type { createFileService } from './files/service.js';
+import type { FileService } from './files/service.js';
+import { resolveStorageTarget, type PolicyRegistry } from './policies.js';
 
 /**
  * Content types served inline. None of them can run script in the page's
@@ -247,15 +250,13 @@ export interface DownloadDescriptor {
 }
 
 /**
- * Descriptor returned by `DownloadMountFiles.getDownloadUrl`. `source` says
- * where it came from: `'signed'` for a storage signer's result, `'proxy'` when
- * storage cannot sign. The mount routes, caches and reports by `source` alone,
- * never by the URL, and omits it from HTTP responses. A result without it is
- * refused.
+ * Result of `DownloadMountFiles.getDownloadUrl`. `source` says where it came
+ * from: `'signed'` for a storage signer's descriptor, `'proxy'` when storage
+ * cannot sign (the mount then uses its own `proxyUrl`). The mount routes,
+ * caches and reports by `source` alone, never by the URL, and omits it from
+ * HTTP responses. A result without it is refused.
  */
-export interface DownloadMountDescriptor extends DownloadDescriptor {
-  source: 'signed' | 'proxy';
-}
+export type DownloadMountDescriptor = ({ source: 'signed' } & DownloadDescriptor) | { source: 'proxy' };
 
 /** Minimal file record shape returned by `DownloadMountFiles.getFile`. */
 export interface DownloadMountFileRecord {
@@ -266,11 +267,13 @@ export interface DownloadMountFileRecord {
 export interface DownloadMountVersionRecord {
   fileId: string;
   versionId: string;
+  /** Whether the storage holding this version can stream it through `getDownloadStream`. */
+  canStream: boolean;
 }
 
 /**
  * The calls a download mount makes. Each one authorises the caller in `ctx`.
- * `fileServiceDownloads` provides them for FileFn's own file service.
+ * `fileFn.services.downloads` provides them for FileFn's own files.
  */
 export interface DownloadMountFiles<Ctx> {
   getFile(fileId: string, ctx: Ctx): Promise<DownloadMountFileRecord>;
@@ -290,24 +293,59 @@ export interface DownloadMountFiles<Ctx> {
   }>;
 }
 
-/** FileFn's own file service, as `fileFn.services.files` exposes it. */
-type FileService = ReturnType<typeof createFileService>;
-
 /**
- * Adapts `fileFn.services.files` to a download mount, stating whether each
- * descriptor was signed. `FileService` sets the `headers` key (possibly to
- * `undefined`) on every signer result and never on its unsigned fallback.
+ * The `DownloadMountFiles` behind `fileFn.services.downloads`. It signs with
+ * the storage adapter itself, so the branch that makes a descriptor states its
+ * `source`, and reads capabilities for the file's own storage target: a routed
+ * adapter has every method even when that target cannot stream or sign.
  */
-export function fileServiceDownloads(
-  service: FileService,
-): DownloadMountFiles<Parameters<FileService['getDownloadUrl']>[2]> {
+export function createFileDownloads(config: {
+  service: Pick<FileService, 'getFile' | 'getDownloadStream'>;
+  storage: StorageAdapter;
+  policies: Pick<PolicyRegistry, 'get'>;
+  signedUrlTtlSeconds?: number;
+}): DownloadMountFiles<FileProviderContext> {
+  const { service, storage, policies, signedUrlTtlSeconds = 900 } = config;
+
+  /** The authorised version (the current one by default) and what its storage target can do. */
+  async function resolveVersion(fileId: string, versionId: string | undefined, ctx: FileProviderContext) {
+    const targetVersionId = versionId || (await service.getFile(fileId, ctx)).currentVersionId;
+    // With a version ID, `getFile` also requires that version of the file to exist.
+    const file = targetVersionId ? await service.getFile(fileId, ctx, targetVersionId) : undefined;
+    if (!file?.versionId || !file.storageKey) {
+      throw new FileFnError(ErrorCodes.NOT_FOUND, 'Version not found', 404);
+    }
+    const target = resolveStorageTarget(policies.get(file.policy) ?? {});
+    return {
+      versionId: file.versionId,
+      storageKey: file.storageKey,
+      mimeType: file.mimeType,
+      target,
+      capabilities: getStorageCapabilities(storage, target),
+    };
+  }
+
   return {
     getFile: (fileId, ctx) => service.getFile(fileId, ctx),
-    getVersion: (fileId, versionId, ctx) => service.getVersion(fileId, versionId, ctx),
+    async getVersion(fileId, versionId, ctx) {
+      const version = await resolveVersion(fileId, versionId, ctx);
+      return {
+        fileId,
+        versionId: version.versionId,
+        canStream: Boolean(storage.openDownloadStream) && version.capabilities.proxyStreamingDownload !== false,
+      };
+    },
     getDownloadStream: (fileId, versionId, ctx) => service.getDownloadStream(fileId, versionId, ctx),
     async getDownloadUrl(fileId, versionId, ctx) {
-      const result = await service.getDownloadUrl(fileId, versionId, ctx);
-      return { ...result, source: Object.hasOwn(result, 'headers') ? 'signed' : 'proxy' };
+      const { storageKey, mimeType, target, capabilities } = await resolveVersion(fileId, versionId, ctx);
+      if (!capabilities.signedDownloadUrls || !storage.signDownloadUrl) return { source: 'proxy' };
+      const { url, headers } = await storage.signDownloadUrl({
+        key: storageKey,
+        target,
+        expiresInSeconds: signedUrlTtlSeconds,
+        ...signedDownloadConstraints(mimeType),
+      });
+      return { source: 'signed', url, headers };
     },
   };
 }
@@ -321,8 +359,9 @@ export interface DownloadMountDiagnostic {
   reason?: string;
   /**
    * The file and version asked for. When the request failed before they were
-   * looked up, only values shaped like FileFn's generated IDs are reported;
-   * anything else is `[REDACTED]`, since a caller can put any text there.
+   * confirmed to exist, only values shaped like the IDs FileFn's server and
+   * client generate are reported; anything else is `[REDACTED]`, since a caller
+   * can put any text there.
    */
   fileId: string;
   versionId?: string;
@@ -356,7 +395,7 @@ export interface DownloadMountOptions<Ctx> {
    * Set only when the storage signer also enforces `Content-Disposition: attachment`
    * for attachment downloads (for example through a custom `files.getDownloadUrl`
    * that applies `options.disposition`, or storage metadata that forces
-   * attachment delivery). FileFn's built-in `FileService.getDownloadUrl` passes
+   * attachment delivery). FileFn's own `services.downloads` passes
    * only `responseContentType`, not `Content-Disposition`, so leaving this
    * `false` (the default) routes omitted and explicit `attachment` descriptors
    * through `proxyUrl` even when `signerGuaranteesSafeHeaders` is `true`. Has
@@ -386,8 +425,14 @@ export interface DownloadMountRequest<Ctx> {
 
 const REDACTED = '[REDACTED]';
 const PLAIN_ID = /^[A-Za-z0-9_-]{1,64}$/;
-/** IDs from `generateFileFnId`, including the older `<prefix>_<time>_<random>` form. */
-const GENERATED_ID = /^(?:file|ver)_[0-9a-z_]{1,26}$/;
+/** Any ID of a file or version that exists; a client-chosen file ID has up to 69 characters. */
+const STORED_ID = /^[A-Za-z0-9_-]{1,69}$/;
+/**
+ * IDs from the server's `generateFileFnId`, including the older
+ * `<prefix>_<time>_<random>` form, and from the client's `generateFileId`
+ * (`file_` and 32 hex digits).
+ */
+const GENERATED_ID = /^(?:(?:file|ver)_[0-9a-z_]{1,26}|file_[0-9a-f]{32})$/;
 
 /** An identifier as diagnostics may carry it: whole when it matches, else redacted. */
 function reportedId(value: string, allowed: RegExp): string {
@@ -452,21 +497,22 @@ function failureOf(error: unknown): FailureShape {
 }
 
 /**
- * Authorises the caller and verifies that the requested version—or the file's
- * current version when `versionId` is omitted—exists, without invoking the
- * storage signer.
+ * Authorises the caller and verifies that the requested version (the file's
+ * current one when `versionId` is omitted) exists, without invoking the
+ * storage signer. Returns whether its storage can stream it.
  */
 async function authorizeDownloadTarget<Ctx>(
   files: DownloadMountFiles<Ctx>,
   fileId: string,
   versionId: string | undefined,
   ctx: Ctx,
-): Promise<void> {
+): Promise<boolean> {
   const targetVersionId = versionId ?? (await files.getFile(fileId, ctx)).currentVersionId;
   const version = targetVersionId ? await files.getVersion(fileId, targetVersionId, ctx) : undefined;
   if (version?.fileId !== fileId || version.versionId !== targetVersionId) {
     throw new FileFnError(ErrorCodes.NOT_FOUND, 'Version not found', 404);
   }
+  return version.canStream === true;
 }
 
 function guardDownloadStream(
@@ -545,6 +591,8 @@ export interface DownloadMount<Ctx> {
  * - Default and explicit `attachment` descriptors also point at the host's
  *   proxy unless `signerEnforcesAttachment` is set alongside
  *   `signerGuaranteesSafeHeaders`.
+ * - A proxy descriptor is issued only for an existing version whose storage can
+ *   stream it; otherwise the request fails as unavailable.
  * - Any descriptor coming from a storage signer is sent with `no-store`,
  *   regardless of URL shape; host proxy descriptors are `private, no-cache`.
  * - Failures answer with the stable FileFn status and code, or a generic 500,
@@ -561,14 +609,14 @@ export function createDownloadMount<Ctx>(options: DownloadMountOptions<Ctx>): Do
     onDiagnostic,
   } = options;
 
-  /** `verified` is true once the file service has accepted the file and version. */
+  /** `verified` is true once the file and version are known to exist for this caller. */
   function report(
     request: DownloadMountRequest<Ctx>,
     verified: boolean,
     event: Omit<DownloadMountDiagnostic, 'fileId' | 'versionId' | 'correlationId'>,
   ): void {
     if (!onDiagnostic) return;
-    const allowed = verified ? PLAIN_ID : GENERATED_ID;
+    const allowed = verified ? STORED_ID : GENERATED_ID;
     const { fileId, versionId, correlationId } = request;
     const diagnostic: DownloadMountDiagnostic = {
       ...event,
@@ -587,9 +635,14 @@ export function createDownloadMount<Ctx>(options: DownloadMountOptions<Ctx>): Do
     }
   }
 
-  function failed(operation: DownloadMountDiagnostic['operation'], request: DownloadMountRequest<Ctx>, error: unknown, reason?: string): Response {
+  function failed(
+    operation: DownloadMountDiagnostic['operation'],
+    request: DownloadMountRequest<Ctx>,
+    error: unknown,
+    { reason, verified = false }: { reason?: string; verified?: boolean } = {},
+  ): Response {
     const failure = failureOf(error);
-    report(request, false, { operation, outcome: 'error', reason, ...failure });
+    report(request, verified, { operation, outcome: 'error', reason, ...failure });
     const { status, ...body } = failure;
     return Response.json(
       { ok: false, error: body, requestId: request.requestId },
@@ -603,46 +656,38 @@ export function createDownloadMount<Ctx>(options: DownloadMountOptions<Ctx>): Do
       const versionId = request.versionId || undefined;
       const disposition = request.disposition === 'inline' ? 'inline' : 'attachment';
       try {
-        let descriptor: DownloadDescriptor;
-        let isProxy: boolean;
-        let reason: string | undefined;
+        // Why the host's proxy serves this download; undefined to use the signer.
+        let proxyReason: string | undefined;
+        let descriptor: DownloadDescriptor | undefined;
         if (!signerGuaranteesSafeHeaders) {
-          // Authorise and validate the target version without minting a signed
-          // URL from a signer that cannot guarantee safe delivery headers.
-          await authorizeDownloadTarget(files, fileId, versionId, ctx);
-          descriptor = { url: proxyUrl(fileId, versionId, disposition) };
-          isProxy = true;
-          reason = 'signer-headers-unverified';
+          // No URL is minted by a signer that cannot guarantee safe headers.
+          proxyReason = 'signer-headers-unverified';
         } else if (disposition === 'attachment' && !signerEnforcesAttachment) {
-          // Built-in FileService signing sets responseContentType only, not
-          // Content-Disposition: attachment. Route attachment downloads through
-          // the host proxy unless the signer enforces attachment delivery.
-          await authorizeDownloadTarget(files, fileId, versionId, ctx);
-          descriptor = { url: proxyUrl(fileId, versionId, disposition) };
-          isProxy = true;
-          reason = 'signer-attachment-unverified';
+          // FileFn signs responseContentType only, not Content-Disposition.
+          proxyReason = 'signer-attachment-unverified';
         } else {
           const resolved = await files.getDownloadUrl(fileId, versionId, ctx, { disposition });
-          if (resolved.source === 'proxy') {
-            descriptor = { url: proxyUrl(fileId, versionId, disposition) };
-            isProxy = true;
-            reason = 'storage-cannot-sign';
-          } else if (resolved.source !== 'signed') {
-            // An untyped host left `source` out: refuse instead of guessing.
-            return failed('describe', request, undefined, 'descriptor-source-missing');
+          if (resolved.source === 'signed') {
+            descriptor = { url: resolved.url, ...(resolved.headers ? { headers: resolved.headers } : {}) };
+          } else if (resolved.source === 'proxy') {
+            proxyReason = 'storage-cannot-sign';
           } else {
-            descriptor = {
-              url: resolved.url,
-              ...(resolved.headers !== undefined ? { headers: resolved.headers } : {}),
-            };
-            isProxy = false;
+            // An untyped host left `source` out: refuse instead of guessing.
+            return failed('describe', request, undefined, { reason: 'descriptor-source-missing' });
           }
         }
-        report(request, true, { operation: 'describe', outcome: isProxy ? 'proxy' : 'signed', reason });
+        if (!descriptor) {
+          // Every proxy URL names an existing version its storage can stream.
+          if (!(await authorizeDownloadTarget(files, fileId, versionId, ctx))) {
+            return failed('describe', request, undefined, { reason: 'storage-cannot-stream', verified: true });
+          }
+          descriptor = { url: proxyUrl(fileId, versionId, disposition) };
+        }
+        report(request, true, { operation: 'describe', outcome: proxyReason ? 'proxy' : 'signed', reason: proxyReason });
         return Response.json(
           { ok: true, data: descriptor, requestId },
           // Per caller either way; a signer descriptor must never be cached.
-          { status: 200, headers: { 'Cache-Control': isProxy ? 'private, no-cache' : 'no-store' } },
+          { status: 200, headers: { 'Cache-Control': proxyReason ? 'private, no-cache' : 'no-store' } },
         );
       } catch (error) {
         return failed('describe', request, error);
@@ -652,10 +697,12 @@ export function createDownloadMount<Ctx>(options: DownloadMountOptions<Ctx>): Do
     async proxy(request: DownloadMountRequest<Ctx>): Promise<Response> {
       const { fileId, ctx } = request;
       const versionId = request.versionId || undefined;
+      let verified = false;
       let openedStream: ReadableStream | undefined;
       let openedReader: ReadableStreamDefaultReader<unknown> | undefined;
       try {
         const result = await files.getDownloadStream(fileId, versionId, ctx);
+        verified = true;
         openedStream = result.stream;
         const headers = buildDownloadHeaders(result);
         // Inline only when asked for and the type is safe; a download by default.
@@ -686,7 +733,7 @@ export function createDownloadMount<Ctx>(options: DownloadMountOptions<Ctx>): Do
         } catch {
           // Best-effort cleanup of an unreturned stream.
         }
-        return failed('proxy', request, error);
+        return failed('proxy', request, error, { verified });
       }
     },
   };
