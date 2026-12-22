@@ -155,14 +155,15 @@ during a migration, as a new file and version. It does not copy, read or move
 the object; it checks it with one HEAD (`statObject`). It is a trusted
 server-side API with no route and no caller context: the caller decides the owner.
 
-Import only objects that FileFn did not upload. A key that contains a FileFn
-version ID (`ver_` followed by 20 lowercase base32 characters, matched in any
-letter case) belongs to an upload, whose cleanup may be deleting the object, so a
-new import of it fails with `400 FILEFN_INVALID_REQUEST`. The check looks only at
-the key: copy an object that another FileFn installation wrote to a new key
-before importing it. An import of such a key that is already registered still
-returns its file, and one that stopped after writing its file row can be completed
-by the same owner with the same `fileId`, unless that file has since been deleted.
+A key that contains a FileFn version ID (`ver_` followed by 20 Crockford base32
+characters, in any letter case) belongs to an upload, whose cleanup may be
+deleting the object, so a new import of it fails with `400 FILEFN_INVALID_REQUEST`.
+The check looks only at the key: copy an object that another FileFn installation
+wrote to a new key before importing it. Any other key can be imported, including
+upload keys from FileFn versions whose version IDs had an earlier format. An
+import of a reserved key that is already registered still returns its file, and
+one that stopped after writing its file row can be completed by the same owner
+and tenant with the same `fileId`, unless that file has since been deleted.
 
 ```ts
 const { file, version, created } = await fileFn.services.files.importObject({

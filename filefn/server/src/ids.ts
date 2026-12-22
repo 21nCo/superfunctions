@@ -11,9 +11,12 @@ const RANDOM_LENGTH = 20;
 const VERSION_ID_IN_KEY = new RegExp(`ver_[${ALPHABET}]{${RANDOM_LENGTH}}`, 'i');
 
 /**
- * Whether a storage key contains a version ID. Every upload key does (upload
- * init refuses a custom path that leaves it out), and so do the part and
- * stitched keys derived from it.
+ * Whether a storage key contains a version ID `generateFileFnId` made. The key
+ * of every session that allocated its version at init does (init refuses a
+ * custom path that leaves it out), and so do the part and stitched keys derived
+ * from it. IDs in the earlier `<time36>_<random36>` format are not matched:
+ * ordinary names fit that shape, and the expiry sweep never deletes the final
+ * objects of the sessions that used them.
  */
 export function containsFileFnVersionId(key: string): boolean {
   return VERSION_ID_IN_KEY.test(key);

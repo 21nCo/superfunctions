@@ -16,8 +16,9 @@ export const DEFAULT_IMPORT_POLICY = 'default';
 
 export interface ImportObjectInput {
   /**
-   * Key of the object, already stored in the policy's storage target. A key
-   * containing a FileFn version ID belongs to an upload and is refused.
+   * Key of the object, already stored in the policy's storage target. A new
+   * import of a key containing a FileFn version ID (`ver_` and 20 Crockford
+   * base32 characters, in any letter case) is refused: it belongs to an upload.
    */
   storageKey: string;
   /** Owner of the new file. */
@@ -249,7 +250,7 @@ export function createImportObject(deps: ImportObjectDeps) {
     return { file, version, created: false };
   }
 
-  /** Whether `row` is the file row an earlier import of this object by the same owner wrote. */
+  /** Whether `row` is the file row an earlier import of this object by the same owner and tenant wrote. */
   const isOwnClaim = (row: FileRecord | null, request: ParsedImport, versionId: string) =>
     row !== null
     && row.currentVersionId === versionId
@@ -336,10 +337,15 @@ export function createImportObject(deps: ImportObjectDeps) {
     // its row (see `afterFailedInsert`); every other doubt keeps the record, so
     // usage is only ever over-counted, never lost.
     await recordUsage(request, request.size);
-    // The file may have been deleted while usage was recorded.
-    if (resumeOnly && !isOwnClaim(await findFile(fileId), request, versionId)) {
-      await takeBackUsage(request, fileId);
-      throw reservedUploadKey();
+    // The file may have been deleted while usage was recorded. No version insert
+    // was tried yet, so the usage is taken back whichever way this fails.
+    if (resumeOnly) {
+      try {
+        if (!isOwnClaim(await findFile(fileId), request, versionId)) throw reservedUploadKey();
+      } catch (error) {
+        await takeBackUsage(request, fileId);
+        throw error;
+      }
     }
     const version: FileVersionRecord = {
       versionId,
@@ -411,7 +417,7 @@ export function createImportObject(deps: ImportObjectDeps) {
     // Nor an upload's own object, which cleanup may be deleting: after its
     // reference lookup it would not see the import. The shape of the key decides,
     // since the session row may already be gone. An import the same owner
-    // registered before this rule may still resume.
+    // and tenant registered before this rule may still resume.
     const resumeOnly = containsFileFnVersionId(request.storageKey);
     if (resumeOnly && !isOwnClaim(await findFile(fileId), request, versionId)) {
       throw reservedUploadKey();

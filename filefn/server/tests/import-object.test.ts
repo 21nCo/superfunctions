@@ -1010,4 +1010,18 @@ describe('importObject and the keys of FileFn uploads', () => {
     expect(await rows(database, 'fileVersions')).toEqual([]);
     expect(usage.recorded.map((entry) => entry.bytes)).toEqual([12, -12]);
   });
+
+  it('takes the usage back when the file cannot be read again after recording it, and a rerun charges it once', async () => {
+    let failRead = true;
+    const { database, usage, importObject } = await interruptedImport(async (db) => {
+      if (!failRead) return;
+      failRead = false;
+      vi.spyOn(db, 'findOne').mockRejectedValueOnce(new Error('test-read-failed'));
+    });
+    await expect(importObject(uploadInput)).rejects.toThrow('test-read-failed');
+    expect(usage.net()).toBe(0);
+    expect(await rows(database, 'fileVersions')).toEqual([]);
+    expect(await importObject(uploadInput)).toMatchObject({ created: true, file: { fileId: importFileId } });
+    expect(usage.net()).toBe(baseInput.size);
+  });
 });
