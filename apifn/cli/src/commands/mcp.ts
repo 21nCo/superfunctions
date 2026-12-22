@@ -43,10 +43,21 @@ class StderrClosedError extends McpUsageError {}
 const PIPE_IDLE_MS = 500;
 const PIPE_CAP_MS = 5_000;
 
+/**
+ * Writes `text` to process.stderr, ignoring a closed reader (EPIPE), which arrives as an event
+ * after write() returns, for this text and for anything still queued before it.
+ */
+function writeOwnStderr(text: string): void {
+  const ignore = () => {};
+  process.stderr.on("error", ignore);
+  process.stderr.write(text, () => setImmediate(() => process.stderr.off("error", ignore)));
+}
+
+/** An error names the flag, never the value: it may be a credential passed by mistake. */
 function parseInteger(value: string, flag: string, min: number, max: number): number {
   const parsed = /^\d+$/.test(value) ? Number(value) : Number.NaN;
   if (!Number.isSafeInteger(parsed) || parsed < min || parsed > max) {
-    throw new McpUsageError(`${flag} must be an integer from ${min} to ${max}, got '${value}'`);
+    throw new McpUsageError(`${flag} must be an integer from ${min} to ${max}`);
   }
   return parsed;
 }
@@ -244,6 +255,7 @@ async function loadInChild(
     if (result?.ok === false) throw new McpUsageError(String(result.error));
     throw new McpUsageError(`Loading the config and router stopped before it finished (exit code ${code ?? "none"})`);
   } finally {
+    if (!writeStderr) writeOwnStderr("");
     process.stderr.off("drain", resumeOutput).off("error", onStderrError);
     signal?.removeEventListener("abort", releaseIfStopped);
     signal?.removeEventListener("abort", terminate);
@@ -335,7 +347,7 @@ function formatTools(result: FromOpenApiResult<undefined>): string {
 export async function runMcpCommand(options: McpCommandOptions): Promise<number> {
   const cwd = path.resolve(options.cwd ?? process.cwd());
   const { args } = options;
-  const writeStderr = options.writeStderr ?? ((text: string) => process.stderr.write(text));
+  const writeStderr = options.writeStderr ?? writeOwnStderr;
   const fail = (error: unknown) => {
     if (error instanceof StderrClosedError) return 2;
     try {

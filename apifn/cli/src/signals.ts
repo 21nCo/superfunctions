@@ -7,6 +7,8 @@ import { setTimeout as delay } from "node:timers/promises";
  */
 
 const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+const OUTPUTS = [process.stderr, process.stdout];
+const ignoreError = () => {};
 
 /** What the binary passes to the run: the abort signal and the reports that hand it the signals. */
 export interface SignalOwner {
@@ -35,11 +37,14 @@ export async function withSignalAbort(run: (owner: SignalOwner) => Promise<numbe
   let received: NodeJS.Signals | undefined;
   const release = () => {
     for (const signal of SIGNALS) process.removeListener(signal, onSignal);
+    for (const stream of OUTPUTS) stream.removeListener("error", ignoreError);
   };
   function onSignal(signal: NodeJS.Signals): void {
     if (controller.signal.aborted) return;
     received ??= signal;
     if (owned) {
+      // A reader that closes its pipe during the stop must not turn this signal into a crash.
+      for (const stream of OUTPUTS) stream.on("error", ignoreError);
       controller.abort(signal);
       return;
     }
@@ -59,7 +64,7 @@ export async function withSignalAbort(run: (owner: SignalOwner) => Promise<numbe
     // A signal raised during the run's last synchronous steps reaches the listener first.
     await new Promise((resolve) => setImmediate(() => setImmediate(resolve)));
     if (controller.signal.aborted) {
-      const writes = [process.stderr, process.stdout].map((stream) =>
+      const writes = OUTPUTS.map((stream) =>
         stream.writableLength === 0 ? undefined : new Promise<void>((resolve) => stream.write("", () => resolve()))
       );
       await Promise.race([Promise.all(writes), delay(2_000, undefined, { ref: false })]);

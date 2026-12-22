@@ -442,9 +442,10 @@ describe("apifn mcp dispatch and process state", () => {
     ["--header-env", UPSTREAM_KEY],
     [`--header-envs=Authorization=${UPSTREAM_KEY}`],
     ["router.ts", UPSTREAM_KEY],
+    ["--timeout", UPSTREAM_KEY],
   ])("never repeats a credential passed by mistake (%s)", async (...argv) => {
     const result = await runBin([...LIST_ARGV, ...argv]);
-    expectUsageFailure(result, /--header-env expects|Unknown option `--header-envs`|at most one \[routerPath\], got 2/);
+    expectUsageFailure(result, /--header-env expects|Unknown option `--header-envs`|at most one \[routerPath\], got 2|--timeout must be an integer/);
     expect(result.stderr).not.toContain(UPSTREAM_KEY);
   });
 
@@ -674,6 +675,26 @@ describe("apifn mcp loader", () => {
     child.stderr.destroy();
     expect(await settleWithin(exited, LOADER_KILL_GRACE_MS + 5_000)).toEqual({ code: 2, signal: null });
     expectProcessGone(Number(await readFile(path.join(cwd, "loader-writing"), "utf8")));
+  }, 30_000);
+
+  it("exits 2 when its own error cannot be written because stderr is closed", async () => {
+    // No config, so nothing is printed before it: the refusal is the first write to the closed pipe.
+    const { child } = spawnBin(["mcp"], { cwd: await tempDir("apifn-mcp-closed-stderr-") });
+    child.stderr.destroy();
+    expect(await exitOf(child)).toEqual({ code: 2, signal: null });
+  }, 30_000);
+
+  itWithSignals("still ends by the signal when stderr is closed during the drain", async () => {
+    const { child, cwd } = await blockedStderr();
+    child.stderr.pause();
+    await vi.waitFor(() => expect(existsSync(path.join(cwd, "loader-writing"))).toBe(true), { timeout: 10_000 });
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const exited = exitOf(child);
+    child.kill("SIGINT");
+    // Past the loader's kill grace, inside the two-second drain.
+    await new Promise((resolve) => setTimeout(resolve, LOADER_KILL_GRACE_MS + 500));
+    child.stderr.destroy();
+    expect(await settleWithin(exited, 5_000)).toEqual({ code: null, signal: "SIGINT" });
   }, 30_000);
 
   it("forwards both loader pipes when stderr stays paused past the loader exit cap", async () => {
