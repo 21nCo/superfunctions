@@ -21,6 +21,7 @@
     WORKBENCH_APPEARANCE_REGISTRY,
     catalogThemeStyle,
     createWorkbenchAppearanceStore,
+    schemeOnlyPolicy,
     seedAppearance,
   } from "@uifn/examples-shared";
 
@@ -28,21 +29,13 @@
   let { theme, shape, policyName }: { theme: string; shape?: string; policyName: "all" | "scheme" } = $props();
 
   const registry = WORKBENCH_APPEARANCE_REGISTRY;
-  const policy = $derived(policyName === "scheme"
-    ? definePolicy({
-        shape: { mode: "fixed", value: shape ?? "soft" },
-        typeface: { mode: "fixed", value: "system" },
-        size: { mode: "fixed", value: 1 },
-        density: { mode: "fixed", value: "comfortable" },
-      }, registry)
-    : definePolicy({}, registry));
   const defaults = parseAppearance("{}", registry).appearance;
-  const appearanceStore = createWorkbenchAppearanceStore();
+  const appearanceStore = createWorkbenchAppearanceStore(undefined, { theme, shape });
+  const saved = appearanceStore.load();
+  const policy = $derived(policyName === "scheme" ? schemeOnlyPolicy(saved, { shape }) : definePolicy({}, registry));
 
   // Saved choices win over the page's query; the query seeds the page only while nothing has been saved.
-  let appearance = $state<SavedAppearance>(
-    seedAppearance(appearanceStore.load(), { theme, shape }),
-  );
+  let appearance = $state<SavedAppearance>(seedAppearance(saved, { theme, shape }));
   let persistError = $state(false);
   const effective = $derived(resolveAppearance(policy, appearance, defaults).value);
 

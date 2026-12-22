@@ -12,6 +12,7 @@ import {
 import {
   WORKBENCH_APPEARANCE_REGISTRY,
   createWorkbenchAppearanceStore,
+  schemeOnlyPolicy,
   seedAppearance,
 } from '../workbench-appearance.js';
 
@@ -35,7 +36,10 @@ function fakeLocalStorage(initial?: string) {
 }
 
 type FakeStorage = ReturnType<typeof fakeLocalStorage>;
-const openStore = (storage: FakeStorage) => createWorkbenchAppearanceStore(createLocalStorageProfileStorage(storage));
+const openStore = (storage: FakeStorage, query?: { theme?: string; shape?: string }) =>
+  createWorkbenchAppearanceStore(createLocalStorageProfileStorage(storage), query);
+const openProfiles = (storage: FakeStorage) =>
+  createProfileStore(createLocalStorageProfileStorage(storage), WORKBENCH_APPEARANCE_REGISTRY);
 const storedValue = (storage: FakeStorage) => storage.getItem(APPEARANCE_PROFILE_STORAGE_KEY);
 
 describe('workbench appearance store', () => {
@@ -44,7 +48,7 @@ describe('workbench appearance store', () => {
     expect(openStore(storage).load()).toBeUndefined();
     expect(openStore(storage).save(choices)).toBe(true);
 
-    const profiles = createProfileStore(createLocalStorageProfileStorage(storage), WORKBENCH_APPEARANCE_REGISTRY);
+    const profiles = openProfiles(storage);
     expect(profiles.repairs).toEqual([]);
     expect(profiles.active?.appearance).toMatchObject(choices);
     expect(openStore(storage).load()).toEqual({ ...defaults, ...choices });
@@ -79,7 +83,7 @@ describe('workbench appearance store', () => {
     const store = openStore(storage);
     store.save(choices);
     store.save({ ...choices, shape: 'square' });
-    const profiles = createProfileStore(createLocalStorageProfileStorage(storage), WORKBENCH_APPEARANCE_REGISTRY);
+    const profiles = openProfiles(storage);
     expect(profiles.list()).toHaveLength(1);
     expect(profiles.active?.appearance.shape).toBe('square');
 
@@ -91,13 +95,81 @@ describe('workbench appearance store', () => {
 
   it('leaves other profiles in the store alone', () => {
     const storage = fakeLocalStorage();
-    createProfileStore(createLocalStorageProfileStorage(storage), WORKBENCH_APPEARANCE_REGISTRY).save('Example', defaults);
+    openProfiles(storage).save('Example', defaults);
     const store = openStore(storage);
     store.save(choices);
     store.save(choices);
-    const profiles = createProfileStore(createLocalStorageProfileStorage(storage), WORKBENCH_APPEARANCE_REGISTRY);
+    const profiles = openProfiles(storage);
     expect(profiles.list().map((profile) => profile.name)).toEqual(['Example', 'Workbench']);
     expect(profiles.active?.name).toBe('Workbench');
+  });
+
+  it.each(['Workbench', 'workbench'])('keeps an independently saved profile named %s', (name) => {
+    const storage = fakeLocalStorage();
+    const independent = openProfiles(storage).save(name, defaults);
+    const store = openStore(storage);
+    expect(store.save(choices)).toBe(true);
+    expect(store.save({ ...choices, shape: 'square' })).toBe(true);
+    const profiles = openProfiles(storage);
+    expect(profiles.list()).toHaveLength(2);
+    expect(profiles.list()).toContainEqual(independent);
+    expect(profiles.active).toMatchObject({ name: 'Workbench 2', appearance: { ...choices, shape: 'square' } });
+  });
+
+  describe('with a page opened before a newer save', () => {
+    it('keeps newer choices on the axes it did not change', () => {
+      const storage = fakeLocalStorage();
+      openStore(storage).save(defaults);
+      const stale = openStore(storage);
+      const loaded = stale.load();
+      openStore(storage).save({ ...defaults, shape: 'round', scheme: { ...defaults.scheme, mode: 'dark' } });
+
+      expect(stale.save({ ...loaded, density: 'compact' })).toBe(true);
+      expect(stale.save({ ...loaded, density: 'compact', size: 1.25 })).toBe(true);
+      expect(openStore(storage).load()).toEqual({
+        ...defaults, scheme: { ...defaults.scheme, mode: 'dark' }, shape: 'round', density: 'compact', size: 1.25,
+      });
+    });
+
+    it('does not count the choices seeded from the query as changes', () => {
+      const storage = fakeLocalStorage();
+      const query = { theme: 'light', shape: 'soft' };
+      const stale = openStore(storage, query);
+      const seeded = seedAppearance(stale.load(), query);
+      openStore(storage).save(choices);
+
+      expect(stale.save({ ...seeded, density: 'spacious' })).toBe(true);
+      expect(openStore(storage).load()).toMatchObject({ ...choices, density: 'spacious' });
+    });
+
+    it('resets every choice, including those it never loaded', () => {
+      const storage = fakeLocalStorage();
+      const query = { theme: 'light', shape: 'soft' };
+      const stale = openStore(storage, query);
+      stale.load();
+      openStore(storage).save(choices);
+
+      expect(stale.save({})).toBe(true);
+      expect(openStore(storage).load()).toEqual(defaults);
+    });
+  });
+
+  it('includes a change that failed to save in the next save', () => {
+    const storage = fakeLocalStorage();
+    openStore(storage).save(defaults);
+    let full = true;
+    const store = openStore({
+      ...storage,
+      setItem: (key, value) => {
+        if (full) throw new DOMException('Quota exceeded', 'QuotaExceededError');
+        storage.setItem(key, value);
+      },
+    });
+    const loaded = store.load();
+    expect(store.save({ ...loaded, shape: 'round' })).toBe(false);
+    full = false;
+    expect(store.save({ ...loaded, shape: 'round', density: 'compact' })).toBe(true);
+    expect(openStore(storage).load()).toMatchObject({ shape: 'round', density: 'compact' });
   });
 
   it.each([
@@ -137,6 +209,7 @@ describe('workbench appearance store', () => {
     ['invalid JSON', '{not-json'],
     ['a foreign object', '{"unrelated":true}'],
     ['a foreign array', '["unrelated"]'],
+    ['a value without an activeId', '{"schemaVersion":1,"profiles":[]}'],
     ['a profile with invalid choices', corruptedProfile],
   ])('loads the defaults for %s, then saves over it', (_label, stored) => {
     const storage = fakeLocalStorage(stored);
@@ -145,6 +218,12 @@ describe('workbench appearance store', () => {
     expect(seedAppearance(loaded, { theme: 'dark', shape: 'round' })).toEqual(defaults);
     expect(openStore(storage).save(choices)).toBe(true);
     expect(openStore(storage).load()).toMatchObject(choices);
+  });
+
+  it('counts profiles with none selected as nothing saved', () => {
+    const storage = fakeLocalStorage();
+    openProfiles(storage).save('Example', defaults);
+    expect(openStore(storage).load()).toBeUndefined();
   });
 
   it('does not overwrite a value from a newer schema version', () => {
@@ -166,6 +245,15 @@ describe('seedAppearance', () => {
   ])('uses the query %o only while nothing has been saved', (query, expected) => {
     expect(seedAppearance(undefined, query)).toEqual(expected);
     expect(seedAppearance(choices, query)).toEqual(choices);
+  });
+
+  it.each<[string, SavedAppearance | undefined, string | undefined, string]>([
+    ['follows the query while nothing has been saved', undefined, 'square', 'square'],
+    ['is soft without a query', undefined, undefined, 'soft'],
+    ['ignores the query and the stored shape once saved', choices, 'square', 'soft'],
+  ])('fixes a shape on the scheme-only page that %s', (_label, saved, shape, expected) => {
+    const effective = resolveAppearance(schemeOnlyPolicy(saved, { shape }), seedAppearance(saved, { shape }), defaults).value;
+    expect(effective.shape).toBe(expected);
   });
 
   it('lets the scheme-only policy apply its fixed axes over the stored choices', () => {
