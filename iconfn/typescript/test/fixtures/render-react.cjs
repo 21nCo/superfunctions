@@ -91,6 +91,11 @@ for (const strokeWidth of [3, "calc(1px + 2px)"]) {
   assert.equal(callerWidth.style.getPropertyValue("--iconfn-stroke-width"), "var(--uifn-icon-stroke-strong, 2.25)");
 }
 assert.equal(stroked.getAttribute("stroke-width"), "var(--uifn-icon-stroke-strong, 2.25)");
+const { assertStrokeWidths } = require("./strokes/stroke-widths.cjs");
+for (const { name, width } of require("./strokes/cases.json")) {
+  const { [name]: StrokeIcon } = require(`./strokes/compiled-react/${name}.cjs`);
+  assertStrokeWidths(render(React.createElement(StrokeIcon, { stroke: "strong", strokeWidth: width })).querySelector("svg"), width, name);
+}
 assert.equal(sized.getAttribute("width"), "2rem");
 assert.equal(sized.getAttribute("stroke"), null);
 assert.equal(sized.getAttribute("style"), null);

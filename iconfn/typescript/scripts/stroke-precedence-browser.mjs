@@ -20,7 +20,7 @@ function readElements() {
     return {
       kind: element.getAttribute("class"),
       reference: element !== source,
-      row: Number(/^M10 (\d+)/.exec(source.getAttribute("d"))[1]),
+      row: Number(/^M10 (\d+)/.exec(source.getAttribute("d"))[1]) + Number(element.getAttribute("y") ?? 0),
       computed: getComputedStyle(element).strokeWidth,
     };
   });

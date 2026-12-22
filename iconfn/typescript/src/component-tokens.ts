@@ -2,6 +2,8 @@ export const strokeProperty = "--iconfn-stroke-width";
 export const inheritedStrokeProperty = "--iconfn-inherited-stroke-width";
 /** Separates widths inherited from the root when authored widths share their token. */
 export const rootStrokeProperty = "--iconfn-root-stroke-width";
+/** Carries the token from one use element to the width that its definition owns. */
+export const definitionStrokeProperty = "--iconfn-definition-stroke-width";
 
 /** The one width in a scoped component body that inherits from the SVG root. */
 export interface RootWidth {

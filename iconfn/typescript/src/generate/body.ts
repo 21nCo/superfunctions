@@ -1,5 +1,7 @@
 import { SaxesParser } from "saxes";
-import { componentIdPrefix, inheritedStrokeProperty, rootStrokeProperty, strokeProperty, type RootWidth } from "../component-tokens.js";
+import {
+  componentIdPrefix, definitionStrokeProperty, inheritedStrokeProperty, rootStrokeProperty, strokeProperty, type RootWidth,
+} from "../component-tokens.js";
 import { duotoneLayers, duotoneRule } from "./duotone.js";
 import {
   componentStrokeTargets, hasCurrentColorStroke, revealedStrokeTargets, scopedWidth,
@@ -166,7 +168,7 @@ export function prepareIconBody(
       [...value.matchAll(timingReference)].some(([, , id]) => ids.has(id))));
   const secondary = duotone && duotoneLayers(roots, duotone);
   const fragmentId = (id: string) => ids.get(id) ?? (namespaceMissingReferences ? `${instanceMarker}missing-${id}` : undefined);
-  const rewrite = (name: string, value: string, wrapWidth: boolean, inheritedToken?: string) => {
+  const rewrite = (name: string, value: string, widthProperty?: string, inheritedToken?: string) => {
     if (name === "id") return ids.get(value) ?? value;
     if (name === "href" || name === "xlink:href") return `#${fragmentId(value.slice(1)) ?? value.slice(1)}`;
     if (name === "begin" || name === "end") {
@@ -179,12 +181,12 @@ export function prepareIconBody(
       const id = fragmentId(original);
       return id ? `url(#${id})` : match;
     });
-    if (wrapWidth && name === "stroke-width") return tokenizedWidth(rewritten, !!scoped);
-    if ((wrapWidth || inheritedToken) && name === "style") {
+    if (widthProperty && name === "stroke-width") return tokenizedWidth(rewritten, !!scoped, widthProperty);
+    if ((widthProperty || inheritedToken) && name === "style") {
       return rewritten.replace(/(^|;)\s*(stroke-width\s*:\s*)([^;!]+?)(\s*(?:!\s*important\s*)?)(?=;|$)/gi,
         (_match, separator: string, property: string, width: string, suffix: string) =>
           separator + property + (inheritedToken && /^(?:inherit|unset)$/i.test(width.trim())
-            ? inheritedToken : wrapWidth ? tokenizedWidth(width, !!scoped) : width) + suffix);
+            ? inheritedToken : widthProperty ? tokenizedWidth(width, !!scoped, widthProperty) : width) + suffix);
     }
     return rewritten;
   };
@@ -201,18 +203,20 @@ export function prepareIconBody(
       attributes = [...attributes.filter(([name]) => name !== paint), [paint, `var(--iconfn-secondary-color, ${fallback})`]];
     }
     const mode = scoped?.get(chunk);
-    const wrapWidth = scoped ? mode === "authored" : tokenStroke && !stable;
+    const widthProperty = mode === "definition" ? definitionStrokeProperty
+      : (scoped ? mode === "authored" : tokenStroke && !stable) ? strokeProperty : undefined;
     const inheritedToken = mode === "root" ? `var(${inheritedStrokeProperty}, inherit)`
       : mode === "ancestor" ? `var(${strokeProperty}, inherit)` : undefined;
     if (inheritedToken) attributes = [...attributes.filter(([name]) => name !== "stroke-width"), ["stroke-width", inheritedToken]];
-    let rewritten = attributes.map(([name, value]) => [name, rewrite(name, value, wrapWidth, inheritedToken)] as const);
+    let rewritten = attributes.map(([name, value]) => [name, rewrite(name, value, widthProperty, inheritedToken)] as const);
+    const declarations: string[] = mode === "reference" ? [`${definitionStrokeProperty}:var(${strokeProperty})`] : [];
     if (stable) {
-      const declarations = [...(stable.uses.get(chunk) ?? [])].map(([property, sources]) => {
+      declarations.push(...[...(stable.uses.get(chunk) ?? [])].map(([property, sources]) => {
         if (sources.has("initial")) return `${property}:initial`;
         const value = [...sources].reduceRight((fallback, source) =>
           fallback ? `var(${source}, ${fallback})` : `var(${source})`, "");
         return `${property}:${value}`;
-      });
+      }));
       const direct = stable.direct.get(chunk);
       const definition = stable.definitions.get(chunk);
       if (direct || definition) {
@@ -231,11 +235,11 @@ export function prepareIconBody(
           revealRules.set(value, direct);
         }
       }
-      if (declarations.length) {
-        const style = rewritten.find(([name]) => name === "style")?.[1] ?? "";
-        const updated = [style.replace(/;\s*$/, ""), ...declarations].filter(Boolean).join(";");
-        rewritten = [...rewritten.filter(([name]) => name !== "style"), ["style", updated]];
-      }
+    }
+    if (declarations.length) {
+      const style = rewritten.find(([name]) => name === "style")?.[1] ?? "";
+      const updated = [style.replace(/;\s*$/, ""), ...declarations].filter(Boolean).join(";");
+      rewritten = [...rewritten.filter(([name]) => name !== "style"), ["style", updated]];
     }
     const attrs = rewritten.map(([name, value]) => ` ${name}="${attributeXml(value)}"`).join("");
     return `<${chunk.element}${attrs}${chunk.selfClosing ? "/" : ""}>`;

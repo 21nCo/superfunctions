@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { compile } from "svelte/compiler";
 import ts from "typescript";
@@ -30,6 +30,10 @@ export const strokeArtwork = {
   SharedInheritance: literalDefinitions
     + `<path class="inherited" ${line(10)} ${current} ${hidden}/><path class="inherited" ${line(50)} ${current} ${hidden}/>`
     + `<g stroke-width="2"><path class="literal" ${line(70)} ${current} ${hidden}/></g>`,
+  // Both copies use one definition, but only the currentColor copy takes the token.
+  SharedDefinition: `<defs><path id="shared" ${line(30)} stroke-width="6"/></defs>`
+    + `<use class="literal" href="#shared" ${current} ${hidden}/><use class="fixed" href="#shared" y="80" stroke="red" ${hidden}/>`
+    + `<path class="inherited" ${line(10)} ${current} ${hidden}/><path class="inherited" ${line(70)} ${current} ${hidden}/>`,
 };
 export type StrokeArtwork = keyof typeof strokeArtwork;
 
@@ -57,12 +61,12 @@ export async function generateStrokeArtwork(project: string, artwork: Record<str
   await generate(config);
 }
 
-/** Server-render every artwork with a strong token and each caller width. */
-export function renderStrokeArtwork(project: string, framework: "react" | "svelte"): StrokeRendering[] {
-  const names = Object.keys(strokeArtwork) as StrokeArtwork[];
+const names = Object.keys(strokeArtwork) as StrokeArtwork[];
+const cases = names.flatMap((name) => callerWidths.map((width) => ({ name, width })));
+
+function compileStrokeArtwork(project: string, framework: "react" | "svelte"): void {
   const compiled = join(project, `compiled-${framework}`);
   mkdirSync(compiled);
-  for (const name of framework === "react" ? ["react", "react-dom"] : ["svelte"]) linkFixturePackage(project, name);
   for (const name of names) {
     const filename = join(project, framework, `${name}.${framework === "react" ? "tsx" : "svelte"}`);
     const source = readFileSync(filename, "utf8");
@@ -72,7 +76,22 @@ export function renderStrokeArtwork(project: string, framework: "react" | "svelt
       }).outputText
       : compile(source, { filename, generate: "server" }).js.code);
   }
-  const cases = names.flatMap((name) => callerWidths.map((width) => ({ name, width })));
+}
+
+/** Add every artwork, its cases and the width assertions to a server-rendering fixture project. */
+export async function addStrokeArtwork(project: string, framework: "react" | "svelte"): Promise<void> {
+  const directory = join(project, "strokes");
+  mkdirSync(directory);
+  await generateStrokeArtwork(directory);
+  compileStrokeArtwork(directory, framework);
+  writeFileSync(join(directory, "cases.json"), JSON.stringify(cases));
+  copyFileSync(new URL("./stroke-widths.cjs", import.meta.url), join(directory, "stroke-widths.cjs"));
+}
+
+/** Server-render every artwork with a strong token and each caller width. */
+export function renderStrokeArtwork(project: string, framework: "react" | "svelte"): StrokeRendering[] {
+  compileStrokeArtwork(project, framework);
+  for (const name of framework === "react" ? ["react", "react-dom"] : ["svelte"]) linkFixturePackage(project, name);
   const script = framework === "react" ? [
     'import { createElement } from "react";',
     'import { renderToStaticMarkup } from "react-dom/server";',

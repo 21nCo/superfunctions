@@ -109,10 +109,10 @@ function literalWidth(value: string): boolean {
     (/^-(?:0+|0*\.0+)(?=[%a-z]|$)/i.test(value) && strokeLength.test(value.slice(1)));
 }
 
-export function tokenizedWidth(value: string, scoped = false): string {
+export function tokenizedWidth(value: string, scoped = false, property = strokeProperty): string {
   // Invalid widths must stay invalid so the authored cascade still works.
   const width = value.trim();
-  return (scoped ? literalWidth(width) : strokeLength.test(width)) ? `var(${strokeProperty}, ${value})` : value;
+  return (scoped ? literalWidth(width) : strokeLength.test(width)) ? `var(${property}, ${value})` : value;
 }
 
 function widthDeclaration(value: string): boolean {
@@ -172,8 +172,11 @@ function knownStroke(paint: string | undefined): boolean {
     (/^[A-Za-z]+$/.test(paint) && Object.hasOwn(colorKeywords, paint.toLowerCase()));
 }
 
-/** "root" inherits the width of the SVG root and "ancestor" inherits an authored width. */
-type RevealedWidth = "authored" | "ancestor" | "root";
+/**
+ * "root" inherits the width of the SVG root and "ancestor" inherits an authored width.
+ * A "definition" owns a width that takes the token only in copies from a "reference".
+ */
+type RevealedWidth = "authored" | "ancestor" | "root" | "definition" | "reference";
 
 function revealedWidth(own: string | undefined, width: string | undefined): RevealedWidth {
   return own ? "authored" : width === undefined ? "root" : "ancestor";
@@ -225,7 +228,6 @@ export function revealedStrokeTargets(
   }
 
   const paintByDefinition = new Map<StrokeElement, { paint?: string; width?: string }>();
-  const definitionTokens = new Map<StrokeElement, boolean>();
   for (const { node, target, current, hidden, blocked, own, width } of uses) {
     if (!definitions.has(target)) return;
     let definition = paintByDefinition.get(target);
@@ -239,23 +241,17 @@ export function revealedStrokeTargets(
     const usesToken = definition.paint === undefined || /^(?:inherit|unset)$/i.test(definition.paint)
       ? current : definition.paint.toLowerCase() === "currentcolor";
     if (definition.width !== undefined) {
-      // The definition owns this width, so every copy that can render must
-      // accept the token before the definition can use it.
-      if (!blocked) {
-        definitionTokens.set(target, (definitionTokens.get(target) ?? true) && hidden && usesToken && literalWidth(definition.width));
+      // Other copies of this definition can have a fixed colour, so each
+      // eligible use turns on the token for its own copy.
+      if (definitionWidths && !blocked && usesToken && literalWidth(definition.width)) {
+        targets.set(target, "definition").set(node, "reference");
+        includesHidden ||= hidden;
       }
       continue;
     }
     if (!blocked && usesToken && (width === undefined || literalWidth(width))) {
       targets.set(node, revealedWidth(own, width));
       includesHidden ||= hidden;
-    }
-  }
-  if (definitionWidths) {
-    for (const [definition, usesToken] of definitionTokens) {
-      if (!usesToken) continue;
-      targets.set(definition, "authored");
-      includesHidden = true;
     }
   }
   return includesHidden ? targets : undefined;

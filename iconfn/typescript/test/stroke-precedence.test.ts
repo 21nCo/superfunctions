@@ -8,8 +8,11 @@ import {
   callerWidths, generateStrokeArtwork, renderStrokeArtwork, strokeArtwork, type StrokeArtwork, type StrokeRendering,
 } from "./fixtures/stroke-precedence.js";
 
-const { JSDOM } = createRequire(import.meta.url)("jsdom") as { JSDOM: new (source: string) => { window: Window } };
-const token = "var(--uifn-icon-stroke-strong, 2.25)";
+const require = createRequire(import.meta.url);
+const { JSDOM } = require("jsdom") as { JSDOM: new (source: string) => { window: Window } };
+const { assertStrokeWidths } = require("./fixtures/stroke-widths.cjs") as {
+  assertStrokeWidths(svg: Element, callerWidth: StrokeRendering["width"], name: string): void;
+};
 // The two bodies from the original revealed-stroke fixtures.
 const revealedFixtures = {
   RevealedMark: '<path display="none" stroke="currentColor"/><path stroke="red" stroke-width="6"/>',
@@ -23,45 +26,6 @@ beforeAll(async () => {
 });
 afterAll(() => rmSync(project, { recursive: true, force: true }));
 
-function declaration(element: Element, name: string): string | undefined {
-  const values = (element.getAttribute("style") ?? "").split(";").map((entry) => entry.split(/:(.*)/s))
-    .filter(([property]) => property.trim() === name);
-  return values.at(-1)?.[1].replace("!important", "").trim();
-}
-
-/** Resolve private properties and inheritance, which jsdom leaves uncomputed. */
-function strokeWidth(element: Element): string {
-  const svg = element.closest("svg")!;
-  const ancestors: Element[] = [];
-  for (let current: Element | null = element; current && ancestors.at(-1) !== svg; current = current.parentElement) ancestors.push(current);
-  if (element.localName === "use") ancestors.unshift(svg.querySelector(element.getAttribute("href")!)!);
-  const rules = svg.querySelector("style")?.textContent ?? "";
-
-  function substitute(value: string, index: number, layered?: string): string | undefined {
-    if (value === "revert-layer") return layered;
-    const match = /^var\((--iconfn-[\w-]+)(?:, (.*))?\)$/.exec(value);
-    if (!match) return value;
-    for (let owner = index; owner < ancestors.length; owner++) {
-      const property = declaration(ancestors[owner], match[1]);
-      if (property === "initial") break;
-      const resolved = property && substitute(property, owner);
-      if (resolved) return resolved;
-      if (property) break;
-    }
-    return match[2] === undefined ? undefined : substitute(match[2], index, layered);
-  }
-
-  for (const [index, current] of ancestors.entries()) {
-    const marker = current.getAttribute("data-iconfn-stroke");
-    const rule = marker && rules.split(`[data-iconfn-stroke="${marker}"]{stroke-width:`)[1]?.split("}")[0];
-    const attribute = current.getAttribute("stroke-width") ?? undefined;
-    const value = declaration(current, "stroke-width") ?? rule ?? attribute;
-    const resolved = value && substitute(value, index, attribute);
-    if (resolved && resolved !== "inherit") return resolved;
-  }
-  return "1";
-}
-
 describe.each(["react", "svelte"] as const)("%s stroke width precedence", (framework) => {
   let renderings: StrokeRendering[];
   beforeAll(() => { renderings = renderStrokeArtwork(project, framework); });
@@ -70,10 +34,7 @@ describe.each(["react", "svelte"] as const)("%s stroke width precedence", (frame
     "resolves $name with the caller width $width", ({ name, width }) => {
       const { markup } = renderings.find((entry) => entry.name === name && entry.width === width)!;
       const { document } = new JSDOM(markup).window;
-      const widths = Array.from(document.querySelectorAll("svg [class]"), (element) => [element.getAttribute("class"), strokeWidth(element)]);
-      const expected = { inherited: width === undefined ? token : String(width), literal: token, fixed: "6" };
-      expect(widths.length).toBeGreaterThan(1);
-      expect(widths).toEqual(widths.map(([kind]) => [kind, expected[kind as keyof typeof expected]]));
+      assertStrokeWidths(document.querySelector("svg")!, width, name);
     },
   );
 
@@ -111,12 +72,14 @@ describe("direct body preparation", () => {
     expect(source("RevealedBoth", "svelte", "svelte")).toContain(JSON.stringify(body));
   });
 
-  it("keeps a literal definition width when a visible fixed-colour copy shares it", () => {
+  it("scopes a shared literal definition width to its currentColor copy", () => {
     const body = '<defs><path id="shared" stroke-width="2"/></defs>'
       + '<use href="#shared" display="none" stroke="currentColor"/><use href="#shared" stroke="red"/>'
       + '<path display="none" stroke="currentColor"/>';
     const prepared = prepareIconBody(body, "fixture:icon", "Shared", { ...options, revealDefinitionWidths: true });
     expect(prepared.scopedStroke).toBe(true);
-    expect(prepared.body).toContain('<path id="iconfn-Shared-1" stroke-width="2"/>');
+    expect(prepared.body).toContain('<path id="iconfn-Shared-1" stroke-width="var(--iconfn-definition-stroke-width, 2)"/>');
+    expect(prepared.body).toContain('stroke="currentColor" style="--iconfn-definition-stroke-width:var(--iconfn-stroke-width)"/>');
+    expect(prepared.body).toContain('<use href="#iconfn-Shared-1" stroke="red"/>');
   });
 });
