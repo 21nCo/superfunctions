@@ -75,6 +75,7 @@ import {
 import {
   PUBLIC_LINK_RESOLVE_PATH,
   preparePublicLinkResolveRequest,
+  publicLinkResolveBodyMiddleware,
   type DatafnPublicLinksPlugin,
 } from "./plugins/public-links.js";
 import { getDatafnMultiRegionRuntimeConfig } from "./plugins/multi-region.js";
@@ -2497,38 +2498,26 @@ export async function createDatafnServer<TContext = any>(
   }
 
   // Create router
-  const observabilityMiddleware = observabilityScope
-    ? [
-        createObservabilityMiddleware({
-          observability: observabilityScope,
-          serverTiming: true,
-          headers: { prefix: "x-datafn" },
-        }),
-      ]
-    : [];
   const router = createRouter<TContext>({
     routes,
     basePath: "/",
     context: config.context,
-    middleware: [...observabilityMiddleware],
+    middleware: [
+      publicLinkResolveBodyMiddleware,
+      ...(observabilityScope
+        ? [
+            createObservabilityMiddleware({
+              observability: observabilityScope,
+              serverTiming: true,
+              headers: { prefix: "x-datafn" },
+            }),
+          ]
+        : []),
+    ],
   });
   if (publicLinkBodyLimit !== undefined && boundedResolveRoute) {
-    const { handle, use } = router;
+    const handle = router.handle;
     const resolveRoute = boundedResolveRoute;
-    // The prepared request already enforces publicLinkBodyLimit on every read,
-    // so the shared parsers must not add a lower limit or their own 413 body.
-    // A router of its own keeps that to this route.
-    const resolveRouter = createRouter<TContext>({
-      routes: [resolveRoute],
-      basePath: "/",
-      context: config.context,
-      middleware: [...observabilityMiddleware],
-      maxBodyBytes: Number.MAX_SAFE_INTEGER,
-    });
-    router.use = (middleware) => {
-      use(middleware);
-      resolveRouter.use(middleware);
-    };
     const handleBoundedResolve = async (request: Request): Promise<Response> => {
       const path = new URL(request.url).pathname;
       if (request.method !== "POST" ||
@@ -2536,7 +2525,7 @@ export async function createDatafnServer<TContext = any>(
           router.match(request.method, path)?.route !== resolveRoute) {
         return handle(request);
       }
-      return resolveRouter.handle(preparePublicLinkResolveRequest(request, publicLinkBodyLimit));
+      return handle(preparePublicLinkResolveRequest(request, publicLinkBodyLimit));
     };
     router.handle = handleBoundedResolve;
     router.handler = handleBoundedResolve;

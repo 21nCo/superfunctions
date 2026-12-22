@@ -1,5 +1,5 @@
 import type { Adapter, IndexedDirectoryRecord, IndexedDirectoryStoreAdapter } from "@superfunctions/db";
-import { RouterError, type Route } from "@superfunctions/http";
+import { RouterError, type Middleware, type Route } from "@superfunctions/http";
 import {
   ensureBuiltinPublicLinks,
   resolveCapabilities,
@@ -96,6 +96,23 @@ export function preparePublicLinkResolveRequest(
   boundedResolveBodies.set(bounded, state);
   return bounded;
 }
+
+/**
+ * Read a prepared resolve body with the native Request parsers. The request
+ * already enforces DataFn's limit, so the shared router must not add its own.
+ */
+export const publicLinkResolveBodyMiddleware: Middleware = (request, context, next) => {
+  if (boundedResolveBodies.has(request)) {
+    let text: Promise<string> | undefined;
+    let json: Promise<any> | undefined;
+    let formData: Promise<FormData> | undefined;
+    const readText = () => (text ??= request.text());
+    context.text = readText;
+    context.json = () => (json ??= readText().then((value) => JSON.parse(value)));
+    context.formData = () => (formData ??= request.formData());
+  }
+  return next();
+};
 
 function unreadableResolveBody(): Response {
   return errorResponse({ code: "DFQL_INVALID", message: "Failed to read request body", details: { path: "$" } }, 400);
