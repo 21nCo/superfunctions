@@ -15,8 +15,8 @@ const icontainsPattern = (value: string) => `%${escapeLikeWildcards(value)}%`;
 const D1_MAX_PATTERN_BYTES = 50;
 
 /** Report a value whose pattern D1 would refuse, before the query runs. */
-export function assertD1IcontainsValue(field: string, value: string): void {
-  if (new TextEncoder().encode(icontainsPattern(value)).length > D1_MAX_PATTERN_BYTES) {
+export function assertD1IcontainsValue(field: string, value: string | symbol): void {
+  if (typeof value === 'string' && new TextEncoder().encode(icontainsPattern(value)).length > D1_MAX_PATTERN_BYTES) {
     const problem = `icontains on ${field} is too long for D1, which limits a LIKE pattern to ${D1_MAX_PATTERN_BYTES} bytes`;
     throw new SchemaValidationError(problem, [problem]);
   }
@@ -32,8 +32,10 @@ export function icontainsSql<T>(
   sql: (strings: TemplateStringsArray, ...values: unknown[]) => T,
   dialect: 'postgres' | 'sqlite' | 'mysql',
   column: unknown,
-  value: string,
+  value: string | symbol,
 ): T {
+  // MATCHES_NOTHING: the schema declares a field that is not a string.
+  if (typeof value !== 'string') return sql`1 = 0`;
   const pattern = icontainsPattern(value);
   switch (dialect) {
     case 'postgres':

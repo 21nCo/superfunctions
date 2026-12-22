@@ -28,7 +28,7 @@ import {
   JSON_ARRAY_CONTAINS_ANY,
   rejectJsonArrayMembershipInDeleteReturning,
 } from "./json-array-membership.js";
-import { assertIcontainsClause, ICONTAINS, NEVER_STORED_TEXT, rejectIcontainsInDeleteReturning } from "./icontains.js";
+import { assertIcontainsClause, ICONTAINS, MATCHES_NOTHING, rejectIcontainsInDeleteReturning } from "./icontains.js";
 import type { FindRelatedPageParams, RelatedPageFilter } from "./related-page.js";
 
 export function validateExactText(value: unknown): void {
@@ -151,6 +151,10 @@ export function transformWhereForStorage(
 
   return where.map((clause) => {
     const field = table.fields[clause.field];
+    if (clause.operator === ICONTAINS && !Object.prototype.hasOwnProperty.call(table.fields, clause.field)) {
+      // Another spelling, such as "books.addedAt", can reach a declared field without its type being checked.
+      throw new TypeError(`icontains requires a field declared in the schema: ${model}.${clause.field}`);
+    }
     if (clause.operator === JSON_ARRAY_CONTAINS_ANY) {
       if (field?.type === "json" && field.jsonStorageType === "json-text") {
         throw new TypeError(`${model}.${clause.field} does not support ${clause.operator} for JSON text`);
@@ -170,7 +174,7 @@ export function transformWhereForStorage(
     }
     if (clause.operator === ICONTAINS) {
       // The value is search text, never a stored date or boolean to encode.
-      return field && field.type !== "string" ? { ...clause, value: NEVER_STORED_TEXT } : clause;
+      return field && field.type !== "string" ? { ...clause, value: MATCHES_NOTHING } : clause;
     }
     const integerBoolean = field?.type === "boolean" && field.booleanStorageType === "integer";
     if (!isDateField(field) && !jsonText && !integerBoolean) {

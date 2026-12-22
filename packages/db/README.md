@@ -205,6 +205,9 @@ const books = await adapter.findMany({
 - `NULL` and fields that hold no text, such as numbers and dates, never match.
   A field the adapter schema declares as anything but `string` never matches,
   even when it is stored as text.
+- When the adapter schema declares the model, name the field exactly as declared.
+  Any other name, including a qualified one such as `books.title`, is rejected
+  with a `TypeError`.
 - Results agree between databases for ASCII letters. Other letters fold as the
   database's `lower()` does; SQLite's built-in `lower()` folds ASCII only.
   Accents count: `cafe` does not match `Café`.
@@ -213,6 +216,10 @@ const books = await adapter.findMany({
   with `SchemaValidationError`; with Kysely, D1 itself fails the query.
 - SQLite's `LIKE` reads stored text only up to a NUL character, so a match after
   one is not found.
+- On MySQL, `update` reads the row back with the same filter, as it does for every
+  operator. If it changes the searched field so that the filter no longer matches,
+  the write succeeds but the call can throw `NotFoundError` or return another
+  matching row. Filter on a field the update does not change.
 - A value that is not a string, or that has a NUL character or an unpaired
   surrogate, is rejected with `SchemaValidationError` before any query runs.
 - `upsert` and the transaction-only `deleteManyReturning` reject the operator

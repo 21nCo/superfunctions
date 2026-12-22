@@ -98,20 +98,27 @@ function buildScopedWhere(
   return withNamespaceWhere(removeNamespaceWhere(where, col), col, namespace) ?? [];
 }
 
+/** Whether a field names the column in any spelling SQL resolves to it: qualified, padded or in another case. */
+function refersToColumn(field: string, col: string): boolean {
+  const normalize = (name: string) => name.split('.').map((part) => part.trim()).join('.').toLowerCase();
+  const [reference, column] = [normalize(field), normalize(col)];
+  return reference === column || reference.endsWith(`.${column}`);
+}
+
 function removeNamespaceWhere(
   where: WhereClause[] | undefined,
   col: string,
 ): WhereClause[] | undefined {
   return where?.filter((clause) => {
+    if (clause.operator === 'icontains' && refersToColumn(clause.field, col)) {
+      throw new TypeError('The namespace column cannot be searched; use the namespace parameter');
+    }
     if (clause.field !== col) return true;
     if (clause.operator === 'eq_exact') {
       throw new TypeError('Use the namespace parameter to scope an exact text predicate');
     }
     if (clause.operator === 'json_array_contains_any') {
       throw new TypeError('The namespace column does not hold a JSON array; use the namespace parameter');
-    }
-    if (clause.operator === 'icontains') {
-      throw new TypeError('The namespace column cannot be searched; use the namespace parameter');
     }
     return false;
   });

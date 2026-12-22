@@ -145,6 +145,10 @@ describe.each(fixtures)('icontains on %s', (_name, open) => {
     // Dropping the clause would widen the delete to the whole namespace.
     await expect(adapter.deleteMany({ model, where: [icontains('nomatch', '__ns')], namespace: 'alpha' }))
       .rejects.toThrow('namespace column');
+    for (const field of ['books.__ns', 'books . __ns', '__NS']) {
+      await expect(adapter.findMany({ model, where: [icontains('alpha', field)], namespace: 'alpha' }))
+        .rejects.toThrow('namespace column');
+    }
 
     expect(await adapter.updateMany({
       model, where: [icontains('SCOPED')], data: { pages: 9 }, namespace: 'alpha',
@@ -274,11 +278,36 @@ it('never matches a declared non-string field that is stored as text', async () 
         expect(await adapter.deleteMany({ model, where: [icontains(value)] })).toBe(0);
       }
       expect(await adapter.count({ model, where: [icontains(''), icontains('dat', 'id', 'OR')] })).toBe(1);
+      // Another spelling of the column would skip the declared type.
+      for (const field of ['books.title', 'TITLE', 'constructor']) {
+        await expect(adapter.deleteMany({ model, where: [icontains('', field)] }))
+          .rejects.toThrow('declared in the schema');
+      }
+      expect(await adapter.count({ model })).toBe(1);
     }
   } finally {
     await db.destroy();
   }
 });
+
+it.each(fixtures)('compiles a declared non-string field to a false predicate on %s', async (_name, open) => {
+  const { adapter: base, close } = await open();
+  // Both wrappers convert the clause, so the second one receives the first one's result.
+  const schema: TableSchemaMap = {
+    books: { modelName: model, fields: { id: { type: 'string' }, title: { type: 'json' } } },
+  };
+  const adapter = wrapWithSchema(wrapWithSchema(base, schema), schema);
+  try {
+    await base.create({ model, data: { id: 'control', title: 'a\u0001b' } });
+    for (const value of ['', 'a', '\u0001']) {
+      expect(await adapter.count({ model, where: [icontains(value)] })).toBe(0);
+      expect(await adapter.deleteMany({ model, where: [icontains(value)] })).toBe(0);
+    }
+    expect(await adapter.count({ model, where: [icontains('a'), icontains('CONTROL', 'id', 'OR')] })).toBe(1);
+  } finally {
+    await close();
+  }
+}, 30_000);
 
 it('reports an unsupported operation before the schema checks a JSON text field', async () => {
   const schema: TableSchemaMap = {
