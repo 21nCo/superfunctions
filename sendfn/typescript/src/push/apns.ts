@@ -1,7 +1,9 @@
-import { ApnsClient, Notification } from 'apns2';
+import type { ApnsClient, Notification } from 'apns2';
+import loadSdk from '#sendfn-sdk/apns';
+import { loadProviderSdk } from '../utils/provider-dependency';
 import { PushProvider, PushProviderCapabilities, SendPushRequest, SendPushResponse } from './provider';
 import { ApnsConfig } from '../types';
-import { PushProviderError } from '../errors';
+import { PushProviderError } from 'sendfn/errors';
 import { mapWithConcurrency } from '../utils/concurrency';
 
 const APNS_CONCURRENCY_LIMIT = 10;
@@ -18,6 +20,7 @@ export class ApnsProvider implements PushProvider {
   };
 
   private client: ApnsClient;
+  private readonly Notification: typeof Notification;
 
   constructor(private config: ApnsConfig) {
     const bundleId = config.bundleId?.trim();
@@ -31,7 +34,9 @@ export class ApnsProvider implements PushProvider {
       ...config,
       bundleId,
     };
-    this.client = new ApnsClient({
+    const sdk = loadProviderSdk('apns2', loadSdk);
+    this.Notification = sdk.Notification;
+    this.client = new sdk.ApnsClient({
       team: config.teamId,
       keyId: config.keyId,
       signingKey: config.key,
@@ -52,7 +57,7 @@ export class ApnsProvider implements PushProvider {
       params.deviceTokens,
       APNS_CONCURRENCY_LIMIT,
       async (token) => {
-        const notification: any = new Notification(token, {
+        const notification: any = new this.Notification(token, {
             alert: {
                 title: params.title,
                 body: params.body,
