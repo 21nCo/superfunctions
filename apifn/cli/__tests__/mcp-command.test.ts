@@ -708,7 +708,14 @@ describe("apifn mcp loader", () => {
   ] as const)("forwards both loader pipes when stderr stays paused after the loader exits (%s)", async (_name, pausedMs, signaled) => {
     // Fills the binary's stderr before it starts, so what the loader prints stays undelivered whatever
     // the socket holds. Opening process.stderr makes the descriptor non-blocking: a full one throws.
-    const fill = `import { writeSync } from "node:fs"; process.stderr; for (const size of [1024, 1]) try { for (;;) writeSync(2, ".".repeat(size)); } catch {}`;
+    // The paused reader here still takes one buffer's worth, so fill until the socket stays full.
+    const fill = `import { writeSync } from "node:fs";
+      process.stderr;
+      const idle = new Int32Array(new SharedArrayBuffer(4));
+      for (let wrote = true; wrote; Atomics.wait(idle, 0, 0, 200)) {
+        wrote = false;
+        for (const size of [1024, 1]) try { for (;;) { writeSync(2, ".".repeat(size)); wrote = true; } } catch {}
+      }`;
     const nodeArgs = process.platform === "win32" ? [] : ["--import", `data:text/javascript,${encodeURIComponent(fill)}`];
     // Little enough that the loader can exit while nothing is read.
     const first = process.platform === "win32" ? 200_000 : 60_000;
