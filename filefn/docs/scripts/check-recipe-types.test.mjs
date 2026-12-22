@@ -411,8 +411,7 @@ declare module "$lib/server/infrastructure" {
     ["offline-client.ts"],
     `type LocalSession = { userId: string; tenantId?: string; accessToken: string };
 declare const session: LocalSession;
-declare function readLocalSession(): LocalSession | null;
-declare function getToken(): string;`,
+declare function readLocalSession(): LocalSession | null;`,
   ],
 ]) {
   test(`${page.file}: offline setup typechecks against the public FileFn types`, () => {

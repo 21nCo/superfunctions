@@ -22,15 +22,19 @@ export function setupFileFn(
   headersIssuedFor: (principal: OfflineQueuePrincipal) => Record<string, string> | null,
   hooks: OfflineQueueHooks,
 ) {
-  // Trusted identifiers from your session, never from user input.
-  const account: OfflineQueuePrincipal = { kind: "user", principalId: session.userId, tenantId: session.tenantId };
+  // Trusted identifiers from your session, never from user input. Copied, so a
+  // session object updated in place cannot change this client's account.
+  const { userId, tenantId } = session;
+  const account: OfflineQueuePrincipal = { kind: "user", principalId: userId, tenantId };
   return createFileFnClient({
     baseUrl: "/filefn",
     credentials: "omit",
     // Online requests act for the same account as the partition.
     getAuthHeaders: () => {
-      const headers = headersIssuedFor(account);
-      if (!headers) throw new Error("No credentials for this account");
+      const live = readLocalSession();
+      const same = live?.userId === userId && live.tenantId === tenantId;
+      const headers = same ? headersIssuedFor(account) : null;
+      if (!headers) throw new Error("The signed-in account changed");
       return headers;
     },
     offline: {

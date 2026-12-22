@@ -17,26 +17,36 @@ Use the tenant ID FileFn resolves for the user. Read the current account and rep
 // offline-client.ts
 import { createFileFnClient } from "@filefn/client";
 
+// Copied, so a session object updated in place cannot change this client's account.
+const { userId, tenantId } = session;
+
+function headersFor(id: string, tenant?: string): Record<string, string> | null {
+  const live = readLocalSession();
+  return live?.userId === id && live.tenantId === tenant
+    ? { Authorization: `Bearer ${live.accessToken}` }
+    : null;
+}
+
 const client = createFileFnClient({
   baseUrl: "/filefn",
-  getAuthHeaders: async () => ({
-    "Authorization": `Bearer ${getToken()}`,
-  }),
+  credentials: "omit",
+  // Online requests act for the same account as the partition.
+  getAuthHeaders: () => {
+    const headers = headersFor(userId, tenantId);
+    if (!headers) throw new Error("The signed-in account changed");
+    return headers;
+  },
   retryOptions: { maxRetries: 5, baseDelayMs: 500, maxDelayMs: 30_000 },
   offline: {
     enabled: true,
-    partition: { serviceId: "app", principal: { kind: "user", principalId: session.userId, tenantId: session.tenantId } },
+    partition: { serviceId: "app", principal: { kind: "user", principalId: userId, tenantId } },
     currentPrincipal: () => {
       const live = readLocalSession();
       return live ? { kind: "user", principalId: live.userId, tenantId: live.tenantId } : null;
     },
     // Queued replays send only a token issued for the partition's principal.
-    getAuthHeaders: (principal) => {
-      const live = readLocalSession();
-      return principal.kind === "user" && live?.userId === principal.principalId && live.tenantId === principal.tenantId
-        ? { Authorization: `Bearer ${live.accessToken}` }
-        : null;
-    },
+    getAuthHeaders: (principal) =>
+      principal.kind === "user" ? headersFor(principal.principalId, principal.tenantId) : null,
   },
   preprocessing: {
     heic: { enabled: true },

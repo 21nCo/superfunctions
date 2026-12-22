@@ -26,8 +26,12 @@ export function setupFileFn(
   readLocalSession: () => Account | null,
   readStoredAccessToken: (userId: string, tenantId?: string) => string | null,
 ) {
-  function headersFor(userId: string, tenantId?: string): Record<string, string> | null {
-    const token = readStoredAccessToken(userId, tenantId);
+  // Copied, so a session object updated in place cannot change this client's account.
+  const { userId, tenantId } = session;
+  // Only while that user and tenant are still the live account.
+  function headersFor(id: string, tenant?: string): Record<string, string> | null {
+    const live = readLocalSession();
+    const token = live?.userId === id && live.tenantId === tenant ? readStoredAccessToken(id, tenant) : null;
     return token ? { Authorization: `Bearer ${token}` } : null;
   }
 
@@ -36,14 +40,14 @@ export function setupFileFn(
     credentials: "omit",
     // Online requests act for the same account as the partition.
     getAuthHeaders: () => {
-      const headers = headersFor(session.userId, session.tenantId);
-      if (!headers) throw new Error("No credentials for this account");
+      const headers = headersFor(userId, tenantId);
+      if (!headers) throw new Error("The signed-in account changed");
       return headers;
     },
     offline: {
       enabled: true,
       // Trusted: from your own session, never from the URL or user input.
-      partition: { serviceId: "app", principal: { kind: "user", principalId: session.userId, tenantId: session.tenantId } },
+      partition: { serviceId: "app", principal: { kind: "user", principalId: userId, tenantId } },
       // Who the credentials act for right now, from local state (it is called offline too).
       currentPrincipal: () => {
         const live = readLocalSession();

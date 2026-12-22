@@ -2185,8 +2185,12 @@ export function setupFileFn(
   readLocalSession: () => Account | null,
   readStoredAccessToken: (userId: string, tenantId?: string) => string | null,
 ) {
-  function headersFor(userId: string, tenantId?: string): Record<string, string> | null {
-    const token = readStoredAccessToken(userId, tenantId);
+  // Copied, so a session object updated in place cannot change this client's account.
+  const { userId, tenantId } = session;
+  // Only while that user and tenant are still the live account.
+  function headersFor(id: string, tenant?: string): Record<string, string> | null {
+    const live = readLocalSession();
+    const token = live?.userId === id && live.tenantId === tenant ? readStoredAccessToken(id, tenant) : null;
     return token ? { Authorization: `Bearer ${token}` } : null;
   }
 
@@ -2195,14 +2199,14 @@ export function setupFileFn(
     credentials: "omit",
     // Online requests act for the same account as the partition.
     getAuthHeaders: () => {
-      const headers = headersFor(session.userId, session.tenantId);
-      if (!headers) throw new Error("No credentials for this account");
+      const headers = headersFor(userId, tenantId);
+      if (!headers) throw new Error("The signed-in account changed");
       return headers;
     },
     offline: {
       enabled: true,
       // Trusted: from your own session, never from the URL or user input.
-      partition: { serviceId: "app", principal: { kind: "user", principalId: session.userId, tenantId: session.tenantId } },
+      partition: { serviceId: "app", principal: { kind: "user", principalId: userId, tenantId } },
       // Who the credentials act for right now, from local state (it is called offline too).
       currentPrincipal: () => {
         const live = readLocalSession();
@@ -3895,15 +3899,19 @@ export function setupFileFn(
   headersIssuedFor: (principal: OfflineQueuePrincipal) => Record<string, string> | null,
   hooks: OfflineQueueHooks,
 ) {
-  // Trusted identifiers from your session, never from user input.
-  const account: OfflineQueuePrincipal = { kind: "user", principalId: session.userId, tenantId: session.tenantId };
+  // Trusted identifiers from your session, never from user input. Copied, so a
+  // session object updated in place cannot change this client's account.
+  const { userId, tenantId } = session;
+  const account: OfflineQueuePrincipal = { kind: "user", principalId: userId, tenantId };
   return createFileFnClient({
     baseUrl: "/filefn",
     credentials: "omit",
     // Online requests act for the same account as the partition.
     getAuthHeaders: () => {
-      const headers = headersIssuedFor(account);
-      if (!headers) throw new Error("No credentials for this account");
+      const live = readLocalSession();
+      const same = live?.userId === userId && live.tenantId === tenantId;
+      const headers = same ? headersIssuedFor(account) : null;
+      if (!headers) throw new Error("The signed-in account changed");
       return headers;
     },
     offline: {
@@ -8709,6 +8717,7 @@ filefn follows semver. The `@filefn/server` version is the spine of these notes.
 
 - For offline uploads using the built-in signed-in transport, configure `offline.partition` with a service ID, principal ID, and the tenant ID when your server resolves one. Supply `offline.currentPrincipal` from live local session state and `offline.getAuthHeaders` with credentials issued for that principal. If the server uses different account identifiers, set `offline.replayAccount` to match them. Guest partitions require a custom `offline.uploader`.
 - Replace `new OfflineSync({ store, client })` with `client.createOfflineSync()`. The old form throws `FILEFN_QUEUE_LEGACY_UNSCOPED` and leaves the old uploads in place. If your app set `offline.opfsDir`, or a `rootDir` on its own `OPFSStore`, set `offline.opfsDir` to that same directory. Otherwise the client looks in the default `filefn-pending-uploads` and misses those files. Find them with `queue.listLegacyUploads()` and use `queue.migrateLegacyUpload(uploadSessionId, { ownershipVerified: true })` only after verifying that the upload belongs to the current partition's principal.
+- Replace the old sync's `sync.syncUpload(uploadSessionId)` with `client.getOfflineQueue().process(entryId)`. Pass the `entryId` of the entry that staging or `migrateLegacyUpload` returned, not the old upload session ID.
 - An offline caller-supplied idempotency key must be 1–200 visible ASCII characters. The queue uses it as a prefix and appends a unique operation ID for each staged generation. See [Features › Offline](../features/offline).
 
 ## 0.7.5
@@ -9743,26 +9752,36 @@ Use the tenant ID FileFn resolves for the user. Read the current account and rep
 // offline-client.ts
 import { createFileFnClient } from "@filefn/client";
 
+// Copied, so a session object updated in place cannot change this client's account.
+const { userId, tenantId } = session;
+
+function headersFor(id: string, tenant?: string): Record<string, string> | null {
+  const live = readLocalSession();
+  return live?.userId === id && live.tenantId === tenant
+    ? { Authorization: `Bearer ${live.accessToken}` }
+    : null;
+}
+
 const client = createFileFnClient({
   baseUrl: "/filefn",
-  getAuthHeaders: async () => ({
-    "Authorization": `Bearer ${getToken()}`,
-  }),
+  credentials: "omit",
+  // Online requests act for the same account as the partition.
+  getAuthHeaders: () => {
+    const headers = headersFor(userId, tenantId);
+    if (!headers) throw new Error("The signed-in account changed");
+    return headers;
+  },
   retryOptions: { maxRetries: 5, baseDelayMs: 500, maxDelayMs: 30_000 },
   offline: {
     enabled: true,
-    partition: { serviceId: "app", principal: { kind: "user", principalId: session.userId, tenantId: session.tenantId } },
+    partition: { serviceId: "app", principal: { kind: "user", principalId: userId, tenantId } },
     currentPrincipal: () => {
       const live = readLocalSession();
       return live ? { kind: "user", principalId: live.userId, tenantId: live.tenantId } : null;
     },
     // Queued replays send only a token issued for the partition's principal.
-    getAuthHeaders: (principal) => {
-      const live = readLocalSession();
-      return principal.kind === "user" && live?.userId === principal.principalId && live.tenantId === principal.tenantId
-        ? { Authorization: `Bearer ${live.accessToken}` }
-        : null;
-    },
+    getAuthHeaders: (principal) =>
+      principal.kind === "user" ? headersFor(principal.principalId, principal.tenantId) : null,
   },
   preprocessing: {
     heic: { enabled: true },
