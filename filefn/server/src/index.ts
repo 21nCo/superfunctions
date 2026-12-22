@@ -774,6 +774,7 @@ export {
   buildDownloadHeaders,
   contentDisposition,
   createDownloadMount,
+  fileServiceDownloads,
   isInlineSafeContentType,
   signedDownloadConstraints,
 } from './download-headers.js';
@@ -786,4 +787,5 @@ export type {
   DownloadMountFiles,
   DownloadMountOptions,
   DownloadMountRequest,
+  DownloadMountVersionRecord,
 } from './download-headers.js';

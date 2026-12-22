@@ -68,13 +68,13 @@ Serving downloads from a separate origin (a dedicated download domain or the sto
 
 ## Mounting downloads in your own routes
 
-When your app serves downloads from its own routes instead of FileFn's router, mount them with `createDownloadMount` from `@filefn/server`. It wraps `fileFn.services.files` and returns two handlers that answer with standard `Response` objects, so they run on Node and Workers alike:
+When your app serves downloads from its own routes instead of FileFn's router, mount them with `createDownloadMount` from `@filefn/server`. `fileServiceDownloads` adapts `fileFn.services.files` to it. The mount returns two handlers that answer with standard `Response` objects, so they run on Node and Workers alike:
 
 ```ts
-import { createDownloadMount } from "@filefn/server";
+import { createDownloadMount, fileServiceDownloads } from "@filefn/server";
 
 const downloads = createDownloadMount({
-  files: fileFn.services.files,
+  files: fileServiceDownloads(fileFn.services.files),
   // Where your app routes proxied bytes; `proxy` gets the disposition back.
   proxyUrl: (fileId, versionId, disposition) =>
     `/files/${encodeURIComponent(fileId)}${versionId ? `/versions/${encodeURIComponent(versionId)}` : ""}/raw?disposition=${disposition}`,
@@ -89,6 +89,9 @@ const downloads = createDownloadMount({
   onDiagnostic: (diagnostic) => logger.info("filefn.download", diagnostic),
 });
 
+// Generated here for your logs, never taken from a request header.
+const correlationId = crypto.randomUUID();
+
 // Build the full authorization context from the verified session, including
 // tenant and roles used by FileFn's built-in and custom authorizers.
 const ctx = {
@@ -99,18 +102,19 @@ const ctx = {
 };
 
 // GET /files/:fileId/download?disposition=inline|attachment
-const descriptor = await downloads.describe({ fileId, ctx, disposition, requestId });
+const descriptor = await downloads.describe({ fileId, ctx, disposition, requestId, correlationId });
 
 // GET /files/:fileId/raw?disposition=inline|attachment
-const bytes = await downloads.proxy({ fileId, ctx, disposition, requestId });
+const bytes = await downloads.proxy({ fileId, ctx, disposition, requestId, correlationId });
 ```
 
 Build `ctx` from the session your app has verified, never from values in the request, and include the tenant binding and any roles your authorizer checks. The handlers behave as follows:
 
-- **Descriptors.** `describe` answers with the same envelope as `GET /:fileId/download`: `{ ok: true, data: { url, headers? }, requestId }`. Every descriptor returned by a storage signer is sent with `Cache-Control: no-store`, regardless of URL shape. A descriptor that points at your proxy is sent with `private, no-cache`. Custom `DownloadMountFiles` implementations should return `source: 'signed' | 'proxy'` on `getDownloadUrl` results (omitted from HTTP responses) so classification never depends on URL shape.
+- **Descriptors.** `describe` answers with the same envelope as `GET /:fileId/download`: `{ ok: true, data: { url, headers? }, requestId }`. Every descriptor returned by a storage signer is sent with `Cache-Control: no-store`, regardless of URL shape. A descriptor that points at your proxy is sent with `private, no-cache`. A custom `DownloadMountFiles` implementation must set `source: 'signed' | 'proxy'` on every `getDownloadUrl` result (it is omitted from HTTP responses); a result without it is refused with a `500`. Its `getVersion` must authorise the caller and return the `fileId` and `versionId` of an existing version; a record for another file or version is a `404`.
 - **Unsafe signing and attachment fallback.** Unless `signerGuaranteesSafeHeaders` is set, every `describe` call (both default `attachment` and `inline`) points at your proxy route without signing. Even with `signerGuaranteesSafeHeaders: true`, omitted and explicit `attachment` requests still point at your proxy route unless `signerEnforcesAttachment: true` is also set, because `FileService.getDownloadUrl` passes only `responseContentType` and not `Content-Disposition: attachment`. Unsigned fallback paths authorise the caller and verify that the target or current version exists before issuing a descriptor. When storage cannot sign, FileFn's unsigned fallback also points at your proxy route.
 - **Proxied bytes.** `proxy` sends the headers listed above (`nosniff`, a sandboxing CSP, `application/octet-stream` for unsafe types). Every response is an `attachment` unless the caller asks for `inline` *and* the type is inline-safe. HTML and SVG are always attachments.
 - **Failures.** A known FileFn error keeps its status and code with a controlled message. Any other failure, such as a storage or signer error, becomes `500 FILEFN_DOWNLOAD_UNAVAILABLE` with a generic message. Raw storage errors, signed URLs and credentials never appear in HTTP responses, terminated stream errors or diagnostics. Mid-stream storage errors terminate the response body and emit a failure diagnostic. Both synchronous throws and asynchronous rejections from `onDiagnostic` are isolated so the response is unchanged.
+- **Diagnostic identifiers.** Diagnostics carry your `correlationId`, never the caller's `requestId`, which is only echoed in descriptor and error bodies. When a request fails before the file is found, a `fileId` or `versionId` that is not shaped like a FileFn ID is reported as `[REDACTED]`, so a URL or token sent in its place does not reach your logs.
 
 ## Authorization
 
