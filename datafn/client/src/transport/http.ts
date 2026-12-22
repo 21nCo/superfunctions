@@ -64,7 +64,7 @@ function isRateLimitErrorBody(result: unknown): boolean {
  */
 export class DefaultHttpTransport implements DatafnRemoteAdapter {
   private customFetch: typeof fetch;
-  private readonly outboxGuards = new WeakMap<object, () => void>();
+  private readonly outboxGuards = new WeakMap<object, () => void | Promise<void>>();
   readonly regionalRoutes?: DatafnRegionalRouteCache;
 
   dispose(): void { this.regionalRoutes?.dispose(); }
@@ -113,7 +113,7 @@ export class DefaultHttpTransport implements DatafnRemoteAdapter {
     return this.post("push", payload);
   }
 
-  async pushOutbox(payload: unknown, beforeSend: () => void): Promise<unknown> {
+  async pushOutbox(payload: unknown, beforeSend: () => void | Promise<void>): Promise<unknown> {
     if (typeof payload !== "object" || payload === null) throw new Error("Invalid outbox payload");
     this.outboxGuards.set(payload, beforeSend);
     try {
@@ -159,7 +159,7 @@ export class DefaultHttpTransport implements DatafnRemoteAdapter {
         headers.set(DATAFN_ROUTE_TICKET_HEADER, route.ticket);
       }
       const credentials = route ? "omit" : await this.resolveCredentials();
-      beforeSend?.();
+      await beforeSend?.();
       const response = await this.customFetch(url, {
         method: "POST",
         headers,

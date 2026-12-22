@@ -5,7 +5,7 @@ import { IndexedDbStorageAdapter } from "../../adapters/indexedDbStorage.js";
 import { MemoryStorageAdapter } from "../../adapters/memoryStorage.js";
 import type { DatafnRemoteAdapter } from "../../client.js";
 import { EventBus } from "../../events/bus.js";
-import { handleOfflineMutation } from "../../offline/mutate.js";
+import { sentOfflineMutation } from "./sentOfflineMutation.js";
 import { buildSearchIndexFingerprint, deriveSearchProviderResources, getSearchIndexMarkerState, markSearchIndexCurrent } from "../../searchIndex.js";
 import type { DatafnStorageAdapter } from "../../storage.js";
 import { SyncEngine } from "../engine.js";
@@ -105,7 +105,7 @@ describe.each(Object.entries(adapters))("repairing offline changes on %s storage
     await storage.setCursor("projects", "9");
     const expectedJoins = operation === "delete" ? [edge] : [];
     await storage.setJoinRows(join, expectedJoins);
-    await handleOfflineMutation(storage, relationSchema, {
+    await sentOfflineMutation(storage, relationSchema, {
       resource: "projects", version: 1, operation, id: project.id, clientId,
       mutationId: "test-expired", ...(operation === "relate" ? { relations: { labels: label.id } } : {}),
     }, time - maxAge);
@@ -114,7 +114,7 @@ describe.each(Object.entries(adapters))("repairing offline changes on %s storage
       expect(await storage.listJoinRows(join)).toEqual([]);
     } else {
       expect(await storage.listJoinRows(join)).toEqual([expect.objectContaining({ from: project.id, to: label.id })]);
-      await handleOfflineMutation(storage, relationSchema, {
+      await sentOfflineMutation(storage, relationSchema, {
         resource: "projects", version: 1, operation: "modifyRelation", id: project.id, clientId,
         mutationId: "test-younger", relations: { labels: label.id },
       }, time);
@@ -161,7 +161,7 @@ describe.each(Object.entries(adapters))("repairing offline changes on %s storage
       ["projects", project.id, "test-expired-project-delete", time - maxAge],
       ["labels", label.id, "test-fresh-label-delete", time],
     ] as const) {
-      await handleOfflineMutation(storage, schema, {
+      await sentOfflineMutation(storage, schema, {
         resource, version: 1, operation: "delete", id, clientId, mutationId,
       }, timestampMs);
     }
@@ -179,11 +179,11 @@ describe.each(Object.entries(adapters))("repairing offline changes on %s storage
     const storage = create(relationTables, relationSchema);
     const records = { projects: [project], tasks: [{ id: task.id, projectId: null }], labels: [label] };
     await seed(storage, records);
-    await handleOfflineMutation(storage, relationSchema, {
+    await sentOfflineMutation(storage, relationSchema, {
       resource: "tasks", version: 1, operation: "merge", id: task.id, clientId,
       mutationId: "test-expired-task-merge", record: {},
     }, time - maxAge);
-    await handleOfflineMutation(storage, relationSchema, {
+    await sentOfflineMutation(storage, relationSchema, {
       resource: "projects", version: 1, operation: "relate", id: project.id, clientId,
       mutationId: "test-younger-inverse-relate", relations: { tasks: task.id },
     }, time);
@@ -199,7 +199,7 @@ describe.each(Object.entries(adapters))("repairing offline changes on %s storage
     const final = async (usePublicPull: boolean) => {
       const storage = create(["projects"], titleSchema);
       await storage.upsertRecord("projects", { id: project.id, title: "server" });
-      await handleOfflineMutation(storage, titleSchema, {
+      await sentOfflineMutation(storage, titleSchema, {
         resource: "projects", version: 1, operation: "merge", id: project.id, clientId,
         mutationId: "test-refused", record: { title: "optimistic" },
       }, time - maxAge);
@@ -230,10 +230,10 @@ describe.each(Object.entries(adapters))("repairing offline changes on %s storage
     const rows = Array.from({ length: 101 }, (_, index) => ({ id: `project:${String(index).padStart(3, "0")}` }));
     const records: Record<string, Record<string, unknown>[]> = { projects: rows, tasks: [{ ...task, projectId: rows[1].id }], labels: [label] };
     await seed(storage, { projects: rows, tasks: [task], labels: [label] });
-    await handleOfflineMutation(storage, relationSchema, {
+    await sentOfflineMutation(storage, relationSchema, {
       resource: "projects", version: 1, operation: "merge", id: "project:extra", clientId, mutationId: "test-expired-insert", record: {},
     }, time - maxAge);
-    await handleOfflineMutation(storage, relationSchema, {
+    await sentOfflineMutation(storage, relationSchema, {
       resource: "projects", version: 1, operation: "delete", id: rows[0].id, clientId, mutationId: "test-expired",
     }, time - maxAge);
     let cursor = 10;
@@ -264,7 +264,7 @@ describe.each(Object.entries(adapters))("repairing offline changes on %s storage
     const records = { projects: [project], tasks: [task], labels: [label] };
     await seed(storage, records);
     await storage.setJoinRows(join, [edge]);
-    await handleOfflineMutation(storage, relationSchema, {
+    await sentOfflineMutation(storage, relationSchema, {
       resource: "projects", version: 1, operation: "unrelate", id: project.id, clientId, mutationId: "test-expired",
       relations: { labels: label.id },
     }, time - maxAge);
@@ -287,7 +287,7 @@ describe.each(Object.entries(adapters))("repairing offline changes on %s storage
     const records = { projects: [project], tasks: [task], labels: [label] };
     await seed(storage, records);
     await storage.upsertRecord("labels", { id: "label:imported" });
-    await handleOfflineMutation(storage, relationSchema, {
+    await sentOfflineMutation(storage, relationSchema, {
       resource: "projects", version: 1, operation: "merge", id: project.id, clientId, mutationId: "test-expired", record: {},
     }, time - maxAge);
     const engine = createEngine(storage, { clone: snapshotRemote(() => records) }, relationSchema);
@@ -303,7 +303,7 @@ describe.each(Object.entries(adapters))("repairing offline changes on %s storage
     const storage = create(["projects"], titleSchema);
     await storage.upsertRecord("projects", { id: project.id, title: "B" });
     await storage.setCursor("projects", "1");
-    await handleOfflineMutation(storage, titleSchema, {
+    await sentOfflineMutation(storage, titleSchema, {
       resource: "projects", version: 1, operation: "merge", id: project.id, clientId, mutationId: "test-expired", record: { title: "B" },
     }, time - maxAge);
     const reading = deferred<void>();
@@ -334,7 +334,7 @@ describe.each(Object.entries(adapters))("repairing offline changes on %s storage
     const storage = create(["projects"], titleSchema);
     await storage.upsertRecord("projects", { id: project.id, title: "server" });
     let now = time;
-    await handleOfflineMutation(storage, titleSchema, {
+    await sentOfflineMutation(storage, titleSchema, {
       resource: "projects", version: 1, operation: "merge", id: project.id, clientId, mutationId: "test-expiring", record: { title: "optimistic" },
     }, time - maxAge + 100);
     const query = queryRemote(() => [{ id: project.id, title: "server" }]);
@@ -354,7 +354,7 @@ describe.each(Object.entries(adapters))("repairing offline changes on %s storage
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const storage = create(["projects"], titleSchema);
     await storage.upsertRecord("projects", { id: project.id, title: "server" });
-    const edit = (mutationId: string, record: Record<string, unknown>, timestampMs: number) => handleOfflineMutation(storage, titleSchema, {
+    const edit = (mutationId: string, record: Record<string, unknown>, timestampMs: number) => sentOfflineMutation(storage, titleSchema, {
       resource: "projects", version: 1, operation: "merge", id: project.id, clientId, mutationId, record,
     }, timestampMs);
     await edit("test-expired", { title: "expired" }, time - maxAge);
@@ -378,7 +378,7 @@ describe.each(Object.entries(adapters))("repairing offline changes on %s storage
   it("discards a snapshot requested before a repair finished", async () => {
     const storage = create(["projects"], titleSchema);
     await storage.upsertRecord("projects", { id: project.id, title: "optimistic" });
-    await handleOfflineMutation(storage, titleSchema, {
+    await sentOfflineMutation(storage, titleSchema, {
       resource: "projects", version: 1, operation: "merge", id: project.id, clientId, mutationId: "test-expired", record: { title: "optimistic" },
     }, time - maxAge);
     const reply = deferred<unknown>();
@@ -404,7 +404,7 @@ describe.each(Object.entries(adapters))("repairing offline changes on %s storage
     const records = { projects: [project], tasks: [task], labels: [label, { id: "label:2" }] };
     await seed(storage, records);
     await storage.setJoinRows(join, [edge]);
-    await handleOfflineMutation(storage, relationSchema, {
+    await sentOfflineMutation(storage, relationSchema, {
       resource: "projects", version: 1, operation: "relate", id: project.id, clientId, mutationId: "test-expired",
       relations: { labels: "label:2" },
     }, time - maxAge);
@@ -428,7 +428,7 @@ describe.each(Object.entries(adapters))("repairing offline changes on %s storage
     const records = { projects: [project], tasks: [task], labels: [label] };
     await seed(storage, records);
     await storage.setJoinRows(tagsStore, [{ ...edge }]);
-    await handleOfflineMutation(storage, twoRelations, {
+    await sentOfflineMutation(storage, twoRelations, {
       resource: "projects", version: 1, operation: "relate", id: project.id, clientId, mutationId: "test-expired",
       relations: { labels: label.id },
     }, time - maxAge);
@@ -451,7 +451,7 @@ describe.each(Object.entries(adapters))("repairing offline changes on %s storage
     const records = { people: [{ id: "person:a" }, { id: "person:b" }] };
     await seed(storage, records);
     await storage.setJoinRows(store, [{ from: "person:b", to: "person:a", fromResource: "people", toResource: "people" }]);
-    await handleOfflineMutation(storage, people, {
+    await sentOfflineMutation(storage, people, {
       resource: "people", version: 1, operation: "relate", id: "person:a", clientId, mutationId: "test-expired",
       relations: { follows: "person:b" },
     }, time - maxAge);
@@ -467,7 +467,7 @@ describe.each(Object.entries(adapters))("repairing offline changes on %s storage
   it("does not let an older snapshot pass when the shared repair epoch cannot be read", async () => {
     const storage = create(["projects"], titleSchema);
     await storage.upsertRecord("projects", { id: project.id, title: "optimistic" });
-    await handleOfflineMutation(storage, titleSchema, {
+    await sentOfflineMutation(storage, titleSchema, {
       resource: "projects", version: 1, operation: "merge", id: project.id, clientId, mutationId: "test-expired", record: { title: "optimistic" },
     }, time - maxAge);
     const getCursor = storage.getCursor.bind(storage);
@@ -488,7 +488,7 @@ describe.each(Object.entries(adapters))("repairing offline changes on %s storage
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const storage = create(["projects"], titleSchema);
     await storage.upsertRecord("projects", { id: project.id, title: "optimistic" });
-    await handleOfflineMutation(storage, titleSchema, {
+    await sentOfflineMutation(storage, titleSchema, {
       resource: "projects", version: 1, operation: "merge", id: project.id, clientId, mutationId: "test-expired", record: { title: "optimistic" },
     }, time - maxAge);
     const setCursor = storage.setCursor.bind(storage);
@@ -513,7 +513,7 @@ describe.each(Object.entries(adapters))("repairing offline changes on %s storage
   it("resumes an interrupted repair on start before the initial sync reads", async () => {
     const storage = create(["projects"], titleSchema);
     await storage.upsertRecord("projects", { id: project.id, title: "optimistic" });
-    await handleOfflineMutation(storage, titleSchema, {
+    await sentOfflineMutation(storage, titleSchema, {
       resource: "projects", version: 1, operation: "merge", id: project.id, clientId, mutationId: "test-expired", record: { title: "optimistic" },
     }, time - maxAge);
     // A repair stopped after marking itself as applying, so every snapshot would be refused.
@@ -562,7 +562,7 @@ describe.each(Object.entries(adapters))("repairing offline changes on %s storage
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const storage = create(["projects"], titleSchema);
     await storage.upsertRecord("projects", { id: project.id, title: "optimistic" });
-    const edit = (mutationId: string, record: Record<string, unknown>, timestampMs: number) => handleOfflineMutation(storage, titleSchema, {
+    const edit = (mutationId: string, record: Record<string, unknown>, timestampMs: number) => sentOfflineMutation(storage, titleSchema, {
       resource: "projects", version: 1, operation: "merge", id: project.id, clientId, mutationId, record,
     }, timestampMs);
     await edit("test-expired", { title: "optimistic" }, time - maxAge);
@@ -607,7 +607,7 @@ describe.each(Object.entries(adapters))("repairing offline changes on %s storage
   it("starts after a repair whose first attempt failed and ignores a slow search index", async () => {
     const storage = create(["projects"], titleSchema);
     await storage.upsertRecord("projects", { id: project.id, title: "optimistic" });
-    await handleOfflineMutation(storage, titleSchema, {
+    await sentOfflineMutation(storage, titleSchema, {
       resource: "projects", version: 1, operation: "merge", id: project.id, clientId, mutationId: "test-expired", record: { title: "optimistic" },
     }, time - maxAge);
     await storage.changelogUpdate!([{ seq: (await storage.changelogList())[0].seq, repairPending: true }]);
@@ -650,7 +650,7 @@ describe.each(Object.entries(adapters))("repairing offline changes on %s storage
   it("starts although the repair's search index update stalls behind the initial sync's own", async () => {
     const storage = create(["projects"], titleSchema);
     await storage.upsertRecord("projects", { id: project.id, title: "optimistic" });
-    await handleOfflineMutation(storage, titleSchema, {
+    await sentOfflineMutation(storage, titleSchema, {
       resource: "projects", version: 1, operation: "merge", id: project.id, clientId, mutationId: "test-expired", record: { title: "optimistic" },
     }, time - maxAge);
     await storage.changelogUpdate!([{ seq: (await storage.changelogList())[0].seq, repairPending: true }]);
@@ -675,7 +675,7 @@ describe.each(Object.entries(adapters))("repairing offline changes on %s storage
     const searchSchema: DatafnSchema = { resources: [{ ...titleSchema.resources[0], indices: { search: ["title"] } }] };
     const storage = create(["projects"], searchSchema);
     await storage.upsertRecord("projects", { id: project.id, title: "optimistic" });
-    await handleOfflineMutation(storage, searchSchema, {
+    await sentOfflineMutation(storage, searchSchema, {
       resource: "projects", version: 1, operation: "merge", id: project.id, clientId, mutationId: "test-expired", record: { title: "optimistic" },
     }, time - maxAge);
     const release = deferred<void>();
@@ -700,7 +700,7 @@ describe.each(Object.entries(adapters))("repairing offline changes on %s storage
     const searchSchema: DatafnSchema = { resources: [{ ...titleSchema.resources[0], indices: { search: ["title"] } }] };
     const storage = create(["projects"], searchSchema);
     await storage.upsertRecord("projects", { id: project.id, title: "optimistic" });
-    await handleOfflineMutation(storage, searchSchema, {
+    await sentOfflineMutation(storage, searchSchema, {
       resource: "projects", version: 1, operation: "merge", id: project.id, clientId, mutationId: "test-expired", record: { title: "optimistic" },
     }, time - maxAge);
     await storage.changelogUpdate!([{ seq: (await storage.changelogList())[0].seq, repairPending: true }]);
@@ -741,7 +741,7 @@ describe.each(Object.entries(adapters))("repairing offline changes on %s storage
   it("does not go on to the initial sync when sync is stopped during the repair wait", async () => {
     const storage = create(["projects"], titleSchema);
     await storage.upsertRecord("projects", { id: project.id, title: "optimistic" });
-    await handleOfflineMutation(storage, titleSchema, {
+    await sentOfflineMutation(storage, titleSchema, {
       resource: "projects", version: 1, operation: "merge", id: project.id, clientId, mutationId: "test-expired", record: { title: "optimistic" },
     }, time - maxAge);
     await storage.changelogUpdate!([{ seq: (await storage.changelogList())[0].seq, repairPending: true }]);
@@ -763,7 +763,7 @@ describe.each(Object.entries(adapters))("repairing offline changes on %s storage
   it("ends a snapshot that began while a repair was applying", async () => {
     const storage = create(["projects"], titleSchema);
     await storage.upsertRecord("projects", { id: project.id, title: "optimistic" });
-    await handleOfflineMutation(storage, titleSchema, {
+    await sentOfflineMutation(storage, titleSchema, {
       resource: "projects", version: 1, operation: "merge", id: project.id, clientId, mutationId: "test-expired", record: { title: "optimistic" },
     }, time - maxAge);
     const engine = createEngine(storage, { query: queryRemote(() => [{ id: project.id, title: "server" }]) }, titleSchema);
@@ -785,7 +785,7 @@ describe.each(Object.entries(adapters))("repairing offline changes on %s storage
   it("repairs nothing when the shared repair epoch cannot be stored", async () => {
     const storage = create(["projects"], titleSchema);
     await storage.upsertRecord("projects", { id: project.id, title: "optimistic" });
-    await handleOfflineMutation(storage, titleSchema, {
+    await sentOfflineMutation(storage, titleSchema, {
       resource: "projects", version: 1, operation: "merge", id: project.id, clientId, mutationId: "test-expired", record: { title: "optimistic" },
     }, time - maxAge);
     const setCursor = storage.setCursor.bind(storage);
@@ -823,7 +823,7 @@ describe.each(Object.entries(adapters))("repairing offline changes on %s storage
     const storage = create(["projects", "tasks", "labels"], noRelations);
     const server = [{ id: task.id, projectId: project.id }];
     await storage.changelogAppend({
-      clientId, mutationId: "test-expired", timestampMs: time - maxAge,
+      clientId, mutationId: "test-expired", timestampMs: time - maxAge, sentAt: time - maxAge,
       mutation: { clientId, resource: "projects", version: 1, operation: "delete", id: project.id },
       cascades: [JSON.stringify(["tasks", task.id])],
     });
@@ -841,7 +841,7 @@ describe.each(Object.entries(adapters))("repairing offline changes on %s storage
   it("does not repair an entry while another client's send of it is in flight", async () => {
     const storage = create(["projects"], titleSchema);
     await storage.upsertRecord("projects", { id: project.id, title: "optimistic" });
-    await handleOfflineMutation(storage, titleSchema, {
+    await sentOfflineMutation(storage, titleSchema, {
       resource: "projects", version: 1, operation: "merge", id: project.id, clientId, mutationId: "test-sending", record: { title: "optimistic" },
     }, time - maxAge + 500);
     const sendReply = deferred<unknown>();
@@ -871,7 +871,7 @@ describe.each(Object.entries(adapters))("repairing offline changes on %s storage
   it("keeps a clone page read before another client's repair from overwriting it", async () => {
     const storage = create(["projects"], titleSchema);
     await storage.upsertRecord("projects", { id: project.id, title: "optimistic" });
-    await handleOfflineMutation(storage, titleSchema, {
+    await sentOfflineMutation(storage, titleSchema, {
       resource: "projects", version: 1, operation: "merge", id: project.id, clientId, mutationId: "test-expired", record: { title: "optimistic" },
     }, time - maxAge);
     const reply = deferred<unknown>();
@@ -898,7 +898,7 @@ describe.each(Object.entries(adapters))("repairing offline changes on %s storage
     const records = { projects: [project], tasks: [task], labels: [label] };
     await seed(storage, records);
     await storage.setJoinRows(join, [edge]);
-    await handleOfflineMutation(storage, relationSchema, {
+    await sentOfflineMutation(storage, relationSchema, {
       resource: "projects", version: 1, operation: "merge", id: project.id, clientId, mutationId: "test-expired", record: {},
     }, time - maxAge);
     const engine = createEngine(storage, { clone: snapshotRemote(() => records, { joins: { [join]: [] } }) }, relationSchema);
@@ -913,7 +913,7 @@ describe.each(Object.entries(adapters))("repairing offline changes on %s storage
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const storage = create(["projects"], titleSchema);
     await storage.upsertRecord("projects", { id: project.id, title: "server" });
-    await handleOfflineMutation(storage, titleSchema, {
+    await sentOfflineMutation(storage, titleSchema, {
       resource: "projects", version: 1, operation: "merge", id: project.id, clientId,
       mutationId: "test-expired", record: { title: "expired" },
     }, time - maxAge);
@@ -928,7 +928,7 @@ describe.each(Object.entries(adapters))("repairing offline changes on %s storage
 
     const repairing = engine.processPush();
     await reading.promise;
-    await handleOfflineMutation(storage, titleSchema, {
+    await sentOfflineMutation(storage, titleSchema, {
       resource: "projects", version: 1, operation: "merge", id: project.id, clientId,
       mutationId: "test-fresh", record: { note: "typed while reading" },
     }, time);
@@ -946,7 +946,7 @@ describe.each(Object.entries(adapters))("repairing offline changes on %s storage
   it("keeps a confirmed later edit and replays an unresolved one after a refused edit", async () => {
     const storage = create(["projects"], titleSchema);
     await storage.upsertRecord("projects", { id: project.id, title: "confirmed B" });
-    const edit = (mutationId: string, record: Record<string, unknown>, timestampMs: number) => handleOfflineMutation(
+    const edit = (mutationId: string, record: Record<string, unknown>, timestampMs: number) => sentOfflineMutation(
       storage, titleSchema,
       { resource: "projects", version: 1, operation: "merge", id: project.id, clientId, mutationId, record },
       timestampMs,
@@ -970,11 +970,11 @@ describe.each(Object.entries(adapters))("repairing offline changes on %s storage
   it("drops an unsettled edit written for an older schema version and reports it as rejected", async () => {
     const storage = create(["projects"], titleSchema);
     await storage.upsertRecord("projects", { id: project.id, title: "server" });
-    await handleOfflineMutation(storage, titleSchema, {
+    await sentOfflineMutation(storage, titleSchema, {
       resource: "projects", version: 1, operation: "merge", id: project.id, clientId,
       mutationId: "test-refused", record: { title: "refused" },
     }, time - maxAge);
-    await handleOfflineMutation(storage, titleSchema, {
+    await sentOfflineMutation(storage, titleSchema, {
       resource: "projects", version: 1, operation: "merge", id: project.id, clientId,
       mutationId: "test-old-schema", record: { note: "old schema" },
     }, time);
@@ -1000,7 +1000,7 @@ describe.each(Object.entries(adapters))("repairing offline changes on %s storage
     const prepare = async (updateIndices: () => Promise<void>) => {
       const storage = create(["projects"], searchSchema);
       await storage.upsertRecord("projects", { id: project.id, title: "server" });
-      await handleOfflineMutation(storage, searchSchema, {
+      await sentOfflineMutation(storage, searchSchema, {
         resource: "projects", version: 1, operation: "merge", id: project.id, clientId,
         mutationId: "test-refused", record: { title: "refused" },
       }, time - maxAge);

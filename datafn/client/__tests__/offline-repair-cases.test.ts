@@ -9,6 +9,7 @@ import { SyncEngine } from "../src/sync/engine.js";
 import { EventBus } from "../src/events/bus.js";
 import type { DatafnRemoteAdapter } from "../src/client.js";
 import { handleOfflineMutation } from "../src/offline/mutate.js";
+import { markSent } from "../src/sync/__tests__/sentOfflineMutation.js";
 import { detachedByRelate, detachedParents } from "../src/sync/outboxOrdering.js";
 
 const start = Date.parse("2027-01-10T00:00:00Z");
@@ -92,7 +93,7 @@ describe.each(kinds)("offline repair cases on %s storage", (kind) => {
     expect(retried.settled).toBeFalsy();
   });
 
-  it("never sends a retry of a refused mutation ID after its original deadline", async () => {
+  it("sends a retry of a refused mutation ID however old the refused write is", async () => {
     const { target, client, sent, clock } = await setup(kind);
     const edit = { resource: "task", operation: "merge", id: "task:late", mutationId: "test-late-id", record: { title: "late" } };
     const restore = refuseMerges(target);
@@ -105,10 +106,8 @@ describe.each(kinds)("offline repair cases on %s storage", (kind) => {
     clock.now = start + maxAge + 500;
     await client.mutate(edit);
     await client.sync.schedulePush();
-    await vi.waitFor(async () => expect(await target.changelogList({ includeDeferred: true })).toEqual([
-      expect.objectContaining({ mutationId: "test-late-id", repairPending: true }),
-    ]));
-    expect(sent.map(({ mutationId }) => mutationId)).toEqual(["test-other-id"]);
+    await vi.waitFor(() => expect(sent.map(({ mutationId }) => mutationId)).toEqual(["test-other-id", "test-late-id"]));
+    expect((await target.changelogList({ includeDeferred: true })).some(({ repairPending }) => repairPending)).toBe(false);
   });
 });
 
@@ -120,6 +119,7 @@ describe.each(kinds)("outbox fences on %s storage", (kind) => {
     await target.upsertRecord("task", { id: "task:1", title: "child", projectId: "project:1" });
     await client.mutate({ resource: "task", operation: "merge", id: "task:1", mutationId: "test-clear-fk", record: { projectId: null } });
     expect(await target.changelogList()).toEqual([expect.objectContaining({ unlinks: [JSON.stringify(["project", "project:1"])] })]);
+    await markSent(target);
 
     clock.now = start + maxAge + 100;
     await client.mutate({ resource: "project", operation: "delete", id: "project:1", mutationId: "test-delete-parent" });
@@ -549,6 +549,7 @@ describe.each(kinds)("outbox ordering on %s storage", (kind) => {
     await target.upsertRecord("task", { id: "task:1", title: "child", projectId: "project:1" });
     await client.mutate({ resource: "project", operation: "delete", id: "project:1", mutationId: "test-delete-parent" });
     expect(await target.changelogList()).toEqual([expect.objectContaining({ cascades: [JSON.stringify(["task", "task:1"])] })]);
+    await markSent(target);
 
     clock.now = start + maxAge + 100;
     await client.mutate({ resource: "task", operation: "merge", id: "task:1", mutationId: "test-edit-child", record: { title: "edited" } });
@@ -664,7 +665,7 @@ describe.each(kinds)("custom adapters without a journal update on %s storage", (
       },
     }) as DatafnStorageAdapter;
     await target.changelogAppend({
-      clientId: "test-client", mutationId: "test-expired", timestampMs: start - maxAge - 10,
+      clientId: "test-client", mutationId: "test-expired", timestampMs: start - maxAge - 10, sentAt: start - maxAge - 10,
       mutation: { clientId: "test-client", resource: "thread", version: 1, operation: "merge", id: "thread:a", record: { name: "optimistic" } },
     });
     await target.upsertRecord("thread", { id: "thread:a", name: "optimistic" });
@@ -703,6 +704,7 @@ describe.each(kinds)("repair follow-through on %s storage", (kind) => {
     const { target, client, sent, clock } = await setupOrdering(kind);
     await target.upsertRecord("item", { id: "item:existing", title: "old", projectId: null });
     await client.mutate({ resource: "project", operation: "merge", id: "project:1", mutationId: "test-create-parent", record: { name: "parent" } });
+    await markSent(target);
     clock.now = start + maxAge + 100;
     await client.mutate({ resource: "item", operation: "merge", id: "item:existing", mutationId: "test-update-item", record: { title: "new" } });
     await client.mutate({ resource: "item", operation: "merge", id: "item:created", mutationId: "test-create-item", record: { title: "fresh" } });
@@ -715,7 +717,7 @@ describe.each(kinds)("repair follow-through on %s storage", (kind) => {
     await storage.upsertRecord("thread", { id: "thread:a", name: "optimistic" });
     for (const [mutationId, age, name] of [["test-expired", maxAge + 10, "expired"], ["test-waiting", 0, "waiting"]] as const) {
       await storage.changelogAppend({
-        clientId: "test-client", mutationId, timestampMs: start - age,
+        clientId: "test-client", mutationId, timestampMs: start - age, ...(age > 0 && { sentAt: start - age }),
         mutation: { clientId: "test-client", resource: "thread", version: 1, operation: "merge", id: "thread:a", record: { name } },
       });
     }
@@ -772,6 +774,7 @@ describe.each(kinds)("former parents and retries on %s storage", (kind) => {
     await target.upsertRecord("task", { id: "task:1", title: "child", projectId: "project:a" });
     await client.mutate({ resource: "task", operation: "relate", id: "task:1", mutationId: "test-reparent", relations: { project: "project:b" } });
     expect(await target.changelogList()).toEqual([expect.objectContaining({ unlinks: [JSON.stringify(["project", "project:a"])] })]);
+    await markSent(target);
 
     clock.now = start + maxAge + 100;
     await client.mutate({ resource: "task", operation: "relate", id: "task:1", mutationId: "test-reparent-again", relations: { project: "project:b" } });

@@ -392,7 +392,8 @@ describe("iconfn generate", () => {
       ["svelte", "PlainMark.svelte", "stroke-width={strokeToken"],
     ]) {
       const component = readFileSync(join(project, target, name), "utf8").replaceAll(String.fromCharCode(92, 34), '"');
-      expect(component).toContain('<path display="none" stroke="currentColor" stroke-width="var(--iconfn-inherited-stroke-width, inherit)"/>');
+      expect(component).toContain('<path display="none" stroke="currentColor" data-iconfn-stroke="revealed"/>');
+      expect(component).toContain('stroke-width:var(--iconfn-inherited-stroke-width, revert-layer)');
       expect(component).toContain('<path stroke="red" stroke-width="6"/>');
       expect(component).not.toContain(rootAttribute);
     }
