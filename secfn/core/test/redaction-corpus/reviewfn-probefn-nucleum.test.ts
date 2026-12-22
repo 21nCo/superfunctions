@@ -10,7 +10,7 @@ import { allCases } from "./cases/index.js";
 import { nucleumCases } from "./cases/nucleum.js";
 import { probefnCases } from "./cases/probefn.js";
 import { reviewfnCases } from "./cases/reviewfn.js";
-import { checkpoint, probefnDriver } from "./drivers/probefn.js";
+import { checkpoint, probefnDriver, type ComparatorInput } from "./drivers/probefn.js";
 import { reviewfnDriver, slotDetails, verifiedDetails } from "./drivers/reviewfn.js";
 import { RECORD, describeFloor, expectCoverage, expectSpansLocated, expectedDetails, readFloor } from "./floor-suite.js";
 import { buildInput, validateManifest } from "./schema.js";
@@ -115,6 +115,25 @@ describe("ReviewFn, ProbeFn and Nucleum corpus cases", () => {
     expect(both).toMatchObject({ verifiedPaths: ["test/value.test.ts"], verifiedInspectedPaths: ["test/value.test.ts"], verifiedUninspectedScopes: ["test/value.test.ts"] });
     const redactedScope = { ...output, uninspected: [{ ...output.uninspected[0]!, scope: "[REDACTED]" }] };
     expect(verifiedDetails(redactedScope, verify, undefined)).toEqual({ ...both, verifiedUninspectedScopes: [] });
+  });
+
+  it("pins each missing-element finding to its own baseline element, for colliding and distinct finding IDs", async () => {
+    const testCase = probefnCases.find(({ id }) => id === "probefn/compare/family/finding-id-collision")!;
+    const evidence = testCase.expect!.evidence as Array<{ category: string; evidenceReferences: string[] }>;
+    const input = buildInput(testCase) as ComparatorInput;
+    // Dev merges the colliding findings into one. However many it reports, each must cite its own element, in baseline
+    // order, so this holds before the case ships and while recording.
+    const colliding = (await probefnDriver.run(testCase, input)).details!;
+    expect(colliding.findingCount).toBeGreaterThan(0);
+    expect(colliding.evidence).toEqual(evidence.slice(0, colliding.findingCount as number));
+    // The same elements with distinct test IDs give two findings today, so the pairing itself is checked now.
+    const [first, second] = input.baseline;
+    const distinct = await probefnDriver.run(testCase, { ...input, baseline: [first!, { ...second!, selectorHints: { testId: "discard-draft" } }] });
+    expect(distinct.details).toMatchObject({ evidence, findingCount: 2, distinctFindingIds: true });
+    expect(distinct.value).toMatchObject([
+      { findingId: "rf_missing_save_draft", evidenceReferences: evidence[0]!.evidenceReferences },
+      { findingId: "rf_missing_discard_draft", evidenceReferences: evidence[1]!.evidenceReferences },
+    ]);
   });
 
   it("reads every file a rejected ProbeFn checkpoint leaves behind, except the screenshot", async () => {
