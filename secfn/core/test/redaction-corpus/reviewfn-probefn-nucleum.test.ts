@@ -1,13 +1,19 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+
 import { describe, expect, it } from "vitest";
+
+import { createProbefnError } from "../../../../probefn/packages/contracts/src/errors.js";
+import { createSlotIdDigest, redactHarnessOutput, type HarnessOutput } from "../../../../reviewfn/core/src/index.js";
 
 import { allCases } from "./cases/index.js";
 import { nucleumCases } from "./cases/nucleum.js";
 import { probefnCases } from "./cases/probefn.js";
 import { reviewfnCases } from "./cases/reviewfn.js";
-import { probefnDriver } from "./drivers/probefn.js";
-import { reviewfnDriver } from "./drivers/reviewfn.js";
+import { checkpoint, probefnDriver } from "./drivers/probefn.js";
+import { reviewfnDriver, slotDetails, verifiedDetails } from "./drivers/reviewfn.js";
 import { RECORD, describeFloor, expectCoverage, expectSpansLocated, expectedDetails, readFloor } from "./floor-suite.js";
-import { validateManifest } from "./schema.js";
+import { buildInput, validateManifest } from "./schema.js";
 
 /** ReviewFn typed-evidence, ProbeFn snapshot and comparator, and Nucleum PostHog capture cases (SEC-12). */
 const cases = [...reviewfnCases, ...probefnCases, ...nucleumCases];
@@ -84,6 +90,51 @@ describe("ReviewFn, ProbeFn and Nucleum corpus cases", () => {
   it.skipIf(RECORD)("records ProbeFn redaction counts and paths (or the rejection), and the comparator's findings, for every case", () => {
     const floor = readFloor("probefn")!.cases;
     for (const testCase of probefnCases) expect(floor[testCase.id]?.details, testCase.id).toBeDefined();
+  });
+
+  it("reports a link the ReviewFn redactor adds or drops, apart from dangling references", () => {
+    const testCase = reviewfnCases.find(({ id }) => id === "reviewfn/slots/colliding-ids")!;
+    const raw = buildInput(testCase) as HarnessOutput[];
+    const redact = () => {
+      const digest = createSlotIdDigest();
+      return raw.map((slot) => redactHarnessOutput(slot, testCase.context!.knownSecrets!, {}, digest));
+    };
+    expect(slotDetails(raw, redact())).toMatchObject({ linksIntact: true, linkCountsIntact: true, danglingResolved: false });
+    const added = redact();
+    added[0]!.requirements[0]!.dependencies.push(added[0]!.requirements[0]!.id);
+    expect(slotDetails(raw, added)).toMatchObject({ linksIntact: true, linkCountsIntact: false, danglingResolved: false });
+    const dropped = redact();
+    dropped[1]!.findings[0]!.evidenceIds.pop();
+    expect(slotDetails(raw, dropped)).toMatchObject({ linksIntact: true, linkCountsIntact: false });
+  });
+
+  it("reports a verified uninspected scope apart from an inspected path with the same spelling", () => {
+    const output = buildInput(reviewfnCases.find(({ id }) => id === "reviewfn/family/scope-echo")!) as HarnessOutput;
+    const verify = { commit: "fixture-head", files: { "test/value.test.ts": "" } };
+    const both = verifiedDetails(output, verify, undefined);
+    expect(both).toMatchObject({ verifiedPaths: ["test/value.test.ts"], verifiedInspectedPaths: ["test/value.test.ts"], verifiedUninspectedScopes: ["test/value.test.ts"] });
+    const redactedScope = { ...output, uninspected: [{ ...output.uninspected[0]!, scope: "[REDACTED]" }] };
+    expect(verifiedDetails(redactedScope, verify, undefined)).toEqual({ ...both, verifiedUninspectedScopes: [] });
+  });
+
+  it("reads every file a rejected ProbeFn checkpoint leaves behind, except the screenshot", async () => {
+    const root = ".artifacts/runs/run_corpus";
+    const left = {
+      [`${root}/checkpoints/corpus/dom.json`]: "left-published",
+      [`${root}/.probefn-staging/dom.json.probefn-tmp-00000000`]: "left-staged",
+      [`${root}/checkpoints/corpus/.probefn-tmp-00000000`]: "left-hidden-staged",
+      [`${root}/checkpoints/corpus/layout.json.tmp-00000000-0000-4000-8000-000000000001`]: "left-temporary",
+      [`${root}/checkpoints/corpus/screenshot.png`]: "left-screenshot",
+    };
+    const { output, details } = await checkpoint({ dom: {}, accessibility: {}, layout: {} }, async (repoRoot) => {
+      for (const [name, text] of Object.entries(left)) {
+        await mkdir(dirname(join(repoRoot, name)), { recursive: true });
+        await writeFile(join(repoRoot, name), text);
+      }
+      throw createProbefnError({ code: "E_REDACTION_FAILURE", message: "Rejected.", retryable: false });
+    });
+    expect(details).toEqual({ error: "E_REDACTION_FAILURE", retryable: false });
+    expect([...output.matchAll(/left-[a-z-]+/g)].map(([text]) => text).sort()).toEqual(["left-hidden-staged", "left-published", "left-staged", "left-temporary"]);
   });
 });
 
