@@ -49,7 +49,9 @@ Uploads still need server-side enforcement. Check the type, size and count on th
 
 Runtime trace recording is internal diagnostics for development and tests. Published builds compile it out, so they never record runtime traces in any mode. A scope in `production` mode, the default, discards trace records even when a custom trace sink is configured. `@uifn/core` does not call the environment `trace` callback.
 
-Where traces are recorded, values under sensitive keys such as `password`, `token` or `value` are redacted, but identifiers are not. Custom identifiers also leave core outside traces. IDs returned by `generateId` and the `hydrationSeed` used by the default generator become rendered element IDs, and `scopeId` appears in error details. Keep user data, secrets and personal information out of `scopeId`, `hydrationSeed` and `generateId` results.
+Where traces are recorded, redaction covers only a record's `details`, and only by key name: values under sensitive keys such as `password`, `token` or `value` are replaced, while values under any other key, including identifiers, are kept (long strings are shortened). Every other field, such as `reason`, `eventType`, `eventKeys` and `changedKeys`, is recorded as is. Keep user data, secrets and personal information out of definition IDs, event types, reasons, and event, input, state, context, effect and child-service key names, and do not assume a recorded trace is safe to share.
+
+Custom identifiers also leave core outside traces. IDs returned by `generateId` and the `hydrationSeed` used by the default generator become rendered element IDs, and `scopeId` appears in error details. Keep user data, secrets and personal information out of `scopeId`, `hydrationSeed` and `generateId` results.
 
 ## Overlay contracts
 
