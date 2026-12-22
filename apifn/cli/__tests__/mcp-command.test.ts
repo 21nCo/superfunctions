@@ -677,9 +677,13 @@ describe("apifn mcp loader", () => {
     expectProcessGone(Number(await readFile(path.join(cwd, "loader-writing"), "utf8")));
   }, 30_000);
 
-  it("exits 2 when its own error cannot be written because stderr is closed", async () => {
-    // No config, so nothing is printed before it: the refusal is the first write to the closed pipe.
-    const { child } = spawnBin(["mcp"], { cwd: await tempDir("apifn-mcp-closed-stderr-") });
+  it.each([
+    [["mcp"]],
+    [["mcp", "--typo"]],
+    [["mcp", "--timeout", "bad"]],
+  ])("exits 2 when its own error cannot be written because stderr is closed (%j)", async (args) => {
+    // No config, so nothing is printed before it: the error is the first write to the closed pipe.
+    const { child } = spawnBin(args, { cwd: await tempDir("apifn-mcp-closed-stderr-") });
     child.stderr.destroy();
     expect(await exitOf(child)).toEqual({ code: 2, signal: null });
   }, 30_000);
@@ -697,7 +701,8 @@ describe("apifn mcp loader", () => {
     expect(await settleWithin(exited, 5_000)).toEqual({ code: null, signal: "SIGINT" });
   }, 30_000);
 
-  it("forwards both loader pipes when stderr stays paused past the loader exit cap", async () => {
+  it.each(outputModes)("forwards both loader pipes when stderr stays paused after the loader exits (%s)", async (mode) => {
+    const signaled = mode === "signal";
     const first = 200_000;
     const tail = 30_000;
     const cwd = await configDir(
@@ -711,11 +716,16 @@ describe("apifn mcp loader", () => {
     child.stderr.pause();
     try {
       await vi.waitFor(() => expect(existsSync(path.join(cwd, "loader-exit"))).toBe(true), { timeout: 10_000 });
-      await settleWithin(closed, 7_000);
+      // Past the loader exit cap, or a signal once the loader is gone and a reader that resumes within the drain.
+      await settleWithin(closed, signaled ? 300 : 7_000);
+      if (signaled) {
+        child.kill("SIGTERM");
+        await settleWithin(closed, 1_000);
+      }
     } finally {
       child.stderr.resume();
     }
-    expect((await closed).code).toBe(0);
+    expect(await closed).toEqual(signaled ? { code: null, signal: "SIGTERM" } : { code: 0, signal: null });
     expectForwarded(output, tail, first + tail);
   }, 30_000);
 

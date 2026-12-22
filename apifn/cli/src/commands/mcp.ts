@@ -47,7 +47,7 @@ const PIPE_CAP_MS = 5_000;
  * Writes `text` to process.stderr, ignoring a closed reader (EPIPE), which arrives as an event
  * after write() returns, for this text and for anything still queued before it.
  */
-function writeOwnStderr(text: string): void {
+export function writeOwnStderr(text: string): void {
   const ignore = () => {};
   process.stderr.on("error", ignore);
   process.stderr.write(text, () => setImmediate(() => process.stderr.off("error", ignore)));
@@ -181,20 +181,14 @@ async function loadInChild(
       }
     });
   }
-  // Stopped while stderr is blocked: what the paused pipes hold cannot be delivered, so waiting
-  // for it would only delay the exit.
-  let exited = false;
-  const releaseIfStopped = () => {
-    if (exited && signal?.aborted && output.some((stream) => stream.isPaused())) output.forEach((stream) => stream.destroy());
-  };
   // At the cap, let queued reads reach stderr even if it is backpressured, then release inherited pipes.
   let reads = 0;
   let pipeTimer: NodeJS.Timeout | undefined;
   const checkPipesAfterIdle = (deadline: number) => {
     const seen = reads;
-    pipeTimer = setTimeout(() => {
+    const timer = (pipeTimer = setTimeout(() => {
       setImmediate(() => {
-        if (output.every((stream) => stream.closed)) return;
+        if (timer !== pipeTimer || output.every((stream) => stream.closed)) return;
         const busy = reads !== seen || output.some((stream) => !stream.closed && stream.isPaused());
         if (busy && !signal?.aborted && Date.now() < deadline && forwardError === undefined) checkPipesAfterIdle(deadline);
         else if (busy && !finalRead && !signal?.aborted && forwardError === undefined) {
@@ -203,7 +197,17 @@ async function loadInChild(
           checkPipesAfterIdle(deadline);
         } else output.forEach((stream) => stream.destroy());
       });
-    }, PIPE_IDLE_MS).unref();
+    }, PIPE_IDLE_MS).unref());
+  };
+  // Stopped with the loader gone: read what its pipes still hold into process.stderr's queue, even
+  // if that is blocked, so the exit waits only for the binary's bounded drain (signals.ts).
+  let exited = false;
+  const releaseIfStopped = () => {
+    if (!exited || !signal?.aborted) return;
+    finalRead = true;
+    resumeOutput();
+    clearTimeout(pipeTimer);
+    checkPipesAfterIdle(0);
   };
   child.once("exit", () => {
     exited = true;

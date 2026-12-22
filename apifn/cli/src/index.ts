@@ -14,7 +14,7 @@ import { runServeCommand } from "./commands/serve.js";
 import { runMockCommand } from "./commands/mock.js";
 import { runSnippetCommand } from "./commands/snippet.js";
 import { runSdkGenerateCommand } from "./commands/sdk.js";
-import { parseMcpArgv, runMcpCommand } from "./commands/mcp.js";
+import { parseMcpArgv, runMcpCommand, writeOwnStderr } from "./commands/mcp.js";
 import { mcpCacArgv, McpUsageError, type McpArgs } from "./commands/mcp-args.js";
 import { createOutput } from "./utils/output.js";
 
@@ -634,7 +634,8 @@ export async function runCli(
     const message = error instanceof Error ? error.message : String(error);
     const output = createOutput({
       writeStdout: runOptions.stdout,
-      writeStderr: runOptions.stderr,
+      // mcp's exit code survives a closed stderr here too, as in runMcpCommand.
+      writeStderr: runOptions.stderr ?? (mcpArgv || error instanceof McpUsageError ? writeOwnStderr : undefined),
       color: false,
     });
     output.error(message);
