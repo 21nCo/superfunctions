@@ -1,6 +1,61 @@
 """Default secret patterns for scanning."""
 
+import re
+from typing import Iterator, NamedTuple
+
 from ..types import SecretPattern, Severity
+
+_DATABASE_SCHEME = r"(?i)\b(?:postgres|postgresql|mysql|mongodb|mongodb\+srv|redis|rediss)"
+# An optional driver suffix ("postgresql+psycopg2"). "+srv" is only valid where
+# the scheme lists it, on mongodb.
+_DATABASE_DRIVER = r"(?:\+(?!srv://)[a-z0-9_]+)"
+DATABASE_URL_PATTERN = (
+    _DATABASE_SCHEME + _DATABASE_DRIVER + r"?://[^:\s/@]*:(?P<secret>[^@\s]+)@[^\s'\"]+"
+)
+
+# The part of DATABASE_URL_PATTERN before the password. Only the scheme is
+# consumed, so a head nested in another head's driver or user part is found too.
+_DATABASE_URL_HEAD = re.compile(
+    _DATABASE_SCHEME + rf"(?=(?P<driver>{_DATABASE_DRIVER})?://[^:\s/@]*(?P<colon>:))"
+)
+_PASSWORD_END = re.compile(r"[@\s]")
+_HOST_END = re.compile(r"[\s'\"]")
+
+
+class DatabaseUrl(NamedTuple):
+    """Offsets of a database URL with credentials."""
+
+    start: int
+    password_start: int
+    password_end: int
+    end: int
+    has_driver: bool
+
+
+def iter_database_urls(content: str) -> Iterator[DatabaseUrl]:
+    """Yield what DATABASE_URL_PATTERN matches at every offset, overlaps included.
+
+    Starts increase and ends never decrease. Both searches below only move
+    forward, so the work is linear in the content however many heads share a
+    password or a host.
+    """
+    size = len(content)
+    password_end = host_end = 0
+    for head in _DATABASE_URL_HEAD.finditer(content):
+        password_start = head.end("colon")
+        if password_end < password_start:
+            stop = _PASSWORD_END.search(content, password_start)
+            password_end = stop.start() if stop else size
+        if password_end == size or content[password_end] != "@" or password_end == password_start:
+            continue
+        if host_end <= password_end:
+            stop = _HOST_END.search(content, password_end + 1)
+            host_end = stop.start() if stop else size
+        if host_end > password_end + 1:
+            yield DatabaseUrl(
+                head.start(), password_start, password_end, host_end, head["driver"] is not None
+            )
+
 
 DEFAULT_PATTERNS = [
     SecretPattern(
@@ -44,10 +99,7 @@ DEFAULT_PATTERNS = [
     ),
     SecretPattern(
         name="Database Connection String",
-        pattern=(
-            r"(?i)\b(?:postgres|postgresql|mysql|mongodb|mongodb\+srv|redis|rediss)"
-            r"://[^:\s/@]*:(?P<secret>[^@\s]+)@[^\s'\"]+"
-        ),
+        pattern=DATABASE_URL_PATTERN,
         description="Database connection string with credentials",
         severity=Severity.CRITICAL,
     ),

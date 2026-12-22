@@ -4,19 +4,37 @@ import os
 import re
 import sys
 import time
+from collections import deque
 from pathlib import Path
-from typing import Iterator, List, Optional, Set, Tuple
+from typing import Deque, Dict, Iterator, List, Optional, Set, Tuple
 from urllib.parse import unquote
 
 from ..storage.file_storage import FileStorage
 from ..types import SecretPattern, SecretScanResult
 from ..utils.helpers import calculate_entropy, generate_id, redact_secret
-from .patterns import DEFAULT_PATTERNS
-from .redaction import merge_spans, occurrence_spans, private_key_spans, redact_spans
+from .patterns import DATABASE_URL_PATTERN, DEFAULT_PATTERNS, DatabaseUrl, iter_database_urls
+from .redaction import Span, merge_spans, occurrence_spans, private_key_spans, redact_spans
 
 # Captured groups shorter than this are too generic to redact everywhere,
 # unless the pattern names the group "secret".
 MIN_CAPTURED_VALUE = 8
+
+# Database URL heads that share one "@" are ambiguous: each could start the
+# password. This many of the innermost ones are learned, which keeps the
+# learned text proportional to the input.
+MAX_SHARED_PASSWORDS = 8
+
+# The echo search skips an already redacted span at least this long. A shorter
+# one is cheaper to search than to split the search around.
+MIN_SKIPPED_SPAN = 4096
+
+# The echo search looks up more equally long values than this in one pass.
+MIN_GROUP_LOOKUP = 256
+
+
+def _learn_password(password: str, values: Set[str]) -> None:
+    """Add a URL password and its percent-decoded form, which can appear elsewhere too."""
+    values.update(value for value in (password, unquote(password)) if value)
 
 
 class SecretScannerConfig:
@@ -107,36 +125,25 @@ class SecretScanner:
             List of scan results
         """
         results: List[SecretScanResult] = []
-        spans: List[Tuple[int, int]] = []
-        found: List[Tuple[SecretPattern, "re.Match[str]", float]] = []
+        spans: List[Span] = []
+        found: List[Tuple[SecretPattern, int, int, float]] = []
 
         values: Set[str] = set()
 
         for pattern_def, compiled_pattern in self.compiled_patterns:
-            for match in compiled_pattern.finditer(content):
-                if match.end() > match.start():
-                    spans.append((match.start(), match.end()))
-                    values.add(match.group(0))
-                # A captured value (such as the key after "api_key=") may
-                # also appear elsewhere without the text around it. A group
-                # named "secret" (a URL's password) counts at any length.
-                values.update(
-                    group for group in match.groups() if group and len(group) >= MIN_CAPTURED_VALUE
-                )
-                secret = match.groupdict().get("secret")
-                if secret:
-                    # A URL password may be percent-encoded; its decoded
-                    # form can appear elsewhere too.
-                    values.update(value for value in (secret, unquote(secret)) if value)
+            if pattern_def.pattern == DATABASE_URL_PATTERN:
+                matches = self._find_database_urls(content, spans, values)
+            else:
+                matches = self._find_matches(compiled_pattern, content, spans, values)
 
-                match_text = match.group(0)
-                entropy = calculate_entropy(match_text)
+            for start, end in matches:
+                entropy = calculate_entropy(content[start:end])
 
                 # Check minimum entropy if specified
                 if pattern_def.entropy and entropy < self.min_entropy:
                     continue
 
-                found.append((pattern_def, match, entropy))
+                found.append((pattern_def, start, end, entropy))
 
         if not found:
             return results
@@ -144,23 +151,28 @@ class SecretScanner:
         # Other occurrences only need redacting where they reach a returned
         # context window, including ones (from a multi-line custom pattern)
         # that cross a window's edge.
-        for start, end in self._context_windows(content, found):
-            for value in values:
+        values_by_length: Dict[int, Set[str]] = {}
+        for value in values:
+            values_by_length.setdefault(len(value), set()).add(value)
+        windows = self._context_windows(content, found)
+        for start, end in self._without_long_spans(windows, merge_spans(spans)):
+            for length, group in values_by_length.items():
                 spans.extend(
-                    occurrence_spans(
+                    self._echo_spans(
                         content,
-                        value,
-                        max(0, start - len(value) + 1),
-                        min(len(content), end + len(value) - 1),
+                        length,
+                        group,
+                        max(0, start - length + 1),
+                        min(len(content), end + length - 1),
                     )
                 )
         redacted_content = redact_spans(content, spans + private_key_spans(content))
 
-        for pattern_def, match, entropy in found:
+        for pattern_def, start, end, entropy in found:
             # Get line and column
-            line_num = content[: match.start()].count("\n") + 1
-            col_num = match.start() - content[: match.start()].rfind("\n")
-            redacted_match = redact_secret(match.group(0))
+            line_num = content.count("\n", 0, start) + 1
+            col_num = start - content.rfind("\n", 0, start)
+            redacted_match = redact_secret(content[start:end])
 
             results.append(
                 SecretScanResult(
@@ -181,6 +193,77 @@ class SecretScanner:
             )
 
         return results
+
+    @staticmethod
+    def _find_matches(
+        compiled_pattern: "re.Pattern[str]", content: str, spans: List[Span], values: Set[str]
+    ) -> List[Span]:
+        """Return a pattern's matches, adding what to redact to spans and values."""
+        matches: List[Span] = []
+        for match in compiled_pattern.finditer(content):
+            matches.append(match.span())
+            if match.end() > match.start():
+                spans.append(match.span())
+                values.add(match.group(0))
+            # A captured value (such as the key after "api_key=") may
+            # also appear elsewhere without the text around it. A group
+            # named "secret" (a URL's password) counts at any length.
+            values.update(
+                group for group in match.groups() if group and len(group) >= MIN_CAPTURED_VALUE
+            )
+            secret = match.groupdict().get("secret")
+            if secret:
+                _learn_password(secret, values)
+        return matches
+
+    @staticmethod
+    def _find_database_urls(content: str, spans: List[Span], values: Set[str]) -> List[Span]:
+        """Return DATABASE_URL_PATTERN's matches, adding what to redact to spans and values.
+
+        One match runs to the next whitespace or quote, so it can cover a list
+        of URLs or a nested one. The password of every URL in it is learned,
+        and a URL that starts inside a match but ends after it extends the
+        redacted span.
+        """
+        matches: List[Span] = []
+        shared: Deque[DatabaseUrl] = deque(maxlen=MAX_SHARED_PASSWORDS)
+        covered: Optional[Span] = None
+        match_end = plain_end = 0
+
+        def learn(url: DatabaseUrl) -> None:
+            _learn_password(content[url.password_start : url.password_end], values)
+
+        for url in iter_database_urls(content):
+            if shared and shared[-1].password_end != url.password_end:
+                for candidate in shared:
+                    learn(candidate)
+                shared.clear()
+            shared.append(url)
+
+            if covered and url.start < covered[1]:
+                covered = (covered[0], url.end)
+            else:
+                if covered:
+                    spans.append(covered)
+                covered = (url.start, url.end)
+
+            # Matches do not overlap. Those of the URLs without a driver are
+            # followed separately: a driver URL in front must not hide the
+            # password that would be learned without it.
+            if url.start >= match_end:
+                match_end = url.end
+                matches.append((url.start, url.end))
+                values.add(content[url.start : url.end])
+                learn(url)
+            if not url.has_driver and url.start >= plain_end:
+                plain_end = url.end
+                learn(url)
+
+        for candidate in shared:
+            learn(candidate)
+        if covered:
+            spans.append(covered)
+        return matches
 
     async def scan_directory(
         self, directory: str, recursive: bool = True
@@ -247,18 +330,54 @@ class SecretScanner:
 
     @staticmethod
     def _context_windows(
-        content: str, found: List[Tuple[SecretPattern, "re.Match[str]", float]], context_lines: int = 2
-    ) -> List[Tuple[int, int]]:
+        content: str, found: List[Tuple[SecretPattern, int, int, float]], context_lines: int = 2
+    ) -> List[Span]:
         """Return merged character ranges of the lines around each finding."""
         line_starts = [0] + [i + 1 for i, ch in enumerate(content) if ch == "\n"]
         windows = []
-        for _, match, _ in found:
-            line = content.count("\n", 0, match.start())
+        for _, match_start, _, _ in found:
+            line = content.count("\n", 0, match_start)
             first = max(0, line - context_lines)
             last = min(len(line_starts) - 1, line + context_lines)
             end = line_starts[last + 1] if last + 1 < len(line_starts) else len(content)
             windows.append((line_starts[first], end))
         return merge_spans(windows)
+
+    @staticmethod
+    def _echo_spans(
+        content: str, length: int, group: Set[str], start: int, end: int
+    ) -> Iterator[Span]:
+        """Yield every occurrence in content[start:end] of a group of equally long values.
+
+        A large group is looked up in one pass, so a long list of different
+        passwords does not cost one search of the window each.
+        """
+        # One pass costs a few hundred searches, and more for longer values.
+        if len(group) > MIN_GROUP_LOOKUP + length:
+            for index in range(start, end - length + 1):
+                if content[index : index + length] in group:
+                    yield index, index + length
+        else:
+            for value in group:
+                yield from occurrence_spans(content, value, start, end)
+
+    @staticmethod
+    def _without_long_spans(windows: List[Span], covered: List[Span]) -> Iterator[Span]:
+        """Yield the parts of sorted windows outside long, already redacted spans."""
+        long_spans = [span for span in covered if span[1] - span[0] >= MIN_SKIPPED_SPAN]
+        index = 0
+        for start, end in windows:
+            while index < len(long_spans) and long_spans[index][1] <= start:
+                index += 1
+            cursor = start
+            for span_start, span_end in long_spans[index:]:
+                if span_start >= end:
+                    break
+                if span_start > cursor:
+                    yield cursor, span_start
+                cursor = max(cursor, span_end)
+            if cursor < end:
+                yield cursor, end
 
     def _extract_context(self, content: str, line_num: int, context_lines: int = 2) -> str:
         """Extract context around a line.
