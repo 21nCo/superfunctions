@@ -283,6 +283,17 @@ function inheritsFrom(value: object, prototype: object): boolean {
   return false;
 }
 
+/** A URL's or URLSearchParams' text, or undefined for an object that only inherits from their prototypes and holds no such state. */
+function readUrlText(value: object): string | undefined {
+  try {
+    if (inheritsFrom(value, URL.prototype)) return `url:${JSON.stringify(URL_HREF.call(value as URL))}`;
+    if (inheritsFrom(value, URLSearchParams.prototype)) return `usp:${JSON.stringify(URLSearchParams.prototype.toString.call(value))}`;
+  } catch {
+    // The intrinsic refused the object, so it is fingerprinted by its own fields.
+  }
+  return undefined;
+}
+
 /**
  * Fingerprints a literal value for duplicate-input detection without invoking any getter or `toJSON`.
  * A proxy is compared by its own fields, never its prototype, and by identity when those cannot be read.
@@ -356,8 +367,8 @@ export function fingerprint(value: unknown): string {
       const cursor = lastIndex && "value" in lastIndex ? walk(lastIndex.value) : "none";
       return `re:${JSON.stringify(readRegExpSource(current))}/${readRegExpFlags(current)}@${cursor}{${props()}}`;
     }
-    if (inheritsFrom(current, URL.prototype)) return `url:${JSON.stringify(URL_HREF.call(current as URL))}{${props()}}`;
-    if (inheritsFrom(current, URLSearchParams.prototype)) return `usp:${JSON.stringify(URLSearchParams.prototype.toString.call(current))}{${props()}}`;
+    const urlText = readUrlText(current);
+    if (urlText !== undefined) return `${urlText}{${props()}}`;
     if (types.isMap(current)) {
       const pairs = [...Map.prototype.entries.call(current)].map(([k, v]) => `${walk(k)}=>${walk(v)}`);
       return `map:[${pairs.join(",")}]{${props()}}`;

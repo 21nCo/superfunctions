@@ -427,6 +427,23 @@ describe("redaction corpus harness hardening", () => {
     }
   });
 
+  it("validates objects that only inherit from a URL prototype by their own fields", () => {
+    const literal = (id: string, input: unknown): RedactionCase => ({ ...sample(), id, input, hidden: ["keep"], safe: [] });
+    const validatePair = (first: unknown, second: unknown) =>
+      validateManifest([literal("oauth/url-1", first), literal("oauth/url-2", second)]);
+    const duplicate = ["oauth/url-2: same input as oauth/url-1"];
+    for (const prototype of [URL.prototype, URLSearchParams.prototype]) {
+      const inheriting = (note: string) => Object.assign(Object.create(prototype) as object, { note });
+      expect(validatePair(inheriting("keep one"), inheriting("keep two"))).toEqual([]);
+      expect(validatePair(inheriting("keep one"), inheriting("keep one"))).toEqual(duplicate);
+    }
+    // Real instances are still told apart by their text.
+    for (const make of [(q: string) => new URL(`https://example.test/?q=${q}`), (q: string) => new URLSearchParams({ q })]) {
+      expect(validatePair(make("one"), make("two"))).toEqual([]);
+      expect(validatePair(make("one"), make("one"))).toEqual(duplicate);
+    }
+  });
+
   it("keeps evaluating when a driver's structured value cannot be inspected", () => {
     const refuse = () => { throw new Error("inspection refused"); };
     const refusals: Array<[string, ProxyHandler<object>]> = [
