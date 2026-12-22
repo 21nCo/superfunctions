@@ -439,6 +439,36 @@ export default defineConfig({
 
 Generated Drizzle migrations are plain SQL files; apply them with your database client (see step 4 of the quick start).
 
+#### Existing AuthFn tables on SQLite
+
+When the version tracker records no installed version for an AuthFn namespace, `generate-migration` plans a fresh
+install. On SQLite it first looks up the table the runtime adapter uses for each AuthFn model, and refuses, naming the
+table, if one already exists (for example, when an earlier install recorded its version in a different tracker). For
+Drizzle, give the CLI the same table registry and namespace settings as the runtime adapter:
+
+```javascript
+drizzle: {
+  dialect: 'sqlite',
+  filename: './app.db',
+  schema,                 // the registry you pass to drizzle(client, { schema })
+  schemaVersionsTable,
+  namespace: {            // the runtime adapter's namespace settings; omitted means disabled
+    enabled: true,
+    prefix: 'acme',       // optional
+    separator: '_',       // default '_'
+    name: 'default',      // library namespace the adapter factory uses; drizzleAdapter uses 'default'
+  },
+}
+```
+
+With these settings the `users` model is read only from the `acme_default_users` registry key; with namespacing disabled
+or omitted, only from `users`. Other keys and tables, such as an app's own `users` table, never block the install. Set
+`name` only when your adapter comes from a custom adapter factory that passes its own library namespace. One config
+describes one runtime adapter, so use a separate config file for each adapter with different settings.
+
+Prisma tables come from `adapter.prisma.modelMap`. The check can't run for Drizzle without `schema`, or for Kysely, whose
+CLI config has no model-to-table mapping.
+
 #### Conduct schema fallback for composite unique + CHECK constraints
 
 When a downstream app needs schema details not yet represented in generated output, use a direct Drizzle schema module and import it next to your generated schema.

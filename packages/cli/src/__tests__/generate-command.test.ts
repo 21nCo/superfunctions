@@ -493,6 +493,27 @@ describe('generate-migration AuthFn v4 preflight', () => {
       }
     });
 
+    it('refuses a fresh install over an existing AuthFn table with no files and no dry-run content', async () => {
+      const { db, catalog } = sqliteFixture({ version: 0 });
+      try {
+        postgresAdapter!.drizzle!.schema = { [tokenTable]: sqliteToken };
+        postgresAdapter!.drizzle!.namespace = { enabled: true, name: authNamespace };
+        db.exec(`CREATE TABLE ${tokenTable} (id TEXT NOT NULL PRIMARY KEY)`);
+        const before = catalog();
+        for (const args of [[], ['--dry-run']]) {
+          const { stdout, stderr } = await runCli({ mixed: false, args });
+          expect(process.exitCode).toBe(1);
+          expect(stderr).toContain(`the oauth_provider_tokens table main.${tokenTable} already exists`);
+          expect(stdout).not.toMatch(/Generated:|File:|From version|Writing migration|Introspecting/);
+          expect(fs.existsSync(migrationsDir)).toBe(false);
+          expect(catalog()).toBe(before);
+          process.exitCode = undefined;
+        }
+      } finally {
+        db.close();
+      }
+    });
+
     it('refuses a fresh plan when an AuthFn install commits before introspection', async () => {
       const { db, read } = sqliteFixture({ version: 0 });
       try {

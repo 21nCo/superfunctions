@@ -2,8 +2,8 @@
  * Helper to create adapters from CLI config for database operations
  */
 
-import type { Adapter } from '@superfunctions/db';
-import type { AdapterConfig, SuperfunctionsConfig } from '../index.js';
+import { NamespaceManager, type Adapter } from '@superfunctions/db';
+import type { AdapterConfig, DrizzleConfig, SuperfunctionsConfig } from '../index.js';
 
 export const SCHEMA_VERSIONS_MODEL = '_superfunctions_schema_versions';
 
@@ -15,12 +15,21 @@ export interface SQLitePhysicalModel {
   inferred?: Set<string>;
 }
 
+/** The Drizzle registry key the runtime adapter factory looks up for a model, with the factory's own defaults. */
+export function drizzleRegistryKey(config: DrizzleConfig | undefined, model: string): string {
+  const { enabled = false, prefix, separator = '_', name = 'default' } = config?.namespace ?? {};
+  return new NamespaceManager({ enabled, prefix, separator }).apply(name, model);
+}
+
 /**
  * Read the physical SQLite mapping the runtime adapter would use for a model.
  * Returns undefined when the CLI config provides no mapping for it; throws when a
- * mapping exists but cannot be read exactly.
+ * mapping exists but cannot be read exactly. Unless exactKey is set, other Drizzle keys
+ * that could belong to the model are refused, because the config may omit runtime settings.
  */
-export function sqlitePhysicalModel(config: AdapterConfig, model: string): SQLitePhysicalModel | undefined {
+export function sqlitePhysicalModel(
+  config: AdapterConfig, model: string, exactKey = config.drizzle?.namespace !== undefined,
+): SQLitePhysicalModel | undefined {
   const tracker = model === SCHEMA_VERSIONS_MODEL;
   if (config.type === 'prisma') {
     const client = config.prisma?.prisma;
@@ -39,14 +48,15 @@ export function sqlitePhysicalModel(config: AdapterConfig, model: string): SQLit
   }
   if (config.type !== 'drizzle') return undefined;
   const registry = config.drizzle?.schema;
+  const registryKey = drizzleRegistryKey(config.drizzle, model);
   const definition = tracker ? config.drizzle?.schemaVersionsTable
-    : registry && Object.hasOwn(registry, model) ? registry[model] : undefined;
-  if (!tracker && registry) {
-    // The CLI config has the runtime registry but not its namespace or pluralization settings.
+    : registry && Object.hasOwn(registry, registryKey) ? registry[registryKey] : undefined;
+  if (!tracker && registry && !exactKey) {
+    // The CLI config has the runtime registry but does not state its namespace settings.
     const alternatives = Object.keys(registry).filter((key) => key !== model && (key.endsWith(model) ||
       key.endsWith(model + 's') || key.endsWith(model + 'es') || (model.endsWith('y') && key.endsWith(model.slice(0, -1) + 'ies'))));
     if (alternatives.some((key) => registry[key] !== definition)) {
-      throw new Error(`Cannot resolve the SQLite Drizzle mapping for ${model}: competing runtime keys (${alternatives.join(', ')}). Keep one mapping at ${model} and retry.`);
+      throw new Error(`Cannot resolve the SQLite Drizzle mapping for ${model}: competing runtime keys (${alternatives.join(', ')}). Keep one mapping at ${model}, or set adapter.drizzle.namespace to the runtime adapter's settings, and retry.`);
     }
   }
   if (definition === undefined) return undefined;
