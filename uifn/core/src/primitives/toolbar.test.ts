@@ -46,4 +46,21 @@ describe('toolbar primitive', () => {
     expect(notified).toHaveLength(1);
     expect(toolbar.parts.button.getProps('cut').aria?.disabled).toBeUndefined();
   });
+
+  it('sends no notification when disabled configured items only change order', () => {
+    const cut = { id: 'cut', disabled: true };
+    const paste = { id: 'paste', disabled: true };
+    const copy = { id: 'copy', disabled: false };
+    const toolbar = createToolbarController({ items: [cut, paste, copy] });
+    toolbar.actions.syncMountedItems([
+      { id: 'cut', part: 'button', disabled: true },
+      { id: 'paste', part: 'button', disabled: true },
+      { id: 'copy', part: 'button', disabled: false },
+    ]);
+    const notified: unknown[] = [];
+    toolbar.subscribe((state) => notified.push(state), { emitInitial: false });
+
+    toolbar.update({ items: [paste, cut, copy] });
+    expect(notified).toHaveLength(0);
+  });
 });
