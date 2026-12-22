@@ -1521,5 +1521,215 @@ describe('createDownloadDescriptorCache', () => {
         badMono.resolve({ fileId: 'file_bad_mono', intent: 'preview' }, async () => makeBoundResult('bad-mono', SCOPE_A)),
       ).rejects.toMatchObject({ code: 'FILEFN_DESCRIPTOR_CACHE_INVALID_EXPIRY' });
     });
+
+    it('disables reuse when performance.now is unavailable and invalidates deadlines on wall-clock rollback', async () => {
+      const originalPerf = globalThis.performance;
+      let wallMs = Date.parse('2026-12-21T12:00:00Z');
+      const dateSpy = vi.spyOn(Date, 'now').mockImplementation(() => wallMs);
+      Object.defineProperty(globalThis, 'performance', { value: undefined, configurable: true, writable: true });
+      try {
+        const cache = createDownloadDescriptorCache({ scope: SCOPE_A, defaultTtlMs: 30_000, expirySkewMs: 0 });
+        const req = { fileId: 'file_no_perf', intent: 'preview' as const };
+        let calls = 0;
+        const loader = vi.fn(async () => makeBoundResult(`no-perf-${++calls}`, SCOPE_A, { ttlMs: 30_000 }));
+
+        expect((await cache.resolve(req, loader)).url).toContain('no-perf-1');
+        expect(cache.size).toBe(0);
+        expect(cache.peek(req)).toBeUndefined();
+
+        wallMs -= 3_600_000;
+        expect((await cache.resolve(req, loader)).url).toContain('no-perf-2');
+        expect(loader).toHaveBeenCalledTimes(2);
+        expect(cache.size).toBe(0);
+
+        // A wall-clock rollback during an in-flight load fails closed when no monotonic clock exists.
+        const deferred = createDeferred<ResolvedDownloadDescriptor>();
+        const pending = cache.resolve({ fileId: 'file_no_perf_inflight', intent: 'download' }, () => deferred.promise);
+        wallMs -= 5_000;
+        deferred.resolve(makeBoundResult('rolled-back', SCOPE_A, { expiresAt: wallMs + 60_000 }));
+        await expect(pending).rejects.toMatchObject({ code: 'FILEFN_DESCRIPTOR_CACHE_EXPIRED' });
+      } finally {
+        dateSpy.mockRestore();
+        Object.defineProperty(globalThis, 'performance', { value: originalPerf, configurable: true, writable: true });
+      }
+
+      // Single controlled `now` clock without `monotonicNow` also invalidates entries if stepped backward.
+      const single = createClock(500_000);
+      const singleCache = createDownloadDescriptorCache({ scope: SCOPE_A, now: single.now, defaultTtlMs: 30_000, expirySkewMs: 0 });
+      const singleReq = { fileId: 'file_single_rollback', intent: 'preview' as const };
+      await singleCache.resolve(singleReq, async () => makeBoundResult('before-back', SCOPE_A));
+      expect(singleCache.peek(singleReq)).toEqual(makeDescriptor('before-back'));
+      single.advance(-1_000);
+      expect(singleCache.peek(singleReq)).toBeUndefined();
+    });
+
+    it('evaluates relative TTLs and reuse caps on elapsed time so forward wall-clock jumps do not expire them early', async () => {
+      const wall = createClock(Date.parse('2026-12-21T12:00:00Z'));
+      const mono = createClock(10_000);
+      const cache = createDownloadDescriptorCache({
+        scope: SCOPE_A,
+        now: wall.now,
+        monotonicNow: mono.now,
+        defaultTtlMs: 30_000,
+        maxTtlMs: 15_000,
+        expirySkewMs: 2_000,
+      });
+
+      // Forward wall jump past ttlMs during load does not reject a still-valid response.
+      const relDeferred = createDeferred<ResolvedDownloadDescriptor>();
+      const relReq = { fileId: 'file_rel_forward', intent: 'download' as const };
+      const relPending = cache.resolve(relReq, () => relDeferred.promise);
+      wall.advance(3_600_000);
+      mono.advance(500);
+      relDeferred.resolve(makeBoundResult('rel-ok', SCOPE_A, { ttlMs: 10_000 }));
+      expect(await relPending).toEqual(makeDescriptor('rel-ok'));
+      expect(cache.peek(relReq)).toEqual(makeDescriptor('rel-ok'));
+      mono.advance(7_499);
+      expect(cache.peek(relReq)).toEqual(makeDescriptor('rel-ok'));
+      mono.advance(1);
+      expect(cache.peek(relReq)).toBeUndefined();
+
+      // Forward wall jump past relative maxTtlMs cap does not evict an entry whose absolute expiresAt is still distant.
+      const capReq = { fileId: 'file_cap_forward', intent: 'preview' as const };
+      const absTarget = wall.now() + 60_000;
+      await cache.resolve(capReq, async () => makeBoundResult('cap-ok', SCOPE_A, { expiresAt: absTarget }));
+      wall.advance(25_000); // past maxTtlMs (15s), well before absTarget - skew (58s)
+      mono.advance(1_000);
+      expect(cache.peek(capReq)).toEqual(makeDescriptor('cap-ok'));
+      // Reaching elapsed maxTtlMs - skew (13s total) evicts it.
+      mono.advance(12_000);
+      expect(cache.peek(capReq)).toBeUndefined();
+
+      // Forward wall jump does not evict a host defaultTtlMs entry either.
+      const hostReq = { fileId: 'file_host_forward', intent: 'preview' as const };
+      await cache.resolve(hostReq, async () => makeBoundResult('host-ok', SCOPE_A));
+      wall.advance(3_600_000);
+      mono.advance(12_999);
+      expect(cache.peek(hostReq)).toEqual(makeDescriptor('host-ok'));
+      mono.advance(1);
+      expect(cache.peek(hostReq)).toBeUndefined();
+    });
+
+    it('bounds async verifyBinding within the built-in deadline for initial and coalesced callers', async () => {
+      vi.useFakeTimers();
+      try {
+        const clock = createClock(950_000);
+        const verifyEntered = createDeferred<void>();
+        const verifyResult = createDeferred<boolean>();
+        let verifySignal: AbortSignal | undefined;
+        const okFetch = vi.fn(async () =>
+          new Response(JSON.stringify({ ok: true, data: { url: 'https://storage.example.test/verify-slow' } }), { status: 200 }),
+        );
+        const cache = createDownloadDescriptorCache({
+          scope: SCOPE_A,
+          now: clock.now,
+          defaultTtlMs: 30_000,
+          timeoutMs: 50,
+          getAuthHeaders: (scope) => testAuthHeaders(scope),
+          fetch: okFetch as unknown as typeof fetch,
+          verifyBinding: (_descriptor, ctx) => {
+            verifySignal = ctx.signal;
+            verifyEntered.resolve();
+            return verifyResult.promise;
+          },
+        });
+
+        const req = { fileId: 'file_verify_timeout', intent: 'download' as const };
+        const p1 = cache.resolve(req).then(() => null, (err: unknown) => err);
+        await verifyEntered.promise;
+        const p2 = cache.resolve(req).then(() => null, (err: unknown) => err);
+
+        await vi.advanceTimersByTimeAsync(50);
+        expect(await Promise.all([p1, p2])).toMatchObject([{ name: 'TimeoutError' }, { name: 'TimeoutError' }]);
+        expect(verifySignal?.aborted).toBe(true);
+        expect(okFetch).toHaveBeenCalledTimes(1);
+
+        verifyResult.resolve(true);
+        await Promise.resolve();
+        expect(cache.size).toBe(0);
+
+        // Non-stalling verification failure still surfaces FILEFN_DESCRIPTOR_CACHE_SCOPE_MISMATCH.
+        const rejectCache = createDownloadDescriptorCache({
+          scope: SCOPE_A,
+          now: clock.now,
+          defaultTtlMs: 30_000,
+          timeoutMs: 50,
+          getAuthHeaders: (scope) => testAuthHeaders(scope),
+          fetch: okFetch as unknown as typeof fetch,
+          verifyBinding: async () => false,
+        });
+        await expect(rejectCache.resolve(req)).rejects.toMatchObject({ code: 'FILEFN_DESCRIPTOR_CACHE_SCOPE_MISMATCH' });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('sanitizes throwing getters and proxy traps while materializing built-in auth headers', async () => {
+      const clock = createClock(980_000);
+      const fetchSpy = vi.fn(async () => new Response('{}', { status: 200 }));
+      const { proxy: revokedProxy, revoke } = Proxy.revocable<Record<string, string>>({}, {});
+      revoke();
+      const throwingProviders = [
+        () => ({ get authorization(): string { throw new Error('getter failed for fake-header-secret'); } }),
+        () => new Proxy<Record<string, string>>({}, { ownKeys() { throw new Error('proxy failed for fake-header-secret'); } }),
+        () => revokedProxy,
+        () => ({ get authorization(): string { throw new DownloadDescriptorCacheError('FILEFN_DESCRIPTOR_CACHE_BINDING_REQUIRED', 'fake-header-secret'); } }),
+      ];
+
+      for (const getAuthHeaders of throwingProviders) {
+        const cache = createDownloadDescriptorCache({
+          scope: SCOPE_A, now: clock.now, defaultTtlMs: 30_000, timeoutMs: 50,
+          getAuthHeaders, fetch: fetchSpy as unknown as typeof fetch,
+        });
+        const req = { fileId: 'file_lazy_auth_err', intent: 'download' as const };
+        const errors = await Promise.all([
+          cache.resolve(req).catch((e: unknown) => e),
+          cache.resolve(req).catch((e: unknown) => e),
+        ]);
+        for (const err of errors) {
+          expect(err).toBeInstanceOf(Error);
+          expect((err as Error).message).toBe('Download descriptor request failed');
+          expect((err as { cause?: unknown }).cause).toBeUndefined();
+          expect(`${String((err as Error).stack ?? '')} ${JSON.stringify(err)}`).not.toContain('fake-header-secret');
+        }
+      }
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      const invalidHeaderCache = createDownloadDescriptorCache({
+        scope: SCOPE_A, now: clock.now, defaultTtlMs: 30_000,
+        getAuthHeaders: () => ({ authorization: 'bad\r\nvalue' }), fetch: fetchSpy as unknown as typeof fetch,
+      });
+      await expect(
+        invalidHeaderCache.resolve({ fileId: 'file_bad_header_val', intent: 'download' }),
+      ).rejects.toMatchObject({ code: 'FILEFN_DESCRIPTOR_CACHE_BINDING_REQUIRED' });
+    });
+
+    it('rejects a cache hit when the final getScope poll synchronously aborts the caller signal', async () => {
+      const clock = createClock(990_000);
+      const polledScope: PolledDownloadDescriptorCacheScope = { ...SCOPE_A, sessionGeneration: 'gen-1' };
+      let pollCount = 0;
+      let abortTarget: AbortController | undefined;
+      const cache = createDownloadDescriptorCache({
+        getScope: () => {
+          pollCount += 1;
+          if (abortTarget && pollCount === 4) abortTarget.abort();
+          return polledScope;
+        },
+        now: clock.now,
+        defaultTtlMs: 60_000,
+      });
+
+      const req = { fileId: 'file_hit_final_abort', intent: 'preview' as const };
+      await cache.resolve(req, async () => makeBoundResult('warm-hit', polledScope));
+      expect(cache.size).toBe(1);
+
+      // On warm hit resolve(): poll 1 = resolveTarget, poll 2 = pre-lookup, poll 3 = after clone, poll 4 = final poll after readNow.
+      pollCount = 0;
+      abortTarget = new AbortController();
+      await expect(
+        cache.resolve({ ...req, signal: abortTarget.signal }, async () => makeBoundResult('unused', polledScope)),
+      ).rejects.toMatchObject({ name: 'AbortError' });
+      expect(pollCount).toBe(4);
+    });
   });
 });
