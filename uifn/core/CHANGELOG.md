@@ -1,8 +1,16 @@
 # Changelog
 
-## 0.0.34
+## 0.0.36
 
 - Resolve toolbar keyboard navigation against mounted items and skip disabled controls.
+
+## 0.0.35
+
+- Keep the UIfn front door, Core and Registry aligned for the styled Svelte string-style update.
+
+## 0.0.34
+
+- ESM primitive subpaths share core runtime modules while keeping each primitive tree-shakable. CommonJS subpaths remain self-contained bundles.
 
 ## 0.0.33
 

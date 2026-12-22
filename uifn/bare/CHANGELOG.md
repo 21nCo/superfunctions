@@ -1,8 +1,16 @@
 # Changelog
 
-## 0.0.34
+## 0.0.36
 
 - Update UIfn dependencies for toolbar keyboard navigation.
+
+## 0.0.35
+
+- Keep the UIfn front door, Core and Registry aligned for the styled Svelte string-style update.
+
+## 0.0.34
+
+- Align the front door with the shared primitive runtime in @uifn/core.
 
 ## 0.0.33
 

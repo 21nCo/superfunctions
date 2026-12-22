@@ -1,8 +1,16 @@
 # Changelog
 
-## 0.0.35
+## 0.0.37
 
 - Update source delivery pins for UIfn toolbar keyboard navigation.
+
+## 0.0.36
+
+- Update generated stories for the refreshed registry catalog.
+
+## 0.0.35
+
+- Use the registry catalog for the shared core primitive runtime.
 
 ## 0.0.34
 

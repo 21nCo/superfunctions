@@ -1,8 +1,16 @@
 # Changelog
 
-## 0.0.34
+## 0.0.36
 
 - Update UIfn dependencies for toolbar keyboard navigation.
+
+## 0.0.35
+
+- Accept CSS strings on styled parts such as Button.Root and preserve their precedence over styles for that part.
+
+## 0.0.34
+
+- Update dependency pins for the shared core primitive runtime.
 
 ## 0.0.33
 

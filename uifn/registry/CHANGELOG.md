@@ -1,8 +1,16 @@
 # Changelog
 
-## 0.0.34
+## 0.0.36
 
 - Update source delivery pins for UIfn toolbar keyboard navigation.
+
+## 0.0.35
+
+- Update styled component and recipe pins in the preset and source-install catalog.
+
+## 0.0.34
+
+- Refresh preset pins and the delivery catalog for the shared core primitive runtime.
 
 ## 0.0.33
 

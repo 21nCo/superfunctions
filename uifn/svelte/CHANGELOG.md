@@ -1,8 +1,16 @@
 # Changelog
 
-## 0.0.35
+## 0.0.37
 
 - Wire mounted toolbar controls into roving keyboard focus.
+
+## 0.0.36
+
+- Apply inline CSS strings after generated part styles, including during reactive updates.
+
+## 0.0.35
+
+- Update dependency pins for the shared core primitive runtime.
 
 ## 0.0.34
 
