@@ -1,5 +1,5 @@
 import { colorKeywords } from "@iconify/utils";
-import { inheritedStrokeProperty, strokeProperty } from "../component-tokens.js";
+import { inheritedStrokeProperty, rootStrokeProperty, strokeProperty, type RootWidth } from "../component-tokens.js";
 
 export interface StrokeElement {
   element: string;
@@ -172,11 +172,19 @@ function knownStroke(paint: string | undefined): boolean {
     (/^[A-Za-z]+$/.test(paint) && Object.hasOwn(colorKeywords, paint.toLowerCase()));
 }
 
+/** "root" inherits the width of the SVG root and "ancestor" inherits an authored width. */
+type RevealedWidth = "authored" | "ancestor" | "root";
+
+function revealedWidth(own: string | undefined, width: string | undefined): RevealedWidth {
+  return own ? "authored" : width === undefined ? "root" : "ancestor";
+}
+
 export function revealedStrokeTargets(
   roots: StrokeElement[], elementsById: ReadonlyMap<string, StrokeElement>, localUrl: RegExp,
-): Map<StrokeElement, "authored" | "inherited"> | undefined {
+  definitionWidths = false,
+): Map<StrokeElement, RevealedWidth> | undefined {
   type Position = { node: StrokeElement; current: boolean; hidden: boolean; blocked?: boolean; width?: string };
-  const targets = new Map<StrokeElement, "authored" | "inherited">();
+  const targets = new Map<StrokeElement, RevealedWidth>();
   const definitions = new Set<StrokeElement>();
   const uses: Array<Position & { own?: string; target: StrokeElement }> = [];
   const pending: Position[] = roots.map((node) => ({ node, current: false, hidden: false }));
@@ -210,14 +218,14 @@ export function revealedStrokeTargets(
       if (!target || node.children?.some((child) => !animations.has(child.element))) return;
       uses.push({ node, current, hidden, blocked, own, width, target });
     } else if (!blocked && paintedElements.has(node.element) && current && (width === undefined || literalWidth(width))) {
-      targets.set(node, own ? "authored" : "inherited");
+      targets.set(node, revealedWidth(own, width));
       includesHidden ||= hidden;
     }
     for (const child of node.children ?? []) pending.push({ node: child, current, hidden, width, blocked });
   }
 
   const paintByDefinition = new Map<StrokeElement, { paint?: string; width?: string }>();
-  let authoredReferenceWidth = false;
+  const definitionTokens = new Map<StrokeElement, boolean>();
   for (const { node, target, current, hidden, blocked, own, width } of uses) {
     if (!definitions.has(target)) return;
     let definition = paintByDefinition.get(target);
@@ -228,21 +236,29 @@ export function revealedStrokeTargets(
       if (complexWidth(definition.width)) return;
       paintByDefinition.set(target, definition);
     }
-    if (definition.width !== undefined) {
-      // Preserve existing overrides on definition-owned widths if visible
-      // strokes already enabled the legacy token.
-      authoredReferenceWidth = true;
-      continue;
-    }
     const usesToken = definition.paint === undefined || /^(?:inherit|unset)$/i.test(definition.paint)
       ? current : definition.paint.toLowerCase() === "currentcolor";
+    if (definition.width !== undefined) {
+      // The definition owns this width, so every copy that can render must
+      // accept the token before the definition can use it.
+      if (!blocked) {
+        definitionTokens.set(target, (definitionTokens.get(target) ?? true) && hidden && usesToken && literalWidth(definition.width));
+      }
+      continue;
+    }
     if (!blocked && usesToken && (width === undefined || literalWidth(width))) {
-      targets.set(node, own ? "authored" : "inherited");
+      targets.set(node, revealedWidth(own, width));
       includesHidden ||= hidden;
     }
   }
-  if (!includesHidden || (authoredReferenceWidth && hasCurrentColorStroke(roots, elementsById, localUrl, true))) return;
-  return targets;
+  if (definitionWidths) {
+    for (const [definition, usesToken] of definitionTokens) {
+      if (!usesToken) continue;
+      targets.set(definition, "authored");
+      includesHidden = true;
+    }
+  }
+  return includesHidden ? targets : undefined;
 }
 
 /** With stable component markup, enable widths through inline CSS and through each eligible use instance. */
@@ -258,6 +274,8 @@ export function componentStrokeTargets(
   const definitions = new Map<StrokeElement, Map<StrokeElement, string>>();
   const uses = new Map<StrokeElement, Map<string, Set<string>>>();
   let inheritedSource: { owner: StrokeElement; source?: string } | undefined;
+  let rootWidth: RootWidth | undefined;
+  const authoredSources = new Set<string>();
   const definitionNodes = new Set<StrokeElement>();
   const animationTargets = new Set<StrokeElement>();
   let elementCount = 0;
@@ -399,6 +417,7 @@ export function componentStrokeTargets(
       }
       if (active) {
         setUseProperty(use.node, scope, source);
+        authoredSources.add(source);
         hiddenTarget ||= source === inheritedStrokeProperty;
         complexReference ||= complex;
       }
@@ -420,6 +439,7 @@ export function componentStrokeTargets(
       if (!recordInherited(owner, current, eligible ? source : undefined)) return false;
       if (current.ownsWidth && eligible) {
         direct.set(node, source);
+        authoredSources.add(source);
         hiddenTarget ||= current.hidden;
       }
     }
@@ -431,11 +451,13 @@ export function componentStrokeTargets(
   if (inheritedSource?.source) {
     const { owner, source } = inheritedSource;
     if (presentationDeclaration(owner, "stroke-width", widthDeclaration).value === undefined) {
-      direct.set(owner, source);
+      // A caller root width turns off this token and leaves authored widths on it.
+      rootWidth = { source, property: authoredSources.has(source) ? rootStrokeProperty : source };
+      direct.set(owner, rootWidth.property);
       hiddenTarget ||= source === inheritedStrokeProperty;
     }
   }
-  if (complexReference || (hiddenTarget && !visibleToken)) return { direct, definitions, uses };
+  if (complexReference || (hiddenTarget && !visibleToken)) return { direct, definitions, uses, rootWidth };
 }
 
 export function scopedWidth(node: StrokeElement, properties: readonly string[]) {

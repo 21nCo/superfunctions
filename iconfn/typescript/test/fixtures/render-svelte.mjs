@@ -38,6 +38,15 @@ assert.equal(plain.getAttribute("tabindex"), null);
 assert.equal(plain.getAttribute("class"), "native");
 assert.equal(plain.hasAttribute("classname"), false);
 
+const { default: ServerIcon } = await import("./server/FixtureTurned.mjs");
+for (const strokeWidth of [3, "calc(1px + 2px)"]) {
+  const template = document.createElement("template");
+  template.innerHTML = render(ServerIcon, { props: { stroke: "strong", "stroke-width": strokeWidth } }).body;
+  const callerWidth = template.content.querySelector("svg");
+  assert.equal(callerWidth.getAttribute("stroke-width"), String(strokeWidth));
+  assert.equal(callerWidth.style.getPropertyValue("--iconfn-stroke-width"), "var(--uifn-icon-stroke-strong, 2.25)");
+}
+
 const [stroked, defaultStroke, filled] = Array.from(app.querySelectorAll("svg")).slice(-3);
 assert.equal(stroked.getAttribute("width"), "2rem");
 assert.equal(stroked.getAttribute("height"), "var(--uifn-icon-size-sm, 0.875rem)");

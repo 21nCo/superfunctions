@@ -85,6 +85,12 @@ assert.equal(stroked.getAttribute("height"), "var(--uifn-icon-size-sm, 0.875rem)
 assert.equal(stroked.style.getPropertyValue("--iconfn-stroke-width"), "var(--uifn-icon-stroke-strong, 2.25)");
 assert.equal(stroked.style.opacity, "0.5");
 assert.equal(stroked.querySelector("path").getAttribute("stroke-width"), "var(--iconfn-stroke-width, 2)");
+for (const strokeWidth of [3, "calc(1px + 2px)"]) {
+  const callerWidth = render(React.createElement(FixtureTurned, { stroke: "strong", strokeWidth })).querySelector("svg");
+  assert.equal(callerWidth.getAttribute("stroke-width"), String(strokeWidth));
+  assert.equal(callerWidth.style.getPropertyValue("--iconfn-stroke-width"), "var(--uifn-icon-stroke-strong, 2.25)");
+}
+assert.equal(stroked.getAttribute("stroke-width"), "var(--uifn-icon-stroke-strong, 2.25)");
 assert.equal(sized.getAttribute("width"), "2rem");
 assert.equal(sized.getAttribute("stroke"), null);
 assert.equal(sized.getAttribute("style"), null);

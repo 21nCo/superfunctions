@@ -11,6 +11,11 @@ still work, the default is `1em`, and explicit `width` and `height` take precede
 Icons with a `currentColor` stroke also accept `stroke="regular"` or `stroke="strong"`.
 These use `--uifn-icon-stroke-regular` and `--uifn-icon-stroke-strong`, with fallbacks
 of `1.75` and `2.25`. Stroke tokens override literal stroke widths in eligible icons.
+In single-artwork icons, a root width that you set with `strokeWidth` in React or
+`stroke-width` in Svelte takes precedence over the token. Every path that inherits
+its width from the root uses your value, including paths revealed by host CSS.
+Literal widths authored on individual paths still follow the token. In style
+variants and sprites, the token takes precedence over a root width.
 Icons without a `currentColor` stroke ignore the tokens. Width expressions such
 as `calc()` keep their authored values. The fallbacks work without installing UIfn.
 Single-artwork React and Svelte icons can apply tokens to eligible
