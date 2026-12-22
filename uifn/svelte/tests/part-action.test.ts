@@ -6,6 +6,60 @@ afterEach(() => {
 });
 
 describe('Svelte part action reconciliation', () => {
+  it('preserves generated declarations alongside string styles and clears the string on update', () => {
+    const node = document.createElement('div');
+    node.style.setProperty('--positioned', '1');
+    const action = createSveltePartAction(() => undefined)(node, {
+      style: { width: '25%', opacity: 0.5 },
+      attributes: { style: 'width: 40%; color: red !important; --gap: 8px; padding: var(--gap)' },
+    });
+    expect(node.style.width).toBe('40%');
+    expect(node.style.opacity).toBe('0.5');
+    expect(node.style.color).toBe('red');
+    expect(node.style.getPropertyPriority('color')).toBe('important');
+    expect(node.style.padding).toBe('var(--gap)');
+
+    action.update({ style: { width: '50%' } });
+    expect(node.style.width).toBe('50%');
+    expect(node.style.opacity).toBe('');
+    expect(node.style.color).toBe('');
+    expect(node.style.padding).toBe('');
+
+    action.update({ attributes: { style: 'width: 60%' } });
+    expect(node.style.width).toBe('60%');
+    action.destroy();
+    expect(node.style.width).toBe('');
+    expect(node.style.getPropertyValue('--positioned')).toBe('1');
+  });
+
+  it('leaves an existing important declaration in place when the part style loses the cascade', () => {
+    const node = document.createElement('div');
+    node.style.setProperty('width', '10px', 'important');
+    const action = createSveltePartAction(() => undefined)(node, {
+      attributes: { style: 'width: 40%' },
+    });
+    expect(node.style.width).toBe('10px');
+
+    action.update({ attributes: { style: 'color: red' } });
+    action.destroy();
+    expect(node.style.width).toBe('10px');
+    expect(node.style.getPropertyPriority('width')).toBe('important');
+  });
+
+  it('restores the renderer’s original style text around string style updates', () => {
+    const node = document.createElement('div');
+    const original = '--gap: 8px; padding: var(--gap); padding-left: 12px';
+    node.setAttribute('style', original);
+    const action = createSveltePartAction(() => undefined)(node, {
+      attributes: { style: 'color: red' },
+    });
+    expect(node.getAttribute('style')).toBe(`${original};color: red`);
+    action.update({ attributes: { style: 'color: blue' } });
+    expect(node.getAttribute('style')).toBe(`${original};color: blue`);
+    action.destroy();
+    expect(node.getAttribute('style')).toBe(original);
+  });
+
   it('preserves focus while reactive part attributes are updated', () => {
     const node = document.createElement('div');
     document.body.append(node);
