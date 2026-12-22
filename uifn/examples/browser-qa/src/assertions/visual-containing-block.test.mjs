@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { escapesClip, inspectVisualDom } from "./visual.mjs";
+import { clipsPaint, escapesClip, inspectVisualDom } from "./visual.mjs";
 
 const readStyle = (node) => ({ display: "block", position: "static", ...node.style });
 
@@ -29,6 +29,11 @@ for (const [name, styles, clipIndex, expected] of [
   ["layout containment on the clip anchors the absolute child", [relative, { contain: "layout" }, boxless, absolute], 1, false],
   ["size containment on the clip does not anchor the absolute child", [relative, { contain: "size" }, boxless, absolute], 1, true],
   ["a will-change transform on the clip anchors the absolute child", [relative, { willChange: "opacity, transform" }, boxless, absolute], 1, false],
+  ["layout containment on a table row does not anchor its absolute child", [relative, {}, { display: "table-row", contain: "layout" }, { display: "table-cell" }, absolute], 1, true],
+  ["paint containment on a table row group does not anchor its absolute child", [relative, {}, { display: "table-row-group", contain: "paint" }, { display: "table-row" }, { display: "table-cell" }, absolute], 1, true],
+  ["layout containment on a table cell anchors its absolute child inside the clip", [relative, {}, { display: "table-row" }, { display: "table-cell", contain: "layout" }, absolute], 1, false],
+  ["a transform on a table row anchors its absolute child inside the clip", [relative, {}, { display: "table-row", transform: "matrix(1, 0, 0, 1, 0, 0)" }, { display: "table-cell" }, absolute], 1, false],
+  ["a transform on a ruby box does not anchor its absolute child", [relative, {}, { display: "ruby", transform: "matrix(1, 0, 0, 1, 0, 0)" }, absolute], 1, true],
   ["a fixed child escapes the clip", [relative, relative, { position: "fixed" }], 1, true],
 ]) {
   test(name, () => {
@@ -37,14 +42,31 @@ for (const [name, styles, clipIndex, expected] of [
   });
 }
 
+for (const [style, expected] of [
+  [{ contain: "paint" }, true],
+  [{ contain: "content" }, true],
+  [{ contain: "strict" }, true],
+  [{ contentVisibility: "auto" }, true],
+  [{ display: "table-cell", contain: "paint" }, true],
+  [{ contain: "layout" }, false],
+  [{ contain: "none", contentVisibility: "visible" }, false],
+  [{ display: "table-row", contain: "paint" }, false],
+  [{ display: "inline", contain: "paint" }, false],
+  [{ display: "contents", contain: "paint" }, false],
+]) {
+  test(`paint containment ${expected ? "clips" : "does not clip"} with ${JSON.stringify(style)}`, () => {
+    assert.equal(clipsPaint(readStyle({ style })), expected);
+  });
+}
+
 test("the page script judges a box escaping past a box-less wrapper on its whole box", async (t) => {
   t.after(() => {
     delete globalThis.window;
     delete globalThis.document;
   });
-  const clipsWith = async (wrapper, clipStyle = {}) => {
-    const [, scroller, , child] = chain(relative, { overflowX: "auto", ...clipStyle }, wrapper, absolute).map((node, index) => {
-      const right = index === 3 ? 400 : 300;
+  const clipsWith = async (wrapper, clipStyle = {}, outer = {}, outerWidth = 300) => {
+    const [, scroller, , child] = chain({ ...relative, ...outer }, { overflowX: "auto", ...clipStyle }, wrapper, absolute).map((node, index) => {
+      const right = [outerWidth, 300, 300, 400][index];
       return Object.assign(node, {
         getBoundingClientRect: () => ({ left: 0, x: 0, right, width: right, top: 0, y: 0, bottom: 50, height: 50 }),
         offsetWidth: right, offsetHeight: 50, clientLeft: 0, clientTop: 0, clientWidth: right, clientHeight: 50,
@@ -69,4 +91,10 @@ test("the page script judges a box escaping past a box-less wrapper on its whole
   assert.equal(await clipsWith(boxless), true);
   assert.equal(await clipsWith(relative), false);
   assert.equal(await clipsWith(boxless, { transform: "matrix(1, 0, 0, 1, 0, 0)" }), false);
+  assert.equal(await clipsWith({ display: "table-row", contain: "layout" }), true);
+  // An anchor that also clips paint cuts the box before the scroller can reveal it, and so does one around the scroller.
+  assert.equal(await clipsWith({ contain: "layout" }), false);
+  assert.equal(await clipsWith({ contain: "paint" }), true);
+  assert.equal(await clipsWith(relative, {}, {}, 200), false);
+  assert.equal(await clipsWith(relative, {}, { contain: "paint" }, 200), true);
 });

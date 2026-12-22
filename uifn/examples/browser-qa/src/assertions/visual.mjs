@@ -429,7 +429,7 @@ export function escapesClip(node, clip, readStyle) {
     return display === "contents" ? "static" : position;
   };
   // A static box still anchors absolute descendants when it is transformed, filtered or contained (or `will-change`
-  // says it may be). On an inline box only the filters do.
+  // says it may be). On an inline or ruby box only the filters do, and containment has no effect on table rows and row groups.
   const anchorsAbsolute = (element) => {
     if (positioned(element) !== "static") return true;
     const style = readStyle(element);
@@ -437,13 +437,17 @@ export function escapesClip(node, clip, readStyle) {
     const applies = (...names) => names.some((name) => (style[name] ?? "none") !== "none");
     const mayChange = (names) => (style.willChange ?? "").split(/,\s*/).some((name) => names.test(name));
     if (applies("filter", "backdropFilter") || mayChange(/^(filter|backdrop-filter|position)$/)) return true;
-    if (style.display === "inline") return false;
-    return (
+    if (/^(inline|ruby|ruby-text)$/.test(style.display)) return false;
+    if (
       applies("transform", "translate", "rotate", "scale", "perspective", "offsetPath") ||
       style.transformStyle === "preserve-3d" ||
+      mayChange(/^(transform|translate|rotate|scale|perspective|offset-path|transform-style)$/)
+    ) return true;
+    if (/^table-(row|row-group|header-group|footer-group)$/.test(style.display)) return false;
+    return (
       /paint|layout|content|strict/.test(style.contain ?? "") ||
       /auto|hidden/.test(style.contentVisibility ?? "") ||
-      mayChange(/^(transform|translate|rotate|scale|perspective|offset-path|transform-style|contain)$/)
+      mayChange(/^contain$/)
     );
   };
   for (let current = node; current && current !== clip;) {
@@ -461,9 +465,17 @@ export function escapesClip(node, clip, readStyle) {
   return false;
 }
 
+// Paint containment clips both axes for good while overflow still computes to visible. It has no effect on inline,
+// ruby, box-less, table row and row group boxes. The page script receives this function's source too.
+export function clipsPaint({ display, contain, contentVisibility }) {
+  if (/^(inline|ruby|ruby-text|contents|table-(row|row-group|header-group|footer-group))$/.test(display)) return false;
+  return /paint|content|strict/.test(contain ?? "") || /auto|hidden/.test(contentVisibility ?? "");
+}
+
 export async function inspectVisualDom(page, foregroundSelector) {
-  return await page.evaluate(({ foreground, escapesClipSource }) => {
+  return await page.evaluate(({ foreground, escapesClipSource, clipsPaintSource }) => {
     const escapesScroller = new Function(`return (${escapesClipSource});`)();
+    const paintClips = new Function(`return (${clipsPaintSource});`)();
     const viewport = { width: window.innerWidth, height: window.innerHeight };
     const pageCanScrollVertically =
       document.documentElement.scrollHeight > viewport.height + 8 ||
@@ -559,10 +571,11 @@ export async function inspectVisualDom(page, foregroundSelector) {
         // A wrapper between the box and the scroller that actually cuts the box clips it for good.
         for (let inner = element.parentElement; scroller && inner && inner !== scroller; inner = inner.parentElement) {
           const innerStyle = window.getComputedStyle(inner);
-          if (innerStyle.overflowX === "visible" && innerStyle.overflowY === "visible") continue;
+          const paint = paintClips(innerStyle);
+          if (!paint && innerStyle.overflowX === "visible" && innerStyle.overflowY === "visible") continue;
           const bounds = clipBounds(inner);
-          if (innerStyle.overflowX !== "visible" && cutsX(rect, bounds)) scrollsX = false;
-          if (innerStyle.overflowY !== "visible" && cutsY(rect, bounds)) scrollsY = false;
+          if ((paint || innerStyle.overflowX !== "visible") && cutsX(rect, bounds)) scrollsX = false;
+          if ((paint || innerStyle.overflowY !== "visible") && cutsY(rect, bounds)) scrollsY = false;
         }
         // Scrolling only reveals the scroll range, which starts at the scroll origin (the inline end in RTL).
         if (scroller && (scrollsX || scrollsY)) {
@@ -576,10 +589,11 @@ export async function inspectVisualDom(page, foregroundSelector) {
         if (scroller && (scrollsX || scrollsY)) {
           for (let outer = scroller.parentElement; outer && outer !== document.documentElement; outer = outer.parentElement) {
             const outerStyle = window.getComputedStyle(outer);
-            if (!/^(hidden|clip)$/.test(outerStyle.overflowX) && !/^(hidden|clip)$/.test(outerStyle.overflowY)) continue;
+            const paint = paintClips(outerStyle);
+            if (!paint && !/^(hidden|clip)$/.test(outerStyle.overflowX) && !/^(hidden|clip)$/.test(outerStyle.overflowY)) continue;
             const bounds = clipBounds(outer);
-            if (/^(hidden|clip)$/.test(outerStyle.overflowX) && cutsX(scrollerRect, bounds)) scrollsX = false;
-            if (/^(hidden|clip)$/.test(outerStyle.overflowY) && cutsY(scrollerRect, bounds)) scrollsY = false;
+            if ((paint || /^(hidden|clip)$/.test(outerStyle.overflowX)) && cutsX(scrollerRect, bounds)) scrollsX = false;
+            if ((paint || /^(hidden|clip)$/.test(outerStyle.overflowY)) && cutsY(scrollerRect, bounds)) scrollsY = false;
           }
         }
         const shownRect = scrollerRect ? {
@@ -675,7 +689,7 @@ export async function inspectVisualDom(page, foregroundSelector) {
           .map((entry) => ({ selector: entry.selector, vars: Object.keys(entry.themeVars) })),
       },
     };
-  }, { foreground: foregroundSelector, escapesClipSource: escapesClip.toString() });
+  }, { foreground: foregroundSelector, escapesClipSource: escapesClip.toString(), clipsPaintSource: clipsPaint.toString() });
 }
 
 export async function assertVisual(page, key = {}) {
