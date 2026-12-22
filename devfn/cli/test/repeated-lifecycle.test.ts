@@ -176,7 +176,7 @@ it("ends a claim whose receipt is gone only once what it started is verified dea
     await new ProcessSupervisor().stop(managed);
     const next = await run(["up"]);
     expect(next, JSON.stringify(next.result)).toMatchObject({ code: 0, result: { state: "ready" } });
-    expect(await states()).toEqual([[lost.invocationId, "failed"], [next.result.invocationId, "ready"]]);
+    expect(await states()).toEqual([[lost.invocationId, "stopped"], [next.result.invocationId, "ready"]]);
     expect(await run(["status"])).toMatchObject({ code: 0, result: { state: "ready" } });
   } finally {
     if (managed) await new ProcessSupervisor().stop(managed).catch(() => undefined);
@@ -220,6 +220,29 @@ it.skipIf(process.platform === "win32")("compares the tool an adapter runs altho
     expect((await run(["up"])).code).toBe(0);
     expect((await run(["up"])).result).toMatchObject({ alreadyRunning: true });
     process.env.PATH = `${tools}${path.delimiter}${originalPath}`;
+    expect((await run(["up"])).result).toMatchObject({ ok: false, error: { code: "DEVFN_RUNTIME_DRIFT" } });
+  } finally {
+    process.env.PATH = originalPath;
+    await run(["down"]);
+  }
+}, 30_000);
+
+it.skipIf(process.platform === "win32")("compares the pnpm version pinned for a pnpm process", async () => {
+  const base = baseConfig("repeat-pnpm-pin");
+  const { cwd, run } = await fixture({ ...base, processes: { app: { adapter: "pnpm", script: "dev", cwd: "web", ports: ["app"], health: base.processes.app.health } } });
+  const pinned = async (version: string) => await writeFile(path.join(cwd, "package.json"), JSON.stringify({ private: true, packageManager: `pnpm@${version}` }));
+  await pinned("9.0.0");
+  await mkdir(path.join(cwd, "web"));
+  const tools = path.join(cwd, "tools");
+  await mkdir(tools);
+  await writeFile(path.join(tools, "corepack"), `#!/bin/sh\nexec '${process.execPath}' ../server.mjs\n`, { mode: 0o700 });
+  const originalPath = process.env.PATH ?? "";
+  process.env.PATH = `${tools}${path.delimiter}${originalPath}`;
+  try {
+    const first = await run(["up"]);
+    expect(first.code, JSON.stringify(first.result)).toBe(0);
+    expect((await run(["up"])).result).toMatchObject({ alreadyRunning: true });
+    await pinned("9.0.1");
     expect((await run(["up"])).result).toMatchObject({ ok: false, error: { code: "DEVFN_RUNTIME_DRIFT" } });
   } finally {
     process.env.PATH = originalPath;

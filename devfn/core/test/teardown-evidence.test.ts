@@ -398,6 +398,25 @@ exit 1
   });
 }, 120_000);
 
+it("never revives an ended claim when a later lifecycle reuses its container", async () => {
+  await withLifecycle("devfn-teardown-reused-container-", async ({ root, stateDir, toolsDir, registry }) => {
+    const orchestrator = new DevFnOrchestrator();
+    const docker = async (running: boolean) => await writeFile(path.join(toolsDir, "docker"), `#!/bin/sh\necho ${running}\n`, { mode: 0o700 });
+    const lost = await orchestrator.up({ config, root, stateDir });
+    await registry.recordOwners(lost.invocationId, "db", [{ container: { id: "reused-container" } }]);
+    await new ProcessSupervisor().stop(lost.processes[0]);
+    await rm(path.join(root, ".devfn"), { recursive: true });
+    await docker(true);
+    await expect(orchestrator.up({ config, root, stateDir })).rejects.toMatchObject({ code: "DEVFN_RUNTIME_NOT_READY", details: { containers: ["reused-container"] } });
+    await docker(false);
+    const next = await orchestrator.up({ config, root, stateDir });
+    await docker(true);
+    await expect(orchestrator.up({ config, root, stateDir })).resolves.toMatchObject({ alreadyRunning: true, invocationId: next.invocationId });
+    expect(await orchestrator.down({ config, root, stateDir })).toMatchObject({ state: "stopped" });
+    expect(await orchestrator.status({ config, root, stateDir })).toMatchObject({ ok: true, state: "stopped" });
+  });
+}, 60_000);
+
 it("removes the routes and ends the interrupted Compose launch of a lifecycle whose receipt is gone before it reports stopped", async () => {
   await withLifecycle("devfn-teardown-lost-receipt-", async ({ root, stateDir, toolsDir, registry, instanceId }) => {
     const orchestrator = new DevFnOrchestrator();

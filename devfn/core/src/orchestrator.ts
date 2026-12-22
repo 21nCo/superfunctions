@@ -359,13 +359,22 @@ async function prerequisiteFingerprint(config: DevFnConfig, plan: LifecyclePlan,
   const requirements = (config.prerequisites ?? []).filter((requirement) => !requirement.profiles || requirement.profiles.includes(plan.profile));
   const prerequisites = await Promise.all(requirements.map(async ({ command, version, optional }) => ({ command, version, optional,
     identity: await executableIdentity(root, command === "pnpm" ? "corepack" : command) })));
-  const projectPin = requirements.some(({ version }) => version === "project-pinned")
-    ? await readFile(path.join(root, "package.json"), "utf8").then((source) => {
-      const pin: unknown = JSON.parse(source).packageManager;
-      return typeof pin === "string" && /^[a-z][a-z0-9-]*@[\w.+-]+$/i.test(pin) ? pin : null;
-    }).catch(() => null) : undefined;
+  const pinIn = async (directory: string): Promise<string | null> => await readFile(path.join(directory, "package.json"), "utf8").then((source) => {
+    const pin: unknown = JSON.parse(source).packageManager;
+    return typeof pin === "string" && /^[a-z][a-z0-9-]*@[\w.+-]+$/i.test(pin) ? pin : null;
+  }).catch(() => null);
+  const projectPin = requirements.some(({ version }) => version === "project-pinned") ? await pinIn(root) : undefined;
+  // Corepack runs the pnpm version the package.json nearest each pnpm process pins.
+  const pnpmPins = await Promise.all(plan.nodes.filter((node) => node.kind === "process" && config.processes?.[node.name]?.adapter === "pnpm").map(async ({ name }) => {
+    let directory = path.resolve(root, config.processes![name].cwd ?? ".");
+    for (;;) {
+      const pin = await pinIn(directory);
+      if (pin || directory === path.resolve(root) || path.dirname(directory) === directory) return [name, pin];
+      directory = path.dirname(directory);
+    }
+  }));
   const adapterTools = await Promise.all([...new Set(implicitAdapterTools(config, plan).map((tool) => tool.file))].map(async (file) => [file, await executableIdentity(root, file)]));
-  return digest({ prerequisites, projectPin, adapterTools });
+  return digest({ prerequisites, projectPin, pnpmPins, adapterTools });
 }
 
 function readyGeneration(receipt: LifecycleReceipt, state: RegistryState): PortAllocation[] | undefined {
@@ -399,8 +408,10 @@ const liveReceipt = (receipt: LifecycleReceipt | null): LifecycleReceipt | undef
 
 /**
  * This instance's invocations that still claim the runtime or its ports,
- * except the one a live receipt accounts for. An interrupted one that expired
- * without its ports keeps claiming the runtime while what it started may run.
+ * except the one a live receipt accounts for. Without a live receipt, an
+ * interrupted one that expired without its ports still claims the runtime
+ * while what it started may run; a later lifecycle was started only once that
+ * was resolved, and may have reused its containers since.
  */
 async function unrecordedClaims(instanceId: string, registry: FilePortRegistry, state: RegistryState, receipt: LifecycleReceipt | null): Promise<RegistryInvocation[]> {
   const recorded = liveReceipt(receipt)?.invocationId;
@@ -408,7 +419,7 @@ async function unrecordedClaims(instanceId: string, registry: FilePortRegistry, 
   for (const item of state.invocations) {
     if (item.instanceId !== instanceId || item.id === recorded) continue;
     if (LIVE_INVOCATIONS.has(item.state) || state.allocations.some((allocation) => allocation.invocationId === item.id && (allocation.state === "planned" || allocation.state === "active")) ||
-        (item.state === "failed" && item.errorCode === "DEVFN_INTERRUPTED" && await registry.invocationMayRun(item.id))) claims.push(item);
+        (!recorded && item.state === "failed" && item.errorCode === "DEVFN_INTERRUPTED" && await registry.invocationMayRun(item.id))) claims.push(item);
   }
   return claims;
 }
@@ -468,7 +479,8 @@ async function endAbandonedClaims(stateDir: string, root: string, identity: Inst
       return { stoppedProcesses: [], stoppedServices: claims.flatMap((claim) => Object.keys(claim.composeLaunches ?? {})), withdrawnPublicHostnames: withdrawn, publicOutstanding: outstanding, removedProxy, releasedPorts: false, errors: [] };
     }
   }
-  for (const claim of claims) await registry.release({ invocationId: claim.id, errorCode: "DEVFN_INTERRUPTED" });
+  // Released as stopped, its journal is resolved: a container a later start reuses never revives the claim.
+  for (const claim of claims) await registry.release({ invocationId: claim.id });
 }
 
 /** The state of a command still working on this instance, from the claim it refreshes; a claim no longer refreshed was interrupted, which is a degraded runtime, not a transition to wait for. */
