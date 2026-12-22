@@ -6,6 +6,7 @@ import { createLocalStorageAdapter } from '@superfunctions/storage-local';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createFileFn, createProcessingJobHandler, createProcessingService, type Processor } from '../src/index.js';
 import { createBackgroundScheduler } from '../src/runtime.js';
+import { uploadText } from './local-storage-harness.js';
 
 /** Both requests claim the same request id: scoping must not rely on it. */
 const ctx = { principalId: 'owner', tenantId: 'tenant', requestId: 'same_request_id' };
@@ -81,18 +82,6 @@ function requestScope(shared: { database: ReturnType<typeof memoryAdapter>; root
   return { fileFn, handler: createProcessingJobHandler(fileFn), gate, deferred, state };
 }
 
-async function uploadNote(fileFn: ReturnType<typeof createFileFn>, text: string) {
-  const body = Buffer.from(text);
-  const session = await fileFn.createUploadSession({
-    policy: 'note', fileName: 'note.txt', size: body.length, mimeType: 'text/plain',
-  }, ctx);
-  const part = await fileFn.services.uploads.uploadPartBytes(session.uploadSessionId, 1, body, body.length, ctx);
-  await fileFn.completeUploadPart({
-    uploadSessionId: session.uploadSessionId, partNumber: 1, etag: part.etag, size: part.size,
-  }, ctx);
-  return fileFn.completeUploadSession({ uploadSessionId: session.uploadSessionId }, ctx);
-}
-
 function twoRequests() {
   const shared = { database: memoryAdapter(), rootDir };
   return { a: requestScope(shared, 'a'), b: requestScope(shared, 'b') };
@@ -101,8 +90,8 @@ function twoRequests() {
 describe('processing job handler drain', () => {
   it('drains only the work its own request deferred', async () => {
     const { a, b } = twoRequests();
-    const fileA = await uploadNote(a.fileFn, 'request a');
-    const fileB = await uploadNote(b.fileFn, 'request b');
+    const fileA = await uploadText(a.fileFn, ctx, 'note.txt', 'request a', 'note');
+    const fileB = await uploadText(b.fileFn, ctx, 'note.txt', 'request b', 'note');
     expect(a.handler.drain).toBeTypeOf('function');
 
     a.gate.release();
@@ -132,8 +121,8 @@ describe('processing job handler drain', () => {
 
   it('reports an interrupted drain and the later settlement of the work it left running', async () => {
     const { a, b } = twoRequests();
-    await uploadNote(a.fileFn, 'request a');
-    await uploadNote(b.fileFn, 'request b');
+    await uploadText(a.fileFn, ctx, 'note.txt', 'request a', 'note');
+    await uploadText(b.fileFn, ctx, 'note.txt', 'request b', 'note');
 
     const controller = new AbortController();
     const interrupted = a.handler.drain({ signal: controller.signal });
@@ -162,7 +151,7 @@ describe('processing job handler drain', () => {
 
   it('returns at once for an already aborted signal without dropping the work', async () => {
     const { a } = twoRequests();
-    await uploadNote(a.fileFn, 'request a');
+    await uploadText(a.fileFn, ctx, 'note.txt', 'request a', 'note');
     const aborted = AbortSignal.abort();
 
     const result = await a.handler.drain({ signal: aborted });
@@ -176,7 +165,7 @@ describe('processing job handler drain', () => {
 
   it('counts a run whose processor failed as completed and leaves its outcome to the metric', async () => {
     const failing = requestScope({ database: memoryAdapter(), rootDir }, 'failing', 'processor down');
-    await uploadNote(failing.fileFn, 'request a');
+    await uploadText(failing.fileFn, ctx, 'note.txt', 'request a', 'note');
     failing.gate.release();
 
     const drained = await failing.handler.drain();
@@ -364,6 +353,27 @@ describe('createBackgroundScheduler drain', () => {
     expect(await scheduler.drain({ signal })).toEqual({ status: 'interrupted', completed: 0, failed: 0, pending: 1 });
 
     gate.release();
+    expect(await scheduler.drain()).toEqual({ status: 'settled', completed: 1, failed: 0, pending: 0 });
+  });
+
+  it('leaves work handed in while the drain removes its listener to a later drain', async () => {
+    const scheduler = createBackgroundScheduler();
+    const first = createGate();
+    const next = createGate();
+    scheduler.track(first.promise);
+    const { signal } = new AbortController();
+    const removeEventListener = signal.removeEventListener.bind(signal);
+    vi.spyOn(signal, 'removeEventListener').mockImplementation((...args: Parameters<typeof removeEventListener>) => {
+      removeEventListener(...args);
+      scheduler.track(next.promise);
+    });
+
+    const waiting = scheduler.drain({ signal });
+    first.release();
+    expect(await waiting).toEqual({ status: 'settled', completed: 1, failed: 0, pending: 0 });
+    expect(scheduler.pending()).toBe(1);
+
+    next.release();
     expect(await scheduler.drain()).toEqual({ status: 'settled', completed: 1, failed: 0, pending: 0 });
   });
 

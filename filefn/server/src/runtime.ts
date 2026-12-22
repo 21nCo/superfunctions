@@ -234,23 +234,20 @@ export function createBackgroundScheduler(
         },
       };
       waiting.observeAbort();
+      let stopWatching: (() => void) | undefined;
       if (!waiting.aborted && pendingCount > 0) {
         waitingDrains.add(waiting);
-        const stopWatching = watchAbort(signal, waiting.observeAbort);
-        try {
-          // Work handed in after an idle wake keeps this drain waiting.
-          do {
-            await new Promise<void>((resolve) => {
-              waiting.wake = resolve;
-              // An abort raised while the listener was being added had no wake to call.
-              if (waiting.aborted) resolve();
-            });
-            waiting.observeAbort();
-          } while (!waiting.aborted && pendingCount > 0);
-        } finally {
-          stopWatching();
-          waitingDrains.delete(waiting);
-        }
+        stopWatching = watchAbort(signal, waiting.observeAbort);
+        // Work handed in after an idle wake keeps this drain waiting.
+        do {
+          await new Promise<void>((resolve) => {
+            waiting.wake = resolve;
+            // An abort raised while the listener was being added had no wake to call.
+            if (waiting.aborted) resolve();
+          });
+          waiting.observeAbort();
+        } while (!waiting.aborted && pendingCount > 0);
+        waitingDrains.delete(waiting);
       }
       const result = waiting.aborted ?? snapshot();
       // Report each settlement once: a later drain reports what settled after this snapshot.
@@ -262,6 +259,9 @@ export function createBackgroundScheduler(
       };
       reportedCompleted = Math.max(reportedCompleted, result.completed);
       reportedFailed = Math.max(reportedFailed, result.failed);
+      // Last, because a host-wrapped `removeEventListener` may hand in more work,
+      // which belongs to a later drain.
+      stopWatching?.();
       return drained;
     },
   };
