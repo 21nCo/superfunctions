@@ -165,13 +165,17 @@ export interface DownloadDescriptorCacheOptions<TDescriptor = DownloadDescriptor
    * Wall clock (ms since epoch) compared against authoritative `expiresAt`.
    * Defaults to `Date.now`. When supplied without `monotonicNow`, also acts as
    * the controlled elapsed clock (backward steps invalidate established deadlines).
+   * Clock callbacks must only report time; they must not change the polled scope.
    */
   now?: () => number;
   /**
    * Monotonic clock (ms) bounding relative lifetimes (`ttlMs`, `defaultTtlMs`,
    * `maxTtlMs`) and preventing backward wall-clock adjustments from extending
-   * absolute `expiresAt` deadlines. Defaults to `performance.now` when `now` is
-   * omitted; if unavailable, cache reuse is disabled.
+   * absolute `expiresAt` deadlines. A supplied clock must keep counting while the
+   * system is suspended. Defaults to `performance.now` when `now` is omitted;
+   * because that clock may pause during suspend, relative reuse windows then also
+   * end once the same time has passed on the wall clock. If no elapsed clock is
+   * available, cache reuse is disabled and only `expiresAt` can reject a response.
    */
   monotonicNow?: () => number;
   validate?: (descriptor: unknown) => TDescriptor;
@@ -208,8 +212,9 @@ interface ClockReading {
 
 /**
  * A deadline evaluated against its active clock bounds.
- * Relative lifetimes and reuse caps carry only `mono`; authoritative `expiresAt`
+ * Relative lifetimes and reuse caps carry `mono`; authoritative `expiresAt`
  * carries both `wall` and `mono` (or `wall` alone when no elapsed clock exists).
+ * Reuse windows also carry `wall` when the elapsed clock may pause during suspend.
  */
 interface Deadline {
   wall?: number;
@@ -525,6 +530,12 @@ function fallbackClone<T>(value: T, seen = new WeakMap<object, unknown>()): T {
   return out as T;
 }
 
+function isStringRecord(value: unknown): value is Record<string, string> {
+  if (!value || typeof value !== 'object') return false;
+  const proto = Object.getPrototypeOf(value);
+  return (proto === Object.prototype || proto === null) && Object.values(value).every((item) => typeof item === 'string');
+}
+
 function defaultClone<T>(value: T): T {
   if (
     value &&
@@ -535,7 +546,9 @@ function defaultClone<T>(value: T): T {
     Object.keys(value).every((k) => k === 'url' || k === 'headers')
   ) {
     const d = value as unknown as DownloadDescriptor;
-    return (d.headers ? { url: d.url, headers: { ...d.headers } } : { url: d.url }) as unknown as T;
+    if (d.headers === undefined) return { url: d.url } as unknown as T;
+    // Only flat string headers are safe to copy shallowly; custom shapes are deep-cloned below.
+    if (isStringRecord(d.headers)) return { url: d.url, headers: { ...d.headers } } as unknown as T;
   }
   return typeof structuredClone === 'function' ? structuredClone(value) : fallbackClone(value);
 }
@@ -591,6 +604,8 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
     typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance : undefined;
   const monoFn: (() => number) | null =
     options.monotonicNow ?? (monoIsNow ? nowFn : defaultPerf ? () => defaultPerf.now() : null);
+  // `performance.now` does not advance during system suspend on every platform.
+  const monoMayPause = options.monotonicNow === undefined && !monoIsNow;
   const getScopeFn = options.getScope;
   const getAuthHeadersFn = options.getAuthHeaders;
   const verifyBindingFn = options.verifyBinding;
@@ -789,6 +804,11 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
       settleRecordError(record, cacheError('FILEFN_DESCRIPTOR_CACHE_STALE_RESPONSE', 'Download descriptor invalidated by scope change'), true);
       return false;
     }
+    return ensureCurrentOrSettle(record);
+  }
+
+  /** Liveness check without a `getScope` poll, for use after the final clock reading. */
+  function ensureCurrentOrSettle(record: InFlightRecord<TDescriptor>): boolean {
     if (!isRecordLive(record)) {
       if (!record.settled) settleRecordError(record, staleOrDisposedError(), true);
       return false;
@@ -867,16 +887,13 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
       return { hardExpiresAt: undefined, freshUntil: undefined };
     }
 
-    // Without a reliable elapsed-time clock, disable cache reuse so a wall-clock
-    // rollback can never extend a reuse window; hard expiry still fails closed.
+    // Without an elapsed-time clock, relative lifetimes cannot be measured: the response
+    // is delivered once and never reused, and only `expiresAt` is checked on the wall
+    // clock. A zero lifetime needs no measurement and is always expired.
     if (started.mono === null) {
-      let wallHard = absExpiresAtMs;
-      if (effectiveRelativeHardMs !== undefined) {
-        const relWall = started.wall + effectiveRelativeHardMs;
-        wallHard = wallHard === undefined ? relWall : Math.min(wallHard, relWall);
-      }
+      const wallHard = effectiveRelativeHardMs === 0 ? -Infinity : absExpiresAtMs;
       return {
-        hardExpiresAt: { wall: wallHard, epoch: started.clockEpoch },
+        hardExpiresAt: wallHard === undefined ? undefined : { wall: wallHard, epoch: started.clockEpoch },
         freshUntil: undefined,
       };
     }
@@ -897,13 +914,13 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
       epoch: started.clockEpoch,
     };
 
-    let cacheMono = hardMono!;
-    if (maxTtlMs !== undefined) {
-      cacheMono = Math.min(cacheMono, started.mono + maxTtlMs);
-    }
+    const relativeReuseMs = Math.min(effectiveRelativeHardMs ?? Infinity, maxTtlMs ?? Infinity);
+    // Applies to reuse only: a forward wall-clock correction costs a reload but never
+    // rejects a still-valid in-flight response.
+    const reuseWall = Math.min(absExpiresAtMs ?? Infinity, monoMayPause ? started.wall + relativeReuseMs : Infinity);
     const freshUntil: Deadline = {
-      ...(absExpiresAtMs !== undefined ? { wall: absExpiresAtMs - expirySkewMs } : {}),
-      mono: cacheMono - expirySkewMs,
+      ...(reuseWall !== Infinity ? { wall: reuseWall - expirySkewMs } : {}),
+      mono: Math.min(hardMono!, started.mono + relativeReuseMs) - expirySkewMs,
       epoch: started.clockEpoch,
     };
 
@@ -1006,6 +1023,16 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
     if (disposed) throw cacheError('FILEFN_DESCRIPTOR_CACHE_DISPOSED', 'Download descriptor cache was disposed');
     if (signal?.aborted) throw abortReason(signal);
     syncScope();
+    assertLookupCurrent(target, expectedGen, signal, expectedEntry);
+  }
+
+  /** Lookup check without a `getScope` poll, for use after the final clock reading. */
+  function assertLookupCurrent(
+    target: { key: string; scopeKey: string },
+    expectedGen: number,
+    signal: AbortSignal | undefined,
+    expectedEntry?: CacheEntry<TDescriptor>,
+  ): void {
     if (disposed) throw cacheError('FILEFN_DESCRIPTOR_CACHE_DISPOSED', 'Download descriptor cache was disposed');
     if (signal?.aborted) throw abortReason(signal);
     if (
@@ -1022,6 +1049,19 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
     }
   }
 
+  function isPeekEntryCurrent(
+    target: { key: string; scopeKey: string },
+    expectedGen: number,
+    expectedEntry: CacheEntry<TDescriptor>,
+  ): boolean {
+    return (
+      !disposed &&
+      generation === expectedGen &&
+      activeScopeKey === target.scopeKey &&
+      entries.get(target.key) === expectedEntry
+    );
+  }
+
   function isPeekEntryLive(
     target: { key: string; scopeKey: string },
     expectedGen: number,
@@ -1029,12 +1069,7 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
   ): boolean {
     if (disposed) return false;
     syncScope();
-    return (
-      !disposed &&
-      generation === expectedGen &&
-      activeScopeKey === target.scopeKey &&
-      entries.get(target.key) === expectedEntry
-    );
+    return isPeekEntryCurrent(target, expectedGen, expectedEntry);
   }
 
   return {
@@ -1081,8 +1116,11 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
           if (!reached(cached.freshUntil, startedAt)) {
             const cloned = cloneFn(cached.descriptor);
             assertLookupLive(target, targetGen, request.signal, cached);
-            const hitNowMs = readNow();
+            readNow();
             assertLookupLive(target, targetGen, request.signal, cached);
+            // The poll above may itself cross the deadline, so expiry is sampled after it.
+            const hitNowMs = readNow();
+            assertLookupCurrent(target, targetGen, request.signal, cached);
             if (!reached(cached.freshUntil, hitNowMs)) {
               entries.delete(target.key);
               entries.set(target.key, cached);
@@ -1215,6 +1253,8 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
               const rawHeaders = await getAuthHeadersFn(frozenScope, record.controller.signal);
               if (!ensureLiveOrSettle(record)) return;
               boundAuthHeaders = normalizeAuthHeaders(rawHeaders);
+              // Lazy header getters run host code that can switch scope or cancel the load.
+              if (!ensureLiveOrSettle(record)) return;
             }
             const context = makeContext(record.controller.signal);
             const rawResult = await effectiveLoader(context);
@@ -1264,8 +1304,11 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
             waiterClones.set(waiter, cloned);
           }
 
-          const storeNowMs = readNow();
+          readNow();
           if (!ensureLiveOrSettle(record)) return;
+          // The poll above may itself cross the deadline, so expiry is sampled after it.
+          const storeNowMs = readNow();
+          if (!ensureCurrentOrSettle(record)) return;
           if (expiry.hardExpiresAt !== undefined && reached(expiry.hardExpiresAt, storeNowMs)) {
             settleRecordError(
               record,
@@ -1312,8 +1355,10 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
       }
       const cloned = cloneFn(cached.descriptor);
       if (!isPeekEntryLive(target, peekGen, cached)) return undefined;
-      const afterCloneNowMs = readNow();
+      readNow();
       if (!isPeekEntryLive(target, peekGen, cached)) return undefined;
+      const afterCloneNowMs = readNow();
+      if (!isPeekEntryCurrent(target, peekGen, cached)) return undefined;
       if (reached(cached.freshUntil, afterCloneNowMs)) {
         entries.delete(target.key);
         return undefined;

@@ -1731,5 +1731,162 @@ describe('createDownloadDescriptorCache', () => {
       ).rejects.toMatchObject({ name: 'AbortError' });
       expect(pollCount).toBe(4);
     });
+
+    it('does not judge relative lifetimes on the wall clock when no elapsed clock exists', async () => {
+      const originalPerf = globalThis.performance;
+      let wallMs = Date.parse('2026-12-21T12:00:00Z');
+      const dateSpy = vi.spyOn(Date, 'now').mockImplementation(() => wallMs);
+      Object.defineProperty(globalThis, 'performance', { value: undefined, configurable: true, writable: true });
+      try {
+        const cache = createDownloadDescriptorCache({ scope: SCOPE_A, defaultTtlMs: 30_000, expirySkewMs: 0 });
+        const loadAcrossJump = (fileId: string, extra: Pick<ResolvedDownloadDescriptor, 'expiresAt' | 'ttlMs'>) =>
+          cache.resolve({ fileId, intent: 'download' }, async () => {
+            wallMs += 3_600_000;
+            return makeBoundResult(fileId, SCOPE_A, extra);
+          });
+
+        expect(await loadAcrossJump('file_no_clock_ttl', { ttlMs: 5_000 })).toEqual(makeDescriptor('file_no_clock_ttl'));
+        expect(await loadAcrossJump('file_no_clock_host', {})).toEqual(makeDescriptor('file_no_clock_host'));
+        expect(cache.size).toBe(0);
+        const expired = { code: 'FILEFN_DESCRIPTOR_CACHE_EXPIRED' };
+        await expect(loadAcrossJump('file_no_clock_abs', { expiresAt: wallMs + 5_000 })).rejects.toMatchObject(expired);
+        await expect(loadAcrossJump('file_no_clock_zero', { ttlMs: 0 })).rejects.toMatchObject(expired);
+      } finally {
+        dateSpy.mockRestore();
+        Object.defineProperty(globalThis, 'performance', { value: originalPerf, configurable: true, writable: true });
+      }
+    });
+
+    it('ends relative reuse windows when performance.now pauses during system suspend', async () => {
+      let wallMs = Date.parse('2026-12-21T12:00:00Z');
+      let perfMs = 1_000;
+      const dateSpy = vi.spyOn(Date, 'now').mockImplementation(() => wallMs);
+      const perfSpy = vi.spyOn(performance, 'now').mockImplementation(() => perfMs);
+      try {
+        const cache = createDownloadDescriptorCache({ scope: SCOPE_A, maxTtlMs: 300_000, expirySkewMs: 10_000 });
+        const cases = [
+          ['file_suspend_ttl', { ttlMs: 300_000 }],
+          ['file_suspend_host', {}],
+          ['file_suspend_cap', { expiresAt: wallMs + 86_400_000 }],
+        ] as const;
+        for (const [fileId, extra] of cases) {
+          await cache.resolve({ fileId, intent: 'preview' }, async () => makeBoundResult(fileId, SCOPE_A, extra));
+        }
+
+        wallMs += 289_999;
+        perfMs += 5;
+        for (const [fileId] of cases) expect(cache.peek({ fileId, intent: 'preview' })).toEqual(makeDescriptor(fileId));
+        wallMs += 1;
+        expect(cache.peek({ fileId: 'file_suspend_ttl', intent: 'preview' })).toBeUndefined();
+        for (const [fileId] of cases) {
+          const reload = vi.fn(async () => makeBoundResult(`${fileId}-new`, SCOPE_A));
+          expect(await cache.resolve({ fileId, intent: 'preview' }, reload)).toEqual(makeDescriptor(`${fileId}-new`));
+          expect(reload).toHaveBeenCalledTimes(1);
+        }
+
+        // Wall time passing during a load costs reuse only; the response is still delivered.
+        const inFlightReq = { fileId: 'file_suspend_in_flight', intent: 'preview' as const };
+        const delivered = await cache.resolve(inFlightReq, async () => {
+          wallMs += 3_600_000;
+          return makeBoundResult('in-flight', SCOPE_A, { ttlMs: 30_000 });
+        });
+        expect(delivered).toEqual(makeDescriptor('in-flight'));
+        expect(cache.peek(inFlightReq)).toBeUndefined();
+      } finally {
+        perfSpy.mockRestore();
+        dateSpy.mockRestore();
+      }
+    });
+
+    it('evaluates expiry after the final scope poll on warm hits, peek, and delivery', async () => {
+      const clock = createClock(1_000_000);
+      const polledScope: PolledDownloadDescriptorCacheScope = { ...SCOPE_A, sessionGeneration: 'gen-1' };
+      let polls = 0;
+      let slowPoll = 0;
+      const cache = createDownloadDescriptorCache({
+        getScope: () => {
+          polls += 1;
+          if (polls === slowPoll) clock.advance(30_000);
+          return polledScope;
+        },
+        now: clock.now,
+        expirySkewMs: 0,
+      });
+      const req = { fileId: 'file_slow_poll', intent: 'preview' as const };
+      let calls = 0;
+      const loader = vi.fn(async () => makeBoundResult(`slow-poll-${++calls}`, polledScope, { ttlMs: 30_000 }));
+      const pollsDuring = async (run: () => unknown) => {
+        polls = 0;
+        slowPoll = 0;
+        await run();
+        return polls;
+      };
+
+      const deliveryPolls = await pollsDuring(() => cache.resolve(req, loader));
+      const hitPolls = await pollsDuring(() => cache.resolve(req, loader));
+      const peekPolls = await pollsDuring(() => cache.peek(req));
+      expect(loader).toHaveBeenCalledTimes(1);
+
+      polls = 0;
+      slowPoll = peekPolls;
+      expect(cache.peek(req)).toBeUndefined();
+      expect(polls).toBe(peekPolls);
+      expect(cache.size).toBe(0);
+
+      await pollsDuring(() => cache.resolve(req, loader));
+      polls = 0;
+      slowPoll = hitPolls;
+      expect(await cache.resolve(req, loader)).toEqual(makeDescriptor('slow-poll-3'));
+
+      cache.clear();
+      polls = 0;
+      slowPoll = deliveryPolls;
+      await expect(cache.resolve(req, loader)).rejects.toMatchObject({ code: 'FILEFN_DESCRIPTOR_CACHE_EXPIRED' });
+      expect(polls).toBe(deliveryPolls);
+      expect(cache.size).toBe(0);
+    });
+
+    it.each([
+      ['switches scope', (cache: ReturnType<typeof createDownloadDescriptorCache>) => cache.setScope(SCOPE_B_PRINCIPAL), { code: 'FILEFN_DESCRIPTOR_CACHE_STALE_RESPONSE' }],
+      ['signs out', (cache: ReturnType<typeof createDownloadDescriptorCache>) => cache.setScope(null), { code: 'FILEFN_DESCRIPTOR_CACHE_STALE_RESPONSE' }],
+      ['aborts the caller', (_cache: ReturnType<typeof createDownloadDescriptorCache>, caller: AbortController) => caller.abort(), { name: 'AbortError' }],
+    ] as const)('never calls a custom resolver when a lazy auth header getter %s', async (_label, mutate, expected) => {
+      const caller = new AbortController();
+      const cache: ReturnType<typeof createDownloadDescriptorCache> = createDownloadDescriptorCache({
+        scope: SCOPE_A,
+        now: createClock().now,
+        defaultTtlMs: 60_000,
+        getAuthHeaders: (scope) => ({
+          get authorization() {
+            mutate(cache, caller);
+            return testAuthHeaders(scope).authorization;
+          },
+        }),
+      });
+      const loader = vi.fn(async () => makeBoundResult('must-not-load', SCOPE_A));
+      await expect(
+        cache.resolve({ fileId: 'file_lazy_header_scope', intent: 'download', signal: caller.signal }, loader),
+      ).rejects.toMatchObject(expected);
+      expect(loader).not.toHaveBeenCalled();
+      expect(cache.size).toBe(0);
+    });
+
+    it('deep-clones custom descriptors with nested header values by default', async () => {
+      interface NestedDescriptor { url: string; headers: Record<string, { values: string[] }> }
+      const cache = createDownloadDescriptorCache<NestedDescriptor>({
+        scope: SCOPE_A,
+        now: createClock().now,
+        defaultTtlMs: 60_000,
+        validate: (value) => value as NestedDescriptor,
+      });
+      const req = { fileId: 'file_nested_headers', intent: 'preview' as const };
+      const expected = { url: 'https://storage.example.test/nested', headers: { range: { values: ['bytes=0-1'] } } };
+      const first = await cache.resolve(req, async () => ({ descriptor: structuredClone(expected), authenticatedScope: SCOPE_A }));
+      first.headers.range.values.push('mutated');
+      const second = cache.peek(req)!;
+      expect(second).toEqual(expected);
+      second.headers.range.values.push('mutated');
+      expect(cache.peek(req)).toEqual(expected);
+    });
   });
 });
