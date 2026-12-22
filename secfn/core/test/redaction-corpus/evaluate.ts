@@ -1,6 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { isDeepStrictEqual, types } from "node:util";
 
+import ts from "typescript";
+
 import {
   buildInput,
   isIndexBelow,
@@ -136,9 +138,38 @@ function isReadableBuiltIn(value: object): boolean {
 }
 
 /**
+ * Whether an object, or anything on its prototype chain, is a proxy. A proxy runs its own code on every read and can
+ * show one value through descriptors and another through property reads, so it is unknown and none of its traps run.
+ */
+function involvesProxy(value: object): boolean {
+  for (let current: object | null = value; current; current = Object.getPrototypeOf(current) as object | null) {
+    if (types.isProxy(current)) return true;
+  }
+  return false;
+}
+
+const PRIVATE_MEMBERS = new WeakMap<object, boolean>();
+
+/** Whether a class itself declares a `#private` member, by its syntax: `#` in a string or comment does not count. */
+function declaresPrivateMember(constructor: object, source: string): boolean {
+  let found = PRIVATE_MEMBERS.get(constructor);
+  if (found === undefined) {
+    const statement = ts.createSourceFile("constructor.js", `(${source})`, ts.ScriptTarget.Latest, false, ts.ScriptKind.JS).statements[0];
+    const expression = statement && ts.isExpressionStatement(statement) && ts.isParenthesizedExpression(statement.expression)
+      ? statement.expression.expression
+      : undefined;
+    found = expression !== undefined && ts.isClassExpression(expression)
+      && expression.members.some((member) => member.name !== undefined && ts.isPrivateIdentifier(member.name));
+    PRIVATE_MEMBERS.set(constructor, found);
+  }
+  return found;
+}
+
+/**
  * Whether an object may hold state the harness cannot read. Only recognised built-ins and ordinary objects are
  * readable. Anything else is unknown: an arguments object, a key, a promise, an instance of any other native type,
- * a class with private fields, or an object with non-enumerable own fields. Runs no getter; a proxy may throw.
+ * a class with private fields, or an object with non-enumerable own fields. Callers rule out proxies first
+ * (`involvesProxy`), so no check here can run code from the value.
  */
 function holdsUnreadableState(value: object): boolean {
   const builtIn = isReadableBuiltIn(value);
@@ -151,12 +182,16 @@ function holdsUnreadableState(value: object): boolean {
   let proto = Object.getPrototypeOf(value) as object | null;
   while (proto && !READABLE_PROTOTYPES.has(proto)) {
     const parent = Object.getPrototypeOf(proto) as object | null;
-    // The only built-in prototype without a parent is a realm's Object.prototype, which holds no state.
-    if (!parent) break;
     const constructor = Object.getOwnPropertyDescriptor(proto, "constructor")?.value as unknown;
-    const source = typeof constructor === "function" ? Function.prototype.toString.call(constructor) : undefined;
-    const isNative = source === undefined || /\{\s*\[native code\]\s*\}\s*$/.test(source);
-    if (isNative ? !builtIn : /#[\p{ID_Start}$_]/u.test(source)) return true;
+    if (typeof constructor === "function") {
+      const source = Function.prototype.toString.call(constructor);
+      const isNative = /\{\s*\[native code\]\s*\}\s*$/.test(source);
+      // The only native prototype without a parent is a realm's Object.prototype, which holds no state.
+      if (isNative ? parent !== null && !builtIn : declaresPrivateMember(constructor, source)) return true;
+    } else if (!builtIn && Object.getOwnPropertyDescriptor(proto, Symbol.toStringTag)) {
+      // Native prototypes without a constructor of their own (iterators) carry a tag; a plain prototype object does not.
+      return true;
+    }
     proto = parent;
   }
   return false;
@@ -187,7 +222,8 @@ function walkVisible(
     if (!current || typeof current !== "object") return false;
     if (seen.has(current)) return false;
     seen.add(current);
-    // What can be read of an unknown value is still walked, so text it shows is found.
+    if (involvesProxy(current)) return onUnknown();
+    // What can be read of any other unknown value is still walked, so text it shows is found.
     if (holdsUnreadableState(current) && onUnknown()) return true;
     // Built-in accessors and iterators are called directly, so instance overrides never run.
     // Built-ins still fall through to the own-property walk so enumerable own fields (including
@@ -249,8 +285,8 @@ function holdsUnknown(value: unknown): boolean {
  * Collects every string a reader could see in a value, without invoking getters.
  * `stacks: false` leaves Error stacks out: they hold machine paths, so span offsets
  * are located without them, while the output a reader sees keeps them.
- * A value that cannot be fully read (a lazy or accessor stack, a proxy that throws, an
- * object with internal state) adds a marker, so no hidden span is credited as hidden.
+ * A value that cannot be fully read (a lazy or accessor stack, a proxy, an object with
+ * internal state) adds a marker, so no hidden span is credited as hidden.
  */
 export function flatten(value: unknown, { stacks = true }: { stacks?: boolean } = {}): string {
   const parts: string[] = [];
@@ -284,18 +320,26 @@ function prototypeToken(proto: object | null): symbol | null {
 }
 
 /**
- * Captures a getter-free structural snapshot of a value for path-only safe-field equality checks. A value that
- * cannot be fully read gets a unique `unknown` symbol, so its snapshot equals no other. Never throws.
+ * Captures a getter-free structural snapshot of a value for path-only safe-field equality checks. Only plain data
+ * read in full can equal another snapshot: a value that cannot be fully read, an accessor, a function and a path
+ * that could not be read each get a unique `unknown` symbol. Never throws.
  */
 export function snapshot(value: unknown): unknown {
   const seen = new Map<object, object>();
   const walk = (current: unknown): unknown => {
+    if (typeof current === "function" || (typeof current === "string" && current.includes(UNKNOWN_MARKER))) {
+      return { [SNAPSHOT]: true, unknown: Symbol("unknown") };
+    }
     if (current === null || typeof current !== "object") return current;
     const existing = seen.get(current);
     if (existing) return existing;
     const record: Record<PropertyKey, unknown> = { [SNAPSHOT]: true };
     seen.set(current, record);
     try {
+      if (involvesProxy(current)) {
+        record.unknown = Symbol("unknown");
+        return record;
+      }
       if (isSnapshot(current)) return current;
       if (holdsUnreadableState(current)) record.unknown = Symbol("unknown");
       else capture(current, record);
@@ -387,19 +431,20 @@ export function snapshot(value: unknown): unknown {
       if (!descriptor || (!isElement && !descriptor.enumerable)) continue;
       const entry = "value" in descriptor
         ? { data: walk(descriptor.value) }
-        : { accessor: [descriptor.get, descriptor.set] };
+        : { unknown: Symbol("unknown") };
       Object.defineProperty(props, key, { value: entry, enumerable: true, configurable: true, writable: true });
     }
   };
   return walk(value);
 }
 
-/** Reads a dot path (`nested.0.token`) through data descriptors only. A path that throws reads as the unknown marker. */
+/** Reads a dot path (`nested.0.token`) through data descriptors only. A path through a proxy reads as the unknown marker. */
 export function readPath(value: unknown, path: string): unknown {
   let current = value;
   try {
     for (const segment of path.split(".")) {
       if (!current || typeof current !== "object") return undefined;
+      if (involvesProxy(current)) return UNKNOWN_MARKER;
       if (current instanceof Map) {
         current = Map.prototype.get.call(current, segment);
         continue;

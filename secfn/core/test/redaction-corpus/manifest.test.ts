@@ -369,7 +369,7 @@ describe("redaction corpus harness hardening", () => {
     }
   });
 
-  it("reads array length through its descriptor, never through a proxy's get trap", async () => {
+  it("never runs a proxied array's get trap, and never credits the proxy as kept", async () => {
     let lengthReads = 0;
     const proxied = () => new Proxy(["keep"], {
       get(target, key, receiver) {
@@ -392,8 +392,8 @@ describe("redaction corpus harness hardening", () => {
       },
     );
     expect(driverCalls).toBe(1);
-    expect(result.floor.kept).toHaveLength(1);
-    expect(result.floor.lost).toEqual([]);
+    expect(result.floor.kept).toEqual([]);
+    expect(result.floor.lost).toHaveLength(1);
 
     const literal = (id: string): RedactionCase => ({ ...sample(), id, input: proxied(), hidden: ["keep"], safe: [] });
     expect(validateManifest([literal("oauth/proxy-1"), literal("oauth/proxy-2")]).join("\n")).toContain("same input as oauth/proxy-1");
@@ -440,6 +440,8 @@ describe("redaction corpus harness hardening", () => {
     const revoked = () => { const { proxy, revoke } = Proxy.revocable({}, {}); revoke(); return proxy; };
     const argumentsOf = (...values: unknown[]): unknown => (function () { return arguments; }).apply(undefined, values as []);
     class PrivateState { #state: string; constructor(state: string) { this.#state = state; } same(other: string) { return this.#state === other; } }
+    class RootlessState { #state = "keep"; same(other: string) { return this.#state === other; } }
+    Object.setPrototypeOf(RootlessState.prototype, null);
     const unknowns: Array<[string, () => unknown]> = [
       ["throwing proxy", throwing],
       ["revoked proxy", revoked],
@@ -451,6 +453,7 @@ describe("redaction corpus harness hardening", () => {
       ["WeakRef", () => new WeakRef({})],
       ["array iterator", () => ["keep"].values()],
       ["private fields", () => new PrivateState("keep")],
+      ["private fields without Object.prototype", () => new RootlessState()],
       ["Map subclass with private fields", () => new (class extends Map { #state = "keep"; same(other: string) { return this.#state === other; } })()],
       ["Map with an unreadable own field", () => Object.assign(new Map([["k", "v"]]), { extra: throwing() })],
       ["DOMException", () => new DOMException("keep", "AbortError")],
@@ -499,8 +502,70 @@ describe("redaction corpus harness hardening", () => {
       }
     });
 
+    it("runs no trap of a proxy whose descriptors look readable, as a value or as a prototype", async () => {
+      const trapped: string[] = [];
+      // Every trap records its name, then behaves normally.
+      const recording = new Proxy({}, { get: (_target, trap) => { trapped.push(String(trap)); return undefined; } });
+      const proxied = () => new Proxy({ label: "[REDACTED]" }, recording);
+      const makers: Array<[string, () => unknown]> = [
+        ["value", proxied],
+        ["prototype", () => Object.setPrototypeOf({ label: "[REDACTED]" }, proxied()) as unknown],
+      ];
+      for (const [label, make] of makers) {
+        const build = () => ({ secret: "test-proxied-secret", meta: { label: "same", state: make() } });
+        const { floor } = await runCase(createOAuthDriver(() => ({ secret: "[REDACTED]", meta: build().meta })), {
+          ...sample(),
+          input: { build },
+          hidden: [{ path: "secret" }],
+          safe: [{ path: "meta" }],
+        });
+        expect(floor.hidden, label).toEqual([]);
+        expect(floor.kept, label).toEqual([]);
+        expect(trapped, label).toEqual([]);
+      }
+    });
+
+    it("loses a safe path that cannot be read on either side", () => {
+      const lookup = { getOwnPropertyDescriptor: refuse };
+      const make = () => ({ meta: new Proxy({ status: "ok" }, lookup) });
+      const input = make();
+      const spans = resolveCase({ ...sample(), input, hidden: [], safe: [{ path: "meta.status" }] }, input);
+      const floor = evaluate(testDriver("redact", async () => ({ output: "" })), spans, { output: "", value: make() });
+      expect(floor.kept).toEqual([]);
+      expect(floor.lost).toHaveLength(1);
+    });
+
+    it("loses a safe field holding a shared getter or a function, and never runs either", async () => {
+      let calls = 0;
+      const values = new WeakMap<object, string>();
+      const descriptor = { enumerable: true, get(this: object) { calls += 1; return values.get(this); } };
+      const withGetter = (value: string) => {
+        const target = Object.defineProperty({ label: "same" }, "state", descriptor);
+        values.set(target, value);
+        return target;
+      };
+      const callback = () => { calls += 1; };
+      const pairs: Array<[string, unknown, unknown]> = [
+        ["shared getter", withGetter("before"), withGetter("after")],
+        ["same function", { label: "same", callback }, { label: "same", callback }],
+      ];
+      for (const [label, before, after] of pairs) {
+        const { floor } = await runCase(createOAuthDriver(() => ({ meta: after })), {
+          ...sample(),
+          input: { build: () => ({ meta: before }) },
+          hidden: [],
+          safe: [{ path: "meta" }],
+        });
+        expect(floor.kept, label).toEqual([]);
+        expect(floor.lost, label).toHaveLength(1);
+      }
+      expect(calls).toBe(0);
+    });
+
     it("still credits readable built-ins and class instances", async () => {
       class Labelled { label = "keep"; }
+      class HashText { label = "#ready"; /* #note */ pattern = /#hex/; }
+      const plainPrototype = { kind: "keep" };
       const makers: Array<[string, () => unknown]> = [
         ["Buffer", () => Buffer.from("keep")],
         ["URL", () => new URL("https://example.test/keep")],
@@ -510,6 +575,8 @@ describe("redaction corpus harness hardening", () => {
         ["Date", () => new Date(0)],
         ["RegExp", () => /keep/g],
         ["class instance", () => new Labelled()],
+        ["class with # in text", () => new HashText()],
+        ["prototype without a constructor", () => Object.assign(Object.create(plainPrototype) as object, { label: "keep" })],
         ["null prototype", () => Object.assign(Object.create(null) as object, { label: "keep" })],
       ];
       for (const [label, make] of makers) {
@@ -547,7 +614,8 @@ describe("redaction corpus harness hardening", () => {
     // An occupied slot holding undefined is not a hole.
     expect(keptAfter(list({ value: undefined }), list())).toBe(false);
     expect(keptAfter(list(), list())).toBe(true);
-    expect(keptAfter(list(getter), list(getter))).toBe(true);
+    // An accessor does not show its value, so even the same getter on both sides is lost.
+    expect(keptAfter(list(getter), list(getter))).toBe(false);
     expect(keptAfter(list(getter), list({ value: "keep" }))).toBe(false);
     expect(getterCalls).toBe(0);
   });
