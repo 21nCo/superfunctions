@@ -131,8 +131,8 @@ export function verifyPhase13Contract(options = {}) {
   if (!packageJson.exports?.['./*'] || packageJson.engines?.node !== '>=20 <25' || packageJson.sideEffects !== false) {
     add('UIFN_SOLID_PACKAGE_SUBPATH_ENGINE_OR_EFFECTS_INVALID', 'direct subpaths, Node 20-24, or sideEffects:false missing');
   }
-  if (packageJson.peerDependencies?.['solid-js'] !== '>=1.9.0 <2' || packageJson.devDependencies?.['solid-js'] !== '1.9.13') {
-    add('UIFN_SOLID_PEER_RANGE_INVALID', 'expected tested Solid 1.9.13 within >=1.9.0 <2');
+  if (packageJson.peerDependencies?.['solid-js'] !== '>=1.9.0 <2' || packageJson.devDependencies?.['solid-js'] !== '1.9.17') {
+    add('UIFN_SOLID_PEER_RANGE_INVALID', 'expected tested Solid 1.9.17 within >=1.9.0 <2');
   }
   if (packageJson.files.some((entry) => entry.startsWith('src'))) {
     add('UIFN_PACKAGE_RAW_SOURCE_EXPORT', packageJson.files.join(', '));

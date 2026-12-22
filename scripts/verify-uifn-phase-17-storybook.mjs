@@ -51,8 +51,8 @@ function fixturePackage(tarballs) {
     '@storybook/addon-a11y': '10.5.3', '@storybook/addon-docs': '10.5.3',
     '@storybook/react-vite': '10.5.3', '@storybook/svelte-vite': '10.5.3',
     '@sveltejs/vite-plugin-svelte': '6.2.4', react: '18.3.1', 'react-dom': '18.3.1',
-    'solid-js': '1.9.13', storybook: '10.5.3', 'storybook-solidjs-vite': '10.6.0',
-    svelte: '5.46.4', vite: '7.3.6', 'vite-plugin-solid': '2.11.10', typescript: '5.9.3',
+    'solid-js': '1.9.17', storybook: '10.5.3', 'storybook-solidjs-vite': '10.6.0',
+    svelte: '5.59.2', vite: '7.3.8', 'vite-plugin-solid': '2.11.10', typescript: '5.9.3',
   });
   return { name: 'uifn-phase17-storybook-clean-consumer', private: true, type: 'module', dependencies };
 }

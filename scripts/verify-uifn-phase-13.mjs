@@ -50,7 +50,7 @@ const result = {
   command: 'verify:uifn-phase-13',
   requirement: 'SOLID-001',
   vectors: ['TV-SOLID-001-P', 'TV-SOLID-001-N'],
-  solidVersion: '1.9.13',
+  solidVersion: '1.9.17',
   primitiveCount: catalog.primitives.length,
   anatomyCount,
   browsers: ['chromium', 'firefox', 'webkit'],

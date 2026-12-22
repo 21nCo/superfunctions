@@ -1,5 +1,6 @@
 /// <reference types="node" />
 import { writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { render } from 'solid-js/web';
 import { afterEach, describe, expect, it } from 'vitest';
 import manifest from '../../../evidence/generated/phase-14/phase-14-public-vectors.json';
@@ -14,6 +15,7 @@ import type { SolidPrimitiveBridge } from '../internal/compound.jsx';
 import { createPhase14SolidPublicTree } from './fixtures/phase-14-public-tree.jsx';
 
 const disposers: Array<() => void> = [];
+const solidVersion: string = createRequire(import.meta.url)('solid-js/package.json').version;
 
 async function settle(): Promise<void> {
   await Promise.resolve();
@@ -64,7 +66,7 @@ describe('TV-PARITY-001-P: actual Solid public compound traces', () => {
       const trace = assemblePhase14Trace({
         vector,
         framework: 'solid',
-        frameworkVersion: '1.9.13',
+        frameworkVersion: solidVersion,
         installMode: (process.env.UIFN_PHASE14_INSTALL_MODE ?? 'source') as 'package' | 'source',
         runtime,
         run,
