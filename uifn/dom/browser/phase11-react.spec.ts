@@ -55,6 +55,59 @@ for (const [composition, host] of [['render', 'SECTION'], ['asChild', 'UL']] as 
   });
 }
 
+for (const [composition, rows] of [['render', 'section > [data-uifn-part]'], ['asChild', 'ul > li']] as const) {
+  test(`a long styled React ContextMenu with ${composition} content stays reachable in a short viewport`, async ({ page }) => {
+    await page.setViewportSize({ width: 640, height: 350 });
+    await page.goto('/browser/index.html');
+    await page.addStyleTag({ path: path.resolve(__dirname, '../../components/styles.css') });
+    await page.addStyleTag({ content: '[aria-label="Project actions"] > [role="menuitem"] { margin-inline-start: 3px; }' });
+    await page.evaluate((mode) => window.__UIFN_PHASE11_REACT__.setupLongContextMenu(mode), composition);
+
+    const menu = page.getByRole('menu', { name: 'Project actions' });
+    const action = (index: number) => menu.getByRole('menuitem', { name: `action-${index}`, exact: true });
+    const scrollTop = () => menu.evaluate((element) => element.scrollTop);
+    await expect(menu).toHaveCSS('overflow-y', 'auto');
+    await expect(action(1)).toBeFocused();
+    await expect.poll(() => menu.evaluate((element) => element.getBoundingClientRect().bottom)).toBeLessThanOrEqual(351);
+    // Rows stay direct children, so application selectors still match them.
+    await expect(page.locator(rows)).toHaveCount(15);
+    await expect(action(1)).toHaveCSS('margin-inline-start', '3px');
+
+    await page.keyboard.press('End');
+    await expect(action(12)).toBeFocused();
+    await expect(action(12)).toBeInViewport({ ratio: 1 });
+    await page.keyboard.press('ArrowRight');
+    const archive = page.getByRole('menuitem', { name: 'Archive' });
+    await expect(archive).toBeFocused();
+    await expect.poll(async () => {
+      const box = await archive.boundingBox();
+      return box!.x + box!.width / 2 - await menu.evaluate((element) => element.getBoundingClientRect().right);
+    }).toBeGreaterThan(0);
+    // Playwright clicks only what receives the pointer at that point.
+    await archive.click();
+    await expect(page.locator('body')).toHaveAttribute('data-archived', 'true');
+    await expect(menu).toBeHidden();
+
+    await page.getByText('Project', { exact: true }).click({ button: 'right' });
+    await expect(menu).toBeVisible();
+    await page.keyboard.press('Home');
+    await expect(action(1)).toBeFocused();
+    await expect(action(1)).toBeInViewport({ ratio: 1 });
+
+    // Hover a partly visible row: it takes focus and stays under the pointer.
+    const before = await scrollTop();
+    const point = await menu.evaluate((element) => {
+      const box = element.getBoundingClientRect();
+      return { x: box.left + box.width / 2, y: box.top + element.clientTop + element.clientHeight - 3 };
+    });
+    await page.mouse.move(point.x, point.y);
+    await expect.poll(() => page.evaluate(({ x, y }) => document.elementFromPoint(x, y) === document.activeElement, point)).toBe(true);
+    expect(await scrollTop()).toBe(before);
+    expect(await page.evaluate(() => window.scrollY)).toBe(0);
+    expect(await page.evaluate(() => window.__UIFN_PHASE11_REACT__.finish().warnings)).toEqual([]);
+  });
+}
+
 for (const [component, role, row] of [
   ['select', 'listbox', 'option'],
   ['combobox', 'listbox', 'option'],

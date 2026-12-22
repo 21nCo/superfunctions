@@ -4,6 +4,7 @@ import type {
   NavigationMenuController,
   UIFnChangeMeta,
 } from '@uifn/core';
+import { canUIFnFlyoutLeave, createUIFnContextMenuViewport } from './context-menu-viewport';
 import type { UIFnDomPlatform } from './platform';
 import type { UIFnDismissableLayerHandle } from './layers';
 import type { UIFnFocusScopeHandle } from './focus-scope';
@@ -36,6 +37,11 @@ export interface UIFnMenuDomBindingOptions {
   /** The complete list of flyouts owned by the binding. Pass an empty list for a context menu with no flyouts to enable viewport scrolling. */
   readonly submenus?: readonly UIFnSubmenuDomElements[];
   readonly getItemElement?: (id: string) => HTMLElement | null;
+  /**
+   * For a context menu whose rows and flyouts the application renders and positions, instead of `submenus`:
+   * finds a submenu's content. The menu then scrolls while it is taller than the viewport.
+   */
+  readonly getSubmenuContentElement?: (id: string) => HTMLElement | null;
   readonly longPressDelay?: number;
   readonly pointerGraceDelay?: number;
 }
@@ -193,6 +199,15 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
   const portalNode = options.portalNode ?? positioner();
   if (portalNode && !options.portalManagedExternally) portal = createUIFnPortal(scope, { id: `${bindingId}-portal`, node: portalNode, target: options.portalTarget, disabled: options.portalDisabled });
 
+  const viewport = contextMenu && options.submenus === undefined && options.getSubmenuContentElement
+    ? createUIFnContextMenuViewport(scope, {
+        content: rootContent,
+        getState: controller.getState,
+        getItemElement: itemElement,
+        getSubmenuContentElement: options.getSubmenuContentElement,
+      })
+    : null;
+
   const rootReference = () => virtualAnchor(controller.getState()) ?? trigger();
   if (rootReference() && positioner()) {
     rootPositioner = createUIFnPositioner(scope, {
@@ -202,6 +217,7 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
       strategy: controller.getState().primitive === 'ContextMenu' ? 'fixed' : 'absolute',
       autoUpdate: true,
       collisionPadding: 8,
+      onUpdate: viewport ? (result) => viewport.fit(result.middleware.availableHeight) : undefined,
     });
   }
   for (const submenu of submenus) {
@@ -223,23 +239,9 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
   }
 
   const scrollAttribute = 'data-uifn-context-menu-scroll';
-  // A fixed flyout leaves the scrollport only if no element from it up to the root
-  // content is its containing block (transform, filter, contain and the like).
-  const fixedContainingBlock = (node: Element) => {
-    const style = scope.window.getComputedStyle(node) as CSSStyleDeclaration & Record<string, string | undefined>;
-    return ['transform', 'translate', 'scale', 'rotate', 'perspective', 'filter', 'backdropFilter']
-      .some((property) => (style[property] ?? 'none') !== 'none')
-      || /paint|layout|strict|content/.test(style.contain ?? '')
-      || /transform|translate|scale|rotate|perspective|filter/.test(style.willChange ?? '')
-      || (style.containerType ?? 'normal') !== 'normal';
-  };
-  const flyoutEscapes = (submenu: UIFnSubmenuDomElements) => {
-    const floating = resolve(submenu.positioner) ?? resolve(submenu.content);
-    for (let node = floating?.parentElement; node && rootContent.contains(node); node = node.parentElement) {
-      if (fixedContainingBlock(node)) return false;
-    }
-    return true;
-  };
+  const flyoutEscapes = (submenu: UIFnSubmenuDomElements) => (
+    canUIFnFlyoutLeave(scope, resolve(submenu.positioner) ?? resolve(submenu.content), rootContent)
+  );
   // Framework compositions can have flyouts that the binding cannot position.
   const managesContextViewport = contextMenu && rootPositioner !== null && options.submenus !== undefined
     && submenuPositioners.size === submenus.length && submenus.every(flyoutEscapes);
@@ -287,7 +289,10 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
     const opening = state.open && !open;
     layer.update({ enabled: state.open });
     rootPresence?.update({ present: state.open });
-    if (opening) openRootResources();
+    if (opening) {
+      viewport?.open();
+      openRootResources();
+    }
     else if (!state.open && open) {
       contextMenuKeyDown = null;
       closeRootResources();
@@ -295,8 +300,8 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
     open = state.open;
     submenus.forEach((submenu) => syncSubmenu(submenu, state.open && state.submenuPath.includes(submenu.id)));
     const activeItem = state.activeItem;
+    const keyDown = contextMenuKeyDown?.eventPhase ? contextMenuKeyDown : null;
     if (state.open && activeItem) {
-      const keyDown = contextMenuKeyDown?.eventPhase ? contextMenuKeyDown : null;
       const revealOnOpen = opening && managesContextViewport;
       scope.requestAnimationFrame(() => {
         const current = controller.getState();
@@ -305,7 +310,7 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
         if (!target) return;
         if (scope.getActiveElement() !== target) target.focus({ preventScroll: true });
 
-        if (!revealOnOpen && (!keyDown || keyDown !== contextMenuKeyDown)) return;
+        if (viewport || (!revealOnOpen && (!keyDown || keyDown !== contextMenuKeyDown))) return;
         const scrollport = content();
         // The binding positions flyouts independently of the root scrollport.
         if (!scrollport || target.closest('[role="menu"]') !== scrollport) return;
@@ -313,9 +318,10 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
         revealUIFnItemInScrollport(scope, scrollport, target);
       });
     }
+    viewport?.sync(keyDown !== null);
   };
 
-  const releaseKeyDown = managesContextViewport
+  const releaseKeyDown = managesContextViewport || viewport
     ? scope.on('keydown', (event) => {
         // Capture the dispatch before the content handler changes the active item.
         if (content()?.contains(event.target as Node)) contextMenuKeyDown = event;
@@ -371,6 +377,7 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
     destroy() {
       if (destroyed) return; destroyed = true;
       cancelLongPress(); cancelGrace(); unsubscribe();
+      viewport?.destroy();
       contextMenuKeyDown = null;
       releaseKeyDown(); releasePointerOut(); releasePointerMove(); releasePointerDown(); releasePointerUp(); releasePointerCancel();
       if (managesContextViewport) {

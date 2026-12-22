@@ -1,0 +1,216 @@
+import React, { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ContextMenu } from '../index';
+
+// jsdom has no layout: every row is ROW tall, the viewport is 640 x 350, and content marked as a
+// scrollport is as tall as the viewport leaves for it, like the styled sheet makes it.
+const ROW = 40;
+const VIEWPORT = { width: 640, height: 350 };
+const CAPPED = VIEWPORT.height - 16;
+const MARKER = 'data-uifn-context-menu-viewport';
+const SHEET = `[${MARKER}] { overflow-y: auto; padding: 0; } .flyout { position: absolute; right: 100%; }`;
+
+type Composition = 'render' | 'asChild';
+interface MenuOptions {
+  readonly rows?: number;
+  readonly flyoutClass?: string;
+  readonly contentStyle?: React.CSSProperties;
+  readonly inlineRefs?: boolean;
+  readonly dir?: 'ltr' | 'rtl';
+}
+
+let root: Root | null = null;
+
+const content = () => document.querySelector<HTMLElement>('[aria-label="Project actions"]')!;
+const row = (id: string) => content().querySelector<HTMLElement>(`[data-value="${id}"]`)!;
+const flyout = () => content().querySelector<HTMLElement>('[role="menu"]')!;
+const isRoot = (element: Element) => element.getAttribute('aria-label') === 'Project actions';
+const naturalHeight = (element: Element) => element.querySelectorAll(':scope > [data-value]').length * ROW;
+
+function mockLayout() {
+  const height = (element: Element) => {
+    if (element === document.documentElement) return VIEWPORT.height;
+    if (!isRoot(element)) return ROW;
+    return element.hasAttribute(MARKER) ? Math.min(CAPPED, naturalHeight(element)) : naturalHeight(element);
+  };
+  const width = (element: Element) => (element === document.documentElement ? VIEWPORT.width : 200);
+  const define = (name: string, get: (this: HTMLElement) => number) => {
+    vi.spyOn(HTMLElement.prototype, name as 'offsetHeight', 'get').mockImplementation(get);
+  };
+  define('offsetHeight', function () { return height(this); });
+  define('offsetWidth', function () { return width(this); });
+  vi.spyOn(Element.prototype, 'clientHeight', 'get').mockImplementation(function (this: Element) { return height(this); });
+  vi.spyOn(Element.prototype, 'clientWidth', 'get').mockImplementation(function (this: Element) { return width(this); });
+  vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockImplementation(function (this: Element) {
+    return isRoot(this) ? naturalHeight(this) : height(this);
+  });
+  vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+    const menu = this.closest('[aria-label="Project actions"]');
+    const rows = menu ? [...menu.querySelectorAll(':scope > [data-value]')] : [];
+    const index = rows.findIndex((entry) => entry === this);
+    return new DOMRect(8, index < 0 ? 8 : 8 + index * ROW - menu!.scrollTop, width(this), height(this));
+  });
+}
+
+function menuTree(composition: Composition, options: MenuOptions) {
+  const { rows = 12, flyoutClass = 'flyout', contentStyle, inlineRefs, dir } = options;
+  const ids = Array.from({ length: rows }, (_, index) => `action-${index}`);
+  // The first and last rows are disabled; the second-to-last opens the flyout.
+  const more = ids.at(-2)!;
+  const items = [
+    ...ids.map((id, index) => ({ id, disabled: index === 0 || index === rows - 1 })),
+    { id: 'nested', parentId: more },
+  ];
+  const label = { 'aria-label': 'Project actions', style: contentStyle };
+  const host = inlineRefs ? { ref: () => undefined } : {};
+  const nested = <ContextMenu.Item value="nested">Nested</ContextMenu.Item>;
+  return (
+    <ContextMenu defaultOpen items={items} dir={dir}>
+      <ContextMenu.Trigger>Project</ContextMenu.Trigger>
+      {composition === 'render' ? (
+        <ContextMenu.Content {...label} render={({ props }) => (
+          <section {...props}>
+            {ids.map((id) => id === more
+              ? <ContextMenu.SubmenuTrigger key={id} value={id}>{id}</ContextMenu.SubmenuTrigger>
+              : <ContextMenu.Item key={id} value={id}>{id}</ContextMenu.Item>)}
+            <ContextMenu.SubmenuContent value={more} className={flyoutClass}>{nested}</ContextMenu.SubmenuContent>
+          </section>
+        )} />
+      ) : (
+        <ContextMenu.Content {...label} asChild>
+          <ul>
+            {ids.map((id) => id === more
+              ? <ContextMenu.SubmenuTrigger key={id} value={id} asChild><li {...host}>{id}</li></ContextMenu.SubmenuTrigger>
+              : <ContextMenu.Item key={id} value={id} asChild><li {...host}>{id}</li></ContextMenu.Item>)}
+            <li><ContextMenu.SubmenuContent value={more} className={flyoutClass}>{nested}</ContextMenu.SubmenuContent></li>
+          </ul>
+        </ContextMenu.Content>
+      )}
+    </ContextMenu>
+  );
+}
+
+const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+
+async function renderMenu(composition: Composition, options: MenuOptions = {}) {
+  const host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+  await act(async () => root!.render(menuTree(composition, options)));
+  await settle();
+}
+
+async function press(key: string) {
+  await act(async () => {
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+  });
+  await settle();
+}
+
+async function hover(id: string) {
+  await act(async () => { row(id).dispatchEvent(new MouseEvent('pointermove', { bubbles: true })); });
+  await settle();
+}
+
+beforeEach(() => {
+  mockLayout();
+  const style = document.createElement('style');
+  style.textContent = SHEET;
+  document.head.append(style);
+});
+
+afterEach(() => {
+  act(() => root?.unmount());
+  root = null;
+  document.body.innerHTML = '';
+  document.head.innerHTML = '';
+  document.documentElement.scrollTop = 0;
+  vi.restoreAllMocks();
+});
+
+describe.each(['render', 'asChild'] as const)('long React ContextMenu content composed with %s', (composition) => {
+  it('reveals the last and first enabled rows without scrolling the page', async () => {
+    document.documentElement.scrollTop = 25;
+    await renderMenu(composition);
+    expect(document.activeElement).toBe(row('action-1'));
+    await press('End');
+    expect(document.activeElement).toBe(row('action-10'));
+    expect(content().scrollTop).toBe(11 * ROW - CAPPED);
+    await press('Home');
+    expect(document.activeElement).toBe(row('action-1'));
+    expect(content().scrollTop).toBe(ROW);
+    expect(document.documentElement.scrollTop).toBe(25);
+    expect(document.body.scrollTop).toBe(0);
+  });
+
+  it('keeps the scroll position under a hovering pointer', async () => {
+    await renderMenu(composition);
+    content().scrollTop = 30;
+    await hover('action-8');
+    expect(document.activeElement).toBe(row('action-8'));
+    expect(content().scrollTop).toBe(30);
+  });
+
+  it('opens the nested flyout from the keyboard outside the scrollport and focuses its first item', async () => {
+    await renderMenu(composition);
+    await press('End');
+    const { scrollTop } = content();
+    await press('ArrowRight');
+    expect(flyout().hidden).toBe(false);
+    expect(document.activeElement).toBe(row('nested'));
+    expect(flyout().style.position).toBe('fixed');
+    expect(flyout().style.right).toBe('auto');
+    expect(content().scrollTop).toBe(scrollTop);
+  });
+
+  it('keeps the rows as direct children of the application element', async () => {
+    await renderMenu(composition);
+    expect(content().tagName).toBe(composition === 'render' ? 'SECTION' : 'UL');
+    expect(content().querySelectorAll(composition === 'render' ? ':scope > [data-value]' : ':scope > li[data-value]')).toHaveLength(12);
+    expect(content().hasAttribute(MARKER)).toBe(true);
+  });
+
+  it('leaves a menu that fits, and its flyout, to the application', async () => {
+    await renderMenu(composition, { rows: 4 });
+    await press('End');
+    await press('ArrowRight');
+    expect(document.activeElement).toBe(row('nested'));
+    expect(content().hasAttribute(MARKER)).toBe(false);
+    expect(flyout().style.position).toBe('');
+  });
+});
+
+it('keeps the scroll position when inline refs rebuild the menu binding', async () => {
+  await renderMenu('asChild', { inlineRefs: true });
+  await act(async () => root!.render(menuTree('asChild', { inlineRefs: true })));
+  await press('End');
+  expect(content().scrollTop).toBe(11 * ROW - CAPPED);
+  await act(async () => root!.render(menuTree('asChild', { inlineRefs: true })));
+  await settle();
+  expect(content().hasAttribute(MARKER)).toBe(true);
+  expect(content().scrollTop).toBe(11 * ROW - CAPPED);
+  await hover('action-5');
+  expect(content().scrollTop).toBe(11 * ROW - CAPPED);
+});
+
+it('leaves an inline submenu in the scrolling list', async () => {
+  await renderMenu('render', { flyoutClass: 'inline' });
+  await press('End');
+  await press('ArrowRight');
+  expect(document.activeElement).toBe(row('nested'));
+  expect(flyout().style.position).toBe('');
+});
+
+it('does not scroll content that would clip its flyout', async () => {
+  await renderMenu('render', { contentStyle: { transform: 'translateZ(0)' } });
+  expect(content().hasAttribute(MARKER)).toBe(false);
+});
+
+it('opens a right-to-left flyout on the left', async () => {
+  await renderMenu('render', { dir: 'rtl' });
+  await press('End');
+  await press('ArrowLeft');
+  expect(document.activeElement).toBe(row('nested'));
+  expect(flyout().style.position).toBe('fixed');
+});
