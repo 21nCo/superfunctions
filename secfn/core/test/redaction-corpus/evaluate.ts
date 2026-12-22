@@ -4,6 +4,7 @@ import { isDeepStrictEqual, types } from "node:util";
 import {
   buildInput,
   readArrayBufferBytes,
+  readArrayLength,
   readBoxedPrimitive,
   readDataViewBytes,
   readRegExpFlags,
@@ -66,10 +67,16 @@ const UNREADABLE_STACK_MARKER = `\u0000secfn-unreadable-native-stack:${randomByt
 const SNAPSHOT = Symbol("snapshot");
 const PROTOTYPE_IDS = new WeakMap<object, symbol>();
 const URL_HREF = Object.getOwnPropertyDescriptor(URL.prototype, "href")!.get as (this: URL) => string;
+/**
+ * Whether this engine exposes a native stack as an accessor (Node 22+). Older engines report it as a data
+ * property, and reading its descriptor formats the stack. Assigning the probe's stack first keeps any
+ * installed formatter from running here.
+ */
 const NATIVE_STACK_IS_ACCESSOR = (() => {
-  if (Object.getOwnPropertyDescriptor(Error, "prepareStackTrace") !== undefined) return false;
-  const desc = Object.getOwnPropertyDescriptor(new Error(), "stack");
-  return desc !== undefined && !("value" in desc);
+  const probe = new Error();
+  probe.stack = "probe";
+  const descriptor = Object.getOwnPropertyDescriptor(probe, "stack");
+  return descriptor !== undefined && !("value" in descriptor);
 })();
 
 type StackLookup =
@@ -93,50 +100,26 @@ function dataProperty(value: object, key: string): unknown {
 }
 
 /**
- * Looks up a native Error's `stack` descriptor without invoking `Error.prepareStackTrace`
- * or custom getters. On Node 20+, descriptor lookup returns the accessor directly without
- * materializing a lazy stack; on older V8 (Node 18), where descriptor lookup can invoke
- * `prepareStackTrace`, any installed formatter is temporarily suppressed (or, if it cannot
- * be suppressed, the stack is treated as unreadable).
+ * Looks up an Error's `stack` without running a stack formatter or a custom getter. Where native stacks
+ * look like data properties, a non-enumerable one may still be lazy, and reading it would run whichever
+ * formatter is configured (own, inherited or from another realm). It is reported as unreadable, the same
+ * verdict an accessor stack gets on newer engines.
  */
 function readErrorStack(error: object): StackLookup {
-  const saved: Array<{ target: object; descriptor: PropertyDescriptor; mode: "delete" | "assign" }> = [];
   try {
-    if (!NATIVE_STACK_IS_ACCESSOR) {
-      const ctors: object[] = [Error];
-      for (let proto = Object.getPrototypeOf(error); proto !== null; proto = Object.getPrototypeOf(proto)) {
-        const ctor = dataProperty(proto, "constructor");
-        if (typeof ctor === "function" && !ctors.includes(ctor)) ctors.push(ctor);
+    for (let current: object | null = error; current; current = Object.getPrototypeOf(current)) {
+      if (!Object.prototype.hasOwnProperty.call(current, "stack")) continue;
+      if (!NATIVE_STACK_IS_ACCESSOR && !Object.prototype.propertyIsEnumerable.call(current, "stack")) {
+        return { found: true, unreadable: true };
       }
-      for (const ctor of ctors) {
-        const desc = Object.getOwnPropertyDescriptor(ctor, "prepareStackTrace");
-        if (!desc || ("value" in desc && desc.value === undefined)) continue;
-        if (desc.configurable && Reflect.deleteProperty(ctor, "prepareStackTrace")) {
-          saved.push({ target: ctor, descriptor: desc, mode: "delete" });
-          continue;
-        }
-        if ("value" in desc && desc.writable) {
-          (ctor as { prepareStackTrace?: unknown }).prepareStackTrace = undefined;
-          saved.push({ target: ctor, descriptor: desc, mode: "assign" });
-          continue;
-        }
-        if (Object.prototype.hasOwnProperty.call(error, "stack") && !Object.prototype.propertyIsEnumerable.call(error, "stack")) {
-          return { found: true, unreadable: true };
-        }
-      }
+      const stack = Object.getOwnPropertyDescriptor(current, "stack");
+      return stack && "value" in stack
+        ? { found: true, unreadable: false, value: stack.value }
+        : { found: true, unreadable: true };
     }
-    const stack = propertyDescriptor(error, "stack");
-    if (!stack) return { found: false };
-    if ("value" in stack) return { found: true, unreadable: false, value: stack.value };
-    return { found: true, unreadable: true };
+    return { found: false };
   } catch {
     return { found: true, unreadable: true };
-  } finally {
-    for (let i = saved.length - 1; i >= 0; i -= 1) {
-      const entry = saved[i];
-      if (entry.mode === "delete") Object.defineProperty(entry.target, "prepareStackTrace", entry.descriptor);
-      else (entry.target as { prepareStackTrace?: unknown }).prepareStackTrace = entry.descriptor.value;
-    }
   }
 }
 
@@ -229,6 +212,11 @@ export function flatten(value: unknown, { stacks = true }: { stacks?: boolean } 
   return parts.join(SEPARATOR);
 }
 
+/** Whether safe text is in the output itself, not in the marker `flatten` adds for an unreadable stack. */
+function keepsText(output: string, text: string): boolean {
+  return output.split(UNREADABLE_STACK_MARKER).some((part) => part.includes(text));
+}
+
 function isSnapshot(value: unknown): boolean {
   return typeof value === "object" && value !== null && Object.getOwnPropertyDescriptor(value, SNAPSHOT)?.value === true;
 }
@@ -262,7 +250,7 @@ export function snapshot(value: unknown): unknown {
     let skipIndices = -1;
     if (Array.isArray(current)) {
       record.kind = "array";
-      record.length = current.length;
+      record.length = readArrayLength(current);
     } else if (types.isDate(current)) {
       record.kind = "date";
       record.time = Date.prototype.getTime.call(current);
@@ -464,9 +452,9 @@ export function evaluate(driver: Driver, spans: ResolvedCase, run: DriverRun): C
       kept = isDeepStrictEqual(snapshot(readPath(run.value, span.path)), snapshot(span.value));
     } else if (span.path !== undefined) {
       const scoped = readPath(run.value, span.path);
-      kept = (typeof scoped === "string" ? scoped : flatten(scoped)).includes(span.text);
+      kept = keepsText(typeof scoped === "string" ? scoped : flatten(scoped), span.text);
     } else {
-      kept = run.output.includes(span.text);
+      kept = keepsText(run.output, span.text);
     }
     (kept ? floor.kept : floor.lost).push(span.label);
   }

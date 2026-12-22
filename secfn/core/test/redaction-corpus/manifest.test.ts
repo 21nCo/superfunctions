@@ -152,9 +152,10 @@ describe("redaction corpus harness hardening", () => {
     expect(trapResult.hidden).toEqual([]);
     expect(trapResult.missed).toHaveLength(1);
 
+    // Enumerable, because a non-enumerable stack may still be lazy before Node 22 and is then left unread.
     // Explicit stack data properties are verified normally on both local and foreign Errors (redacted -> hidden, leaked -> missed).
     const redactedErr = new Error("password=[REDACTED]");
-    Object.defineProperty(redactedErr, "stack", { value: "Error: password=[REDACTED]", writable: true, configurable: true });
+    Object.defineProperty(redactedErr, "stack", { value: "Error: password=[REDACTED]", enumerable: true, writable: true, configurable: true });
     const verified = evaluate(driver, resolveCase(caseFor(foreign), foreign), {
       output: flatten(redactedErr),
       value: redactedErr,
@@ -163,7 +164,7 @@ describe("redaction corpus harness hardening", () => {
     expect(verified.missed).toEqual([]);
 
     const foreignDataRedacted = runInNewContext(`new Error("password=[REDACTED]")`) as Error;
-    Object.defineProperty(foreignDataRedacted, "stack", { value: "Error: password=[REDACTED]", writable: true, configurable: true });
+    Object.defineProperty(foreignDataRedacted, "stack", { value: "Error: password=[REDACTED]", enumerable: true, writable: true, configurable: true });
     const foreignDataVerified = evaluate(driver, resolveCase(caseFor(foreign), foreign), {
       output: flatten(foreignDataRedacted),
       value: foreignDataRedacted,
@@ -172,7 +173,7 @@ describe("redaction corpus harness hardening", () => {
     expect(foreignDataVerified.missed).toEqual([]);
 
     const leakedErr = new Error("password=[REDACTED]");
-    Object.defineProperty(leakedErr, "stack", { value: `Error: password=${token}`, writable: true, configurable: true });
+    Object.defineProperty(leakedErr, "stack", { value: `Error: password=${token}`, enumerable: true, writable: true, configurable: true });
     const leaked = evaluate(driver, resolveCase(caseFor(foreign), foreign), {
       output: flatten(leakedErr),
       value: leakedErr,
@@ -247,8 +248,6 @@ describe("redaction corpus harness hardening", () => {
   it("skips stack verification when no hidden verdict needs it and never invokes Error.prepareStackTrace", () => {
     const redactDriver = testDriver("redact", async (_tc, input) => ({ output: flatten(input), value: input }));
     const detectDriver = testDriver("detect", async () => ({ output: "", findings: ["test-detect-secret"] }));
-    const nativeStackDesc = Object.getOwnPropertyDescriptor(new Error(), "stack");
-    const nativeStackIsAccessor = nativeStackDesc !== undefined && !("value" in nativeStackDesc);
     const lazySafe = new Error("lazy-safe-value");
     const lazyDetect = new Error("lazy-detect-value");
     const lazyAlreadyLeaked = new Error("lazy-leaked-value");
@@ -302,12 +301,8 @@ describe("redaction corpus harness hardening", () => {
       const cleanHiddenCase: RedactionCase = { ...sample(), input: "password=test-lazy-secret", hidden: ["test-lazy-secret"], safe: [] };
       const cleanSpans = resolveCase(cleanHiddenCase, cleanHiddenCase.input);
       const cleanResult = evaluate(redactDriver, cleanSpans, { output: "password=[REDACTED]", value: lazyCleanHidden });
-      if (nativeStackIsAccessor) {
-        expect(cleanResult.hidden).toEqual([]);
-        expect(cleanResult.missed).toHaveLength(1);
-      } else {
-        expect(cleanResult.hidden.length + cleanResult.missed.length).toBe(1);
-      }
+      expect(cleanResult.hidden).toEqual([]);
+      expect(cleanResult.missed).toHaveLength(1);
 
       const throwingResult = evaluate(redactDriver, cleanSpans, { output: "password=[REDACTED]", value: lazyThrowingDesc });
       expect(throwingResult.hidden).toEqual([]);
@@ -318,6 +313,89 @@ describe("redaction corpus harness hardening", () => {
     }
     expect(prepareCalls).toBe(0);
     expect(untouchedLookups).toEqual([]);
+  });
+
+  it("never credits a hidden span from a lazy stack while an own or inherited formatter is configured", () => {
+    const token = "test-formatter-secret";
+    const testCase: RedactionCase = { ...sample(), input: `password=${token}`, hidden: [token], safe: [] };
+    const driver = testDriver("redact", async (_tc, input) => ({ output: flatten(input), value: input }));
+    const spans = resolveCase(testCase, testCase.input);
+    const holders: Array<[string, object]> = [["own", Error], ["inherited", Object.getPrototypeOf(Error) as object]];
+    for (const [label, holder] of holders) {
+      const ownDescriptor = Object.getOwnPropertyDescriptor(Error, "prepareStackTrace");
+      const holderDescriptor = Object.getOwnPropertyDescriptor(holder, "prepareStackTrace");
+      let formatterCalls = 0;
+      const formatter = () => { formatterCalls += 1; return `Error: password=${token}`; };
+      let results: CaseFloor[];
+      let formatterKept: boolean;
+      try {
+        Reflect.deleteProperty(Error, "prepareStackTrace");
+        Object.defineProperty(holder, "prepareStackTrace", { value: formatter, configurable: true, writable: true });
+        const lazy = new Error("password=[REDACTED]");
+        results = [
+          evaluate(driver, spans, { output: "password=[REDACTED]", value: lazy }),
+          evaluate(driver, spans, { output: flatten(lazy) }),
+        ];
+        formatterKept = Object.getOwnPropertyDescriptor(holder, "prepareStackTrace")?.value === formatter;
+      } finally {
+        Reflect.deleteProperty(holder, "prepareStackTrace");
+        if (holderDescriptor) Object.defineProperty(holder, "prepareStackTrace", holderDescriptor);
+        if (ownDescriptor) Object.defineProperty(Error, "prepareStackTrace", ownDescriptor);
+      }
+      expect(formatterCalls, label).toBe(0);
+      expect(formatterKept, label).toBe(true);
+      for (const result of results) {
+        expect(result.hidden, label).toEqual([]);
+        expect(result.missed, label).toHaveLength(1);
+      }
+    }
+  });
+
+  it("does not count the unreadable-stack marker as kept safe text", () => {
+    const input = { note: "stack" };
+    const unreadable = new Error("cleared");
+    Object.defineProperty(unreadable, "stack", { configurable: true, get: () => "unused" });
+    const driver = testDriver("redact", async () => ({ output: "" }));
+    for (const safe of ["stack", { path: "note", text: "stack" }]) {
+      const spans = resolveCase({ ...sample(), input, hidden: [], safe: [safe] }, input);
+      const markerOnly = evaluate(driver, spans, { output: flatten(unreadable), value: { note: unreadable } });
+      expect(markerOnly.kept).toEqual([]);
+      expect(markerOnly.lost).toHaveLength(1);
+      const kept = evaluate(driver, spans, { output: flatten([unreadable, "stack"]), value: { note: [unreadable, "stack"] } });
+      expect(kept.kept).toHaveLength(1);
+      expect(kept.lost).toEqual([]);
+    }
+  });
+
+  it("reads array length through its descriptor, never through a proxy's get trap", async () => {
+    let lengthReads = 0;
+    const proxied = () => new Proxy(["keep"], {
+      get(target, key, receiver) {
+        if (key === "length") { lengthReads += 1; throw new Error("length read through the get trap"); }
+        return Reflect.get(target, key, receiver) as unknown;
+      },
+    });
+    let driverCalls = 0;
+    const result = await runCase(
+      testDriver("redact", async (_tc, input) => {
+        driverCalls += 1;
+        const value = { secret: "[REDACTED]", items: (input as { items: unknown }).items };
+        return { output: flatten(value), value };
+      }),
+      {
+        ...sample(),
+        input: { build: () => ({ secret: "test-proxy-secret", items: proxied() }) },
+        hidden: [{ path: "secret" }],
+        safe: [{ path: "items" }],
+      },
+    );
+    expect(driverCalls).toBe(1);
+    expect(result.floor.kept).toHaveLength(1);
+    expect(result.floor.lost).toEqual([]);
+
+    const literal = (id: string): RedactionCase => ({ ...sample(), id, input: proxied(), hidden: ["keep"], safe: [] });
+    expect(validateManifest([literal("oauth/proxy-1"), literal("oauth/proxy-2")]).join("\n")).toContain("same input as oauth/proxy-1");
+    expect(lengthReads).toBe(0);
   });
 
   it("snapshots path-only safe fields before the driver runs without invoking getters", async () => {

@@ -176,6 +176,11 @@ const SHARED_ARRAY_BUFFER_BYTE_LENGTH = typeof SharedArrayBuffer === "function"
   ? Object.getOwnPropertyDescriptor(SharedArrayBuffer.prototype, "byteLength")?.get as ((this: SharedArrayBuffer) => number) | undefined
   : undefined;
 
+/** Reads an array's length through its data descriptor, so a proxy's `get` trap never runs. */
+export function readArrayLength(value: readonly unknown[]): number {
+  return Object.getOwnPropertyDescriptor(value, "length")!.value as number;
+}
+
 /** Reads a RegExp's intrinsic source slot without invoking instance accessors. */
 export function readRegExpSource(value: RegExp): string {
   return REGEXP_SOURCE.call(value);
@@ -293,14 +298,15 @@ export function fingerprint(value: unknown): string {
     };
     if (Array.isArray(current)) {
       const items: string[] = [];
-      for (let i = 0; i < current.length; i += 1) {
+      const length = readArrayLength(current);
+      for (let i = 0; i < length; i += 1) {
         const descriptor = Object.getOwnPropertyDescriptor(current, String(i));
         if (!descriptor) items.push("hole");
         else if ("value" in descriptor) items.push(`d:${walk(descriptor.value)}`);
         else items.push(`a:${JSON.stringify(fnSource(descriptor.get))}:${JSON.stringify(fnSource(descriptor.set))}`);
       }
-      const extra = props(current.length);
-      return `arr(${current.length}):[${items.join(",")}]${extra ? `{${extra}}` : ""}`;
+      const extra = props(length);
+      return `arr(${length}):[${items.join(",")}]${extra ? `{${extra}}` : ""}`;
     }
     if (types.isDate(current)) return `date:${Date.prototype.getTime.call(current)}{${props()}}`;
     if (types.isRegExp(current)) {
