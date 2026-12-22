@@ -435,6 +435,17 @@ function isSweepCandidate(row: GrantRow, namespace: string, column: string | nul
     (hasOwnProperty.call(row, column) && isMalformedPartition(partition) && row.resourceNs === namespace);
 }
 
+/** The one row stored for the requested partition. Rows with a malformed
+ * partition count only when that partition has none, so they cannot hide it. */
+function requestedGrant<Row extends GrantRow>(
+  rows: readonly Row[], namespace: string, column: string | null,
+): Row | null {
+  const candidates = rows.filter((row) => isSweepCandidate(row, namespace, column));
+  const exact = column ? candidates.filter((row) => row[column] === namespace) : candidates;
+  const matching = exact.length > 0 ? exact : candidates;
+  return matching.length === 1 ? matching[0] : null;
+}
+
 const SQL_FIELDS = {
   id: "id",
   resourceType: "resource_type",
@@ -582,9 +593,9 @@ export async function readStoredLegacyGrantClassification(
        FROM ${table} AS g WHERE g."revoked_at" IS NULL AND ${equalText(stored("id"))} AND ${scope}`,
       partition ? [id, namespace, namespace] : [id, namespace],
     );
-    const matching = rows.filter((entry) => isSweepCandidate(entry, namespace, column));
-    if (matching.length !== 1) return { status: "unclassified" };
-    const { __snapshot, ...row } = matching[0];
+    const match = requestedGrant(rows, namespace, column);
+    if (!match) return { status: "unclassified" };
+    const { __snapshot, ...row } = match;
     for (const field of ["grantedAt", "revokedAt"] as const) {
       if (typeof timestampIdentity(row[field]) === "string") row[field] = Number(row[field]);
     }
@@ -617,9 +628,10 @@ export async function readStoredLegacyGrantClassification(
   if (column && rows.some((row) => !hasOwnProperty.call(row, column) || row[column] === undefined)) {
     throw new TypeError("Grant classification requires raw memory rows with the stored partition column");
   }
-  const matching = rows.filter((row) => isSweepCandidate(row, namespace, column));
-  if (matching.length !== 1) return { status: "unclassified" };
-  return verifyLegacyGrantClassification(matching[0], namespace, readOptions);
+  const match = requestedGrant(rows, namespace, column);
+  return match
+    ? verifyLegacyGrantClassification(match, namespace, readOptions)
+    : { status: "unclassified" };
 }
 
 async function selectSqlGrants(

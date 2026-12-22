@@ -31,7 +31,9 @@
   so it does not resurrect a legacy mirror when a prior canonical row is gone,
   preserves pre-existing V1-only grants when no prior canonical row existed,
   cleans up failed dual-write mirrors regardless of current `writeMode`, and
-  guards mirror cleanup against concurrent regrants at write time (DATA-157).
+  removes the failed mirror when the canonical row is revoked during the
+  rollback, keeps a mirror written by a concurrent regrant, and stays inside the
+  row-level namespace (DATA-157).
 
 ## 0.10.0
 
