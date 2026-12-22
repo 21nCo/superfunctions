@@ -1,4 +1,5 @@
 import type { ChildProcess } from "node:child_process";
+import { writeFileSync } from "node:fs";
 import { readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -131,6 +132,14 @@ describe("supervisor handoff and terminal records", () => {
     const stateDir = await stateDirectory();
     await supervisorMidRestart(stateDir);
     expect(await activate(stateDir)).toBe(process.pid);
+  });
+
+  it("reuses a verified supervisor when its record cannot be read again", async () => {
+    const stateDir = await stateDirectory();
+    await supervisorMidRestart(stateDir);
+    afterIdentityCheck = () => { afterIdentityCheck = undefined; writeFileSync(path.join(stateDir, "proxy-supervisor.json"), "{"); };
+    expect(await activate(stateDir)).toBe(process.pid);
+    expect(afterIdentityCheck).toBeUndefined();
   });
 
   it("keeps a recorded crash when heartbeats and a restart are still in flight", async () => {

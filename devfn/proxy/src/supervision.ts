@@ -296,9 +296,9 @@ export async function ensureProxySupervisor(stateDir: string, command = defaultS
   if (previous && !supervisionEnded(previous) && await supervisorAlive(previous)) {
     // A signal can end this supervisor during the identity check; one that recorded its stop is replaced, not reused.
     const current = await readSupervisorRecord(directory);
-    if (current?.pid === previous.pid && !supervisionEnded(current)) return current.pid;
-    // An unreadable record is replaced too, keeping the exits already read.
-    previous = current ?? previous;
+    // A record that cannot be read shows no stop, and a successor started without one could race the supervisor's own writes.
+    if (!current || (current.pid === previous.pid && !supervisionEnded(current))) return previous.pid;
+    previous = current;
   }
   const launcher = await describeSupervisorLauncher();
   // A Caddy runs and holds the log, so it is not renamed here.
