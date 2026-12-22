@@ -60,6 +60,35 @@ describe('Svelte part action reconciliation', () => {
     expect(node.getAttribute('style')).toBe(original);
   });
 
+  it('rewrites the style attribute only when the string changes or a declaration was lost', () => {
+    const node = document.createElement('div');
+    const style = 'max-height: 160px; overflow-y: auto; --gap: 8px; padding: var(--gap)';
+    const action = createSveltePartAction(() => undefined)(node, { attributes: { style } });
+    // What a popup positioner writes between two renders.
+    node.style.setProperty('min-inline-size', '66.390625px');
+    const setAttribute = vi.spyOn(node, 'setAttribute');
+    const styleWrites = () => setAttribute.mock.calls.filter(([name]) => name === 'style').length;
+
+    action.update({ data: { state: 'open' }, attributes: { style } });
+    expect(node.dataset.state).toBe('open');
+    expect(styleWrites()).toBe(0);
+
+    node.style.removeProperty('max-height');
+    action.update({ attributes: { style } });
+    expect(node.style.maxHeight).toBe('160px');
+
+    node.style.setProperty('max-height', '10px');
+    action.update({ attributes: { style } });
+    expect(node.style.maxHeight).toBe('160px');
+
+    action.update({ attributes: { style: 'max-height: 80px' } });
+    expect(node.style.maxHeight).toBe('80px');
+    expect(node.style.overflowY).toBe('');
+    action.destroy();
+    expect(node.style.maxHeight).toBe('');
+    expect(node.style.getPropertyValue('min-inline-size')).toBe('66.390625px');
+  });
+
   it('preserves focus while reactive part attributes are updated', () => {
     const node = document.createElement('div');
     document.body.append(node);

@@ -45,6 +45,20 @@ function applyStyle(node: HTMLElement, style: UIFnPartProps['style']): string[] 
   return applied;
 }
 
+function declaredNames(style: CSSStyleDeclaration): string[] {
+  return Array.from({ length: style.length }, (_, index) => style.item(index));
+}
+
+/** Whether every declaration in `expected` is still in force, unmodified, in `style`. */
+function hasDeclarations(style: CSSStyleDeclaration, expected: CSSStyleDeclaration): boolean {
+  const present = new Set(declaredNames(style));
+  return declaredNames(expected).every((name) => (
+    present.has(name)
+    && style.getPropertyValue(name) === expected.getPropertyValue(name)
+    && style.getPropertyPriority(name) === expected.getPropertyPriority(name)
+  ));
+}
+
 function eventNameFromProp(key: string): string | null {
   if (!/^on(?::)?[a-zA-Z]/.test(key)) return null;
   return key.replace(/^on:?/, '').toLowerCase();
@@ -150,7 +164,7 @@ export function createSveltePartAction(
     let appliedAttributes = new Set<string>();
     let appliedStyles = new Set<string>();
     let inlineStyleParser: CSSStyleDeclaration | undefined;
-    let inlineStyle: { original: string | null; applied: string } | undefined;
+    let inlineStyle: { text: string; original: string | null; applied: string } | undefined;
     let eventCleanups: Array<() => void> = [];
 
     const clearAppliedStyles = () => {
@@ -177,21 +191,24 @@ export function createSveltePartAction(
       appliedAttributes = nextAttributes;
 
       if (typeof next.attributes?.style === 'string' && typeof attributes.style === 'string') {
-        // Preserve the declaration list. CSSOM may report an empty value for the
-        // longhands of a shorthand that uses var(). Track names only for cleanup.
         const parser = inlineStyleParser ??= node.ownerDocument.createElement('span').style;
-        parser.cssText = attributes.style;
-        clearAppliedStyles();
-        const names = Array.from({ length: parser.length }, (_, index) => parser.item(index));
-        appliedStyles = new Set(names.filter((name) => (
-          node.style.getPropertyPriority(name) !== 'important' || parser.getPropertyPriority(name) === 'important'
-        )));
-        // Reading CSSOM's cssText can lose pending longhands from an existing
-        // shorthand with var(). Retain the attribute text supplied by the renderer.
-        const original = node.getAttribute('style');
-        const applied = original === attributes.style ? original : [original, attributes.style].filter(Boolean).join(';');
-        if (applied !== original) node.setAttribute('style', applied);
-        inlineStyle = { original, applied };
+        // Rewriting the attribute rounds values other code set through CSSOM (a popup's measured
+        // position and width), so leave it alone while the string's declarations still hold.
+        if (inlineStyle?.text !== attributes.style || !hasDeclarations(node.style, parser)) {
+          // Preserve the declaration list. CSSOM may report an empty value for the
+          // longhands of a shorthand that uses var(). Track names only for cleanup.
+          parser.cssText = attributes.style;
+          clearAppliedStyles();
+          appliedStyles = new Set(declaredNames(parser).filter((name) => (
+            node.style.getPropertyPriority(name) !== 'important' || parser.getPropertyPriority(name) === 'important'
+          )));
+          // Reading CSSOM's cssText can lose pending longhands from an existing
+          // shorthand with var(). Retain the attribute text supplied by the renderer.
+          const original = node.getAttribute('style');
+          const applied = original === attributes.style ? original : [original, attributes.style].filter(Boolean).join(';');
+          if (applied !== original) node.setAttribute('style', applied);
+          inlineStyle = { text: attributes.style, original, applied };
+        }
       } else {
         if (inlineStyle) clearAppliedStyles();
         const styleEntries = toCssStyleEntries(next.style);

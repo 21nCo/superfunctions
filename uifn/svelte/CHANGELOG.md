@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.37
+
+- Updating a part whose `style` string has not changed no longer rewrites its style attribute, so an open Select or Combobox popup keeps its measured size and position while the keyboard moves the highlight, without `ResizeObserver` loop errors.
+
 ## 0.0.36
 
 - Apply inline CSS strings after generated part styles, including during reactive updates.
