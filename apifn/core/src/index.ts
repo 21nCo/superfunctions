@@ -91,7 +91,6 @@ export type { OpenAPIValidationOptions } from "./openapi/validate.js";
 export {
   OpenAPIRequestValidatorContractError,
   createOpenAPIRequestValidator,
-  validateSchemaValue,
 } from "./openapi/request-validator.js";
 export type {
   OpenAPIInvalidMethodResult,
@@ -109,7 +108,6 @@ export type {
   OpenAPIValidRequestResult,
   OpenAPIValidatedParameters,
   OpenAPIValidationIssueCode,
-  SchemaValueIssue,
 } from "./openapi/request-validator.js";
 export { upconvertFrom3_0 } from "./openapi/upconvert.js";
 export { diffOpenAPI } from "./diff/diff.js";

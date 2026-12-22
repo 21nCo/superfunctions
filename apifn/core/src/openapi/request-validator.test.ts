@@ -170,28 +170,9 @@ function createTestSpec(): OpenAPIDocument {
               schema: { type: "string", format: "date-time" },
             },
             {
-              name: "filter",
-              in: "query",
-              content: {
-                "application/json": {
-                  schema: {
-                    type: "object",
-                    required: ["kind"],
-                    additionalProperties: false,
-                    properties: {
-                      kind: { type: "string", enum: ["note", "task"] },
-                      score: { type: "integer", format: "int32" },
-                    },
-                  },
-                },
-              },
-            },
-            {
               name: "version",
               in: "query",
-              schema: {
-                oneOf: [{ type: "integer", minimum: 1 }, { const: "latest" }],
-              },
+              schema: { type: ["integer", "null"], minimum: 1 },
             },
             {
               name: "X-Flags",
@@ -204,6 +185,15 @@ function createTestSpec(): OpenAPIDocument {
       },
     },
   };
+}
+
+/** A validator for one GET route that declares the given parameters. */
+function createQueryValidator(parameters: ReadonlyArray<Record<string, unknown>>, path = "/v") {
+  return createOpenAPIRequestValidator({
+    openapi: "3.1.0",
+    info: { title: "Parameter API", version: "1.0.0" },
+    paths: { [path]: { get: { parameters, responses: { "200": { description: "OK" } } } } },
+  });
 }
 
 describe("createOpenAPIRequestValidator", () => {
@@ -311,7 +301,7 @@ paths:
     }
   });
 
-  it("supports percent-decoded path params, operation parameter overrides, JSON query content, union schemas, and basePath", async () => {
+  it("supports percent-decoded path params, operation parameter overrides, nullable values, and basePath", async () => {
     const validator = await createOpenAPIRequestValidator(createTestSpec(), { basePath: "/api/v1/" });
 
     // Encoded slash stays inside a single path segment and decodes to "a/b"
@@ -325,7 +315,7 @@ paths:
     const overridden = validator.validate({ method: "POST", path: `/api/v1/users/${TEST_UUID}` });
     expect(overridden.valid).toBe(true);
 
-    // Rich query validation: codepoint length, exclusive bounds, multipleOf, date, date-time, JSON content, oneOf, array headers
+    // Rich query validation: codepoint length, exclusive bounds, multipleOf, date, date-time, array headers
     const rich = validator.validate({
       method: "GET",
       path: "/api/v1/search",
@@ -335,7 +325,6 @@ paths:
         step: "1.5",
         since: "2026-02-28",
         at: "2026-12-21T10:30:00+05:30",
-        filter: JSON.stringify({ kind: "task", score: 12 }),
         version: "2",
       },
       headers: [
@@ -351,22 +340,18 @@ paths:
         step: 1.5,
         since: "2026-02-28",
         at: "2026-12-21T10:30:00+05:30",
-        filter: { kind: "task", score: 12 },
         version: 2,
       });
       expect(rich.parameters.header).toEqual({ "X-Flags": ["fast", "strict"] });
     }
 
-    // Union string branch also passes
-    const unionString = validator.validate({
+    const nullVersion = validator.validate({
       method: "GET",
       path: "/api/v1/search",
-      query: { q: "ok", version: "latest" },
+      query: { q: "ok", version: "null" },
     });
-    expect(unionString.valid).toBe(true);
-    if (unionString.valid) {
-      expect(unionString.parameters.query.version).toBe("latest");
-    }
+    expect(nullVersion.valid).toBe(true);
+    if (nullVersion.valid) expect(nullVersion.parameters.query.version).toBeNull();
 
     // Outside basePath or partial segment prefix must not match
     const outside = validator.validate({ method: "GET", path: "/api/v10/users/me" });
@@ -407,7 +392,7 @@ paths:
     );
   });
 
-  it("rejects duplicate scalar query params, malformed percent-encoding, bad formats, and nested JSON query errors", async () => {
+  it("rejects duplicate scalar query params, malformed percent-encoding, and bad formats", async () => {
     const validator = await createOpenAPIRequestValidator(createTestSpec());
 
     // Duplicate scalar query parameter (HPP defense)
@@ -435,7 +420,7 @@ paths:
       ]);
     }
 
-    // Invalid calendar date, exclusive bound, multipleOf, JSON content schema additionalProperties + int32
+    // Invalid calendar date, exclusive bound, multipleOf, date-time, and integer type
     const invalidSearch = validator.validate({
       method: "GET",
       path: "/search",
@@ -444,7 +429,6 @@ paths:
         step: "0",
         since: "2026-02-30",
         at: "2026-12-21T25:00:00Z",
-        filter: JSON.stringify({ kind: "note", score: 3000000000, extra: true }),
         version: "invalid",
       },
     });
@@ -456,24 +440,9 @@ paths:
           expect.objectContaining({ code: "invalid_parameter", location: "query", name: "step" }),
           expect.objectContaining({ code: "invalid_parameter", location: "query", name: "since" }),
           expect.objectContaining({ code: "invalid_parameter", location: "query", name: "at" }),
-          expect.objectContaining({ code: "invalid_parameter", location: "query", name: "filter", path: "score" }),
-          expect.objectContaining({ code: "invalid_parameter", location: "query", name: "filter", path: "extra" }),
           expect.objectContaining({ code: "invalid_parameter", location: "query", name: "version" }),
         ]),
       );
-    }
-
-    // Malformed JSON in application/json query param
-    const badJson = validator.validate({
-      method: "GET",
-      path: "/search",
-      query: { q: "ok", filter: "{not-json" },
-    });
-    expect(badJson.valid).toBe(false);
-    if (!badJson.valid && badJson.code === "invalid_parameters") {
-      expect(badJson.issues).toEqual([
-        expect.objectContaining({ code: "invalid_parameter", location: "query", name: "filter" }),
-      ]);
     }
   });
 
@@ -629,6 +598,20 @@ paths:
     expect(ok.valid).toBe(true);
     if (ok.valid) expect(ok.parameters.path).toEqual({ x: "one", y: "two", z: "three" });
 
+    // Digits of a percent escape are never read as a template literal.
+    const escaped = await createOpenAPIRequestValidator({
+      openapi: "3.1.0",
+      info: { title: "Escape API", version: "1.0.0" },
+      paths: {
+        "/e/{name}20{revision}": { get: { responses: { "200": { description: "OK" } } } },
+        "/t/{name}20": { get: { responses: { "200": { description: "OK" } } } },
+      },
+    });
+    const split = escaped.validate({ method: "GET", url: "/e/a%20b20c" });
+    expect(split.valid).toBe(true);
+    if (split.valid) expect(split.parameters.path).toEqual({ name: "a b", revision: "c" });
+    expect(escaped.validate({ method: "GET", url: "/t/a%20" })).toMatchObject({ valid: false, code: "route_not_found" });
+
     const started = performance.now();
     const slow = validator.validate({ method: "GET", url: `/a/${"-".repeat(50_000)}x` });
     expect(performance.now() - started).toBeLessThan(1_000);
@@ -644,172 +627,109 @@ paths:
     ).rejects.toThrow(OpenAPIRequestValidatorContractError);
   });
 
-  it("returns typed issues for very large nested results and enforces contains and patternProperties", async () => {
-    const validator = await createOpenAPIRequestValidator({
-      openapi: "3.1.0",
-      info: { title: "Assertion API", version: "1.0.0" },
-      paths: {
-        "/items": {
-          get: {
-            parameters: [
-              { name: "list", in: "query", content: { "application/json": { schema: { type: "array", items: { type: "string" } } } } },
-              { name: "tags", in: "query", schema: { type: "array", items: { type: "string" }, contains: { const: "primary" } } },
-              {
-                name: "meta",
-                in: "query",
-                content: {
-                  "application/json": {
-                    schema: { type: "object", patternProperties: { "^x-": { type: "integer" } }, additionalProperties: false },
-                  },
-                },
-              },
-            ],
-            responses: { "200": { description: "OK" } },
-          },
-        },
+  it("reads cookie and delimited list parameters by their serialization style", async () => {
+    const validator = await createQueryValidator([
+      { name: "tags", in: "path", required: true, schema: { type: "array", items: { type: "string" } } },
+      { name: "ids", in: "query", explode: false, schema: { type: "array", items: { type: "string" } } },
+      { name: "pipes", in: "query", style: "pipeDelimited", schema: { type: "array", items: { type: "integer" } } },
+      { name: "words", in: "query", style: "spaceDelimited", schema: { type: ["array", "null"], minItems: 2, items: { type: "string" } } },
+      { name: "session", in: "cookie", required: true, schema: { type: "string" } },
+    ], "/v/{tags}");
+    const headers = { cookie: "other=1; session=test-session" };
+
+    const ok = validator.validate({ method: "GET", url: "/v/a%2Cb,c?ids=a%2Cb,c&pipes=1%7C2%7c3|4&words=x%20y+z", headers });
+    expect(ok).toMatchObject({
+      valid: true,
+      parameters: {
+        path: { tags: ["a,b", "c"] },
+        query: { ids: ["a,b", "c"], pipes: [1, 2, 3, 4], words: ["x", "y", "z"] },
+        cookie: { session: "test-session" },
       },
     });
 
-    const huge = validator.validate({ method: "GET", path: "/items", query: { list: JSON.stringify(Array(200_000).fill(1)) } });
-    expect(huge.valid).toBe(false);
-    if (!huge.valid && huge.code === "invalid_parameters") {
-      expect(huge.issues).toHaveLength(200_000);
-      expect(huge.issues[0]).toEqual(expect.objectContaining({ location: "query", name: "list", path: "[0]" }));
-    }
+    expect(validator.validate({ method: "GET", url: "/v/a?pipes=1|x&words=one&ids=a&ids=b" })).toMatchObject({
+      valid: false,
+      issues: [
+        { code: "invalid_parameter", location: "query", name: "ids" },
+        { code: "invalid_parameter", location: "query", name: "pipes", path: "[1]" },
+        { code: "invalid_parameter", location: "query", name: "words" },
+        { code: "missing_parameter", location: "cookie", name: "session" },
+      ],
+    });
 
-    const noContains = validator.validate({ method: "GET", url: "/items?tags=a&tags=b" });
-    expect(noContains.valid).toBe(false);
-    if (!noContains.valid && noContains.code === "invalid_parameters") {
-      expect(noContains.issues).toEqual([expect.objectContaining({ location: "query", name: "tags" })]);
-    }
-
-    const pattern = validator.validate({ method: "GET", path: "/items", query: { meta: JSON.stringify({ "x-a": 1 }) } });
-    expect(pattern.valid).toBe(true);
-    const patternBad = validator.validate({ method: "GET", path: "/items", query: { meta: JSON.stringify({ "x-a": "one" }) } });
-    expect(patternBad.valid).toBe(false);
-
-    for (const schema of [{ type: "object", unevaluatedProperties: false }, { type: "string", dependentSchemas: {} }]) {
-      await expect(
-        createOpenAPIRequestValidator({
-          openapi: "3.1.0",
-          info: { title: "Unsupported Keyword API", version: "1.0.0" },
-          paths: { "/x": { get: { parameters: [{ name: "q", in: "query", schema }], responses: { "200": { description: "OK" } } } } },
-        }),
-      ).rejects.toThrow(/Unsupported schema keyword/);
-    }
+    // Decoded input cannot tell a delimiter from an encoded one inside an item.
+    expect(
+      validator.validate({ method: "GET", path: "/v/a", query: new URLSearchParams("ids=a%2Cb,c"), headers }),
+    ).toMatchObject({ valid: false, issues: [{ location: "query", name: "ids" }] });
   });
 
-  it("reads object, cookie and delimited parameters by their serialization style", async () => {
-    const validator = await createOpenAPIRequestValidator({
-      openapi: "3.1.0",
-      info: { title: "Style API", version: "1.0.0" },
-      paths: {
-        "/points/{point}": {
-          parameters: [
-            { name: "point", in: "path", required: true, schema: { type: "object", properties: { x: { type: "integer" }, y: { type: "integer" } } } },
-          ],
-          get: {
-            parameters: [
-              { name: "filter", in: "query", style: "deepObject", explode: true, schema: { type: "object", additionalProperties: { type: "string" } } },
-              { name: "page", in: "query", schema: { type: "object", properties: { size: { type: "integer" }, cursor: { type: "string" } } } },
-              { name: "range", in: "query", explode: false, schema: { type: "object", properties: { from: { type: "integer" } } } },
-              { name: "ids", in: "query", explode: false, schema: { type: "array", items: { type: "string" } } },
-              { name: "session", in: "cookie", required: true, schema: { type: "string" } },
-              { name: "X-Point", in: "header", explode: true, schema: { type: "object", properties: { z: { type: "integer" } } } },
-            ],
-            responses: { "200": { description: "OK" } },
-          },
-        },
-        "/tags/{tags}": {
-          get: {
-            parameters: [{ name: "tags", in: "path", required: true, schema: { type: "array", items: { type: "string" } } }],
-            responses: { "200": { description: "OK" } },
-          },
-        },
-      },
-    });
-
-    const ok = validator.validate({
-      method: "GET",
-      url: "/points/x,1,y,2?filter[owner]=me&filter[kind]=a%20b&size=10&cursor=next&range=from,5&ids=a%2Cb,c",
-      headers: { cookie: "other=1; session=test-session", "x-point": "z=3" },
-    });
-    expect(ok.valid).toBe(true);
-    if (ok.valid) {
-      expect(ok.parameters.path).toEqual({ point: { x: 1, y: 2 } });
-      expect(ok.parameters.query).toEqual({
-        filter: { owner: "me", kind: "a b" },
-        page: { size: 10, cursor: "next" },
-        range: { from: 5 },
-        ids: ["a,b", "c"],
-      });
-      expect(ok.parameters.cookie).toEqual({ session: "test-session" });
-      expect(ok.parameters.header).toEqual({ "X-Point": { z: 3 } });
-    }
-
-    const tags = validator.validate({ method: "GET", url: "/tags/a%2Cb,c" });
-    expect(tags.valid).toBe(true);
-    if (tags.valid) expect(tags.parameters.path).toEqual({ tags: ["a,b", "c"] });
-
-    const missingCookie = validator.validate({ method: "GET", url: "/points/x,1,y,2?filter[owner]=me" });
-    expect(missingCookie.valid).toBe(false);
-    if (!missingCookie.valid && missingCookie.code === "invalid_parameters") {
-      expect(missingCookie.issues).toEqual([expect.objectContaining({ code: "missing_parameter", location: "cookie", name: "session" })]);
-    }
-
-    for (const parameter of [
-      { name: "p", in: "path", required: true, style: "label", schema: { type: "string" } },
-      { name: "p", in: "path", required: true, style: "matrix", schema: { type: "string" } },
-      { name: "p", in: "path", required: true, content: { "application/xml": { schema: { type: "string" } } } },
-    ]) {
-      await expect(
-        createOpenAPIRequestValidator({
-          openapi: "3.1.0",
-          info: { title: "Unsupported Style API", version: "1.0.0" },
-          paths: { "/s/{p}": { get: { parameters: [parameter], responses: { "200": { description: "OK" } } } } },
-        }),
-      ).rejects.toThrow(OpenAPIRequestValidatorContractError);
-    }
+  it.each([
+    ["an object", { schema: { type: "object", properties: { size: { type: "integer" } } } }],
+    ["a deepObject style", { style: "deepObject", schema: { type: "object" } }],
+    ["object keywords without a type", { schema: { properties: { size: { type: "integer" } } } }],
+    ["object keywords beside a scalar type", { schema: { type: "string", additionalProperties: false } }],
+    ["an object in a type union", { schema: { type: ["string", "object"] } }],
+    ["a list in a type union", { schema: { type: ["string", "array"], items: { type: "string" } } }],
+    ["JSON content", { content: { "application/json": { schema: { type: "integer" } } } }],
+    ["text content", { content: { "text/plain": { schema: { type: "string" } } } }],
+    ["anyOf", { schema: { anyOf: [{ type: "integer" }, { type: "string" }] } }],
+    ["oneOf", { schema: { oneOf: [{ const: "a" }, { const: "b" }] } }],
+    ["allOf beside a type", { schema: { type: "integer", allOf: [{ minimum: 1 }] } }],
+    ["not", { schema: { type: "string", not: { const: "a" } } }],
+    ["if", { schema: { type: "string", if: { minLength: 1 }, then: { maxLength: 2 } } }],
+    ["a combined schema in list items", { schema: { type: "array", items: { anyOf: [{ type: "string" }] } } }],
+    ["a nested list", { schema: { type: "array", items: { type: "array", items: { type: "string" } } } }],
+    ["a list of objects", { schema: { type: "array", items: { type: "object" } } }],
+    ["a list without items", { schema: { type: "array" } }],
+    ["prefixItems", { schema: { type: "array", prefixItems: [{ type: "string" }], items: { type: "string" } } }],
+    ["contains", { schema: { type: "array", items: { type: "string" }, contains: { const: "a" } } }],
+    ["a list enum", { schema: { type: "array", items: { type: "string" }, enum: [["a"]] } }],
+    ["an object const", { schema: { const: { a: 1 } } }],
+    ["a schema without a type", { schema: {} }],
+    ["an unknown keyword", { schema: { type: "string", unevaluatedProperties: false } }],
+    ["a keyword value of the wrong type", { schema: { type: "integer", minimum: "5" } }],
+    ["an invalid pattern", { schema: { type: "string", pattern: "[" } }],
+    ["a delimited style on a single value", { style: "pipeDelimited", schema: { type: "string" } }],
+    ["allowReserved on a delimited list", { allowReserved: true, explode: false, schema: { type: "array", items: { type: "string" } } }],
+    ["allowEmptyValue", { allowEmptyValue: true, schema: { type: "boolean" } }],
+    ["a label path style", { in: "path", required: true, style: "label", schema: { type: "string" } }],
+    ["a matrix path style", { in: "path", required: true, style: "matrix", schema: { type: "string" } }],
+  ])("refuses a parameter with %s at creation", async (_label, declaration) => {
+    await expect(createQueryValidator([{ name: "p", in: "query", ...declaration }], "/v/{p}")).rejects.toThrow(
+      OpenAPIRequestValidatorContractError,
+    );
   });
 
-  it("coerces composed schemas by branch, validates text content, and keeps numbers exact", async () => {
-    const validator = await createOpenAPIRequestValidator({
-      openapi: "3.1.0",
-      info: { title: "Composed API", version: "1.0.0" },
-      paths: {
-        "/v": {
-          get: {
-            parameters: [
-              { name: "version", in: "query", explode: false, schema: { anyOf: [{ const: "latest" }, { type: "array", items: { type: "integer" } }] } },
-              { name: "mode", in: "query", content: { "text/plain": { schema: { type: "string", enum: ["fast", "safe"] } } } },
-              { name: "step", in: "query", schema: { type: "number", multipleOf: 0.5 } },
-              { name: "id", in: "query", schema: { type: "integer" } },
-            ],
-            responses: { "200": { description: "OK" } },
-          },
-        },
-      },
+  it("refuses an object parameter that would absorb a query API key, and never returns the key", async () => {
+    const paging = { name: "page", in: "query", schema: { type: "object", properties: { size: { type: "integer" } } } };
+    await expect(createQueryValidator([paging])).rejects.toThrow(
+      "Unsupported object schema for query parameter 'page' of '/v'",
+    );
+
+    const validator = await createQueryValidator([
+      { name: "size", in: "query", schema: { type: "integer" } },
+      { name: "ids", in: "query", schema: { type: "array", items: { type: "string" } } },
+    ]);
+    const result = validator.validate({ method: "GET", url: "/v?size=10&ids=a&api_key=example-api-key" });
+    expect(result).toMatchObject({ valid: true, parameters: { query: { size: 10, ids: ["a"] } } });
+    expect(JSON.stringify(result)).not.toContain("example-api-key");
+  });
+
+  it("refuses a path parameter that its template does not name", async () => {
+    await expect(
+      createQueryValidator([{ name: "userId", in: "path", required: true, schema: { type: "string" } }], "/v/{id}"),
+    ).rejects.toThrow(OpenAPIRequestValidatorContractError);
+  });
+
+  it("keeps a plus sign in allowReserved values and reads it as a space elsewhere", async () => {
+    const validator = await createQueryValidator([
+      { name: "raw", in: "query", allowReserved: true, schema: { type: "string" } },
+      { name: "plain", in: "query", schema: { type: "string" } },
+    ]);
+    expect(validator.validate({ method: "GET", url: "/v?raw=a+b%20c&plain=a+b" })).toMatchObject({
+      valid: true,
+      parameters: { query: { raw: "a+b c", plain: "a b" } },
     });
-
-    const latest = validator.validate({ method: "GET", url: "/v?version=latest&mode=fast&step=0.3" });
-    expect(latest.valid).toBe(false);
-    if (!latest.valid && latest.code === "invalid_parameters") {
-      expect(latest.issues).toEqual([expect.objectContaining({ location: "query", name: "step" })]);
-    }
-
-    const list = validator.validate({ method: "GET", url: "/v?version=1,2&step=1000000000.5" });
-    expect(list.valid).toBe(true);
-    if (list.valid) expect(list.parameters.query).toEqual({ version: [1, 2], step: 1000000000.5 });
-
-    const bad = validator.validate({ method: "GET", url: "/v?mode=slow&step=1000000000.25&id=9007199254740993" });
-    expect(bad.valid).toBe(false);
-    if (!bad.valid && bad.code === "invalid_parameters") {
-      expect(bad.issues).toEqual([
-        expect.objectContaining({ location: "query", name: "mode" }),
-        expect.objectContaining({ location: "query", name: "step" }),
-        expect.objectContaining({ location: "query", name: "id", message: "Integer value is outside the exactly representable range" }),
-      ]);
-    }
   });
 
   it("reports malformed sources by location, rejects dot segments, and wraps every contract error", async () => {
@@ -883,198 +803,79 @@ paths:
       );
     }
 
+    const plain = await createQueryValidator([
+      { name: "id", in: "query", schema: { type: "integer" } },
+      { name: "n", in: "query", schema: { type: "number" } },
+      { name: "one", in: "query", schema: { const: 1 } },
+      { name: "top", in: "query", schema: { type: "number", maximum: 1 } },
+      { name: "list", in: "query", schema: { type: "array", uniqueItems: true, items: { type: "integer", format: "int64" } } },
+    ]);
+    for (const [query, value] of [
+      ["id=1.0", 1],
+      ["id=-9007199254740991", -9007199254740991],
+      ["id=1e3", 1000],
+      ["n=0.1", 0.1],
+      ["n=1000000000.5", 1000000000.5],
+      ["n=1e23", 1e23],
+      ["n=1.7976931348623157e308", Number.MAX_VALUE],
+      ["n=0e999999999999", 0],
+      ["list=9007199254740993&list=9007199254740992", [9007199254740993n, 9007199254740992n]],
+    ] as const) {
+      const result = plain.validate({ method: "GET", url: `/v?${query}` });
+      expect(result, query).toMatchObject({ valid: true, parameters: { query: { [query.split("=")[0]!]: value } } });
+    }
+    for (const query of [
+      "id=9007199254740993",
+      "id=1.00000000000000001",
+      "id=1.00000000000000000001",
+      "n=1.00000000000000001",
+      "n=9007199254740993",
+      "n=9007199254740992.5",
+      "n=1e400",
+      "n=1e-400",
+      "n=1e99999999999999999999",
+      `n=${"1".repeat(100_000)}`,
+      "one=1.00000000000000001",
+      "top=1.00000000000000001",
+      "list=5&list=5.0",
+      "list=1.5",
+    ]) {
+      const result = plain.validate({ method: "GET", url: `/v?${query}` });
+      expect(result, query.slice(0, 40)).toMatchObject({
+        valid: false,
+        issues: [{ code: "invalid_parameter", location: "query", name: query.split("=")[0]! }],
+      });
+    }
+
     const sciRounded = validator.validate({ method: "GET", url: "/nums?exactConst=9.007199254740993e15" });
     expect(sciRounded.valid).toBe(false);
   });
 
-  it("reads dynamic exploded form object members and rejects ambiguous ownership at creation", async () => {
-    const validator = await createOpenAPIRequestValidator({
-      openapi: "3.1.0",
-      info: { title: "Exploded Form API", version: "1.0.0" },
-      paths: {
-        "/items": {
-          get: {
-            parameters: [
-              {
-                name: "page",
-                in: "query",
-                schema: {
-                  type: "object",
-                  properties: { size: { type: "integer" } },
-                  additionalProperties: { type: "string", minLength: 2 },
-                },
-              },
-              { name: "mode", in: "query", schema: { type: "string" } },
-            ],
-            responses: { "200": { description: "OK" } },
-          },
-        },
-      },
+  it("checks uniqueItems on a long list in linear time and respects maxItems", async () => {
+    const validator = await createQueryValidator([
+      { name: "capped", in: "query", schema: { type: "array", maxItems: 5, uniqueItems: true, items: { type: "integer" } } },
+      { name: "open", in: "query", schema: { type: "array", uniqueItems: true, items: { type: "integer" } } },
+    ]);
+    const numbers = Array.from({ length: 60_000 }, (_, i) => String(i));
+
+    const started = performance.now();
+    expect(validator.validate({ method: "GET", path: "/v", query: { open: numbers } }).valid).toBe(true);
+    expect(validator.validate({ method: "GET", path: "/v", query: { open: [...numbers, "7"] } })).toMatchObject({
+      valid: false,
+      issues: [{ location: "query", name: "open", message: "Array items must be unique" }],
     });
+    expect(performance.now() - started).toBeLessThan(2_000);
 
-    const ok = validator.validate({ method: "GET", url: "/items?size=20&cursor=next&mode=fast" });
-    expect(ok.valid).toBe(true);
-    if (ok.valid) {
-      expect(ok.parameters.query).toEqual({ page: { size: 20, cursor: "next" }, mode: "fast" });
-    }
-
-    const badExtra = validator.validate({ method: "GET", url: "/items?size=20&cursor=x" });
-    expect(badExtra.valid).toBe(false);
-    if (!badExtra.valid && badExtra.code === "invalid_parameters") {
-      expect(badExtra.issues).toEqual([
-        expect.objectContaining({ location: "query", name: "page", path: "cursor" }),
-      ]);
-    }
-
-    await expect(
-      createOpenAPIRequestValidator({
-        openapi: "3.1.0",
-        info: { title: "Two Dynamic Objects", version: "1.0.0" },
-        paths: {
-          "/dup": {
-            get: {
-              parameters: [
-                { name: "a", in: "query", schema: { type: "object", properties: { x: { type: "string" } } } },
-                { name: "b", in: "query", schema: { type: "object", properties: { y: { type: "string" } } } },
-              ],
-              responses: { "200": { description: "OK" } },
-            },
-          },
-        },
-      }),
-    ).rejects.toThrow(OpenAPIRequestValidatorContractError);
+    expect(validator.validate({ method: "GET", path: "/v", query: { capped: numbers } })).toMatchObject({
+      valid: false,
+      issues: [{ location: "query", name: "capped", message: "Array must contain at most 5 item(s)" }],
+    });
+    const manyIssues = validator.validate({ method: "GET", path: "/v", query: { open: Array(200_000).fill("x") } });
+    expect(manyIssues.valid).toBe(false);
+    if (!manyIssues.valid) expect(manyIssues.issues).toHaveLength(200_000);
   });
 
-  it("bounds uniqueItems validation in linear time and respects maxItems", async () => {
-    const validator = await createOpenAPIRequestValidator({
-      openapi: "3.1.0",
-      info: { title: "Unique Items API", version: "1.0.0" },
-      paths: {
-        "/u": {
-          get: {
-            parameters: [
-              { name: "capped", in: "query", content: { "application/json": { schema: { type: "array", maxItems: 5, uniqueItems: true } } } },
-              { name: "unbounded", in: "query", content: { "application/json": { schema: { type: "array", uniqueItems: true } } } },
-            ],
-            responses: { "200": { description: "OK" } },
-          },
-        },
-      },
-    });
-
-    const t0 = performance.now();
-    const overCap = validator.validate({
-      method: "GET",
-      path: "/u",
-      query: { capped: JSON.stringify(Array.from({ length: 20_000 }, (_, i) => i)) },
-    });
-    expect(performance.now() - t0).toBeLessThan(1_000);
-    expect(overCap.valid).toBe(false);
-
-    const dupObj = validator.validate({
-      method: "GET",
-      path: "/u",
-      query: { unbounded: JSON.stringify([{ a: 1, b: 2 }, { b: 2, a: 1 }]) },
-    });
-    expect(dupObj.valid).toBe(false);
-
-    const t1 = performance.now();
-    const overBudget = validator.validate({
-      method: "GET",
-      path: "/u",
-      query: { unbounded: JSON.stringify(Array.from({ length: 60_000 }, (_, i) => i)) },
-    });
-    expect(performance.now() - t1).toBeLessThan(2_000);
-    expect(overBudget.valid).toBe(false);
-    if (!overBudget.valid && overBudget.code === "invalid_parameters") {
-      expect(overBudget.issues).toEqual([
-        expect.objectContaining({ location: "query", name: "unbounded", message: "Array uniqueness validation exceeded supported work budget" }),
-      ]);
-    }
-  });
-
-  it("handles structured query delimiter boundaries, pipeDelimited %7C, deepObject encoded brackets, and schema-aware coercion", async () => {
-    const validator = await createOpenAPIRequestValidator({
-      openapi: "3.1.0",
-      info: { title: "Coercion & Delimiters API", version: "1.0.0" },
-      paths: {
-        "/c": {
-          get: {
-            parameters: [
-              { name: "ids", in: "query", explode: false, schema: { type: "array", items: { type: "string" } } },
-              { name: "pipes", in: "query", style: "pipeDelimited", schema: { type: "array", items: { type: "integer" } } },
-              {
-                name: "tuple",
-                in: "query",
-                explode: false,
-                schema: { type: "array", prefixItems: [{ type: "integer" }, { type: "boolean" }], items: { type: "string" } },
-              },
-              {
-                name: "meta",
-                in: "query",
-                style: "deepObject",
-                schema: { type: "object", patternProperties: { "^x-": { type: "integer" } } },
-              },
-              {
-                name: "choice",
-                in: "query",
-                style: "deepObject",
-                schema: {
-                  oneOf: [
-                    { type: "object", properties: { kind: { const: "a" }, value: { type: "integer" } }, required: ["kind", "value"] },
-                    { type: "object", properties: { kind: { const: "b" }, value: { type: "string" } }, required: ["kind", "value"] },
-                  ],
-                },
-              },
-              { name: "implicitObj", in: "query", style: "deepObject", schema: { properties: { owner: { type: "integer" } }, required: ["owner"] } },
-              { name: "implicitArr", in: "query", explode: false, schema: { items: { type: "integer" } } },
-              { name: "flat", in: "query", style: "deepObject", schema: { type: "object", additionalProperties: { type: "string" } } },
-            ],
-            responses: { "200": { description: "OK" } },
-          },
-        },
-      },
-    });
-
-    const ok = validator.validate({
-      method: "GET",
-      url: "/c?ids=a%2Cb,c&pipes=1%7C2%7c3&tuple=1,true,ok&meta[x-count]=3&choice[kind]=b&choice[value]=5&implicitObj[owner]=42&implicitArr=7,8&flat[item%5B0%5D]=val",
-    });
-    expect(ok.valid).toBe(true);
-    if (ok.valid) {
-      expect(ok.parameters.query).toEqual({
-        ids: ["a,b", "c"],
-        pipes: [1, 2, 3],
-        tuple: [1, true, "ok"],
-        meta: { "x-count": 3 },
-        choice: { kind: "b", value: "5" },
-        implicitObj: { owner: 42 },
-        implicitArr: [7, 8],
-        flat: { "item[0]": "val" },
-      });
-    }
-
-    const fromSearchParams = validator.validate({
-      method: "GET",
-      path: "/c",
-      query: new URLSearchParams("ids=a%2Cb,c"),
-    });
-    expect(fromSearchParams.valid).toBe(false);
-    if (!fromSearchParams.valid && fromSearchParams.code === "invalid_parameters") {
-      expect(fromSearchParams.issues).toEqual([expect.objectContaining({ location: "query", name: "ids" })]);
-    }
-
-    const nestedDeep = validator.validate({ method: "GET", url: "/c?flat[a][b]=val" });
-    expect(nestedDeep.valid).toBe(false);
-
-    const badImplicit = validator.validate({ method: "GET", url: "/c?implicitObj[owner]=abc" });
-    expect(badImplicit.valid).toBe(false);
-    if (!badImplicit.valid && badImplicit.code === "invalid_parameters") {
-      expect(badImplicit.issues).toEqual([expect.objectContaining({ location: "query", name: "implicitObj", path: "owner" })]);
-    }
-  });
-
-  it("ignores reserved OpenAPI headers, compiles Unicode regex patterns, validates low years, IPv6-IPv4, static path normalization, and rejects allowEmptyValue", async () => {
+  it("ignores reserved OpenAPI headers, compiles Unicode regex patterns, validates low years, IPv6-IPv4, and static path normalization", async () => {
     const validator = await createOpenAPIRequestValidator({
       openapi: "3.1.0",
       info: { title: "Interop API", version: "1.0.0" },
@@ -1131,19 +932,6 @@ paths:
           expect.objectContaining({ location: "query", name: "ip" }),
         ]),
       );
-    }
-
-    for (const parameter of [
-      { name: "badRe", in: "query", schema: { type: "string", pattern: "[" } },
-      { name: "empty", in: "query", allowEmptyValue: true, schema: { type: "boolean" } },
-    ]) {
-      await expect(
-        createOpenAPIRequestValidator({
-          openapi: "3.1.0",
-          info: { title: "Bad Contract", version: "1.0.0" },
-          paths: { "/x": { get: { parameters: [parameter], responses: { "200": { description: "OK" } } } } },
-        }),
-      ).rejects.toThrow(OpenAPIRequestValidatorContractError);
     }
   });
 });

@@ -2,10 +2,8 @@ import { readHeaderMap } from "../header-map.js";
 import type {
   OpenAPIDocument,
   OperationObject,
-  MediaTypeObject,
   ParameterObject,
   PathItemObject,
-  SchemaObject,
   ValidationError,
 } from "../types.js";
 import { parseOpenAPI } from "./parse.js";
@@ -110,14 +108,17 @@ export interface OpenAPIRequestValidatorOptions extends OpenAPIValidationOptions
   basePath?: string;
 }
 
+/**
+ * Supports parameters that hold one scalar value or a list of scalar values. Creation throws
+ * OpenAPIRequestValidatorContractError for every other parameter: objects, `content`, nested lists and
+ * combined schemas (`allOf`, `anyOf`, `oneOf`, `not`, `if`).
+ *
+ * A numeric value is returned as a number only when that number equals, or prints as, what the client sent. An `int64`
+ * beyond the safe integer range is returned as a bigint; any other inexact number is an invalid parameter.
+ */
 export interface OpenAPIRequestValidator {
   readonly document: OpenAPIDocument;
   validate(request: Request | OpenAPIRequestInput): OpenAPIRequestValidationResult;
-}
-
-export interface SchemaValueIssue {
-  path?: string;
-  message: string;
 }
 
 export class OpenAPIRequestValidatorContractError extends Error {
@@ -133,8 +134,7 @@ export class OpenAPIRequestValidatorContractError extends Error {
 const HTTP_METHODS = ["get", "put", "post", "delete", "options", "head", "patch", "trace"] as const;
 const METHOD_TOKEN_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 const CONTROL_CHAR_RE = /[\u0000-\u001F\u007F]/;
-const STRICT_NUMBER_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
-const EXACT_DEC_RE = /^([+-]?)(\d+)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/;
+const NUMBER_RE = /^([+-]?)(?:(\d+)(?:\.(\d*))?|\.(\d+))(?:[eE]([+-]?\d+))?$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const DATE_TIME_RE =
@@ -144,12 +144,7 @@ const PCHAR_NO_PCT_RE = /^[A-Za-z0-9\-._~!$&'()*+,;=:@]$/;
 const IGNORED_HEADER_PARAMETERS = new Set(["accept", "content-type", "authorization"]);
 const INT64_MIN = -(2n ** 63n);
 const INT64_MAX = (2n ** 63n) - 1n;
-const MAX_SAFE_INT_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
-const MIN_SAFE_INT_BIGINT = BigInt(Number.MIN_SAFE_INTEGER);
-const MAX_SCHEMA_DEPTH = 64;
-const MAX_UNIQUE_ITEMS_WORK = 50_000;
-const MAX_UNIQUE_ITEMS_CHARS = 500_000;
-const MAX_COERCION_BRANCHES = 32;
+const MAX_NUMBER_LENGTH = 400;
 
 type CompiledSegment =
   | { kind: "static"; literal: string }
@@ -158,24 +153,51 @@ type CompiledSegment =
 
 type SupportedParameterObject = ParameterObject & { in: OpenAPIParameterLocation };
 
-interface ExplodedObjectPlan {
-  kind: "closed" | "pattern" | "open";
-  declaredKeys: Set<string>;
-  patternRes: RegExp[];
-  otherExactKeys: Set<string>;
-  otherDeepObjectNames: string[];
+type ScalarType = "string" | "number" | "integer" | "boolean" | "null";
+
+/** An exact decimal, `mantissa * 10 ** exponent`, whose mantissa has no trailing zeros. */
+interface Decimal {
+  mantissa: bigint;
+  exponent: number;
+}
+
+interface ScalarRule {
+  types: ReadonlySet<ScalarType>;
+  /** Canonical keys (see scalarKey) of the values `const` and `enum` allow. */
+  allowed: ReadonlyArray<{ keys: ReadonlySet<string>; message: string }>;
+  bounds: ReadonlyArray<{ accepts: (order: number) => boolean; limit: Decimal; message: string }>;
+  multipleOf?: { divisor: Decimal; message: string };
+  minLength?: number;
+  maxLength?: number;
+  pattern?: RegExp;
+  format?: string;
+}
+
+interface ListRule {
+  item: ScalarRule;
+  minItems?: number;
+  maxItems?: number;
+  uniqueItems: boolean;
+  /** Splits one wire value into items; undefined when each item is its own `name=value` pair. */
+  delimiter?: RegExp | string;
+}
+
+interface CompiledParameter {
+  name: string;
+  in: OpenAPIParameterLocation;
+  required: boolean;
+  allowReserved: boolean;
+  rule: { kind: "scalar"; scalar: ScalarRule } | { kind: "list"; list: ListRule };
 }
 
 interface CompiledOperation {
   matched: OpenAPIMatchedOperation;
-  parameters: SupportedParameterObject[];
-  explodedPlans: Map<SupportedParameterObject, ExplodedObjectPlan>;
+  parameters: CompiledParameter[];
 }
 
 interface CompiledRoute {
   pathTemplate: string;
   segments: CompiledSegment[];
-  paramNames: string[];
   staticCount: number;
   staticLength: number;
   order: number;
@@ -299,6 +321,12 @@ function compileSegment(segment: string, pathTemplate: string, seenParams: Set<s
   return { kind: "partial", literals, names, staticLength };
 }
 
+/** True when `index` falls inside a `%XX` escape of a normalized segment, where no literal may start or end. */
+function splitsEscape(segment: string, index: number): boolean {
+  const escapeAt = (start: number) => start >= 0 && /^%[0-9A-F]{2}$/.test(segment.slice(start, start + 3));
+  return escapeAt(index - 1) || escapeAt(index - 2);
+}
+
 /** Matches a partial segment left to right without backtracking, so the work is linear in the segment length. */
 function matchPartialSegment(segment: Extract<CompiledSegment, { kind: "partial" }>, actual: string): string[] | null {
   const { literals, names } = segment;
@@ -308,13 +336,18 @@ function matchPartialSegment(segment: Extract<CompiledSegment, { kind: "partial"
     return null;
   }
   const end = actual.length - tail.length;
+  if (splitsEscape(actual, head.length) || splitsEscape(actual, end)) return null;
   const values: string[] = [];
   let pos = head.length;
   for (let i = 1; i < names.length; i += 1) {
-    const next = actual.indexOf(literals[i]!, pos + 1);
+    const literal = literals[i]!;
+    let next = actual.indexOf(literal, pos + 1);
+    while (next !== -1 && (splitsEscape(actual, next) || splitsEscape(actual, next + literal.length))) {
+      next = actual.indexOf(literal, next + 1);
+    }
     if (next === -1 || next >= end) return null;
     values.push(actual.slice(pos, next));
-    pos = next + literals[i]!.length;
+    pos = next + literal.length;
   }
   if (pos >= end) return null;
   values.push(actual.slice(pos, end));
@@ -344,13 +377,15 @@ function compareRoutes(a: CompiledRoute, b: CompiledRoute): number {
 function mergeParameters(
   pathParams: PathItemObject["parameters"],
   opParams: OperationObject["parameters"],
+  pathTemplate: string,
 ): SupportedParameterObject[] {
   const merged = new Map<string, SupportedParameterObject>();
   const add = (list?: Array<ParameterObject | { $ref: string }>) => {
     if (!Array.isArray(list)) return;
     for (const entry of list) {
-      if (!entry || typeof entry !== "object" || "$ref" in entry) continue;
-      if (entry.in !== "path" && entry.in !== "query" && entry.in !== "header" && entry.in !== "cookie") continue;
+      if (!entry || "$ref" in entry || (entry.in !== "path" && entry.in !== "query" && entry.in !== "header" && entry.in !== "cookie")) {
+        throw new OpenAPIRequestValidatorContractError(`Unsupported parameter declaration in '${pathTemplate}'`);
+      }
       if (entry.in === "header" && isIgnoredHeaderParameter(entry.name)) continue;
       const supported: SupportedParameterObject = { ...entry, in: entry.in };
       const key = `${supported.in}:${supported.in === "header" ? supported.name.toLowerCase() : supported.name}`;
@@ -373,25 +408,30 @@ function compileRoutes(document: OpenAPIDocument): CompiledRoute[] {
         `Invalid OpenAPI path '${pathTemplate}': paths must start with '/'`,
       );
     }
+    const seenParams = new Set<string>();
+    const segments = splitPathSegments(pathTemplate).map((segment) =>
+      compileSegment(segment, pathTemplate, seenParams),
+    );
     const operations = new Map<string, CompiledOperation>();
     for (const methodKey of HTTP_METHODS) {
       const operation = pathItem[methodKey];
       if (!operation || typeof operation !== "object") continue;
       const method = methodKey.toUpperCase();
-      const parameters = mergeParameters(pathItem.parameters, operation.parameters);
-      const explodedPlans = compileOperationParameters(parameters, pathTemplate);
+      const parameters = mergeParameters(pathItem.parameters, operation.parameters, pathTemplate).map((param) => {
+        if (param.in === "path" && !seenParams.has(param.name)) {
+          throw new OpenAPIRequestValidatorContractError(
+            `Path parameter '${param.name}' does not appear in the path template '${pathTemplate}'`,
+          );
+        }
+        return compileParameter(param, pathTemplate);
+      });
       operations.set(method, {
         matched: { method, pathTemplate, operationId: operation.operationId, operation },
         parameters,
-        explodedPlans,
       });
     }
     if (operations.size === 0) continue;
 
-    const seenParams = new Set<string>();
-    const segments = splitPathSegments(pathTemplate).map((segment) =>
-      compileSegment(segment, pathTemplate, seenParams),
-    );
     let staticCount = 0;
     let staticLength = 0;
     for (const segment of segments) {
@@ -405,7 +445,6 @@ function compileRoutes(document: OpenAPIDocument): CompiledRoute[] {
     routes.push({
       pathTemplate,
       segments,
-      paramNames: [...seenParams],
       staticCount,
       staticLength,
       order: order++,
@@ -465,38 +504,6 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return proto === null || Object.getPrototypeOf(proto) === null;
 }
 
-function compareBigIntToNumber(bi: bigint, num: number): -1 | 0 | 1 {
-  if (Number.isInteger(num)) {
-    const nb = BigInt(num);
-    return bi < nb ? -1 : bi > nb ? 1 : 0;
-  }
-  const floor = BigInt(Math.floor(num));
-  return bi <= floor ? -1 : 1;
-}
-
-function cmpNumeric(value: number | bigint, bound: number): number {
-  return typeof value === "bigint" ? compareBigIntToNumber(value, bound) : value < bound ? -1 : value > bound ? 1 : 0;
-}
-
-function jsonDeepEqual(a: unknown, b: unknown): boolean {
-  if (a === b) return true;
-  if (typeof a === "bigint" && typeof b === "number") return Number.isFinite(b) && compareBigIntToNumber(a, b) === 0;
-  if (typeof a === "number" && typeof b === "bigint") return Number.isFinite(a) && compareBigIntToNumber(b, a) === 0;
-  if (typeof a !== typeof b || a === null || b === null) return false;
-  if (Array.isArray(a) || Array.isArray(b)) {
-    return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => jsonDeepEqual(v, b[i]));
-  }
-  if (typeof a === "object" && typeof b === "object") {
-    const keysA = Object.keys(a);
-    const keysB = Object.keys(b);
-    if (keysA.length !== keysB.length) return false;
-    return keysA.every(
-      (k) => Object.hasOwn(b, k) && jsonDeepEqual(Reflect.get(a, k), Reflect.get(b, k)),
-    );
-  }
-  return false;
-}
-
 function isValidCalendarDate(year: number, month: number, day: number): boolean {
   if (month < 1 || month > 12 || day < 1) return false;
   const isLeap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
@@ -529,27 +536,7 @@ function isValidIPv6(value: string): boolean {
   return zones.length === 2 ? total < 8 : total === 8;
 }
 
-function checkFormat(value: unknown, format: string): string | null {
-  if (typeof value === "number") {
-    if (format === "int32" && (!Number.isInteger(value) || value < -2147483648 || value > 2147483647)) {
-      return "Value must be a 32-bit signed integer";
-    }
-    if (format === "int64" && (!Number.isInteger(value) || !Number.isSafeInteger(value))) {
-      return "Value must be a valid 64-bit integer";
-    }
-    return null;
-  }
-  if (typeof value === "bigint") {
-    if (format === "int32" && (value < -2147483648n || value > 2147483647n)) {
-      return "Value must be a 32-bit signed integer";
-    }
-    if (format === "int64" && (value < INT64_MIN || value > INT64_MAX)) {
-      return "Value must be a valid 64-bit integer";
-    }
-    return null;
-  }
-  if (typeof value !== "string") return null;
-
+function checkStringFormat(value: string, format: string): string | null {
   switch (format) {
     case "uuid":
       return UUID_RE.test(value) ? null : "Value must be a valid UUID";
@@ -609,1119 +596,387 @@ function checkFormat(value: unknown, format: string): string | null {
   }
 }
 
-function toDecimalParts(value: number | bigint): { mantissa: bigint; exp10: number } | null {
-  if (typeof value === "bigint") return { mantissa: value, exp10: 0 };
-  if (!Number.isFinite(value)) return null;
-  if (value === 0) return { mantissa: 0n, exp10: 0 };
-  const m = EXACT_DEC_RE.exec(String(value));
+/** Reads a decimal literal exactly, or returns null when it is not one of a supported length. */
+function parseDecimal(raw: string): Decimal | null {
+  const m = raw.length <= MAX_NUMBER_LENGTH ? NUMBER_RE.exec(raw) : null;
   if (!m) return null;
-  const sign = m[1] === "-" ? "-" : "";
-  const intPart = m[2]!;
-  const fracPart = m[3] ?? "";
-  const exp = m[4] ? Number(m[4]) : 0;
-  return { mantissa: BigInt(`${sign}${intPart}${fracPart}`), exp10: exp - fracPart.length };
+  const fraction = m[3] ?? m[4] ?? "";
+  const digits = `${m[2] ?? ""}${fraction}`;
+  const significant = digits.replace(/0+$/, "");
+  if (significant === "") return { mantissa: 0n, exponent: 0 };
+  return {
+    mantissa: BigInt(`${m[1] === "-" ? "-" : ""}${significant}`),
+    exponent: Number(m[5] ?? 0) - fraction.length + digits.length - significant.length,
+  };
 }
 
-function isMultipleOf(value: number | bigint, divisor: number): boolean {
-  if (!(divisor > 0) || !Number.isFinite(divisor)) return false;
-  const v = toDecimalParts(value);
-  const d = toDecimalParts(divisor);
-  if (!v || !d || d.mantissa === 0n) return false;
-  if (v.mantissa === 0n) return true;
-  const diff = v.exp10 - d.exp10;
-  if (diff >= 0) {
-    return (v.mantissa * (10n ** BigInt(diff))) % d.mantissa === 0n;
-  }
-  const shift = -diff;
-  const absMv = v.mantissa < 0n ? -v.mantissa : v.mantissa;
-  if (shift > absMv.toString().length) return false;
-  return absMv % (d.mantissa * (10n ** BigInt(shift))) === 0n;
+/** The decimal a finite number stands for: its exact value for an integer, else its shortest literal. */
+function numberToDecimal(value: number): Decimal {
+  return parseDecimal(Number.isInteger(value) ? BigInt(value).toString() : String(value))!;
 }
 
-function parseExactInteger(raw: string): bigint | null {
-  if (raw.length > 400) return null;
-  const m = /^([+-]?)(?:(\d+)(?:\.(\d*))?|\.(\d+))(?:[eE]([+-]?\d+))?$/.exec(raw);
-  if (!m) return null;
-  const sign = m[1] === "-" ? "-" : "";
-  const intPart = m[2] ?? "";
-  const fracPart = (m[3] ?? m[4] ?? "").replace(/0+$/, "");
-  const exp = m[5] ? Number(m[5]) : 0;
-  if (!Number.isSafeInteger(exp)) return null;
-  const effectiveExp = exp - fracPart.length;
-  if (effectiveExp < 0) return null;
-  const digits = `${intPart}${fracPart}`.replace(/^0+/, "");
-  if (digits.length === 0) return 0n;
-  if (digits.length + effectiveExp > 400) return null;
-  return BigInt(`${sign}${digits}${"0".repeat(effectiveExp)}`);
+function sameDecimal(a: Decimal, b: Decimal): boolean {
+  return a.mantissa === b.mantissa && a.exponent === b.exponent;
 }
 
-function canonicalKey(value: unknown, budget: { steps: number; chars: number }): string | null {
-  budget.steps += 1;
-  if (budget.steps > MAX_UNIQUE_ITEMS_WORK || budget.chars > MAX_UNIQUE_ITEMS_CHARS) return null;
-  let out: string;
-  if (value === null) out = "null";
-  else if (typeof value === "boolean") out = value ? "true" : "false";
-  else if (typeof value === "number") out = `n:${Object.is(value, -0) ? "0" : String(value)}`;
-  else if (typeof value === "bigint") out = `n:${value.toString()}`;
-  else if (typeof value === "string") out = `s:${JSON.stringify(value)}`;
-  else if (Array.isArray(value)) {
-    const parts: string[] = [];
-    for (const item of value) {
-      const key = canonicalKey(item, budget);
-      if (key === null) return null;
-      parts.push(key);
-    }
-    out = `[${parts.join(",")}]`;
-  } else if (typeof value === "object") {
-    const keys = Object.keys(value).sort();
-    const parts: string[] = [];
-    for (const k of keys) {
-      const key = canonicalKey(Reflect.get(value, k), budget);
-      if (key === null) return null;
-      parts.push(`${JSON.stringify(k)}:${key}`);
-    }
-    out = `{${parts.join(",")}}`;
+/** Scales two decimals to one exponent. Callers pass only values within the range of a finite number. */
+function alignDecimals(a: Decimal, b: Decimal): [bigint, bigint] {
+  const exponent = Math.min(a.exponent, b.exponent);
+  const scale = (d: Decimal) => d.mantissa * 10n ** BigInt(d.exponent - exponent);
+  return [scale(a), scale(b)];
+}
+
+/** True when `value` equals the decimal the client sent, or prints as it (as `0.1` and `1e23` do). */
+function keepsNumber(value: number, sent: Decimal): boolean {
+  return Number.isFinite(value) && (sameDecimal(numberToDecimal(value), sent) || sameDecimal(parseDecimal(String(value))!, sent));
+}
+
+function compareDecimals(a: Decimal, b: Decimal): number {
+  const [left, right] = alignDecimals(a, b);
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
+function isMultipleOf(value: Decimal, divisor: Decimal): boolean {
+  const [left, right] = alignDecimals(value, divisor);
+  return left % right === 0n;
+}
+
+/** One key per distinct JSON scalar, so equal numbers share a key and `1` never equals `"1"`. */
+function scalarKey(value: string | boolean | null | Decimal): string {
+  if (typeof value === "string") return `s:${value}`;
+  return typeof value === "object" && value !== null ? `n:${value.mantissa}e${value.exponent}` : String(value);
+}
+
+type ReadResult<T> = { ok: true; value: T; key: string } | { ok: false; messages: string[] };
+type ScalarValue = string | number | bigint | boolean | null;
+
+const rejected = (...messages: string[]): { ok: false; messages: string[] } => ({ ok: false, messages });
+
+function checkAllowed(key: string, rule: ScalarRule): string[] {
+  return rule.allowed.filter(({ keys }) => !keys.has(key)).map(({ message }) => message);
+}
+
+function readNumber(raw: string, rule: ScalarRule): ReadResult<ScalarValue> | null {
+  if (raw.length > MAX_NUMBER_LENGTH) return rejected(`Value must be at most ${MAX_NUMBER_LENGTH} characters to be read as a number`);
+  const sent = parseDecimal(raw);
+  if (!sent) return null;
+  const isInteger = sent.exponent >= 0;
+  if (!isInteger && !rule.types.has("number")) return rejected("Expected type integer, received a fractional number");
+
+  const parsed = sent.mantissa === 0n ? 0 : Number(raw);
+  let value: number | bigint = parsed;
+  let decimal = sent;
+  if (rule.format === "int64") {
+    const integer = isInteger && Number.isFinite(parsed) ? sent.mantissa * 10n ** BigInt(sent.exponent) : null;
+    if (integer === null || integer < INT64_MIN || integer > INT64_MAX) return rejected("Value must be a valid 64-bit integer");
+    if (!Number.isSafeInteger(parsed)) value = integer;
+  } else if (keepsNumber(parsed, sent) && (rule.types.has("number") || Number.isSafeInteger(parsed))) {
+    decimal = numberToDecimal(parsed);
   } else {
-    out = `u:${String(value)}`;
-  }
-  budget.chars += out.length;
-  return budget.chars > MAX_UNIQUE_ITEMS_CHARS ? null : out;
-}
-
-function actualJsonType(value: unknown): string {
-  if (value === null) return "null";
-  if (Array.isArray(value)) return "array";
-  if (typeof value === "bigint") return "integer";
-  return typeof value;
-}
-
-function hasInt64Format(schema: SchemaObject | boolean, depth = 0): boolean {
-  if (!schema || typeof schema !== "object" || depth > 8) return false;
-  if (schema.format === "int64") return true;
-  if (Array.isArray(schema.allOf)) {
-    return schema.allOf.some((sub) => hasInt64Format(sub as SchemaObject | boolean, depth + 1));
-  }
-  return false;
-}
-
-function matchesSchemaType(value: unknown, expected: string, allowInt64 = false): boolean {
-  if (expected === "integer") {
-    if (typeof value === "number") return Number.isSafeInteger(value);
-    if (typeof value === "bigint") return allowInt64;
-    return false;
-  }
-  if (expected === "number") {
-    if (typeof value === "number") return Number.isFinite(value);
-    if (typeof value === "bigint") return allowInt64;
-    return false;
-  }
-  if (expected === "object") return typeof value === "object" && value !== null && !Array.isArray(value);
-  return actualJsonType(value) === expected;
-}
-
-function testPattern(pattern: string, value: string): boolean | null {
-  try {
-    return new RegExp(pattern, "u").test(value);
-  } catch {
-    return null;
-  }
-}
-
-export function validateSchemaValue(
-  value: unknown,
-  schema: SchemaObject | boolean,
-  path = "",
-  depth = 0,
-): SchemaValueIssue[] {
-  const issues: SchemaValueIssue[] = [];
-  const state = { int64Accepted: false };
-  collectSchemaIssues(value, schema, path, depth, issues, false, state);
-  if (typeof value === "bigint" && issues.length === 0 && !state.int64Accepted) {
-    issues.push(path ? { path, message: "Integer value is outside the exactly representable range" } : { message: "Integer value is outside the exactly representable range" });
-  }
-  return issues;
-}
-
-function schemaAcceptsWithState(
-  value: unknown,
-  schema: unknown,
-  path: string,
-  depth: number,
-  allowInt64: boolean,
-): { ok: boolean; int64Accepted: boolean } {
-  const subIssues: SchemaValueIssue[] = [];
-  const subState = { int64Accepted: false };
-  collectSchemaIssues(value, schema as SchemaObject | boolean, path, depth, subIssues, allowInt64, subState);
-  const ok = subIssues.length === 0 && (typeof value !== "bigint" || allowInt64 || subState.int64Accepted);
-  return { ok, int64Accepted: subState.int64Accepted };
-}
-
-function schemaAccepts(value: unknown, schema: unknown, path: string, depth: number, allowInt64 = false): boolean {
-  return schemaAcceptsWithState(value, schema, path, depth, allowInt64).ok;
-}
-
-/** Appends issues to one shared list, so nested results never pass through a spread call. */
-function collectSchemaIssues(
-  value: unknown,
-  schema: SchemaObject | boolean,
-  path: string,
-  depth: number,
-  issues: SchemaValueIssue[],
-  allowInt64 = false,
-  state = { int64Accepted: false },
-): void {
-  const push = (message: string, subPath = path) => {
-    issues.push(subPath ? { path: subPath, message } : { message });
-  };
-  if (depth > MAX_SCHEMA_DEPTH) {
-    push("Schema validation exceeded maximum depth");
-    return;
-  }
-  if (typeof schema === "boolean") {
-    if (!schema) push("Value is disallowed by schema");
-    return;
-  }
-  if (!schema || typeof schema !== "object") return;
-  const effectiveInt64 = allowInt64 || hasInt64Format(schema);
-  const sameValueChild = (childSchema: unknown) =>
-    collectSchemaIssues(value, childSchema as SchemaObject | boolean, path, depth + 1, issues, effectiveInt64, state);
-  const child = (childValue: unknown, childSchema: unknown, childPath: string) => {
-    const startLen = issues.length;
-    const childState = { int64Accepted: false };
-    collectSchemaIssues(childValue, childSchema as SchemaObject | boolean, childPath, depth + 1, issues, false, childState);
-    if (typeof childValue === "bigint" && issues.length === startLen && !childState.int64Accepted) {
-      push("Integer value is outside the exactly representable range", childPath);
-    }
-  };
-
-  const types = Array.isArray(schema.type)
-    ? schema.type.filter((t): t is string => typeof t === "string")
-    : typeof schema.type === "string"
-      ? [schema.type]
-      : [];
-
-  if (types.length > 0 && !types.some((t) => matchesSchemaType(value, t, effectiveInt64))) {
-    const unsafeInteger =
-      (types.includes("integer") || types.includes("number")) &&
-      (typeof value === "bigint" || (typeof value === "number" && Number.isInteger(value)));
-    push(
-      unsafeInteger
+    return rejected(
+      isInteger
         ? "Integer value is outside the exactly representable range"
-        : `Expected type ${types.join(" | ")}, received ${actualJsonType(value)}`,
+        : "Number has more precision than can be represented exactly",
     );
-    return;
   }
 
-  if (Object.hasOwn(schema, "const") && !jsonDeepEqual(value, schema.const)) {
-    push(`Value must equal ${JSON.stringify(schema.const)}`);
+  const key = scalarKey(decimal);
+  const messages = checkAllowed(key, rule);
+  for (const { accepts, limit, message } of rule.bounds) {
+    if (!accepts(compareDecimals(decimal, limit))) messages.push(message);
   }
-  if (Array.isArray(schema.enum) && !schema.enum.some((entry) => jsonDeepEqual(value, entry))) {
-    push(`Value must be one of ${JSON.stringify(schema.enum)}`);
+  if (rule.multipleOf && !isMultipleOf(decimal, rule.multipleOf.divisor)) messages.push(rule.multipleOf.message);
+  if (rule.format === "int32" && (!isInteger || parsed < -2147483648 || parsed > 2147483647)) {
+    messages.push("Value must be a 32-bit signed integer");
   }
-
-  if (typeof value === "string") {
-    const length = [...value].length;
-    if (typeof schema.minLength === "number" && length < schema.minLength) {
-      push(`String length must be at least ${schema.minLength}`);
-    }
-    if (typeof schema.maxLength === "number" && length > schema.maxLength) {
-      push(`String length must be at most ${schema.maxLength}`);
-    }
-    if (typeof schema.pattern === "string") {
-      const matched = testPattern(schema.pattern, value);
-      if (matched === null) push(`Invalid schema pattern '${schema.pattern}'`);
-      else if (!matched) push(`String does not match pattern '${schema.pattern}'`);
-    }
-  }
-
-  if ((typeof value === "number" && Number.isFinite(value)) || typeof value === "bigint") {
-    if (typeof schema.minimum === "number") {
-      const cmp = cmpNumeric(value, schema.minimum);
-      if (schema.exclusiveMinimum === true ? cmp <= 0 : cmp < 0) {
-        push(`Value must be ${schema.exclusiveMinimum === true ? "greater than" : "at least"} ${schema.minimum}`);
-      }
-    }
-    if (typeof schema.exclusiveMinimum === "number" && cmpNumeric(value, schema.exclusiveMinimum) <= 0) {
-      push(`Value must be greater than ${schema.exclusiveMinimum}`);
-    }
-    if (typeof schema.maximum === "number") {
-      const cmp = cmpNumeric(value, schema.maximum);
-      if (schema.exclusiveMaximum === true ? cmp >= 0 : cmp > 0) {
-        push(`Value must be ${schema.exclusiveMaximum === true ? "less than" : "at most"} ${schema.maximum}`);
-      }
-    }
-    if (typeof schema.exclusiveMaximum === "number" && cmpNumeric(value, schema.exclusiveMaximum) >= 0) {
-      push(`Value must be less than ${schema.exclusiveMaximum}`);
-    }
-    if (typeof schema.multipleOf === "number" && !isMultipleOf(value, schema.multipleOf)) {
-      push(`Value must be a multiple of ${schema.multipleOf}`);
-    }
-  }
-
-  if (typeof schema.format === "string") {
-    const formatError = checkFormat(value, schema.format);
-    if (formatError) push(formatError);
-    else if (schema.format === "int64" && typeof value === "bigint") state.int64Accepted = true;
-  }
-
-  if (Array.isArray(value)) {
-    const overMaxItems = typeof schema.maxItems === "number" && value.length > schema.maxItems;
-    if (typeof schema.minItems === "number" && value.length < schema.minItems) {
-      push(`Array must contain at least ${schema.minItems} item(s)`);
-    }
-    if (overMaxItems) {
-      push(`Array must contain at most ${schema.maxItems} item(s)`);
-    }
-    if (schema.uniqueItems === true && !overMaxItems) {
-      const seen = new Set<string>();
-      const budget = { steps: 0, chars: 0 };
-      for (let i = 0; i < value.length; i += 1) {
-        const key = canonicalKey(value[i], budget);
-        if (key === null) {
-          push("Array uniqueness validation exceeded supported work budget");
-          break;
-        }
-        if (seen.has(key)) {
-          push("Array items must be unique");
-          break;
-        }
-        seen.add(key);
-      }
-    }
-    const prefixItems = Array.isArray(schema.prefixItems) ? schema.prefixItems : [];
-    for (let i = 0; i < value.length; i += 1) {
-      const itemSchema = i < prefixItems.length ? prefixItems[i] : schema.items;
-      if (itemSchema !== undefined) child(value[i], itemSchema, path ? `${path}[${i}]` : `[${i}]`);
-    }
-    if (schema.contains !== undefined) {
-      let count = 0;
-      for (let i = 0; i < value.length; i += 1) {
-        if (schemaAccepts(value[i], schema.contains, path, depth + 1)) count += 1;
-      }
-      const min = typeof schema.minContains === "number" ? schema.minContains : 1;
-      if (count < min) push(`Array must contain at least ${min} matching item(s)`);
-      if (typeof schema.maxContains === "number" && count > schema.maxContains) {
-        push(`Array must contain at most ${schema.maxContains} matching item(s)`);
-      }
-    }
-  }
-
-  if (typeof value === "object" && value !== null && !Array.isArray(value)) {
-    const keys = Object.keys(value);
-    if (typeof schema.minProperties === "number" && keys.length < schema.minProperties) {
-      push(`Object must have at least ${schema.minProperties} properties`);
-    }
-    if (typeof schema.maxProperties === "number" && keys.length > schema.maxProperties) {
-      push(`Object must have at most ${schema.maxProperties} properties`);
-    }
-    if (Array.isArray(schema.required)) {
-      for (const req of schema.required) {
-        if (typeof req === "string" && !Object.hasOwn(value, req)) {
-          push(`Missing required property '${req}'`, path ? `${path}.${req}` : req);
-        }
-      }
-    }
-    if (isPlainRecord(schema.dependentRequired)) {
-      for (const [key, needed] of Object.entries(schema.dependentRequired)) {
-        if (!Object.hasOwn(value, key) || !Array.isArray(needed)) continue;
-        for (const req of needed) {
-          if (typeof req === "string" && !Object.hasOwn(value, req)) {
-            push(`Property '${req}' is required when '${key}' is present`, path ? `${path}.${req}` : req);
-          }
-        }
-      }
-    }
-    const properties = isPlainRecord(schema.properties) ? schema.properties : undefined;
-    const patternProperties = isPlainRecord(schema.patternProperties) ? schema.patternProperties : undefined;
-    for (const key of keys) {
-      const propPath = path ? `${path}.${key}` : key;
-      const propVal = Reflect.get(value, key);
-      if (schema.propertyNames !== undefined && !schemaAccepts(key, schema.propertyNames, propPath, depth + 1)) {
-        push(`Property name '${key}' is not allowed`, propPath);
-      }
-      let evaluated = false;
-      if (properties && Object.hasOwn(properties, key)) {
-        evaluated = true;
-        child(propVal, properties[key], propPath);
-      }
-      for (const [pattern, patternSchema] of Object.entries(patternProperties ?? {})) {
-        const matched = testPattern(pattern, key);
-        if (matched === null) push(`Invalid schema pattern '${pattern}'`, propPath);
-        if (!matched) continue;
-        evaluated = true;
-        child(propVal, patternSchema, propPath);
-      }
-      if (evaluated) continue;
-      if (schema.additionalProperties === false) {
-        push(`Additional property '${key}' is not allowed`, propPath);
-      } else if (schema.additionalProperties && typeof schema.additionalProperties === "object") {
-        child(propVal, schema.additionalProperties, propPath);
-      }
-    }
-  }
-
-  if (Array.isArray(schema.allOf)) {
-    for (const sub of schema.allOf) sameValueChild(sub);
-  }
-  if (Array.isArray(schema.anyOf)) {
-    const matches = schema.anyOf.map((sub) => schemaAcceptsWithState(value, sub, path, depth + 1, effectiveInt64));
-    const winner = matches.find((m) => m.ok);
-    if (!winner) push("Value did not match any allowed schema");
-    else if (winner.int64Accepted) state.int64Accepted = true;
-  }
-  if (Array.isArray(schema.oneOf)) {
-    const matches = schema.oneOf
-      .map((sub) => schemaAcceptsWithState(value, sub, path, depth + 1, effectiveInt64))
-      .filter((m) => m.ok);
-    if (matches.length !== 1) push(`Value must match exactly one schema (matched ${matches.length})`);
-    else if (matches[0]!.int64Accepted) state.int64Accepted = true;
-  }
-  if (schema.not !== undefined && schemaAccepts(value, schema.not, path, depth + 1, effectiveInt64)) {
-    push("Value must not match disallowed schema");
-  }
-  if (schema.if !== undefined) {
-    const branch = schemaAccepts(value, schema.if, path, depth + 1, effectiveInt64) ? schema.then : schema.else;
-    if (branch !== undefined) sameValueChild(branch);
-  }
+  return messages.length > 0 ? { ok: false, messages } : { ok: true, value, key };
 }
 
-const OBJECT_STRUCTURAL_KEYS = [
-  "properties", "patternProperties", "additionalProperties", "required", "minProperties", "maxProperties",
-  "propertyNames", "dependentRequired",
-] as const;
-const ARRAY_STRUCTURAL_KEYS = [
-  "items", "prefixItems", "contains", "minItems", "maxItems", "uniqueItems", "minContains", "maxContains",
-] as const;
-const NUMBER_STRUCTURAL_KEYS = ["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf"] as const;
-const STRING_STRUCTURAL_KEYS = ["minLength", "maxLength", "pattern"] as const;
-
-function collectExpectedTypes(
-  schema: SchemaObject | boolean | undefined,
-  out = new Set<string>(),
-  depth = 0,
-): Set<string> {
-  if (!schema || typeof schema !== "object" || depth > 8) return out;
-  const hasExplicitType = typeof schema.type === "string" || Array.isArray(schema.type);
-  if (typeof schema.type === "string") out.add(schema.type);
-  else if (Array.isArray(schema.type)) {
-    for (const t of schema.type) if (typeof t === "string") out.add(t);
+function readString(raw: string, rule: ScalarRule): ReadResult<ScalarValue> {
+  const key = scalarKey(raw);
+  const messages = checkAllowed(key, rule);
+  if (rule.minLength !== undefined || rule.maxLength !== undefined) {
+    const length = [...raw].length;
+    if (rule.minLength !== undefined && length < rule.minLength) messages.push(`String length must be at least ${rule.minLength}`);
+    if (rule.maxLength !== undefined && length > rule.maxLength) messages.push(`String length must be at most ${rule.maxLength}`);
   }
-  if (Object.hasOwn(schema, "const")) out.add(actualJsonType(schema.const));
-  if (Array.isArray(schema.enum)) {
-    for (const entry of schema.enum) out.add(actualJsonType(entry));
-  }
-  if (!hasExplicitType) {
-    if (OBJECT_STRUCTURAL_KEYS.some((k) => schema[k] !== undefined)) out.add("object");
-    if (ARRAY_STRUCTURAL_KEYS.some((k) => schema[k] !== undefined)) out.add("array");
-    if (NUMBER_STRUCTURAL_KEYS.some((k) => schema[k] !== undefined)) out.add("number");
-    if (STRING_STRUCTURAL_KEYS.some((k) => schema[k] !== undefined)) out.add("string");
-    if (schema.format === "int32" || schema.format === "int64") out.add("integer");
-  }
-  for (const key of ["allOf", "anyOf", "oneOf"] as const) {
-    const list = schema[key];
-    if (Array.isArray(list)) {
-      for (const sub of list) collectExpectedTypes(sub as SchemaObject | boolean, out, depth + 1);
-    }
-  }
-  if (schema.then !== undefined) collectExpectedTypes(schema.then as SchemaObject | boolean, out, depth + 1);
-  if (schema.else !== undefined) collectExpectedTypes(schema.else as SchemaObject | boolean, out, depth + 1);
-  return out;
+  if (rule.pattern && !rule.pattern.test(raw)) messages.push(`String does not match pattern '${rule.pattern.source}'`);
+  const formatError = rule.format === undefined ? null : checkStringFormat(raw, rule.format);
+  if (formatError) messages.push(formatError);
+  return messages.length > 0 ? { ok: false, messages } : { ok: true, value: raw, key };
 }
 
-function coerceScalar(raw: string, schema: SchemaObject | boolean | undefined): unknown {
-  const types = collectExpectedTypes(schema);
-  if (types.size === 0) return raw;
-  const allowsString = types.has("string");
-  if (allowsString && (schema === undefined || validateSchemaValue(raw, schema).length === 0)) {
-    return raw;
-  }
-
-  const candidates: unknown[] = [];
-  if (types.has("boolean")) {
-    if (raw === "true") candidates.push(true);
-    else if (raw === "false") candidates.push(false);
-  }
+/** Reads one wire value as the first declared type that accepts it, trying string before the others. */
+function readScalar(raw: string, rule: ScalarRule): ReadResult<ScalarValue> {
+  const { types } = rule;
+  const results: ReadResult<ScalarValue>[] = [];
+  const literal = (value: boolean | null) => {
+    const key = scalarKey(value);
+    const messages = checkAllowed(key, rule);
+    results.push(messages.length > 0 ? { ok: false, messages } : { ok: true, value, key });
+  };
+  if (types.has("string")) results.push(readString(raw, rule));
+  if (types.has("boolean") && (raw === "true" || raw === "false")) literal(raw === "true");
   if (types.has("integer") || types.has("number")) {
-    if (STRICT_NUMBER_RE.test(raw)) {
-      const exactInt = parseExactInteger(raw);
-      if (exactInt !== null) {
-        if (exactInt >= MIN_SAFE_INT_BIGINT && exactInt <= MAX_SAFE_INT_BIGINT) {
-          candidates.push(Number(exactInt));
-        } else {
-          const parsed = Number(raw);
-          if (!types.has("integer") && Number.isFinite(parsed) && Number.isInteger(parsed) && BigInt(parsed) === exactInt) {
-            candidates.push(parsed);
-          }
-          candidates.push(exactInt);
-        }
-      } else if (raw.length <= 400) {
-        const parsed = Number(raw);
-        if (Number.isFinite(parsed)) candidates.push(parsed);
-      }
-    }
+    const read = readNumber(raw, rule);
+    if (read) results.push(read);
   }
-  if (types.has("null") && raw === "null") {
-    candidates.push(null);
-  }
+  if (types.has("null") && raw === "null") literal(null);
+  return results.find((result) => result.ok) ?? results[0] ?? rejected(`Expected type ${[...types].join(" | ")}`);
+}
 
-  if (schema !== undefined) {
-    for (const candidate of candidates) {
-      if (validateSchemaValue(candidate, schema).length === 0) return candidate;
+const SCALAR_TYPES: ReadonlySet<unknown> = new Set<ScalarType>(["string", "number", "integer", "boolean", "null"]);
+const isAnyValue = () => true;
+const isCount = (value: unknown) => Number.isSafeInteger(value) && (value as number) >= 0;
+const isNumber = (value: unknown) => typeof value === "number" && Number.isFinite(value);
+const isBound = (value: unknown) => isNumber(value) || typeof value === "boolean";
+const isText = (value: unknown) => typeof value === "string";
+
+/** The schema keywords a parameter may use, with the values each accepts. Every other keyword is refused. */
+const SCHEMA_KEYWORDS = new Map<string, (value: unknown) => boolean>([
+  ...["minLength", "maxLength", "minItems", "maxItems"].map((key) => [key, isCount] as const),
+  ...["minimum", "maximum"].map((key) => [key, isNumber] as const),
+  // OpenAPI 3.0 documents keep their boolean form after upconversion.
+  ...["exclusiveMinimum", "exclusiveMaximum"].map((key) => [key, isBound] as const),
+  ["multipleOf", (value) => isNumber(value) && (value as number) > 0],
+  ["pattern", isText],
+  ["format", isText],
+  ["enum", Array.isArray],
+  ["uniqueItems", (value) => typeof value === "boolean"],
+  ...[
+    "type", "const", "items", "$schema", "$id", "$anchor", "$comment", "$defs", "definitions", "title", "description",
+    "default", "examples", "example", "deprecated", "readOnly", "writeOnly", "nullable", "xml", "externalDocs",
+    "contentEncoding", "contentMediaType", "contentSchema",
+  ].map((key) => [key, isAnyValue] as const),
+]);
+
+function readSchema(schema: unknown, where: string): Record<string, unknown> {
+  if (!isPlainRecord(schema)) {
+    throw new OpenAPIRequestValidatorContractError(`Unsupported schema for ${where}: declare a schema object with a type`);
+  }
+  if ([schema.type].flat().includes("object")) {
+    throw new OpenAPIRequestValidatorContractError(`Unsupported object schema for ${where}`);
+  }
+  for (const [key, value] of Object.entries(schema)) {
+    if (key.startsWith("x-")) continue;
+    const accepts = SCHEMA_KEYWORDS.get(key);
+    if (!accepts) throw new OpenAPIRequestValidatorContractError(`Unsupported schema keyword '${key}' for ${where}`);
+    if (!accepts(value)) throw new OpenAPIRequestValidatorContractError(`Invalid value of schema keyword '${key}' for ${where}`);
+  }
+  return schema;
+}
+
+function compileScalar(schema: Record<string, unknown>, where: string): ScalarRule {
+  const refuse = (detail: string) => new OpenAPIRequestValidatorContractError(`Unsupported schema for ${where}: ${detail}`);
+
+  const constants: Array<{ values: unknown[]; message: string }> = [];
+  if (Object.hasOwn(schema, "const")) {
+    constants.push({ values: [schema.const], message: `Value must equal ${JSON.stringify(schema.const)}` });
+  }
+  if (Array.isArray(schema.enum)) {
+    constants.push({ values: schema.enum, message: `Value must be one of ${JSON.stringify(schema.enum)}` });
+  }
+  const types = new Set<ScalarType>();
+  const allowed = constants.map(({ values, message }) => {
+    const keys = values.map((value) => {
+      if (value !== null && typeof value !== "string" && typeof value !== "boolean" && !isNumber(value)) {
+        throw refuse("const and enum values must be scalars");
+      }
+      if (schema.type === undefined) types.add(value === null ? "null" : (typeof value as ScalarType));
+      return scalarKey(typeof value === "number" ? numberToDecimal(value) : (value as string | boolean | null));
+    });
+    return { keys: new Set(keys), message };
+  });
+  for (const type of schema.type === undefined ? [] : [schema.type].flat()) {
+    if (!SCALAR_TYPES.has(type)) throw refuse(`type '${String(type)}' is not supported for a single value`);
+    types.add(type as ScalarType);
+  }
+  if (types.size === 0) throw refuse("declare a type");
+
+  const bounds: Array<ScalarRule["bounds"][number]> = [];
+  const { minimum, maximum, exclusiveMinimum, exclusiveMaximum, multipleOf } = schema;
+  const bound = (limit: unknown, accepts: (order: number) => boolean, label: string) => {
+    if (typeof limit === "number") bounds.push({ accepts, limit: numberToDecimal(limit), message: `Value must be ${label} ${limit}` });
+  };
+  const above = (order: number) => order > 0;
+  const below = (order: number) => order < 0;
+  if (exclusiveMinimum === true) bound(minimum, above, "greater than");
+  else bound(minimum, (order) => order >= 0, "at least");
+  if (exclusiveMaximum === true) bound(maximum, below, "less than");
+  else bound(maximum, (order) => order <= 0, "at most");
+  bound(exclusiveMinimum, above, "greater than");
+  bound(exclusiveMaximum, below, "less than");
+
+  let pattern: RegExp | undefined;
+  if (typeof schema.pattern === "string") {
+    try {
+      pattern = new RegExp(schema.pattern, "u");
+    } catch {
+      throw refuse(`pattern '${schema.pattern}' is not a valid Unicode regular expression`);
     }
   }
-  if (allowsString) return raw;
-  return candidates.length > 0 ? candidates[0] : raw;
+  return {
+    types,
+    allowed,
+    bounds,
+    ...(typeof multipleOf === "number"
+      ? { multipleOf: { divisor: numberToDecimal(multipleOf), message: `Value must be a multiple of ${multipleOf}` } }
+      : {}),
+    minLength: schema.minLength as number | undefined,
+    maxLength: schema.maxLength as number | undefined,
+    pattern,
+    format: schema.format as string | undefined,
+  };
+}
+
+const LIST_STYLES: Record<OpenAPIParameterLocation, readonly string[]> = {
+  path: ["simple"],
+  query: ["form", "spaceDelimited", "pipeDelimited"],
+  header: ["simple"],
+  cookie: ["form"],
+};
+const DELIMITERS: Record<string, RegExp | string> = {
+  simple: ",",
+  form: ",",
+  spaceDelimited: /\+|%20| /i,
+  pipeDelimited: /\||%7C/i,
+};
+
+/** Compiles one parameter, refusing any declaration this validator cannot read exactly. */
+function compileParameter(param: SupportedParameterObject, pathTemplate: string): CompiledParameter {
+  const where = `${param.in} parameter '${param.name}' of '${pathTemplate}'`;
+  const refuse = (detail: string) => new OpenAPIRequestValidatorContractError(`Unsupported ${detail} for ${where}`);
+  if (param.content !== undefined) throw refuse("content");
+  if (param.allowEmptyValue === true) throw refuse("allowEmptyValue");
+
+  const formLocation = param.in === "query" || param.in === "cookie";
+  const style = param.style ?? (formLocation ? "form" : "simple");
+  const schema = readSchema(param.schema, where);
+  // A nullable list has type ["array", "null"]; its wire form is always a list.
+  const types = [schema.type].flat();
+  const isList = types.includes("array") && types.every((type) => type === "array" || type === "null");
+  if (!LIST_STYLES[param.in].includes(style) || (!isList && style.endsWith("Delimited"))) throw refuse(`style '${style}'`);
+
+  const compiled = {
+    name: param.name,
+    in: param.in,
+    required: param.required === true || param.in === "path",
+    allowReserved: param.in === "query" && param.allowReserved === true,
+  };
+  if (!isList) return { ...compiled, rule: { kind: "scalar", scalar: compileScalar(schema, where) } };
+
+  if (Object.hasOwn(schema, "const") || schema.enum !== undefined) throw refuse("const or enum on a list");
+  const exploded = formLocation && (param.explode ?? style === "form");
+  // With allowReserved, a delimiter inside an item looks the same as one between items.
+  if (compiled.allowReserved && !exploded) throw refuse("allowReserved on a delimited list");
+  return {
+    ...compiled,
+    rule: {
+      kind: "list",
+      list: {
+        item: compileScalar(readSchema(schema.items, `the items of ${where}`), `the items of ${where}`),
+        minItems: schema.minItems as number | undefined,
+        maxItems: schema.maxItems as number | undefined,
+        uniqueItems: schema.uniqueItems === true,
+        delimiter: exploded ? undefined : DELIMITERS[style],
+      },
+    },
+  };
 }
 
 interface WireEntry {
-  rawKey: string;
-  key: string;
   value: string;
   encoded: boolean;
 }
 
-/** Wire values for one parameter location, preserving per-entry encoding state and raw keys. */
+/** Wire values for one parameter location by name, each with its own encoding state. */
 interface ParameterSource {
-  entries: WireEntry[];
   byKey: Map<string, WireEntry[]>;
   decode: (raw: string) => string;
 }
 
-type Coerced = { ok: true; value: unknown } | { ok: false; message: string };
-
-class ParameterShapeError extends Error {}
-
-const SUPPORTED_STYLES: Record<OpenAPIParameterLocation, readonly string[]> = {
-  path: ["simple"],
-  query: ["form", "deepObject", "spaceDelimited", "pipeDelimited"],
-  header: ["simple"],
-  cookie: ["form"],
-};
-const SCHEMA_KEYWORDS = new Set([
-  "type", "enum", "const", "minLength", "maxLength", "pattern", "minimum", "maximum", "exclusiveMinimum",
-  "exclusiveMaximum", "multipleOf", "format", "minItems", "maxItems", "uniqueItems", "prefixItems", "items",
-  "contains", "minContains", "maxContains", "minProperties", "maxProperties", "required", "properties",
-  "patternProperties", "additionalProperties", "propertyNames", "dependentRequired", "allOf", "anyOf", "oneOf",
-  "not", "if", "then", "else", "$schema", "$id", "$anchor", "$comment", "$defs", "definitions", "title",
-  "description", "default", "examples", "example", "deprecated", "readOnly", "writeOnly", "nullable",
-  "discriminator", "xml", "externalDocs", "contentEncoding", "contentMediaType", "contentSchema",
-]);
-const SUBSCHEMA_KEYS = ["items", "contains", "additionalProperties", "propertyNames", "not", "if", "then", "else"];
-const SUBSCHEMA_LIST_KEYS = ["prefixItems", "allOf", "anyOf", "oneOf"];
-const SUBSCHEMA_MAP_KEYS = ["properties", "patternProperties"];
-
 const decodeQueryComponent = (raw: string) => decodeURIComponent(raw.replace(/\+/g, " "));
 
-function decodeEntryValue(entry: WireEntry, source: ParameterSource): string {
-  return entry.encoded ? source.decode(entry.value) : entry.value;
-}
-
-function assertSupportedSchema(schema: unknown, where: string, seen = new Set<object>()): void {
-  if (!schema || typeof schema !== "object" || seen.has(schema)) return;
-  seen.add(schema);
-  const record = schema as Record<string, unknown>;
-  for (const key of Object.keys(record)) {
-    if (!key.startsWith("x-") && !SCHEMA_KEYWORDS.has(key)) {
-      throw new OpenAPIRequestValidatorContractError(`Unsupported schema keyword '${key}' in ${where}`);
-    }
-  }
-  if (typeof record.pattern === "string") {
-    try {
-      new RegExp(record.pattern, "u");
-    } catch {
-      throw new OpenAPIRequestValidatorContractError(`Invalid Unicode regular expression pattern '${record.pattern}' in ${where}`);
-    }
-  }
-  if (isPlainRecord(record.patternProperties)) {
-    for (const pattern of Object.keys(record.patternProperties)) {
-      try {
-        new RegExp(pattern, "u");
-      } catch {
-        throw new OpenAPIRequestValidatorContractError(`Invalid Unicode patternProperties expression '${pattern}' in ${where}`);
-      }
-    }
-  }
-  for (const key of SUBSCHEMA_KEYS) assertSupportedSchema(record[key], where, seen);
-  for (const key of SUBSCHEMA_LIST_KEYS) {
-    const list = record[key];
-    if (Array.isArray(list)) for (const sub of list) assertSupportedSchema(sub, where, seen);
-  }
-  for (const key of SUBSCHEMA_MAP_KEYS) {
-    const map = record[key];
-    if (isPlainRecord(map)) for (const sub of Object.values(map)) assertSupportedSchema(sub, where, seen);
-  }
-}
-
-/** Expands composition keywords into bounded conjunction branches for schema-aware wire coercion. */
-function expandCoercionBranches(
-  schema: unknown,
-  where: string,
-  depth = 0,
-  ancestors = new Set<object>(),
-): SchemaObject[][] {
-  if (!schema || typeof schema !== "object" || depth > 8 || ancestors.has(schema)) return [[]];
-  const record = schema as SchemaObject;
-  const nextAncestors = new Set(ancestors);
-  nextAncestors.add(record);
-  let current: SchemaObject[][] = [[record]];
-
-  const product = (left: SchemaObject[][], right: SchemaObject[][]): SchemaObject[][] => {
-    if (left.length * right.length > MAX_COERCION_BRANCHES) {
-      throw new OpenAPIRequestValidatorContractError(
-        `Parameter schema composition exceeds ${MAX_COERCION_BRANCHES} coercion branches in ${where}`,
-      );
-    }
-    const merged: SchemaObject[][] = [];
-    for (const a of left) for (const b of right) merged.push([...a, ...b]);
-    return merged;
-  };
-
-  if (Array.isArray(record.allOf)) {
-    for (const sub of record.allOf) {
-      current = product(current, expandCoercionBranches(sub, where, depth + 1, nextAncestors));
-    }
-  }
-  for (const key of ["anyOf", "oneOf"] as const) {
-    const list = record[key];
-    if (!Array.isArray(list) || list.length === 0) continue;
-    const alts: SchemaObject[][] = [];
-    for (const sub of list) {
-      alts.push(...expandCoercionBranches(sub, where, depth + 1, nextAncestors));
-      if (alts.length > MAX_COERCION_BRANCHES) {
-        throw new OpenAPIRequestValidatorContractError(
-          `Parameter schema composition exceeds ${MAX_COERCION_BRANCHES} coercion branches in ${where}`,
-        );
-      }
-    }
-    if (alts.length > 0) current = product(current, alts);
-  }
-  if (record.if !== undefined && (record.then !== undefined || record.else !== undefined)) {
-    const condAlts: SchemaObject[][] = [
-      ...(record.then !== undefined ? expandCoercionBranches(record.then, where, depth + 1, nextAncestors) : [[]]),
-      ...(record.else !== undefined ? expandCoercionBranches(record.else, where, depth + 1, nextAncestors) : [[]]),
-    ];
-    current = product(current, condAlts);
-  }
-  return current;
-}
-
-function branchAllowsType(branch: readonly SchemaObject[], target: "array" | "object"): boolean {
-  for (const s of branch) {
-    if (typeof s.type === "string" && s.type !== target) return false;
-    if (Array.isArray(s.type) && !s.type.includes(target)) return false;
-  }
-  return true;
-}
-
-function elementSchemaForBranch(branch: readonly SchemaObject[], index: number): SchemaObject | boolean | undefined {
-  const schemas: Array<SchemaObject | boolean> = [];
-  for (const s of branch) {
-    if (Array.isArray(s.prefixItems) && index < s.prefixItems.length) {
-      schemas.push(s.prefixItems[index] as SchemaObject | boolean);
-    } else if (s.items !== undefined) {
-      schemas.push(s.items as SchemaObject | boolean);
-    }
-  }
-  return schemas.length === 0 ? undefined : schemas.length === 1 ? schemas[0] : { allOf: schemas };
-}
-
-function memberSchemaForBranch(branch: readonly SchemaObject[], key: string): SchemaObject | boolean | undefined {
-  const schemas: Array<SchemaObject | boolean> = [];
-  for (const s of branch) {
-    let matched = false;
-    if (isPlainRecord(s.properties) && Object.hasOwn(s.properties, key)) {
-      schemas.push(s.properties[key] as SchemaObject | boolean);
-      matched = true;
-    }
-    if (isPlainRecord(s.patternProperties)) {
-      for (const [pattern, patSchema] of Object.entries(s.patternProperties)) {
-        if (testPattern(pattern, key) === true) {
-          schemas.push(patSchema as SchemaObject | boolean);
-          matched = true;
-        }
-      }
-    }
-    if (!matched && s.additionalProperties !== undefined && typeof s.additionalProperties === "object") {
-      schemas.push(s.additionalProperties as SchemaObject);
-    }
-  }
-  return schemas.length === 0 ? undefined : schemas.length === 1 ? schemas[0] : { allOf: schemas };
-}
-
-function parameterStyle(param: SupportedParameterObject): string {
-  return param.style ?? (param.in === "query" || param.in === "cookie" ? "form" : "simple");
-}
-
-function singleContent(param: SupportedParameterObject): [string, MediaTypeObject] | undefined {
-  const entries = Object.entries(param.content ?? {});
-  return entries.length > 0 ? (entries[0] as [string, MediaTypeObject]) : undefined;
-}
-
-function mediaKind(mediaType: string): "json" | "text" | null {
-  const base = mediaType.split(";")[0]!.trim().toLowerCase();
-  if (base === "application/json" || (base.startsWith("application/") && base.endsWith("+json"))) return "json";
-  return base === "text/plain" ? "text" : null;
-}
-
-function analyzeExplodedObject(branches: SchemaObject[][]): {
-  kind: "closed" | "pattern" | "open";
-  declaredKeys: Set<string>;
-  patternRes: RegExp[];
-} {
-  const objectBranches = branches.filter((b) => branchAllowsType(b, "object"));
-  const declaredKeys = new Set<string>();
-  const patternSources = new Set<string>();
-  let allowsAdditional = false;
-
-  for (const branch of objectBranches) {
-    let branchClosed = false;
-    for (const s of branch) {
-      if (isPlainRecord(s.properties)) for (const k of Object.keys(s.properties)) declaredKeys.add(k);
-      if (isPlainRecord(s.patternProperties)) for (const pat of Object.keys(s.patternProperties)) patternSources.add(pat);
-      if (s.additionalProperties === false) branchClosed = true;
-    }
-    if (!branchClosed) allowsAdditional = true;
-  }
-  const patternRes = [...patternSources].map((pat) => new RegExp(pat, "u"));
-  const kind = allowsAdditional ? "open" : patternRes.length > 0 ? "pattern" : "closed";
-  return { kind, declaredKeys, patternRes };
-}
-
-/** Rejects, at creation, unsupported parameter forms and ambiguous exploded-form wire-key ownership. */
-function compileOperationParameters(
-  parameters: readonly SupportedParameterObject[],
-  pathTemplate: string,
-): Map<SupportedParameterObject, ExplodedObjectPlan> {
-  const explodedPlans = new Map<SupportedParameterObject, ExplodedObjectPlan>();
-  const paramBranches = new Map<SupportedParameterObject, SchemaObject[][]>();
-
-  for (const param of parameters) {
-    const where = `${param.in} parameter '${param.name}' of '${pathTemplate}'`;
-    const style = parameterStyle(param);
-    if (!SUPPORTED_STYLES[param.in].includes(style)) {
-      throw new OpenAPIRequestValidatorContractError(`Unsupported style '${style}' for ${where}`);
-    }
-    if (param.allowEmptyValue === true) {
-      throw new OpenAPIRequestValidatorContractError(`Unsupported allowEmptyValue for ${where}`);
-    }
-    if (param.content !== undefined) {
-      const entries = Object.keys(param.content);
-      if (entries.length !== 1 || mediaKind(entries[0]!) === null) {
-        throw new OpenAPIRequestValidatorContractError(
-          `Unsupported content for ${where}: declare exactly one application/json, +json or text/plain media type`,
-        );
-      }
-    }
-    const schema = param.schema ?? singleContent(param)?.[1].schema;
-    assertSupportedSchema(schema, where);
-    if (param.content !== undefined || schema === undefined) continue;
-    const branches = expandCoercionBranches(schema, where);
-    paramBranches.set(param, branches);
-    const types = collectExpectedTypes(schema);
-    if (style === "deepObject") {
-      if (!branches.some((b) => branchAllowsType(b, "object"))) {
-        throw new OpenAPIRequestValidatorContractError(`Style 'deepObject' requires an object-compatible schema for ${where}`);
-      }
-      types.add("object");
-    }
-    if (types.has("object") && (style === "spaceDelimited" || style === "pipeDelimited")) {
-      throw new OpenAPIRequestValidatorContractError(`Unsupported object serialization '${style}' for ${where}`);
-    }
-  }
-
-  for (const loc of ["query", "cookie"] as const) {
-    const locParams = parameters.filter((p) => p.in === loc);
-    const exactClaimed = new Map<string, SupportedParameterObject>();
-    const deepObjectParams: SupportedParameterObject[] = [];
-    const explodedEntries: Array<{
-      param: SupportedParameterObject;
-      kind: "closed" | "pattern" | "open";
-      declaredKeys: Set<string>;
-      patternRes: RegExp[];
-    }> = [];
-
-    const claimExact = (key: string, owner: SupportedParameterObject) => {
-      const prev = exactClaimed.get(key);
-      if (prev && prev !== owner) {
-        throw new OpenAPIRequestValidatorContractError(
-          `Ambiguous ${loc} wire key '${key}' shared by '${prev.name}' and '${owner.name}' of '${pathTemplate}'`,
-        );
-      }
-      exactClaimed.set(key, owner);
-    };
-
-    for (const param of locParams) {
-      const where = `${loc} parameter '${param.name}' of '${pathTemplate}'`;
-      const style = parameterStyle(param);
-      const explode = param.explode ?? (style === "form" || style === "deepObject");
-      const schema = param.schema;
-      if (param.content !== undefined) {
-        claimExact(param.name, param);
-        continue;
-      }
-      if (style === "deepObject") {
-        deepObjectParams.push(param);
-        continue;
-      }
-      const types = collectExpectedTypes(schema);
-      const isExplodedFormObject = style === "form" && explode && types.has("object");
-      if (!isExplodedFormObject) {
-        claimExact(param.name, param);
-        continue;
-      }
-      const branches = paramBranches.get(param) ?? [[]];
-      const analyzed = analyzeExplodedObject(branches);
-      if (analyzed.kind === "closed" && analyzed.declaredKeys.size === 0) {
-        throw new OpenAPIRequestValidatorContractError(
-          `Exploded form object ${where} must declare at least one allowed property`,
-        );
-      }
-      for (const key of analyzed.declaredKeys) claimExact(key, param);
-      if ([...types].some((t) => t !== "object")) claimExact(param.name, param);
-      explodedEntries.push({ param, ...analyzed });
-    }
-
-    for (const [key, owner] of exactClaimed) {
-      for (const deep of deepObjectParams) {
-        if (deep !== owner && key.startsWith(`${deep.name}[`) && key.endsWith("]")) {
-          throw new OpenAPIRequestValidatorContractError(
-            `Ambiguous ${loc} wire key '${key}' collides with deepObject parameter '${deep.name}' of '${pathTemplate}'`,
-          );
-        }
-      }
-    }
-
-    const dynamic = explodedEntries.filter((e) => e.kind !== "closed");
-    if (dynamic.length > 1) {
-      throw new OpenAPIRequestValidatorContractError(
-        `Multiple exploded form object ${loc} parameters with dynamic properties in '${pathTemplate}'`,
-      );
-    }
-    if (dynamic.length === 1 && dynamic[0]!.kind === "pattern") {
-      const dyn = dynamic[0]!;
-      for (const [key, owner] of exactClaimed) {
-        if (owner !== dyn.param && dyn.patternRes.some((re) => re.test(key))) {
-          throw new OpenAPIRequestValidatorContractError(
-            `Ambiguous ${loc} wire key '${key}' matches patternProperties of '${dyn.param.name}' in '${pathTemplate}'`,
-          );
-        }
-      }
-    }
-
-    for (const entry of explodedEntries) {
-      const otherExactKeys = new Set<string>();
-      for (const [key, owner] of exactClaimed) {
-        if (owner !== entry.param) otherExactKeys.add(key);
-      }
-      explodedPlans.set(entry.param, {
-        kind: entry.kind,
-        declaredKeys: entry.declaredKeys,
-        patternRes: entry.patternRes,
-        otherExactKeys,
-        otherDeepObjectNames: deepObjectParams.filter((d) => d !== entry.param).map((d) => d.name),
-      });
-    }
-  }
-
-  return explodedPlans;
-}
-
-function attempt(param: SupportedParameterObject, run: () => unknown): Coerced {
-  try {
-    return { ok: true, value: run() };
-  } catch (error) {
-    if (error instanceof ParameterShapeError) return { ok: false, message: error.message };
-    if (error instanceof URIError) {
-      return { ok: false, message: `${param.in} parameter '${param.name}' contains malformed percent-encoding` };
-    }
-    throw error;
-  }
-}
-
-function arrayParts(
-  param: SupportedParameterObject,
-  style: string,
-  explode: boolean,
-  own: WireEntry[],
-  source: ParameterSource,
-): string[] {
+/** Splits a parameter's own wire entries into decoded items. Throws URIError on malformed encoding. */
+function listParts(param: CompiledParameter, list: ListRule, own: WireEntry[], decode: (entry: WireEntry) => string): string[] | string {
+  const { delimiter } = list;
   if (param.in === "header") return own.flatMap((entry) => entry.value.split(",").map((part) => part.trim()));
-  if ((param.in === "query" || param.in === "cookie") && explode) {
-    return own.map((entry) => decodeEntryValue(entry, source));
-  }
-  if (own.length > 1) {
-    throw new ParameterShapeError(`Duplicate values are not allowed for non-exploded ${param.in} parameter '${param.name}'`);
-  }
-  const entry = own[0]!;
-  if (param.in === "query" && !entry.encoded) {
-    throw new ParameterShapeError(
-      `Delimited ${param.in} parameter '${param.name}' requires a raw query string to preserve encoded delimiters`,
-    );
-  }
-  const delimiter = style === "spaceDelimited" ? /\+|%20| /i : style === "pipeDelimited" ? /\||%7C/i : ",";
-  return entry.value.split(delimiter).map(source.decode);
+  if (delimiter === undefined) return own.map(decode);
+  if (own.length > 1) return `Duplicate values are not allowed for non-exploded ${param.in} parameter '${param.name}'`;
+  const { value, encoded } = own[0]!;
+  if (!encoded) return `Delimited ${param.in} parameter '${param.name}' requires a raw query string to preserve encoded delimiters`;
+  return value.split(delimiter).map((part) => decode({ value: part, encoded }));
 }
 
-/** Reads `k,v,k,v` (and `k=v,k=v` for exploded simple style) into decoded `[key, value]` entries. */
-function pairEntries(
-  param: SupportedParameterObject,
-  explode: boolean,
-  own: WireEntry[],
+type ParameterIssue = { message: string; path?: string };
+
+/** Reads one parameter from its own wire entries only; undefined when the request does not send it. */
+function readParameter(
+  param: CompiledParameter,
   source: ParameterSource,
-): Array<[string, string]> {
-  if (own.length > 1 && param.in !== "header") {
-    throw new ParameterShapeError(`Duplicate values are not allowed for ${param.in} parameter '${param.name}'`);
-  }
-  if (param.in === "query" && !own[0]!.encoded) {
-    throw new ParameterShapeError(
-      `Delimited ${param.in} parameter '${param.name}' requires a raw query string to preserve encoded delimiters`,
-    );
-  }
-  const rawJoined = param.in === "header" ? own.map((e) => e.value).join(",") : own[0]!.value;
-  const parts = rawJoined.split(",");
-  const rawPairs: Array<[string, string]> = [];
-  if (explode && param.style !== "form" && param.in !== "query" && param.in !== "cookie") {
-    for (const part of parts) {
-      const eq = part.indexOf("=");
-      if (eq <= 0) throw new ParameterShapeError(`${param.in} parameter '${param.name}' must be a list of name=value members`);
-      rawPairs.push([part.slice(0, eq), part.slice(eq + 1)]);
-    }
-  } else {
-    if (parts.length % 2 !== 0) {
-      throw new ParameterShapeError(`${param.in} parameter '${param.name}' must alternate member names and values`);
-    }
-    for (let i = 0; i < parts.length; i += 2) rawPairs.push([parts[i]!, parts[i + 1]!]);
-  }
-  const decoded: Array<[string, string]> = [];
-  const seen = new Set<string>();
-  for (const [rawKey, rawValue] of rawPairs) {
-    const key = source.decode(rawKey);
-    if (seen.has(key)) {
-      throw new ParameterShapeError(`${param.in} parameter '${param.name}' repeats member '${key}'`);
-    }
-    seen.add(key);
-    decoded.push([key, source.decode(rawValue)]);
-  }
-  return decoded;
-}
-
-/** Extracts a flat deepObject member name from a wire entry, distinguishing structural brackets from percent-encoded brackets inside member names. */
-function extractDeepObjectMember(
-  entry: WireEntry,
-  paramName: string,
-  paramIn: OpenAPIParameterLocation,
-): { matched: false } | { matched: true; member: string } {
-  if (entry.encoded) {
-    const open = entry.rawKey.indexOf("[");
-    if (open > 0 && entry.rawKey.endsWith("]")) {
-      const prefix = decodeQueryComponent(entry.rawKey.slice(0, open));
-      if (prefix !== paramName) return { matched: false };
-      const rawInner = entry.rawKey.slice(open + 1, -1);
-      if (rawInner.includes("[") || rawInner.includes("]")) {
-        throw new ParameterShapeError(`Nested members are not supported for ${paramIn} parameter '${paramName}'`);
-      }
-      return { matched: true, member: decodeQueryComponent(rawInner) };
-    }
-    if (entry.rawKey.includes("[")) return { matched: false };
-  }
-  const prefix = `${paramName}[`;
-  if (!entry.key.startsWith(prefix) || !entry.key.endsWith("]")) return { matched: false };
-  const inner = entry.key.slice(prefix.length, -1);
-  if (inner.includes("[") || inner.includes("]")) {
-    throw new ParameterShapeError(`Nested members are not supported for ${paramIn} parameter '${paramName}'`);
-  }
-  return { matched: true, member: inner };
-}
-
-function matchesDeepObjectPrefix(entry: WireEntry, paramName: string): boolean {
-  if (entry.encoded) {
-    const open = entry.rawKey.indexOf("[");
-    if (open > 0 && entry.rawKey.endsWith("]")) {
-      try {
-        return decodeQueryComponent(entry.rawKey.slice(0, open)) === paramName;
-      } catch {
-        return false;
-      }
-    }
-    if (entry.rawKey.includes("[")) return false;
-  }
-  return entry.key.startsWith(`${paramName}[`) && entry.key.endsWith("]");
-}
-
-function coerceObjectEntries(
-  entries: ReadonlyArray<readonly [string, string]>,
-  branch: readonly SchemaObject[],
-): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const [member, value] of entries) {
-    setDataProperty(out, member, coerceScalar(value, memberSchemaForBranch(branch, member)));
-  }
-  return out;
-}
-
-/** Reads object members spread over separate keys: `name[member]` for deepObject, owned keys for exploded form. */
-function spreadObjectEntries(
-  param: SupportedParameterObject,
-  style: string,
-  source: ParameterSource,
-  plan: ExplodedObjectPlan | undefined,
-): { ok: true; entries: Array<[string, string]> | undefined } | { ok: false; message: string } {
-  const raw = attempt(param, () => {
-    const entries: Array<[string, string]> = [];
-    const seen = new Set<string>();
-    const add = (member: string, entry: WireEntry) => {
-      if (seen.has(member)) {
-        throw new ParameterShapeError(
-          `Duplicate values are not allowed for member '${member}' of ${param.in} parameter '${param.name}'`,
-        );
-      }
-      seen.add(member);
-      entries.push([member, decodeEntryValue(entry, source)]);
-    };
-
-    if (style === "deepObject") {
-      for (const entry of source.entries) {
-        const parsed = extractDeepObjectMember(entry, param.name, param.in);
-        if (parsed.matched) add(parsed.member, entry);
-      }
-    } else if (plan) {
-      for (const entry of source.entries) {
-        if (plan.kind === "closed") {
-          if (plan.declaredKeys.has(entry.key)) add(entry.key, entry);
-          continue;
-        }
-        if (plan.otherExactKeys.has(entry.key)) continue;
-        if (plan.otherDeepObjectNames.some((name) => matchesDeepObjectPrefix(entry, name))) continue;
-        if (
-          plan.kind === "open" ||
-          plan.declaredKeys.has(entry.key) ||
-          plan.patternRes.some((re) => re.test(entry.key))
-        ) {
-          add(entry.key, entry);
-        }
-      }
-    }
-    return entries.length > 0 ? entries : undefined;
-  });
-  return raw.ok ? { ok: true, entries: raw.value as Array<[string, string]> | undefined } : raw;
-}
-
-/**
- * Builds each wire reading the schema allows (array, object, scalar) across applicable composition branches and
- * keeps the first that validates, else the first readable one so its schema issues are reported.
- */
-function coerceParameter(
-  param: SupportedParameterObject,
-  schema: SchemaObject | boolean,
-  source: ParameterSource,
-  plan: ExplodedObjectPlan | undefined,
-): Coerced | undefined {
-  const types = collectExpectedTypes(schema);
-  const style = parameterStyle(param);
-  if (style === "deepObject") types.add("object");
-  const explode = param.explode ?? (style === "form" || style === "deepObject");
-  const own = source.byKey.get(param.in === "header" ? param.name.toLowerCase() : param.name);
-  const spread = types.has("object") && (param.in === "query" || param.in === "cookie") && (style === "deepObject" || (style === "form" && explode));
-  const spreadRead = spread ? spreadObjectEntries(param, style, source, plan) : undefined;
-  const hasSpread = spreadRead !== undefined && (!spreadRead.ok || spreadRead.entries !== undefined);
-  if (own === undefined && !hasSpread) return undefined;
-
-  const branches = expandCoercionBranches(schema, `${param.in} parameter '${param.name}'`);
-  const candidates: Coerced[] = [];
-
-  if (own !== undefined && types.has("array")) {
-    const partsResult = attempt(param, () => arrayParts(param, style, explode, own, source));
-    if (!partsResult.ok) {
-      candidates.push(partsResult);
-    } else {
-      const parts = partsResult.value as string[];
-      const arrayBranches = branches.filter((b) => branchAllowsType(b, "array"));
-      for (const branch of arrayBranches.length > 0 ? arrayBranches : branches) {
-        candidates.push({
-          ok: true,
-          value: parts.map((item, idx) => coerceScalar(item, elementSchemaForBranch(branch, idx))),
-        });
-      }
-    }
-  }
-  if (hasSpread && spreadRead) {
-    if (!spreadRead.ok) {
-      candidates.push(spreadRead);
-    } else {
-      const objectBranches = branches.filter((b) => branchAllowsType(b, "object"));
-      for (const branch of objectBranches.length > 0 ? objectBranches : branches) {
-        candidates.push({ ok: true, value: coerceObjectEntries(spreadRead.entries!, branch) });
-      }
-    }
-  } else if (own !== undefined && types.has("object") && !spread) {
-    const pairsResult = attempt(param, () => pairEntries(param, explode, own, source));
-    if (!pairsResult.ok) {
-      candidates.push(pairsResult);
-    } else {
-      const objectBranches = branches.filter((b) => branchAllowsType(b, "object"));
-      for (const branch of objectBranches.length > 0 ? objectBranches : branches) {
-        candidates.push({ ok: true, value: coerceObjectEntries(pairsResult.value as Array<[string, string]>, branch) });
-      }
-    }
-  }
-  if (own !== undefined && (types.size === 0 || [...types].some((t) => t !== "array" && t !== "object"))) {
-    candidates.push(
-      own.length > 1 && param.in !== "header"
-        ? { ok: false, message: `Duplicate values are not allowed for scalar ${param.in} parameter '${param.name}'` }
-        : attempt(param, () =>
-            coerceScalar(
-              param.in === "header" ? own.map((e) => e.value).join(", ") : decodeEntryValue(own[0]!, source),
-              schema,
-            ),
-          ),
-    );
-  }
-  const readable = candidates.filter((candidate) => candidate.ok);
-  return (
-    readable.find((candidate) => validateSchemaValue(candidate.value, schema).length === 0) ??
-    readable[0] ??
-    candidates[0] ?? { ok: false, message: `${param.in} parameter '${param.name}' does not match its declared serialization` }
-  );
-}
-
-/** Reads a parameter declared with `content`: JSON media types are parsed, text/plain stays a string. */
-function readContentParameter(param: SupportedParameterObject, mediaType: string, source: ParameterSource): Coerced | undefined {
+): { ok: true; value: unknown } | { ok: false; issues: ParameterIssue[] } | undefined {
   const own = source.byKey.get(param.in === "header" ? param.name.toLowerCase() : param.name);
   if (own === undefined) return undefined;
-  if (own.length > 1 && param.in !== "header") {
-    return { ok: false, message: `Duplicate values are not allowed for content ${param.in} parameter '${param.name}'` };
-  }
-  const decoded = attempt(param, () =>
-    param.in === "header" ? own.map((e) => e.value).join(", ") : decodeEntryValue(own[0]!, source),
-  );
-  if (!decoded.ok || mediaKind(mediaType) !== "json") return decoded;
+  const fail = (...messages: string[]) => ({ ok: false as const, issues: messages.map((message) => ({ message })) });
+  // allowReserved sends "+" as itself, so only the default form encoding reads it as a space.
+  const decodeValue = param.allowReserved ? decodeURIComponent : source.decode;
+  const decode = (entry: WireEntry) => (entry.encoded ? decodeValue(entry.value) : entry.value);
+
   try {
-    return { ok: true, value: JSON.parse(decoded.value as string) };
-  } catch {
-    return { ok: false, message: `Invalid JSON in ${param.in} parameter '${param.name}'` };
+    if (param.rule.kind === "scalar") {
+      if (own.length > 1 && param.in !== "header") {
+        return fail(`Duplicate values are not allowed for scalar ${param.in} parameter '${param.name}'`);
+      }
+      const read = readScalar(param.in === "header" ? own.map((entry) => entry.value).join(", ") : decode(own[0]!), param.rule.scalar);
+      return read.ok ? { ok: true, value: read.value } : fail(...read.messages);
+    }
+
+    const { list } = param.rule;
+    const parts = listParts(param, list, own, decode);
+    if (typeof parts === "string") return fail(parts);
+    if (list.maxItems !== undefined && parts.length > list.maxItems) {
+      return fail(`Array must contain at most ${list.maxItems} item(s)`);
+    }
+    const issues: ParameterIssue[] = [];
+    if (list.minItems !== undefined && parts.length < list.minItems) {
+      issues.push({ message: `Array must contain at least ${list.minItems} item(s)` });
+    }
+    const values: ScalarValue[] = [];
+    const keys = new Set<string>();
+    for (const [index, part] of parts.entries()) {
+      const read = readScalar(part, list.item);
+      if (read.ok) {
+        values.push(read.value);
+        keys.add(read.key);
+      } else {
+        for (const message of read.messages) issues.push({ message, path: `[${index}]` });
+      }
+    }
+    if (list.uniqueItems && keys.size < values.length) issues.push({ message: "Array items must be unique" });
+    return issues.length > 0 ? { ok: false, issues } : { ok: true, value: values };
+  } catch (error) {
+    const problem = error instanceof URIError ? "contains malformed percent-encoding" : "could not be validated";
+    return fail(`${param.in} parameter '${param.name}' ${problem}`);
   }
 }
 
 function createSource(decode: (raw: string) => string): ParameterSource {
-  return { entries: [], byKey: new Map(), decode };
+  return { byKey: new Map(), decode };
 }
 
-function addWireEntry(source: ParameterSource, rawKey: string, key: string, value: string, encoded: boolean): void {
-  const entry: WireEntry = { rawKey, key, value, encoded };
-  source.entries.push(entry);
+function addWireEntry(source: ParameterSource, key: string, value: string, encoded: boolean): void {
   const existing = source.byKey.get(key);
-  if (existing) existing.push(entry);
-  else source.byKey.set(key, [entry]);
+  if (existing) existing.push({ value, encoded });
+  else source.byKey.set(key, [{ value, encoded }]);
 }
 
-/** Splits a raw query string into raw/decoded names and still-encoded values. Throws URIError on a malformed name. */
+/** Splits a raw query string into decoded names and still-encoded values. Throws URIError on a malformed name. */
 function parseQueryString(raw: string, query: ParameterSource): void {
   for (const part of raw.split("&")) {
     if (!part) continue;
     const eq = part.indexOf("=");
-    const rawKey = eq === -1 ? part : part.slice(0, eq);
-    const key = decodeQueryComponent(rawKey);
-    addWireEntry(query, rawKey, key, eq === -1 ? "" : part.slice(eq + 1), true);
+    const key = decodeQueryComponent(eq === -1 ? part : part.slice(0, eq));
+    addWireEntry(query, key, eq === -1 ? "" : part.slice(eq + 1), true);
   }
 }
 
@@ -1821,13 +1076,13 @@ function parseIncomingRequest(
     const extraQuery = (request as OpenAPIRequestInput).query;
     if (extraQuery !== undefined) {
       if (extraQuery instanceof URLSearchParams) {
-        for (const [k, v] of extraQuery.entries()) addWireEntry(query, k, k, v, false);
+        for (const [k, v] of extraQuery.entries()) addWireEntry(query, k, v, false);
       } else if (isPlainRecord(extraQuery)) {
         for (const [k, v] of Object.entries(extraQuery)) {
           if (v === undefined) continue;
-          if (typeof v === "string") addWireEntry(query, k, k, v, false);
+          if (typeof v === "string") addWireEntry(query, k, v, false);
           else if (Array.isArray(v) && v.every((item) => typeof item === "string")) {
-            for (const item of v) addWireEntry(query, k, k, item, false);
+            for (const item of v) addWireEntry(query, k, item, false);
           } else {
             return invalid("query", `Query parameter '${k}' must be a string or string array`, k);
           }
@@ -1842,7 +1097,7 @@ function parseIncomingRequest(
       return invalid("header", "Request headers could not be read");
     }
     const headers = createSource((raw) => raw.trim());
-    for (const [name, value] of headerRead.headers) addWireEntry(headers, name, name.toLowerCase(), value.trim(), false);
+    for (const [name, value] of headerRead.headers) addWireEntry(headers, name.toLowerCase(), value.trim(), false);
 
     const cookies = createSource(decodeURIComponent);
     for (const line of headers.byKey.get("cookie") ?? []) {
@@ -1850,7 +1105,7 @@ function parseIncomingRequest(
         const eq = pair.indexOf("=");
         if (eq <= 0) continue;
         const k = pair.slice(0, eq).trim();
-        addWireEntry(cookies, k, k, pair.slice(eq + 1).trim(), true);
+        addWireEntry(cookies, k, pair.slice(eq + 1).trim(), true);
       }
     }
 
@@ -1954,7 +1209,7 @@ export async function createOpenAPIRequestValidator(
       const pathSource = createSource(decodeURIComponent);
 
       for (const [name, raw] of routeMatch.rawParams.entries()) {
-        addWireEntry(pathSource, name, name, raw, true);
+        addWireEntry(pathSource, name, raw, true);
         try {
           setDataProperty(validated.path, name, decodeURIComponent(raw));
         } catch {
@@ -1980,31 +1235,13 @@ export async function createOpenAPIRequestValidator(
         const issue = (code: OpenAPIValidationIssueCode, message: string, path?: string) =>
           issues.push({ code, location: param.in, name: param.name, ...(path ? { path } : {}), message });
 
-        try {
-          const content = singleContent(param);
-          const schema = param.schema ?? content?.[1].schema;
-          const read = content
-            ? readContentParameter(param, content[0], sources[param.in])
-            : coerceParameter(param, schema ?? {}, sources[param.in], compiledOp.explodedPlans.get(param));
-
-          if (read === undefined) {
-            if (param.required === true || param.in === "path") {
-              issue("missing_parameter", `Required ${param.in} parameter '${param.name}' is missing`);
-            }
-            continue;
-          }
-          if (!read.ok) {
-            issue("invalid_parameter", read.message);
-            continue;
-          }
-          if (schema !== undefined) {
-            const schemaIssues = validateSchemaValue(read.value, schema);
-            for (const schemaIssue of schemaIssues) issue("invalid_parameter", schemaIssue.message, schemaIssue.path);
-            if (schemaIssues.length > 0) continue;
-          }
+        const read = readParameter(param, sources[param.in]);
+        if (read === undefined) {
+          if (param.required) issue("missing_parameter", `Required ${param.in} parameter '${param.name}' is missing`);
+        } else if (!read.ok) {
+          for (const { message, path } of read.issues) issue("invalid_parameter", message, path);
+        } else {
           setDataProperty(validated[param.in], param.name, read.value);
-        } catch {
-          issue("invalid_parameter", `${param.in} parameter '${param.name}' could not be validated`);
         }
       }
 
