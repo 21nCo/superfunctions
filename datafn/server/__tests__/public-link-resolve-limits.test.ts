@@ -253,7 +253,14 @@ describe("public link resolve limits", () => {
     });
   });
 
-  it.each(["json", "text", "formData"] as const)("keeps the limit error when middleware calls %s on a huge declared length", async (parser) => {
+  it.each([
+    { parser: "json", body: "{}" },
+    { parser: "text", body: "{}" },
+    { parser: "formData", body: "{}" },
+    { parser: "json", body: null },
+    { parser: "text", body: null },
+    { parser: "formData", body: null },
+  ] as const)("keeps the limit error when middleware calls $parser on a huge declared length with body $body", async ({ parser, body }) => {
     const server = await start({ limits: { maxPayloadBytes: 32 } });
     server.router.use(async (_request, context, next) => {
       await context[parser]();
@@ -262,7 +269,7 @@ describe("public link resolve limits", () => {
     const result = await read(await server.router.handle(new Request("http://localhost/datafn/public-links/resolve", {
       method: "POST",
       headers: { "content-length": "9007199254740993" },
-      body: "{}",
+      body,
     })));
     expect(result.status).toBe(413);
     expect(result.body.error).toMatchObject({ code: "LIMIT_EXCEEDED", details: { path: "$", max: 32 } });
@@ -316,6 +323,34 @@ describe("public link resolve limits", () => {
     const result = await resolve(server, token);
     expect(result.status).toBe(200);
     expect(result.body.result.resource).toBe("linkTag");
+  });
+
+  it.each([
+    ["formData", "text"],
+    ["text", "formData"],
+  ] as const)("shares one body read when middleware calls %s then %s", async (...parsers) => {
+    const server = await start();
+    const token = await createToken(server);
+    const fileBytes = new Uint8Array([0, 255, 128, 10]);
+    const form = new FormData();
+    form.set("label", "example");
+    form.set("file", new Blob([fileBytes]), "example.bin");
+    const parsed: { text?: string; formData?: FormData } = {};
+    server.router.use(async (_request, context, next) => {
+      for (const parser of parsers) Object.assign(parsed, { [parser]: await context[parser]() });
+      return next();
+    });
+    const result = await read(await server.router.handle(new Request("http://localhost/datafn/public-links/resolve", {
+      method: "POST",
+      headers: { "x-datafn-public-link-token": token },
+      body: form,
+    })));
+    expect(result.status).toBe(200);
+    expect(result.body.result.resource).toBe("linkTag");
+    expect(parsed.text).toContain("example.bin");
+    expect(parsed.formData?.get("label")).toBe("example");
+    const file = parsed.formData?.get("file") as File;
+    expect(new Uint8Array(await file.arrayBuffer())).toEqual(fileBytes);
   });
 
   it("forwards cancellation when middleware discards a body without reading it", async () => {

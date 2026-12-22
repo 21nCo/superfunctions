@@ -98,18 +98,26 @@ export function preparePublicLinkResolveRequest(
 }
 
 /**
- * Read a prepared resolve body with the native Request parsers. The request
- * already enforces DataFn's limit, so the shared router must not add its own.
+ * Read a prepared resolve body once for every parser. The request already
+ * enforces DataFn's limit, so the shared router must not add its own.
  */
 export const publicLinkResolveBodyMiddleware: Middleware = (request, context, next) => {
-  if (boundedResolveBodies.has(request)) {
+  const state = boundedResolveBodies.get(request);
+  if (state) {
+    let bytes: Promise<ArrayBuffer> | undefined;
     let text: Promise<string> | undefined;
     let json: Promise<any> | undefined;
     let formData: Promise<FormData> | undefined;
-    const readText = () => (text ??= request.text());
+    // A declared length over the limit is rejected before any parser runs,
+    // because an absent body or a media-type check would hide it.
+    const readBytes = () => (bytes ??= state.rejection
+      ? Promise.reject(new ResolveBodyError(state.rejection))
+      : request.arrayBuffer());
+    const readText = () => (text ??= readBytes().then((value) => new TextDecoder().decode(value)));
     context.text = readText;
     context.json = () => (json ??= readText().then((value) => JSON.parse(value)));
-    context.formData = () => (formData ??= request.formData());
+    context.formData = () => (formData ??= readBytes().then((value) =>
+      new Response(value, { headers: request.headers }).formData()));
   }
   return next();
 };
