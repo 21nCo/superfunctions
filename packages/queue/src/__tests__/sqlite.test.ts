@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Worker } from 'node:worker_threads';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
   DatabaseQueueAdapter,
   createSqliteQueueClient,
@@ -201,40 +201,82 @@ describe('DatabaseQueueAdapter on SQLite', () => {
     expect(await queue.claim('jobs', { leaseMs: 1_000 })).toMatchObject({ id, deliveryId: legacy.deliveryId });
   });
 
-  it('never returns a deliveryId with another job when the table is recreated during a lookup', async () => {
-    const db = new Database(':memory:');
-    open.push(db);
-    const inner = createSqliteQueueClient(db);
-    const plain = new DatabaseQueueAdapter<string>({ client: inner });
-    let replacement: { id: string; deliveryId: string } | undefined;
-    const client: QueueSqlClient = {
-      ...inner,
-      execute: async (sql, params) => {
-        if (sql.startsWith('UPDATE')) {
-          db.exec('DROP TABLE queue_jobs');
-          await plain.migrate();
-          replacement = await plain.enqueue('jobs', 'new');
-        }
-        await inner.execute(sql, params);
-      },
-    };
-    const queue = new DatabaseQueueAdapter<string>({ client });
-    const seedLegacyJob = async () => {
-      db.exec('DROP TABLE IF EXISTS queue_jobs');
+  describe('when other processes change the table while 0.2 jobs get their deliveryId', () => {
+    let db: Database.Database;
+    let plain: DatabaseQueueAdapter<string>;
+    let queue: DatabaseQueueAdapter<string>;
+    /** Runs once, between the lookup and the statement that stores the id. */
+    let interfere: (() => Promise<unknown>) | undefined;
+
+    beforeEach(async () => {
+      db = new Database(':memory:');
+      open.push(db);
+      const inner = createSqliteQueueClient(db);
+      plain = new DatabaseQueueAdapter<string>({ client: inner });
+      queue = new DatabaseQueueAdapter<string>({
+        client: {
+          ...inner,
+          query: async (sql, params) => {
+            if (sql.startsWith('UPDATE')) {
+              const run = interfere;
+              interfere = undefined;
+              await run?.();
+            }
+            return inner.query(sql, params);
+          },
+        },
+      });
       await plain.migrate();
-      await plain.enqueue('jobs', 'old', { dedupeKey: 'k' });
-      db.exec('UPDATE queue_jobs SET delivery_id = NULL');
+    });
+    const addLegacyJob = async (payload: string, dedupeKey?: string) => {
+      const { id } = await plain.enqueue('jobs', payload, { dedupeKey });
+      db.prepare('UPDATE queue_jobs SET delivery_id = NULL WHERE id = ?').run(id);
+    };
+    const recreateTable = async () => {
+      db.exec('DROP TABLE queue_jobs');
+      await plain.migrate();
     };
 
-    await seedLegacyJob();
-    const [peeked] = await queue.peek('jobs', 1);
-    expect(peeked).toMatchObject({ id: '1', payload: 'new', deliveryId: replacement!.deliveryId });
+    it('peek returns the job stored with the deliveryId after the table is recreated', async () => {
+      await addLegacyJob('old');
+      let replacement: { deliveryId: string } | undefined;
+      interfere = async () => {
+        await recreateTable();
+        replacement = await plain.enqueue('jobs', 'new');
+      };
+      const [job] = await queue.peek('jobs', 1);
+      expect(job).toMatchObject({ id: '1', payload: 'new', deliveryId: replacement!.deliveryId });
+    });
 
-    // The job holding the key is gone, so this is a new job, not a duplicate.
-    await seedLegacyJob();
-    const enqueued = await queue.enqueue('jobs', 'again', { dedupeKey: 'k' });
-    expect(enqueued.deduplicated).toBe(false);
-    expect(enqueued.deliveryId).not.toBe(replacement!.deliveryId);
+    it('peek skips a finished job and is not disturbed by new 0.2 jobs', async () => {
+      await addLegacyJob('finished');
+      await addLegacyJob('waiting');
+      interfere = async () => {
+        db.exec("DELETE FROM queue_jobs WHERE payload = '\"finished\"'");
+        await addLegacyJob('later');
+      };
+      expect((await queue.peek('jobs', 2)).map((job) => job.payload)).toEqual(['waiting']);
+    });
+
+    it('a dedupeKey enqueue returns the job that holds the key now, or adds one', async () => {
+      await addLegacyJob('old', 'k');
+      interfere = async () => {
+        db.exec('DELETE FROM queue_jobs');
+        await addLegacyJob('successor', 'k');
+      };
+      const duplicate = await queue.enqueue('jobs', 'again', { dedupeKey: 'k' });
+      const [holder] = await plain.peek('jobs', 1);
+      expect(holder.payload).toBe('successor');
+      expect(duplicate).toEqual({ id: holder.id, deliveryId: holder.deliveryId, deduplicated: true });
+
+      await recreateTable();
+      await addLegacyJob('old', 'k');
+      interfere = async () => {
+        await recreateTable();
+        await plain.enqueue('jobs', 'unrelated');
+      };
+      expect(await queue.enqueue('jobs', 'again', { dedupeKey: 'k' })).toMatchObject({ id: '2', deduplicated: false });
+    });
   });
 
   it('works on a custom table created from the generated script', async () => {

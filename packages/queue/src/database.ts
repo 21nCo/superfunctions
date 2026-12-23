@@ -77,7 +77,8 @@ function resolveClient(options: DatabaseQueueAdapterOptions): QueueSqlClient {
 interface Statements {
   insert: string;
   findDeduped: string;
-  assignDeliveryId: string;
+  identifyDeduped: string;
+  identifyJob: string;
   claim: string;
   ack: string;
   ackFenced: string;
@@ -93,7 +94,6 @@ interface Statements {
 
 const LIVE_STATES = "state IN ('pending', 'leased')";
 const MAX_DEDUPE_ATTEMPTS = 3;
-const MAX_PEEK_READS = 3;
 // The alias is one word so that a client that renames result columns, such as
 // Kysely's CamelCasePlugin, leaves it alone.
 const DELIVERY_ID = 'delivery_id AS delivery';
@@ -110,9 +110,15 @@ function buildStatements(client: QueueSqlClient, table: string): Statements {
       `VALUES (?, ?, 'pending', 0, ?, ?, ?, ?, ?) ` +
       `ON CONFLICT (queue, dedupe_key) WHERE dedupe_key IS NOT NULL AND ${LIVE_STATES} DO NOTHING RETURNING id`,
     findDeduped: `SELECT id, ${DELIVERY_ID} FROM ${table} WHERE queue = ? AND dedupe_key = ? AND ${LIVE_STATES}`,
-    // COALESCE keeps the value a concurrent claim or assignment stored first.
-    assignDeliveryId:
-      `UPDATE ${table} SET delivery_id = COALESCE(delivery_id, ?) WHERE id = ? AND ${LIVE_STATES}`,
+    // These two give a job enqueued before 0.3 its delivery id when it is
+    // looked up before its first claim. COALESCE keeps a value stored
+    // concurrently, and RETURNING takes the id and the job from the same row.
+    identifyDeduped:
+      `UPDATE ${table} SET delivery_id = COALESCE(delivery_id, ?) ` +
+      `WHERE queue = ? AND dedupe_key = ? AND ${LIVE_STATES} RETURNING id, ${DELIVERY_ID}`,
+    identifyJob:
+      `UPDATE ${table} SET delivery_id = COALESCE(delivery_id, ?) ` +
+      `WHERE id = ? AND queue = ? AND ${LIVE_STATES} RETURNING ${columns}`,
     // One statement: the subquery picks the next claimable job and the UPDATE
     // leases it, so two claimers can never lease the same row. Postgres skips
     // rows another transaction has locked instead of waiting on them; SQLite
@@ -239,10 +245,14 @@ export class DatabaseQueueAdapter<TPayload> implements QueueAdapter<TPayload> {
         break;
       }
       let existing = await this.client.query(this.statements.findDeduped, [queue, dedupeKey]);
-      if (await this.assignMissingDeliveryIds(existing)) {
-        existing = await this.client.query(this.statements.findDeduped, [queue, dedupeKey]);
+      if (existing.length > 0 && existing[0].delivery === null) {
+        existing = await this.client.query(this.statements.identifyDeduped, [
+          globalThis.crypto.randomUUID(),
+          queue,
+          dedupeKey,
+        ]);
       }
-      if (existing.length > 0 && existing[0].delivery !== null) {
+      if (existing.length > 0) {
         return { id: String(existing[0].id), deliveryId: parseDeliveryId(existing[0].delivery), deduplicated: true };
       }
     }
@@ -324,10 +334,20 @@ export class DatabaseQueueAdapter<TPayload> implements QueueAdapter<TPayload> {
     if (normalizedLimit === 0) {
       return [];
     }
-    let rows = await this.client.query(this.statements.peek, [queue, normalizedLimit]);
-    // A 0.2 producer can add another job between reads, so allow a few.
-    for (let read = 1; read < MAX_PEEK_READS && (await this.assignMissingDeliveryIds(rows)); read += 1) {
-      rows = await this.client.query(this.statements.peek, [queue, normalizedLimit]);
+    const rows: Record<string, unknown>[] = [];
+    for (const row of await this.client.query(this.statements.peek, [queue, normalizedLimit])) {
+      if (row.delivery !== null) {
+        rows.push(row);
+        continue;
+      }
+      // Nothing comes back when the job was acked or dead-lettered since the read.
+      rows.push(
+        ...(await this.client.query(this.statements.identifyJob, [
+          globalThis.crypto.randomUUID(),
+          toNumber(row.id),
+          queue,
+        ]))
+      );
     }
     return rows.map((row) => {
       const leaseUntil = toNullableNumber(row.lease_until);
@@ -359,19 +379,6 @@ export class DatabaseQueueAdapter<TPayload> implements QueueAdapter<TPayload> {
       this.tableName,
     ]);
     return rows.length > 0;
-  }
-
-  /**
-   * Stores a delivery id for each row that has none: a job enqueued before 0.3
-   * and not claimed since. Resolves true when it did, and the caller then reads
-   * the rows again, so an id is only ever returned with the job stored beside it.
-   */
-  private async assignMissingDeliveryIds(rows: Record<string, unknown>[]): Promise<boolean> {
-    const missing = rows.filter((row) => row.delivery === null);
-    for (const row of missing) {
-      await this.client.execute(this.statements.assignDeliveryId, [globalThis.crypto.randomUUID(), toNumber(row.id)]);
-    }
-    return missing.length > 0;
   }
 
   private async requireLeasedChange(
