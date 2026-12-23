@@ -95,7 +95,9 @@ Add the `delivery_id` column before you deploy the 0.3 adapters; without it thei
 - The shipped `0002_queue_delivery_id.sql` for your dialect. The SQLite file is a plain `ALTER TABLE … ADD COLUMN`, which fails if the column already exists, so apply it once through your migration tool and do not combine it with `migrate()`.
 - `queueDeliveryIdMigrationSql(dialect, tableName)`, the same upgrade for a custom table name.
 
-0.2 adapters keep working on the upgraded table, so running producers and workers do not need to stop. Jobs they enqueued get a delivery ID the first time a 0.3 adapter claims, peeks or deduplicates against them, and keep it. Claims made before that are not identified retroactively.
+0.2 adapters keep working on the upgraded table, so running producers and workers do not need to stop. Jobs they enqueued get a delivery ID the first time a 0.3 adapter claims, peeks or deduplicates against them, and keep it. Claims made before that are not identified retroactively. While such jobs remain, `peek` needs write access to the table, so do not run it on a read-only connection or replica until they are gone.
+
+0.3 needs the Web Crypto global `globalThis.crypto`, which Node 20 or later, Workers and browsers have. Node 18 has it only with `--experimental-global-webcrypto`.
 
 Dead-lettered rows stay in the table with `state = 'dead'` and `last_error`; delete them when they are no longer needed.
 

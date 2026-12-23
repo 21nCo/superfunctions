@@ -93,11 +93,15 @@ interface Statements {
 
 const LIVE_STATES = "state IN ('pending', 'leased')";
 const MAX_DEDUPE_ATTEMPTS = 3;
+const MAX_PEEK_READS = 3;
+// The alias is one word so that a client that renames result columns, such as
+// Kysely's CamelCasePlugin, leaves it alone.
+const DELIVERY_ID = 'delivery_id AS delivery';
 
 function buildStatements(client: QueueSqlClient, table: string): Statements {
   const postgres = client.dialect === 'postgres';
   const payload = postgres ? 'payload::text AS payload' : 'payload';
-  const columns = `id, queue, ${payload}, state, attempt, available_at, lease_until, dedupe_key, last_error, created_at, updated_at, delivery_id`;
+  const columns = `id, queue, ${payload}, state, attempt, available_at, lease_until, dedupe_key, last_error, created_at, updated_at, ${DELIVERY_ID}`;
   const leased = (fenced: boolean) => `id = ? AND state = 'leased'${fenced ? ' AND attempt = ?' : ''} RETURNING id`;
 
   return {
@@ -105,11 +109,10 @@ function buildStatements(client: QueueSqlClient, table: string): Statements {
       `INSERT INTO ${table} (queue, payload, state, attempt, available_at, dedupe_key, created_at, updated_at, delivery_id) ` +
       `VALUES (?, ?, 'pending', 0, ?, ?, ?, ?, ?) ` +
       `ON CONFLICT (queue, dedupe_key) WHERE dedupe_key IS NOT NULL AND ${LIVE_STATES} DO NOTHING RETURNING id`,
-    findDeduped: `SELECT id, delivery_id FROM ${table} WHERE queue = ? AND dedupe_key = ? AND ${LIVE_STATES}`,
+    findDeduped: `SELECT id, ${DELIVERY_ID} FROM ${table} WHERE queue = ? AND dedupe_key = ? AND ${LIVE_STATES}`,
     // COALESCE keeps the value a concurrent claim or assignment stored first.
     assignDeliveryId:
-      `UPDATE ${table} SET delivery_id = COALESCE(delivery_id, ?) ` +
-      `WHERE id = ? AND ${LIVE_STATES} RETURNING delivery_id`,
+      `UPDATE ${table} SET delivery_id = COALESCE(delivery_id, ?) WHERE id = ? AND ${LIVE_STATES}`,
     // One statement: the subquery picks the next claimable job and the UPDATE
     // leases it, so two claimers can never lease the same row. Postgres skips
     // rows another transaction has locked instead of waiting on them; SQLite
@@ -121,7 +124,7 @@ function buildStatements(client: QueueSqlClient, table: string): Statements {
       `WHERE id = (SELECT id FROM ${table} WHERE queue = ? AND ` +
       `((state = 'pending' AND available_at <= ?) OR (state = 'leased' AND lease_until <= ?)) ` +
       `ORDER BY available_at, id LIMIT 1${postgres ? ' FOR UPDATE SKIP LOCKED' : ''}) ` +
-      `RETURNING id, ${payload}, attempt, delivery_id`,
+      `RETURNING id, ${payload}, attempt, ${DELIVERY_ID}`,
     ack: `DELETE FROM ${table} WHERE ${leased(false)}`,
     ackFenced: `DELETE FROM ${table} WHERE ${leased(true)}`,
     retry: `UPDATE ${table} SET state = 'pending', available_at = ?, lease_until = NULL, last_error = ?, updated_at = ? WHERE ${leased(false)}`,
@@ -235,12 +238,12 @@ export class DatabaseQueueAdapter<TPayload> implements QueueAdapter<TPayload> {
       if (dedupeKey === null) {
         break;
       }
-      const existing = await this.client.query(this.statements.findDeduped, [queue, dedupeKey]);
-      if (existing.length > 0) {
-        const existingDeliveryId = await this.resolveDeliveryId(existing[0]);
-        if (existingDeliveryId !== null) {
-          return { id: String(existing[0].id), deliveryId: existingDeliveryId, deduplicated: true };
-        }
+      let existing = await this.client.query(this.statements.findDeduped, [queue, dedupeKey]);
+      if (await this.assignMissingDeliveryIds(existing)) {
+        existing = await this.client.query(this.statements.findDeduped, [queue, dedupeKey]);
+      }
+      if (existing.length > 0 && existing[0].delivery !== null) {
+        return { id: String(existing[0].id), deliveryId: parseDeliveryId(existing[0].delivery), deduplicated: true };
       }
     }
     throw new QueueError('FLOWFN_QUEUE_ENQUEUE_CONFLICT');
@@ -264,7 +267,7 @@ export class DatabaseQueueAdapter<TPayload> implements QueueAdapter<TPayload> {
     const row = rows[0];
     return {
       id: String(row.id),
-      deliveryId: parseDeliveryId(row.delivery_id),
+      deliveryId: parseDeliveryId(row.delivery),
       payload: parsePayload<TPayload>(row.payload),
       attempt: toNumber(row.attempt),
     };
@@ -321,17 +324,16 @@ export class DatabaseQueueAdapter<TPayload> implements QueueAdapter<TPayload> {
     if (normalizedLimit === 0) {
       return [];
     }
-    const rows = await this.client.query(this.statements.peek, [queue, normalizedLimit]);
-    const jobs: QueueJob<TPayload>[] = [];
-    for (const row of rows) {
-      const deliveryId = await this.resolveDeliveryId(row);
-      if (deliveryId === null) {
-        continue;
-      }
+    let rows = await this.client.query(this.statements.peek, [queue, normalizedLimit]);
+    // A 0.2 producer can add another job between reads, so allow a few.
+    for (let read = 1; read < MAX_PEEK_READS && (await this.assignMissingDeliveryIds(rows)); read += 1) {
+      rows = await this.client.query(this.statements.peek, [queue, normalizedLimit]);
+    }
+    return rows.map((row) => {
       const leaseUntil = toNullableNumber(row.lease_until);
-      jobs.push({
+      return {
         id: String(row.id),
-        deliveryId,
+        deliveryId: parseDeliveryId(row.delivery),
         queue: String(row.queue),
         payload: parsePayload<TPayload>(row.payload),
         state: row.state as QueueJobState,
@@ -342,9 +344,8 @@ export class DatabaseQueueAdapter<TPayload> implements QueueAdapter<TPayload> {
         lastError: (row.last_error as string | null) ?? null,
         createdAt: new Date(toNumber(row.created_at)),
         updatedAt: new Date(toNumber(row.updated_at)),
-      });
-    }
-    return jobs;
+      };
+    });
   }
 
   async size(queueName: string): Promise<number> {
@@ -361,19 +362,16 @@ export class DatabaseQueueAdapter<TPayload> implements QueueAdapter<TPayload> {
   }
 
   /**
-   * The delivery id of a live job's row. A job enqueued before 0.3 that has not
-   * been claimed since gets one here, which its claims then keep. Resolves
-   * `null` when such a job stopped being live after the row was read.
+   * Stores a delivery id for each row that has none: a job enqueued before 0.3
+   * and not claimed since. Resolves true when it did, and the caller then reads
+   * the rows again, so an id is only ever returned with the job stored beside it.
    */
-  private async resolveDeliveryId(row: Record<string, unknown>): Promise<string | null> {
-    if (row.delivery_id !== null) {
-      return parseDeliveryId(row.delivery_id);
+  private async assignMissingDeliveryIds(rows: Record<string, unknown>[]): Promise<boolean> {
+    const missing = rows.filter((row) => row.delivery === null);
+    for (const row of missing) {
+      await this.client.execute(this.statements.assignDeliveryId, [globalThis.crypto.randomUUID(), toNumber(row.id)]);
     }
-    const assigned = await this.client.query(this.statements.assignDeliveryId, [
-      globalThis.crypto.randomUUID(),
-      toNumber(row.id),
-    ]);
-    return assigned.length > 0 ? parseDeliveryId(assigned[0].delivery_id) : null;
+    return missing.length > 0;
   }
 
   private async requireLeasedChange(

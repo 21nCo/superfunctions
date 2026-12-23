@@ -3,7 +3,7 @@ import { kyselyAdapter } from '@superfunctions/db/adapters';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { build } from 'esbuild';
-import { Kysely, SqliteDialect } from 'kysely';
+import { CamelCasePlugin, Kysely, SqliteDialect } from 'kysely';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -17,7 +17,7 @@ import {
   queueJobsMigrationSql,
   type QueueSqlClient,
 } from '../index.js';
-import { describeDeliveryIdUpgrade, describeQueueContract, shippedMigration } from './contract.js';
+import { DELIVERY_ID, describeDeliveryIdUpgrade, describeQueueContract, shippedMigration } from './contract.js';
 
 const packageRoot = fileURLToPath(new URL('../..', import.meta.url));
 const tempDirs: string[] = [];
@@ -182,6 +182,59 @@ describe('DatabaseQueueAdapter on SQLite', () => {
   it.each(['sqlite', 'postgres'] as const)('ships a %s upgrade file matching the generated one', (dialect) => {
     const sql = readFileSync(join(packageRoot, `migrations/${dialect}/0002_queue_delivery_id.sql`), 'utf8');
     expect(sql).toBe(queueDeliveryIdMigrationSql(dialect));
+  });
+
+  it('claims and deduplicates through a Kysely instance that renames result columns', async () => {
+    const database = new Database(':memory:');
+    open.push(database);
+    const kysely = new Kysely<any>({ dialect: new SqliteDialect({ database }), plugins: [new CamelCasePlugin()] });
+    const queue = new DatabaseQueueAdapter<string>({ db: kyselyAdapter({ db: kysely, dialect: 'sqlite', schema: {} }) });
+    await queue.migrate();
+    await queue.migrate();
+    const { id, deliveryId } = await queue.enqueue('jobs', 'x', { dedupeKey: 'k' });
+    expect(await queue.enqueue('jobs', 'y', { dedupeKey: 'k' })).toEqual({ id, deliveryId, deduplicated: true });
+    expect(await queue.claim('jobs', { leaseMs: 1_000 })).toEqual({ id, deliveryId, payload: 'x', attempt: 1 });
+
+    database.exec("UPDATE queue_jobs SET delivery_id = NULL, state = 'pending'");
+    const legacy = await queue.enqueue('jobs', 'y', { dedupeKey: 'k' });
+    expect(legacy).toEqual({ id, deliveryId: expect.stringMatching(DELIVERY_ID), deduplicated: true });
+    expect(await queue.claim('jobs', { leaseMs: 1_000 })).toMatchObject({ id, deliveryId: legacy.deliveryId });
+  });
+
+  it('never returns a deliveryId with another job when the table is recreated during a lookup', async () => {
+    const db = new Database(':memory:');
+    open.push(db);
+    const inner = createSqliteQueueClient(db);
+    const plain = new DatabaseQueueAdapter<string>({ client: inner });
+    let replacement: { id: string; deliveryId: string } | undefined;
+    const client: QueueSqlClient = {
+      ...inner,
+      execute: async (sql, params) => {
+        if (sql.startsWith('UPDATE')) {
+          db.exec('DROP TABLE queue_jobs');
+          await plain.migrate();
+          replacement = await plain.enqueue('jobs', 'new');
+        }
+        await inner.execute(sql, params);
+      },
+    };
+    const queue = new DatabaseQueueAdapter<string>({ client });
+    const seedLegacyJob = async () => {
+      db.exec('DROP TABLE IF EXISTS queue_jobs');
+      await plain.migrate();
+      await plain.enqueue('jobs', 'old', { dedupeKey: 'k' });
+      db.exec('UPDATE queue_jobs SET delivery_id = NULL');
+    };
+
+    await seedLegacyJob();
+    const [peeked] = await queue.peek('jobs', 1);
+    expect(peeked).toMatchObject({ id: '1', payload: 'new', deliveryId: replacement!.deliveryId });
+
+    // The job holding the key is gone, so this is a new job, not a duplicate.
+    await seedLegacyJob();
+    const enqueued = await queue.enqueue('jobs', 'again', { dedupeKey: 'k' });
+    expect(enqueued.deduplicated).toBe(false);
+    expect(enqueued.deliveryId).not.toBe(replacement!.deliveryId);
   });
 
   it('works on a custom table created from the generated script', async () => {

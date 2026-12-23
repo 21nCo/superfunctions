@@ -77,7 +77,11 @@ export interface QueueAdapter<TPayload> {
   fail(id: string, options: FailOptions): Promise<void>;
   /** Sets the lease of a leased job to expire `leaseMs` from now. */
   extendLease(id: string, leaseMs: number, fence?: LeaseFence): Promise<void>;
-  /** Lists up to `limit` pending or leased jobs in claim order without changing them. */
+  /**
+   * Lists up to `limit` pending or leased jobs in claim order without claiming
+   * them. `DatabaseQueueAdapter` stores a `deliveryId` for a listed job that 0.2
+   * enqueued without one, so it needs write access while such jobs remain.
+   */
   peek(queueName: string, limit: number): Promise<QueueJob<TPayload>[]>;
   /** Counts pending and leased jobs. */
   size(queueName: string): Promise<number>;
