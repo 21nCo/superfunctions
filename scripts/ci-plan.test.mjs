@@ -26,12 +26,14 @@ test("CI changes cannot silently disable Python coverage", () => {
     put("docsfn/docs/package.json", '{"name":"@docsfn/site","scripts":{"build":"echo build"}}');
     put("docsfn/docs/content.md", "# Docs\n");
     put(".github/workflows/ci.yml", "jobs: {}\n");
+    put(".depot/workflows/pull-request-ci.yml", "jobs: {}\n");
     put("README.md", "# Fixture\n");
     git("init", "--quiet", "--initial-branch=dev");
     git("add", "."); git("commit", "--quiet", "-m", "base");
     const base = git("rev-parse", "HEAD");
     for (const [file, python, js] of [
       [".github/workflows/ci.yml", true, true],
+      [".depot/workflows/pull-request-ci.yml", true, true],
       ["scripts/ci-plan.mjs", true, true],
       ["README.md", false, false],
       ["docsfn/docs/content.md", false, true],
