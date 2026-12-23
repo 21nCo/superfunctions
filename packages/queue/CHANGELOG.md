@@ -11,7 +11,7 @@ Breaking: every job carries a `deliveryId`, and the jobs table gains a `delivery
 ### Migrating from 0.2
 
 1. Run `migrate()`, or apply `0002_queue_delivery_id.sql`, before deploying the 0.3 adapters. 0.2 adapters keep working on the upgraded table.
-2. Run on Node 20 or later, or start Node 18 with `--experimental-global-webcrypto`: delivery IDs come from `globalThis.crypto.randomUUID()`.
+2. Run on Node 20 or later, or start Node 18 with `--experimental-global-webcrypto`: delivery IDs come from `globalThis.crypto.randomUUID()`. In a browser, that needs a secure context (HTTPS or `localhost`).
 3. Do not `peek` over a read-only connection while jobs enqueued by 0.2 remain, because it stores their `deliveryId`.
 4. If you implement `QueueAdapter` yourself, return a `deliveryId` from `enqueue`, `claim` and `peek`.
 

@@ -97,7 +97,7 @@ Add the `delivery_id` column before you deploy the 0.3 adapters; without it thei
 
 0.2 adapters keep working on the upgraded table, so running producers and workers do not need to stop. Jobs they enqueued get a delivery ID the first time a 0.3 adapter claims, peeks or deduplicates against them, and keep it. Claims made before that are not identified retroactively. While such jobs remain, `peek` needs write access to the table, so do not run it on a read-only connection or replica until they are gone.
 
-0.3 needs the Web Crypto global `globalThis.crypto`, which Node 20 or later, Workers and browsers have. Node 18 has it only with `--experimental-global-webcrypto`.
+0.3 needs the Web Crypto global `globalThis.crypto`, which Node 20 or later and Workers have. Browsers offer its `randomUUID()` only in a secure context (HTTPS or `localhost`). Node 18 has it only with `--experimental-global-webcrypto`.
 
 Dead-lettered rows stay in the table with `state = 'dead'` and `last_error`; delete them when they are no longer needed.
 
