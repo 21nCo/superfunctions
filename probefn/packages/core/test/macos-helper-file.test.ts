@@ -34,12 +34,22 @@ function expectRefusal(options: ResolveMacosHelperOptions, message: string): voi
 }
 
 describe('resolveMacosHelperPath with files on disk', () => {
-  it('accepts an executable override, also through a symbolic link, and returns the given path', () => {
+  it('accepts an executable override and returns the given path', () => {
+    const file = writeHelper(path.join(directory, 'custom-helper'), 0o755);
+    expect(resolveMacosHelperPath({ override: file })).toBe(file);
+  });
+
+  it('accepts a symbolic link to an executable file and returns the path of the link', ({ skip }) => {
     const file = writeHelper(path.join(directory, 'custom-helper'), 0o755);
     const link = path.join(directory, 'linked-helper');
-    symlinkSync(file, link);
+    try {
+      symlinkSync(file, link);
+    } catch (error) {
+      // A standard Windows account may not create symbolic links. Everywhere else this is a failure.
+      if (process.platform === 'win32' && (error as NodeJS.ErrnoException).code === 'EPERM') skip();
+      throw error;
+    }
 
-    expect(resolveMacosHelperPath({ override: file })).toBe(file);
     expect(resolveMacosHelperPath({ override: link })).toBe(link);
   });
 
