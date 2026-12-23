@@ -13,10 +13,9 @@ import stat
 import sys
 import tempfile
 import types
-import unittest
 import warnings
 from pathlib import Path
-from unittest import mock
+from unittest import TestCase, main, mock
 
 PACKAGE = Path(__file__).resolve().parents[2] / "secfn"
 MODELS = ("RateLimitEntry", "Role", "Secret", "SecretAccess", "SecurityEvent", "UserRole")
@@ -29,13 +28,14 @@ def load_storage() -> type:
     for name in MODELS:
         setattr(models, name, type(name, (), {}))
     sys.modules.update({"secfn": package, "secfn.types": models})
-    return importlib.import_module("secfn.storage").FileStorage
+    storage: type = importlib.import_module("secfn.storage").FileStorage
+    return storage
 
 
 FileStorage = load_storage()
 
 
-class StorageDirectoryCheck(unittest.TestCase):
+class StorageDirectoryCheck(TestCase):
     def setUp(self) -> None:
         temp = tempfile.TemporaryDirectory(prefix="secfn_check_")
         self.addCleanup(temp.cleanup)
@@ -84,4 +84,4 @@ class StorageDirectoryCheck(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    main()
