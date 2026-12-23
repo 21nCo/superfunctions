@@ -1,12 +1,13 @@
-import { spawn } from "node:child_process";
+import { ChildProcess, spawn } from "node:child_process";
 import { once } from "node:events";
+import { existsSync, writeFileSync } from "node:fs";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import http from "node:http";
 import net from "node:net";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { requestedProxySettings, type ProxySettings } from "@devfn/ports";
 import { processBirthSignature } from "@devfn/processes";
@@ -134,6 +135,58 @@ describe("devfn attach CLI", () => {
     // After child exited, no claim or route remains.
     expect(JSON.parse(await readFile(path.join(stateDir, "local-names.json"), "utf8"))).toEqual({ version: 1, claims: [] });
     expect(await new CaddyProxyController(stateDir).routes()).toEqual([]);
+  });
+
+  it("keeps the command's status and whole characters when removing the name fails", async () => {
+    const { cwd, stateDir, invoke } = await setupCliFixture();
+    const script = path.join(cwd, "child.mjs");
+    await writeFile(script, `
+      import { writeFileSync } from "node:fs";
+      const [first, second] = Buffer.from("é");
+      process.stdout.write(Buffer.from([first]));
+      setTimeout(() => {
+        writeFileSync(${JSON.stringify(path.join(stateDir, "local-names.json"))}, "{");
+        process.stdout.write(Buffer.from([second]), () => process.exit(42));
+      }, 100);
+    `);
+    const result = await invoke(["attach", "demo", "--port", "7377", "--tls", "none", "--json", "--", process.execPath, script]);
+    expect(result.code).toBe(42);
+    expect(JSON.parse(result.stdout)).toMatchObject({ ok: false, exitCode: 42, cleanupError: expect.stringContaining("local-names.json") });
+    expect(result.stderr).toMatch(/^é/);
+    expect(result.stderr).toContain("could not remove demo.localhost");
+  });
+
+  it("holds the name while a command that refuses a signal still runs", async () => {
+    const { cwd, stateDir, invoke } = await setupCliFixture();
+    const observed = path.join(cwd, "claims.json");
+    const refused = path.join(cwd, "refused");
+    const script = path.join(cwd, "child.mjs");
+    await writeFile(script, `
+      import { existsSync, readFileSync, writeFileSync } from "node:fs";
+      writeFileSync(${JSON.stringify(path.join(cwd, "started"))}, "");
+      const timer = setInterval(() => {
+        if (!existsSync(${JSON.stringify(refused)})) return;
+        clearInterval(timer);
+        setTimeout(() => { writeFileSync(${JSON.stringify(observed)}, readFileSync(${JSON.stringify(path.join(stateDir, "local-names.json"))})); process.exit(7); }, 200);
+      }, 20);
+    `);
+    // Node reports a refused signal as an error event on the child, as for one started with sudo.
+    const kill = vi.spyOn(ChildProcess.prototype, "kill").mockImplementation(function (this: ChildProcess) {
+      writeFileSync(refused, "");
+      this.emit("error", new Error("kill EPERM"));
+      return false;
+    });
+    const abort = new AbortController();
+    try {
+      const running = invoke(["attach", "demo", "--port", "7377", "--tls", "none", "--", process.execPath, script], { signal: abort.signal });
+      await vi.waitFor(() => { expect(existsSync(path.join(cwd, "started"))).toBe(true); }, { timeout: 10_000 });
+      abort.abort();
+      const result = await running;
+      expect(result).toMatchObject({ code: 7, stderr: expect.stringContaining("kill EPERM") });
+      expect(JSON.parse(await readFile(observed, "utf8")).claims).toMatchObject([{ hostname: "demo.localhost" }]);
+    } finally {
+      kill.mockRestore();
+    }
   });
 
   it("holds a name without a command until interrupted and lists it in status, url and doctor", async () => {

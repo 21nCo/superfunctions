@@ -4,6 +4,7 @@ import path from "node:path";
 
 import {
   checkForward,
+  defaultProxySettings,
   defaultStateDir,
   effectiveProxySettings,
   FilePortRegistry,
@@ -12,6 +13,7 @@ import {
   isAttachLocalNameClaim,
   isProcessId,
   localNamesFile,
+  probeForward,
   proxySettingsConflict,
   readLocalNameClaims as readSharedLocalNameClaims,
   requestedProxySettings,
@@ -95,8 +97,6 @@ export interface AttachOptions {
   holder?: AttachHolderIdentity;
   /** Optional unprivileged forward-443 verification override (for tests). */
   checkForward443?: (hostname: string) => Promise<{ ok: boolean; problems: string[] }>;
-  /** Optional hook called right after the claim is written and before the proxy route is activated. */
-  onClaimWritten?: () => Promise<void> | void;
 }
 
 export interface AttachHandle {
@@ -284,7 +284,10 @@ async function reclaimDeadAttachesLocked(
     if (!isAttachInstanceId(instanceId) || liveAttachInstances.has(instanceId) || handledInstances.has(instanceId)) continue;
     if (await registry.instanceMayRun(instanceId)) continue;
     const state = await proxy.instanceRouteState(instanceId);
-    const hostname = [...state.committed, ...(state.pending ?? [])][0]?.hostname ?? `${instanceId}.localhost`;
+    const routes = [...state.committed, ...(state.pending ?? [])];
+    // An attach route records no service process: one that does belongs to a service whose instance only shares the prefix.
+    if (routes.some((route) => route.serviceProcess !== undefined)) continue;
+    const hostname = routes[0]?.hostname ?? `${instanceId}.localhost`;
     handledInstances.add(instanceId);
     await proxy.removeInstance(instanceId);
     await registry.release({ instanceId });
@@ -370,11 +373,6 @@ export async function listAttachedNames(
   const stateDir = path.resolve(requestedStateDir ?? defaultStateDir(env));
   const proxy = options.proxy ?? new CaddyProxyController(stateDir, undefined, undefined, undefined, undefined, { env });
   const registry = new FilePortRegistry(path.join(stateDir, "registry.json"));
-  const settings = (await effectiveProxySettings(stateDir, env).catch(() => ({ settings: requestedProxySettings(env) }))).settings;
-  const installedTarget = installedForwardTarget({ env });
-  const forwardInstalled = installedTarget !== undefined && (installedTarget === settings.httpsPort || installedTarget === FORWARD_TARGET_PORT);
-  const legacyForwardToMain = installedTarget === settings.httpsPort && settings.httpsPort !== 443;
-
   const claims = options.reclaim !== false
     ? await withRoutingLock(stateDir, async () => (await reclaimDeadAttachesLocked(stateDir, proxy, registry, options.ignoreUnreadable === true)).claims)
     : await (async () => {
@@ -387,8 +385,16 @@ export async function listAttachedNames(
     })();
 
   const attached: AttachedName[] = [];
-  for (const claim of claims) {
-    if (!isAttachLocalNameClaim(claim) || claim.cleanupPending) continue;
+  const attachClaims = claims.filter(isAttachLocalNameClaim).filter((claim) => !claim.cleanupPending);
+  if (!attachClaims.length) return attached;
+  // Listing never fails on settings only a start would use.
+  const settings = (await effectiveProxySettings(stateDir, env).catch(() => ({ settings: defaultProxySettings() }))).settings;
+  const installedTarget = installedForwardTarget({ env });
+  const forwardInstalled = installedTarget !== undefined && (installedTarget === settings.httpsPort || installedTarget === FORWARD_TARGET_PORT);
+  const legacyForwardToMain = installedTarget === settings.httpsPort && settings.httpsPort !== 443;
+  for (const claim of attachClaims) {
+    // A name is reserved before its route is active; only an active one has a URL that answers.
+    if (!(await proxy.instanceRouteState(claim.instanceId)).committed.length) continue;
     const tlsMode: AttachTlsMode = claim.tls ?? "internal";
     const directUrl = formatDirectUrl(claim.hostname, tlsMode, settings);
     const portlessUrl = `https://${claim.hostname}`;
@@ -525,6 +531,9 @@ export async function attach(options: AttachOptions): Promise<AttachHandle> {
     throw new AttachError("DEVFN_ATTACH_INVALID", `Could not read process start identity for PID ${pid}.`);
   }
   const recordedAt = options.holder?.recordedAt ?? new Date().toISOString();
+  if (typeof birthSignature !== "string" || typeof recordedAt !== "string" || !Number.isFinite(Date.parse(recordedAt))) {
+    throw new AttachError("DEVFN_ATTACH_INVALID", "The attach holder needs a birth signature and a valid recordedAt time.");
+  }
   const shortId = randomUUID().slice(0, 8);
   const instanceId = `attach-${name}-pid-${pid}-${shortId}`;
   const invocationId = randomUUID();
@@ -548,6 +557,11 @@ export async function attach(options: AttachOptions): Promise<AttachHandle> {
             rollbackError = error instanceof Error ? error.message : String(error);
           }
         }
+        // The claim goes last: while it stands, recovery can retry whatever failed before it.
+        if (rollbackError === undefined && registryReserved) {
+          try { await registry.release({ invocationId, errorCode: "DEVFN_ATTACH_FAILED" }); }
+          catch (error) { rollbackError = error instanceof Error ? error.message : String(error); }
+        }
         if (rollbackError !== undefined) {
           // Mark claim cleanup-pending so recovery retries removal under the routing lock even while this PID stays alive.
           if (claimPersisted) {
@@ -569,9 +583,6 @@ export async function attach(options: AttachOptions): Promise<AttachHandle> {
             const remaining = claims.filter((claim) => !(claim.instanceId === instanceId && claim.invocationId === invocationId));
             if (remaining.length !== claims.length) await writeLocalNameClaims(stateDir, remaining);
           }
-        }
-        if (registryReserved) {
-          await registry.release({ invocationId, errorCode: "DEVFN_ATTACH_FAILED" }).catch(() => undefined);
         }
       });
       return rollbackError;
@@ -732,7 +743,6 @@ export async function attach(options: AttachOptions): Promise<AttachHandle> {
       await writeLocalNameClaims(stateDir, [...keptClaims, claim]);
       claimPersisted = true;
 
-      if (options.onClaimWritten) await options.onClaimWritten();
       checkNotAborted("before activating route");
 
       // 6. Activate route in supervised Caddy.
@@ -784,7 +794,9 @@ export async function attach(options: AttachOptions): Promise<AttachHandle> {
     let urls = [directUrl];
 
     if (tlsMode === "internal" && settings.httpsPort !== 443 && forwardInstalled) {
-      const check = await (options.checkForward443 ?? checkForward)(hostname);
+      // Nothing may listen on the port yet when the caller does not wait for health, so only the proxy's own handshake can answer.
+      const check = await (options.checkForward443 ?? ((host) => checkForward(host, (address, name) =>
+        probeForward(address, name, { handshakeOnly: options.waitForHealth === false, ...(options.signal ? { signal: options.signal } : {}) }))))(hostname);
       forward443 = { installed: true, active: check.ok, problems: check.problems };
       if (check.ok) {
         url = `https://${hostname}`;

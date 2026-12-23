@@ -115,23 +115,45 @@ async function listeners443(): Promise<{ listeners: Listener[]; error?: string }
 
 export interface ForwardProbe { address: string; ok: boolean; status?: number; trusted?: boolean; error?: string }
 
+export interface ForwardProbeOptions {
+  /** Accept the TLS handshake for the host alone, which its proxy completes before anything listens on the upstream port. */
+  handshakeOnly?: boolean;
+  signal?: AbortSignal;
+  /** Defaults to 443; tests probe a listener of their own. */
+  port?: number;
+}
+
+/** Destroys a probe's connection when the check is cancelled, which its error listener then reports. */
+function destroyOnAbort(connection: { destroy(error?: Error): unknown; once(event: "close", listener: () => void): unknown }, signal: AbortSignal | undefined): void {
+  if (!signal) return;
+  const cancel = () => { connection.destroy(new Error("cancelled")); };
+  if (signal.aborted) cancel();
+  else {
+    signal.addEventListener("abort", cancel, { once: true });
+    connection.once("close", () => signal.removeEventListener("abort", cancel));
+  }
+}
+
 /** TLS handshake and one HTTPS request to `host` through the given loopback address on port 443; the name is sent as SNI and Host. */
-async function probeForward(address: string, host: string): Promise<ForwardProbe> {
+export async function probeForward(address: string, host: string, { handshakeOnly, signal, port = 443 }: ForwardProbeOptions = {}): Promise<ForwardProbe> {
   const handshake = await new Promise<{ trusted: boolean } | { error: string }>((resolve) => {
-    const socket = tlsConnect({ host: address, port: 443, servername: host, rejectUnauthorized: false, timeout: 8_000 }, () => {
+    const socket = tlsConnect({ host: address, port, servername: host, rejectUnauthorized: false, timeout: 8_000 }, () => {
       const trusted = socket.authorized;
       socket.end();
       resolve({ trusted });
     });
     socket.on("error", (error) => resolve({ error: error.message }));
     socket.on("timeout", () => { socket.destroy(); resolve({ error: "timed out" }); });
+    destroyOnAbort(socket, signal);
   });
   if ("error" in handshake) return { address, ok: false, error: handshake.error };
-  const options: RequestOptions = { host: address, port: 443, servername: host, headers: { host }, path: "/", method: "HEAD", rejectUnauthorized: false, timeout: 8_000 };
+  if (handshakeOnly) return { address, ok: true, trusted: handshake.trusted };
+  const options: RequestOptions = { host: address, port, servername: host, headers: { host }, path: "/", method: "HEAD", rejectUnauthorized: false, timeout: 8_000 };
   return await new Promise((resolve) => {
     const req = request(options, (response) => { response.resume(); resolve({ address, ok: true, status: response.statusCode ?? 0, trusted: handshake.trusted }); });
     req.on("error", (error) => resolve({ address, ok: false, trusted: handshake.trusted, error: error.message }));
     req.on("timeout", () => { req.destroy(); resolve({ address, ok: false, error: "timed out" }); });
+    destroyOnAbort(req, signal);
     req.end();
   });
 }

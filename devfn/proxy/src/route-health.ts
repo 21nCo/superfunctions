@@ -67,8 +67,8 @@ export async function probeRoute(input: RouteProbeInput, options: { signal?: Abo
         else finish(fail("unexpected-status", `Proxy returned HTTP ${status} for ${input.hostname}.`, status));
         return;
       }
-      if (status >= 300 && status <= 399) finish(fail("redirect", `The route answered with redirect ${status}; redirects are not followed.`, status));
-      else if (status === input.expectedStatus) finish({ ok: true, state: "healthy", message: `HTTP ${status}`, status });
+      if (status === input.expectedStatus) finish({ ok: true, state: "healthy", message: `HTTP ${status}`, status });
+      else if (status >= 300 && status <= 399) finish(fail("redirect", `The route answered with redirect ${status}; redirects are not followed.`, status));
       else finish(fail("unexpected-status", `Expected HTTP ${input.expectedStatus} but the route answered ${status}.`, status));
     };
     const request = secure

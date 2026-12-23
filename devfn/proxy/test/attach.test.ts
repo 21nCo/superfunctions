@@ -8,7 +8,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { FilePortRegistry, requestedProxySettings, withRoutingLock, type ProxySettings } from "@devfn/ports";
+import { allocateEphemeralPort, FilePortRegistry, probeForward, requestedProxySettings, withRoutingLock, type ProxySettings } from "@devfn/ports";
 import { processBirthSignature, processExists } from "@devfn/processes";
 import { spawnSleeper as spawnTestSleeper, stopChild } from "../../test-support/child-processes.mjs";
 import { temporaryDirectories } from "../../test-support/temp-directories.mjs";
@@ -34,14 +34,6 @@ async function generateSelfSignedCert(host: string, dir: string): Promise<{ cert
     { timeout: 10_000 },
   );
   return { cert: await readFile(certPath, "utf8"), key: await readFile(keyPath, "utf8") };
-}
-
-async function freePort(): Promise<number> {
-  const probe = net.createServer();
-  await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
-  const port = (probe.address() as net.AddressInfo).port;
-  await new Promise<void>((resolve) => probe.close(() => resolve()));
-  return port;
 }
 
 async function startUpstreamServer(body = "from-upstream", host: "127.0.0.1" | "::1" = "127.0.0.1"): Promise<{ port: number }> {
@@ -442,7 +434,7 @@ describe("@devfn/proxy/attach", () => {
   it("rolls back claim and route when health check fails", async () => {
     const fixture = await createProxyFixture("demo.localhost");
     // Allocate a closed port so the proxy receives ECONNREFUSED -> 502.
-    const closedPort = await freePort();
+    const closedPort = await allocateEphemeralPort();
 
     await expect(attach({
       name: "demo",
@@ -490,7 +482,7 @@ describe("@devfn/proxy/attach", () => {
     const registry = new FilePortRegistry(path.join(fixture.stateDir, "registry.json"));
     const liveSig = (await processBirthSignature(process.pid))!;
     // The registry leases only a free port; the lease is refused before any health probe, so nothing listens on it.
-    const upstream = { port: await freePort() };
+    const upstream = { port: await allocateEphemeralPort() };
 
     // 1. Active lifecycle TCP lease on upstream.port blocks attach().
     await registry.reserve({
@@ -509,7 +501,7 @@ describe("@devfn/proxy/attach", () => {
     await registry.release({ invocationId: "lifecycle-inv" });
 
     // 2. Health check + rollback removeInstance both fail -> claim marked cleanupPending -> next reclaim cleans it even while holder PID is alive.
-    const closedPort = await freePort();
+    const closedPort = await allocateEphemeralPort();
 
     const flakyProxy = new CaddyProxyController(fixture.stateDir);
     const realRemove = flakyProxy.removeInstance.bind(flakyProxy);
@@ -542,7 +534,7 @@ describe("@devfn/proxy/attach", () => {
     const fixture = await createProxyFixture("demo.localhost");
     const registry = new FilePortRegistry(path.join(fixture.stateDir, "registry.json"));
     const liveSig = (await processBirthSignature(process.pid))!;
-    const upstream = { port: await freePort() };
+    const upstream = { port: await allocateEphemeralPort() };
     await registry.reserve({
       projectId: "demo-project",
       instanceId: "lifecycle-starting",
@@ -642,6 +634,74 @@ describe("@devfn/proxy/attach", () => {
     expect(hostOut).toContain("HOST_DONE");
     expect(JSON.parse(await readFile(path.join(fixture.stateDir, "local-names.json"), "utf8"))).toEqual({ version: 1, claims: [] });
   }, 30_000);
+
+  it("checks the port 443 forward by handshake alone, before anything listens upstream, and stops on abort", async () => {
+    const fixture = await createProxyFixture();
+    const upstream = net.createServer(); // Accepts and never answers, like a dial the proxy is still retrying.
+    await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+    const sockets: net.Socket[] = [];
+    upstream.on("connection", (socket) => sockets.push(socket));
+    cleanups.push(async () => { for (const socket of sockets) socket.destroy(); await new Promise<void>((resolve) => upstream.close(() => resolve())); });
+    const handle = await attach({ name: "demo", port: (upstream.address() as net.AddressInfo).port, stateDir: fixture.stateDir, waitForHealth: false });
+    cleanups.push(() => handle.release());
+
+    const port = fixture.ports.httpsPort;
+    expect(await probeForward("127.0.0.1", "demo.localhost", { port, handshakeOnly: true })).toMatchObject({ ok: true });
+    expect(await probeForward("127.0.0.1", "demo.localhost", { port, signal: AbortSignal.timeout(200) })).toMatchObject({ ok: false, error: "cancelled" });
+  });
+
+  it("refuses a malformed holder before it writes anything", async () => {
+    const fixture = await createProxyFixture();
+    const birthSignature = (await processBirthSignature(process.pid))!;
+    await expect(attach({ name: "demo", port: 7377, stateDir: fixture.stateDir, holder: { pid: process.pid, birthSignature, recordedAt: "" } })).rejects.toMatchObject({ code: "DEVFN_ATTACH_INVALID" });
+    expect(await readdir(fixture.stateDir)).toEqual(["proxy-owner.json"]);
+  });
+
+  it("lists only names whose route is active, whatever the proxy settings of this shell", async () => {
+    const fixture = await createProxyFixture();
+    const upstream = await startUpstreamServer();
+    const env = { ...process.env, DEVFN_PROXY_HTTPS_PORT: "abc" };
+    expect(await listAttachedNames(fixture.stateDir, { reclaim: false, env })).toEqual([]);
+    let whileActivating: unknown;
+    const proxy = new (class extends CaddyProxyController {
+      override async upsert(...args: Parameters<CaddyProxyController["upsert"]>) {
+        whileActivating = await listAttachedNames(fixture.stateDir, { reclaim: false });
+        return await super.upsert(...args);
+      }
+    })(fixture.stateDir);
+    const handle = await attach({ name: "demo", port: upstream.port, stateDir: fixture.stateDir, proxy });
+    cleanups.push(() => handle.release());
+    expect(whileActivating).toEqual([]);
+    expect(await listAttachedNames(fixture.stateDir, { reclaim: false, env })).toMatchObject([{ name: "demo" }]);
+  });
+
+  it("keeps a service's route whose instance only shares the attach prefix", async () => {
+    const fixture = await createProxyFixture("service.localhost");
+    const upstream = await startUpstreamServer();
+    const controller = new CaddyProxyController(fixture.stateDir);
+    const birthSignature = (await processBirthSignature(process.pid))!;
+    await controller.upsert([{ id: "attach-service:web", instanceId: "attach-service", hostname: "service.localhost", targetHost: "127.0.0.1", targetPort: upstream.port, tls: "off", serviceProcess: { pid: process.pid, birthSignature } }], "attach-service");
+    expect(await reclaimDeadAttaches(fixture.stateDir)).toEqual([]);
+    expect(await controller.routes()).toMatchObject([{ instanceId: "attach-service" }]);
+  });
+
+  it("keeps its claim for recovery when a failed attach cannot end its registry reservation", async () => {
+    const fixture = await createProxyFixture();
+    const registryFile = path.join(fixture.stateDir, "registry.json");
+    let reserved = "";
+    const proxy = new (class extends CaddyProxyController {
+      override async upsert(): Promise<ProxyRoute[]> {
+        reserved = await readFile(registryFile, "utf8");
+        await writeFile(registryFile, "{");
+        throw new Error("test activation failed");
+      }
+    })(fixture.stateDir);
+    await expect(attach({ name: "demo", port: 7377, stateDir: fixture.stateDir, proxy })).rejects.toMatchObject({ message: expect.stringMatching(/test activation failed.*rollback failed/), details: { cleanupPending: true } });
+    expect(JSON.parse(await readFile(path.join(fixture.stateDir, "local-names.json"), "utf8")).claims).toMatchObject([{ hostname: "demo.localhost", cleanupPending: true }]);
+    await writeFile(registryFile, reserved);
+    expect(await reclaimDeadAttaches(fixture.stateDir)).toMatchObject([{ name: "demo" }]);
+    expect((await new FilePortRegistry(registryFile).read()).invocations).toMatchObject([{ state: "stopped" }]);
+  });
 
   it("sweeps without waiting for a held routing lock when nothing is attached, and ends a needed wait on abort", async () => {
     const fixture = await createProxyFixture();

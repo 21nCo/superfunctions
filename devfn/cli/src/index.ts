@@ -490,6 +490,8 @@ async function attachCommand(
 
   if (hasCommand) {
     let exitCode = 1;
+    let ended = false;
+    let cleanupError: string | undefined;
     try {
       if (cancel.signal.aborted) {
         return receivedSignal ? 128 + (osConstants.signals[receivedSignal] ?? 1) : 1;
@@ -506,12 +508,9 @@ async function attachCommand(
         // SIGWINCH and /dev/tty keep working for it.
       });
       if (pipeOutput) {
-        child.stdout?.on("data", (chunk: Buffer) => {
-          const text = chunk.toString("utf8");
-          if (args.json) writeStderr(text);
-          else writeStdout(text);
-        });
-        child.stderr?.on("data", (chunk: Buffer) => writeStderr(chunk.toString("utf8")));
+        // Decoded as streams, since a chunk can end within a character.
+        child.stdout?.setEncoding("utf8").on("data", args.json ? writeStderr : writeStdout);
+        child.stderr?.setEncoding("utf8").on("data", writeStderr);
       }
       uninstallSetupSignals();
       const forwarders = new Map<NodeJS.Signals, () => void>();
@@ -548,7 +547,11 @@ async function attachCommand(
       else cancel.signal.addEventListener("abort", onChildAbort, { once: true });
       try {
         const outcome = await new Promise<{ code: number | null; signal: NodeJS.Signals | null } | { error: Error }>((resolve) => {
-          child.once("error", (error) => resolve({ error }));
+          child.on("error", (error) => {
+            // Without a PID it never started. Later errors, such as a signal the child's owner refuses, leave it running under its name.
+            if (child.pid === undefined) resolve({ error });
+            else writeStderr(`devfn: ${args.commandArgs[0]}: ${error.message}\n`);
+          });
           child.once("exit", (code, signal) => resolve({ code, signal }));
         });
         if ("error" in outcome) {
@@ -559,6 +562,7 @@ async function attachCommand(
           : outcome.signal
             ? 128 + (osConstants.signals[outcome.signal] ?? 1)
             : 1;
+        ended = true;
       } finally {
         for (const [signal, handler] of forwarders) process.removeListener(signal, handler);
         clearTimeout(hangupTimer);
@@ -567,7 +571,13 @@ async function attachCommand(
     } finally {
       uninstallSetupSignals();
       options.signal?.removeEventListener("abort", onExternalAbort);
-      await handle.release();
+      try { await handle.release(); }
+      catch (error) {
+        // The command's own result stands; the next DevFn command retries the cleanup.
+        if (!ended) throw error;
+        cleanupError = error instanceof Error ? error.message : String(error);
+        (options.stderr ?? ((text: string) => { process.stderr.write(text); }))(`devfn: could not remove ${handle.hostname}: ${cleanupError}\n`);
+      }
     }
     if (args.json) {
       output.json(redactResult({
@@ -582,6 +592,7 @@ async function attachCommand(
         pid: handle.pid,
         forward443: handle.forward443,
         exitCode,
+        ...(cleanupError === undefined ? {} : { cleanupError }),
       }, false));
     }
     return exitCode;
