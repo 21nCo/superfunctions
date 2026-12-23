@@ -41,6 +41,7 @@ async function setupAdmissionHooks() {
   const hooks: {
     entitlementUnavailable: boolean;
     meterUnavailable?: boolean;
+    entitlementRead?: () => void;
     fenced?: () => void | Promise<void>;
     cleared?: () => Promise<void>;
   } = { entitlementUnavailable: false };
@@ -50,6 +51,7 @@ async function setupAdmissionHooks() {
       if (hooks.entitlementUnavailable && params.model === 'entitlementSnapshots') {
         throw new Error('test entitlement read unavailable');
       }
+      if (params.model === 'entitlementSnapshots') hooks.entitlementRead?.();
       if (hooks.meterUnavailable && params.model === 'usageMeters') {
         throw new Error('test meter read unavailable');
       }
@@ -436,7 +438,7 @@ describe('BillFn usage reservations', () => {
     await expect(env.meter()).resolves.toMatchObject({ current: 3, reserved: 0, pendingUsageAt: null });
   });
 
-  it('leaves out a hold that expired under the fence when admitting another', async () => {
+  it.each(['before', 'under'])('leaves out a hold that expired %s the fence when admitting another', async (when) => {
     const env = await setupAdmissionHooks();
     const oneDay = 24 * 60 * 60;
     await env.billfn.services.grants.create({
@@ -444,7 +446,11 @@ describe('BillFn usage reservations', () => {
       expiresAt: '2026-11-05T12:00:00.000Z', operator: { id: 'test-operator', type: 'service' }
     });
     expect((await env.reserve('test-expiring-hold', 4, oneDay)).granted).toBe(true);
-    env.hooks.fenced = () => { env.hooks.fenced = undefined; env.advance(oneDay); };
+    if (when === 'under') {
+      env.hooks.fenced = () => { env.hooks.fenced = undefined; env.advance(oneDay); };
+    } else {
+      env.hooks.entitlementRead = () => { env.hooks.entitlementRead = undefined; env.advance(oneDay); };
+    }
     expect((await env.reserve('test-fits-after-expiry', 5, 2 * oneDay)).granted).toBe(true);
     await env.billfn.services.events.dispatch();
     await expect(env.meter()).resolves.toMatchObject({ current: 1, reserved: 5, pendingUsageAt: null });
@@ -460,6 +466,29 @@ describe('BillFn usage reservations', () => {
     await expect(env.base.findOne({
       model: 'usageReservations', namespace: 'billfn', where: [{ field: 'id', operator: 'eq', value: other.reservationId }]
     })).resolves.toMatchObject({ status: 'expired' });
+  });
+
+  it('reaches meters behind a full batch of failing ones during cleanup', async () => {
+    const base = memoryAdapter();
+    let failing = true;
+    const env = await setup({
+      ...base,
+      async create<T>(params: Parameters<Adapter['create']>[0]): Promise<T> {
+        if (params.model === 'usageLedger' && (failing || params.data.resource !== 'healthy')) {
+          throw new Error('test ledger insert unavailable');
+        }
+        return base.create<T>(params);
+      }
+    });
+    // Each call returns once its write is stored and leaves the marker for cleanup.
+    for (let index = 0; index < 100; index += 1) {
+      await env.billfn.recordUsage({ subject, resource: `failing-${index}`, amount: 1 });
+    }
+    env.advance(1);
+    await env.billfn.recordUsage({ subject, resource: 'healthy', amount: 1 });
+    failing = false;
+    await env.billfn.services.events.dispatch();
+    await expect(env.ledger()).resolves.toMatchObject([{ resource: 'healthy', amount: 1 }]);
   });
 
   it('lists every meter of an account and reads again only those that need it', async () => {

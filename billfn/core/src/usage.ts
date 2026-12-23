@@ -123,13 +123,17 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
     }
   }
 
-  async function liveHolds(scope: UsageScope) {
+  async function hasRoom(scope: UsageScope, current: number, reserved: number, amount: number, limit: number) {
+    if (usageFits(current, reserved, amount, limit)) {
+      return true;
+    }
+    // A hold can expire while entitlements are read. It no longer takes up room.
     const holds = await db.findMany<Reservation>({
       model: 'usageReservations',
       where: [...scopeWhere(scope), eq('status', 'active'), { field: 'expiresAt', operator: 'gt', value: now().toISOString() }],
       namespace
     });
-    return holds.reduce((sum, { amount }) => sum + amount, 0);
+    return usageFits(current, holds.reduce((sum, hold) => sum + hold.amount, 0), amount, limit);
   }
 
   // D1 has no interactive transaction. The meter CAS publishes the new totals
@@ -151,9 +155,7 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
         await readUsageLimit(reservation.billingAccountId, reservation.resource, write.requestedResource);
       const reserved = meter.reserved ?? 0;
       const granted = limit != null && reservation.expiresAt > now().toISOString() &&
-        (usageFits(meter.current, reserved, reservation.amount, limit) ||
-          // A hold can expire under the fence. It no longer takes up room.
-          usageFits(meter.current, await liveHolds(meter), reservation.amount, limit));
+        await hasRoom(meter, meter.current, reserved, reservation.amount, limit);
       const next: StoredUsageMeter = {
         ...meter,
         reserved: granted ? reserved + reservation.amount : reserved,
@@ -399,45 +401,58 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
   }
 
   // One failing item must not keep the others from being cleaned up. A
-  // `beforeWrite` error, such as a lost lease, still stops the sweep.
-  async function sweep<T>(items: T[], run: (item: T) => Promise<void>, beforeWrite?: () => Promise<void>) {
+  // `beforeWrite` error, such as a lost lease, still stops the sweep. After a
+  // batch with failures, the next one starts behind the items that failed.
+  async function sweep<T>(
+    find: (page: { limit: number; offset: number }) => Promise<T[]>,
+    run: (item: T) => Promise<void>,
+    beforeWrite?: () => Promise<void>
+  ) {
     let failure: { error: unknown } | undefined;
-    for (const item of items) {
-      await beforeWrite?.();
-      try {
-        await run(item);
-      } catch (error) {
-        failure ??= { error };
+    let failed = 0;
+    for (;;) {
+      const offset = failed;
+      const items = await find({ limit: CLEANUP_BATCH_SIZE, offset });
+      for (const item of items) {
+        await beforeWrite?.();
+        try {
+          await run(item);
+        } catch (error) {
+          failure ??= { error };
+          failed += 1;
+        }
+      }
+      if (failed === offset || items.length < CLEANUP_BATCH_SIZE) {
+        return failure;
       }
     }
-    return failure;
   }
 
-  async function expire(scope?: UsageScope, beforeWrite?: () => Promise<void>) {
-    const expired = await db.findMany<Reservation>({
+  function findExpired(scope?: UsageScope, page?: { limit: number; offset: number }) {
+    return db.findMany<Reservation>({
       model: 'usageReservations',
       where: [
         ...(scope ? scopeWhere(scope) : []),
         eq('status', 'active'),
         { field: 'expiresAt', operator: 'lte', value: now().toISOString() }
       ],
-      orderBy: [{ field: 'expiresAt', direction: 'asc' }],
-      limit: scope ? undefined : CLEANUP_BATCH_SIZE,
+      orderBy: [{ field: 'expiresAt', direction: 'asc' }, { field: 'id', direction: 'asc' }],
+      ...page,
       namespace
     });
-    const failure = await sweep(expired, ({ billingAccountId, resource, id }) =>
-      finishReservation({ billingAccountId, resource }, id, 'expire'), beforeWrite);
-    if (failure) {
-      throw failure.error;
-    }
   }
+
+  const expire = ({ billingAccountId, resource, id }: Reservation) =>
+    finishReservation({ billingAccountId, resource }, id, 'expire');
 
   async function get(scope: UsageScope) {
     const meter = await readSettled(scope);
     if (!meter) {
       return meter;
     }
-    await expire(scope);
+    for (const hold of await findExpired(scope)) {
+      await expire(hold);
+    }
     return readSettled(scope);
   }
 
@@ -491,7 +506,7 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
         if (expiresAt <= now().toISOString()) {
           throw reservationConflict('Usage reservation expired before it could be admitted');
         }
-        const granted = limit !== null && usageFits(current, reserved, amount, limit);
+        const granted = limit !== null && await hasRoom(storedScope, current, reserved, amount, limit);
         if (granted) {
           addUsage(current + reserved, amount);
         }
@@ -547,15 +562,15 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
       }, true);
     },
     async cleanup(beforeWrite?: () => Promise<void>) {
-      const pending = await db.findMany<StoredUsageMeter>({
+      const unsettled = await sweep((page) => db.findMany<StoredUsageMeter>({
         model: 'usageMeters',
         where: [{ field: 'pendingUsageAt', operator: 'ne', value: null }],
-        orderBy: [{ field: 'pendingUsageAt', direction: 'asc' }],
-        limit: CLEANUP_BATCH_SIZE,
+        orderBy: [{ field: 'pendingUsageAt', direction: 'asc' }, { field: 'id', direction: 'asc' }],
+        ...page,
         namespace
-      });
-      const failure = await sweep(pending, settle, beforeWrite);
-      await expire(undefined, beforeWrite);
+      }), settle, beforeWrite);
+      const unexpired = await sweep((page) => findExpired(undefined, page), expire, beforeWrite);
+      const failure = unsettled ?? unexpired;
       if (failure) {
         throw failure.error;
       }

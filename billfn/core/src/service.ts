@@ -535,11 +535,13 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
     const entitlements = await findEffectiveEntitlements(billingAccountId);
     const limits = entitlements?.limits ?? {};
     const entitled = entitlements && entitlements.status !== 'inactive';
-    if (Object.hasOwn(limits, resource)) {
-      return entitled ? limits[resource] : null;
-    }
+    // The requested spelling decides, as in `checkQuota`. The stored one can
+    // differ in case when the database compares resources without it.
     if (Object.hasOwn(limits, requestedResource)) {
       return entitled ? limits[requestedResource] : null;
+    }
+    if (Object.hasOwn(limits, resource)) {
+      return entitled ? limits[resource] : null;
     }
     const configured = deps.catalog.plans.some((plan) =>
       Object.hasOwn(plan.limits, resource) || Object.hasOwn(plan.limits, requestedResource)

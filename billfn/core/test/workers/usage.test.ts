@@ -219,3 +219,21 @@ it.each(['0.2', '0.3'])('counts an unkeyed D1 %s record once when its write repo
     .resolves.toMatchObject({ current: 3, pendingUsageAt: null });
   await expect(adapter.findMany({ model: 'usageLedger', namespace: 'billfn', where: [] })).resolves.toHaveLength(2);
 });
+
+it('applies the limit of the requested spelling like checkQuota on a D1 column that ignores case', async () => {
+  const subject = { principalId: 'test-d1-spelling' };
+  const billingAccountId = `ba_user_${subject.principalId}`;
+  const billfn = createBillFn({
+    db: await openD1('0.3', billingAccountId),
+    now: () => new Date('2026-11-01T12:00:00.000Z'),
+    catalog: { plans: [{ productKey: 'test-product', planKey: 'test-spelling', displayName: 'Test spelling', features: {}, limits: { storage: 10, STORAGE: 2 }, prices: [] }] }
+  });
+  await billfn.services.grants.create({
+    subject, billingAccountId, planKey: 'test-spelling', kind: 'comp',
+    expiresAt: '2026-11-02T12:00:00.000Z', operator: { id: 'test-operator', type: 'service' }
+  });
+  for (const [resource, allowed] of [['STORAGE', false], ['storage', true]] as const) {
+    await expect(billfn.quotaProvider.checkQuota({ ...subject, resource, requestedBytes: 6 })).resolves.toMatchObject({ allowed });
+    await expect(billfn.reserveUsage({ subject, resource, amount: 6, idempotencyKey: `test-${resource}` })).resolves.toMatchObject({ granted: allowed });
+  }
+});
