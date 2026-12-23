@@ -409,7 +409,8 @@ export interface InputBuilder {
 }
 
 export function isBuilder(value: unknown): value is InputBuilder {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  // A proxy is never a builder: checking its fields would run its traps, and a revoked one would throw.
+  if (typeof value !== "object" || value === null || types.isProxy(value) || Array.isArray(value)) return false;
   const keys = Reflect.ownKeys(value);
   if (keys.length !== 1 || keys[0] !== "build") return false;
   const descriptor = Object.getOwnPropertyDescriptor(value, "build");

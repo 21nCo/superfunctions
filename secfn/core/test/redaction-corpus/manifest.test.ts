@@ -7,11 +7,11 @@ import { describe, expect, it, vi } from "vitest";
 
 import { allCases, casesByProduct } from "./cases/index.js";
 import { drivers } from "./drivers/index.js";
-import { createOAuthDriver, oauthDriver } from "./drivers/oauth.js";
+import { createOAuthDriver, oauthDetails, oauthDriver } from "./drivers/oauth.js";
 import { redactOAuthValue } from "./drivers/vendor/oauth-core-0.2.2-redaction.js";
 import { evaluate, flatten, resolveCase, runCase, type CaseFloor, type Driver } from "./evaluate.js";
 import { describeFloor, expectCoverage, expectFloorShape, expectSpansLocated, expectedDetails, verifyAndRecordFloor, type FloorFile } from "./floor-suite.js";
-import { fake, isBuilder, validateCase, validateManifest, type RedactionCase } from "./schema.js";
+import { buildInput, fake, isBuilder, validateCase, validateManifest, type RedactionCase } from "./schema.js";
 import { findSecretLiterals } from "./secret-literals.js";
 
 const here = (path: string) => fileURLToPath(new URL(path, import.meta.url));
@@ -229,7 +229,9 @@ describe("redaction corpus harness hardening", () => {
     const driver = testDriver("redact", async (_tc, input) => ({ output: flatten(input), value: input }));
     for (const fixture of fixtures) {
       const leakedValue = fixture.leaked();
+      const guardedValue = fixture.cleaned();
       const cleanedValue = fixture.cleaned();
+      Reflect.deleteProperty(cleanedValue, "trap");
       const flattened = flatten(leakedValue);
       expect(flattened).toContain(fixture.intrinsic);
       expect(flattened).toContain(fixture.secret);
@@ -243,6 +245,11 @@ describe("redaction corpus harness hardening", () => {
       expect(hidden.hidden).toHaveLength(1);
       expect(hidden.missed).toEqual([]);
       expect(hidden.kept).toHaveLength(1);
+      // The same value with a field left behind a getter was not fully read, so nothing is credited as hidden.
+      const guarded = evaluate(driver, spans, { output: flatten(guardedValue), value: guardedValue });
+      expect(guarded.hidden).toEqual([]);
+      expect(guarded.missed).toHaveLength(1);
+      expect(guarded.kept).toHaveLength(1);
     }
     expect(getterCalls).toBe(0);
   });
@@ -427,6 +434,21 @@ describe("redaction corpus harness hardening", () => {
     }
   });
 
+  it("never takes a proxy input for a builder, and runs none of its traps to decide", () => {
+    const trapped: string[] = [];
+    const recording = new Proxy({}, { get: (_target, trap) => { trapped.push(String(trap)); return undefined; } });
+    const refusing = new Proxy({}, { ownKeys: () => { throw new Error("inspection refused"); } });
+    const { proxy: revoked, revoke } = Proxy.revocable({}, {});
+    revoke();
+    for (const input of [new Proxy({ build: () => "built" }, recording), refusing, revoked]) expect(isBuilder(input)).toBe(false);
+    expect(trapped).toEqual([]);
+    for (const input of [refusing, revoked]) {
+      const literal = { ...sample(), input, hidden: ["test-token"], safe: [] };
+      expect(validateManifest([literal])).toEqual([]);
+      expect(buildInput(literal) === input).toBe(true);
+    }
+  });
+
   it("validates objects that only inherit from a URL prototype by their own fields", () => {
     const literal = (id: string, input: unknown): RedactionCase => ({ ...sample(), id, input, hidden: ["keep"], safe: [] });
     const validatePair = (first: unknown, second: unknown) =>
@@ -501,6 +523,7 @@ describe("redaction corpus harness hardening", () => {
       ["Map subclass with private fields", () => new (class extends Map { #state = "keep"; same(other: string) { return this.#state === other; } })()],
       ["Map with an unreadable own field", () => Object.assign(new Map([["k", "v"]]), { extra: throwing() })],
       ["DOMException", () => new DOMException("keep", "AbortError")],
+      ["object with an enumerable getter", () => ({ get state(): never { throw new Error("getter read"); } })],
     ];
 
     it.each(unknowns)("never counts a %s as hidden or kept, and never aborts the case", async (_label, make) => {
@@ -1170,6 +1193,12 @@ describe("redaction corpus harness hardening", () => {
       expect(substringOnly.floor.lost).toEqual([]);
       expect(expectedDetails(substringOnly.floor.details, callerMarker.expect!)).not.toEqual(callerMarker.expect);
     }
+  });
+
+  it("records no marked text for a field the harness cannot read", () => {
+    const testCase: RedactionCase = { ...sample(), expect: { marked: { "credential.token": "[MARKED]", detail: "[MARKED]" } } };
+    const value = { credential: new Proxy({ token: "[MARKED]" }, {}), detail: "[MARKED]" };
+    expect(oauthDetails(testCase, {}, value)).toEqual({ marked: { "credential.token": null, detail: "[MARKED]" } });
   });
 
   it("fails record mode before writing when a shipped case exceeds its time bound", async () => {

@@ -270,7 +270,7 @@ function walkVisible(
       const descriptor = Object.getOwnPropertyDescriptor(current, key);
       if (!descriptor || (!descriptor.enumerable && !(isError && key === "cause"))) continue;
       onText?.(key);
-      if ("value" in descriptor && walk(descriptor.value)) return true;
+      if ("value" in descriptor ? walk(descriptor.value) : onUnknown()) return true;
     }
     return false;
   };
@@ -304,8 +304,8 @@ function keepsText(output: string, text: string): boolean {
   return output.split(UNKNOWN_MARKER).some((part) => part.includes(text));
 }
 
-function isSnapshot(value: unknown): boolean {
-  return typeof value === "object" && value !== null && Object.getOwnPropertyDescriptor(value, SNAPSHOT)?.value === true;
+function isSnapshot(value: object): boolean {
+  return Object.getOwnPropertyDescriptor(value, SNAPSHOT)?.value === true;
 }
 
 /** Maps each distinct prototype object to a unique symbol so snapshot comparisons preserve prototype identity. */
@@ -436,6 +436,11 @@ export function snapshot(value: unknown): unknown {
     }
   };
   return walk(value);
+}
+
+/** Whether text stands for, or includes, a value the harness could not read. */
+export function holdsUnknownMarker(text: string): boolean {
+  return text.includes(UNKNOWN_MARKER);
 }
 
 /** Reads a dot path (`nested.0.token`) through data descriptors only. A path through a proxy reads as the unknown marker. */

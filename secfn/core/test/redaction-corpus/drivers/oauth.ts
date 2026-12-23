@@ -1,5 +1,5 @@
 import { redactOAuthValue, type OAuthRedactionOptions } from "./vendor/oauth-core-0.2.2-redaction.js";
-import { flatten, readPath, type Driver, type DriverRun } from "../evaluate.js";
+import { flatten, holdsUnknownMarker, readPath, type Driver, type DriverRun } from "../evaluate.js";
 import type { RedactionCase } from "../schema.js";
 
 const TRUNCATION_MARKER = "…";
@@ -18,7 +18,7 @@ export function oauthDetails(testCase: RedactionCase, input: unknown, value: unk
   if ("marked" in testCase.expect && typeof testCase.expect.marked === "object" && testCase.expect.marked !== null) {
     details.marked = Object.fromEntries(Object.keys(testCase.expect.marked).map((path) => {
       const field = readPath(value, path);
-      return [path, typeof field === "string" ? field : null];
+      return [path, typeof field === "string" && !holdsUnknownMarker(field) ? field : null];
     }));
   }
   return details;
