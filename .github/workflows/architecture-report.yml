@@ -105,16 +105,15 @@ jobs:
           pattern: architecture-log-*
           merge-multiple: true
           path: ${{ runner.temp }}/logs
+      # Any failed lookup or download fails the job: without the last result, every finding would count as new. A rerun
+      # finds its own earlier result. The name filter alone would also match a fork's branch called dev.
       - name: Find the last result on dev
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          # A failed lookup fails the job: without the last result, no finding would count as new.
-          runs="$(gh run list --workflow architecture-report.yml --branch dev --status completed --limit 20 --json databaseId --jq '.[].databaseId')"
-          for run in $runs; do
-            if gh run download "$run" --name architecture-report --dir "$RUNNER_TEMP/previous"; then break; fi
-          done
+          last="$(gh api "repos/$GH_REPO/actions/artifacts?name=architecture-report&per_page=100" --jq '[.artifacts[] | select(.expired | not) | select(.workflow_run.head_branch == "dev" and .workflow_run.head_repository_id == .workflow_run.repository_id)] | max_by(.created_at) | .workflow_run.id // empty')"
+          if [[ -n "$last" ]]; then gh run download "$last" --name architecture-report --dir "$RUNNER_TEMP/previous"; fi
       - name: Summarize the report
         run: |
           node --test --test-timeout=20000 scripts/architecture/report-result.test.mjs

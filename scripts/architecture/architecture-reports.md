@@ -18,6 +18,7 @@ run=$(gh run list -R 21nCo/superfunctions --workflow architecture-report.yml --e
 gh run download "$run" -R 21nCo/superfunctions --name architecture-report --dir <empty folder>
 ```
 
-- `findings` holds every open finding with `since`, the date it first appeared (`null` for those of the first result). A finding is new when its `since` is later than the last result you read.
-- `unfinished` names the parts that did not finish. Their earlier findings are kept as open.
+- `findings` holds every open finding with its `check` and `since`, the time of the result that first had it. A finding is new when its `since` is later than the `date` of the last result you read. In the first result, or when no earlier one is left, every finding is new.
+- A file's second finding with the same text counts as a finding of its own. Which of them is new is told by their order in the file, not by what the line says.
+- `unfinished` names the scans, parts and packages that could not be checked. Their earlier findings are kept as open.
 - A missing file, or a `date` more than a day old, means the report itself did not run.
