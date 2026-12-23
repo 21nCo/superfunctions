@@ -69,8 +69,8 @@ const compareText = (a: string, b: string): number => {
 };
 
 /** The Caddy DevFn runs (see findCaddy). */
-async function caddyCommand(): Promise<string> {
-  const caddy = await findCaddy();
+async function caddyCommand(env: NodeJS.ProcessEnv): Promise<string> {
+  const caddy = await findCaddy(env);
   if (!caddy) throw Object.assign(new Error("caddy was not found in an absolute PATH directory."), { code: "ENOENT" });
   return caddy;
 }
@@ -454,6 +454,9 @@ export class CaddyProxyController implements SupervisorController {
     if (mismatch) throw new ProxyError("DEVFN_PROXY_PROTOCOL_UNSUPPORTED", describeProtocolMismatch(mismatch, this.options.build), { ...mismatch });
   }
 
+  /** What Caddy is found with and runs in: its data directory, which holds the local CA, follows HOME and XDG_DATA_HOME. */
+  private get caddyEnv(): NodeJS.ProcessEnv { return this.options.env ? { ...process.env, ...this.options.env } : process.env; }
+
   private certificatePaths(digest: string): { certificateFile: string; keyFile: string } {
     return { certificateFile: path.join(this.certificateDir, `${digest}.crt.pem`), keyFile: path.join(this.certificateDir, `${digest}.key.pem`) };
   }
@@ -506,7 +509,7 @@ export class CaddyProxyController implements SupervisorController {
   }
 
   public async available(): Promise<boolean> {
-    try { await execFileAsync(await caddyCommand(), ["version"], { timeout: 5000 }); return true; } catch { return false; }
+    try { await execFileAsync(await caddyCommand(this.caddyEnv), ["version"], { timeout: 5000 }); return true; } catch { return false; }
   }
 
   /**
@@ -625,7 +628,7 @@ export class CaddyProxyController implements SupervisorController {
       const candidate = `${this.configPath}.preflight.${process.pid}.${randomUUID()}`;
       try {
         await writeFile(candidate, config, { mode: 0o600, flag: "wx" });
-        await execFileAsync(await caddyCommand(), ["validate", "--config", candidate, "--adapter", "caddyfile"], { timeout: 10_000 });
+        await execFileAsync(await caddyCommand(this.caddyEnv), ["validate", "--config", candidate, "--adapter", "caddyfile"], { timeout: 10_000, env: this.caddyEnv });
       } catch (error) {
         throw new ProxyError("DEVFN_PROXY_CONFIG_INVALID", "Caddy rejected the proposed route configuration before replacement.",
           { cause: error instanceof Error ? error.message : String(error) });
@@ -637,7 +640,7 @@ export class CaddyProxyController implements SupervisorController {
     const live = await readAdminConfig(settings.adminPort);
     if (live === undefined) return false;
     try {
-      const adapted: unknown = JSON.parse((await execFileAsync(await caddyCommand(), ["adapt", "--config", this.configPath, "--adapter", "caddyfile"], { timeout: 10_000 })).stdout);
+      const adapted: unknown = JSON.parse((await execFileAsync(await caddyCommand(this.caddyEnv), ["adapt", "--config", this.configPath, "--adapter", "caddyfile"], { timeout: 10_000 })).stdout);
       return canonicalJson(live) === canonicalJson(adapted);
     } catch { return false; }
   }
@@ -894,7 +897,7 @@ export class CaddyProxyController implements SupervisorController {
     if (!await this.available()) throw new ProxyError("DEVFN_PROXY_UNAVAILABLE", "Caddy is required for this profile but is unavailable.");
     // One binary validates, reloads and runs this configuration.
     let caddy: string;
-    try { caddy = await caddyCommand(); }
+    try { caddy = await caddyCommand(this.caddyEnv); }
     catch { throw new ProxyError("DEVFN_PROXY_UNAVAILABLE", "Caddy is required for this profile but is unavailable."); }
     for (const route of next.routes) {
       if (route.tls !== "certificate" || route.certificateDigest) continue;
@@ -906,7 +909,7 @@ export class CaddyProxyController implements SupervisorController {
     const effective = await effectiveProxySettings(this.stateDir, this.options.env);
     const settings = !effective.running && this.restartSettings ? this.restartSettings : effective.settings;
     await writeFile(candidate, this.renderState(next, await ipv6LoopbackAvailable(), settings), { encoding: "utf8", mode: 0o600 });
-    try { await execFileAsync(caddy, ["validate", "--config", candidate, "--adapter", "caddyfile"], { timeout: 10_000 }); }
+    try { await execFileAsync(caddy, ["validate", "--config", candidate, "--adapter", "caddyfile"], { timeout: 10_000, env: this.caddyEnv }); }
     catch (error) { await rm(candidate, { force: true }); throw new ProxyError("DEVFN_PROXY_CONFIG_INVALID", "Caddy rejected the generated route configuration.", { cause: error instanceof Error ? error.message : String(error) }); }
     let owner: ProxyOwner | null;
     try { owner = parseProxyOwner(await readFile(this.ownerPath, "utf8")); }
@@ -1011,7 +1014,7 @@ export class CaddyProxyController implements SupervisorController {
         let child: ChildProcess;
         try {
           child = spawn(caddy, ["run", "--config", candidate, "--adapter", "caddyfile", "--pingback", `127.0.0.1:${typeof pingbackAddress === "object" && pingbackAddress ? pingbackAddress.port : 0}`],
-            { detached: process.platform !== "win32", stdio: ["pipe", log ?? "ignore", log ?? "ignore"], windowsHide: true });
+            { detached: process.platform !== "win32", stdio: ["pipe", log ?? "ignore", log ?? "ignore"], windowsHide: true, env: this.caddyEnv });
         } finally { if (log !== undefined) closeSync(log); }
         this.options.onCaddySpawned?.(child);
         child.stdin?.once("error", () => undefined);
@@ -1088,7 +1091,7 @@ export class CaddyProxyController implements SupervisorController {
           await discardJournal();
           const privileged = proxyListenerPortsFor(next.routes, settings).filter((port) => port < 1024);
           throw new ProxyError("DEVFN_PROXY_RELOAD_FAILED", `Unable to start the DevFn-owned Caddy proxy and confirm its listeners.${process.platform === "linux" && privileged.length
-            ? ` Binding ports ${privileged.join(" and ")} needs net.ipv4.ip_unprivileged_port_start at or below ${Math.min(...privileged)} or cap_net_bind_service on the Caddy binary; DevFn changes neither.`
+            ? ` Binding ports ${privileged.join(" and ")} needs net.ipv4.ip_unprivileged_port_start at or below ${Math.min(...privileged)} or cap_net_bind_service on the Caddy binary; devfn setup can give it to DevFn's own copy.`
             : process.platform === "darwin" && privileged.length
               ? ` macOS does not let an unprivileged process bind loopback ports ${privileged.join(" and ")}; choose ports of 1024 or above with ${HTTP_PORT_ENV} and ${HTTPS_PORT_ENV}.` : ""}`);
         }
@@ -1105,7 +1108,7 @@ export class CaddyProxyController implements SupervisorController {
     await this.pruneCertificateSnapshots(next.routes).catch(() => undefined);
     // Supervision is best effort: a supervisor that cannot start leaves the routes served, and status shows it not running.
     if (next.routes.length && (this.options.supervise ?? supervisionEnabled())) {
-      await ensureProxySupervisor(this.stateDir, this.options.supervisorCommand).catch(() => undefined);
+      await ensureProxySupervisor(this.stateDir, this.options.supervisorCommand, this.caddyEnv).catch(() => undefined);
     }
   }
 

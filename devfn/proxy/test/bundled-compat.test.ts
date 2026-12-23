@@ -2,7 +2,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { attach, reclaimDeadAttaches } from "../src/attach.js";
+import { attach, listAttachedNames, reclaimDeadAttaches } from "../src/attach.js";
 import { CaddyProxyController } from "../src/index.js";
 import { cleanups, createProxyFixture, requestThroughProxy, startUpstreamServer } from "./attach-fixture.js";
 
@@ -45,6 +45,7 @@ describe("one shared proxy across DevFn versions", () => {
     await expect(controller.removeInstance(handle.instanceId)).rejects.toMatchObject({ code: "DEVFN_PROXY_PROTOCOL_UNSUPPORTED" });
     await expect(controller.routes()).rejects.toMatchObject({ code: "DEVFN_PROXY_PROTOCOL_UNSUPPORTED" });
     expect(await reclaimDeadAttaches(fixture.stateDir)).toEqual([]);
+    expect(await listAttachedNames(fixture.stateDir)).toMatchObject([{ name: "demo" }]);
     expect(await state()).toEqual(before);
 
     // A build that supports both joins it.
@@ -63,6 +64,9 @@ describe("one shared proxy across DevFn versions", () => {
     cleanups.push(() => handle.release());
     expect(handle).toMatchObject({ url: `https://demo.localhost:${fixture.ports.httpsPort}`, reason: expect.stringContaining("npx @devfn/cli setup") });
     await handle.release();
+    const partly = await attach({ ...options, env: { ...env, DEVFN_PROXY_HTTPS_PORT: String(fixture.ports.httpsPort) } });
+    expect(partly.fallback).toBeUndefined();
+    await partly.release();
     expect(await attach({ ...options, env: { ...env, DEVFN_PROXY_HTTPS_PORT: "19443" } })).toMatchObject({ fallback: true, reason: expect.stringContaining("19443") });
   });
 });

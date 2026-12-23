@@ -6,16 +6,15 @@ import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline/promises";
 
-import { defaultStateDir, effectiveProxySettings, FORWARD_TARGET_PORT, installedForwardTarget, isPortAvailable, requestedProxySettings, withFileLock } from "@devfn/ports";
+import { defaultStateDir, effectiveProxySettings, FORWARD_TARGET_PORT, installedForwardTarget, isPortAvailable, parsePersistedProxyRoutes, probeForward, requestedProxySettings, withFileLock, type ProxySettings } from "@devfn/ports";
 
 import { describeProtocolMismatch, unsupportedProxy } from "./compat.js";
 import { privilegedPlan, renderInstallScript } from "./forward-443.js";
-import { CADDY_VERSION, caddyOnPath, caddyPinFor, caddyRoot, findCaddy, hasProvisionedCaddy, provisionCaddy, provisionedCaddyPath, type CaddyPin } from "./provision.js";
+import { CADDY_VERSION, caddyPinFor, caddyRoot, findCaddy, hasProvisionedCaddy, provisionCaddy, provisionedCaddyPath, recordMayBind, type CaddyPin } from "./provision.js";
 
 /** How a user turns plain names on later. */
 export const SETUP_COMMAND = "npx @devfn/cli setup";
 const CA_NICKNAME = "DevFn local CA";
-const CA_FILE = "devfn-local-ca.crt";
 const CA_PLACEHOLDER = "(the certificate of the local certificate authority, created before this step runs)";
 
 /** Linux trust stores: where a certificate is added, and the command that rebuilds the store. */
@@ -40,6 +39,10 @@ export interface SetupSystem {
   run(argv: readonly string[]): Promise<number | null>;
   /** A yes or no; undefined when the user gave neither. */
   ask(question: string, signal?: AbortSignal): Promise<boolean | undefined>;
+  /** macOS: whether DevFn's Caddy answers for a name it serves through port 443. */
+  answersOn443(host: string): Promise<boolean>;
+  /** Tell the user about something that does not stop the setup. */
+  warn(message: string): void;
   /** Linux: the lowest port an unprivileged program may bind. */
   unprivilegedPortStart(): number;
   trustStores: ReadonlyArray<{ directory: string; update: readonly string[] }>;
@@ -51,6 +54,8 @@ async function ask(question: string, signal?: AbortSignal): Promise<boolean | un
   const lines = createInterface({ input: process.stdin, output: process.stderr });
   const closed = new AbortController();
   lines.once("close", () => closed.abort());
+  // The prompt takes Ctrl-C from the terminal; it still means what it means everywhere else.
+  lines.once("SIGINT", () => { lines.close(); process.kill(process.pid, "SIGINT"); });
   try {
     for (;;) {
       const answer = (await lines.question(question, { signal: signal ? AbortSignal.any([signal, closed.signal]) : closed.signal })).trim().toLowerCase();
@@ -83,6 +88,8 @@ function defaultSystem(env: NodeJS.ProcessEnv): SetupSystem {
       child.once("exit", (status) => resolve(status));
     }),
     ask,
+    answersOn443: async (host) => (await probeForward("127.0.0.1", host, { handshakeOnly: true })).ok,
+    warn: (message) => { process.stderr.write(`${message}\n`); },
     unprivilegedPortStart() {
       try { return Number(readFileSync("/proc/sys/net/ipv4/ip_unprivileged_port_start", "utf8")); } catch { return 1024; }
     },
@@ -157,7 +164,7 @@ const samePem = (left: string, right: string): boolean => {
 /** Has Caddy create its CA, without starting it or touching a trust store: checking a site with local TLS provisions it. */
 async function createRootCertificate(setup: Context): Promise<void> {
   if (await rootCertificate(setup)) return;
-  const caddy = await findCaddy(setup.env, setup.system.platform);
+  const caddy = await systemCaddy(setup);
   const directory = await mkdtemp(path.join(tmpdir(), "devfn-setup-"));
   try {
     const file = path.join(directory, "Caddyfile");
@@ -167,14 +174,27 @@ async function createRootCertificate(setup: Context): Promise<void> {
   if (!await rootCertificate(setup)) throw new Error("Caddy did not create its local certificate authority");
 }
 
-const nssDatabase = (env: NodeJS.ProcessEnv): string => path.join(home(env), ".pki", "nssdb");
+const pinFor = ({ system }: Context): CaddyPin | undefined => system.pin ?? caddyPinFor(system.platform, system.arch);
+const systemCaddy = async (setup: Context): Promise<string | undefined> => await findCaddy(setup.env, setup.system.platform, pinFor(setup));
+
+const isNssDatabase = async (directory: string): Promise<boolean> => await stat(path.join(directory, "cert9.db")).then(() => true, () => false);
+
+/** Chrome's certificate databases: `~/.pki/nssdb`, and where newer versions keep it unless that one exists. */
+async function chromeDatabases(env: NodeJS.ProcessEnv): Promise<string[]> {
+  const legacy = path.join(home(env), ".pki", "nssdb");
+  const found: string[] = [];
+  for (const directory of [legacy, path.join(env.XDG_DATA_HOME || path.join(home(env), ".local", "share"), "pki", "nssdb")]) {
+    if (await isNssDatabase(directory)) found.push(directory);
+  }
+  return found.length ? found : [legacy];
+}
 
 /** Firefox profiles that exist now. They are set up too, but a profile created later does not undo the setup. */
 async function firefoxDatabases(env: NodeJS.ProcessEnv): Promise<string[]> {
   const found: string[] = [];
   for (const root of [path.join(home(env), ".mozilla", "firefox"), path.join(home(env), "snap", "firefox", "common", ".mozilla", "firefox")]) {
     for (const name of await readdir(root).catch(() => [] as string[])) {
-      if (await stat(path.join(root, name, "cert9.db")).then(() => true, () => false)) found.push(path.join(root, name));
+      if (await isNssDatabase(path.join(root, name))) found.push(path.join(root, name));
     }
   }
   return found;
@@ -190,15 +210,26 @@ const addToNss = (certutil: string, database: string, certificate: string): stri
 
 const caddyStep = ({ env }: Context, why: string): SetupStep => ({ id: "caddy", what: `Download Caddy ${CADDY_VERSION}, verified, into ${path.dirname(provisionedCaddyPath(env))}`, why });
 
-async function planMac(setup: Context, httpsPort: number): Promise<SetupPlan> {
+/**
+ * Whether an installed forward fails to reach DevFn's Caddy: the rule file stays when the packet filter was reset or
+ * the forward never loaded. Only a name that Caddy serves now can show it.
+ */
+async function forwardIsBroken({ stateDir, system }: Context, running: boolean): Promise<boolean> {
+  if (!running) return false;
+  const text = await readFile(path.join(stateDir, "proxy-routes.json"), "utf8").catch(() => undefined);
+  const served = text === undefined ? undefined : parsePersistedProxyRoutes(JSON.parse(text)).find((route) => route.tls !== "off");
+  return served !== undefined && !await system.answersOn443(served.hostname);
+}
+
+async function planMac(setup: Context, { httpsPort }: ProxySettings, running: boolean): Promise<SetupPlan> {
   const { env, system } = setup;
   const steps: SetupStep[] = [];
-  if (!await findCaddy(env, system.platform)) {
-    if (!(system.pin ?? caddyPinFor(system.platform, system.arch))) return { steps, unavailable: `Caddy was not found, and DevFn has no download of it for ${system.arch}` };
+  if (!await systemCaddy(setup)) {
+    if (!pinFor(setup)) return { steps, unavailable: `Caddy was not found, and DevFn has no download of it for ${system.arch}` };
     steps.push(caddyStep(setup, "it is the local proxy that serves the name"));
   }
   const target = installedForwardTarget({ env, platform: system.platform });
-  if (target !== FORWARD_TARGET_PORT && target !== httpsPort) {
+  if ((target !== FORWARD_TARGET_PORT && target !== httpsPort) || await forwardIsBroken(setup, running)) {
     steps.push({
       id: "forward",
       what: `Forward port 443 of this computer's loopback address to DevFn's port ${FORWARD_TARGET_PORT}, now and after each restart (devfn forward-443 undo removes it)`,
@@ -219,14 +250,14 @@ async function planMac(setup: Context, httpsPort: number): Promise<SetupPlan> {
   return { steps, ...(steps.some((step) => step.script) ? { script: steps.find((step) => step.script)!.script! } : {}) };
 }
 
-async function planLinux(setup: Context, httpsPort: number): Promise<SetupPlan> {
+async function planLinux(setup: Context, { httpPort, httpsPort }: ProxySettings): Promise<SetupPlan> {
   const { env, system } = setup;
   const steps: SetupStep[] = [];
   if (httpsPort !== 443) return { steps, unavailable: `DevFn's proxy is set to HTTPS port ${httpsPort}, so its addresses need a port` };
-  const pin = system.pin ?? caddyPinFor(system.platform, system.arch);
-  const caddy = await findCaddy(env, system.platform);
+  const pin = pinFor(setup);
+  const caddy = await systemCaddy(setup);
   const getcap = await system.find("getcap");
-  const mayBind = system.unprivilegedPortStart() <= 80 || (caddy !== undefined && getcap !== undefined && /cap_net_bind_service/.test((await system.capture([getcap, caddy])).stdout));
+  const mayBind = system.unprivilegedPortStart() <= Math.min(httpPort, httpsPort) || (caddy !== undefined && getcap !== undefined && /cap_net_bind_service/.test((await system.capture([getcap, caddy])).stdout));
   // Only DevFn's own copy is ever given the capability, never a Caddy the system installed.
   if (!caddy || (!mayBind && !await hasProvisionedCaddy(env, pin))) {
     if (!pin) return { steps, unavailable: `DevFn has no Caddy download for ${system.arch}` };
@@ -252,19 +283,25 @@ setcap cap_net_bind_service=+ep "$caddy"
   const certutil = await system.find("certutil");
   if (!store) return { steps: [], unavailable: "this Linux has no certificate store DevFn knows" };
   if (!certutil) return { steps: [], unavailable: "certutil was not found, which browsers need to trust the name (install libnss3-tools or nss-tools)" };
-  const file = path.join(store.directory, CA_FILE);
+  const file = path.join(store.directory, `devfn-local-ca-${system.uid ?? "user"}.crt`); // Each user has a CA of their own.
   const inStore = pem !== undefined && samePem(await readFile(file, "utf8").catch(() => ""), pem);
-  if (!pem || !inStore || !await nssHolds(setup, certutil, nssDatabase(env), pem)) {
-    const databases = [nssDatabase(env), ...await firefoxDatabases(env)];
+  const chrome = await chromeDatabases(env);
+  const inChrome = pem !== undefined && (await Promise.all(chrome.map(async (database) => await nssHolds(setup, certutil, database, pem)))).every(Boolean);
+  if (!inStore || !inChrome) {
+    const databases = [...chrome, ...await firefoxDatabases(env)];
     steps.push({
       id: "trust",
       what: "Trust the certificate authority that DevFn's Caddy keeps on this computer, in the system store and in your browsers",
       why: "browsers then open the name over https without a warning",
-      ...(inStore ? {} : { script: `cat > ${quote(file)} <<'DEVFN_CA_EOF'
+      // The file is what shows this step as done, so it stays only once the store was rebuilt with it.
+      ...(inStore ? {} : { script: `trap 'rm -f ${file}' EXIT
+trap 'exit 1' INT TERM HUP
+cat > ${quote(file)} <<'DEVFN_CA_EOF'
 ${(pem ?? CA_PLACEHOLDER).trimEnd()}
 DEVFN_CA_EOF
 chmod 0644 ${quote(file)}
 ${store.update.join(" ")}
+trap - EXIT
 ` }),
       commands: databases.map((database) => addToNss(certutil, database, rootCertificatePath(setup))),
     });
@@ -284,8 +321,8 @@ async function planFor(setup: Context): Promise<SetupPlan> {
   const mismatch = await unsupportedProxy(stateDir);
   if (mismatch) return { steps: [], unavailable: describeProtocolMismatch(mismatch).replace(/\.$/, "") };
   const effective = await effectiveProxySettings(stateDir, env);
-  const { httpsPort } = effective.running ? effective.settings : requestedProxySettings(env, system.platform);
-  const plan = system.platform === "darwin" ? await planMac(setup, httpsPort) : await planLinux(setup, httpsPort);
+  const settings = effective.running ? effective.settings : requestedProxySettings(env, system.platform);
+  const plan = system.platform === "darwin" ? await planMac(setup, settings, effective.running) : await planLinux(setup, settings);
   if (plan.steps.length && system.uid === 0) return { steps: [], unavailable: "setup runs as your normal user, not as root" };
   return plan;
 }
@@ -331,6 +368,7 @@ async function runSetup(setup: Context, plan: SetupPlan, signal: AbortSignal | u
   const { script, steps } = await planFor(setup);
   signal?.throwIfAborted();
   if (script && await system.run(privilegedPlan(script).argv) !== 0) throw new Error("the administrator step did not finish");
+  if (steps.some((step) => step.id === "bind")) await recordMayBind(provisionedCaddyPath(env));
   signal?.throwIfAborted();
   const trust = steps.find((step) => step.id === "trust");
   if (!trust?.commands) return;
@@ -340,15 +378,16 @@ async function runSetup(setup: Context, plan: SetupPlan, signal: AbortSignal | u
   }
   const pem = (await rootCertificate(setup))!;
   const certutil = trust.commands[0]![0]!;
-  const database = nssDatabase(env);
-  for (const target of [database, ...await firefoxDatabases(env)]) {
+  const chrome = await chromeDatabases(env);
+  for (const target of [...chrome, ...await firefoxDatabases(env)]) {
     if (await nssHolds(setup, certutil, target, pem)) continue;
-    if (target === database && !await stat(path.join(database, "cert9.db")).then(() => true, () => false)) {
-      await mkdir(database, { recursive: true, mode: 0o700 });
-      await system.capture([certutil, "-N", "-d", `sql:${database}`, "--empty-password"]);
+    if (!await isNssDatabase(target)) {
+      await mkdir(target, { recursive: true, mode: 0o700 });
+      await system.capture([certutil, "-N", "-d", `sql:${target}`, "--empty-password"]);
     }
     await system.capture([certutil, "-D", "-d", `sql:${target}`, "-n", CA_NICKNAME]); // An older CA under this name.
     await system.capture(addToNss(certutil, target, rootCertificatePath(setup)));
+    if (!chrome.includes(target) && !await nssHolds(setup, certutil, target, pem)) system.warn(`The certificate could not be added to the Firefox profile ${target}; that Firefox shows a warning for these names.`);
   }
 }
 
@@ -398,7 +437,7 @@ export async function ensureSetup(options: SetupOptions = {}): Promise<PlainName
         }
         await writeRecord(env, { answer: "accepted", state: "completed" });
         return { ready: true };
-      }, { timeoutMs: 1_000, ...(options.signal ? { signal: options.signal } : {}) });
+      }, { busyTimeoutMs: 1_000, ...(options.signal ? { signal: options.signal } : {}) });
     } catch (error) {
       if (asked) throw error;
       return no("Another app is setting up plain names", false);

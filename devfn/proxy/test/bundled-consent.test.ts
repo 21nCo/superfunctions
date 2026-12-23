@@ -3,8 +3,9 @@ import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
+import { processBirthSignature } from "@devfn/processes";
 import { attach, ensurePlainNames, planPlainNames, setUpPlainNames, type SetupSystem } from "../src/attach.js";
-import { provisionedCaddyPath } from "../src/bundled/provision.js";
+import { findCaddy, provisionedCaddyPath } from "../src/bundled/provision.js";
 import { createProxyFixture, generateSelfSignedCert, startUpstreamServer, tempDir } from "./attach-fixture.js";
 import { createHome, createReleaseServer, installSystemCaddy } from "./bundled-fixture.js";
 
@@ -21,12 +22,15 @@ async function createMachine(platform: "darwin" | "linux" | "win32", { answers =
   if (caddy) await installSystemCaddy(home);
   const ran: string[][] = [];
   const questions: string[] = [];
+  const warnings: string[] = [];
   const nss = new Map<string, string>();
-  const machine = { keychain: false, capability: false, sudoStatus: 0 as number | null, beforeSudo: undefined as (() => void) | undefined };
+  const machine = { keychain: false, capability: false, sudoStatus: 0 as number | null, forwardWorks: true, beforeSudo: undefined as (() => void) | undefined };
   const system: Partial<SetupSystem> = {
     platform, arch: "arm64", uid: 501, tty: true, releaseUrl: release.releaseUrl, pin: release.pin,
     trustStores: [{ directory: store, update: ["update-ca-certificates"] }],
     unprivilegedPortStart: () => 1024,
+    answersOn443: async () => machine.forwardWorks,
+    warn: (message) => { warnings.push(message); },
     find: async (command) => tools.includes(command) ? `/test/${command}` : undefined,
     ask: async (question) => { questions.push(question); return answers.shift(); },
     async capture(argv) {
@@ -38,7 +42,7 @@ async function createMachine(platform: "darwin" | "linux" | "win32", { answers =
       } else if (action === "verify-cert") return { status: machine.keychain ? 0 : 1, stdout: "" };
       else if (command!.endsWith("getcap")) return { status: 0, stdout: machine.capability && argv[1] === provisionedCaddyPath(env) ? `${argv[1]} cap_net_bind_service=ep\n` : "" };
       else if (action === "-L") return nss.has(option("-d")) ? { status: 0, stdout: nss.get(option("-d"))! } : { status: 255, stdout: "" };
-      else if (action === "-A") nss.set(option("-d"), await readFile(option("-i"), "utf8"));
+      else if (action === "-A" && !option("-d").includes("read-only")) nss.set(option("-d"), await readFile(option("-i"), "utf8"));
       return { status: 0, stdout: "" };
     },
     async run(argv) {
@@ -47,16 +51,17 @@ async function createMachine(platform: "darwin" | "linux" | "win32", { answers =
       machine.beforeSudo?.();
       if (machine.sudoStatus !== 0) return machine.sudoStatus;
       const script = argv.at(-1)!;
+      if (script.includes("pfctl")) machine.forwardWorks = true;
       if (script.includes("pfctl")) await writeFile(env.DEVFN_FORWARD_ANCHOR_FILE!, FORWARD_RULE);
       if (script.includes("setcap ")) machine.capability = true;
       const pem = /DEVFN_CA_EOF'\n([\s\S]*?)DEVFN_CA_EOF/.exec(script)?.[1];
-      if (pem) await writeFile(path.join(store, "devfn-local-ca.crt"), pem);
+      if (pem) await writeFile(path.join(store, "devfn-local-ca-501.crt"), pem);
       return 0;
     },
   };
   const options = { env, stateDir: path.join(home, "state"), system };
   return {
-    home, env, release, machine, ran, questions, nss, store, authority, options,
+    home, env, release, machine, ran, questions, warnings, nss, store, authority, options,
     ensure: async (interactive = true, extra: { signal?: AbortSignal } = {}) => await ensurePlainNames({ app: "demo", interactive, ...options, ...extra }),
     record: async () => JSON.parse(await readFile(path.join(home, ".local", "share", "devfn", "setup.json"), "utf8")) as Record<string, unknown>,
   };
@@ -94,6 +99,20 @@ describe("first-run setup on macOS", () => {
     expect(await ensure()).toEqual({ ready: true });
     expect(questions[1]).toContain("1. Download Caddy");
     expect(await readFile(provisionedCaddyPath(env))).toEqual(release.binary);
+  });
+
+  it("offers the forward again when it is installed but does not reach the running proxy", async () => {
+    const { ensure, machine, options, questions } = await createMachine("darwin", { answers: [true, true] });
+    expect(await ensure()).toEqual({ ready: true });
+    machine.forwardWorks = false;
+    expect(await ensure()).toEqual({ ready: true }); // Nothing runs that could show it.
+    await mkdir(options.stateDir);
+    await writeFile(path.join(options.stateDir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, birthSignature: await processBirthSignature(process.pid) }));
+    await writeFile(path.join(options.stateDir, "proxy-routes.json"), JSON.stringify({ version: 1, routes: [{ id: "a:web", instanceId: "a", hostname: "other.localhost", targetHost: "127.0.0.1", targetPort: 7377, tls: "internal", updatedAt: new Date().toISOString() }] }));
+    expect(await ensure()).toMatchObject({ ready: false, reason: expect.stringContaining("missing again") });
+    expect(await setUpPlainNames({ interactive: true, ...options })).toEqual({ ready: true });
+    expect(questions[1]).toMatch(/1\. Forward port 443/);
+    expect(questions[1]).not.toContain("2. ");
   });
 
   it("keeps a decline until devfn setup asks again", async () => {
@@ -160,10 +179,24 @@ describe("first-run setup on Linux", () => {
     expect(script).toContain(release.pin.binarySha256);
     expect(script.match(/^setcap .*$/gm)).toEqual(['setcap cap_net_bind_service=+ep "$caddy"']);
     expect(script).not.toMatch(/pfctl|sysctl/);
-    expect((await readFile(path.join(store, "devfn-local-ca.crt"), "utf8")).trim()).toBe(authority.trim());
+    expect((await readFile(path.join(store, "devfn-local-ca-501.crt"), "utf8")).trim()).toBe(authority.trim());
     expect([...nss.keys()].sort()).toEqual([`sql:${path.join(home, ".mozilla", "firefox", "test.default")}`, `sql:${path.join(home, ".pki", "nssdb")}`]);
     expect(await ensure()).toEqual({ ready: true });
     expect(ran).toHaveLength(1);
+  });
+
+  it("leaves the system's Caddy in use when the administrator step fails, and warns about a Firefox it cannot set up", async () => {
+    const { ensure, machine, env, home, release, options, warnings } = await createMachine("linux", { answers: [true, true] });
+    const profile = path.join(home, ".mozilla", "firefox", "read-only");
+    await mkdir(profile, { recursive: true });
+    await writeFile(path.join(profile, "cert9.db"), "");
+    machine.sudoStatus = 1;
+    expect(await ensure()).toMatchObject({ ready: false });
+    expect(await findCaddy(env, "linux", release.pin)).toBe(path.join(home, "bin", "caddy"));
+    machine.sudoStatus = 0;
+    expect(await setUpPlainNames({ interactive: true, ...options })).toEqual({ ready: true });
+    expect(await findCaddy(env, "linux", release.pin)).toBe(provisionedCaddyPath(env));
+    expect(warnings).toEqual([expect.stringContaining(profile)]);
   });
 
   it("leaves the capability out where any program may use port 443", async () => {

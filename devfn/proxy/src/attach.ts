@@ -424,7 +424,7 @@ export async function listAttachedNames(
   const stateDir = path.resolve(requestedStateDir ?? defaultStateDir(env));
   const proxy = options.proxy ?? new CaddyProxyController(stateDir, undefined, undefined, undefined, undefined, { env });
   const registry = new FilePortRegistry(path.join(stateDir, "registry.json"));
-  const claims = options.reclaim !== false
+  const claims = options.reclaim !== false && !await unsupportedProxy(stateDir)
     ? await withRoutingLock(stateDir, async () => (await reclaimDeadAttachesLocked(stateDir, proxy, registry, options.ignoreUnreadable === true)).claims)
     : await (async () => {
       const { claims: raw } = await readLocalNameClaims(stateDir, options.ignoreUnreadable === true);
@@ -560,11 +560,16 @@ function registerProcessExitRelease(release: () => Promise<void>): () => void {
   };
 }
 
-/** The environment of an attach that shares a running proxy: its own ports unless this shell names some. */
+/** The environment of an attach that shares a running proxy: its ports, for each one this shell does not name. */
 async function sharedProxyEnv(stateDir: string, env: NodeJS.ProcessEnv): Promise<NodeJS.ProcessEnv> {
-  if (env[ADMIN_PORT_ENV] || env[HTTP_PORT_ENV] || env[HTTPS_PORT_ENV]) return env;
   const { running, settings } = await effectiveProxySettings(stateDir, env);
-  return running ? { ...env, [ADMIN_PORT_ENV]: String(settings.adminPort), [HTTP_PORT_ENV]: String(settings.httpPort), [HTTPS_PORT_ENV]: String(settings.httpsPort) } : env;
+  if (!running) return env;
+  return {
+    ...env,
+    [ADMIN_PORT_ENV]: env[ADMIN_PORT_ENV] || String(settings.adminPort),
+    [HTTP_PORT_ENV]: env[HTTP_PORT_ENV] || String(settings.httpPort),
+    [HTTPS_PORT_ENV]: env[HTTPS_PORT_ENV] || String(settings.httpsPort),
+  };
 }
 
 /**
@@ -591,7 +596,7 @@ export async function attach(options: AttachOptions & { plainNames?: PlainNames 
     if (handle.tls === "none" || handle.url === `https://${hostname}`) return handle;
     return { ...handle, reason: `Port 443 does not reach DevFn's proxy${handle.forward443.problems.length ? `: ${handle.forward443.problems[0]!.replace(/\.$/, "")}` : ""}. To set it up again, run: ${SETUP_COMMAND}` };
   } catch (error) {
-    // An option this call got wrong; a refusal that names a holder is the machine's state instead.
+    // An option this call got wrong; a refusal with details is about the machine's state instead.
     if (rest.signal?.aborted || (error instanceof AttachError && error.code === "DEVFN_ATTACH_INVALID" && !error.details)) throw error;
     return fallback(`${hostname} is not available: ${(error instanceof Error ? error.message : String(error)).split("\n")[0]!}`);
   }
@@ -630,7 +635,7 @@ async function attachRoute(options: AttachOptions): Promise<AttachHandle> {
   }
   const birthSignature = options.holder?.birthSignature ?? await startedProcessBirthSignature(pid);
   if (!birthSignature) {
-    throw new AttachError("DEVFN_ATTACH_INVALID", `Could not read process start identity for PID ${pid}.`);
+    throw new AttachError("DEVFN_ATTACH_INVALID", `Could not read process start identity for PID ${pid}.`, { pid });
   }
   const recordedAt = options.holder?.recordedAt ?? new Date().toISOString();
   if (typeof birthSignature !== "string" || typeof recordedAt !== "string" || !Number.isFinite(Date.parse(recordedAt))) {

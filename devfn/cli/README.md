@@ -31,7 +31,7 @@ npx @devfn/cli attach demo --port 7377 -- node server.js
 
 `forward-443` (macOS only) redirects loopback port 443 to a dedicated loopback forward target port (8445) so previews use plain `https://<name>.localhost`: `install` and `undo` each make one `sudo` call, `check` needs no privileges, `--dry-run` prints the privileged script, and `--ipv6`/`--no-ipv6` and `--check-host` adjust them. It uses its own pf anchor and a boot-time LaunchDaemon, never edits `/etc/pf.conf` and flushes only its anchor; a direct connection to the redirect target (8445) hangs on macOS, which is why nothing connects there and DevFn's own HTTPS port is not a target; DevFn prints and checks the 443 address; see [ports and localhost routes](../docs/content/docs/ports-and-proxy.md).
 
-Registering a domain requires it to resolve already, and only to loopback addresses (`127.0.0.1`, or `::1` where available). A reserved name such as `dev.example.test` does not resolve until you configure local DNS for it yourself; DevFn never edits resolver, hosts or trust-store configuration.
+Registering a domain requires it to resolve already, and only to loopback addresses (`127.0.0.1`, or `::1` where available). A reserved name such as `dev.example.test` does not resolve until you configure local DNS for it yourself; registering it never edits resolver, hosts or trust-store configuration.
 <!-- endregion:commands -->
 
 Profiles that declare public processes or ports require `--allow-public` on every start.

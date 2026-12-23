@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { access, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { access, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { gunzipSync } from "node:zlib";
@@ -48,11 +48,44 @@ async function isExecutableFile(file: string): Promise<boolean> {
 
 const sha256 = (data: Uint8Array): string => createHash("sha256").update(data).digest("hex");
 
+/** Digests of the copies this process has already read, by what changes when a file does. */
+const digests = new Map<string, string>();
+
+async function binaryMatches(file: string, digest: string): Promise<boolean> {
+  try {
+    if (!await isExecutableFile(file)) return false;
+    const { ino, size, mtimeMs, ctimeMs } = await stat(file);
+    const key = [file, ino, size, mtimeMs, ctimeMs].join(":");
+    if (!digests.has(key)) digests.set(key, sha256(await readFile(file)));
+    return digests.get(key) === digest;
+  } catch { return false; }
+}
+
 /** Whether DevFn's own copy is installed and still the pinned one. */
 export async function hasProvisionedCaddy(env: NodeJS.ProcessEnv, pin: CaddyPin | undefined): Promise<boolean> {
-  const file = provisionedCaddyPath(env);
-  const installed = pin && await readFile(file).catch(() => undefined);
-  return installed !== undefined && sha256(installed) === pin!.binarySha256 && await isExecutableFile(file);
+  return pin !== undefined && await binaryMatches(provisionedCaddyPath(env), pin.binarySha256);
+}
+
+/** Written beside a copy: its verified digest, and that setup let it bind ports 80 and 443. */
+const digestFile = (caddy: string): string => `${caddy}.sha256`;
+const mayBindFile = (caddy: string): string => `${caddy}.may-bind`;
+
+export async function recordMayBind(caddy: string): Promise<void> { await writeFile(mayBindFile(caddy), "", { mode: 0o644 }); }
+export async function recordedMayBind(caddy: string): Promise<boolean> { return await stat(mayBindFile(caddy)).then(() => true, () => false); }
+
+/**
+ * DevFn's own copies that still match their digest: the one this version pins, then those other DevFn versions
+ * installed, newest first, so apps that bundle different versions need one setup between them.
+ */
+async function ownCopies(env: NodeJS.ProcessEnv, pin: CaddyPin | undefined): Promise<string[]> {
+  const found = await hasProvisionedCaddy(env, pin) ? [provisionedCaddyPath(env)] : [];
+  const others = (await readdir(caddyRoot(env)).catch(() => [] as string[])).filter((name) => name !== CADDY_VERSION && /^\d+\.\d+\.\d+$/.test(name));
+  for (const version of others.sort((a, b) => b.localeCompare(a, "en", { numeric: true }))) {
+    const file = path.join(caddyRoot(env), version, "caddy");
+    const digest = (await readFile(digestFile(file), "utf8").catch(() => "")).trim();
+    if (/^[0-9a-f]{64}$/.test(digest) && await binaryMatches(file, digest)) found.push(file);
+  }
+  return found;
 }
 
 /** Caddy in an absolute PATH directory. Relative entries such as "." are never searched, so the working directory cannot supply it. */
@@ -65,12 +98,14 @@ export async function caddyOnPath(env: NodeJS.ProcessEnv = process.env): Promise
 }
 
 /**
- * The Caddy DevFn runs: the one on PATH, else its own copy. On Linux its own copy comes first once it exists, because
- * setup may have allowed that copy, never the system's, to bind ports 80 and 443.
+ * The Caddy DevFn runs: the one on PATH, else a verified copy of its own. On Linux a copy that setup allowed to bind
+ * ports 80 and 443 comes first, because setup never gives that to the system's.
  */
-export async function findCaddy(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): Promise<string | undefined> {
-  const own = async () => { const file = provisionedCaddyPath(env); return await isExecutableFile(file) ? file : undefined; };
-  return platform === "linux" ? await own() ?? await caddyOnPath(env) : await caddyOnPath(env) ?? await own();
+export async function findCaddy(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform, pin: CaddyPin | undefined = caddyPinFor(platform)): Promise<string | undefined> {
+  if (platform === "linux") {
+    for (const file of await ownCopies(env, pin)) if (await recordedMayBind(file)) return file;
+  }
+  return await caddyOnPath(env) ?? (await ownCopies(env, pin))[0];
 }
 
 export type ProvisionErrorCode = "DEVFN_CADDY_PLATFORM_UNSUPPORTED" | "DEVFN_CADDY_DOWNLOAD_FAILED" | "DEVFN_CADDY_CHECKSUM_MISMATCH" | "DEVFN_CADDY_INSTALL_FAILED";
@@ -148,6 +183,7 @@ export async function provisionCaddy(options: ProvisionOptions = {}): Promise<st
   try {
     await mkdir(path.dirname(target), { recursive: true, mode: 0o755 });
     await writeFile(temporary, binary, { mode: 0o755, flag: "wx" });
+    await writeFile(digestFile(target), `${pin.binarySha256}\n`, { mode: 0o644 });
     await rename(temporary, target);
   } catch (error) {
     await rm(temporary, { force: true }).catch(() => undefined);

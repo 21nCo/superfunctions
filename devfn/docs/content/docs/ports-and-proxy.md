@@ -46,7 +46,7 @@ The target port is fixed at 8445. If a DevFn release changes it, run `install` a
 - **Port 443.** On macOS, the `forward-443` redirect above. On Linux, unless `net.ipv4.ip_unprivileged_port_start` is 80 or lower, `cap_net_bind_service` on DevFn's own downloaded Caddy, never on one your system installed.
 - **Trust in Caddy's local certificate authority.** On macOS in your login keychain, for websites only. On Linux in the system store and in the certificate databases of Chrome and Firefox, which needs `certutil` (`libnss3-tools` or `nss-tools`). The authority's private key stays in Caddy's data directory in your home, readable by your user only; whoever can read it can issue certificates this computer trusts.
 
-The steps that need administrator rights share one `sudo` call. `npx @devfn/cli setup --dry-run` prints that script and changes nothing. A declined or failed setup is remembered and not asked again until you run `setup`. To undo it, run `devfn forward-443 undo` on macOS, remove the `Caddy Local Authority` certificate from your login keychain (on Linux, `devfn-local-ca.crt` from the system store and `DevFn local CA` from the browser databases), and delete `~/.local/share/devfn`.
+The steps that need administrator rights share one `sudo` call. `npx @devfn/cli setup --dry-run` prints that script and changes nothing. A declined or failed setup is remembered and not asked again until you run `setup`. To undo it, run `devfn forward-443 undo` on macOS, remove the `Caddy Local Authority` certificate from your login keychain (on Linux, `devfn-local-ca-<uid>.crt` from the system store and `DevFn local CA` from the browser databases), and delete `~/.local/share/devfn`.
 
 Windows is not supported yet.
 
