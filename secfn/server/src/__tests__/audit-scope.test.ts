@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { DEFAULT_CAPABILITIES, type TransactionIsolation } from "@superfunctions/db";
 import { createSecFnServer } from "../index.js";
 import { MemoryAdapter } from "./memory-adapter.js";
+import type { SecFnServerConfig } from "../types.js";
 
 /** Compares environment names without case, like a database with such a collation. */
 class CaseInsensitiveNames extends MemoryAdapter {
@@ -20,6 +21,16 @@ class CaseInsensitiveTenants extends MemoryAdapter {
     if (!tenant) return super.findMany<T>(params);
     const rows = await super.findMany<T & { tenantId?: string }>({ ...params, limit: undefined, where: params.where!.filter((clause) => clause !== tenant) });
     return rows.filter((row) => row.tenantId?.toLowerCase() === String(tenant.value).toLowerCase()).slice(0, params.limit);
+  }
+}
+
+/** Ignores hyphens in namespace slugs, like a database with such a collation. */
+class HyphenBlindSlugs extends MemoryAdapter {
+  override async findMany<T = any>(params: Parameters<MemoryAdapter["findMany"]>[0]): Promise<T[]> {
+    const slug = params.model === "secfn_namespaces" ? params.where?.find((clause) => clause.field === "slug") : undefined;
+    if (!slug) return super.findMany<T>(params);
+    const rows = await super.findMany<T & { slug: string }>({ ...params, limit: undefined, where: params.where!.filter((clause) => clause !== slug) });
+    return rows.filter((row) => row.slug.replaceAll("-", "") === String(slug.value).replaceAll("-", "")).slice(0, params.limit);
   }
 }
 
@@ -61,6 +72,19 @@ async function setup(options: { authorize?: boolean; rateLimit?: boolean; db?: M
     await secfn.vault.updateNamespace(sibling.id, { slug: "team-a", label: "team-a" });
   };
   return { db, secfn, own, sibling, production, actions, swapSlugs };
+}
+
+/** A host with its own context, and a request it denies: by rate limit when the action is "request". */
+async function denials(host: Pick<SecFnServerConfig, "context" | "namespaceProvider" | "authorize">, action: string) {
+  const { db, own, actions } = await setup();
+  const rateLimit = { enabled: action === "request", limits: { perIP: 1, perUser: 1, perEndpoint: 1 } };
+  const secfn = createSecFnServer({ db, encryption: { masterKey: "test-master-key", keyId: "test" }, rateLimit, ...host });
+  const deny = async (path: string) => {
+    const request = () => secfn.router.handle(new Request(`https://app.test/secfn/${path}`, { headers: { "x-workspace": "team-a" } }));
+    const first = await request();
+    expect((action === "request" ? await request() : first).status).toBe(action === "request" ? 429 : 403);
+  };
+  return { own, actions, deny };
 }
 
 describe("canonical audit scope", () => {
@@ -184,6 +208,38 @@ describe("canonical audit scope", () => {
     await swapSlugs();
     expect(await actions({ namespaceId: own.id, environmentId: (environment ? production : development).id })).toEqual(["read"]);
     expect(await actions({ namespaceId: sibling.id })).not.toContain("read");
+  });
+
+  it.each([
+    ["runtime read", "runtime/secrets/EXAMPLE", undefined, "request"],
+    ["admin request", "admin/secrets", undefined, "request"],
+    ["admin request without an authorize callback", "admin/secrets", undefined, "secrets:list"],
+    ["unauthorized admin request", "admin/secrets", false, "secrets:list"],
+  ])("files a denial without IDs when an authenticated actor only selects its scope: %s", async (_label, path, authorize, action) => {
+    const { own, actions, deny } = await denials({
+      context: (request) => ({ actorId: "operator", tenantId, namespace: request.headers.get("x-workspace") ?? undefined, ip: "127.0.0.1" }),
+      authorize: authorize === undefined ? undefined : async () => authorize,
+    }, action);
+    await deny(path);
+    expect(await actions({ namespaceId: own.id })).toEqual([]);
+    expect(await actions({})).toContain(action);
+  });
+
+  it.each([
+    ["runtime read", "runtime/secrets/EXAMPLE", "request"],
+    ["admin request", "admin/secrets", "secrets:list"],
+  ])("records the namespace ID of a denial when the host fixes the tenant and provides the namespace: %s", async (_label, path, action) => {
+    const { own, actions, deny } = await denials({ context: { tenantId, ip: "127.0.0.1" }, namespaceProvider: () => "team-a" }, action);
+    await deny(path);
+    expect(await actions({ namespaceId: own.id })).toEqual([action]);
+  });
+
+  it("matches a namespace slug exactly in a denial's scope lookup when the database ignores hyphens", async () => {
+    const { db, secfn, own } = await setup({ db: new HyphenBlindSlugs() });
+    expect(await secfn.vault.lookupAuditScope({ tenantId, namespace: "teama" })).toEqual({});
+    await db.create({ model: "secfn_namespaces", data: { id: "ns-teama", tenantId, slug: "teama", label: "teama", createdBy } });
+    expect(await secfn.vault.lookupAuditScope({ tenantId, namespace: "teama" })).toEqual({ namespaceId: "ns-teama" });
+    expect(await secfn.vault.lookupAuditScope({ tenantId, namespace: "team-a" })).toEqual({ namespaceId: own.id });
   });
 
   it("records no namespace or environment ID on a denial filed under the token's other tenant", async () => {

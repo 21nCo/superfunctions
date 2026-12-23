@@ -261,11 +261,12 @@ export class VaultService {
   async lookupAuditScope({ tenantId, namespace }: Pick<SecretScope, "tenantId" | "namespace">): Promise<{ namespaceId?: string }> {
     const slug = normalizeSlug(namespace ?? "");
     if (!tenantId || !slug) return {};
-    const row = await this.db.findOne<NamespaceRecord>({ model: "secfn_namespaces", where: [
+    const rows = await this.db.findMany<NamespaceRecord>({ model: "secfn_namespaces", where: [
       { field: "tenantId", operator: "eq", value: tenantId },
       { field: "slug", operator: "eq", value: slug },
-    ] }).catch(() => null);
-    return row && inTenant(row, tenantId) ? { namespaceId: row.id } : {};
+    ], limit: 1000 }).catch(() => []);
+    // Some databases also match a slug that only compares equal, so it is checked again.
+    return { namespaceId: rows.find((row) => row.slug === slug && inTenant(row, tenantId))?.id };
   }
 
   async createEnvironment(input: CreateEnvironmentInput): Promise<EnvironmentRecord> {

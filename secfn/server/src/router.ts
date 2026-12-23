@@ -464,11 +464,11 @@ async function resolveContext<TContext extends SecFnRequestContext, TRequest ext
   return { ...ctx, namespace: ctx.namespace ?? await config.namespaceProvider?.(ctx) };
 }
 
-// Files a denial under the namespace's ID, which a rename keeps. Without an actor,
-// a context function may only repeat client headers, which prove no namespace.
+// Files a denial under the namespace's ID, which a rename keeps. Only a fixed context,
+// with its namespaceProvider, proves the scope. A context function may repeat a scope
+// the caller selected, also for a known actor, and a denied request never verified it.
 async function contextAuditScope<TContext extends SecFnRequestContext>(config: SecFnServerConfig<TContext>, ctx: TContext, vault: VaultService) {
-  const fixed = typeof config.context === "object" && config.context.tenantId && config.context.namespace;
-  return ctx.actorId || fixed ? vault.lookupAuditScope({ tenantId: ctx.tenantId, namespace: ctx.namespace }) : {};
+  return typeof config.context === "object" ? vault.lookupAuditScope({ tenantId: ctx.tenantId, namespace: ctx.namespace }) : {};
 }
 
 async function scope<TContext extends SecFnRequestContext>(
