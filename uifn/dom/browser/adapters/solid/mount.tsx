@@ -3,8 +3,9 @@ import { render } from 'solid-js/web';
 import type { AdapterScenarioModule } from '../scenario';
 import { LongPopupsScenario } from './LongPopupsScenario';
 import { TabsScenario } from './TabsScenario';
+import { TypeaheadScenario } from './TypeaheadScenario';
 
-const scenarios: Record<string, Component> = { 'long-popups': LongPopupsScenario, tabs: TabsScenario };
+const scenarios: Record<string, Component> = { 'long-popups': LongPopupsScenario, tabs: TabsScenario, typeahead: TypeaheadScenario };
 
 export const mountScenario: AdapterScenarioModule['mountScenario'] = (scenario, target) => {
   const Scenario = scenarios[scenario];

@@ -4,8 +4,9 @@ import { flushSync } from 'react-dom';
 import type { AdapterScenarioModule } from '../scenario';
 import { LongPopupsScenario } from './LongPopupsScenario';
 import { TabsScenario } from './TabsScenario';
+import { TypeaheadScenario } from './TypeaheadScenario';
 
-const scenarios: Record<string, React.ComponentType> = { 'long-popups': LongPopupsScenario, tabs: TabsScenario };
+const scenarios: Record<string, React.ComponentType> = { 'long-popups': LongPopupsScenario, tabs: TabsScenario, typeahead: TypeaheadScenario };
 
 export const mountScenario: AdapterScenarioModule['mountScenario'] = (scenario, target) => {
   const Scenario = scenarios[scenario];
