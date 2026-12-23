@@ -1,6 +1,7 @@
-import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { AuthFnDeliveryProvider, AuthFnDeliveryRequest, AuthFnOtpPurpose } from 'authfn';
 import { build } from 'esbuild';
@@ -48,8 +49,11 @@ function otpRequest(purpose: AuthFnOtpPurpose = 'sign-in'): AuthFnDeliveryReques
   };
 }
 
-/** Type check one file with the package's compiler options, which read AuthFn from source. */
-function typeErrors(file: string, overrides: ts.CompilerOptions, checked = [file]) {
+/**
+ * Type check one file with the package's compiler options, which read AuthFn from source.
+ * Packages named in `installed` are read from the file's own `node_modules` instead.
+ */
+function typeErrors(file: string, overrides: ts.CompilerOptions, checked = [file], installed: string[] = []) {
   const root = fileURLToPath(new URL('../', import.meta.url));
   const config = ts.readConfigFile(`${root}tsconfig.json`, ts.sys.readFile);
   const { options } = ts.parseJsonConfigFileContent(config.config, ts.sys, root);
@@ -57,7 +61,7 @@ function typeErrors(file: string, overrides: ts.CompilerOptions, checked = [file
     ...options,
     noEmit: true,
     ...overrides,
-    paths: { ...options.paths, ...overrides.paths },
+    paths: Object.fromEntries(Object.entries(options.paths ?? {}).filter(([name]) => !installed.includes(name))),
   });
   return checked.flatMap((path) => {
     const source = program.getSourceFile(path);
@@ -147,6 +151,10 @@ describe('createAuthFnOtpDelivery', () => {
       copyFileSync(join(root, 'package.json'), join(installed, 'package.json'));
       copyFileSync(join(root, 'src/authfn.d.cts'), join(installed, 'src/authfn.d.cts'));
       await bundle({ ...declarations, config: false, outDir: join(installed, 'dist'), silent: true });
+      // The oldest AuthFn in the peer range, as published.
+      const oldestAuthFn = dirname(dirname(createRequire(import.meta.url).resolve('authfn-0.10')));
+      symlinkSync(oldestAuthFn, join(directory, 'node_modules/authfn'), 'junction');
+      const oldestAuthFnTypes = realpathSync(join(oldestAuthFn, 'dist/index.d.ts'));
       const consumer = join(directory, 'consumer.cts');
       writeFileSync(consumer, `
         import { createAuthFnOtpDelivery, type AuthFnOtpDeliveryOptions } from 'sendfn/authfn';
@@ -169,7 +177,10 @@ describe('createAuthFnOtpDelivery', () => {
         { module: ts.ModuleKind.CommonJS, moduleResolution: ts.ModuleResolutionKind.Node10, declaration: 'dist/authfn.d.ts' },
       ]) {
         const checked = [consumer, join(installed, declaration)];
-        expect(typeErrors(consumer, { module, moduleResolution, skipLibCheck: false }, checked)).toEqual([]);
+        const compilerOptions = { module, moduleResolution, skipLibCheck: false };
+        // The workspace AuthFn is the newest supported version, the linked one the oldest.
+        expect(typeErrors(consumer, compilerOptions, checked)).toEqual([]);
+        expect(typeErrors(consumer, compilerOptions, [...checked, oldestAuthFnTypes], ['authfn'])).toEqual([]);
       }
 
       // The CommonJS declaration is written by hand, so compare its exports with the built one.
