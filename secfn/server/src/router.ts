@@ -413,7 +413,9 @@ async function runtimeRead<TContext extends SecFnRequestContext>(
   const scrub = <T extends string | undefined>(value: T): T =>
     (value === undefined ? value : value.split(tokenValue).join("[redacted]")) as T;
   const resource = scrub(kind === "secret" ? `secret:${ctx.params.key}` : `set:${ctx.params.name}`);
-  const deny = async (error: Error, actorId: string, tenantId: string | undefined, verifiedScope?: RuntimeAuditScope) => {
+  const deny = async (error: Error, actorId: string, storedTenantId: string | null | undefined, verifiedScope?: RuntimeAuditScope) => {
+    // SQL returns null for a row or token stored without a tenant: that is no tenant.
+    const tenantId = storedTenantId ?? undefined;
     // The IDs found during verification, unless the event is filed under another tenant.
     const ids = tenantId && tenantId === verifiedScope?.tenantId ? verifiedScope : undefined;
     return services.audit.write({

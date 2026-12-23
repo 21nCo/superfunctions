@@ -25,6 +25,13 @@ class CaseInsensitiveTenants extends MemoryAdapter {
   }
 }
 
+/** Returns null for a row's missing tenant, like a SQL database. */
+class NullTenants extends MemoryAdapter {
+  override async findMany<T = any>(params: Parameters<MemoryAdapter["findMany"]>[0]): Promise<T[]> {
+    return (await super.findMany<T & { tenantId?: string }>(params)).map((row) => ({ ...row, tenantId: row.tenantId ?? null }));
+  }
+}
+
 /** Ignores hyphens in namespace slugs, like a database with such a collation. */
 class HyphenBlindSlugs extends MemoryAdapter {
   override async findMany<T = any>(params: Parameters<MemoryAdapter["findMany"]>[0]): Promise<T[]> {
@@ -469,6 +476,36 @@ describe("canonical audit scope", () => {
     expect((await read()).status).toBe(403);
     expect(await actions({ environmentId: inherited.id })).toEqual(["read"]);
     expect(await actions({})).toEqual(["create", "read", "read"]);
+  });
+
+  it.each([
+    ["namespaceId", "a token without the needed scope", { scopes: ["secret:OTHER"] }],
+    ["namespaceId", "a token of another namespace", { namespace: "team-other", scopes: ["*"] }],
+    ["environmentId", "a token without the needed scope", { scopes: ["secret:OTHER"] }],
+    ["environmentId", "a token of another environment", { environment: "staging", scopes: ["*"] }],
+  ])("audits a denied runtime read whose %s names a row stored without a tenant: %s", async (field, _label, token) => {
+    const { db, secfn } = await setup({ db: new NullTenants(), namespace: undefined, tenantId: undefined });
+    const namespace = await secfn.vault.createNamespace({ slug: "team-shared", createdBy });
+    const environment = await secfn.vault.createEnvironment({ namespaceId: namespace.id, name: "production", createdBy });
+    const issued = await secfn.vault.createServiceToken({ name: "worker", createdBy, ...token });
+    const id = field === "namespaceId" ? namespace.id : environment.id;
+    const response = await secfn.router.handle(new Request(`https://app.test/secfn/runtime/secrets/EXAMPLE?${field}=${id}`, { headers: { authorization: `Bearer ${issued.token}` } }));
+    expect(response.status).toBe(403);
+    const denied = db.dump("secfn_audit_events").filter((event) => event.type === "permission_denied");
+    expect(denied).toHaveLength(1);
+    expect(denied[0]).toMatchObject({ actorId: issued.record.id, action: "read", resource: "secret:EXAMPLE" });
+    expect(denied[0].tenantId).toBeUndefined();
+  });
+
+  it("does not read through another tenant's inherited environment when the namespace is stored without a tenant", async () => {
+    const { db, secfn } = await setup({ db: new NullTenants(), namespace: undefined, tenantId: undefined });
+    await secfn.vault.createEnvironment({ tenantId, name: "shared", createdBy });
+    await db.create({ model: "secfn_environments", data: { id: "env_shared", tenantId: null, namespaceId: null, name: "shared", createdBy } });
+    const namespace = await secfn.vault.createNamespace({ slug: "team-shared", createdBy });
+    await secfn.vault.createSecret({ namespaceId: namespace.id, environmentId: "env_shared", key: "EXAMPLE", value: "test-secret-value", createdBy });
+    const issued = await secfn.vault.createServiceToken({ name: "worker", scopes: ["*"], createdBy });
+    const response = await secfn.router.handle(new Request(`https://app.test/secfn/runtime/secrets/EXAMPLE?namespaceId=${namespace.id}&environment=shared`, { headers: { authorization: `Bearer ${issued.token}` } }));
+    expect(response.status).toBe(200);
   });
 
   it("creates no namespace or environment for a denied runtime read", async () => {
