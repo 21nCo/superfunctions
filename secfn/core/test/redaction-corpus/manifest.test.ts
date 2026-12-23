@@ -403,7 +403,7 @@ describe("redaction corpus harness hardening", () => {
     expect(result.floor.lost).toHaveLength(1);
 
     const literal = (id: string): RedactionCase => ({ ...sample(), id, input: proxied(), hidden: ["keep"], safe: [] });
-    expect(validateManifest([literal("oauth/proxy-1"), literal("oauth/proxy-2")]).join("\n")).toContain("same input as oauth/proxy-1");
+    expect(validateManifest([literal("oauth/proxy-1"), literal("oauth/proxy-2")])).toEqual([]);
     expect(lengthReads).toBe(0);
   });
 
@@ -420,18 +420,46 @@ describe("redaction corpus harness hardening", () => {
     const proxied = (mode: string) => new Proxy({ mode }, { getPrototypeOf });
     const inheriting = (mode: string) => Object.assign(Object.create(proxied("parent")) as object, { mode });
     const inheritingError = (message: string) => Object.setPrototypeOf(new Error(message), proxied("parent")) as object;
-    for (const make of [proxied, inheriting, inheritingError]) {
+    for (const make of [inheriting, inheritingError]) {
       expect(validatePair(make("one"), make("two")), make.name).toEqual([]);
       expect(validatePair(make("one"), make("one")), make.name).toEqual(duplicate);
     }
     expect(prototypeReads).toBe(0);
 
-    // A proxy whose fields cannot be read matches only itself.
-    for (const make of [() => new Proxy({}, { ownKeys: refuse }), () => new Proxy({ mode: "one" }, { getOwnPropertyDescriptor: refuse }), revoked]) {
+    // A proxy matches only itself, whether or not its fields could be read.
+    for (const make of [() => proxied("one"), () => new Proxy({}, { ownKeys: refuse }), () => new Proxy({ mode: "one" }, { getOwnPropertyDescriptor: refuse }), revoked]) {
       const unreadable = make();
       expect(validatePair(unreadable, make())).toEqual([]);
       expect(validatePair(unreadable, unreadable)).toEqual(duplicate);
     }
+    expect(prototypeReads).toBe(0);
+  });
+
+  it("compares a proxy by identity without running any trap, wherever a case holds it", () => {
+    const trapped: string[] = [];
+    // Every trap lookup is a property read on the handler, so this records traps of any kind.
+    const recording = new Proxy({}, { get: (_target, trap) => { trapped.push(String(trap)); return undefined; } });
+    const targets: Array<[string, () => object]> = [
+      ["object", () => ({ note: "keep" })],
+      ["array", () => ["keep"]],
+      ["function", () => () => "keep"],
+    ];
+    const literal = (id: string, input: unknown): RedactionCase => ({ ...sample(), id, input, hidden: ["keep"], safe: [] });
+    const places: Array<[string, (id: string, proxy: object) => RedactionCase]> = [
+      ["literal input", literal],
+      ["nested input", (id, proxy) => literal(id, { note: "keep", items: [proxy], byName: new Map([["proxy", proxy]]) })],
+      ["context", (id, proxy) => ({ ...sample(), id, context: { options: { filter: proxy } } })],
+    ];
+    for (const [kind, target] of targets) {
+      for (const [place, build] of places) {
+        const proxy = new Proxy(target(), recording);
+        expect(validateManifest([build("oauth/same-1", proxy), build("oauth/same-2", proxy)]), `${kind} as ${place}`)
+          .toEqual(["oauth/same-2: same input as oauth/same-1"]);
+        expect(validateManifest([build("oauth/two-1", proxy), build("oauth/two-2", new Proxy(target(), recording))]), `${kind} as ${place}`)
+          .toEqual([]);
+      }
+    }
+    expect(trapped).toEqual([]);
   });
 
   it("finishes validating a proxied array whatever length it reports", () => {

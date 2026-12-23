@@ -259,7 +259,7 @@ function fnSource(fn: unknown): string {
 const UNREADABLE_IDS = new WeakMap<object, number>();
 let nextUnreadableId = 0;
 
-/** Names a value whose contents cannot be read by its identity, so it only ever matches itself. */
+/** Names a proxy by its identity, so it only ever matches itself. */
 function unreadableFingerprint(value: object): string {
   let id = UNREADABLE_IDS.get(value);
   if (id === undefined) {
@@ -296,7 +296,7 @@ function readUrlText(value: object): string | undefined {
 
 /**
  * Fingerprints a literal value for duplicate-input detection without invoking any getter or `toJSON`.
- * A proxy is compared by its own fields, never its prototype, and by identity when those cannot be read.
+ * A proxy, callable or not, is compared by identity before any reflection, so none of its traps run.
  */
 export function fingerprint(value: unknown): string {
   const seen = new Map<object, number>();
@@ -309,6 +309,7 @@ export function fingerprint(value: unknown): string {
     if (typeof current === "bigint") return `bigint:${current.toString()}`;
     if (typeof current === "string") return `str:${JSON.stringify(current)}`;
     if (typeof current === "symbol") return `sym:${Symbol.prototype.toString.call(current)}`;
+    if (types.isProxy(current)) return unreadableFingerprint(current);
     if (typeof current === "function") return `fn:${JSON.stringify(fnSource(current))}`;
     const existing = seen.get(current);
     if (existing !== undefined) return `ref:${existing}`;
@@ -352,17 +353,6 @@ export function fingerprint(value: unknown): string {
       const extra = props(length);
       return `arr(${length}):[${items.join(",")}]${extra ? `{${extra}}` : ""}`;
     };
-    if (types.isProxy(current)) {
-      try {
-        if (!Array.isArray(current)) return `obj:{${props()}}`;
-        // A proxy can report any length, so it bounds the walk only when own keys (the elements and `length`) account for it.
-        const length = readArrayLength(current);
-        const plausible = Number.isInteger(length) && length >= 0 && length < Reflect.ownKeys(current).length;
-        return plausible ? arrayShape(current, length) : unreadableFingerprint(current);
-      } catch {
-        return unreadableFingerprint(current);
-      }
-    }
     if (Array.isArray(current)) return arrayShape(current, readArrayLength(current));
     if (types.isDate(current)) return `date:${Date.prototype.getTime.call(current)}{${props()}}`;
     if (types.isRegExp(current)) {
