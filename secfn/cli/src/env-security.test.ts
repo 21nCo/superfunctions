@@ -43,6 +43,7 @@ async function expectChildEnv(expected: Record<string, string | null>, ...args: 
 beforeEach(() => {
   vi.stubEnv("SECFN_ENDPOINT", HTTPS_ENDPOINT);
   vi.stubEnv("SECFN_API_KEY", "example-api-key");
+  vi.stubEnv("SECFN_ENVIRONMENT", undefined);
   vi.spyOn(console, "log").mockImplementation(() => {});
   stubSecrets({ SERVICE_PASSWORD: "test-password" });
 });
