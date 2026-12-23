@@ -12,7 +12,7 @@ secfn scan --fail-on high
 secfn scan --baseline secfn-baseline.json
 
 # With SECFN_ENDPOINT and SECFN_API_KEY set in the environment:
-secfn env pull --set production --output .env
+secfn env pull --set production
 secfn env run --set production -- npm run build
 ```
 
