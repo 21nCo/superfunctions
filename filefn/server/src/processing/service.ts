@@ -29,7 +29,7 @@ import {
   type ArtifactKeyScope,
 } from './artifact-keys.js';
 import { isGrantExpired } from '../authz/grant-expiry.js';
-import { isFileOwner } from '../authz/ownership.js';
+import { isAnonymousContext, isFileOwner } from '../authz/ownership.js';
 
 export interface Processor {
   name: string;
@@ -279,6 +279,17 @@ export interface ProcessingServiceConfig {
    * service falls back to owner, visibility and read grants.
    */
   readChecker?: { canReadFile(fileId: string, ctx: FileProviderContext): Promise<boolean> };
+}
+
+/**
+ * Who owns a version that has no FileFn file row. The host vouches for it: a
+ * generated artifact's storage key is bound to it, so it must name the owner
+ * of the source, not a worker that processes sources of several owners.
+ */
+export interface ArtifactOwner {
+  ownerId: string;
+  /** Null when the host has no tenants. */
+  tenantId: string | null;
 }
 
 /** A client-supplied artifact for one file version. */
@@ -1434,11 +1445,13 @@ export function createProcessingService(config: ProcessingServiceConfig) {
 
   /**
    * Records every artifact of one successful processor run. A failed write
-   * throws; `writes` still counts the artifacts recorded before it.
+   * throws; `writes` still counts the artifacts recorded before it. Without
+   * an owner to bind the keys to, it throws before anything is stored:
+   * services that share storage could otherwise replace each other's objects.
    */
   async function recordArtifacts(
     input: Pick<ProcessorInput, 'fileId' | 'versionId'>,
-    file: Pick<FileRecord, 'tenantId' | 'ownerId'> | null,
+    owner: Partial<ArtifactOwner>,
     instance: ProcessorInstance,
     run: { result?: ProcessorResult; durationMs: number },
     target: string,
@@ -1446,6 +1459,11 @@ export function createProcessingService(config: ProcessingServiceConfig) {
     writes: ProcessingWrites,
     force: boolean,
   ): Promise<void> {
+    const artifacts = run.result?.artifacts ?? [];
+    if (artifacts.length === 0) return;
+    if (!isNonEmptyString(owner.ownerId)) {
+      throw new Error('artifacts not stored: no owner is known for this file version');
+    }
     const processing: ArtifactProcessingMetadata = {
       source: 'server',
       processor: instance.processor,
@@ -1455,13 +1473,13 @@ export function createProcessingService(config: ProcessingServiceConfig) {
     };
     const scope: ArtifactKeyScope = {
       namespace,
-      tenantId: file?.tenantId ?? null,
-      ownerId: file?.ownerId ?? null,
+      tenantId: owner.tenantId ?? null,
+      ownerId: owner.ownerId,
       fileId: input.fileId,
       versionId: input.versionId,
       ...instance,
     };
-    for (const artifact of run.result?.artifacts ?? []) {
+    for (const artifact of artifacts) {
       await recordArtifact(scope, artifact, target, processing, writes, force);
     }
   }
@@ -1822,6 +1840,8 @@ export function createProcessingService(config: ProcessingServiceConfig) {
         tenantId?: string;
         /** Replace client-supplied artifacts too; the caller checks the principal may write the file. */
         force?: boolean;
+        /** See `runProcessing`; a queued job never needs it, since its file row must exist. */
+        owner?: ArtifactOwner;
       },
       ctx: FileProviderContext
     ): Promise<{ enqueued: boolean; jobId?: string }> {
@@ -1860,7 +1880,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
 
       background.schedule(async () => {
         try {
-          await this.runProcessing(input, ctx, { force: input.force === true });
+          await this.runProcessing(input, ctx, { force: input.force === true, owner: input.owner });
         } catch (error) {
           logger?.error('processing failed', {
             requestId: ctx.requestId,
@@ -1880,10 +1900,16 @@ export function createProcessingService(config: ProcessingServiceConfig) {
       return { enqueued: false };
     },
 
+    /**
+     * Runs the processors for one version. Artifacts are stored for the owner
+     * on the file's row. A standalone host that keeps no file rows names the
+     * owner in `options.owner`; left out, the signed-in caller is the owner.
+     * With neither, a run that has artifacts to store fails before storage.
+     */
     async runProcessing(
       input: ProcessorInput,
       ctx: FileProviderContext,
-      options: { force?: boolean } = {},
+      options: { force?: boolean; owner?: ArtifactOwner } = {},
     ): Promise<{ artifactsCreated: number; errors: string[] }> {
       const force = options.force === true;
       const supportedProcessors = processorEntriesFor(processors).filter((entry) =>
@@ -1901,6 +1927,8 @@ export function createProcessingService(config: ProcessingServiceConfig) {
         where: [{ field: 'fileId', operator: 'eq', value: input.fileId }],
         namespace,
       });
+      const owner = file ?? options.owner
+        ?? (isAnonymousContext(ctx) ? {} : { ownerId: ctx.principalId, tenantId: input.tenantId ?? ctx.tenantId ?? null });
       const policyRef = file ?? { policy: '' };
       const getData = createSourceReader(input.storageKey, getFileStorageTarget(policyRef));
       const artifactStorageTarget = getArtifactStorageTarget(policyRef);
@@ -1918,7 +1946,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
         }
         const writes = emptyWrites();
         try {
-          await recordArtifacts(input, file, instance, run, artifactStorageTarget, idempotencyKey, writes, force);
+          await recordArtifacts(input, owner, instance, run, artifactStorageTarget, idempotencyKey, writes, force);
         } catch (error) {
           processingErrors.push(`${processor.name}: ${error instanceof Error ? error.message : 'Unknown error'}`);
         }

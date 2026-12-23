@@ -676,6 +676,7 @@ export type { Logger, LogContext, LoggerOptions } from './observability/logger.j
 // Processing exports
 export { createProcessingService, PROCESSING_QUEUE_NAME, PROCESSING_RUN_KIND } from './processing/service.js';
 export type {
+  ArtifactOwner,
   ArtifactProcessingMetadata,
   BackfillMissingRendersOptions,
   BackfillMissingRendersResult,

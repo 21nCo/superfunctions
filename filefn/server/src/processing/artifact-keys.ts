@@ -98,13 +98,13 @@ export function refusedProcessorKeyReason(key: string, sourceKey: string): strin
   return undefined;
 }
 
-/** What a generated artifact's key is bound to, from FileFn's own records and configuration, never from processor output. */
+/** What a generated artifact's key is bound to, from FileFn's own records, its configuration or the host, never from processor output. */
 export interface ArtifactKeyScope {
   namespace: string;
   /** Null when the file has no tenant. */
   tenantId: string | null;
-  /** Null only when a standalone service processes a version without a file row. */
-  ownerId: string | null;
+  /** From the file's row, or from the host when a standalone service has none. */
+  ownerId: string;
   fileId: string;
   versionId: string;
   processor: string;
