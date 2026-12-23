@@ -26,7 +26,7 @@ interface Harness {
       openSubmenu(id: string): string | null;
       selectItem(id: string): boolean;
     };
-    readonly parts: Record<'item' | 'submenuTrigger' | 'submenuContent', { getProps(value: string): UIFnPartProps }>;
+    readonly parts: Record<'item' | 'submenuTrigger' | 'submenuContent', { getProps(value: string, userProps?: UIFnPartProps): UIFnPartProps }>;
     update(inputs: MenuSelectProps): void;
     destroy(): void;
   };
@@ -63,6 +63,8 @@ const primitives: ReadonlyArray<readonly [string, (props: MenuSelectProps) => Ha
 interface NativeItem {
   readonly tagName: string;
   readonly href?: string;
+  readonly type?: string;
+  readonly isContentEditable?: boolean;
   readonly part: UIFnPartProps;
   readonly onClick: () => void;
 }
@@ -71,20 +73,31 @@ interface NativeItem {
  * Runs the keydown handlers from the inside out, sharing the event's cancellation as in the DOM. The native item has
  * focus, and gets the browser's own click when nothing cancels the press.
  */
-function press(key: string, path: readonly UIFnPartProps[], native?: NativeItem): UIFnPartEvent {
+function press(
+  key: string,
+  path: readonly UIFnPartProps[],
+  native?: NativeItem,
+  modifiers: Pick<UIFnPartEvent, 'altKey' | 'ctrlKey' | 'metaKey' | 'shiftKey'> = {},
+): UIFnPartEvent {
   let prevented = false;
   const click = () => { native?.onClick(); native?.part.on?.click?.({ type: 'click' }); };
   const root = {
     activeElement: native && {
       ...native,
+      id: native.part.id,
       click,
-      getAttribute: (name: string) => name === 'data-value' ? String(native.part.data?.value) : null,
+      getAttribute: (name: string) => {
+        const { role, aria, data } = native.part;
+        const value = { role, 'aria-controls': aria?.controls, 'data-value': data?.value }[name];
+        return value === undefined || value === null ? null : String(value);
+      },
     },
   };
   const event: UIFnPartEvent = {
     type: 'keydown',
     key,
-    currentTarget: { getRootNode: () => root },
+    ...modifiers,
+    currentTarget: { id: path[0]?.id, getRootNode: () => root },
     get defaultPrevented() { return prevented; },
     preventDefault() { prevented = true; },
   };
@@ -183,6 +196,7 @@ describe.each(primitives)('%s item select event', (_name, create) => {
   describe.each([
     ['button', { tagName: 'BUTTON' }],
     ['link', { tagName: 'A', href: '/copy' }],
+    ['button input', { tagName: 'INPUT', type: 'button' }],
   ])('rendered as a native %s', (_element, element) => {
     it.each([['Enter', true], [' ', true], ['Enter', false], [' ', false]])(
       'gets one click and emits once for %j with closeOnSelect %j',
@@ -208,12 +222,14 @@ describe.each(primitives)('%s item select event', (_name, create) => {
       menu.controller.destroy();
     });
 
-    it('is not clicked while another element has focus', () => {
+    it.each(['Enter', ' '])('gets its click for %j when the app overrides its data-value', (key) => {
       const { menu, values } = setup();
       const onClick = vi.fn();
       menu.controller.actions.focusItem('copy');
-      press('Enter', [menu.content()], { ...element, part: { data: { value: 'filter' } }, onClick });
-      expect(onClick).not.toHaveBeenCalled();
+      const part = menu.controller.parts.item.getProps('copy', { data: { value: 'custom' } });
+      expect(part.data?.value).toBe('custom');
+      press(key, [menu.content()], { ...element, part, onClick });
+      expect(onClick).toHaveBeenCalledOnce();
       expect(values()).toEqual(['copy']);
       menu.controller.destroy();
     });
@@ -229,6 +245,58 @@ describe.each(primitives)('%s item select event', (_name, create) => {
       expect(onItemSelect).not.toHaveBeenCalled();
       menu.controller.destroy();
     });
+  });
+
+  it.each([
+    { tagName: 'INPUT', type: 'text' },
+    { tagName: 'BUTTON' },
+    { tagName: 'A', href: '/help' },
+    { tagName: 'DIV', isContentEditable: true },
+    { tagName: 'DIV', part: { role: 'switch' } },
+    { tagName: 'FILTER-INPUT' },
+  ])('leaves Enter and Space to another focused control: %j', (control) => {
+    const { menu, onItemSelect } = setup();
+    const { actions, parts } = menu.controller;
+    const onClick = vi.fn();
+    const native = { part: {}, ...control, onClick };
+    for (const key of ['Enter', ' ']) {
+      actions.focusItem('copy');
+      expect(press(key, [menu.content()], native).defaultPrevented).toBe(false);
+      actions.openSubmenu('share');
+      const nested = [parts.submenuContent.getProps('share'), menu.content()];
+      expect(press(key, nested, native).defaultPrevented).toBe(false);
+    }
+    // Each press reached the control's own click handler, as the browser would have sent it.
+    expect(onClick).toHaveBeenCalledTimes(4);
+    expect(onItemSelect).not.toHaveBeenCalled();
+    expect(menu.isOpen()).toBe(true);
+    menu.controller.destroy();
+  });
+
+  it.each([
+    ['the content', () => ({ tagName: 'DIV', part: { role: 'menu' } })],
+    ['the trigger', (menu: Harness) => ({ tagName: 'BUTTON', part: { aria: { controls: menu.content().id } } })],
+  ])('chooses the highlighted item while %s has focus', (_name, focused) => {
+    const { menu, values } = setup();
+    const onClick = vi.fn();
+    menu.controller.actions.focusItem('copy');
+    press('Enter', [menu.content()], { ...focused(menu), onClick });
+    expect(onClick).not.toHaveBeenCalled();
+    expect(values()).toEqual(['copy']);
+    menu.controller.destroy();
+  });
+
+  it.each(['ctrlKey', 'metaKey', 'shiftKey', 'altKey'])('leaves Enter with %s on a link item to the browser', (modifier) => {
+    const { menu, values } = setup();
+    const { actions, parts } = menu.controller;
+    const onClick = vi.fn();
+    actions.openSubmenu('share');
+    const link = { tagName: 'A', href: '/email', part: parts.item.getProps('email'), onClick };
+    const path = [parts.submenuContent.getProps('share'), menu.content()];
+    expect(press('Enter', path, link, { [modifier]: true }).defaultPrevented).toBe(false);
+    expect(onClick).toHaveBeenCalledOnce();
+    expect(values()).toEqual(['email']);
+    menu.controller.destroy();
   });
 
   it('leaves other keys uncancelled', () => {
