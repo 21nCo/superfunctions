@@ -14,6 +14,7 @@ import {
   DatabaseQueueAdapter,
   createSqliteQueueClient,
   queueDeliveryIdMigrationSql,
+  queueJobsMigrationSql,
   type QueueSqlClient,
 } from '../index.js';
 import { describeDeliveryIdUpgrade, describeQueueContract, shippedMigration } from './contract.js';
@@ -181,6 +182,17 @@ describe('DatabaseQueueAdapter on SQLite', () => {
   it.each(['sqlite', 'postgres'] as const)('ships a %s upgrade file matching the generated one', (dialect) => {
     const sql = readFileSync(join(packageRoot, `migrations/${dialect}/0002_queue_delivery_id.sql`), 'utf8');
     expect(sql).toBe(queueDeliveryIdMigrationSql(dialect));
+  });
+
+  it('works on a custom table created from the generated script', async () => {
+    const db = new Database(':memory:');
+    open.push(db);
+    const script = queueJobsMigrationSql('sqlite', 'app_jobs');
+    db.exec(script);
+    db.exec(script);
+    const queue = new DatabaseQueueAdapter<string>({ client: createSqliteQueueClient(db), tableName: 'app_jobs' });
+    const { id, deliveryId } = await queue.enqueue('jobs', 'x');
+    expect(await queue.claim('jobs', { leaseMs: 1_000 })).toEqual({ id, deliveryId, payload: 'x', attempt: 1 });
   });
 
   it('rejects payloads that are not JSON-serializable', async () => {
