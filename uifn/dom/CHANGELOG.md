@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.35
+
+- A Select, Combobox or Autocomplete popup that matches its trigger's width now writes a width that browsers keep exactly when a framework rewrites the style attribute, so an open Svelte popup no longer resizes while the keyboard moves the highlight or reports `ResizeObserver` loop errors.
+
 ## 0.0.34
 
 - Update exact UIfn pins for the styled Svelte string-style update.
