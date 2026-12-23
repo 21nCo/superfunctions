@@ -33,8 +33,7 @@ export function createSecFnRouter<TContext extends SecFnRequestContext>(
     handler: async (request, ctx) => {
       ctx = await resolveContext(config, ctx);
       if (ctx.namespace && !ctx.tenantId) throw new ForbiddenError("Namespace-scoped access requires tenantId", "SECFN_FORBIDDEN");
-      // Denials are filed under the namespace's ID, which a rename keeps.
-      const auditScope = () => services.vault.lookupAuditScope({ tenantId: ctx.tenantId, namespace: ctx.namespace });
+      const auditScope = () => contextAuditScope(config, ctx, services.vault);
       const rate = await services.rateLimit.check({
         auditScope,
         userId: ctx.actorId,
@@ -391,8 +390,7 @@ async function runtimeRead<TContext extends SecFnRequestContext>(
   ctx = await resolveContext(config, ctx);
   const endpoint = new URL(request.url).pathname;
   const rate = await services.rateLimit.check({
-    // Only the host's own namespace: the query is not verified yet.
-    auditScope: () => services.vault.lookupAuditScope({ tenantId: ctx.tenantId, namespace: ctx.namespace }),
+    auditScope: () => contextAuditScope(config, ctx, services.vault),
     userId: undefined,
     ip: ctx.ip,
     endpoint,
@@ -464,6 +462,13 @@ async function runtimeRead<TContext extends SecFnRequestContext>(
 
 async function resolveContext<TContext extends SecFnRequestContext, TRequest extends TContext>(config: SecFnServerConfig<TContext>, ctx: TRequest): Promise<TRequest> {
   return { ...ctx, namespace: ctx.namespace ?? await config.namespaceProvider?.(ctx) };
+}
+
+// Files a denial under the namespace's ID, which a rename keeps. Without an actor,
+// a context function may only repeat client headers, which prove no namespace.
+async function contextAuditScope<TContext extends SecFnRequestContext>(config: SecFnServerConfig<TContext>, ctx: TContext, vault: VaultService) {
+  const fixed = typeof config.context === "object" && config.context.tenantId && config.context.namespace;
+  return ctx.actorId || fixed ? vault.lookupAuditScope({ tenantId: ctx.tenantId, namespace: ctx.namespace }) : {};
 }
 
 async function scope<TContext extends SecFnRequestContext>(

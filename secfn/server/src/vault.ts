@@ -1263,10 +1263,9 @@ export class VaultService {
       { field: "namespaceId", operator: "eq", value: input.namespaceId ?? null },
     ];
     if (input.tenantId !== undefined) where.push({ field: "tenantId", operator: "eq", value: input.tenantId });
-    // Some databases compare text without case, so the name
-    // and the tenant are checked again.
+    // Some databases compare text without case, so the whole identity is checked again.
     const rows = await this.db.findMany<EnvironmentRecord>({ model: "secfn_environments", where, limit: 1000 });
-    return rows.find((row) => row.name === name && inTenant(row, input.tenantId)) ?? null;
+    return rows.find((row) => row.name === name && (row.namespaceId ?? null) === (input.namespaceId ?? null) && inTenant(row, input.tenantId)) ?? null;
   }
 
   private async findSecretByKey(key: string, scope: SecretScope): Promise<SecretRecord | null> {

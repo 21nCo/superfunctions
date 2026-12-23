@@ -135,6 +135,41 @@ describe("canonical audit scope", () => {
   });
 
   it.each([
+    ["runtime read", "runtime/secrets/EXAMPLE", undefined, "request"],
+    ["admin request", "admin/secrets", undefined, "request"],
+    ["admin request without an authorize callback", "admin/secrets", undefined, "secrets:list"],
+    ["unauthorized admin request", "admin/secrets", false, "secrets:list"],
+  ])("files a denial without IDs when only client headers name its scope: %s", async (_label, path, authorize, action) => {
+    const { db, own, actions } = await setup();
+    const secfn = createSecFnServer({
+      db,
+      encryption: { masterKey: "test-master-key", keyId: "test" },
+      context: (request) => ({ tenantId: request.headers.get("x-secfn-tenant") ?? undefined, namespace: request.headers.get("x-secfn-namespace") ?? undefined, ip: "127.0.0.1" }),
+      authorize: authorize === undefined ? undefined : async () => authorize,
+      rateLimit: { enabled: action === "request", limits: { perIP: 1, perEndpoint: 1 } },
+    });
+    const request = () => secfn.router.handle(new Request(`https://app.test/secfn/${path}`, { headers: { "x-secfn-tenant": tenantId, "x-secfn-namespace": "team-a" } }));
+    await request();
+    if (action === "request") expect((await request()).status).toBe(429);
+    expect(await actions({ namespaceId: own.id })).toEqual([]);
+    expect(await actions({})).toContain(action);
+  });
+
+  it("records the namespace ID of a rate-limited request when the host's own context fixes the namespace", async () => {
+    const { db, own, actions } = await setup();
+    const secfn = createSecFnServer({
+      db,
+      encryption: { masterKey: "test-master-key", keyId: "test" },
+      context: { tenantId, namespace: "team-a", ip: "127.0.0.1" },
+      rateLimit: { enabled: true, limits: { perIP: 1, perEndpoint: 1 } },
+    });
+    const request = () => secfn.router.handle(new Request("https://app.test/secfn/runtime/secrets/EXAMPLE"));
+    expect((await request()).status).toBe(401);
+    expect((await request()).status).toBe(429);
+    expect(await actions({ namespaceId: own.id })).toEqual(["request"]);
+  });
+
+  it.each([
     ["a token without the needed scope", { namespace: "team-a", scopes: ["secret:OTHER"] }, "production"],
     ["a token of another environment", { namespace: "team-a", environment: "staging", scopes: ["*"] }, "production"],
     ["a token of another namespace", { namespace: "team-b", scopes: ["*"] }, "production"],
@@ -174,6 +209,16 @@ describe("canonical audit scope", () => {
     vi.spyOn(db, "findOne").mockResolvedValue(production);
     expect((await secfn.vault.lookupEnvironment({ tenantId, environmentId: production.id }))?.id).toBe(production.id);
     expect(await secfn.vault.lookupEnvironment({ tenantId, environmentId: production.id.toUpperCase() })).toBeNull();
+  });
+
+  it("matches a namespace ID exactly in a name lookup when the database compares it without case", async () => {
+    const { db, secfn, own, production } = await setup();
+    const inherited = await secfn.vault.createEnvironment({ tenantId, name: "production", createdBy });
+    const find = db.findMany.bind(db);
+    vi.spyOn(db, "findMany").mockImplementation((params) => find({ ...params, where: params.where?.map((clause) =>
+      clause.field === "namespaceId" && typeof clause.value === "string" ? { ...clause, value: clause.value.toLowerCase() } : clause) }));
+    expect((await secfn.vault.lookupEnvironment({ tenantId, namespaceId: own.id, environment: "production" }))?.id).toBe(production.id);
+    expect((await secfn.vault.lookupEnvironment({ tenantId, namespaceId: own.id.toUpperCase(), environment: "production" }))?.id).toBe(inherited.id);
   });
 
   it("files a denied runtime read under the namespace and environment that were verified", async () => {
