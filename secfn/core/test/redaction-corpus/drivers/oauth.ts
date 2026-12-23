@@ -11,12 +11,15 @@ export const oauthDriver: Driver = {
   implementation: "@superfunctions/oauth-core 0.2.2 (tag superfunctions-oauth-core-v0.2.2, vendored)",
   available: async () => true,
   run: async (testCase, input) => {
-    const value = redactOAuthValue(input, testCase.context?.options as OAuthRedactionOptions | undefined);
+    const options = testCase.context?.options as OAuthRedactionOptions | undefined;
+    const value = redactOAuthValue(input, options);
     // A case that names `expect` also checks where an unchanged string value was cut: `truncatedAt` is N when the
     // value is exactly the input's first N characters followed by the marker, and null otherwise (an untruncated
-    // value, or one redaction changed before the cut).
+    // value, or one redaction changed before the cut). A caller's `redactionMarker` can end in the truncation marker
+    // too, so then the value must also differ from the same redaction without a length limit.
     const retained = typeof value === "string" && value.endsWith(TRUNCATION_MARKER) ? value.slice(0, -TRUNCATION_MARKER.length) : undefined;
-    const truncated = typeof input === "string" && retained !== undefined && value !== input && retained.length < input.length && input.startsWith(retained);
+    const cut = typeof input === "string" && retained !== undefined && value !== input && retained.length < input.length && input.startsWith(retained);
+    const truncated = cut && !(options?.redactionMarker?.endsWith(TRUNCATION_MARKER) && value === redactOAuthValue(input, { ...options, maxStringLength: Infinity }));
     const details = testCase.expect === undefined ? undefined : { truncatedAt: truncated ? retained!.length : null };
     return { output: flatten(value), value, ...(details ? { details } : {}) };
   },

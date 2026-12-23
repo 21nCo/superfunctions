@@ -37,6 +37,8 @@ const SCHEME = /^(?:bearer|basic|digest|token|dpop|negotiate|ntlm|aws4-hmac-sha2
 const CODE_VALUE = /^(?:string|number|boolean|unknown|any|null|undefined|true|false|Record|Array|process\.env\.[\w$]+)$/;
 // A token that is itself an assignment (`username=`), not a credential after a scheme word; base64 padding (`abc==`) is not.
 const ASSIGNMENT_TOKEN = /^[A-Za-z_][\w-]{0,63}=(?!=)/;
+// A token that may instead be a base64 credential with one `=` pad (`abc=`), when it ends its value.
+const PADDED_TOKEN = /^[\w-]+=$/;
 const VALUE = String.raw`[^\s"'\x60,;&|()<>{}[\]\\]{1,200}`;
 const ASSIGNMENT = new RegExp(String.raw`([A-Za-z_][\w-]{0,63})["']?[ \t]{0,4}[:=](?!=)[ \t]{0,4}(["'\x60]?)(${VALUE})?(\(?)`, "g");
 const NEXT_TOKEN = new RegExp(String.raw`^[ \t]+(${VALUE})([ \t]*=(?!=))?`);
@@ -63,20 +65,29 @@ function quotedValue(text: string, start: number, quote: string): string {
   return text.slice(start, Math.min(index, text.length));
 }
 
+/** Whether nothing follows `end` in its line or quoted value; `continues` says that a `${…}` follows the text. */
+function endsValue(text: string, end: number, quote: string, continues: boolean): boolean {
+  const rest = text.slice(end).replace(/^[ \t]+/, "");
+  if (rest === "") return !continues;
+  return /^[\r\n]/.test(rest) || (quote !== "" && rest.startsWith(quote));
+}
+
 /**
  * Names of the `name=value` and `name: value` assignments in one string whose value is a credential-shaped
  * literal. A quoted value is read whole, escapes included. The value of an assignment that is not reported is
  * scanned again, so an assignment inside it (a URL's query after `https:`, a JSON value after `"value":`) is
- * checked too; a reported value is skipped, so no part of it is printed as a name.
+ * checked too; a reported value is skipped, so no part of it is printed as a name. `continues` says that a `${…}`
+ * follows the text, so an `=` at its end starts a value and is not base64 padding.
  */
-export function credentialAssignments(text: string): string[] {
+export function credentialAssignments(text: string, continues = false): string[] {
   const found: string[] = [];
   const pattern = new RegExp(ASSIGNMENT.source, "g");
   for (let match = pattern.exec(text); match; match = pattern.exec(text)) {
     const [whole, name, quote, bare = "", call] = match;
     const valueStart = match.index + whole.length - call.length - bare.length;
     pattern.lastIndex = valueStart;
-    if (call || !isSecretName(name)) continue;
+    // Only an unquoted value is code: `password=read()` is a call, `password="opaque(pass)"` a literal.
+    if ((call && quote === "") || !isSecretName(name)) continue;
     const quoted = quote === "" ? undefined : quotedValue(text, valueStart, quote);
     const raw = quoted ?? bare;
     const valueEnd = valueStart + raw.length;
@@ -86,7 +97,9 @@ export function credentialAssignments(text: string): string[] {
       // A scheme word is not the credential; the token after it is, unless that token is an assignment of its own.
       const next = quoted === undefined ? NEXT_TOKEN.exec(text.slice(valueEnd)) : undefined;
       const token = quoted === undefined ? next?.[1] : rest[0];
-      if (token === undefined || next?.[2] || ASSIGNMENT_TOKEN.test(token)) continue;
+      if (token === undefined || next?.[2]) continue;
+      const tokenEnd = quoted === undefined ? valueEnd + next![0].length : valueStart + raw.indexOf(token, first.length) + token.length;
+      if (ASSIGNMENT_TOKEN.test(token) && !(PADDED_TOKEN.test(token) && endsValue(text, tokenEnd, quote, continues))) continue;
       value = quoted === undefined ? token : rest.join(" ");
     }
     if (isCredentialValue(value, quoted === undefined)) {
@@ -97,20 +110,27 @@ export function credentialAssignments(text: string): string[] {
   return found;
 }
 
-/** Whether a template part belongs to a tagged template (`String.raw`), whose committed text is its raw text. */
-function inTaggedTemplate(node: ts.Node): boolean {
+/** The tag of the template a part belongs to, if it has one. */
+function templateTag(node: ts.Node): ts.Expression | undefined {
   let template: ts.Node = node;
   if (ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) template = node.parent.parent;
   else if (ts.isTemplateHead(node)) template = node.parent;
-  return ts.isTaggedTemplateExpression(template.parent);
+  return ts.isTaggedTemplateExpression(template.parent) ? template.parent.tag : undefined;
 }
 
-const literalText = (node: ts.Node): string | undefined => {
+const isStringRaw = (tag: ts.Expression): boolean =>
+  ts.isPropertyAccessExpression(tag) && ts.isIdentifier(tag.expression) && tag.expression.text === "String" && tag.name.text === "raw";
+
+/** The texts a literal can produce: `String.raw` reads the raw text, and another tag may read the cooked or the raw one. */
+function literalTexts(node: ts.Node): string[] {
   if (ts.isNoSubstitutionTemplateLiteral(node) || ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) {
-    return inTaggedTemplate(node) ? node.rawText ?? node.text : node.text;
+    const tag = templateTag(node);
+    const raw = node.rawText ?? node.text;
+    if (tag === undefined) return [node.text];
+    return isStringRaw(tag) || raw === node.text ? [raw] : [node.text, raw];
   }
-  return ts.isStringLiteral(node) ? node.text : undefined;
-};
+  return ts.isStringLiteral(node) ? [node.text] : [];
+}
 
 /** Credential-shaped literals in one TypeScript case file, by line. */
 export function findSecretLiterals(fileName: string, source: string): SecretLiteral[] {
@@ -120,9 +140,11 @@ export function findSecretLiterals(fileName: string, source: string): SecretLite
   // A field value already reported is not scanned again, so no part of it is printed as a name.
   const reported = new Set<ts.Node>();
   const visit = (node: ts.Node): void => {
-    const text = reported.has(node) ? undefined : literalText(node);
-    if (text !== undefined) {
-      for (const name of credentialAssignments(text)) found.push({ line: lineOf(node), rule: "credential-assignment", name });
+    const continues = ts.isTemplateHead(node) || ts.isTemplateMiddle(node);
+    const [names = [], rawNames = []] = reported.has(node) ? [] : literalTexts(node).map((text) => credentialAssignments(text, continues));
+    // A name found in both texts of a tagged template is one finding.
+    for (const name of [...names, ...rawNames.filter((rawName) => !names.includes(rawName))]) {
+      found.push({ line: lineOf(node), rule: "credential-assignment", name });
     }
     // A credential-named field holding a string literal: `{ password: "…" }`.
     if (ts.isPropertyAssignment(node) && ts.isStringLiteralLike(node.initializer)) {

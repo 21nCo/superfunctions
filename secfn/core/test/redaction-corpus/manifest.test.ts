@@ -72,9 +72,32 @@ describe("redaction corpus manifest", () => {
     expect(flagged(fake("const value = { pass", 'word: "opaque-secret=un', 'marked" };'))).toEqual(["password"]);
     // String.raw keeps the escapes it commits, so its raw text is what is checked.
     expect(flagged(fake("const line = String.raw`client_sec", "ret='left\\'right'`;"))).toEqual(["client_secret"]);
+    // A quoted value with a parenthesis is a literal; only an unquoted one is a call.
+    expect(flagged(fake('const line = "pass', 'word=\\"opaque(pa', 'ss)\\"";'))).toEqual(["password"]);
+    expect(flagged(fake('const line = "pass', 'word=readValue(', ')";'))).toEqual([]);
+    // A tag other than String.raw may read the cooked text or the raw text; a name in both is reported once.
+    expect(flagged(fake("const line = tag`pass\\u0077", "ord=opaque-", "value`;"))).toEqual(["password"]);
+    expect(flagged(fake("const line = tag`client_sec", "ret='left\\'right'", "`;"))).toEqual(["client_secret"]);
+    expect(flagged(fake("const line = tag`pass", "word=opaque-value\\n", "`;"))).toEqual(["password"]);
+    expect(flagged(fake("const line = String.raw`pass\\u0077", "ord=opaque-", "value`;"))).toEqual([]);
+    // One `=` that ends the value after a scheme word is base64 padding; before a quote or `${…}` it is an assignment.
+    expect(flagged(fake('const line = "Authorization: Basic ', 'YWxpY2U6', 'cGFzcw=";'))).toEqual(["Authorization"]);
+    expect(flagged(fake('const line = "Authorization: Basic ', 'YWxpY2U6', 'cGFzcw=\\nHost: api.example.com";'))).toEqual(["Authorization"]);
+    expect(flagged(fake(`const line = '{"author`, 'ization":"Basic YWxpY2U6', `cGFzcw="}';`))).toEqual(["authorization"]);
+    expect(flagged(fake("const line = `Authorization: Digest user", "name=${", "user}`;"))).toEqual([]);
     expect(flagged(fake('const line = "password=test-', 'password token: string apiKey: process.env.API_KEY";'))).toEqual([]);
     expect(flagged(fake('const line = "Authorization: Digest username=\\"', 'fixture-user\\"";'))).toEqual([]);
     expect(flagged(fake("const value = { pass", 'word: fake("pwd-", "private"), line: `token=${fake("a", "b")}` };'))).toEqual([]);
+  });
+
+  it("reports where an OAuth value was truncated, not a caller marker that looks like truncation", async () => {
+    const oauth = drivers.find((driver) => driver.product === "oauth")!;
+    const truncatedAt = async (input: string, options: Record<string, unknown>) =>
+      (await oauth.run({ ...sample(), input, context: { options }, expect: {} }, input)).details;
+    expect(await truncatedAt("token=test-sample-token", { redactionMarker: "…" })).toEqual({ truncatedAt: null });
+    expect(await truncatedAt("token=test-sample-token", { redactionMarker: "test…" })).toEqual({ truncatedAt: null });
+    expect(await truncatedAt("plain sample text", { redactionMarker: "…", maxStringLength: 5 })).toEqual({ truncatedAt: 5 });
+    expect(await truncatedAt("plain sample text", { maxStringLength: 5 })).toEqual({ truncatedAt: 5 });
   });
 
   it("lists every source in the README coverage table with its case count, and no source with zero cases", () => {
