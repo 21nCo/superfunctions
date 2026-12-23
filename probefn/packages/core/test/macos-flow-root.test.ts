@@ -32,14 +32,13 @@ async function refusal(repoRoot: string, flow: unknown): Promise<unknown> {
 const validFlow = { version: 1, target: { kind: 'macos-app', bundleId: 'dev.probefn.fixture' }, steps: [{ command: 'app.quit' }] };
 
 describe('macOS flow project folder', () => {
-  it.each([
+  it.for([
     { name: 'is missing', root: 'missing', cause: 'ENOENT' },
     { name: 'is a file', root: 'file.txt', cause: undefined },
     { name: 'is below a file', root: 'file.txt/project', cause: 'ENOTDIR' },
     { name: 'cannot be read', root: 'unreadable', cause: 'EACCES' },
-  ])('refuses a root that $name and writes nothing', async ({ root, cause }) => {
-    // The superuser and Windows ignore the mode bits this case depends on.
-    if (cause === 'EACCES' && (process.platform === 'win32' || process.getuid?.() === 0)) return;
+  ])('refuses a root that $name and writes nothing', async ({ root, cause }, { skip }) => {
+    skip(cause === 'EACCES' && (process.platform === 'win32' || process.getuid?.() === 0), 'the superuser and Windows ignore the mode bits this case depends on');
     const repoRoot = path.join(folder, root);
     await chmod(path.join(folder, 'unreadable'), 0o000);
 
