@@ -606,7 +606,7 @@ export async function runProxySupervisor(stateDir: string, options: SupervisorOp
       }
       while (restarts.length && restarts[0]! < goneAt - RESTART_WINDOW_MS) restarts.shift();
       if (restarts.length >= RESTART_LIMIT) {
-        const reason = `Caddy could not be kept running: ${restarts.length} restarts within ${RESTART_WINDOW_MS / 60_000} minutes; supervision stopped so the crash loop stays visible. Read ${caddyLogPath(stateDir)}, then run devfn up.`;
+        const reason = `Caddy could not be kept running: ${restarts.length} restarts within ${RESTART_WINDOW_MS / 60_000} minutes; supervision stopped so the crash loop stays visible. Read ${caddyLogPath(stateDir)}, then run devfn restart.`;
         // Decided under the locks activation takes, so a Caddy a foreground command just started keeps its supervisor.
         let bySignal = false;
         const gaveUp = await locked(async () => {

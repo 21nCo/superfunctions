@@ -408,8 +408,8 @@ async function portsCommand(args: ParsedArgs, cwd: string, stateDir: string, loa
   return { ok: true, report, ...(reportPath ? { output: reportPath } : {}) };
 }
 
-async function urlCommand(args: ParsedArgs, orchestrator: DevFnOrchestrator, loaded: LoadedConfig): Promise<unknown> {
-  const status = await orchestrator.status({ config: loaded.config, root: loaded.root, probeRoutes: false, ...(args.runtime ? { runtime: args.runtime } : {}) }) as { urls?: Record<string, string> };
+async function urlCommand(args: ParsedArgs, stateDir: string, orchestrator: DevFnOrchestrator, loaded: LoadedConfig): Promise<unknown> {
+  const status = await orchestrator.status({ config: loaded.config, root: loaded.root, stateDir, probeRoutes: false, ...(args.runtime ? { runtime: args.runtime } : {}) }) as { urls?: Record<string, string> };
   const name = args.positionals[0];
   if (!name) return { ok: true, urls: status.urls ?? {} };
   const url = status.urls?.[name];
@@ -543,7 +543,7 @@ async function executeCommand(args: ParsedArgs, cwd: string, stateDir: string, l
       return { ok: true, runtimes: await listRuntimeReceipts(loaded.config, loaded.root) };
     },
     ports: async () => await portsCommand(args, cwd, stateDir, loaded),
-    url: async () => await urlCommand(args, orchestrator, loaded),
+    url: async () => await urlCommand(args, stateDir, orchestrator, loaded),
   };
   const handler = Object.prototype.hasOwnProperty.call(handlers, args.command) ? handlers[args.command] : undefined;
   if (!handler) throw new DevFnError("DEVFN_RUNTIME_INVALID", `Unknown command ${args.command}.`);
@@ -664,7 +664,25 @@ function renderResult(args: ParsedArgs, result: unknown, output: ReturnType<type
     for (const diagnostic of (result as { diagnostics: Array<{ severity: string; code: string; message: string }> }).diagnostics) output[diagnostic.severity === "error" ? "error" : diagnostic.severity === "warning" ? "warn" : "info"](`${diagnostic.code}: ${diagnostic.message}`);
     return;
   }
-  output.success(`${args.command} completed.`, safe);
+  const lifecycle = safe as { state?: string; alreadyRunning?: boolean; alreadyStopped?: boolean; runtime?: string; otherRuntimes?: string[];
+    cleanup?: { errors?: string[]; publicOutstanding?: string[] } };
+  if (lifecycle.alreadyRunning) output.success("The selected DevFn runtime is already running.", safe);
+  else if (lifecycle.alreadyStopped) {
+    output.success(`DevFn runtime ${lifecycle.runtime} is already stopped.`, safe);
+    if (lifecycle.otherRuntimes?.length) output.info(`Other runtimes with live receipts: ${lifecycle.otherRuntimes.join(", ")}. Use --runtime to select one.`);
+  } else if (lifecycle.state === "degraded" && ["up", "restart", "down"].includes(args.command)) {
+    output.warn(`${args.command} left the selected runtime degraded.`);
+    for (const error of lifecycle.cleanup?.errors ?? []) output.error(error);
+    if (lifecycle.cleanup?.publicOutstanding?.length) output.warn(`Public routes awaiting withdrawal: ${lifecycle.cleanup.publicOutstanding.join(", ")}.`);
+  }
+  else output.success(`${args.command} completed.`, safe);
+}
+
+function resultExitCode(command: string, result: { ok?: boolean; state?: string }): number {
+  if (command === "status" && ["planning", "starting", "stopping"].includes(result.state ?? "")) return 3;
+  if (["status", "up", "restart", "down"].includes(command) && (result.state === "degraded" || result.state === "failed")) return 2;
+  if (["status", "up", "restart", "down", "doctor", "logs"].includes(command) && !result.ok) return 1;
+  return 0;
 }
 
 /** This package's manifest, found next to dist/ (or src/) whichever the module runs from. */
@@ -718,7 +736,7 @@ export async function runCli(argv: readonly string[], options: CliOptions = {}):
     try {
       const result = args.command === "oauth-relay" ? await oauthRelayCommand(args, stateDir, load) : await executeCommand(args, cwd, stateDir, await load(), cancellation?.signal);
       renderResult(args, result, output, options);
-      return args.command === "doctor" && !(result as { ok?: boolean }).ok ? 1 : 0;
+      return resultExitCode(args.command, result as { ok?: boolean; state?: string });
     } finally { cancellation?.dispose(); }
   } catch (error) {
     const failure = errorPayload(error);

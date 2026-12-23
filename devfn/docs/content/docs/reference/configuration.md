@@ -59,7 +59,7 @@ Some state lives at fixed checkout paths that DevFn does not own, and a named ru
 
 Compose named volumes belong to the runtime's Compose project; bind mounts and external volumes are shared exactly as the Compose file declares them. Machine state (trust records, the port registry, domain and tunnel bindings, the proxy and OAuth relay) stays shared and keeps arbitrating between all runtimes.
 
-A receipt found at one runtime's paths that records another runtime's name is never adopted, stopped or cleaned up: commands for that runtime fail with `DEVFN_RUNTIME_INVALID`, and `npx devfn runtimes` lists it with `attributed: false`. `down` of a runtime that is not running fails with `DEVFN_NOT_RUNNING` and names the other runtimes of the checkout with live receipts instead of stopping one of them.
+A receipt found at one runtime's paths that records another runtime's name is never adopted, stopped or cleaned up: commands for that runtime fail with `DEVFN_RUNTIME_INVALID`, and `npx devfn runtimes` lists it with `attributed: false`. `down` of a runtime that is not running succeeds with `alreadyStopped: true` and names the other runtimes of the checkout with live receipts in `otherRuntimes` instead of stopping one of them.
 
 ## Compose services
 
