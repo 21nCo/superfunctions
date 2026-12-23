@@ -235,8 +235,9 @@ describe("hosted authorization error correlation", () => {
     {
       name: "a proxied constructor",
       error: () => {
-        const prototype = Object.create(Error.prototype);
-        const constructor = new Proxy(class {}, {
+        const target = class extends Error {};
+        const prototype = target.prototype;
+        const constructor = new Proxy(target, {
           get: (_target, key) => key === "prototype" ? prototype : "fakeRequestValue",
           getOwnPropertyDescriptor: () => ({ configurable: true, value: "fakeRequestValue" }),
         });
