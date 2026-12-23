@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import semver from 'semver';
 
@@ -16,19 +17,35 @@ const FLOORS = {
   '@billfn/svelte': { floor: '0.9.0', below: '0.8.1' }
 };
 
+/** Published packages that do not use core. A test below checks that neither their manifest nor their source names it. */
+const WITHOUT_CORE = ['@billfn/swift-bridge'];
+
 const lock = readJson('package-lock.json').packages;
 const core = readJson('billfn/core/package.json');
 const packages = readdirSync(new URL('billfn/', root))
   .map((directory) => `billfn/${directory}`)
   .filter((path) => existsSync(new URL(`${path}/package.json`, root)))
   .map((path) => ({ path, manifest: readJson(`${path}/package.json`) }));
-const namesCore = (manifest) =>
-  ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'].some((field) => manifest[field]?.[CORE]);
-const consumers = packages.filter(({ manifest }) => !manifest.private && manifest.name !== 'billfn' && namesCore(manifest));
+// Every published package except core itself and the bare package, which pins core exactly.
+const published = packages.filter(({ manifest }) => !manifest.private && ![CORE, 'billfn'].includes(manifest.name));
+const consumers = published.filter(({ manifest }) => !WITHOUT_CORE.includes(manifest.name));
 
-test('every published package that uses core has a recorded minimum core', () => {
-  assert.deepEqual(consumers.map(({ manifest }) => manifest.name).sort(), Object.keys(FLOORS).sort());
+test('every published package has a recorded minimum core or is recorded as not using core', () => {
+  assert.deepEqual(published.map(({ manifest }) => manifest.name).sort(), [...Object.keys(FLOORS), ...WITHOUT_CORE].sort());
 });
+
+for (const { path, manifest } of published.filter(({ manifest }) => WITHOUT_CORE.includes(manifest.name))) {
+  test(`${manifest.name} does not use core`, () => {
+    for (const [source, entry] of [['manifest', manifest], ['lockfile', lock[path]]]) {
+      assert.equal(JSON.stringify(entry).includes(CORE), false, source);
+    }
+    const sources = readdirSync(new URL(`${path}/src/`, root), { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile());
+    assert.ok(sources.length > 0, 'no source files');
+    for (const { parentPath, name } of sources) {
+      assert.equal(readFileSync(join(parentPath, name), 'utf8').includes(CORE), false, name);
+    }
+  });
+}
 
 for (const { path, manifest } of consumers) {
   test(`${manifest.name} takes core from the app as a required peer`, () => {

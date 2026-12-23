@@ -8,8 +8,10 @@ description: Dodo adapter setup and operational behavior.
 ## Install
 
 ```bash
-npm install @billfn/provider-dodo
+npm install @billfn/core @billfn/provider-dodo
 ```
+
+Install `@billfn/core` 0.10.2 or later in the 0.10.x line yourself: it is a peer dependency of this provider, so npm warns or fails when an app pins an older core. If your app uses the `billfn` package, upgrade it to 0.10.2 or later in the 0.10.x line.
 
 ## Create the Adapter
 
