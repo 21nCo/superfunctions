@@ -1,5 +1,6 @@
 import type { UIFnPartEvent } from '../parts';
 import type { MenuItem, MenuItemSelectEvent, MenuSelectProps } from '../primitives/menu';
+import type { UIFnNavigationIds } from '../primitives/navigation';
 
 /**
  * Item selection shared by the menu controllers. `choose` reports the chosen item and returns whether the menu
@@ -40,15 +41,16 @@ interface MenuKeyState {
   readonly activeItem: string | null;
 }
 
-const NATIVE_CONTROLS = ['BUTTON', 'INPUT', 'SELECT', 'SUMMARY', 'TEXTAREA'];
-const CONTROL_ROLE = /^(?:button|checkbox|combobox|link|listbox|option|radio|searchbox|slider|spinbutton|switch|tab|textbox|treeitem)$/;
+const NATIVE_CONTROLS = ['AUDIO', 'BUTTON', 'INPUT', 'SELECT', 'SUMMARY', 'TEXTAREA', 'VIDEO'];
+/** The ARIA widget and composite roles that handle keys, and the parts of a grid that take focus. */
+const CONTROL_ROLE = /^(?:application|button|checkbox|columnheader|combobox|grid|gridcell|link|listbox|option|radio|radiogroup|row|rowheader|scrollbar|searchbox|slider|spinbutton|switch|tab|tablist|textbox|tree|treegrid|treeitem)$/;
 
 /** The menu content or a wrapper inside it can have focus too; only an element with its own keys is a control. */
-function isOtherControl(focused: FocusedElement, contentId: string | undefined): boolean {
+function isOtherControl(focused: FocusedElement, ids: UIFnNavigationIds): boolean {
   const role = focused.getAttribute?.('role') ?? '';
   if (role.startsWith('menuitem')) return false;
-  // The trigger is outside the content, so a press that reaches the content was not meant for it.
-  if (contentId && focused.getAttribute?.('aria-controls') === contentId) return false;
+  // The menu's trigger is outside the content, so a press that reaches the content was not meant for it.
+  if (focused.id === ids.id('trigger')) return false;
   const tagName = focused.tagName ?? '';
   return NATIVE_CONTROLS.includes(tagName)
     || (tagName === 'A' && Boolean(focused.href))
@@ -58,11 +60,12 @@ function isOtherControl(focused: FocusedElement, contentId: string | undefined):
     || CONTROL_ROLE.test(role);
 }
 
-function isItemElement(focused: FocusedElement, value: string, items: readonly MenuItem[], ids: readonly string[]): boolean {
-  const focusedValue = focused.getAttribute?.('data-value');
-  if (focusedValue === value) return true;
-  // An app can override data-value. Generated ids are fixed, but can be equal for different values.
-  return ids.includes(focused.id ?? '') && !items.some((item) => item.id === focusedValue);
+function isItemElement(focused: FocusedElement, value: string, items: readonly MenuItem[], ids: UIFnNavigationIds): boolean {
+  if (focused.getAttribute?.('data-value') === value) return true;
+  // An app can override data-value but not the generated id, which identifies the item unless another value shares it.
+  const itemId = ids.id('item', value);
+  return (focused.id === itemId || focused.id === ids.id('submenu-trigger', value))
+    && !items.some((item) => item.id !== value && ids.id('item', item.id) === itemId);
 }
 
 function isButton({ tagName, type }: FocusedElement): boolean {
@@ -78,21 +81,20 @@ function isButton({ tagName, type }: FocusedElement): boolean {
 export function handleMenuContentKey(
   event: UIFnPartEvent | undefined,
   getState: () => MenuKeyState,
-  itemIds: (value: string) => readonly string[],
+  ids: UIFnNavigationIds,
   handleKey: (key: string) => string | null,
 ): string | null {
   const key = event?.key ?? '';
   if (!event || (key !== 'Enter' && key !== ' ')) return handleKey(key);
   if (event.defaultPrevented) return null;
   const content = event.currentTarget as {
-    readonly id?: string;
     getRootNode?: () => { readonly activeElement?: FocusedElement | null };
   } | null | undefined;
   const focused = content?.getRootNode?.().activeElement;
-  if (focused && isOtherControl(focused, content?.id)) return null;
+  if (focused && isOtherControl(focused, ids)) return null;
   const { items, activeItem } = getState();
   if (activeItem === null || !items.some((item) => item.id === activeItem && !item.disabled)) return handleKey(key);
-  const element = focused && isItemElement(focused, activeItem, items, itemIds(activeItem)) ? focused : null;
+  const element = focused && isItemElement(focused, activeItem, items, ids) ? focused : null;
   const link = element?.tagName === 'A' && Boolean(element.href);
   if (link && key === 'Enter' && (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)) return null;
   event.preventDefault?.();

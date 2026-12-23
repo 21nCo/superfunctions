@@ -319,9 +319,8 @@ export function createMenuLikeController(
     },
   });
 
-  const itemIds = (value: string) => [ids.id('item', value), ids.id('submenu-trigger', value)];
   const handleContentKeyDown = (event?: UIFnPartEvent) => {
-    handleMenuContentKey(event, store.getState, itemIds, (key) => actions.handleKeyDown(key));
+    handleMenuContentKey(event, store.getState, ids, (key) => actions.handleKeyDown(key));
   };
 
   const parts: MenuControllerParts = {

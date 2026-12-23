@@ -32,6 +32,7 @@ interface Harness {
   };
   isOpen(): boolean;
   content(): UIFnPartProps;
+  trigger(): UIFnPartProps;
 }
 
 function popup(
@@ -39,7 +40,12 @@ function popup(
 ): (props: MenuSelectProps) => Harness {
   return (props) => {
     const controller = create({ defaultOpen: true, items, ...props });
-    return { controller, isOpen: () => controller.state.open, content: () => controller.parts.content.getProps() };
+    return {
+      controller,
+      isOpen: () => controller.state.open,
+      content: () => controller.parts.content.getProps(),
+      trigger: () => controller.parts.trigger.getProps(),
+    };
   };
 }
 
@@ -56,6 +62,7 @@ const primitives: ReadonlyArray<readonly [string, (props: MenuSelectProps) => Ha
       controller,
       isOpen: () => controller.state.value === 'file',
       content: () => controller.parts.content.getProps('file'),
+      trigger: () => controller.parts.trigger.getProps('file'),
     };
   }],
 ];
@@ -87,8 +94,8 @@ function press(
       id: native.part.id,
       click,
       getAttribute: (name: string) => {
-        const { role, aria, data } = native.part;
-        const value = { role, 'aria-controls': aria?.controls, 'data-value': data?.value }[name];
+        const { role, data } = native.part;
+        const value = { role, 'data-value': data?.value }[name];
         return value === undefined || value === null ? null : String(value);
       },
     },
@@ -97,7 +104,7 @@ function press(
     type: 'keydown',
     key,
     ...modifiers,
-    currentTarget: { id: path[0]?.id, getRootNode: () => root },
+    currentTarget: { getRootNode: () => root },
     get defaultPrevented() { return prevented; },
     preventDefault() { prevented = true; },
   };
@@ -222,6 +229,18 @@ describe.each(primitives)('%s item select event', (_name, create) => {
       menu.controller.destroy();
     });
 
+    it('is not clicked in place of the highlighted item that shares its generated id', () => {
+      const { menu, values } = setup();
+      const { actions, parts } = menu.controller;
+      const onClick = vi.fn();
+      actions.focusItem('c#');
+      const part = parts.item.getProps('c++', { data: { value: 'custom' } });
+      press('Enter', [menu.content()], { ...element, part, onClick });
+      expect(onClick).not.toHaveBeenCalled();
+      expect(values()).toEqual(['c#']);
+      menu.controller.destroy();
+    });
+
     it.each(['Enter', ' '])('gets its click for %j when the app overrides its data-value', (key) => {
       const { menu, values } = setup();
       const onClick = vi.fn();
@@ -253,6 +272,8 @@ describe.each(primitives)('%s item select event', (_name, create) => {
     { tagName: 'A', href: '/help' },
     { tagName: 'DIV', isContentEditable: true },
     { tagName: 'DIV', part: { role: 'switch' } },
+    { tagName: 'DIV', part: { role: 'tree' } },
+    { tagName: 'DIV', part: { role: 'grid' } },
     { tagName: 'FILTER-INPUT' },
   ])('leaves Enter and Space to another focused control: %j', (control) => {
     const { menu, onItemSelect } = setup();
@@ -275,7 +296,7 @@ describe.each(primitives)('%s item select event', (_name, create) => {
 
   it.each([
     ['the content', () => ({ tagName: 'DIV', part: { role: 'menu' } })],
-    ['the trigger', (menu: Harness) => ({ tagName: 'BUTTON', part: { aria: { controls: menu.content().id } } })],
+    ['the trigger', (menu: Harness) => ({ tagName: 'BUTTON', part: menu.trigger() })],
   ])('chooses the highlighted item while %s has focus', (_name, focused) => {
     const { menu, values } = setup();
     const onClick = vi.fn();
