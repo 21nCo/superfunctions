@@ -250,6 +250,7 @@ export function createMenubarController(
     },
   };
 
+  const itemElementId = (value: string) => ids.id('item', value);
   const valuePart = (name: string, generated: (state: MenubarState, value: string) => UIFnPartProps): ValuePart => ({
     name,
     getProps(item, userProps) {
@@ -291,7 +292,7 @@ export function createMenubarController(
       role: 'menu', id: ids.id('content', item), tabIndex: -1,
       aria: { labelledby: ids.id('trigger', item) }, data: { state: state.value === item ? 'open' : 'closed' }, hidden: state.value !== item,
       on: { keydown: (event) => {
-        if (!claimMenuActivation(event, store.getState())) return;
+        if (!claimMenuActivation(event, store.getState(), itemElementId)) return;
         const key = event?.key ?? '';
         const next = actions.handleContentKeyDown(key);
         if (!next) return;
@@ -323,7 +324,7 @@ export function createMenubarController(
       role: 'menu', id: ids.id('submenu-content', item), tabIndex: -1,
       aria: { labelledby: ids.id('submenu-trigger', item) }, data: { state: state.submenuPath.includes(item) ? 'open' : 'closed' }, hidden: !state.submenuPath.includes(item),
       on: { keydown: (event) => {
-        if (!claimMenuActivation(event, store.getState())) return;
+        if (!claimMenuActivation(event, store.getState(), itemElementId)) return;
         const next = actions.handleContentKeyDown(event?.key ?? '');
         if (!next) return;
         const target = hasUIFnChildren(store.getState().items, next)

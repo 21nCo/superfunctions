@@ -298,6 +298,7 @@ export function createMenuLikeController(
     close: () => changeOpen(false, 'user', 'dismiss', 'keyboard'),
   };
 
+  const itemElementId = (value: string) => ids.id('item', value);
   const valuePart = (
     name: string,
     generated: (state: MenuState, value: string) => UIFnPartProps,
@@ -320,7 +321,7 @@ export function createMenuLikeController(
   });
 
   const handleContentKeyDown = (event?: UIFnPartEvent) => {
-    if (claimMenuActivation(event, store.getState())) actions.handleKeyDown(event?.key ?? '');
+    if (claimMenuActivation(event, store.getState(), itemElementId)) actions.handleKeyDown(event?.key ?? '');
   };
 
   const parts: MenuControllerParts = {

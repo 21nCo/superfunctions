@@ -13,6 +13,8 @@ const items = [
   { id: 'locked', disabled: true },
   { id: 'share' },
   { id: 'email', parentId: 'share' },
+  { id: 'more', parentId: 'share' },
+  { id: 'delete', parentId: 'more' },
 ];
 
 interface Harness {
@@ -56,17 +58,30 @@ const primitives: ReadonlyArray<readonly [string, (props: MenuSelectProps) => Ha
   }],
 ];
 
-/** A key event whose cancellation the next handler on its path can read, as in the DOM. */
-function keydown(key: string): UIFnPartEvent {
-  let prevented = false;
-  return { type: 'keydown', key, get defaultPrevented() { return prevented; }, preventDefault() { prevented = true; } };
+interface NativeItem {
+  readonly tagName: string;
+  readonly href?: string;
+  readonly part: UIFnPartProps;
+  readonly onClick: () => void;
 }
 
-/** Runs the keydown handlers from the inside out, then the click a native button gets from an uncancelled press. */
-function press(key: string, path: readonly UIFnPartProps[], button?: UIFnPartProps): UIFnPartEvent {
-  const event = keydown(key);
+/**
+ * Runs the keydown handlers from the inside out, sharing the event's cancellation as in the DOM. A native item is
+ * found by its id, and gets the browser's own click when nothing cancels the press.
+ */
+function press(key: string, path: readonly UIFnPartProps[], native?: NativeItem): UIFnPartEvent {
+  let prevented = false;
+  const click = () => { native?.onClick(); native?.part.on?.click?.({ type: 'click' }); };
+  const root = { getElementById: (id: string) => native && id === native.part.id ? { ...native, click } : null };
+  const event: UIFnPartEvent = {
+    type: 'keydown',
+    key,
+    currentTarget: { getRootNode: () => root },
+    get defaultPrevented() { return prevented; },
+    preventDefault() { prevented = true; },
+  };
   path.forEach((part) => part.on?.keydown?.(event));
-  if (button && !event.defaultPrevented) button.on?.click?.({ type: 'click' });
+  if (!prevented) click();
   return event;
 }
 
@@ -129,7 +144,7 @@ describe.each(primitives)('%s item select event', (_name, create) => {
       menu.controller.parts.submenuTrigger.getProps('share').on?.click?.({ type: 'click' });
     } else {
       menu.controller.actions.focusItem('share');
-      expect(press(activation, [menu.content()]).defaultPrevented).toBe(false);
+      press(activation, [menu.content()]);
     }
     expect(menu.controller.parts.submenuContent.getProps('share').hidden).toBe(false);
     expect(onItemSelect).not.toHaveBeenCalled();
@@ -145,12 +160,35 @@ describe.each(primitives)('%s item select event', (_name, create) => {
     menu.controller.destroy();
   });
 
-  it.each(['Enter', ' '])('emits once when %j activates a native button item that stays open', (key) => {
-    const { menu, values } = setup({ closeOnSelect: false });
-    menu.controller.actions.focusItem('copy');
-    press(key, [menu.content()], menu.controller.parts.item.getProps('copy'));
-    expect(values()).toEqual(['copy']);
+  it.each(['Enter', ' '])('opens a submenu inside a submenu with %j without choosing its first item', (key) => {
+    const { menu, onItemSelect } = setup();
+    const { actions, parts } = menu.controller;
+    actions.openSubmenu('share');
+    actions.focusItem('more');
+    press(key, [parts.submenuContent.getProps('share'), menu.content()]);
+    expect(parts.submenuContent.getProps('more').hidden).toBe(false);
+    expect(onItemSelect).not.toHaveBeenCalled();
+    expect(menu.isOpen()).toBe(true);
     menu.controller.destroy();
+  });
+
+  describe.each([
+    ['button', { tagName: 'BUTTON' }],
+    ['link', { tagName: 'A', href: '/copy' }],
+  ])('rendered as a native %s', (_element, element) => {
+    it.each([['Enter', true], [' ', true], ['Enter', false], [' ', false]])(
+      'gets one click and emits once for %j with closeOnSelect %j',
+      (key, closeOnSelect) => {
+        const { menu, values } = setup({ closeOnSelect });
+        const onClick = vi.fn();
+        menu.controller.actions.focusItem('copy');
+        press(key, [menu.content()], { ...element, part: menu.controller.parts.item.getProps('copy'), onClick });
+        expect(onClick).toHaveBeenCalledOnce();
+        expect(values()).toEqual(['copy']);
+        expect(menu.isOpen()).toBe(!closeOnSelect);
+        menu.controller.destroy();
+      },
+    );
   });
 
   it('leaves other keys uncancelled', () => {
