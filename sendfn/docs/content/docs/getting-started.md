@@ -3,14 +3,14 @@ title: Getting started
 description: Install the TypeScript SDK and send a first message.
 ---
 
-Install `sendfn` and the database package it was built against:
+Install the database-backed Node client:
 
 ```sh
-npm install sendfn @superfunctions/db@0.1.4
+npm install sendfn @superfunctions/db@0.4.3 zod@4
 ```
 
-`sendfn` 0.0.6 depends on `@superfunctions/db` 0.1.4 exactly. Install the same version so the
-database adapter you pass in matches the one SendFn uses.
+For Cloudflare Workers that use `sendfn/edge` and the Cloudflare Email Service binding,
+`npm install sendfn` is enough.
 
 Create a client with a database adapter and a provider for each channel you use. This example
 uses the in-memory database and the console SMS adapter, so it runs without any credentials:
@@ -39,6 +39,12 @@ message instead of delivering it. For real sends:
 3. For email, set the default sender with `email: { fromEmail: "noreply@example.com" }`.
 
 ## Send an email
+
+Install the AWS SES SDK for this example:
+
+```sh
+npm install @aws-sdk/client-ses@^3.400.0
+```
 
 ```ts
 import { sendfn, awsSesAdapter } from "sendfn";

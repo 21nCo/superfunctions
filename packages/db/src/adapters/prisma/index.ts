@@ -19,12 +19,13 @@ import type {
   DeleteManyParams,
   UpsertParams,
   CountParams,
-  WhereClause,
+  WhereNode,
   OrderBy,
 } from '../../adapter/types.js';
 import { createAdapterFactory } from '../../adapter/factory.js';
 import { NotFoundError, OperationNotSupportedError } from '../../adapter/errors.js';
 import { JSON_ARRAY_CONTAINS_ANY } from '../../adapter/json-array-membership.js';
+import { assertNoWhereGroups } from '../../adapter/where-groups.js';
 import { unsupportedRelatedPage } from '../../adapter/related-page.js';
 import { createPrismaInternalCrud } from './internal.js';
 import type { PrismaProvider } from './internal.js';
@@ -48,7 +49,8 @@ export interface PrismaAdapterConfig {
 /**
  * Build Prisma where clause from generic WhereClause array
  */
-function buildPrismaWhere(where: WhereClause[]): any {
+function buildPrismaWhere(where: WhereNode[]): any {
+  assertNoWhereGroups(where, 'prisma');
   if (!where || where.length === 0) return {};
 
   const conditions = where.map((clause) => {
@@ -238,6 +240,7 @@ export function prismaAdapter(config: PrismaAdapterConfig): Adapter {
       },
 
       async upsert<T = any>({ model, where, create, update, select }: UpsertParams): Promise<T> {
+        assertNoWhereGroups(where, 'prisma');
         const m = resolveModel(model);
         // Prisma upsert requires unique where; use first clause
         const prismaWhere = where.length > 0 ? { [where[0].field]: where[0].value } : {};
