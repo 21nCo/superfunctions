@@ -548,7 +548,8 @@ function collectUnreadDocs(entries, packageDirs, scriptsByDir) {
   const matches = (pattern, dir, excluded) => {
     try {
       const exclusions = ["**/*.md", LOCKFILE, ...excluded].map((glob) => `:(exclude,glob)${glob}`);
-      return git(["grep", "-hoIP", pattern, "--", dir, ...exclusions], { maxBuffer: 256 * 1024 * 1024 }).split("\n");
+      // Personal git settings could add line numbers or colours to the output.
+      return git(["grep", "-hoIP", "--no-line-number", "--no-column", "--no-color", pattern, "--", dir, ...exclusions], { maxBuffer: 256 * 1024 * 1024 }).split("\n");
     } catch (error) {
       // Exit status 1 means no match; on any other failure the document counts as read.
       return error.status === 1 ? [] : null;
