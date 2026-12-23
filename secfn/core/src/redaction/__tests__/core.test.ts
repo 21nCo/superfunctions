@@ -592,7 +592,8 @@ describe("each secret is hidden whole, in place and when echoed later in the sam
     }
     for (const before of [M, `${M} Basic`]) {
       inPlaceAndEcho(`Authorization: ${before} TestMixedCaseCredential`, `Authorization: ${M}`, "echo TestMixedCaseCredential", `echo ${M}`);
-      inPlaceAndEcho(`Authorization: ${before} Disabled`, `Authorization: ${M}`, "Disabled today", "Disabled today");
+      inPlaceAndEcho(`Authorization: ${before} Testcredential`, `Authorization: ${M}`, "echo Testcredential", `echo ${M}`);
+      inPlaceAndEcho(`Authorization: ${before} Denied`, `Authorization: ${M}`, "Denied today", "Denied today");
     }
   });
 
@@ -621,6 +622,50 @@ describe("each secret is hidden whole, in place and when echoed later in the sam
     inPlaceAndEcho(`Authorization: Digest ${value}`, `Authorization: Digest ${M}`, "username=alice", "username=alice");
     inPlaceAndEcho(JSON.stringify(`Authorization: Digest ${value}`), `"Authorization: Digest ${M}`, "username=alice", "username=alice");
     inPlaceAndEcho("Authorization: Digest username=' Test User'", `Authorization: Digest ${M}`, "username=alice", "username=alice");
+  });
+
+  it("keeps a scheme readable before the marker only where the marker ends the value", () => {
+    for (const marker of ["***", "-", "x"]) {
+      const credential = `Basic${marker}test-cred`;
+      inPlaceAndEcho(`Authorization: ${credential}`, `Authorization: ${marker}`, `echo ${credential} done`, `echo ${marker} done`, { marker });
+      inPlaceAndEcho(`Authorization: Basic${marker}`, `Authorization: Basic${marker}`, "Basic is off", "Basic is off", { marker });
+    }
+    inPlaceAndEcho('"Authorization: Bearer***"', '"Authorization: Bearer***', "off: Bearer", "off: Bearer", { marker: "***" });
+    // Backslashes after the name are part of the value.
+    for (const text of ["Authorization: Basic\\", "Authorization: Basic\\\\", '"Authorization: Basic\\\\"', "'Authorization: Basic\\'"]) {
+      expect(createRedactionContext().clean(text), text).toBe(`${text.slice(0, text.indexOf("Basic"))}${DEFAULT_MARKER}`);
+    }
+  });
+
+  it("keeps a scheme readable before an escaped trailing tab", () => {
+    const M = DEFAULT_MARKER;
+    for (const text of ["Authorization: Bearer\t", "Authorization: Bearer\t\nready"]) {
+      inPlaceAndEcho(JSON.stringify(text), `"Authorization: Bearer${M}`, "off: Bearer", "off: Bearer");
+    }
+    inPlaceAndEcho(JSON.stringify("Authorization: Bearer\t\n test-folded-cred"), `"Authorization: ${M}`, "echo test-folded-cred", `echo ${M}`);
+  });
+
+  it("remembers the credential after a scheme that holds an apostrophe, and no prose after a credential that does", () => {
+    const M = DEFAULT_MARKER;
+    for (const end of ["", " failed", "' here"]) {
+      inPlaceAndEcho(`{"msg":"saw 'Authorization: Test'Scheme test-cred-1${end}"}`, `{"msg":"saw 'Authorization: ${M}`, "echo test-cred-1 done", `echo ${M} done`);
+    }
+    inPlaceAndEcho(`{"msg":"saw 'Authorization: test-key'part failed today' here"}`, `{"msg":"saw 'Authorization: ${M}`, "failed today: test-key'part", `failed today: ${M}`);
+  });
+
+  it("reads an apostrophe before any letter as part of the word", () => {
+    const M = DEFAULT_MARKER;
+    for (const part of ["\u00e9quipe", "\\u00e9quipe", "\u{10400}x"]) {
+      inPlaceAndEcho(`{"raw":"debug 'Authorization: ApiKey /public/docs'${part}"}`, `{"raw":"debug 'Authorization: ${M}`, "open /public/docs first", "open /public/docs first");
+    }
+    // An apostrophe earlier on the line opens no string, so the parameter's own quote is read as one.
+    for (const before of ["it's ", "the users' ", "'seen' "]) {
+      inPlaceAndEcho(`${before}Authorization: Digest username=' Test User'`, `${before}Authorization: Digest ${M}`, "username=alice", "username=alice");
+    }
+    const padded = btoa("test:padded-cred").replace(/=*$/, "=");
+    for (const before of ["'sent ", "it's 'sent ", "b'sent ", "users' '"]) {
+      inPlaceAndEcho(`${before}Authorization: Basic ${padded}' done`, `${before}Authorization: Basic ${M}`, `echo ${padded} done`, `echo ${M} done`);
+    }
   });
 
   it("reads quoted, padded and marked authorization headers in linear work", () => {
