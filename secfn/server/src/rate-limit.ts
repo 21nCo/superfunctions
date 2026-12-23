@@ -65,7 +65,8 @@ export class SecFnRateLimiter {
     if (!result.allowed) {
       const check = checks.find(check => result.blockedKeys?.includes(check.key)) ?? checks[0];
       // A denial is audited even when its IDs cannot be resolved.
-      const ids = await input.auditScope?.().catch(() => undefined);
+      let ids: Pick<AuditWriteInput, "namespaceId" | "environmentId"> | undefined;
+      try { ids = await input.auditScope?.(); } catch { /* The event has no IDs. */ }
       await this.audit.write({
         namespaceId: ids?.namespaceId, environmentId: ids?.environmentId,
         type: "rate_limit_exceeded", severity: "medium", tenantId: input.tenantId,

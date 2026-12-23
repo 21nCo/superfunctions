@@ -247,7 +247,7 @@ export class VaultService {
         { field: "id", operator: "eq", value: environmentId },
         { field: "tenantId", operator: "eq", value: tenantId },
       ] });
-      return row && inTenant(row, tenantId) ? row : null;
+      return row?.id === environmentId && inTenant(row, tenantId) ? row : null;
     }
     const own = namespaceId ? await this.findEnvironment({ tenantId, namespaceId, environment }) : null;
     return own ?? this.findEnvironment({ tenantId, environment });
@@ -1008,13 +1008,14 @@ export class VaultService {
       : undefined;
     // Fixed here, so a rename before a later denial cannot file that denial
     // under a sibling. A failed lookup leaves the ID out and stops no read.
-    // Without a namespace the read uses the default one, if that exists.
+    // Without a namespace the read uses the default one, if that exists. One
+    // that does not exist (null, not undefined) still leaves the inherited environment.
     const { tenantId } = scope;
     const auditNamespace = namespace ?? (tenantId && !scope.namespace
-      ? await this.findNamespace({ tenantId, namespace: DEFAULT_NAMESPACE }).catch(() => null)
+      ? await this.findNamespace({ tenantId, namespace: DEFAULT_NAMESPACE }).catch(() => undefined)
       : null);
-    const auditEnvironment = environment ?? (tenantId && auditNamespace
-      ? await this.lookupEnvironment({ tenantId, namespaceId: auditNamespace.id, environment: scope.environment ?? DEFAULT_ENVIRONMENT }).catch(() => null)
+    const auditEnvironment = environment ?? (tenantId && auditNamespace !== undefined
+      ? await this.lookupEnvironment({ tenantId, namespaceId: auditNamespace?.id, environment: scope.environment ?? DEFAULT_ENVIRONMENT }).catch(() => null)
       : null);
     const auditScope = { tenantId, namespaceId: auditNamespace?.id, environmentId: auditEnvironment?.id };
     if (token.namespace && token.namespace !== (namespace?.slug ?? normalizeSlug(scope.namespace ?? ""))) {
@@ -1498,8 +1499,11 @@ function cleanString(value: string | undefined): string | undefined {
 function isSerializationFailure(error: unknown): boolean {
   if ((error as Error)?.name === "SerializationFailureError") return true;
   let cause = error as { code?: unknown; cause?: unknown } | undefined;
-  // Bounded, because a cause chain can be a cycle.
-  for (let depth = 0; cause && depth < 10; depth++, cause = cause.cause as typeof cause) if (cause.code === "40001") return true;
+  // A cause chain can be a cycle.
+  for (const seen = new Set<unknown>(); cause && !seen.has(cause); cause = cause.cause as typeof cause) {
+    if (cause.code === "40001") return true;
+    seen.add(cause);
+  }
   return false;
 }
 

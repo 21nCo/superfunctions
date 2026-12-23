@@ -116,6 +116,14 @@ describe("canonical audit scope", () => {
     expect(await actions({})).toEqual(["request"]);
   });
 
+  it("still audits a rate-limit denial when its scope lookup throws before returning a promise", async () => {
+    const { secfn, actions } = await setup({ rateLimit: true });
+    const input = { userId: "operator", tenantId, auditScope: () => { throw new Error("lookup failed"); } };
+    expect(await secfn.rateLimit.check(input)).toMatchObject({ allowed: true });
+    expect(await secfn.rateLimit.check(input)).toMatchObject({ allowed: false });
+    expect(await actions({})).toEqual(["request"]);
+  });
+
   it("records the namespace ID of a rate-limited runtime request", async () => {
     const { secfn, own, sibling, actions, swapSlugs } = await setup({ rateLimit: true });
     const request = () => secfn.router.handle(new Request("https://app.test/secfn/runtime/secrets/EXAMPLE"));
@@ -159,6 +167,13 @@ describe("canonical audit scope", () => {
     const inherited = await secfn.vault.createEnvironment({ tenantId, name: "staging", createdBy });
     expect((await secfn.vault.lookupEnvironment({ tenantId, namespaceId: own.id, environment: "staging" }))?.id).toBe(inherited.id);
     expect(await secfn.vault.lookupEnvironment({ tenantId, environment: "STAGING" })).toBeNull();
+  });
+
+  it("matches an environment ID exactly when the database compares it without case", async () => {
+    const { db, secfn, production } = await setup();
+    vi.spyOn(db, "findOne").mockResolvedValue(production);
+    expect((await secfn.vault.lookupEnvironment({ tenantId, environmentId: production.id }))?.id).toBe(production.id);
+    expect(await secfn.vault.lookupEnvironment({ tenantId, environmentId: production.id.toUpperCase() })).toBeNull();
   });
 
   it("files a denied runtime read under the namespace and environment that were verified", async () => {
@@ -245,6 +260,25 @@ describe("canonical audit scope", () => {
     expect(response.status).toBe(403);
     expect(await actions({ namespaceId: main.id, environmentId: expected.id })).toEqual(["read"]);
     expect(db.dump("secfn_environments")).toHaveLength(local ? 3 : 2);
+  });
+
+  it.each([undefined, "team-new"])("files a denied runtime read under the inherited environment when the namespace does not exist yet: %s", async (namespace) => {
+    const { db, secfn, actions } = await setup({ namespace });
+    const inherited = await secfn.vault.createEnvironment({ tenantId, name: "shared", createdBy });
+    const issued = await secfn.vault.createServiceToken({ tenantId, name: "worker", scopes: ["secret:OTHER"], createdBy });
+    const read = () => secfn.router.handle(new Request("https://app.test/secfn/runtime/secrets/EXAMPLE?environment=shared", { headers: { authorization: `Bearer ${issued.token}` } }));
+    expect((await read()).status).toBe(403);
+    expect(await actions({ environmentId: inherited.id })).toEqual(["read"]);
+    if (namespace) return;
+    // A failed lookup of the default namespace proves nothing about its own environments.
+    const find = db.findMany.bind(db);
+    vi.spyOn(db, "findMany").mockImplementation(async (params) => {
+      if (params.model === "secfn_namespaces") throw new Error("lookup failed");
+      return find(params);
+    });
+    expect((await read()).status).toBe(403);
+    expect(await actions({ environmentId: inherited.id })).toEqual(["read"]);
+    expect(await actions({})).toEqual(["create", "read", "read"]);
   });
 
   it("creates no namespace or environment for a denied runtime read", async () => {
@@ -338,6 +372,19 @@ describe("canonical audit scope", () => {
     transaction.mockClear().mockRejectedValue(error);
     await expect(secfn.vault.createEnvironment({ tenantId, name: "other", createdBy })).rejects.toBe(error);
     expect(transaction).toHaveBeenCalledTimes(10);
+  });
+
+  it("finds the serialization code below many wrappers and stops at a cause cycle", async () => {
+    const { db, secfn } = await setup({ db: new SerializableAdapter() });
+    let wrapped: Error = conflict;
+    for (let n = 0; n < 12; n++) wrapped = new Error("wrapped", { cause: wrapped });
+    const cycle: Error = new Error("cycle");
+    cycle.cause = new Error("inner", { cause: cycle });
+    const transaction = vi.spyOn(db, "transaction").mockRejectedValueOnce(wrapped);
+    await expect(secfn.vault.createEnvironment({ tenantId, name: "shared", createdBy })).resolves.toMatchObject({ name: "shared" });
+    transaction.mockClear().mockRejectedValue(cycle);
+    await expect(secfn.vault.createEnvironment({ tenantId, name: "other", createdBy })).rejects.toBe(cycle);
+    expect(transaction).toHaveBeenCalledTimes(1);
   });
 
   it("does not retry a name check that fails for another reason", async () => {
