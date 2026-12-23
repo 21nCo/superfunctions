@@ -170,10 +170,16 @@ async function runEnvRun(parsed: ParsedArgs): Promise<void> {
   const [command, ...args] = parsed.rest;
   if (!command) throw new Error("secfn env run requires a command after --");
 
+  // The CLI's own key can read every set it is allowed to, so the child does not
+  // inherit it. A secret of that name in the resolved set is still passed.
+  // Windows variable names ignore case.
+  const inherited = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
+    (process.platform === "win32" ? name.toUpperCase() : name) !== "SECFN_API_KEY"));
+
   await new Promise<void>((resolvePromise, reject) => {
     const child = spawn(command, args, {
       stdio: "inherit",
-      env: { ...process.env, ...env },
+      env: { ...inherited, ...env },
     });
     child.on("exit", (code) => {
       process.exitCode = code ?? 1;
@@ -191,7 +197,18 @@ function runtimeFromArgs(parsed: ParsedArgs) {
   const environment = optionalString(parsed.values.environment) ?? process.env.SECFN_ENVIRONMENT;
   if (!endpoint) throw new Error("--endpoint or SECFN_ENDPOINT is required");
   if (!apiKey) throw new Error("--api-key or SECFN_API_KEY is required");
+  assertPrivateEndpoint(endpoint);
   return createSecFnRuntime({ endpoint, apiKey, environment });
+}
+
+/** The API key and secrets cross the network in the clear over plain HTTP. */
+function assertPrivateEndpoint(endpoint: string): void {
+  const url = URL.canParse(endpoint) ? new URL(endpoint) : undefined;
+  if (url?.protocol === "https:") return;
+  // URL parsing normalises IPv4 forms, so a 127.x.x.x hostname is an address.
+  const loopback = /^(localhost|127\.\d+\.\d+\.\d+|\[::1\])$/;
+  if (url?.protocol === "http:" && loopback.test(url.hostname)) return;
+  throw new Error("The endpoint must use https:// (http:// is allowed only for localhost, 127.0.0.0/8 and [::1])");
 }
 
 function parseArgs(argv: string[]): ParsedArgs {
