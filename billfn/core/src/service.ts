@@ -705,8 +705,8 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       );
       if (!read.price && read.chargeUnconfirmed) {
         // A mutation may have committed while the provider was being read.
-        const latest = await getSubscriptionById(deps, subscription.id);
-        if (!readMutationStartedAt(latest ?? read.subscription)) {
+        const latest = await getSubscriptionById(deps, subscription.id) ?? read.subscription;
+        if (!readMutationStartedAt(latest) || isRevocationBeforeWindow(latest, event)) {
           // Outside a window another charge is current, so a notice for this one needs no action.
           deps.metrics.track('reconciliation.event.skipped', { provider: subscription.provider, providerEventId: event.providerEventId, reason: 'not_current_charge' });
           return;
@@ -731,7 +731,9 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
     try {
       // An event no window covered is ordered by its signed time. Once a window covered it, the read is ordered by when
       // it was observed, even if a concurrent write closed the window and moved the provider-state time past the event.
-      const windowed = Boolean(event.windowStartedAt || readMutationStartedAt(read.subscription));
+      // A revocation of another charge signed before the window keeps its signed time, which orders that charge's events.
+      const windowed = Boolean(event.windowStartedAt ||
+        (readMutationStartedAt(read.subscription) && !isRevocationBeforeWindow(read.subscription, event)));
       let settledUnchanged = false;
       const applied = await applyVerificationState(deps, {
         ...read,
@@ -4426,7 +4428,7 @@ async function applyVerificationState(
       ? orderProviderEvent(baseSubscription, input.occurredAt, input.state.providerChargeId)
       : 'apply';
     if (input.revocationRead && baseSubscription && order !== 'reconcile') {
-      const outcome = await unchangedByRevocationRead(deps, baseSubscription, input.state, input.revocationRead);
+      const outcome = await unchangedByRevocationRead(deps, baseSubscription, input.state, input.revocationRead, !input.price);
       if (outcome === 'unconfirmed') {
         throw windowReadFailed('The provider answered another charge than the one the notice names; the notice is retried until that charge is confirmed or replaced');
       }
@@ -4511,7 +4513,9 @@ async function applyVerificationState(
       : baseSubscription?.metadata;
     const { [PROVIDER_CHARGE_EVENT_METADATA_KEY]: _chargeEvent, ...mergedMetadata } =
       (input.keepMutationWindow ? merged : withoutMutationWindow(merged)) ?? {};
-    const providerStateAt = providerStateTimeFor(input.occurredAt, supersededBefore, baseSubscription);
+    // A revocation read that closes a mutation window still moves the state time to the read, past that window's events.
+    const closesWindow = input.revocationRead && baseSubscription && readMutationStartedAt(baseSubscription);
+    const providerStateAt = providerStateTimeFor(closesWindow ? undefined : input.occurredAt, supersededBefore, baseSubscription);
     // Catalog-free revocation keeps the current row's selection, including after a lost write.
     const { planKey, priceId, provider } = input.price
       ? { planKey: input.plan.planKey, priceId: input.price.priceId, provider: input.price.provider }
@@ -7216,30 +7220,45 @@ function regainedAccessSinceRead(atRead: BillFnSubscription, current: BillFnSubs
   return entitlementStatus(atRead.status) === 'inactive' && entitlementStatus(current.status) !== 'inactive' && reducesAccess(state);
 }
 
+/** Whether `event` revokes another charge than the row's and was signed before the row's open mutation window. */
+function isRevocationBeforeWindow(subscription: BillFnSubscription, event: WindowEvent) {
+  return Boolean(
+    event.revocation && !event.windowStartedAt && event.occurredAt && subscription.provider === 'apple' &&
+    event.eventChargeId !== subscription.providerChargeId && orderProviderEvent(subscription, event.occurredAt) === 'skip'
+  );
+}
+
 /**
  * Whether the read a revocation notice triggered leaves the row as it is. The notice is ordered by its signed time even
  * when the read is not (it names another charge, or a mutation window is open).
- * - `settled`: the read takes access away for the notice's charge, which is older than the row's; or the notice is older
- *   than the row's state, its charge is not known to be later than the row's, and the read names the row's charge or a
- *   revoked later one. That charge's own events keep their order: writing the read would outdate those signed before it.
- * - `unconfirmed`: the read does not name the notice's charge, and either names a charge older than the row's, or names
- *   the row's charge or a revoked one while the notice, older than the row's state, names a later charge than the row's.
+ * - A notice older than the row's state never writes a read that names another charge than its own: the write would
+ *   outdate that charge's own events signed before the read. It is `unconfirmed`, and retried, while StoreKit can still
+ *   return the notice's charge: the read names a charge older than the row's, or the notice's charge is later than the
+ *   row's and the read names no charge later than the notice's. Otherwise it is `settled`; so is a read showing the
+ *   row's own charge canceled when the price is `retired`, which the provider returns in place of any later charge.
+ * - Any other notice is `settled` when the read takes access away for its charge, which is older than the row's, and
+ *   `unconfirmed` when the read takes access away for another charge older than the row's.
  * - null: the read is applied to the row.
  */
 async function unchangedByRevocationRead(
   deps: ServiceDeps,
   subscription: BillFnSubscription,
   state: VerifiedBillingState,
-  notice: RevocationRead
+  notice: RevocationRead,
+  retired: boolean
 ): Promise<'settled' | 'unconfirmed' | null> {
   const named = state.providerChargeId === notice.chargeId;
   const signedOrder = notice.windowStartedAt
     ? 'reconcile'
     : notice.occurredAt ? orderProviderEvent(subscription, notice.occurredAt, notice.chargeId) : 'apply';
-  const bound = matchesProviderStateReference(subscription, state, 'providerChargeId');
-  if (!named && signedOrder === 'skip' && (bound || reducesAccess(state))) {
-    if (Date.parse(notice.periodStart ?? '') > Date.parse(subscription.currentPeriodStart ?? '')) return 'unconfirmed';
-    return bound || !(await isEarlierCharge(deps, subscription, state, true)) ? 'settled' : 'unconfirmed';
+  if (!named && signedOrder === 'skip') {
+    if (await isEarlierCharge(deps, subscription, state, true)) return 'unconfirmed';
+    const noticeStart = Date.parse(notice.periodStart ?? '');
+    const pending = noticeStart > Date.parse(subscription.currentPeriodStart ?? '');
+    const final = matchesProviderStateReference(subscription, state, 'providerChargeId')
+      ? retired && state.subscriptionStatus === 'canceled'
+      : Date.parse(state.currentPeriodStart ?? '') > noticeStart;
+    return pending && !final ? 'unconfirmed' : 'settled';
   }
   if (!reducesAccess(state) || !(await isEarlierCharge(deps, subscription, state, !named || signedOrder !== 'apply'))) return null;
   return named ? 'settled' : 'unconfirmed';
