@@ -4468,8 +4468,9 @@ async function applyVerificationState(
     timestamp = nextSubscriptionUpdatedAt(deps.now(), baseSubscription?.updatedAt);
     // A read never restores a retired price, so its refund keeps no state for a reversal to return to.
     const overtook = baseSubscription && order === 'overtaken' && input.price && !input.chargeNotice?.reversed ? overtakenState(baseSubscription) : null;
-    // The reversal of an overtaken refund returns the row to that newer access, not to its own older one.
-    const restored = order === 'overtaken' && input.chargeNotice?.reversed
+    // The reversal of an overtaken refund returns the row to that newer access, not to its own older one. A reversal
+    // of a subscription that has ended or is unpaid since gives no access back, so its own state applies.
+    const restored = order === 'overtaken' && input.chargeNotice?.reversed && !reducesAccess(input.state)
       ? savedChargeNotice(baseSubscription, input.chargeNotice.chargeId)?.overtook
       : undefined;
     const chargeNotices = withChargeNotice(baseSubscription, input.chargeNotice && overtook ? { ...input.chargeNotice, overtook } : input.chargeNotice);

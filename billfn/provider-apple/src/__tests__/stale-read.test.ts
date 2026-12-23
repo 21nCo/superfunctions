@@ -367,6 +367,18 @@ describe('a whole refund outlives its notice', () => {
       expect(await env.billfn.getEntitlements(subject)).toMatchObject({ ok: true, data: { entitlements: { status: 'grace' } } });
     });
 
+    it.each([[2, 'expired'], [3, 'paused']] as const)('gives no access back when the reversal of a late refund has Apple status %i (%s)', async (status, held) => {
+      const env = await renewalB();
+      const refundedAt = env.clock.current + 1;
+      await expectSynced(env, path, { status: 'active', autoRenew: true });
+      await env.notify('REFUND', { signedAt: refundedAt });
+      await env.notify('REFUND_REVERSED', { status, signedAt: refundedAt + 1 });
+      expect(await env.row()).toMatchObject({ status: held, autoRenew: false, providerChargeId: 'txn_b' });
+      expect(await env.billfn.getEntitlements(subject)).toMatchObject({ ok: true, data: { entitlements: { status: 'inactive' } } });
+      // The reversal still lifts the refund guard, so a sync is no longer refused.
+      await expectSynced(env, path, { status: 'active', providerChargeId: 'txn_b' });
+    });
+
     it('sends no renewal event when the reversal of a late refund restores the newer period', async () => {
       const sent: string[] = [];
       const env = await renewalB({ onEvent: async (event) => void sent.push(event.type) });
