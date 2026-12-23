@@ -1,9 +1,14 @@
 import { mount, unmount, type Component } from 'svelte';
 import type { AdapterScenarioModule } from '../scenario';
+import ComposedMenuScenario from './ComposedMenuScenario.svelte';
 import LongPopupsScenario from './LongPopupsScenario.svelte';
 import TabsScenario from './TabsScenario.svelte';
 
-const scenarios: Record<string, Component> = { 'long-popups': LongPopupsScenario, tabs: TabsScenario };
+const scenarios: Record<string, Component> = {
+  'composed-menu': ComposedMenuScenario,
+  'long-popups': LongPopupsScenario,
+  tabs: TabsScenario,
+};
 
 export const mountScenario: AdapterScenarioModule['mountScenario'] = (scenario, target) => {
   const component = scenarios[scenario];

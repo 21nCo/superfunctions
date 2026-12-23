@@ -8,6 +8,7 @@ import {
   type MenuSelectProps,
 } from '../primitives';
 
+const env = { scopeId: 'menu-select' };
 const items = [
   { id: 'copy' },
   { id: 'locked', disabled: true },
@@ -39,7 +40,7 @@ function popup(
   create: typeof createMenuController | typeof createContextMenuController,
 ): (props: MenuSelectProps) => Harness {
   return (props) => {
-    const controller = create({ defaultOpen: true, items, ...props });
+    const controller = create({ defaultOpen: true, items, ...props }, env);
     return {
       controller,
       isOpen: () => controller.state.open,
@@ -57,7 +58,7 @@ const primitives: ReadonlyArray<readonly [string, (props: MenuSelectProps) => Ha
       defaultValue: 'file',
       items: [{ id: 'file' }, ...items.map((item) => ({ parentId: 'file', ...item }))],
       ...props,
-    });
+    }, env);
     return {
       controller,
       isOpen: () => controller.state.value === 'file',
