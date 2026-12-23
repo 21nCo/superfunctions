@@ -204,8 +204,9 @@ process.once("SIGTERM", () => running.close().then(() => process.exit(0), () => 
 - Without the `processors` option, the container runs the `FILEFN_PROCESSORS`
   selection.
 - The list is checked and copied before the database is loaded. It needs at
-  least one processor, and each one needs a name, at least one supported MIME
-  type and a `process` function. Anything else, including an option that is
+  least one processor, and each one needs a name, its supported MIME types
+  (`type/subtype` or `*/*`; FileFn does not match partial wildcards such as
+  `image/*`) and a `process` function. Anything else, including an option that is
   present but `undefined`, rejects with `FILEFN_CONTAINER_CONFIG_INVALID: …`;
   the container never falls back to the stock processors.
 - Authentication, job limits, retries and `close()` work the same either way.

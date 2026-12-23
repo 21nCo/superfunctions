@@ -67,8 +67,16 @@ export function resolveContainerProcessors(value?: string): ContainerProcessorNa
   return [...new Set(names)] as ContainerProcessorName[];
 }
 
-function isNonBlank(value: unknown): value is string {
-  return typeof value === 'string' && value.trim() !== '';
+/** `type/subtype`, with or without parameters. FileFn matches no partial wildcard such as `image/*`. */
+const MIME_TYPE = /^[^\s/*;]+\/[^\s/*;]+[ \t]*(;.*)?$/;
+
+function isProcessorMimeType(value: unknown): boolean {
+  return typeof value === 'string' && (value === '*/*' || MIME_TYPE.test(value));
+}
+
+/** Copies an array by index, so a gap is an `undefined` entry the checks see. */
+function entriesOf(list: unknown[]): unknown[] {
+  return Array.from({ length: list.length }, (_, index) => list[index]);
 }
 
 /**
@@ -81,14 +89,14 @@ export function resolveHostProcessors(value: unknown): Processor[] {
   if (!Array.isArray(value) || value.length === 0) {
     throw new ContainerConfigError('processors must be an array with at least one processor (leave the option out to run the FILEFN_PROCESSORS selection)');
   }
-  return Array.from(value as unknown[], (item, index) => {
+  return entriesOf(value).map((item, index) => {
     const processor = item as Partial<Processor> | null | undefined;
-    if (!isNonBlank(processor?.name)) {
+    if (typeof processor?.name !== 'string' || processor.name.trim() === '') {
       throw new ContainerConfigError(`processors[${index}] must have a name`);
     }
     const types: unknown = processor.supportedMimeTypes;
-    if (!Array.isArray(types) || types.length === 0 || !Array.from(types).every(isNonBlank)) {
-      throw new ContainerConfigError(`processors[${index}] ("${processor.name}") must list at least one supported MIME type`);
+    if (!Array.isArray(types) || types.length === 0 || !entriesOf(types).every(isProcessorMimeType)) {
+      throw new ContainerConfigError(`processors[${index}] ("${processor.name}") must list its supported MIME types, each as type/subtype or */*`);
     }
     if (typeof processor.process !== 'function') {
       throw new ContainerConfigError(`processors[${index}] ("${processor.name}") must have a process function`);
