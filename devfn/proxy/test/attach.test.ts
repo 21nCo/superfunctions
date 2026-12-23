@@ -650,11 +650,17 @@ describe("@devfn/proxy/attach", () => {
     expect(await probeForward("127.0.0.1", "demo.localhost", { port, signal: AbortSignal.timeout(200) })).toMatchObject({ ok: false, error: "cancelled" });
   });
 
-  it("refuses a malformed holder before it writes anything", async () => {
+  it("refuses a malformed or exited holder", async () => {
     const fixture = await createProxyFixture();
     const birthSignature = (await processBirthSignature(process.pid))!;
     await expect(attach({ name: "demo", port: 7377, stateDir: fixture.stateDir, holder: { pid: process.pid, birthSignature, recordedAt: "" } })).rejects.toMatchObject({ code: "DEVFN_ATTACH_INVALID" });
     expect(await readdir(fixture.stateDir)).toEqual(["proxy-owner.json"]);
+
+    const exited = spawnSleeper();
+    await once(exited, "spawn");
+    const holder = { pid: exited.pid!, birthSignature: (await processBirthSignature(exited.pid!))! };
+    await stopChild(exited);
+    await expect(attach({ name: "demo", port: 7377, stateDir: fixture.stateDir, holder })).rejects.toMatchObject({ code: "DEVFN_ATTACH_INVALID", message: expect.stringContaining("not running") });
   });
 
   it("lists only names whose route is active, whatever the proxy settings of this shell", async () => {
@@ -673,6 +679,14 @@ describe("@devfn/proxy/attach", () => {
     cleanups.push(() => handle.release());
     expect(whileActivating).toEqual([]);
     expect(await listAttachedNames(fixture.stateDir, { reclaim: false, env })).toMatchObject([{ name: "demo" }]);
+
+    // An unreadable route file shows no active name, and fails only a caller that asks for strict state.
+    const routesFile = path.join(fixture.stateDir, "proxy-routes.json");
+    const routes = await readFile(routesFile, "utf8");
+    await writeFile(routesFile, "{");
+    expect(await listAttachedNames(fixture.stateDir, { reclaim: false, env, ignoreUnreadable: true })).toEqual([]);
+    await expect(listAttachedNames(fixture.stateDir, { reclaim: false, env })).rejects.toThrow();
+    await writeFile(routesFile, routes);
   });
 
   it("keeps a service's route whose instance only shares the attach prefix", async () => {
@@ -680,9 +694,27 @@ describe("@devfn/proxy/attach", () => {
     const upstream = await startUpstreamServer();
     const controller = new CaddyProxyController(fixture.stateDir);
     const birthSignature = (await processBirthSignature(process.pid))!;
-    await controller.upsert([{ id: "attach-service:web", instanceId: "attach-service", hostname: "service.localhost", targetHost: "127.0.0.1", targetPort: upstream.port, tls: "off", serviceProcess: { pid: process.pid, birthSignature } }], "attach-service");
+    const base = { instanceId: "attach-service", targetHost: "127.0.0.1" as const, targetPort: upstream.port, tls: "off" as const };
+    await controller.upsert([{ ...base, id: "attach-service:web", hostname: "service.localhost", serviceProcess: { pid: process.pid, birthSignature } }], "attach-service");
+    await controller.upsert([{ ...base, instanceId: "attach-plain", id: "attach-plain:web", hostname: "plain.localhost" }], "attach-plain");
     expect(await reclaimDeadAttaches(fixture.stateDir)).toEqual([]);
-    expect(await controller.routes()).toMatchObject([{ instanceId: "attach-service" }]);
+    expect((await controller.routes()).map((item) => item.instanceId).sort()).toEqual(["attach-plain", "attach-service"]);
+  });
+
+  it("keeps its claim for recovery when a release cannot end its registry reservation", async () => {
+    const fixture = await createProxyFixture();
+    const upstream = await startUpstreamServer();
+    const registryFile = path.join(fixture.stateDir, "registry.json");
+    const claims = async () => JSON.parse(await readFile(path.join(fixture.stateDir, "local-names.json"), "utf8")).claims;
+    const handle = await attach({ name: "demo", port: upstream.port, stateDir: fixture.stateDir });
+    const reserved = await readFile(registryFile, "utf8");
+    await writeFile(registryFile, "{");
+    await expect(handle.release()).rejects.toThrow();
+    expect(await claims()).toMatchObject([{ cleanupPending: true }]);
+    await writeFile(registryFile, reserved);
+    expect(await reclaimDeadAttaches(fixture.stateDir)).toMatchObject([{ name: "demo" }]);
+    await handle.release();
+    expect(await claims()).toEqual([]);
   });
 
   it("keeps its claim for recovery when a failed attach cannot end its registry reservation", async () => {

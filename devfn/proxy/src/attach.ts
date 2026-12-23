@@ -31,6 +31,8 @@ import { waitForRouteHealth } from "./route-health.js";
 const SINGLE_LOCAL_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const DEFAULT_HEALTH_TIMEOUT_MS = 10_000;
 const DEFAULT_HEALTH_INTERVAL_MS = 100;
+/** The project every attach reserves under in the registry. */
+const ATTACH_PROJECT = "attach";
 const ATTACH_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 
 export type AttachTlsMode = "internal" | "none";
@@ -278,16 +280,15 @@ async function reclaimDeadAttachesLocked(
     reclaimed.push({ name: attachNameFromHostname(dead.hostname), hostname: dead.hostname, instanceId: dead.instanceId, pid: dead.pid });
   }
 
-  // Also reclaim any orphaned attach-* routes whose claim is already gone and whose registry owner is verified dead.
+  // Also reclaim any orphaned attach-* routes whose claim is already gone and whose registry owner is verified dead. The
+  // recorded attach reservation proves whose they are: any other instance may share the prefix.
+  const reservedByAttach = new Set((await registry.read()).invocations.filter((item) => item.projectId === ATTACH_PROJECT).map((item) => item.instanceId));
   const routedIds = await proxy.routedInstanceIds().catch(() => [] as string[]);
   for (const instanceId of routedIds) {
-    if (!isAttachInstanceId(instanceId) || liveAttachInstances.has(instanceId) || handledInstances.has(instanceId)) continue;
+    if (!isAttachInstanceId(instanceId) || !reservedByAttach.has(instanceId) || liveAttachInstances.has(instanceId) || handledInstances.has(instanceId)) continue;
     if (await registry.instanceMayRun(instanceId)) continue;
     const state = await proxy.instanceRouteState(instanceId);
-    const routes = [...state.committed, ...(state.pending ?? [])];
-    // An attach route records no service process: one that does belongs to a service whose instance only shares the prefix.
-    if (routes.some((route) => route.serviceProcess !== undefined)) continue;
-    const hostname = routes[0]?.hostname ?? `${instanceId}.localhost`;
+    const hostname = [...state.committed, ...(state.pending ?? [])][0]?.hostname ?? `${instanceId}.localhost`;
     handledInstances.add(instanceId);
     await proxy.removeInstance(instanceId);
     await registry.release({ instanceId });
@@ -297,7 +298,7 @@ async function reclaimDeadAttachesLocked(
   // Also reclaim any attach-* registry invocations left by a crash before claim/route writes; skip already-ended states.
   const registryState = await registry.read();
   for (const invocation of registryState.invocations) {
-    if (invocation.state === "stopped" || invocation.state === "failed" || !isAttachInstanceId(invocation.instanceId)) continue;
+    if (invocation.state === "stopped" || invocation.state === "failed" || invocation.projectId !== ATTACH_PROJECT || !isAttachInstanceId(invocation.instanceId)) continue;
     if (liveAttachInstances.has(invocation.instanceId) || handledInstances.has(invocation.instanceId)) continue;
     if (await registry.instanceMayRun(invocation.instanceId)) continue;
     handledInstances.add(invocation.instanceId);
@@ -394,7 +395,11 @@ export async function listAttachedNames(
   const legacyForwardToMain = installedTarget === settings.httpsPort && settings.httpsPort !== 443;
   for (const claim of attachClaims) {
     // A name is reserved before its route is active; only an active one has a URL that answers.
-    if (!(await proxy.instanceRouteState(claim.instanceId)).committed.length) continue;
+    const state = await proxy.instanceRouteState(claim.instanceId).catch((error: unknown) => {
+      if (options.ignoreUnreadable) return undefined;
+      throw error;
+    });
+    if (!state?.committed.length) continue;
     const tlsMode: AttachTlsMode = claim.tls ?? "internal";
     const directUrl = formatDirectUrl(claim.hostname, tlsMode, settings);
     const portlessUrl = `https://${claim.hostname}`;
@@ -427,14 +432,30 @@ export async function listAttachedNames(
   return attached.sort((a, b) => (a.hostname < b.hostname ? -1 : a.hostname > b.hostname ? 1 : 0));
 }
 
-async function releaseAttachInternal(stateDir: string, instanceId: string, invocationId: string, proxy: CaddyProxyController): Promise<void> {
-  const registry = new FilePortRegistry(path.join(stateDir, "registry.json"));
+interface AttachTeardown { instanceId: string; invocationId: string; route: boolean; reserved: boolean; errorCode?: string; ignoreUnreadable: boolean }
+
+/**
+ * End an attach: its route, then its reservation, then its claim. The claim goes last, marked for cleanup when a step
+ * before it failed, so recovery retries that step even while the holder still runs.
+ */
+async function endAttach(stateDir: string, proxy: CaddyProxyController, teardown: AttachTeardown): Promise<void> {
+  const { instanceId, invocationId } = teardown;
+  const own = (claim: StoredLocalNameClaim) => claim.instanceId === instanceId && claim.invocationId === invocationId;
   await withRoutingLock(stateDir, async () => {
-    await proxy.removeInstance(instanceId);
-    const { claims } = await readLocalNameClaims(stateDir, false);
-    const remaining = claims.filter((claim) => !(claim.instanceId === instanceId && claim.invocationId === invocationId));
-    if (remaining.length !== claims.length) await writeLocalNameClaims(stateDir, remaining);
-    await registry.release({ invocationId });
+    try {
+      if (teardown.route) await proxy.removeInstance(instanceId);
+      if (teardown.reserved) {
+        await new FilePortRegistry(path.join(stateDir, "registry.json")).release({ invocationId, ...(teardown.errorCode ? { errorCode: teardown.errorCode } : {}) });
+      }
+    } catch (error) {
+      const { claims, unreadable } = await readLocalNameClaims(stateDir, true);
+      if (!unreadable && claims.some(own)) {
+        await writeLocalNameClaims(stateDir, claims.map((claim) => own(claim) ? { ...claim, cleanupPending: true as const } : claim)).catch(() => undefined);
+      }
+      throw error;
+    }
+    const { claims, unreadable } = await readLocalNameClaims(stateDir, teardown.ignoreUnreadable);
+    if (!unreadable && claims.some(own)) await writeLocalNameClaims(stateDir, claims.filter((claim) => !own(claim)));
   });
 }
 
@@ -548,44 +569,8 @@ export async function attach(options: AttachOptions): Promise<AttachHandle> {
   const rollback = async (): Promise<string | undefined> => {
     if (!upsertAttempted && !claimPersisted && !registryReserved) return undefined;
     try {
-      let rollbackError: string | undefined;
-      await withRoutingLock(stateDir, async () => {
-        if (upsertAttempted) {
-          try {
-            await proxy.removeInstance(instanceId);
-          } catch (error) {
-            rollbackError = error instanceof Error ? error.message : String(error);
-          }
-        }
-        // The claim goes last: while it stands, recovery can retry whatever failed before it.
-        if (rollbackError === undefined && registryReserved) {
-          try { await registry.release({ invocationId, errorCode: "DEVFN_ATTACH_FAILED" }); }
-          catch (error) { rollbackError = error instanceof Error ? error.message : String(error); }
-        }
-        if (rollbackError !== undefined) {
-          // Mark claim cleanup-pending so recovery retries removal under the routing lock even while this PID stays alive.
-          if (claimPersisted) {
-            const { claims, unreadable } = await readLocalNameClaims(stateDir, true);
-            if (!unreadable) {
-              const marked = claims.map((claim) => (
-                claim.instanceId === instanceId && claim.invocationId === invocationId
-                  ? { ...claim, cleanupPending: true as const }
-                  : claim
-              ));
-              await writeLocalNameClaims(stateDir, marked).catch(() => undefined);
-            }
-          }
-          return;
-        }
-        if (claimPersisted) {
-          const { claims, unreadable } = await readLocalNameClaims(stateDir, true);
-          if (!unreadable) {
-            const remaining = claims.filter((claim) => !(claim.instanceId === instanceId && claim.invocationId === invocationId));
-            if (remaining.length !== claims.length) await writeLocalNameClaims(stateDir, remaining);
-          }
-        }
-      });
-      return rollbackError;
+      await endAttach(stateDir, proxy, { instanceId, invocationId, route: upsertAttempted, reserved: registryReserved, errorCode: "DEVFN_ATTACH_FAILED", ignoreUnreadable: true });
+      return undefined;
     } catch (error) {
       return error instanceof Error ? error.message : String(error);
     }
@@ -693,6 +678,9 @@ export async function attach(options: AttachOptions): Promise<AttachHandle> {
       }
 
       checkNotAborted("before reserving");
+      if (options.holder && !await attachHolderMayRun(pid, birthSignature, recordedAt)) {
+        throw new AttachError("DEVFN_ATTACH_INVALID", `Attach holder PID ${pid} is not running with the given birth signature.`);
+      }
 
       // 4. Resolve proxy settings and reserve a ready registry invocation recording holder identity atomically.
       const effective = await effectiveProxySettings(stateDir, env);
@@ -711,7 +699,7 @@ export async function attach(options: AttachOptions): Promise<AttachHandle> {
 
       const listenerPorts = proxyListenerPortsFor([{ tls: routeTls }], settings);
       await registry.reserve({
-        projectId: "attach",
+        projectId: ATTACH_PROJECT,
         instanceId,
         invocationId,
         profile: "attach",
@@ -829,7 +817,7 @@ export async function attach(options: AttachOptions): Promise<AttachHandle> {
       if (inFlightRelease) return inFlightRelease;
       const run = (async () => {
         try {
-          await releaseAttachInternal(stateDir, instanceId, invocationId, proxy);
+          await endAttach(stateDir, proxy, { instanceId, invocationId, route: true, reserved: true, ignoreUnreadable: false });
           released = true;
           unregisterExitHandlers();
         } finally {

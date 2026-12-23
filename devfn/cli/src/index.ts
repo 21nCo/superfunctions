@@ -493,10 +493,10 @@ async function attachCommand(
     let ended = false;
     let cleanupError: string | undefined;
     try {
+      if (!args.json) plainLines([handle.url], options);
       if (cancel.signal.aborted) {
         return receivedSignal ? 128 + (osConstants.signals[receivedSignal] ?? 1) : 1;
       }
-      if (!args.json) plainLines([handle.url], options);
       const writeStdout = options.stdout ?? ((text: string) => { process.stdout.write(text); });
       const writeStderr = options.stderr ?? ((text: string) => { process.stderr.write(text); });
       const pipeOutput = args.json || options.stdout !== undefined || options.stderr !== undefined;
