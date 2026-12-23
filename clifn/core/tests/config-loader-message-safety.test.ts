@@ -29,7 +29,7 @@ describe("loadConfig message safety", () => {
   let cwd: string;
 
   beforeEach(async () => {
-    cwd = await mkdtemp(path.join(os.tmpdir(), "clifn-config-message-"));
+    cwd = await mkdtemp(path.join(path.resolve(os.tmpdir()), "clifn-config-message-"));
   });
 
   afterEach(async () => {
