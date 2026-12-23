@@ -69,6 +69,7 @@ export interface DownloadDescriptorCacheKey {
 }
 
 export interface DownloadDescriptorCacheRequest extends DownloadDescriptorCacheKey {
+  /** Must be a genuine `AbortSignal`; look-alike objects are refused. */
   signal?: AbortSignal;
   forceRefresh?: boolean;
 }
@@ -183,6 +184,8 @@ export interface DownloadDescriptorCacheOptions<TDescriptor = DownloadDescriptor
   /**
    * Must return an independent copy. The cache keeps a private copy of each validated
    * descriptor; `verifyBinding`, `shouldCache` and every caller receive their own.
+   * The default copies plain data only (primitives, arrays, plain objects, dates) and
+   * refuses anything else, such as binary buffers or class instances.
    */
   clone?: (descriptor: TDescriptor) => TDescriptor;
 }
@@ -235,6 +238,7 @@ interface InFlightWaiter<TDescriptor> {
   signal: AbortSignal | undefined;
   resolve: (value: TDescriptor) => void;
   reject: (reason: unknown) => void;
+  /** Detaches from the caller's signal, once. This can run host code. */
   cleanup: () => void;
 }
 
@@ -275,15 +279,23 @@ const scopeKeyOf = (scope: NormalizedDownloadDescriptorCacheScope) =>
 const entryKeyOf = (t: ScopedTarget) =>
   JSON.stringify([t.scope.authority, t.scope.principalId, t.scope.tenantId, t.scope.sessionGeneration, t.fileId, t.versionId, t.variant, t.intent]);
 
+// Read through the platform getters, so an overridden property on a caller's signal never runs host code.
+const signalGetter = (name: 'aborted' | 'reason'): (() => unknown) | undefined =>
+  typeof AbortSignal === 'undefined' ? undefined : Object.getOwnPropertyDescriptor(AbortSignal.prototype, name)?.get;
+const abortedGetter = signalGetter('aborted');
+const reasonGetter = signalGetter('reason');
+
+const isAborted = (signal: AbortSignal | undefined): boolean => signal !== undefined && abortedGetter!.call(signal) === true;
+
 function abortReason(signal: AbortSignal): unknown {
-  const { reason } = signal;
+  const reason = reasonGetter?.call(signal);
   return reason instanceof Error || (typeof DOMException !== 'undefined' && reason instanceof DOMException) ? reason : createAbortError();
 }
 
 function assertAbortSignal(signal: AbortSignal | undefined): void {
-  if (signal !== undefined && (!signal || typeof signal.aborted !== 'boolean' || typeof signal.addEventListener !== 'function' || typeof signal.removeEventListener !== 'function')) {
-    throw new TypeError('Invalid download descriptor cache signal');
-  }
+  // The platform getter throws for anything that is not a genuine AbortSignal.
+  try { isAborted(signal); }
+  catch { throw new TypeError('Invalid download descriptor cache signal'); }
 }
 
 function normalizeAuthority(authority: unknown): string {
@@ -509,46 +521,31 @@ function isResolvedWrapper<TDescriptor>(value: unknown): value is ResolvedDownlo
   );
 }
 
-function fallbackClone<T>(value: T, seen = new WeakMap<object, unknown>()): T {
-  if (value === null || typeof value !== 'object') {
-    if (typeof value === 'function' || typeof value === 'symbol') {
-      throw new TypeError('Unable to clone non-serializable download descriptor');
-    }
-    return value;
+/**
+ * Copies plain data only, reading each field once. Anything else is refused, because it may keep
+ * sharing memory with its source (a `SharedArrayBuffer` or a view on one stays shared even
+ * through `structuredClone`).
+ */
+function defaultClone<T>(value: T, seen = new Map<unknown, unknown>()): T {
+  if (typeof value === 'function' || typeof value === 'symbol') {
+    throw new TypeError('Unable to clone non-serializable download descriptor');
   }
+  if (value === null || typeof value !== 'object') return value;
   if (seen.has(value)) return seen.get(value) as T;
-  if (value instanceof Date) return new Date(value.getTime()) as unknown as T;
-  if (Array.isArray(value)) {
-    const out: unknown[] = [];
-    seen.set(value, out);
-    for (const item of value) out.push(fallbackClone(item, seen));
-    return out as unknown as T;
+  if (value instanceof Date) return new Date(Date.prototype.getTime.call(value)) as unknown as T;
+  const isArray = Array.isArray(value);
+  const proto: unknown = Object.getPrototypeOf(value);
+  // A plain prototype is null or the root of its realm's chain.
+  if (!isArray && proto !== null && Object.getPrototypeOf(proto) !== null) {
+    throw new TypeError('Unable to clone non-plain download descriptor; provide a clone option');
   }
-  const proto = Object.getPrototypeOf(value);
-  if (proto !== Object.prototype && proto !== null) {
-    throw new TypeError('Unable to clone non-plain download descriptor');
-  }
-  const out: Record<string, unknown> = proto === null ? Object.create(null) : {};
+  const out: object = isArray ? [] : {};
   seen.set(value, out);
-  for (const [key, item] of Object.entries(value)) out[key] = fallbackClone(item, seen);
-  return out as T;
-}
-
-function defaultClone<T>(value: T): T {
-  if (value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).every((k) => k === 'url' || k === 'headers')) {
-    // Each field is read once, so the values checked are the values copied.
-    const { url, headers } = value as { url?: unknown; headers?: unknown };
-    if (typeof url === 'string') {
-      if (headers === undefined) return { url } as unknown as T;
-      const proto: unknown = headers && typeof headers === 'object' ? Object.getPrototypeOf(headers) : undefined;
-      if (proto === Object.prototype || proto === null) {
-        // Only flat string headers are safe to copy shallowly; custom shapes are deep-cloned below.
-        const copied = Object.entries(headers as object);
-        if (copied.every(([, item]) => typeof item === 'string')) return { url, headers: Object.fromEntries(copied) } as unknown as T;
-      }
-    }
+  if (isArray) (out as unknown[]).length = value.length;
+  for (const [key, item] of Object.entries(value)) {
+    Object.defineProperty(out, key, { value: defaultClone(item, seen), writable: true, enumerable: true, configurable: true });
   }
-  return typeof structuredClone === 'function' ? structuredClone(value) : fallbackClone(value);
+  return out as T;
 }
 
 /** Reads each scope field once; validation happens later in `normalizeScope`. */
@@ -638,7 +635,7 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
   const transportFetch = options.fetch;
   const validateFn = (options.validate ?? validateDescriptor) as (descriptor: unknown) => TDescriptor;
   const shouldCacheFn = options.shouldCache;
-  const cloneFn = options.clone ?? defaultClone;
+  const cloneFn = options.clone ?? ((descriptor: TDescriptor) => defaultClone(descriptor));
 
   const entries = new Map<string, CacheEntry<TDescriptor>>();
   const inFlight = new Map<string, InFlightRecord<TDescriptor>>();
@@ -802,10 +799,10 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
 
   function pruneAbortedWaiters(record: InFlightRecord<TDescriptor>): boolean {
     for (const waiter of Array.from(record.waiters)) {
-      if (waiter.signal?.aborted) {
+      if (isAborted(waiter.signal)) {
         waiter.cleanup();
         record.waiters.delete(waiter);
-        waiter.reject(abortReason(waiter.signal));
+        waiter.reject(abortReason(waiter.signal!));
       }
     }
     if (record.waiters.size === 0) {
@@ -829,11 +826,6 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
       settleRecordError(record, cacheError('FILEFN_DESCRIPTOR_CACHE_STALE_RESPONSE', 'Download descriptor invalidated by scope change'), true);
       return false;
     }
-    return ensureCurrentOrSettle(record);
-  }
-
-  /** Liveness check without a `getScope` poll, for use after the final clock reading. */
-  function ensureCurrentOrSettle(record: InFlightRecord<TDescriptor>): boolean {
     if (!isRecordLive(record)) {
       if (!record.settled) settleRecordError(record, staleOrDisposedError(), true);
       return false;
@@ -996,10 +988,12 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
     }
   }
 
-  function attachWaiter(record: InFlightRecord<TDescriptor>, signal: AbortSignal | undefined): Promise<TDescriptor> {
-    if (signal?.aborted) return Promise.reject(abortReason(signal));
-    return new Promise<TDescriptor>((resolve, reject) => {
+  /** Resolves with a box: resolving with a bare custom copy would read its `then` while other waiters are pending. */
+  function attachWaiter(record: InFlightRecord<TDescriptor>, signal: AbortSignal | undefined): Promise<{ value: TDescriptor }> {
+    if (isAborted(signal)) return Promise.reject(abortReason(signal!));
+    return new Promise<{ value: TDescriptor }>((resolve, reject) => {
       let finished = false;
+      let detached = false;
       let forwarded: AbortSignal | undefined;
       const anyFn = (AbortSignal as { any?: (signals: AbortSignal[]) => AbortSignal }).any;
       const onAbort = () => {
@@ -1019,18 +1013,14 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
       const waiter: InFlightWaiter<TDescriptor> = {
         signal,
         resolve: (value) => {
-          if (!finished) {
-            finished = true;
-            if (signal?.aborted) {
-              reject(abortReason(signal));
-            } else {
-              resolve(value);
-            }
-          }
+          if (!finished) { finished = true; resolve({ value }); }
         },
         reject: (reason) => { if (!finished) { finished = true; reject(reason); } },
         cleanup: () => {
-          signal?.removeEventListener('abort', onAbort);
+          if (detached) return;
+          detached = true;
+          try { signal?.removeEventListener('abort', onAbort); }
+          catch { /* a throwing override must not keep any waiter from settling */ }
           forwarded?.removeEventListener('abort', onAbort);
         },
       };
@@ -1039,7 +1029,7 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
         forwarded = typeof anyFn === 'function' ? anyFn.call(AbortSignal, [signal]) : undefined;
         signal.addEventListener('abort', onAbort, { once: true });
         forwarded?.addEventListener('abort', onAbort, { once: true });
-        if (signal.aborted) onAbort();
+        if (isAborted(signal)) onAbort();
       }
     });
   }
@@ -1051,7 +1041,7 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
     expectedEntry?: CacheEntry<TDescriptor>,
   ): void {
     if (disposed) throw cacheError('FILEFN_DESCRIPTOR_CACHE_DISPOSED', 'Download descriptor cache was disposed');
-    if (signal?.aborted) throw abortReason(signal);
+    if (isAborted(signal)) throw abortReason(signal!);
     syncScope();
     assertLookupCurrent(target, expectedGen, signal, expectedEntry);
   }
@@ -1064,7 +1054,7 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
     expectedEntry?: CacheEntry<TDescriptor>,
   ): void {
     if (disposed) throw cacheError('FILEFN_DESCRIPTOR_CACHE_DISPOSED', 'Download descriptor cache was disposed');
-    if (signal?.aborted) throw abortReason(signal);
+    if (isAborted(signal)) throw abortReason(signal!);
     if (
       generation !== expectedGen ||
       activeScopeKey !== target.scopeKey ||
@@ -1107,7 +1097,7 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
       if (disposed) throw cacheError('FILEFN_DESCRIPTOR_CACHE_DISPOSED', 'Download descriptor cache was disposed');
       const request = captureRequest(rawRequest);
       assertAbortSignal(request.signal);
-      if (request.signal?.aborted) throw abortReason(request.signal);
+      if (isAborted(request.signal)) throw abortReason(request.signal!);
       const effectiveLoader = loader ?? defaultResolver;
       const useBuiltInTransport = effectiveLoader === undefined;
       if (useBuiltInTransport) {
@@ -1175,7 +1165,7 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
         (!useBuiltInTransport || existing.builtIn)
       ) {
         if (pruneAbortedWaiters(existing)) {
-          return attachWaiter(existing, request.signal);
+          return (await attachWaiter(existing, request.signal)).value;
         }
         assertLookupLive(target, targetGen, request.signal);
       }
@@ -1193,7 +1183,7 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
         settled: false,
       };
       const promise = attachWaiter(record, request.signal);
-      if (record.waiters.size === 0 || record.settled) return promise;
+      if (record.waiters.size === 0 || record.settled) return (await promise).value;
 
       inFlight.set(target.key, record);
       activeRecords.add(record);
@@ -1321,7 +1311,7 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
           const waiterClones = new Map<InFlightWaiter<TDescriptor>, TDescriptor>();
           for (const waiter of Array.from(record.waiters)) {
             if (!record.waiters.has(waiter)) continue;
-            if (waiter.signal?.aborted) {
+            if (isAborted(waiter.signal)) {
               if (!ensureLiveOrSettle(record)) return;
               continue;
             }
@@ -1331,11 +1321,23 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
             waiterClones.set(waiter, cloned);
           }
 
+          // Detaching runs host code (the caller's signal), so it comes before the final scope
+          // poll. Every path below settles the record in this same turn.
+          for (const waiter of Array.from(record.waiters)) waiter.cleanup();
           readNow();
           if (!ensureLiveOrSettle(record)) return;
           // The poll above may itself cross the deadline, so expiry is sampled after it.
           const storeNowMs = readNow();
-          if (!ensureCurrentOrSettle(record)) return;
+          // Final fence: from here until every live waiter is settled, no host code runs.
+          if (!isRecordLive(record)) {
+            if (!record.settled) settleRecordError(record, staleOrDisposedError(), true);
+            return;
+          }
+          const abortedWaiters = Array.from(record.waiters).filter((waiter) => isAborted(waiter.signal));
+          if (abortedWaiters.length === record.waiters.size) {
+            pruneAbortedWaiters(record);
+            return;
+          }
           if (expiry.hardExpiresAt !== undefined && reached(expiry.hardExpiresAt, storeNowMs)) {
             settleRecordError(
               record,
@@ -1348,13 +1350,9 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
           if (shouldStore && expiry.freshUntil !== undefined && !reached(expiry.freshUntil, storeNowMs) && inFlight.get(target.key) === record) {
             storeEntry(target.key, { ...target, descriptor: validated, freshUntil: expiry.freshUntil }, storeNowMs);
           }
-          drainRecord(record, (waiter) => {
-            if (waiter.signal?.aborted) {
-              waiter.reject(abortReason(waiter.signal));
-              return;
-            }
-            waiter.resolve(waiterClones.get(waiter)!);
-          });
+          for (const waiter of abortedWaiters) record.waiters.delete(waiter);
+          drainRecord(record, (waiter) => waiter.resolve(waiterClones.get(waiter)!));
+          for (const waiter of abortedWaiters) waiter.reject(abortReason(waiter.signal!));
         } catch (error) {
           if (record.stale || record.settled) return;
           if (!pruneAbortedWaiters(record)) return;
@@ -1364,7 +1362,7 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
         }
       })();
 
-      return promise;
+      return (await promise).value;
     },
 
     peek(request) {

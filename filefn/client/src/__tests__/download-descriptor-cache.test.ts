@@ -2042,5 +2042,56 @@ describe('createDownloadDescriptorCache', () => {
       expect(cache.size).toBe(0);
       await expect(load(300_000)).rejects.toMatchObject({ code: 'FILEFN_DESCRIPTOR_CACHE_EXPIRED' });
     });
+
+    it.each(['setScope', 'getScope'] as const)('delivers nothing when detaching from a caller signal signs out through %s', async (mode) => {
+      let polled: PolledDownloadDescriptorCacheScope | null = { ...SCOPE_A, sessionGeneration: 1 };
+      const cache = createDownloadDescriptorCache({
+        ...(mode === 'getScope' ? { getScope: () => polled } : { scope: SCOPE_A }),
+        now: createClock().now,
+        defaultTtlMs: 60_000,
+      });
+      const { signal } = new AbortController();
+      const removeEventListener = signal.removeEventListener.bind(signal);
+      const detach = vi.spyOn(signal, 'removeEventListener').mockImplementation((...args: Parameters<typeof removeEventListener>) => {
+        if (mode === 'getScope') polled = null;
+        else cache.setScope(null);
+        removeEventListener(...args);
+      });
+      const loaded = createDeferred<ResolvedDownloadDescriptor>();
+      const req = { fileId: 'file_detach_signout', intent: 'download' as const };
+      const results = Promise.allSettled([
+        cache.resolve(req, () => loaded.promise),
+        cache.resolve({ ...req, signal }, () => loaded.promise),
+      ]);
+      loaded.resolve(makeBoundResult('must-not-deliver', SCOPE_A));
+      const stale = { status: 'rejected', reason: { code: 'FILEFN_DESCRIPTOR_CACHE_STALE_RESPONSE' } };
+      expect(await results).toMatchObject([stale, stale]);
+      expect(detach).toHaveBeenCalledTimes(1);
+      expect(cache.size).toBe(0);
+    });
+
+    it.each([
+      ['a SharedArrayBuffer', () => new SharedArrayBuffer(4)],
+      ['a view on a SharedArrayBuffer', () => new Uint8Array(new SharedArrayBuffer(4))],
+      ['a class instance', () => new (class Custom { value = 1; })()],
+    ] as const)('refuses a descriptor holding %s before binding verification', async (_label, makeContent) => {
+      interface BinaryDescriptor { url: string; nested: { content: unknown }[] }
+      const verifyBinding = vi.fn(() => true);
+      const cache = createDownloadDescriptorCache<BinaryDescriptor>({
+        scope: SCOPE_A,
+        now: createClock().now,
+        defaultTtlMs: 60_000,
+        validate: (value) => value as BinaryDescriptor,
+        verifyBinding,
+      });
+      await expect(
+        cache.resolve({ fileId: 'file_shared_memory', intent: 'preview' }, async () => ({
+          url: 'https://storage.example.test/shared-memory',
+          nested: [{ content: makeContent() }],
+        })),
+      ).rejects.toThrow('Unable to clone non-plain download descriptor');
+      expect(verifyBinding).not.toHaveBeenCalled();
+      expect(cache.size).toBe(0);
+    });
   });
 });
