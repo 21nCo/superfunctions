@@ -2,7 +2,7 @@
  * Error system for adapters
  */
 
-import type { WhereClause } from './types.js';
+import type { WhereNode } from './types.js';
 
 export enum AdapterErrorCode {
   // Connection errors
@@ -134,7 +134,7 @@ export class ConstraintViolationError extends AdapterError {
 export class NotFoundError extends AdapterError {
   public override readonly name = 'NotFoundError';
   
-  constructor(model: string, where: WhereClause[]) {
+  constructor(model: string, where: WhereNode[]) {
     super(AdapterErrorCode.NOT_FOUND, `Record not found in ${model}`, {
       context: { model, where },
       retryable: false,
