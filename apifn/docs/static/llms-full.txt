@@ -207,7 +207,11 @@ const doc = fromRouter(router, {
 });
 ```
 
-Use `introspectRouter` when you need route descriptions before generation; `generateOpenAPI` accepts those descriptions. `include` and `exclude` use raw prefix matching on the final path (including `basePath`): `/v1` also matches `/v10`, so end a prefix with `/`. `exclude` applies to every path that passes the optional `include` filter, so an exclusion broader than an include can remove paths that include selected. A prefix ending in `/` keeps the parent path itself: `/v1/internal` stays in the contract, so add `"/v1/internal"` to `exclude` as well when that endpoint is internal (it also matches `/v1/internals`). Restrict included paths deliberately so internal routes do not enter a public contract. See the [core reference](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/core.md) for schema conversion, parsing, validation, and integration hooks.
+Routes are published by default. Mark admin and other internal routes with `meta: { internal: true }` to omit them and their route-only schemas from the generated document. If the route already has metadata, add `internal: true` alongside its existing fields. `hidden: true` is an alias. `fromRouter`, `apifn generate` and `apifn check` fail if a published route has a `$ref` into an internal route, so define shared schemas on a published route. These flags only affect documentation. Protect the route with your usual authorization checks.
+
+Use `introspectRouter` when you need route descriptions before generation. `generateOpenAPI` accepts those descriptions. `introspectRouter` leaves internal routes out, so generating from its output cannot report a `$ref` into one. Use `fromRouter` for that check. `include` and `exclude` use raw prefix matching on the final path, including `basePath`. A prefix of `/v1` also matches `/v10`. A prefix of `/v1/internal/` matches descendants and leaves the parent path eligible. A route is omitted if its metadata marks it internal or its path matches `exclude`, even when it matches `include`.
+
+When compared against a base contract, `apifn check` reports a previously published route marked internal as a breaking removal. Deleting a route that was already internal leaves the published contract unchanged. See the [core reference](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/core.md) for schema conversion, parsing, validation, and integration hooks.
 
 ---
 
@@ -1062,7 +1066,7 @@ const routes = introspectRouter(router, { include: ["/v1"] });
 
 ### generateOpenAPI
 
-Build the document from already-introspected routes. `fromRouter` is `introspectRouter` + `generateOpenAPI`.
+Build the document from already-introspected routes. `fromRouter` does both steps and also fails if a published route has a `$ref` into an internal route.
 
 ```typescript
 import { introspectRouter, generateOpenAPI } from "@apifn/core";
