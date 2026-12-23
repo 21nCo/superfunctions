@@ -138,6 +138,8 @@ describe('version-bound artifact keys', () => {
     ['a key built on an imported source with an empty segment', 'legacy//source.png.gz', 'legacy//source.png'],
     ['a key built on an absolute source with only an extension', '/.png-thumb.png', '/.png'],
     ['a key built on the stem of such a source', '/-thumb.png', '/.png'],
+    ['a key appended to an absolute source that ends in a separator', '/legacy/.webp', '/legacy/'],
+    ['a key built on the stem of a source under the prefix with only an extension', 'filefn/generated-artifacts/-thumb.png', 'filefn/generated-artifacts/.png'],
     ['a key built on a source already under the prefix', 'filefn/generated-artifacts/art_x-thumb.png', 'filefn/generated-artifacts/art_x.png'],
   ])('accepts %s', (_case, key, source) => {
     expect(refusedProcessorKeyReason(key, source)).toBeUndefined();
@@ -145,7 +147,13 @@ describe('version-bound artifact keys', () => {
 
   it.each([
     ['/legacy/source/../../other.png', '/legacy/source.png', 'dot segment'],
-    ['/legacy/../other.png', '/legacy/.png', 'dot segment'],
+    ['/legacy/../other.png', '/legacy/.png', 'absolute key'],
+    ['/_other.png', '/.png', 'absolute key'],
+    ['/.other.png', '/.png', 'absolute key'],
+    ['/-other/name.png', '/.png', 'absolute key'],
+    ['/legacy/_other.png', '/legacy/', 'absolute key'],
+    ['filefn/generated-artifacts/_other.png', 'filefn/generated-artifacts/.png', 'reserved namespace'],
+    ['filefn/generated-artifacts/.other.png', 'filefn/generated-artifacts/.png', 'reserved namespace'],
     ['/elsewhere/other.png', '/legacy/source.png', 'absolute key'],
     ['../other.png', '/.png', 'dot segment'],
     ['/etc/other.png', '/.png', 'absolute key'],

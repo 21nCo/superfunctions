@@ -67,12 +67,17 @@ export function derivedIdSuffix(parts: (string | number | null)[], length = 20):
 /**
  * What `key` adds to the source's key or to that key without its extension, the two forms the bundled processors
  * build on, or `undefined` when it is not built on either. A letter or digit right after it starts another name.
+ * When no file name is left to compare (`/` from `/.png`), only the endings the bundled processors append count:
+ * `-<label>.<extension>`, or `.<extension>` after the whole key.
  */
 function suffixAfterSource(key: string, sourceKey: string): { base: string; suffix: string } | undefined {
   for (const base of [sourceKey, sourceKey.replace(/\.[^/.]+$/, '')]) {
     if (base === '' || !key.startsWith(base)) continue;
     const suffix = key.slice(base.length);
-    if (!/^[\p{L}\p{N}]/u.test(suffix)) return { base, suffix };
+    const built = base.endsWith('/')
+      ? /^-[^/]+\.[^/.]+$/.test(suffix) || (base === sourceKey && /^\.[^/.]+$/.test(suffix))
+      : !/^[\p{L}\p{N}]/u.test(suffix);
+    if (built) return { base, suffix };
   }
   return undefined;
 }
