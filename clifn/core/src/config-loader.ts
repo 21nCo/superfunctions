@@ -92,6 +92,16 @@ function configExtension(value: string): string {
   return path.extname(value).toLowerCase();
 }
 
+/**
+ * Another error's message made safe for a terminal. Its lines and tabs stay, because parse and load errors show code
+ * over several lines; every other control character becomes a visible escape.
+ */
+function takenOverMessage(error: Error): string {
+  return String(error.message)
+    .replace(/\r\n/g, "\n")
+    .replace(/[^\n\t]+/g, (text) => terminalSafe(text));
+}
+
 function untrustedExplicitConfig(configPath: string): ConfigLoaderError {
   return new ConfigLoaderError(
     "CLIFN_CONFIG_UNTRUSTED",
@@ -159,7 +169,7 @@ async function loadJsonConfig(resolvedPath: string): Promise<unknown> {
     const raw = await readFile(resolvedPath, "utf8");
     return JSON.parse(raw) as unknown;
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Invalid JSON config";
+    const message = error instanceof Error ? takenOverMessage(error) : "Invalid JSON config";
     throw new ConfigLoaderError("CLIFN_CONFIG_INVALID", message);
   }
 }
@@ -170,7 +180,7 @@ async function loadModuleConfig(resolvedPath: string): Promise<unknown> {
   if (!SUPPORTED_EXTENSIONS.has(extension)) {
     throw new ConfigLoaderError(
       "CLIFN_CONFIG_UNSUPPORTED",
-      `Unsupported config extension: ${extension || "<none>"}`
+      `Unsupported config extension: ${terminalSafe(extension) || "<none>"}`
     );
   }
 
@@ -239,7 +249,8 @@ export async function loadConfig<T>(options: ConfigLoaderOptions<T> = {}): Promi
       if (error instanceof ConfigLoaderError) {
         throw error;
       }
-      const message = error instanceof Error ? error.message : `Config loading failed for ${resolvedPath}`;
+      const message =
+        error instanceof Error ? takenOverMessage(error) : `Config loading failed for ${terminalSafe(resolvedPath)}`;
       throw new ConfigLoaderError("CLIFN_CONFIG_INVALID", message);
     }
   }
