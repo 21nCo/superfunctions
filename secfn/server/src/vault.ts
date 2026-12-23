@@ -1024,7 +1024,8 @@ export class VaultService {
     const auditNamespace = namespace ?? (tenantId && !scope.namespace
       ? await this.findNamespace({ tenantId, namespace: DEFAULT_NAMESPACE }).catch(() => undefined)
       : null);
-    const auditEnvironment = environment ?? (tenantId && auditNamespace !== undefined
+    // A namespace stored without a tenant leaves null here, which matches only such rows.
+    const auditEnvironment = environment ?? ((tenantId || (tenantId === null && namespace)) && auditNamespace !== undefined
       ? await this.lookupEnvironment({ tenantId, namespaceId: auditNamespace?.id, environment: scope.environment ?? DEFAULT_ENVIRONMENT }).catch(() => null)
       : null);
     const auditScope = { tenantId, namespaceId: auditNamespace?.id, environmentId: auditEnvironment?.id };

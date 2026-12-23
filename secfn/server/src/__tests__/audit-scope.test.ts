@@ -509,6 +509,24 @@ describe("canonical audit scope", () => {
     expect(denied[0].environmentId).toBe(field === "environmentId" ? environment.id : undefined);
   });
 
+  it.each([
+    ["the namespace's own environment", true, { scopes: ["secret:OTHER"] }],
+    ["an inherited environment", false, { scopes: ["secret:OTHER"] }],
+    ["the namespace's own environment, for a token of another environment", true, { environment: "staging", scopes: ["*"] }],
+  ])("files a denied runtime read of a namespace stored without a tenant under the environment it names: %s", async (_label, local, token) => {
+    const { db, secfn } = await setup({ db: new NullTenants(), namespace: undefined, tenantId: undefined });
+    await secfn.vault.createEnvironment({ tenantId, name: "shared", createdBy });
+    await db.create({ model: "secfn_environments", data: { id: "env_shared", tenantId: null, namespaceId: null, name: "shared", createdBy } });
+    const namespace = await secfn.vault.createNamespace({ slug: "team-shared", createdBy });
+    const expected = local ? (await secfn.vault.createEnvironment({ namespaceId: namespace.id, name: "shared", createdBy })).id : "env_shared";
+    const issued = await secfn.vault.createServiceToken({ name: "worker", createdBy, ...token });
+    const response = await secfn.router.handle(new Request(`https://app.test/secfn/runtime/secrets/EXAMPLE?namespaceId=${namespace.id}&environment=shared`, { headers: { authorization: `Bearer ${issued.token}` } }));
+    expect(response.status).toBe(403);
+    const denied = db.dump("secfn_audit_events").filter((event) => event.type === "permission_denied");
+    expect(denied).toHaveLength(1);
+    expect(denied[0]).toMatchObject({ namespaceId: namespace.id, environmentId: expected });
+  });
+
   it("does not read through another tenant's inherited environment when the namespace is stored without a tenant", async () => {
     const { db, secfn } = await setup({ db: new NullTenants(), namespace: undefined, tenantId: undefined });
     await secfn.vault.createEnvironment({ tenantId, name: "shared", createdBy });
