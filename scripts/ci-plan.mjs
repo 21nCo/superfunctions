@@ -28,6 +28,7 @@ const JS_GLOBAL_PATTERNS = [
   /^vitest\.config\.[cm]?[jt]s$/,
   /^tsconfig(?:\..+)?\.json$/,
   /^\.github\/workflows\/ci\.yml$/,
+  /^\.depot\/workflows\/pull-request-ci\.yml$/,
 ];
 
 // Root scripts that no workspace package uses and that no Turbo task runs (SFNS-307); scripts/turbo-cache-merge.mjs
@@ -67,6 +68,7 @@ const STANDALONE_SCRIPT_PATTERNS = STANDALONE_SCRIPTS.map(
 
 const PYTHON_GLOBAL_PATTERNS = [
   /^\.github\/workflows\/ci\.yml$/,
+  /^\.depot\/workflows\/pull-request-ci\.yml$/,
   /^scripts\/ci-plan\.mjs$/,
   /^scripts\/ci-run-python-package\.mjs$/,
   /^scripts\/ci-utils\.mjs$/,

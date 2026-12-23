@@ -4,7 +4,7 @@ import {
   SendfnOptions,
   Platform
 } from '../types';
-import { PushProviderError } from '../errors';
+import { PushProviderError } from 'sendfn/errors';
 import { SendfnDatabaseAdapter } from '../database/adapter';
 import { PushProvider } from './provider';
 import { DeviceTokenManager } from './device-manager';
