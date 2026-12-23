@@ -12,7 +12,7 @@ React, Svelte, and Solid adapters bind these services to their lifecycle systems
 import { createPopoverController } from '@uifn/core'
 import { acquireUIFnDomPlatform, createUIFnOverlayDomBinding } from '@uifn/dom'
 
-const controller = createPopoverController()
+const controller = createPopoverController({}, { scopeId: 'account-popover' })
 const lease = acquireUIFnDomPlatform({ root: trigger.ownerDocument })
 const binding = createUIFnOverlayDomBinding({
   platform: lease.platform,
@@ -81,6 +81,8 @@ const scope = createUIFnDomScope({
 
 scope.destroy()
 ```
+
+The environment of a DOM scope needs no `scopeId`, `hydrationSeed` or `generateId`; a scope without one gets a unique `scopeId`. Controllers rendered on the server need an ID source of their own, because a DOM scope exists only in the browser.
 
 Imports do not read browser globals. The same contracts work with same-origin iframe documents and open shadow roots. Optional capability failures use stable uifn errors rather than ambient `ReferenceError`s.
 
