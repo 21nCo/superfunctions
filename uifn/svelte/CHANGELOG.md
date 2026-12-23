@@ -2,7 +2,7 @@
 
 ## 0.0.37
 
-- Updating a part whose `style` string has not changed no longer rewrites its style attribute, so an open Select or Combobox popup keeps its measured size and position while the keyboard moves the highlight, without `ResizeObserver` loop errors.
+- Update exact UIfn pins for the popup width fix in `@uifn/dom`: an open Select, Combobox or Autocomplete popup keeps its size while the keyboard moves the highlight.
 
 ## 0.0.36
 

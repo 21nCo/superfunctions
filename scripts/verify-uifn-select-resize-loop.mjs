@@ -30,23 +30,14 @@ function block(text, start) {
   return '';
 }
 
-// 1. The fix: an unchanged style string never rewrites the style attribute.
-const propsFile = 'uifn/svelte/lib/internal/props.ts';
-const props = code(propsFile);
-const unchanged = "if (inlineStyle?.text === attributes.style) {";
-const kept = block(props, unchanged);
-check(count(props, unchanged) === 1
-  && kept === "{ if (node.getAttribute('style') !== inlineStyle.applied) { redeclare(node.style, declarationsToRestore(node.style, inlineStyle.declarations), appliedStyles); } }",
-`${propsFile}: an unchanged string must be put back only through CSSOM, and only when the attribute changed`);
-const rewritten = block(props, `${unchanged}${kept.slice(1)} else {`);
-const rewrite = "node.setAttribute('style', applied)";
-check(rewritten.includes(rewrite) && count(props, rewrite) === 1,
-  `${propsFile}: the style attribute must be rewritten only when the string changed`);
-check(rewritten.includes('clearAppliedStyles();') && rewritten.includes('inlineStyle = { text: attributes.style, original, applied, declarations: parseDeclarations(parser, attributes.style), };'),
-  `${propsFile}: the applied string must be cleared and remembered inside that same condition`);
-const redeclare = block(props, 'function redeclare(style: CSSStyleDeclaration, declarations: WrittenDeclaration[], owned: Set<string>): void {');
-check(redeclare.includes('longhands.forEach((longhand) => style.removeProperty(longhand)); style.setProperty(name, value, priority);') && !/setAttribute|cssText/.test(redeclare),
-  `${propsFile}: redeclare() must set each declaration again through CSSOM, never through the style text`);
+// 1. The fix: the popup copies its reference's width as a length that reads back the same from style text.
+const popupFile = 'uifn/dom/src/popup.ts';
+const popup = code(popupFile);
+check(block(popup, 'function stableWidth(width: number): string {') === '{ return `${Math.ceil(width * 100) / 100}px`; }',
+  `${popupFile}: stableWidth() must round a measured width up to two decimals`);
+check(block(popup, 'if (options.matchReferenceWidth) {') === "{ const referenceWidth = reference()?.getBoundingClientRect().width ?? 0; if (referenceWidth > 0) node.style.minInlineSize = stableWidth(referenceWidth); }"
+  && count(popup, 'minInlineSize') === 1,
+`${popupFile}: the popup must write its reference's width only through stableWidth()`);
 
 // 2. The cases run for Svelte and are neither skipped nor expected to fail.
 const scenarioFile = 'uifn/dom/browser/adapters/scenario.ts';
@@ -78,6 +69,9 @@ for (const [title, steps] of [
     "await page.addStyleTag({ content: '[role=\"combobox\"] { box-sizing: border-box; width: 200.359375px; }' });",
     ...openSelect,
     "await expect(list).toHaveAttribute('data-uifn-positioned', 'true');",
+    'const [measured, rewritten] = await list.evaluate((node) => { const before = node.getBoundingClientRect().width;',
+    "const text = node.getAttribute('style') ?? ''; node.removeAttribute('style'); node.setAttribute('style', text); return [before, node.getBoundingClientRect().width]; });",
+    'expect(rewritten).toBe(measured);',
     "for (const [key, label] of [['End', 'Option 40'], ['Home', 'Option 1']] as const) {",
     'await trigger.evaluate((node, name) => new Promise<void>((done) => { requestAnimationFrame(() => {',
     "node.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true }));",

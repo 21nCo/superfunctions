@@ -131,13 +131,23 @@ for (const framework of ADAPTER_FRAMEWORKS) {
   test(`${framework} Select keeps its popup size while the keyboard moves the highlight`, async ({ page }) => {
     await mountAdapterScenario(page, framework, 'long-popups');
     // Browsers write 200.359375px (a whole number of 1/64px layout units) out as 200.359px, which lays out one unit
-    // narrower. A popup whose style text is rewritten therefore shrinks, and its resize observer reports a loop.
+    // narrower. A popup that copies that width shrinks when a framework rewrites its style attribute, and its resize
+    // observer reports a loop.
     await page.addStyleTag({ content: '[role="combobox"] { box-sizing: border-box; width: 200.359375px; }' });
     const trigger = page.getByRole('combobox', { name: 'Long select' });
     await trigger.focus();
     await page.keyboard.press('ArrowDown');
     const list = await controlledList(page, trigger);
     await expect(list).toHaveAttribute('data-uifn-positioned', 'true');
+    const [measured, rewritten] = await list.evaluate((node) => {
+      const before = node.getBoundingClientRect().width;
+      const text = node.getAttribute('style') ?? '';
+      // Chromium does not parse an unchanged value again.
+      node.removeAttribute('style');
+      node.setAttribute('style', text);
+      return [before, node.getBoundingClientRect().width];
+    });
+    expect(rewritten).toBe(measured);
 
     for (const [key, label] of [['End', 'Option 40'], ['Home', 'Option 1']] as const) {
       // Move the highlight inside a frame, so resize observers run before the popup's deferred refresh.
