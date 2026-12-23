@@ -12,4 +12,6 @@
   accept their `customer` object by setting `checkout.allowClientCustomer`.
 - An Apple refund of an older charge no longer undoes access restored while
   StoreKit was being read, and a newer event on another charge no longer settles
-  a refund notice without a StoreKit read.
+  a refund notice without a StoreKit read. A late refund of a charge the
+  subscription replaced leaves the newer charge and its period in place, and a
+  reversal of a refunded renewal is ordered by that renewal's own refund.

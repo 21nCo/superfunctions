@@ -862,6 +862,43 @@ describe('Apple refund settlement', () => {
       expect(await env.billfn.getEntitlements(env.subject)).toMatchObject({ ok: true, data: { entitlements: { status: 'inactive' } } });
     });
 
+    it('orders a reversal of a refunded renewal by the refund, not by the newer event on the charge it replaced', async () => {
+      const { env, row, signedDate, deliver } = await unlinkedRefund();
+      Object.assign(env.live, { transactionId: 'txn_b', status: 5, ...period(PERIOD_B) });
+      writeDuringRead(env, signedDate + 500, { status: 'canceled' });
+      expect((await deliver()).ok).toBe(true);
+      expect(await row()).toMatchObject({ status: 'canceled', providerChargeId: 'txn_b' });
+      const activate = (id: string, type: string, charge: string, start: number, signedAt: number) =>
+        env.deliver(id, type, charge, undefined, { status: 1, signedDate: signedAt, fields: { revocationDate: undefined, ...period(start) } });
+
+      // Older than the refund, or on the replaced charge and older than its newer event: neither restores access.
+      expect((await activate('notif_renew_b', 'DID_RENEW', 'txn_b', PERIOD_B, signedDate - 100)).ok).toBe(true);
+      expect((await activate('notif_renew_a', 'DID_RENEW', 'txn_refund', PERIOD_A, signedDate + 200)).ok).toBe(true);
+      expect(await row()).toMatchObject({ status: 'canceled', providerChargeId: 'txn_b' });
+
+      // Apple reversed the refund before the other charge's event was signed.
+      expect((await activate('notif_reversed_b', 'REFUND_REVERSED', 'txn_b', PERIOD_B, signedDate + 250)).ok).toBe(true);
+      expect(await row()).toMatchObject({ status: 'active', providerChargeId: 'txn_b' });
+      expect(await env.billfn.getEntitlements(env.subject)).toMatchObject({ ok: true, data: { entitlements: { status: 'active' } } });
+
+      // The refund is older than its reversal, so a later copy of it does not take access away again.
+      expect((await env.deliver('notif_refund_b_copy', 'REFUND', 'txn_b', undefined, { status: 5, signedDate, fields: period(PERIOD_B) })).ok).toBe(true);
+      expect(await row()).toMatchObject({ status: 'active', providerChargeId: 'txn_b' });
+    });
+
+    it.each([
+      ['signed before', -1500, PERIOD_A], ['signed after', 0, PERIOD_A], ['with the same period, signed before', -1500, PERIOD_B]
+    ])('keeps a refunded renewal bound when StoreKit confirms the refund of the charge it replaced (%s)', async (_case, offset, start) => {
+      const { env, row, chargeA, storeKit } = await refundedRenewal();
+      const before = await row();
+      storeKit(chargeA, start, 5);
+      const signedDate = Date.parse('2026-11-10T00:00:03.000Z') + offset;
+
+      expect((await env.deliver('notif_refund_a', 'REFUND', chargeA, undefined, { status: 5, signedDate, fields: period(start) })).ok).toBe(true);
+      expect(await row()).toEqual(before);
+      expect(await env.billfn.getEntitlements(env.subject)).toMatchObject({ ok: true, data: { entitlements: { status: 'inactive' } } });
+    });
+
     it('keeps a renewal bound while a confirmed refund of an unlinked renewal is read', async () => {
       const clock = { current: Date.parse('2026-11-10T00:00:00.000Z') };
       const env = await subscribed({ clock, purchasedAt: PERIOD_A });

@@ -129,6 +129,11 @@ const TABLES = {
 } as const;
 
 const PROVIDER_EVENT_OCCURRED_AT_METADATA_KEY = 'billfnProviderEventOccurredAt';
+/**
+ * The event time of the charge a confirmed refund bound while a newer event on another charge set the provider-state
+ * time: `{ providerChargeId, occurredAt }`. Events on that charge are ordered by it, every other event by the state time.
+ */
+const PROVIDER_CHARGE_EVENT_METADATA_KEY = 'billfnProviderChargeEvent';
 /** Refund metadata naming the provider event that settled the refund. */
 const REFUND_SETTLEMENT_METADATA_KEY = 'billfnSettlement';
 /** When the committed provider mutation that set the provider-state time started; it opens that mutation's window. */
@@ -4399,8 +4404,28 @@ async function applyVerificationState(
         message: 'The provider record names a reference another subscription holds'
       });
     }
-    const order = baseSubscription && input.occurredAt ? orderProviderEvent(baseSubscription, input.occurredAt) : 'apply';
-    // A newer event on the charge the row holds does not outdate a revocation the provider confirmed for another charge.
+    const order = baseSubscription && input.occurredAt
+      ? orderProviderEvent(baseSubscription, input.occurredAt, input.state.providerChargeId)
+      : 'apply';
+    if (
+      input.revocationRead && baseSubscription && order !== 'reconcile' && reducesAccess(input.state) &&
+      (await isEarlierCharge(deps, baseSubscription, input.state, order === 'skip'))
+    ) {
+      // The provider confirmed the refund of a charge older than the one the row holds: the row keeps its charge and
+      // period. The notice settles only against the current row, so one that changed since the read is judged again.
+      const current = await getSubscriptionById(deps, baseSubscription.id);
+      if (current && current.updatedAt !== baseSubscription.updatedAt) {
+        baseSubscription = current;
+        continue;
+      }
+      deps.metrics.track('reconciliation.event.skipped', {
+        provider: baseSubscription.provider,
+        providerEventId: input.providerEventId,
+        reason: 'not_current_charge'
+      });
+      return null;
+    }
+    // A newer event on the charge the row holds does not outdate a revocation the provider confirmed for a later charge.
     const confirmedOtherCharge = input.revocationRead && baseSubscription?.providerChargeId !== input.state.providerChargeId;
     if (baseSubscription && order === 'skip' && !confirmedOtherCharge) {
       // The older event's state is skipped, but a reference it adds still belongs to this subscription.
@@ -4463,7 +4488,8 @@ async function applyVerificationState(
     const merged = input.price
       ? mergeJson(mergeJson(input.metadataDefaults, baseSubscription?.metadata), input.state.raw)
       : baseSubscription?.metadata;
-    const mergedMetadata = input.keepMutationWindow ? merged : withoutMutationWindow(merged);
+    const { [PROVIDER_CHARGE_EVENT_METADATA_KEY]: _chargeEvent, ...mergedMetadata } =
+      (input.keepMutationWindow ? merged : withoutMutationWindow(merged)) ?? {};
     const providerStateAt = providerStateTimeFor(input.occurredAt, supersededBefore, baseSubscription);
     // Catalog-free revocation keeps the current row's selection, including after a lost write.
     const { planKey, priceId, provider } = input.price
@@ -4484,6 +4510,11 @@ async function applyVerificationState(
             [PROVIDER_EVENT_OCCURRED_AT_METADATA_KEY]: providerStateAt,
             ...(input.committedAt ? { [PROVIDER_MUTATION_STARTED_AT_METADATA_KEY]: input.liveStateObservedAt } : {})
           }
+        : {}),
+      // The state time never moves back, so a charge whose event is older than it keeps its own time.
+      ...(baseSubscription && input.occurredAt && input.state.providerChargeId &&
+        isProviderEventOlderThanSubscription(baseSubscription, input.occurredAt)
+        ? { [PROVIDER_CHARGE_EVENT_METADATA_KEY]: { providerChargeId: input.state.providerChargeId, occurredAt: input.occurredAt } }
         : {}),
       // A row an import creates stays pending until `settleImportBinding` accepts it.
       ...(input.importReference && !baseSubscription ? { [BILLFN_IMPORT_PENDING_METADATA_KEY]: true } : {})
@@ -7065,7 +7096,7 @@ async function applyParsedWebhookEvent(
 ) {
   const { subscription, billingAccount } = projection;
   const state = event.billingState;
-  const order = subscription && event.occurredAt ? orderProviderEvent(subscription, event.occurredAt) : 'apply';
+  const order = subscription && event.occurredAt ? orderProviderEvent(subscription, event.occurredAt, state.providerChargeId) : 'apply';
   const accessReduced = reducesAccess(state);
   const transactionScoped = accessReduced && (
     event.refund?.scope === 'transaction' || (providerName === 'apple' && state.subscriptionStatus === 'canceled') ||
@@ -7162,6 +7193,23 @@ function lostAccessSinceRead(atRead: BillFnSubscription, current: BillFnSubscrip
 /** Whether `current` regained the access `atRead` lacked, while `state` takes access away. */
 function regainedAccessSinceRead(atRead: BillFnSubscription, current: BillFnSubscription, state: VerifiedBillingState) {
   return entitlementStatus(atRead.status) === 'inactive' && entitlementStatus(current.status) !== 'inactive' && reducesAccess(state);
+}
+
+/**
+ * Whether `state` names another charge that is older than the one the row holds: its period starts earlier or, for a
+ * notice older than the row's state (`outOfOrder`) when the periods do not order them, the row replaced it or it is the
+ * row's first charge (its subscription reference).
+ */
+async function isEarlierCharge(deps: ServiceDeps, subscription: BillFnSubscription, state: VerifiedBillingState, outOfOrder: boolean) {
+  const charge = state.providerChargeId;
+  if (!charge || charge === subscription.providerChargeId) return false;
+  const readStart = Date.parse(state.currentPeriodStart ?? '');
+  const rowStart = Date.parse(subscription.currentPeriodStart ?? '');
+  if (readStart !== rowStart && Number.isFinite(readStart) && Number.isFinite(rowStart)) return readStart < rowStart;
+  return outOfOrder && (
+    (Boolean(subscription.providerChargeId) && charge === subscription.providerSubscriptionId) ||
+    (await replacedReferencesOf(deps, subscription)).includes(charge)
+  );
 }
 
 /** StoreKit revocations and access-preserving observations must describe the bound charge. */
@@ -8617,9 +8665,14 @@ function isProviderEventOlderThanSubscription(subscription: BillFnSubscription, 
  * inside the open window of the committed provider mutation that set that
  * state (after the provider call started, up to and including when it
  * returned) cannot be ordered against the mutation and is never applied over
- * it: the subscription is reconciled with a provider read instead.
+ * it: the subscription is reconciled with a provider read instead. An event on
+ * a charge that keeps its own event time is ordered by that time.
  */
-function orderProviderEvent(subscription: BillFnSubscription, occurredAt: string): 'apply' | 'skip' | 'reconcile' {
+function orderProviderEvent(
+  subscription: BillFnSubscription,
+  occurredAt: string,
+  providerChargeId?: string
+): 'apply' | 'skip' | 'reconcile' {
   const startedAt = readMutationStartedAt(subscription);
   const stateAt = readProviderStateOccurredAt(subscription);
   const startTime = startedAt ? parseProviderEventTime(startedAt) : null;
@@ -8627,6 +8680,13 @@ function orderProviderEvent(subscription: BillFnSubscription, occurredAt: string
   const incomingTime = parseProviderEventTime(occurredAt);
   if (startTime !== null && stateTime !== null && incomingTime !== null && incomingTime > startTime && incomingTime <= stateTime) {
     return 'reconcile';
+  }
+  const chargeEvent = asRecord(asRecord(subscription.metadata)?.[PROVIDER_CHARGE_EVENT_METADATA_KEY]);
+  const chargeTime = chargeEvent && providerChargeId && chargeEvent.providerChargeId === providerChargeId
+    ? parseProviderEventTime(readString(chargeEvent, 'occurredAt') ?? '')
+    : null;
+  if (chargeTime !== null && incomingTime !== null) {
+    return incomingTime < chargeTime ? 'skip' : 'apply';
   }
   return isProviderEventOlderThanSubscription(subscription, occurredAt) ? 'skip' : 'apply';
 }
