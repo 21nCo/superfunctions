@@ -52,6 +52,8 @@ describe("probeRoute", () => {
     const target = await listener((_request, response) => { response.writeHead(200); response.end(); });
     const redirect = await listener((_request, response) => { response.writeHead(302, { location: `http://127.0.0.1:${target.port}/elsewhere` }); response.end(); });
     expect(await probeRoute(input(redirect.port))).toMatchObject({ ok: false, state: "redirect", status: 302 });
+    // A caller that asks for exactly this redirect gets it, still unfollowed.
+    expect(await probeRoute(input(redirect.port, { expectedStatus: 302 }))).toMatchObject({ ok: true, state: "healthy", status: 302 });
     expect(target.seen).toEqual([]);
     // Even a redirect to the route itself is no answer from the route.
     expect(await probeRoute(input(redirect.port, { expectedStatus: 200 }))).toMatchObject({ ok: false });

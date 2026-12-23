@@ -592,8 +592,9 @@ export class FilePortRegistry {
         });
       }
       state.allocations.push(...planned);
-      state.invocations.push({ id: input.invocationId, projectId: input.projectId, instanceId: input.instanceId, profile: input.profile, state: "planning", createdAt: now, updatedAt: now,
+      state.invocations.push({ id: input.invocationId, projectId: input.projectId, instanceId: input.instanceId, profile: input.profile, state: input.initialState ?? "planning", createdAt: now, updatedAt: now,
         ownerJournal: true,
+        ...(input.owners?.length ? { owners: input.owners.map((owner) => ({ ...owner })) } : {}),
         ...(input.replacingInvocationId ? { replacingInvocationId: input.replacingInvocationId } : {}),
         ...(input.proxyListenerPorts?.length ? { proxyListenerPorts: [...input.proxyListenerPorts] } : {}) });
       return planned;

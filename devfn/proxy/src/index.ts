@@ -424,6 +424,8 @@ export interface CaddyProxyControllerOptions {
   supervisorCommand?: { command: string; args: string[] };
   /** Called with each Caddy process this controller spawns, as soon as it is spawned, whether or not its start is then confirmed. */
   onCaddySpawned?: (child: ChildProcess) => void;
+  /** Optional environment override for proxy port settings resolution. */
+  env?: NodeJS.ProcessEnv;
 }
 
 export class CaddyProxyController implements SupervisorController {
@@ -552,8 +554,8 @@ export class CaddyProxyController implements SupervisorController {
       const candidateRoutes = [...kept, ...selected];
       // Render exactly as activation does: activated siblings use their
       // private certificate snapshots, not sources that may since be gone.
-      const effective = await effectiveProxySettings(this.stateDir);
-      if (effective.running && effective.requested === undefined) requestedProxySettings();
+      const effective = await effectiveProxySettings(this.stateDir, this.options.env);
+      if (effective.running && effective.requested === undefined) requestedProxySettings(this.options.env);
       if (effective.running && effective.requested && !sameProxySettings(effective.settings, effective.requested)) throw proxySettingsConflict(effective.settings, effective.requested, effective.owner?.pid);
       const settings = effective.settings;
       const config = this.renderState({ version: 1, routes: candidateRoutes }, await ipv6LoopbackAvailable(), settings);
@@ -895,7 +897,7 @@ export class CaddyProxyController implements SupervisorController {
     await mkdir(this.stateDir, { recursive: true, mode: 0o700 });
     const candidate = `${this.configPath}.candidate`;
     // A running DevFn Caddy keeps the ports it started with; only a start uses the requested ones.
-    const effective = await effectiveProxySettings(this.stateDir);
+    const effective = await effectiveProxySettings(this.stateDir, this.options.env);
     const settings = !effective.running && this.restartSettings ? this.restartSettings : effective.settings;
     await writeFile(candidate, this.renderState(next, await ipv6LoopbackAvailable(), settings), { encoding: "utf8", mode: 0o600 });
     try { await execFileAsync(caddy, ["validate", "--config", candidate, "--adapter", "caddyfile"], { timeout: 10_000 }); }
@@ -1158,8 +1160,8 @@ export class CaddyProxyController implements SupervisorController {
       if (routes.length === 0 && !await this.hasInstanceRoutes(selectedOwner)) { await this.pruneWithoutJournal(); return []; }
       if (routes.length) {
         // New routes would reconfigure a Caddy that is running with other ports.
-        const effective = await effectiveProxySettings(this.stateDir);
-        if (effective.running && effective.requested === undefined) requestedProxySettings();
+        const effective = await effectiveProxySettings(this.stateDir, this.options.env);
+        if (effective.running && effective.requested === undefined) requestedProxySettings(this.options.env);
         if (effective.running && effective.requested && !sameProxySettings(effective.settings, effective.requested)) throw proxySettingsConflict(effective.settings, effective.requested, effective.owner?.pid);
       }
       const state = await this.read();
