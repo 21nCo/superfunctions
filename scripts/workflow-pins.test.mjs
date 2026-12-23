@@ -57,6 +57,7 @@ test('a dev push keeps one waiting run per workflow, and a merged pull request s
   const pushed = Object.keys(texts).filter((file) => /^ +(?:branches: \[.*\bdev\b.*\]|- ["']?dev["']?)$/m.test(trigger(texts[file], 'push') ?? ''));
   assert.ok(pushed.length > everyCommit.length);
   for (const file of everyCommit) assert.ok(pushed.includes(file), file);
+  assert.ok(group(texts['ci.yml']).endsWith(" || format('run-{0}', github.run_id) }}") && !group(texts['ci.yml']).includes('github.ref'), 'every CI push run keeps a group of its own');
   for (const file of pushed.filter((file) => !everyCommit.includes(file))) {
     assert.equal(
       group(texts[file]),
@@ -70,6 +71,9 @@ test('a dev push keeps one waiting run per workflow, and a merged pull request s
   assert.equal(trigger(merged, 'pull_request').trim(), 'pull_request:\n    types: [closed]');
   assert.match(merged, /^ {4}if: github\.repository == '21nCo\/superfunctions' && \(github\.event\.pull_request\.merged\)$/m);
   assert.match(merged, /^ {4}concurrency:\n {6}group: \$\{\{ matrix\.group \}\}-pr-\$\{\{ github\.event\.pull_request\.number \}\}\n {6}cancel-in-progress: true\n {4}uses: \.\/\.github\/workflows\/no-op\.yml$/m);
+  for (const text of [merged, texts['no-op.yml']]) assert.match(text, /^permissions: \{\}$/m);
+  assert.equal(texts['no-op.yml'].match(/runs-on:/g).length, 1);
+  assert.match(texts['no-op.yml'], /^ {4}if: github\.repository == '21nCo\/superfunctions' && \(false\)$/m);
   const listed = merged.match(/^ {8}group:\n((?: {10}- .+\n)+)/m)[1].trim().split(/\s*- /).filter(Boolean);
   // The preview deploys, and the edit check and this workflow start no package work.
   const notStopped = ['uifn-catalogs-cloudflare-preview.yml', 'uifn-version-bump-retarget.yml', 'merged-pull-request.yml'];
