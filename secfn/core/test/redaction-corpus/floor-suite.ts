@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 
 import { afterAll, describe, expect, it } from "vitest";
 
-import { declaredLabels, flatten, fragments, resolveSpan, runCase, type CaseFloor, type Driver } from "./evaluate.js";
+import { declaredLabels, flatten, fragments, holdsUnknownMarker, resolveSpan, runCase, type CaseFloor, type Driver } from "./evaluate.js";
 import { buildInput, type RedactionCase } from "./schema.js";
 
 const here = (path: string) => fileURLToPath(new URL(path, import.meta.url));
@@ -56,13 +56,17 @@ export function expectCoverage(cases: readonly RedactionCase[], selects: (source
   }
 }
 
-/** Every hidden and safe span is in its input, no hidden span is inside safe text, and fragments are distinctive. */
+/**
+ * Every hidden and safe span is in its input, no hidden span is inside safe text, and fragments are distinctive.
+ * A hidden span standing for a value that cannot be read has no fixture text to compare; it is always recorded as missed.
+ */
 export function expectSpansLocated(cases: readonly RedactionCase[]): void {
   for (const testCase of cases) {
     const input = buildInput(testCase);
     const safe = (testCase.safe ?? []).map((spec) => resolveSpan(input, spec));
     for (const spec of testCase.hidden) {
       const { text, path, scoped } = resolveSpan(input, spec);
+      if (holdsUnknownMarker(text)) continue;
       // A scoped span only has to stay out of its own field, so safe text at another path may hold it.
       const overlapping = safe.filter((kept) => (!scoped || kept.path === undefined || kept.path === path || kept.path.startsWith(`${path}.`) || path!.startsWith(`${kept.path}.`)) && kept.text.includes(text));
       expect(overlapping.map((kept) => kept.text), `${testCase.id}: ${text}`).toEqual([]);
@@ -72,6 +76,7 @@ export function expectSpansLocated(cases: readonly RedactionCase[]): void {
       const text = typeof input === "string" ? input : flatten(input, { stacks: false });
       for (const spec of testCase.hidden) {
         const { text: secret } = resolveSpan(input, spec);
+        if (holdsUnknownMarker(secret)) continue;
         const parts = secret.split(/[\s,;&#"'=:/@?]+/).filter(Boolean);
         if (parts.length > 1) expect(parts.filter((part) => part.length < 3), `${testCase.id}: short fragments of ${secret}`).toEqual([]);
         for (const part of fragments(secret)) {

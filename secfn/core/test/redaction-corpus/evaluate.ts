@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, KeyObject, randomBytes, webcrypto } from "node:crypto";
 import { isDeepStrictEqual, types } from "node:util";
 
 import ts from "typescript";
@@ -148,6 +148,9 @@ function involvesProxy(value: object): boolean {
   return false;
 }
 
+/** Node 18 has no global `CryptoKey`; it exposes the class on `webcrypto` instead. */
+const CRYPTO_KEY = globalThis.CryptoKey ?? (webcrypto as unknown as { CryptoKey: typeof globalThis.CryptoKey }).CryptoKey;
+
 const PRIVATE_MEMBERS = new WeakMap<object, boolean>();
 
 /** Whether a class itself declares a `#private` member, by its syntax: `#` in a string or comment does not count. */
@@ -174,7 +177,8 @@ function declaresPrivateMember(constructor: object, source: string): boolean {
 function holdsUnreadableState(value: object): boolean {
   const builtIn = isReadableBuiltIn(value);
   if (!builtIn) {
-    if (types.isArgumentsObject(value) || types.isKeyObject(value) || types.isCryptoKey(value) || types.isPromise(value)
+    // Keys are told apart by prototype: `types.isKeyObject` and `types.isCryptoKey` read properties of the value.
+    if (types.isArgumentsObject(value) || value instanceof KeyObject || value instanceof CRYPTO_KEY || types.isPromise(value)
       || types.isWeakMap(value) || types.isWeakSet(value) || types.isGeneratorObject(value) || types.isExternal(value)
       || types.isModuleNamespaceObject(value)) return true;
     if (Reflect.ownKeys(value).some((key) => !Object.prototype.propertyIsEnumerable.call(value, key))) return true;

@@ -9,7 +9,7 @@ import { allCases, casesByProduct } from "./cases/index.js";
 import { drivers } from "./drivers/index.js";
 import { createOAuthDriver, oauthDetails, oauthDriver } from "./drivers/oauth.js";
 import { redactOAuthValue } from "./drivers/vendor/oauth-core-0.2.2-redaction.js";
-import { evaluate, flatten, resolveCase, runCase, type CaseFloor, type Driver } from "./evaluate.js";
+import { evaluate, flatten, resolveCase, runCase, snapshot, type CaseFloor, type Driver } from "./evaluate.js";
 import { describeFloor, expectCoverage, expectFloorShape, expectSpansLocated, expectedDetails, verifyAndRecordFloor, type FloorFile } from "./floor-suite.js";
 import { buildInput, fake, isBuilder, validateCase, validateManifest, type RedactionCase } from "./schema.js";
 import { findSecretLiterals } from "./secret-literals.js";
@@ -615,6 +615,37 @@ describe("redaction corpus harness hardening", () => {
         expect(floor.hidden, mode).toEqual([]);
         expect(floor.kept, mode).toEqual([]);
       }
+    });
+
+    it("locates path-only spans on separate unreadable fields without comparing them, and credits neither", async () => {
+      const testCase: RedactionCase = {
+        ...sample(),
+        input: { build: () => ({ secret: throwing(), state: throwing() }) },
+        hidden: [{ path: "secret" }],
+        safe: [{ path: "state" }],
+      };
+      expect(() => expectSpansLocated([testCase])).not.toThrow();
+      const { floor } = await runCase(createOAuthDriver(() => ({ secret: "[REDACTED]", state: "ok" })), testCase);
+      expect(floor).toMatchObject({ hidden: [], kept: [] });
+      expect(floor.missed).toHaveLength(1);
+      expect(floor.lost).toHaveLength(1);
+      // Readable text is still compared.
+      const overlapping: RedactionCase = { ...testCase, input: { secret: "test-overlap", state: "test-overlap" } };
+      expect(() => expectSpansLocated([overlapping])).toThrow();
+    });
+
+    it("runs no getter stored under a symbol that Node's key objects use", () => {
+      const symbols = [createSecretKey(Buffer.from("test-key-object")), cryptoKey].flatMap((key) => Object.getOwnPropertySymbols(key));
+      let reads = 0;
+      const accessors = () => Object.defineProperties({}, Object.fromEntries(symbols.map((key) => [key, {
+        enumerable: true,
+        get() { reads += 1; return undefined; },
+      }]))) as object;
+      for (const value of [accessors(), Object.create(accessors()) as object]) {
+        flatten({ value });
+        snapshot({ value });
+      }
+      expect(reads).toBe(0);
     });
 
     it("runs no trap of a proxy whose descriptors look readable, as a value or as a prototype", async () => {
