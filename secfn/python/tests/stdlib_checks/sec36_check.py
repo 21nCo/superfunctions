@@ -13,9 +13,10 @@ import types
 from enum import Enum
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Iterator, List, Set, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Set, Tuple
 
 PACKAGE = Path(__file__).resolve().parents[2] / "secfn"
+MAX_READS_PER_CHARACTER = 4
 
 
 def load_scanning() -> Tuple[Any, Any]:
@@ -56,63 +57,55 @@ def load_scanning() -> Tuple[Any, Any]:
 SCANNER, REDACTION = load_scanning()
 
 
-class CountingText(str):
-    """Text that adds the characters read from it to a shared meter.
+class CountedChar:
+    """One character of a CountedText; comparing or hashing it is counted."""
 
-    Text taken from it (a slice, a split part) shares the meter, so searching
-    a copied window counts like searching the original text.
-    """
+    def __init__(self, char: str, meter: List[int]) -> None:
+        self._char = char
+        self._meter = meter
 
-    meter: List[int]
+    def __eq__(self, other: object) -> bool:
+        self._meter[0] += 1
+        return self._char == (other._char if isinstance(other, CountedChar) else other)
 
-    def __getitem__(self, key: Any) -> str:
-        part: str = metered(str.__getitem__(self, key), self.meter)
-        self.meter[0] += len(part)
-        return part
-
-    def __iter__(self) -> Iterator[str]:
-        self.meter[0] += len(self)
-        return str.__iter__(self)
-
-    def __contains__(self, value: object) -> bool:
-        return self.find(str(value)) != -1
+    def __hash__(self) -> int:
+        self._meter[0] += 1
+        return hash(self._char)
 
     def __str__(self) -> str:
-        return self
-
-    def find(self, value: str, start: Any = None, end: Any = None) -> int:  # type: ignore[override]
-        first, stop, _ = slice(start, end).indices(len(self))
-        index = str.find(self, value, first, stop)
-        self.meter[0] += max(0, (stop if index == -1 else index + len(value)) - first)
-        return index
+        raise TypeError("the search must not copy the text into a plain string")
 
 
-def metered(result: Any, meter: List[int]) -> Any:
-    """Attach the meter to text, or to each text in a list or tuple."""
-    if isinstance(result, str):
-        text = CountingText(result)
-        text.meter = meter
-        return text
-    if isinstance(result, (list, tuple)):
-        return type(result)(metered(item, meter) for item in result)
-    return result
+class CountedText:
+    """Text whose every read is added to a shared meter.
 
+    It is deliberately not a str. A native string or regex search hides how
+    much text it reads, however it is called (`text.find(value)`,
+    `str.find(text, value)`, `re.search`), so here each one raises instead of
+    going uncounted. Slices and characters stay counted, so a copied window
+    cannot be searched for free either.
+    """
 
-def reads_all(name: str) -> Any:
-    """Return the named str method, counted as reading the whole text."""
-    native = getattr(str, name)
+    def __init__(self, text: str, meter: List[int]) -> None:
+        self._text = text
+        self._meter = meter
 
-    def method(self: CountingText, *args: Any, **kwargs: Any) -> Any:
-        self.meter[0] += len(self)
-        return metered(native(self, *args, **kwargs), self.meter)
+    def __len__(self) -> int:
+        return len(self._text)
 
-    return method
+    def __getitem__(self, key: Any) -> Any:
+        part = self._text[key]
+        self._meter[0] += len(part)
+        kind = CountedText if isinstance(key, slice) else CountedChar
+        return kind(part, self._meter)
 
+    def __iter__(self) -> Iterator[CountedChar]:
+        for char in self._text:
+            self._meter[0] += 1
+            yield CountedChar(char, self._meter)
 
-for method_name in (
-    "count index rfind rindex replace split rsplit splitlines partition rpartition"
-).split():
-    setattr(CountingText, method_name, reads_all(method_name))
+    def __str__(self) -> str:
+        raise TypeError("the search must not copy the text into a plain string")
 
 
 def pattern(name: str, regex: str, entropy: Any = None) -> Any:
@@ -142,14 +135,15 @@ def long_line(count: int) -> Tuple[str, Set[str]]:
     return f"{keys} {url} {bare} test-password end", values
 
 
-def scan_work(text: str, search: Any = REDACTION.occurrence_spans) -> Tuple[Any, int, int]:
+def scan_work(text: str) -> Tuple[Any, int, int]:
     """Scan text; return its one result and the value search's work.
 
-    The work is the characters the search reads from the content and the
-    number of Python lines it runs, which includes preparing the values.
+    The work is the reads the search makes of the content and the number of
+    Python lines it runs, which includes preparing the values.
     """
     real = SCANNER.occurrence_spans
     meter = [0]
+    calls = 0
     lines = 0
 
     def trace(frame: Any, event: str, _arg: Any) -> Any:
@@ -159,28 +153,22 @@ def scan_work(text: str, search: Any = REDACTION.occurrence_spans) -> Tuple[Any,
         lines += event == "line"
         return trace
 
-    def profile(_frame: Any, event: str, called: Any) -> None:
-        # A regex reads the text without calling its methods, so each regex
-        # call counts as one read of the whole text.
-        if event == "c_call" and isinstance(getattr(called, "__self__", None), re.Pattern):
-            meter[0] += len(text)
-
     def counted(content: str, *args: Any) -> Any:
-        previous = sys.gettrace(), sys.getprofile()
-        counting = metered(content, meter)
+        nonlocal calls
+        calls += 1
+        previous = sys.gettrace()
         sys.settrace(trace)
-        sys.setprofile(profile)
         try:
-            return search(counting, *args)
+            return real(CountedText(content, meter), *args)
         finally:
-            sys.setprofile(previous[1])
-            sys.settrace(previous[0])
+            sys.settrace(previous)
 
     SCANNER.occurrence_spans = counted
     try:
         [result] = scan(text)
     finally:
         SCANNER.occurrence_spans = real
+    assert calls == 1, f"the scan ran {calls} value searches"
     return result, meter[0], lines
 
 
@@ -192,7 +180,9 @@ def check_long_line() -> None:
     _, _, small_lines = scan_work(small_text)
     result, read, lines = scan_work(text)
 
-    assert 0 < read <= 2 * len(text), f"read {read} characters of a {len(text)}-character line"
+    # One slice, one pass over it and a few comparisons per character.
+    limit = MAX_READS_PER_CHARACTER * len(text)
+    assert 0 < read <= limit, f"{read} reads of a {len(text)}-character line"
     growth = (lines / small_lines) / (len(text) / len(small_text))
     assert growth < 1.5, f"search work grew {growth:.1f} times faster than the line"
 
@@ -204,30 +194,43 @@ def check_long_line() -> None:
 
 
 def check_meter_sees_per_value_searches() -> None:
-    """The work limit must reject a search that runs once per value.
-
-    Each one copies the window once and then searches that copy natively.
-    """
-    searches = {
-        "find": lambda window, value: window.find(value + "#"),
-        "in": lambda window, value: value + "#" in window,
-        "count": lambda window, value: window.count(value),
-        "split": lambda window, value: window.split(value),
-        "regex": lambda window, value: re.search(re.escape(value), window),
-    }
+    """No search that runs once per value over a copied window goes unnoticed."""
     text, values = long_line(150)
-    for name, search_one in searches.items():
+    meter = [0]
+    window: Any = CountedText(text, meter)[:]
 
-        def per_value(content: str, wanted: Any, ranges: Any, one: Any = search_one) -> Any:
-            wanted = list(wanted)
-            for start, end in ranges:
-                window = str(content[start:end])
-                for value in wanted:
-                    one(window, value)
-            return REDACTION.occurrence_spans(str.__str__(content), wanted, ranges)
+    # Native searches cannot run, whichever way they are called.
+    native: Dict[str, Callable[[str], Any]] = {
+        "find": lambda value: window.find(value),
+        "str.find": lambda value: str.find(window, value),
+        "str.count": lambda value: str.count(window, value),
+        "str.split": lambda value: str.split(window, value),
+        "str.__contains__": lambda value: str.__contains__(window, value),
+        "regex": lambda value: re.search(re.escape(value), window),
+        "plain copy": lambda value: value in str(window),
+        "formatted copy": lambda value: value in f"{window}",
+        "joined copy": lambda value: value in "".join(window),
+        "joined characters": lambda value: value in "".join(map(str, window)),
+    }
+    for name, search_one in native.items():
+        try:
+            search_one("absent")
+        except (AttributeError, TypeError):
+            continue
+        raise AssertionError(f"{name}: searched the text without being counted")
 
-        _, read, _ = scan_work(text, per_value)
-        assert read >= len(values) * len(text), f"{name}: only {read} characters counted"
+    # Searches that can run are counted for every value.
+    chars = list(window)
+    counted: Dict[str, Callable[[str], Any]] = {
+        "in": lambda value: value in window,
+        "list count": lambda value: chars.count(value),
+        "slices": lambda value: [window[at : at + 1] for at in range(len(window))],
+    }
+    for name, search_one in counted.items():
+        meter[0] = 0
+        for value in values:
+            search_one(value)
+        assert meter[0] >= len(values) * len(text), f"{name}: only {meter[0]} reads counted"
 
 
 def check_overlapping_values() -> None:
