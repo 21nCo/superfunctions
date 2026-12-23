@@ -5225,6 +5225,16 @@ describe('expiry cleanup keeps its record until storage confirms removal', () =>
       expect(await sweep()).toMatchObject({ deletedSessions: 2 });
     });
 
+    it('removes a session when another policy was defined from a copy of its policy on another target', async () => {
+      const { start, expectRemoved } = await expiredOnPolicy('stitched');
+      const { fileFn, sweep, kept } = start({ [POLICY]: 'temporary' });
+      const copied = { name: POLICY, storageTarget: 'durable' };
+      fileFn.definePolicy(OTHER_POLICY, copied);
+      expect(await sweep()).toMatchObject({ deletedSessions: 1 });
+      await expectRemoved('temporary');
+      expect(kept()).toEqual([]);
+    });
+
     it('leaves the target of the part objects to the storage when a completion call finishes a publication without its policy', async () => {
       const { database, storageFixture, session, key, deleted, setSession } = await expiredOnPolicy('stitched');
       const row = (await database.findOne<{ completionVersionId: string }>({
