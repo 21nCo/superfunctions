@@ -1,16 +1,20 @@
 # uifn size fixtures
 
-Each fixture is a one-primitive app: it imports only Tabs, or only Menu, from one headless adapter's direct
+Each adapter fixture is a one-primitive app: it imports only Tabs, or only Menu, from one headless adapter's direct
 subpath (`@uifn/react/tabs`, `@uifn/svelte/menu`, `@uifn/solid/tabs` and so on) and mounts it.
 
 ```
 react/tabs.tsx   react/menu.tsx
 svelte/tabs.ts   svelte/menu.ts   (mount Tabs.svelte / Menu.svelte)
 solid/tabs.tsx   solid/menu.tsx
+core/multi-primitive.ts
 ```
 
-`scripts/verify-uifn-bundle-size.mjs` builds every fixture with Vite in production mode (minified, using the
-Vite and framework plugin that adapter's Workbench declares), then:
+The core fixture imports Dialog, Field, Input, Popover, SegmentGroup and Toast directly from the published
+`@uifn/core/primitives/*` paths. Its minified bundle must contain exactly one copy of the core error table.
+
+`scripts/verify-uifn-bundle-size.mjs` builds every fixture with Vite in production mode. The adapter builds use
+the Vite and framework plugin that each adapter's Workbench declares. The check:
 
 - records the gzip size of the emitted JavaScript. The framework runtime (`react`, `react-dom`, `svelte`,
   `solid-js`) is external, because every app pays it once whatever it imports, so the number tracks the uifn
