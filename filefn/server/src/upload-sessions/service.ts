@@ -17,7 +17,7 @@ import type { DeduplicationService } from '../dedup/service.js';
 import type { ProcessingService } from '../processing/service.js';
 import * as errors from '../errors.js';
 import { createHash, randomBytes } from 'crypto';
-import { generateClaimNonce, generateFileFnId, stitchKey } from '../ids.js';
+import { generateClaimNonce, generateFileFnId, isUploadKey, stitchKey } from '../ids.js';
 import { parseRequestedFileId, SERIALIZED_WAIT_TIMEOUT_MS } from './file-id.js';
 import { assertValidUploadInit, type UploadInitInput } from './input.js';
 import { createFileCommitLock, runFileFnSerialized } from '../files/file-commit-lock.js';
@@ -519,15 +519,16 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     return `${storageKey}.part${partNumber}`;
   }
 
-  // Deletes the session's proxy part objects. Returns false if any delete
-  // failed; callers that must not lose track of the parts keep the session.
+  // Deletes the session's proxy part objects, unless their keys can still be
+  // imported (see `isUploadKey`). Returns false if any delete failed; callers
+  // that must not lose track of the parts keep the session.
   // The S3-compatible multipart part limit, applied to every upload mode.
   const MAX_UPLOAD_PARTS = 10_000;
   const PART_DELETE_BATCH = 32;
 
   // `cleanup` is the target the expiry sweep resolved for the session.
   async function deleteProxyTempPartObjects(session: UploadSession, cleanup?: CleanupTarget): Promise<boolean> {
-    if (session.uploadMode !== 'proxy' || !storage.deleteObject) {
+    if (session.uploadMode !== 'proxy' || !storage.deleteObject || !isUploadKey(proxyPartKey(session.storageKey, 1))) {
       return true;
     }
     const policy = policies.get(session.policy);
@@ -1157,13 +1158,15 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
   }
 
   // Deletes these objects of a session, on the target `check` looked them up
-  // on, except those a version or artifact uses: their file owns them. Returns
+  // on, except those a version or artifact uses (their file owns them) and those
+  // whose keys can still be imported (see `isUploadKey`). Returns
   // false when an unfinished import claims one, or when a delete failed, unless
   // storage answered that the object is gone.
   async function deleteUnreferenced(keys: string[], check: ReferenceCheck): Promise<boolean> {
     if (!storage.deleteObject) return true;
     let allDeleted = true;
     for (const key of keys) {
+      if (!isUploadKey(key)) continue;
       const use = objectUse(check, key);
       if (use !== 'unused') {
         if (use === 'claimed') allDeleted = false;
@@ -2558,7 +2561,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         // Only a successful read that finds no row counts: a read error leaves
         // the key alone (a concurrent upload may have committed it).
         const now = await readSession(uploadSessionId).catch(() => 'unknown' as const);
-        if (storage.deleteObject && now === null) {
+        if (storage.deleteObject && now === null && isUploadKey(partKey)) {
           await storage.deleteObject({ key: partKey, target: storageTarget }).catch(() => {});
         }
         throw err;
@@ -2575,7 +2578,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         (afterWrite !== 'unknown' &&
           (isAbortedStatus(afterWrite.status) || afterWrite.status === 'completed'))
       ) {
-        if (storage.deleteObject) {
+        if (storage.deleteObject && isUploadKey(partKey)) {
           await storage.deleteObject({ key: partKey, target: storageTarget }).catch(() => {});
         }
         // A session another request completed meanwhile is reported as

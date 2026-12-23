@@ -4433,6 +4433,44 @@ describe('expiry cleanup keeps its record until storage confirms removal', () =>
     storageKey, principalId: 'user_b', tenantId: null, fileName: 'imported.txt', mimeType: 'text/plain', size: STITCHED.length, policy: 'doc',
   });
 
+  // The key of a session from before server 0.4.1 has no version ID, so a host can import it.
+  it.each([
+    ['proxy', 'plain', ''],
+    ['multipart', 'plain', ''],
+    ['proxy', 'part', '.part1'],
+  ] as const)('completion keeps the unused %s object under the %s key of an old session, which an import may use', async (mode, _kind, suffix) => {
+    const database = memoryAdapter();
+    const app = createApp({ mode, database, dedup: true });
+    const { objects, storage } = app.fixture;
+    expect((await (await app.stage('user_a', 'file_dedupSource001', STITCHED)).complete()).status).toBe(200);
+    const staged = await app.stage('user_a', CLIENT_ID, STITCHED);
+    const { storageKey: current } = (await rawSession(database, staged.uploadSessionId))!;
+    const storageKey = 'legacy/ver_test0001_test01-note.txt';
+    await database.update({
+      model: 'uploadSessions',
+      where: [{ field: 'uploadSessionId', operator: 'eq', value: staged.uploadSessionId }],
+      data: { storageKey, completionVersionId: null },
+      namespace: 'filefn',
+    });
+    for (const [key, bytes] of [...objects].filter(([name]) => name.startsWith(current))) {
+      objects.delete(key);
+      objects.set(key.replace(current, storageKey), bytes);
+    }
+    if (mode === 'multipart') objects.set(storageKey, Buffer.from(STITCHED));
+    const key = `${storageKey}${suffix}`;
+    const importKey = () => app.fileFn.services.files.importObject(importOf(key));
+    const deleteObject = storage.deleteObject.bind(storage);
+    // An import that lands between the lookup and a delete of this key.
+    storage.deleteObject = async (input) => {
+      if (input.key === key) await importKey();
+      return deleteObject(input);
+    };
+
+    expect((await staged.complete()).status).toBe(200);
+    expect(objects.has(key)).toBe(true);
+    await expect(importKey()).resolves.toMatchObject({ created: true });
+  });
+
   /** The `files` row an import of `storageKey` wrote before importObject refused upload keys. */
   async function seedImportFileRow(database: Adapter, storageKey: string, fileId: string, versionId = deriveImportId('ver', storageRef('durable', storageKey))) {
     const now = new Date().toISOString();
