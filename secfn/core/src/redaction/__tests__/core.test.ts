@@ -653,6 +653,33 @@ describe("each secret is hidden whole, in place and when echoed later in the sam
     inPlaceAndEcho(`{"msg":"saw 'Authorization: test-key'part failed today' here"}`, `{"msg":"saw 'Authorization: ${M}`, "failed today: test-key'part", `failed today: ${M}`);
   });
 
+  it("remembers a letters-only credential after a marker or a scheme that holds an apostrophe", () => {
+    const M = DEFAULT_MARKER;
+    for (const credential of ["TESTCREDENTIAL", "TESTCRED", "TEST", "testcredential"]) {
+      for (const before of [M, `${M} Basic`]) {
+        inPlaceAndEcho(`Authorization: ${before} ${credential}`, `Authorization: ${M}`, `echo ${credential} done`, `echo ${M} done`);
+      }
+      for (const end of ["", " failed", "' here", ", failed"]) {
+        inPlaceAndEcho(`{"msg":"saw 'Authorization: Test'Scheme ${credential}${end}"}`, `{"msg":"saw 'Authorization: ${M}`, `echo ${credential} failed`, `echo ${M} failed`);
+      }
+    }
+  });
+
+  it("learns a credential without the next word when text stands before the header in a single-quoted string", () => {
+    const M = DEFAULT_MARKER;
+    for (const before of ["sent ", "it's what we sent: "]) {
+      for (const [value, shown] of [["test-cred", ""], ["Bot test-cred", ""], ["Basic test-cred", "Basic "]]) {
+        const repr = `{'raw': '${before}Authorization: ${value}', 'status': 401}`;
+        inPlaceAndEcho(repr, `{'raw': '${before}Authorization: ${shown}${M}`, "{'status': 200} test-cred", `{'status': 200} ${M}`);
+        inPlaceAndEcho(JSON.stringify(repr), `"{'raw': '${before}Authorization: ${shown}${M}`, "{'status': 200} test-cred", `{'status': 200} ${M}`);
+      }
+      inPlaceAndEcho(`{'raw': '${before}Authorization: Bearer', 'status': 401}`, `{'raw': '${before}Authorization: Bearer${M}`, "{'status': 200} Bearer", "{'status': 200} Bearer");
+    }
+    // An apostrophe there is still part of the credential.
+    inPlaceAndEcho("saw 'sent Authorization: Bearer test-key'part", `saw 'sent Authorization: Bearer ${M}`, "echo test-key'part done", `echo ${M} done`);
+    inPlaceAndEcho(`{"msg":"saw 'sent Authorization: Test'Scheme testcred"}`, `{"msg":"saw 'sent Authorization: ${M}`, "echo testcred", `echo ${M}`);
+  });
+
   it("reads an apostrophe before any letter as part of the word", () => {
     const M = DEFAULT_MARKER;
     for (const part of ["\u00e9quipe", "\\u00e9quipe", "\u{10400}x"]) {
