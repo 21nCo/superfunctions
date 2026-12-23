@@ -45,6 +45,24 @@ class ExactTenants extends CaseInsensitiveTenants {
   }
 }
 
+/** Compares all text of audit events without case, except with the exact operator where it has one. */
+class CaseInsensitiveAudit extends MemoryAdapter {
+  override readonly capabilities;
+  constructor(exact: boolean) {
+    super();
+    const { transactions } = new MemoryAdapter().capabilities;
+    this.capabilities = { ...DEFAULT_CAPABILITIES, operations: { ...DEFAULT_CAPABILITIES.operations, exactStringEquality: exact }, transactions };
+  }
+  override async findMany<T = any>(params: Parameters<MemoryAdapter["findMany"]>[0]): Promise<T[]> {
+    if (params.model !== "secfn_audit_events") return super.findMany<T>(params);
+    const { where = [], offset = 0, limit = Infinity } = params;
+    const fold = (value: unknown) => typeof value === "string" ? value.toLowerCase() : value;
+    const rows = await super.findMany<T & Record<string, unknown>>({ ...params, where: [], offset: undefined, limit: undefined });
+    return rows.filter((row) => where.every(({ field, operator, value }) =>
+      (operator as string) === "eq_exact" ? row[field] === value : fold(row[field]) === fold(value))).slice(offset, offset + limit);
+  }
+}
+
 class SerializableAdapter extends MemoryAdapter {
   override readonly capabilities = { ...DEFAULT_CAPABILITIES, transactions: { ...DEFAULT_CAPABILITIES.transactions, supported: true, configurableIsolation: true, isolation: ["read_committed", "repeatable_read", "serializable"] as TransactionIsolation[] } };
 }
@@ -240,6 +258,31 @@ describe("canonical audit scope", () => {
     await db.create({ model: "secfn_namespaces", data: { id: "ns-teama", tenantId, slug: "teama", label: "teama", createdBy } });
     expect(await secfn.vault.lookupAuditScope({ tenantId, namespace: "teama" })).toEqual({ namespaceId: "ns-teama" });
     expect(await secfn.vault.lookupAuditScope({ tenantId, namespace: "team-a" })).toEqual({ namespaceId: own.id });
+  });
+
+  it("matches a namespace exactly in a denied runtime read when the database ignores hyphens", async () => {
+    const { db, secfn } = await setup({ db: new HyphenBlindSlugs(), namespace: "teama" });
+    const { token } = await secfn.vault.createServiceToken({ tenantId, name: "worker", scopes: ["secret:OTHER"], createdBy });
+    const deny = async () => {
+      const response = await secfn.router.handle(new Request("https://app.test/secfn/runtime/secrets/EXAMPLE", { headers: { authorization: `Bearer ${token}` } }));
+      expect(response.status).toBe(403);
+    };
+    await deny();
+    await db.create({ model: "secfn_namespaces", data: { id: "ns-teama", tenantId, slug: "teama", label: "teama", createdBy } });
+    await deny();
+    const denied = db.dump("secfn_audit_events").filter((event) => event.type === "permission_denied");
+    expect(denied.map(({ namespace, namespaceId }) => [namespace, namespaceId])).toEqual([["teama", undefined], ["teama", "ns-teama"]]);
+  });
+
+  it.each(["namespaceId", "environmentId"] as const)("does not verify a runtime scope whose %s only compares equal", async (field) => {
+    const { db, secfn, own, production } = await setup();
+    const { token } = await secfn.vault.createServiceToken({ tenantId, name: "worker", scopes: ["*"], createdBy });
+    const id = field === "namespaceId" ? own.id : production.id;
+    const find = db.findOne.bind(db);
+    vi.spyOn(db, "findOne").mockImplementation((params) => find({ ...params, where: params.where.map((clause) =>
+      clause.field === "id" && clause.value === id.toUpperCase() ? { ...clause, value: id } : clause) }));
+    expect((await secfn.vault.verifyRuntimeToken(token, { tenantId, [field]: id })).auditScope).toMatchObject({ [field]: id });
+    await expect(secfn.vault.verifyRuntimeToken(token, { tenantId, [field]: id.toUpperCase() })).rejects.toThrow("not found");
   });
 
   it("records no namespace or environment ID on a denial filed under the token's other tenant", async () => {
@@ -459,6 +502,21 @@ describe("canonical audit scope", () => {
       await db.create({ model: "secfn_audit_events", data: { id: `${scope}-${n}`, tenantId, namespaceId: `ns-${scope}`, environmentId: `env-${scope}`, timestamp: new Date(Date.UTC(2026, 0, 1, n)).toISOString() } });
     }
     expect((await secfn.audit.queryEvents({ tenantId, ...filter, limit: 2 })).map(({ id }) => id)).toEqual(["own-2", "own-1"]);
+  });
+
+  it.each([
+    ["namespaceId", true], ["namespaceId", false], ["environmentId", true], ["environmentId", false],
+  ] as const)("matches %s exactly when the database compares it without case (exact operator: %s)", async (field, exact) => {
+    const db = new CaseInsensitiveAudit(exact);
+    const { secfn } = await setup({ db });
+    const event = (id: string, scope: string, timestamp: string) => db.create({ model: "secfn_audit_events", data: { id, tenantId, [field]: scope, timestamp } });
+    for (const n of [1, 2, 3]) await event(`own-${n}`, "id-a", `2026-01-01T00:00:0${n}.000Z`);
+    for (let n = 0; n < 150; n++) await event(`other-${n}`, "ID-A", "2026-01-02T00:00:00.000Z");
+    const reads = vi.spyOn(db, "findMany");
+    const page = async (query: { tenantId?: string; limit: number }) => (await secfn.audit.queryEvents({ [field]: "id-a", ...query })).map(({ id }) => id);
+    expect(await page({ tenantId, limit: 2 })).toEqual(["own-3", "own-2"]);
+    expect(reads.mock.calls.map(([{ limit }]) => limit)).toEqual(exact ? [2] : [100, 100]);
+    expect(await page({ limit: 5 })).toEqual(["own-3", "own-2", "own-1"]);
   });
 
   const conflict = Object.assign(new Error("could not serialize access"), { code: "40001" });

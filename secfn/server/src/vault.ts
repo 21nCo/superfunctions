@@ -1228,7 +1228,8 @@ export class VaultService {
       model: "secfn_namespaces",
       where: [{ field: "id", operator: "eq", value: id }],
     });
-    if (!row) throw new SecFnNotFoundError("Namespace not found", { id });
+    // Some databases also match an ID or a name that only compares equal, so it is checked again.
+    if (row?.id !== id) throw new SecFnNotFoundError("Namespace not found", { id });
     return row;
   }
 
@@ -1242,7 +1243,7 @@ export class VaultService {
       model: "secfn_namespaces",
       where: [...scope, { field, operator: "eq", value: match }],
       limit: 1000,
-    })).find((row) => inTenant(row, input.tenantId || undefined)) ?? null;
+    })).find((row) => row[field] === match && inTenant(row, input.tenantId || undefined)) ?? null;
     return await find("slug", value) ?? find("label", input.namespace);
   }
 
@@ -1251,7 +1252,7 @@ export class VaultService {
       model: "secfn_environments",
       where: [{ field: "id", operator: "eq", value: id }],
     });
-    if (!row) throw new SecFnNotFoundError("Environment not found", { id });
+    if (row?.id !== id) throw new SecFnNotFoundError("Environment not found", { id });
     return row;
   }
 
