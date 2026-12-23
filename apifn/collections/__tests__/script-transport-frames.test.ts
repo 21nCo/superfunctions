@@ -1,4 +1,4 @@
-import { Serializer } from "node:v8";
+import { DefaultSerializer, Serializer } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { MessageChannel, receiveMessageOnPort } from "node:worker_threads";
 import {
@@ -43,6 +43,8 @@ const unsupportedObjects: [string, () => object][] = [
   ["a promise from another context", () => runInNewContext("Promise.resolve()")],
   ["a WeakMap", () => new WeakMap()],
   ["a WeakRef", () => new WeakRef({})],
+  ["a WeakRef from another context", () => runInNewContext("new WeakRef({})")],
+  ["function arguments", () => (function (..._values: number[]) { return arguments; })(1)],
   ["a generator", () => (function* () {})()],
   ["an array iterator", () => [1].values()],
   ["a number format", () => new Intl.NumberFormat("en")],
@@ -56,6 +58,26 @@ const variants = (create: () => object) => [
   Object.assign(create(), { a: 1 }),
   { list: [new Uint8Array(4), new Map([["key", Object.assign(create(), { a: 1 })]])] },
 ];
+
+/** Counts how often each object is enumerated, and lists what the platform's own serializer is given. */
+function countEnumerations(run: () => void) {
+  const counts = new Map<unknown, number>();
+  const { keys } = Object;
+  const keysSpy = vi.spyOn(Object, "keys").mockImplementation((object: object) => {
+    counts.set(object, (counts.get(object) ?? 0) + 1);
+    return keys(object);
+  });
+  const platformSpy = vi.spyOn(DefaultSerializer.prototype, "writeValue");
+  try {
+    run();
+    return { counts, platformChecked: platformSpy.mock.calls.map(([value]) => value) };
+  } finally {
+    keysSpy.mockRestore();
+    platformSpy.mockRestore();
+  }
+}
+
+class Place { x = 1; origin = { x: 0 }; }
 
 describe("assertion frames", () => {
   it("sends a small view without the buffer behind it", () => {
@@ -207,6 +229,48 @@ describe("assertion frames", () => {
     expect(received[0].actual).toEqual({ point: { x: 1 }, bare: {}, views: [new Uint8Array(16).fill(7), new Uint8Array(4)] });
   });
 
+  it("enumerates a value once however often its result is shortened", () => {
+    const [expected, inner] = [new Place(), { text: "x".repeat(60 * KIB) }];
+    const actual = { inner, list: [inner] };
+    const result = { name: "n".repeat(200 * KIB), passed: false, expected, actual, error: "failed" };
+    let received: AssertionResult[] = [];
+    const { counts, platformChecked } = countEnumerations(() => {
+      received = [...assertionFrames([result])].flatMap(decodeAssertionFrame);
+    });
+
+    expect(received[0]).toMatchObject({ name: result.name, actual: "[value too large to report]", error: "failed" });
+    expect([expected, expected.origin, actual, inner, actual.list].map((object) => counts.get(object))).toEqual([1, 1, 1, 1, 1]);
+    expect(platformChecked).toEqual([]);
+  });
+
+  it("refuses an unsupported object everywhere it appears in a result", () => {
+    const shared = Object.assign(new WeakMap(), { a: 1 });
+    const { received } = transmit([{ name: "sample", passed: false, expected: shared, actual: { shared } }]);
+
+    const text = "[value cannot be reported]";
+    expect(received).toEqual([{ name: "sample", passed: false, expected: text, actual: text }]);
+  });
+
+  it("does not run script code to turn a name or an error into text", () => {
+    const run = vi.fn(() => "converted");
+    const object = { toString: run, valueOf: run, [Symbol.toPrimitive]: run };
+    const failure = Object.defineProperty(new Error(), "message", { get: run });
+    const values = [object, Object.assign(() => {}, object), failure, new Proxy(new Error(), { get: run, getOwnPropertyDescriptor: run as never }),
+      Object.assign(new Error(), { message: object }), 1n << 10_000_000n];
+    const { received } = transmit([
+      ...values.map((value) => ({ name: value as never, passed: false, error: value as never })),
+      { name: Symbol("sample") as never, passed: false, error: new TypeError("own message") as never },
+      { name: null as never, passed: true, error: 5n as never },
+    ]);
+
+    expect(received).toEqual([
+      ...values.map(() => ({ name: "[not text]", passed: false, error: "[not text]" })),
+      { name: "Symbol(sample)", passed: false, error: "own message" },
+      { name: "null", passed: true, error: "5" },
+    ]);
+    expect(run).not.toHaveBeenCalled();
+  });
+
   it("does not run getters and accepts a test name that is not a string", () => {
     const read = vi.fn();
     const actual = Object.defineProperty({}, "value", { enumerable: true, get: read });
@@ -256,6 +320,27 @@ describe("cookie frames", () => {
     expect(decoded.references[0]).toBe(decoded.references[1]);
     expect(decoded.references[2].get(decoded.references[0]).has(decoded.references[0])).toBe(true);
     expect(Object.getPrototypeOf(decoded)).toBe(Object.prototype);
+  });
+
+  it("enumerates each object once, without a second look by the platform", () => {
+    const shared = { id: 1 };
+    const [point, sparse] = [new Place(), [, shared]];
+    const value = { shared, point, sparse, map: new Map([["key", shared]]) };
+    let bytes = new Uint8Array();
+    const { counts, platformChecked } = countEnumerations(() => {
+      bytes = encodeCookieFrame(value, meter());
+    });
+
+    expect(decodeCookieFrame(bytes)).toEqual({ ...value, point: { x: 1, origin: { x: 0 } } });
+    expect([value, shared, point, point.origin, sparse].map((object) => counts.get(object))).toEqual([1, 1, 1, 1, 1]);
+    expect(platformChecked).toEqual([]);
+  });
+
+  it("accepts ordinary objects that inherit from built-in prototypes", () => {
+    class Tagged { a = 1; get [Symbol.toStringTag]() { return "Tagged"; } }
+    const inherited = Object.assign(Object.create(Error.prototype), { a: 1 });
+
+    expect(decodeCookieFrame(encodeCookieFrame([new Tagged(), inherited], meter()))).toEqual([{ a: 1 }, { a: 1 }]);
   });
 
   it("keeps the buffer behind views, their offsets and their sharing", () => {

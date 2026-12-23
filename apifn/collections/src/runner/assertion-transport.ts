@@ -2,7 +2,6 @@ import { types } from "node:util";
 import { DefaultSerializer } from "node:v8";
 import type { AssertionResult } from "../types.js";
 import { createMeter, MAX_TRANSPORT_BYTES, TRANSPORT_CHUNK_BYTES, type Meter } from "./response-transport.js";
-import { scriptErrorMessage } from "./script-worker-protocol.js";
 
 const MAX_DIAGNOSTIC_BYTES = 64 * 1024;
 const MAX_TEXT_CHARS = 16 * 1024;
@@ -17,6 +16,9 @@ const FRAME_OVERHEAD_BYTES = 64;
 const MAX_FRAME_BYTES = TRANSPORT_CHUNK_BYTES - FRAME_OVERHEAD_BYTES;
 const TOO_LARGE = "[value too large to report]";
 const NOT_REPORTABLE = "[value cannot be reported]";
+const NOT_TEXT = "[not text]";
+/** Longest BigInt used as text, because converting a huge one takes long. */
+const MAX_TEXT_BIGINT_BITS = 1024;
 
 // Read sizes through the built-in getters: a script can shadow the properties.
 const getter = (prototype: object, key: PropertyKey) => Object.getOwnPropertyDescriptor(prototype, key)?.get;
@@ -52,6 +54,38 @@ const VIEW_TYPES = [
   "Uint32Array", "Float16Array", "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array",
 ];
 
+/** The properties of one object. Keys are listed once, and each value is read once, when it is first needed. */
+class Entries {
+  readonly keys: string[];
+  private readonly values: unknown[] = [];
+
+  constructor(private readonly object: object) {
+    this.keys = Object.keys(object);
+  }
+
+  /** Every pass reads the values in order, so a value is either known already or the next one. */
+  value(index: number): unknown {
+    if (index === this.values.length) this.values.push(ownValue(this.object, this.keys[index]));
+    return this.values[index];
+  }
+}
+
+/** What is already known about the objects of one frame or result, so that no pass enumerates them again. */
+class Capture {
+  readonly supported = new Set<object>();
+  private readonly entries = new Map<object, Entries>();
+
+  has(object: object): boolean {
+    return this.entries.has(object);
+  }
+
+  of(object: object): Entries {
+    let entries = this.entries.get(object);
+    if (!entries) this.entries.set(object, (entries = new Entries(object)));
+    return entries;
+  }
+}
+
 /**
  * Writes one value, or only measures it when there is no buffer to write to. Measuring
  * takes the same steps as writing, so the measured size is exact and an oversized value
@@ -60,11 +94,18 @@ const VIEW_TYPES = [
  */
 class FrameWriter {
   size = 0;
+  /** Objects that only the platform can tell apart from ordinary ones. */
+  readonly builtIns: object[] = [];
   private readonly ids = new Map<object, number>();
   private nextId = 0;
 
   /** `visibleOnly` writes the bytes a view shows instead of the whole buffer behind it. */
-  constructor(private readonly limit: number, private readonly visibleOnly: boolean, private readonly out?: Buffer) {}
+  constructor(
+    private readonly limit: number,
+    private readonly visibleOnly: boolean,
+    private readonly capture: Capture,
+    private readonly out?: Buffer,
+  ) {}
 
   private take(bytes: number): number {
     const start = this.size;
@@ -141,25 +182,26 @@ class FrameWriter {
     const { length } = array;
     // Refuse a long array without holes before listing its keys.
     const room = this.limit - this.size;
-    if (length > room) {
+    if (length > room && !this.capture.has(array)) {
       let index = 0;
       while (index <= room && isEnumerable.call(array, index)) index++;
       if (index > room) this.take(index);
     }
-    const keys = Object.keys(array);
+    const entries = this.capture.of(array);
+    const { keys } = entries;
     // Index keys come first, so this holds only for an array with every item and nothing else.
     const dense = keys.length === length && (length === 0 || keys[length - 1] === String(length - 1));
     this.byte(dense ? Tag.Array : Tag.KeyedArray);
     this.count(length);
-    if (dense) for (const key of keys) this.write(ownValue(array, key), depth + 1);
-    else this.properties(array, keys, depth);
+    if (dense) for (let index = 0; index < length; index++) this.write(entries.value(index), depth + 1);
+    else this.properties(entries, depth);
   }
 
-  private properties(object: object, keys: string[], depth: number): void {
-    this.count(keys.length);
-    for (const key of keys) {
+  private properties(entries: Entries, depth: number): void {
+    this.count(entries.keys.length);
+    for (const [index, key] of entries.keys.entries()) {
       this.text(key);
-      this.write(ownValue(object, key), depth + 1);
+      this.write(entries.value(index), depth + 1);
     }
   }
 
@@ -215,13 +257,33 @@ class FrameWriter {
     if (types.isRegExp(value) || types.isNativeError(value) || types.isBoxedPrimitive(value)) throw unsupported();
     if (Array.isArray(value)) return this.array(value, depth);
     if (UNCLONEABLE_CLASSES.some((type) => value instanceof type)) throw unsupported();
+    if (types.isArgumentsObject(value) || types.isModuleNamespaceObject(value) || types.isExternal(value)) throw unsupported();
+    if (mayBeBuiltIn(value)) this.builtIns.push(value);
     this.byte(Tag.Object);
-    this.properties(value, Object.keys(value), depth);
+    this.properties(this.capture.of(value), depth);
   }
 }
 
 /** Classes that the platform check below lets through, although their content would be lost. */
 const UNCLONEABLE_CLASSES = [URL, URLSearchParams, (globalThis as Record<string, any>).WebAssembly.Module];
+
+/**
+ * Tells whether an object inherits from a built-in class other than Object, in any context.
+ * It reads only prototypes, so plain objects and instances of a script's own classes need no
+ * platform check, which would enumerate them again.
+ */
+function mayBeBuiltIn(value: object): boolean {
+  let prototype = Object.getPrototypeOf(value);
+  while (prototype && !types.isProxy(prototype)) {
+    const parent = Object.getPrototypeOf(prototype);
+    if (!parent) return false;
+    if (Object.hasOwn(prototype, Symbol.toStringTag) || Object.hasOwn(prototype, Symbol.iterator)) return true;
+    const type = Reflect.getOwnPropertyDescriptor(prototype, "constructor")?.value;
+    if (typeof type === "function" && Function.prototype.toString.call(type).endsWith("{ [native code] }")) return true;
+    prototype = parent;
+  }
+  return false;
+}
 
 /**
  * Lets the platform refuse objects such as promises, whatever properties they carry. They
@@ -237,10 +299,16 @@ class PlatformCheck extends DefaultSerializer {
  * Returns the exact encoded size, or throws when the value is too large or unsupported. The
  * platform check comes second: by then the value is known to be small and free of getters.
  */
-function measure(value: unknown, limit: number, visibleOnly: boolean, depth = 0): number {
-  const writer = new FrameWriter(limit, visibleOnly);
+function measure(value: unknown, limit: number, visibleOnly: boolean, capture: Capture, depth = 0): number {
+  const writer = new FrameWriter(limit, visibleOnly, capture);
   writer.write(value, depth);
-  new PlatformCheck().writeValue(value);
+  // One check for all of them, so that data they share is looked at once.
+  const check = new PlatformCheck();
+  for (const object of writer.builtIns) {
+    if (capture.supported.has(object)) continue;
+    check.writeValue(object);
+    capture.supported.add(object);
+  }
   return writer.size;
 }
 
@@ -259,10 +327,10 @@ function ownValue(object: object, key: string): unknown {
 }
 
 /** Returns the bytes in a buffer of exactly their size, because posting a view sends its whole buffer. */
-function encode(value: unknown, limit: number, visibleOnly: boolean, depth = 0): Uint8Array {
-  const size = measure(value, limit, visibleOnly, depth);
+function encode(value: unknown, limit: number, visibleOnly: boolean, capture = new Capture(), depth = 0): Uint8Array {
+  const size = measure(value, limit, visibleOnly, capture, depth);
   const bytes = new Uint8Array(size);
-  new FrameWriter(size, visibleOnly, Buffer.from(bytes.buffer)).write(value, depth);
+  new FrameWriter(size, visibleOnly, capture, Buffer.from(bytes.buffer)).write(value, depth);
   return bytes;
 }
 
@@ -388,18 +456,28 @@ export function decodeCookieFrame<T>(bytes: Uint8Array): T {
 }
 
 /** Returns the value when it can be reported in full, and a short description otherwise. */
-function reportable(value: unknown): unknown {
+function reportable(value: unknown, capture: Capture): unknown {
   try {
-    measure(value, MAX_DIAGNOSTIC_BYTES, true);
+    measure(value, MAX_DIAGNOSTIC_BYTES, true, capture);
     return value;
   } catch (error) {
     return error instanceof FrameTooLargeError ? TOO_LARGE : NOT_REPORTABLE;
   }
 }
 
-/** Scripts written in JavaScript can use any value where the types declare text. */
+/**
+ * Scripts written in JavaScript can use any value where the types declare text. Converting an
+ * object could run script code that never returns, so only an error's own message is read.
+ */
 function asText(value: unknown): string {
-  return typeof value === "string" ? value : scriptErrorMessage(value);
+  if (typeof value === "string") return value;
+  if (types.isNativeError(value)) {
+    const message = Reflect.getOwnPropertyDescriptor(value, "message")?.value;
+    return typeof message === "string" ? message : NOT_TEXT;
+  }
+  if (typeof value === "function" || (typeof value === "object" && value !== null)) return NOT_TEXT;
+  if (typeof value === "bigint" && BigInt.asIntN(MAX_TEXT_BIGINT_BITS, value) !== value) return NOT_TEXT;
+  return String(value);
 }
 
 /**
@@ -412,6 +490,7 @@ function encodeAssertion(result: AssertionResult, brief: boolean): Uint8Array {
   const name = asText(result.name);
   const error = result.error === undefined ? undefined : asText(result.error);
   let omitted = TOO_LARGE;
+  const capture = new Capture();
 
   const outcome = (label: string): AssertionResult => ({ name: label, passed });
   const withError = (assertion: AssertionResult, limit: number): AssertionResult =>
@@ -427,14 +506,14 @@ function encodeAssertion(result: AssertionResult, brief: boolean): Uint8Array {
   const attempts = brief
     ? [() => withError(outcome(boundedDiagnostic(name, BRIEF_TEXT_CHARS)), BRIEF_TEXT_CHARS)]
     : [
-        () => withError(withValues(name, reportable), MAX_TEXT_CHARS),
+        () => withError(withValues(name, (value) => reportable(value, capture)), MAX_TEXT_CHARS),
         ...[MAX_TEXT_CHARS, BRIEF_TEXT_CHARS, MINIMAL_TEXT_CHARS, 1].map((limit) => () => withError(withValues(name, omit), limit)),
         () => outcome(name),
         () => withError(withValues(boundedDiagnostic(name), omit), BRIEF_TEXT_CHARS),
       ];
   const last = attempts.pop()!;
   // The result itself is one level above its values, which may already use the full depth.
-  const attempt = (create: () => AssertionResult) => encode(create(), MAX_FRAME_BYTES - ASSERTION_OVERHEAD_BYTES, true, -1);
+  const attempt = (create: () => AssertionResult) => encode(create(), MAX_FRAME_BYTES - ASSERTION_OVERHEAD_BYTES, true, capture, -1);
   for (const create of attempts) {
     try {
       return attempt(create);
