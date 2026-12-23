@@ -7,7 +7,13 @@ import { existsSync, readFileSync } from 'node:fs';
 import { registerHooks, stripTypeScriptTypes } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
-const packages = new URL('../../../../packages/', import.meta.url);
+// Each package by name, all dependencies of this one, so that Turbo hashes what these tests read.
+const packages = {
+  db: new URL('../../../../packages/db/', import.meta.url),
+  http: new URL('../../../../packages/http/', import.meta.url),
+  observability: new URL('../../../../packages/observability/', import.meta.url),
+  storage: new URL('../../../../packages/storage/', import.meta.url),
+};
 
 // This package's source re-exports types without `type`, which Node can't erase. FileFn takes only this from it.
 const rateLimiterStub = 'data:text/javascript,export function createRateLimiter() { throw new Error("not used here"); }';
@@ -17,8 +23,8 @@ function sourceOf(specifier, parentURL) {
     return new URL(specifier.replace(/\.js$/, '.ts'), parentURL);
   }
   const [, name, subpath] = /^@superfunctions\/([^/]+)(\/.+)?$/.exec(specifier) ?? [];
-  if (!name) return undefined;
-  const root = new URL(`${name}/`, packages);
+  const root = packages[name];
+  if (!root) return undefined;
   const { exports } = JSON.parse(readFileSync(new URL('package.json', root), 'utf8'));
   const target = exports[`.${subpath ?? ''}`];
   return new URL((target.import ?? target.default ?? target).replace('./dist/', './src/').replace(/\.js$/, '.ts'), root);
