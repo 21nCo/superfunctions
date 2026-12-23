@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { DEFAULT_CAPABILITIES, type TransactionIsolation } from "@superfunctions/db";
-import { createSecFnServer } from "../index.js";
+import { createStaticKeyProvider } from "@secfn/core";
+import { AccessService, AuditService, createSecFnRouter, createSecFnServer, SecFnRateLimiter, VaultService } from "../index.js";
 import { MemoryAdapter } from "./memory-adapter.js";
 import type { SecFnServerConfig } from "../types.js";
 
@@ -92,6 +93,24 @@ async function setup(options: { authorize?: boolean; rateLimit?: boolean; db?: M
   return { db, secfn, own, sibling, production, actions, swapSlugs };
 }
 
+/**
+ * The exported services, built by the host on an adapter that throws at once
+ * when it reads one model. createSecFnServer would turn that into a rejection.
+ */
+function throwingHost(db: MemoryAdapter, model: string, authorize?: SecFnServerConfig["authorize"]) {
+  const failing = new Proxy(db, { get: (target, key) => {
+    const value = Reflect.get(target, key);
+    return typeof value !== "function" ? value : (params: { model?: string }, ...rest: unknown[]) => {
+      if ((key === "findOne" || key === "findMany") && params.model === model) throw new Error("lookup failed");
+      return value.call(target, params, ...rest);
+    };
+  } });
+  const audit = new AuditService({ db });
+  const vault = new VaultService(failing, createStaticKeyProvider("test-master-key", "test"), audit);
+  const router = createSecFnRouter({ db, authorize, context: { actorId: "operator", tenantId, namespace: "team-a" } }, { vault, audit, access: new AccessService(db), rateLimit: new SecFnRateLimiter(undefined, audit) });
+  return { vault, router };
+}
+
 /** A host with its own context, and a request it denies: by rate limit when the action is "request". */
 async function denials(host: Pick<SecFnServerConfig, "context" | "namespaceProvider" | "authorize">, action: string) {
   const { db, own, actions } = await setup();
@@ -140,6 +159,15 @@ describe("canonical audit scope", () => {
     await swapSlugs();
     expect(await actions({ namespaceId: own.id })).toEqual(["secrets:list"]);
     expect(await actions({ namespaceId: sibling.id })).toEqual([]);
+  });
+
+  it.each([undefined, false])("still audits a denied admin request when the namespace read throws before returning a promise (authorize: %s)", async (authorize) => {
+    const { db, own, actions } = await setup();
+    const { router } = throwingHost(db, "secfn_namespaces", authorize === undefined ? undefined : async () => authorize);
+    const response = await router.handle(new Request("https://app.test/secfn/admin/secrets"));
+    expect(response.status).toBe(403);
+    expect(await actions({})).toHaveLength(1);
+    expect(await actions({ namespaceId: own.id })).toEqual([]);
   });
 
   it("records the namespace ID of a rate-limited admin request", async () => {
@@ -376,6 +404,24 @@ describe("canonical audit scope", () => {
     failing.mockRestore();
     expect(await actions({})).toEqual(["create", "revoke"]);
     expect(await actions({ namespaceId: own.id })).toEqual(["create"]);
+  });
+
+  it("still audits a token revocation when reading its creation event throws before returning a promise", async () => {
+    const { db, secfn, actions } = await setup();
+    const { record } = await secfn.vault.createServiceToken({ tenantId, namespace: "team-a", name: "worker", scopes: ["*"], createdBy });
+    await throwingHost(db, "secfn_audit_events").vault.revokeServiceToken(record.id, createdBy);
+    expect(await actions({})).toEqual(["create", "revoke"]);
+  });
+
+  it.each(["namespaceId", "namespace"] as const)("refuses a token for another tenant's inherited environment when only its %s names the tenant", async (field) => {
+    const { db, secfn, own } = await setup();
+    const inherited = (tenant: string) => secfn.vault.createEnvironment({ tenantId: tenant, name: "shared", createdBy });
+    const [ownEnvironment, foreign] = [await inherited(tenantId), await inherited("tenant-b")];
+    const issue = (environmentId: string) => secfn.vault.createServiceToken({ [field]: field === "namespaceId" ? own.id : own.slug, environmentId, name: "worker", scopes: ["*"], createdBy });
+    await expect(issue(foreign.id)).rejects.toThrow("Environment not found");
+    expect(db.dump("secfn_service_tokens")).toEqual([]);
+    expect(await secfn.audit.queryEvents({ environmentId: foreign.id })).toEqual([]);
+    expect((await issue(ownEnvironment.id)).record.tenantId).toBe(tenantId);
   });
 
   it("keeps tenants apart when the database compares their IDs without case", async () => {

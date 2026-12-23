@@ -261,12 +261,14 @@ export class VaultService {
   async lookupAuditScope({ tenantId, namespace }: Pick<SecretScope, "tenantId" | "namespace">): Promise<{ namespaceId?: string }> {
     const slug = normalizeSlug(namespace ?? "");
     if (!tenantId || !slug) return {};
-    const rows = await this.db.findMany<NamespaceRecord>({ model: "secfn_namespaces", where: [
-      { field: "tenantId", operator: "eq", value: tenantId },
-      { field: "slug", operator: "eq", value: slug },
-    ], limit: 1000 }).catch(() => []);
-    // Some databases also match a slug that only compares equal, so it is checked again.
-    return { namespaceId: rows.find((row) => row.slug === slug && inTenant(row, tenantId))?.id };
+    try {
+      const rows = await this.db.findMany<NamespaceRecord>({ model: "secfn_namespaces", where: [
+        { field: "tenantId", operator: "eq", value: tenantId },
+        { field: "slug", operator: "eq", value: slug },
+      ], limit: 1000 });
+      // Some databases also match a slug that only compares equal, so it is checked again.
+      return { namespaceId: rows.find((row) => row.slug === slug && inTenant(row, tenantId))?.id };
+    } catch { return {}; } // Also when the adapter throws before it returns a promise.
   }
 
   async createEnvironment(input: CreateEnvironmentInput): Promise<EnvironmentRecord> {
@@ -912,6 +914,8 @@ export class VaultService {
         if (namespace && namespace.id !== environment.namespaceId) throw new SecFnValidationError("Token scope mismatch");
         namespace = await this.ensureNamespace({ tenantId: input.tenantId, namespaceId: environment.namespaceId, createdBy: input.createdBy, create: false });
       }
+      // Without a tenant in the input, the IDs alone could still name two tenants.
+      if (namespace && namespace.tenantId !== environment.tenantId) throw new SecFnNotFoundError("Environment not found");
     }
     const token = `secfn_${randomBytes(24).toString("base64url")}`;
     const record: ServiceTokenRecord = {
@@ -969,12 +973,15 @@ export class VaultService {
     // so the IDs come from its creation event. Without them the event stays
     // visible to tenant-wide readers only. The token is revoked by now, so a
     // failed lookup must not stop the event.
-    const created = await this.db.findOne<SecurityAuditEvent>({ model: "secfn_audit_events", where: [
-      { field: "type", operator: "eq", value: "policy_violation" },
-      { field: "resource", operator: "eq", value: `service-token:${id}` },
-      { field: "action", operator: "eq", value: "create" },
-      { field: "tenantId", operator: "eq", value: token.tenantId ?? null },
-    ] }).catch(() => null);
+    let created: SecurityAuditEvent | null = null;
+    try {
+      created = await this.db.findOne<SecurityAuditEvent>({ model: "secfn_audit_events", where: [
+        { field: "type", operator: "eq", value: "policy_violation" },
+        { field: "resource", operator: "eq", value: `service-token:${id}` },
+        { field: "action", operator: "eq", value: "create" },
+        { field: "tenantId", operator: "eq", value: token.tenantId ?? null },
+      ] });
+    } catch { /* Also when the adapter throws before it returns a promise. */ }
     await this.audit.write({
       type: "policy_violation",
       severity: "info",
