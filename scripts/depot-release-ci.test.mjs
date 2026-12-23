@@ -191,10 +191,21 @@ test('the pull request workflow runs the required checks of ci.yml and only thos
   for (const [id, runner] of Object.entries(PULL_REQUEST_RUNNERS)) {
     const block = jobBlock(text, id);
     assert.deepEqual(stepNames(block), stepNames(jobBlock(source, id)).filter(name => !dropped.test(name)), id);
-    assert.match(block, new RegExp(`^ {4}runs-on: ${runner}$`, 'm'), id);
+    assert.ok(block.includes(`\n    runs-on: ${runner}\n`), id);
     assert.equal([...block.matchAll(/TURBO_CACHE: local:rw$/gm)].length, 1, id);
   }
   assert.match(text, /^ {10}CI_PLAN_MODE: \$\{\{ github\.event_name == 'pull_request' && 'affected' \|\| 'full' \}\}$/m);
+});
+
+test('the pull request JavaScript job uses 8 vCPUs only when Plan selected every package', () => {
+  const block = jobBlock(generatePullRequest(source), 'javascript');
+  assert.match(jobBlock(source, 'plan'), /^ {6}full_js: \$\{\{ steps\.plan\.outputs\.full_js \}\}$/m);
+  const concurrency = /^ {10}TEST_CONCURRENCY: \$\{\{ (.+) \}\}$/m.exec(block)[1];
+  for (const [full_js, runner, tests] of [['true', 'depot-ubuntu-24.04-8', 4], ['false', 'depot-ubuntu-24.04-4', 2], [undefined, 'depot-ubuntu-24.04-4', 2]]) {
+    const context = { github: {}, needs: { plan: { outputs: { full_js } } } };
+    assert.equal(evaluateField(block, 'runs-on', context), runner);
+    assert.equal(evaluate(concurrency, context), tests);
+  }
 });
 
 test('only a pull request event in scope, or a dispatch of a pushed ref, runs a job or reports a required name', () => {

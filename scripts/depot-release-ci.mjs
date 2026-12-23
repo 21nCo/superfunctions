@@ -47,13 +47,17 @@ export const RUNNERS = Object.freeze({
   'mcpfn-node18-cjs': 'depot-ubuntu-24.04',
 });
 
+/** A value of the pull request workflow's JavaScript job: one when Plan selected every package, another otherwise. */
+const byFullJs = (full, affected) => `\${{ needs.plan.outputs.full_js == 'true' && ${full} || ${affected} }}`;
+
 /**
- * The ci.yml jobs behind the required pull request checks, and their Depot runners. JavaScript uses 4 vCPUs: Depot CI
- * bills 8 vCPUs at twice the rate, which the monthly minutes, shared with agents' checks, do not cover.
+ * The ci.yml jobs behind the required pull request checks, and their Depot runners. Depot CI bills 8 vCPUs at twice the
+ * rate of 4. JavaScript for every package takes half the time on 8 (17 minutes, not 34), at the same cost. For a few
+ * packages it takes about as long on both, so 4 costs about half.
  */
 export const PULL_REQUEST_RUNNERS = Object.freeze({
   plan: 'depot-ubuntu-24.04',
-  javascript: 'depot-ubuntu-24.04-4',
+  javascript: byFullJs("'depot-ubuntu-24.04-8'", "'depot-ubuntu-24.04-4'"),
   'javascript-result': 'depot-ubuntu-24.04',
   python: 'depot-ubuntu-24.04',
   'python-result': 'depot-ubuntu-24.04',
@@ -405,7 +409,7 @@ function portJob({ id, lines }, dropped, pullRequest) {
     if (id === 'javascript') {
       const concurrency = out.findIndex(line => /^ {10}TEST_CONCURRENCY: /.test(line));
       if (concurrency === -1) throw new GenerateError(`${SOURCE} job javascript sets no TEST_CONCURRENCY`);
-      out[concurrency] = '          TEST_CONCURRENCY: 2';
+      out[concurrency] = `          TEST_CONCURRENCY: ${byFullJs(4, 2)}`;
     }
     return out;
   }
