@@ -237,8 +237,9 @@ export class VaultService {
 
   /**
    * Finds one environment without creating anything. An ID matches that
-   * environment of the tenant. A name matches the namespace's own environment
-   * first, then the inherited one, however many environments the tenant has.
+   * environment of the tenant, unless a namespace other than the given one
+   * owns it. A name matches the namespace's own environment first, then the
+   * inherited one, however many environments the tenant has.
    */
   async lookupEnvironment(input: { tenantId: string; namespaceId?: string; environmentId?: string; environment?: string }): Promise<EnvironmentRecord | null> {
     const { tenantId, namespaceId, environmentId, environment } = input;
@@ -247,7 +248,8 @@ export class VaultService {
         { field: "id", operator: "eq", value: environmentId },
         { field: "tenantId", operator: "eq", value: tenantId },
       ] });
-      return row?.id === environmentId && inTenant(row, tenantId) ? row : null;
+      const inNamespace = !namespaceId || !row?.namespaceId || row.namespaceId === namespaceId;
+      return row?.id === environmentId && inTenant(row, tenantId) && inNamespace ? row : null;
     }
     const own = namespaceId ? await this.findEnvironment({ tenantId, namespaceId, environment }) : null;
     return own ?? this.findEnvironment({ tenantId, environment });

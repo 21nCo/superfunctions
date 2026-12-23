@@ -345,6 +345,16 @@ describe("canonical audit scope", () => {
     expect(await secfn.vault.lookupEnvironment({ tenantId, environmentId: production.id.toUpperCase() })).toBeNull();
   });
 
+  it("finds an environment by ID only in the namespace the lookup names, or inherited by it", async () => {
+    const { secfn, own, sibling, production } = await setup();
+    const inherited = await secfn.vault.createEnvironment({ tenantId, name: "shared", createdBy });
+    const lookup = async (namespaceId: string | undefined, environmentId: string) => (await secfn.vault.lookupEnvironment({ tenantId, namespaceId, environmentId }))?.id;
+    expect(await lookup(sibling.id, production.id)).toBeUndefined();
+    expect(await lookup(own.id, production.id)).toBe(production.id);
+    expect(await lookup(undefined, production.id)).toBe(production.id);
+    expect(await lookup(sibling.id, inherited.id)).toBe(inherited.id);
+  });
+
   it("matches a namespace ID exactly in a name lookup when the database compares it without case", async () => {
     const { db, secfn, own, production } = await setup();
     const inherited = await secfn.vault.createEnvironment({ tenantId, name: "production", createdBy });
@@ -495,6 +505,8 @@ describe("canonical audit scope", () => {
     expect(denied).toHaveLength(1);
     expect(denied[0]).toMatchObject({ actorId: issued.record.id, action: "read", resource: "secret:EXAMPLE" });
     expect(denied[0].tenantId).toBeUndefined();
+    expect(denied[0].namespaceId).toBe(namespace.id);
+    expect(denied[0].environmentId).toBe(field === "environmentId" ? environment.id : undefined);
   });
 
   it("does not read through another tenant's inherited environment when the namespace is stored without a tenant", async () => {

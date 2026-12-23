@@ -417,7 +417,7 @@ async function runtimeRead<TContext extends SecFnRequestContext>(
     // SQL returns null for a row or token stored without a tenant: that is no tenant.
     const tenantId = storedTenantId ?? undefined;
     // The IDs found during verification, unless the event is filed under another tenant.
-    const ids = tenantId && tenantId === verifiedScope?.tenantId ? verifiedScope : undefined;
+    const ids = tenantId === (verifiedScope?.tenantId ?? undefined) ? verifiedScope : undefined;
     return services.audit.write({
       namespaceId: ids?.namespaceId,
       environmentId: ids?.environmentId,
