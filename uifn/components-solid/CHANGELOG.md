@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.35
+
+- Update exact UIfn pins for the Svelte popup style fix.
+
 ## 0.0.34
 
 - Align exact dependencies with @uifn/components and @uifn/recipes.

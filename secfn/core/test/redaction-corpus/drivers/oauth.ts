@@ -2,18 +2,35 @@ import { redactOAuthValue, type OAuthRedactionOptions } from "./vendor/oauth-cor
 import { flatten, holdsUnknownMarker, readPath, type Driver, type DriverRun } from "../evaluate.js";
 import type { RedactionCase } from "../schema.js";
 
-const TRUNCATION_MARKER = "…";
+type OAuthRedactor = (input: unknown, options?: OAuthRedactionOptions) => unknown;
 
-/** Product-specific facts for OAuth cases that declare `expect`: truncation cut point and caller-marker fields. */
-export function oauthDetails(testCase: RedactionCase, input: unknown, value: unknown): Record<string, unknown> | undefined {
+const TRUNCATION_MARKER = "…";
+// The vendored redactor's `maxStringLength` when a caller sets none.
+const DEFAULT_MAX_STRING_LENGTH = 2_048;
+
+/**
+ * N when the value is exactly the input's first N characters followed by the truncation marker, and null otherwise (an
+ * untruncated value, or one redaction changed before the cut). A caller's `redactionMarker` can end in the truncation
+ * marker too, so the same redaction without a length limit must also be longer than the limit.
+ */
+function truncatedAt(input: unknown, value: unknown, options: OAuthRedactionOptions | undefined, redactor: OAuthRedactor): number | null {
+  if (typeof input !== "string" || typeof value !== "string" || value === input || !value.endsWith(TRUNCATION_MARKER)) return null;
+  const retained = value.slice(0, -TRUNCATION_MARKER.length);
+  if (retained.length >= input.length || !input.startsWith(retained)) return null;
+  const unlimited = redactor(input, { ...options, maxStringLength: Infinity });
+  const limit = options?.maxStringLength ?? DEFAULT_MAX_STRING_LENGTH;
+  return typeof unlimited === "string" && unlimited.length > limit ? retained.length : null;
+}
+
+/**
+ * Product-specific facts for OAuth cases that declare `expect`: the fields that carry the caller's marker, and where an
+ * unchanged string value was cut (left out only when the case asks for marked fields alone).
+ */
+export function oauthDetails(testCase: RedactionCase, input: unknown, value: unknown, redactor: OAuthRedactor = redactOAuthValue): Record<string, unknown> | undefined {
   if (testCase.expect === undefined) return undefined;
   const details: Record<string, unknown> = {};
-  if ("truncatedAt" in testCase.expect) {
-    // `truncatedAt` is N when the value is exactly the input's first N characters followed by the marker, and null
-    // otherwise (an untruncated value, or one redaction changed before the cut).
-    const retained = typeof value === "string" && value.endsWith(TRUNCATION_MARKER) ? value.slice(0, -TRUNCATION_MARKER.length) : undefined;
-    const truncated = typeof input === "string" && retained !== undefined && value !== input && retained.length < input.length && input.startsWith(retained);
-    details.truncatedAt = truncated ? retained!.length : null;
+  if ("truncatedAt" in testCase.expect || !("marked" in testCase.expect)) {
+    details.truncatedAt = truncatedAt(input, value, testCase.context?.options as OAuthRedactionOptions | undefined, redactor);
   }
   if ("marked" in testCase.expect && typeof testCase.expect.marked === "object" && testCase.expect.marked !== null) {
     details.marked = Object.fromEntries(Object.keys(testCase.expect.marked).map((path) => {
@@ -25,7 +42,7 @@ export function oauthDetails(testCase: RedactionCase, input: unknown, value: unk
 }
 
 export function createOAuthDriver(
-  redactor: (input: unknown, options?: OAuthRedactionOptions) => unknown = redactOAuthValue,
+  redactor: OAuthRedactor = redactOAuthValue,
   implementation = "@superfunctions/oauth-core 0.2.2 (tag superfunctions-oauth-core-v0.2.2, vendored)",
 ): Driver {
   return {
@@ -36,8 +53,9 @@ export function createOAuthDriver(
     available: async () => true,
     run: async (testCase, input): Promise<DriverRun> => {
       const value = redactor(input, testCase.context?.options as OAuthRedactionOptions | undefined);
-      const details = oauthDetails(testCase, input, value);
-      return { output: flatten(value), value, ...(details ? { details } : {}) };
+      // Finding where a value was cut can take a second redaction, so the details are read after the timed run.
+      const lateDetails = testCase.expect === undefined ? undefined : () => oauthDetails(testCase, input, value, redactor) ?? {};
+      return { output: flatten(value), value, ...(lateDetails ? { lateDetails } : {}) };
     },
   };
 }
