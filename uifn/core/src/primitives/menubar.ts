@@ -2,11 +2,12 @@ import { createUIFnController, type UIFnController } from '../controller';
 import { createUIFnEnvironment, type UIFnEnvironment } from '../environment';
 import { createControlledValue } from '../internal/runtime/controlled';
 import { createStateChannel } from '../internal/runtime/state-channel';
+import { claimMenuActivation, createMenuSelection } from '../internal/menu-select';
 import { focusUIFnPart } from '../internal/runtime/focus';
 import { mergePartProps, type UIFnPartProps } from '../parts';
 import type { TypeaheadState } from '../algorithms';
 import type { ChangeMeta } from './shared';
-import type { MenuItem } from './menu';
+import type { MenuItem, MenuSelectProps } from './menu';
 import {
   EMPTY_UIFN_TYPEAHEAD,
   advanceUIFnNavigationTypeahead,
@@ -21,7 +22,7 @@ import {
 
 export interface MenubarItem extends MenuItem {}
 
-export interface MenubarProps {
+export interface MenubarProps extends MenuSelectProps {
   readonly value?: string;
   readonly defaultValue?: string;
   readonly onValueChange?: (value: string) => void;
@@ -84,6 +85,8 @@ export function createMenubarController(
 ): MenubarController {
   const resolvedEnv = createUIFnEnvironment(env);
   const ids = createUIFnNavigationIds('Menubar', 'menubar', resolvedEnv);
+  const selection = createMenuSelection(props);
+  let destroyed = false;
   const items = [...(props.items ?? [])];
   createUIFnNavigationCollection(items);
   const value = createControlledValue({
@@ -241,7 +244,8 @@ export function createMenubarController(
       const state = store.getState();
       const item = state.items.find((entry) => entry.id === id);
       if (!item || item.disabled || hasUIFnChildren(state.items, id)) return false;
-      actions.closeMenu();
+      // The handler may destroy the controller, for example by navigating away.
+      if (selection.choose(id) && !destroyed) actions.closeMenu();
       return true;
     },
   };
@@ -287,6 +291,7 @@ export function createMenubarController(
       role: 'menu', id: ids.id('content', item), tabIndex: -1,
       aria: { labelledby: ids.id('trigger', item) }, data: { state: state.value === item ? 'open' : 'closed' }, hidden: state.value !== item,
       on: { keydown: (event) => {
+        if (!claimMenuActivation(event, store.getState())) return;
         const key = event?.key ?? '';
         const next = actions.handleContentKeyDown(key);
         if (!next) return;
@@ -318,6 +323,7 @@ export function createMenubarController(
       role: 'menu', id: ids.id('submenu-content', item), tabIndex: -1,
       aria: { labelledby: ids.id('submenu-trigger', item) }, data: { state: state.submenuPath.includes(item) ? 'open' : 'closed' }, hidden: !state.submenuPath.includes(item),
       on: { keydown: (event) => {
+        if (!claimMenuActivation(event, store.getState())) return;
         const next = actions.handleContentKeyDown(event?.key ?? '');
         if (!next) return;
         const target = hasUIFnChildren(store.getState().items, next)
@@ -331,9 +337,10 @@ export function createMenubarController(
   return createUIFnController({
     actions, parts, getState: store.getState, subscribe: store.subscribe, now: resolvedEnv.now,
     update(inputs) {
+      selection.update(inputs);
       if ('value' in inputs && inputs.value !== undefined) actions.syncValue(inputs.value);
       if (inputs.items !== undefined) actions.setItems(inputs.items);
     },
-    destroy() { value.destroy(); store.destroy(); },
+    destroy() { destroyed = true; value.destroy(); store.destroy(); },
   });
 }
