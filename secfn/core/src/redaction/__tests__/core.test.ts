@@ -722,6 +722,13 @@ describe("each secret is hidden whole, in place and when echoed later in the sam
       }
     }
     inPlaceAndEcho(`{"raw":"debug 'Authorization: Basic test-key'status=401"}`, `{"raw":"debug 'Authorization: Basic ${M}`, "echo test-key done", `echo ${M} done`);
+    // Nor is the whole of it remembered past the length limit, or when it only starts with the marker's text.
+    inPlaceAndEcho(JSON.stringify(`debug 'Authorization: ApiKey test-key'${"a".repeat(65_536)}`), `"debug 'Authorization: ${M}`, "echo test-key done", `echo ${M} done`);
+    inPlaceAndEcho(`"debug 'Authorization: test-key'part=1"`, "\"debug 'Authorization: test-key'part", "echo test-key done", "echo test-key'part done", { marker: "test-key'part" });
+    // A quote after a blank is no apostrophe of the credential before it.
+    for (const after of [" 'part' failed", " 'status' missing", "\\t'x"]) {
+      inPlaceAndEcho(`{"raw":"debug 'Authorization: test-cred${after}"}`, `{"raw":"debug 'Authorization: ${M}`, "echo test-cred done", `echo ${M} done`);
+    }
   });
 
   it("hides a credential that starts with a scheme name when no scheme ends there", () => {
@@ -734,6 +741,9 @@ describe("each secret is hidden whole, in place and when echoed later in the sam
     for (const value of ["Basic\\not-a-scheme", "Basic\\test", "Basic\\t"]) {
       for (const before of ["", '5" pipe ', "it's "]) expect(redactText(`${before}Authorization: ${value}`), value).toBe(`${before}Authorization: ${M}`);
     }
+    // Inside one, an escaped backslash is part of the value too.
+    inPlaceAndEcho(JSON.stringify("Authorization: Basic\\not-a-scheme"), `"Authorization: ${M}`, "Basic is off", "Basic is off");
+    inPlaceAndEcho(JSON.stringify(JSON.stringify("Authorization: Basic\nready")), `"\\"Authorization: Basic${M}`, "Basic is off", "Basic is off");
     // A quote that closes no string is part of the credential.
     inPlaceAndEcho("Authorization: Basic'!", `Authorization: ${M}`, "echo Basic'!", `echo ${M}`);
   });
@@ -741,7 +751,7 @@ describe("each secret is hidden whole, in place and when echoed later in the sam
   it("remembers the credential after a word that is neither a marker nor a placeholder", () => {
     const M = DEFAULT_MARKER;
     inPlaceAndEcho("Authorization: Custom/Scheme Basic", `Authorization: ${M}`, "echo Basic", `echo ${M}`);
-    for (const scheme of ["Test\\'!Scheme", "Te/st'!x"]) {
+    for (const scheme of ["Test\\'!Scheme", "Test\\',Scheme", "Te/st'!x"]) {
       inPlaceAndEcho(`'Authorization: ${scheme} test-cred failed'`, `'Authorization: ${M}`, "echo test-cred", `echo ${M}`);
     }
   });
