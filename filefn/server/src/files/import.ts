@@ -18,7 +18,9 @@ export interface ImportObjectInput {
   /**
    * Key of the object, already stored in the policy's storage target. A new
    * import of a key containing a FileFn version ID (`ver_` and 20 Crockford
-   * base32 characters, in any letter case) is refused: it belongs to an upload.
+   * base32 characters, in any letter case), or ending like a stitched upload
+   * object (`.c` and 12 hexadecimal characters), is refused: it belongs to an
+   * upload.
    */
   storageKey: string;
   /** Owner of the new file. */

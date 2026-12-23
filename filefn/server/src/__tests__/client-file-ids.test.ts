@@ -5140,6 +5140,23 @@ describe('expiry cleanup keeps its record until storage confirms removal', () =>
       await expectRemoved(name === POLICY ? to : 'temporary');
     });
 
+    it.each(['finalized', 'stitched'] as const)('deletes nothing of a %s session whose missing policy is registered during the first read', async (kind) => {
+      const { database, deleted, start, expectKept, expectRemoved } = await expiredOnPolicy(kind);
+      const { fileFn, sweep, kept } = start({});
+      const findMany = database.findMany.bind(database);
+      const spy = vi.spyOn(database, 'findMany').mockImplementation((params) => {
+        if (params.model === 'uploadSessions') fileFn.definePolicy(POLICY, { storageTarget: 'temporary' });
+        return findMany(params);
+      });
+      expect(await sweep()).toMatchObject({ deletedSessions: 0 });
+      spy.mockRestore();
+      expect(deleted).toEqual([]);
+      await expectKept(kept());
+
+      expect(await sweep()).toMatchObject({ deletedSessions: 1 });
+      await expectRemoved('temporary');
+    });
+
     it.each(['finalized', 'stitched'] as const)('keeps a %s object when the policy moves between ending the session and the delete', async (kind) => {
       const { database, key, deleted, start, expectKept, expectRemoved } = await expiredOnPolicy(kind);
       const { fileFn, sweep, kept } = start({ [POLICY]: 'temporary' });

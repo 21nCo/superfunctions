@@ -413,7 +413,10 @@ function snapshotPolicies(policies: PolicyRegistry) {
   const registry: Pick<PolicyRegistry, 'get'> = {
     get(name) {
       if (!seen.has(name)) {
-        const policy = policies.get(name);
+        // Listed only now: registered since the sweep started, so it was
+        // missing then and may not be the policy that wrote the objects.
+        const added = list().some((policy) => policy.name === name);
+        const policy = added ? undefined : policies.get(name);
         seen.set(name, policy && { ...policy });
       }
       return seen.get(name);
