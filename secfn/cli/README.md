@@ -24,5 +24,5 @@ Scan output never contains a raw matched secret: JSON drops the `match` field, a
 
 The `env` commands read the endpoint from `SECFN_ENDPOINT` and the API key from `SECFN_API_KEY`. Prefer these to flags: command-line arguments are visible to other local users and stay in shell history.
 
-- The endpoint must use `https://`. Plain `http://` is accepted only for `localhost`, `127.0.0.0/8` and `[::1]`.
+- The endpoint must use `https://`. Plain `http://` is accepted only for `localhost`, `127.0.0.0/8` and `[::1]`. Redirects are not followed.
 - `env run` does not pass its own `SECFN_API_KEY` to the command. A secret of that name in the set is still passed.

@@ -1,4 +1,7 @@
+import { once } from "node:events";
 import { readFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runSecFnCli } from "./run.js";
 
@@ -88,6 +91,37 @@ describe("endpoint check", () => {
 
     expect(fetchMock).toHaveBeenCalledOnce();
     expect(String(fetchMock.mock.calls[0]?.[0]).startsWith(`${endpoint}/runtime/`)).toBe(true);
+  });
+});
+
+describe("redirects", () => {
+  it.each([302, 307])("refuses a %i for both commands without requesting its target", async (status) => {
+    vi.unstubAllGlobals();
+    const requested: string[] = [];
+    const server = createServer((request, response) => {
+      requested.push(request.url ?? "");
+      if (request.url?.startsWith("/secfn/")) {
+        response.writeHead(status, { location: "/elsewhere" }).end();
+      } else {
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end(JSON.stringify({ ok: true, data: { name: "prod", secrets: { SERVICE_PASSWORD: "test-password" } } }));
+      }
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    try {
+      vi.stubEnv("SECFN_ENDPOINT", `http://127.0.0.1:${(server.address() as AddressInfo).port}/secfn`);
+
+      await expect(pull()).rejects.toThrow();
+      await expect(runSecFnCli(["env", "run", "--set", "prod", "--", process.execPath, "-e", ""])).rejects.toThrow();
+
+      expect(requested).toEqual(Array(2).fill("/secfn/runtime/secret-sets/prod/resolve"));
+      expect(console.log).not.toHaveBeenCalled();
+      expect(process.exitCode).toBeUndefined();
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
   });
 });
 

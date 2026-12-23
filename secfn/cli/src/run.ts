@@ -198,7 +198,13 @@ function runtimeFromArgs(parsed: ParsedArgs) {
   if (!endpoint) throw new Error("--endpoint or SECFN_ENDPOINT is required");
   if (!apiKey) throw new Error("--api-key or SECFN_API_KEY is required");
   assertPrivateEndpoint(endpoint);
-  return createSecFnRuntime({ endpoint, apiKey, environment });
+  return createSecFnRuntime({
+    endpoint,
+    apiKey,
+    environment,
+    // A followed redirect could leave the checked endpoint for plain HTTP.
+    fetch: (input, init) => fetch(input, { ...init, redirect: "error" }),
+  });
 }
 
 /** The API key and secrets cross the network in the clear over plain HTTP. */
