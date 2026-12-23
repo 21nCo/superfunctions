@@ -31,7 +31,7 @@ export const oauthDriver: Driver = {
     const value = redactOAuthValue(input, options);
     // A case that names `expect` also checks where an unchanged string value was cut. That can take a second redaction,
     // so it runs after the timed one.
-    const details = testCase.expect === undefined ? undefined : () => ({ truncatedAt: truncatedAt(input, value, options) });
-    return { output: flatten(value), value, ...(details ? { details } : {}) };
+    const lateDetails = testCase.expect === undefined ? undefined : () => ({ truncatedAt: truncatedAt(input, value, options) });
+    return { output: flatten(value), value, ...(lateDetails ? { lateDetails } : {}) };
   },
 };

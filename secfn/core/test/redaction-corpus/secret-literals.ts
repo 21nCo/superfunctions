@@ -68,21 +68,19 @@ function quotedValue(text: string, start: number, quote: string): string {
   return text.slice(start, Math.min(index, text.length));
 }
 
-/** Whether nothing follows `end` in its line or quoted value; `continues` says that more of the value follows the text. */
-function endsValue(text: string, end: number, quote: string, continues: boolean): boolean {
+/** Whether nothing follows `end` in its text, line or quoted value. */
+function endsValue(text: string, end: number, quote: string): boolean {
   const rest = text.slice(end).replace(/^[ \t]+/, "");
-  if (rest === "") return !continues;
-  return /^[\r\n]/.test(rest) || (quote !== "" && rest.startsWith(quote));
+  return /^(?:$|[\r\n])/.test(rest) || (quote !== "" && rest.startsWith(quote));
 }
 
 /**
  * Names of the `name=value` and `name: value` assignments in one string whose value is a credential-shaped
  * literal. A quoted value is read whole, escapes included. The value of an assignment that is not reported is
  * scanned again, so an assignment inside it (a URL's query after `https:`, a JSON value after `"value":`) is
- * checked too; a reported value is skipped, so no part of it is printed as a name. `continues` says that runtime
- * assembly adds to the text, so an `=` at its end starts a value and is not base64 padding.
+ * checked too; a reported value is skipped, so no part of it is printed as a name.
  */
-export function credentialAssignments(text: string, continues = false): string[] {
+export function credentialAssignments(text: string): string[] {
   const found: string[] = [];
   const pattern = new RegExp(ASSIGNMENT.source, "g");
   for (let match = pattern.exec(text); match; match = pattern.exec(text)) {
@@ -102,7 +100,7 @@ export function credentialAssignments(text: string, continues = false): string[]
       const token = quoted === undefined ? next?.[1] : rest[0];
       if (token === undefined || next?.[2]) continue;
       const tokenEnd = quoted === undefined ? valueEnd + next![0].length : valueStart + raw.indexOf(token, first.length) + token.length;
-      const padded = !PARAMETER_SCHEME.test(first) && PADDED_TOKEN.test(token) && endsValue(text, tokenEnd, quote, continues);
+      const padded = !PARAMETER_SCHEME.test(first) && PADDED_TOKEN.test(token) && endsValue(text, tokenEnd, quote);
       if (ASSIGNMENT_TOKEN.test(token) && !padded) continue;
       value = quoted === undefined ? token : rest.join(" ");
     }
@@ -122,55 +120,9 @@ function templateTag(node: ts.Node): ts.Expression | undefined {
   return ts.isTaggedTemplateExpression(template.parent) ? template.parent.tag : undefined;
 }
 
-/** Whether a node only wraps an expression without changing its value: parentheses, a type assertion, `satisfies` or `!`. */
-function isWrapper(node: ts.Node): node is ts.ParenthesizedExpression | ts.AssertionExpression | ts.SatisfiesExpression | ts.NonNullExpression {
-  return ts.isParenthesizedExpression(node) || ts.isAssertionExpression(node) || ts.isSatisfiesExpression(node) || ts.isNonNullExpression(node);
-}
-
-function unwrap(node: ts.Expression): ts.Expression {
-  return isWrapper(node) ? unwrap(node.expression) : node;
-}
-
-/** Whether a tag is the built-in `String.raw`, also when written `String["raw"]` or wrapped, as in `(String).raw`. */
+/** Whether a tag is written `String.raw`. Any other tag, however it is spelled, may read the cooked text. */
 function isStringRaw(tag: ts.Expression): boolean {
-  const access = unwrap(tag);
-  if (!ts.isPropertyAccessExpression(access) && !ts.isElementAccessExpression(access)) return false;
-  const member = ts.isPropertyAccessExpression(access) ? access.name.text : startText(access.argumentExpression);
-  const receiver = unwrap(access.expression);
-  return member === "raw" && ts.isIdentifier(receiver) && receiver.text === "String";
-}
-
-function isPlus(node: ts.Node): node is ts.BinaryExpression {
-  return ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken;
-}
-
-function isFakeCall(node: ts.Node): node is ts.CallExpression {
-  return ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "fake";
-}
-
-/** The expression joined after a literal at runtime: the next `+` operand or the next `fake(…)` argument. */
-function nextPart(node: ts.Node): ts.Expression | undefined {
-  const { parent } = node;
-  if (isPlus(parent)) return parent.left === node ? parent.right : nextPart(parent);
-  if (isFakeCall(parent)) return parent.arguments[parent.arguments.indexOf(node as ts.Expression) + 1] ?? nextPart(parent);
-  const joins = isWrapper(parent) || ts.isTemplateExpression(parent) || (ts.isTemplateSpan(parent) && parent.literal === node);
-  return joins ? nextPart(parent) : undefined;
-}
-
-/** The literal text a joined part starts with, or "" when it starts with a runtime value. */
-function startText(part: ts.Expression): string {
-  const node = unwrap(part);
-  if (isPlus(node)) return startText(node.left);
-  if (isFakeCall(node) && node.arguments.length > 0) return startText(node.arguments[0]);
-  if (ts.isTemplateExpression(node)) return node.head.text;
-  return ts.isStringLiteralLike(node) ? node.text : "";
-}
-
-/** Whether a literal's last value goes on in the next part: a `${…}`, or a joined part that does not start with whitespace. */
-function continuesValue(node: ts.Node): boolean {
-  if (ts.isTemplateHead(node) || ts.isTemplateMiddle(node)) return true;
-  const next = nextPart(node);
-  return next !== undefined && !/^\s/.test(startText(next));
+  return ts.isPropertyAccessExpression(tag) && tag.name.text === "raw" && ts.isIdentifier(tag.expression) && tag.expression.text === "String";
 }
 
 /** The texts a literal can produce: `String.raw` reads the raw text, and another tag may read the cooked or the raw one. */
@@ -192,7 +144,7 @@ export function findSecretLiterals(fileName: string, source: string): SecretLite
   // A field value already reported is not scanned again, so no part of it is printed as a name.
   const reported = new Set<ts.Node>();
   const visit = (node: ts.Node): void => {
-    const [names = [], rawNames = []] = reported.has(node) ? [] : literalTexts(node).map((text) => credentialAssignments(text, continuesValue(node)));
+    const [names = [], rawNames = []] = reported.has(node) ? [] : literalTexts(node).map((text) => credentialAssignments(text));
     // A name found in both texts of a tagged template is one finding.
     for (const name of [...names, ...rawNames.filter((rawName) => !names.includes(rawName))]) {
       found.push({ line: lineOf(node), rule: "credential-assignment", name });
