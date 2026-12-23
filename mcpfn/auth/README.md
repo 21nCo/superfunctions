@@ -517,6 +517,18 @@ absolute `https://` URL without credentials, or the client is refused with
 `invalid_client_metadata`. The `allow` policy sees only the URL: reject
 private, loopback and link-local hosts there.
 
+When a request fails with anything other than `McpFnHostedAuthorizationError`
+(a host callback that throws, or a network failure while fetching a Client ID
+Metadata Document), the client gets HTTP 500 with a generic `server_error` and
+an opaque `mcpfn_error_id`. The `diagnostics` event for that failure carries the
+same value as `details.errorId`, and `details.cause` with the error's class
+(`name`) and, for known runtime failures such as `ECONNREFUSED`, an `errorCode`.
+The original message and stack are never included. To log them, catch and
+rethrow in the callback, or in the `clientMetadataDocuments.fetch` you pass.
+`mcpfn_error_id` is optional: it extends the standard OAuth error fields,
+appears only on these responses, and clients must not depend on it. A
+`diagnostics` callback that throws does not change the response.
+
 The AuthFn adapter uses a structural provider contract. `@superfunctions/auth`
 is an optional peer: installing or importing AuthFn is not required for other
 client, resource-server, or hosted authorization features.
