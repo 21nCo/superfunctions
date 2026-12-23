@@ -509,7 +509,7 @@ export class CaddyProxyController implements SupervisorController {
   }
 
   public async available(): Promise<boolean> {
-    try { await execFileAsync(await caddyCommand(this.caddyEnv), ["version"], { timeout: 5000 }); return true; } catch { return false; }
+    try { await execFileAsync(await caddyCommand(this.caddyEnv), ["version"], { timeout: 5000, env: this.caddyEnv }); return true; } catch { return false; }
   }
 
   /**
@@ -640,7 +640,7 @@ export class CaddyProxyController implements SupervisorController {
     const live = await readAdminConfig(settings.adminPort);
     if (live === undefined) return false;
     try {
-      const adapted: unknown = JSON.parse((await execFileAsync(await caddyCommand(this.caddyEnv), ["adapt", "--config", this.configPath, "--adapter", "caddyfile"], { timeout: 10_000 })).stdout);
+      const adapted: unknown = JSON.parse((await execFileAsync(await caddyCommand(this.caddyEnv), ["adapt", "--config", this.configPath, "--adapter", "caddyfile"], { timeout: 10_000, env: this.caddyEnv })).stdout);
       return canonicalJson(live) === canonicalJson(adapted);
     } catch { return false; }
   }
@@ -966,7 +966,7 @@ export class CaddyProxyController implements SupervisorController {
       catch (error) { await rm(candidate, { force: true }); await discardJournal(); throw error; }
     }
     if (owner) {
-      try { await execFileAsync(caddy, ["reload", "--config", candidate, "--adapter", "caddyfile"], { timeout: 10_000 }); }
+      try { await execFileAsync(caddy, ["reload", "--config", candidate, "--adapter", "caddyfile"], { timeout: 10_000, env: this.caddyEnv }); }
       catch (error) {
         await rm(candidate, { force: true });
         // A rollback that fails is not rolled back again.

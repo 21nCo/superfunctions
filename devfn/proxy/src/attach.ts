@@ -29,7 +29,7 @@ import {
 import { processGroupStatus, processIdentityStatus, startedProcessBirthSignature } from "@devfn/processes";
 
 import { unsupportedProxy } from "./bundled/compat.js";
-import { ensureSetup, planSetup, SETUP_COMMAND, type PlainNames, type SetupOptions, type SetupPlan, type SetupStep, type SetupSystem } from "./bundled/consent.js";
+import { ensureSetup, FORWARD_COMMAND, planSetup, SETUP_COMMAND, type PlainNames, type SetupOptions, type SetupPlan, type SetupStep, type SetupSystem } from "./bundled/consent.js";
 import { CaddyProxyController, proxyListenerPortsFor, type ProxyRoute } from "./index.js";
 import { waitForRouteHealth } from "./route-health.js";
 
@@ -594,7 +594,7 @@ export async function attach(options: AttachOptions & { plainNames?: PlainNames 
   try {
     const handle = await attachRoute({ ...rest, env: await sharedProxyEnv(path.resolve(rest.stateDir ?? defaultStateDir(env)), env) });
     if (handle.tls === "none" || handle.url === `https://${hostname}`) return handle;
-    return { ...handle, reason: `Port 443 does not reach DevFn's proxy${handle.forward443.problems.length ? `: ${handle.forward443.problems[0]!.replace(/\.$/, "")}` : ""}. To set the forward up again, run: ${process.platform === "darwin" ? "npx @devfn/cli forward-443 install" : SETUP_COMMAND}` };
+    return { ...handle, reason: `Port 443 does not reach DevFn's proxy${handle.forward443.problems.length ? `: ${handle.forward443.problems[0]!.replace(/\.$/, "")}` : ""}. To set the forward up again, run: ${process.platform === "darwin" ? FORWARD_COMMAND : SETUP_COMMAND}` };
   } catch (error) {
     // An option this call got wrong; a refusal with details is about the machine's state instead.
     if (rest.signal?.aborted || (error instanceof AttachError && error.code === "DEVFN_ATTACH_INVALID" && !error.details)) throw error;

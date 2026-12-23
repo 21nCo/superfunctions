@@ -14,6 +14,8 @@ import { CADDY_VERSION, caddyPinFor, caddyRoot, findCaddy, hasProvisionedCaddy, 
 
 /** How a user turns plain names on later. */
 export const SETUP_COMMAND = "npx @devfn/cli setup";
+/** How a macOS user installs the port 443 forward again, whether or not it can be checked. */
+export const FORWARD_COMMAND = "npx @devfn/cli forward-443 install";
 const CA_NICKNAME = "DevFn local CA";
 const CA_PLACEHOLDER = "(the certificate of the local certificate authority, created before this step runs)";
 
@@ -366,7 +368,7 @@ async function runSetup(setup: Context, plan: SetupPlan, signal: AbortSignal | u
   if (plan.steps.some((step) => step.id === "trust")) await createRootCertificate(setup);
   // The Linux trust step carries the certificate, which may only exist now.
   const { script, steps } = await planFor(setup);
-  if (steps.some((step) => !plan.steps.some((agreed) => agreed.id === step.id))) throw new Error("this computer changed meanwhile, and setup now needs a step you were not shown");
+  if ((script && !plan.script) || steps.some((step) => !plan.steps.some((agreed) => agreed.id === step.id))) throw new Error("this computer changed meanwhile, and setup now needs a step you were not shown");
   signal?.throwIfAborted();
   if (script && await system.run(privilegedPlan(script).argv) !== 0) throw new Error("the administrator step did not finish");
   if (steps.some((step) => step.id === "bind")) await recordMayBind(provisionedCaddyPath(env));
@@ -400,7 +402,7 @@ async function runSetup(setup: Context, plan: SetupPlan, signal: AbortSignal | u
 export async function ensureSetup(options: SetupOptions = {}): Promise<PlainNames> {
   const setup = context(options);
   const { env, system } = setup;
-  const no = (reason: string, retry = true): PlainNames => ({ ready: false, reason: `${reason}.${retry ? ` To use a plain name, run: ${SETUP_COMMAND}` : ""}` });
+  const no = (reason: string, retry = true, end = "."): PlainNames => ({ ready: false, reason: `${reason}${end}${retry ? ` To use a plain name, run: ${SETUP_COMMAND}` : ""}` });
   try {
     const decided = async (): Promise<{ result: PlainNames } | { plan: SetupPlan }> => {
       const plan = await planFor(setup);
@@ -409,7 +411,11 @@ export async function ensureSetup(options: SetupOptions = {}): Promise<PlainName
       const record = options.again ? undefined : await readRecord(env);
       if (record?.answer === "declined") return { result: no("Plain names are turned off") };
       if (record?.state === "failed") return { result: no(`The setup of plain names failed earlier${record.reason ? `: ${record.reason}` : ""}`) };
-      if (record?.state === "completed") return { result: no("Part of the setup of plain names is missing again") };
+      if (record?.state === "completed") {
+        // Setup can only see a forward that is not loaded while the proxy runs; this command always repairs it.
+        const forward = system.platform === "darwin" && plan.steps.length === 1 && plan.steps[0]!.id === "forward";
+        return { result: forward ? no(`Port 443 does not reach DevFn's proxy. To set the forward up again, run: ${FORWARD_COMMAND}`, false, "") : no("Part of the setup of plain names is missing again") };
+      }
       if (!options.interactive || !system.tty) return { result: no("Plain names are not set up on this computer") };
       return { plan };
     };

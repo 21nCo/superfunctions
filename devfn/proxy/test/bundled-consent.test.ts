@@ -112,7 +112,7 @@ describe("first-run setup on macOS", () => {
     await serve({ hostname: "app.example.test", exposure: "public", publicDomain: "example.test" });
     expect(await ensure()).toEqual({ ready: true }); // A tunnel's origin is never served on 443.
     await serve({ hostname: "other.localhost" });
-    expect(await ensure()).toMatchObject({ ready: false, reason: expect.stringContaining("missing again") });
+    expect(await ensure()).toEqual({ ready: false, reason: "Port 443 does not reach DevFn's proxy. To set the forward up again, run: npx @devfn/cli forward-443 install" });
     expect(await setUpPlainNames({ interactive: true, ...options })).toEqual({ ready: true });
     expect(questions[1]).toMatch(/1\. Forward port 443/);
     expect(questions[1]).not.toContain("2. ");
@@ -203,11 +203,17 @@ describe("first-run setup on Linux", () => {
   });
 
   it("runs no step that the user was not shown, and counts only a capability in effect", async () => {
-    const { ensure, machine, ran, options, store } = await createMachine("linux", { answers: [true, true] });
+    const { ensure, machine, ran, options, store, authority, nss } = await createMachine("linux", { answers: [true, true] });
     expect(await ensure()).toEqual({ ready: true });
     await rm(path.join(store, "devfn-local-ca-501.crt"));
     const ask = options.system.ask!;
     options.system.ask = async (question) => { machine.capabilityFlags = "p"; return await ask(question); };
+    expect(await setUpPlainNames({ interactive: true, ...options })).toMatchObject({ ready: false, reason: expect.stringContaining("a step you were not shown") });
+    expect(ran).toHaveLength(1);
+    machine.capabilityFlags = "ep";
+    await writeFile(path.join(store, "devfn-local-ca-501.crt"), authority);
+    nss.clear();
+    options.system.ask = async () => { await rm(path.join(store, "devfn-local-ca-501.crt")); return true; }; // Now it would need sudo.
     expect(await setUpPlainNames({ interactive: true, ...options })).toMatchObject({ ready: false, reason: expect.stringContaining("a step you were not shown") });
     expect(ran).toHaveLength(1);
   });
