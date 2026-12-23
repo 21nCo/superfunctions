@@ -1,20 +1,16 @@
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { readTemplate } from "../src/template.js";
+import { temporaryFolderPerTest } from "./helpers.js";
 
 /** What `symlink` fails with where the platform or the account may not create links, such as Windows by default. */
 const LINKS_NOT_ALLOWED = new Set(["EPERM", "EACCES", "ENOSYS", "ENOTSUP", "EOPNOTSUPP"]);
 
 let root: string;
 
-beforeEach(async () => {
-  root = await mkdtemp(path.join(tmpdir(), "clifn-template-read-links-"));
-});
-
-afterEach(async () => {
-  await rm(root, { recursive: true, force: true });
+temporaryFolderPerTest("clifn-template-read-links-", (folder) => {
+  root = folder;
 });
 
 describe("readTemplate on a template that holds links", () => {
