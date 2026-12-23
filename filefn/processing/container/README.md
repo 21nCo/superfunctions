@@ -200,7 +200,13 @@ process.once("SIGTERM", () => running.close().then(() => process.exit(0), () => 
 
 - The list is the complete set. No stock processor is added to it and
   `FILEFN_PROCESSORS` is not read. To run a stock processor as well, create it
-  with `@filefn/processing` and put it in the list.
+  with `@filefn/processing` and put it in the list. The stock selection pairs
+  `createThumbnailProcessor()` with `createSvgRasterProcessor()`.
+- For stock OCR, pass the image's native Tesseract and the languages, because
+  `FILEFN_OCR_LANGUAGE` applies only to the stock selection:
+  `createOCRProcessor({ language: "eng", provider: createTesseractCliOCRProvider() })`,
+  with `createTesseractCliOCRProvider` from `./dist/main.js`. Without the
+  provider, `createOCRProcessor` uses Tesseract.js, which may download language data.
 - Without the `processors` option, the container runs the `FILEFN_PROCESSORS`
   selection.
 - The list is checked and copied before the database is loaded. It needs at
