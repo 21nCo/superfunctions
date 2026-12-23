@@ -16,9 +16,9 @@ const catalog: BillFnCatalog = {
   }]
 };
 
-async function setup(db: Adapter = memoryAdapter()) {
+async function setup(db: Adapter = memoryAdapter(), limits = catalog.plans[0]!.limits) {
   let clock = Date.parse('2026-11-01T12:00:00.000Z');
-  const create = () => createBillFn({ db, catalog, now: () => new Date(clock) });
+  const create = () => createBillFn({ db, catalog: { plans: [{ ...catalog.plans[0]!, limits }, ...catalog.plans.slice(1)] }, now: () => new Date(clock) });
   const billfn = create();
   await billfn.services.grants.create({
     billingAccountId, subject, planKey: 'test-plan', kind: 'comp',
@@ -549,6 +549,83 @@ describe('BillFn usage reservations', () => {
       const rows = await base.findMany<{ amount: number; status: string }>({ model: 'usageReservations', namespace: 'billfn', where: [] });
       expect(rows.map(({ amount, status }) => [amount, status])).toEqual([[2, 'expired'], [3, 'expired'], [4, 'active']]);
     });
+  });
+
+  it('corrects the reserved total after a delayed expiry ends a hold from a slower clock', async () => {
+    const base = memoryAdapter();
+    let interleave: (() => Promise<void>) | undefined;
+    const env = await setup({
+      ...base,
+      async updateMany(params: Parameters<Adapter['updateMany']>[0]) {
+        const run = interleave;
+        if (run && params.data.status === 'expired') {
+          interleave = undefined;
+          await run();
+        }
+        return base.updateMany(params);
+      }
+    });
+    await env.reserve('test-expires-first', 2, 60);
+    env.advance(60);
+    interleave = async () => {
+      await env.create().services.events.dispatch();
+      env.advance(-30);
+      expect((await env.reserve('test-slower-clock', 4, 10)).granted).toBe(true);
+      env.advance(30);
+    };
+    await env.quota(0);
+    await expect(env.quota(10)).resolves.toMatchObject({ allowed: true, current: 0 });
+    await expect(env.meter()).resolves.toMatchObject({ current: 0, reserved: 0, pendingUsageAt: null });
+  });
+
+  it('keeps an account listing within 50 queries when many meters have expired holds', async () => {
+    const base = memoryAdapter();
+    let queries = 0;
+    const count = <A extends unknown[], R>(run: (...args: A) => R) => (...args: A) => { queries += 1; return run(...args); };
+    const resources = Array.from({ length: 30 }, (_, index) => `test-meter-${index}`);
+    const env = await setup({
+      ...base,
+      findOne: count(base.findOne) as Adapter['findOne'],
+      findMany: count(base.findMany) as Adapter['findMany'],
+      create: count(base.create) as Adapter['create'],
+      updateMany: count(base.updateMany)
+    }, { storage: 10, ...Object.fromEntries(resources.map((resource) => [resource, 10])) });
+    for (const resource of resources) {
+      await env.billfn.recordUsage({ subject, resource, amount: 3 });
+      await env.billfn.reserveUsage({ subject, resource, amount: 7, idempotencyKey: 'test-list-hold', ttlSeconds: 60 });
+    }
+    env.advance(60);
+    queries = 0;
+    const listed = await env.billfn.getUsage(subject);
+    expect(queries).toBeLessThanOrEqual(50);
+    expect(listed.data?.usage).toEqual(resources.map((resource) => ({ resource, current: 3, limit: 10 })));
+    await expect(env.billfn.quotaProvider.checkQuota({ ...subject, resource: resources[29]!, requestedBytes: 7 })).resolves.toMatchObject({ allowed: true });
+  });
+
+  it('renews the job lease once per meter however many holds expired', async () => {
+    const renewals: number[] = [];
+    for (const holds of [1, 100]) {
+      const base = memoryAdapter();
+      let count = 0;
+      const env = await setup({
+        ...base,
+        async updateMany(params: Parameters<Adapter['updateMany']>[0]) {
+          if (params.model === 'reconciliationJobs') count += 1;
+          return base.updateMany(params);
+        }
+      });
+      for (let index = 0; index < holds; index += 1) {
+        await env.billfn.reserveUsage({ ...scope, resource: 'large_units', amount: 1, idempotencyKey: `test-lease-${index}`, ttlSeconds: 60 });
+      }
+      env.advance(60);
+      const job = await env.billfn.enqueueReconciliationJob({ kind: 'lifecycle-events' });
+      count = 0;
+      await expect(env.billfn.runReconciliationJob({ jobId: job.data!.job.id })).resolves.toMatchObject({ data: { job: { status: 'succeeded' } } });
+      renewals.push(count);
+      await expect(env.meter()).resolves.toMatchObject({ reserved: 0, pendingUsageAt: null });
+    }
+    expect(renewals[0]).toBeGreaterThan(0);
+    expect(renewals[1]).toBe(renewals[0]);
   });
 
   it.each(['reserve', 'record'])('settles an expired hold before the range check of a %s', async (action) => {

@@ -36,6 +36,8 @@ export type StoredUsageMeter = BillFnUsageMeter & {
 
 const DEFAULT_RESERVATION_TTL_SECONDS = 15 * 60;
 const CLEANUP_BATCH_SIZE = 100;
+// Keeps one listing within the 50 queries a free D1 Worker allows per request.
+const MAX_LIST_SETTLEMENTS = 4;
 const MAX_METER_ATTEMPTS = 50;
 const MAX_USAGE_UNITS = 2 ** 31 - 1;
 
@@ -90,6 +92,8 @@ function scopedId(kind: string, scope: UsageScope, digest: string) {
 export const pendingWrite = (meter: StoredUsageMeter | null) =>
   meter?.pendingUsageAt ? meter.pendingUsage ?? undefined : undefined;
 
+const holdTotal = (holds: Reservation[]) => holds.reduce((sum, { amount }) => sum + amount, 0);
+
 export const usageMeterId = (scope: UsageScope) => scopedId('usm', scope, '');
 
 function reservationConflict(message: string) {
@@ -138,7 +142,7 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
       where: [...scopeWhere(scope), eq('status', 'active'), { field: 'expiresAt', operator: 'gt', value: now().toISOString() }],
       namespace
     });
-    return usageFits(current, holds.reduce((sum, hold) => sum + hold.amount, 0), amount, limit);
+    return usageFits(current, holdTotal(holds), amount, limit);
   }
 
   // D1 has no interactive transaction. The meter CAS publishes the new totals
@@ -401,7 +405,7 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
         result: undefined,
         change: {
           current: nextCurrent,
-          reserved: remaining.reduce((sum, row) => sum + row.amount, 0),
+          reserved: holdTotal(remaining),
           write: { kind: 'finish', reservationId: id, status, ledger },
           async recover() {
             const settled = await findReservation(id);
@@ -415,23 +419,32 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
 
   // One failing item must not keep the others from being cleaned up. A
   // `beforeWrite` error, such as a lost lease, still stops the sweep. After a
-  // batch with failures, the next one starts behind the items that failed.
-  async function sweep<T>(
+  // batch with failures, the next one starts behind the items that failed. One
+  // run covers all items of a meter, and so does its failure.
+  async function sweep<T extends UsageScope>(
     find: (page: { limit: number; offset: number }) => Promise<T[]>,
     run: (item: T) => Promise<void>,
     beforeWrite?: () => Promise<void>
   ) {
     let failure: { error: unknown } | undefined;
     let failed = 0;
+    const failedByMeter = new Map<string, boolean>();
     for (;;) {
       const offset = failed;
       const items = await find({ limit: CLEANUP_BATCH_SIZE, offset });
       for (const item of items) {
-        await beforeWrite?.();
-        try {
-          await run(item);
-        } catch (error) {
-          failure ??= { error };
+        const meter = usageMeterId(item);
+        if (!failedByMeter.has(meter)) {
+          await beforeWrite?.();
+          failedByMeter.set(meter, false);
+          try {
+            await run(item);
+          } catch (error) {
+            failure ??= { error };
+            failedByMeter.set(meter, true);
+          }
+        }
+        if (failedByMeter.get(meter)) {
           failed += 1;
         }
       }
@@ -452,20 +465,23 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
   }
 
   // One meter write covers every expired hold, so the number of queries does
-  // not grow with the number of holds.
-  const expire = (scope: UsageScope) => changeMeter<void>(scope, async (_current, _reserved, storedScope) => {
+  // not grow with the number of holds. It also corrects a reserved total that
+  // no longer matches the holds: a delayed helper can repeat a finished expiry
+  // and end a hold that a worker with a slower clock added since.
+  const expire = (scope: UsageScope) => changeMeter<void>(scope, async (_current, reserved, storedScope) => {
     const before = now().toISOString();
     const active = await db.findMany<Reservation>({
       model: 'usageReservations', where: [...scopeWhere(storedScope), eq('status', 'active')], namespace
     });
     const live = active.filter(({ expiresAt }) => expiresAt > before);
-    if (live.length === active.length) {
+    const total = holdTotal(live);
+    if (live.length === active.length && total === reserved) {
       return { result: undefined };
     }
     return {
       result: undefined,
       change: {
-        reserved: live.reduce((sum, { amount }) => sum + amount, 0),
+        reserved: total,
         write: { kind: 'expire', before },
         async recover() {
           const [remaining] = await findExpired(storedScope, undefined, before);
@@ -487,7 +503,11 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
     if (!meter) {
       return meter;
     }
-    if ((await findExpired(scope)).length > 0) {
+    const active = await db.findMany<Reservation>({
+      model: 'usageReservations', where: [...scopeWhere(scope), eq('status', 'active')], namespace
+    });
+    const timestamp = now().toISOString();
+    if (holdTotal(active) !== (meter.reserved ?? 0) || active.some(({ expiresAt }) => expiresAt <= timestamp)) {
       await expire(scope);
     }
     return readSettled(scope);
@@ -517,7 +537,11 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
         namespace
       });
       const stale = new Set(expired.map(({ resource }) => resource));
-      return Promise.all(meters.map((meter) => pendingWrite(meter) || stale.has(meter.resource) ? get(meter) : meter));
+      // `current` is right without this. The next read of the meter, or the
+      // cleanup, settles the ones left over.
+      const due = meters.filter((meter) => pendingWrite(meter) || stale.has(meter.resource)).slice(0, MAX_LIST_SETTLEMENTS);
+      const settled = new Map(await Promise.all(due.map(async (meter) => [meter.id, await get(meter)] as const)));
+      return meters.map((meter) => settled.get(meter.id) ?? meter);
     },
     async reserve(
       scope: UsageScope,
@@ -612,14 +636,7 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
         ...page,
         namespace
       }), settle, beforeWrite);
-      // One run covers all holds of a meter, and so does its failure.
-      const runs = new Map<string, Promise<void>>();
-      const unexpired = await sweep((page) => findExpired(undefined, page), (hold) => {
-        const key = usageMeterId(hold);
-        const run = runs.get(key) ?? expire(hold);
-        runs.set(key, run);
-        return run;
-      }, beforeWrite);
+      const unexpired = await sweep((page) => findExpired(undefined, page), expire, beforeWrite);
       const failure = unsettled ?? unexpired;
       if (failure) {
         throw failure.error;
