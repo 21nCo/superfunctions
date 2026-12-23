@@ -1,4 +1,4 @@
-import { realpathSync } from 'node:fs';
+import { accessSync, constants, realpathSync, statSync } from 'node:fs';
 import { access } from 'node:fs/promises';
 import path from 'node:path';
 
@@ -78,7 +78,7 @@ export async function runMacosFlow(options: RunMacosFlowOptions): Promise<MacosF
   assertArtifactIdentifier(options.sessionId, 'Session id');
   // Claim the run id before checking the manifest, so two concurrent callers cannot both pass the check and share one run.
   // The canonical root, so differently cased paths to one checkout on a case-insensitive volume share a claim.
-  const root = realpathSync.native(options.repoRoot);
+  const root = resolveRepoRoot(options.repoRoot);
   const claimKey = path.resolve(root, options.artifactStore.getRunPaths(options.runId).runRoot);
   if (claimedRuns.has(claimKey)) throw runExists(options.runId);
   // A session id names one state file; a second flow on it would overwrite the first run's state.
@@ -92,6 +92,21 @@ export async function runMacosFlow(options: RunMacosFlowOptions): Promise<MacosF
     claimedRuns.delete(claimKey);
     claimedRuns.delete(sessionKey);
   }
+}
+
+/** The canonical project folder. Synchronous, so nothing can run between this check and the claim. */
+function resolveRepoRoot(repoRoot: string): string {
+  let cause: unknown;
+  try {
+    const root = realpathSync.native(repoRoot);
+    if (statSync(root).isDirectory()) {
+      accessSync(root, constants.R_OK | constants.X_OK);
+      return root;
+    }
+  } catch (error) {
+    cause = error;
+  }
+  throw createProbefnError({ code: 'E_CONFIG_INVALID', message: 'repoRoot must be an existing folder.', retryable: false, details: { repoRoot }, cause });
 }
 
 /** Run folders being written by a call in this process. */
