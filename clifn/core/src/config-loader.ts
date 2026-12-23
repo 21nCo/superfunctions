@@ -97,7 +97,8 @@ function configExtension(value: string): string {
  * over several lines; every other control character becomes a visible escape.
  */
 function takenOverMessage(error: Error): string {
-  return String(error.message)
+  // Error converts the text, so a message set to undefined stays empty.
+  return new Error(error.message).message
     .replace(/\r\n/g, "\n")
     .replace(/[^\n\t]+/g, (text) => terminalSafe(text));
 }

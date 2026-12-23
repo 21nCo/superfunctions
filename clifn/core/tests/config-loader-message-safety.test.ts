@@ -118,6 +118,12 @@ describe("loadConfig message safety", () => {
     expect(await validateFailure(new Error(message))).toMatchObject({ code: "CLIFN_CONFIG_INVALID", message });
   });
 
+  it("keeps the message empty when the original message is undefined", async () => {
+    const thrown = Object.assign(new Error("replaced"), { message: undefined });
+
+    expect(await validateFailure(thrown)).toMatchObject({ code: "CLIFN_CONFIG_INVALID", message: "" });
+  });
+
   it("passes on the caller's own ConfigLoaderError untouched", async () => {
     const own = new ConfigLoaderError("CLIFN_CONFIG_UNSUPPORTED", RED);
 
