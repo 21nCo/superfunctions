@@ -1,4 +1,4 @@
-import { createHash, randomFillSync } from 'node:crypto';
+import { createHash, randomBytes, randomFillSync } from 'node:crypto';
 
 /** Prefixes of the opaque identifiers FileFn generates. */
 export type FileFnIdPrefix = 'upl' | 'file' | 'ver' | 'art';
@@ -9,6 +9,9 @@ const RANDOM_LENGTH = 20;
 // Any letter case: storage on a case-insensitive file system would resolve a
 // re-cased key to the same object.
 const VERSION_ID_IN_KEY = new RegExp(`ver_[${ALPHABET}]{${RANDOM_LENGTH}}`, 'i');
+const CLAIM_NONCE_BYTES = 6;
+const STITCH_SUFFIX = '.c';
+const STITCH_KEY = new RegExp(`\\${STITCH_SUFFIX}[0-9a-f]{${CLAIM_NONCE_BYTES * 2}}$`, 'i');
 
 /**
  * Whether a storage key contains a version ID `generateFileFnId` made. The key
@@ -20,6 +23,21 @@ const VERSION_ID_IN_KEY = new RegExp(`ver_[${ALPHABET}]{${RANDOM_LENGTH}}`, 'i')
  */
 export function containsFileFnVersionId(key: string): boolean {
   return VERSION_ID_IN_KEY.test(key);
+}
+
+/** The nonce of one completion claim, which names the object a repeated completion stitches. */
+export function generateClaimNonce(): string {
+  return randomBytes(CLAIM_NONCE_BYTES).toString('hex');
+}
+
+/** The key a repeated completion of a proxy upload stitches its object into. */
+export function stitchKey(storageKey: string, nonce: string): string {
+  return `${storageKey}${STITCH_SUFFIX}${nonce}`;
+}
+
+/** Whether a storage key ends like a stitched object's, whatever key it was derived from. */
+export function isStitchKey(key: string): boolean {
+  return STITCH_KEY.test(key);
 }
 
 /**

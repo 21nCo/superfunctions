@@ -16,7 +16,7 @@ import type { DeduplicationService } from '../dedup/service.js';
 import type { ProcessingService } from '../processing/service.js';
 import * as errors from '../errors.js';
 import { createHash, randomBytes } from 'crypto';
-import { generateFileFnId } from '../ids.js';
+import { generateClaimNonce, generateFileFnId, stitchKey } from '../ids.js';
 import { parseRequestedFileId, SERIALIZED_WAIT_TIMEOUT_MS } from './file-id.js';
 import { assertValidUploadInit, type UploadInitInput } from './input.js';
 import { createFileCommitLock, runFileFnSerialized } from '../files/file-commit-lock.js';
@@ -585,7 +585,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
   // the nonces of the earlier retakes whose stitched objects may remain
   // (comma-separated), so every one of them stays known until deleted.
   async function claimCompletion(session: UploadSession): Promise<{ claim: string } | { current: UploadSession | null }> {
-    const nonce = randomBytes(6).toString('hex');
+    const nonce = generateClaimNonce();
     let claim = `${new Date().toISOString()} ${nonce}`;
     if (session.completionClaim) {
       const [, previousNonce, previousRetake, history] = session.completionClaim.split(' ');
@@ -612,7 +612,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     return (claim ?? '').split(' ').slice(1).join(' ');
   }
   function revisedClaim(claim: string | null): string {
-    const [, ...rest] = (claim ?? `- ${randomBytes(6).toString('hex')}`).split(' ');
+    const [, ...rest] = (claim ?? `- ${generateClaimNonce()}`).split(' ');
     return [`${new Date().toISOString()}/${randomBytes(6).toString('hex')}`, ...rest].join(' ');
   }
 
@@ -706,7 +706,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
   function attemptStorageKey(session: UploadSession, claim: string): string {
     const [, nonce, retake] = claim.split(' ');
     return session.uploadMode === 'proxy' && retake === 'retake' && nonce
-      ? `${session.storageKey}.c${nonce}`
+      ? stitchKey(session.storageKey, nonce)
       : session.storageKey;
   }
 
@@ -715,7 +715,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     const history = session.uploadMode === 'proxy' ? (claim.split(' ')[3] ?? '') : '';
     return [
       attemptStorageKey(session, claim),
-      ...history.split(',').filter(Boolean).map((nonce) => `${session.storageKey}.c${nonce}`),
+      ...history.split(',').filter(Boolean).map((nonce) => stitchKey(session.storageKey, nonce)),
     ];
   }
 
@@ -1088,7 +1088,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
       ...(session.completionClaim ? claimStitchKeys(session, session.completionClaim) : []),
       ...(publication ? [publication.storageKey, ...publication.unusedKeys] : []),
     ]);
-    return [...keys].filter((key) => key.startsWith(`${session.storageKey}.c`));
+    return [...keys].filter((key) => key.startsWith(stitchKey(session.storageKey, '')));
   }
 
   // Deletes these objects of a session, on the target `check` looked them up

@@ -7,7 +7,7 @@ import type { StorageAdapter } from '@superfunctions/storage';
 import { createLocalStorageAdapter } from '@superfunctions/storage-local';
 import { describe, expect, it, vi } from 'vitest';
 import { createFileFn, type QuotaProvider } from '../src/index.js';
-import { deriveImportId } from '../src/ids.js';
+import { deriveImportId, stitchKey } from '../src/ids.js';
 import { storageRef } from '../src/storage-references.js';
 import { createKeyedSerializer } from '../src/upload-sessions/file-id.js';
 
@@ -909,13 +909,13 @@ describe('importObject and the keys of FileFn uploads', () => {
   const importFileId = deriveImportId('file', storageRef('durable', uploadKey));
 
   /** The file row of an import that stopped before its version insert, written before upload keys were refused. */
-  async function interruptedImport(onUsage?: (database: Adapter) => Promise<unknown>) {
+  async function interruptedImport(onUsage?: (database: Adapter) => Promise<unknown>, storageKey = uploadKey) {
     const database = memoryAdapter();
     await database.create({
       model: 'files',
       data: {
-        fileId: importFileId,
-        currentVersionId: importVersionId,
+        fileId: deriveImportId('file', storageRef('durable', storageKey)),
+        currentVersionId: deriveImportId('ver', storageRef('durable', storageKey)),
         ownerId: baseInput.principalId,
         tenantId: baseInput.tenantId,
         visibility: 'shared',
@@ -929,7 +929,7 @@ describe('importObject and the keys of FileFn uploads', () => {
       },
       namespace: NAMESPACE,
     });
-    const { storage, calls } = createStorage({ [uploadKey]: baseInput.size });
+    const { storage, calls } = createStorage({ [storageKey]: baseInput.size });
     const usage = createQuota();
     const recordUsage = usage.quota.recordUsage.bind(usage.quota);
     usage.quota.recordUsage = async (input) => {
@@ -951,6 +951,8 @@ describe('importObject and the keys of FileFn uploads', () => {
     ['custom path', `custom-ver_${'z'.repeat(20)}`],
     ['stitched key', `${uploadKey}.ctest01`],
     ['part key', `${uploadKey}.part1`],
+    ['stitched key without a version ID', stitchKey('legacy/report.txt', '0'.repeat(12))],
+    ['re-cased stitched key without a version ID', stitchKey('legacy/report.txt', 'ab'.repeat(6)).toUpperCase()],
     ['re-cased key', uploadKey.replace('ver_', 'VER_')],
   ])('refuses a new import without a HEAD (%s)', async (_label, storageKey) => {
     const database = memoryAdapter();
@@ -968,6 +970,12 @@ describe('importObject and the keys of FileFn uploads', () => {
     // An ID FileFn issued before version IDs had 20 characters.
     'legacy/ver_test0001_test01-report.txt',
     `legacy/file_${'0'.repeat(20)}/report.txt`,
+    // Not a stitched object's key: `.c` without the 12 hex characters of its nonce at the end.
+    'legacy/main.c',
+    'legacy/report.csv',
+    `legacy/report.c${'0'.repeat(11)}`,
+    `legacy/report.c${'0'.repeat(13)}`,
+    `legacy/report.c${'0'.repeat(12)}.txt`,
   ])('still imports a key without a version ID (%s)', async (storageKey) => {
     const { storage } = createStorage({ [storageKey]: 12 });
     expect(await build({ storage }).services.files.importObject({ ...baseInput, storageKey }))
@@ -988,6 +996,16 @@ describe('importObject and the keys of FileFn uploads', () => {
     expect(await importObject(uploadInput)).toMatchObject({ ...resumed, created: false });
     expect(await rows(database, 'files')).toHaveLength(1);
     expect(usage.net()).toBe(baseInput.size);
+  });
+
+  it('lets only the same owner resume an earlier import of a stitched key without a version ID', async () => {
+    const storageKey = stitchKey('legacy/report.txt', '0'.repeat(12));
+    const { database, importObject } = await interruptedImport(undefined, storageKey);
+    await expect(importObject({ ...baseInput, storageKey, principalId: 'someone-else' }))
+      .rejects.toMatchObject({ code: 'FILEFN_INVALID_REQUEST' });
+    expect(await rows(database, 'fileVersions')).toEqual([]);
+    expect(await importObject({ ...baseInput, storageKey })).toMatchObject({ created: true, version: { storageKey } });
+    expect(await importObject({ ...baseInput, storageKey })).toMatchObject({ created: false, version: { storageKey } });
   });
 
   it('refuses to resume an import whose file is deleted during the HEAD, and does not bring it back', async () => {

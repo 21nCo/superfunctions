@@ -161,11 +161,13 @@ server-side API with no route and no caller context: the caller decides the owne
 A key that contains a FileFn version ID (`ver_` followed by 20 Crockford base32
 characters, in any letter case) belongs to an upload, whose cleanup may be
 deleting the object, so a new import of it fails with `400 FILEFN_INVALID_REQUEST`.
+So does a new import of a key that ends like a stitched object's: `.c` followed by
+12 hexadecimal characters, in any letter case, with or without a version ID.
 The check looks only at the key: copy an object that another FileFn installation
 wrote to a new key before importing it. An import of such a key that is already
 registered still returns its file, and one that stopped after writing its file row
 can be completed by the same owner and tenant with the same `fileId`, unless that
-file has since been deleted. The rule does not cover upload keys from FileFn
+file has since been deleted. The rule does not cover other upload keys from FileFn
 versions whose version IDs had an earlier format.
 
 A new import of a key under `filefn/generated-artifacts/`, which FileFn keeps for

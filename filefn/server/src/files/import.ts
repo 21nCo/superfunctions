@@ -7,7 +7,7 @@ import { isValidClientFileId } from '../upload-sessions/file-id.js';
 import { createFileCommitLock, runFileFnSerialized } from './file-commit-lock.js';
 import { storageRef } from '../storage-references.js';
 import * as errors from '../errors.js';
-import { containsFileFnVersionId, deriveImportId } from '../ids.js';
+import { containsFileFnVersionId, deriveImportId, isStitchKey } from '../ids.js';
 import { isGeneratedArtifactKey } from '../processing/artifact-keys.js';
 import type { FileRecord, FileVersionRecord } from './service.js';
 
@@ -416,9 +416,10 @@ export function createImportObject(deps: ImportObjectDeps) {
     }
     // Nor an upload's own object, which cleanup may be deleting: after its
     // reference lookup it would not see the import. The shape of the key decides,
-    // since the session row may already be gone. An import the same owner
-    // and tenant registered before this rule may still resume.
-    const resumeOnly = containsFileFnVersionId(request.storageKey);
+    // since the session row may already be gone; a stitched object's key counts
+    // without a version ID, as sessions from before per-version keys have none.
+    // An import the same owner and tenant registered before may still resume.
+    const resumeOnly = containsFileFnVersionId(request.storageKey) || isStitchKey(request.storageKey);
     if (resumeOnly && !isOwnClaim(await findFile(fileId), request, versionId)) {
       throw reservedUploadKey();
     }

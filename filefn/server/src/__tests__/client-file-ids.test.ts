@@ -9,7 +9,7 @@ import { createNotFoundError } from '@superfunctions/storage/internal/errors';
 import type { Authorizer } from '@superfunctions/files';
 import { createDefaultAuthorizer, createFileFn, type FileFnConfig, type QuotaProvider } from '../index.js';
 import { getSchema, getSchemaMap } from '../schema.js';
-import { deriveImportId, generateFileFnId } from '../ids.js';
+import { deriveImportId, generateFileFnId, stitchKey } from '../ids.js';
 import { findStorageRefUse, storageRef } from '../storage-references.js';
 import {
   createKeyedSerializer,
@@ -4385,6 +4385,39 @@ describe('expiry cleanup keeps its record until storage confirms removal', () =>
     for (const model of ['files', 'fileVersions']) {
       expect(await database.findMany({ model, where: [], namespace: 'filefn' })).toEqual([]);
     }
+  });
+
+  it('refuses an import of a stitched object without a version ID in its key while the sweep deletes it', async () => {
+    const database = memoryAdapter();
+    const app = createApp({ mode: 'proxy', database });
+    const { uploadSessionId } = await app.stage('user_a', CLIENT_ID, STITCHED);
+    // A refused session from before per-version keys, whose retake stitched an object.
+    const nonce = '0'.repeat(12);
+    const storageKey = 'legacy/ver_test0001_test01-note.txt';
+    await database.update({
+      model: 'uploadSessions',
+      where: [{ field: 'uploadSessionId', operator: 'eq', value: uploadSessionId }],
+      data: { storageKey, completionVersionId: null, status: 'refused', completionClaim: `2020-01-01T00:00:00.000Z ${nonce} retake` },
+      namespace: 'filefn',
+    });
+    await expire(database, uploadSessionId);
+    const key = stitchKey(storageKey, nonce);
+    app.fixture.objects.set(key, Buffer.from(STITCHED));
+    const deleteObject = app.fixture.storage.deleteObject.bind(app.fixture.storage);
+    let importAttempt: unknown;
+    app.fixture.storage.deleteObject = async (input) => {
+      if (input.key === key) importAttempt = await app.fileFn.services.files.importObject(importOf(key)).catch((error: unknown) => error);
+      return deleteObject(input);
+    };
+
+    await app.fileFn.services.uploads.cleanupExpiredSessions();
+    expect(importAttempt).toMatchObject({ code: 'FILEFN_INVALID_REQUEST', details: { field: 'storageKey' } });
+    expect(app.fixture.objects.has(key)).toBe(false);
+    expect(await database.findMany({ model: 'files', where: [], namespace: 'filefn' })).toEqual([]);
+  });
+
+  const importOf = (storageKey: string) => ({
+    storageKey, principalId: 'user_b', tenantId: null, fileName: 'imported.txt', mimeType: 'text/plain', size: STITCHED.length, policy: 'doc',
   });
 
   /** The `files` row an import of `storageKey` wrote before importObject refused upload keys. */
