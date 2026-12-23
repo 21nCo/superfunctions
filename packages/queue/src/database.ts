@@ -349,7 +349,7 @@ export class DatabaseQueueAdapter<TPayload> implements QueueAdapter<TPayload> {
         ]))
       );
     }
-    return rows.map((row) => {
+    const jobs = rows.map((row) => {
       const leaseUntil = toNullableNumber(row.lease_until);
       return {
         id: String(row.id),
@@ -366,6 +366,8 @@ export class DatabaseQueueAdapter<TPayload> implements QueueAdapter<TPayload> {
         updatedAt: new Date(toNumber(row.updated_at)),
       };
     });
+    // A 0.2 job retried since the read comes back with its new availableAt.
+    return jobs.sort((a, b) => a.availableAt.getTime() - b.availableAt.getTime() || Number(a.id) - Number(b.id));
   }
 
   async size(queueName: string): Promise<number> {

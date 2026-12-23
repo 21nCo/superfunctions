@@ -258,6 +258,13 @@ describe('DatabaseQueueAdapter on SQLite', () => {
       expect((await queue.peek('jobs', 2)).map((job) => job.payload)).toEqual(['waiting']);
     });
 
+    it('peek keeps claim order when a 0.2 job is retried meanwhile', async () => {
+      await addLegacyJob('retried');
+      await plain.enqueue('jobs', 'next');
+      interfere = async () => db.exec("UPDATE queue_jobs SET available_at = available_at + 60000 WHERE id = 1");
+      expect((await queue.peek('jobs', 2)).map((job) => job.payload)).toEqual(['next', 'retried']);
+    });
+
     it('a dedupeKey enqueue returns the job that holds the key now, or adds one', async () => {
       await addLegacyJob('old', 'k');
       interfere = async () => {
