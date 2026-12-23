@@ -539,7 +539,7 @@ describe("each secret is hidden whole, in place and when echoed later in the sam
     inPlaceAndEcho(path, `{"raw":"debug 'Authorization: ${M}`, "open /public/docs first", "open /public/docs first");
     inPlaceAndEcho(path, `{"raw":"debug 'Authorization: ${M}`, "echo /public/docs'part done", `echo ${M} done`);
     inPlaceAndEcho(JSON.stringify(path), `"{\\"raw\\":\\"debug 'Authorization: ${M}`, "open /public/docs first", "open /public/docs first");
-    inPlaceAndEcho(`"it's 'Authorization: test-key'part tail"`, `"it's 'Authorization: ${M}`, "echo test-key'part tail", `echo ${M} tail`);
+    inPlaceAndEcho(`"it's 'Authorization: test-key'part failed"`, `"it's 'Authorization: ${M}`, "echo test-key'part failed", `echo ${M} failed`);
     // One that closes there still ends it, after an apostrophe too.
     inPlaceAndEcho(`{"raw":"debug 'Authorization: ApiKey test-key'part' sent"}`, `{"raw":"debug 'Authorization: ${M}`, "echo test-key'part done", `echo ${M} done`);
     // Outside a double-quoted string the quote may close the header's own, so both forms are remembered.
@@ -655,13 +655,27 @@ describe("each secret is hidden whole, in place and when echoed later in the sam
 
   it("remembers a letters-only credential after a marker or a scheme that holds an apostrophe", () => {
     const M = DEFAULT_MARKER;
-    for (const credential of ["TESTCREDENTIAL", "TESTCRED", "TEST", "testcredential"]) {
+    for (const credential of ["TESTCREDENTIAL", "TESTCRED", "TEST", "testcredential", "testcred", "testkey", "test", "Test"]) {
       for (const before of [M, `${M} Basic`]) {
         inPlaceAndEcho(`Authorization: ${before} ${credential}`, `Authorization: ${M}`, `echo ${credential} done`, `echo ${M} done`);
       }
       for (const end of ["", " failed", "' here", ", failed"]) {
         inPlaceAndEcho(`{"msg":"saw 'Authorization: Test'Scheme ${credential}${end}"}`, `{"msg":"saw 'Authorization: ${M}`, `echo ${credential} failed`, `echo ${M} failed`);
       }
+    }
+  });
+
+  it("remembers a short credential after a scheme whose apostrophe stands before other punctuation", () => {
+    const M = DEFAULT_MARKER;
+    for (const before of ["", "sent "]) {
+      for (const scheme of ["Test'Scheme", "Test'!Scheme", "Te'st'!Scheme", "Test'-Scheme"]) {
+        for (const end of ["", " failed", "' here"]) {
+          inPlaceAndEcho(`{"msg":"saw '${before}Authorization: ${scheme} testkey${end}"}`, `{"msg":"saw '${before}Authorization: ${M}`, "echo testkey done", `echo ${M} done`);
+        }
+        inPlaceAndEcho(`saw '${before}Authorization: ${scheme} testkey' here`, `saw '${before}Authorization: ${M}`, "echo testkey done", `echo ${M} done`);
+      }
+      // A quote with only punctuation after it closes the string: the word after it is not the credential.
+      inPlaceAndEcho(`saw '${before}Authorization: test-cred'. Later request`, `saw '${before}Authorization: ${M}`, "Later test-cred", `Later ${M}`);
     }
   });
 
