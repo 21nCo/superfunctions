@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { ConfigLoaderError, loadConfig, type ConfigLoaderOptions } from "../src/config-loader.js";
+import { terminalSafe } from "../src/openapi/problems.js";
 
 /** JSON the loader reads without a file on disk: Windows cannot store a name with an escape code. */
 const jsonFiles = vi.hoisted(() => new Map<string, string>());
@@ -102,7 +103,7 @@ describe("loadConfig message safety", () => {
 
     expect(error).toMatchObject({
       code: "CLIFN_CONFIG_INVALID",
-      message: `Config loading failed for ${path.join(cwd, `a\\x0a\\x09${VISIBLE_RED}.json`)}`,
+      message: `Config loading failed for ${path.join(terminalSafe(cwd), `a\\x0a\\x09${VISIBLE_RED}.json`)}`,
     });
   });
 
