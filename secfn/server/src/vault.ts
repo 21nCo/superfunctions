@@ -934,8 +934,8 @@ export class VaultService {
     };
     // A token without a namespace works in every namespace, so its environment
     // name alone names no single environment.
-    const auditEnvironment = environment ?? (record.tenantId && namespace && record.environment
-      ? await this.lookupEnvironment({ tenantId: record.tenantId, namespaceId: namespace.id, environment: record.environment })
+    const auditEnvironment = environment ?? (namespace && (record.tenantId || namespace.tenantId === null) && record.environment
+      ? await this.lookupEnvironment({ tenantId: namespace.tenantId!, namespaceId: namespace.id, environment: record.environment })
       : undefined);
     // Audit first, then store. The token only becomes usable once its row
     // exists, and the row is written only after the creation audit succeeded,
@@ -1021,8 +1021,8 @@ export class VaultService {
     // Without a namespace the read uses the default one, if that exists. One
     // that does not exist (null, not undefined) still leaves the inherited environment.
     const { tenantId } = scope;
-    const auditNamespace = namespace ?? (tenantId && !scope.namespace
-      ? await this.findNamespace({ tenantId, namespace: DEFAULT_NAMESPACE }).catch(() => undefined)
+    const auditNamespace = namespace ?? ((tenantId || tenantId === null) && !scope.namespace
+      ? await this.findNamespace({ tenantId, namespace: DEFAULT_NAMESPACE, tenantless: tenantId === null }).catch(() => undefined)
       : null);
     // A namespace stored without a tenant leaves null here, which matches only such rows.
     const auditEnvironment = environment ?? ((tenantId || (tenantId === null && namespace)) && auditNamespace !== undefined
@@ -1243,17 +1243,18 @@ export class VaultService {
     return row;
   }
 
-  private async findNamespace(input: { tenantId?: string; namespace?: string }): Promise<NamespaceRecord | null> {
+  /** Without a tenant this matches any tenant's namespace, unless `tenantless` asks for one stored without a tenant. */
+  private async findNamespace(input: { tenantId?: string; namespace?: string; tenantless?: boolean }): Promise<NamespaceRecord | null> {
     const value = normalizeSlug(input.namespace ?? "");
     if (!value) return null;
-    const scope: WhereClause[] = input.tenantId
-      ? [{ field: "tenantId", operator: "eq", value: input.tenantId }]
+    const scope: WhereClause[] = input.tenantId || input.tenantless
+      ? [{ field: "tenantId", operator: "eq", value: input.tenantId ?? null }]
       : [];
     const find = async (field: "slug" | "label", match: string | undefined) => (await this.db.findMany<NamespaceRecord>({
       model: "secfn_namespaces",
       where: [...scope, { field, operator: "eq", value: match }],
       limit: 1000,
-    })).find((row) => row[field] === match && inTenant(row, input.tenantId || undefined)) ?? null;
+    })).find((row) => row[field] === match && (input.tenantless ? row.tenantId == null : inTenant(row, input.tenantId || undefined))) ?? null;
     return await find("slug", value) ?? find("label", input.namespace);
   }
 
