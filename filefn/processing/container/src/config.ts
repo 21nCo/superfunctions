@@ -1,3 +1,4 @@
+import type { Processor } from '@filefn/server';
 import type { R2StorageConfig } from '@superfunctions/storage-r2';
 
 export type ContainerEnv = Record<string, string | undefined>;
@@ -13,7 +14,8 @@ export interface ContainerConfig {
   /** `memory`, or an ES module specifier whose default export creates the database adapter. */
   database: string;
   namespace?: string;
-  processors: ContainerProcessorName[];
+  /** Names of the processors the container runs: the stock selection, or the host's own processors. */
+  processors: string[];
   maxRetries?: number;
   maxConcurrentJobs: number;
   /** Milliseconds a job request waits for a free slot before 503. */
@@ -65,6 +67,36 @@ export function resolveContainerProcessors(value?: string): ContainerProcessorNa
   return [...new Set(names)] as ContainerProcessorName[];
 }
 
+function isNonBlank(value: unknown): value is string {
+  return typeof value === 'string' && value.trim() !== '';
+}
+
+/**
+ * Checks the processors a host passes to `startContainer` and returns them as
+ * a new list. The list is the complete set: an empty or invalid one is
+ * refused, never replaced by stock processors. Names may repeat, because FileFn
+ * tells processors with the same name apart by their position.
+ */
+export function resolveHostProcessors(value: unknown): Processor[] {
+  if (!Array.isArray(value) || value.length === 0) {
+    throw new ContainerConfigError('processors must be an array with at least one processor (leave the option out to run the FILEFN_PROCESSORS selection)');
+  }
+  return Array.from(value as unknown[], (item, index) => {
+    const processor = item as Partial<Processor> | null | undefined;
+    if (!isNonBlank(processor?.name)) {
+      throw new ContainerConfigError(`processors[${index}] must have a name`);
+    }
+    const types: unknown = processor.supportedMimeTypes;
+    if (!Array.isArray(types) || types.length === 0 || !Array.from(types).every(isNonBlank)) {
+      throw new ContainerConfigError(`processors[${index}] ("${processor.name}") must list at least one supported MIME type`);
+    }
+    if (typeof processor.process !== 'function') {
+      throw new ContainerConfigError(`processors[${index}] ("${processor.name}") must have a process function`);
+    }
+    return processor as Processor;
+  });
+}
+
 function jurisdiction(env: ContainerEnv): R2StorageConfig['jurisdiction'] {
   const value = text(env, 'FILEFN_R2_JURISDICTION');
   if (value === undefined || value === 'eu' || value === 'fedramp') return value;
@@ -74,9 +106,10 @@ function jurisdiction(env: ContainerEnv): R2StorageConfig['jurisdiction'] {
 /**
  * Reads the container's configuration from its environment. Storage is the
  * FileFn R2 adapter (an S3-compatible `FILEFN_R2_ENDPOINT` such as MinIO
- * replaces the account endpoint); the database is `FILEFN_DATABASE`.
+ * replaces the account endpoint); the database is `FILEFN_DATABASE`. With
+ * `hostProcessors`, those are the processors and `FILEFN_PROCESSORS` is not read.
  */
-export function readContainerConfig(env: ContainerEnv): ContainerConfig {
+export function readContainerConfig(env: ContainerEnv, hostProcessors?: readonly Processor[]): ContainerConfig {
   const endpoint = text(env, 'FILEFN_R2_ENDPOINT');
   const ocrLanguage = text(env, 'FILEFN_OCR_LANGUAGE') ?? 'eng';
   if (!/^\w+(\+\w+)*$/.test(ocrLanguage)) {
@@ -114,7 +147,7 @@ export function readContainerConfig(env: ContainerEnv): ContainerConfig {
     storage,
     database: required(env, 'FILEFN_DATABASE'),
     namespace: text(env, 'FILEFN_NAMESPACE'),
-    processors: resolveContainerProcessors(env.FILEFN_PROCESSORS),
+    processors: hostProcessors?.map((processor) => processor.name) ?? resolveContainerProcessors(env.FILEFN_PROCESSORS),
     maxRetries: integer(env, 'FILEFN_PROCESSING_MAX_RETRIES', undefined, 0, 1_000),
     maxConcurrentJobs: integer(env, 'FILEFN_CONTAINER_MAX_CONCURRENT_JOBS', 2, 1, 64)!,
     maxJobWaitMs: integer(env, 'FILEFN_CONTAINER_JOB_WAIT_MS', 60_000, 0, 600_000)!,
