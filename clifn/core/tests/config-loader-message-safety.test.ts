@@ -103,7 +103,7 @@ describe("loadConfig message safety", () => {
 
     expect(error).toMatchObject({
       code: "CLIFN_CONFIG_INVALID",
-      message: `Config loading failed for ${path.join(terminalSafe(cwd), `a\\x0a\\x09${VISIBLE_RED}.json`)}`,
+      message: `Config loading failed for ${terminalSafe(cwd + path.sep)}a\\x0a\\x09${VISIBLE_RED}.json`,
     });
   });
 
