@@ -87,7 +87,7 @@ async function failWithRequest(_input: unknown, request: Request): Promise<never
 
 function expectNothingPrivate(value: unknown): void {
   const text = JSON.stringify(value);
-  for (const secret of [...Object.values(requestValues), privateText, "FakeAuthorityError:", "hosted-error-correlation"]) {
+  for (const secret of [...Object.values(requestValues), privateText, "fakeRequestValue", "FakeAuthorityError:", "hosted-error-correlation"]) {
     expect(text).not.toContain(secret);
   }
 }
@@ -212,12 +212,71 @@ describe("hosted authorization error correlation", () => {
       }),
       cause: { name: "RangeError" },
     },
+    {
+      name: "a name that changes between reads",
+      error: () => {
+        const names = ["AbortError"];
+        return Object.defineProperty(new Error(privateText), "name", {
+          get: () => names.pop() ?? requestValues.code,
+        });
+      },
+      cause: { name: "AbortError" },
+    },
+    {
+      name: "a look-alike constructor",
+      error: () => Object.setPrototypeOf(
+        new Error(privateText),
+        Object.create(Error.prototype, { constructor: { value: { name: "fakeRequestValue" } } }),
+      ),
+      cause: { name: "Error" },
+    },
+    {
+      name: "a known code whose cause cannot be read",
+      error: () => Object.defineProperty(Object.assign(new Error(privateText), { code: "ECONNRESET" }), "cause", {
+        get() { throw new Error(privateText); },
+      }),
+      cause: { name: "Error", errorCode: "ECONNRESET" },
+    },
+    {
+      name: "a proxy whose prototype can be read only once",
+      error: () => {
+        const prototypes: object[] = [Error.prototype];
+        return new Proxy(new Error(privateText), {
+          getPrototypeOf() {
+            const prototype = prototypes.pop();
+            if (!prototype) throw new Error(privateText);
+            return prototype;
+          },
+        });
+      },
+      cause: { name: "UnknownError" },
+    },
   ])("describes $name without its text", async ({ error, cause }) => {
     const { events, handle } = setup({ exchangeAuthorizationCode: async () => { throw error(); } });
     const response = await handle(exchangeRequest());
     expect(response.status).toBe(500);
     expect(events[0].details?.cause).toEqual(cause);
     expectNothingPrivate([await response.json(), events]);
+  });
+
+  it("covers a client metadata document that cannot be fetched", async () => {
+    const { events, handle } = setup({}, {
+      clientMetadataDocuments: {
+        enabled: true,
+        allow: () => true,
+        fetch: async () => {
+          throw new TypeError(privateText, { cause: Object.assign(new Error(privateText), { code: "ENOTFOUND" }) });
+        },
+      },
+    });
+    const response = await handle(exchangeRequest({ client_id: "https://client.example.com/client.json" }));
+    expect(response.status).toBe(500);
+    const body = await response.json() as { mcpfn_error_id: string };
+    expect(events[0].details).toMatchObject({
+      errorId: body.mcpfn_error_id,
+      cause: { name: "TypeError", errorCode: "ENOTFOUND" },
+    });
+    expectNothingPrivate([body, events]);
   });
 
   it("adds no ID to an error the host reports on purpose", async () => {

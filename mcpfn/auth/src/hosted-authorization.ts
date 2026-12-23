@@ -428,8 +428,9 @@ export interface McpFnAuthorizationCompatibilityOptions {
   };
   extraMetadata?: Record<string, unknown>;
   /**
-   * Receives the outcome of each phase. When a callback fails with anything
-   * other than `McpFnHostedAuthorizationError`, the client gets a generic
+   * Receives the outcome of each phase. When a request fails with anything
+   * other than `McpFnHostedAuthorizationError`, such as an error thrown by a
+   * host callback or a failed metadata document fetch, the client gets a generic
    * `server_error` with an opaque `mcpfn_error_id`, and `details` carries the
    * same value as `errorId`, plus a `cause` with the error's class (`name`)
    * and, for known runtime failures, an `errorCode`. The original message, stack and other
@@ -508,14 +509,13 @@ export function createMcpAuthorizationCompatibilityHandler(
         tokenEndpointAuthMethods,
       });
     } catch (error) {
-      const errorId = error instanceof McpFnHostedAuthorizationError ? undefined : randomUUID();
-      const normalized = error instanceof McpFnHostedAuthorizationError
-        ? error
-        : new McpFnHostedAuthorizationError(
-          "server_error",
-          "MCP authorization compatibility processing failed",
-          { status: 500 },
-        );
+      const reported = attempt(() => error instanceof McpFnHostedAuthorizationError ? error : undefined);
+      const errorId = reported ? undefined : randomUUID();
+      const normalized = reported ?? new McpFnHostedAuthorizationError(
+        "server_error",
+        "MCP authorization compatibility processing failed",
+        { status: 500 },
+      );
       await emit(options, inferPhase(route), "failed", normalized.code, {
         message: normalized.message,
         ...normalized.details,
@@ -1923,25 +1923,39 @@ const RUNTIME_ERROR_CODES = new Set([
  * What the diagnostics sink learns about an unexpected error: the name of its
  * class, which comes from code and not from the thrown value's data, and a
  * known runtime code of the error or its direct `cause` (where `fetch` puts it).
+ * Each property is read once, so the value checked is the value reported.
  */
 function describeUnexpectedCause(error: unknown): { name: string; errorCode?: string } {
-  let name = "UnknownError";
+  const thrown = attempt(() => error instanceof Error ? error as Error & { code?: unknown } : undefined);
+  if (!thrown) return { name: "UnknownError" };
+  const errorCode = knownValue(RUNTIME_ERROR_CODES, () => thrown.code) ??
+    knownValue(RUNTIME_ERROR_CODES, () => (thrown.cause as { code?: unknown } | undefined)?.code);
+  return {
+    name: knownValue(RUNTIME_ERROR_NAMES, () => thrown.name) ?? attempt(() => errorClassName(thrown)) ?? "Error",
+    ...(errorCode === undefined ? {} : { errorCode }),
+  };
+}
+
+function knownValue(known: ReadonlySet<string>, read: () => unknown): string | undefined {
+  const value = attempt(read);
+  return typeof value === "string" && known.has(value) ? value : undefined;
+}
+
+/** The name of the class `error` was built from; a look-alike `constructor` property is not one. */
+function errorClassName(error: Error): string | undefined {
+  const prototype: unknown = Object.getPrototypeOf(error);
+  const constructor: unknown = (prototype as { constructor?: unknown }).constructor;
+  if (typeof constructor !== "function" || constructor.prototype !== prototype) return undefined;
+  const name: unknown = constructor.name;
+  return typeof name === "string" && /^[A-Za-z_$][\w$]{0,63}$/.test(name) ? name : undefined;
+}
+
+/** Reads from a thrown value, whose getters or proxy traps can themselves throw. */
+function attempt<T>(read: () => T): T | undefined {
   try {
-    if (!(error instanceof Error)) return { name };
-    name = "Error";
-    const className: unknown = Object.getPrototypeOf(error)?.constructor?.name;
-    if (RUNTIME_ERROR_NAMES.has(error.name)) name = error.name;
-    else if (typeof className === "string" && /^[A-Za-z_$][\w$]{0,63}$/.test(className)) name = className;
-    const codes = [
-      (error as { code?: unknown }).code,
-      (error as { cause?: { code?: unknown } | null }).cause?.code,
-    ];
-    const errorCode = codes.find((code): code is string =>
-      typeof code === "string" && RUNTIME_ERROR_CODES.has(code));
-    return { name, ...(errorCode === undefined ? {} : { errorCode }) };
+    return read();
   } catch {
-    // A getter that throws: report what is already known.
-    return { name };
+    return undefined;
   }
 }
 
