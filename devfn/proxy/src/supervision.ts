@@ -657,7 +657,10 @@ export async function runProxySupervisor(stateDir: string, options: SupervisorOp
         const attempt = failed ? ` ${attemptDetail(lastSpawned!, failed)}` : "";
         update({ state: "restarting", reason: `Restarting Caddy failed: ${message}${attempt}` }, { ...event, error: `${message}${attempt}` });
         outage = true;
-        await logLine(stateDir, "restarting Caddy failed", { error: message, ...(failed ? { attempt: { pid: lastSpawned, ...failed } } : {}) });
+        const attempted = lastSpawned;
+        // The attempt's outcome is recorded: a later exit of its Caddy is logged and does not replace it.
+        lastSpawned = undefined;
+        await logLine(stateDir, "restarting Caddy failed", { error: message, ...(failed ? { attempt: { pid: attempted, ...failed } } : {}) });
       }
     }
   } finally {

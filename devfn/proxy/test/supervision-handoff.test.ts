@@ -1,6 +1,6 @@
 import type { ChildProcess } from "node:child_process";
 import { writeFileSync } from "node:fs";
-import { readFile, stat, writeFile } from "node:fs/promises";
+import { readFile, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
@@ -243,6 +243,33 @@ describe("supervisor handoff and terminal records", () => {
     const { events, pid } = await recordOfEndedRestart(await stateDirectory(), (abort) => { abort.abort(); throw new Error("test restart failed"); });
     expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({ detail: "No live DevFn Caddy is recorded.", error: `The Caddy it started (pid ${pid}) was stopped by SIGKILL.` });
+  });
+
+  it("keeps a failed restart's error when its Caddy exits afterwards and a signal follows", async () => {
+    const stateDir = await stateDirectory();
+    await writeRoutes(stateDir, [route]);
+    const create = fakeController(stateDir);
+    let children: ChildProcess[] = [];
+    const { abort, running } = startSupervisor(stateDir, {
+      createController: (onStarted) => {
+        const controller = create(onStarted);
+        children = controller.children;
+        return { ...controller, async restartIfStopped(options) {
+          await controller.restartIfStopped(options);
+          await rm(path.join(stateDir, "proxy-owner.json"));
+          throw new Error("test restart timed out");
+        } };
+      },
+      pollMs: 5_000, backoffBaseMs: 1, abortReason: () => signalReason,
+    });
+    const lastError = async () => (await readSupervisorRecord(stateDir))?.events.at(-1)?.error;
+    await waitFor(async () => await lastError() !== undefined);
+    const caddy = children.at(-1)!;
+    caddy.once("exit", () => abort.abort());
+    await stopChild(caddy);
+    await running;
+    expect(await readSupervisorRecord(stateDir)).toMatchObject({ state: "stopped", reason: signalReason });
+    expect(await lastError()).toBe("test restart timed out");
   });
 
   it("keeps a supervisor line written during a rotation under a running Caddy", async () => {
