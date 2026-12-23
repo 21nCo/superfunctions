@@ -34,8 +34,8 @@ for (const part of [...SCANS, ...SHARDS]) {
     const [, result, name, message] = /^(PASS|FLAG|WARN) (\S+): (.*)$/.exec(line) ?? [];
     if (!name) continue;
     const check = `public-api ${name}`;
-    if (message.startsWith("comparison incomplete")) unfinished.push(check);
-    else finished.add(check);
+    if (/ exact entry points compared\)|^no latest npm release$/.test(message)) finished.add(check);
+    else unfinished.push(check);
     if (result !== "FLAG") continue;
     for (const item of message.split("; ")) if (item.endsWith(MISSING_ENTRY)) current.push({ check, finding: `${name}: ${item}` });
   }
@@ -74,7 +74,7 @@ console.log([
   "### Architecture report (report only)",
   previous ? `**${added.length} new finding(s)** since ${previous.date}, ${all.length} open.` : `${all.length} open finding(s), all listed as new: there is no earlier result to compare with.`,
   ...(previous ? list(added) : []),
-  ...(unfinished.length ? ["", `**Did not finish:** ${unfinished.join(", ")}.`] : []),
+  ...(unfinished.length ? ["", `**Could not be checked:** ${unfinished.join(", ")}.`] : []),
   "", "```text", ...statuses, "```",
   "", "<details><summary>All open findings</summary>", "", ...list(all), "", "</details>",
   "", "Not checked: legacy package subpaths, runtime export conditions, erased inline type imports, Node 22 synchronous loading, global TypeScript declarations, type compatibility and dynamic CommonJS exports.",

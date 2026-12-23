@@ -63,6 +63,9 @@ const cases = [
   ["a package whose comparison failed keeps its finding", {
     "public-api-3": ["WARN @a/b: comparison incomplete: spawnSync npm ETIMEDOUT"],
   }, { kept: 3, added: [], unfinished: ["public-api @a/b"] }],
+  ["a package that is behind npm keeps its finding", {
+    "public-api-3": ["WARN @a/b: checkout 1.0.0 is behind npm latest 1.0.1"],
+  }, { kept: 3, added: [], unfinished: ["public-api @a/b"] }],
   ["a missing part keeps only the findings it could have reported", {
     "import-boundaries": [], "public-api-3": [],
   }, { missing: ["public-api-3"], kept: 2, added: [], unfinished: ["public-api-3"] }],

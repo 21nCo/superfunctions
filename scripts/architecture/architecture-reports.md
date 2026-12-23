@@ -15,7 +15,8 @@ Each run's summary lists the new and the open findings. The same result is in on
 
 ```sh
 run=$(gh run list -R 21nCo/superfunctions --workflow architecture-report.yml --event schedule --status completed --limit 1 --json databaseId --jq '.[0].databaseId')
-gh run download "$run" -R 21nCo/superfunctions --name architecture-report --dir <empty folder>
+dir=$(mktemp -d)
+gh run download "$run" -R 21nCo/superfunctions --name architecture-report --dir "$dir"  # $dir/architecture-report.json
 ```
 
 - `findings` holds every open finding with its `check` and `since`, the time of the result that first had it. A finding is new when its `since` is later than the `date` of the last result you read. In the first result, or when no earlier one is left, every finding is new.

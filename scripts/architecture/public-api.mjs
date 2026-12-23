@@ -122,7 +122,7 @@ function inspect(entry) {
       const code = /(?:npm error code|npm ERR! code) (\w+)/.exec(error.stderr ?? "")?.[1];
       const message = code === "E404" || code === "ETARGET"
         ? "no latest npm release"
-        : `comparison incomplete: registry lookup or pack inspection failed (${code ?? error.code ?? error.signal ?? "unknown error"})`;
+        : `registry lookup or pack inspection failed (${code ?? error.code ?? error.signal ?? "unknown error"})`;
       return { status: "warn", messages: [message] };
     }
     const [oldMajor, oldMinor, oldPatch, oldPre] = versionParts(release.version);
