@@ -714,6 +714,38 @@ describe("each secret is hidden whole, in place and when echoed later in the sam
     inPlaceAndEcho("Authorization: Basick", "Authorization: Basick", "Basic is off", "Basic is off", { marker: "k" });
   });
 
+  it("remembers a credential up to its apostrophe when the whole of it reads as a parameter", () => {
+    const M = DEFAULT_MARKER;
+    for (const scheme of ["", "ApiKey "]) {
+      for (const after of ["=1", " = 1", "=1' sent"]) {
+        inPlaceAndEcho(`{"raw":"debug 'Authorization: ${scheme}test-key'part${after}"}`, `{"raw":"debug 'Authorization: ${M}`, "echo test-key done", `echo ${M} done`);
+      }
+    }
+    inPlaceAndEcho(`{"raw":"debug 'Authorization: Basic test-key'status=401"}`, `{"raw":"debug 'Authorization: Basic ${M}`, "echo test-key done", `echo ${M} done`);
+  });
+
+  it("hides a credential that starts with a scheme name when no scheme ends there", () => {
+    const M = DEFAULT_MARKER;
+    // An escape that spells the marker is not the marker.
+    inPlaceAndEcho("Authorization: Basic\\u002d", "Authorization: -", "echo Basic- done", "echo - done", { marker: "-" });
+    // An escaped line break after the marker, with a folded line after it.
+    inPlaceAndEcho(JSON.stringify("Authorization: Basic---\n  test-fold"), '"Authorization: ---', "echo Basic---", "echo ---", { marker: "---" });
+    // Outside a string a backslash is part of the value, whatever letter follows it.
+    for (const value of ["Basic\\not-a-scheme", "Basic\\test", "Basic\\t"]) {
+      for (const before of ["", '5" pipe ', "it's "]) expect(redactText(`${before}Authorization: ${value}`), value).toBe(`${before}Authorization: ${M}`);
+    }
+    // A quote that closes no string is part of the credential.
+    inPlaceAndEcho("Authorization: Basic'!", `Authorization: ${M}`, "echo Basic'!", `echo ${M}`);
+  });
+
+  it("remembers the credential after a word that is neither a marker nor a placeholder", () => {
+    const M = DEFAULT_MARKER;
+    inPlaceAndEcho("Authorization: Custom/Scheme Basic", `Authorization: ${M}`, "echo Basic", `echo ${M}`);
+    for (const scheme of ["Test\\'!Scheme", "Te/st'!x"]) {
+      inPlaceAndEcho(`'Authorization: ${scheme} test-cred failed'`, `'Authorization: ${M}`, "echo test-cred", `echo ${M}`);
+    }
+  });
+
   it("learns a credential without the next word when text stands before the header in a single-quoted string", () => {
     const M = DEFAULT_MARKER;
     for (const before of ["sent ", "it's what we sent: "]) {

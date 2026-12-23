@@ -589,15 +589,15 @@ const SIGNATURE_SCHEMES = new Set([
 ]);
 // Lowercasing turns the Kelvin sign into `k`, so a word holding one is ruled out first: only ASCII spells a scheme.
 const isSchemeName = (word: string): boolean => /^[\w-]+$/.test(word) && (SCHEME_NAMES.has(word.toLowerCase()) || SIGNATURE_SCHEMES.has(word.toLowerCase()));
-// What a word that can be an authorization scheme is made of: an HTTP token (RFC 9110, 5.6.2).
-const SCHEME_WORD = /^[\w!#$%&'*+.^`|~-]+$/;
-// A single quote no word character follows: it may close a string.
-const CLOSING_QUOTE = /'(?![\w\p{L}\p{M}\p{N}])/u;
+// Text another tool wrote in place of a credential (`[gone]`, `<hidden>`). No scheme has this form.
+const PLACEHOLDER = /^(?:\[[^\]]*\]|<[^>]*>|\([^)]*\)|\{[^}]*\})$/;
+// A single quote with a separator or a closing bracket after it closes its string (`test-cred', 'status': 401`).
+const CLOSING_QUOTE = /'[,;:)\]}>]/;
 /**
- * Whether a header's first word can be a scheme that holds an apostrophe: an HTTP token (`Test'Scheme`, `Test'!`), or
- * a word whose every quote stands before a word character (`[a'b]`), so none closes the string (`test-cred',` does).
+ * Whether a header's first word can be a scheme that holds an apostrophe (`Test'Scheme`, `Test'!`): any word with a
+ * single quote does, unless one closes a string there.
  */
-const apostropheScheme = (word: string): boolean => word.includes("'") && (SCHEME_WORD.test(word) || !CLOSING_QUOTE.test(word));
+const apostropheScheme = (word: string): boolean => word.includes("'") && !CLOSING_QUOTE.test(word);
 /** Whether a character ends a word on an authorization header's line. */
 const headerBlank = (char: string): boolean => VALUE_STOP.has(char) || char === ESCAPED_SPACE;
 // What makes a quote before it an apostrophe of a word, or the opening quote of a parameter's value.
@@ -940,29 +940,40 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
     if (mark - index !== Math.max(level, 0) || wordCharAt(input, mark + 1)) return false;
     return input[mark] === '"' ? quotes.double.includes(level) : quotes.single === level;
   };
-  /**
-   * Whether the marker is at `index` with the value's end or a blank after it, as this engine writes it. A marker
-   * text inside a longer word (`Basic***test-cred` with the marker `***`) is part of the credential.
-   */
-  const markerAt = (index: number, quotes: Quotes): boolean => {
+  /** Whether the marker is at `index` as this engine writes it: its own text, not a look-alike or an escape of it. */
+  const markerAt = (index: number): boolean => {
     if (marker === "" || !written.startsWith(marker, index)) return false;
-    const end = index + marker.length;
-    return end === input.length || isBreak(end) || isBlank(end) || closesHeader(end, quotes);
+    const [from, to] = toInput(view, index, index + marker.length);
+    return view.source.slice(from, to) === marker;
+  };
+  /** Whether a string open where the header starts closes in the rest of the line after `from`. */
+  const inString = (from: number, quotes: Quotes): boolean => {
+    let at = from;
+    let closes = false;
+    while (!closes && at < input.length && input[at] !== "\n" && input[at] !== "\r") {
+      if (input[at] === '"') closes = quotes.double.includes(quoteLevel(at));
+      else if (input[at] === "'") closes = quotes.single === quoteLevel(at) && !wordCharAt(input, at + 1);
+      at += 1;
+    }
+    work.step(at - from + 1);
+    return closes;
   };
   /**
    * The end of a scheme with nothing after it at `start`, which stays readable: it ends its line, its line in a JSON
-   * string (an escaped break), or the string it is written in, blanks aside, or this engine already hid what follows.
-   * `start` when there is none, or when a folded line, which may hold the credential, follows.
+   * string (an escaped break), or the string it is written in, blanks aside, or this engine already hid what follows
+   * up to there. `start` when there is none, or when a folded line, which may hold the credential, follows. Outside a
+   * string a backslash is part of the value (`Basic\not-a-scheme`), not an escape.
    */
   const loneSchemeEnd = (start: number, folds: boolean, quotes: Quotes): number => {
     AUTH_SCHEME_NAME.lastIndex = start;
     if (folds || !AUTH_SCHEME_NAME.test(written)) return start;
     const end = AUTH_SCHEME_NAME.lastIndex;
-    if (markerAt(end, quotes)) return end;
-    let next = end;
+    const from = markerAt(end) ? end + marker.length : end;
+    let next = from;
     while (next < input.length && isBlank(next)) next += 1;
-    work.step(next - end + 1);
-    return next === input.length || (isBreak(next) && continuation(next) < 0) || closesHeader(next, quotes) ? end : start;
+    work.step(next - from + 1);
+    if (next < input.length && !(isBreak(next) && continuation(next) < 0) && !closesHeader(next, quotes)) return start;
+    return !input.slice(from, next + 1).includes(ESCAPED_SPACE) || inString(next, quotes) ? end : start;
   };
   const learnHeaderValue = (key: string, valueStart: number, from: number, lineTo: number, foldTo: number, quotes: Quotes) => {
     // The header is hidden in place to the end of its line, but what it holds ends earlier: at an escaped line break
@@ -997,7 +1008,7 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
       return;
     }
     const singleQuoted = quotes.single !== null || quotes.direct;
-    learnCredential(valueStart, from, to, quotes, singleQuoted);
+    const whole = learnCredential(valueStart, from, to, quotes, singleQuoted);
     // A word alone on the header's line may be its scheme (`Bearer`, or one the engine does not know), labelling the
     // credential folded onto the next line (written or escaped): that is remembered too.
     if (wordAlone(valueStart, to) && (to < lineTo ? isBreak(to) : foldTo > lineTo)) learnContinuation(to, quotes);
@@ -1005,9 +1016,10 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
     // before the name), the credential may also end at the next single quote, which may close that string; but an
     // apostrophe can as well be part of the credential (`saw 'Authorization: x'y`), so the part up to it is remembered
     // as well as the whole. Inside a double-quoted string (`"debug 'Authorization: x'y"`) a quote directly before a word
-    // character is an apostrophe of the credential; any other may close the single-quoted part.
+    // character is an apostrophe of the credential; any other may close the single-quoted part. A credential that was not
+    // remembered whole (`test-key'part=1`, which reads as a parameter) is still remembered up to its apostrophe.
     if (!singleQuoted) return;
-    const apostrophes = stringCloses(quotes, to, lineTo);
+    const apostrophes = whole && stringCloses(quotes, to, lineTo);
     const learnToQuote = (at: number): number => {
       let quote = at;
       while (quote < to && (input[quote] !== "'" || (apostrophes && wordCharAt(input, quote + 1)))) quote += 1;
@@ -1048,7 +1060,8 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
     if (input[index] === '"' && quotes.double.includes(quoteLevel(index))) return false;
     return !AFTER_CLOSING_QUOTE.test(next) || quoteFollows(index);
   };
-  const learnCredential = (valueStart: number, from: number, to: number, quotes: Quotes, singleQuoted = false) => {
+  /** Remembers the credential in [from, to). Returns whether the word it starts with was remembered. */
+  const learnCredential = (valueStart: number, from: number, to: number, quotes: Quotes, singleQuoted = false): boolean => {
     const wordEnd = (at: number): number => {
       let end = at;
       while (end < to && !headerBlank(input[end])) end += 1;
@@ -1063,11 +1076,11 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
     };
     let start = from;
     if (start === valueStart) {
-      const marked = marker !== "" && written.startsWith(marker, start) && (start + marker.length >= to || headerBlank(input[start + marker.length]));
+      const marked = markerAt(start) && (start + marker.length >= to || headerBlank(input[start + marker.length]));
       const word = marked ? start + marker.length : wordEnd(start);
       const first = written.slice(start, word);
       let next = skipBlanks(word);
-      if (marked && next >= to) return;
+      if (marked && next >= to) return false;
       // In a single-quoted string, a first word holding a single quote is the credential: the quote ends the
       // header's string (`test-cred', 'status': 401`) or is an apostrophe of the credential. When it may as well be a
       // scheme (see `apostropheScheme`) the next word is remembered too, whatever it looks like: hiding a word of prose
@@ -1075,19 +1088,18 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
       const held = singleQuoted && !marked && first.includes("'");
       if (next < to && held && apostropheScheme(first)) learnToken(next, to, quotes, false);
       if (next < to && !held) {
-        if (marked || !SCHEME_WORD.test(first)) {
+        if (marked || PLACEHOLDER.test(first)) {
           const second = wordEnd(next);
-          const scheme = isSchemeName(written.slice(next, second));
-          if (scheme) next = skipBlanks(second);
-          if (next >= to) return;
+          if (isSchemeName(written.slice(next, second))) next = skipBlanks(second);
+          if (next >= to) return false;
         }
         start = next;
       }
     }
-    learnToken(start, to, quotes, start === valueStart);
+    return learnToken(start, to, quotes, start === valueStart);
   };
-  /** Remembers the credential at `start`; `whole` when it is the header's first word, which may be a lone scheme. */
-  const learnToken = (start: number, to: number, quotes: Quotes, whole: boolean) => {
+  /** Remembers the credential at `start`; `whole` when it is the header's first word, which may be a lone scheme. Returns whether it did. */
+  const learnToken = (start: number, to: number, quotes: Quotes, whole: boolean): boolean => {
     let end = start;
     while (end < to && !CREDENTIAL_END.test(input[end])) end += 1;
     // Padding before a single quote that closes a string (`'… Authorization: Basic …='`) ends the credential there.
@@ -1104,9 +1116,11 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
     // (`ApiKey negotiate`) any word is.
     // So is one before the quote that closes its string (`'Authorization: Bearer'}`).
     const quote = token.indexOf("'");
-    const closed = quote >= 0 && !WORD_CHAR.test(token.slice(quote)) && !wordCharAt(input, end);
+    const closed = quote >= 0 && closesHeader(start + quote, quotes) && !WORD_CHAR.test(token.slice(quote)) && !wordCharAt(input, end);
     const loneScheme = whole && isSchemeName(closed ? token.slice(0, quote) : token);
-    if (!parameter && !loneScheme) add(start, end, true);
+    if (parameter || loneScheme) return false;
+    add(start, end, true);
+    return true;
   };
   const run: Run = { from: 0, end: 0 };
   // The folded block last read in the current pass (see `Fold`).
@@ -1161,7 +1175,7 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
         const lone = key.includes("cookie") ? valueStart : loneSchemeEnd(valueStart, folded > lineTo, quotes);
         add(Math.max(hideFrom, lone), end, false);
         // Before a marker the scheme is skipped, so the two are not remembered as one credential.
-        const marked = lone > valueStart && markerAt(lone, quotes);
+        const marked = lone > valueStart && markerAt(lone);
         if (!learning) learnHeaderValue(key, marked ? lone : valueStart, marked ? lone : from, lineTo, folded, quotes);
         // Keys on folded lines are still read, so a credential written there (`  password=…`) is remembered too.
         separator.lastIndex = Math.max(separator.lastIndex, lineTo, value?.end ?? valueStart);
