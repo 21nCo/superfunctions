@@ -589,15 +589,15 @@ const SIGNATURE_SCHEMES = new Set([
 ]);
 // Lowercasing turns the Kelvin sign into `k`, so a word holding one is ruled out first: only ASCII spells a scheme.
 const isSchemeName = (word: string): boolean => /^[\w-]+$/.test(word) && (SCHEME_NAMES.has(word.toLowerCase()) || SIGNATURE_SCHEMES.has(word.toLowerCase()));
-// The words that say what became of a header, with the punctuation after them: prose where a credential may stand. Any
-// other word there, however short or plain, may be the credential. (Under four characters nothing is remembered.)
-const STATUS_WORD = /^(?:absent|accepted|allowed|blocked|denied|disabled|enabled|expired|failed|ignored|invalid|missing|omitted|rejected|removed|required|revoked|skipped)[.:;!?]?$/i;
 // What a word that can be an authorization scheme is made of: an HTTP token (RFC 9110, 5.6.2).
 const SCHEME_WORD = /^[\w!#$%&'*+.^`|~-]+$/;
-// A single quote in such a word with no word character anywhere after it: it closes a string.
-const CLOSING_APOSTROPHE = /'[^\w']*$/;
-/** Whether a header's first word can be a scheme that holds an apostrophe (`Test'Scheme`). */
-const apostropheScheme = (word: string): boolean => word.includes("'") && SCHEME_WORD.test(word) && !CLOSING_APOSTROPHE.test(word);
+// A single quote no word character follows: it may close a string.
+const CLOSING_QUOTE = /'(?![\w\p{L}\p{M}\p{N}])/u;
+/**
+ * Whether a header's first word can be a scheme that holds an apostrophe: an HTTP token (`Test'Scheme`, `Test'!`), or
+ * a word whose every quote stands before a word character (`[a'b]`), so none closes the string (`test-cred',` does).
+ */
+const apostropheScheme = (word: string): boolean => word.includes("'") && (SCHEME_WORD.test(word) || !CLOSING_QUOTE.test(word));
 /** Whether a character ends a word on an authorization header's line. */
 const headerBlank = (char: string): boolean => VALUE_STOP.has(char) || char === ESCAPED_SPACE;
 // What makes a quote before it an apostrophe of a word, or the opening quote of a parameter's value.
@@ -945,7 +945,7 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
    * text inside a longer word (`Basic***test-cred` with the marker `***`) is part of the credential.
    */
   const markerAt = (index: number, quotes: Quotes): boolean => {
-    if (marker === "" || !input.startsWith(marker, index)) return false;
+    if (marker === "" || !written.startsWith(marker, index)) return false;
     const end = index + marker.length;
     return end === input.length || isBreak(end) || isBlank(end) || closesHeader(end, quotes);
   };
@@ -1062,36 +1062,32 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
       return next;
     };
     let start = from;
-    // The words after a marker, or after a scheme name that follows no valid scheme, are prose as often as a
-    // credential: a status word there (`disabled.`) is not remembered.
-    let maybeProse = false;
     if (start === valueStart) {
-      const marked = marker !== "" && input.startsWith(marker, start) && (start + marker.length >= to || headerBlank(input[start + marker.length]));
+      const marked = marker !== "" && written.startsWith(marker, start) && (start + marker.length >= to || headerBlank(input[start + marker.length]));
       const word = marked ? start + marker.length : wordEnd(start);
       const first = written.slice(start, word);
       let next = skipBlanks(word);
       if (marked && next >= to) return;
       // In a single-quoted string, a first word holding a single quote is the credential: the quote ends the
-      // header's string (`test-cred', 'status': 401`) or is an apostrophe of the credential. Where every one is an
-      // apostrophe the word may as well be a scheme (`Test'Scheme`), so the next word is remembered too, unless the
-      // header is quoted on its own and the word is a status word.
+      // header's string (`test-cred', 'status': 401`) or is an apostrophe of the credential. When it may as well be a
+      // scheme (see `apostropheScheme`) the next word is remembered too, whatever it looks like: hiding a word of prose
+      // is safer than showing a credential.
       const held = singleQuoted && !marked && first.includes("'");
-      if (next < to && held && apostropheScheme(first)) learnToken(next, to, quotes, false, quotes.direct);
+      if (next < to && held && apostropheScheme(first)) learnToken(next, to, quotes, false);
       if (next < to && !held) {
         if (marked || !SCHEME_WORD.test(first)) {
           const second = wordEnd(next);
           const scheme = isSchemeName(written.slice(next, second));
-          maybeProse = marked || scheme;
           if (scheme) next = skipBlanks(second);
           if (next >= to) return;
         }
         start = next;
       }
     }
-    learnToken(start, to, quotes, start === valueStart, maybeProse);
+    learnToken(start, to, quotes, start === valueStart);
   };
   /** Remembers the credential at `start`; `whole` when it is the header's first word, which may be a lone scheme. */
-  const learnToken = (start: number, to: number, quotes: Quotes, whole: boolean, maybeProse: boolean) => {
+  const learnToken = (start: number, to: number, quotes: Quotes, whole: boolean) => {
     let end = start;
     while (end < to && !CREDENTIAL_END.test(input[end])) end += 1;
     // Padding before a single quote that closes a string (`'… Authorization: Basic …='`) ends the credential there.
@@ -1110,8 +1106,7 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
     const quote = token.indexOf("'");
     const closed = quote >= 0 && !WORD_CHAR.test(token.slice(quote)) && !wordCharAt(input, end);
     const loneScheme = whole && isSchemeName(closed ? token.slice(0, quote) : token);
-    const prose = maybeProse && STATUS_WORD.test(token);
-    if (!parameter && !loneScheme && !prose) add(start, end, true);
+    if (!parameter && !loneScheme) add(start, end, true);
   };
   const run: Run = { from: 0, end: 0 };
   // The folded block last read in the current pass (see `Fold`).

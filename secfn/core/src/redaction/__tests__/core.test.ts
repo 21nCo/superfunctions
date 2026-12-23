@@ -503,10 +503,10 @@ describe("each secret is hidden whole, in place and when echoed later in the sam
     }
   });
 
-  it("does not learn the words after a marker or a scheme name that follows no scheme", () => {
+  it("does not learn a marker or a scheme name after it, and remembers the word that follows them", () => {
     const M = DEFAULT_MARKER;
     inPlaceAndEcho(`Authorization: ${M} Basic is off`, `Authorization: ${M}`, "Basic is off", "Basic is off");
-    inPlaceAndEcho(`Authorization: ${M} Basic disabled`, `Authorization: ${M}`, "Basic auth disabled", "Basic auth disabled");
+    inPlaceAndEcho(`Authorization: ${M} Basic disabled`, `Authorization: ${M}`, "Basic auth disabled", `Basic auth ${M}`);
     inPlaceAndEcho("Authorization: [gone] Basic is off", `Authorization: ${M}`, "Basic is off", "Basic is off");
     inPlaceAndEcho("Authorization: *** Basic is off", "Authorization: ***", "Basic is off", "Basic is off", { marker: "***" });
     inPlaceAndEcho("Authorization: <not shown> Basic is off", "Authorization: <not shown>", "Basic is shown> off", "Basic is shown> off", { marker: "<not shown>" });
@@ -539,7 +539,7 @@ describe("each secret is hidden whole, in place and when echoed later in the sam
     inPlaceAndEcho(path, `{"raw":"debug 'Authorization: ${M}`, "open /public/docs first", "open /public/docs first");
     inPlaceAndEcho(path, `{"raw":"debug 'Authorization: ${M}`, "echo /public/docs'part done", `echo ${M} done`);
     inPlaceAndEcho(JSON.stringify(path), `"{\\"raw\\":\\"debug 'Authorization: ${M}`, "open /public/docs first", "open /public/docs first");
-    inPlaceAndEcho(`"it's 'Authorization: test-key'part failed"`, `"it's 'Authorization: ${M}`, "echo test-key'part failed", `echo ${M} failed`);
+    inPlaceAndEcho(`"it's 'Authorization: test-key'part failed"`, `"it's 'Authorization: ${M}`, "echo test-key'part failed", `echo ${M} ${M}`);
     // One that closes there still ends it, after an apostrophe too.
     inPlaceAndEcho(`{"raw":"debug 'Authorization: ApiKey test-key'part' sent"}`, `{"raw":"debug 'Authorization: ${M}`, "echo test-key'part done", `echo ${M} done`);
     // Outside a double-quoted string the quote may close the header's own, so both forms are remembered.
@@ -593,7 +593,7 @@ describe("each secret is hidden whole, in place and when echoed later in the sam
     for (const before of [M, `${M} Basic`]) {
       inPlaceAndEcho(`Authorization: ${before} TestMixedCaseCredential`, `Authorization: ${M}`, "echo TestMixedCaseCredential", `echo ${M}`);
       inPlaceAndEcho(`Authorization: ${before} Testcredential`, `Authorization: ${M}`, "echo Testcredential", `echo ${M}`);
-      inPlaceAndEcho(`Authorization: ${before} Denied`, `Authorization: ${M}`, "Denied today", "Denied today");
+      inPlaceAndEcho(`Authorization: ${before} Denied`, `Authorization: ${M}`, "Denied today", `${M} today`);
     }
   });
 
@@ -645,12 +645,12 @@ describe("each secret is hidden whole, in place and when echoed later in the sam
     inPlaceAndEcho(JSON.stringify("Authorization: Bearer\t\n test-folded-cred"), `"Authorization: ${M}`, "echo test-folded-cred", `echo ${M}`);
   });
 
-  it("remembers the credential after a scheme that holds an apostrophe, and no prose after a credential that does", () => {
+  it("remembers the credential after a scheme that holds an apostrophe, and the word after a credential that does", () => {
     const M = DEFAULT_MARKER;
     for (const end of ["", " failed", "' here"]) {
       inPlaceAndEcho(`{"msg":"saw 'Authorization: Test'Scheme test-cred-1${end}"}`, `{"msg":"saw 'Authorization: ${M}`, "echo test-cred-1 done", `echo ${M} done`);
     }
-    inPlaceAndEcho(`{"msg":"saw 'Authorization: test-key'part failed today' here"}`, `{"msg":"saw 'Authorization: ${M}`, "failed today: test-key'part", `failed today: ${M}`);
+    inPlaceAndEcho(`{"msg":"saw 'Authorization: test-key'part failed today' here"}`, `{"msg":"saw 'Authorization: ${M}`, "failed today: test-key'part", `${M} today: ${M}`);
   });
 
   it("remembers a letters-only credential after a marker or a scheme that holds an apostrophe", () => {
@@ -674,9 +674,44 @@ describe("each secret is hidden whole, in place and when echoed later in the sam
         }
         inPlaceAndEcho(`saw '${before}Authorization: ${scheme} testkey' here`, `saw '${before}Authorization: ${M}`, "echo testkey done", `echo ${M} done`);
       }
-      // A quote with only punctuation after it closes the string: the word after it is not the credential.
-      inPlaceAndEcho(`saw '${before}Authorization: test-cred'. Later request`, `saw '${before}Authorization: ${M}`, "Later test-cred", `Later ${M}`);
+      // A quote with only punctuation after it may close the string or belong to a scheme (`Test'!`): both words are
+      // remembered.
+      inPlaceAndEcho(`saw '${before}Authorization: test-cred'. Later request`, `saw '${before}Authorization: ${M}`, "Later test-cred", `${M} ${M}`);
     }
+  });
+
+  it("remembers a credential after a marker even when it spells a status word", () => {
+    const M = DEFAULT_MARKER;
+    for (const credential of ["DENIED", "denied", "Failed", "disabled", "expired"]) {
+      for (const before of [M, `${M} Basic`, "[gone] Basic"]) {
+        inPlaceAndEcho(`Authorization: ${before} ${credential}`, `Authorization: ${M}`, `echo ${credential} done`, `echo ${M} done`);
+      }
+      inPlaceAndEcho(`Authorization: *** ${credential}`, "Authorization: ***", `echo ${credential} done`, "echo *** done", { marker: "***" });
+    }
+  });
+
+  it("remembers the credential after a scheme whose apostrophe has only punctuation after it, and after a word that is no scheme", () => {
+    const M = DEFAULT_MARKER;
+    for (const before of ["", "sent "]) {
+      for (const scheme of ["Test'!", "Test'", "Test'-", "Te'st'!", "[a'b]"]) {
+        for (const credential of ["test-cred-1", "testkey", "DENIED"]) {
+          for (const end of ["", " failed", "' here"]) {
+            inPlaceAndEcho(`{"msg":"saw '${before}Authorization: ${scheme} ${credential}${end}"}`, `{"msg":"saw '${before}Authorization: ${M}`, `echo ${credential} done`, `echo ${M} done`);
+          }
+        }
+      }
+    }
+  });
+
+  it("does not read a look-alike letter in an authorization value as the marker", () => {
+    // The marker `k` and the Kelvin sign, which folds to it: the whole word is the credential, in place and on echo.
+    for (const written of ["Basic\u212A", "Basic\\u212A"]) {
+      inPlaceAndEcho(`Authorization: ${written}`, "Authorization: k", "echo Basic\u212A done", "echo k done", { marker: "k" });
+      inPlaceAndEcho(`{"raw":"Authorization: ${written}"}`, '{"raw":"Authorization: k', "echo Basic\u212A done", "echo k done", { marker: "k" });
+    }
+    inPlaceAndEcho("Authorization: \u212Aept", "Authorization: kept", "echo \u212Aept done", "echo kept done", { marker: "kept" });
+    // The marker itself is still read as one.
+    inPlaceAndEcho("Authorization: Basick", "Authorization: Basick", "Basic is off", "Basic is off", { marker: "k" });
   });
 
   it("learns a credential without the next word when text stands before the header in a single-quoted string", () => {
