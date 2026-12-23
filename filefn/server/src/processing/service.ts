@@ -391,6 +391,23 @@ function isNonEmptyString(value: unknown): value is string {
 }
 
 /**
+ * Reads a processor's result once, so what is validated is what is stored
+ * even when the processor changes its result, or answers a second read
+ * differently, afterwards. A malformed result is left for
+ * `invalidProcessorResult` to refuse.
+ */
+function captureProcessorResult(returned: ProcessorResult): ProcessorResult {
+  if (typeof returned !== 'object' || returned === null) return returned;
+  const { success, artifacts, error } = returned;
+  if (!Array.isArray(artifacts)) return { success, artifacts, error };
+  const captured = Array.from(artifacts as (ProcessorOutputArtifact | null | undefined)[], (artifact) => {
+    const { kind, data, mimeType, storageKey, metadata } = (artifact ?? {}) as ProcessorOutputArtifact;
+    return { kind, data, mimeType, storageKey, metadata };
+  });
+  return { success, artifacts: captured, error };
+}
+
+/**
  * Why a processor's result cannot be accepted, or `undefined` when it can.
  * `success` must be a boolean; a success needs an `artifacts` array whose
  * every artifact can be stored, under a kind other than the reserved run
@@ -438,8 +455,9 @@ async function executeProcessor(
     // A copy, so a processor that changes its input cannot redirect what is stored to another file or version.
     // A processor matched only by essence (case or parameters aside) gets the essence, so its own exact checks accept it.
     const exact = processor.supportedMimeTypes.includes('*/*') || processor.supportedMimeTypes.includes(input.mimeType);
-    const result = await processor.process({ ...input, mimeType: exact ? input.mimeType : normalizeMimeType(input.mimeType) }, getData);
+    const returned = await processor.process({ ...input, mimeType: exact ? input.mimeType : normalizeMimeType(input.mimeType) }, getData);
     const durationMs = Math.max(0, Date.now() - startedAt);
+    const result = captureProcessorResult(returned);
     // An invalid result is a processor failure, never a skip or a success.
     const invalid = invalidProcessorResult(result, input.storageKey);
     if (invalid) {

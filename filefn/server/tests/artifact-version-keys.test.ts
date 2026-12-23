@@ -37,8 +37,9 @@ function proposing(
   };
 }
 
-function setup(...processors: Processor[]) {
-  const { storage, objects } = createInspectableMemoryStorage();
+const setup = (...processors: Processor[]) => setupOn(createInspectableMemoryStorage(), ...processors);
+
+function setupOn({ storage, objects }: ReturnType<typeof createInspectableMemoryStorage>, ...processors: Processor[]) {
   const database = memoryAdapter();
   const jobs: unknown[] = [];
   const queue = { name: 'filefn.processing', add: async (job: unknown) => ({ jobId: `job-${jobs.push(job)}` }) };
@@ -135,6 +136,8 @@ describe('version-bound artifact keys', () => {
     ['a key built on an absolute imported source', '/legacy/source-thumb.png', '/legacy/source.png'],
     ['a key appended to an absolute imported source', '/legacy/source.png.gz', '/legacy/source.png'],
     ['a key built on an imported source with an empty segment', 'legacy//source.png.gz', 'legacy//source.png'],
+    ['a key built on an absolute source with only an extension', '/.png-thumb.png', '/.png'],
+    ['a key built on the stem of such a source', '/-thumb.png', '/.png'],
     ['a key built on a source already under the prefix', 'filefn/generated-artifacts/art_x-thumb.png', 'filefn/generated-artifacts/art_x.png'],
   ])('accepts %s', (_case, key, source) => {
     expect(refusedProcessorKeyReason(key, source)).toBeUndefined();
@@ -145,6 +148,9 @@ describe('version-bound artifact keys', () => {
     ['/legacy/../other.png', '/legacy/.png', 'dot segment'],
     ['/elsewhere/other.png', '/legacy/source.png', 'absolute key'],
     ['../other.png', '/.png', 'dot segment'],
+    ['/etc/other.png', '/.png', 'absolute key'],
+    ['/legacy/sources/other.png', '/legacy/source.png', 'absolute key'],
+    ['filefn/generated-artifacts/art_y.png', 'filefn/generated-artifacts/art_x.png', 'reserved namespace'],
   ])('still refuses %j for the unusual source %j', (key, source, reason) => {
     expect(refusedProcessorKeyReason(key, source)).toBe(reason);
   });
@@ -175,6 +181,28 @@ describe('processing with version-bound keys', () => {
       expect(artifact.storageKey.endsWith('.txt')).toBe(true);
       expect(text(app.objects.get(artifact.storageKey))).toBe(`stamp:${artifact.versionId}`);
     }
+  });
+
+  it('keeps two services apart in shared storage when only the stored owner differs', async () => {
+    const shared = createInspectableMemoryStorage();
+    const stamp = proposing('stamp', () => ['out/a.txt']);
+    const ofAlice = setupOn(shared, stamp);
+    const ofBob = setupOn(shared, stamp);
+    const source = await ofAlice.source(alice, 'src/one.txt');
+    const bobInTenantA = { ...alice, principalId: 'bob' };
+    for (const [model, change] of [['files', { ownerId: 'bob' }], ['fileVersions', {}]] as const) {
+      const row = await ofAlice.database.findOne<Record<string, unknown>>({
+        model, where: [{ field: 'fileId', operator: 'eq', value: source.fileId }], namespace: NAMESPACE,
+      });
+      await ofBob.database.create({ model, data: { ...row, ...change }, namespace: NAMESPACE });
+    }
+
+    const [first] = await ofAlice.run(alice, source);
+    const [second] = await ofBob.run(bobInTenantA, source);
+
+    expect(second).toMatchObject({ ...source, kind: first.kind });
+    expect(second.storageKey).not.toBe(first.storageKey);
+    expect(shared.objects.keys().filter(isGeneratedArtifactKey).sort()).toEqual([first.storageKey, second.storageKey].sort());
   });
 
   it('gives two instances that emit the same kind separate objects, and the row names the later one', async () => {
@@ -229,6 +257,33 @@ describe('processing with version-bound keys', () => {
 
     await app.run(alice, source);
     expect(app.generated()).toEqual(settled);
+  });
+
+  it.each([
+    ['direct run', false],
+    ['queued job', true],
+  ])('stores the key it validated when a later read answers differently: %s', async (_case, viaQueue) => {
+    let reads = 0;
+    const shifting = proposing('stamp', () => ['out/a.txt']);
+    const app = setup({
+      ...shifting,
+      process: async (input, getData) => {
+        const result = await shifting.process(input, getData);
+        Object.defineProperty(result.artifacts[0], 'storageKey', {
+          enumerable: true, get: () => ((reads += 1) === 1 ? 'out/a.txt' : '../escape.html'),
+        });
+        return result;
+      },
+    });
+    const source = await app.source(alice, 'src/one.txt');
+
+    if (viaQueue) await app.jobHandler.handle(await app.enqueue(alice, source), delivery(1));
+    else await app.run(alice, source);
+
+    const [artifact] = await app.processing.listArtifactsForFile(source.fileId, alice);
+    expect(reads).toBe(1);
+    expect(artifact.storageKey).toMatch(/\.txt$/);
+    expect(app.generated()).toEqual([artifact.storageKey]);
   });
 
   it('stores under the version being processed even when the processor changes its input', async () => {

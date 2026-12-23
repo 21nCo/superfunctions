@@ -64,19 +64,32 @@ export function derivedIdSuffix(parts: (string | number | null)[], length = 20):
   return suffix;
 }
 
+/**
+ * What `key` adds to the source's key or to that key without its extension, the two forms the bundled processors
+ * build on, or `undefined` when it is not built on either. A letter or digit right after it starts another name.
+ */
+function suffixAfterSource(key: string, sourceKey: string): { base: string; suffix: string } | undefined {
+  for (const base of [sourceKey, sourceKey.replace(/\.[^/.]+$/, '')]) {
+    if (base === '' || !key.startsWith(base)) continue;
+    const suffix = key.slice(base.length);
+    if (!/^[\p{L}\p{N}]/u.test(suffix)) return { base, suffix };
+  }
+  return undefined;
+}
+
 /** Why the key a processor proposes is refused, or `undefined` when it is accepted. */
 export function refusedProcessorKeyReason(key: string, sourceKey: string): string | undefined {
+  const derived = suffixAfterSource(key, sourceKey);
   let checked = key;
-  if (unsafeStorageKeyReason(sourceKey) !== null) {
-    // An imported source may have a key FileFn would not create (`/a.png`). A key built on it, as the bundled
-    // processors build theirs, is checked only from where it leaves the source's key.
-    const base = [sourceKey, sourceKey.replace(/\.[^/.]+$/, '')].find((candidate) => candidate !== '' && key.startsWith(candidate));
-    if (base !== undefined) checked = `${base.endsWith('/') ? 'source/' : 'source'}${key.slice(base.length)}`;
+  if (derived && unsafeStorageKeyReason(sourceKey) !== null) {
+    // An imported source may have a key FileFn would not create (`/a.png`). A key built on it is checked only
+    // from where it leaves the source's key.
+    checked = `${derived.base.endsWith('/') ? 'source/' : 'source'}${derived.suffix}`;
   }
   const unsafe = unsafeStorageKeyReason(checked);
   if (unsafe !== null) return unsafe;
-  // Only a source imported under the prefix before it was reserved leads a processor there.
-  if (isGeneratedArtifactKey(key) && !isGeneratedArtifactKey(sourceKey)) return 'reserved namespace';
+  // Only a key built on a source imported under the prefix before it was reserved may be there.
+  if (isGeneratedArtifactKey(key) && !(derived && isGeneratedArtifactKey(sourceKey))) return 'reserved namespace';
   return undefined;
 }
 
