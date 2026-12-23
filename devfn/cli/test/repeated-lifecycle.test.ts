@@ -1,4 +1,6 @@
 import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { once } from "node:events";
+import { createServer } from "node:net";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 
@@ -242,4 +244,72 @@ it.each(["no receipt", "a stopped receipt"])("reports an interrupted start with 
   expect(await run(["down"])).toMatchObject({ code: 0, result: { alreadyStopped: true } });
   expect(await run(["status"])).toMatchObject({ code: 0, result: { state: "stopped" } });
   expect((await registry.read()).allocations.filter((item) => item.state !== "released")).toEqual([]);
+}, 20_000);
+
+it.skipIf(process.platform === "win32")("reuses a runtime whose setup task installed a prerequisite, and finds an adapter tool as its process does", async () => {
+  const base = baseConfig("repeat-setup-tool");
+  const config: DevFnConfig = { ...base,
+    prerequisites: [{ command: "./installed", optional: true }],
+    processes: {
+      setup: { adapter: "command", command: [process.execPath, "-e", "require('node:fs').writeFileSync('installed', 'test tool', { mode: 0o700 })"], task: { rerun: "always", idempotent: true } },
+      app: { adapter: "npm", script: "dev", ports: ["app"], health: base.processes.app.health, dependsOn: ["setup"], env: { PATH: process.env.PATH ?? "" } },
+    },
+  };
+  const { cwd, run } = await fixture(config);
+  await writeFile(path.join(cwd, "package.json"), JSON.stringify({ private: true, scripts: { dev: "node server.mjs" } }));
+  const originalPath = process.env.PATH;
+  const tools = path.join(cwd, "tools");
+  await mkdir(tools);
+  await writeFile(path.join(tools, "npm"), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+  try {
+    const first = await run(["up"]);
+    expect(first.code, JSON.stringify(first.result)).toBe(0);
+    expect((await run(["up"])).result).toMatchObject({ alreadyRunning: true, invocationId: first.result.invocationId });
+    // The process has its own PATH, so another npm in this shell is not the one it runs.
+    process.env.PATH = `${tools}${path.delimiter}${originalPath}`;
+    expect((await run(["up"])).result).toMatchObject({ alreadyRunning: true, invocationId: first.result.invocationId });
+  } finally {
+    process.env.PATH = originalPath;
+    await run(["down"]);
+  }
+}, 30_000);
+
+it("reports a start or stop that has yet to write its receipt as transitional", async () => {
+  const { stateDir, run } = await fixture(baseConfig("repeat-receipt-gap"));
+  const registry = new FilePortRegistry(path.join(stateDir, "registry.json"));
+  try {
+    const receipt = (await run(["up"])).result as LifecycleReceipt;
+    const setInvocation = async (state: "ready" | "stopped", updatedAt = new Date().toISOString()) => await registry.transaction((current) => {
+      Object.assign(current.invocations.find((item) => item.id === receipt.invocationId)!, { state, updatedAt });
+    });
+    await setInvocation("stopped");
+    expect(await run(["status"])).toMatchObject({ code: 3, result: { state: "stopping" } });
+    await setInvocation("ready");
+    await writeReceipt({ ...receipt, state: "starting" });
+    expect(await run(["status"])).toMatchObject({ code: 3, result: { state: "starting" } });
+    // A command that died there leaves a degraded runtime.
+    await setInvocation("ready", "2020-01-01T00:00:00.000Z");
+    expect(await run(["status"])).toMatchObject({ code: 2, result: { state: "degraded" } });
+    await writeReceipt(receipt);
+  } finally {
+    await run(["down"]);
+  }
+}, 30_000);
+
+it("ends a start an earlier release recorded without owners only on an explicit down once its ports are free", async () => {
+  const { cwd, stateDir, run } = await fixture(baseConfig("repeat-ownerless"));
+  const registry = new FilePortRegistry(path.join(stateDir, "registry.json"));
+  const { instanceId } = await resolveInstanceIdentity("repeat-ownerless", cwd);
+  const [lease] = await registry.reserve({ instanceId, projectId: "repeat-ownerless", invocationId: "test-ownerless", profile: "default", requests: [{ name: "app", spec: { ephemeral: true } }] });
+  await registry.transaction((state) => { delete state.invocations[0].ownerJournal; });
+  const refused = { code: 1, result: { error: { code: "DEVFN_RUNTIME_NOT_READY", message: expect.stringContaining("run devfn down"), details: { ports: [lease.port] } } } };
+  expect(await run(["down"])).toMatchObject(refused); // Still refreshed.
+  await registry.transaction((state) => { state.invocations[0].updatedAt = "2020-01-01T00:00:00.000Z"; });
+  expect(await run(["up"])).toMatchObject(refused);
+  const occupant = createServer().listen(lease.port, "127.0.0.1");
+  await once(occupant, "listening");
+  try { expect(await run(["down"])).toMatchObject(refused); }
+  finally { occupant.close(); await once(occupant, "close"); }
+  expect(await run(["down"])).toMatchObject({ code: 0, result: { alreadyStopped: true } });
+  expect((await registry.read()).invocations.map(({ state }) => state)).toEqual(["stopped"]);
 }, 20_000);

@@ -408,8 +408,8 @@ async function portsCommand(args: ParsedArgs, cwd: string, stateDir: string, loa
   return { ok: true, report, ...(reportPath ? { output: reportPath } : {}) };
 }
 
-async function urlCommand(args: ParsedArgs, orchestrator: DevFnOrchestrator, loaded: LoadedConfig): Promise<unknown> {
-  const status = await orchestrator.status({ config: loaded.config, root: loaded.root, probeRoutes: false, ...(args.runtime ? { runtime: args.runtime } : {}) }) as { urls?: Record<string, string> };
+async function urlCommand(args: ParsedArgs, stateDir: string, orchestrator: DevFnOrchestrator, loaded: LoadedConfig): Promise<unknown> {
+  const status = await orchestrator.status({ config: loaded.config, root: loaded.root, stateDir, probeRoutes: false, ...(args.runtime ? { runtime: args.runtime } : {}) }) as { urls?: Record<string, string> };
   const name = args.positionals[0];
   if (!name) return { ok: true, urls: status.urls ?? {} };
   const url = status.urls?.[name];
@@ -543,7 +543,7 @@ async function executeCommand(args: ParsedArgs, cwd: string, stateDir: string, l
       return { ok: true, runtimes: await listRuntimeReceipts(loaded.config, loaded.root) };
     },
     ports: async () => await portsCommand(args, cwd, stateDir, loaded),
-    url: async () => await urlCommand(args, orchestrator, loaded),
+    url: async () => await urlCommand(args, stateDir, orchestrator, loaded),
   };
   const handler = Object.prototype.hasOwnProperty.call(handlers, args.command) ? handlers[args.command] : undefined;
   if (!handler) throw new DevFnError("DEVFN_RUNTIME_INVALID", `Unknown command ${args.command}.`);

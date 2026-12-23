@@ -441,6 +441,31 @@ it("removes the routes and ends the interrupted Compose launch of a lifecycle wh
   });
 }, 60_000);
 
+it("ends no interrupted Compose launch while a later lifecycle without a receipt still runs", async () => {
+  await withLifecycle("devfn-teardown-shared-launch-", async ({ root, stateDir, toolsDir, registry, instanceId }) => {
+    const orchestrator = new DevFnOrchestrator();
+    const older = "test-older-invocation";
+    await registry.reserve({ instanceId, projectId: "fixture", invocationId: older, profile: "default", requests: [] });
+    await registry.beginLaunch(older, "db", { projectName: "devfn-fixture", composeService: "db", preExisting: false, existingContainerIds: [], runningContainerIds: [] });
+    const launch = (await registry.read()).invocations[0];
+    await registry.release({ invocationId: older });
+    const ready = await orchestrator.up({ config, root, stateDir });
+    await registry.transaction((state) => { Object.assign(state.invocations.find((item) => item.id === older)!, launch); });
+    await rm(path.join(root, ".devfn"), { recursive: true });
+    const dockerLog = path.join(root, "docker.log");
+    await writeFile(path.join(toolsDir, "docker"), `#!/bin/sh\necho "$@" >> '${dockerLog}'\nexit 0\n`, { mode: 0o700 });
+    const { processes: [managed] } = ready;
+    try {
+      await expect(orchestrator.down({ config, root, stateDir })).rejects.toMatchObject({ code: "DEVFN_RUNTIME_NOT_READY", details: { invocationId: ready.invocationId } });
+      expect(existsSync(dockerLog)).toBe(false);
+    } finally {
+      await new ProcessSupervisor().stop(managed);
+    }
+    expect(await orchestrator.down({ config, root, stateDir })).toMatchObject({ state: "stopped", alreadyStopped: true });
+    expect(existsSync(dockerLog)).toBe(true);
+  });
+}, 60_000);
+
 it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("keeps what an expired interrupted start left running, and an unreadable registry, from being reported stopped", async () => {
   await withLifecycle("devfn-teardown-expired-start-", async ({ root, stateDir, registry }) => {
     const orchestrator = new DevFnOrchestrator();

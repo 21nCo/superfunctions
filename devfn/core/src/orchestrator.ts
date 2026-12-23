@@ -300,11 +300,11 @@ function portSpecFingerprints(config: DevFnConfig, names: readonly string[]): Re
 }
 
 /** Observe a prerequisite's file identity without invoking a manifest command or reading executable contents. */
-async function executableIdentity(root: string, command: string): Promise<string[] | null> {
+async function executableIdentity(root: string, command: string, environment: NodeJS.ProcessEnv = process.env): Promise<string[] | null> {
   const explicitPath = path.isAbsolute(command) || path.basename(command) !== command;
-  const directories = explicitPath ? [root] : (process.env.PATH ?? "").split(path.delimiter);
+  const directories = explicitPath ? [root] : (environment.PATH ?? "").split(path.delimiter);
   const suffixes = process.platform === "win32" && !path.extname(command)
-    ? (process.env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD").split(";") : [""];
+    ? (environment.PATHEXT ?? ".COM;.EXE;.BAT;.CMD").split(";") : [""];
   for (const directory of directories) {
     for (const suffix of suffixes) {
       const candidate = path.resolve(root, directory, `${command}${suffix}`);
@@ -354,8 +354,11 @@ function implicitAdapterTools(config: DevFnConfig, plan: LifecyclePlan): Array<{
   ];
 }
 
-/** The selected prerequisites and adapter tools, and the executables this shell's PATH finds for them; status, which may run in another shell, never compares it. */
-async function prerequisiteFingerprint(config: DevFnConfig, plan: LifecyclePlan, root: string): Promise<string> {
+/**
+ * The selected prerequisites with the executables this shell's PATH finds, and the adapter tools with those each
+ * process's own environment and directory find; status, which may run in another shell, never compares it.
+ */
+async function prerequisiteFingerprint(config: DevFnConfig, plan: LifecyclePlan, root: string, nodes: ReturnType<typeof resolveEndpointTemplates>["nodes"]): Promise<string> {
   const requirements = (config.prerequisites ?? []).filter((requirement) => !requirement.profiles || requirement.profiles.includes(plan.profile));
   const prerequisites = await Promise.all(requirements.map(async ({ command, version, optional }) => ({ command, version, optional,
     identity: await executableIdentity(root, command === "pnpm" ? "corepack" : command) })));
@@ -364,7 +367,11 @@ async function prerequisiteFingerprint(config: DevFnConfig, plan: LifecyclePlan,
       const pin: unknown = JSON.parse(source).packageManager;
       return typeof pin === "string" && /^[a-z][a-z0-9-]*@[\w.+-]+$/i.test(pin) ? pin : null;
     }).catch(() => null) : undefined;
-  const adapterTools = await Promise.all([...new Set(implicitAdapterTools(config, plan).map((tool) => tool.file))].map(async (file) => [file, await executableIdentity(root, file)]));
+  const adapterTools = await Promise.all(plan.nodes.filter(({ name, kind }) => kind === "process" && config.processes?.[name].adapter !== "command").map(async ({ name }) => {
+    const spec = { ...config.processes![name], env: nodes[name]?.environment };
+    const [file] = resolveAdapterCommand(spec);
+    return [name, file, await executableIdentity(path.resolve(root, spec.cwd ?? "."), file, createProcessEnvironment(spec))];
+  }));
   return digest({ prerequisites, projectPin, adapterTools });
 }
 
@@ -447,11 +454,23 @@ async function endAbandonedClaims(stateDir: string, root: string, identity: Inst
   const state = await registry.read();
   if (receipt) assertReceiptOwner(receipt, identity, state);
   const claims = await unrecordedClaims(identity.instanceId, registry, state, receipt);
-  for (const claim of claims) {
-    const launches = stopping ? Object.entries(claim.composeLaunches ?? {}) : [];
-    for (const [name, launch] of launches) await new ComposeController().stopLaunch({ name, ...launch });
+  const launchesOf = (claim: RegistryInvocation) => stopping ? Object.entries(claim.composeLaunches ?? {}) : [];
+  // A launch is found by its Compose project and service, which a later generation shares, so every claim's recorded owners are checked before any launch is ended.
+  const checks = [...claims.map((claim) => ({ claim, end: false })), ...claims.filter((claim) => launchesOf(claim).length).map((claim) => ({ claim, end: true }))];
+  for (const { claim, end } of checks) {
+    const launches = launchesOf(claim);
+    if (end) for (const [name, launch] of launches) await new ComposeController().stopLaunch({ name, ...launch });
     const resolved = launches.map(([name]) => name);
     if (await registry.invocationMayRun(claim.id, resolved)) {
+      const leases = state.allocations.filter((allocation) => allocation.invocationId === claim.id);
+      if (!claim.ownerJournal && !claim.owners?.length && !claim.launching?.length && !leases.some((lease) => lease.process || lease.container)) {
+        // An earlier release recorded no owners, so nothing can prove this start ended; an explicit stop accepts that its ports are free.
+        const free = !recentlyRefreshed(claim) && (await Promise.all(leases.map(async (lease) => await isPortAvailable(lease.port, lease.protocol, lease.host)))).every(Boolean);
+        if (stopping && free) continue;
+        const ports = leases.length ? ` and its ports (${leases.map((lease) => lease.port).join(", ")}) are free` : "";
+        throw new DevFnError("DEVFN_RUNTIME_NOT_READY", `Invocation ${claim.id} of ${describeInstance(identity)} has no live receipt and was started by an earlier DevFn release that did not record what it started. Stop anything it left running, then run devfn down, which ends it once it is no longer refreshed${ports}.`,
+          { runtime: runtimeOf(identity), invocationId: claim.id, ports: leases.map((lease) => lease.port) });
+      }
       const pids = [...new Set((claim.owners ?? []).flatMap((owner) => owner.process ? [owner.process.pid] : []))];
       const containers = [...new Set((claim.owners ?? []).flatMap((owner) => owner.container ? [owner.container.id] : []))];
       const interrupted = (claim.launching ?? []).filter((name) => !resolved.includes(name));
@@ -474,17 +493,26 @@ async function endAbandonedClaims(stateDir: string, root: string, identity: Inst
   for (const claim of claims) await registry.release({ invocationId: claim.id });
 }
 
+/** How long after its registry change a command may still be writing the matching receipt. */
+const RECEIPT_WRITE_MS = 10_000;
+
 /** The state of a command still working on this instance, from the claim it refreshes; a claim no longer refreshed was interrupted, which is a degraded runtime, not a transition to wait for. */
 function commandInProgress(instanceId: string, state: RegistryState, receipt: LifecycleReceipt | null): LifecycleState | undefined {
   const live = liveReceipt(receipt);
-  return state.invocations.find((item) => {
+  const working = state.invocations.find((item) => {
     if (item.instanceId !== instanceId || !LIVE_INVOCATIONS.has(item.state) || item.state === "ready" || !recentlyRefreshed(item)) return false;
     if (!live) return true;
     // A replacement being planned has not touched the ready lifecycle yet; one that is starting is stopping it.
     if (live.state === "ready" && item.id !== live.invocationId) return item.state !== "planning" && item.replacingInvocationId === live.invocationId;
     // A command that ended without stopping everything recorded its result after it last refreshed the claim it keeps.
     return ["ready", "planning", "starting"].includes(live.state) || item.updatedAt > live.updatedAt;
-  })?.state as LifecycleState | undefined;
+  });
+  if (working || !live) return working?.state as LifecycleState | undefined;
+  // A command changes the registry first and its receipt right after; in between it is still finishing.
+  const own = state.invocations.find((item) => item.instanceId === instanceId && item.id === live.invocationId);
+  if (!own || Date.now() - Date.parse(own.updatedAt) > RECEIPT_WRITE_MS) return;
+  if (own.state === "ready" && live.state === "starting") return "starting";
+  if (own.state === "stopped" && live.state === "ready") return "stopping";
 }
 
 function assertReceiptOwner(receipt: LifecycleReceipt, identity: InstanceIdentity, state: RegistryState): void {
@@ -716,9 +744,9 @@ async function receiptIsReady(config: DevFnConfig, root: string, receipt: Lifecy
     const identity: RoutingIdentity = { ...await resolveInstanceIdentity(config.project.id, root, receipt.runtime), ...(runtimeId ? { runtimeId } : {}) };
     identity.runtimeDir = await secureRuntimeDirectory(config, root, identity.instanceId);
     if (receipt.lifecycleFingerprint && receipt.lifecycleFingerprint !== lifecycleFingerprint(config, plan, identity.runtimeDir, loadedPolicy?.policy ?? null)) return false;
-    if (!tolerateEnvironment && receipt.prerequisiteFingerprint && receipt.prerequisiteFingerprint !== await prerequisiteFingerprint(config, plan, root)) return false;
     resolved = await resolveWithComposeNetworks(config, plan, root, identity, ports, loadedPolicy?.policy.hostnameSuffix,
       await publicTemplateInputs(config, plan, identity, receipt.stateDir ?? defaultStateDir()));
+    if (!tolerateEnvironment && receipt.prerequisiteFingerprint && receipt.prerequisiteFingerprint !== await prerequisiteFingerprint(config, plan, root, resolved.nodes)) return false;
     if (!receiptRoutesMatch(receipt, await selectedProxyRoutes(config, plan, identity, root, ports,
       loadedPolicy?.policy.hostnameSuffix ?? ".localhost", receipt.stateDir ?? defaultStateDir(), false))) return false;
     const currentUrls = resolveAllocationUrls(receipt.allocations, receipt.routes, selectedHttpPorts(config, plan), resolved.directUrls, receipt.routes.length ? await resolveProxySettings(receipt.stateDir ?? defaultStateDir()) : undefined);
@@ -1361,7 +1389,7 @@ export class DevFnOrchestrator {
     let prerequisites: string;
     try {
       fingerprints = await startupFingerprints(options.config, options.root, resolved, randomBytes(16).toString("hex"));
-      prerequisites = await prerequisiteFingerprint(options.config, plan, options.root);
+      prerequisites = await prerequisiteFingerprint(options.config, plan, options.root, resolved.nodes);
     }
     catch (error) {
       await registry.release({ invocationId, errorCode: "DEVFN_STARTUP_FINGERPRINT_FAILED" });
@@ -1493,6 +1521,8 @@ export class DevFnOrchestrator {
         for (const node of plan.nodes) {
           if (options.signal?.aborted) throw cancelledStart(options.signal, `DevFn startup was cancelled before ${node.name} started.`);
           await this.startSelectedNode(node, { options, identity, receipt, resolved, ports, allocations, supervisor, compose, registry, runtimePath: claim.runtimePath, save });
+          // A setup task may have installed or rebuilt a tool this start uses, which is no later change.
+          if (node.task) receipt.prerequisiteFingerprint = await prerequisiteFingerprint(options.config, plan, options.root, resolved.nodes);
           receipt.updatedAt = new Date().toISOString();
           await save();
         }
