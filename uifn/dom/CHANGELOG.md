@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.36
+
+- Portals accept a default container for the whole environment through the `portalContainer` capability (`UIFN_PORTAL_CONTAINER_CAPABILITY`). A part's own container still comes first. A container selector that matches nothing now falls back to the default, then to the document body, with one development warning instead of an error. A container function is no longer called while the portal is disabled.
+- DOM scopes without an ID source name themselves `uifn-dom-<n>`; `createUIFnDomScope({ root })` keeps working with the stricter core environments.
+
 ## 0.0.35
 
 - A Select, Combobox or Autocomplete popup that matches its trigger's width now writes a width that browsers keep exactly when a framework rewrites the style attribute, so an open Svelte popup no longer resizes while the keyboard moves the highlight or reports `ResizeObserver` loop errors.

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.37
+
+- Update exact UIfn pins for Select and Listbox typeahead, portal containers and the required ID source in `@uifn/core`.
+
 ## 0.0.36
 
 - Update exact UIfn pins for the Svelte popup style fix.

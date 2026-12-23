@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.38
+
+- Use the registry catalog for Select and Listbox typeahead.
+
 ## 0.0.37
 
 - Use the registry catalog for the Svelte popup style fix.

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.37
+
+- Refresh preset pins and the delivery catalog for Select and Listbox typeahead.
+
 ## 0.0.36
 
 - Refresh preset pins and the delivery catalog for the Svelte popup style fix.
