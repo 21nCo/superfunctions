@@ -191,14 +191,21 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
 
   async function recoverChange<T>(scope: UsageScope, recover: Change<T>['recover']) {
     for (let attempt = 0; attempt < MAX_METER_ATTEMPTS; attempt += 1) {
-      const meter = await readMeter(scope);
-      const outcome = await recover();
-      if (outcome || !meter?.pendingUsage) {
-        return outcome;
-      }
       try {
+        // Read the meter before the outcome: no marker and no outcome then
+        // means the caller's write was never published.
+        const meter = await readMeter(scope);
+        const outcome = await recover();
+        if (outcome || !meter?.pendingUsage) {
+          return outcome;
+        }
         await settle(meter);
+        const settled = await recover();
+        if (settled) {
+          return settled;
+        }
       } catch (error) {
+        // The caller's write can be durable even though this step failed.
         const completed = await recover();
         if (completed) {
           return completed;
@@ -206,7 +213,7 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
         throw error;
       }
     }
-    return recover();
+    return undefined;
   }
 
   async function changeMeter<T>(
@@ -259,7 +266,7 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
       // D1 0.2 can report zero for a successful CAS. Check the caller's
       // durable outcome before helping another pending write, including on
       // the last attempt.
-      const outcome = await change.recover() ?? await recoverChange(storedScope, change.recover);
+      const outcome = await recoverChange(storedScope, change.recover);
       if (outcome) {
         return outcome.result;
       }

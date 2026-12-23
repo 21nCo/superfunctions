@@ -182,3 +182,38 @@ it.each(['0.2', '0.3'])('recovers a D1 %s commit after the ledger insert loses i
   const ledger = await adapter.findMany<{ amount: number }>({ model: 'usageLedger', namespace: 'billfn', where: [] });
   expect(ledger.map(({ amount }) => amount).sort((left, right) => left - right)).toEqual([1, 6]);
 });
+
+it.each(['0.2', '0.3'])('counts an unkeyed D1 %s record once when its write reports zero rows and the next meter read fails', async (version) => {
+  const subject = { principalId: 'test-d1-unkeyed' };
+  const adapter = await openD1(version, `ba_user_${subject.principalId}`);
+  let published = 0;
+  let failMeterRead = false;
+  const billfn = createBillFn({
+    catalog: { plans: [] },
+    db: {
+      ...adapter,
+      async findOne<T>(params: Parameters<Adapter['findOne']>[0]): Promise<T | null> {
+        if (failMeterRead && params.model === 'usageMeters') {
+          failMeterRead = false;
+          throw new Error('test meter read unavailable');
+        }
+        return adapter.findOne<T>(params);
+      },
+      async updateMany(params: Parameters<Adapter['updateMany']>[0]) {
+        const affected = await adapter.updateMany(params);
+        if (params.model === 'usageMeters' && params.data.pendingUsage?.kind === 'record') {
+          published += 1;
+          return 0;
+        }
+        failMeterRead = params.model === 'usageMeters' && params.data.pendingUsage === null;
+        return affected;
+      }
+    }
+  });
+  await billfn.recordUsage({ subject, resource: 'storage', amount: 2 });
+  expect(published).toBe(1);
+  failMeterRead = false;
+  await expect(adapter.findOne({ model: 'usageMeters', namespace: 'billfn', where: [] }))
+    .resolves.toMatchObject({ current: 3, pendingUsage: null });
+  await expect(adapter.findMany({ model: 'usageLedger', namespace: 'billfn', where: [] })).resolves.toHaveLength(2);
+});

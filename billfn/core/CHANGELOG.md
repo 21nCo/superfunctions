@@ -5,6 +5,16 @@
 - Breaking. The HTTP checkout route rejects caller-supplied return URLs by
   default. List the permitted origins in `checkout.allowedReturnOrigins` or
   explicitly allow caller-chosen origins with `checkout.allowAnyReturnUrl`.
+- Breaking. The database schema is now version 9. Before deploying, add the
+  `usageReservations` table, the new `usageMeters` and `usageLedger` columns and
+  their indexes, and update your ORM mappings, even if you use only the legacy
+  quota provider. Existing rows need no backfill.
+- `billfn.reserveUsage()`, `commitUsage()` and `releaseUsage()` hold quota while
+  an action runs, so concurrent callers cannot both take the last room. A hold
+  expires after 15 minutes unless you set `ttlSeconds`.
+- `billfn.recordUsage()` counts repeated calls with the same `idempotencyKey`
+  once. It rejects negative, fractional and non-finite amounts, and amounts above
+  2,147,483,647. `quotaProvider.recordUsage()` still accepts signed adjustments.
 - Breaking. The HTTP checkout route ignores the body's `customer` object,
   including any billing address. Use `auth.resolveCustomer` to supply the
   customer's email and name. A trusted server can pass a billing address to

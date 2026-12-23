@@ -37,7 +37,8 @@ async function setupAdmissionHooks() {
   const base = memoryAdapter();
   const hooks: {
     entitlementUnavailable: boolean;
-    fenced?: () => void;
+    meterUnavailable?: boolean;
+    fenced?: () => void | Promise<void>;
     cleared?: () => Promise<void>;
   } = { entitlementUnavailable: false };
   const env = await setup({
@@ -46,13 +47,16 @@ async function setupAdmissionHooks() {
       if (hooks.entitlementUnavailable && params.model === 'entitlementSnapshots') {
         throw new Error('test entitlement read unavailable');
       }
+      if (hooks.meterUnavailable && params.model === 'usageMeters') {
+        throw new Error('test meter read unavailable');
+      }
       return base.findOne<T>(params);
     },
     async updateMany(params: Parameters<Adapter['updateMany']>[0]) {
       const affected = await base.updateMany(params);
       if (affected === 1 && params.model === 'usageMeters') {
         if (params.data.pendingUsage?.kind === 'admit') {
-          hooks.fenced?.();
+          await hooks.fenced?.();
         }
         if (params.data.pendingUsage === null) {
           await hooks.cleared?.();
@@ -199,7 +203,7 @@ describe('BillFn usage reservations', () => {
     });
     await env.billfn.quotaProvider.recordUsage({ ...subject, bytes: 1 });
     afterFence = () => env.advance(24 * 60 * 60);
-    const outcome = await env.reserve('test-entitlements-expire-at-admission');
+    const outcome = await env.reserve('test-entitlements-expire-at-admission', 6, 2 * 24 * 60 * 60);
     expect(outcome.granted).toBe(false);
     await expect(env.reserve('test-entitlements-expire-at-admission')).resolves.toEqual(outcome);
     await expect(env.meter()).resolves.toMatchObject({ current: 1, reserved: 0 });
@@ -239,6 +243,27 @@ describe('BillFn usage reservations', () => {
     await expect(env.base.findOne({ model: 'usageReservations', namespace: 'billfn', where: [] }))
       .resolves.toMatchObject({ id: earlier.reservationId, status: 'active' });
     await expect(env.meter()).resolves.toMatchObject({ current: 1, reserved: 6, pendingUsage: { kind: 'admit' } });
+  });
+
+  it('returns a hold straight after settling it when the next meter read would fail', async () => {
+    const env = await setupAdmissionHooks();
+    env.hooks.cleared = async () => { env.hooks.meterUnavailable = true; };
+    const outcome = await env.reserve('test-meter-read-fails-after-settling');
+    expect(outcome.granted).toBe(true);
+    env.hooks.meterUnavailable = false;
+    await expect(env.meter()).resolves.toMatchObject({ current: 1, reserved: 6, pendingUsage: null });
+  });
+
+  it('returns a hold that another process settled when the meter read fails', async () => {
+    const env = await setupAdmissionHooks();
+    env.hooks.fenced = async () => {
+      await env.create().services.events.dispatch();
+      env.hooks.meterUnavailable = true;
+    };
+    const outcome = await env.reserve('test-meter-read-fails-after-helper');
+    expect(outcome.granted).toBe(true);
+    env.hooks.meterUnavailable = false;
+    await expect(env.meter()).resolves.toMatchObject({ current: 1, reserved: 6, pendingUsage: null });
   });
 
   it('rejects an unresolved resource before storing a reservation outcome', async () => {
