@@ -226,6 +226,14 @@ describe("devfn attach CLI", () => {
       expect.objectContaining({ code: "DEVFN_ATTACH_ACTIVE", severity: "info", details: expect.objectContaining({ hostname: "demo.localhost", pid: process.pid }) }),
     ]));
 
+    const routesFile = path.join(stateDir, "proxy-routes.json");
+    const routes = await readFile(routesFile, "utf8");
+    await writeFile(routesFile, "{");
+    const unreadable = await invoke(["doctor", "--json"]);
+    expect(unreadable.code).toBe(1);
+    expect(JSON.parse(unreadable.stdout).diagnostics).toEqual([expect.objectContaining({ code: "DEVFN_ATTACH_INSPECT_FAILED", severity: "error" })]);
+    await writeFile(routesFile, routes);
+
     // devfn up --name demo while attached fails with DEVFN_LOCAL_NAME_HELD naming the holder.
     await writeFile(path.join(cwd, "server.mjs"), "import { createServer } from 'node:http'; createServer((_r, res) => res.end('ok')).listen(Number(process.env.DEVFN_PORT_APP), '127.0.0.1');\n");
     await writeFile(path.join(cwd, "devfn.config.json"), JSON.stringify({

@@ -828,7 +828,7 @@ async function doctorAttachDiagnostics(stateDir: string, env: NodeJS.ProcessEnv)
   }
   let attached: AttachedName[] = [];
   try {
-    attached = await listAttachedNames(stateDir, { reclaim: false, env, ignoreUnreadable: true });
+    attached = await listAttachedNames(stateDir, { reclaim: false, env });
   } catch (error) {
     diagnostics.push({
       code: "DEVFN_ATTACH_INSPECT_FAILED",

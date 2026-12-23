@@ -288,7 +288,9 @@ async function reclaimDeadAttachesLocked(
     if (!isAttachInstanceId(instanceId) || !reservedByAttach.has(instanceId) || liveAttachInstances.has(instanceId) || handledInstances.has(instanceId)) continue;
     if (await registry.instanceMayRun(instanceId)) continue;
     const state = await proxy.instanceRouteState(instanceId);
-    const hostname = [...state.committed, ...(state.pending ?? [])][0]?.hostname ?? `${instanceId}.localhost`;
+    const routes = [...state.committed, ...(state.pending ?? [])];
+    if (routes.some((route) => route.serviceProcess)) continue; // An attach records none, so this is a service's.
+    const hostname = routes[0]?.hostname ?? `${instanceId}.localhost`;
     handledInstances.add(instanceId);
     await proxy.removeInstance(instanceId);
     await registry.release({ instanceId });
@@ -435,24 +437,20 @@ export async function listAttachedNames(
 interface AttachTeardown { instanceId: string; invocationId: string; route: boolean; reserved: boolean; errorCode?: string; ignoreUnreadable: boolean }
 
 /**
- * End an attach: its route, then its reservation, then its claim. The claim goes last, marked for cleanup when a step
- * before it failed, so recovery retries that step even while the holder still runs.
+ * End an attach: its route, then its reservation, then its claim. The claim is marked for cleanup first, so recovery
+ * finishes whichever step fails even while the holder still runs.
  */
 async function endAttach(stateDir: string, proxy: CaddyProxyController, teardown: AttachTeardown): Promise<void> {
   const { instanceId, invocationId } = teardown;
   const own = (claim: StoredLocalNameClaim) => claim.instanceId === instanceId && claim.invocationId === invocationId;
   await withRoutingLock(stateDir, async () => {
-    try {
-      if (teardown.route) await proxy.removeInstance(instanceId);
-      if (teardown.reserved) {
-        await new FilePortRegistry(path.join(stateDir, "registry.json")).release({ invocationId, ...(teardown.errorCode ? { errorCode: teardown.errorCode } : {}) });
-      }
-    } catch (error) {
-      const { claims, unreadable } = await readLocalNameClaims(stateDir, true);
-      if (!unreadable && claims.some(own)) {
-        await writeLocalNameClaims(stateDir, claims.map((claim) => own(claim) ? { ...claim, cleanupPending: true as const } : claim)).catch(() => undefined);
-      }
-      throw error;
+    const marked = await readLocalNameClaims(stateDir, true);
+    if (!marked.unreadable && marked.claims.some(own)) {
+      await writeLocalNameClaims(stateDir, marked.claims.map((claim) => own(claim) ? { ...claim, cleanupPending: true as const } : claim)).catch(() => undefined);
+    }
+    if (teardown.route) await proxy.removeInstance(instanceId);
+    if (teardown.reserved) {
+      await new FilePortRegistry(path.join(stateDir, "registry.json")).release({ invocationId, ...(teardown.errorCode ? { errorCode: teardown.errorCode } : {}) });
     }
     const { claims, unreadable } = await readLocalNameClaims(stateDir, teardown.ignoreUnreadable);
     if (!unreadable && claims.some(own)) await writeLocalNameClaims(stateDir, claims.filter((claim) => !own(claim)));
@@ -579,6 +577,9 @@ export async function attach(options: AttachOptions): Promise<AttachHandle> {
   try {
     await withRoutingLock(stateDir, async () => {
       checkNotAborted("while acquiring routing lock");
+      if (options.holder && !await attachHolderMayRun(pid, birthSignature, recordedAt)) {
+        throw new AttachError("DEVFN_ATTACH_INVALID", `Attach holder PID ${pid} is not running with the given birth signature.`);
+      }
 
       // 1. Reclaim any dead or cleanup-pending attach claims/routes first.
       const { claims } = await reclaimDeadAttachesLocked(stateDir, proxy, registry, false);
@@ -678,9 +679,6 @@ export async function attach(options: AttachOptions): Promise<AttachHandle> {
       }
 
       checkNotAborted("before reserving");
-      if (options.holder && !await attachHolderMayRun(pid, birthSignature, recordedAt)) {
-        throw new AttachError("DEVFN_ATTACH_INVALID", `Attach holder PID ${pid} is not running with the given birth signature.`);
-      }
 
       // 4. Resolve proxy settings and reserve a ready registry invocation recording holder identity atomically.
       const effective = await effectiveProxySettings(stateDir, env);

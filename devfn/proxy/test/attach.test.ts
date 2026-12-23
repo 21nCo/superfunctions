@@ -696,6 +696,10 @@ describe("@devfn/proxy/attach", () => {
     const birthSignature = (await processBirthSignature(process.pid))!;
     const base = { instanceId: "attach-service", targetHost: "127.0.0.1" as const, targetPort: upstream.port, tls: "off" as const };
     await controller.upsert([{ ...base, id: "attach-service:web", hostname: "service.localhost", serviceProcess: { pid: process.pid, birthSignature } }], "attach-service");
+    // Even with a finished reservation of its own in a project of the same name.
+    const registry = new FilePortRegistry(path.join(fixture.stateDir, "registry.json"));
+    await registry.reserve({ projectId: "attach", instanceId: "attach-service", invocationId: "service", profile: "default", requests: [] });
+    await registry.release({ invocationId: "service" });
     await controller.upsert([{ ...base, instanceId: "attach-plain", id: "attach-plain:web", hostname: "plain.localhost" }], "attach-plain");
     expect(await reclaimDeadAttaches(fixture.stateDir)).toEqual([]);
     expect((await controller.routes()).map((item) => item.instanceId).sort()).toEqual(["attach-plain", "attach-service"]);
@@ -706,10 +710,16 @@ describe("@devfn/proxy/attach", () => {
     const upstream = await startUpstreamServer();
     const registryFile = path.join(fixture.stateDir, "registry.json");
     const claims = async () => JSON.parse(await readFile(path.join(fixture.stateDir, "local-names.json"), "utf8")).claims;
-    const handle = await attach({ name: "demo", port: upstream.port, stateDir: fixture.stateDir });
+    let whileRemoving: unknown;
+    const proxy = new (class extends CaddyProxyController {
+      override async removeInstance(instanceId: string) { whileRemoving = await claims(); await super.removeInstance(instanceId); }
+    })(fixture.stateDir);
+    const handle = await attach({ name: "demo", port: upstream.port, stateDir: fixture.stateDir, proxy });
     const reserved = await readFile(registryFile, "utf8");
     await writeFile(registryFile, "{");
     await expect(handle.release()).rejects.toThrow();
+    // Marked before anything ends, so a later failed write leaves it recoverable too.
+    expect(whileRemoving).toMatchObject([{ cleanupPending: true }]);
     expect(await claims()).toMatchObject([{ cleanupPending: true }]);
     await writeFile(registryFile, reserved);
     expect(await reclaimDeadAttaches(fixture.stateDir)).toMatchObject([{ name: "demo" }]);
