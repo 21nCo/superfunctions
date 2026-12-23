@@ -256,6 +256,7 @@ def run_driver(
             try:
                 proc.stdin.close()
             except OSError:
+                # A worker that already exited breaks the pipe; it is still reaped below.
                 pass
             try:
                 proc.wait(timeout=5)
