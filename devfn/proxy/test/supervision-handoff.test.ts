@@ -204,8 +204,8 @@ describe("supervisor handoff and terminal records", () => {
     expect(record.events[1]).toMatchObject({ pid: caddy.pid, code: null, signal: "SIGKILL", detail: "Caddy was stopped by SIGKILL." });
   });
 
-  it("records the exit of a Caddy that ended before its restart returned when a signal follows", async () => {
-    const stateDir = await stateDirectory();
+  /** A supervisor whose restarted Caddy is stopped before the restart returns; `settle` then decides the restart's outcome. */
+  async function recordOfEndedRestart(stateDir: string, settle: (abort: AbortController) => void) {
     await writeRoutes(stateDir, [route]);
     const create = fakeController(stateDir);
     let restarted: ChildProcess | undefined;
@@ -218,8 +218,7 @@ describe("supervisor handoff and terminal records", () => {
             const result = await controller.restartIfStopped(options);
             restarted = controller.children.at(-1)!;
             await stopChild(restarted);
-            // The restart is recorded in the same turn as its result, so this runs after that and before the next poll.
-            setImmediate(() => abort.abort());
+            settle(abort);
             return result;
           },
         };
@@ -229,9 +228,21 @@ describe("supervisor handoff and terminal records", () => {
     await running;
     const record = (await readSupervisorRecord(stateDir))!;
     expect(record).toMatchObject({ state: "stopped", reason: signalReason });
-    expect(record.events).toHaveLength(2);
-    expect(record.events[0]).toMatchObject({ restartedPid: restarted!.pid });
-    expect(record.events[1]).toMatchObject({ pid: restarted!.pid, signal: "SIGKILL" });
+    return { events: record.events, pid: restarted!.pid };
+  }
+
+  it("records the exit of a Caddy that ended before its restart returned when a signal follows", async () => {
+    // The restart is recorded in the same turn as its result, so this runs after that and before the next poll.
+    const { events, pid } = await recordOfEndedRestart(await stateDirectory(), (abort) => { setImmediate(() => abort.abort()); });
+    expect(events).toHaveLength(2);
+    expect(events[0]).toMatchObject({ restartedPid: pid });
+    expect(events[1]).toMatchObject({ pid, signal: "SIGKILL" });
+  });
+
+  it("records how a failed restart's Caddy ended when a signal arrives before the restart rejects", async () => {
+    const { events, pid } = await recordOfEndedRestart(await stateDirectory(), (abort) => { abort.abort(); throw new Error("test restart failed"); });
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ detail: "No live DevFn Caddy is recorded.", error: `The Caddy it started (pid ${pid}) was stopped by SIGKILL.` });
   });
 
   it("keeps a supervisor line written during a rotation under a running Caddy", async () => {

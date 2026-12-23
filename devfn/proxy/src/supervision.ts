@@ -388,6 +388,10 @@ function exitDetail(code: number | null, signal: string | null): string {
   return signal ? `Caddy was stopped by ${signal}.` : `Caddy exited with code ${code}.`;
 }
 
+/** How a Caddy that a restart attempt started ended, for the error of the outage's event. */
+const attemptDetail = (pid: number, { code, signal }: { code: number | null; signal: string | null }): string =>
+  `The Caddy it started (pid ${pid}) ${signal ? `was stopped by ${signal}` : `exited with code ${code}`}.`;
+
 /** Polls between full identity checks of a running Caddy; the polls in between only probe its PID. */
 const IDENTITY_RECHECK_POLLS = 30;
 
@@ -418,11 +422,14 @@ export async function runProxySupervisor(stateDir: string, options: SupervisorOp
   // An exit seen but not yet in the record, so a signal that arrives meanwhile records it together with the stop.
   // Not set within an outage, whose first exit the record already holds; endOutage stages one that came after it.
   let pendingExit: ProxyExitEvent | undefined;
+  // How the restart attempt in flight ended, until its outcome is recorded in the outage's event.
+  let failedAttempt: string | undefined;
   const seenExit = (pid: number, exit: { code: number | null; signal: string | null }): ProxyExitEvent =>
     ({ at: new Date().toISOString(), pid, ...exit, detail: exitDetail(exit.code, exit.signal) });
   // The Caddy that ends an outage may itself have exited by now; the next poll examines that exit.
   const endOutage = (pid: number): void => {
     outage = false;
+    failedAttempt = undefined;
     const exit = exits.get(pid);
     if (exit) pendingExit ??= seenExit(pid, exit);
   };
@@ -433,7 +440,8 @@ export async function runProxySupervisor(stateDir: string, options: SupervisorOp
     const onExit = (code: number | null, signal: NodeJS.Signals | null): void => {
       exitListeners.delete(child);
       exits.set(pid, { code, signal });
-      if (!outage) pendingExit = seenExit(pid, { code, signal });
+      if (outage) failedAttempt = attemptDetail(pid, { code, signal });
+      else pendingExit = seenExit(pid, { code, signal });
       logSupervisorLineSync(stateDir, "Caddy process exited", { pid, code, signal });
       wake?.();
     };
@@ -460,7 +468,7 @@ export async function runProxySupervisor(stateDir: string, options: SupervisorOp
     if (!record || supervisionEnded(record)) return false;
     const events = !event ? record.events : outage && record.events.length ? [...record.events.slice(0, -1), event] : [...record.events, event];
     writeSupervisorRecord(stateDir, { ...record, ...change, updatedAt: new Date().toISOString(), events });
-    if (event) pendingExit = undefined;
+    if (event) pendingExit = failedAttempt = undefined;
     return true;
   };
   const stopFor = async (reason: string, event?: ProxyExitEvent): Promise<void> => {
@@ -470,7 +478,9 @@ export async function runProxySupervisor(stateDir: string, options: SupervisorOp
   // stopping, however long its pending lock wait or restart takes. A stop already recorded keeps its cause.
   const stopForAbort = (): void => {
     const reason = options.abortReason?.() ?? "Supervision was aborted.";
-    const exit = pendingExit && { ...pendingExit, lastLog: lastCaddyLines(stateDir) };
+    // Within an outage the stop updates its event, which keeps the exit that started it.
+    const event = outage && failedAttempt ? readOwnSupervisorRecord(stateDir)?.events.at(-1) : undefined;
+    const exit = event ? { ...event, error: failedAttempt } : pendingExit && { ...pendingExit, lastLog: lastCaddyLines(stateDir) };
     if (update({ state: "stopped", reason }, exit)) logSupervisorLineSync(stateDir, "supervision stopped", { reason, ...(exit ? { exit } : {}) });
   };
   const onAbort = (): void => {
@@ -643,7 +653,7 @@ export async function runProxySupervisor(stateDir: string, options: SupervisorOp
         // A Caddy this attempt spawned that exited during its start leaves its own exit status.
         const failed = lastSpawned !== undefined ? exits.get(lastSpawned) : undefined;
         if (lastSpawned !== undefined) exits.delete(lastSpawned);
-        const attempt = failed ? ` The Caddy it started (pid ${lastSpawned}) ${failed.signal ? `was stopped by ${failed.signal}` : `exited with code ${failed.code}`}.` : "";
+        const attempt = failed ? ` ${attemptDetail(lastSpawned!, failed)}` : "";
         update({ state: "restarting", reason: `Restarting Caddy failed: ${message}${attempt}` }, { ...event, error: `${message}${attempt}` });
         outage = true;
         await logLine(stateDir, "restarting Caddy failed", { error: message, ...(failed ? { attempt: { pid: lastSpawned, ...failed } } : {}) });
