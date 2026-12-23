@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- An open Menubar no longer moves focus back to the highlighted item while the highlight stays the same and focus is on another control inside the menu. Any key press on such a control moved focus away, so a button lost its Enter or Space press.
+
 ## 0.0.37
 
 - Update exact UIfn pins for the popup width fix in `@uifn/dom`: an open Select, Combobox or Autocomplete popup keeps its size while the keyboard moves the highlight.

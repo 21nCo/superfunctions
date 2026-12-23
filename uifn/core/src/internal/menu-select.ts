@@ -86,7 +86,8 @@ export function handleMenuContentKey(
 ): string | null {
   const key = event?.key ?? '';
   if (!event || (key !== 'Enter' && key !== ' ')) return handleKey(key);
-  if (event.defaultPrevented) return null;
+  // A press that belongs to text composition; WebKit sends the confirming Enter with keyCode 229 after it has ended.
+  if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return null;
   const content = event.currentTarget as {
     getRootNode?: () => { readonly activeElement?: FocusedElement | null };
   } | null | undefined;

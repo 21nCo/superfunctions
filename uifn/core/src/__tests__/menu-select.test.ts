@@ -85,7 +85,7 @@ function press(
   key: string,
   path: readonly UIFnPartProps[],
   native?: NativeItem,
-  modifiers: Pick<UIFnPartEvent, 'altKey' | 'ctrlKey' | 'metaKey' | 'shiftKey'> = {},
+  init: Pick<UIFnPartEvent, 'altKey' | 'ctrlKey' | 'isComposing' | 'keyCode' | 'metaKey' | 'shiftKey'> = {},
 ): UIFnPartEvent {
   let prevented = false;
   const click = () => { native?.onClick(); native?.part.on?.click?.({ type: 'click' }); };
@@ -104,7 +104,7 @@ function press(
   const event: UIFnPartEvent = {
     type: 'keydown',
     key,
-    ...modifiers,
+    ...init,
     currentTarget: { getRootNode: () => root },
     get defaultPrevented() { return prevented; },
     preventDefault() { prevented = true; },
@@ -318,6 +318,17 @@ describe.each(primitives)('%s item select event', (_name, create) => {
     expect(press('Enter', path, link, { [modifier]: true }).defaultPrevented).toBe(false);
     expect(onClick).toHaveBeenCalledOnce();
     expect(values()).toEqual(['email']);
+    menu.controller.destroy();
+  });
+
+  it.each([{ isComposing: true }, { keyCode: 229 }])('chooses nothing for a press during text composition (%o)', (init) => {
+    const { menu, values } = setup();
+    menu.controller.actions.focusItem('copy');
+    for (const key of ['Enter', ' ']) {
+      expect(press(key, [menu.content()], undefined, init).defaultPrevented).toBe(false);
+    }
+    expect(values()).toEqual([]);
+    expect(menu.isOpen()).toBe(true);
     menu.controller.destroy();
   });
 
