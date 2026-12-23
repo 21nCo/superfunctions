@@ -1,12 +1,9 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { readFile } from "node:fs/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runSecFnCli } from "./run.js";
 
 const HTTPS_ENDPOINT = "https://app.test/secfn";
 
-let dir: string;
 let fetchMock: ReturnType<typeof vi.fn>;
 
 function stubSecrets(secrets: Record<string, string>): void {
@@ -27,31 +24,31 @@ async function asPlatform<T>(value: NodeJS.Platform, action: () => Promise<T>): 
   }
 }
 
-/** Runs a child through `env run` and returns the environment it saw. */
-async function childEnv(...args: string[]): Promise<Record<string, string>> {
-  const seen = join(dir, "child-env.json");
+/**
+ * Runs a child through `env run` and has it compare its own variables with `expected`, where `null` means unset.
+ * Only the exit code comes back, so the environment the test run inherited is never written or printed.
+ */
+async function expectChildEnv(expected: Record<string, string | null>, ...args: string[]): Promise<void> {
+  const check =
+    "process.exit(Object.entries(JSON.parse(process.argv[1])).every(([name, value]) => (process.env[name] ?? null) === value) ? 0 : 1)";
   await runSecFnCli([
-    "env", "run", "--set", "prod", ...args, "--",
-    process.execPath, "-e", "require('node:fs').writeFileSync(process.argv[1], JSON.stringify(process.env))", seen,
+    "env", "run", "--set", "prod", ...args, "--", process.execPath, "-e", check, JSON.stringify(expected),
   ]);
-  expect(process.exitCode).toBe(0);
-  return JSON.parse(await readFile(seen, "utf8")) as Record<string, string>;
+  expect(process.exitCode, `child environment matches ${JSON.stringify(expected)}`).toBe(0);
 }
 
-beforeEach(async () => {
-  dir = await mkdtemp(join(tmpdir(), "secfn-env-"));
+beforeEach(() => {
   vi.stubEnv("SECFN_ENDPOINT", HTTPS_ENDPOINT);
   vi.stubEnv("SECFN_API_KEY", "example-api-key");
   vi.spyOn(console, "log").mockImplementation(() => {});
   stubSecrets({ SERVICE_PASSWORD: "test-password" });
 });
 
-afterEach(async () => {
+afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   process.exitCode = undefined;
-  await rm(dir, { recursive: true, force: true });
 });
 
 describe("endpoint check", () => {
@@ -98,26 +95,27 @@ describe("env run child environment", () => {
   it("passes the resolved secrets but not the CLI's own API key", async () => {
     vi.stubEnv("SECFN_TEST_INHERITED", "kept");
 
-    const env = await childEnv();
-
-    expect(env).not.toHaveProperty("SECFN_API_KEY");
-    expect(env).toMatchObject({ SERVICE_PASSWORD: "test-password", SECFN_TEST_INHERITED: "kept" });
+    await expectChildEnv({
+      SECFN_API_KEY: null,
+      SERVICE_PASSWORD: "test-password",
+      SECFN_TEST_INHERITED: "kept",
+    });
   });
 
   it("drops an inherited API key when the flag supplies the key", async () => {
-    expect(await childEnv("--api-key", "example-flag-key")).not.toHaveProperty("SECFN_API_KEY");
+    await expectChildEnv({ SECFN_API_KEY: null }, "--api-key", "example-flag-key");
   });
 
   it("drops an API key spelled in another case where names ignore case", async () => {
     vi.stubEnv("SecFn_Api_Key", "example-api-key");
 
-    expect(await asPlatform("win32", () => childEnv())).not.toHaveProperty("SecFn_Api_Key");
+    await asPlatform("win32", () => expectChildEnv({ SecFn_Api_Key: null }));
   });
 
   it("still passes a secret of that name from the set", async () => {
     stubSecrets({ SECFN_API_KEY: "example-key-from-set" });
 
-    expect((await childEnv()).SECFN_API_KEY).toBe("example-key-from-set");
+    await expectChildEnv({ SECFN_API_KEY: "example-key-from-set" });
   });
 });
 
