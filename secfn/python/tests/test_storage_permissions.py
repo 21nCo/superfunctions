@@ -55,8 +55,8 @@ def test_readable_directory_that_cannot_be_tightened_only_warns(tmp_path: Path) 
     assert mode_of(base) == 0o755
 
 
-@pytest.mark.usefixtures("refuse_fchmod")
 def test_symlinked_writable_directory_only_warns(tmp_path: Path) -> None:
+    # fchmod works here, so tightening the target would show in its mode.
     target = make_directory(tmp_path / "target", 0o777)
     link = tmp_path / "link"
     link.symlink_to(target, target_is_directory=True)

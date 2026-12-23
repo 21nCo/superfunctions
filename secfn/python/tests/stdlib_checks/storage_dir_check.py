@@ -71,7 +71,9 @@ class StorageDirectoryCheck(unittest.TestCase):
         self.base.chmod(0o777)
         link = self.base.with_name("link")
         link.symlink_to(self.base, target_is_directory=True)
-        self.assert_warned(self.start(link, refuse=True))
+        # fchmod works here, so tightening the target would show in its mode.
+        self.assert_warned(self.start(link, refuse=False))
+        self.assertEqual(stat.S_IMODE(self.base.stat().st_mode), 0o777)
 
     def test_writable_directory_is_tightened(self) -> None:
         for mode in (0o770, 0o777):
