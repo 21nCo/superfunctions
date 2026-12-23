@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,7 +11,6 @@ import { describe, expect, expectTypeOf, it } from 'vitest';
 import { createAuthFnOtpDelivery } from '../src/authfn';
 import type { SendFnEmailClient } from '../src/delivery';
 import type { SendEmailParams } from '../src/types';
-import { importAsEsm } from '../scripts/authfn-require-types.mjs';
 import tsupConfig from '../tsup.config';
 
 type Transaction = Awaited<ReturnType<SendFnEmailClient['email']>>;
@@ -130,41 +129,59 @@ describe('createAuthFnOtpDelivery', () => {
       // Vitest runs this file as an ES module.
       module: ts.ModuleKind.ESNext,
       moduleResolution: ts.ModuleResolutionKind.Bundler,
-      // The build step this file imports is plain JavaScript.
-      allowJs: true,
     });
     expect(errors).toEqual([]);
   }, 60_000);
 
-  it('publishes a require declaration that CommonJS consumers can type check', async () => {
+  it('publishes declarations that CommonJS consumers can type check', async () => {
+    const root = fileURLToPath(new URL('../', import.meta.url));
     const declarations = [tsupConfig].flat().find(
       (config) => typeof config === 'object' && config.dts && Object.keys(config.entry ?? {}).join() === 'authfn',
     );
-    const directory = mkdtempSync(join(tmpdir(), 'sendfn-authfn-types-'));
+    // Real path, because the compiler reports files by theirs.
+    const directory = realpathSync(mkdtempSync(join(tmpdir(), 'sendfn-authfn-types-')));
     try {
-      await bundle({ ...declarations, config: false, format: ['cjs'], outDir: directory, silent: true });
-      const declaration = join(directory, 'authfn.d.ts');
-      writeFileSync(declaration, importAsEsm(readFileSync(declaration, 'utf8')));
+      // Lay the package out as installed, so its own manifest picks each declaration.
+      const installed = join(directory, 'node_modules/sendfn');
+      mkdirSync(join(installed, 'src'), { recursive: true });
+      copyFileSync(join(root, 'package.json'), join(installed, 'package.json'));
+      copyFileSync(join(root, 'src/authfn.d.cts'), join(installed, 'src/authfn.d.cts'));
+      await bundle({ ...declarations, config: false, outDir: join(installed, 'dist'), silent: true });
       const consumer = join(directory, 'consumer.cts');
       writeFileSync(consumer, `
-        import { createAuthFnOtpDelivery } from 'sendfn/authfn';
+        import { createAuthFnOtpDelivery, type AuthFnOtpDeliveryOptions } from 'sendfn/authfn';
         declare const send: Parameters<typeof createAuthFnOtpDelivery>[0];
-        createAuthFnOtpDelivery(send, { render: ({ code, purpose }) => {
+        const options: AuthFnOtpDeliveryOptions = { render: ({ code, purpose }) => {
           const known: 'verify-email' | 'sign-in' | 'sign-up' | 'reset-password' = purpose;
           // @ts-expect-error purpose keeps its AuthFn type
           const other: number = purpose;
           return { subject: known, text: code };
-        } });
+        } };
+        createAuthFnOtpDelivery(send, options);
+        createAuthFnOtpDelivery(send, { render: ({ code, purpose }) => ({ subject: purpose, text: code }) });
       `);
 
-      for (const module of [ts.ModuleKind.Node16, ts.ModuleKind.Node18]) {
-        expect(typeErrors(consumer, {
-          module,
-          moduleResolution: ts.ModuleResolutionKind.Node16,
-          skipLibCheck: false,
-          paths: { 'sendfn/authfn': [declaration] },
-        }, [consumer, declaration])).toEqual([]);
+      const node16 = { moduleResolution: ts.ModuleResolutionKind.Node16, declaration: 'src/authfn.d.cts' };
+      for (const { module, moduleResolution, declaration } of [
+        { module: ts.ModuleKind.Node16, ...node16 },
+        { module: ts.ModuleKind.Node18, ...node16 },
+        // This resolver ignores "exports" and reads "typesVersions".
+        { module: ts.ModuleKind.CommonJS, moduleResolution: ts.ModuleResolutionKind.Node10, declaration: 'dist/authfn.d.ts' },
+      ]) {
+        const checked = [consumer, join(installed, declaration)];
+        expect(typeErrors(consumer, { module, moduleResolution, skipLibCheck: false }, checked)).toEqual([]);
       }
+
+      // The CommonJS declaration is written by hand, so compare its exports with the built one.
+      const files = ['src/authfn.d.cts', 'dist/authfn.d.mts'].map((path) => join(installed, path));
+      const program = ts.createProgram(files, { module: ts.ModuleKind.Node16 });
+      const [required, imported] = files.map((path) => {
+        const checker = program.getTypeChecker();
+        const symbol = checker.getSymbolAtLocation(program.getSourceFile(path)!);
+        return checker.getExportsOfModule(symbol!).map(({ name }) => name).sort();
+      });
+      expect(required).toContain('createAuthFnOtpDelivery');
+      expect(required).toEqual(imported);
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }

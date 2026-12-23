@@ -15,7 +15,7 @@
       "sendfn/adapters/aws-ses": ["./src/email/aws-ses-adapter.ts"],
       "#sendfn-sdk/*": ["./src/utils/provider-sdks/*.d.cts"]
     },
-    "lib": ["ES2020", "ES2022.Error", "DOM"],
+    "lib": ["ES2020", "ES2022.Array", "ES2022.Error", "DOM"],
     "declaration": true,
     "sourceMap": true,
     "strict": true,

@@ -56,7 +56,7 @@ export default defineConfig([
   // Keeping Node and edge declarations separate keeps server-only peer types out of edge imports.
   { ...declarations, entry: { index: 'src/index.ts' } },
   { ...declarations, entry: { ...edgeEntry, ...adapterEntries } },
-  // Self-contained, so scripts/authfn-require-types.mjs changes no declaration that another entry shares.
+  // Separate, so no declaration that another entry shares mentions AuthFn.
   { ...declarations, entry: authFnEntry },
   { ...shared, entry: { errors: 'src/errors.ts' }, format: ['cjs'], dts: true },
 ]);

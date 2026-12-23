@@ -37,7 +37,7 @@
         "default": "./dist/authfn.mjs"
       },
       "require": {
-        "types": "./dist/authfn.d.ts",
+        "types": "./src/authfn.d.cts",
         "default": "./dist/authfn.js"
       }
     },
@@ -84,7 +84,6 @@
   "scripts": {
     "prebuild": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
     "build": "tsup",
-    "postbuild": "node scripts/authfn-require-types.mjs",
     "dev": "tsup --watch",
     "test": "vitest run",
     "lint": "tsc --noEmit",
@@ -177,6 +176,9 @@
     "*": {
       "errors": [
         "dist/errors.d.ts"
+      ],
+      "authfn": [
+        "dist/authfn.d.ts"
       ],
       "adapters/*": [
         "dist/adapters/*.d.ts"
