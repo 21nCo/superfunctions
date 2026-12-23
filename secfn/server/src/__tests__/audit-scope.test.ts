@@ -402,12 +402,19 @@ describe("canonical audit scope", () => {
   });
 
   it("answers a runtime read when the lookup for its audit scope fails", async () => {
-    const { secfn } = await setup();
+    const { db, secfn } = await setup();
     await secfn.vault.createSecret({ tenantId, namespace: "team-a", environment: "production", key: "EXAMPLE", value: "test-value", createdBy });
     const issued = await secfn.vault.createServiceToken({ tenantId, namespace: "team-a", name: "worker", scopes: ["*"], createdBy });
-    vi.spyOn(secfn.vault, "lookupEnvironment").mockRejectedValue(new Error("lookup failed"));
+    // The audit lookup reads the environments first; the read itself follows.
+    const find = db.findMany.bind(db);
+    let failures = 0;
+    vi.spyOn(db, "findMany").mockImplementation(async (params) => {
+      if (params.model === "secfn_environments" && failures++ === 0) throw new Error("lookup failed");
+      return find(params);
+    });
     const response = await secfn.router.handle(new Request("https://app.test/secfn/runtime/secrets/EXAMPLE?environment=production", { headers: { authorization: `Bearer ${issued.token}` } }));
     expect(response.status).toBe(200);
+    expect(failures).toBeGreaterThan(0);
   });
 
   it("still audits a token revocation when its creation event cannot be read", async () => {
