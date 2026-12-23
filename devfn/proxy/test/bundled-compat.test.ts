@@ -62,7 +62,7 @@ describe("one shared proxy across DevFn versions", () => {
     const options = { name: "demo", port: upstream.port, stateDir: fixture.stateDir, plainNames: ready };
     const handle = await attach({ ...options, env });
     cleanups.push(() => handle.release());
-    expect(handle).toMatchObject({ url: `https://demo.localhost:${fixture.ports.httpsPort}`, reason: expect.stringContaining("npx @devfn/cli setup") });
+    expect(handle).toMatchObject({ url: `https://demo.localhost:${fixture.ports.httpsPort}`, reason: expect.stringContaining("npx @devfn/cli") });
     await handle.release();
     const partly = await attach({ ...options, env: { ...env, DEVFN_PROXY_HTTPS_PORT: String(fixture.ports.httpsPort) } });
     expect(partly.fallback).toBeUndefined();

@@ -455,7 +455,7 @@ export class CaddyProxyController implements SupervisorController {
   }
 
   /** What Caddy is found with and runs in: its data directory, which holds the local CA, follows HOME and XDG_DATA_HOME. */
-  private get caddyEnv(): NodeJS.ProcessEnv { return this.options.env ? { ...process.env, ...this.options.env } : process.env; }
+  private get caddyEnv(): NodeJS.ProcessEnv { return this.options.env ?? process.env; }
 
   private certificatePaths(digest: string): { certificateFile: string; keyFile: string } {
     return { certificateFile: path.join(this.certificateDir, `${digest}.crt.pem`), keyFile: path.join(this.certificateDir, `${digest}.key.pem`) };

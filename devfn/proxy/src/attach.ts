@@ -82,7 +82,7 @@ export interface AttachOptions {
   tls?: AttachTlsMode;
   /** Override DevFn machine state directory. */
   stateDir?: string;
-  /** Override environment variables for state directory and forward detection. */
+  /** Used instead of `process.env`: state directory, ports, forward detection, and what Caddy is found with and runs in. */
   env?: NodeJS.ProcessEnv;
   /** Wait for the proxy route to answer before returning (defaults to `true`). */
   waitForHealth?: boolean;
@@ -594,7 +594,7 @@ export async function attach(options: AttachOptions & { plainNames?: PlainNames 
   try {
     const handle = await attachRoute({ ...rest, env: await sharedProxyEnv(path.resolve(rest.stateDir ?? defaultStateDir(env)), env) });
     if (handle.tls === "none" || handle.url === `https://${hostname}`) return handle;
-    return { ...handle, reason: `Port 443 does not reach DevFn's proxy${handle.forward443.problems.length ? `: ${handle.forward443.problems[0]!.replace(/\.$/, "")}` : ""}. To set it up again, run: ${SETUP_COMMAND}` };
+    return { ...handle, reason: `Port 443 does not reach DevFn's proxy${handle.forward443.problems.length ? `: ${handle.forward443.problems[0]!.replace(/\.$/, "")}` : ""}. To set the forward up again, run: ${process.platform === "darwin" ? "npx @devfn/cli forward-443 install" : SETUP_COMMAND}` };
   } catch (error) {
     // An option this call got wrong; a refusal with details is about the machine's state instead.
     if (rest.signal?.aborted || (error instanceof AttachError && error.code === "DEVFN_ATTACH_INVALID" && !error.details)) throw error;

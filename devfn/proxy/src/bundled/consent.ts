@@ -217,7 +217,7 @@ const caddyStep = ({ env }: Context, why: string): SetupStep => ({ id: "caddy", 
 async function forwardIsBroken({ stateDir, system }: Context, running: boolean): Promise<boolean> {
   if (!running) return false;
   const text = await readFile(path.join(stateDir, "proxy-routes.json"), "utf8").catch(() => undefined);
-  const served = text === undefined ? undefined : parsePersistedProxyRoutes(JSON.parse(text)).find((route) => route.tls !== "off");
+  const served = text === undefined ? undefined : parsePersistedProxyRoutes(JSON.parse(text)).find((route) => route.tls !== "off" && route.exposure !== "public"); // Public ones have a listener of their own.
   return served !== undefined && !await system.answersOn443(served.hostname);
 }
 
@@ -257,7 +257,7 @@ async function planLinux(setup: Context, { httpPort, httpsPort }: ProxySettings)
   const pin = pinFor(setup);
   const caddy = await systemCaddy(setup);
   const getcap = await system.find("getcap");
-  const mayBind = system.unprivilegedPortStart() <= Math.min(httpPort, httpsPort) || (caddy !== undefined && getcap !== undefined && /cap_net_bind_service/.test((await system.capture([getcap, caddy])).stdout));
+  const mayBind = system.unprivilegedPortStart() <= Math.min(httpPort, httpsPort) || (caddy !== undefined && getcap !== undefined && /cap_net_bind_service[^\s=+]*[=+](?=[ip]*e)(?=[ie]*p)/.test((await system.capture([getcap, caddy])).stdout));
   // Only DevFn's own copy is ever given the capability, never a Caddy the system installed.
   if (!caddy || (!mayBind && !await hasProvisionedCaddy(env, pin))) {
     if (!pin) return { steps, unavailable: `DevFn has no Caddy download for ${system.arch}` };
@@ -366,6 +366,7 @@ async function runSetup(setup: Context, plan: SetupPlan, signal: AbortSignal | u
   if (plan.steps.some((step) => step.id === "trust")) await createRootCertificate(setup);
   // The Linux trust step carries the certificate, which may only exist now.
   const { script, steps } = await planFor(setup);
+  if (steps.some((step) => !plan.steps.some((agreed) => agreed.id === step.id))) throw new Error("this computer changed meanwhile, and setup now needs a step you were not shown");
   signal?.throwIfAborted();
   if (script && await system.run(privilegedPlan(script).argv) !== 0) throw new Error("the administrator step did not finish");
   if (steps.some((step) => step.id === "bind")) await recordMayBind(provisionedCaddyPath(env));

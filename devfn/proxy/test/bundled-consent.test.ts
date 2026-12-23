@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
@@ -24,7 +24,7 @@ async function createMachine(platform: "darwin" | "linux" | "win32", { answers =
   const questions: string[] = [];
   const warnings: string[] = [];
   const nss = new Map<string, string>();
-  const machine = { keychain: false, capability: false, sudoStatus: 0 as number | null, forwardWorks: true, beforeSudo: undefined as (() => void) | undefined };
+  const machine = { keychain: false, capability: false, capabilityFlags: "ep", sudoStatus: 0 as number | null, forwardWorks: true, beforeSudo: undefined as (() => void) | undefined };
   const system: Partial<SetupSystem> = {
     platform, arch: "arm64", uid: 501, tty: true, releaseUrl: release.releaseUrl, pin: release.pin,
     trustStores: [{ directory: store, update: ["update-ca-certificates"] }],
@@ -40,7 +40,7 @@ async function createMachine(platform: "darwin" | "linux" | "win32", { answers =
         await mkdir(path.join(caDirectory, "pki", "authorities", "local"), { recursive: true });
         await writeFile(path.join(caDirectory, "pki", "authorities", "local", "root.crt"), authority);
       } else if (action === "verify-cert") return { status: machine.keychain ? 0 : 1, stdout: "" };
-      else if (command!.endsWith("getcap")) return { status: 0, stdout: machine.capability && argv[1] === provisionedCaddyPath(env) ? `${argv[1]} cap_net_bind_service=ep\n` : "" };
+      else if (command!.endsWith("getcap")) return { status: 0, stdout: machine.capability && argv[1] === provisionedCaddyPath(env) ? `${argv[1]} cap_net_bind_service=${machine.capabilityFlags}\n` : "" };
       else if (action === "-L") return nss.has(option("-d")) ? { status: 0, stdout: nss.get(option("-d"))! } : { status: 255, stdout: "" };
       else if (action === "-A" && !option("-d").includes("read-only")) nss.set(option("-d"), await readFile(option("-i"), "utf8"));
       return { status: 0, stdout: "" };
@@ -108,7 +108,10 @@ describe("first-run setup on macOS", () => {
     expect(await ensure()).toEqual({ ready: true }); // Nothing runs that could show it.
     await mkdir(options.stateDir);
     await writeFile(path.join(options.stateDir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, birthSignature: await processBirthSignature(process.pid) }));
-    await writeFile(path.join(options.stateDir, "proxy-routes.json"), JSON.stringify({ version: 1, routes: [{ id: "a:web", instanceId: "a", hostname: "other.localhost", targetHost: "127.0.0.1", targetPort: 7377, tls: "internal", updatedAt: new Date().toISOString() }] }));
+    const serve = async (route: object) => await writeFile(path.join(options.stateDir, "proxy-routes.json"), JSON.stringify({ version: 1, routes: [{ id: "a:web", instanceId: "a", targetHost: "127.0.0.1", targetPort: 7377, tls: "internal", updatedAt: new Date().toISOString(), ...route }] }));
+    await serve({ hostname: "app.example.test", exposure: "public", publicDomain: "example.test" });
+    expect(await ensure()).toEqual({ ready: true }); // A tunnel's origin is never served on 443.
+    await serve({ hostname: "other.localhost" });
     expect(await ensure()).toMatchObject({ ready: false, reason: expect.stringContaining("missing again") });
     expect(await setUpPlainNames({ interactive: true, ...options })).toEqual({ ready: true });
     expect(questions[1]).toMatch(/1\. Forward port 443/);
@@ -197,6 +200,16 @@ describe("first-run setup on Linux", () => {
     expect(await setUpPlainNames({ interactive: true, ...options })).toEqual({ ready: true });
     expect(await findCaddy(env, "linux", release.pin)).toBe(provisionedCaddyPath(env));
     expect(warnings).toEqual([expect.stringContaining(profile)]);
+  });
+
+  it("runs no step that the user was not shown, and counts only a capability in effect", async () => {
+    const { ensure, machine, ran, options, store } = await createMachine("linux", { answers: [true, true] });
+    expect(await ensure()).toEqual({ ready: true });
+    await rm(path.join(store, "devfn-local-ca-501.crt"));
+    const ask = options.system.ask!;
+    options.system.ask = async (question) => { machine.capabilityFlags = "p"; return await ask(question); };
+    expect(await setUpPlainNames({ interactive: true, ...options })).toMatchObject({ ready: false, reason: expect.stringContaining("a step you were not shown") });
+    expect(ran).toHaveLength(1);
   });
 
   it("leaves the capability out where any program may use port 443", async () => {
