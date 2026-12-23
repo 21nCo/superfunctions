@@ -532,15 +532,16 @@ function isUtf8File(file) {
 // (docs/, src/, tests, fixtures) can be a build or test input that other files name only by its folder.
 const PACKAGE_DOC = /^(?!CHANGELOG)[^/]+\.md$/i;
 
-// The changed files that select no package: when a change only adds or edits Markdown, each package document that
-// nothing reads. A docs site's package renders its Markdown and a nested package can be another package's template, so
+// The changed files that select no package: when a change only edits Markdown, each package document that nothing
+// reads. An added document keeps the usual selection, because it can change what the package publishes (npm always packs
+// a LICENSE.md). A docs site's package renders its Markdown and a nested package can be another package's template, so
 // neither counts. A document counts as read when a file or script of its package names it or handles `.md` files in
 // general (`*.md`, `endsWith(".md")`), or when any tracked file names it with its folder (`packages/http/README.md`,
 // `../http/README.md`); it then selects packages like any other file. The `files` and `readme` entries of package.json
 // and pyproject.toml only copy a document into the package. A path built from other values is not seen; the full run on
 // the push to dev covers it.
 function collectUnreadDocs(entries, packageDirs, scriptsByDir) {
-  const isDocEntry = ({ status, paths }) => /^[AM]/.test(status) && paths.every((file) => file.endsWith(".md"));
+  const isDocEntry = ({ status, paths }) => status === "M" && paths.every((file) => file.endsWith(".md"));
   if (!entries.every(isDocEntry)) {
     return new Set();
   }
@@ -548,8 +549,8 @@ function collectUnreadDocs(entries, packageDirs, scriptsByDir) {
   const matches = (pattern, dir, excluded) => {
     try {
       const exclusions = ["**/*.md", LOCKFILE, ...excluded].map((glob) => `:(exclude,glob)${glob}`);
-      // Personal git settings could add line numbers or colours to the output.
-      return git(["grep", "-hoIP", "--no-line-number", "--no-column", "--no-color", pattern, "--", dir, ...exclusions], { maxBuffer: 256 * 1024 * 1024 }).split("\n");
+      // Personal git settings could add line numbers or colours to the output, and attributes could hide a file as binary.
+      return git(["grep", "-haoP", "--no-line-number", "--no-column", "--no-color", pattern, "--", dir, ...exclusions], { maxBuffer: 256 * 1024 * 1024 }).split("\n");
     } catch (error) {
       // Exit status 1 means no match; on any other failure the document counts as read.
       return error.status === 1 ? [] : null;

@@ -243,6 +243,8 @@ test("only ci.yml and non-standalone scripts force a full JavaScript run", () =>
 // A change to nothing but package documents that no test or build reads selects no package.
 test("a change to package Markdown alone runs only the packages that read it", () => {
   const { root, plan } = devfnFixture({
+    // Attributes that mark a file as binary do not hide it from the search.
+    ".gitattributes": "*.test.ts -diff\n",
     "filefn/core/README.md": "# FileFn\n",
     "filefn/core/CHANGELOG.md": "# Changelog\n",
     "filefn/core/docs/guide.md": "# Guide\n",
@@ -281,7 +283,7 @@ test("a change to package Markdown alone runs only the packages that read it", (
       assert.equal(outputs.python_matrix, "[]", String(files));
     }
     assert.equal(plan(({ put }) => put("otherfn/cli/NEW.md", "# New\n")).run_js, "true", "its package reads every .md file");
-    assert.equal(plan(({ put }) => put("filefn/core/NEW.md", "# New\n")).run_js, "false", "an added document");
+    assert.equal(plan(({ put }) => put("filefn/core/LICENSE.md", "MIT\n")).run_js, "true", "an added document can change the published files");
 
     for (const [files, dir] of [
       [["filefn/core/CHANGELOG.md"], "filefn/core"],
