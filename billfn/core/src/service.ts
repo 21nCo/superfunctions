@@ -276,22 +276,19 @@ type WindowEvent = {
   chargeBinding?: string | null;
   chargeNotice?: ChargeNotice;
 };
-/**
- * Evidence that an Apple charge was wholly refunded, or that its refund was reversed. `at` is only ever Apple's signed
- * time, never the host's, whose clock may disagree with Apple's. A revoke whose answer names no time has none: no notice
- * can then be told from that of an earlier refund, so it stands, and only a later period gives access back.
- */
+/** Apple's signed notice that a charge was wholly refunded, or that its refund was reversed. */
 type ChargeNotice = {
   chargeId: string;
-  at?: string;
+  /** Apple's signed time (when BillFn read a notice that has none), which orders a charge's notices however they arrive. */
+  at: string;
   reversed?: boolean;
   /** The refunded charge's period start: no read of that period or an earlier one gives access back. */
   periodStart?: string;
-  /** The newer state this refund was applied over, and its provider-state time; a late reversal returns to it. */
+  /** The newer access this refund was applied over, and its provider-state time; a late reversal returns to it. */
   overtook?: OvertakenState;
 };
 
-type OvertakenState = Pick<BillFnSubscription, 'status' | 'currentPeriodStart' | 'currentPeriodEnd' | 'autoRenew'> & { at: string };
+type OvertakenState = Pick<BillFnSubscription, 'status' | 'autoRenew'> & { at: string };
 
 type VerifiedBillingState = NonNullable<Awaited<ReturnType<NonNullable<BillFnProviderAdapter['verifyCheckout']>>>>;
 type ApplyVerificationStateInput = {
@@ -1877,10 +1874,6 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       }
 
       const timestamp = toIsoString(deps.now());
-      // Without a stored charge, Apple revokes the original transaction.
-      const revokedChargeId = subscription.provider === 'apple' && operation.operationStatus === 'applied' && mode === 'full'
-        ? providerChargeId ?? subscription.providerSubscriptionId
-        : undefined;
       const refund = omitInactiveRefundAction(await recordRefundDispatchResult(deps, ledgerKey, reservation.refund, operation));
 
       let projectedSubscription: BillFnSubscription | null = subscription;
@@ -1895,11 +1888,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
           subscription,
           state: operation.billingState,
           liveStateObservedAt,
-          committedAt: timestamp,
-          // Apple's own answer to a revoke; its REFUND notice may arrive much later.
-          ...(revokedChargeId
-            ? { chargeNotice: { chargeId: revokedChargeId, at: operation.providerRefundedAt, periodStart: subscription.currentPeriodStart ?? undefined } }
-            : {})
+          committedAt: timestamp
         });
         projectedSubscription = projection.subscription;
         projectedEntitlements = projection.entitlements;
@@ -2144,6 +2133,10 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       } catch (error) {
         if (hasErrorCode(error, 'BILLFN_CONFLICT') && (await isBoundElsewhere(deps, providerName, state, billingAccount.id))) {
           throw importBoundElsewhere(providerName);
+        }
+        // A read a saved refund refused replays the retained events first, which may not finish either.
+        if (isReconciliationLeaseConflict(error)) {
+          throw importReplayUnfinished();
         }
         throw error;
       }
@@ -4456,17 +4449,13 @@ async function applyVerificationState(
       return null;
     }
 
-    // Apple's signed notices, not the host's clock, decide whether a revoke of the charge the row holds stands.
-    const revokeStands = baseSubscription && input.committedAt && input.chargeNotice && holdsCharge(baseSubscription, input.chargeNotice)
-      ? !withChargeNotice(baseSubscription, input.chargeNotice, input.subscription).some((entry) => entry.chargeId === input.chargeNotice?.chargeId && entry.reversed)
-      : undefined;
     // An event applied after a live read started is newer than what the read returned: the read
     // only links its references and the subscription keeps the event's state.
     liveStateSuperseded = Boolean(
       baseSubscription &&
         !input.occurredAt &&
         supersededBefore &&
-        (revokeStands === undefined ? isProviderEventOlderThanSubscription(baseSubscription, supersededBefore) : !revokeStands)
+        isProviderEventOlderThanSubscription(baseSubscription, supersededBefore)
     );
     // An event applied while a committed mutation was in flight is reconciled by the caller.
     providerStateRaced =
@@ -4479,15 +4468,11 @@ async function applyVerificationState(
     timestamp = nextSubscriptionUpdatedAt(deps.now(), baseSubscription?.updatedAt);
     // A read never restores a retired price, so its refund keeps no state for a reversal to return to.
     const overtook = baseSubscription && order === 'overtaken' && input.price && !input.chargeNotice?.reversed ? overtakenState(baseSubscription) : null;
-    // The reversal of an overtaken refund returns the row to that newer state, not to its own older one.
+    // The reversal of an overtaken refund returns the row to that newer access, not to its own older one.
     const restored = order === 'overtaken' && input.chargeNotice?.reversed
       ? savedChargeNotice(baseSubscription, input.chargeNotice.chargeId)?.overtook
       : undefined;
-    const chargeNotices = withChargeNotice(
-      baseSubscription,
-      input.chargeNotice && overtook ? { ...input.chargeNotice, overtook } : input.chargeNotice,
-      input.committedAt ? input.subscription : undefined
-    );
+    const chargeNotices = withChargeNotice(baseSubscription, input.chargeNotice && overtook ? { ...input.chargeNotice, overtook } : input.chargeNotice);
     if (baseSubscription && liveStateSuperseded) {
       const references = input.price ? linkLiveReadReferences(baseSubscription, input, timestamp) : null;
       const linked = chargeNotices === chargeNoticesOf(baseSubscription)
@@ -4551,6 +4536,8 @@ async function applyVerificationState(
       ...(chargeNotices.length > 0 ? { [CHARGE_NOTICES_METADATA_KEY]: chargeNotices } : {})
     };
 
+    // An overtaken notice keeps the row's newer period, so its reversal moves no period end, which would read as a renewal.
+    const keptPeriod = order === 'overtaken' ? baseSubscription : null;
     const subscriptionId = baseSubscription?.id ?? deps.generateId('sub');
     const nextState: BillFnSubscription = {
       id: subscriptionId,
@@ -4562,8 +4549,8 @@ async function applyVerificationState(
       providerCheckoutId: input.checkoutSession?.providerCheckoutId ?? baseSubscription?.providerCheckoutId,
       providerChargeId: (input.price && input.state.providerChargeId) ?? baseSubscription?.providerChargeId,
       status: restored?.status ?? input.state.subscriptionStatus,
-      currentPeriodStart: restored?.currentPeriodStart ?? input.state.currentPeriodStart ?? baseSubscription?.currentPeriodStart,
-      currentPeriodEnd: restored?.currentPeriodEnd ?? input.state.currentPeriodEnd ?? baseSubscription?.currentPeriodEnd,
+      currentPeriodStart: keptPeriod?.currentPeriodStart ?? input.state.currentPeriodStart ?? baseSubscription?.currentPeriodStart,
+      currentPeriodEnd: keptPeriod?.currentPeriodEnd ?? input.state.currentPeriodEnd ?? baseSubscription?.currentPeriodEnd,
       autoRenew: restored?.autoRenew ?? input.state.autoRenew ?? baseSubscription?.autoRenew ?? false,
       metadata,
       createdAt: baseSubscription?.createdAt ?? timestamp,
@@ -7265,43 +7252,24 @@ function savedChargeNotice(subscription: BillFnSubscription | null | undefined, 
   return chargeNoticesOf(subscription ?? null).find((entry) => entry.chargeId === chargeId);
 }
 
-/** Whether Apple signed `at` later than `than`; anything is later than no time. */
-function signedLater(at: string, than: string | undefined) {
-  return !than || laterProviderEventTime(than, at) !== than;
-}
-
 function holdsCharge(subscription: BillFnSubscription, notice: ChargeNotice) {
   return (subscription.providerChargeId ?? subscription.providerSubscriptionId) === notice.chargeId;
 }
 
 function overtakenState(row: BillFnSubscription): OvertakenState | null {
   const at = readProviderStateOccurredAt(row);
-  return at ? { at, status: row.status, currentPeriodStart: row.currentPeriodStart, currentPeriodEnd: row.currentPeriodEnd, autoRenew: row.autoRenew } : null;
+  return at ? { at, status: row.status, autoRenew: row.autoRenew } : null;
 }
 
-/**
- * The row's notices with `notice` in place of its charge's earlier one; the same array when nothing changes. A revoke
- * BillFn requested passes the row it was `sentFor`.
- */
-function withChargeNotice(
-  subscription: BillFnSubscription | null,
-  notice: ChargeNotice | undefined,
-  sentFor?: BillFnSubscription
-): readonly ChargeNotice[] {
+/** The row's notices with `notice` in place of its charge's earlier one; the same array when nothing changes. */
+function withChargeNotice(subscription: BillFnSubscription | null, notice: ChargeNotice | undefined): readonly ChargeNotice[] {
   const notices = chargeNoticesOf(subscription);
   if (!notice) return notices;
   const saved = savedChargeNotice(subscription, notice.chargeId);
   const others = notices.filter((entry) => entry !== saved);
-  if (!notice.at) return [...others, notice];
-  const before = sentFor && savedChargeNotice(sentFor, notice.chargeId)?.at;
-  if (before && !signedLater(notice.at, before)) {
-    // The revoke answered a request sent after BillFn had saved that notice, however close the two times are.
-    return signedLater(saved?.at ?? before, before) ? notices : [...others, { ...notice, at: before }];
-  }
-  if (saved && !saved.at) return notices;
   // Apple's signed time decides, so a refund delivered after its own reversal, or a notice delivered again, changes nothing.
-  if (!signedLater(notice.at, saved?.at)) {
-    return saved && notice.overtook && !saved.reversed ? [...others, { ...saved, overtook: notice.overtook }] : notices;
+  if (saved && laterProviderEventTime(saved.at, notice.at) === saved.at) {
+    return notice.overtook && !saved.reversed ? [...others, { ...saved, overtook: notice.overtook }] : notices;
   }
   // A further refund of a charge that is already canceled leaves the same state to return to.
   return [...others, !notice.reversed && saved?.overtook ? { overtook: saved.overtook, ...notice } : notice];
@@ -7331,7 +7299,7 @@ async function saveChargeNotice(deps: ServiceDeps, subscription: BillFnSubscript
       return current;
     }
     current = reread;
-    if (notice.at && orderChargeEvent(current, notice.at, notice) !== 'skip') {
+    if (orderChargeEvent(current, notice.at, notice) !== 'skip') {
       return current;
     }
     await Promise.resolve();
@@ -8855,7 +8823,7 @@ function orderProviderEvent(subscription: BillFnSubscription, occurredAt: string
  * - an older refund of a charge that still grants access is `overtaken`, not skipped: a StoreKit read that missed the
  *   refund moved the row past it. It applies unless Apple signed a later reversal;
  * - the older reversal of such an overtaken refund is `overtaken` too, while no newer state was written since;
- * - a reversal Apple signed no later than the charge's saved refund, or any of a charge whose revoke has no time, is skipped;
+ * - a reversal Apple signed no later than the charge's saved refund is skipped;
  * - so is a refund whose later reversal is already saved.
  * A row on another charge, such as a renewal, skips an older notice as usual.
  */
