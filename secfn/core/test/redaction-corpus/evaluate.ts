@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { isDeepStrictEqual, types } from "node:util";
 
 import ts from "typescript";
@@ -471,9 +471,14 @@ export interface ResolvedSpan {
   value?: unknown;
   /** A hidden span checked only in the output at its path. */
   scoped?: true;
+  /** The text was not found, but part of the input cannot be read, so the span is never credited as hidden or kept. */
+  unverified?: true;
 }
 
-/** Resolves a hidden or safe spec to the text it names and a stable span label in the original input. */
+/**
+ * Resolves a hidden or safe spec to the text it names and a stable span label in the original input. Text missing
+ * from input that was read in full is an error; when part of the input cannot be read, the span is unverified.
+ */
 export function resolveSpan(
   input: unknown,
   spec: HiddenSpec | SafeSpec,
@@ -486,20 +491,28 @@ export function resolveSpan(
   const text = normalized.text ?? base;
   if (!text) throw new Error(`span ${JSON.stringify(spec)} resolves to no text`);
   const occurrence = (normalized as { occurrence?: number }).occurrence ?? 0;
+  const unreadable = holdsUnknownMarker(base);
+  // Explicit text must not match inside the marker itself; blanking it keeps every offset.
+  const readable = unreadable && normalized.text !== undefined ? base.replaceAll(UNKNOWN_MARKER, "\u0000".repeat(UNKNOWN_MARKER.length)) : base;
   let start = -1;
   for (let seen = -1; seen < occurrence;) {
-    start = base.indexOf(text, start + 1);
+    start = readable.indexOf(text, start + 1);
     if (start === -1) break;
     seen += 1;
   }
-  if (start === -1) throw new Error(`span ${JSON.stringify(spec)} is not in the input`);
-  const range = `${start}-${start + text.length}`;
+  const unverified = start === -1;
+  if (unverified && !unreadable) throw new Error(`span ${JSON.stringify(spec)} is not in the input`);
+  // An unverified span has no offsets, so its label is derived from what the spec names.
+  const range = unverified
+    ? `unverified-${createHash("sha256").update(`${occurrence}:${text}`).digest("hex").slice(0, 8)}`
+    : `${start}-${start + text.length}`;
   return {
     label: path === undefined ? range : `${path}:${range}`,
     text,
     ...(path === undefined ? {} : { path }),
     ...(captureValue && path !== undefined && normalized.text === undefined ? { value: snapshot(scoped) } : {}),
     ...((normalized as { scoped?: true }).scoped ? { scoped: true as const } : {}),
+    ...(unverified ? { unverified: true as const } : {}),
   };
 }
 
@@ -553,8 +566,8 @@ export function evaluate(driver: Driver, spans: ResolvedCase, run: DriverRun): C
   if (driver.mode === "report") floor.unflagged = [];
   for (const span of spans.hidden) {
     // A span is flagged only when one finding's match covers all of it.
-    const flagged = findings.some((match) => match.includes(span.text));
-    const hidden = driver.mode === "redact" ? !(span.scoped ? visibleAt(span.path!, span.text) : visible(span.text))
+    const flagged = !span.unverified && findings.some((match) => match.includes(span.text));
+    const hidden = span.unverified ? false : driver.mode === "redact" ? !(span.scoped ? visibleAt(span.path!, span.text) : visible(span.text))
       : driver.mode === "report" ? findings.length > 0 && !visible(span.text)
         : flagged;
     (hidden ? floor.hidden : floor.missed).push(span.label);
@@ -562,7 +575,9 @@ export function evaluate(driver: Driver, spans: ResolvedCase, run: DriverRun): C
   }
   for (const span of spans.safe) {
     let kept: boolean;
-    if (driver.mode !== "redact") {
+    if (span.unverified) {
+      kept = false;
+    } else if (driver.mode !== "redact") {
       // Scanners never print the scanned text, so safe means no finding flags it.
       kept = !span.text.includes(UNKNOWN_MARKER) && !findings.some((match) => match.includes(span.text) || span.text.includes(match));
     } else if (span.path !== undefined && "value" in span) {

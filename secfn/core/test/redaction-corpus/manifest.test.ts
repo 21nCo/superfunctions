@@ -434,6 +434,23 @@ describe("redaction corpus harness hardening", () => {
     }
   });
 
+  it("finishes validating a proxied array whatever length it reports", () => {
+    for (const length of [Infinity, NaN, -1, 0.5, 2 ** 32 - 1, "1", undefined]) {
+      const make = () => new Proxy(["keep"], {
+        getOwnPropertyDescriptor(target, key) {
+          const descriptor = Reflect.getOwnPropertyDescriptor(target, key);
+          return key === "length" ? { ...descriptor, value: length } : descriptor;
+        },
+      });
+      const literal = (id: string, input: unknown): RedactionCase => ({ ...sample(), id, input, hidden: ["keep"], safe: [] });
+      const unreadable = make();
+      // Its contents cannot be trusted, so it matches only itself.
+      expect(validateManifest([literal("oauth/length-1", unreadable), literal("oauth/length-2", make())]), String(length)).toEqual([]);
+      expect(validateManifest([literal("oauth/length-1", unreadable), literal("oauth/length-2", unreadable)]), String(length))
+        .toEqual(["oauth/length-2: same input as oauth/length-1"]);
+    }
+  });
+
   it("never takes a proxy input for a builder, and runs none of its traps to decide", () => {
     const trapped: string[] = [];
     const recording = new Proxy({}, { get: (_target, trap) => { trapped.push(String(trap)); return undefined; } });
@@ -557,6 +574,37 @@ describe("redaction corpus harness hardening", () => {
       });
       expect(floor.kept).toEqual([]);
       expect(floor.lost).toHaveLength(1);
+    });
+
+    it("runs a case whose explicit span may be inside an unreadable input, and leaves the span unverified", async () => {
+      const secret = "test-opaque-secret";
+      const inputs: Array<[string, () => unknown, string | undefined]> = [
+        ["proxy input", () => new Proxy({ token: secret, note: "keep" }, {}), undefined],
+        ["nested proxy", () => ({ meta: new Proxy({ token: secret, note: "keep" }, {}) }), "meta"],
+      ];
+      for (const [label, make, path] of inputs) {
+        const at = (text: string) => (path === undefined ? text : { path, text });
+        const testCase: RedactionCase = { ...sample(), input: { build: make }, hidden: [at(secret), at("secfn-unknown")], safe: [at("keep")] };
+        for (const mode of ["redact", "detect", "report"] as const) {
+          let driverCalls = 0;
+          const run = () => runCase(testDriver(mode, async () => {
+            driverCalls += 1;
+            // Output and findings that would earn credit if the spans had been located.
+            return { output: "keep", findings: mode === "redact" ? [] : [secret, "secfn-unknown"], value: path === undefined ? "keep" : { [path]: "keep" } };
+          }), testCase);
+          const { floor } = await run();
+          expect(floor.hidden, `${label} ${mode}`).toEqual([]);
+          expect(floor.kept, `${label} ${mode}`).toEqual([]);
+          expect(new Set(floor.missed).size, `${label} ${mode}`).toBe(2);
+          expect(floor.lost, `${label} ${mode}`).toHaveLength(1);
+          for (const span of [...floor.missed, ...floor.lost]) expect(span).toMatch(path === undefined ? /^unverified-/ : /^meta:unverified-/);
+          expect(floor.unflagged, `${label} ${mode}`).toEqual(mode === "report" ? floor.missed : undefined);
+          expect((await run()).floor, `${label} ${mode}`).toEqual(floor);
+          expect(driverCalls).toBe(2);
+        }
+      }
+      // Text missing from an input that was read in full is still a mistake in the case.
+      expect(() => resolveCase({ ...sample(), hidden: ["absent"] }, { note: "keep" })).toThrow("is not in the input");
     });
 
     it("gives no verdict credit when the declared span itself is unknown", () => {

@@ -341,9 +341,8 @@ export function fingerprint(value: unknown): string {
       }
       return entries.join(",");
     };
-    const arrayShape = (array: readonly unknown[]): string => {
+    const arrayShape = (array: readonly unknown[], length: number): string => {
       const items: string[] = [];
-      const length = readArrayLength(array);
       for (let i = 0; i < length; i += 1) {
         const descriptor = Object.getOwnPropertyDescriptor(array, String(i));
         if (!descriptor) items.push("hole");
@@ -355,12 +354,16 @@ export function fingerprint(value: unknown): string {
     };
     if (types.isProxy(current)) {
       try {
-        return Array.isArray(current) ? arrayShape(current) : `obj:{${props()}}`;
+        if (!Array.isArray(current)) return `obj:{${props()}}`;
+        // A proxy can report any length, so it bounds the walk only when own keys (the elements and `length`) account for it.
+        const length = readArrayLength(current);
+        const plausible = Number.isInteger(length) && length >= 0 && length < Reflect.ownKeys(current).length;
+        return plausible ? arrayShape(current, length) : unreadableFingerprint(current);
       } catch {
         return unreadableFingerprint(current);
       }
     }
-    if (Array.isArray(current)) return arrayShape(current);
+    if (Array.isArray(current)) return arrayShape(current, readArrayLength(current));
     if (types.isDate(current)) return `date:${Date.prototype.getTime.call(current)}{${props()}}`;
     if (types.isRegExp(current)) {
       const lastIndex = Object.getOwnPropertyDescriptor(current, "lastIndex");
