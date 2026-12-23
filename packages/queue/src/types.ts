@@ -6,13 +6,15 @@ export interface EnqueueOptions {
   delayMs?: number;
   /**
    * While a job with the same key is pending or leased in the same queue, a
-   * second enqueue is a no-op that returns the existing job's id.
+   * second enqueue is a no-op that returns the existing job's id and delivery id.
    */
   dedupeKey?: string;
 }
 
 export interface EnqueueResult {
   id: string;
+  /** The job's `deliveryId`, as `claim` returns it; the existing job's when `deduplicated`. */
+  deliveryId: string;
   /** True when the enqueue was a no-op because of `dedupeKey`. */
   deduplicated: boolean;
 }
@@ -24,6 +26,12 @@ export interface ClaimOptions {
 
 export interface ClaimedJob<TPayload> {
   id: string;
+  /**
+   * Opaque identity of this job, fixed when it is enqueued. Every claim of the
+   * job returns the same value and no other job ever has it, even when a new
+   * adapter instance or a recreated table hands out the same `id` again.
+   */
+  deliveryId: string;
   payload: TPayload;
   /** 1 on the first claim; incremented by every later claim, including one after an expired lease. */
   attempt: number;
@@ -45,6 +53,8 @@ export type FailOptions =
 
 export interface QueueJob<TPayload> {
   id: string;
+  /** The same value `claim` returns for this job. */
+  deliveryId: string;
   queue: string;
   payload: TPayload;
   state: QueueJobState;

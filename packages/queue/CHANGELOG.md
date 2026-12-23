@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.0
+
+Breaking: every job carries a `deliveryId`, and the jobs table gains a `delivery_id` column.
+
+- `ClaimedJob`, `QueueJob` and `EnqueueResult` have a required `deliveryId: string`. It is a random UUID fixed at enqueue, returned unchanged by every claim of the job and never shared by two jobs, even across `MemoryQueueAdapter` instances, restarts or a recreated jobs table. A `dedupeKey` no-op returns the existing job's `deliveryId`. `id` keeps its meaning.
+- `DatabaseQueueAdapter` stores it in a new nullable `delivery_id TEXT` column. `migrate()` creates the column and upgrades a 0.2 table; it is safe to run again on SQLite, D1 and Postgres. `migrations/sqlite/0002_queue_delivery_id.sql` and `migrations/postgres/0002_queue_delivery_id.sql` hold the same upgrade, and `queueDeliveryIdMigrationSql(dialect, tableName)` returns it for a custom table name.
+- Jobs enqueued by 0.2 get a `deliveryId` the first time a 0.3 adapter claims, peeks or deduplicates against them, and keep it.
+
+### Migrating from 0.2
+
+1. Run `migrate()`, or apply `0002_queue_delivery_id.sql`, before deploying the 0.3 adapters. 0.2 adapters keep working on the upgraded table.
+2. If you implement `QueueAdapter` yourself, return a `deliveryId` from `enqueue`, `claim` and `peek`.
+
 ## 0.2.0
 
 Breaking: `QueueAdapter` is now a lease-based, fully async interface, and a durable SQL adapter is added.

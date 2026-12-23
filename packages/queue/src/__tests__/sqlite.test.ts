@@ -13,10 +13,10 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import {
   DatabaseQueueAdapter,
   createSqliteQueueClient,
-  queueJobsMigrationSql,
+  queueDeliveryIdMigrationSql,
   type QueueSqlClient,
 } from '../index.js';
-import { describeQueueContract } from './contract.js';
+import { describeDeliveryIdUpgrade, describeQueueContract, shippedMigration } from './contract.js';
 
 const packageRoot = fileURLToPath(new URL('../..', import.meta.url));
 const tempDirs: string[] = [];
@@ -62,6 +62,8 @@ describeQueueContract('sqlite (@superfunctions/db kyselyAdapter)', async (now) =
   return { queue, cleanup: () => kysely.destroy() };
 });
 
+describeDeliveryIdUpgrade('sqlite', 'queue_jobs', () => createSqliteQueueClient(new Database(':memory:')));
+
 describe('DatabaseQueueAdapter on SQLite', () => {
   const open: Database.Database[] = [];
   afterEach(() => {
@@ -81,15 +83,21 @@ describe('DatabaseQueueAdapter on SQLite', () => {
     const now = () => time;
 
     const first = await reopen(file, now);
-    const { id } = await first.queue.enqueue('jobs', { durable: true }, { dedupeKey: 'once' });
+    const { id, deliveryId } = await first.queue.enqueue('jobs', { durable: true }, { dedupeKey: 'once' });
     first.db.close();
 
     const second = await reopen(file, now);
     expect(await second.queue.enqueue('jobs', { durable: false }, { dedupeKey: 'once' })).toEqual({
       id,
+      deliveryId,
       deduplicated: true,
     });
-    expect(await second.queue.claim('jobs', { leaseMs: 5_000 })).toEqual({ id, payload: { durable: true }, attempt: 1 });
+    expect(await second.queue.claim('jobs', { leaseMs: 5_000 })).toEqual({
+      id,
+      deliveryId,
+      payload: { durable: true },
+      attempt: 1,
+    });
     second.db.close();
 
     const third = await reopen(file, now);
@@ -144,6 +152,37 @@ describe('DatabaseQueueAdapter on SQLite', () => {
     expect(statements[0]).toMatch(/^UPDATE "queue_jobs" SET .* WHERE id = \(SELECT id FROM "queue_jobs" .* LIMIT 1\) RETURNING /);
   });
 
+  it.each([
+    ['accepts a column another process added after the check', true],
+    ['reports an upgrade that failed', false],
+  ])('migrate() %s', async (_name, addedElsewhere) => {
+    const db = new Database(':memory:');
+    open.push(db);
+    for (const statement of shippedMigration('sqlite', '0001_queue_jobs.sql')) db.exec(statement);
+    const inner = createSqliteQueueClient(db);
+    const client: QueueSqlClient = {
+      ...inner,
+      execute: async (sql, params) => {
+        if (sql.startsWith('ALTER TABLE')) {
+          if (addedElsewhere) await inner.execute(sql, params);
+          throw new Error('alter failed');
+        }
+        await inner.execute(sql, params);
+      },
+    };
+    const migrated = new DatabaseQueueAdapter({ client }).migrate();
+    if (addedElsewhere) {
+      await expect(migrated).resolves.toBeUndefined();
+    } else {
+      await expect(migrated).rejects.toThrow('alter failed');
+    }
+  });
+
+  it.each(['sqlite', 'postgres'] as const)('ships a %s upgrade file matching the generated one', (dialect) => {
+    const sql = readFileSync(join(packageRoot, `migrations/${dialect}/0002_queue_delivery_id.sql`), 'utf8');
+    expect(sql).toBe(queueDeliveryIdMigrationSql(dialect));
+  });
+
   it('rejects payloads that are not JSON-serializable', async () => {
     const { queue } = await reopen(tempFile());
     await expect(queue.enqueue('jobs', undefined)).rejects.toThrow('FLOWFN_QUEUE_PAYLOAD_INVALID');
@@ -165,13 +204,13 @@ describe('DatabaseQueueAdapter on SQLite', () => {
     );
   });
 
-  it('works on a table created from the shipped migration file', async () => {
+  it('works on a table created from the shipped migration files', async () => {
     const sql = readFileSync(join(packageRoot, 'migrations/sqlite/0001_queue_jobs.sql'), 'utf8');
-    expect(sql).toBe(queueJobsMigrationSql('sqlite'));
     const db = new Database(':memory:');
     open.push(db);
     db.exec(sql);
     db.exec(sql);
+    for (const statement of shippedMigration('sqlite', '0002_queue_delivery_id.sql')) db.exec(statement);
     const queue = new DatabaseQueueAdapter<string>({ client: createSqliteQueueClient(db) });
     await queue.enqueue('jobs', 'x', { dedupeKey: 'k' });
     expect(await queue.enqueue('jobs', 'y', { dedupeKey: 'k' })).toMatchObject({ deduplicated: true });
@@ -186,11 +225,6 @@ describe('DatabaseQueueAdapter on SQLite', () => {
     expect(() => new DatabaseQueueAdapter({ client: { ...rawSql, dialect: 'mysql' } as never })).toThrow(
       'FLOWFN_QUEUE_DIALECT_INVALID'
     );
-  });
-
-  it('ships a Postgres migration matching the generated DDL', () => {
-    const sql = readFileSync(join(packageRoot, 'migrations/postgres/0001_queue_jobs.sql'), 'utf8');
-    expect(sql).toBe(queueJobsMigrationSql('postgres'));
   });
 });
 
