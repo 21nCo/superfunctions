@@ -136,7 +136,7 @@ export interface ResolvedSpan {
   scoped?: true;
   /** A hidden span checked as an exact substring in the output, without input offsets or fragment checks. */
   exact?: true;
-  /** A scoped hidden span is hidden only when the output holds exactly this value at its path. */
+  /** A hidden field: hidden only when the output holds exactly this value at its path (`text` repeats it). */
   maskedAs?: string;
 }
 
@@ -158,6 +158,11 @@ export function resolveSpan(input: unknown, spec: HiddenSpec | SafeSpec): Resolv
       exact: true,
     };
   }
+  // A masked field names what the output must hold, so it needs no text in the input (a layer may add the field).
+  if (maskedAs !== undefined) {
+    if (path === undefined) throw new Error(`span ${JSON.stringify(spec)} needs a path`);
+    return { label: `${path}:masked`, text: maskedAs, path, scoped: true, maskedAs };
+  }
   const scoped = path === undefined ? input : readPath(input, path);
   const base = typeof scoped === "string" ? scoped : flatten(scoped, { stacks: false });
   const text = normalized.text ?? base;
@@ -177,7 +182,6 @@ export function resolveSpan(input: unknown, spec: HiddenSpec | SafeSpec): Resolv
     ...(path === undefined ? {} : { path }),
     ...(path !== undefined && normalized.text === undefined ? { value: scoped } : {}),
     ...(isScoped ? { scoped: true as const } : {}),
-    ...(maskedAs === undefined ? {} : { maskedAs }),
   };
 }
 
@@ -240,8 +244,8 @@ export function evaluate(driver: Driver, spans: ResolvedCase, run: DriverRun): C
     // A span is flagged only when one finding's match covers all of it.
     const flagged = findings.some((match) => match.includes(span.text));
     const hidden = driver.mode === "redact"
-      ? !(span.scoped ? visibleAt(span.path!, span.text, span.exact) : visible(span.text, span.exact))
-        && (span.maskedAs === undefined || readPath(run.value, span.path!) === span.maskedAs)
+      ? span.maskedAs !== undefined ? readPath(run.value, span.path!) === span.maskedAs
+        : !(span.scoped ? visibleAt(span.path!, span.text, span.exact) : visible(span.text, span.exact))
       : driver.mode === "report" ? findings.length > 0 && !visible(span.text, span.exact)
         : flagged;
     (hidden ? floor.hidden : floor.missed).push(span.label);

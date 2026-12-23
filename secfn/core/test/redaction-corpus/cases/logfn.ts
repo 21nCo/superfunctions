@@ -255,7 +255,9 @@ export const VECTORS_WITHOUT_HIDDEN: Record<string, string> = {};
  *   its distinctive parts as ordinary spans, so a surviving fragment still counts;
  * - its `$match.excludes` texts and the input text its expected output replaces with the marker, checked
  *   globally when distinctive and not kept elsewhere, or scoped to its own path when an allowlisted copy
- *   survives elsewhere or the replaced value is short / shares a fragment with another field.
+ *   survives elsewhere or the replaced value is short / shares a fragment with another field;
+ * - every expected string that holds the marker, as the exact value of its output field, so a field that
+ *   survives in part fails even when what is left is too short to check or is in the marker.
  * Expected strings with no marker that the input already holds are safe (by `{ path }` when at that exact path),
  * unless a hidden span is in them; an `absent` entry is looked for in their JSON-escaped form, as in the event.
  * Caller layers travel in the input as `$layers`, so their secrets are spans too.
@@ -293,7 +295,11 @@ export function vectorCase(vector: Vector, defaultMarker: string): RedactionCase
     for (const item of checkable(span, text, marker, kept)) unscopedHidden.add(item);
   }
 
-  const hidden: HiddenSpec[] = [...exactHidden, ...unscopedHidden, ...scopedHidden.values()];
+  const masked = pathLeaves(vector.expected).filter((leaf) => leaf.text.includes(marker)).map(({ path, text: maskedAs }) => {
+    if (readPath(vector.expected, path) !== maskedAs) throw new Error(`${vector.id}: no dot path names the masked field ${path}`);
+    return { path, scoped: true as const, maskedAs };
+  });
+  const hidden: HiddenSpec[] = [...exactHidden, ...unscopedHidden, ...scopedHidden.values(), ...masked];
   const scopedList = [...scopedHidden.values()];
   const safe: SafeSpec[] = [];
   const seenSafe = new Set<string>();

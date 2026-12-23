@@ -38,6 +38,7 @@ describe("redaction corpus manifest", () => {
     expect(validateCase({ ...sample(), hidden: [{ text: "x", exact: true, occurrence: 1 }] })).toContain("an exact hidden span cannot use occurrence");
     expect(validateCase({ ...sample(), hidden: [{ text: "x", path: "a", exact: true }] })).toContain("an exact hidden span with a path must be scoped");
     expect(validateCase({ ...sample(), hidden: [{ path: "x", maskedAs: "[REDACTED]" }] })).toContain("maskedAs needs a scoped hidden span that is not exact");
+    expect(validateCase({ ...sample(), hidden: [{ text: "x", path: "a", scoped: true, maskedAs: "[REDACTED]" }] })).toContain("maskedAs checks a whole field, so it takes no text or occurrence");
     expect(validateCase({ ...sample(), bounds: { maxOutputBytes: 0 } })).toContain("bounds.maxOutputBytes must be a positive integer");
   });
 

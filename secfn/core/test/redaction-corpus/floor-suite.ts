@@ -62,19 +62,20 @@ export function expectSpansLocated(cases: readonly RedactionCase[]): void {
     const input = buildInput(testCase);
     const safe = (testCase.safe ?? []).map((spec) => resolveSpan(input, spec));
     for (const spec of testCase.hidden) {
-      const { text, path, scoped, exact } = resolveSpan(input, spec);
+      const { text, path, scoped, exact, maskedAs } = resolveSpan(input, spec);
       // A global exact span is checked in the serialized event when the driver reports one, so safe text overlaps it only there.
       const inSerialized = exact && !scoped && SERIALIZED_ENTRIES.has(testCase.entry);
+      // No safe field may sit at, in or around a masked field, which holds only its masked value.
       // A scoped span only has to stay out of its own field, so safe text at another path may hold it.
-      const overlapping = safe.filter((kept) => (!scoped || kept.path === undefined || kept.path === path || kept.path.startsWith(`${path}.`) || path!.startsWith(`${kept.path}.`)) && (inSerialized ? serializedHolds(kept.text, text) : kept.text.includes(text)));
+      const overlapping = safe.filter((kept) => (!scoped || kept.path === undefined || kept.path === path || kept.path.startsWith(`${path}.`) || path!.startsWith(`${kept.path}.`)) && (maskedAs !== undefined ? kept.path !== undefined : inSerialized ? serializedHolds(kept.text, text) : kept.text.includes(text)));
       expect(overlapping.map((kept) => kept.text), `${testCase.id}: ${text}`).toEqual([]);
     }
     // Fragment checks need distinctive parts: each part of a delimited secret is checkable and occurs only inside it.
     if (testCase.product !== "nos") {
       const text = typeof input === "string" ? input : flatten(input, { stacks: false });
       for (const spec of testCase.hidden) {
-        const { text: secret, path, scoped, exact } = resolveSpan(input, spec);
-        if (exact) continue;
+        const { text: secret, path, scoped, exact, maskedAs } = resolveSpan(input, spec);
+        if (exact || maskedAs !== undefined) continue;
         const scopeValue = scoped && path !== undefined ? readPath(input, path) : input;
         const scopeText = scoped ? (typeof scopeValue === "string" ? scopeValue : flatten(scopeValue, { stacks: false })) : text;
         const parts = secret.split(/[\s,;&#"'=:/@?]+/).filter(Boolean);

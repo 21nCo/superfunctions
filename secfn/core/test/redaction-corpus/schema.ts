@@ -73,9 +73,9 @@ export interface CaseContext {
  * a path without text means the whole field value. `scoped` checks the span only
  * in the output at that path, for text that a typed field elsewhere keeps by design
  * (a credential spelled like an enum value). `exact` checks the exact text in the
- * output, independent of input offsets and fragment checks. `maskedAs` also requires a
- * scoped span's field to hold exactly that marker, for values such as numbers that could
- * change without being masked.
+ * output, independent of input offsets and fragment checks. `maskedAs` names a scoped
+ * path without text whose output field must hold exactly that masked value, for values that
+ * could change or survive in part without being masked; the input need not hold the path.
  */
 export type HiddenSpec = string | { text?: string; path?: string; occurrence?: number; scoped?: true; exact?: true; maskedAs?: string };
 
@@ -197,6 +197,7 @@ export function validateCase(value: unknown): string[] {
       if (typeof spec === "object" && spec?.exact && spec.occurrence !== undefined) errors.push("an exact hidden span cannot use occurrence");
       if (typeof spec === "object" && spec?.exact && spec.path && !spec.scoped) errors.push("an exact hidden span with a path must be scoped");
       if (typeof spec === "object" && spec?.maskedAs !== undefined && (!spec.scoped || spec.exact)) errors.push("maskedAs needs a scoped hidden span that is not exact");
+      if (typeof spec === "object" && spec?.maskedAs !== undefined && (spec.text !== undefined || spec.occurrence !== undefined)) errors.push("maskedAs checks a whole field, so it takes no text or occurrence");
     }
   }
   if (testCase.safe !== undefined && !Array.isArray(testCase.safe)) errors.push("safe must be a list");

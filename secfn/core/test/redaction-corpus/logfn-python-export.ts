@@ -22,6 +22,7 @@ export interface ExportedSpan {
   path?: string;
   scoped?: true;
   exact?: true;
+  maskedAs?: string;
   value?: unknown;
   hasValue?: true;
 }
@@ -159,11 +160,13 @@ export function decodeExportValue(value: unknown): unknown {
 function encodeSpan(span: ResolvedSpan, isSafe: boolean): ExportedSpan {
   const encoded: ExportedSpan = {
     label: span.label,
-    text: encodeString(span.text, !isSafe),
+    // A masked field's text is its masked value, not input text.
+    text: encodeString(span.text, !isSafe && span.maskedAs === undefined),
   };
   if (span.path !== undefined) encoded.path = span.path;
   if (span.scoped) encoded.scoped = true;
   if (span.exact) encoded.exact = true;
+  if (span.maskedAs !== undefined) encoded.maskedAs = span.maskedAs;
   if (isSafe && "value" in span) {
     encoded.value = encodeExportValue(span.value);
     encoded.hasValue = true;
@@ -226,6 +229,7 @@ export function decodeLogfnPythonCase(entry: ExportedLogfnPythonCase): {
       ...(span.path !== undefined ? { path: span.path } : {}),
       ...(span.scoped ? { scoped: true as const } : {}),
       ...(span.exact ? { exact: true as const } : {}),
+      ...(span.maskedAs !== undefined ? { maskedAs: span.maskedAs } : {}),
     })),
     safe: entry.safe.map((span) => ({
       label: span.label,

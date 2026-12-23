@@ -172,7 +172,9 @@ def evaluate_case(case: dict[str, Any], serialized: str) -> dict[str, list[str]]
     for span in case["hidden"]:
         text = str(decode_value(span["text"]))
         exact = bool(span.get("exact"))
-        if span.get("scoped"):
+        if "maskedAs" in span:
+            visible = not strict_equal(read_path(value, span["path"]), span["maskedAs"])
+        elif span.get("scoped"):
             scoped = read_path(value, span["path"])
             if scoped is _MISSING:
                 visible = True
@@ -293,6 +295,13 @@ def test_exact_spans_are_checked_in_the_serialized_event() -> None:
     # Text that only decoding produces is not in the event a sink writes; an ordinary span still counts it.
     decoded = {"hidden": [{"label": "exact", "text": 'say "hi"', "exact": True}, {"label": "plain", "text": 'say "hi"'}], "safe": []}
     assert evaluate_case(decoded, serialized) == {"hidden": ["exact"], "missed": ["plain"], "kept": [], "lost": []}
+
+
+def test_masked_fields_must_hold_exactly_the_masked_value() -> None:
+    case = {"hidden": [{"label": "masked", "text": "[redacted]", "path": "ctx.credentials", "scoped": True, "maskedAs": "[redacted]"}], "safe": []}
+    assert evaluate_case(case, '{"ctx": {"credentials": "[redacted]"}}')["hidden"] == ["masked"]
+    for survived in ('{"credentials": ["a"]}', '{"credentials": ["[redacted]"]}', '{"credentials": "[redacted] a"}', '{"credentials": null}', "{}"):
+        assert evaluate_case(case, f'{{"ctx": {survived}}}')["missed"] == ["masked"], survived
 
 
 @pytest.mark.parametrize(

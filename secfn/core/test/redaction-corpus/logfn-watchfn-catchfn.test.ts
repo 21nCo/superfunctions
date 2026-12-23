@@ -180,6 +180,9 @@ describe("LogFn and CatchFn corpus cases", () => {
       ["msg", "ada@example.com", true],
       ["ctx.support.password", "pw", true],
       ["ctx.other", "bob@example.com", true],
+      ["msg", "contact [redacted]", true],
+      ["ctx.support.password", "[redacted]", true],
+      ["ctx.other", "[redacted]", true],
     ]);
     expect(spans.safe.map((span) => [span.path, span.text])).toEqual([
       ["ctx.support.email", "help@example.com"],
@@ -190,9 +193,37 @@ describe("LogFn and CatchFn corpus cases", () => {
       available: async () => true, run: async () => ({ output: "" }),
     };
     const leakedMsg = { msg: "contact ada@example.com", ctx: { support: { email: "help@example.com", password: "[redacted]" }, other: "[redacted]" }, userId: "ada@example.com" };
-    expect(evaluate(stubDriver, spans, { output: JSON.stringify(leakedMsg), value: leakedMsg }).missed).toEqual(["msg:8-23"]);
+    expect(evaluate(stubDriver, spans, { output: JSON.stringify(leakedMsg), value: leakedMsg }).missed).toEqual(["msg:8-23", "msg:masked"]);
     const leakedPw = { msg: "contact [redacted]", ctx: { support: { email: "help@example.com", password: "pw" }, other: "[redacted]" }, userId: "ada@example.com" };
-    expect(evaluate(stubDriver, spans, { output: JSON.stringify(leakedPw), value: leakedPw }).missed).toEqual(["ctx.support.password:0-2"]);
+    expect(evaluate(stubDriver, spans, { output: JSON.stringify(leakedPw), value: leakedPw }).missed).toEqual(["ctx.support.password:0-2", "ctx.support.password:masked"]);
+  });
+
+  it("requires every vector field the marker replaces to hold exactly its expected value", async () => {
+    const testCase = logfnCases.find((entry) => entry.id === "logfn/vector/non-string-values-under-sensitive-keys")!;
+    const input = buildInput(testCase);
+    const spans = resolveCase(testCase, input);
+    const maskedPaths = spans.hidden.filter((span) => span.maskedAs !== undefined).map((span) => span.path);
+    expect(maskedPaths).toEqual(["ctx.secret", "ctx.credentials", "ctx.privateKey"]);
+    const missedWith = async (credentials: unknown) => {
+      const run = await logfnDriver.run(testCase, input);
+      const value = run.value as { ctx: Record<string, unknown> };
+      if (credentials === undefined) delete value.ctx.credentials;
+      else value.ctx.credentials = credentials;
+      return evaluate(logfnDriver, spans, { output: flatten(value), value, serialized: JSON.stringify(value) }).missed;
+    };
+    expect(await missedWith("[redacted]")).toEqual([]);
+    // "a" is in the marker and too short to look for, so only the field's exact value shows that it survived.
+    for (const survived of [["a"], ["[redacted]"], "[redacted] a", []]) {
+      expect(await missedWith(survived), JSON.stringify(survived)).toEqual(["ctx.credentials:masked"]);
+    }
+    expect(await missedWith(undefined)).toContain("ctx.credentials:masked");
+    // A field a caller layer adds is not at its output path in the input, and is checked all the same.
+    const layered = logfnCases.find((entry) => entry.id === "logfn/vector/caller-added-context")!;
+    expect(layered.hidden).toContainEqual({ path: "ctx.webhookSecret", scoped: true, maskedAs: "[redacted]" });
+    // No safe field may overlap a masked one.
+    for (const path of ["ctx.credentials", "ctx.credentials.0", "ctx"]) {
+      expect(() => expectSpansLocated([{ ...testCase, safe: [{ path }] }]), path).toThrow();
+    }
   });
 
   it("checks exact spans in the serialized event, not in decoded text", async () => {
@@ -263,7 +294,7 @@ describe("LogFn and CatchFn corpus cases", () => {
       const input = buildInput(testCase);
       const { value } = await catchfnDriver.run(testCase, input);
       change(value);
-      expect(evaluate(catchfnDriver, resolveCase(testCase, input), { output: flatten(value), value }).missed, id).toEqual([`${path}:0-1`]);
+      expect(evaluate(catchfnDriver, resolveCase(testCase, input), { output: flatten(value), value }).missed, id).toEqual([`${path}:masked`]);
     }
   });
 
