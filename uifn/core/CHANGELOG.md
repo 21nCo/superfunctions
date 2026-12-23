@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.36
+
+- Align the version with the Svelte popup style fix; no code changes.
+
 ## 0.0.35
 
 - Keep the UIfn front door, Core and Registry aligned for the styled Svelte string-style update.
