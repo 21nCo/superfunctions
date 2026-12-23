@@ -1,7 +1,7 @@
 import { createRouter, ForbiddenError, TooManyRequestsError, UnauthorizedError, type Route, type RouteContext } from "@superfunctions/http";
 import { SecFnForbiddenError, SecFnValidationError } from "@secfn/core";
 import type { SecFnRequestContext, SecFnServerConfig, SecFnAdminAction, SecretScope } from "./types.js";
-import { RuntimeTokenBindingError, type VaultService } from "./vault.js";
+import { RuntimeTokenBindingError, type RuntimeAuditScope, type VaultService } from "./vault.js";
 import type { AuditService } from "./audit.js";
 import type { AccessService } from "./access.js";
 import type { SecFnRateLimiter } from "./rate-limit.js";
@@ -33,7 +33,10 @@ export function createSecFnRouter<TContext extends SecFnRequestContext>(
     handler: async (request, ctx) => {
       ctx = await resolveContext(config, ctx);
       if (ctx.namespace && !ctx.tenantId) throw new ForbiddenError("Namespace-scoped access requires tenantId", "SECFN_FORBIDDEN");
+      // Denials are filed under the namespace's ID, which a rename keeps.
+      const auditScope = () => services.vault.lookupAuditScope({ tenantId: ctx.tenantId, namespace: ctx.namespace });
       const rate = await services.rateLimit.check({
+        auditScope,
         userId: ctx.actorId,
         ip: ctx.ip,
         endpoint: new URL(request.url).pathname,
@@ -48,6 +51,7 @@ export function createSecFnRouter<TContext extends SecFnRequestContext>(
           type: "permission_denied",
           severity: "medium",
           tenantId: ctx.tenantId,
+          ...await auditScope(),
           namespace: ctx.namespace,
           actorId: ctx.actorId,
           ip: ctx.ip,
@@ -78,6 +82,7 @@ export function createSecFnRouter<TContext extends SecFnRequestContext>(
             type: "permission_denied",
             severity: "medium",
             tenantId: ctx.tenantId,
+            ...await auditScope(),
             namespace: ctx.namespace,
             actorId: ctx.actorId,
             ip: ctx.ip,
@@ -386,6 +391,8 @@ async function runtimeRead<TContext extends SecFnRequestContext>(
   ctx = await resolveContext(config, ctx);
   const endpoint = new URL(request.url).pathname;
   const rate = await services.rateLimit.check({
+    // Only the host's own namespace: the query is not verified yet.
+    auditScope: () => services.vault.lookupAuditScope({ tenantId: ctx.tenantId, namespace: ctx.namespace }),
     userId: undefined,
     ip: ctx.ip,
     endpoint,
@@ -408,8 +415,12 @@ async function runtimeRead<TContext extends SecFnRequestContext>(
   const scrub = <T extends string | undefined>(value: T): T =>
     (value === undefined ? value : value.split(tokenValue).join("[redacted]")) as T;
   const resource = scrub(kind === "secret" ? `secret:${ctx.params.key}` : `set:${ctx.params.name}`);
-  const deny = (error: Error, actorId: string, tenantId: string | undefined) =>
-    services.audit.write({
+  const deny = async (error: Error, actorId: string, tenantId: string | undefined, verifiedScope?: RuntimeAuditScope) => {
+    // The IDs found during verification, unless the event is filed under another tenant.
+    const ids = tenantId && tenantId === verifiedScope?.tenantId ? verifiedScope : undefined;
+    return services.audit.write({
+      namespaceId: ids?.namespaceId,
+      environmentId: ids?.environmentId,
       type: "permission_denied",
       severity: "medium",
       // A tenant that carries the bearer value is not a real tenant; file the
@@ -424,6 +435,7 @@ async function runtimeRead<TContext extends SecFnRequestContext>(
       action: "read",
       metadata: { reason: error.message },
     });
+  };
 
   let verified: Awaited<ReturnType<VaultService["verifyRuntimeToken"]>>;
   try {
@@ -433,7 +445,7 @@ async function runtimeRead<TContext extends SecFnRequestContext>(
     // binding mismatches of an identified token are audited. The audit lands
     // in the token's own tenant so its owner sees the misuse.
     if (error instanceof RuntimeTokenBindingError) {
-      await deny(error, error.tokenId, error.tokenTenantId ?? fullScope.tenantId);
+      await deny(error, error.tokenId, error.tokenTenantId ?? error.auditScope?.tenantId, error.auditScope);
     }
     throw error;
   }
@@ -444,7 +456,7 @@ async function runtimeRead<TContext extends SecFnRequestContext>(
     return ok(await services.vault.resolveRuntimeSet(ctx.params.name, verified, fullScope, ctx));
   } catch (error) {
     if (error instanceof SecFnForbiddenError) {
-      await deny(error, verified.token.id, fullScope.tenantId);
+      await deny(error, verified.token.id, verified.auditScope?.tenantId, verified.auditScope);
     }
     throw error;
   }

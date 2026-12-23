@@ -135,6 +135,13 @@ HAVING count(*) > 1;
 
 Choose one name per set before rerunning the migration. A deterministic candidate is each conflicting set's unique `id`: verify that no other set in that identity scope already uses the candidate as its name, then rename only the selected conflicting rows by ID in a transaction. Keep the original IDs and member references. If a candidate collides with an existing name, choose a distinct explicit name instead. The migration verifies uniqueness again; abort and review any remaining conflicts rather than dropping data. Migration connections must roll back a failed `BEGIN…COMMIT` script before issuing cleanup or retry statements.
 
+### Upgrading hosts that use `@secfn/admin`
+
+A bound `@secfn/admin` caller reads audit events and environments by ID. This needs the server release that adds the `namespaceId` and `environmentId` audit filters and `vault.lookupEnvironment`, so upgrade the server first. With an older server these calls fail with `dependency_unavailable` instead of returning events of other scopes.
+
+- **Older audit events.** An event stored without a namespace or environment ID is returned to tenant-wide callers only. Earlier secret-set events have no environment ID: on PostgreSQL, `migrations/0005_audit_event_environment.sql` fills it in from sets that still exist and can be run again safely. It takes the schema from `secfn.migration_schema` like migration 4, and the schema version stays 4. Other databases can apply the same update. Events of deleted sets, and earlier token and denial events that name only a slug, stay tenant-wide because their owner is not certain.
+- **Callers bound only by an environment name.** The name means the tenant's inherited environment. If such a caller created records in the `default` namespace's own environment of that name, bind the namespace as well (`namespace: "default"`) to keep reaching them.
+
 ## Security defaults
 
 - **Admin routes fail closed.** Every `/admin/*` route requires the `authorize`
