@@ -33,7 +33,7 @@ function block(text, start) {
 // 1. The fix: an unchanged style string never rewrites the style attribute.
 const propsFile = 'uifn/svelte/lib/internal/props.ts';
 const props = code(propsFile);
-const guarded = block(props, 'if (!tracked || readDeclarations(node.style, tracked.names) !== tracked.expected) {');
+const guarded = block(props, 'if (!tracked || readDeclarations(node.style, tracked.names) !== tracked.expected || losesToLaterDeclaration(node, tracked.names)) {');
 check(props.includes('const tracked = inlineStyle?.text === attributes.style ? inlineStyle.tracked : null; if (!tracked ||'),
   `${propsFile}: the declarations kept for the last string must be compared only while the string is unchanged`);
 const rewrite = "node.setAttribute('style', applied)";
@@ -55,9 +55,36 @@ const scenario = code(scenarioFile);
 const spec = code(specFile);
 check(/ADAPTER_FRAMEWORKS = \[[^\]]*'svelte'[^\]]*\] as const/.test(scenario), `${scenarioFile}: ADAPTER_FRAMEWORKS must include svelte`);
 const loop = block(spec, 'for (const framework of ADAPTER_FRAMEWORKS) {');
-for (const title of [
-  'Select keeps the keyboard-highlighted option in view',
-  'Select keeps its popup size while the keyboard moves the highlight',
+const openSelect = [
+  "const trigger = page.getByRole('combobox', { name: 'Long select' });",
+  'await trigger.focus();',
+  "await page.keyboard.press('ArrowDown');",
+  'const list = await controlledList(page, trigger);',
+];
+// The statements, in order, that open the Select, move its highlight to both ends and check the result.
+for (const [title, steps] of [
+  ['Select keeps the keyboard-highlighted option in view', [
+    ...openSelect,
+    'await expect(list).toBeVisible();',
+    'await expectScrolls(list);',
+    "await page.keyboard.press('End');",
+    "await expect.poll(() => highlighted(page, trigger)).toBe('Option 40');",
+    "await expectOptionInView(list, 'Option 40');",
+    "await page.keyboard.press('Home');",
+    "await expect.poll(() => highlighted(page, trigger)).toBe('Option 1');",
+    "await expectOptionInView(list, 'Option 1');",
+  ]],
+  ['Select keeps its popup size while the keyboard moves the highlight', [
+    "await page.addStyleTag({ content: '[role=\"combobox\"] { box-sizing: border-box; width: 200.359375px; }' });",
+    ...openSelect,
+    "await expect(list).toHaveAttribute('data-uifn-positioned', 'true');",
+    "for (const [key, label] of [['End', 'Option 40'], ['Home', 'Option 1']] as const) {",
+    'await trigger.evaluate((node, name) => new Promise<void>((done) => { requestAnimationFrame(() => {',
+    "node.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true }));",
+    'requestAnimationFrame(() => requestAnimationFrame(() => done())); }); }), key);',
+    'await expect.poll(() => highlighted(page, trigger)).toBe(label);',
+    'await expectOptionInView(list, label);',
+  ]],
 ]) {
   const body = block(loop, `test(\`\${framework} ${title}\`, async ({ page }) => {`);
   // The call must be a statement of its own, not the branch of a condition.
@@ -65,7 +92,14 @@ for (const title of [
   check(body !== '' && /[{};]$/.test(before), `${specFile}: "${title}" must run for every framework`);
   check(body.startsWith("{ await mountAdapterScenario(page, framework, 'long-popups');"), `${specFile}: "${title}" must mount the shared scenario first`);
   check(body.endsWith('await unmountAdapterScenario(page); }'), `${specFile}: "${title}" must end with the unmount error check`);
-  check(!/\breturn;|\btry \{|\.catch\(/.test(body), `${specFile}: "${title}" must not return early or swallow a failure`);
+  let position = 0;
+  const missing = steps.find((step) => {
+    const at = body.indexOf(step, position);
+    position = at + step.length;
+    return at < 0;
+  });
+  check(missing === undefined, `${specFile}: "${title}" must still run, in order: ${missing}`);
+  check(!/\bif \(|\breturn;|\btry \{|\.catch\(/.test(body), `${specFile}: "${title}" must not return early or swallow a failure`);
 }
 check(!/\b(?:test|describe|testInfo|info)\s*\.\s*(?:skip|fixme|fail|only|configure)\b/.test(spec), `${specFile}: no case may be skipped, focused, reconfigured or expected to fail`);
 check(!/\bcontinue\b/.test(loop), `${specFile}: no framework may be left out of the loop`);

@@ -100,6 +100,26 @@ describe('Svelte part action reconciliation', () => {
     expect(node.style.getPropertyValue('min-inline-size')).toBe('66.390625px');
   });
 
+  it.each([
+    ['moves behind its logical twin', 'padding-left: 8px; padding-inline-start: 20px', 'padding-left', '8px', true],
+    ['is followed by an added logical twin', 'padding-left: 8px', 'padding-inline-start', '20px', true],
+    ['is followed by the same size on the other axis', 'min-height: 10px', 'min-inline-size', '66.390625px', false],
+    ['is followed by an unrelated declaration', 'padding-left: 8px', 'margin-inline-start', '4px', false],
+  ])('checks declaration order when a declaration %s', (_, style, property, value, rewritten) => {
+    const node = document.createElement('div');
+    const action = createSveltePartAction(() => undefined)(node, { attributes: { style } });
+    node.style.removeProperty(property);
+    node.style.setProperty(property, value);
+    const setAttribute = vi.spyOn(node, 'setAttribute');
+    const styleWrites = () => setAttribute.mock.calls.filter(([name]) => name === 'style').length;
+
+    action.update({ attributes: { style } });
+    expect(styleWrites() > 0).toBe(rewritten);
+    const writes = styleWrites();
+    action.update({ attributes: { style } });
+    expect(styleWrites()).toBe(writes);
+  });
+
   it('preserves focus while reactive part attributes are updated', () => {
     const node = document.createElement('div');
     document.body.append(node);

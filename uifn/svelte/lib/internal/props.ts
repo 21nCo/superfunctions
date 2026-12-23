@@ -73,6 +73,38 @@ function trackDeclarations(parser: CSSStyleDeclaration, text: string): { names: 
   return unreadable ? null : { names, expected };
 }
 
+/** The logical or physical side, axis or corner a property names, or null when it names none. */
+function flowSide(name: string): { group: string; axis: 'x' | 'y' | 'inline' | 'block' | 'corner' } | null {
+  if (/^border-(?:top|bottom)-(?:left|right)-radius$/.test(name)) return { group: 'radius', axis: 'corner' };
+  if (/^border-(?:start|end)-(?:start|end)-radius$/.test(name)) return { group: 'radius', axis: 'inline' };
+  const match = /^((?:[a-z]+-)*?)(?:(inline|block)(?:-start|-end|(-size))?|(left|right|x)|(top|bottom|y)|(width)|(height))(?=-|$)(.*)$/.exec(name);
+  if (!match) return null;
+  const [, before = '', logical, logicalSize, left, top, width, height, after = ''] = match;
+  return {
+    group: `${before === 'inset-' ? '' : before}|${logicalSize || width || height ? 'size' : 'side'}|${after}`,
+    axis: logical ? logical as 'inline' | 'block' : left || width ? 'x' : 'y',
+  };
+}
+
+/**
+ * Whether a later declaration on `node` takes over one of `names` (in the order the part wrote them) under its other
+ * name: `padding-inline-start` after `padding-left`. Values stay the same then, and only the order decides.
+ */
+function losesToLaterDeclaration(node: HTMLElement, names: string[]): boolean {
+  const sides = declaredNames(node.style).flatMap((name) => {
+    const side = flowSide(name);
+    return side ? [{ ...side, logical: side.axis === 'inline' || side.axis === 'block', written: names.indexOf(name) }] : [];
+  });
+  let vertical: boolean | undefined;
+  return sides.some((own, index) => own.written >= 0 && sides.slice(index + 1).some((later) => {
+    if (own.group !== later.group || own.logical === later.logical || later.written > own.written) return false;
+    const [logical, physical] = own.logical ? [own.axis, later.axis] : [later.axis, own.axis];
+    if (physical === 'corner') return true;
+    vertical ??= /^(?:vertical|sideways)/.test(node.ownerDocument.defaultView?.getComputedStyle(node).writingMode ?? '');
+    return (logical === 'inline') === ((physical === 'x') !== vertical);
+  }));
+}
+
 function eventNameFromProp(key: string): string | null {
   if (!/^on(?::)?[a-zA-Z]/.test(key)) return null;
   return key.replace(/^on:?/, '').toLowerCase();
@@ -214,7 +246,8 @@ export function createSveltePartAction(
         // Rewriting the attribute rounds values other code set through CSSOM (a popup's measured
         // position and width), so leave it alone while the string's declarations still hold.
         const tracked = inlineStyle?.text === attributes.style ? inlineStyle.tracked : null;
-        if (!tracked || readDeclarations(node.style, tracked.names) !== tracked.expected) {
+        if (!tracked || readDeclarations(node.style, tracked.names) !== tracked.expected
+          || losesToLaterDeclaration(node, tracked.names)) {
           // Preserve the declaration list. CSSOM may report an empty value for the
           // longhands of a shorthand that uses var(). Track names only for cleanup.
           parser.cssText = attributes.style;
