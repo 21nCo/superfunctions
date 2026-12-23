@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 import type { OAuthClientMetadata } from "@modelcontextprotocol/sdk/shared/auth.js";
 import { redactOAuthValue } from "@superfunctions/oauth-core";
 
@@ -425,6 +427,15 @@ export interface McpFnAuthorizationCompatibilityOptions {
     maxRedirects?: number;
   };
   extraMetadata?: Record<string, unknown>;
+  /**
+   * Receives the outcome of each phase. When a callback fails with anything
+   * other than `McpFnHostedAuthorizationError`, the client gets a generic
+   * `server_error` with an opaque `mcpfn_error_id`, and `details` carries the
+   * same value as `errorId`, plus a `cause` with the error's class (`name`)
+   * and, for known runtime failures, an `errorCode`. The original message, stack and other
+   * properties are never included. A sink that throws does not change the
+   * response.
+   */
   diagnostics?(event: {
     phase: string;
     outcome: "succeeded" | "failed";
@@ -497,6 +508,7 @@ export function createMcpAuthorizationCompatibilityHandler(
         tokenEndpointAuthMethods,
       });
     } catch (error) {
+      const errorId = error instanceof McpFnHostedAuthorizationError ? undefined : randomUUID();
       const normalized = error instanceof McpFnHostedAuthorizationError
         ? error
         : new McpFnHostedAuthorizationError(
@@ -507,6 +519,7 @@ export function createMcpAuthorizationCompatibilityHandler(
       await emit(options, inferPhase(route), "failed", normalized.code, {
         message: normalized.message,
         ...normalized.details,
+        ...(errorId === undefined ? {} : { errorId, cause: describeUnexpectedCause(error) }),
       });
       const retryAfter = normalized.details?.retryAfterSeconds;
       const basicChallenge =
@@ -518,6 +531,7 @@ export function createMcpAuthorizationCompatibilityHandler(
         {
           error: normalized.code,
           error_description: normalized.message,
+          ...(errorId === undefined ? {} : { mcpfn_error_id: errorId }),
         },
         {
           ...(typeof retryAfter === "number" && Number.isFinite(retryAfter)
@@ -1891,6 +1905,43 @@ async function emit(
     });
   } catch {
     // Diagnostics are observational and must never change authorization behavior.
+  }
+}
+
+// Error names and codes set by the runtime. Both are writable properties that
+// provider code can fill with anything, so only these known values are reported.
+const RUNTIME_ERROR_NAMES = new Set(["AbortError", "TimeoutError"]);
+const RUNTIME_ERROR_CODES = new Set([
+  "EACCES", "EADDRNOTAVAIL", "EAI_AGAIN", "ECONNABORTED", "ECONNREFUSED", "ECONNRESET",
+  "EHOSTUNREACH", "EMFILE", "ENETUNREACH", "ENOENT", "ENOTFOUND", "EPIPE", "ETIMEDOUT",
+  "CERT_HAS_EXPIRED", "DEPTH_ZERO_SELF_SIGNED_CERT", "ERR_TLS_CERT_ALTNAME_INVALID",
+  "SELF_SIGNED_CERT_IN_CHAIN", "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+  "UND_ERR_BODY_TIMEOUT", "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_SOCKET",
+]);
+
+/**
+ * What the diagnostics sink learns about an unexpected error: the name of its
+ * class, which comes from code and not from the thrown value's data, and a
+ * known runtime code of the error or its direct `cause` (where `fetch` puts it).
+ */
+function describeUnexpectedCause(error: unknown): { name: string; errorCode?: string } {
+  let name = "UnknownError";
+  try {
+    if (!(error instanceof Error)) return { name };
+    name = "Error";
+    const className: unknown = Object.getPrototypeOf(error)?.constructor?.name;
+    if (RUNTIME_ERROR_NAMES.has(error.name)) name = error.name;
+    else if (typeof className === "string" && /^[A-Za-z_$][\w$]{0,63}$/.test(className)) name = className;
+    const codes = [
+      (error as { code?: unknown }).code,
+      (error as { cause?: { code?: unknown } | null }).cause?.code,
+    ];
+    const errorCode = codes.find((code): code is string =>
+      typeof code === "string" && RUNTIME_ERROR_CODES.has(code));
+    return { name, ...(errorCode === undefined ? {} : { errorCode }) };
+  } catch {
+    // A getter that throws: report what is already known.
+    return { name };
   }
 }
 
