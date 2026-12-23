@@ -48,9 +48,10 @@ export const permissionsRule: ScanRule = {
   },
 };
 
-// Browsers ignore the path of a host permission, so only scheme and host count.
+// Browsers ignore the path of a host permission, so only scheme, host and port count.
+// Chromium reads port `*` like no port; without a slash the pattern is malformed.
 function isBroadHostPermission(entry: string): boolean {
-  return entry === '<all_urls>' || /^(?:\*|https?):\/\/\*(?:\/|$)/.test(entry);
+  return entry === '<all_urls>' || /^(?:\*|https?):\/\/\*(?::\*)?\//.test(entry);
 }
 
 function readStringArray(value: unknown): string[] {

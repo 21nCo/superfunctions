@@ -20,6 +20,9 @@ describe('permissions rule', () => {
     'http://*/*',
     'https://*/',
     'https://*/api/*',
+    'https://*:*/*',
+    'http://*:*/*',
+    '*://*:*/*',
   ])('warns once about the broad host permission %s', (entry) => {
     const finding = expect.objectContaining({
       ruleId: 'SCAN-PERM-001',
@@ -40,6 +43,8 @@ describe('permissions rule', () => {
     '*://*.example.test/*',
     'https://example.test/https://*/*',
     'https://*:8443/*',
+    'https://*',
+    'https://*:*',
     'file:///*',
     'ws://*/*',
   ])('does not warn about the host permission %s', (entry) => {
