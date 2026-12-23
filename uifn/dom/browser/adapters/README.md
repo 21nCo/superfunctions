@@ -12,7 +12,7 @@ Use this directory for scenarios that check how an adapter behaves in a real bro
 
 ## Adding a scenario
 
-`composed-menu` is the exception: `@uifn/components-svelte/composed` exists only for Svelte, so its scenario has only a Svelte fixture.
+Two scenarios have only a Svelte fixture: `composed-menu`, because `@uifn/components-svelte/composed` exists only for Svelte, and `menu-filter`, because only the Svelte adapter syncs its DOM bindings after every handled event.
 
 1. Write one fixture per framework with the same markup and accessible names: `svelte/<Name>Scenario.svelte`, `react/<Name>Scenario.tsx`, and `solid/<Name>Scenario.tsx`. Use controlled state (`bind:value`, `useState`, or a signal), and render the value into `[data-scenario-value]` when the scenario asserts it.
 2. Register the fixture under one scenario name in each framework's `mount` module.

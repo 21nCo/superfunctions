@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- A Menu or ContextMenu no longer moves focus back to the highlighted item while the highlight stays the same and focus is on another control inside the menu. In Svelte, any key press on such a control moved focus away, so a button lost its Space press and a filter input could not be typed in.
+
 ## 0.0.35
 
 - A Select, Combobox or Autocomplete popup that matches its trigger's width now writes a width that browsers keep exactly when a framework rewrites the style attribute, so an open Svelte popup no longer resizes while the keyboard moves the highlight or reports `ResizeObserver` loop errors.

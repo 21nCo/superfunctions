@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { mountAdapterScenario, unmountAdapterScenario } from './scenario';
 
-/** Opens the menu and highlights the first item, which takes focus a frame later. */
+/** Opens the menu and highlights the first item, which then takes focus. */
 async function openMenu(page: Page) {
   await mountAdapterScenario(page, 'svelte', 'composed-menu');
   await page.getByRole('button', { name: 'Actions' }).click();
@@ -26,7 +26,8 @@ for (const key of ['Enter', 'Space']) {
     const { menu, control, events } = await openMenu(page);
     await control.focus();
     await expect(control).toBeFocused();
-    await page.keyboard.press(key);
+    // Holds the key for several frames, as a person does: the browser clicks a button for Space on key up.
+    await page.keyboard.press(key, { delay: 100 });
     await expect(menu).toBeHidden();
     // Only the control's own click selects the item, so both handlers run once.
     await expect.poll(async () => (await events.textContent())?.split(', ').sort()).toEqual(['pin copy', 'select copy']);

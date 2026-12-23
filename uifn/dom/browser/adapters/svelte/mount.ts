@@ -2,11 +2,13 @@ import { mount, unmount, type Component } from 'svelte';
 import type { AdapterScenarioModule } from '../scenario';
 import ComposedMenuScenario from './ComposedMenuScenario.svelte';
 import LongPopupsScenario from './LongPopupsScenario.svelte';
+import MenuFilterScenario from './MenuFilterScenario.svelte';
 import TabsScenario from './TabsScenario.svelte';
 
 const scenarios: Record<string, Component> = {
   'composed-menu': ComposedMenuScenario,
   'long-popups': LongPopupsScenario,
+  'menu-filter': MenuFilterScenario,
   tabs: TabsScenario,
 };
 
