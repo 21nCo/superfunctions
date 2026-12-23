@@ -178,6 +178,8 @@ const KEY_SEPARATOR = new RegExp(String.raw`(\\{0,7}["']?)(?<![A-Za-z0-9_.%[\]!+
 // A quoted name of several words, such as `"api key":`.
 const SPACED_KEY_SEPARATOR = new RegExp(String.raw`(\\{0,7}["'])([A-Za-z0-9_.%-]+(?: [A-Za-z0-9_.%-]+)+)\1(${SPACE_BEFORE}[:=]${SPACE_AFTER})`, "g");
 const AUTH_SCHEME = /(?:bearer|basic|digest|negotiate)[ \t]+/iy;
+// The same scheme with nothing after it on its line.
+const LONE_AUTH_SCHEME = /(?:bearer|basic|digest|negotiate)(?=[\r\n]|$)/iy;
 // A TypeScript annotation after `name:` (`token: string = "v"`, `password: Record<string, string> | null = "v"`): the
 // type is kept and the value after `=` is read instead. Bounded repetition keeps it linear.
 const TYPE_WORD = String.raw`(?:string|number|boolean|bigint|unknown|any|object|null|undefined|Record<[A-Za-z0-9_, ]{0,64}>)(?:\[\])?`;
@@ -1018,7 +1020,10 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
         const end = Math.max(folded, value?.end ?? valueStart);
         // The scheme word (`Bearer`, `Basic`) is not the credential and stays readable.
         AUTH_SCHEME.lastIndex = valueStart;
-        const from = AUTH_SCHEME.exec(input) ? AUTH_SCHEME.lastIndex : valueStart;
+        let from = AUTH_SCHEME.exec(input) ? AUTH_SCHEME.lastIndex : valueStart;
+        // So does one with nothing after it on an authorization header, unless a folded line follows.
+        LONE_AUTH_SCHEME.lastIndex = valueStart;
+        if (folded === lineTo && !normalizeKey(match[2]).includes("cookie") && LONE_AUTH_SCHEME.test(input)) from = lineTo;
         // The rest of the line is hidden; the credentials in it are remembered on their own (each cookie's value, the
         // authorization credential), so a later echo of one is hidden too. Hiding learns once, so learning skips them.
         add(from, end, false);

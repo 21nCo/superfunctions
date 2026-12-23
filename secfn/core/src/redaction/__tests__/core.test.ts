@@ -548,6 +548,15 @@ describe("each secret is hidden whole, in place and when echoed later in the sam
     }
   });
 
+  it("keeps a recognized scheme with nothing after it readable", () => {
+    for (const scheme of ["Bearer", "Basic", "digest", "Negotiate"]) {
+      for (const text of [`Authorization: ${scheme}`, `Proxy-Authorization: ${scheme}`]) inPlaceAndEcho(text, text, `off: ${scheme}`, `off: ${scheme}`);
+    }
+    // A cookie has no scheme, and a word that only starts like one is a credential.
+    inPlaceAndEcho("Cookie: Basic", `Cookie: ${DEFAULT_MARKER}`, "Basic is off", "Basic is off");
+    inPlaceAndEcho("Authorization: Bearertest-cred", `Authorization: ${DEFAULT_MARKER}`, "echo Bearertest-cred", `echo ${DEFAULT_MARKER}`);
+  });
+
   it("reads quoted, padded and marked authorization headers in linear work", () => {
     const header = "'Authorization: x";
     for (const text of [`"${`${header}'y\\n`.repeat(20_000)}"`, `"${`${header}'y"\n`.repeat(20_000)}`, `${header}${"'".repeat(300_000)}y z`,
