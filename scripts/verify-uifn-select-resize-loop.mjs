@@ -8,9 +8,11 @@ import path from 'node:path';
 const root = path.resolve(import.meta.dirname, '..');
 const raw = (file) => readFileSync(path.join(root, file), 'utf8');
 const squash = (text) => text.replace(/\s+/g, ' ').trim();
-/** Source without comments and with collapsed whitespace, so a commented-out line never counts. */
+/**
+ * Script source without comments and with collapsed whitespace, so a commented-out line never counts. Markup comments
+ * stay in: Svelte and HTML files are only checked for text they must not contain.
+ */
 const code = (file) => squash(raw(file)
-  .replace(/<!--[\s\S]*?-->/g, '')
   .replace(/(^|\s)\/\*[\s\S]*?\*\//g, '$1')
   .replace(/(^|\s)\/\/.*$/gm, '$1'));
 
