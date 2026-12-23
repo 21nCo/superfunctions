@@ -59,7 +59,7 @@ it("reports degraded for a dead Caddy owner, a lost listener or an interrupted r
     const { updatedAt: _updatedAt, ...switched } = first.routes[0];
     await new CaddyProxyController(stateDir).upsert([{ ...switched, targetPort: abandonedPort }], first.instanceId);
     expect(await orchestrator.status({ config, root })).toMatchObject({ ok: false, state: "degraded" });
-    const repaired = await orchestrator.up({ config, root, stateDir });
+    const repaired = await orchestrator.up({ config, root, stateDir, replace: true });
     expect(repaired.invocationId).not.toBe(first.invocationId);
     const committed = JSON.parse(await readFile(path.join(stateDir, "proxy-routes.json"), "utf8")) as { routes: Array<{ instanceId: string; targetPort: number }> };
     expect(committed.routes.filter((route) => route.instanceId === first.instanceId).map((route) => route.targetPort)).toEqual([repaired.allocations[0].port]);
@@ -89,7 +89,7 @@ it("removes routes preactivated by an interrupted replacement when the profile n
     await new CaddyProxyController(stateDir).upsert([{ id: `${first.instanceId}:app`, instanceId: first.instanceId,
       hostname: "app.localhost", targetHost: "127.0.0.1", targetPort: await allocateEphemeralPort(), tls: "off" }], first.instanceId);
     expect(await orchestrator.status({ config, root })).toMatchObject({ ok: false, state: "degraded" });
-    const repaired = await orchestrator.up({ config, root, stateDir });
+    const repaired = await orchestrator.up({ config, root, stateDir, replace: true });
     expect(repaired.routes).toEqual([]);
     const committed = JSON.parse(await readFile(path.join(stateDir, "proxy-routes.json"), "utf8")) as { routes: Array<{ instanceId: string }> };
     expect(committed.routes.filter((route) => route.instanceId === first.instanceId)).toEqual([]);

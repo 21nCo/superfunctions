@@ -18,7 +18,7 @@ vi.mock("@devfn/proxy", async (importOriginal) => {
 
 import { validateDevFnConfig } from "@devfn/config";
 import { requestedProxySettings, FilePortRegistry, withFileLock } from "@devfn/ports";
-import { processBirthSignature } from "@devfn/processes";
+import { processBirthSignature, ProcessSupervisor } from "@devfn/processes";
 import { markOwnerBinding, publishTunnelRoutes, readOwnerBindings, readTunnelState, registerTunnelBinding, tunnelPaths, type TunnelServiceOptions } from "@devfn/proxy/tunnel";
 import { DevFnOrchestrator, planPublicUrls, recoverOrphanedProxyRoutes, resolveInstanceIdentity, type TunnelOverrides } from "../src/index.js";
 import { readClaims } from "../src/outputs.js";
@@ -219,15 +219,15 @@ it("ends a receiptless owner's public exposure before a private start takes a le
   await orchestrator.down({ config, root, stateDir });
 }, 60_000);
 
-it.skipIf(process.platform === "win32")("republishes, rather than reports already running, a ready public lifecycle whose connector exited", async () => {
+it.skipIf(process.platform === "win32")("republishes, on an explicit replacement, a ready public lifecycle whose connector exited", async () => {
   await registerPreview();
   await stubLifecycleHost();
   const orchestrator = new DevFnOrchestrator(overrides);
   const started = await orchestrator.up({ config, root, stateDir, profile: "share", allowPublic: true });
-  await expect(orchestrator.up({ config, root, stateDir, profile: "share", allowPublic: true })).rejects.toMatchObject({ code: "DEVFN_ALREADY_RUNNING" });
+  await expect(orchestrator.up({ config, root, stateDir, profile: "share", allowPublic: true })).resolves.toMatchObject({ alreadyRunning: true });
   const crashed = (await readTunnelState(stateDir, "preview")).connector!;
   process.kill(-crashed.pid, "SIGKILL");
-  expect(await orchestrator.up({ config, root, stateDir, profile: "share", allowPublic: true })).toMatchObject({ state: "ready", tunnel: started.tunnel });
+  expect(await orchestrator.up({ config, root, stateDir, profile: "share", allowPublic: true, replace: true })).toMatchObject({ state: "ready", tunnel: started.tunnel });
   const state = await readTunnelState(stateDir, "preview");
   expect(state.connector!.pid).not.toBe(crashed.pid);
   expect(state.connector!.hostnames).toEqual(started.tunnel!.hostnames);
@@ -247,6 +247,24 @@ it("completes local teardown once the connector no longer routes the names, repo
   expect(await readOwnerBindings(stateDir, started.instanceId)).toEqual(["preview"]);
   provider.failRemove.clear();
   expect(await orchestrator.down({ config, root, stateDir })).toMatchObject({ state: "stopped", cleanup: { errors: [] } });
+  expect(provider.records.size).toBe(0);
+  expect(await readOwnerBindings(stateDir, started.instanceId)).toEqual([]);
+}, 90_000);
+
+it("withdraws the public routes of a lifecycle whose receipt is gone before down reports it stopped", async () => {
+  await registerPreview();
+  await stubLifecycleHost();
+  const orchestrator = new DevFnOrchestrator(overrides);
+  const started = await orchestrator.up({ config, root, stateDir, profile: "share", allowPublic: true });
+  await new ProcessSupervisor().stop(started.processes[0]);
+  await rm(path.join(root, ".devfn"), { recursive: true });
+  const hostname = started.tunnel!.hostnames[0];
+  provider.failRemove.add(hostname);
+  expect(await orchestrator.down({ config, root, stateDir })).toMatchObject({ state: "degraded", runtime: "default",
+    cleanup: { removedProxy: true, releasedPorts: false, publicOutstanding: [expect.stringContaining(hostname), expect.stringContaining(hostname)] } });
+  expect(await orchestrator.status({ config, root, stateDir })).toMatchObject({ ok: false, state: "degraded" });
+  provider.failRemove.clear();
+  expect(await orchestrator.down({ config, root, stateDir })).toMatchObject({ state: "stopped", alreadyStopped: true });
   expect(provider.records.size).toBe(0);
   expect(await readOwnerBindings(stateDir, started.instanceId)).toEqual([]);
 }, 90_000);
