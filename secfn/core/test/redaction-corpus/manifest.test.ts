@@ -79,12 +79,23 @@ describe("redaction corpus manifest", () => {
     expect(flagged(fake("const line = tag`pass\\u0077", "ord=opaque-", "value`;"))).toEqual(["password"]);
     expect(flagged(fake("const line = tag`client_sec", "ret='left\\'right'", "`;"))).toEqual(["client_secret"]);
     expect(flagged(fake("const line = tag`pass", "word=opaque-value\\n", "`;"))).toEqual(["password"]);
-    expect(flagged(fake("const line = String.raw`pass\\u0077", "ord=opaque-", "value`;"))).toEqual([]);
+    for (const tag of ["String.raw", 'String["raw"]', "(String.raw)"]) {
+      expect(flagged(fake(`const line = ${tag}`, "`pass\\u0077", "ord=opaque-", "value`;"))).toEqual([]);
+    }
     // One `=` that ends the value after a scheme word is base64 padding; before a quote or `${…}` it is an assignment.
-    expect(flagged(fake('const line = "Authorization: Basic ', 'YWxpY2U6', 'cGFzcw=";'))).toEqual(["Authorization"]);
-    expect(flagged(fake('const line = "Authorization: Basic ', 'YWxpY2U6', 'cGFzcw=\\nHost: api.example.com";'))).toEqual(["Authorization"]);
-    expect(flagged(fake(`const line = '{"author`, 'ization":"Basic YWxpY2U6', `cGFzcw="}';`))).toEqual(["authorization"]);
+    expect(flagged(fake('const line = "Authorization: Basic ', 'YWxpY2U6', 'cGFzczE=";'))).toEqual(["Authorization"]);
+    expect(flagged(fake('const line = "Authorization: Basic ', 'YWxpY2U6', 'cGFzczE=\\nHost: api.example.com";'))).toEqual(["Authorization"]);
+    expect(flagged(fake(`const line = '{"author`, 'ization":"Basic YWxpY2U6', `cGFzczE="}';`))).toEqual(["authorization"]);
     expect(flagged(fake("const line = `Authorization: Digest user", "name=${", "user}`;"))).toEqual([]);
+    // An empty parameter is not padded base64, and a value that the next joined part continues is assembled at runtime.
+    expect(flagged(fake('const line = "Authorization: Digest user', 'name=";'))).toEqual([]);
+    expect(flagged(fake('const line = "Authorization: Digest user', 'name=" + user;'))).toEqual([]);
+    for (const [before, after] of [['"', '" + user'], ['("', '") + user'], ['"x" + "', '" + user'], ['fake("', '", user)'], ['fake("', '") + user']]) {
+      expect(flagged(fake(`const line = ${before}Authorization: Basic `, "YWxpY2U6", `cGFzczE=${after};`))).toEqual([]);
+    }
+    for (const [before, after] of [['"', '" + "\\nHost: a"'], ['fake("', '", "\\nHost: a")'], ['"x" + "', '"'], ['read("', '", user)']]) {
+      expect(flagged(fake(`const line = ${before}Authorization: Basic `, "YWxpY2U6", `cGFzczE=${after};`))).toEqual(["Authorization"]);
+    }
     expect(flagged(fake('const line = "password=test-', 'password token: string apiKey: process.env.API_KEY";'))).toEqual([]);
     expect(flagged(fake('const line = "Authorization: Digest username=\\"', 'fixture-user\\"";'))).toEqual([]);
     expect(flagged(fake("const value = { pass", 'word: fake("pwd-", "private"), line: `token=${fake("a", "b")}` };'))).toEqual([]);
@@ -96,6 +107,9 @@ describe("redaction corpus manifest", () => {
       (await oauth.run({ ...sample(), input, context: { options }, expect: {} }, input)).details;
     expect(await truncatedAt("token=test-sample-token", { redactionMarker: "…" })).toEqual({ truncatedAt: null });
     expect(await truncatedAt("token=test-sample-token", { redactionMarker: "test…" })).toEqual({ truncatedAt: null });
+    // The cut replaces the marker's own ellipsis with an identical one, so only the length shows it.
+    expect(await truncatedAt("token=test-sample-token", { redactionMarker: "test…", maxStringLength: 10 })).toEqual({ truncatedAt: 10 });
+    expect(await truncatedAt("token=test-sample-token", { redactionMarker: "test…", maxStringLength: 11 })).toEqual({ truncatedAt: null });
     expect(await truncatedAt("plain sample text", { redactionMarker: "…", maxStringLength: 5 })).toEqual({ truncatedAt: 5 });
     expect(await truncatedAt("plain sample text", { maxStringLength: 5 })).toEqual({ truncatedAt: 5 });
   });
