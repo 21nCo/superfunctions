@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { DEFAULT_CAPABILITIES, type TransactionIsolation } from "@superfunctions/db";
+import { DEFAULT_CAPABILITIES, type Adapter, type TransactionIsolation } from "@superfunctions/db";
+import { memoryAdapter } from "@superfunctions/db/adapters/memory";
 import { createStaticKeyProvider } from "@secfn/core";
 import { AccessService, AuditService, createSecFnRouter, createSecFnServer, SecFnRateLimiter, VaultService } from "../index.js";
 import { MemoryAdapter } from "./memory-adapter.js";
@@ -78,8 +79,8 @@ class SerializableAdapter extends MemoryAdapter {
 const tenantId = "tenant-a";
 const createdBy = "admin";
 
-async function setup(options: { authorize?: boolean; rateLimit?: boolean; db?: MemoryAdapter; namespace?: string; tenantId?: string } = {}) {
-  const db = options.db ?? new MemoryAdapter();
+async function setup<T extends Adapter = MemoryAdapter>(options: { authorize?: boolean; rateLimit?: boolean; db?: T; namespace?: string; tenantId?: string } = {}) {
+  const db = options.db ?? new MemoryAdapter() as Adapter as T;
   const secfn = createSecFnServer({
     db,
     encryption: { masterKey: "test-master-key", keyId: "test" },
@@ -488,64 +489,72 @@ describe("canonical audit scope", () => {
     expect(await actions({})).toEqual(["create", "read", "read"]);
   });
 
-  it.each([
-    ["namespaceId", "a token without the needed scope", { scopes: ["secret:OTHER"] }],
-    ["namespaceId", "a token of another namespace", { namespace: "team-other", scopes: ["*"] }],
-    ["environmentId", "a token without the needed scope", { scopes: ["secret:OTHER"] }],
-    ["environmentId", "a token of another environment", { environment: "staging", scopes: ["*"] }],
-  ])("audits a denied runtime read whose %s names a row stored without a tenant: %s", async (field, _label, token) => {
-    const { db, secfn } = await setup({ db: new NullTenants(), namespace: undefined, tenantId: undefined });
-    const namespace = await secfn.vault.createNamespace({ slug: "team-shared", createdBy });
-    const environment = await secfn.vault.createEnvironment({ namespaceId: namespace.id, name: "production", createdBy });
-    const issued = await secfn.vault.createServiceToken({ name: "worker", createdBy, ...token });
-    const id = field === "namespaceId" ? namespace.id : environment.id;
-    const response = await secfn.router.handle(new Request(`https://app.test/secfn/runtime/secrets/EXAMPLE?${field}=${id}`, { headers: { authorization: `Bearer ${issued.token}` } }));
-    expect(response.status).toBe(403);
-    const denied = db.dump("secfn_audit_events").filter((event) => event.type === "permission_denied");
-    expect(denied).toHaveLength(1);
-    expect(denied[0]).toMatchObject({ actorId: issued.record.id, action: "read", resource: "secret:EXAMPLE" });
-    expect(denied[0].tenantId).toBeUndefined();
-    expect(denied[0].namespaceId).toBe(namespace.id);
-    expect(denied[0].environmentId).toBe(field === "environmentId" ? environment.id : undefined);
-  });
+  describe.each<[string, () => Adapter]>([
+    ["returns null for it", () => new NullTenants()],
+    ["leaves it out", () => new MemoryAdapter()],
+    ["is the published in-memory adapter", () => memoryAdapter()],
+  ])("rows stored without a tenant, when the store %s", (_store, createDb) => {
+    const auditEvents = (db: Adapter) => db.findMany<Record<string, unknown>>({ model: "secfn_audit_events", where: [] });
 
-  it.each([
-    ["the namespace's own environment", true, { scopes: ["secret:OTHER"] }],
-    ["an inherited environment", false, { scopes: ["secret:OTHER"] }],
-    ["the namespace's own environment, for a token of another environment", true, { environment: "staging", scopes: ["*"] }],
-  ])("files a denied runtime read of a namespace stored without a tenant under the environment it names: %s", async (_label, local, token) => {
-    const { db, secfn } = await setup({ db: new NullTenants(), namespace: undefined, tenantId: undefined });
-    await secfn.vault.createEnvironment({ tenantId, name: "shared", createdBy });
-    await db.create({ model: "secfn_environments", data: { id: "env_shared", tenantId: null, namespaceId: null, name: "shared", createdBy } });
-    const namespace = await secfn.vault.createNamespace({ slug: "team-shared", createdBy });
-    const expected = local ? (await secfn.vault.createEnvironment({ namespaceId: namespace.id, name: "shared", createdBy })).id : "env_shared";
-    const issued = await secfn.vault.createServiceToken({ name: "worker", createdBy, ...token });
-    const response = await secfn.router.handle(new Request(`https://app.test/secfn/runtime/secrets/EXAMPLE?namespaceId=${namespace.id}&environment=shared`, { headers: { authorization: `Bearer ${issued.token}` } }));
-    expect(response.status).toBe(403);
-    const denied = db.dump("secfn_audit_events").filter((event) => event.type === "permission_denied");
-    expect(denied).toHaveLength(1);
-    expect(denied[0]).toMatchObject({ namespaceId: namespace.id, environmentId: expected });
-  });
+    it.each([
+      ["namespaceId", "a token without the needed scope", { scopes: ["secret:OTHER"] }],
+      ["namespaceId", "a token of another namespace", { namespace: "team-other", scopes: ["*"] }],
+      ["environmentId", "a token without the needed scope", { scopes: ["secret:OTHER"] }],
+      ["environmentId", "a token of another environment", { environment: "staging", scopes: ["*"] }],
+    ])("audits a denied runtime read whose %s names a row stored without a tenant: %s", async (field, _label, token) => {
+      const { db, secfn } = await setup({ db: createDb(), namespace: undefined, tenantId: undefined });
+      const namespace = await secfn.vault.createNamespace({ slug: "team-shared", createdBy });
+      const environment = await secfn.vault.createEnvironment({ namespaceId: namespace.id, name: "production", createdBy });
+      const issued = await secfn.vault.createServiceToken({ name: "worker", createdBy, ...token });
+      const id = field === "namespaceId" ? namespace.id : environment.id;
+      const response = await secfn.router.handle(new Request(`https://app.test/secfn/runtime/secrets/EXAMPLE?${field}=${id}`, { headers: { authorization: `Bearer ${issued.token}` } }));
+      expect(response.status).toBe(403);
+      const denied = (await auditEvents(db)).filter((event) => event.type === "permission_denied");
+      expect(denied).toHaveLength(1);
+      expect(denied[0]).toMatchObject({ actorId: issued.record.id, action: "read", resource: "secret:EXAMPLE" });
+      expect(denied[0].tenantId ?? null).toBeNull();
+      expect(denied[0].namespaceId).toBe(namespace.id);
+      expect(denied[0].environmentId ?? undefined).toBe(field === "environmentId" ? environment.id : undefined);
+    });
 
-  it("files a denied runtime read of a tenantless environment under the tenantless default namespace", async () => {
-    const { db, secfn } = await setup({ db: new NullTenants(), namespace: undefined, tenantId: undefined });
-    await secfn.vault.createNamespace({ tenantId, slug: "default", createdBy });
-    await db.create({ model: "secfn_namespaces", data: { id: "ns_default", tenantId: null, slug: "default", label: "default", createdBy } });
-    await db.create({ model: "secfn_environments", data: { id: "env_shared", tenantId: null, namespaceId: null, name: "shared", createdBy } });
-    const issued = await secfn.vault.createServiceToken({ name: "worker", scopes: ["secret:OTHER"], createdBy });
-    const response = await secfn.router.handle(new Request("https://app.test/secfn/runtime/secrets/EXAMPLE?environmentId=env_shared", { headers: { authorization: `Bearer ${issued.token}` } }));
-    expect(response.status).toBe(403);
-    expect(db.dump("secfn_audit_events").find((event) => event.type === "permission_denied")).toMatchObject({ namespaceId: "ns_default", environmentId: "env_shared" });
-  });
+    it.each([
+      ["the namespace's own environment", true, { scopes: ["secret:OTHER"] }],
+      ["an inherited environment", false, { scopes: ["secret:OTHER"] }],
+      ["the namespace's own environment, for a token of another environment", true, { environment: "staging", scopes: ["*"] }],
+    ])("files a denied runtime read of a namespace stored without a tenant under the environment it names: %s", async (_label, local, token) => {
+      const { db, secfn } = await setup({ db: createDb(), namespace: undefined, tenantId: undefined });
+      await secfn.vault.createEnvironment({ tenantId, name: "shared", createdBy });
+      await db.create({ model: "secfn_environments", data: { id: "env_shared", name: "shared", createdBy } });
+      const namespace = await secfn.vault.createNamespace({ slug: "team-shared", createdBy });
+      const expected = local ? (await secfn.vault.createEnvironment({ namespaceId: namespace.id, name: "shared", createdBy })).id : "env_shared";
+      const issued = await secfn.vault.createServiceToken({ name: "worker", createdBy, ...token });
+      const response = await secfn.router.handle(new Request(`https://app.test/secfn/runtime/secrets/EXAMPLE?namespaceId=${namespace.id}&environment=shared`, { headers: { authorization: `Bearer ${issued.token}` } }));
+      expect(response.status).toBe(403);
+      const denied = (await auditEvents(db)).filter((event) => event.type === "permission_denied");
+      expect(denied).toHaveLength(1);
+      expect(denied[0]).toMatchObject({ namespaceId: namespace.id, environmentId: expected });
+    });
 
-  it("records the environment ID on the events of a token for a namespace stored without a tenant", async () => {
-    const { db, secfn } = await setup({ db: new NullTenants(), namespace: undefined, tenantId: undefined });
-    const namespace = await secfn.vault.createNamespace({ slug: "team-shared", createdBy });
-    const environment = await secfn.vault.createEnvironment({ namespaceId: namespace.id, name: "production", createdBy });
-    const { record } = await secfn.vault.createServiceToken({ namespaceId: namespace.id, environment: "production", name: "worker", scopes: ["*"], createdBy });
-    await secfn.vault.revokeServiceToken(record.id, createdBy);
-    const events = db.dump("secfn_audit_events").filter((event) => event.resource === `service-token:${record.id}`);
-    expect(events.map((event) => [event.action, event.namespaceId, event.environmentId])).toEqual([["create", namespace.id, environment.id], ["revoke", namespace.id, environment.id]]);
+    it("files a denied runtime read of a tenantless environment under the tenantless default namespace", async () => {
+      const { db, secfn } = await setup({ db: createDb(), namespace: undefined, tenantId: undefined });
+      await secfn.vault.createNamespace({ tenantId, slug: "default", createdBy });
+      await db.create({ model: "secfn_namespaces", data: { id: "ns_default", slug: "default", label: "default", createdBy } });
+      await db.create({ model: "secfn_environments", data: { id: "env_shared", name: "shared", createdBy } });
+      const issued = await secfn.vault.createServiceToken({ name: "worker", scopes: ["secret:OTHER"], createdBy });
+      const response = await secfn.router.handle(new Request("https://app.test/secfn/runtime/secrets/EXAMPLE?environmentId=env_shared", { headers: { authorization: `Bearer ${issued.token}` } }));
+      expect(response.status).toBe(403);
+      expect((await auditEvents(db)).find((event) => event.type === "permission_denied")).toMatchObject({ namespaceId: "ns_default", environmentId: "env_shared" });
+    });
+
+    it("records the environment ID on the events of a token for a namespace stored without a tenant", async () => {
+      const { db, secfn } = await setup({ db: createDb(), namespace: undefined, tenantId: undefined });
+      const namespace = await secfn.vault.createNamespace({ slug: "team-shared", createdBy });
+      const environment = await secfn.vault.createEnvironment({ namespaceId: namespace.id, name: "production", createdBy });
+      const { record } = await secfn.vault.createServiceToken({ namespaceId: namespace.id, environment: "production", name: "worker", scopes: ["*"], createdBy });
+      await secfn.vault.revokeServiceToken(record.id, createdBy);
+      const events = (await auditEvents(db)).filter((event) => event.resource === `service-token:${record.id}`);
+      expect(events.map((event) => [event.action, event.namespaceId, event.environmentId])).toEqual([["create", namespace.id, environment.id], ["revoke", namespace.id, environment.id]]);
+    });
   });
 
   it("does not read through another tenant's inherited environment when the namespace is stored without a tenant", async () => {

@@ -251,8 +251,12 @@ export class VaultService {
       const inNamespace = !namespaceId || !row?.namespaceId || row.namespaceId === namespaceId;
       return row?.id === environmentId && inTenant(row, tenantId) && inNamespace ? row : null;
     }
-    const own = namespaceId ? await this.findEnvironment({ tenantId, namespaceId, environment }) : null;
-    return own ?? this.findEnvironment({ tenantId, environment });
+    return this.lookupEnvironmentName({ tenantId, namespaceId, environment });
+  }
+
+  private async lookupEnvironmentName({ namespaceId, ...input }: { tenantId?: string; namespaceId?: string; environment?: string }, tenantless = false): Promise<EnvironmentRecord | null> {
+    const own = namespaceId ? await this.findEnvironment({ ...input, namespaceId }, tenantless) : null;
+    return own ?? this.findEnvironment(input, tenantless);
   }
 
   /**
@@ -917,7 +921,7 @@ export class VaultService {
         namespace = await this.ensureNamespace({ tenantId: input.tenantId, namespaceId: environment.namespaceId, createdBy: input.createdBy, create: false });
       }
       // Without a tenant in the input, the IDs alone could still name two tenants.
-      if (namespace && namespace.tenantId !== environment.tenantId) throw new SecFnNotFoundError("Environment not found");
+      if (namespace && (namespace.tenantId ?? null) !== (environment.tenantId ?? null)) throw new SecFnNotFoundError("Environment not found");
     }
     const token = `secfn_${randomBytes(24).toString("base64url")}`;
     const record: ServiceTokenRecord = {
@@ -934,8 +938,8 @@ export class VaultService {
     };
     // A token without a namespace works in every namespace, so its environment
     // name alone names no single environment.
-    const auditEnvironment = environment ?? (namespace && (record.tenantId || namespace.tenantId === null) && record.environment
-      ? await this.lookupEnvironment({ tenantId: namespace.tenantId!, namespaceId: namespace.id, environment: record.environment })
+    const auditEnvironment = environment ?? (namespace && (record.tenantId || isTenantless(namespace)) && record.environment
+      ? await this.lookupEnvironmentName({ tenantId: record.tenantId, namespaceId: namespace.id, environment: record.environment }, isTenantless(namespace))
       : undefined);
     // Audit first, then store. The token only becomes usable once its row
     // exists, and the row is written only after the creation audit succeeded,
@@ -1021,12 +1025,14 @@ export class VaultService {
     // Without a namespace the read uses the default one, if that exists. One
     // that does not exist (null, not undefined) still leaves the inherited environment.
     const { tenantId } = scope;
-    const auditNamespace = namespace ?? ((tenantId || tenantId === null) && !scope.namespace
-      ? await this.findNamespace({ tenantId, namespace: DEFAULT_NAMESPACE, tenantless: tenantId === null }).catch(() => undefined)
+    // The row the request resolved to can prove that the scope has no tenant.
+    const resolved = namespace ?? environment;
+    const tenantless = !tenantId && resolved ? isTenantless(resolved) : false;
+    const auditNamespace = namespace ?? ((tenantId || tenantless) && !scope.namespace
+      ? await this.findNamespace({ tenantId, namespace: DEFAULT_NAMESPACE }, tenantless).catch(() => undefined)
       : null);
-    // A namespace stored without a tenant leaves null here, which matches only such rows.
-    const auditEnvironment = environment ?? ((tenantId || (tenantId === null && namespace)) && auditNamespace !== undefined
-      ? await this.lookupEnvironment({ tenantId, namespaceId: auditNamespace?.id, environment: scope.environment ?? DEFAULT_ENVIRONMENT }).catch(() => null)
+    const auditEnvironment = environment ?? ((tenantId || tenantless) && auditNamespace !== undefined
+      ? await this.lookupEnvironmentName({ tenantId, namespaceId: auditNamespace?.id, environment: scope.environment ?? DEFAULT_ENVIRONMENT }, tenantless).catch(() => null)
       : null);
     const auditScope = { tenantId, namespaceId: auditNamespace?.id, environmentId: auditEnvironment?.id };
     if (token.namespace && token.namespace !== (namespace?.slug ?? normalizeSlug(scope.namespace ?? ""))) {
@@ -1243,18 +1249,19 @@ export class VaultService {
     return row;
   }
 
-  /** Without a tenant this matches any tenant's namespace, unless `tenantless` asks for one stored without a tenant. */
-  private async findNamespace(input: { tenantId?: string; namespace?: string; tenantless?: boolean }): Promise<NamespaceRecord | null> {
+  // Without a tenant, findNamespace and findEnvironment match any tenant's rows.
+  // The audit lookups pass `tenantless` to match only rows stored without one.
+  private async findNamespace(input: { tenantId?: string; namespace?: string }, tenantless = false): Promise<NamespaceRecord | null> {
     const value = normalizeSlug(input.namespace ?? "");
     if (!value) return null;
-    const scope: WhereClause[] = input.tenantId || input.tenantless
-      ? [{ field: "tenantId", operator: "eq", value: input.tenantId ?? null }]
+    const scope: WhereClause[] = tenantless || input.tenantId
+      ? [{ field: "tenantId", operator: "eq", value: tenantless ? null : input.tenantId }]
       : [];
     const find = async (field: "slug" | "label", match: string | undefined) => (await this.db.findMany<NamespaceRecord>({
       model: "secfn_namespaces",
       where: [...scope, { field, operator: "eq", value: match }],
       limit: 1000,
-    })).find((row) => row[field] === match && (input.tenantless ? row.tenantId == null : inTenant(row, input.tenantId || undefined))) ?? null;
+    })).find((row) => row[field] === match && (tenantless ? isTenantless(row) : inTenant(row, input.tenantId || undefined))) ?? null;
     return await find("slug", value) ?? find("label", input.namespace);
   }
 
@@ -1267,7 +1274,7 @@ export class VaultService {
     return row;
   }
 
-  private async findEnvironment(input: { tenantId?: string; namespaceId?: string; environment?: string }): Promise<EnvironmentRecord | null> {
+  private async findEnvironment(input: { tenantId?: string; namespaceId?: string; environment?: string }, tenantless = false): Promise<EnvironmentRecord | null> {
     const name = normalizeName(input.environment ?? "");
     if (!name) return null;
     // The whole identity is in the query, so no page limit can hide the row.
@@ -1275,10 +1282,10 @@ export class VaultService {
       { field: "name", operator: "eq", value: name },
       { field: "namespaceId", operator: "eq", value: input.namespaceId ?? null },
     ];
-    if (input.tenantId !== undefined) where.push({ field: "tenantId", operator: "eq", value: input.tenantId });
+    if (tenantless || input.tenantId !== undefined) where.push({ field: "tenantId", operator: "eq", value: tenantless ? null : input.tenantId });
     // Some databases compare text without case, so the whole identity is checked again.
     const rows = await this.db.findMany<EnvironmentRecord>({ model: "secfn_environments", where, limit: 1000 });
-    return rows.find((row) => row.name === name && (row.namespaceId ?? null) === (input.namespaceId ?? null) && inTenant(row, input.tenantId)) ?? null;
+    return rows.find((row) => row.name === name && (row.namespaceId ?? null) === (input.namespaceId ?? null) && (tenantless ? isTenantless(row) : inTenant(row, input.tenantId))) ?? null;
   }
 
   private async findSecretByKey(key: string, scope: SecretScope): Promise<SecretRecord | null> {
@@ -1523,6 +1530,11 @@ function isSerializationFailure(error: unknown): boolean {
 // compare text without case, so a query alone can return another tenant's row.
 function inTenant(row: { tenantId?: string }, tenantId: string | undefined): boolean {
   return tenantId === undefined || row.tenantId === tenantId;
+}
+
+// SQL returns null for a missing tenant; other stores leave the field out.
+function isTenantless(row: { tenantId?: string | null }): boolean {
+  return row.tenantId === undefined || row.tenantId === null;
 }
 
 function normalizeSlug(value: string): string {
