@@ -129,11 +129,6 @@ const TABLES = {
 } as const;
 
 const PROVIDER_EVENT_OCCURRED_AT_METADATA_KEY = 'billfnProviderEventOccurredAt';
-/**
- * The event time of the charge a confirmed refund bound while a newer event on another charge set the provider-state
- * time: `{ providerChargeId, occurredAt }`. Events on that charge are ordered by it, every other event by the state time.
- */
-const PROVIDER_CHARGE_EVENT_METADATA_KEY = 'billfnProviderChargeEvent';
 /** Refund metadata naming the provider event that settled the refund. */
 const REFUND_SETTLEMENT_METADATA_KEY = 'billfnSettlement';
 /** When the committed provider mutation that set the provider-state time started; it opens that mutation's window. */
@@ -267,10 +262,6 @@ type WindowEvent = {
   requiredReference?: ProviderStateReference;
   /** The charge the signed event names; a read that confirms it as the current charge is a verified renewal. */
   eventChargeId?: string;
-  /** The period start of the charge the signed event names, which orders that charge against the row's. */
-  eventPeriodStart?: string;
-  /** Set when the event was classified as a late revocation of a later charge (`isLateRevocationOfLaterCharge`). */
-  late?: boolean;
   /** When the signed event occurred; a read for an event no window covered is ordered by it, like the event itself. */
   occurredAt?: string;
   /** The window that covered the event when it was classified; a read for such an event is ordered by when it was observed. */
@@ -281,16 +272,6 @@ type WindowEvent = {
   partialRevocation?: boolean;
   /** With `revocation`: the charge the row held when the event was classified (null for none). */
   chargeBinding?: string | null;
-};
-
-/** The signed revocation that triggered an Apple read. */
-type RevocationRead = {
-  /** The charge the notice revokes, and its period start. */
-  chargeId?: string;
-  periodStart?: string;
-  /** When the notice was signed; unset when a mutation window covers the read, which is then ordered by when it was observed. */
-  occurredAt?: string;
-  late?: boolean;
 };
 
 type VerifiedBillingState = NonNullable<Awaited<ReturnType<NonNullable<BillFnProviderAdapter['verifyCheckout']>>>>;
@@ -333,7 +314,7 @@ type ApplyVerificationStateInput = {
    * access back to a row that lost it after the read started, unless the read shows a later period start, and never
    * takes access away from a row that regained it after the read started.
    */
-  revocationRead?: RevocationRead;
+  revocationRead?: boolean;
   /** An Apple REFUND that does not cover the whole transaction: the charge it names keeps access. */
   partialRevocation?: boolean;
   /** Metadata keys written only when the subscription lacks them (the provider record's keys still win). */
@@ -743,12 +724,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
         // retry of the write.
         ...(event.revocation && read.subscription.provider === 'apple'
           ? {
-              revocationRead: {
-                chargeId: event.eventChargeId,
-                periodStart: event.eventPeriodStart,
-                occurredAt: windowed ? undefined : event.occurredAt,
-                late: event.late
-              },
+              revocationRead: true,
               ...(read.requiredReference !== 'providerChargeId'
                 ? { chargeBinding: event.chargeBinding !== undefined ? event.chargeBinding : read.subscription.providerChargeId ?? null }
                 : {})
@@ -4423,34 +4399,8 @@ async function applyVerificationState(
         message: 'The provider record names a reference another subscription holds'
       });
     }
-    const notice = input.revocationRead;
-    if (notice?.late && baseSubscription && readMutationStartedAt(baseSubscription)) {
-      throw windowReadFailed('A mutation committed while the provider was read; the notice is retried against it');
-    }
-    const late = Boolean(notice && baseSubscription && isLateRevocationOfLaterCharge(baseSubscription, notice));
-    if (notice && baseSubscription && (late || notice.late) && input.state.providerChargeId !== notice.chargeId) {
-      // Writing another charge's state here would outdate that charge's own events signed before the read.
-      if (!isFinalReadForLateRevocation(baseSubscription, input.state, notice, !input.price)) {
-        throw windowReadFailed('The provider answered another charge than the one the notice names; the notice is retried until that charge is confirmed or replaced');
-      }
-      // The notice settles only against the current row, so one that changed since the read is judged again.
-      const current = await getSubscriptionById(deps, baseSubscription.id);
-      if (current && current.updatedAt !== baseSubscription.updatedAt) {
-        baseSubscription = current;
-        continue;
-      }
-      deps.metrics.track('reconciliation.event.skipped', {
-        provider: baseSubscription.provider,
-        providerEventId: input.providerEventId,
-        reason: 'not_current_charge'
-      });
-      return null;
-    }
-    const order = baseSubscription && input.occurredAt
-      ? orderProviderEvent(baseSubscription, input.occurredAt, input.state.providerChargeId)
-      : 'apply';
-    // A newer event on the charge the row holds does not outdate a revocation the provider confirmed for a later charge.
-    if (baseSubscription && order === 'skip' && !late) {
+    const order = baseSubscription && input.occurredAt ? orderProviderEvent(baseSubscription, input.occurredAt) : 'apply';
+    if (baseSubscription && order === 'skip') {
       // The older event's state is skipped, but a reference it adds still belongs to this subscription.
       if (input.price) {
         await linkSkippedEventReferences(deps, baseSubscription, input.state);
@@ -4511,8 +4461,7 @@ async function applyVerificationState(
     const merged = input.price
       ? mergeJson(mergeJson(input.metadataDefaults, baseSubscription?.metadata), input.state.raw)
       : baseSubscription?.metadata;
-    const { [PROVIDER_CHARGE_EVENT_METADATA_KEY]: _chargeEvent, ...mergedMetadata } =
-      (input.keepMutationWindow ? merged : withoutMutationWindow(merged)) ?? {};
+    const mergedMetadata = input.keepMutationWindow ? merged : withoutMutationWindow(merged);
     const providerStateAt = providerStateTimeFor(input.occurredAt, supersededBefore, baseSubscription);
     // Catalog-free revocation keeps the current row's selection, including after a lost write.
     const { planKey, priceId, provider } = input.price
@@ -4533,11 +4482,6 @@ async function applyVerificationState(
             [PROVIDER_EVENT_OCCURRED_AT_METADATA_KEY]: providerStateAt,
             ...(input.committedAt ? { [PROVIDER_MUTATION_STARTED_AT_METADATA_KEY]: input.liveStateObservedAt } : {})
           }
-        : {}),
-      // The state time never moves back, so a charge whose event is older than it keeps its own time.
-      ...(baseSubscription && input.occurredAt && input.state.providerChargeId &&
-        isProviderEventOlderThanSubscription(baseSubscription, input.occurredAt)
-        ? { [PROVIDER_CHARGE_EVENT_METADATA_KEY]: { providerChargeId: input.state.providerChargeId, occurredAt: input.occurredAt } }
         : {}),
       // A row an import creates stays pending until `settleImportBinding` accepts it.
       ...(input.importReference && !baseSubscription ? { [BILLFN_IMPORT_PENDING_METADATA_KEY]: true } : {})
@@ -7119,7 +7063,7 @@ async function applyParsedWebhookEvent(
 ) {
   const { subscription, billingAccount } = projection;
   const state = event.billingState;
-  const order = subscription && event.occurredAt ? orderProviderEvent(subscription, event.occurredAt, state.providerChargeId) : 'apply';
+  const order = subscription && event.occurredAt ? orderProviderEvent(subscription, event.occurredAt) : 'apply';
   const accessReduced = reducesAccess(state);
   const transactionScoped = accessReduced && (
     event.refund?.scope === 'transaction' || (providerName === 'apple' && state.subscriptionStatus === 'canceled') ||
@@ -7135,15 +7079,10 @@ async function applyParsedWebhookEvent(
   const requiredReference = accessReduced || (retired && order === 'reconcile') ? reference : undefined;
   if (subscription && requiredReference && !matchesProviderStateReference(subscription, state, requiredReference, Boolean(projection.price))) {
     if (
-      providerName === 'apple' && requiredReference === 'providerChargeId' && state.providerChargeId &&
-      (order !== 'skip' || isLateRevocationOfLaterCharge(subscription, {
-        chargeId: state.providerChargeId, periodStart: state.currentPeriodStart, occurredAt: event.occurredAt
-      })) &&
+      providerName === 'apple' && requiredReference === 'providerChargeId' && order !== 'skip' && state.providerChargeId &&
       matchesProviderStateReference(subscription, state, 'providerSubscriptionId')
     ) {
       // The notice may name a renewal BillFn has not linked yet; the provider read shows whether that charge is current.
-      // The row's event time belongs to the charge it holds, so a newer event there does not settle a later charge's
-      // notice unread. Any other notice older than the row's state needs no read.
       await reconcileMutationWindowEvent(deps, subscription, projection.price
         ? { billingAccount, ...((await resolveProviderEventPriceReference(deps, providerName, event, subscription)) ?? requireProjectionSelection(deps, projection)), subscription, state, requiredReference, occurredAt: event.occurredAt, providerEventId: event.providerEventId, partialRevocation }
         : { billingAccount, subscription, state, requiredReference, occurredAt: event.occurredAt, providerEventId: event.providerEventId, partialRevocation });
@@ -7220,30 +7159,6 @@ function lostAccessSinceRead(atRead: BillFnSubscription, current: BillFnSubscrip
 /** Whether `current` regained the access `atRead` lacked, while `state` takes access away. */
 function regainedAccessSinceRead(atRead: BillFnSubscription, current: BillFnSubscription, state: VerifiedBillingState) {
   return entitlementStatus(atRead.status) === 'inactive' && entitlementStatus(current.status) !== 'inactive' && reducesAccess(state);
-}
-
-/**
- * Whether a revocation signed before the row's state names a charge whose period starts later than the row's, with no
- * mutation window open: a renewal BillFn has not linked, whose refund the newer event on the row's charge does not settle.
- */
-function isLateRevocationOfLaterCharge(subscription: BillFnSubscription, notice: RevocationRead) {
-  return Boolean(
-    notice.occurredAt && notice.chargeId && notice.chargeId !== subscription.providerChargeId &&
-    !readMutationStartedAt(subscription) &&
-    orderProviderEvent(subscription, notice.occurredAt, notice.chargeId) === 'skip' &&
-    Date.parse(notice.periodStart ?? '') > Date.parse(subscription.currentPeriodStart ?? '')
-  );
-}
-
-/**
- * Whether a read of another charge shows that the provider will no longer return the charge a late revocation names: it
- * names a later charge or, on a `retired` price, the row's own charge as canceled, which is returned in place of any other.
- */
-function isFinalReadForLateRevocation(
-  subscription: BillFnSubscription, state: VerifiedBillingState, notice: RevocationRead, retired: boolean
-) {
-  return Date.parse(state.currentPeriodStart ?? '') > Date.parse(notice.periodStart ?? '') ||
-    (retired && state.subscriptionStatus === 'canceled' && matchesProviderStateReference(subscription, state, 'providerChargeId'));
 }
 
 /** StoreKit revocations and access-preserving observations must describe the bound charge. */
@@ -8699,14 +8614,9 @@ function isProviderEventOlderThanSubscription(subscription: BillFnSubscription, 
  * inside the open window of the committed provider mutation that set that
  * state (after the provider call started, up to and including when it
  * returned) cannot be ordered against the mutation and is never applied over
- * it: the subscription is reconciled with a provider read instead. An event on
- * a charge that keeps its own event time is ordered by that time.
+ * it: the subscription is reconciled with a provider read instead.
  */
-function orderProviderEvent(
-  subscription: BillFnSubscription,
-  occurredAt: string,
-  providerChargeId?: string
-): 'apply' | 'skip' | 'reconcile' {
+function orderProviderEvent(subscription: BillFnSubscription, occurredAt: string): 'apply' | 'skip' | 'reconcile' {
   const startedAt = readMutationStartedAt(subscription);
   const stateAt = readProviderStateOccurredAt(subscription);
   const startTime = startedAt ? parseProviderEventTime(startedAt) : null;
@@ -8714,13 +8624,6 @@ function orderProviderEvent(
   const incomingTime = parseProviderEventTime(occurredAt);
   if (startTime !== null && stateTime !== null && incomingTime !== null && incomingTime > startTime && incomingTime <= stateTime) {
     return 'reconcile';
-  }
-  const chargeEvent = asRecord(asRecord(subscription.metadata)?.[PROVIDER_CHARGE_EVENT_METADATA_KEY]);
-  const chargeTime = chargeEvent && providerChargeId && chargeEvent.providerChargeId === providerChargeId
-    ? parseProviderEventTime(readString(chargeEvent, 'occurredAt') ?? '')
-    : null;
-  if (chargeTime !== null && incomingTime !== null) {
-    return incomingTime < chargeTime ? 'skip' : 'apply';
   }
   return isProviderEventOlderThanSubscription(subscription, occurredAt) ? 'skip' : 'apply';
 }
@@ -8787,11 +8690,7 @@ async function reconcileMutationWindowEvent(
       requiredReference: input.requiredReference,
       selection: input.price ? { plan: input.plan, price: input.price } : undefined,
       eventChargeId: input.state.providerChargeId,
-      eventPeriodStart: input.state.currentPeriodStart,
       occurredAt: input.occurredAt,
-      late: isLateRevocationOfLaterCharge(subscription, {
-        chargeId: input.state.providerChargeId, periodStart: input.state.currentPeriodStart, occurredAt: input.occurredAt
-      }),
       // Only an event inside the window counts as covered by it; one signed after the mutation committed does not.
       ...(readMutationStartedAt(subscription) && input.occurredAt && orderProviderEvent(subscription, input.occurredAt) === 'reconcile'
         ? { windowStartedAt: readMutationStartedAt(subscription)! }

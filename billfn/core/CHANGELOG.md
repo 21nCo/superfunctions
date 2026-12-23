@@ -11,6 +11,4 @@
   `billfn.createCheckout()` directly. Deployments with trusted HTTP callers can
   accept their `customer` object by setting `checkout.allowClientCustomer`.
 - An Apple refund of an older charge no longer undoes access restored while
-  StoreKit was being read, and a newer event on another charge no longer settles
-  the refund of a later renewal without a StoreKit read. A reversal
-  of that renewal is ordered by its own refund.
+  StoreKit was being read.
