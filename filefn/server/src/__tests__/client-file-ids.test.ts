@@ -10,7 +10,7 @@ import type { Authorizer } from '@superfunctions/files';
 import { createDefaultAuthorizer, createFileFn, type FileFnConfig, type QuotaProvider } from '../index.js';
 import { getSchema, getSchemaMap } from '../schema.js';
 import { deriveImportId, generateFileFnId } from '../ids.js';
-import { storageRef } from '../storage-references.js';
+import { findStorageRefUse, storageRef } from '../storage-references.js';
 import {
   createKeyedSerializer,
   isValidClientFileId,
@@ -4387,9 +4387,8 @@ describe('expiry cleanup keeps its record until storage confirms removal', () =>
   });
 
   /** The `files` row an import of `storageKey` wrote before importObject refused upload keys. */
-  async function seedImportFileRow(database: Adapter, storageKey: string, fileId: string) {
+  async function seedImportFileRow(database: Adapter, storageKey: string, fileId: string, versionId = deriveImportId('ver', storageRef('durable', storageKey))) {
     const now = new Date().toISOString();
-    const versionId = deriveImportId('ver', storageRef('durable', storageKey));
     await database.create({
       model: 'files',
       data: {
@@ -4832,6 +4831,183 @@ describe('expiry cleanup keeps its record until storage confirms removal', () =>
     await app.fileFn.services.uploads.cleanupExpiredSessions();
     expect(storageFixture.objects.has(key)).toBe(false);
     expect(await app.readBytes(CLIENT_ID, 'user_a')).toBe('finalized bytes need cleanup');
+  });
+
+  describe('an unfinished import of an upload object (its files row, without its version)', () => {
+    /** An expired session whose object `importedKey` an import has claimed; `status` null keeps the session as it is. */
+    async function claimedByImport(kind: 'finalized' | 'stitched', status: 'refused' | null) {
+      const staged = kind === 'finalized'
+        ? await releasedFinalizedSession().then((released) => ({ ...released, importedKey: released.key }))
+        : await sessionWithTwoStitches().then((stitched) => ({ ...stitched, importedKey: stitched.usedKey }));
+      await staged.database.update({
+        model: 'uploadSessions',
+        where: [{ field: 'uploadSessionId', operator: 'eq', value: staged.session.uploadSessionId }],
+        data: { ...(status ? { status } : {}), expiresAt: new Date(Date.now() - 1000).toISOString() },
+        namespace: 'filefn',
+      });
+      const versionId = await seedImportFileRow(staged.database, staged.importedKey, IMPORT_ID);
+      const sweep = () => staged.app.fileFn.services.uploads.cleanupExpiredSessions();
+      expect(await sweep()).toMatchObject({ deletedSessions: 0 });
+      expect(staged.storageFixture.objects.has(staged.importedKey)).toBe(true);
+      expect(await rawSession(staged.database, staged.session.uploadSessionId)).toMatchObject({ status: status ?? 'aborted' });
+      return { ...staged, versionId, sweep };
+    }
+
+    it.each([
+      { kind: 'finalized', status: null },
+      { kind: 'finalized', status: 'refused' },
+      { kind: 'stitched', status: null },
+      { kind: 'stitched', status: 'refused' },
+    ] as const)('keeps a $kind object and its session (refused: $status) until the import is deleted, then removes both', async ({ kind, status }) => {
+      const { database, storageFixture, app, session, importedKey, sweep } = await claimedByImport(kind, status);
+      await app.fileFn.services.files.deleteFile(IMPORT_ID, { principalId: 'user_b' });
+      expect(await sweep()).toMatchObject({ deletedSessions: 1 });
+      expect(storageFixture.objects.has(importedKey)).toBe(false);
+      expect(await rawSession(database, session.uploadSessionId)).toBeNull();
+    });
+
+    it.each(['finalized', 'stitched'] as const)('keeps a %s object and drops its session once the import publishes', async (kind) => {
+      const { database, storageFixture, app, session, importedKey, versionId, sweep } = await claimedByImport(kind, null);
+      // The same owner resumes the import.
+      const size = storageFixture.objects.get(importedKey)!.byteLength;
+      expect(await app.fileFn.services.files.importObject({
+        storageKey: importedKey, fileId: IMPORT_ID, principalId: 'user_b', tenantId: null, fileName: 'imported.txt', mimeType: 'text/plain', size, policy: 'doc',
+      })).toMatchObject({ created: true, version: { versionId, storageKey: importedKey } });
+      expect(await sweep()).toMatchObject({ deletedSessions: 1 });
+      expect(await rawSession(database, session.uploadSessionId)).toBeNull();
+      expect(Buffer.from(await app.readBytes(IMPORT_ID, 'user_b'))).toHaveLength(size);
+    });
+
+    it.each(['abort', 'completion'] as const)('keeps the object on %s too', async (end) => {
+      const { database, storageFixture, app, session, usedKey, unusedKey } = await sessionWithTwoStitches();
+      await seedImportFileRow(database, usedKey, IMPORT_ID);
+      if (end === 'abort') await app.fileFn.services.uploads.abortSession(session.uploadSessionId, { principalId: 'user_a' }, session.token);
+      else expect((await session.complete()).status).toBe(200);
+      expect(storageFixture.objects.has(usedKey)).toBe(true);
+      expect(storageFixture.objects.has(unusedKey)).toBe(false);
+      expect(await rawSession(database, session.uploadSessionId)).toMatchObject({ status: end === 'abort' ? 'aborted' : 'completed' });
+      // Once the import is gone, the next sweep deletes the object.
+      await app.fileFn.services.files.deleteFile(IMPORT_ID, { principalId: 'user_b' });
+      if (end === 'abort') await expire(database, session.uploadSessionId);
+      await app.fileFn.services.uploads.cleanupExpiredSessions();
+      expect(storageFixture.objects.has(usedKey)).toBe(false);
+    });
+
+    it('keeps an object the import claimed on a target the session\'s policy no longer names', async () => {
+      const { database, storageFixture, app, session, usedKey, unusedKey } = await sessionWithTwoStitches();
+      await seedImportFileRow(database, usedKey, IMPORT_ID);
+      await database.update({
+        model: 'files', where: [{ field: 'fileId', operator: 'eq', value: IMPORT_ID }], data: { policy: 'test-import-policy' }, namespace: 'filefn',
+      });
+      app.fileFn.definePolicy('test-import-policy', { storageTarget: 'durable' });
+      app.fileFn.definePolicy('doc', { contentTypes: ['text/plain'], visibility: 'private', storageTarget: 'temporary' });
+      await app.fileFn.services.uploads.abortSession(session.uploadSessionId, { principalId: 'user_a' }, session.token);
+      expect(storageFixture.objects.has(usedKey)).toBe(true);
+      expect(storageFixture.objects.has(unusedKey)).toBe(false);
+    });
+
+    it('keeps an object whose import publishes, and whose file moves on to a newer version, during the reference lookup', async () => {
+      const { database, storageFixture, session, usedKey, unusedKey, app } = await sessionWithTwoStitches();
+      await expire(database, session.uploadSessionId);
+      const versionId = await seedImportFileRow(database, usedKey, IMPORT_ID);
+      const findMany = database.findMany.bind(database);
+      let reads = 0;
+      const spy = vi.spyOn(database, 'findMany').mockImplementation(async (params) => {
+        const rows = await findMany(params);
+        if (!params.where?.length && ['files', 'fileVersions'].includes(params.model) && ++reads === 1) {
+          await publishSeededImport(database, usedKey, IMPORT_ID, versionId);
+          await publishSeededImport(database, 'external/newer.txt', IMPORT_ID, 'ver_test_newer_version');
+          await database.update({
+            model: 'files', where: [{ field: 'fileId', operator: 'eq', value: IMPORT_ID }], data: { currentVersionId: 'ver_test_newer_version' }, namespace: 'filefn',
+          });
+        }
+        return rows;
+      });
+      expect(await app.fileFn.services.uploads.cleanupExpiredSessions()).toMatchObject({ deletedSessions: 1 });
+      spy.mockRestore();
+      expect(reads).toBe(2);
+      expect(storageFixture.objects.has(usedKey)).toBe(true);
+      expect(storageFixture.objects.has(unusedKey)).toBe(false);
+    });
+
+    it('keeps the session of a claimed object while another file uses the same key, until the claim ends', async () => {
+      const { database, storageFixture, session, usedKey, app } = await sessionWithTwoStitches();
+      await expire(database, session.uploadSessionId);
+      await seedImportFileRow(database, usedKey, IMPORT_ID);
+      // A copy of the object under the same key on another target, imported and published.
+      app.fileFn.definePolicy('test-copy-policy', { storageTarget: 'temporary' });
+      const copyVersionId = await seedImportFileRow(database, usedKey, 'file_importedCopy01', deriveImportId('ver', storageRef('temporary', usedKey)));
+      await publishSeededImport(database, usedKey, 'file_importedCopy01', copyVersionId);
+      await database.update({
+        model: 'files', where: [{ field: 'fileId', operator: 'eq', value: 'file_importedCopy01' }], data: { policy: 'test-copy-policy' }, namespace: 'filefn',
+      });
+      const sweep = () => app.fileFn.services.uploads.cleanupExpiredSessions();
+      expect(await sweep()).toMatchObject({ deletedSessions: 0 });
+      expect(storageFixture.objects.has(usedKey)).toBe(true);
+
+      for (const model of ['files', 'fileVersions']) {
+        await database.deleteMany({ model, where: [{ field: 'fileId', operator: 'in', value: [IMPORT_ID, 'file_importedCopy01'] }], namespace: 'filefn' });
+      }
+      expect(await sweep()).toMatchObject({ deletedSessions: 1 });
+      expect(storageFixture.objects.has(usedKey)).toBe(false);
+    });
+
+    it('reports the claim for the same key on every target a cleanup asks about', async () => {
+      const database = memoryAdapter();
+      const key = 'uploads/shared-key.txt';
+      await seedImportFileRow(database, key, IMPORT_ID);
+      const candidates = new Set([storageRef('durable', key), storageRef('temporary', key)]);
+      const use = await findStorageRefUse({ db: database, namespace: 'filefn', anyTarget: true }, candidates);
+      expect(use).toEqual({ referenced: new Set(), claimed: candidates });
+    });
+
+    /** An app that imports objects outside FileFn's upload keys. */
+    function importer() {
+      const database = memoryAdapter();
+      const app = createApp({ mode: 'multipart', database });
+      const importAs = (principalId: string, fileId: string, storageKey: string) => app.fileFn.services.files.importObject({
+        storageKey, fileId, principalId, tenantId: null, fileName: 'imported.txt', mimeType: 'text/plain', size: STITCHED.length, policy: 'doc',
+      });
+      return { database, app, objects: app.fixture.objects, importAs };
+    }
+
+    it('neither protects nor publishes the bytes when it lost its object to another import', async () => {
+      const { database, app, objects, importAs } = importer();
+      const key = 'external/shared-race.txt';
+      objects.set(key, Buffer.from(STITCHED));
+      await importAs('user_a', 'file_importWinner1', key);
+      const versionId = await seedImportFileRow(database, key, IMPORT_ID);
+      const sharedVersionId = await seedImportFileRow(database, key, 'file_importShared1', 'ver_test_shared_version');
+      await publishSeededImport(database, key, 'file_importShared1', sharedVersionId);
+
+      await app.fileFn.services.files.deleteFile('file_importWinner1', { principalId: 'user_a' });
+      expect(objects.has(key)).toBe(true);
+      await app.fileFn.services.files.deleteFile('file_importShared1', { principalId: 'user_b' });
+      expect(objects.has(key)).toBe(false);
+
+      const claim = { ownerId: 'user_b', currentVersionId: versionId };
+      expect(await fileRows(database, IMPORT_ID)).toMatchObject([claim]);
+      await expect(importAs('user_b', IMPORT_ID, key)).rejects.toMatchObject({ code: 'FILEFN_IMPORT_OBJECT_NOT_FOUND' });
+      expect(await versionRows(database, IMPORT_ID)).toEqual([]);
+      expect(await fileRows(database, IMPORT_ID)).toMatchObject([claim]);
+    });
+
+    it('keeps the live row of another file that points at a deleted file version', async () => {
+      const { database, app, objects, importAs } = importer();
+      for (const key of ['external/source.txt', 'external/other.txt']) objects.set(key, Buffer.from(STITCHED));
+      const deleted = await importAs('user_a', 'file_liveSource1', 'external/source.txt');
+      await importAs('user_a', 'file_liveOther01', 'external/other.txt');
+      await database.update({
+        model: 'files',
+        where: [{ field: 'fileId', operator: 'eq', value: 'file_liveOther01' }],
+        data: { currentVersionId: deleted.version.versionId },
+        namespace: 'filefn',
+      });
+
+      await app.fileFn.services.files.deleteFile('file_liveSource1', { principalId: 'user_a' });
+      expect(await fileRows(database, 'file_liveOther01')).toMatchObject([{ ownerId: 'user_a' }]);
+      expect([...objects.keys()]).toEqual(['external/other.txt']);
+    });
   });
 
   it('keeps the stitched objects of an aborted session when the reference lookup fails, for the sweep to delete', async () => {

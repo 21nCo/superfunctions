@@ -21,7 +21,7 @@ import { parseRequestedFileId, SERIALIZED_WAIT_TIMEOUT_MS } from './file-id.js';
 import { assertValidUploadInit, type UploadInitInput } from './input.js';
 import { createFileCommitLock, runFileFnSerialized } from '../files/file-commit-lock.js';
 import { isAnonymousContext } from '../authz/ownership.js';
-import { findReferencedStorageRefs, isObjectAbsent, isUploadAbsent, storageRef } from '../storage-references.js';
+import { findStorageRefUse, isObjectAbsent, isUploadAbsent, storageRef, type StorageRefUse } from '../storage-references.js';
 import {
   createUploadStartedEvent,
   createPartRecordedEvent,
@@ -378,10 +378,10 @@ async function forEachBodyChunk(
   throw new Error('Unsupported body type for proxy upload');
 }
 
-/** One reference lookup: the refs in use, and the storage target its keys were checked (and are deleted) on. */
+/** One reference lookup: what uses the refs, and the storage target its keys were checked (and are deleted) on. */
 interface ReferenceCheck {
   target: StorageTargetName | undefined;
-  referenced: ReadonlySet<string>;
+  use: StorageRefUse;
 }
 
 /** The storage target a completion wrote its objects to; its session's policy may name another by now. */
@@ -723,10 +723,10 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     return resolveStorageTarget(policies.get(session.policy) ?? {});
   }
 
-  // Which of these keys a version or artifact uses: one lookup, whatever their number.
+  // What uses these keys: one lookup, whatever their number.
   async function checkReferences(keys: Iterable<string>, target: StorageTargetName | undefined): Promise<ReferenceCheck> {
     const candidates = new Set([...keys].map((key) => attemptRef(key, target)));
-    return { target, referenced: await findReferencedStorageRefs({ db, namespace, policies, anyTarget: true }, candidates) };
+    return { target, use: await findStorageRefUse({ db, namespace, policies, anyTarget: true }, candidates) };
   }
 
   // An undefined target (a session without its policy) is storage's own
@@ -735,16 +735,23 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     return storageRef(target ?? resolveStorageTarget({}), key);
   }
 
-  function isReferenced(check: ReferenceCheck, key: string): boolean {
-    return check.referenced.has(attemptRef(key, check.target));
+  // 'claimed' while an unfinished import may still publish the object, or be
+  // deleted and leave nothing that names it: the object and the session row
+  // that records it both stay. It wins over a reference, which may be to a copy
+  // under the same key on another target. 'referenced' when a version or
+  // artifact uses the object: its file owns it.
+  function objectUse(check: ReferenceCheck, key: string): 'referenced' | 'claimed' | 'unused' {
+    const ref = attemptRef(key, check.target);
+    if (check.use.claimed.has(ref)) return 'claimed';
+    return check.use.referenced.has(ref) ? 'referenced' : 'unused';
   }
 
   // Deletes a proxy object a completion stitched that nothing uses (the
   // completion lost its claim, failed or was refused). It is kept when the
-  // session's own publication or version, or any other version or artifact (an
-  // object imported before importObject refused such keys), uses it, or when a
-  // read failure or a session from before per-session keys leaves that in
-  // doubt. Returns whether it was deleted.
+  // session's own publication or version uses it, when another file does (a
+  // version or artifact, or an unfinished import, from before importObject
+  // refused such keys), or when a read failure or a session from before
+  // per-session keys leaves that in doubt. Returns whether it was deleted.
   async function deleteAttemptObject(session: UploadSession, key: string, target: StorageTargetName | undefined): Promise<boolean> {
     if (!ownsAttemptObjects(session)) return false;
     const check = await checkReferences([key], target).catch(() => undefined);
@@ -757,13 +764,16 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
 
   // Deletes one object `check` looked up, on the target it was checked on.
   // 'kept' when the object is not this cleanup's to delete, 'failed' when a
-  // read or the delete failed (the object may be left behind unreferenced).
+  // read or the delete failed or an unfinished import claims the object (it may
+  // be left behind unreferenced).
   async function removeAttemptObject(
     session: UploadSession,
     key: string,
     check: ReferenceCheck,
   ): Promise<'deleted' | 'kept' | 'failed'> {
-    if (!ownsAttemptObjects(session) || !storage.deleteObject || isReferenced(check, key)) return 'kept';
+    if (!ownsAttemptObjects(session) || !storage.deleteObject) return 'kept';
+    const use = objectUse(check, key);
+    if (use !== 'unused') return use === 'claimed' ? 'failed' : 'kept';
     try {
       const now = await readSession(session.uploadSessionId);
       if (now?.completionPublication?.storageKey === key) return 'kept';
@@ -1027,10 +1037,11 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
   // pre-allocated versionId) may share a key. Callers only pass refused or
   // aborted sessions, which no completion can publish any more, so nothing can
   // newly reference the object while this runs.
-  // Returns false when the delete failed, unless storage answered that this
-  // object is gone (an ambiguous 404 keeps the record for a retry). `check` is
-  // the caller's reference lookup over this session's own key; `wroteThere`
-  // says the caller's completion itself wrote to its target.
+  // Returns false when an unfinished import claims the object, or when the
+  // delete failed, unless storage answered that this object is gone (an
+  // ambiguous 404 keeps the record for a retry). `check` is the caller's
+  // reference lookup over this session's own key; `wroteThere` says the
+  // caller's completion itself wrote to its target.
   async function deleteOwnUnpublishedObject(session: UploadSession, check: ReferenceCheck, wroteThere = false): Promise<boolean> {
     if (!storage.deleteObject || !ownsFinalObject(session)) {
       return true;
@@ -1040,9 +1051,8 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     const policy = policies.get(session.policy);
     // Checked on another target: the policy moved meanwhile, so nothing is known here.
     if (!wroteThere && (!policy || check.target !== resolveStorageTarget(policy))) return false;
-    if (isReferenced(check, session.storageKey)) {
-      return true;
-    }
+    const use = objectUse(check, session.storageKey);
+    if (use !== 'unused') return use === 'referenced';
     try {
       await storage.deleteObject({ key: session.storageKey, target: check.target });
       return true;
@@ -1083,12 +1093,17 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
 
   // Deletes these objects of a session, on the target `check` looked them up
   // on, except those a version or artifact uses: their file owns them. Returns
-  // false when a delete failed, unless storage answered that the object is gone.
+  // false when an unfinished import claims one, or when a delete failed, unless
+  // storage answered that the object is gone.
   async function deleteUnreferenced(keys: string[], check: ReferenceCheck): Promise<boolean> {
     if (!storage.deleteObject) return true;
     let allDeleted = true;
     for (const key of keys) {
-      if (isReferenced(check, key)) continue;
+      const use = objectUse(check, key);
+      if (use !== 'unused') {
+        if (use === 'claimed') allDeleted = false;
+        continue;
+      }
       try {
         await storage.deleteObject({ key, target: check.target });
       } catch (error) {
@@ -1151,8 +1166,9 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
 
   // Deletes the objects the session's claims stitched, for a session no
   // completion can publish any more (aborted), except those a version or
-  // artifact uses: their file owns them. Returns false when a read or a delete
-  // failed: the session row, which records them, is then kept for the sweep.
+  // artifact uses: their file owns them. Returns false when an unfinished
+  // import claims one, or a read or a delete failed: the session row, which
+  // records them, is then kept for the sweep.
   // `checked` is a lookup the caller already ran over claimStitchKeys.
   async function deleteClaimStitch(session: UploadSession, checked?: ReferenceCheck): Promise<boolean> {
     if (!session.completionClaim || !ownsAttemptObjects(session)) return true;
@@ -1624,8 +1640,8 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
 
   // Deletes a completed session's proxy part objects and the objects its
   // version does not use (`unusedKeys`, see the publication), then its part
-  // rows. The rows are kept while any delete failed: they are how the expiry
-  // sweep finds the session again.
+  // rows. The rows are kept while any delete failed or an unfinished import
+  // claims an object: they are how the expiry sweep finds the session again.
   async function deleteCompletedUploads(session: UploadSession, unusedKeys: string[], check: ReferenceCheck): Promise<void> {
     const partsDeleted = await deleteProxyTempPartObjects(session);
     if (!(await deleteUnreferenced(unusedKeys, check)) || !partsDeleted) return;
@@ -3121,9 +3137,9 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
             }
             for (const key of keys) candidateRefs.add(storageRef(target, key));
         }
-        const referenced = await findReferencedStorageRefs({ db, namespace, policies, anyTarget: true }, candidateRefs);
+        const use = await findStorageRefUse({ db, namespace, policies, anyTarget: true }, candidateRefs);
 
-        const checkFor = (session: UploadSession): ReferenceCheck => ({ target: checkedTargets.get(session.uploadSessionId), referenced });
+        const checkFor = (session: UploadSession): ReferenceCheck => ({ target: checkedTargets.get(session.uploadSessionId), use });
 
         for (const session of expiredSessions) {
             const check = checkFor(session);
