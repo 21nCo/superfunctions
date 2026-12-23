@@ -106,11 +106,17 @@ Workers cron trigger; filefn does not schedule it.
 A session row is the only record of what its upload left in storage, so the
 sweep keeps it until storage confirms the cleanup. A multipart upload whose
 abort fails stays recorded until an abort succeeds or the session's storage
-target answers `NoSuchUpload` for it; without the session's policy that target
-is unknown, so the sweep neither aborts the upload nor deletes the session's
-own object until the policy is back. An unfinished session it keeps is ended as
+target answers `NoSuchUpload` for it. The sweep deletes and aborts nothing of a
+session whose storage target it cannot confirm: its policy is missing or changed
+target while the sweep ran, or another policy moved onto or off that target
+meanwhile. It keeps the session and its part rows for the next sweep, logs one
+warning with the session ID and the policy name, and never uses the default
+target for a missing policy. A policy that moved before the sweep started is not
+detected. An unfinished session it keeps is ended as
 aborted, so a stale completion claim does not hold up deleting its file; a
-refused one stays refused. Deleting a file likewise aborts nothing for a session
+refused one stays refused. One that an earlier FileFn left partly published
+stays as it is, since its file may use the object, and deleting that file can
+answer `409` until the policy is back. Deleting a file likewise aborts nothing for a session
 without its policy. An expired multipart session's
 own object, which a failed or stalled completion may have finalized, is deleted
 once the sweep has ended the session as aborted (a version or artifact that

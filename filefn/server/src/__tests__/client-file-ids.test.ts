@@ -3390,6 +3390,19 @@ describe('upload completion fencing (FILE-19)', () => {
       return { shared, storageFixture, app, staged, v };
     }
 
+    it('the expiry sweep leaves an old partly published session as it is without its policy, and finishes it once the policy is back', async () => {
+      const { shared, app, staged } = await legacyCrashState({ status: 'completing' });
+      await setSession(shared, staged.uploadSessionId, { policy: 'test-removed-policy', expiresAt: new Date(Date.now() - 1000).toISOString() });
+      await app.fileFn.cleanupExpiredSessions();
+      // Ending it as aborted would let a later sweep delete the object its file points at.
+      expect(await rawSession(shared, staged.uploadSessionId)).toMatchObject({ status: 'completing' });
+
+      await setSession(shared, staged.uploadSessionId, { policy: 'doc' });
+      await app.fileFn.cleanupExpiredSessions();
+      expect(await rawSession(shared, staged.uploadSessionId)).toMatchObject({ status: 'completed' });
+      expect(await app.readBytes(CLIENT_ID, 'user_a')).toBe('legacy');
+    });
+
     it('the expiry sweep finishes an old partly published session instead of deleting it', async () => {
       const { shared, app, staged, v } = await legacyCrashState();
       await setSession(shared, staged.uploadSessionId, { expiresAt: new Date(Date.now() - 1000).toISOString() });
@@ -5041,6 +5054,250 @@ describe('expiry cleanup keeps its record until storage confirms removal', () =>
       await app.fileFn.services.files.deleteFile('file_liveSource1', { principalId: 'user_a' });
       expect(await fileRows(database, 'file_liveOther01')).toMatchObject([{ ownerId: 'user_a' }]);
       expect([...objects.keys()]).toEqual(['external/other.txt']);
+    });
+  });
+
+  describe('a session whose storage target the sweep cannot confirm', () => {
+    const POLICY = 'test-session-policy';
+    const OTHER_POLICY = 'test-other-policy';
+
+    /** An expired session on POLICY with an unused object `key`, and an app per set of policies. */
+    async function expiredOnPolicy(kind: 'finalized' | 'stitched') {
+      const staged = kind === 'finalized'
+        ? await releasedFinalizedSession().then((released) => ({ ...released, key: released.key }))
+        : await sessionWithTwoStitches().then((stitched) => ({ ...stitched, key: stitched.usedKey }));
+      const { database, storageFixture, session, key } = staged;
+      const setSession = (data: Record<string, unknown>) => database.update({
+        model: 'uploadSessions', where: [{ field: 'uploadSessionId', operator: 'eq', value: session.uploadSessionId }], data, namespace: 'filefn',
+      });
+      await setSession({ policy: POLICY });
+      await expire(database, session.uploadSessionId);
+      const deleted: Array<{ key: string; target?: string }> = [];
+      const deleteObject = storageFixture.storage.deleteObject.bind(storageFixture.storage);
+      storageFixture.storage.deleteObject = async (input) => {
+        deleted.push(input);
+        return deleteObject(input);
+      };
+      const start = (targets: Record<string, string>) => {
+        const warn = vi.fn();
+        const fileFn = createFileFn({
+          database,
+          storage: storageFixture.storage,
+          policies: Object.entries(targets).map(([name, storageTarget]) => ({ name, storageTarget })),
+          observability: { logger: { warn } },
+        });
+        return { fileFn, warn, sweep: () => fileFn.cleanupExpiredSessions(), kept: () => warn.mock.calls.filter(([message]) => message.includes('storage target could not be confirmed')) };
+      };
+      const expectKept = async (kept: unknown[][]) => {
+        expect(storageFixture.objects.has(key)).toBe(true);
+        expect(await rawSession(database, session.uploadSessionId)).toMatchObject({ status: 'aborted' });
+        expect(kept).toEqual([[expect.any(String), { uploadSessionId: session.uploadSessionId, policy: POLICY }]]);
+      };
+      const expectRemoved = async (target: string) => {
+        expect(deleted).toContainEqual({ key, target });
+        expect(storageFixture.objects.has(key)).toBe(false);
+        expect(await rawSession(database, session.uploadSessionId)).toBeNull();
+      };
+      return { database, storageFixture, app: staged.app, session, key, setSession, deleted, start, expectKept, expectRemoved };
+    }
+
+    it.each(['finalized', 'stitched'] as const)('keeps a %s object, its session and its part rows while the policy is missing, and removes them once it is back', async (kind) => {
+      const { database, deleted, start, expectKept, expectRemoved } = await expiredOnPolicy(kind);
+      const parts = () => database.findMany({ model: 'uploadParts', where: [], namespace: 'filefn' });
+      const without = start({});
+      expect(await without.sweep()).toMatchObject({ deletedSessions: 0 });
+      expect(deleted).toEqual([]);
+      expect(await parts()).toHaveLength(1);
+      await expectKept(without.kept());
+
+      expect(await start({ [POLICY]: 'temporary' }).sweep()).toMatchObject({ deletedSessions: 1 });
+      await expectRemoved('temporary');
+      expect(deleted.every(({ target }) => target === 'temporary')).toBe(true);
+      expect(await parts()).toEqual([]);
+    });
+
+    it.each((['finalized', 'stitched'] as const).flatMap((kind) => [
+      { kind, moved: 'its policy moves', name: POLICY, from: 'temporary', to: 'durable' },
+      { kind, moved: 'another policy moves onto its target', name: OTHER_POLICY, from: 'durable', to: 'temporary' },
+      { kind, moved: 'another policy moves off its target', name: OTHER_POLICY, from: 'temporary', to: 'durable' },
+    ]).flatMap((move) => [
+      { ...move, during: 'the first read', model: 'uploadSessions' },
+      { ...move, during: 'the reference lookup', model: 'fileVersions' },
+    ]))('deletes nothing of a $kind session when $moved during $during', async ({ kind, name, from, to, model }) => {
+      const { database, deleted, start, expectKept, expectRemoved } = await expiredOnPolicy(kind);
+      const { fileFn, sweep, kept } = start({ [POLICY]: 'temporary', [name]: from });
+      const findMany = database.findMany.bind(database);
+      const spy = vi.spyOn(database, 'findMany').mockImplementation((params) => {
+        if (params.model === model) fileFn.definePolicy(name, { storageTarget: to });
+        return findMany(params);
+      });
+      expect(await sweep()).toMatchObject({ deletedSessions: 0 });
+      spy.mockRestore();
+      expect(deleted).toEqual([]);
+      await expectKept(kept());
+
+      expect(await sweep()).toMatchObject({ deletedSessions: 1 });
+      await expectRemoved(name === POLICY ? to : 'temporary');
+    });
+
+    it.each(['finalized', 'stitched'] as const)('keeps a %s object when the policy moves between ending the session and the delete', async (kind) => {
+      const { database, key, deleted, start, expectKept, expectRemoved } = await expiredOnPolicy(kind);
+      const { fileFn, sweep, kept } = start({ [POLICY]: 'temporary' });
+      const update = database.update.bind(database);
+      const spy = vi.spyOn(database, 'update').mockImplementation(async (params) => {
+        const result = await update(params);
+        if ((params.data as { status?: string }).status === 'aborted') fileFn.definePolicy(POLICY, { storageTarget: 'durable' });
+        return result;
+      });
+      expect(await sweep()).toMatchObject({ deletedSessions: 0 });
+      spy.mockRestore();
+      expect(deleted.map((input) => input.key)).not.toContain(key);
+      await expectKept(kept());
+
+      expect(await sweep()).toMatchObject({ deletedSessions: 1 });
+      await expectRemoved('durable');
+    });
+
+    it('deletes nothing more of a session in this sweep once its policy moved, also when it moves back', async () => {
+      const { database, deleted, start, expectKept, expectRemoved } = await expiredOnPolicy('stitched');
+      const { fileFn, sweep, kept } = start({ [POLICY]: 'temporary' });
+      const { update, findOne } = { update: database.update.bind(database), findOne: database.findOne.bind(database) };
+      const targets = ['durable', 'temporary'];
+      let deletedBefore: number | undefined;
+      const spies = [
+        vi.spyOn(database, 'update').mockImplementation(async (params) => {
+          if ((params.data as { status?: string }).status === 'aborted') deletedBefore = deleted.length;
+          return update(params);
+        }),
+        // Read right before the delete of each stitched object: the policy moves, then moves back.
+        vi.spyOn(database, 'findOne').mockImplementation(async (params) => {
+          if (deletedBefore !== undefined && params.model === 'fileVersions' && targets.length) fileFn.definePolicy(POLICY, { storageTarget: targets.shift()! });
+          return findOne(params);
+        }),
+      ];
+      expect(await sweep()).toMatchObject({ deletedSessions: 0 });
+      spies.forEach((spy) => spy.mockRestore());
+      expect(targets).toEqual([]);
+      expect(deleted.slice(deletedBefore).filter((input) => input.key.includes('.ctest'))).toEqual([]);
+      await expectKept(kept());
+
+      expect(await sweep()).toMatchObject({ deletedSessions: 1 });
+      await expectRemoved('temporary');
+    });
+
+    it('keeps every session of a policy that moved during this sweep, also when it moves back before the next session', async () => {
+      const { database, app, session, deleted, start } = await expiredOnPolicy('stitched');
+      const second = await app.stage('user_a', 'file_secondSession01', 'second session');
+      await database.update({
+        model: 'uploadSessions', where: [{ field: 'uploadSessionId', operator: 'eq', value: second.uploadSessionId }], data: { policy: POLICY }, namespace: 'filefn',
+      });
+      await expire(database, second.uploadSessionId);
+      const { fileFn, warn, sweep, kept } = start({ [POLICY]: 'temporary' });
+      const findMany = database.findMany.bind(database);
+      const spy = vi.spyOn(database, 'findMany').mockImplementation((params) => {
+        if (params.model === 'fileVersions') fileFn.definePolicy(POLICY, { storageTarget: 'durable' });
+        return findMany(params);
+      });
+      warn.mockImplementation(() => fileFn.definePolicy(POLICY, { storageTarget: 'temporary' }));
+      expect(await sweep()).toMatchObject({ deletedSessions: 0 });
+      spy.mockRestore();
+      expect(deleted).toEqual([]);
+      expect(kept()).toHaveLength(2);
+      for (const { uploadSessionId } of [session, second]) expect(await rawSession(database, uploadSessionId)).toMatchObject({ status: 'aborted' });
+
+      expect(await sweep()).toMatchObject({ deletedSessions: 2 });
+    });
+
+    it('leaves the target of the part objects to the storage when a completion call finishes a publication without its policy', async () => {
+      const { database, storageFixture, session, key, deleted, setSession } = await expiredOnPolicy('stitched');
+      const row = (await database.findOne<{ completionVersionId: string }>({
+        model: 'uploadSessions', where: [{ field: 'uploadSessionId', operator: 'eq', value: session.uploadSessionId }], namespace: 'filefn',
+      }))!;
+      await setSession({
+        status: 'publishing',
+        completionPublication: { versionId: row.completionVersionId, storageKey: key, checksumSha256Base64: null, baseVersionId: null, unusedKeys: [] },
+      });
+      expect((await session.complete()).status).toBe(200);
+      expect(storageFixture.objects.has(key)).toBe(true);
+      // A storage router has its own default target, which need not be FileFn's.
+      expect(deleted.length).toBeGreaterThan(0);
+      expect(deleted.every(({ target }) => target === undefined)).toBe(true);
+    });
+
+    it('logs a completed session whose policy moves while a delete of its part objects fails', async () => {
+      const { app, database, storageFixture, session, setSession, start } = await expiredOnPolicy('stitched');
+      const published = await app.stage('user_a', CLIENT_ID, 'published');
+      expect((await published.complete()).status).toBe(200);
+      const row = (await database.findOne<{ completionPublication: unknown }>({
+        model: 'uploadSessions', where: [{ field: 'uploadSessionId', operator: 'eq', value: published.uploadSessionId }], namespace: 'filefn',
+      }))!;
+      await setSession({ status: 'completed', completionPublication: row.completionPublication });
+      const { fileFn, sweep, kept } = start({ [POLICY]: 'temporary' });
+      storageFixture.storage.deleteObject = async () => {
+        fileFn.definePolicy(POLICY, { storageTarget: 'durable' });
+        throw new Error('test-delete-failed');
+      };
+      await sweep();
+      expect(kept()).toEqual([[expect.any(String), { uploadSessionId: session.uploadSessionId, policy: POLICY }]]);
+      expect(await database.findMany({ model: 'uploadParts', where: [], namespace: 'filefn' })).toHaveLength(1);
+    });
+
+    it('ends a stale completing proxy session without its policy, so its file can be deleted', async () => {
+      const { database, app, session, deleted, setSession, start } = await expiredOnPolicy('stitched');
+      expect((await (await app.stage('user_a', CLIENT_ID, 'published')).complete()).status).toBe(200);
+      await setSession({ status: 'completing' });
+      deleted.length = 0;
+      await start({ doc: 'durable' }).sweep();
+      expect(deleted).toEqual([]);
+      expect(await rawSession(database, session.uploadSessionId)).toMatchObject({ status: 'aborted' });
+      await app.fileFn.services.files.deleteFile(CLIENT_ID, { principalId: 'user_a' });
+      expect(await fileRows(database, CLIENT_ID)).toEqual([]);
+    });
+
+    it.each([
+      { mode: 'multipart' as const, kept: 0 },
+      { mode: 'proxy' as const, kept: 1 },
+    ])('leaves $kept part rows of a completed $mode session without its policy', async ({ mode, kept }) => {
+      const database = memoryAdapter();
+      const app = createApp({ mode, database });
+      const session = await app.stage('user_a', CLIENT_ID, 'completed bytes');
+      const [part] = await database.findMany<Record<string, unknown>>({ model: 'uploadParts', where: [], namespace: 'filefn' });
+      expect((await session.complete()).status).toBe(200);
+      // Left by a cleanup that failed.
+      await database.create({ model: 'uploadParts', data: part, namespace: 'filefn' });
+      await database.update({
+        model: 'uploadSessions', where: [{ field: 'uploadSessionId', operator: 'eq', value: session.uploadSessionId }], data: { policy: POLICY }, namespace: 'filefn',
+      });
+      const parts = () => database.findMany({ model: 'uploadParts', where: [], namespace: 'filefn' });
+      await app.fileFn.cleanupExpiredSessions();
+      expect(await parts()).toHaveLength(kept);
+      app.fileFn.definePolicy(POLICY, { storageTarget: 'durable' });
+      await app.fileFn.cleanupExpiredSessions();
+      expect(await parts()).toEqual([]);
+      expect(await app.readBytes(CLIENT_ID, 'user_a')).toBe('completed bytes');
+    });
+
+    it('finishes an expired publication without its policy, and deletes its unused objects once the policy is back', async () => {
+      const { database, storageFixture, app, session, key, deleted, setSession, start } = await expiredOnPolicy('stitched');
+      const published = `${key}-published`;
+      storageFixture.objects.set(published, Buffer.from(STITCHED));
+      const row = (await database.findOne<{ completionVersionId: string }>({
+        model: 'uploadSessions', where: [{ field: 'uploadSessionId', operator: 'eq', value: session.uploadSessionId }], namespace: 'filefn',
+      }))!;
+      await setSession({
+        status: 'publishing',
+        completionPublication: { versionId: row.completionVersionId, storageKey: published, checksumSha256Base64: null, baseVersionId: null, unusedKeys: [key] },
+      });
+      const without = start({});
+      await without.sweep();
+      expect(await rawSession(database, session.uploadSessionId)).toMatchObject({ status: 'completed' });
+      expect(await app.readBytes(CLIENT_ID, 'user_a')).toBe(STITCHED);
+      expect(deleted).toEqual([]);
+      expect(without.kept()).toHaveLength(1);
+
+      await start({ [POLICY]: 'temporary' }).sweep();
+      expect(deleted).toContainEqual({ key, target: 'temporary' });
+      expect(await app.readBytes(CLIENT_ID, 'user_a')).toBe(STITCHED);
     });
   });
 
