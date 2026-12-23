@@ -42,9 +42,9 @@ interface FileFn extends FileProvider {
 | `rateLimiter` | `RateLimiter` | undefined | Single global rate limiter. |
 | `rateLimit` | `{ mode?, algorithm?, limits? }` | undefined | Per-route rate limits; mode is `"strict"`, `"best-effort"`, or `"local"`. |
 | `observability` | `ObservabilityInput<FileFnObservationEvent>` | undefined | Shared logging, typed events, metrics, traces and request observations. |
-| `authorizer` | `Authorizer` | Built-in rules for ownership, tenant-shared files, public files and matching read grants, with bounded listing | Passing any authorizer, including `createDefaultAuthorizer`, selects the custom list path. See [Listing](/docs/core-concepts/visibility#listing). |
-| `listScanLimit` | `number` | `500` | Rejected-row budget for a built-in list request, including rows whose grants were revoked. A page can end early at this limit. |
-| `listCursorKey` | `string \| Uint8Array` | — | Optional secret of at least 32 bytes to seal built-in list continuations after rejected rows. See [Listing](/docs/core-concepts/visibility#listing). |
+| `authorizer` | `Authorizer` | Built-in rules for ownership, tenant-shared files, public files and matching read grants, with bounded listing | Passing any authorizer, including `createDefaultAuthorizer`, selects the custom list path and requires `listCursorKey`. See [Listing](/docs/core-concepts/visibility#listing). |
+| `listScanLimit` | `number` | `500` | Row budget for one list request: with an `authorizer`, the most files it is asked about; with the built-in rules, the most rejected rows, including rows whose grants were revoked. A page can end early at this limit. |
+| `listCursorKey` | `string \| Uint8Array` | — | Secret of at least 32 bytes that seals list cursors. Required with an `authorizer`; `createFileFn` throws without it. Optional with the built-in rules, where it seals continuations after rejected rows. See [Listing](/docs/core-concepts/visibility#listing). |
 | `namespace` | `string` | `"filefn"` | Table prefix. |
 | `basePath` | `string` | root | Path prefix the router serves under, e.g. `"/files"`. See [Cloudflare Workers](/docs/recipes/cloudflare-workers). |
 | `runtime` | `{ defer?(work: Promise<unknown>): void }` | undefined | Receives background work (queue-less processing, observability event delivery); wire to `ctx.waitUntil` on Workers. |
@@ -278,8 +278,15 @@ const authorizer = composeAuthorizers([
   createDefaultAuthorizer({ db, namespace: "filefn" }),
 ]);
 
-const fileFn = createFileFn({ db, storage, authorizer });
+const fileFn = createFileFn({
+  db,
+  storage,
+  authorizer,
+  listCursorKey: process.env.FILEFN_LIST_CURSOR_KEY!,
+});
 ```
+
+`listCursorKey` is required with an `authorizer`: a secret of at least 32 bytes that seals list cursors. `GET /` asks your `canRead` about at most `listScanLimit` files per request, so a page can be short or empty and still have a `nextCursor`. See [Listing with your own authorizer](/docs/core-concepts/visibility#listing-with-your-own-authorizer).
 
 ## Authoring a custom QuotaProvider
 

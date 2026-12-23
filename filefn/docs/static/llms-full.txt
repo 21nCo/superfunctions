@@ -3155,7 +3155,28 @@ Four-digit UTC ISO timestamps such as `2026-03-20T12:00:00.123Z` sort chronologi
 
 Built-in listing accepts the existing tuple cursor and a bare file ID the caller can list. A cursor with control characters, an oversized file ID or timestamp, or a bare ID that does not exactly match a listable file starts the list over. A cursor issued mid-tie by an earlier version may skip a file once if its file-ID order differs from the database collation.
 
-Passing an explicit `authorizer`, including one created by `createDefaultAuthorizer`, selects the custom listing path. That path evaluates the files and the caller's grants before sorting and paging.
+### Listing with your own authorizer
+
+Passing an explicit `authorizer`, including one created by `createDefaultAuthorizer`, selects the custom listing path. `GET /` then walks the files of the whole namespace in the same order as the built-in listing, newest `updatedAt` first and then by file ID in the database's collation, and returns those that `authorizer.canRead` allows or that a read grant names the caller for. A custom authorizer decides across tenants, so check `file.tenantId` in yours.
+
+One request asks the authorizer about at most `listScanLimit` files (default 500). When it reaches that limit, the page ends with the files found so far, possibly none, and a `nextCursor`. Keep following `nextCursor` until it is absent. A short or empty page can show a caller that the request passed files they can't read, but not which ones. An authorizer that denies most files gives many short or empty pages: omit `authorizer` if the built-in rules are enough, or raise the limit if your authorizer is cheap.
+
+This path needs a `listCursorKey`, and `createFileFn` throws without a valid one. Generate a random secret, for example with `openssl rand -base64 32`, keep it with your other secrets, and give every instance serving the same list the same value:
+
+```ts
+const fileFn = createFileFn({
+  database,
+  storage,
+  authorizer,
+  listCursorKey: process.env.FILEFN_LIST_CURSOR_KEY!,
+});
+```
+
+On Cloudflare Workers, store it with `wrangler secret put FILEFN_LIST_CURSOR_KEY` and pass `env.FILEFN_LIST_CURSOR_KEY`. Every cursor on this path is sealed with the key, so it says nothing about the file a page ended on, and listing resumes after that position even if the file has been deleted.
+
+A cursor from an earlier version still resumes when the file it names exists and the caller can read it. A tuple resumes only if that file has not been updated since. A bare file ID resumes at the file's current position, so if the file was updated, the list can repeat files. Otherwise the list starts over. Looking that file up counts as one file toward `listScanLimit`. Earlier versions ordered files with the same `updatedAt` by a locale comparison (`file_a` before `file_B`) instead of the database's collation. A cursor taken between two such files resumes after its file in the new order, so the rest of that listing can skip or repeat files with that same `updatedAt`. Start the list again after upgrading if that matters.
+
+The database reads `(updatedAt, fileId)` ranges over the whole files table. For a large table, create that index by hand, with the columns' own collation; `getSchema()` does not declare it. On PostgreSQL that is `CREATE INDEX <namespace>_files_list_idx ON <files table> (<updatedAt column>, <fileId column>)`.
 
 ## How visibility resolves at request time
 
@@ -3667,7 +3688,7 @@ See [Core Concepts › Grants](../core-concepts/grants) for the conceptual overv
 
 ## Enabling
 
-Grants are available by default. With `authorizer` omitted, the TypeScript server uses the built-in rules for ownership, tenant-shared files, public files and read grants that name the caller's user or tenant, with bounded file listing. Role grants are not matched by the built-in rules; use `createDefaultAuthorizer` (below) for them. Passing any `authorizer`, including `createDefaultAuthorizer`, selects the custom list path. See [Listing](/docs/core-concepts/visibility#listing).
+Grants are available by default. With `authorizer` omitted, the TypeScript server uses the built-in rules for ownership, tenant-shared files, public files and read grants that name the caller's user or tenant, with bounded file listing. Role grants are not matched by the built-in rules; use `createDefaultAuthorizer` (below) for them. Passing any `authorizer`, including `createDefaultAuthorizer`, selects the custom list path and requires `listCursorKey`. See [Listing](/docs/core-concepts/visibility#listing).
 
 To use the grants-aware default authorizer explicitly (for example, for role grants or to compose it with your own rules), pass it in:
 
@@ -3679,6 +3700,7 @@ const authorizer = createDefaultAuthorizer({ db, namespace: "filefn" });
 const fileFn = createFileFn({
   database: db, storage,
   authorizer,
+  listCursorKey: process.env.FILEFN_LIST_CURSOR_KEY!, // required with an authorizer
 });
 ```
 
@@ -7799,7 +7821,13 @@ const authorizer = composeAuthorizers([
   createDefaultAuthorizer({ db, namespace: "filefn" }),
 ]);
 
-const fileFn = createFileFn({ db, storage, quota, authorizer });
+const fileFn = createFileFn({
+  db,
+  storage,
+  quota,
+  authorizer,
+  listCursorKey: process.env.FILEFN_LIST_CURSOR_KEY!, // required with an authorizer
+});
 ```
 
 The cross-tenant `false` short-circuits — even if the file's `ownerId` matches `principalId` (it shouldn't), the explicit tenant check denies.
@@ -8642,9 +8670,9 @@ Policies can also be added at runtime via `fileFn.definePolicy(name, policy)`.
 
 | Field | Type | Default | Effect |
 | --- | --- | --- | --- |
-| `authorizer` | `Authorizer` | Built-in rules | Any explicit authorizer, including `createDefaultAuthorizer`, selects the custom list path. |
-| `listScanLimit` | `number` | `500` | Rejected-row budget for a built-in list request, including rows whose grants were revoked. A page can end early at this limit. |
-| `listCursorKey` | `string \| Uint8Array` | — | Optional secret of at least 32 bytes to seal built-in list continuations after rejected rows. See [Listing](/docs/core-concepts/visibility#listing). |
+| `authorizer` | `Authorizer` | Built-in rules | Any explicit authorizer, including `createDefaultAuthorizer`, selects the custom list path and requires `listCursorKey`. |
+| `listScanLimit` | `number` | `500` | Row budget for one list request: with an `authorizer`, the most files it is asked about; with the built-in rules, the most rejected rows, including rows whose grants were revoked. A page can end early at this limit. |
+| `listCursorKey` | `string \| Uint8Array` | — | Secret of at least 32 bytes that seals list cursors. Required with an `authorizer`; `createFileFn` throws without it. Optional with the built-in rules, where it seals continuations after rejected rows. See [Listing](/docs/core-concepts/visibility#listing). |
 
 Omit `authorizer` to use the built-in rules for ownership, tenant-shared files, public files and matching read grants. Grants work with this configuration and `GET /` uses [bounded listing](/docs/core-concepts/visibility#listing).
 
@@ -8713,6 +8741,7 @@ const fileFn = createFileFn({
 
   quota: storageQuotaProvider,
   authorizer: composeAuthorizers([orgAdminCanRead, createDefaultAuthorizer({ db, namespace: "filefn" })]),
+  listCursorKey: process.env.FILEFN_LIST_CURSOR_KEY!, // required with an authorizer
   observability: { logger: pinoLogger },
   stores: { atomicKv: redisAtomicStore },
 
@@ -9987,9 +10016,9 @@ interface FileFn extends FileProvider {
 | `rateLimiter` | `RateLimiter` | undefined | Single global rate limiter. |
 | `rateLimit` | `{ mode?, algorithm?, limits? }` | undefined | Per-route rate limits; mode is `"strict"`, `"best-effort"`, or `"local"`. |
 | `observability` | `ObservabilityInput<FileFnObservationEvent>` | undefined | Shared logging, typed events, metrics, traces and request observations. |
-| `authorizer` | `Authorizer` | Built-in rules for ownership, tenant-shared files, public files and matching read grants, with bounded listing | Passing any authorizer, including `createDefaultAuthorizer`, selects the custom list path. See [Listing](/docs/core-concepts/visibility#listing). |
-| `listScanLimit` | `number` | `500` | Rejected-row budget for a built-in list request, including rows whose grants were revoked. A page can end early at this limit. |
-| `listCursorKey` | `string \| Uint8Array` | — | Optional secret of at least 32 bytes to seal built-in list continuations after rejected rows. See [Listing](/docs/core-concepts/visibility#listing). |
+| `authorizer` | `Authorizer` | Built-in rules for ownership, tenant-shared files, public files and matching read grants, with bounded listing | Passing any authorizer, including `createDefaultAuthorizer`, selects the custom list path and requires `listCursorKey`. See [Listing](/docs/core-concepts/visibility#listing). |
+| `listScanLimit` | `number` | `500` | Row budget for one list request: with an `authorizer`, the most files it is asked about; with the built-in rules, the most rejected rows, including rows whose grants were revoked. A page can end early at this limit. |
+| `listCursorKey` | `string \| Uint8Array` | — | Secret of at least 32 bytes that seals list cursors. Required with an `authorizer`; `createFileFn` throws without it. Optional with the built-in rules, where it seals continuations after rejected rows. See [Listing](/docs/core-concepts/visibility#listing). |
 | `namespace` | `string` | `"filefn"` | Table prefix. |
 | `basePath` | `string` | root | Path prefix the router serves under, e.g. `"/files"`. See [Cloudflare Workers](/docs/recipes/cloudflare-workers). |
 | `runtime` | `{ defer?(work: Promise<unknown>): void }` | undefined | Receives background work (queue-less processing, observability event delivery); wire to `ctx.waitUntil` on Workers. |
@@ -10223,8 +10252,15 @@ const authorizer = composeAuthorizers([
   createDefaultAuthorizer({ db, namespace: "filefn" }),
 ]);
 
-const fileFn = createFileFn({ db, storage, authorizer });
+const fileFn = createFileFn({
+  db,
+  storage,
+  authorizer,
+  listCursorKey: process.env.FILEFN_LIST_CURSOR_KEY!,
+});
 ```
+
+`listCursorKey` is required with an `authorizer`: a secret of at least 32 bytes that seals list cursors. `GET /` asks your `canRead` about at most `listScanLimit` files per request, so a page can be short or empty and still have a `nextCursor`. See [Listing with your own authorizer](/docs/core-concepts/visibility#listing-with-your-own-authorizer).
 
 ## Authoring a custom QuotaProvider
 
