@@ -13,10 +13,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: clifn-openapi-macos
-  cancel-in-progress: false
-
 jobs:
   macos:
     name: ${{ github.event_name == 'workflow_dispatch' && 'macOS' || 'macOS (local trial)' }}
