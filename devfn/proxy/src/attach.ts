@@ -289,7 +289,7 @@ async function reclaimDeadAttachesLocked(
     if (await registry.instanceMayRun(instanceId)) continue;
     const state = await proxy.instanceRouteState(instanceId);
     const routes = [...state.committed, ...(state.pending ?? [])];
-    if (routes.some((route) => route.serviceProcess)) continue; // An attach records none, so this is a service's.
+    if (routes.some((route) => route.serviceProcess)) { handledInstances.add(instanceId); continue; } // An attach records none, so this is a service's.
     const hostname = routes[0]?.hostname ?? `${instanceId}.localhost`;
     handledInstances.add(instanceId);
     await proxy.removeInstance(instanceId);
@@ -444,9 +444,11 @@ async function endAttach(stateDir: string, proxy: CaddyProxyController, teardown
   const { instanceId, invocationId } = teardown;
   const own = (claim: StoredLocalNameClaim) => claim.instanceId === instanceId && claim.invocationId === invocationId;
   await withRoutingLock(stateDir, async () => {
-    const marked = await readLocalNameClaims(stateDir, true);
+    // A release that cannot mark its claim ends nothing and stays retryable; a rollback ends what it can.
+    const marked = await readLocalNameClaims(stateDir, teardown.ignoreUnreadable);
     if (!marked.unreadable && marked.claims.some(own)) {
-      await writeLocalNameClaims(stateDir, marked.claims.map((claim) => own(claim) ? { ...claim, cleanupPending: true as const } : claim)).catch(() => undefined);
+      const write = writeLocalNameClaims(stateDir, marked.claims.map((claim) => own(claim) ? { ...claim, cleanupPending: true as const } : claim));
+      await (teardown.ignoreUnreadable ? write.catch(() => undefined) : write);
     }
     if (teardown.route) await proxy.removeInstance(instanceId);
     if (teardown.reserved) {
@@ -558,6 +560,12 @@ export async function attach(options: AttachOptions): Promise<AttachHandle> {
   const invocationId = randomUUID();
   const routeTls: ProxyRoute["tls"] = tlsMode === "none" ? "off" : "internal";
 
+  const checkHolderRuns = async () => {
+    if (options.holder && !await attachHolderMayRun(pid, birthSignature, recordedAt)) {
+      throw new AttachError("DEVFN_ATTACH_INVALID", `Attach holder PID ${pid} is not running with the given birth signature.`);
+    }
+  };
+
   let settings!: ProxySettings;
   let directUrl!: string;
   let claimPersisted = false;
@@ -577,9 +585,7 @@ export async function attach(options: AttachOptions): Promise<AttachHandle> {
   try {
     await withRoutingLock(stateDir, async () => {
       checkNotAborted("while acquiring routing lock");
-      if (options.holder && !await attachHolderMayRun(pid, birthSignature, recordedAt)) {
-        throw new AttachError("DEVFN_ATTACH_INVALID", `Attach holder PID ${pid} is not running with the given birth signature.`);
-      }
+      await checkHolderRuns();
 
       // 1. Reclaim any dead or cleanup-pending attach claims/routes first.
       const { claims } = await reclaimDeadAttachesLocked(stateDir, proxy, registry, false);
@@ -643,10 +649,12 @@ export async function attach(options: AttachOptions): Promise<AttachHandle> {
           }
           continue;
         }
-        if (await registry.instanceMayRun(held.instanceId)) {
+        // A route without any registry record belongs to a caller of the proxy itself: nothing says it has ended.
+        const recorded = registryState.invocations.some((item) => item.instanceId === held.instanceId);
+        if (!recorded || await registry.instanceMayRun(held.instanceId)) {
           const where = held.holder
             ? `the DevFn lifecycle in ${held.holder}${held.holderRuntime ? ` (runtime ${held.holderRuntime})` : ""}`
-            : `DevFn instance ${held.instanceId}`;
+            : `DevFn instance ${held.instanceId}${recorded ? "" : ", which has no lifecycle record; run devfn ports gc if it has ended"}`;
           throw new AttachError(
             "DEVFN_LOCAL_NAME_HELD",
             `${hostname} is held by ${where}.`,
@@ -679,6 +687,7 @@ export async function attach(options: AttachOptions): Promise<AttachHandle> {
       }
 
       checkNotAborted("before reserving");
+      await checkHolderRuns(); // The reclaim above can take a while.
 
       // 4. Resolve proxy settings and reserve a ready registry invocation recording holder identity atomically.
       const effective = await effectiveProxySettings(stateDir, env);

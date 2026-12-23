@@ -700,8 +700,16 @@ describe("@devfn/proxy/attach", () => {
     const registry = new FilePortRegistry(path.join(fixture.stateDir, "registry.json"));
     await registry.reserve({ projectId: "attach", instanceId: "attach-service", invocationId: "service", profile: "default", requests: [] });
     await registry.release({ invocationId: "service" });
+    const exited = spawnSleeper();
+    await once(exited, "spawn");
+    const holder = { pid: exited.pid!, birthSignature: (await processBirthSignature(exited.pid!))!, recordedAt: new Date().toISOString() };
+    await stopChild(exited);
+    await registry.reserve({ projectId: "attach", instanceId: "attach-service", invocationId: "unfinished", profile: "default", requests: [], initialState: "ready", owners: [{ node: "service", process: holder }] });
     await controller.upsert([{ ...base, instanceId: "attach-plain", id: "attach-plain:web", hostname: "plain.localhost" }], "attach-plain");
     expect(await reclaimDeadAttaches(fixture.stateDir)).toEqual([]);
+    expect((await controller.routes()).map((item) => item.instanceId).sort()).toEqual(["attach-plain", "attach-service"]);
+    // Nothing recorded the plain route's lifecycle, so its name counts as held.
+    await expect(attach({ name: "plain", port: upstream.port, stateDir: fixture.stateDir })).rejects.toMatchObject({ code: "DEVFN_LOCAL_NAME_HELD", message: expect.stringContaining("devfn ports gc") });
     expect((await controller.routes()).map((item) => item.instanceId).sort()).toEqual(["attach-plain", "attach-service"]);
   });
 
