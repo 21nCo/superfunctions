@@ -354,11 +354,22 @@ function implicitAdapterTools(config: DevFnConfig, plan: LifecyclePlan): Array<{
   ];
 }
 
+type ResolvedNodes = ReturnType<typeof resolveEndpointTemplates>["nodes"];
+
+/** The tool a process's adapter runs, as that process's own environment and directory find it; none for a plain command. */
+async function adapterLauncher(config: DevFnConfig, root: string, name: string, nodes: ResolvedNodes): Promise<unknown[] | null> {
+  const spec = { ...config.processes![name], env: nodes[name]?.environment };
+  if (spec.adapter === "command") return null;
+  const [file] = resolveAdapterCommand(spec);
+  return [file, await executableIdentity(path.resolve(root, spec.cwd ?? "."), file, createProcessEnvironment(spec))];
+}
+
 /**
  * The selected prerequisites with the executables this shell's PATH finds, and the adapter tools with those each
- * process's own environment and directory find; status, which may run in another shell, never compares it.
+ * process's own environment and directory find, or found when it launched (launched); status, which may run in
+ * another shell, never compares it.
  */
-async function prerequisiteFingerprint(config: DevFnConfig, plan: LifecyclePlan, root: string, nodes: ReturnType<typeof resolveEndpointTemplates>["nodes"]): Promise<string> {
+async function prerequisiteFingerprint(config: DevFnConfig, plan: LifecyclePlan, root: string, nodes: ResolvedNodes, launched: Readonly<Record<string, unknown[] | null>> = {}): Promise<string> {
   const requirements = (config.prerequisites ?? []).filter((requirement) => !requirement.profiles || requirement.profiles.includes(plan.profile));
   const prerequisites = await Promise.all(requirements.map(async ({ command, version, optional }) => ({ command, version, optional,
     identity: await executableIdentity(root, command === "pnpm" ? "corepack" : command) })));
@@ -367,11 +378,8 @@ async function prerequisiteFingerprint(config: DevFnConfig, plan: LifecyclePlan,
       const pin: unknown = JSON.parse(source).packageManager;
       return typeof pin === "string" && /^[a-z][a-z0-9-]*@[\w.+-]+$/i.test(pin) ? pin : null;
     }).catch(() => null) : undefined;
-  const adapterTools = await Promise.all(plan.nodes.filter(({ name, kind }) => kind === "process" && config.processes?.[name].adapter !== "command").map(async ({ name }) => {
-    const spec = { ...config.processes![name], env: nodes[name]?.environment };
-    const [file] = resolveAdapterCommand(spec);
-    return [name, file, await executableIdentity(path.resolve(root, spec.cwd ?? "."), file, createProcessEnvironment(spec))];
-  }));
+  const adapterTools = await Promise.all(plan.nodes.filter(({ kind }) => kind === "process")
+    .map(async ({ name }) => [name, Object.hasOwn(launched, name) ? launched[name] : await adapterLauncher(config, root, name, nodes)]));
   return digest({ prerequisites, projectPin, adapterTools });
 }
 
@@ -428,6 +436,19 @@ const absentPath = (error: NodeJS.ErrnoException): undefined => {
   throw error;
 };
 
+/** Ending a Compose launch can take a while: status sees the claim stopping meanwhile, and as it was once that ended. */
+async function whileStopping(registry: FilePortRegistry, claim: RegistryInvocation, action: () => Promise<void>): Promise<void> {
+  const { state, updatedAt } = claim;
+  await registry.updateInvocation(claim.id, { state: "stopping" });
+  try { await action(); }
+  finally {
+    await registry.transaction((current) => {
+      const item = current.invocations.find((invocation) => invocation.id === claim.id);
+      if (item) Object.assign(item, { state, updatedAt });
+    });
+  }
+}
+
 /**
  * End the claims an interrupted command, or a lifecycle whose receipt was
  * removed, left behind. Only a claim whose journal proves nothing it launched
@@ -459,7 +480,7 @@ async function endAbandonedClaims(stateDir: string, root: string, identity: Inst
   const checks = [...claims.map((claim) => ({ claim, end: false })), ...claims.filter((claim) => launchesOf(claim).length).map((claim) => ({ claim, end: true }))];
   for (const { claim, end } of checks) {
     const launches = launchesOf(claim);
-    if (end) for (const [name, launch] of launches) await new ComposeController().stopLaunch({ name, ...launch });
+    if (end) await whileStopping(registry, claim, async () => { for (const [name, launch] of launches) await new ComposeController().stopLaunch({ name, ...launch }); });
     const resolved = launches.map(([name]) => name);
     if (await registry.invocationMayRun(claim.id, resolved)) {
       const leases = state.allocations.filter((allocation) => allocation.invocationId === claim.id);
@@ -1518,11 +1539,13 @@ export class DevFnOrchestrator {
         // From here this receipt holds the output claim until down.
         await claim.commit();
         receiptWritten = true;
+        const launched: Record<string, unknown[] | null> = {};
         for (const node of plan.nodes) {
+          if (node.kind === "process" && !node.task) launched[node.name] = await adapterLauncher(options.config, options.root, node.name, resolved.nodes);
           if (options.signal?.aborted) throw cancelledStart(options.signal, `DevFn startup was cancelled before ${node.name} started.`);
           await this.startSelectedNode(node, { options, identity, receipt, resolved, ports, allocations, supervisor, compose, registry, runtimePath: claim.runtimePath, save });
-          // A setup task may have installed or rebuilt a tool this start uses, which is no later change.
-          if (node.task) receipt.prerequisiteFingerprint = await prerequisiteFingerprint(options.config, plan, options.root, resolved.nodes);
+          // A setup task may have installed or rebuilt a tool this start uses, which is no later change, unless a process already runs the earlier one.
+          if (node.task) receipt.prerequisiteFingerprint = await prerequisiteFingerprint(options.config, plan, options.root, resolved.nodes, launched);
           receipt.updatedAt = new Date().toISOString();
           await save();
         }

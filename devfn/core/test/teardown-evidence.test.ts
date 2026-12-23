@@ -433,8 +433,22 @@ it("removes the routes and ends the interrupted Compose launch of a lifecycle wh
     expect(await routedInstances(stateDir)).toEqual([instanceId]);
     expect((await registry.read()).allocations.map((item) => item.state)).toEqual(["active"]);
 
-    await writeFile(docker, "#!/bin/sh\nexit 0\n", { mode: 0o700 });
-    expect(await orchestrator.down({ config, root, stateDir })).toMatchObject({ state: "stopped", alreadyStopped: true });
+    // The failed attempt is over, so nothing is in progress.
+    await registry.transaction((state) => { state.invocations[0].updatedAt = "2020-01-01T00:00:00.000Z"; });
+    await expect(orchestrator.down({ config, root, stateDir })).rejects.toThrow(/Compose service db/);
+    expect(await orchestrator.status({ config, root, stateDir })).toMatchObject({ ok: false, state: "degraded" });
+
+    // While the launch is being ended, status reports it stopping.
+    const [asked, answer] = [path.join(root, "asked"), path.join(root, "answer")];
+    await writeFile(docker, `#!/bin/sh\n: > '${asked}'\nwhile [ ! -e '${answer}' ]; do sleep 0.05; done\nexit 0\n`, { mode: 0o700 });
+    const down = orchestrator.down({ config, root, stateDir });
+    try {
+      expect(await waitFor(() => existsSync(asked))).toBe(true);
+      expect(await orchestrator.status({ config, root, stateDir })).toMatchObject({ ok: false, state: "stopping" });
+    } finally {
+      await writeFile(answer, "");
+    }
+    expect(await down).toMatchObject({ state: "stopped", alreadyStopped: true });
     expect(await routedInstances(stateDir)).toEqual([]);
     expect((await registry.read()).allocations.map((item) => item.state)).toEqual(["released"]);
     expect(await orchestrator.status({ config, root, stateDir })).toMatchObject({ ok: true, state: "stopped" });

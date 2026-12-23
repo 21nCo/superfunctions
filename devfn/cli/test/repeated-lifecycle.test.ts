@@ -274,6 +274,25 @@ it.skipIf(process.platform === "win32")("reuses a runtime whose setup task insta
   }
 }, 30_000);
 
+it.skipIf(process.platform === "win32")("reports drift when a setup task replaced the tool a process already runs", async () => {
+  const base = baseConfig("repeat-replaced-tool");
+  const originalPath = process.env.PATH ?? "";
+  const { cwd, run } = await fixture({ ...base, processes: {
+    app: { adapter: "npm", script: "dev", ports: ["app"], health: base.processes.app.health, env: { PATH: `./tools${path.delimiter}${originalPath}` } },
+    setup: { adapter: "command", command: [process.execPath, "-e", "require('node:fs').appendFileSync('tools/npm', '# replaced')"], task: { rerun: "always", idempotent: true }, dependsOn: ["app"] },
+  }, profiles: { default: { processes: ["app", "setup"] } } });
+  await writeFile(path.join(cwd, "package.json"), JSON.stringify({ private: true, scripts: { dev: "node server.mjs" } }));
+  await mkdir(path.join(cwd, "tools"));
+  await writeFile(path.join(cwd, "tools", "npm"), `#!/bin/sh\nPATH='${originalPath}' exec npm "$@"\n`, { mode: 0o700 });
+  try {
+    const first = await run(["up"]);
+    expect(first.code, JSON.stringify(first.result)).toBe(0);
+    expect((await run(["up"])).result).toMatchObject({ ok: false, error: { code: "DEVFN_RUNTIME_DRIFT" } });
+  } finally {
+    await run(["down"]);
+  }
+}, 30_000);
+
 it("reports a start or stop that has yet to write its receipt as transitional", async () => {
   const { stateDir, run } = await fixture(baseConfig("repeat-receipt-gap"));
   const registry = new FilePortRegistry(path.join(stateDir, "registry.json"));
