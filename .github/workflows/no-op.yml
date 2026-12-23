@@ -1,0 +1,15 @@
+name: No-op
+
+# Called by closed-pull-request.yml, which needs a job that never takes a runner.
+on:
+  workflow_call:
+
+permissions: {}
+
+jobs:
+  nothing:
+    name: Nothing to run
+    if: github.repository == '21nCo/superfunctions' && (false)
+    runs-on: ubuntu-latest
+    steps:
+      - run: "true"
