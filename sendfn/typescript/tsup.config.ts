@@ -1,4 +1,5 @@
 import { defineConfig, type Options } from 'tsup';
+import tsconfig from './tsconfig.json';
 
 const adapterEntries = {
   'adapters/aws-ses': 'src/email/aws-ses-adapter.ts',
@@ -9,6 +10,7 @@ const adapterEntries = {
   'adapters/fcm': 'src/push/fcm.ts',
 };
 const edgeEntry = { edge: 'src/edge.ts' };
+const authFnEntry = { authfn: 'src/authfn.ts' };
 
 const shared: Options = {
   format: ['cjs', 'esm'],
@@ -18,7 +20,13 @@ const shared: Options = {
 
 const declarations: Options = {
   ...shared,
-  dts: { only: true },
+  dts: {
+    only: true,
+    // Release scripts build this package without building AuthFn first, so read its types from source.
+    compilerOptions: {
+      paths: { ...tsconfig.compilerOptions.paths, authfn: ['../../authfn/core/src/index.ts'] },
+    },
+  },
   external: [/^#sendfn-sdk\//, 'sendfn/errors', 'sendfn/adapters/aws-ses'],
 };
 
@@ -48,12 +56,12 @@ function relativePackageImports(prefix: './' | '../'): NonNullable<Options['esbu
 export default defineConfig([
   {
     ...shared,
-    entry: { index: 'src/index.ts', ...edgeEntry },
+    entry: { index: 'src/index.ts', ...edgeEntry, ...authFnEntry },
     esbuildPlugins: [relativePackageImports('./')],
   },
   { ...shared, entry: adapterEntries, esbuildPlugins: [relativePackageImports('../')] },
   // Keeping Node and edge declarations separate keeps server-only peer types out of edge imports.
   { ...declarations, entry: { index: 'src/index.ts' } },
-  { ...declarations, entry: { ...edgeEntry, ...adapterEntries } },
+  { ...declarations, entry: { ...edgeEntry, ...authFnEntry, ...adapterEntries } },
   { ...shared, entry: { errors: 'src/errors.ts' }, format: ['cjs'], dts: true },
 ]);

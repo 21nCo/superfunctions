@@ -21,6 +21,12 @@ export interface SendFnDeliveryProviderOptions<
 > {
   defaultUserId?: string | ((request: TRequest) => string);
   render?: SendFnDeliveryRenderer<TRequest>;
+  /**
+   * Report a `pending` transaction as sent. Leave this off unless the email
+   * client queues messages: a pending message is accepted but may still fail.
+   * Defaults to `false`, so only a message handed to the provider is sent.
+   */
+  acceptPending?: boolean;
 }
 
 export function createSendFnDeliveryProvider<
@@ -49,7 +55,9 @@ export function createSendFnDeliveryProvider<
         metadata.providerMessageId = result.providerMessageId;
       }
       return {
-        sent: result.status !== 'pending' && result.status !== 'failed',
+        sent: result.status === 'pending'
+          ? options.acceptPending === true
+          : result.status !== 'failed',
         metadata
       };
     }

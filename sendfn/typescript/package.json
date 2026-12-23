@@ -31,6 +31,16 @@
       "import": "./dist/edge.mjs",
       "require": "./dist/edge.js"
     },
+    "./authfn": {
+      "import": {
+        "types": "./dist/authfn.d.mts",
+        "default": "./dist/authfn.mjs"
+      },
+      "require": {
+        "types": "./dist/authfn.d.ts",
+        "default": "./dist/authfn.js"
+      }
+    },
     "./adapters/meta-whatsapp": {
       "types": "./dist/adapters/meta-whatsapp.d.ts",
       "import": "./dist/adapters/meta-whatsapp.mjs",
@@ -124,6 +134,7 @@
     "@aws-sdk/client-ses": ">=3.400.0",
     "@superfunctions/db": "^0.3.4 || ^0.4.3",
     "apns2": ">=11.0.0",
+    "authfn": ">=0.10.0 <0.14.0",
     "firebase-admin": ">=12.0.0",
     "zod": "^3.25.0 || ^4.0.0"
   },
@@ -135,6 +146,9 @@
       "optional": true
     },
     "apns2": {
+      "optional": true
+    },
+    "authfn": {
       "optional": true
     },
     "firebase-admin": {
@@ -149,6 +163,7 @@
     "@superfunctions/db": "0.4.4",
     "@types/node": "^20.11.0",
     "apns2": "^11.0.0",
+    "authfn": "0.13.0",
     "esbuild": "0.21.5",
     "firebase-admin": "^12.0.0",
     "miniflare": "4.20251113.0",
