@@ -1,11 +1,12 @@
-name: Closed pull request
+name: Merged pull request
 
-# When a pull request is merged or closed, its runs that still wait or run are useless, but they hold their place in
-# the queue. Each job here takes over the concurrency group of one workflow's runs for that pull request, which makes
-# GitHub cancel them. It calls a workflow whose only job is skipped, so it needs no runner and no permission.
-# Reopening the pull request starts its checks again.
-# Not listed: workflows that publish, release, deploy or sign, and re-runs, which have a group of their own.
-# scripts/workflow-pins.test.mjs checks the list.
+# When a pull request is merged, its runs that still wait or run are useless, but they hold their place in the queue.
+# Each job here takes over the concurrency group of one workflow's runs for that pull request, which makes GitHub
+# cancel them. It calls a workflow whose only job is skipped, so it needs no runner and no permission.
+# A pull request closed without a merge keeps its runs: it can be reopened at once, and a stop that comes late would
+# then cancel the checks of an open pull request.
+# Not listed: workflows that publish, release, deploy or sign.
+# scripts/workflow-pins.test.mjs checks this file.
 on:
   pull_request:
     types: [closed]
@@ -15,7 +16,7 @@ permissions: {}
 jobs:
   stop:
     name: Stop ${{ matrix.group }}
-    if: github.repository == '21nCo/superfunctions'
+    if: github.repository == '21nCo/superfunctions' && (github.event.pull_request.merged)
     strategy:
       matrix:
         group:

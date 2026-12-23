@@ -45,7 +45,7 @@ test('the CliFn macOS fallback on Depot CI is wired to the GitHub check it stand
   assert.match(depot, /^ {4}timeout-minutes: \d+$/m);
 });
 
-test('a dev push keeps one waiting run per workflow, and a closed pull request stops its runs', () => {
+test('a dev push keeps one waiting run per workflow, and a merged pull request stops its runs', () => {
   const directory = new URL('../.github/workflows/', import.meta.url);
   // next has workflows of its own; the public ones all carry the repository guard.
   const texts = Object.fromEntries(readdirSync(directory).filter((file) => file.endsWith('.yml')).map((file) => [file, readFileSync(new URL(file, directory), 'utf8')]).filter(([, text]) => text.includes("github.repository == '21nCo/superfunctions'")));
@@ -54,7 +54,7 @@ test('a dev push keeps one waiting run per workflow, and a closed pull request s
   // These see every dev commit: a release needs CI's push run of its own commit, the docs site deploys what each push
   // changed, and next gets one event per push. The catalogs preview deploys and already keeps one waiting run per branch.
   const everyCommit = ['ci.yml', 'notify-next-sync.yml', 'superfunctions-docs-cloudflare-deploy.yml', 'uifn-catalogs-cloudflare-preview.yml'];
-  const pushed = Object.keys(texts).filter((file) => /^ +(?:branches: \[.*\bdev\b.*\]|- dev)$/m.test(trigger(texts[file], 'push') ?? ''));
+  const pushed = Object.keys(texts).filter((file) => /^ +(?:branches: \[.*\bdev\b.*\]|- ["']?dev["']?)$/m.test(trigger(texts[file], 'push') ?? ''));
   assert.ok(pushed.length > everyCommit.length);
   for (const file of everyCommit) assert.ok(pushed.includes(file), file);
   for (const file of pushed.filter((file) => !everyCommit.includes(file))) {
@@ -66,10 +66,13 @@ test('a dev push keeps one waiting run per workflow, and a closed pull request s
     assert.match(texts[file], /^ {2}cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \}\}$/m, file);
   }
 
-  const closed = texts['closed-pull-request.yml'];
-  const listed = closed.match(/^ {8}group:\n((?: {10}- .+\n)+)/m)[1].trim().split(/\s*- /).filter(Boolean);
+  const merged = texts['merged-pull-request.yml'];
+  assert.equal(trigger(merged, 'pull_request').trim(), 'pull_request:\n    types: [closed]');
+  assert.match(merged, /^ {4}if: github\.repository == '21nCo\/superfunctions' && \(github\.event\.pull_request\.merged\)$/m);
+  assert.match(merged, /^ {4}concurrency:\n {6}group: \$\{\{ matrix\.group \}\}-pr-\$\{\{ github\.event\.pull_request\.number \}\}\n {6}cancel-in-progress: true\n {4}uses: \.\/\.github\/workflows\/no-op\.yml$/m);
+  const listed = merged.match(/^ {8}group:\n((?: {10}- .+\n)+)/m)[1].trim().split(/\s*- /).filter(Boolean);
   // The preview deploys, and the edit check and this workflow start no package work.
-  const notStopped = ['uifn-catalogs-cloudflare-preview.yml', 'uifn-version-bump-retarget.yml', 'closed-pull-request.yml'];
+  const notStopped = ['uifn-catalogs-cloudflare-preview.yml', 'uifn-version-bump-retarget.yml', 'merged-pull-request.yml'];
   const onPullRequest = Object.keys(texts).filter((file) => trigger(texts[file], 'pull_request') && !notStopped.includes(file));
   const prefixes = onPullRequest.map((file) => {
     assert.match(group(texts[file]), /format\('pr-\{0\}', github\.event\.pull_request\.number\)/, file);

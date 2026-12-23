@@ -1,6 +1,6 @@
 name: No-op
 
-# Called by closed-pull-request.yml, which needs a job that never takes a runner.
+# Called by merged-pull-request.yml, which needs a job that never takes a runner.
 on:
   workflow_call:
 
