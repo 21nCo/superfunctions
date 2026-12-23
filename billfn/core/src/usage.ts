@@ -80,6 +80,11 @@ function scopedId(kind: string, scope: UsageScope, digest: string) {
   return `${kind}_${id}`;
 }
 
+// `pendingUsageAt` alone says whether a write is pending. Clearing it leaves the
+// finished write in `pendingUsage`: Prisma rejects a plain null for JSON fields.
+export const pendingWrite = (meter: StoredUsageMeter | null) =>
+  meter?.pendingUsageAt ? meter.pendingUsage ?? undefined : undefined;
+
 export const usageMeterId = (scope: UsageScope) => scopedId('usm', scope, '');
 
 function reservationConflict(message: string) {
@@ -118,12 +123,21 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
     }
   }
 
+  async function liveHolds(scope: UsageScope) {
+    const holds = await db.findMany<Reservation>({
+      model: 'usageReservations',
+      where: [...scopeWhere(scope), eq('status', 'active'), { field: 'expiresAt', operator: 'gt', value: now().toISOString() }],
+      namespace
+    });
+    return holds.reduce((sum, { amount }) => sum + amount, 0);
+  }
+
   // D1 has no interactive transaction. The meter CAS publishes the new totals
   // and the exact writes needed to complete them together. Readers and writers
   // finish that marker before using the meter, even after a process restart.
   // Projection inserts use stable IDs, and a reservation can leave active only once.
   async function settle(meter: StoredUsageMeter) {
-    const write = meter.pendingUsage;
+    const write = pendingWrite(meter);
     if (!write) {
       return;
     }
@@ -137,7 +151,9 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
         await readUsageLimit(reservation.billingAccountId, reservation.resource, write.requestedResource);
       const reserved = meter.reserved ?? 0;
       const granted = limit != null && reservation.expiresAt > now().toISOString() &&
-        usageFits(meter.current, reserved, reservation.amount, limit);
+        (usageFits(meter.current, reserved, reservation.amount, limit) ||
+          // A hold can expire under the fence. It no longer takes up room.
+          usageFits(meter.current, await liveHolds(meter), reservation.amount, limit));
       const next: StoredUsageMeter = {
         ...meter,
         reserved: granted ? reserved + reservation.amount : reserved,
@@ -173,7 +189,7 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
     await db.updateMany({
       model: 'usageMeters',
       where,
-      data: { pendingUsage: null, pendingUsageAt: null },
+      data: { pendingUsageAt: null },
       namespace
     });
   }
@@ -185,10 +201,10 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
   async function readSettled(scope: UsageScope): Promise<StoredUsageMeter | null> {
     for (let attempt = 0; attempt < MAX_METER_ATTEMPTS; attempt += 1) {
       const meter = await readMeter(scope);
-      if (!meter?.pendingUsage) {
+      if (!pendingWrite(meter)) {
         return meter;
       }
-      await settle(meter);
+      await settle(meter!);
     }
     throw reservationConflict('Unable to read a settled usage meter after multiple retries');
   }
@@ -226,7 +242,7 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
         });
         published ||= meter?.usageRevision === revision;
         const outcome = await recover();
-        if (outcome || !meter?.pendingUsage) {
+        if (outcome || !meter || !pendingWrite(meter)) {
           return outcome;
         }
         await settle(meter);
@@ -382,6 +398,21 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
     });
   }
 
+  // One failing item must not keep the others from being cleaned up. A
+  // `beforeWrite` error, such as a lost lease, still stops the sweep.
+  async function sweep<T>(items: T[], run: (item: T) => Promise<void>, beforeWrite?: () => Promise<void>) {
+    let failure: { error: unknown } | undefined;
+    for (const item of items) {
+      await beforeWrite?.();
+      try {
+        await run(item);
+      } catch (error) {
+        failure ??= { error };
+      }
+    }
+    return failure;
+  }
+
   async function expire(scope?: UsageScope, beforeWrite?: () => Promise<void>) {
     const expired = await db.findMany<Reservation>({
       model: 'usageReservations',
@@ -394,9 +425,10 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
       limit: scope ? undefined : CLEANUP_BATCH_SIZE,
       namespace
     });
-    for (const { billingAccountId, resource, id } of expired) {
-      await beforeWrite?.();
-      await finishReservation({ billingAccountId, resource }, id, 'expire');
+    const failure = await sweep(expired, ({ billingAccountId, resource, id }) =>
+      finishReservation({ billingAccountId, resource }, id, 'expire'), beforeWrite);
+    if (failure) {
+      throw failure.error;
     }
   }
 
@@ -424,6 +456,17 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
     readMeter,
     readSettled,
     get,
+    async list(billingAccountId: string) {
+      const account = eq('billingAccountId', billingAccountId);
+      const meters = await db.findMany<StoredUsageMeter>({ model: 'usageMeters', where: [account], namespace });
+      const expired = await db.findMany<Reservation>({
+        model: 'usageReservations',
+        where: [account, eq('status', 'active'), { field: 'expiresAt', operator: 'lte', value: now().toISOString() }],
+        namespace
+      });
+      const stale = new Set(expired.map(({ resource }) => resource));
+      return Promise.all(meters.map((meter) => pendingWrite(meter) || stale.has(meter.resource) ? get(meter) : meter));
+    },
     async reserve(
       scope: UsageScope,
       amount: number,
@@ -511,11 +554,11 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
         limit: CLEANUP_BATCH_SIZE,
         namespace
       });
-      for (const meter of pending) {
-        await beforeWrite?.();
-        await settle(meter);
-      }
+      const failure = await sweep(pending, settle, beforeWrite);
       await expire(undefined, beforeWrite);
+      if (failure) {
+        throw failure.error;
+      }
     }
   };
 }

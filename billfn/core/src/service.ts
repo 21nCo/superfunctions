@@ -5,7 +5,7 @@ import { createNamespacedEmitter, createMetricsEmitter, type MetricsEmitter } fr
 import { compareCodeUnits, entitlementStatus, PRICE_KIND_METADATA_KEY, selectEntitlementSource, storedPriceKind } from './entitlement-source.js';
 import { createBillFnError } from './errors.js';
 import { BILLFN_REGION_METADATA_KEY } from './ingress.js';
-import { assertNonNegativeFiniteAmount, assertUsageUnits, createUsageStorage, usageFits, usageMeterId } from './usage.js';
+import { assertNonNegativeFiniteAmount, assertUsageUnits, createUsageStorage, pendingWrite, usageFits, usageMeterId } from './usage.js';
 import {
   applyGrants,
   insertGrant,
@@ -2231,15 +2231,9 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       const resolved = await resolveBillingAccountReference(deps, requireSubject(subject));
       const billingAccount = await getBillingAccountById(deps, resolved.billingAccountId);
       const entitlements = billingAccount ? await findEffectiveEntitlements(billingAccount.id) : null;
-      const scopes = !billingAccount ? [] : resource
-        ? [{ billingAccountId: billingAccount.id, resource }]
-        : await deps.db.findMany<Pick<BillFnUsageMeter, 'billingAccountId' | 'resource'>>({
-            model: TABLES.usageMeters,
-            where: [{ field: 'billingAccountId', operator: 'eq', value: billingAccount.id }],
-            select: ['billingAccountId', 'resource'],
-            namespace: deps.namespace
-          });
-      const meters = await Promise.all(scopes.map((scope) => usageStorage.get(scope)));
+      const meters = !billingAccount ? [] : resource
+        ? [await usageStorage.get({ billingAccountId: billingAccount.id, resource })]
+        : await usageStorage.list(billingAccount.id);
       const usage = meters.flatMap((meter) => meter ? [{
         resource: meter.resource,
         current: meter.current,
@@ -6826,7 +6820,7 @@ async function updateUsageMeter(
 
   for (let attempt = 0; attempt < 50; attempt += 1) {
     const existing = await (inTransaction ? usageStorage.readMeter(scope) : usageStorage.readSettled(scope));
-    if (existing?.pendingUsage) {
+    if (pendingWrite(existing)) {
       throw RETRY_USAGE_TRANSACTION;
     }
 

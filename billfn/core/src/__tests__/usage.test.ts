@@ -10,6 +10,9 @@ const catalog: BillFnCatalog = {
   plans: [{
     productKey: 'test-product', planKey: 'test-plan', displayName: 'Test plan',
     features: {}, limits: { storage: 10, small_units: 1, large_units: 2 ** 32 }, prices: []
+  }, {
+    productKey: 'test-product', planKey: 'test-small-plan', displayName: 'Test small plan',
+    features: {}, limits: { storage: 6 }, prices: []
   }]
 };
 
@@ -58,7 +61,7 @@ async function setupAdmissionHooks() {
         if (params.data.pendingUsage?.kind === 'admit') {
           await hooks.fenced?.();
         }
-        if (params.data.pendingUsage === null) {
+        if (params.data.pendingUsageAt === null) {
           await hooks.cleared?.();
         }
       }
@@ -228,7 +231,7 @@ describe('BillFn usage reservations', () => {
     await env.billfn.services.events.dispatch();
     await expect(env.base.findOne({ model: 'usageReservations', namespace: 'billfn', where: [] }))
       .resolves.toMatchObject({ status: 'denied' });
-    await expect(env.meter()).resolves.toMatchObject({ current: 1, reserved: 0, pendingUsage: null, pendingUsageAt: null });
+    await expect(env.meter()).resolves.toMatchObject({ current: 1, reserved: 0, pendingUsageAt: null });
   });
 
   it('returns an earlier durable hold even when a newer admission cannot read entitlements', async () => {
@@ -242,7 +245,7 @@ describe('BillFn usage reservations', () => {
     expect(earlier.granted).toBe(true);
     await expect(env.base.findOne({ model: 'usageReservations', namespace: 'billfn', where: [] }))
       .resolves.toMatchObject({ id: earlier.reservationId, status: 'active' });
-    await expect(env.meter()).resolves.toMatchObject({ current: 1, reserved: 6, pendingUsage: { kind: 'admit' } });
+    await expect(env.meter()).resolves.toMatchObject({ current: 1, reserved: 6, pendingUsage: { kind: 'admit' }, pendingUsageAt: expect.any(String) });
   });
 
   it('returns a hold straight after settling it when the next meter read would fail', async () => {
@@ -251,7 +254,7 @@ describe('BillFn usage reservations', () => {
     const outcome = await env.reserve('test-meter-read-fails-after-settling');
     expect(outcome.granted).toBe(true);
     env.hooks.meterUnavailable = false;
-    await expect(env.meter()).resolves.toMatchObject({ current: 1, reserved: 6, pendingUsage: null });
+    await expect(env.meter()).resolves.toMatchObject({ current: 1, reserved: 6, pendingUsageAt: null });
   });
 
   it('returns a hold that another process settled when the meter read fails', async () => {
@@ -263,7 +266,7 @@ describe('BillFn usage reservations', () => {
     const outcome = await env.reserve('test-meter-read-fails-after-helper');
     expect(outcome.granted).toBe(true);
     env.hooks.meterUnavailable = false;
-    await expect(env.meter()).resolves.toMatchObject({ current: 1, reserved: 6, pendingUsage: null });
+    await expect(env.meter()).resolves.toMatchObject({ current: 1, reserved: 6, pendingUsageAt: null });
   });
 
   it('rejects an unresolved resource before storing a reservation outcome', async () => {
@@ -293,7 +296,7 @@ describe('BillFn usage reservations', () => {
     await env.billfn.quotaProvider.recordUsage({ ...subject, bytes: 1 });
     await env.billfn.recordUsage({ ...scope, amount: 2 });
     expect(recordAttempts).toBe(50);
-    await expect(env.meter()).resolves.toMatchObject({ current: 3, pendingUsage: null, pendingUsageAt: null });
+    await expect(env.meter()).resolves.toMatchObject({ current: 3, pendingUsageAt: null });
     await expect(env.ledger()).resolves.toMatchObject([{ amount: 1 }, { amount: 2 }]);
   });
 
@@ -331,7 +334,7 @@ describe('BillFn usage reservations', () => {
           return base.create<T>(params);
         },
         async updateMany(params: Parameters<Adapter['updateMany']>[0]) {
-          step(params.data.pendingUsage === null ? 'marker clear' : params.model);
+          step(params.data.pendingUsageAt === null ? 'marker clear' : params.model);
           const affected = await base.updateMany(params);
           if (params.data.pendingUsage?.kind !== 'record' || failed) return affected;
           armed = true;
@@ -343,7 +346,7 @@ describe('BillFn usage reservations', () => {
       await record().catch(record);
       armed = false;
       expect(failed).toBe(reached);
-      await expect(env.meter()).resolves.toMatchObject({ current: 3, pendingUsage: pending ? { kind: 'record' } : null });
+      await expect(env.meter()).resolves.toMatchObject({ current: 3, pendingUsage: { kind: 'record' }, pendingUsageAt: pending ? expect.any(String) : null });
 
       failed = true;
       if (next === 'reader') {
@@ -354,7 +357,7 @@ describe('BillFn usage reservations', () => {
       const amounts = next === 'reader' ? [1, 2] : [1, 2, 4];
       await expect(env.ledger()).resolves.toMatchObject(amounts.map((amount) => ({ amount })));
       await expect(env.meter()).resolves.toMatchObject({
-        current: amounts.reduce((sum, amount) => sum + amount, 0), pendingUsage: null, pendingUsageAt: null
+        current: amounts.reduce((sum, amount) => sum + amount, 0), pendingUsageAt: null
       });
     });
   });
@@ -390,7 +393,7 @@ describe('BillFn usage reservations', () => {
     const retry = { ...scope, amount: 2, idempotencyKey: error.details.idempotencyKey };
     await env.create().recordUsage(retry);
     await env.create().recordUsage(retry);
-    await expect(env.meter()).resolves.toMatchObject({ current: 3, pendingUsage: null });
+    await expect(env.meter()).resolves.toMatchObject({ current: 3, pendingUsageAt: null });
     await expect(env.ledger()).resolves.toMatchObject([{ amount: 1 }, { amount: 2 }]);
   });
 
@@ -401,6 +404,85 @@ describe('BillFn usage reservations', () => {
     await expect(env.meter()).resolves.toMatchObject({ current: 4 });
     const rows = await env.ledger() as { amount: number; idempotencyKey?: string | null }[];
     expect(rows.map(({ amount, idempotencyKey }) => [amount, idempotencyKey ?? null])).toEqual([[2, null], [2, null]]);
+  });
+
+  it('does not apply a finished write again for the next reader or writer', async () => {
+    const base = memoryAdapter();
+    const env = await setup(base);
+    await env.billfn.recordUsage({ ...scope, amount: 2 });
+    await expect(env.meter()).resolves.toMatchObject({ current: 2, pendingUsage: { kind: 'record' }, pendingUsageAt: null });
+    // Without its ledger row, applying the finished write again would insert it again.
+    await base.deleteMany({ model: 'usageLedger', where: [{ field: 'amount', operator: 'eq', value: 2 }], namespace: 'billfn' });
+    await expect(env.quota(0)).resolves.toMatchObject({ current: 2 });
+    await expect(env.ledger()).resolves.toEqual([]);
+    await env.create().recordUsage({ ...scope, amount: 3 });
+    await env.create().quotaProvider.recordUsage({ ...subject, bytes: 1 });
+    await expect(env.ledger()).resolves.toMatchObject([{ amount: 3 }, { amount: 1 }]);
+    await expect(env.meter()).resolves.toMatchObject({ current: 6, pendingUsageAt: null });
+  });
+
+  it('settles writes on an adapter that rejects a plain null for JSON fields', async () => {
+    const base = memoryAdapter();
+    const env = await setup({
+      ...base,
+      async updateMany(params: Parameters<Adapter['updateMany']>[0]) {
+        if (params.data.pendingUsage === null) throw new Error('Argument `pendingUsage` must not be null');
+        return base.updateMany(params);
+      }
+    });
+    await env.billfn.recordUsage({ ...scope, amount: 1 });
+    const { reservationId } = await env.reserve('test-json-null', 2);
+    await env.billfn.commitUsage(reservationId);
+    await expect(env.meter()).resolves.toMatchObject({ current: 3, reserved: 0, pendingUsageAt: null });
+  });
+
+  it('leaves out a hold that expired under the fence when admitting another', async () => {
+    const env = await setupAdmissionHooks();
+    const oneDay = 24 * 60 * 60;
+    await env.billfn.services.grants.create({
+      billingAccountId, subject, planKey: 'test-small-plan', kind: 'trial',
+      expiresAt: '2026-11-05T12:00:00.000Z', operator: { id: 'test-operator', type: 'service' }
+    });
+    expect((await env.reserve('test-expiring-hold', 4, oneDay)).granted).toBe(true);
+    env.hooks.fenced = () => { env.hooks.fenced = undefined; env.advance(oneDay); };
+    expect((await env.reserve('test-fits-after-expiry', 5, 2 * oneDay)).granted).toBe(true);
+    await env.billfn.services.events.dispatch();
+    await expect(env.meter()).resolves.toMatchObject({ current: 1, reserved: 5, pendingUsageAt: null });
+  });
+
+  it('cleans up other meters when one admission keeps failing', async () => {
+    const env = await setupAdmissionHooks();
+    const other = await env.billfn.reserveUsage({ ...scope, resource: 'small_units', amount: 1, idempotencyKey: 'test-other-hold', ttlSeconds: 60 });
+    env.hooks.fenced = () => { env.hooks.entitlementUnavailable = true; };
+    await expect(env.reserve('test-stuck-admission')).rejects.toThrow('test entitlement read unavailable');
+    env.advance(60);
+    await env.billfn.services.events.dispatch();
+    await expect(env.base.findOne({
+      model: 'usageReservations', namespace: 'billfn', where: [{ field: 'id', operator: 'eq', value: other.reservationId }]
+    })).resolves.toMatchObject({ status: 'expired' });
+  });
+
+  it('lists every meter of an account and reads again only those that need it', async () => {
+    const base = memoryAdapter();
+    let meterReads = 0;
+    const env = await setup({
+      ...base,
+      async findOne<T>(params: Parameters<Adapter['findOne']>[0]): Promise<T | null> {
+        if (params.model === 'usageMeters') meterReads += 1;
+        return base.findOne<T>(params);
+      }
+    });
+    await env.billfn.recordUsage({ ...scope, amount: 2 });
+    await env.billfn.recordUsage({ ...scope, resource: 'large_units', amount: 3 });
+    await env.billfn.reserveUsage({ ...scope, resource: 'small_units', amount: 1, idempotencyKey: 'test-list', ttlSeconds: 60 });
+    const list = async () => (await env.billfn.getUsage(subject)).data?.usage;
+    const usage = [{ resource: 'storage', current: 2 }, { resource: 'large_units', current: 3 }, { resource: 'small_units', current: 0 }];
+    meterReads = 0;
+    await expect(list()).resolves.toMatchObject(usage);
+    expect(meterReads).toBe(0);
+    env.advance(60);
+    await expect(list()).resolves.toMatchObject(usage);
+    await expect(base.findOne({ model: 'usageReservations', namespace: 'billfn', where: [] })).resolves.toMatchObject({ status: 'expired' });
   });
 
   it('keeps delimiter-containing meter scopes distinct across writers', async () => {
@@ -445,7 +527,7 @@ describe('BillFn usage reservations', () => {
     await expect(env.billfn.commitUsage(reservationId)).rejects.toThrow('test lost acknowledgement');
     await env.create().quotaProvider.recordUsage({ ...subject, bytes: 1 });
     await env.create().commitUsage(reservationId);
-    await expect(env.meter()).resolves.toMatchObject({ current: 7, reserved: 0, pendingUsage: null });
+    await expect(env.meter()).resolves.toMatchObject({ current: 7, reserved: 0, pendingUsageAt: null });
     await expect(env.ledger()).resolves.toMatchObject([{ amount: 6 }, { amount: 1 }]);
   });
 });

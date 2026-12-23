@@ -178,7 +178,7 @@ it.each(['0.2', '0.3'])('recovers a D1 %s commit after the ledger insert loses i
   await expect(adapter.findOne({ model: 'usageReservations', namespace: 'billfn', where: [] }))
     .resolves.toMatchObject({ status: 'committed' });
   await expect(adapter.findOne({ model: 'usageMeters', namespace: 'billfn', where: [] }))
-    .resolves.toMatchObject({ current: 7, reserved: 0, pendingUsage: null, pendingUsageAt: null });
+    .resolves.toMatchObject({ current: 7, reserved: 0, pendingUsageAt: null });
   const ledger = await adapter.findMany<{ amount: number }>({ model: 'usageLedger', namespace: 'billfn', where: [] });
   expect(ledger.map(({ amount }) => amount).sort((left, right) => left - right)).toEqual([1, 6]);
 });
@@ -188,6 +188,7 @@ it.each(['0.2', '0.3'])('counts an unkeyed D1 %s record once when its write repo
   const adapter = await openD1(version, `ba_user_${subject.principalId}`);
   let published = 0;
   let failMeterRead = false;
+  let failedReads = 0;
   const billfn = createBillFn({
     catalog: { plans: [] },
     db: {
@@ -195,6 +196,7 @@ it.each(['0.2', '0.3'])('counts an unkeyed D1 %s record once when its write repo
       async findOne<T>(params: Parameters<Adapter['findOne']>[0]): Promise<T | null> {
         if (failMeterRead && params.model === 'usageMeters') {
           failMeterRead = false;
+          failedReads += 1;
           throw new Error('test meter read unavailable');
         }
         return adapter.findOne<T>(params);
@@ -203,17 +205,17 @@ it.each(['0.2', '0.3'])('counts an unkeyed D1 %s record once when its write repo
         const affected = await adapter.updateMany(params);
         if (params.model === 'usageMeters' && params.data.pendingUsage?.kind === 'record') {
           published += 1;
+          failMeterRead = true;
           return 0;
         }
-        failMeterRead = params.model === 'usageMeters' && params.data.pendingUsage === null;
         return affected;
       }
     }
   });
   await billfn.recordUsage({ subject, resource: 'storage', amount: 2 });
   expect(published).toBe(1);
-  failMeterRead = false;
+  expect(failedReads).toBe(1);
   await expect(adapter.findOne({ model: 'usageMeters', namespace: 'billfn', where: [] }))
-    .resolves.toMatchObject({ current: 3, pendingUsage: null });
+    .resolves.toMatchObject({ current: 3, pendingUsageAt: null });
   await expect(adapter.findMany({ model: 'usageLedger', namespace: 'billfn', where: [] })).resolves.toHaveLength(2);
 });
