@@ -22,12 +22,16 @@ npx devfn runtimes --json
 npx devfn down --runtime review
 npx devfn domains register dev.example.test --tls internal
 npx devfn domains list
+npx devfn setup
+npx devfn setup --dry-run
 npx devfn forward-443 install
 npx devfn forward-443 check
 npx devfn forward-443 undo
 ```
 
 `init` writes the `app` process with an HTTP readiness check (`/`, 60 s) and a `DEVFN_URL_APP` URL for `devfn url app`. It runs Vite scripts (`vite [dev|serve] [flags]`) on the leased port and loopback, and adds `--hostname 127.0.0.1` to `next dev|start`; scripts with a port flag, shell syntax, a `pre`/`post` hook, a Vite flag with a space-separated value or a Next host flag, and every other script, stay on `PORT` with a `// REVIEW:` line to check.
+
+`setup` prepares this computer for plain `https://<name>.localhost` addresses. It lists what is missing (a pinned, verified Caddy when none is on `PATH`, access to port 443, and trust in Caddy's local certificate authority), asks once, and uses one `sudo` call for the steps that need it; `--dry-run` prints that script and changes nothing.
 
 `forward-443` (macOS only) redirects loopback port 443 to a dedicated loopback forward target port (8445) so previews use plain `https://<name>.localhost`: `install` and `undo` each make one `sudo` call, `check` needs no privileges, `--dry-run` prints the privileged script, and `--ipv6`/`--no-ipv6` and `--check-host` adjust them. It uses its own pf anchor and a boot-time LaunchDaemon, never edits `/etc/pf.conf` and flushes only its anchor; see [ports and localhost routes](/docs/ports-and-proxy).
 

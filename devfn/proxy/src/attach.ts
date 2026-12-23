@@ -3,12 +3,15 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 
 import {
+  ADMIN_PORT_ENV,
   checkForward,
   defaultProxySettings,
   defaultStateDir,
   effectiveProxySettings,
   FilePortRegistry,
   FORWARD_TARGET_PORT,
+  HTTP_PORT_ENV,
+  HTTPS_PORT_ENV,
   installedForwardTarget,
   isAttachLocalNameClaim,
   isProcessId,
@@ -25,6 +28,8 @@ import {
 } from "@devfn/ports";
 import { processGroupStatus, processIdentityStatus, startedProcessBirthSignature } from "@devfn/processes";
 
+import { unsupportedProxy } from "./bundled/compat.js";
+import { ensureSetup, planSetup, SETUP_COMMAND, type PlainNames, type SetupOptions, type SetupPlan, type SetupStep, type SetupSystem } from "./bundled/consent.js";
 import { CaddyProxyController, proxyListenerPortsFor, type ProxyRoute } from "./index.js";
 import { waitForRouteHealth } from "./route-health.js";
 
@@ -115,8 +120,50 @@ export interface AttachHandle {
   instanceId: string;
   invocationId: string;
   forward443: Forward443Status;
+  /** With `plainNames`: why the URL still has a port, in one line. */
+  reason?: string;
+  fallback?: false;
   /** Remove the proxy route, name claim and registry invocation (idempotent). */
   release(): Promise<void>;
+}
+
+/** What `attach` with `plainNames` returns when the name has no route: the app on its own port, with nothing to release. */
+export interface AttachFallback {
+  name: string;
+  hostname: string;
+  /** `http://<name>.localhost:<port>`. */
+  url: string;
+  urls: string[];
+  targetHost: "127.0.0.1" | "::1";
+  targetPort: number;
+  fallback: true;
+  /** Why the app has no plain name, and how to get one, in one line. */
+  reason: string;
+  release(): Promise<void>;
+}
+
+/** Options of `ensurePlainNames`; `app` is the name the app will attach. */
+export interface EnsurePlainNamesOptions extends Omit<SetupOptions, "again" | "app"> { app: string }
+
+export { SETUP_COMMAND, type PlainNames, type SetupOptions, type SetupPlan, type SetupStep, type SetupSystem };
+
+/**
+ * Whether apps on this computer can open on `https://<app>.localhost` without a port. The first time, and only when
+ * the app passes `interactive: true` and runs in a terminal, it names each missing step and asks the user once. Pass
+ * the result to `attach` as `plainNames`. Only an invalid `app` throws.
+ */
+export async function ensurePlainNames(options: EnsurePlainNamesOptions): Promise<PlainNames> {
+  return await ensureSetup({ ...options, app: validateAttachName(options.app).name });
+}
+
+/** `devfn setup`: ask again, whatever was answered before. */
+export async function setUpPlainNames(options: Omit<SetupOptions, "again" | "app"> = {}): Promise<PlainNames> {
+  return await ensureSetup({ ...options, again: true });
+}
+
+/** `devfn setup --dry-run`: the steps still missing, with their scripts. Changes nothing. */
+export async function planPlainNames(options: Pick<SetupOptions, "env" | "stateDir" | "system"> = {}): Promise<SetupPlan> {
+  return await planSetup(options);
 }
 
 export interface AttachedName {
@@ -353,6 +400,7 @@ export async function reclaimDeadAttaches(
   const registry = new FilePortRegistry(path.join(stateDir, "registry.json"));
   if (!await hasAttachState(stateDir, registry)) return [];
   return await withRoutingLock(stateDir, async () => {
+    if (await unsupportedProxy(stateDir)) return []; // Its own DevFn version reclaims those.
     const { reclaimed } = await reclaimDeadAttachesLocked(stateDir, proxy, registry, options.ignoreUnreadable === true);
     return reclaimed;
   }, options.signal ? { signal: options.signal } : {});
@@ -512,11 +560,44 @@ function registerProcessExitRelease(release: () => Promise<void>): () => void {
   };
 }
 
+/** The environment of an attach that shares a running proxy: its own ports unless this shell names some. */
+async function sharedProxyEnv(stateDir: string, env: NodeJS.ProcessEnv): Promise<NodeJS.ProcessEnv> {
+  if (env[ADMIN_PORT_ENV] || env[HTTP_PORT_ENV] || env[HTTPS_PORT_ENV]) return env;
+  const { running, settings } = await effectiveProxySettings(stateDir, env);
+  return running ? { ...env, [ADMIN_PORT_ENV]: String(settings.adminPort), [HTTP_PORT_ENV]: String(settings.httpPort), [HTTPS_PORT_ENV]: String(settings.httpsPort) } : env;
+}
+
 /**
  * Claim `<name>.localhost` for a loopback port, install its route in DevFn's
  * supervised Caddy, wait for route health, and return the URL and `release()`.
+ *
+ * With `plainNames` (from `ensurePlainNames`) it never keeps the app from starting: without the setup, or when the
+ * route fails, it returns `http://<name>.localhost:<port>` and the reason. Invalid options and a cancelled attach
+ * still throw.
  */
-export async function attach(options: AttachOptions): Promise<AttachHandle> {
+export async function attach(options: AttachOptions & { plainNames: PlainNames }): Promise<AttachHandle | AttachFallback>;
+export async function attach(options: AttachOptions): Promise<AttachHandle>;
+export async function attach(options: AttachOptions & { plainNames?: PlainNames }): Promise<AttachHandle | AttachFallback> {
+  const { plainNames, ...rest } = options;
+  if (!plainNames) return await attachRoute(rest);
+  const { name, hostname } = validateAttachName(rest.name);
+  const { targetHost, targetPort } = validateAttachTarget(rest.host, rest.port);
+  const url = `http://${hostname}:${targetPort}`;
+  const fallback = (reason: string): AttachFallback => ({ name, hostname, url, urls: [url], targetHost, targetPort, fallback: true, reason, release: () => Promise.resolve() });
+  if (!plainNames.ready) return fallback(plainNames.reason);
+  const env = rest.env ?? process.env;
+  try {
+    const handle = await attachRoute({ ...rest, env: await sharedProxyEnv(path.resolve(rest.stateDir ?? defaultStateDir(env)), env) });
+    if (handle.tls === "none" || handle.url === `https://${hostname}`) return handle;
+    return { ...handle, reason: `Port 443 does not reach DevFn's proxy${handle.forward443.problems.length ? `: ${handle.forward443.problems[0]!.replace(/\.$/, "")}` : ""}. To set it up again, run: ${SETUP_COMMAND}` };
+  } catch (error) {
+    // An option this call got wrong; a refusal that names a holder is the machine's state instead.
+    if (rest.signal?.aborted || (error instanceof AttachError && error.code === "DEVFN_ATTACH_INVALID" && !error.details)) throw error;
+    return fallback(`${hostname} is not available: ${(error instanceof Error ? error.message : String(error)).split("\n")[0]!}`);
+  }
+}
+
+async function attachRoute(options: AttachOptions): Promise<AttachHandle> {
   // Refuse invalid names, non-loopback targets and bad options before touching any state.
   const { name, hostname } = validateAttachName(options.name);
   const { targetHost, targetPort } = validateAttachTarget(options.host, options.port);
@@ -586,6 +667,9 @@ export async function attach(options: AttachOptions): Promise<AttachHandle> {
     await withRoutingLock(stateDir, async () => {
       checkNotAborted("while acquiring routing lock");
       await checkHolderRuns();
+
+      // Another DevFn version's state is not read further, let alone changed.
+      await proxy.assertProxyShareable();
 
       // 1. Reclaim any dead or cleanup-pending attach claims/routes first.
       const { claims } = await reclaimDeadAttachesLocked(stateDir, proxy, registry, false);

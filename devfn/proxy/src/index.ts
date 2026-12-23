@@ -12,6 +12,8 @@ import { promisify } from "node:util";
 import { bindProbe, clientHttpsPort, connectionRefused, defaultProxySettings, effectiveProxySettings, forwardTargetPortFor, installedForwardTarget, isPortAvailable, parsePersistedProxyRoutes, parseProxyOwner, proxyOwnerStatus, proxySettingsConflict, requestedProxySettings, sameProxySettings, scanListenerState, withFileLock, withRoutingLock, ADMIN_PORT_ENV, HTTP_PORT_ENV, HTTPS_PORT_ENV, type ListenerInfo, type ProxyOwner, type ProxySettings } from "@devfn/ports";
 import { matchesProcessIdentity, processBirthSignature, processGroupStatus } from "@devfn/processes";
 import { domainContains, DomainError, ipv6LoopbackAvailable, readRegisteredDomains, verifyCertificate, verifyLocalDns } from "./domains.js";
+import { currentProxyBuild, describeProtocolMismatch, unsupportedProxy, type ProxyBuild } from "./bundled/compat.js";
+import { findCaddy } from "./bundled/provision.js";
 import { ensureProxySupervisor, openCaddyLog, supervisionEnabled, type ProxyRestartOutcome, type SupervisorController } from "./supervision.js";
 export { CADDY_LOG_FILE, CADDY_LOG_MAX_BYTES, PROXY_SUPERVISOR_ENV, PROXY_SUPERVISOR_FILE, RESTART_LIMIT, caddyLogPath, describeSupervisorLauncher, ensureProxySupervisor, proxySupervisionStatus, readSupervisorRecord, runProxySupervisor, supervisionEnabled, type ProxyExitEvent, type SupervisorLauncher, type ProxySupervisionStatus, type ProxySupervisorRecord, type ProxyRestartOutcome, type SupervisorController, type SupervisorOptions } from "./supervision.js";
 export { DomainError, domainContains, normalizeDomain, readRegisteredDomains, registerDomain, unregisterDomain, verifyCertificate, verifyLocalDns, type RegisteredDomain } from "./domains.js";
@@ -66,21 +68,11 @@ const compareText = (a: string, b: string): number => {
   return a < b ? -1 : 1;
 };
 
-/**
- * Caddy as found in an absolute PATH directory. Relative entries such as "."
- * are never searched, so the working directory cannot supply the binary.
- */
+/** The Caddy DevFn runs (see findCaddy). */
 async function caddyCommand(): Promise<string> {
-  const name = process.platform === "win32" ? "caddy.exe" : "caddy";
-  for (const directory of (process.env.PATH ?? "").split(path.delimiter)) {
-    if (!path.isAbsolute(directory)) continue;
-    const candidate = path.join(directory, name);
-    try {
-      await access(candidate, constants.X_OK);
-      if ((await stat(candidate)).isFile()) return candidate;
-    } catch { /* not in this directory */ }
-  }
-  throw Object.assign(new Error("caddy was not found in an absolute PATH directory."), { code: "ENOENT" });
+  const caddy = await findCaddy();
+  if (!caddy) throw Object.assign(new Error("caddy was not found in an absolute PATH directory."), { code: "ENOENT" });
+  return caddy;
 }
 
 /** A plain-HTTP Caddy site address; an empty host matches every host. */
@@ -124,7 +116,7 @@ function certificateDigestOf(certificate: Buffer, key: Buffer): string {
 export { proxyOwnerStatus } from "@devfn/ports";
 
 export class ProxyError extends Error {
-  public constructor(public readonly code: "DEVFN_PROXY_UNAVAILABLE" | "DEVFN_PROXY_CONFIG_INVALID" | "DEVFN_PROXY_RELOAD_FAILED" | "DEVFN_PROXY_OWNERSHIP_CONFLICT", message: string, public readonly details?: Record<string, unknown>) {
+  public constructor(public readonly code: "DEVFN_PROXY_UNAVAILABLE" | "DEVFN_PROXY_CONFIG_INVALID" | "DEVFN_PROXY_RELOAD_FAILED" | "DEVFN_PROXY_OWNERSHIP_CONFLICT" | "DEVFN_PROXY_PROTOCOL_UNSUPPORTED", message: string, public readonly details?: Record<string, unknown>) {
     super(message); this.name = "ProxyError";
   }
 }
@@ -426,6 +418,8 @@ export interface CaddyProxyControllerOptions {
   onCaddySpawned?: (child: ChildProcess) => void;
   /** Optional environment override for proxy port settings resolution. */
   env?: NodeJS.ProcessEnv;
+  /** The DevFn build this controller acts as (defaults to this package). */
+  build?: ProxyBuild;
 }
 
 export class CaddyProxyController implements SupervisorController {
@@ -449,6 +443,15 @@ export class CaddyProxyController implements SupervisorController {
     this.lockPath = path.join(stateDir, "proxy.lock");
     this.ownerPath = path.join(stateDir, "proxy-owner.json");
     this.certificateDir = path.join(stateDir, "certificates");
+  }
+
+  /**
+   * Another DevFn version's proxy that this build cannot share is never stopped, replaced or rewritten. Called under
+   * the routing and proxy locks before route state is read, since its format may differ.
+   */
+  public async assertProxyShareable(): Promise<void> {
+    const mismatch = await unsupportedProxy(this.stateDir, this.options.build);
+    if (mismatch) throw new ProxyError("DEVFN_PROXY_PROTOCOL_UNSUPPORTED", describeProtocolMismatch(mismatch, this.options.build), { ...mismatch });
   }
 
   private certificatePaths(digest: string): { certificateFile: string; keyFile: string } {
@@ -512,7 +515,7 @@ export class CaddyProxyController implements SupervisorController {
    * journal may still need them.
    */
   private async pruneWithoutJournal(): Promise<void> {
-    if (await this.readState(this.pendingPath)) return;
+    if (await unsupportedProxy(this.stateDir, this.options.build) || await this.readState(this.pendingPath)) return;
     await this.pruneCertificateSnapshots((await this.readState(this.statePath))?.routes ?? []).catch(() => undefined);
   }
 
@@ -533,6 +536,7 @@ export class CaddyProxyController implements SupervisorController {
   public async assertRouteOwnershipAvailable(routes: readonly Omit<ProxyRoute, "updatedAt">[], instanceId: string): Promise<void> {
     if (routes.some((route) => route.instanceId !== instanceId)) throw new ProxyError("DEVFN_PROXY_CONFIG_INVALID", "One preflight must name routes for one instance.");
     await withRoutingLock(this.stateDir, async () => await withFileLock(this.lockPath, async () => {
+      if (routes.length) await this.assertProxyShareable();
       if (routes.length) await this.settleMarkedJournal();
       const proposed = routes.map((route) => ({ ...route, updatedAt: "preflight" }));
       const states = await Promise.all([this.readState(this.statePath), this.readState(this.pendingPath)]);
@@ -546,6 +550,7 @@ export class CaddyProxyController implements SupervisorController {
     if (!routes.length) return;
     await withRoutingLock(this.stateDir, async () => await withFileLock(this.lockPath, async () => {
       if (!await this.available()) throw new ProxyError("DEVFN_PROXY_UNAVAILABLE", "Caddy is required for this profile but is unavailable.");
+      await this.assertProxyShareable();
       await this.settleMarkedJournal();
       const committed = await this.readState(this.statePath);
       const pending = await this.readState(this.pendingPath);
@@ -735,6 +740,7 @@ export class CaddyProxyController implements SupervisorController {
     }
     await mkdir(this.stateDir, { recursive: true, mode: 0o700 });
     await withRoutingLock(this.stateDir, async () => await withFileLock(this.lockPath, async () => {
+      await this.assertProxyShareable();
       const state = await this.read();
       const { kept, selected } = await survivingRoutes(state.routes.filter((route) => route.instanceId !== instanceId),
         snapshot.committed.map((route) => ({ ...route })), "A restored route ID is now owned by another instance.");
@@ -1049,7 +1055,8 @@ export class CaddyProxyController implements SupervisorController {
         const unstoppable = (): ProxyError => new ProxyError("DEVFN_PROXY_RELOAD_FAILED",
           `A Caddy process DevFn started (PID ${child.pid}) did not exit after a failed start; stop it before retrying.`, { pid: child.pid });
         if (child.pid && birthSignature) {
-          try { await writeFile(this.ownerPath, `${JSON.stringify({ pid: child.pid, birthSignature, startedAt: new Date().toISOString(), ports: settings })}\n`, { mode: 0o600 }); }
+          const build = this.options.build ?? currentProxyBuild();
+          try { await writeFile(this.ownerPath, `${JSON.stringify({ pid: child.pid, birthSignature, startedAt: new Date().toISOString(), ports: settings, protocol: build.protocol, ...(build.version ? { version: build.version } : {}) })}\n`, { mode: 0o600 }); }
           catch (error) {
             const stopped = await stopSpawnedChild();
             await rm(candidate, { force: true });
@@ -1126,6 +1133,7 @@ export class CaddyProxyController implements SupervisorController {
       };
       const running = await ownerPid();
       if (running !== undefined) return { outcome: "running", pid: running };
+      await this.assertProxyShareable();
       // Nothing is started for routes whose services have all exited, not even by journal recovery,
       // which replays an unmarked journal and rolls a marked one back to the committed routes.
       const pending = await this.readState(this.pendingPath);
@@ -1158,6 +1166,7 @@ export class CaddyProxyController implements SupervisorController {
     await mkdir(this.stateDir, { recursive: true, mode: 0o700 });
     return await withRoutingLock(this.stateDir, async () => await withFileLock(this.lockPath, async () => {
       if (routes.length === 0 && !await this.hasInstanceRoutes(selectedOwner)) { await this.pruneWithoutJournal(); return []; }
+      await this.assertProxyShareable();
       if (routes.length) {
         // New routes would reconfigure a Caddy that is running with other ports.
         const effective = await effectiveProxySettings(this.stateDir, this.options.env);
@@ -1193,6 +1202,7 @@ export class CaddyProxyController implements SupervisorController {
     await mkdir(this.stateDir, { recursive: true, mode: 0o700 });
     await withRoutingLock(this.stateDir, async () => await withFileLock(this.lockPath, async () => {
       if (!await this.hasInstanceRoutes(instanceId)) { await this.pruneWithoutJournal(); return; }
+      await this.assertProxyShareable();
       const state = await this.read();
       const remaining = state.routes.filter((route) => route.instanceId !== instanceId);
       if (remaining.length === state.routes.length) return;
@@ -1202,6 +1212,9 @@ export class CaddyProxyController implements SupervisorController {
 
   public async routes(): Promise<ProxyRoute[]> {
     await mkdir(this.stateDir, { recursive: true, mode: 0o700 });
-    return await withRoutingLock(this.stateDir, async () => await withFileLock(this.lockPath, async () => (await this.read()).routes, { timeoutMs: PROXY_LOCK_TIMEOUT_MS }));
+    return await withRoutingLock(this.stateDir, async () => await withFileLock(this.lockPath, async () => {
+      await this.assertProxyShareable();
+      return (await this.read()).routes;
+    }, { timeoutMs: PROXY_LOCK_TIMEOUT_MS }));
   }
 }
