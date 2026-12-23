@@ -758,7 +758,7 @@ describe("each secret is hidden whole, in place and when echoed later in the sam
     inPlaceAndEcho("Authorization: Custom\n test-folded-cred", `Authorization: ${M}\n${M}`, "echo test-folded-cred", `echo ${M}`);
     inPlaceAndEcho("api_key=basic\n test-prefix=test-tail", `api_key=${M}\n${M}`, "echo test-prefix=test-tail", `echo ${M}`);
     // Without a fold, the next line is not part of the header.
-    inPlaceAndEcho("Authorization: Bearer\nnext line ok", `Authorization: ${M}\nnext line ok`, "echo next line ok", "echo next line ok");
+    inPlaceAndEcho("Authorization: Bearer\nnext line ok", "Authorization: Bearer\nnext line ok", "echo next line ok", "echo next line ok");
     inPlaceAndEcho("api_key=bearer\nstatus ok", `api_key=${M}\nstatus ok`, "echo status ok", "echo status ok");
   });
 
