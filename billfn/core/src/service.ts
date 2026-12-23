@@ -267,6 +267,8 @@ type WindowEvent = {
   requiredReference?: ProviderStateReference;
   /** The charge the signed event names; a read that confirms it as the current charge is a verified renewal. */
   eventChargeId?: string;
+  /** The period start of the charge the signed event names, which orders that charge against the row's. */
+  eventPeriodStart?: string;
   /** When the signed event occurred; a read for an event no window covered is ordered by it, like the event itself. */
   occurredAt?: string;
   /** The window that covered the event when it was classified; a read for such an event is ordered by when it was observed. */
@@ -281,8 +283,9 @@ type WindowEvent = {
 
 /** The signed revocation that triggered an Apple read. The read may name another charge, or be ordered by its own time. */
 type RevocationRead = Pick<WindowEvent, 'occurredAt' | 'windowStartedAt'> & {
-  /** The charge the notice revokes. */
+  /** The charge the notice revokes, and its period start. */
   chargeId?: string;
+  periodStart?: string;
   /** Called when the notice settles without changing the row, so an open mutation window stays open for its own events. */
   onSettledUnchanged: () => void;
 };
@@ -740,6 +743,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
           ? {
               revocationRead: {
                 chargeId: event.eventChargeId,
+                periodStart: event.eventPeriodStart,
                 occurredAt: event.occurredAt,
                 windowStartedAt: event.windowStartedAt,
                 onSettledUnchanged: () => { settledUnchanged = true; }
@@ -4424,7 +4428,7 @@ async function applyVerificationState(
     if (input.revocationRead && baseSubscription && order !== 'reconcile') {
       const outcome = await unchangedByRevocationRead(deps, baseSubscription, input.state, input.revocationRead);
       if (outcome === 'unconfirmed') {
-        throw windowReadFailed('The provider still answers a charge older than the current one; the notice is retried until it confirms the charge it names');
+        throw windowReadFailed('The provider answered another charge than the one the notice names; the notice is retried until that charge is confirmed or replaced');
       }
       if (outcome === 'settled') {
         // The notice settles only against the current row, so one that changed since the read is judged again.
@@ -7216,8 +7220,10 @@ function regainedAccessSinceRead(atRead: BillFnSubscription, current: BillFnSubs
  * Whether the read a revocation notice triggered leaves the row as it is. The notice is ordered by its signed time even
  * when the read is not (it names another charge, or a mutation window is open).
  * - `settled`: the read takes access away for the notice's charge, which is older than the row's; or the notice is older
- *   than the row's state and the read names the charge the row holds, so that charge's own events keep their order.
- * - `unconfirmed`: the read names a charge older than the row's that the notice does not name, so it lags behind both.
+ *   than the row's state, its charge is not known to be later than the row's, and the read names the row's charge or a
+ *   revoked later one. That charge's own events keep their order: writing the read would outdate those signed before it.
+ * - `unconfirmed`: the read does not name the notice's charge, and either names a charge older than the row's, or names
+ *   the row's charge or a revoked one while the notice, older than the row's state, names a later charge than the row's.
  * - null: the read is applied to the row.
  */
 async function unchangedByRevocationRead(
@@ -7230,7 +7236,11 @@ async function unchangedByRevocationRead(
   const signedOrder = notice.windowStartedAt
     ? 'reconcile'
     : notice.occurredAt ? orderProviderEvent(subscription, notice.occurredAt, notice.chargeId) : 'apply';
-  if (!named && signedOrder === 'skip' && matchesProviderStateReference(subscription, state, 'providerChargeId')) return 'settled';
+  const bound = matchesProviderStateReference(subscription, state, 'providerChargeId');
+  if (!named && signedOrder === 'skip' && (bound || reducesAccess(state))) {
+    if (Date.parse(notice.periodStart ?? '') > Date.parse(subscription.currentPeriodStart ?? '')) return 'unconfirmed';
+    return bound || !(await isEarlierCharge(deps, subscription, state, true)) ? 'settled' : 'unconfirmed';
+  }
   if (!reducesAccess(state) || !(await isEarlierCharge(deps, subscription, state, !named || signedOrder !== 'apply'))) return null;
   return named ? 'settled' : 'unconfirmed';
 }
@@ -8793,6 +8803,7 @@ async function reconcileMutationWindowEvent(
       requiredReference: input.requiredReference,
       selection: input.price ? { plan: input.plan, price: input.price } : undefined,
       eventChargeId: input.state.providerChargeId,
+      eventPeriodStart: input.state.currentPeriodStart,
       occurredAt: input.occurredAt,
       // Only an event inside the window counts as covered by it; one signed after the mutation committed does not.
       ...(readMutationStartedAt(subscription) && input.occurredAt && orderProviderEvent(subscription, input.occurredAt) === 'reconcile'
