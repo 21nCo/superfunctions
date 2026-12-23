@@ -1,4 +1,5 @@
 import { types } from "node:util";
+import { DefaultSerializer } from "node:v8";
 import type { AssertionResult } from "../types.js";
 import { createMeter, MAX_TRANSPORT_BYTES, TRANSPORT_CHUNK_BYTES, type Meter } from "./response-transport.js";
 
@@ -259,10 +260,9 @@ class FrameWriter {
   }
 }
 
+const WasmModule = (globalThis as Record<string, any>).WebAssembly.Module;
 /** Classes written in JavaScript, or accepted by the platform, whose content would be lost. */
-const UNSUPPORTED_PROTOTYPES = new Set<object>(
-  [URL, URLSearchParams, Blob, (globalThis as Record<string, any>).WebAssembly.Module].map((type) => type.prototype),
-);
+const UNSUPPORTED_PROTOTYPES = new Set<object>([URL, URLSearchParams, Blob, WasmModule].map((type) => type.prototype));
 
 /**
  * Built-in classes whose own instances are recognised by type, whatever their prototype. An object
@@ -309,15 +309,36 @@ const TYPE_TESTS = [
 const derefWeakRef = WeakRef.prototype.deref;
 const unregister = FinalizationRegistry.prototype.unregister;
 const UNUSED_TOKEN = {};
+const urlHref = getter(URL.prototype, "href")!;
+const parametersText = URLSearchParams.prototype.toString;
+const blobSize = getter(Blob.prototype, "size")!;
+const moduleExports: (module: unknown) => unknown = WasmModule.exports;
 
 /** Recognises unsupported objects by what they are, so that replacing the prototype does not hide them. */
 function hasUnsupportedType(value: object): boolean {
-  return (
-    TYPE_TESTS.some((test) => test(value)) ||
+  return TYPE_TESTS.some((test) => test(value)) || withoutStackTraces(() =>
     // These have no type test, but their methods throw for any other object and change nothing here.
     succeeds(() => derefWeakRef.call(value as WeakRef<object>)) ||
-    succeeds(() => unregister.call(value as FinalizationRegistry<unknown>, UNUSED_TOKEN))
+    succeeds(() => unregister.call(value as FinalizationRegistry<unknown>, UNUSED_TOKEN)) ||
+    // The platform accepts these four, so the check of script values does not find them either.
+    succeeds(() => urlHref.call(value)) ||
+    succeeds(() => parametersText.call(value as URLSearchParams)) ||
+    succeeds(() => blobSize.call(value)) ||
+    succeeds(() => moduleExports(value)),
   );
+}
+
+/** Runs tests that throw for almost every value. Recording a stack each time would take most of the time. */
+function withoutStackTraces(run: () => boolean): boolean {
+  const limit = Reflect.getOwnPropertyDescriptor(Error, "stackTraceLimit");
+  // Left alone when it is read-only or an accessor, which could be script code.
+  if (!limit?.writable) return run();
+  Error.stackTraceLimit = 0;
+  try {
+    return run();
+  } finally {
+    Error.stackTraceLimit = limit.value as number;
+  }
 }
 
 function succeeds(run: () => unknown): boolean {
@@ -327,6 +348,26 @@ function succeeds(run: () => unknown): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * The platform's own serializer knows the real type of every object, so it refuses the built-in
+ * objects that have no type test, such as iterators and number formats, whatever their prototype.
+ */
+class PlatformCheck extends DefaultSerializer {
+  /** Skips views, so that no buffer behind one is copied. */
+  _writeHostObject(object: object): void {
+    if (!types.isArrayBufferView(object)) throw unsupported();
+  }
+}
+
+/**
+ * Refuses unsupported objects in a value that a script produced. It enumerates the value again,
+ * which is fine for a script's own copy but not for a caller's objects. Call it only on a value
+ * that was measured: that value is small and has no getters or proxies, so no script code runs.
+ */
+function checkScriptValue(value: unknown): void {
+  new PlatformCheck().writeValue(value);
 }
 
 /** Returns the exact encoded size, or throws when the value is too large or unsupported. */
@@ -350,9 +391,15 @@ function ownValue(object: object, key: string): unknown {
   return descriptor.value;
 }
 
-/** Returns the bytes in a buffer of exactly their size, because posting a view sends its whole buffer. */
-function encode(value: unknown, limit: number, visibleOnly: boolean, capture = new Capture(), depth = 0): Uint8Array {
+/**
+ * Returns the bytes in a buffer of exactly their size, because posting a view sends its whole
+ * buffer. `check` sees the value once it is measured and before anything is allocated.
+ */
+function encode(
+  value: unknown, limit: number, visibleOnly: boolean, capture = new Capture(), depth = 0, check?: (value: unknown) => void,
+): Uint8Array {
   const size = measure(value, limit, visibleOnly, capture, depth);
+  check?.(value);
   const bytes = new Uint8Array(size);
   new FrameWriter(size, visibleOnly, capture, Buffer.from(bytes.buffer)).write(value, depth);
   return bytes;
@@ -461,11 +508,16 @@ function cookieFrameTooLarge(): RangeError {
   return new RangeError("Cookie data exceeds the script transport chunk limit");
 }
 
-/** Encodes a cookie call or reply into the bytes that are both metered and sent. */
-export function encodeCookieFrame(value: unknown, meter: Meter): Uint8Array {
+/**
+ * Encodes a cookie call or reply into the bytes that are both metered and sent. `from` names the
+ * side that encodes. A script's call also gets the platform's check of real types. A caller's
+ * reply does not, because a caller's plain objects may be enumerated only once; there, built-in
+ * objects without a type test are recognised only while they keep their prototype.
+ */
+export function encodeCookieFrame(value: unknown, meter: Meter, from: "script" | "caller" = "script"): Uint8Array {
   let bytes: Uint8Array;
   try {
-    bytes = encode(value, MAX_FRAME_BYTES, false);
+    bytes = encode(value, MAX_FRAME_BYTES, false, undefined, 0, from === "script" ? checkScriptValue : undefined);
   } catch (error) {
     if (error instanceof FrameTooLargeError) throw cookieFrameTooLarge();
     throw new TypeError("Cookie data contains a value that cannot be sent to or from a script", { cause: error });
@@ -483,6 +535,7 @@ export function decodeCookieFrame<T>(bytes: Uint8Array): T {
 function reportable(value: unknown, capture: Capture): unknown {
   try {
     measure(value, MAX_DIAGNOSTIC_BYTES, true, capture);
+    checkScriptValue(value);
     return value;
   } catch (error) {
     return error instanceof FrameTooLargeError ? TOO_LARGE : NOT_REPORTABLE;

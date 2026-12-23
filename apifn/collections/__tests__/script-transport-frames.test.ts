@@ -36,6 +36,7 @@ function transmit(results: AssertionResult[]) {
   return { received, sizes, total: sizes.reduce((sum, size) => sum + size, 0) };
 }
 
+const EMPTY_MODULE = Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0);
 const smallView = (backingBytes: number) => new Uint8Array(new ArrayBuffer(backingBytes), 32, 16).fill(7);
 
 /** Objects whose content cannot be sent, by label. */
@@ -53,7 +54,7 @@ const unsupportedObjects: [string, () => object][] = [
   ["URL parameters", () => new URLSearchParams("a=1")],
   ["a Blob", () => new Blob(["a"])],
   ["a WebAssembly memory", () => new WebAssembly.Memory({ initial: 0 })],
-  ["a WebAssembly module", () => new WebAssembly.Module(Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0))],
+  ["a WebAssembly module", () => new WebAssembly.Module(EMPTY_MODULE)],
 ];
 /** The object as it is, with a property of its own, and nested beside a view. */
 const variants = (create: () => object) => [
@@ -74,6 +75,29 @@ const disguisedObjects: [string, () => object][] = [
   ["a Map iterator", () => new Map().entries()],
   ["a Set iterator", () => new Set().values()],
 ];
+/** Objects without a type test, which the platform's check or a built-in call still finds in a script's value. */
+const disguisedScriptObjects: [string, () => object][] = [
+  ["an array iterator", () => [1].values()],
+  ["a string iterator", () => "a"[Symbol.iterator]()],
+  ["a regular-expression iterator", () => "a".matchAll(/a/g)],
+  ["an async generator", () => (async function* () {})()],
+  ["a number format", () => new Intl.NumberFormat("en")],
+  ["a date format", () => new Intl.DateTimeFormat("en")],
+  ["a collator", () => new Intl.Collator("en")],
+  ["a WebAssembly memory", () => new WebAssembly.Memory({ initial: 0 })],
+  ["a WebAssembly module", () => new WebAssembly.Module(EMPTY_MODULE)],
+  ["a URL", () => new URL("https://example.test/")],
+  ["URL parameters", () => new URLSearchParams("a=1")],
+  ["a Blob", () => new Blob(["a"])],
+];
+// Node 20 has no iterator helpers.
+const { Iterator: BuiltInIterator } = globalThis as Record<string, any>;
+if (BuiltInIterator?.from) {
+  disguisedScriptObjects.push(
+    ["an iterator helper", () => BuiltInIterator.from([1]).map(String)],
+    ["a wrapped iterator", () => BuiltInIterator.from({ next() {} })],
+  );
+}
 const disguises = (create: () => object) =>
   [null, Object.prototype, new Place()].map((prototype) => Object.setPrototypeOf(Object.assign(create(), { a: 1 }), prototype));
 
@@ -82,6 +106,16 @@ function inheritsProxy() {
   const trap = vi.fn(() => { throw new Error("script code ran"); });
   const handler = { getPrototypeOf: trap, get: trap, has: trap, getOwnPropertyDescriptor: trap, ownKeys: trap };
   return { trap, value: Object.assign(Object.create(new Proxy({}, handler)), { a: 1 }) };
+}
+
+/** Iterators that would run script code if anything read from them. */
+function watchedIterators() {
+  const run = vi.fn(() => 0);
+  const watched = Object.defineProperty({}, "length", { get: run });
+  const pattern = Object.assign(/a/g, { exec: run });
+  const iterators = [Array.prototype.values.call(watched), Array.prototype.values.call(new Proxy([1], { get: run })), RegExp.prototype[Symbol.matchAll].call(pattern, "a")];
+  run.mockClear();
+  return { run, values: iterators.map((iterator) => Object.setPrototypeOf(Object.assign(iterator, { a: 1 }), null)) };
 }
 
 /** Counts how often each object is enumerated, and lists what the platform's own serializer is given. */
@@ -265,7 +299,8 @@ describe("assertion frames", () => {
 
     expect(received[0]).toMatchObject({ name: result.name, actual: "[value too large to report]", error: "failed" });
     expect([expected, expected.origin, actual, inner, actual.list].map((object) => counts.get(object))).toEqual([1, 1, 1, 1, 1]);
-    expect(platformChecked).toEqual([]);
+    // The platform's check of a script's value also runs only once.
+    expect(platformChecked).toEqual([expected, actual]);
   });
 
   it("refuses an unsupported object everywhere it appears in a result", () => {
@@ -303,10 +338,18 @@ describe("assertion frames", () => {
     expect(received).toEqual([{ name: "[not text]", passed: false, error: "[not text]" }, { name: "next", passed: true }]);
   });
 
-  it.each(disguisedObjects)("abbreviates %s whose prototype was replaced", (_label, create) => {
+  it.each([...disguisedObjects, ...disguisedScriptObjects])("abbreviates %s whose prototype was replaced", (_label, create) => {
     const { received } = transmit(disguises(create).map((actual) => ({ name: "sample", passed: false, actual })));
 
     expect(received).toEqual(Array(3).fill({ name: "sample", passed: false, actual: "[value cannot be reported]" }));
+  });
+
+  it("abbreviates disguised iterators without running script code", () => {
+    const { run, values } = watchedIterators();
+    const { received } = transmit(values.map((actual) => ({ name: "sample", passed: false, actual })));
+
+    expect(received).toEqual(Array(3).fill({ name: "sample", passed: false, actual: "[value cannot be reported]" }));
+    expect(run).not.toHaveBeenCalled();
   });
 
   it("does not run the traps of a proxy that a value inherits from", () => {
@@ -368,13 +411,13 @@ describe("cookie frames", () => {
     expect(Object.getPrototypeOf(decoded)).toBe(Object.prototype);
   });
 
-  it("enumerates each object once, without a second look by the platform", () => {
+  it("enumerates each object of a caller's reply once, without a second look by the platform", () => {
     const shared = { id: 1 };
     const [point, sparse] = [new Place(), [, shared]];
     const value = { shared, point, sparse, map: new Map([["key", shared]]) };
     let bytes = new Uint8Array();
     const { counts, platformChecked } = countEnumerations(() => {
-      bytes = encodeCookieFrame(value, meter());
+      bytes = encodeCookieFrame(value, meter(), "caller");
     });
 
     expect(decodeCookieFrame(bytes)).toEqual({ ...value, point: { x: 1, origin: { x: 0 } } });
@@ -389,7 +432,7 @@ describe("cookie frames", () => {
     expect(decodeCookieFrame(encodeCookieFrame([new Tagged(), inherited], meter()))).toEqual([{ a: 1 }, { a: 1 }]);
   });
 
-  it("does not have the platform enumerate plain objects inside other instances", () => {
+  it("does not have the platform enumerate a caller's plain objects inside other instances", () => {
     class Tagged { child = { id: 1 }; get [Symbol.toStringTag]() { return "Tagged"; } }
     class Listed { child = { id: 1 }; }
     Object.assign(Listed.prototype, { [Symbol.iterator]: Array.prototype[Symbol.iterator] });
@@ -397,7 +440,7 @@ describe("cookie frames", () => {
     const value = [new Tagged(), new Listed(), failure];
     let bytes = new Uint8Array();
     const { counts, platformChecked } = countEnumerations(() => {
-      bytes = encodeCookieFrame(value, meter());
+      bytes = encodeCookieFrame(value, meter(), "caller");
     });
 
     expect(decodeCookieFrame(bytes)).toEqual(Array(3).fill({ child: { id: 1 } }));
@@ -405,8 +448,39 @@ describe("cookie frames", () => {
     expect(platformChecked).toEqual([]);
   });
 
-  it.each(disguisedObjects)("refuses %s whose prototype was replaced", (_label, create) => {
-    for (const value of disguises(create)) expect(() => encodeCookieFrame(value, meter())).toThrow("cannot be sent");
+  it.each([...disguisedObjects, ...disguisedScriptObjects])("refuses %s whose prototype was replaced", (_label, create) => {
+    for (const value of disguises(create)) {
+      expect(() => encodeCookieFrame(value, meter())).toThrow("cannot be sent");
+      expect(() => encodeCookieFrame({ list: [value] }, meter(), "script")).toThrow("cannot be sent");
+    }
+  });
+
+  it.each([...disguisedObjects, ...disguisedScriptObjects.slice(8, 12)])("refuses %s with a replaced prototype in a caller's reply", (_label, create) => {
+    for (const value of disguises(create)) expect(() => encodeCookieFrame(value, meter(), "caller")).toThrow("cannot be sent");
+  });
+
+  it("refuses disguised iterators without running script code", () => {
+    const { run, values } = watchedIterators();
+    for (const value of values) expect(() => encodeCookieFrame(value, meter())).toThrow("cannot be sent");
+
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it("keeps the stack trace limit, also when it cannot be changed", () => {
+    const original = Object.getOwnPropertyDescriptor(Error, "stackTraceLimit")!;
+    const read = vi.fn(() => 7);
+    try {
+      for (const limit of [{ value: 7, writable: true }, { value: 7, writable: false }, { get: read, set: read }]) {
+        Object.defineProperty(Error, "stackTraceLimit", { ...limit, configurable: true });
+        const before = Object.getOwnPropertyDescriptor(Error, "stackTraceLimit");
+        encodeCookieFrame({ a: 1 }, meter());
+        expect(Object.getOwnPropertyDescriptor(Error, "stackTraceLimit")).toEqual(before);
+        delete (Error as { stackTraceLimit?: number }).stackTraceLimit;
+      }
+    } finally {
+      Object.defineProperty(Error, "stackTraceLimit", original);
+    }
+    expect(read).not.toHaveBeenCalled();
   });
 
   it("refuses a value that inherits from a proxy without running its traps", () => {
