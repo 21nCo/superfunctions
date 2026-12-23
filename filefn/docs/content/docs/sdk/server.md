@@ -116,7 +116,9 @@ own object, which a failed or stalled completion may have finalized, is deleted
 once the sweep has ended the session as aborted (a version or artifact that
 references the object keeps it), and a failed delete keeps the session unless
 storage names this object missing (`NoSuchKey`, `STORAGE_NOT_FOUND` or
-`ENOENT`); a bare HTTP 404 does not count. Deleting a file ends its open
+`ENOENT`); a bare HTTP 404 does not count. Objects that repeated completion
+attempts of a proxy upload stitched (`<key>.c<nonce>`) are deleted too, except
+one that a version or artifact references. Deleting a file ends its open
 sessions as aborted and leaves the rest of the cleanup of a multipart session
 to the sweep: its row stays, detached from the file, while storage has not
 confirmed the abort or while the session's own object may remain.

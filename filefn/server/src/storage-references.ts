@@ -63,6 +63,12 @@ export interface StorageReferenceLookup {
   db: Adapter;
   namespace: string;
   policies?: Pick<PolicyRegistry, 'get'>;
+  /**
+   * Match a candidate by its key alone, whatever target a row resolves to. For
+   * upload cleanup: a session's keys are its own, and a policy that moves
+   * (even during this lookup) must not hide a row that uses one.
+   */
+  anyTarget?: boolean;
 }
 
 /**
@@ -106,12 +112,19 @@ export async function findReferencedStorageRefs(
   });
   const policyByFileId = new Map(allFiles.map((entry) => [entry.fileId, entry.policy]));
   const policyFor = (fileId: string) => policies?.get(policyByFileId.get(fileId) ?? '') ?? {};
+  const candidatesByKey = new Map<string, string[]>();
+  for (const candidate of lookup.anyTarget ? candidates : []) {
+    const { key } = parseStorageRef(candidate);
+    candidatesByKey.set(key, [...(candidatesByKey.get(key) ?? []), candidate]);
+  }
+  const noteReference = (target: string, key: string) => {
+    const ref = storageRef(target, key);
+    if (candidates.has(ref)) referenced.add(ref);
+    for (const candidate of candidatesByKey.get(key) ?? []) referenced.add(candidate);
+  };
 
   for (const version of allVersions) {
-    const ref = storageRef(resolveStorageTarget(policyFor(version.fileId)), version.storageKey);
-    if (!isExcluded(version) && candidates.has(ref)) {
-      referenced.add(ref);
-    }
+    if (!isExcluded(version)) noteReference(resolveStorageTarget(policyFor(version.fileId)), version.storageKey);
   }
 
   const allArtifacts = await db.findMany<{
@@ -126,10 +139,7 @@ export async function findReferencedStorageRefs(
     if (referencesNothing(artifact.kind) || isExcluded(artifact)) continue;
     const targets = [resolveArtifactStorageTarget(policyFor(artifact.fileId)), recordedStorageTarget(artifact)];
     for (const target of targets) {
-      const ref = target === undefined ? '' : storageRef(target, artifact.storageKey);
-      if (candidates.has(ref)) {
-        referenced.add(ref);
-      }
+      if (target !== undefined) noteReference(target, artifact.storageKey);
     }
   }
 
