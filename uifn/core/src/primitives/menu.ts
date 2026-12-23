@@ -2,7 +2,7 @@ import { createUIFnController, type UIFnController } from '../controller';
 import { createUIFnEnvironment, type UIFnEnvironment } from '../environment';
 import { createControlledValue } from '../internal/runtime/controlled';
 import { createStateChannel } from '../internal/runtime/state-channel';
-import { claimMenuActivation, createMenuSelection } from '../internal/menu-select';
+import { createMenuSelection, handleMenuContentKey } from '../internal/menu-select';
 import { mergePartProps, type UIFnPartEvent, type UIFnPartProps, type UIFnRequiredPartProps } from '../parts';
 import type { ChangeMeta } from './shared';
 import {
@@ -298,7 +298,6 @@ export function createMenuLikeController(
     close: () => changeOpen(false, 'user', 'dismiss', 'keyboard'),
   };
 
-  const itemElementId = (value: string) => ids.id('item', value);
   const valuePart = (
     name: string,
     generated: (state: MenuState, value: string) => UIFnPartProps,
@@ -321,7 +320,7 @@ export function createMenuLikeController(
   });
 
   const handleContentKeyDown = (event?: UIFnPartEvent) => {
-    if (claimMenuActivation(event, store.getState(), itemElementId)) actions.handleKeyDown(event?.key ?? '');
+    handleMenuContentKey(event, store.getState, (key) => actions.handleKeyDown(key));
   };
 
   const parts: MenuControllerParts = {

@@ -2,9 +2,6 @@ import type { UIFnPartEvent } from '../../parts';
 
 interface UIFnFocusableTarget {
   focus?: () => void;
-  readonly tagName?: string;
-  readonly href?: unknown;
-  click?: () => void;
 }
 
 interface UIFnFocusableRoot {
@@ -57,15 +54,4 @@ export function focusUIFnPart(
     return;
   }
   Promise.resolve().then(focus);
-}
-
-/**
- * Clicks a part rendered as a native button or link, for a handler that cancelled the key press which would have
- * clicked it. Returns false for any other element, which has no native activation to replace.
- */
-export function clickUIFnNativePart(event: UIFnPartEvent | undefined, id: string): boolean {
-  const target = resolveTarget(event, id);
-  if (!target?.click || (target.tagName !== 'BUTTON' && !(target.tagName === 'A' && target.href))) return false;
-  target.click();
-  return true;
 }

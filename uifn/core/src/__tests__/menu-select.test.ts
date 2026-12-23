@@ -15,6 +15,8 @@ const items = [
   { id: 'email', parentId: 'share' },
   { id: 'more', parentId: 'share' },
   { id: 'delete', parentId: 'more' },
+  { id: 'c++' },
+  { id: 'c#' },
 ];
 
 interface Harness {
@@ -66,13 +68,19 @@ interface NativeItem {
 }
 
 /**
- * Runs the keydown handlers from the inside out, sharing the event's cancellation as in the DOM. A native item is
- * found by its id, and gets the browser's own click when nothing cancels the press.
+ * Runs the keydown handlers from the inside out, sharing the event's cancellation as in the DOM. The native item has
+ * focus, and gets the browser's own click when nothing cancels the press.
  */
 function press(key: string, path: readonly UIFnPartProps[], native?: NativeItem): UIFnPartEvent {
   let prevented = false;
   const click = () => { native?.onClick(); native?.part.on?.click?.({ type: 'click' }); };
-  const root = { getElementById: (id: string) => native && id === native.part.id ? { ...native, click } : null };
+  const root = {
+    activeElement: native && {
+      ...native,
+      click,
+      getAttribute: (name: string) => name === 'data-value' ? String(native.part.data?.value) : null,
+    },
+  };
   const event: UIFnPartEvent = {
     type: 'keydown',
     key,
@@ -189,6 +197,38 @@ describe.each(primitives)('%s item select event', (_name, create) => {
         menu.controller.destroy();
       },
     );
+
+    it('chooses the focused item among values that share a generated id', () => {
+      const { menu, values } = setup();
+      const { actions, parts } = menu.controller;
+      expect(parts.item.getProps('c++').id).toBe(parts.item.getProps('c#').id);
+      actions.focusItem('c#');
+      press('Enter', [menu.content()], { ...element, part: parts.item.getProps('c#'), onClick: vi.fn() });
+      expect(values()).toEqual(['c#']);
+      menu.controller.destroy();
+    });
+
+    it('is not clicked while another element has focus', () => {
+      const { menu, values } = setup();
+      const onClick = vi.fn();
+      menu.controller.actions.focusItem('copy');
+      press('Enter', [menu.content()], { ...element, part: { data: { value: 'filter' } }, onClick });
+      expect(onClick).not.toHaveBeenCalled();
+      expect(values()).toEqual(['copy']);
+      menu.controller.destroy();
+    });
+
+    it.each(['Enter', ' '])('gets one click for %j as a submenu trigger and opens its submenu', (key) => {
+      const { menu, onItemSelect } = setup();
+      const { actions, parts } = menu.controller;
+      const onClick = vi.fn();
+      actions.focusItem('share');
+      press(key, [menu.content()], { ...element, part: parts.submenuTrigger.getProps('share'), onClick });
+      expect(onClick).toHaveBeenCalledOnce();
+      expect(parts.submenuContent.getProps('share').hidden).toBe(false);
+      expect(onItemSelect).not.toHaveBeenCalled();
+      menu.controller.destroy();
+    });
   });
 
   it('leaves other keys uncancelled', () => {

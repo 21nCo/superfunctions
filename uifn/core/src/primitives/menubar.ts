@@ -2,7 +2,7 @@ import { createUIFnController, type UIFnController } from '../controller';
 import { createUIFnEnvironment, type UIFnEnvironment } from '../environment';
 import { createControlledValue } from '../internal/runtime/controlled';
 import { createStateChannel } from '../internal/runtime/state-channel';
-import { claimMenuActivation, createMenuSelection } from '../internal/menu-select';
+import { createMenuSelection, handleMenuContentKey } from '../internal/menu-select';
 import { focusUIFnPart } from '../internal/runtime/focus';
 import { mergePartProps, type UIFnPartProps } from '../parts';
 import type { TypeaheadState } from '../algorithms';
@@ -250,7 +250,6 @@ export function createMenubarController(
     },
   };
 
-  const itemElementId = (value: string) => ids.id('item', value);
   const valuePart = (name: string, generated: (state: MenubarState, value: string) => UIFnPartProps): ValuePart => ({
     name,
     getProps(item, userProps) {
@@ -292,9 +291,8 @@ export function createMenubarController(
       role: 'menu', id: ids.id('content', item), tabIndex: -1,
       aria: { labelledby: ids.id('trigger', item) }, data: { state: state.value === item ? 'open' : 'closed' }, hidden: state.value !== item,
       on: { keydown: (event) => {
-        if (!claimMenuActivation(event, store.getState(), itemElementId)) return;
         const key = event?.key ?? '';
-        const next = actions.handleContentKeyDown(key);
+        const next = handleMenuContentKey(event, store.getState, (pressed) => actions.handleContentKeyDown(pressed));
         if (!next) return;
         if (key === 'Escape' && store.getState().value === '') {
           focusUIFnPart(event, ids.id('trigger', next), { deferred: true });
@@ -324,8 +322,7 @@ export function createMenubarController(
       role: 'menu', id: ids.id('submenu-content', item), tabIndex: -1,
       aria: { labelledby: ids.id('submenu-trigger', item) }, data: { state: state.submenuPath.includes(item) ? 'open' : 'closed' }, hidden: !state.submenuPath.includes(item),
       on: { keydown: (event) => {
-        if (!claimMenuActivation(event, store.getState(), itemElementId)) return;
-        const next = actions.handleContentKeyDown(event?.key ?? '');
+        const next = handleMenuContentKey(event, store.getState, (key) => actions.handleContentKeyDown(key));
         if (!next) return;
         const target = hasUIFnChildren(store.getState().items, next)
           ? ids.id('submenu-trigger', next)
