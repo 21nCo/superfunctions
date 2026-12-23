@@ -1407,10 +1407,8 @@ export class DevFnOrchestrator {
     }
     const environment = resolved.environment;
     let fingerprints: Awaited<ReturnType<typeof startupFingerprints>>;
-    let prerequisites: string;
     try {
       fingerprints = await startupFingerprints(options.config, options.root, resolved, randomBytes(16).toString("hex"));
-      prerequisites = await prerequisiteFingerprint(options.config, plan, options.root, resolved.nodes);
     }
     catch (error) {
       await registry.release({ invocationId, errorCode: "DEVFN_STARTUP_FINGERPRINT_FAILED" });
@@ -1469,7 +1467,6 @@ export class DevFnOrchestrator {
       ...(Object.keys(fingerprints.environment.nodes).length ? { startupEnvironment: fingerprints.environment } : {}),
       portSpecFingerprints: portSpecFingerprints(options.config, plan.portNames),
       lifecycleFingerprint: lifecycleFingerprint(options.config, plan, runtimeDir, loadedPolicy?.policy ?? null),
-      prerequisiteFingerprint: prerequisites,
       ...(options.localNames ? { localNames: options.localNames } : {}),
       ...(resolved.resources ? { resources: resolved.resources } : {}),
     };
@@ -1544,11 +1541,11 @@ export class DevFnOrchestrator {
           if (node.kind === "process" && !node.task) launched[node.name] = await adapterLauncher(options.config, options.root, node.name, resolved.nodes);
           if (options.signal?.aborted) throw cancelledStart(options.signal, `DevFn startup was cancelled before ${node.name} started.`);
           await this.startSelectedNode(node, { options, identity, receipt, resolved, ports, allocations, supervisor, compose, registry, runtimePath: claim.runtimePath, save });
-          // A setup task may have installed or rebuilt a tool this start uses, which is no later change, unless a process already runs the earlier one.
-          if (node.task) receipt.prerequisiteFingerprint = await prerequisiteFingerprint(options.config, plan, options.root, resolved.nodes, launched);
           receipt.updatedAt = new Date().toISOString();
           await save();
         }
+        // This start may itself have installed or rebuilt a tool, which is no later change, unless a process already runs the earlier one.
+        receipt.prerequisiteFingerprint = await prerequisiteFingerprint(options.config, plan, options.root, resolved.nodes, launched);
         // A cancellation observed as the last task ended still never ends ready.
         if (options.signal?.aborted) throw cancelledStart(options.signal, "DevFn startup was cancelled.");
         if (plan.proxy && !activatedRoutes) {
