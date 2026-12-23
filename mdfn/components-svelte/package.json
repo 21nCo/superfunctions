@@ -1,6 +1,6 @@
 {
   "name": "@mdfn/components-svelte",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "UIFn-styled Svelte editor chrome for mdfn",
   "type": "module",
   "main": "dist/index.js",

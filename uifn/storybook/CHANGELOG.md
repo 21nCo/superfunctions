@@ -2,7 +2,7 @@
 
 ## 0.0.38
 
-- Use the registry catalog for Select and Listbox typeahead.
+- Use the registry catalog for Toolbar keyboard navigation and for Select and Listbox typeahead.
 
 ## 0.0.37
 

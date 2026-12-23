@@ -35,7 +35,7 @@ describe('toolbar primitive', () => {
   });
 
   it('notifies mounted buttons when a configured item is re-enabled without a remount', () => {
-    const toolbar = createToolbarController({ items: [{ id: 'cut', disabled: true }, { id: 'copy' }] });
+    const toolbar = createToolbarController({ items: [{ id: 'cut', disabled: true }, { id: 'copy' }] }, { scopeId: 'toolbar' });
     // A mounted button reports the disabled state it rendered from the configured flag.
     toolbar.actions.syncMountedItems([{ id: 'cut', part: 'button', disabled: true }, { id: 'copy', part: 'button' }]);
     expect(toolbar.parts.button.getProps('cut').aria?.disabled).toBe(true);
@@ -51,7 +51,7 @@ describe('toolbar primitive', () => {
     const cut = { id: 'cut', disabled: true };
     const paste = { id: 'paste', disabled: true };
     const copy = { id: 'copy', disabled: false };
-    const toolbar = createToolbarController({ items: [cut, paste, copy] });
+    const toolbar = createToolbarController({ items: [cut, paste, copy] }, { scopeId: 'toolbar' });
     toolbar.actions.syncMountedItems([
       { id: 'cut', part: 'button', disabled: true },
       { id: 'paste', part: 'button', disabled: true },

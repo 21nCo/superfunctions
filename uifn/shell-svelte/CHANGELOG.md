@@ -2,7 +2,7 @@
 
 ## 0.1.0-experimental.3
 
-- Update exact UIfn pins for Select and Listbox typeahead, portal containers and the required ID source in `@uifn/core`.
+- Update exact UIfn pins for Toolbar keyboard navigation, Select and Listbox typeahead, portal containers and the required ID source in `@uifn/core`.
 
 ## 0.1.0-experimental.2
 
