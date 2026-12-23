@@ -193,6 +193,7 @@ jobs:
             reviewfn/core/test/rev37-display.contract.test.mjs \
             reviewfn/core/test/rev37-structured.contract.test.mjs \
             reviewfn/core/test/rev37-detach-write.contract.test.mjs \
+            reviewfn/core/test/rev37-dual-size.contract.test.mjs \
             reviewfn/cli/test/rev37-isolated.contract.test.mjs
 
       - name: Install dependencies
