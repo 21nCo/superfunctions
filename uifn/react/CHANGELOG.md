@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.37
+
+- Update exact UIfn pins for the Svelte popup style fix.
+
 ## 0.0.36
 
 - Update exact UIfn pins for the styled Svelte string-style update.

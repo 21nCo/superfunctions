@@ -21,7 +21,7 @@ import {
 } from './types';
 import { SendfnDb, FindEventParams } from './database/sendfn-db';
 import { EmailService } from './email/service';
-import { AwsSesAdapter } from './email/aws-ses-adapter'; // Just for type or default? No, strictly DI now?
+import { AwsSesAdapter } from 'sendfn/adapters/aws-ses'; // Just for type or default? No, strictly DI now?
 import type { EmailProvider } from './email/provider';
 import { TemplateEngine, TemplateRegistry } from './templates/engine';
 import { PushService } from './push/service';
@@ -52,7 +52,7 @@ import {
   TemplateError,
   ValidationError,
   WhatsAppProviderError,
-} from './errors';
+} from 'sendfn/errors';
 
 type SendfnErrorConstructor = new (message: string, options?: { cause?: unknown }) => SendfnError;
 
@@ -264,6 +264,10 @@ export class Sendfn implements SendfnClient {
         }
     }
 
+    // Create FCM last: it registers a global Firebase app that a later constructor failure would leave behind.
+    if (!pushProvidersToInitialize.has('ios') && config.push?.providers.apns) {
+        pushProvidersToInitialize.set('ios', new ApnsProvider(config.push.providers.apns));
+    }
     if (config.push?.providers.fcm && (!pushProvidersToInitialize.has('android') || !pushProvidersToInitialize.has('web'))) {
         const fcmProvider = new FcmProvider(config.push.providers.fcm);
         if (!pushProvidersToInitialize.has('android')) {
@@ -272,9 +276,6 @@ export class Sendfn implements SendfnClient {
         if (!pushProvidersToInitialize.has('web')) {
           pushProvidersToInitialize.set('web', fcmProvider);
         }
-    }
-    if (!pushProvidersToInitialize.has('ios') && config.push?.providers.apns) {
-        pushProvidersToInitialize.set('ios', new ApnsProvider(config.push.providers.apns));
     }
 
     for (const [platform, provider] of pushProvidersToInitialize) {

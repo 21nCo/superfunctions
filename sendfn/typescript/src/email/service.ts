@@ -10,7 +10,7 @@ import {
   SuppressionError,
   TemplateError,
   ValidationError
-} from '../errors';
+} from 'sendfn/errors';
 import { SendfnDatabaseAdapter } from '../database/adapter';
 import { EmailProvider, SendEmailRequest, SendEmailResponse } from './provider';
 import { assertCustomEmailHeaders } from './headers';

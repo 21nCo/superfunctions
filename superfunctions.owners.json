@@ -307,7 +307,7 @@
       "org": "g1lj9jmwqj",
       "workflow": "ci.yml",
       "refs": ["refs/tags/*-v*.*.*", "refs/tags/python-*-v*"],
-      "jobs": ["plan", "javascript", "devfn", "mcpfn-node20", "public-boundary", "release-scripts", "python", "python-result", "mcpfn", "mcpfn-node18-cjs"],
+      "jobs": ["plan", "javascript", "javascript-result", "devfn", "mcpfn-node20", "public-boundary", "release-scripts", "python", "python-result", "mcpfn", "mcpfn-node18-cjs"],
       "until": "2027-01-01T00:00:00Z"
     }
   }
