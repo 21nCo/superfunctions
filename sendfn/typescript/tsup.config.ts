@@ -1,5 +1,4 @@
 import { defineConfig, type Options } from 'tsup';
-import tsconfig from './tsconfig.json';
 
 const adapterEntries = {
   'adapters/aws-ses': 'src/email/aws-ses-adapter.ts',
@@ -20,13 +19,7 @@ const shared: Options = {
 
 const declarations: Options = {
   ...shared,
-  dts: {
-    only: true,
-    // Release scripts build this package without building AuthFn first, so read its types from source.
-    compilerOptions: {
-      paths: { ...tsconfig.compilerOptions.paths, authfn: ['../../authfn/core/src/index.ts'] },
-    },
-  },
+  dts: { only: true },
   external: [/^#sendfn-sdk\//, 'sendfn/errors', 'sendfn/adapters/aws-ses'],
 };
 
@@ -62,6 +55,8 @@ export default defineConfig([
   { ...shared, entry: adapterEntries, esbuildPlugins: [relativePackageImports('../')] },
   // Keeping Node and edge declarations separate keeps server-only peer types out of edge imports.
   { ...declarations, entry: { index: 'src/index.ts' } },
-  { ...declarations, entry: { ...edgeEntry, ...authFnEntry, ...adapterEntries } },
+  { ...declarations, entry: { ...edgeEntry, ...adapterEntries } },
+  // Self-contained, so scripts/authfn-require-types.mjs changes no declaration that another entry shares.
+  { ...declarations, entry: authFnEntry },
   { ...shared, entry: { errors: 'src/errors.ts' }, format: ['cjs'], dts: true },
 ]);

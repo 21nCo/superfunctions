@@ -345,7 +345,6 @@ From the repository root:
 
 ```bash
 npm install
-npx turbo run build --filter='sendfn^...'
 npm run build --workspace sendfn/typescript
 npm run lint --workspace sendfn/typescript
 npm test --workspace sendfn/typescript -- --run

@@ -1,12 +1,18 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { AuthFnDeliveryProvider, AuthFnDeliveryRequest, AuthFnOtpPurpose } from 'authfn';
 import { build } from 'esbuild';
+import { build as bundle } from 'tsup';
 import ts from 'typescript';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 
 import { createAuthFnOtpDelivery } from '../src/authfn';
 import type { SendFnEmailClient } from '../src/delivery';
 import type { SendEmailParams } from '../src/types';
+import { importAsEsm } from '../scripts/authfn-require-types.mjs';
+import tsupConfig from '../tsup.config';
 
 type Transaction = Awaited<ReturnType<SendFnEmailClient['email']>>;
 
@@ -41,6 +47,25 @@ function otpRequest(purpose: AuthFnOtpPurpose = 'sign-in'): AuthFnDeliveryReques
     text: 'AuthFn text',
     html: '<p>AuthFn html</p>',
   };
+}
+
+/** Type check one file with the package's compiler options, which read AuthFn from source. */
+function typeErrors(file: string, overrides: ts.CompilerOptions, checked = [file]) {
+  const root = fileURLToPath(new URL('../', import.meta.url));
+  const config = ts.readConfigFile(`${root}tsconfig.json`, ts.sys.readFile);
+  const { options } = ts.parseJsonConfigFileContent(config.config, ts.sys, root);
+  const program = ts.createProgram([file], {
+    ...options,
+    noEmit: true,
+    ...overrides,
+    paths: { ...options.paths, ...overrides.paths },
+  });
+  return checked.flatMap((path) => {
+    const source = program.getSourceFile(path);
+    if (!source) throw new Error(`Not in the program: ${path}`);
+    return [...program.getSemanticDiagnostics(source), ...program.getSyntacticDiagnostics(source)]
+      .map(({ messageText }) => ts.flattenDiagnosticMessageText(messageText, '\n'));
+  });
 }
 
 describe('createAuthFnOtpDelivery', () => {
@@ -101,24 +126,48 @@ describe('createAuthFnOtpDelivery', () => {
   it('type checks against AuthFn without a type argument', () => {
     expectTypeOf(createAuthFnOtpDelivery).returns.toExtend<AuthFnDeliveryProvider>();
     // Vitest does not check types when it runs, so compile this file here.
-    const file = fileURLToPath(import.meta.url);
-    const root = fileURLToPath(new URL('../', import.meta.url));
-    const config = ts.readConfigFile(`${root}tsconfig.json`, ts.sys.readFile);
-    const { options } = ts.parseJsonConfigFileContent(config.config, ts.sys, root);
-    const program = ts.createProgram([file], {
-      ...options,
-      noEmit: true,
+    const errors = typeErrors(fileURLToPath(import.meta.url), {
       // Vitest runs this file as an ES module.
       module: ts.ModuleKind.ESNext,
       moduleResolution: ts.ModuleResolutionKind.Bundler,
-      // Read AuthFn from source, so this also runs before AuthFn is built.
-      paths: { ...options.paths, authfn: ['../../authfn/core/src/index.ts'] },
+      // The build step this file imports is plain JavaScript.
+      allowJs: true,
     });
-    const source = program.getSourceFile(file);
-
-    const errors = [...program.getSemanticDiagnostics(source), ...program.getSyntacticDiagnostics(source)]
-      .map(({ messageText }) => ts.flattenDiagnosticMessageText(messageText, '\n'));
     expect(errors).toEqual([]);
+  }, 60_000);
+
+  it('publishes a require declaration that CommonJS consumers can type check', async () => {
+    const declarations = [tsupConfig].flat().find(
+      (config) => typeof config === 'object' && config.dts && Object.keys(config.entry ?? {}).join() === 'authfn',
+    );
+    const directory = mkdtempSync(join(tmpdir(), 'sendfn-authfn-types-'));
+    try {
+      await bundle({ ...declarations, config: false, format: ['cjs'], outDir: directory, silent: true });
+      const declaration = join(directory, 'authfn.d.ts');
+      writeFileSync(declaration, importAsEsm(readFileSync(declaration, 'utf8')));
+      const consumer = join(directory, 'consumer.cts');
+      writeFileSync(consumer, `
+        import { createAuthFnOtpDelivery } from 'sendfn/authfn';
+        declare const send: Parameters<typeof createAuthFnOtpDelivery>[0];
+        createAuthFnOtpDelivery(send, { render: ({ code, purpose }) => {
+          const known: 'verify-email' | 'sign-in' | 'sign-up' | 'reset-password' = purpose;
+          // @ts-expect-error purpose keeps its AuthFn type
+          const other: number = purpose;
+          return { subject: known, text: code };
+        } });
+      `);
+
+      for (const module of [ts.ModuleKind.Node16, ts.ModuleKind.Node18]) {
+        expect(typeErrors(consumer, {
+          module,
+          moduleResolution: ts.ModuleResolutionKind.Node16,
+          skipLibCheck: false,
+          paths: { 'sendfn/authfn': [declaration] },
+        }, [consumer, declaration])).toEqual([]);
+      }
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   }, 60_000);
 
   it.each(['authfn', 'index', 'edge'])('keeps AuthFn out of the %s bundle at runtime', async (entry) => {
