@@ -111,10 +111,25 @@ export function flatten(value: unknown, { stacks = true }: { stacks?: boolean } 
   return parts.join(SEPARATOR);
 }
 
-/** Reads a dot path (`nested.0.token`) through data descriptors only. */
+/** Appends a literal key to a dot path; `\` escapes a dot or a backslash in the key, so `{ "a.b": … }` is `a\.b`. */
+export function joinPath(path: string | undefined, key: string): string {
+  const segment = key.replace(/[\\.]/g, "\\$&");
+  return path === undefined ? segment : `${path}.${segment}`;
+}
+
+function pathSegments(path: string): string[] {
+  const segments = [""];
+  for (const [token] of path.matchAll(/\\[\\.]|[^]/g)) {
+    if (token === ".") segments.push("");
+    else segments[segments.length - 1] += token.length === 2 ? token[1] : token;
+  }
+  return segments;
+}
+
+/** Reads a dot path (`nested.0.token`, with keys escaped as in `joinPath`) through data descriptors only. */
 export function readPath(value: unknown, path: string): unknown {
   let current = value;
-  for (const segment of path.split(".")) {
+  for (const segment of pathSegments(path)) {
     if (!current || typeof current !== "object") return undefined;
     if (current instanceof Map) {
       current = Map.prototype.get.call(current, segment);

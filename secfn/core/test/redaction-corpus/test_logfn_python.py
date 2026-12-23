@@ -117,19 +117,31 @@ def flatten(value: Any) -> str:
     return SEPARATOR.join(parts)
 
 
+def path_segments(path: str) -> list[str]:
+    """Mirrors `pathSegments` in `evaluate.ts`: a backslash escapes a dot or a backslash in a key."""
+    segments = [""]
+    for token in re.findall(r"\\[\\.]|.", path, re.DOTALL):
+        if token == ".":
+            segments.append("")
+        else:
+            segments[-1] += token[-1]
+    return segments
+
+
 def read_path(value: Any, path: str) -> Any:
     """Mirrors `readPath` in `evaluate.ts`."""
     current = value
-    for segment in path.split("."):
+    for segment in path_segments(path):
         if isinstance(current, dict):
             if segment not in current:
                 return _MISSING
             current = current[segment]
         elif isinstance(current, list):
-            if not segment.isdigit():
+            # Only canonical indices name an array element in JavaScript: "01" is another property.
+            if not re.fullmatch(r"0|[1-9][0-9]*", segment):
                 return _MISSING
             index = int(segment)
-            if index < 0 or index >= len(current):
+            if index >= len(current):
                 return _MISSING
             current = current[index]
         else:
@@ -303,6 +315,23 @@ def test_masked_fields_must_hold_exactly_the_masked_value() -> None:
     assert evaluate_case(case, '{"ctx": {"credentials": "[redacted]"}}')["hidden"] == ["masked"]
     for survived in ('{"credentials": ["a"]}', '{"credentials": ["[redacted]"]}', '{"credentials": "[redacted] a"}', '{"credentials": null}', "{}"):
         assert evaluate_case(case, f'{{"ctx": {survived}}}')["missed"] == ["masked"], survived
+
+
+def test_masked_paths_keep_literal_dots_and_backslashes_in_keys() -> None:
+    fields = {"service\\.prod.password": "literal", "service.prod.password": "nested", "back\\\\slash.password": "backslash"}
+    case = {"hidden": [{"label": label, "text": "[redacted]", "path": f"ctx.{path}", "scoped": True, "maskedAs": "[redacted]"} for path, label in fields.items()], "safe": []}
+    for survivor in (None, *fields.values()):
+        masked = {label: {"password": "kept" if label == survivor else "[redacted]"} for label in fields.values()}
+        ctx = {"service.prod": masked["literal"], "service": {"prod": masked["nested"]}, "back\\slash": masked["backslash"]}
+        assert evaluate_case(case, json.dumps({"ctx": ctx}))["missed"] == ([survivor] if survivor else []), survivor
+
+
+@pytest.mark.parametrize("segment", ["01", "00", "+1", "-1", "1_0", "\u0661", "\u00b2", "1\n", "", "2"])
+def test_only_canonical_indices_name_a_list_element(segment: str) -> None:
+    case = {"hidden": [{"label": "masked", "text": "[redacted]", "path": f"ctx.{segment}", "scoped": True, "maskedAs": "[redacted]"}], "safe": []}
+    assert evaluate_case(case, json.dumps({"ctx": ["[redacted]", "[redacted]"]}))["missed"] == ["masked"]
+    assert evaluate_case(case, json.dumps({"ctx": {segment: "[redacted]"}}))["hidden"] == ["masked"]
+    assert read_path(["first", "second"], "1") == "second"
 
 
 @pytest.mark.parametrize(

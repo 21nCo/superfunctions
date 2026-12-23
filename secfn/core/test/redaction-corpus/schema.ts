@@ -70,7 +70,8 @@ export interface CaseContext {
 /**
  * An expected hidden span: the exact text of the original input that must not
  * appear in the output. `path` names the field holding it for structured input;
- * a path without text means the whole field value. `scoped` checks the span only
+ * a path without text means the whole field value, and `\` escapes a literal dot or
+ * backslash in a key. `scoped` checks the span only
  * in the output at that path, for text that a typed field elsewhere keeps by design
  * (a credential spelled like an enum value). `exact` checks the exact text in the
  * output, independent of input offsets and fragment checks. `maskedAs` names a scoped

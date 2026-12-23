@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-import { flatten, fragments, readPath, serializedHolds } from "../evaluate.js";
+import { flatten, fragments, joinPath, readPath, serializedHolds } from "../evaluate.js";
 import { fake, type CaseContext, type CaseOrigin, type HiddenSpec, type RedactionCase, type SafeSpec } from "../schema.js";
 import { FAMILIES, sampleIndices, type Family } from "./logfn-generators.js";
 
@@ -168,11 +168,11 @@ function stringLeaves(value: unknown, into: string[] = []): string[] {
   return into;
 }
 
-function pathLeaves(value: unknown, path = "", into: PathSpan[] = []): PathSpan[] {
-  if (typeof value === "string") into.push({ path, text: value });
-  else if (Array.isArray(value)) value.forEach((item, index) => pathLeaves(item, path ? `${path}.${index}` : String(index), into));
+function pathLeaves(value: unknown, path?: string, into: PathSpan[] = []): PathSpan[] {
+  if (typeof value === "string") into.push({ path: path ?? "", text: value });
+  else if (Array.isArray(value)) value.forEach((item, index) => pathLeaves(item, joinPath(path, String(index)), into));
   else if (value && typeof value === "object" && !("$match" in value)) {
-    for (const [key, item] of Object.entries(value)) pathLeaves(item, path ? `${path}.${key}` : key, into);
+    for (const [key, item] of Object.entries(value)) pathLeaves(item, joinPath(path, key), into);
   }
   return into;
 }
@@ -201,10 +201,10 @@ function projected(value: unknown): unknown {
 }
 
 /** The input text the expected output replaces with the marker, at the same path; a value replaced whole gives its leaves. */
-function replacedSpans(input: unknown, expected: unknown, marker: string, path = "", into: PathSpan[] = []): PathSpan[] {
+function replacedSpans(input: unknown, expected: unknown, marker: string, path?: string, into: PathSpan[] = []): PathSpan[] {
   if (expected === marker && input !== null && typeof input !== "string" && typeof input !== "boolean") {
-    if (typeof input === "number") into.push({ path, text: String(input) });
-    else for (const leaf of stringLeaves(input)) into.push({ path, text: leaf });
+    if (typeof input === "number") into.push({ path: path ?? "", text: String(input) });
+    else for (const leaf of stringLeaves(input)) into.push({ path: path ?? "", text: leaf });
   } else if (typeof input === "string" && typeof expected === "string" && expected.includes(marker)) {
     const pieces = expected.split(marker);
     const spans: string[] = [];
@@ -218,11 +218,11 @@ function replacedSpans(input: unknown, expected: unknown, marker: string, path =
     });
     // When the expected text drops more than the marker covers (glued text), the words it no longer holds are the spans.
     for (const span of aligned ? spans : input.split(/[\s,;&#"'=:/@?{}\\]+/).filter((word) => word.length >= 3 && !expected.includes(word))) {
-      into.push({ path, text: span });
+      into.push({ path: path ?? "", text: span });
     }
   } else if (input && expected && typeof input === "object" && typeof expected === "object") {
     for (const [key, value] of Object.entries(expected)) {
-      replacedSpans((input as Record<string, unknown>)[key], value, marker, path ? `${path}.${key}` : key, into);
+      replacedSpans((input as Record<string, unknown>)[key], value, marker, joinPath(path, key), into);
     }
   }
   return into;
@@ -296,7 +296,7 @@ export function vectorCase(vector: Vector, defaultMarker: string): RedactionCase
   }
 
   const masked = pathLeaves(vector.expected).filter((leaf) => leaf.text.includes(marker)).map(({ path, text: maskedAs }) => {
-    if (readPath(vector.expected, path) !== maskedAs) throw new Error(`${vector.id}: no dot path names the masked field ${path}`);
+    if (readPath(vector.expected, path) !== maskedAs) throw new Error(`${vector.id}: no path names the masked field ${path}`);
     return { path, scoped: true as const, maskedAs };
   });
   const hidden: HiddenSpec[] = [...exactHidden, ...unscopedHidden, ...scopedHidden.values(), ...masked];
@@ -306,7 +306,8 @@ export function vectorCase(vector: Vector, defaultMarker: string): RedactionCase
   for (const { path, text: leaf } of pathLeaves(vector.expected)) {
     if (leaf.length < 3 || leaf.includes(marker) || leaf.startsWith("[")) continue;
     if (exactHidden.some((spec) => serializedHolds(leaf, spec.text)) || [...unscopedHidden].some((span) => leaf.includes(span))) continue;
-    if (path && readPath(input, path) === leaf) {
+    // A field under a key with an escaped dot or backslash is checked by its text, as its recorded floor label is.
+    if (path && !path.includes("\\") && readPath(input, path) === leaf) {
       if (scopedList.some((spec) => pathOverlaps(path, spec.path) && leaf.includes(spec.text))) continue;
       if (!seenSafe.has(`path:${path}`)) {
         seenSafe.add(`path:${path}`);

@@ -12,9 +12,9 @@ import { RUNTIME_DISAGREEMENTS, SAMPLE_SIZES, SEED, VECTOR_PATHS, VECTORS_WITHOU
 import { allCases } from "./cases/index.js";
 import { catchfnDriver } from "./drivers/catchfn.js";
 import { logfnDriver, logfnPythonDriver, probePython, pythonRequest, unredactedHooks } from "./drivers/logfn.js";
-import { evaluate, flatten, measureOutputBytes, resolveCase, resolveSpan, runCase, SERIALIZED_ENTRIES, type Driver } from "./evaluate.js";
+import { evaluate, flatten, measureOutputBytes, readPath, resolveCase, resolveSpan, runCase, SERIALIZED_ENTRIES, type Driver } from "./evaluate.js";
 import { RECORD, describeFloor, expectCoverage, expectSpansLocated, readFloor } from "./floor-suite.js";
-import { decodeExportValue, decodeLogfnPythonCase, encodeString, readLogfnPythonCases, writeLogfnPythonCases } from "./logfn-python-export.js";
+import { buildLogfnPythonCases, decodeExportValue, decodeLogfnPythonCase, encodeString, readLogfnPythonCases, writeLogfnPythonCases } from "./logfn-python-export.js";
 import { buildInput, validateManifest } from "./schema.js";
 
 /**
@@ -224,6 +224,29 @@ describe("LogFn and CatchFn corpus cases", () => {
     for (const path of ["ctx.credentials", "ctx.credentials.0", "ctx"]) {
       expect(() => expectSpansLocated([{ ...testCase, safe: [{ path }] }]), path).toThrow();
     }
+  });
+
+  it("keeps literal dots and backslashes in the keys of masked vector fields", () => {
+    const ctx = (literal: string, nested: string, backslash: string) => ({
+      "service.prod": { password: literal }, service: { prod: { password: nested } }, "back\\slash": { password: backslash },
+    });
+    const masked = "[redacted]";
+    const testCase = vectorCase({
+      id: "dotted-keys", input: { msg: "m", ctx: ctx("test-literal", "test-nested", "test-backslash") }, expected: { msg: "m", ctx: ctx(masked, masked, masked) },
+    }, masked);
+    const paths = ["ctx.service\\.prod.password", "ctx.service.prod.password", "ctx.back\\\\slash.password"];
+    expect(testCase.hidden.flatMap((spec) => typeof spec === "object" && spec.maskedAs ? [spec.path] : [])).toEqual(paths);
+    expect(buildLogfnPythonCases([testCase]).cases[0]!.hidden.flatMap((span) => span.maskedAs ? [span.path] : [])).toEqual(paths);
+    const spans = resolveCase(testCase, buildInput(testCase));
+    const missed = (value: unknown) => evaluate(logfnDriver, spans, { output: flatten(value), value, serialized: JSON.stringify(value) }).missed;
+    expect(missed({ msg: "m", ctx: ctx(masked, masked, masked) })).toEqual([]);
+    // Each field is checked at its own keys, though the first two spell the same when joined with dots.
+    paths.forEach((path, index) => {
+      const [literal, nested, backslash] = paths.map((_, at) => at === index ? "x" : masked);
+      expect(missed({ msg: "m", ctx: ctx(literal!, nested!, backslash!) }), path).toEqual([`${path}:masked`]);
+    });
+    // As in test_logfn_python.py, only a canonical index names an array element.
+    expect([readPath(["a", "b"], "1"), readPath(["a", "b"], "01"), readPath({ "01": "b" }, "01")]).toEqual(["b", undefined, "b"]);
   });
 
   it("checks exact spans in the serialized event, not in decoded text", async () => {
