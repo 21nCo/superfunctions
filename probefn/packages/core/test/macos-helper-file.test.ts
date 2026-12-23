@@ -23,9 +23,10 @@ function makeFolder(folder: string): string {
   return folder;
 }
 
+// Windows has no execute permission, so there only a folder is refused. This follows the real host, not the `platform` option.
 const unusable = [
   { kind: 'a folder', create: makeFolder },
-  { kind: 'a file without execute permission', create: (file: string) => writeHelper(file, 0o644) },
+  ...(process.platform === 'win32' ? [] : [{ kind: 'a file without execute permission', create: (file: string) => writeHelper(file, 0o644) }]),
 ];
 
 function expectRefusal(options: ResolveMacosHelperOptions, message: string): void {
