@@ -33,20 +33,20 @@ function block(text, start) {
 // 1. The fix: an unchanged style string never rewrites the style attribute.
 const propsFile = 'uifn/svelte/lib/internal/props.ts';
 const props = code(propsFile);
-const guarded = block(props, 'if (!tracked || readDeclarations(node.style, tracked.names) !== tracked.expected || losesToLaterDeclaration(node, tracked.names)) {');
-check(props.includes('const tracked = inlineStyle?.text === attributes.style ? inlineStyle.tracked : null; if (!tracked ||'),
-  `${propsFile}: the declarations kept for the last string must be compared only while the string is unchanged`);
+const unchanged = "if (inlineStyle?.text === attributes.style) {";
+const kept = block(props, unchanged);
+check(count(props, unchanged) === 1
+  && kept === "{ if (node.getAttribute('style') !== inlineStyle.applied) { redeclare(node.style, declarationsToRestore(node.style, inlineStyle.declarations), appliedStyles); } }",
+`${propsFile}: an unchanged string must be put back only through CSSOM, and only when the attribute changed`);
+const rewritten = block(props, `${unchanged}${kept.slice(1)} else {`);
 const rewrite = "node.setAttribute('style', applied)";
-check(guarded.includes(rewrite) && count(props, rewrite) === 1,
-  `${propsFile}: the style attribute must be rewritten only when the string changed or a declaration was lost`);
-check(guarded.includes('clearAppliedStyles();') && guarded.includes('inlineStyle = { text: attributes.style, original, applied, tracked: trackDeclarations(parser, attributes.style), };'),
+check(rewritten.includes(rewrite) && count(props, rewrite) === 1,
+  `${propsFile}: the style attribute must be rewritten only when the string changed`);
+check(rewritten.includes('clearAppliedStyles();') && rewritten.includes('inlineStyle = { text: attributes.style, original, applied, declarations: parseDeclarations(parser, attributes.style), };'),
   `${propsFile}: the applied string must be cleared and remembered inside that same condition`);
-check(block(props, 'function readDeclarations(style: CSSStyleDeclaration, names: string[]): string {')
-  === '{ const present = new Set(declaredNames(style)); return JSON.stringify(names.map((name) => ( [present.has(name), style.getPropertyValue(name), style.getPropertyPriority(name)] ))); }',
-`${propsFile}: readDeclarations() must read every name's presence, value and priority`);
-const track = block(props, 'function trackDeclarations(parser: CSSStyleDeclaration, text: string): { names: string[]; expected: string } | null {');
-check(track.includes('const names = [...new Set([...declaredNames(parser), ...written])];') && track.endsWith('return unreadable ? null : { names, expected }; }'),
-  `${propsFile}: trackDeclarations() must cover listed names and written shorthands, and give up when CSSOM hides a value`);
+const redeclare = block(props, 'function redeclare(style: CSSStyleDeclaration, declarations: WrittenDeclaration[], owned: Set<string>): void {');
+check(redeclare.includes('longhands.forEach((longhand) => style.removeProperty(longhand)); style.setProperty(name, value, priority);') && !/setAttribute|cssText/.test(redeclare),
+  `${propsFile}: redeclare() must set each declaration again through CSSOM, never through the style text`);
 
 // 2. The cases run for Svelte and are neither skipped nor expected to fail.
 const scenarioFile = 'uifn/dom/browser/adapters/scenario.ts';

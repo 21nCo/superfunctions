@@ -101,23 +101,50 @@ describe('Svelte part action reconciliation', () => {
   });
 
   it.each([
-    ['moves behind its logical twin', 'padding-left: 8px; padding-inline-start: 20px', 'padding-left', '8px', true],
-    ['is followed by an added logical twin', 'padding-left: 8px', 'padding-inline-start', '20px', true],
-    ['is followed by the same size on the other axis', 'min-height: 10px', 'min-inline-size', '66.390625px', false],
-    ['is followed by an unrelated declaration', 'padding-left: 8px', 'margin-inline-start', '4px', false],
-  ])('checks declaration order when a declaration %s', (_, style, property, value, rewritten) => {
+    ['moves behind its logical twin', 'padding-left: 8px; padding-inline-start: 20px', 'padding-left', '8px'],
+    ['is followed by an added logical twin', 'padding-left: 8px', 'padding-inline-start', '20px'],
+    ['is followed by the same size on the other axis', 'min-height: 10px', 'min-inline-size', '66.390625px'],
+    ['is followed by the opposite side', 'inset-inline-end: auto', 'left', '1.5px'],
+    ['is partly overridden and uses var()', 'padding: var(--gap); padding-left: 3px', 'left', '1.5px'],
+  ])('puts declarations back in order without rewriting the attribute when one %s', (_, style, property, value) => {
     const node = document.createElement('div');
     const action = createSveltePartAction(() => undefined)(node, { attributes: { style } });
     node.style.removeProperty(property);
     node.style.setProperty(property, value);
     const setAttribute = vi.spyOn(node, 'setAttribute');
-    const styleWrites = () => setAttribute.mock.calls.filter(([name]) => name === 'style').length;
+    const written = style.split(';').map((declaration) => declaration.split(':')[0]?.trim());
 
     action.update({ attributes: { style } });
-    expect(styleWrites() > 0).toBe(rewritten);
-    const writes = styleWrites();
+    expect(setAttribute.mock.calls.filter(([name]) => name === 'style')).toEqual([]);
+    const names = Array.from({ length: node.style.length }, (_unused, index) => node.style.item(index));
+    expect(names.at(-1)).toBe(written.at(-1));
+    if (!written.includes(property)) expect(node.style.getPropertyValue(property)).toBe(value);
+  });
+
+  it('puts back exactly the text of values that contain separators, comments and priorities', () => {
+    const node = document.createElement('div');
+    const style = '/* a; b */ --text: "x;y"; --empty:; background-image: url(data:image/png;base64,AAAA); color: red !important; color: blue; width: 66.390625px';
+    const action = createSveltePartAction(() => undefined)(node, { attributes: { style } });
+    const read = () => ['--text', 'background-image', 'color', 'width'].map((name) => (
+      [node.style.getPropertyValue(name).trim(), node.style.getPropertyPriority(name)]
+    ));
+    const before = read();
+    expect(before[2]).toEqual(['red', 'important']);
+    for (const name of ['--text', 'background-image', 'color', 'width']) node.style.removeProperty(name);
     action.update({ attributes: { style } });
-    expect(styleWrites()).toBe(writes);
+    expect(read()).toEqual(before);
+  });
+
+  it('keeps a later important longhand that the part does not own when its shorthand is put back', () => {
+    const node = document.createElement('div');
+    node.setAttribute('style', 'padding-left: 1px !important');
+    const style = 'padding: 4px';
+    const action = createSveltePartAction(() => undefined)(node, { attributes: { style } });
+    node.style.setProperty('top', '2px');
+    action.update({ attributes: { style } });
+    expect(node.style.paddingLeft).toBe('1px');
+    expect(node.style.getPropertyPriority('padding-left')).toBe('important');
+    expect(node.style.paddingTop).toBe('4px');
   });
 
   it('preserves focus while reactive part attributes are updated', () => {

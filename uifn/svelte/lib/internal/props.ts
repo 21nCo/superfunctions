@@ -49,60 +49,78 @@ function declaredNames(style: CSSStyleDeclaration): string[] {
   return Array.from({ length: style.length }, (_, index) => style.item(index));
 }
 
-/** The presence, value and priority of each named property in `style`. */
-function readDeclarations(style: CSSStyleDeclaration, names: string[]): string {
-  const present = new Set(declaredNames(style));
-  return JSON.stringify(names.map((name) => (
-    [present.has(name), style.getPropertyValue(name), style.getPropertyPriority(name)]
-  )));
-}
+interface WrittenDeclaration { name: string; value: string; priority: string; longhands: string[] }
 
-/**
- * The declarations of `text`, or null when CSSOM cannot show whether they still hold. Browsers list a shorthand that
- * uses var() as longhands with empty values. Its text is readable only through the shorthand's own name, and not even
- * there once another declaration overrides one of its longhands. Leaves `parser` changed.
- */
-function trackDeclarations(parser: CSSStyleDeclaration, text: string): { names: string[]; expected: string } | null {
-  parser.cssText = text;
-  // Matches inside values are harmless: only names the parser reports a value for are kept.
-  const written = (text.match(/[-\w]+(?=\s*:)/g) ?? []).filter((name) => parser.getPropertyValue(name) !== '');
-  const names = [...new Set([...declaredNames(parser), ...written])];
-  const expected = readDeclarations(parser, names);
-  written.forEach((name) => parser.removeProperty(name));
-  const unreadable = declaredNames(parser).some((name) => !name.startsWith('--') && parser.getPropertyValue(name) === '');
-  return unreadable ? null : { names, expected };
-}
-
-/** The logical or physical side, axis or corner a property names, or null when it names none. */
-function flowSide(name: string): { group: string; axis: 'x' | 'y' | 'inline' | 'block' | 'corner' } | null {
-  if (/^border-(?:top|bottom)-(?:left|right)-radius$/.test(name)) return { group: 'radius', axis: 'corner' };
-  if (/^border-(?:start|end)-(?:start|end)-radius$/.test(name)) return { group: 'radius', axis: 'inline' };
-  const match = /^((?:[a-z]+-)*?)(?:(inline|block)(?:-start|-end|(-size))?|(left|right|x)|(top|bottom|y)|(width)|(height))(?=-|$)(.*)$/.exec(name);
-  if (!match) return null;
-  const [, before = '', logical, logicalSize, left, top, width, height, after = ''] = match;
-  return {
-    group: `${before === 'inset-' ? '' : before}|${logicalSize || width || height ? 'size' : 'side'}|${after}`,
-    axis: logical ? logical as 'inline' | 'block' : left || width ? 'x' : 'y',
-  };
-}
-
-/**
- * Whether a later declaration on `node` takes over one of `names` (in the order the part wrote them) under its other
- * name: `padding-inline-start` after `padding-left`. Values stay the same then, and only the order decides.
- */
-function losesToLaterDeclaration(node: HTMLElement, names: string[]): boolean {
-  const sides = declaredNames(node.style).flatMap((name) => {
-    const side = flowSide(name);
-    return side ? [{ ...side, logical: side.axis === 'inline' || side.axis === 'block', written: names.indexOf(name) }] : [];
+/** The valid declarations of `text` as written, so CSSOM can set them again without rounding a value. */
+function parseDeclarations(parser: CSSStyleDeclaration, text: string): WrittenDeclaration[] {
+  const chunks = [''];
+  let depth = 0;
+  // Comments, strings, unquoted URLs and escapes are single tokens: a semicolon inside them separates nothing.
+  for (const [token] of text.matchAll(/\/\*[\s\S]*?(?:\*\/|$)|"(?:\\[\s\S]|[^"\\])*"?|'(?:\\[\s\S]|[^'\\])*'?|url\(\s*[^\s"')](?:\\[\s\S]|[^)\\])*\)?|\\[\s\S]|[\s\S]/gi)) {
+    if (token === ';' && depth === 0) {
+      chunks.push('');
+      continue;
+    }
+    if (/^[([{]$/.test(token)) depth += 1;
+    else if (/^[)\]}]$/.test(token)) depth = Math.max(0, depth - 1);
+    chunks[chunks.length - 1] += token.startsWith('/*') ? ' ' : token;
+  }
+  return chunks.flatMap((chunk) => {
+    parser.cssText = chunk;
+    const longhands = declaredNames(parser);
+    const colon = chunk.indexOf(':');
+    if (colon < 0 || longhands.length === 0) return [];
+    const priority = parser.getPropertyPriority(longhands[0] ?? '');
+    const value = chunk.slice(colon + 1).trim();
+    return [{
+      name: chunk.slice(0, colon).trim(),
+      // An empty custom property is valid, but setProperty() takes an empty value as a removal.
+      value: (priority ? value.replace(/\s*!\s*important$/i, '') : value) || ' ',
+      priority,
+      longhands,
+    }];
   });
-  let vertical: boolean | undefined;
-  return sides.some((own, index) => own.written >= 0 && sides.slice(index + 1).some((later) => {
-    if (own.group !== later.group || own.logical === later.logical || later.written > own.written) return false;
-    const [logical, physical] = own.logical ? [own.axis, later.axis] : [later.axis, own.axis];
-    if (physical === 'corner') return true;
-    vertical ??= /^(?:vertical|sideways)/.test(node.ownerDocument.defaultView?.getComputedStyle(node).writingMode ?? '');
-    return (logical === 'inline') === ((physical === 'x') !== vertical);
+}
+
+/**
+ * Sets `declarations` again, after everything else on the node, as appending their text would. Going through CSSOM
+ * keeps the exact values other code set there; `owned` names the properties the part's earlier text supplied.
+ */
+function redeclare(style: CSSStyleDeclaration, declarations: WrittenDeclaration[], owned: Set<string>): void {
+  declarations.forEach(({ longhands }) => longhands.forEach((name) => {
+    if (owned.has(name)) style.removeProperty(name);
   }));
+  for (const { name, value, priority, longhands } of declarations) {
+    const important = priority ? [] : longhands
+      .filter((longhand) => style.getPropertyPriority(longhand) === 'important')
+      .map((longhand) => [longhand, style.getPropertyValue(longhand)] as const);
+    if (important.length === longhands.length) continue;
+    // Setting a property that is still declared may keep its old place in the order.
+    longhands.forEach((longhand) => style.removeProperty(longhand));
+    style.setProperty(name, value, priority);
+    important.forEach(([longhand, kept]) => style.setProperty(longhand, kept, 'important'));
+  }
+}
+
+/**
+ * The declarations to set again on an update. Setting `all` again would also reset what a popup positioner wrote, so
+ * while it holds only the declarations it does not reset are returned.
+ */
+function declarationsToRestore(style: CSSStyleDeclaration, declarations: WrittenDeclaration[]): WrittenDeclaration[] {
+  const last = declarations.map(({ name }) => name.toLowerCase()).lastIndexOf('all');
+  const reset = declarations[last];
+  if (!reset) return declarations;
+  const rest = declarations.filter(({ name, priority }, index) => index > last || (priority && !reset.priority)
+    || /^(?:--|direction$|unicode-bidi$)/i.test(name));
+  const restNames = new Set(rest.flatMap(({ longhands }) => longhands));
+  const present = new Set(declaredNames(style));
+  const holds = reset.longhands.every((name) => {
+    if (restNames.has(name)) return true;
+    const value = style.getPropertyValue(name);
+    // Another value is a later declaration of that one property; another keyword is another reset.
+    return present.has(name) && (value === reset.value.toLowerCase() || !/^(?:initial|inherit|unset|revert.*)$/.test(value));
+  });
+  return holds ? rest : declarations;
 }
 
 function eventNameFromProp(key: string): string | null {
@@ -214,7 +232,7 @@ export function createSveltePartAction(
       text: string;
       original: string | null;
       applied: string;
-      tracked: ReturnType<typeof trackDeclarations>;
+      declarations: WrittenDeclaration[];
     } | undefined;
     let eventCleanups: Array<() => void> = [];
 
@@ -243,11 +261,13 @@ export function createSveltePartAction(
 
       if (typeof next.attributes?.style === 'string' && typeof attributes.style === 'string') {
         const parser = inlineStyleParser ??= node.ownerDocument.createElement('span').style;
-        // Rewriting the attribute rounds values other code set through CSSOM (a popup's measured
-        // position and width), so leave it alone while the string's declarations still hold.
-        const tracked = inlineStyle?.text === attributes.style ? inlineStyle.tracked : null;
-        if (!tracked || readDeclarations(node.style, tracked.names) !== tracked.expected
-          || losesToLaterDeclaration(node, tracked.names)) {
+        if (inlineStyle?.text === attributes.style) {
+          // Rewriting the attribute rounds values other code set through CSSOM (a popup's measured
+          // position and width), so put the string's declarations back through CSSOM instead.
+          if (node.getAttribute('style') !== inlineStyle.applied) {
+            redeclare(node.style, declarationsToRestore(node.style, inlineStyle.declarations), appliedStyles);
+          }
+        } else {
           // Preserve the declaration list. CSSOM may report an empty value for the
           // longhands of a shorthand that uses var(). Track names only for cleanup.
           parser.cssText = attributes.style;
@@ -261,7 +281,7 @@ export function createSveltePartAction(
           const applied = original === attributes.style ? original : [original, attributes.style].filter(Boolean).join(';');
           if (applied !== original) node.setAttribute('style', applied);
           inlineStyle = {
-            text: attributes.style, original, applied, tracked: trackDeclarations(parser, attributes.style),
+            text: attributes.style, original, applied, declarations: parseDeclarations(parser, attributes.style),
           };
         }
       } else {
