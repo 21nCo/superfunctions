@@ -5,7 +5,7 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 import { matchesProcessIdentity, processBirthSignature } from "@devfn/processes";
-import { CADDY_LOG_MAX_BYTES, ensureProxySupervisor, readSupervisorRecord, type SupervisorController } from "../src/index.js";
+import { CADDY_LOG_MAX_BYTES, ensureProxySupervisor, readSupervisorRecord, type ProxySupervisorRecord, type SupervisorController } from "../src/index.js";
 import { logSupervisorLineSync, recordSupervisorCrashSync } from "../src/supervision.js";
 
 import { route, stopChild, supervisionFixture, waitFor, writeRoutes } from "./supervision-fixture.js";
@@ -24,13 +24,11 @@ vi.mock("@devfn/processes", async (importOriginal) => {
   };
 });
 
-/** Runs once, when the supervisor opens the Caddy log to quote its last lines for an exit. */
-let onLogRead: (() => void) | undefined;
 /** Runs once, right after a rotation copied the log. */
 let afterLogCopy: (() => void) | undefined;
-function runOnce(hook: "onLogRead" | "afterLogCopy"): void {
-  const action = hook === "onLogRead" ? onLogRead : afterLogCopy;
-  if (hook === "onLogRead") onLogRead = undefined; else afterLogCopy = undefined;
+function runAfterLogCopy(): void {
+  const action = afterLogCopy;
+  afterLogCopy = undefined;
   action?.();
 }
 vi.mock("node:fs", async (importOriginal) => {
@@ -38,7 +36,7 @@ vi.mock("node:fs", async (importOriginal) => {
   return {
     ...original,
     // A synchronous copy lets callbacks run as soon as its caller yields.
-    copyFileSync: (...args: Parameters<typeof original.copyFileSync>) => { original.copyFileSync(...args); queueMicrotask(() => runOnce("afterLogCopy")); },
+    copyFileSync: (...args: Parameters<typeof original.copyFileSync>) => { original.copyFileSync(...args); queueMicrotask(runAfterLogCopy); },
   };
 });
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -46,8 +44,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   return {
     ...original,
     // An asynchronous copy always lets them run before its caller resumes.
-    copyFile: async (...args: Parameters<typeof original.copyFile>) => { await original.copyFile(...args); runOnce("afterLogCopy"); },
-    open: async (...args: Parameters<typeof original.open>) => { runOnce("onLogRead"); return await original.open(...args); },
+    copyFile: async (...args: Parameters<typeof original.copyFile>) => { await original.copyFile(...args); runAfterLogCopy(); },
   };
 });
 
@@ -128,6 +125,22 @@ describe("supervisor handoff and terminal records", () => {
     expect(await readSupervisorRecord(stateDir)).toMatchObject({ pid: successor, state: "watching" });
   });
 
+  it("carries over an exit its predecessor saved while stopping during the identity check", async () => {
+    const stateDir = await stateDirectory();
+    const predecessor = spawnFixture();
+    const birthSignature = (await processBirthSignature(predecessor.pid!))!;
+    await stopChild(predecessor);
+    const now = new Date().toISOString();
+    const record: ProxySupervisorRecord = { pid: predecessor.pid!, birthSignature, startedAt: now, state: "watching", updatedAt: now, events: [] };
+    const file = path.join(stateDir, "proxy-supervisor.json");
+    await writeFile(file, JSON.stringify(record));
+    const exit = { at: now, pid: 999_999, code: 1, signal: null, detail: "Caddy exited with code 1." };
+    afterIdentityCheck = () => { afterIdentityCheck = undefined; writeFileSync(file, JSON.stringify({ ...record, state: "stopped", events: [exit] })); };
+    const successor = await activate(stateDir);
+    expect(successor).not.toBe(predecessor.pid);
+    expect(await readSupervisorRecord(stateDir)).toMatchObject({ pid: successor, state: "watching", events: [exit] });
+  });
+
   it("reuses a supervisor that keeps watching", async () => {
     const stateDir = await stateDirectory();
     await supervisorMidRestart(stateDir);
@@ -163,10 +176,12 @@ describe("supervisor handoff and terminal records", () => {
     await writeRoutes(stateDir, [route]);
     const caddy = await recordedCaddy(stateDir);
     await stopChild(caddy);
-    const { abort, running } = startSupervisor(stateDir, { createController: runningCaddyController, pollMs: 5, abortReason: () => signalReason });
-    onLogRead = () => abort.abort();
+    await writeFile(path.join(stateDir, "caddy.log"), "last words of Caddy\n");
+    const { abort, running } = startSupervisor(stateDir, { createController: runningCaddyController, pollMs: 200, abortReason: () => signalReason });
+    // The supervisor then waits for an exit status it might still receive, on a later timer than this one.
+    afterIdentityCheck = () => { afterIdentityCheck = undefined; setTimeout(() => abort.abort(), 10); };
     await running;
-    expect(await readSupervisorRecord(stateDir)).toMatchObject({ state: "stopped", reason: signalReason, events: [{ pid: caddy.pid, code: null, signal: null }] });
+    expect(await readSupervisorRecord(stateDir)).toMatchObject({ state: "stopped", reason: signalReason, events: [{ pid: caddy.pid, code: null, signal: null, lastLog: ["last words of Caddy"] }] });
     expect((await readSupervisorRecord(stateDir))!.events).toHaveLength(1);
     expect(await readFile(path.join(stateDir, "caddy.log"), "utf8")).toMatch(new RegExp(`"msg":"supervision stopped".*"exit":\\{.*"pid":${caddy.pid}`));
   });
@@ -187,6 +202,36 @@ describe("supervisor handoff and terminal records", () => {
     expect(record).toMatchObject({ state: "stopped", reason: signalReason });
     expect(record.events).toHaveLength(2);
     expect(record.events[1]).toMatchObject({ pid: caddy.pid, code: null, signal: "SIGKILL", detail: "Caddy was stopped by SIGKILL." });
+  });
+
+  it("records the exit of a Caddy that ended before its restart returned when a signal follows", async () => {
+    const stateDir = await stateDirectory();
+    await writeRoutes(stateDir, [route]);
+    const create = fakeController(stateDir);
+    let restarted: ChildProcess | undefined;
+    const { abort, running } = startSupervisor(stateDir, {
+      createController: (onStarted) => {
+        const controller = create(onStarted);
+        return {
+          ...controller,
+          async restartIfStopped(options) {
+            const result = await controller.restartIfStopped(options);
+            restarted = controller.children.at(-1)!;
+            await stopChild(restarted);
+            // The restart is recorded in the same turn as its result, so this runs after that and before the next poll.
+            setImmediate(() => abort.abort());
+            return result;
+          },
+        };
+      },
+      pollMs: 5, backoffBaseMs: 1, abortReason: () => signalReason,
+    });
+    await running;
+    const record = (await readSupervisorRecord(stateDir))!;
+    expect(record).toMatchObject({ state: "stopped", reason: signalReason });
+    expect(record.events).toHaveLength(2);
+    expect(record.events[0]).toMatchObject({ restartedPid: restarted!.pid });
+    expect(record.events[1]).toMatchObject({ pid: restarted!.pid, signal: "SIGKILL" });
   });
 
   it("keeps a supervisor line written during a rotation under a running Caddy", async () => {
