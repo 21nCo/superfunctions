@@ -16,6 +16,8 @@ export interface DriverRun {
   details?: Record<string, unknown>;
   /** Serialized output size in UTF-8 bytes, when measured directly by the driver. */
   outputBytes?: number;
+  /** Adds to `details` after the run is timed, so extra work for a detail does not count towards a case's `maxMs`. */
+  lateDetails?: () => Record<string, unknown>;
 }
 
 export interface Driver {
@@ -282,7 +284,7 @@ export function evaluate(driver: Driver, spans: ResolvedCase, run: DriverRun): C
     }
     (kept ? floor.kept : floor.lost).push(span.label);
   }
-  if (run.details !== undefined) floor.details = run.details;
+  if (run.details !== undefined || run.lateDetails) floor.details = { ...run.details, ...run.lateDetails?.() };
   return floor;
 }
 
