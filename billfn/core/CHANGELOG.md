@@ -13,8 +13,10 @@
   an action runs, so concurrent callers cannot both take the last room. A hold
   expires after 15 minutes unless you set `ttlSeconds`.
 - `billfn.recordUsage()` counts repeated calls with the same `idempotencyKey`
-  once. It rejects negative, fractional and non-finite amounts, and amounts above
-  2,147,483,647. `quotaProvider.recordUsage()` still accepts signed adjustments.
+  once. Pass a key if you retry after an error: without one, a retry can count
+  twice. When BillFn cannot tell whether a write without a key arrived, it throws
+  `BILLFN_USAGE_RESULT_UNKNOWN` with a key to retry with. It rejects negative,
+  fractional and non-finite amounts, and amounts above 2,147,483,647. `quotaProvider.recordUsage()` still accepts signed adjustments.
 - Breaking. The HTTP checkout route ignores the body's `customer` object,
   including any billing address. Use `auth.resolveCustomer` to supply the
   customer's email and name. A trusted server can pass a billing address to

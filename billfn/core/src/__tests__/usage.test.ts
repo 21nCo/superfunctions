@@ -297,6 +297,112 @@ describe('BillFn usage reservations', () => {
     await expect(env.ledger()).resolves.toMatchObject([{ amount: 1 }, { amount: 2 }]);
   });
 
+  // A normal row count needs no read after the write, so those two steps are
+  // never reached. `pending` rows leave the marker for the next caller.
+  describe.each([
+    { reported: 1, failing: 'meter read', reached: false, pending: false },
+    { reported: 1, failing: 'ledger read', reached: false, pending: false },
+    { reported: 1, failing: 'ledger insert', reached: true, pending: true },
+    { reported: 1, failing: 'marker clear', reached: true, pending: true },
+    { reported: 0, failing: 'meter read', reached: true, pending: false },
+    { reported: 0, failing: 'ledger read', reached: true, pending: true },
+    { reported: 0, failing: 'ledger insert', reached: true, pending: true },
+    { reported: 0, failing: 'marker clear', reached: true, pending: true }
+  ])('unkeyed record reporting $reported rows when the $failing fails', ({ reported, failing, reached, pending }) => {
+    it.each(['reader', 'writer'])('counts once with a retrying caller and is completed by the next %s', async (next) => {
+      const base = memoryAdapter();
+      let armed = false;
+      let failed = false;
+      const step = (name: string) => {
+        if (armed && name === failing) {
+          armed = false;
+          failed = true;
+          throw new Error(`test ${name} unavailable`);
+        }
+      };
+      const env = await setup({
+        ...base,
+        async findOne<T>(params: Parameters<Adapter['findOne']>[0]): Promise<T | null> {
+          step(params.model === 'usageMeters' ? 'meter read' : params.model === 'usageLedger' ? 'ledger read' : params.model);
+          return base.findOne<T>(params);
+        },
+        async create<T>(params: Parameters<Adapter['create']>[0]): Promise<T> {
+          step(params.model === 'usageLedger' ? 'ledger insert' : params.model);
+          return base.create<T>(params);
+        },
+        async updateMany(params: Parameters<Adapter['updateMany']>[0]) {
+          step(params.data.pendingUsage === null ? 'marker clear' : params.model);
+          const affected = await base.updateMany(params);
+          if (params.data.pendingUsage?.kind !== 'record' || failed) return affected;
+          armed = true;
+          return reported;
+        }
+      });
+      await env.billfn.quotaProvider.recordUsage({ ...subject, bytes: 1 });
+      const record = () => env.billfn.recordUsage({ ...scope, amount: 2 });
+      await record().catch(record);
+      armed = false;
+      expect(failed).toBe(reached);
+      await expect(env.meter()).resolves.toMatchObject({ current: 3, pendingUsage: pending ? { kind: 'record' } : null });
+
+      failed = true;
+      if (next === 'reader') {
+        await env.create().quotaProvider.getUsage(subject.principalId);
+      } else {
+        await env.create().recordUsage({ ...scope, amount: 4 });
+      }
+      const amounts = next === 'reader' ? [1, 2] : [1, 2, 4];
+      await expect(env.ledger()).resolves.toMatchObject(amounts.map((amount) => ({ amount })));
+      await expect(env.meter()).resolves.toMatchObject({
+        current: amounts.reduce((sum, amount) => sum + amount, 0), pendingUsage: null, pendingUsageAt: null
+      });
+    });
+  });
+
+  it.each([
+    { outage: 'the write is stored but reports zero rows and the meter stays unreadable', stored: true, throws: false },
+    { outage: 'the write is stored but its acknowledgement is lost', stored: true, throws: true },
+    { outage: 'the write never arrives', stored: false, throws: true }
+  ])('counts once when a caller retries with the key from the error after $outage', async ({ stored, throws }) => {
+    const base = memoryAdapter();
+    let armed = false;
+    let unavailable = false;
+    const env = await setup({
+      ...base,
+      async findOne<T>(params: Parameters<Adapter['findOne']>[0]): Promise<T | null> {
+        if (unavailable && params.model === 'usageMeters') throw new Error('test meter read unavailable');
+        return base.findOne<T>(params);
+      },
+      async updateMany(params: Parameters<Adapter['updateMany']>[0]) {
+        if (!armed || params.data.pendingUsage?.kind !== 'record') return base.updateMany(params);
+        armed = false;
+        if (stored) await base.updateMany(params);
+        if (throws) throw new Error('test write acknowledgement lost');
+        unavailable = true;
+        return 0;
+      }
+    });
+    await env.billfn.quotaProvider.recordUsage({ ...subject, bytes: 1 });
+    armed = true;
+    const error = await env.billfn.recordUsage({ ...scope, amount: 2 }).catch((reason) => reason);
+    expect(error).toMatchObject({ code: 'BILLFN_USAGE_RESULT_UNKNOWN', retryable: false, details: { idempotencyKey: expect.any(String) } });
+    unavailable = false;
+    const retry = { ...scope, amount: 2, idempotencyKey: error.details.idempotencyKey };
+    await env.create().recordUsage(retry);
+    await env.create().recordUsage(retry);
+    await expect(env.meter()).resolves.toMatchObject({ current: 3, pendingUsage: null });
+    await expect(env.ledger()).resolves.toMatchObject([{ amount: 1 }, { amount: 2 }]);
+  });
+
+  it('counts every call without a key and stores no key for it', async () => {
+    const env = await setup();
+    await env.billfn.recordUsage({ ...scope, amount: 2 });
+    await env.billfn.recordUsage({ ...scope, amount: 2 });
+    await expect(env.meter()).resolves.toMatchObject({ current: 4 });
+    const rows = await env.ledger() as { amount: number; idempotencyKey?: string | null }[];
+    expect(rows.map(({ amount, idempotencyKey }) => [amount, idempotencyKey ?? null])).toEqual([[2, null], [2, null]]);
+  });
+
   it('keeps delimiter-containing meter scopes distinct across writers', async () => {
     const env = await setup();
     const other = { principalId: `${subject.principalId}:test` };

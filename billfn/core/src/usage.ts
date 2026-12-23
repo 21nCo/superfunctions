@@ -86,6 +86,14 @@ function reservationConflict(message: string) {
   return createBillFnError({ code: 'BILLFN_CONFLICT', message });
 }
 
+function unknownUsageResult(idempotencyKey: string, cause: unknown) {
+  return Object.assign(createBillFnError({
+    code: 'BILLFN_USAGE_RESULT_UNKNOWN',
+    message: 'The usage may or may not be recorded; retry with details.idempotencyKey to count it once',
+    details: { idempotencyKey }
+  }), { cause });
+}
+
 function addUsage(total: number, amount: number) {
   const next = total + amount;
   if (amount > 0 && next > MAX_USAGE_UNITS) {
@@ -186,15 +194,37 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
   }
 
   type Outcome<T> = { result: T };
-  type Change<T> = { write: UsageWrite; current?: number; reserved?: number; recover: () => Promise<Outcome<T> | undefined> };
+  type Change<T> = {
+    write: UsageWrite;
+    current?: number;
+    reserved?: number;
+    recover: () => Promise<Outcome<T> | undefined>;
+    // Set when the caller passed no key, so its own retry would be a new write.
+    // Once the write is published, report success even if settling fails: the
+    // next reader or writer completes it. If that stays unknown, throw this key.
+    createdKey?: string;
+  };
   type Decision<T> = Outcome<T> & { change?: Change<T> };
 
-  async function recoverChange<T>(scope: UsageScope, recover: Change<T>['recover']) {
+  async function recoverChange<T>(
+    scope: UsageScope,
+    { recover, createdKey }: Change<T>,
+    result: T,
+    revision: string
+  ): Promise<Outcome<T> | undefined> {
+    let published = false;
     for (let attempt = 0; attempt < MAX_METER_ATTEMPTS; attempt += 1) {
       try {
         // Read the meter before the outcome: no marker and no outcome then
         // means the caller's write was never published.
-        const meter = await readMeter(scope);
+        const meter = await readMeter(scope).catch((error) => {
+          if (!createdKey) {
+            throw error;
+          }
+          // Only this read can show that the write was published.
+          return readMeter(scope);
+        });
+        published ||= meter?.usageRevision === revision;
         const outcome = await recover();
         if (outcome || !meter?.pendingUsage) {
           return outcome;
@@ -205,6 +235,9 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
           return settled;
         }
       } catch (error) {
+        if (createdKey && published) {
+          return { result };
+        }
         // The caller's write can be durable even though this step failed.
         const completed = await recover();
         if (completed) {
@@ -214,6 +247,50 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
       }
     }
     return undefined;
+  }
+
+  // Returns nothing when another writer won and the caller has to decide again.
+  async function publishChange<T>(
+    meter: StoredUsageMeter & { usageRevision: string },
+    existing: StoredUsageMeter | null,
+    change: Change<T>,
+    result: T
+  ): Promise<Outcome<T> | undefined> {
+    const { id, billingAccountId, resource, ...fields } = meter;
+    const storedScope = { billingAccountId, resource };
+    let applied = true;
+    if (existing) {
+      const affected = await db.updateMany({
+        model: 'usageMeters',
+        where: [eq('id', id), eq('current', existing.current), eq('usageRevision', existing.usageRevision ?? null)],
+        data: fields,
+        namespace
+      });
+      applied = affected === 1;
+    } else {
+      try {
+        await db.create({ model: 'usageMeters', data: meter, namespace });
+      } catch (error) {
+        if (!isDuplicateRecordError(error)) {
+          throw error;
+        }
+        applied = false;
+      }
+    }
+    if (applied && change.write.kind !== 'admit') {
+      try {
+        await settle(meter);
+      } catch (error) {
+        if (!change.createdKey) {
+          throw error;
+        }
+      }
+      return { result };
+    }
+    // D1 0.2 can report zero for a successful CAS. Check the caller's
+    // durable outcome before helping another pending write, including on
+    // the last attempt.
+    return recoverChange(storedScope, change, result, meter.usageRevision);
   }
 
   async function changeMeter<T>(
@@ -240,35 +317,13 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
         pendingUsageAt: timestamp
       };
       const id = existing?.id ?? usageMeterId(storedScope);
-      let applied = true;
-      if (existing) {
-        const affected = await db.updateMany({
-          model: 'usageMeters',
-          where: [eq('id', id), eq('current', current), eq('usageRevision', existing.usageRevision ?? null)],
-          data: fields,
-          namespace
-        });
-        applied = affected === 1;
-      } else {
-        try {
-          await db.create({ model: 'usageMeters', data: { ...storedScope, id, ...fields }, namespace });
-        } catch (error) {
-          if (!isDuplicateRecordError(error)) {
-            throw error;
-          }
-          applied = false;
+      try {
+        const outcome = await publishChange({ ...storedScope, id, ...fields }, existing, change, result);
+        if (outcome) {
+          return outcome.result;
         }
-      }
-      if (applied && change.write.kind !== 'admit') {
-        await settle({ ...storedScope, id, ...fields });
-        return result;
-      }
-      // D1 0.2 can report zero for a successful CAS. Check the caller's
-      // durable outcome before helping another pending write, including on
-      // the last attempt.
-      const outcome = await recoverChange(storedScope, change.recover);
-      if (outcome) {
-        return outcome.result;
+      } catch (error) {
+        throw change.createdKey ? unknownUsageResult(change.createdKey, error) : error;
       }
     }
     throw reservationConflict('Unable to update usage after multiple retries');
@@ -420,13 +475,16 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
       await finishReservation(await lookupReservation(id), id, 'release');
     },
     async record(scope: UsageScope, amount: number, key?: string) {
-      const idempotencyKey = key === undefined ? undefined : keyDigest(key);
-      if (amount === 0 && !idempotencyKey) {
+      if (amount === 0 && key === undefined) {
         return;
       }
-      const invocationId = `ulg_${randomUUID()}`;
+      const createdKey = key === undefined ? randomUUID() : undefined;
+      const digest = keyDigest(key ?? createdKey!);
+      // The row ID already identifies a created key. The column keeps meaning
+      // that the caller passed one.
+      const idempotencyKey = createdKey ? undefined : digest;
       await changeMeter(scope, async (current, reserved, storedScope) => {
-        const id = idempotencyKey ? scopedId('ulg', storedScope, idempotencyKey) : invocationId;
+        const id = scopedId('ulg', storedScope, digest);
         const recover = async () => await db.findOne({ model: 'usageLedger', where: [eq('id', id)], namespace })
           ? { result: undefined } : undefined;
         if (await recover()) {
@@ -439,7 +497,8 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
           change: {
             current: nextCurrent,
             write: { kind: 'record', ledger: { ...storedScope, id, amount, idempotencyKey, createdAt: now().toISOString() } },
-            recover
+            recover,
+            createdKey
           }
         };
       }, true);
