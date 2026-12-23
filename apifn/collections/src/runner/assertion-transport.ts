@@ -1,5 +1,4 @@
 import { types } from "node:util";
-import { DefaultSerializer } from "node:v8";
 import type { AssertionResult } from "../types.js";
 import { createMeter, MAX_TRANSPORT_BYTES, TRANSPORT_CHUNK_BYTES, type Meter } from "./response-transport.js";
 
@@ -72,7 +71,6 @@ class Entries {
 
 /** What is already known about the objects of one frame or result, so that no pass enumerates them again. */
 class Capture {
-  readonly supported = new Set<object>();
   private readonly entries = new Map<object, Entries>();
 
   has(object: object): boolean {
@@ -94,8 +92,6 @@ class Capture {
  */
 class FrameWriter {
   size = 0;
-  /** Objects that only the platform can tell apart from ordinary ones. */
-  readonly builtIns: object[] = [];
   private readonly ids = new Map<object, number>();
   private nextId = 0;
 
@@ -256,59 +252,87 @@ class FrameWriter {
     }
     if (types.isRegExp(value) || types.isNativeError(value) || types.isBoxedPrimitive(value)) throw unsupported();
     if (Array.isArray(value)) return this.array(value, depth);
-    if (UNCLONEABLE_CLASSES.some((type) => value instanceof type)) throw unsupported();
-    if (types.isArgumentsObject(value) || types.isModuleNamespaceObject(value) || types.isExternal(value)) throw unsupported();
-    if (mayBeBuiltIn(value)) this.builtIns.push(value);
+    // An object that was captured earlier has already passed this check.
+    if (!this.capture.has(value) && (inheritsUnsupported(value) || hasUnsupportedType(value))) throw unsupported();
     this.byte(Tag.Object);
     this.properties(this.capture.of(value), depth);
   }
 }
 
-/** Classes that the platform check below lets through, although their content would be lost. */
-const UNCLONEABLE_CLASSES = [URL, URLSearchParams, (globalThis as Record<string, any>).WebAssembly.Module];
+/** Classes written in JavaScript, or accepted by the platform, whose content would be lost. */
+const UNSUPPORTED_PROTOTYPES = new Set<object>(
+  [URL, URLSearchParams, Blob, (globalThis as Record<string, any>).WebAssembly.Module].map((type) => type.prototype),
+);
 
 /**
- * Tells whether an object inherits from a built-in class other than Object, in any context.
- * It reads only prototypes, so plain objects and instances of a script's own classes need no
- * platform check, which would enumerate them again.
+ * Built-in classes whose own instances are recognised by type, whatever their prototype. An object
+ * that only inherits from one of these is an ordinary object.
  */
-function mayBeBuiltIn(value: object): boolean {
-  let prototype = Object.getPrototypeOf(value);
-  while (prototype && !types.isProxy(prototype)) {
-    const parent = Object.getPrototypeOf(prototype);
-    if (!parent) return false;
-    if (Object.hasOwn(prototype, Symbol.toStringTag) || Object.hasOwn(prototype, Symbol.iterator)) return true;
-    const type = Reflect.getOwnPropertyDescriptor(prototype, "constructor")?.value;
-    if (typeof type === "function" && Function.prototype.toString.call(type).endsWith("{ [native code] }")) return true;
-    prototype = parent;
+const RECOGNISED_CLASSES = new Set([
+  "Object", "Function", "Array", "Map", "Set", "Date", "RegExp", "Boolean", "Number", "String", "Symbol", "BigInt",
+  "Error", "AggregateError", "EvalError", "RangeError", "ReferenceError", "SuppressedError", "SyntaxError", "TypeError", "URIError",
+  "Promise", "WeakMap", "WeakSet", "WeakRef", "FinalizationRegistry", "ArrayBuffer", "SharedArrayBuffer", "TypedArray", ...VIEW_TYPES,
+]);
+
+/** The source text of a built-in function, which a script cannot imitate, or undefined for any other value. */
+function builtInSource(value: unknown): string | undefined {
+  if (typeof value !== "function" || types.isProxy(value)) return undefined;
+  const source = Function.prototype.toString.call(value);
+  return source.endsWith("{ [native code] }") ? source : undefined;
+}
+
+/**
+ * Tells whether an object inherits from a built-in class or iterator that cannot be sent, in any
+ * context. It reads only prototypes, and stops at a proxy because going on would run script code.
+ */
+function inheritsUnsupported(value: object): boolean {
+  for (let prototype = Object.getPrototypeOf(value); prototype; prototype = Object.getPrototypeOf(prototype)) {
+    if (types.isProxy(prototype) || UNSUPPORTED_PROTOTYPES.has(prototype)) return true;
+    if (prototype === Object.prototype) continue;
+    const own = (key: PropertyKey) => builtInSource(Reflect.getOwnPropertyDescriptor(prototype, key)?.value);
+    // A bound function has no name here, and is not a class.
+    const type = own("constructor")?.match(/^function (\w+)\(/)?.[1];
+    if (type) {
+      if (!RECOGNISED_CLASSES.has(type)) return true;
+    } else if (own(Symbol.iterator)?.startsWith("function [Symbol.iterator](")) {
+      // Built-in iterators have no class. Borrowed array, Map and Set iterators have other names.
+      return true;
+    }
   }
   return false;
 }
 
-/**
- * Lets the platform refuse objects such as promises, whatever properties they carry. They
- * would otherwise arrive as plain objects. Views are skipped so that no buffer behind one is copied.
- */
-class PlatformCheck extends DefaultSerializer {
-  _writeHostObject(object: object): void {
-    if (!ArrayBuffer.isView(object)) throw unsupported();
+const TYPE_TESTS = [
+  types.isPromise, types.isWeakMap, types.isWeakSet, types.isGeneratorObject, types.isMapIterator, types.isSetIterator,
+  types.isArgumentsObject, types.isModuleNamespaceObject, types.isExternal,
+];
+const derefWeakRef = WeakRef.prototype.deref;
+const unregister = FinalizationRegistry.prototype.unregister;
+const UNUSED_TOKEN = {};
+
+/** Recognises unsupported objects by what they are, so that replacing the prototype does not hide them. */
+function hasUnsupportedType(value: object): boolean {
+  return (
+    TYPE_TESTS.some((test) => test(value)) ||
+    // These have no type test, but their methods throw for any other object and change nothing here.
+    succeeds(() => derefWeakRef.call(value as WeakRef<object>)) ||
+    succeeds(() => unregister.call(value as FinalizationRegistry<unknown>, UNUSED_TOKEN))
+  );
+}
+
+function succeeds(run: () => unknown): boolean {
+  try {
+    run();
+    return true;
+  } catch {
+    return false;
   }
 }
 
-/**
- * Returns the exact encoded size, or throws when the value is too large or unsupported. The
- * platform check comes second: by then the value is known to be small and free of getters.
- */
+/** Returns the exact encoded size, or throws when the value is too large or unsupported. */
 function measure(value: unknown, limit: number, visibleOnly: boolean, capture: Capture, depth = 0): number {
   const writer = new FrameWriter(limit, visibleOnly, capture);
   writer.write(value, depth);
-  // One check for all of them, so that data they share is looked at once.
-  const check = new PlatformCheck();
-  for (const object of writer.builtIns) {
-    if (capture.supported.has(object)) continue;
-    check.writeValue(object);
-    capture.supported.add(object);
-  }
   return writer.size;
 }
 
@@ -477,7 +501,12 @@ function asText(value: unknown): string {
   }
   if (typeof value === "function" || (typeof value === "object" && value !== null)) return NOT_TEXT;
   if (typeof value === "bigint" && BigInt.asIntN(MAX_TEXT_BIGINT_BITS, value) !== value) return NOT_TEXT;
-  return String(value);
+  try {
+    return String(value);
+  } catch {
+    // The text of a symbol is longer than its description, which may already be the longest possible string.
+    return NOT_TEXT;
+  }
 }
 
 /**

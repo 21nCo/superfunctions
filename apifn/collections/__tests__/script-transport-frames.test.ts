@@ -1,3 +1,4 @@
+import { constants } from "node:buffer";
 import { DefaultSerializer, Serializer } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { MessageChannel, receiveMessageOnPort } from "node:worker_threads";
@@ -50,6 +51,8 @@ const unsupportedObjects: [string, () => object][] = [
   ["a number format", () => new Intl.NumberFormat("en")],
   ["a URL", () => new URL("https://example.test/")],
   ["URL parameters", () => new URLSearchParams("a=1")],
+  ["a Blob", () => new Blob(["a"])],
+  ["a WebAssembly memory", () => new WebAssembly.Memory({ initial: 0 })],
   ["a WebAssembly module", () => new WebAssembly.Module(Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0))],
 ];
 /** The object as it is, with a property of its own, and nested beside a view. */
@@ -58,6 +61,28 @@ const variants = (create: () => object) => [
   Object.assign(create(), { a: 1 }),
   { list: [new Uint8Array(4), new Map([["key", Object.assign(create(), { a: 1 })]])] },
 ];
+
+/** Objects still recognised when a script has replaced their prototype, by label. */
+const disguisedObjects: [string, () => object][] = [
+  ["a promise", () => Promise.resolve()],
+  ["a WeakMap", () => new WeakMap()],
+  ["a WeakSet", () => new WeakSet()],
+  ["a WeakRef", () => new WeakRef({})],
+  ["a finalization registry", () => new FinalizationRegistry(() => {})],
+  ["a generator", () => (function* () {})()],
+  ["an async generator", () => (async function* () {})()],
+  ["a Map iterator", () => new Map().entries()],
+  ["a Set iterator", () => new Set().values()],
+];
+const disguises = (create: () => object) =>
+  [null, Object.prototype, new Place()].map((prototype) => Object.setPrototypeOf(Object.assign(create(), { a: 1 }), prototype));
+
+/** Inherits from a proxy that fails the test when any of its traps runs. */
+function inheritsProxy() {
+  const trap = vi.fn(() => { throw new Error("script code ran"); });
+  const handler = { getPrototypeOf: trap, get: trap, has: trap, getOwnPropertyDescriptor: trap, ownKeys: trap };
+  return { trap, value: Object.assign(Object.create(new Proxy({}, handler)), { a: 1 }) };
+}
 
 /** Counts how often each object is enumerated, and lists what the platform's own serializer is given. */
 function countEnumerations(run: () => void) {
@@ -271,6 +296,27 @@ describe("assertion frames", () => {
     expect(run).not.toHaveBeenCalled();
   });
 
+  it("sends the other results when a symbol has the longest possible description", () => {
+    const symbol = Symbol("x".repeat(constants.MAX_STRING_LENGTH - 3)) as never;
+    const { received } = transmit([{ name: symbol, passed: false, error: symbol }, { name: "next", passed: true }]);
+
+    expect(received).toEqual([{ name: "[not text]", passed: false, error: "[not text]" }, { name: "next", passed: true }]);
+  });
+
+  it.each(disguisedObjects)("abbreviates %s whose prototype was replaced", (_label, create) => {
+    const { received } = transmit(disguises(create).map((actual) => ({ name: "sample", passed: false, actual })));
+
+    expect(received).toEqual(Array(3).fill({ name: "sample", passed: false, actual: "[value cannot be reported]" }));
+  });
+
+  it("does not run the traps of a proxy that a value inherits from", () => {
+    const { trap, value } = inheritsProxy();
+    const { received } = transmit([{ name: "sample", passed: false, actual: [value] }, { name: "next", passed: true }]);
+
+    expect(received).toEqual([{ name: "sample", passed: false, actual: "[value cannot be reported]" }, { name: "next", passed: true }]);
+    expect(trap).not.toHaveBeenCalled();
+  });
+
   it("does not run getters and accepts a test name that is not a string", () => {
     const read = vi.fn();
     const actual = Object.defineProperty({}, "value", { enumerable: true, get: read });
@@ -341,6 +387,33 @@ describe("cookie frames", () => {
     const inherited = Object.assign(Object.create(Error.prototype), { a: 1 });
 
     expect(decodeCookieFrame(encodeCookieFrame([new Tagged(), inherited], meter()))).toEqual([{ a: 1 }, { a: 1 }]);
+  });
+
+  it("does not have the platform enumerate plain objects inside other instances", () => {
+    class Tagged { child = { id: 1 }; get [Symbol.toStringTag]() { return "Tagged"; } }
+    class Listed { child = { id: 1 }; }
+    Object.assign(Listed.prototype, { [Symbol.iterator]: Array.prototype[Symbol.iterator] });
+    const failure: { child: object } = Object.assign(Object.create(Error.prototype), { child: { id: 1 } });
+    const value = [new Tagged(), new Listed(), failure];
+    let bytes = new Uint8Array();
+    const { counts, platformChecked } = countEnumerations(() => {
+      bytes = encodeCookieFrame(value, meter());
+    });
+
+    expect(decodeCookieFrame(bytes)).toEqual(Array(3).fill({ child: { id: 1 } }));
+    expect(value.flatMap((item) => [counts.get(item), counts.get(item.child)])).toEqual(Array(6).fill(1));
+    expect(platformChecked).toEqual([]);
+  });
+
+  it.each(disguisedObjects)("refuses %s whose prototype was replaced", (_label, create) => {
+    for (const value of disguises(create)) expect(() => encodeCookieFrame(value, meter())).toThrow("cannot be sent");
+  });
+
+  it("refuses a value that inherits from a proxy without running its traps", () => {
+    const { trap, value } = inheritsProxy();
+
+    expect(() => encodeCookieFrame(value, meter())).toThrow("cannot be sent");
+    expect(trap).not.toHaveBeenCalled();
   });
 
   it("keeps the buffer behind views, their offsets and their sharing", () => {
