@@ -3,10 +3,11 @@ import type {
   DeliveryResult,
   EmailDeliveryRequest
 } from '@superfunctions/delivery';
-import type { EmailTransaction, SendEmailParams } from './types';
+import type { EdgeEmailTransaction } from './edge-transaction-types';
+import type { SendEmailParams } from './types';
 
 export interface SendFnEmailClient {
-  email(params: SendEmailParams): Promise<EmailTransaction>;
+  email(params: SendEmailParams): Promise<EdgeEmailTransaction>;
 }
 
 export type SendFnDeliveryRenderer<

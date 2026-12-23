@@ -12,7 +12,7 @@ assert.equal(output.body, firstBody);
 const sidebarProps = { ...props, idNamespace: "sidebar root" };
 const sidebarOutput = render(ServerApp, { props: sidebarProps });
 const { window } = new JSDOM('<div id="app"></div><div id="sidebar"></div>');
-for (const key of ["window", "document", "navigator", "Node", "Element", "HTMLElement", "Text", "Comment"]) {
+for (const key of ["window", "document", "navigator", "Node", "Element", "HTMLElement", "Text", "Comment", "customElements"]) {
   Object.defineProperty(globalThis, key, { configurable: true, value: key === "window" ? window : window[key] });
 }
 const app = document.querySelector("#app");
