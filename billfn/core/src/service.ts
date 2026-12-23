@@ -279,6 +279,14 @@ type WindowEvent = {
   chargeBinding?: string | null;
 };
 
+/** The signed revocation that triggered an Apple read. The read may name another charge, or be ordered by its own time. */
+type RevocationRead = Pick<WindowEvent, 'occurredAt' | 'windowStartedAt'> & {
+  /** The charge the notice revokes. */
+  chargeId?: string;
+  /** Called when the notice settles without changing the row, so an open mutation window stays open for its own events. */
+  onSettledUnchanged: () => void;
+};
+
 type VerifiedBillingState = NonNullable<Awaited<ReturnType<NonNullable<BillFnProviderAdapter['verifyCheckout']>>>>;
 type ApplyVerificationStateInput = {
   requiredReference?: ProviderStateReference;
@@ -319,7 +327,7 @@ type ApplyVerificationStateInput = {
    * access back to a row that lost it after the read started, unless the read shows a later period start, and never
    * takes access away from a row that regained it after the read started.
    */
-  revocationRead?: boolean;
+  revocationRead?: RevocationRead;
   /** An Apple REFUND that does not cover the whole transaction: the charge it names keeps access. */
   partialRevocation?: boolean;
   /** Metadata keys written only when the subscription lacks them (the provider record's keys still win). */
@@ -721,6 +729,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       // An event no window covered is ordered by its signed time. Once a window covered it, the read is ordered by when
       // it was observed, even if a concurrent write closed the window and moved the provider-state time past the event.
       const windowed = Boolean(event.windowStartedAt || readMutationStartedAt(read.subscription));
+      let settledUnchanged = false;
       const applied = await applyVerificationState(deps, {
         ...read,
         ...(windowed || read.state.providerChargeId !== event.eventChargeId ? {} : { occurredAt: event.occurredAt }),
@@ -729,7 +738,12 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
         // retry of the write.
         ...(event.revocation && read.subscription.provider === 'apple'
           ? {
-              revocationRead: true,
+              revocationRead: {
+                chargeId: event.eventChargeId,
+                occurredAt: event.occurredAt,
+                windowStartedAt: event.windowStartedAt,
+                onSettledUnchanged: () => { settledUnchanged = true; }
+              },
               ...(read.requiredReference !== 'providerChargeId'
                 ? { chargeBinding: event.chargeBinding !== undefined ? event.chargeBinding : read.subscription.providerChargeId ?? null }
                 : {})
@@ -738,7 +752,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
         keepMutationWindow: true,
         providerEventId: event.providerEventId ? `${event.providerEventId}#window-read` : undefined
       });
-      await closeMutationWindow(deps, read.subscription, read, applied);
+      if (!settledUnchanged) await closeMutationWindow(deps, read.subscription, read, applied);
     } catch (error) {
       if ((read.price && !read.requiredReference) || isWindowReadFailure(error) || isReconciliationLeaseConflict(error)) throw error;
       throw windowReadFailed(error);
@@ -4407,23 +4421,26 @@ async function applyVerificationState(
     const order = baseSubscription && input.occurredAt
       ? orderProviderEvent(baseSubscription, input.occurredAt, input.state.providerChargeId)
       : 'apply';
-    if (
-      input.revocationRead && baseSubscription && order !== 'reconcile' && reducesAccess(input.state) &&
-      (await isEarlierCharge(deps, baseSubscription, input.state, order === 'skip'))
-    ) {
-      // The provider confirmed the refund of a charge older than the one the row holds: the row keeps its charge and
-      // period. The notice settles only against the current row, so one that changed since the read is judged again.
-      const current = await getSubscriptionById(deps, baseSubscription.id);
-      if (current && current.updatedAt !== baseSubscription.updatedAt) {
-        baseSubscription = current;
-        continue;
+    if (input.revocationRead && baseSubscription && order !== 'reconcile') {
+      const outcome = await unchangedByRevocationRead(deps, baseSubscription, input.state, input.revocationRead);
+      if (outcome === 'unconfirmed') {
+        throw windowReadFailed('The provider still answers a charge older than the current one; the notice is retried until it confirms the charge it names');
       }
-      deps.metrics.track('reconciliation.event.skipped', {
-        provider: baseSubscription.provider,
-        providerEventId: input.providerEventId,
-        reason: 'not_current_charge'
-      });
-      return null;
+      if (outcome === 'settled') {
+        // The notice settles only against the current row, so one that changed since the read is judged again.
+        const current = await getSubscriptionById(deps, baseSubscription.id);
+        if (current && current.updatedAt !== baseSubscription.updatedAt) {
+          baseSubscription = current;
+          continue;
+        }
+        deps.metrics.track('reconciliation.event.skipped', {
+          provider: baseSubscription.provider,
+          providerEventId: input.providerEventId,
+          reason: 'not_current_charge'
+        });
+        input.revocationRead.onSettledUnchanged();
+        return null;
+      }
     }
     // A newer event on the charge the row holds does not outdate a revocation the provider confirmed for a later charge.
     const confirmedOtherCharge = input.revocationRead && baseSubscription?.providerChargeId !== input.state.providerChargeId;
@@ -7196,17 +7213,40 @@ function regainedAccessSinceRead(atRead: BillFnSubscription, current: BillFnSubs
 }
 
 /**
- * Whether `state` names another charge that is older than the one the row holds: its period starts earlier or, for a
- * notice older than the row's state (`outOfOrder`) when the periods do not order them, the row replaced it or it is the
- * row's first charge (its subscription reference).
+ * Whether the read a revocation notice triggered leaves the row as it is. The notice is ordered by its signed time even
+ * when the read is not (it names another charge, or a mutation window is open).
+ * - `settled`: the read takes access away for the notice's charge, which is older than the row's; or the notice is older
+ *   than the row's state and the read names the charge the row holds, so that charge's own events keep their order.
+ * - `unconfirmed`: the read names a charge older than the row's that the notice does not name, so it lags behind both.
+ * - null: the read is applied to the row.
  */
-async function isEarlierCharge(deps: ServiceDeps, subscription: BillFnSubscription, state: VerifiedBillingState, outOfOrder: boolean) {
+async function unchangedByRevocationRead(
+  deps: ServiceDeps,
+  subscription: BillFnSubscription,
+  state: VerifiedBillingState,
+  notice: RevocationRead
+): Promise<'settled' | 'unconfirmed' | null> {
+  const named = state.providerChargeId === notice.chargeId;
+  const signedOrder = notice.windowStartedAt
+    ? 'reconcile'
+    : notice.occurredAt ? orderProviderEvent(subscription, notice.occurredAt, notice.chargeId) : 'apply';
+  if (!named && signedOrder === 'skip' && matchesProviderStateReference(subscription, state, 'providerChargeId')) return 'settled';
+  if (!reducesAccess(state) || !(await isEarlierCharge(deps, subscription, state, !named || signedOrder !== 'apply'))) return null;
+  return named ? 'settled' : 'unconfirmed';
+}
+
+/**
+ * Whether `state` names another charge that is older than the one the row holds: its period starts earlier or, when the
+ * periods do not order them and `useHistory` is set (the notice is not newer than the row's state, or names a third
+ * charge), the row replaced it or it is the row's first charge (its subscription reference).
+ */
+async function isEarlierCharge(deps: ServiceDeps, subscription: BillFnSubscription, state: VerifiedBillingState, useHistory: boolean) {
   const charge = state.providerChargeId;
   if (!charge || charge === subscription.providerChargeId) return false;
   const readStart = Date.parse(state.currentPeriodStart ?? '');
   const rowStart = Date.parse(subscription.currentPeriodStart ?? '');
   if (readStart !== rowStart && Number.isFinite(readStart) && Number.isFinite(rowStart)) return readStart < rowStart;
-  return outOfOrder && (
+  return useHistory && (
     (Boolean(subscription.providerChargeId) && charge === subscription.providerSubscriptionId) ||
     (await replacedReferencesOf(deps, subscription)).includes(charge)
   );
