@@ -26,6 +26,8 @@ export interface AdapterCapabilities {
     exactStringEquality?: boolean;
     /** The `json_array_contains_any` where-operator in reads, counts, updates and deletes. */
     jsonArrayMembership?: boolean;
+    /** Nested `and`, `or` and `not` where groups wherever a where list is accepted. */
+    whereGroups?: boolean;
     strictUpdateNotFound?: boolean; // update() throws NotFoundError/canonical not-found on zero matched rows
   };
 

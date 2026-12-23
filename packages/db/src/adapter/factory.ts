@@ -21,8 +21,9 @@ import type {
   LibraryOptions,
   Logger,
   TransactionAdapter,
-  WhereClause,
+  WhereNode,
 } from './types.js';
+import { assertNoWhereGroups, listSupportedWhereClauses } from './where-groups.js';
 import {  NamespaceManager } from '../utils/namespace.js';
 import {
   registerAdapterCodecs,
@@ -62,9 +63,11 @@ export function wrapDeleteManyReturning(
 ): NonNullable<TransactionAdapter['deleteManyReturning']> {
   return async (params) => {
     context.log.debug('deleteManyReturning', params);
-    rejectJsonArrayMembershipInDeleteReturning(params.where);
-    validateExactTextWhere(params.where);
-    for (const { operator, value } of params.where ?? []) {
+    const where: WhereNode[] | undefined = params.where;
+    assertNoWhereGroups(where, 'deleteManyReturning');
+    rejectJsonArrayMembershipInDeleteReturning(where);
+    validateExactTextWhere(where);
+    for (const { operator, value } of where ?? []) {
       // An empty list would be invalid SQL or match every row, and a gap would bind no value.
       if ((operator === 'in' || operator === 'not_in') && Array.isArray(value)
         && (value.length === 0 || Array.from(value.keys()).some((index) => !Object.prototype.hasOwnProperty.call(value, index)))) {
@@ -185,8 +188,8 @@ function wrapAdapter(
 ): Adapter {
   const capabilities = mergeCapabilities(config.capabilities ?? {});
 
-  function prepareWhere<T extends WhereClause[] | undefined>(model: string, where: T, upsert = false): T {
-    for (const clause of where ?? []) {
+  function prepareWhere<T extends WhereNode[] | undefined>(model: string, where: T, upsert = false): T {
+    for (const clause of listSupportedWhereClauses(where, { id: config.adapterId, capabilities })) {
       if (clause.operator === JSON_ARRAY_CONTAINS_ANY) {
         // Conflict updates in SQL ignore the filter, so upsert never accepts it.
         if (upsert || !capabilities.operations.jsonArrayMembership) {
