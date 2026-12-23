@@ -13,6 +13,8 @@ npx @devfn/cli logs app
 npx @devfn/cli down
 npx @devfn/cli domains register dev.example.test --tls internal
 npx @devfn/cli domains list
+npx @devfn/cli setup
+npx @devfn/cli setup --dry-run
 npx @devfn/cli forward-443 install
 npx @devfn/cli forward-443 check
 npx @devfn/cli forward-443 undo
@@ -25,9 +27,11 @@ npx @devfn/cli attach demo --port 7377
 npx @devfn/cli attach demo --port 7377 -- node server.js
 ```
 
+`setup` prepares this computer for plain `https://<name>.localhost` addresses. It lists what is missing (a pinned, verified Caddy when none is on `PATH`, access to port 443, and trust in Caddy's local certificate authority), asks once, and uses one `sudo` call for the steps that need it; `--dry-run` prints that script and changes nothing.
+
 `forward-443` (macOS only) redirects loopback port 443 to a dedicated loopback forward target port (8445) so previews use plain `https://<name>.localhost`: `install` and `undo` each make one `sudo` call, `check` needs no privileges, `--dry-run` prints the privileged script, and `--ipv6`/`--no-ipv6` and `--check-host` adjust them. It uses its own pf anchor and a boot-time LaunchDaemon, never edits `/etc/pf.conf` and flushes only its anchor; a direct connection to the redirect target (8445) hangs on macOS, which is why nothing connects there and DevFn's own HTTPS port is not a target; DevFn prints and checks the 443 address; see [ports and localhost routes](../docs/content/docs/ports-and-proxy.md).
 
-Registering a domain requires it to resolve already, and only to loopback addresses (`127.0.0.1`, or `::1` where available). A reserved name such as `dev.example.test` does not resolve until you configure local DNS for it yourself; DevFn never edits resolver, hosts or trust-store configuration.
+Registering a domain requires it to resolve already, and only to loopback addresses (`127.0.0.1`, or `::1` where available). A reserved name such as `dev.example.test` does not resolve until you configure local DNS for it yourself; registering it never edits resolver, hosts or trust-store configuration.
 <!-- endregion:commands -->
 
 Profiles that declare public processes or ports require `--allow-public` on every start.

@@ -7,7 +7,7 @@ description: Allocate per-worktree ports and publish concrete local URLs.
 
 `@devfn/proxy` manages one lock-protected Caddy route registry with concrete hostnames and loopback targets. It validates generated configuration before reload, returns 404 for unknown hosts, and refuses to take over an unrelated Caddy admin endpoint. Caddy listens on loopback only: ports 8080 and 8443 on macOS, which appear in published URLs, and 80 and 443 on Linux, which need `net.ipv4.ip_unprivileged_port_start` at or below 80 or `cap_net_bind_service` on the Caddy binary. A service already leasing a listener port must move to another port before a proxy route is activated.
 
-Hostname templates accept `{project}` and `{instance}` and resolve to `.localhost` by default. Other development domains need explicit machine registration with `npx devfn domains register dev.example.test --tls internal`; the domain must already resolve only to loopback, and DevFn never edits DNS, hosts files, or trust stores. A registered route gets `<host>-<worktree>-<suffix>.<domain>` per worktree, plus `<host>.<domain>` for the primary worktree, and can match a path prefix or exact path, optionally stripping the prefix. Internal TLS uses Caddy's local CA, which clients must trust explicitly; certificate TLS uses PEM files whose DNS subject alternative names cover every generated hostname.
+Hostname templates accept `{project}` and `{instance}` and resolve to `.localhost` by default. Other development domains need explicit machine registration with `npx devfn domains register dev.example.test --tls internal`; the domain must already resolve only to loopback, and registering it never edits DNS, hosts files, or trust stores. A registered route gets `<host>-<worktree>-<suffix>.<domain>` per worktree, plus `<host>.<domain>` for the primary worktree, and can match a path prefix or exact path, optionally stripping the prefix. Internal TLS uses Caddy's local CA, which clients must trust explicitly; certificate TLS uses PEM files whose DNS subject alternative names cover every generated hostname.
 
 DevFn returns HTTP URLs only for explicit hostname routes or ports named by HTTP health checks. A database or arbitrary TCP listener remains a transport allocation rather than an invented HTTP URL. The [configuration reference](/docs/reference/configuration) covers port and hostname fields, while [ports](/docs/reference/ports) and [proxy](/docs/reference/proxy) document package behavior.
 
@@ -38,6 +38,18 @@ The target port is fixed at 8445. If a DevFn release changes it, run `install` a
 
 `undo` makes one `sudo` call that removes the LaunchDaemon, flushes only the `com.apple/com.superfunctions.devfn` anchor (`pfctl -a ... -F nat` and `-F rules`), releases the recorded pf token, and deletes the files `install` created. It stops with an error, keeping the files and token, if the job is still loaded or the anchor still holds rules, so it can be run again. It is safe to run twice. `devfn forward-443 print` shows the rules without any privileges. The command supports macOS only; Linux needs no forward.
 
+## Setting up plain names (`devfn setup`)
+
+`https://<name>.localhost` without a port needs a few things that DevFn does only after you agree. `npx @devfn/cli setup` lists the missing ones, asks once, and does them:
+
+- **Caddy.** When no `caddy` is on `PATH`, it downloads one pinned release from Caddy's GitHub releases into `~/.local/share/devfn/caddy/<version>/` (under `$XDG_DATA_HOME` when set). The archive and the binary must match the sha256 values in the package; otherwise nothing is installed.
+- **Port 443.** On macOS, the `forward-443` redirect above. On Linux, unless `net.ipv4.ip_unprivileged_port_start` is 80 or lower, `cap_net_bind_service` on DevFn's own downloaded Caddy, never on one your system installed.
+- **Trust in Caddy's local certificate authority.** On macOS in your login keychain, for websites only. On Linux in the system store and in the certificate databases of Chrome and Firefox, which needs `certutil` (`libnss3-tools` or `nss-tools`). The authority's private key stays in Caddy's data directory in your home, readable by your user only; whoever can read it can issue certificates this computer trusts.
+
+The steps that need administrator rights share one `sudo` call. `npx @devfn/cli setup --dry-run` prints that script and changes nothing. A declined or failed setup is remembered and not asked again until you run `setup`. To undo it, run `devfn forward-443 undo` on macOS, remove the `Caddy Local Authority` certificate from your login keychain (on Linux, `devfn-local-ca-<uid>.crt` from the system store and `DevFn local CA` from the browser databases), and delete `~/.local/share/devfn`.
+
+Windows is not supported yet.
+
 ## Attaching a plain `.localhost` name without a manifest (`devfn attach`)
 
 Apps started from their own command (without a `devfn.config` manifest or `devfn up`) can claim a single-label `<name>.localhost` route for a loopback port while the process runs, via the CLI or the `@devfn/proxy/attach` Node API:
@@ -57,8 +69,21 @@ console.log(handle.url); // https://diffpanel.localhost when forward-443 is acti
 await handle.release();
 ```
 
+An app that bundles `@devfn/proxy` can offer the setup itself on its first run:
+
+```ts
+import { attach, ensurePlainNames } from "@devfn/proxy/attach";
+
+const plainNames = await ensurePlainNames({ app: "diffpanel", interactive: true });
+const handle = await attach({ name: "diffpanel", port: 7377, plainNames });
+console.log(handle.url); // https://diffpanel.localhost, or http://diffpanel.localhost:7377
+if (handle.reason) console.error(handle.reason); // why it has a port, and how to change that
+```
+
+With `plainNames`, `attach` throws only for invalid options or when it is cancelled; anything else that goes wrong gives the address with the app's own port. The user is asked at most once, only in a terminal, and never by an app that does not pass `interactive: true`. Apps that bundle different DevFn versions share one Caddy; a version that cannot share the running one leaves it alone and uses the address with a port.
+
 - **Stopping a wrapped command.** When stdin, stdout or stderr is a terminal, Ctrl-C reaches the command directly and DevFn does not send it again. To stop it from a script or another terminal, send `SIGTERM` to the `devfn` process, which passes it to the command at once; on a terminal, a `SIGINT` sent only to `devfn` is not passed on, and a `SIGHUP` is passed on only if the command is still running after 5 seconds, because closing the terminal normally reaches it directly too; a `SIGTERM` sent before then replaces it, and a `SIGHUP` after a `SIGTERM` is not passed on. If all three streams are redirected, DevFn passes `SIGINT`, `SIGTERM` and `SIGHUP` on at once, so a command run in the foreground can receive Ctrl-C twice. DevFn signals only the command it started: a launcher that does not pass signals on, such as some `sh -c` commands, can leave its own child running, so use `exec` in it or run the program directly.
 - **Scope and validation.** Names must be a single lowercase DNS label under `.localhost` (1-63 characters, no dots, no uppercase, no registered domains). Targets must be literal loopback addresses (`127.0.0.1` or `::1`); public addresses are refused before any state is written.
 - **Shared claim store and conflicts.** Attach uses the same `local-names.json` store and supervised Caddy as `devfn up --name`. If another live attach or `devfn up --name` lifecycle holds the name, attach fails with `DEVFN_LOCAL_NAME_HELD` naming the holder.
-- **No privilege changes.** Attach never asks for `sudo` or modifies system settings. It reports whether `forward-443` is installed and prints the port-less `https://<name>.localhost` URL only when `forward-443 check` passes (or Caddy already listens on 443); otherwise it returns `https://<name>.localhost:<httpsPort>`.
+- **No privilege changes.** Without `ensurePlainNames`, attach never asks for `sudo` or modifies system settings. It reports whether `forward-443` is installed and prints the port-less `https://<name>.localhost` URL only when `forward-443 check` passes (or Caddy already listens on 443); otherwise it returns `https://<name>.localhost:<httpsPort>`.
 - **Crash recovery and inspection.** Each attach claim records the holder's PID and process birth signature, so a process killed with `SIGKILL` or a reused PID with a different start identity is treated as dead and reclaimed by the next `attach`, `up`, `down`, `devfn ports gc`, or `devfn doctor`. `devfn status`, `devfn url`, and `devfn doctor` list active attached names with their holder PID.

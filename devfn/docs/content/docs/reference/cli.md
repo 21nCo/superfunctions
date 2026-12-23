@@ -22,6 +22,8 @@ npx devfn runtimes --json
 npx devfn down --runtime review
 npx devfn domains register dev.example.test --tls internal
 npx devfn domains list
+npx devfn setup
+npx devfn setup --dry-run
 npx devfn forward-443 install
 npx devfn forward-443 check
 npx devfn forward-443 undo
@@ -29,9 +31,11 @@ npx devfn forward-443 undo
 
 `init` writes the `app` process with an HTTP readiness check (`/`, 60 s) and a `DEVFN_URL_APP` URL for `devfn url app`. It runs Vite scripts (`vite [dev|serve] [flags]`) on the leased port and loopback, and adds `--hostname 127.0.0.1` to `next dev|start`; scripts with a port flag, shell syntax, a `pre`/`post` hook, a Vite flag with a space-separated value or a Next host flag, and every other script, stay on `PORT` with a `// REVIEW:` line to check.
 
+`setup` prepares this computer for plain `https://<name>.localhost` addresses. It lists what is missing (a pinned, verified Caddy when none is on `PATH`, access to port 443, and trust in Caddy's local certificate authority), asks once, and uses one `sudo` call for the steps that need it; `--dry-run` prints that script and changes nothing.
+
 `forward-443` (macOS only) redirects loopback port 443 to a dedicated loopback forward target port (8445) so previews use plain `https://<name>.localhost`: `install` and `undo` each make one `sudo` call, `check` needs no privileges, `--dry-run` prints the privileged script, and `--ipv6`/`--no-ipv6` and `--check-host` adjust them. It uses its own pf anchor and a boot-time LaunchDaemon, never edits `/etc/pf.conf` and flushes only its anchor; see [ports and localhost routes](/docs/ports-and-proxy).
 
-Registering a domain requires it to resolve already, and only to loopback addresses (`127.0.0.1`, or `::1` where available). A reserved name such as `dev.example.test` does not resolve until you configure local DNS for it yourself; DevFn never edits resolver, hosts or trust-store configuration.
+Registering a domain requires it to resolve already, and only to loopback addresses (`127.0.0.1`, or `::1` where available). A reserved name such as `dev.example.test` does not resolve until you configure local DNS for it yourself; registering it never edits resolver, hosts or trust-store configuration.
 
 Interrupting a start: SIGINT, SIGTERM or SIGHUP received by `up` or `restart` at any point of the start (planning, port leasing, process and Compose start, readiness and listener waits, route install, setup tasks) rolls back what that invocation started, releases its leases and routes, records a `failed` receipt (an interrupt before anything was started leaves none) and fails with `DEVFN_START_INTERRUPTED` (`details.signal` names the signal), so the next `up` of that runtime starts at once. A second signal of any of these kinds ends DevFn at once. `--timeout <seconds>` bounds the whole start the same way and fails with `DEVFN_START_TIMEOUT` (`details.timeoutSeconds`); there is no default, so pass a value below your shell's or agent harness's own timeout. If `restart` is interrupted after the old runtime was stopped, the old runtime is not restarted, and the failed receipt and error say so; before that point the old runtime keeps running. Both codes exit 1. `down` is not interruptible this way: repeat `down` with the same options to complete interrupted cleanup. A signal that arrives while DevFn waits for another command's lifecycle lock, or inside a single `docker compose up`, is acted on when that step returns. SIGKILL cannot be handled; locks it leaves are recovered by the next command.
 

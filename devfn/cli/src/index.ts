@@ -22,7 +22,7 @@ import {
   ephemeralOriginDomain, resolveInstanceIdentity, resolveTunnelBinding, startOAuthRelay, stopOAuthRelay, tunnelStatus, unregisterDomain, unregisterTunnelBinding, type TunnelBindingInput,
 } from "@devfn/core";
 import { FilePortRegistry, renderPortInventory } from "@devfn/ports";
-import { attach, listAttachedNames, reclaimDeadAttaches, type AttachedName, type AttachTlsMode } from "@devfn/proxy/attach";
+import { attach, listAttachedNames, planPlainNames, reclaimDeadAttaches, setUpPlainNames, type AttachedName, type AttachTlsMode } from "@devfn/proxy/attach";
 import { defaultStateDir } from "@devfn/config";
 import { forwardCommand } from "./forward-443.js";
 
@@ -79,6 +79,7 @@ Commands:
                        Hold a plain <name>.localhost route for a loopback port while a process runs
   domains [list|register|unregister]  Manage machine-owned development domains
   oauth-relay [status|start <domain>|stop]  Manage the machine's OAuth callback relay
+  setup                Set up plain https://<name>.localhost addresses, asking once before anything changes
   forward-443 [install|check|undo|print]
                        macOS: forward loopback port 443 to the DevFn HTTPS port (one sudo step)
   tunnel [list|register <name>|unregister <name>|urls|status <name>|recover <name>]
@@ -118,7 +119,7 @@ Options:
                        ngrok binding credential variable names; values are never stored
   --ipv6, --no-ipv6    forward-443: include or omit the ::1 rule (default: when ::1 is available)
   --check-host <name>  forward-443 check: the .localhost name to request (default rhombus.localhost)
-  --dry-run            forward-443: print the privileged script instead of running it
+  --dry-run            setup, forward-443: print the privileged script instead of running it
   --ephemeral          Register an ngrok binding whose URLs are assigned only after start
   --nonproduction      Confirm a tunnel binding uses a nonproduction account and domain
 `;
@@ -814,6 +815,30 @@ function startCancellation(args: ParsedArgs): { signal: AbortSignal; dispose: ()
   return { signal: controller.signal, dispose: () => { release(); if (timer) clearTimeout(timer); } };
 }
 
+async function setupCommand(args: ParsedArgs, stateDir: string, env: NodeJS.ProcessEnv, options: CliOptions, output: ReturnType<typeof createOutput>): Promise<number> {
+  if (args.positionals.length) throw new DevFnError("DEVFN_RUNTIME_INVALID", "setup takes no arguments.");
+  if (args.dryRun) {
+    const plan = await planPlainNames({ env, stateDir });
+    if (args.json) output.json({ ok: true, dryRun: true, ...plan });
+    else {
+      const commands = plan.steps.flatMap((step) => step.commands ?? []);
+      const text = [
+        ...(plan.unavailable ? [`# Plain names are not available: ${plan.unavailable}.`] : plan.steps.length ? [] : ["# Plain names are set up; nothing is missing."]),
+        ...plan.steps.map((step, index) => `# ${index + 1}. ${step.what}: ${step.why}.`),
+        ...(plan.script ? ["# devfn setup runs this once with sudo:", plan.script.trimEnd()] : []),
+        ...(commands.length ? ["# And this as you:", ...commands.map((argv) => `# ${argv.join(" ")}`)] : []),
+      ].join("\n");
+      (options.stdout ?? ((value: string) => { process.stdout.write(value); }))(`${text}\n`);
+    }
+    return 0;
+  }
+  const result = await setUpPlainNames({ interactive: true, env, stateDir, ...(options.signal ? { signal: options.signal } : {}) });
+  if (args.json) output.json(result.ready ? { ok: true, ready: true } : { ok: false, ready: false, reason: result.reason });
+  else if (result.ready) output.success("Plain names are set up: attached apps open on https://<name>.localhost.");
+  else output.error(result.reason);
+  return result.ready ? 0 : 1;
+}
+
 async function doctorAttachDiagnostics(stateDir: string, env: NodeJS.ProcessEnv) {
   const diagnostics: Array<{ code: string; severity: "error" | "warning" | "info"; message: string; details?: unknown }> = [];
   let reclaimed: Awaited<ReturnType<typeof reclaimDeadAttaches>> = [];
@@ -1076,6 +1101,7 @@ export async function runCli(argv: readonly string[], options: CliOptions = {}):
     if (args.command === "attach") {
       return await attachCommand(args, cwd, stateDir, options, output);
     }
+    if (args.command === "setup") return await setupCommand(args, stateDir, env, options, output);
     if (args.command === "forward-443") {
       if (args.positionals.length > 1) throw new DevFnError("DEVFN_RUNTIME_INVALID", "forward-443 takes one action: install, check, undo or print.");
       const { result, exitCode } = await forwardCommand({ action: args.positionals[0], ipv6: args.ipv6, checkHost: args.checkHost, dryRun: args.dryRun, json: args.json, stateDir, env });

@@ -290,7 +290,7 @@ async function describeLauncherFacts(signal: AbortSignal): Promise<SupervisorLau
 }
 
 /** The caller holds the routing and proxy locks until the new supervisor's record is published. */
-export async function ensureProxySupervisor(stateDir: string, command = defaultSupervisorCommand()): Promise<number | undefined> {
+export async function ensureProxySupervisor(stateDir: string, command = defaultSupervisorCommand(), env: NodeJS.ProcessEnv = process.env): Promise<number | undefined> {
   const directory = path.resolve(stateDir);
   let previous = await readSupervisorRecord(directory);
   if (previous && !supervisionEnded(previous)) {
@@ -307,7 +307,7 @@ export async function ensureProxySupervisor(stateDir: string, command = defaultS
   const log = await openCaddyLog(directory, false);
   let child: ChildProcess;
   try {
-    child = spawn(command.command, [...command.args, directory], { cwd: directory, detached: process.platform !== "win32", stdio: ["ignore", log, log], windowsHide: true, env: process.env });
+    child = spawn(command.command, [...command.args, directory], { cwd: directory, detached: process.platform !== "win32", stdio: ["ignore", log, log], windowsHide: true, env });
   } finally { closeSync(log); }
   child.once("error", () => undefined);
   if (!child.pid) return undefined;
