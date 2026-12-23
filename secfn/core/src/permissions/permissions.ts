@@ -57,7 +57,9 @@ export function matchesPermissionGrant(grant: PermissionGrant, request: Permissi
 export function hasPermission(grants: readonly PermissionGrant[], request: PermissionRequest): boolean {
   if (!Array.isArray(grants)) throw invalid("grants", "must be an array");
   const wanted = readRequest(request);
-  return Array.from(grants, readGrant).some((grant) => matches(grant, wanted));
+  // Read by index: an array can carry its own iterator, which could skip a grant.
+  const checked = Array.from({ length: grants.length }, (_, index) => readGrant(grants[index]));
+  return checked.some((grant) => matches(grant, wanted));
 }
 
 interface OwnedSegments {

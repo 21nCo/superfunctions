@@ -156,6 +156,13 @@ describe("hasPermission", () => {
     expectRefused(() => hasPermission([grant, { owner: "owner-b", pattern: "a.b*" }], request), "pattern");
   });
 
+  it("refuses a malformed grant that the array's own iterator leaves out", () => {
+    const grants = [grant, { owner: "owner-a", pattern: "a.b*" }];
+    grants[Symbol.iterator] = () => [grant][Symbol.iterator]();
+    expect([...grants]).toEqual([grant]);
+    expectRefused(() => hasPermission(grants, request), "pattern");
+  });
+
   it("refuses inputs that are not grants or a request", () => {
     expectRefused(() => hasPermission(grant as never, request), "grants");
     expectRefused(() => hasPermission([null as never], request), "grant");
