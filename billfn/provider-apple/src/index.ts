@@ -395,7 +395,7 @@ export function createAppleProvider(providerConfig: AppleProviderConfig): BillFn
       if (!config.advancedCommerce?.enabled) {
         return manageSubscriptionAction('Apple refunds require Advanced Commerce or Apple-managed support flows');
       }
-      const { data: response } = await requestAdvancedCommerce(
+      const { data: response, requestedAt } = await requestAdvancedCommerce(
         fetchImpl,
         config,
         transactionId,
@@ -410,8 +410,9 @@ export function createAppleProvider(providerConfig: AppleProviderConfig): BillFn
       const revoked = decodeSignedPayload(response, 'signedTransactionInfo') ?? {};
       return {
         operationStatus: 'applied',
-        // Apple's own time for the revoke, which tells its reversal from that of an earlier refund.
-        providerRefundedAt: millisToIso(readTimestamp(revoked, ['revocationDate']) ?? readTimestamp(revoked, ['signedDate'])) ?? undefined,
+        // Apple's own time for the revoke, which tells its reversal from that of an earlier refund. The transaction's
+        // `signedDate` is no substitute: Apple may sign the answer after it reversed the revoke.
+        providerRefundedAt: millisToIso(readTimestamp(revoked, ['revocationDate'])) ?? requestedAt,
         providerRefundId: readString(response, ['requestReferenceId', 'refundId']) ?? undefined,
         billingState: input.subscription
           ? {
@@ -676,7 +677,7 @@ async function requestAdvancedCommerce(
     throw phased('not_sent')(error);
   }
   const baseUrl = (advancedCommerce.baseUrl ?? 'https://api.storekit.itunes.apple.com/advancedCommerce/v1').replace(/\/$/, '');
-  const { response, raw, bodyTimedOut } = await fetchProviderText(
+  const { response, raw, bodyTimedOut, requestedAt } = await fetchProviderText(
     fetchImpl,
     `${baseUrl}/subscription/${operation}/${transactionPath}`,
     {
@@ -704,7 +705,7 @@ async function requestAdvancedCommerce(
       })
     );
   }
-  return { data: raw ? (JSON.parse(raw) as Record<string, unknown>) : {}, bodyTimedOut };
+  return { data: raw ? (JSON.parse(raw) as Record<string, unknown>) : {}, bodyTimedOut, requestedAt };
 }
 
 /** The error a revoke throws with how far the refund got as `details.refundDispatch`. */
@@ -741,13 +742,22 @@ async function requestJson(fetchImpl: typeof fetch, url: string, token: string, 
   return raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
 }
 
+/**
+ * When a request was sent, by Apple's clock and never later than it really was: the answer's `Date` less the time the
+ * answer took. The host only measures that duration, so its own clock may be wrong.
+ */
+function requestTimeByAppleClock(response: Response, elapsedMs: number): string | undefined {
+  const answeredAt = Date.parse(response.headers.get('date') ?? '');
+  return Number.isNaN(answeredAt) ? undefined : new Date(answeredAt - Math.ceil(elapsedMs)).toISOString();
+}
+
 /** Fetches one Apple response and reads its body, under one deadline for both. */
 async function fetchProviderText(
   fetchImpl: typeof fetch,
   url: string,
   init: Omit<RequestInit, 'signal'>,
   kind: 'read' | 'cancel' | 'revoke'
-): Promise<{ response: Response; raw: string; bodyTimedOut?: true }> {
+): Promise<{ response: Response; raw: string; bodyTimedOut?: true; requestedAt?: string }> {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const expired = new Promise<never>((_, reject) => {
@@ -760,10 +770,12 @@ async function fetchProviderText(
   let response: Response | undefined;
   try {
     const request = async () => {
+      const startedAt = performance.now();
       const fetched = await fetchImpl(url, { ...init, signal: controller.signal });
+      const elapsedMs = performance.now() - startedAt;
       controller.signal.throwIfAborted();
       response = fetched;
-      return { response: fetched, raw: await fetched.text() };
+      return { response: fetched, raw: await fetched.text(), ...(kind === 'revoke' ? { requestedAt: requestTimeByAppleClock(fetched, elapsedMs) } : {}) };
     };
     return await Promise.race([request(), expired]);
   } catch (error) {

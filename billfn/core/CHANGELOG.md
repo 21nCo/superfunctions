@@ -13,7 +13,7 @@
 - `BillFnProviderRefundResult` has an optional `providerRefundedAt`, the
   provider's own time for the refund. The Apple provider sets it from the revoke
   response, so the reversal of an earlier refund does not undo a newer revoke.
-  Without it, a reversal is held until Apple's `REFUND` notice dates the revoke.
+  Without it, no reversal undoes the revoke; a renewal with a later period does.
 - Breaking. The HTTP checkout route rejects caller-supplied return URLs by
   default. List the permitted origins in `checkout.allowedReturnOrigins` or
   explicitly allow caller-chosen origins with `checkout.allowAnyReturnUrl`.

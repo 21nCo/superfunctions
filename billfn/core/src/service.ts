@@ -278,7 +278,8 @@ type WindowEvent = {
 };
 /**
  * Evidence that an Apple charge was wholly refunded, or that its refund was reversed. `at` is only ever Apple's signed
- * time, never the host's, whose clock may disagree with Apple's; a revoke whose answer names no time has none.
+ * time, never the host's, whose clock may disagree with Apple's. A revoke whose answer names no time has none: no notice
+ * can then be told from that of an earlier refund, so it stands, and only a later period gives access back.
  */
 type ChargeNotice = {
   chargeId: string;
@@ -288,15 +289,6 @@ type ChargeNotice = {
   periodStart?: string;
   /** The newer state this refund was applied over, and its provider-state time; a late reversal returns to it. */
   overtook?: OvertakenState;
-  /** With `reversed`: when Apple signed the refund it reverses, if BillFn received that refund. */
-  refundedAt?: string;
-  /**
-   * A revoke whose answer named no time; `at` is then the last time Apple signed for the charge before it. Until
-   * Apple's REFUND notice dates it, no reversal can be told from that of an earlier refund, so one is only held.
-   */
-  undated?: boolean;
-  /** With `undated`: when Apple signed the latest reversal held for it. */
-  heldReversalAt?: string;
 };
 
 type OvertakenState = Pick<BillFnSubscription, 'status' | 'currentPeriodStart' | 'currentPeriodEnd' | 'autoRenew'> & { at: string };
@@ -4494,7 +4486,7 @@ async function applyVerificationState(
     const chargeNotices = withChargeNotice(
       baseSubscription,
       input.chargeNotice && overtook ? { ...input.chargeNotice, overtook } : input.chargeNotice,
-      input.subscription
+      input.committedAt ? input.subscription : undefined
     );
     if (baseSubscription && liveStateSuperseded) {
       const references = input.price ? linkLiveReadReferences(baseSubscription, input, timestamp) : null;
@@ -7289,7 +7281,7 @@ function overtakenState(row: BillFnSubscription): OvertakenState | null {
 
 /**
  * The row's notices with `notice` in place of its charge's earlier one; the same array when nothing changes. A revoke
- * whose answer named no time passes the row it was `sentFor`.
+ * BillFn requested passes the row it was `sentFor`.
  */
 function withChargeNotice(
   subscription: BillFnSubscription | null,
@@ -7300,31 +7292,19 @@ function withChargeNotice(
   if (!notice) return notices;
   const saved = savedChargeNotice(subscription, notice.chargeId);
   const others = notices.filter((entry) => entry !== saved);
-  if (!notice.at) {
-    const before = sentFor && savedChargeNotice(sentFor, notice.chargeId)?.at;
-    // A refund Apple signed since then is taken to be this revoke's own, so it and its reversal stand.
-    if (saved && (!saved.reversed || (saved.refundedAt && signedLater(saved.refundedAt, before)))) return notices;
-    // A reversal saved since then without its refund may belong to an earlier one.
-    const held = saved?.at && signedLater(saved.at, before) ? { heldReversalAt: saved.at } : {};
-    return [...others, { ...notice, undated: true, ...(before ? { at: before } : {}), ...held }];
+  if (!notice.at) return [...others, notice];
+  const before = sentFor && savedChargeNotice(sentFor, notice.chargeId)?.at;
+  if (before && !signedLater(notice.at, before)) {
+    // The revoke answered a request sent after BillFn had saved that notice, however close the two times are.
+    return signedLater(saved?.at ?? before, before) ? notices : [...others, { ...notice, at: before }];
   }
+  if (saved && !saved.at) return notices;
   // Apple's signed time decides, so a refund delivered after its own reversal, or a notice delivered again, changes nothing.
   if (!signedLater(notice.at, saved?.at)) {
     return saved && notice.overtook && !saved.reversed ? [...others, { ...saved, overtook: notice.overtook }] : notices;
   }
-  if (saved?.undated && notice.reversed) {
-    return signedLater(notice.at, saved.heldReversalAt) ? [...others, { ...saved, heldReversalAt: notice.at }] : notices;
-  }
-  if (saved?.heldReversalAt && signedLater(saved.heldReversalAt, notice.at)) {
-    // This refund dates the revoke, and the held reversal was signed after it.
-    return [...others, { chargeId: notice.chargeId, at: saved.heldReversalAt, reversed: true, periodStart: notice.periodStart, refundedAt: notice.at }];
-  }
-  if (notice.reversed) {
-    const refundedAt = saved?.reversed ? saved.refundedAt : saved?.at;
-    return [...others, { ...notice, ...(refundedAt ? { refundedAt } : {}) }];
-  }
   // A further refund of a charge that is already canceled leaves the same state to return to.
-  return [...others, saved?.overtook ? { overtook: saved.overtook, ...notice } : notice];
+  return [...others, !notice.reversed && saved?.overtook ? { overtook: saved.overtook, ...notice } : notice];
 }
 
 function withChargeNotices(subscription: BillFnSubscription, notices: readonly ChargeNotice[], updatedAt: string): BillFnSubscription {
@@ -8875,7 +8855,7 @@ function orderProviderEvent(subscription: BillFnSubscription, occurredAt: string
  * - an older refund of a charge that still grants access is `overtaken`, not skipped: a StoreKit read that missed the
  *   refund moved the row past it. It applies unless Apple signed a later reversal;
  * - the older reversal of such an overtaken refund is `overtaken` too, while no newer state was written since;
- * - a reversal Apple signed no later than the charge's saved refund, or one held for an undated revoke, is skipped;
+ * - a reversal Apple signed no later than the charge's saved refund, or any of a charge whose revoke has no time, is skipped;
  * - so is a refund whose later reversal is already saved.
  * A row on another charge, such as a renewal, skips an older notice as usual.
  */

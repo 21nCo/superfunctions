@@ -140,7 +140,7 @@ describe('a whole refund outlives its notice', () => {
   /** An imported subscription on active renewal B, with a StoreKit whose answer the test sets. */
   async function renewalB(options: { advancedCommerce?: boolean; beforeImport?: (notify: Notify, clock: { current: number }) => Promise<unknown>; interruptImport?: boolean } = {}) {
     const clock = { current: Date.parse('2026-11-10T00:00:00.000Z') };
-    const storeKit = { charge: 'txn_b', start: PERIOD_B, status: 1, beforeAnswer: undefined as undefined | (() => Promise<unknown>), beforeRevoke: undefined as undefined | (() => Promise<unknown>), revokedAt: undefined as undefined | number };
+    const storeKit = { charge: 'txn_b', start: PERIOD_B, status: 1, beforeAnswer: undefined as undefined | (() => Promise<unknown>), beforeRevoke: undefined as undefined | (() => Promise<unknown>), revokedAt: undefined as undefined | number, answeredAt: undefined as undefined | number, answerSignedAt: undefined as undefined | number };
     const db = memoryAdapter({ debug: false });
     let notification: Record<string, unknown> = {};
     const config: BillFnConfig = {
@@ -157,8 +157,12 @@ describe('a whole refund outlives its notice', () => {
         fetch: vi.fn(async (url: RequestInfo | URL) => {
           if (String(url).includes('/subscription/revoke/')) {
             await storeKit.beforeRevoke?.();
-            // Apple answers with the revoked transaction, which carries Apple's own time.
-            return Response.json(storeKit.revokedAt ? { signedTransactionInfo: transaction('txn_b', PERIOD_B, { revocationDate: storeKit.revokedAt }) } : {});
+            // Apple answers with the revoked transaction, which carries Apple's own time, as does the answer's Date.
+            const { revokedAt: revocationDate, answerSignedAt: signedDate, answeredAt } = storeKit;
+            return Response.json(
+              revocationDate || signedDate ? { signedTransactionInfo: transaction('txn_b', PERIOD_B, { revocationDate, signedDate }) } : {},
+              answeredAt ? { headers: { date: new Date(answeredAt).toUTCString() } } : {}
+            );
           }
           const { charge, start, status, beforeAnswer } = storeKit;
           storeKit.beforeAnswer = undefined;
@@ -538,7 +542,7 @@ describe('a whole refund outlives its notice', () => {
     });
 
     it.each([
-      ['', 0, false],
+      [', timed by its Date header', 0, false],
       [', dated by Apple', 0, true],
       [', on a fast host clock', -3_600_000, false],
       [', dated by Apple, on a fast host clock', -3_600_000, true],
@@ -548,7 +552,7 @@ describe('a whole refund outlives its notice', () => {
       const env = await revoked(async (before) => {
         before.storeKit.beforeRevoke = async () => {
           const appleTime = before.clock.current + appleAhead;
-          if (dated) before.storeKit.revokedAt = appleTime;
+          before.storeKit[dated ? 'revokedAt' : 'answeredAt'] = appleTime;
           await before.notify('REFUND', { signedAt: appleTime });
           await before.notify('REFUND_REVERSED', { status: 1, signedAt: appleTime + 1 });
         };
@@ -592,36 +596,74 @@ describe('a whole refund outlives its notice', () => {
       await expectSynced(env, 'public', { status: 'active', providerChargeId: 'txn_b' });
     });
 
-    it.each([
-      ['before', true, 0],
-      ['before, on a slow host clock,', true, 30_000],
-      ['after', false, 0],
-      ['after, on a slow host clock,', false, 30_000]
-    ])('holds a reversal that first arrives %s Apple answers without a time, until its refund notice', async (_when, inFlight, appleAhead) => {
-      const canceled = { status: 'canceled', providerChargeId: 'txn_b' };
-      for (const own of [false, true]) {
+    const canceled = { status: 'canceled', providerChargeId: 'txn_b' };
+
+    describe.each([['before', true], ['after', false]] as const)('when an earlier refund and its reversal both first arrive %s Apple answers', (_when, inFlight) => {
+      async function revokedAroundEarlierRefund(appleAhead: number, answer: (env: Env, appleTime: number) => void) {
         let appleTime = 0;
-        const reverse = (env: Env) => {
-          appleTime = env.clock.current + appleAhead;
-          return env.notify('REFUND_REVERSED', { status: 1, signedAt: appleTime });
+        const earlier = async (env: Env) => {
+          await env.notify('REFUND', { signedAt: appleTime - 20_000 });
+          await env.notify('REFUND_REVERSED', { status: 1, signedAt: appleTime - 10_000 });
         };
         const env = await revoked(async (before) => {
-          if (inFlight) before.storeKit.beforeRevoke = () => reverse(before);
+          before.storeKit.beforeRevoke = async () => {
+            appleTime = before.clock.current + appleAhead;
+            answer(before, appleTime);
+            if (inFlight) await earlier(before);
+          };
         });
-        if (!inFlight) await reverse(env);
+        if (!inFlight) await earlier(env);
         expect(await env.row()).toMatchObject(canceled);
         // Past Apple's clock, so the reads below are newer than the row's state.
-        env.clock.current += 60_000;
-        await expectRefused(env, 'public', canceled);
-        // The revoke's own refund notice shows whether Apple signed the held reversal before or after it.
-        expect((await env.notify('REFUND', { signedAt: appleTime + (own ? -1 : 2000) })).ok).toBe(true);
-        expect(await env.row()).toMatchObject(canceled);
-        if (!own) {
-          await expectRefused(env, 'public', canceled);
-          await env.notify('REFUND_REVERSED', { status: 1, signedAt: appleTime + 3000 });
-        }
-        await expectSynced(env, 'public', { status: 'active', providerChargeId: 'txn_b' });
+        env.clock.current += 60_000 + Math.abs(appleAhead);
+        await expectRefused(env, 'public');
+        await expectRefused(env, 'queued');
+        return { env, appleTime };
       }
+
+      it.each([['', 0], [' on a slow host clock', 30_000], [' on a fast host clock', -3_600_000]])('tells them from the revoke by the time of its answer%s', async (_clock, appleAhead) => {
+        const { env, appleTime } = await revokedAroundEarlierRefund(appleAhead, ({ storeKit }, at) => { storeKit.answeredAt = at; });
+        // The revoke's own reversal still restores the charge.
+        await env.notify('REFUND_REVERSED', { status: 1, signedAt: appleTime + 1 });
+        await expectSynced(env, 'public', { status: 'active', providerChargeId: 'txn_b' });
+      });
+
+      it('keeps the revoke until a later renewal when its answer names no time', async () => {
+        const { env } = await revokedAroundEarlierRefund(0, () => {});
+        await env.notify('REFUND');
+        await env.notify('REFUND_REVERSED', { status: 1 });
+        await expectRefused(env, 'public');
+        env.answer('txn_c', PERIOD_LATER);
+        await expectSynced(env, 'public', { status: 'active', providerChargeId: 'txn_c' });
+      });
+    });
+
+    it.each([['before', true], ['after', false]])('keeps its own reversal, delivered %s an answer Apple signed later and without a revocation date', async (_when, inFlight) => {
+      let appleTime = 0;
+      const reverse = (env: Env) => env.notify('REFUND_REVERSED', { status: 1, signedAt: appleTime + 100 });
+      const env = await revoked(async (before) => {
+        before.storeKit.beforeRevoke = async () => {
+          appleTime = before.clock.current;
+          Object.assign(before.storeKit, { answeredAt: appleTime, answerSignedAt: appleTime + 500 });
+          if (inFlight) await reverse(before);
+        };
+      });
+      if (!inFlight) await reverse(env);
+      env.clock.current += 1000;
+      await expectSynced(env, 'public', { status: 'active', providerChargeId: 'txn_b' });
+    });
+
+    it('is not undone by a reversal BillFn had saved when it asked, signed in the same second as the answer', async () => {
+      let signedAt = 0;
+      const env = await revoked(async (before) => {
+        await before.notify('REFUND');
+        signedAt = before.clock.current + 1500;
+        await before.notify('REFUND_REVERSED', { status: 1, signedAt });
+        before.storeKit.answeredAt = signedAt - 500;
+      });
+      expect(await env.row()).toMatchObject(canceled);
+      await env.notify('REFUND_REVERSED', { status: 1, signedAt });
+      await expectRefused(env, 'public');
     });
 
     it('refuses the original transaction of a row with no stored charge, until it is reversed', async () => {
