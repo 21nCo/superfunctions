@@ -40,6 +40,8 @@ const ASSIGNMENT_TOKEN = /^[A-Za-z_][\w-]{0,63}=(?!=)/;
 // A token that may instead be a base64 credential with one `=` pad, when it ends its value: whole groups of four, with
 // a last character that one pad allows. An empty parameter (`username=`, `realm=`) does not have that form.
 const PADDED_TOKEN = /^(?:[\w-]{4})*[\w-]{2}[AEIMQUYcgkosw048]=$/;
+// Schemes whose credentials are a parameter list, so a trailing `=` is always an empty parameter (`Digest network=`).
+const PARAMETER_SCHEME = /^(?:digest|aws4-hmac-sha256)$/i;
 const VALUE = String.raw`[^\s"'\x60,;&|()<>{}[\]\\]{1,200}`;
 const ASSIGNMENT = new RegExp(String.raw`([A-Za-z_][\w-]{0,63})["']?[ \t]{0,4}[:=](?!=)[ \t]{0,4}(["'\x60]?)(${VALUE})?(\(?)`, "g");
 const NEXT_TOKEN = new RegExp(String.raw`^[ \t]+(${VALUE})([ \t]*=(?!=))?`);
@@ -100,7 +102,8 @@ export function credentialAssignments(text: string, continues = false): string[]
       const token = quoted === undefined ? next?.[1] : rest[0];
       if (token === undefined || next?.[2]) continue;
       const tokenEnd = quoted === undefined ? valueEnd + next![0].length : valueStart + raw.indexOf(token, first.length) + token.length;
-      if (ASSIGNMENT_TOKEN.test(token) && !(PADDED_TOKEN.test(token) && endsValue(text, tokenEnd, quote, continues))) continue;
+      const padded = !PARAMETER_SCHEME.test(first) && PADDED_TOKEN.test(token) && endsValue(text, tokenEnd, quote, continues);
+      if (ASSIGNMENT_TOKEN.test(token) && !padded) continue;
       value = quoted === undefined ? token : rest.join(" ");
     }
     if (isCredentialValue(value, quoted === undefined)) {
@@ -119,34 +122,55 @@ function templateTag(node: ts.Node): ts.Expression | undefined {
   return ts.isTaggedTemplateExpression(template.parent) ? template.parent.tag : undefined;
 }
 
-/** Whether a tag is the built-in `String.raw`, also when written `String["raw"]` or in parentheses. */
+/** Whether a node only wraps an expression without changing its value: parentheses, a type assertion, `satisfies` or `!`. */
+function isWrapper(node: ts.Node): node is ts.ParenthesizedExpression | ts.AssertionExpression | ts.SatisfiesExpression | ts.NonNullExpression {
+  return ts.isParenthesizedExpression(node) || ts.isAssertionExpression(node) || ts.isSatisfiesExpression(node) || ts.isNonNullExpression(node);
+}
+
+function unwrap(node: ts.Expression): ts.Expression {
+  return isWrapper(node) ? unwrap(node.expression) : node;
+}
+
+/** Whether a tag is the built-in `String.raw`, also when written `String["raw"]` or wrapped, as in `(String).raw`. */
 function isStringRaw(tag: ts.Expression): boolean {
-  if (ts.isParenthesizedExpression(tag)) return isStringRaw(tag.expression);
-  if (!ts.isPropertyAccessExpression(tag) && !ts.isElementAccessExpression(tag)) return false;
-  const member = ts.isPropertyAccessExpression(tag) ? tag.name.text : ts.isStringLiteralLike(tag.argumentExpression) ? tag.argumentExpression.text : undefined;
-  return member === "raw" && ts.isIdentifier(tag.expression) && tag.expression.text === "String";
+  const access = unwrap(tag);
+  if (!ts.isPropertyAccessExpression(access) && !ts.isElementAccessExpression(access)) return false;
+  const member = ts.isPropertyAccessExpression(access) ? access.name.text : startText(access.argumentExpression);
+  const receiver = unwrap(access.expression);
+  return member === "raw" && ts.isIdentifier(receiver) && receiver.text === "String";
+}
+
+function isPlus(node: ts.Node): node is ts.BinaryExpression {
+  return ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken;
+}
+
+function isFakeCall(node: ts.Node): node is ts.CallExpression {
+  return ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "fake";
 }
 
 /** The expression joined after a literal at runtime: the next `+` operand or the next `fake(…)` argument. */
 function nextPart(node: ts.Node): ts.Expression | undefined {
   const { parent } = node;
-  if (ts.isBinaryExpression(parent) && parent.operatorToken.kind === ts.SyntaxKind.PlusToken) {
-    return parent.left === node ? parent.right : nextPart(parent);
-  }
-  if (ts.isCallExpression(parent) && ts.isIdentifier(parent.expression) && parent.expression.text === "fake") {
-    return parent.arguments[parent.arguments.indexOf(node as ts.Expression) + 1] ?? nextPart(parent);
-  }
-  const wraps = ts.isParenthesizedExpression(parent) || ts.isTemplateExpression(parent) || (ts.isTemplateSpan(parent) && parent.literal === node);
-  return wraps ? nextPart(parent) : undefined;
+  if (isPlus(parent)) return parent.left === node ? parent.right : nextPart(parent);
+  if (isFakeCall(parent)) return parent.arguments[parent.arguments.indexOf(node as ts.Expression) + 1] ?? nextPart(parent);
+  const joins = isWrapper(parent) || ts.isTemplateExpression(parent) || (ts.isTemplateSpan(parent) && parent.literal === node);
+  return joins ? nextPart(parent) : undefined;
+}
+
+/** The literal text a joined part starts with, or "" when it starts with a runtime value. */
+function startText(part: ts.Expression): string {
+  const node = unwrap(part);
+  if (isPlus(node)) return startText(node.left);
+  if (isFakeCall(node) && node.arguments.length > 0) return startText(node.arguments[0]);
+  if (ts.isTemplateExpression(node)) return node.head.text;
+  return ts.isStringLiteralLike(node) ? node.text : "";
 }
 
 /** Whether a literal's last value goes on in the next part: a `${…}`, or a joined part that does not start with whitespace. */
 function continuesValue(node: ts.Node): boolean {
   if (ts.isTemplateHead(node) || ts.isTemplateMiddle(node)) return true;
   const next = nextPart(node);
-  if (next === undefined) return false;
-  const start = ts.isTemplateExpression(next) ? next.head.text : ts.isStringLiteralLike(next) ? next.text : "";
-  return !/^\s/.test(start);
+  return next !== undefined && !/^\s/.test(startText(next));
 }
 
 /** The texts a literal can produce: `String.raw` reads the raw text, and another tag may read the cooked or the raw one. */

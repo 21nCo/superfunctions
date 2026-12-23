@@ -10,8 +10,11 @@ export interface DriverRun {
   findings?: string[];
   /** Redactor entries: the structured output, for checking named safe fields by path. */
   value?: unknown;
-  /** Product-specific facts besides the text (a redaction count, redacted paths, finding IDs), recorded in the floor. */
-  details?: Record<string, unknown>;
+  /**
+   * Product-specific facts besides the text (a redaction count, redacted paths, finding IDs), recorded in the floor.
+   * A function is called after the run is timed, so extra work for a detail does not count towards a case's `maxMs`.
+   */
+  details?: Record<string, unknown> | (() => Record<string, unknown>);
 }
 
 export interface Driver {
@@ -227,7 +230,7 @@ export function evaluate(driver: Driver, spans: ResolvedCase, run: DriverRun): C
     }
     (kept ? floor.kept : floor.lost).push(span.label);
   }
-  if (run.details !== undefined) floor.details = run.details;
+  if (run.details !== undefined) floor.details = typeof run.details === "function" ? run.details() : run.details;
   return floor;
 }
 

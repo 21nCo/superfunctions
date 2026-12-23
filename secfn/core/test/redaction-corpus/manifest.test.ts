@@ -79,7 +79,7 @@ describe("redaction corpus manifest", () => {
     expect(flagged(fake("const line = tag`pass\\u0077", "ord=opaque-", "value`;"))).toEqual(["password"]);
     expect(flagged(fake("const line = tag`client_sec", "ret='left\\'right'", "`;"))).toEqual(["client_secret"]);
     expect(flagged(fake("const line = tag`pass", "word=opaque-value\\n", "`;"))).toEqual(["password"]);
-    for (const tag of ["String.raw", 'String["raw"]', "(String.raw)"]) {
+    for (const tag of ["String.raw", 'String["raw"]', "(String.raw)", "(String).raw", '(String as StringConstructor)["raw"]']) {
       expect(flagged(fake(`const line = ${tag}`, "`pass\\u0077", "ord=opaque-", "value`;"))).toEqual([]);
     }
     // One `=` that ends the value after a scheme word is base64 padding; before a quote or `${…}` it is an assignment.
@@ -90,10 +90,14 @@ describe("redaction corpus manifest", () => {
     // An empty parameter is not padded base64, and a value that the next joined part continues is assembled at runtime.
     expect(flagged(fake('const line = "Authorization: Digest user', 'name=";'))).toEqual([]);
     expect(flagged(fake('const line = "Authorization: Digest user', 'name=" + user;'))).toEqual([]);
-    for (const [before, after] of [['"', '" + user'], ['("', '") + user'], ['"x" + "', '" + user'], ['fake("', '", user)'], ['fake("', '") + user']]) {
+    // Digest takes parameters, so a name that also has the padded form is still an empty parameter.
+    expect(flagged(fake('const line = "Authorization: Digest net', 'work=";'))).toEqual([]);
+    for (const [before, after] of [['"', '" + user'], ['("', '") + user'], ['"x" + "', '" + user'], ['fake("', '", user)'], ['fake("', '") + user'],
+      ['("', '" as const) + user'], ['("', '" satisfies string)! + user']]) {
       expect(flagged(fake(`const line = ${before}Authorization: Basic `, "YWxpY2U6", `cGFzczE=${after};`))).toEqual([]);
     }
-    for (const [before, after] of [['"', '" + "\\nHost: a"'], ['fake("', '", "\\nHost: a")'], ['"x" + "', '"'], ['read("', '", user)']]) {
+    for (const [before, after] of [['"', '" + "\\nHost: a"'], ['fake("', '", "\\nHost: a")'], ['"x" + "', '"'], ['read("', '", user)'],
+      ['("', '" as const) + ("\\nHost: a" as const)'], ['"', '" + fake("\\nHost: ", "a")']]) {
       expect(flagged(fake(`const line = ${before}Authorization: Basic `, "YWxpY2U6", `cGFzczE=${after};`))).toEqual(["Authorization"]);
     }
     expect(flagged(fake('const line = "password=test-', 'password token: string apiKey: process.env.API_KEY";'))).toEqual([]);
@@ -103,8 +107,12 @@ describe("redaction corpus manifest", () => {
 
   it("reports where an OAuth value was truncated, not a caller marker that looks like truncation", async () => {
     const oauth = drivers.find((driver) => driver.product === "oauth")!;
-    const truncatedAt = async (input: string, options: Record<string, unknown>) =>
-      (await oauth.run({ ...sample(), input, context: { options }, expect: {} }, input)).details;
+    const run = (input: string, options: Record<string, unknown>, expected?: Record<string, unknown>) =>
+      oauth.run({ ...sample(), input, context: { options }, expect: expected }, input);
+    const truncatedAt = async (input: string, options: Record<string, unknown>) => {
+      const { details } = await run(input, options, {});
+      return typeof details === "function" ? details() : details;
+    };
     expect(await truncatedAt("token=test-sample-token", { redactionMarker: "…" })).toEqual({ truncatedAt: null });
     expect(await truncatedAt("token=test-sample-token", { redactionMarker: "test…" })).toEqual({ truncatedAt: null });
     // The cut replaces the marker's own ellipsis with an identical one, so only the length shows it.
@@ -112,6 +120,13 @@ describe("redaction corpus manifest", () => {
     expect(await truncatedAt("token=test-sample-token", { redactionMarker: "test…", maxStringLength: 11 })).toEqual({ truncatedAt: null });
     expect(await truncatedAt("plain sample text", { redactionMarker: "…", maxStringLength: 5 })).toEqual({ truncatedAt: 5 });
     expect(await truncatedAt("plain sample text", { maxStringLength: 5 })).toEqual({ truncatedAt: 5 });
+    // The timed run redacts once: only reading the details redacts again, and a case without `expect` has none.
+    let redactions = 0;
+    const counted = { maxStringLength: 5, get redactionMarker() { redactions += 1; return "…"; } };
+    const { details } = await run("plain sample text", counted, {});
+    expect({ redactions, late: typeof details }).toEqual({ redactions: 1, late: "function" });
+    expect((await run("plain sample text", counted)).details).toBeUndefined();
+    expect(redactions).toBe(2);
   });
 
   it("lists every source in the README coverage table with its case count, and no source with zero cases", () => {
