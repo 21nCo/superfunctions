@@ -440,8 +440,9 @@ export async function runProxySupervisor(stateDir: string, options: SupervisorOp
     const onExit = (code: number | null, signal: NodeJS.Signals | null): void => {
       exitListeners.delete(child);
       exits.set(pid, { code, signal });
-      if (outage) failedAttempt = attemptDetail(pid, { code, signal });
-      else pendingExit = seenExit(pid, { code, signal });
+      if (!outage) pendingExit = seenExit(pid, { code, signal });
+      // A late exit of the Caddy that began the outage is no restart attempt's.
+      else if (pid === lastSpawned) failedAttempt = attemptDetail(pid, { code, signal });
       logSupervisorLineSync(stateDir, "Caddy process exited", { pid, code, signal });
       wake?.();
     };
@@ -624,11 +625,11 @@ export async function runProxySupervisor(stateDir: string, options: SupervisorOp
       const delay = Math.min(BACKOFF_MAX_MS, backoffBase * 2 ** restarts.length);
       if (!update({ state: "restarting", reason: `Restarting Caddy in ${Math.round(delay / 100) / 10}s.` }, event)) return;
       outage = true;
+      lastSpawned = undefined;
       await logLine(stateDir, "Caddy is down; restarting", { exit: event, delayMs: delay });
       await sleep(delay);
       if (options.signal?.aborted) return;
       if (!await own()) return;
-      lastSpawned = undefined;
       try {
         // The no-routes stop is recorded under the same locks, so a devfn up that follows sees it and starts a new supervisor.
         const result = await controller.restartIfStopped({ ...(lastPorts ? { ports: lastPorts } : {}), proceed: async () => !options.signal?.aborted && await own() !== undefined,
