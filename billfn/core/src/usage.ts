@@ -23,7 +23,9 @@ type Reservation = UsageScope & {
 type UsageWrite =
   | { kind: 'admit'; reservation: Reservation; requestedResource: string }
   | { kind: 'reserve'; reservation: Reservation }
-  | { kind: 'finish'; reservationId: string; status: 'committed' | 'released' | 'expired'; ledger?: BillFnUsageLedgerEntry }
+  | { kind: 'finish'; reservationId: string; status: 'committed' | 'released'; ledger?: BillFnUsageLedgerEntry }
+  // Expires every active hold of the meter up to and including this time.
+  | { kind: 'expire'; before: string }
   | { kind: 'record'; ledger: BillFnUsageLedgerEntry };
 
 export type StoredUsageMeter = BillFnUsageMeter & {
@@ -39,6 +41,9 @@ const MAX_USAGE_UNITS = 2 ** 31 - 1;
 
 const eq = (field: string, value: string | number | null): WhereClause => ({ field, operator: 'eq', value });
 const scopeWhere = (scope: UsageScope) => [eq('billingAccountId', scope.billingAccountId), eq('resource', scope.resource)];
+const expiredWhere = (scope: UsageScope | undefined, before: string): WhereClause[] => [
+  ...(scope ? scopeWhere(scope) : []), eq('status', 'active'), { field: 'expiresAt', operator: 'lte', value: before }
+];
 
 export function assertNonNegativeFiniteAmount(value: number, fieldName: string) {
   if (!Number.isFinite(value) || value < 0) {
@@ -175,6 +180,13 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
     }
     if (write.kind === 'reserve') {
       await insertOnce('usageReservations', write.reservation);
+    } else if (write.kind === 'expire') {
+      await db.updateMany({
+        model: 'usageReservations',
+        where: expiredWhere(meter, write.before),
+        data: { status: 'expired' },
+        namespace
+      });
     } else {
       if (write.ledger) {
         await insertOnce('usageLedger', write.ledger);
@@ -313,7 +325,7 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
 
   async function changeMeter<T>(
     scope: UsageScope,
-    decide: (current: number, reserved: number, storedScope: UsageScope) => Promise<Decision<T>>,
+    decide: (current: number, reserved: number, storedScope: UsageScope) => Promise<Decision<T> | undefined>,
     expireHolds = false
   ): Promise<T> {
     for (let attempt = 0; attempt < MAX_METER_ATTEMPTS; attempt += 1) {
@@ -321,7 +333,11 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
       const current = existing?.current ?? 0;
       const reserved = existing?.reserved ?? 0;
       const storedScope = existing ? { billingAccountId: existing.billingAccountId, resource: existing.resource } : scope;
-      const { result, change } = await decide(current, reserved, storedScope);
+      const decision = await decide(current, reserved, storedScope);
+      if (!decision) {
+        continue;
+      }
+      const { result, change } = decision;
       if (!change) {
         return result;
       }
@@ -350,7 +366,7 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
   async function finishReservation(
     scope: UsageScope,
     id: string,
-    action: 'commit' | 'release' | 'expire',
+    action: 'commit' | 'release',
     amount?: number
   ) {
     await changeMeter(scope, async (current) => {
@@ -364,9 +380,6 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
       const timestamp = now().toISOString();
       if (action === 'commit' && reservation.expiresAt <= timestamp) {
         throw reservationConflict('Usage reservation has expired');
-      }
-      if (action === 'expire' && reservation.expiresAt > timestamp) {
-        return { result: undefined };
       }
       const committed = action === 'commit' ? amount ?? reservation.amount : 0;
       if (committed > reservation.amount) {
@@ -383,7 +396,7 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
       const ledger = committed > 0 ? {
         ...scope, id: `ulg_${id}`, amount: committed, createdAt: timestamp
       } : undefined;
-      const status = action === 'commit' ? 'committed' : action === 'release' ? 'released' : 'expired';
+      const status = action === 'commit' ? 'committed' : 'released';
       return {
         result: undefined,
         change: {
@@ -428,30 +441,54 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
     }
   }
 
-  function findExpired(scope?: UsageScope, page?: { limit: number; offset: number }) {
+  function findExpired(scope?: UsageScope, page = { limit: 1, offset: 0 }, before = now().toISOString()) {
     return db.findMany<Reservation>({
       model: 'usageReservations',
-      where: [
-        ...(scope ? scopeWhere(scope) : []),
-        eq('status', 'active'),
-        { field: 'expiresAt', operator: 'lte', value: now().toISOString() }
-      ],
+      where: expiredWhere(scope, before),
       orderBy: [{ field: 'expiresAt', direction: 'asc' }, { field: 'id', direction: 'asc' }],
       ...page,
       namespace
     });
   }
 
-  const expire = ({ billingAccountId, resource, id }: Reservation) =>
-    finishReservation({ billingAccountId, resource }, id, 'expire');
+  // One meter write covers every expired hold, so the number of queries does
+  // not grow with the number of holds.
+  const expire = (scope: UsageScope) => changeMeter<void>(scope, async (_current, _reserved, storedScope) => {
+    const before = now().toISOString();
+    const active = await db.findMany<Reservation>({
+      model: 'usageReservations', where: [...scopeWhere(storedScope), eq('status', 'active')], namespace
+    });
+    const live = active.filter(({ expiresAt }) => expiresAt > before);
+    if (live.length === active.length) {
+      return { result: undefined };
+    }
+    return {
+      result: undefined,
+      change: {
+        reserved: live.reduce((sum, { amount }) => sum + amount, 0),
+        write: { kind: 'expire', before },
+        async recover() {
+          const [remaining] = await findExpired(storedScope, undefined, before);
+          return remaining ? undefined : { result: undefined };
+        }
+      }
+    };
+  });
+
+  // An expired hold that still counts could cause a denial or a range error.
+  // The caller then starts over, which settles that hold first.
+  async function blockedByExpired(scope: UsageScope, current: number, reserved: number, amount: number, limit = -1) {
+    const blocked = !usageFits(current, reserved, amount, limit) || current + reserved + amount > MAX_USAGE_UNITS;
+    return blocked && (await findExpired(scope)).length > 0;
+  }
 
   async function get(scope: UsageScope) {
     const meter = await readSettled(scope);
     if (!meter) {
       return meter;
     }
-    for (const hold of await findExpired(scope)) {
-      await expire(hold);
+    if ((await findExpired(scope)).length > 0) {
+      await expire(scope);
     }
     return readSettled(scope);
   }
@@ -506,7 +543,10 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
         if (expiresAt <= now().toISOString()) {
           throw reservationConflict('Usage reservation expired before it could be admitted');
         }
-        const granted = limit !== null && await hasRoom(storedScope, current, reserved, amount, limit);
+        if (limit !== null && await blockedByExpired(storedScope, current, reserved, amount, limit)) {
+          return undefined;
+        }
+        const granted = limit !== null && usageFits(current, reserved, amount, limit);
         if (granted) {
           addUsage(current + reserved, amount);
         }
@@ -548,6 +588,9 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
         if (await recover()) {
           return { result: undefined };
         }
+        if (await blockedByExpired(storedScope, current, reserved, amount)) {
+          return undefined;
+        }
         addUsage(current + reserved, amount);
         const nextCurrent = addUsage(current, amount);
         return {
@@ -569,7 +612,14 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
         ...page,
         namespace
       }), settle, beforeWrite);
-      const unexpired = await sweep((page) => findExpired(undefined, page), expire, beforeWrite);
+      // One run covers all holds of a meter, and so does its failure.
+      const runs = new Map<string, Promise<void>>();
+      const unexpired = await sweep((page) => findExpired(undefined, page), (hold) => {
+        const key = usageMeterId(hold);
+        const run = runs.get(key) ?? expire(hold);
+        runs.set(key, run);
+        return run;
+      }, beforeWrite);
       const failure = unsettled ?? unexpired;
       if (failure) {
         throw failure.error;

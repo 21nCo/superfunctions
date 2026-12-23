@@ -42,6 +42,7 @@ async function setupAdmissionHooks() {
     entitlementUnavailable: boolean;
     meterUnavailable?: boolean;
     entitlementRead?: () => void;
+    ledgerRead?: () => void;
     fenced?: () => void | Promise<void>;
     cleared?: () => Promise<void>;
   } = { entitlementUnavailable: false };
@@ -52,6 +53,7 @@ async function setupAdmissionHooks() {
         throw new Error('test entitlement read unavailable');
       }
       if (params.model === 'entitlementSnapshots') hooks.entitlementRead?.();
+      if (params.model === 'usageLedger') hooks.ledgerRead?.();
       if (hooks.meterUnavailable && params.model === 'usageMeters') {
         throw new Error('test meter read unavailable');
       }
@@ -466,6 +468,103 @@ describe('BillFn usage reservations', () => {
     await expect(env.base.findOne({
       model: 'usageReservations', namespace: 'billfn', where: [{ field: 'id', operator: 'eq', value: other.reservationId }]
     })).resolves.toMatchObject({ status: 'expired' });
+  });
+
+  it('releases any number of expired holds with the same number of queries', async () => {
+    const queries: Record<string, number[]> = {};
+    for (const holds of [0, 8, 100]) {
+      let count = 0;
+      const base = memoryAdapter();
+      const counted = <A extends unknown[], R>(run: (...args: A) => R) => (...args: A) => { count += 1; return run(...args); };
+      const env = await setup({
+        ...base,
+        findOne: counted(base.findOne) as Adapter['findOne'],
+        findMany: counted(base.findMany) as Adapter['findMany'],
+        create: counted(base.create) as Adapter['create'],
+        updateMany: counted(base.updateMany)
+      });
+      const large = { ...scope, resource: 'large_units', amount: 1 };
+      const fill = async (round: string) => {
+        await env.billfn.reserveUsage({ ...large, idempotencyKey: `test-${round}-live`, ttlSeconds: 3600 });
+        for (let index = 0; index < holds; index += 1) {
+          await env.billfn.reserveUsage({ ...large, idempotencyKey: `test-${round}-${index}`, ttlSeconds: 60 });
+        }
+        env.advance(60);
+        count = 0;
+      };
+      await fill('read');
+      await env.billfn.getUsage(subject);
+      (queries.read ??= []).push(count);
+      await fill('cleanup');
+      await env.billfn.services.events.dispatch();
+      (queries.cleanup ??= []).push(count);
+      await expect(env.meter()).resolves.toMatchObject({ current: 0, reserved: 2, pendingUsageAt: null });
+      const rows = await base.findMany<{ status: string }>({ model: 'usageReservations', namespace: 'billfn', where: [] });
+      expect(rows.filter(({ status }) => status === 'expired')).toHaveLength(2 * holds);
+      expect(rows.filter(({ status }) => status === 'active')).toHaveLength(2);
+    }
+    for (const [none, eight, hundred] of Object.values(queries)) {
+      expect(eight).toBeGreaterThan(none!);
+      expect(hundred).toBe(eight);
+      expect(hundred).toBeLessThan(25);
+    }
+  });
+
+  describe.each(['hold update', 'marker clear'])('an expiry cut off at the %s', (cut) => {
+    it.each(['reader', 'writer', 'cleanup'])('is completed once by the next %s', async (next) => {
+      const base = memoryAdapter();
+      let armed = false;
+      const released: number[] = [];
+      const env = await setup({
+        ...base,
+        async updateMany(params: Parameters<Adapter['updateMany']>[0]) {
+          const step = params.data.status === 'expired' ? 'hold update' : params.data.pendingUsageAt === null ? 'marker clear' : '';
+          if (armed && step === cut) {
+            armed = false;
+            throw new Error('test expiry cut off');
+          }
+          const affected = await base.updateMany(params);
+          if (step === 'hold update' && affected > 0) released.push(affected);
+          return affected;
+        }
+      });
+      await env.reserve('test-expiring-first', 2, 60);
+      await env.reserve('test-expiring-second', 3, 60);
+      await env.reserve('test-live', 4, 3600);
+      env.advance(60);
+      armed = true;
+      await expect(env.quota(0)).rejects.toThrow('test expiry cut off');
+      await expect(env.meter()).resolves.toMatchObject({ reserved: 4, pendingUsage: { kind: 'expire' }, pendingUsageAt: expect.any(String) });
+      const resumed = env.create();
+      if (next === 'reader') {
+        await resumed.quotaProvider.checkQuota({ ...subject, requestedBytes: 0 });
+      } else if (next === 'writer') {
+        await resumed.recordUsage({ ...scope, amount: 1 });
+      } else {
+        await resumed.services.events.dispatch();
+      }
+      await resumed.getUsage(subject);
+      expect(released).toEqual([2]);
+      await expect(env.meter()).resolves.toMatchObject({ current: next === 'writer' ? 1 : 0, reserved: 4, pendingUsageAt: null });
+      const rows = await base.findMany<{ amount: number; status: string }>({ model: 'usageReservations', namespace: 'billfn', where: [] });
+      expect(rows.map(({ amount, status }) => [amount, status])).toEqual([[2, 'expired'], [3, 'expired'], [4, 'active']]);
+    });
+  });
+
+  it.each(['reserve', 'record'])('settles an expired hold before the range check of a %s', async (action) => {
+    const env = await setupAdmissionHooks();
+    const large = { ...scope, resource: 'large_units' };
+    const full = await env.billfn.reserveUsage({ ...large, amount: 2 ** 31 - 1, idempotencyKey: 'test-full-range', ttlSeconds: 60 });
+    expect(full.granted).toBe(true);
+    if (action === 'reserve') {
+      env.hooks.entitlementRead = () => { env.hooks.entitlementRead = undefined; env.advance(60); };
+      await expect(env.billfn.reserveUsage({ ...large, amount: 1, idempotencyKey: 'test-after-full-range' })).resolves.toMatchObject({ granted: true });
+    } else {
+      env.hooks.ledgerRead = () => { env.hooks.ledgerRead = undefined; env.advance(60); };
+      await env.billfn.recordUsage({ ...large, amount: 1 });
+    }
+    await expect(env.base.findOne({ model: 'usageMeters', namespace: 'billfn', where: [{ field: 'resource', operator: 'eq', value: 'large_units' }] }))
+      .resolves.toMatchObject(action === 'reserve' ? { current: 0, reserved: 1 } : { current: 1, reserved: 0 });
   });
 
   it('reaches meters behind a full batch of failing ones during cleanup', async () => {
