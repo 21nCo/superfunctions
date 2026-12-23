@@ -131,8 +131,19 @@ jobs:
         if: "!inputs.channel_only && (steps.resolve.outputs.pkg_name == '@iconfn/core' || steps.resolve.outputs.pkg_name == '@iconfn/cli')"
         run: npm ci --workspace @iconfn/core --workspace @iconfn/cli --include-workspace-root=false
 
+      # The WatchFn packed consumer installs the locally built dependency tarballs.
+      - name: Install locked WatchFn core dependencies
+        if: "!inputs.channel_only && steps.resolve.outputs.pkg_name == '@watchfn/core'"
+        run: npm ci --workspace @watchfn/core --workspace @superfunctions/observability --workspace @superfunctions/http --workspace @superfunctions/db --include-workspace-root=false
+
+      - name: Build WatchFn core workspace dependencies
+        if: "!inputs.channel_only && steps.resolve.outputs.pkg_name == '@watchfn/core'"
+        run: |
+          npm run build --workspace @superfunctions/observability
+          npm run build --workspace @superfunctions/http --workspace @superfunctions/db
+
       - name: Install package dependencies
-        if: "!inputs.channel_only && steps.resolve.outputs.pkg_name != '@iconfn/core' && steps.resolve.outputs.pkg_name != '@iconfn/cli'"
+        if: "!inputs.channel_only && steps.resolve.outputs.pkg_name != '@iconfn/core' && steps.resolve.outputs.pkg_name != '@iconfn/cli' && steps.resolve.outputs.pkg_name != '@watchfn/core'"
         working-directory: ${{ steps.resolve.outputs.pkg_path }}
         run: npm install --workspaces=false --package-lock=false
 

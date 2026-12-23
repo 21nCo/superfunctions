@@ -6,6 +6,7 @@ import {
   UIFnStyledContractError,
   componentsPackage,
   createStyledPartRecipe,
+  type StyledInlineStyle,
 } from '../index';
 
 describe('@uifn/components neutral boundary', () => {
@@ -56,5 +57,11 @@ describe('@uifn/components neutral boundary', () => {
 
   it('TV-COMP-001-N rejects unknown private parts', () => {
     expect(() => createStyledPartRecipe('accordion', 'private-runtime-part')).toThrowError(UIFnStyledContractError);
+  });
+
+  it('keeps inline style objects available through the neutral recipe contract', () => {
+    const style: StyledInlineStyle = { width: '40%' };
+    const recipe = createStyledPartRecipe('button', 'root', { style });
+    expect(recipe.style.width).toBe(style.width);
   });
 });

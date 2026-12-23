@@ -38,10 +38,19 @@ function requireBuiltAdapters() {
 }
 
 test("every adapter has a Tabs and a Menu fixture, each with a stored budget", () => {
-  assert.deepEqual(fixtureIds, ["react/tabs", "react/menu", "svelte/tabs", "svelte/menu", "solid/tabs", "solid/menu"]);
+  assert.deepEqual(fixtureIds, ["react/tabs", "react/menu", "svelte/tabs", "svelte/menu", "solid/tabs", "solid/menu", "core/multi-primitive"]);
   const { budgets, errors } = parseBudgets(JSON.parse(readFileSync(DEFAULT_BUDGETS_PATH, "utf8")), fixtureIds);
   assert.deepEqual(errors, []);
   assert.equal(budgets.size, fixtureIds.length);
+});
+
+test("the multi-primitive fixture requires exactly one copy of the core error table", () => {
+  const id = "core/multi-primitive";
+  const tableMarker = "An overlay requiring an accessible name has none.";
+  for (const count of [0, 1, 2]) {
+    const failures = evaluateFixture({ id, source: tableMarker.repeat(count), gzipBytes: 1, budget: 2 });
+    assert.deepEqual(failures, count === 1 ? [] : [{ code: "UIFN_BUNDLE_CORE_RUNTIME_COUNT", fixture: id, count }]);
+  }
 });
 
 test("a stored budget is the measured size plus 10%, rounded up", () => {

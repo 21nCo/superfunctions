@@ -32,6 +32,21 @@ npm run verify:uifn-catalog
 node --test scripts/verify-uifn-catalog.test.mjs
 ```
 
+## Canvas metadata
+
+`npm run build --workspace @uifn/catalog` generates
+`uifn/catalog/dist/canvas-metadata.json` from the same anatomy, public input
+types, compound composition, style variants and CSS variables as the styled
+component catalog. Each entry represents one canonical primitive. The root
+slot comes first, and each slot lists the child slots supported in the
+canonical composition. Token references use CSS custom-property names and
+identify their shared or component scope.
+
+The metadata records the canonical version and an identity derived from the
+registry payload before its catalog and canvas digests are added. The detached
+signature covers the registry payload, which contains the SHA-256 of the exact
+metadata bytes. See the [registry signing instructions](../registry/README.md#signing-canvas-metadata).
+
 The verifier compiles twice, requires byte-identical results, checks the checked-in
 directory for drift, and executes positive and negative CAT-001 vectors. It
 rejects a primitive with a missing or unknown SwiftUI status, a status that does

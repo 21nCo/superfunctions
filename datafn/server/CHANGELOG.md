@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.10.0
+
+Requires `@datafn/core` 0.3.0. Pairs with `@datafn/client` 0.2.0.
+
+### Added
+
+- `clone` accepts `strictPage`. With a `page`, it returns a page that is
+  complete (`completePage: true`) or fails, and reports the latest change
+  position of each join store the page involves, so a client can repair its
+  offline edits from pages that were read at one position (DATA-174).
+
+### Changed
+
+- A retry of a mutation whose legacy 0.2.x receipt still exists is refused
+  after the attribution cutoff (`legacy-receipt-cutoff`), and the cutoff is
+  checked again once the change-log evidence has been read, so evidence that
+  arrives after the cutoff no longer counts (DATA-171, DATA-174).
+
 ## 0.9.1
 
 ### Fixed

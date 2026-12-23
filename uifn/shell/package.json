@@ -20,7 +20,7 @@
     "prepack": "npm run typecheck && npm test && npm run build"
   },
   "dependencies": {
-    "@uifn/core": "0.0.33",
+    "@uifn/core": "0.0.36",
     "@uifn/theme": "0.0.14"
   },
   "devDependencies": {
@@ -29,7 +29,11 @@
     "typescript": "^5.0.0",
     "vitest": "^3.2.4"
   },
-  "files": ["dist", "README.md", "CHANGELOG.md"],
+  "files": [
+    "dist",
+    "README.md",
+    "CHANGELOG.md"
+  ],
   "author": "21n",
   "license": "MIT",
   "engines": {
