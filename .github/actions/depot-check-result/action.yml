@@ -1,0 +1,40 @@
+name: Depot CI check result
+description: >-
+  Finds the result Depot CI posted for the pull request's head commit, for a workflow re-run that reports it. It counts
+  only when the branch is up to date: Depot tests the head commit and a pull request workflow tests its merge into the
+  base, and the two then hold the same files. Without a result both outputs are empty. The job needs `checks: read`.
+
+inputs:
+  check:
+    description: Name of Depot's check, "<Depot workflow name> / <job name>".
+    required: true
+
+outputs:
+  conclusion:
+    description: success, failure or timed_out, or empty.
+    value: ${{ steps.find.outputs.conclusion }}
+  url:
+    description: Depot's check on GitHub, or empty.
+    value: ${{ steps.find.outputs.url }}
+
+runs:
+  using: composite
+  steps:
+    - id: find
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        CHECK_NAME: ${{ inputs.check }}
+      run: |
+        tree() { gh api "repos/$GITHUB_REPOSITORY/git/commits/$1" --jq .tree.sha; }
+        merge_tree=$(tree "$GITHUB_SHA")
+        head_tree=$(tree "$HEAD_SHA")
+        if [ "$merge_tree" != "$head_tree" ]; then
+          echo "The branch is behind its base, so a Depot CI result can't count."
+          exit 0
+        fi
+        gh api --method GET "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/check-runs" -f check_name="$CHECK_NAME" -f per_page=100 \
+          --jq '[.check_runs[] | select(.app.slug == "depot-code-access"
+              and (.conclusion == "success" or .conclusion == "failure" or .conclusion == "timed_out"))]
+            | sort_by(.started_at) | last | select(.) | "conclusion=\(.conclusion)\nurl=\(.html_url)"' >> "$GITHUB_OUTPUT"

@@ -1,0 +1,33 @@
+name: CliFn OpenAPI on Depot CI
+# The macOS half of .github/workflows/clifn-openapi.yml, for a pull request whose GitHub macOS job got no runner: GitHub
+# cancelled it, or left it queued for 15 minutes. A maintainer's command starts it on the pull request's commit, after
+# checking that the run fits in Depot's included minutes, and then re-runs the GitHub workflow, which reports this result
+# under its own check name. Don't start it from the Depot dashboard or with `depot ci`: that skips the check of the
+# minutes. The command reads the next line, this workflow's name and its timeout-minutes.
+# macos-fallback: workflow=clifn-openapi.yml job="CliFn OpenAPI (macos-latest)"
+#
+# `depot ci run` can carry a local patch, so its result must not count for the pushed commit: it gets another name.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: clifn-openapi-macos
+  cancel-in-progress: false
+
+jobs:
+  macos:
+    name: ${{ github.event_name == 'workflow_dispatch' && 'macOS' || 'macOS (local trial)' }}
+    if: github.repository == '21nCo/superfunctions'
+    runs-on: depot-macos-26
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Run the tests
+        uses: ./.depot/actions/clifn-openapi
