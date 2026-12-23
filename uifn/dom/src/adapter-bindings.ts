@@ -200,13 +200,14 @@ export function createUIFnRovingFocusAdapterBinding(
   return ({ bridge, controller, platform, root, add, lateChildRegistration }) => {
     if (!controller) return;
     if (collectionParts) {
-      const syncMountedItems = controller.actions.syncMountedItems;
+      const { syncMountedItems, focusItem } = controller.actions;
       if (typeof syncMountedItems === 'function') {
         const { scope } = platform;
         const displayCheck = scope.document.documentElement.getClientRects().length === 0 ? 'none' : 'full';
         const getControls = (parts = collectionParts) => parts.flatMap((part) => bridge.getElementEntries(part)
           .map((entry) => ({ ...entry, part })))
           .filter(({ element }) => root.contains(element));
+        let hadEnabledControl = true;
         const syncItems = () => {
           const byValue = new Map<string, { value: string; element: HTMLElement; part: string; disabled: boolean }>();
           for (const control of getControls()) {
@@ -220,6 +221,15 @@ export function createUIFnRovingFocusAdapterBinding(
             .sort((left, right) => left.element === right.element ? 0
               : (left.element.compareDocumentPosition(right.element) & Node.DOCUMENT_POSITION_FOLLOWING) ? -1 : 1);
           syncMountedItems(controls.map(({ value, part, disabled }) => ({ id: value, part, disabled })));
+          const hasEnabledControl = controls.some(({ disabled }) => !disabled);
+          if (hasEnabledControl && !hadEnabledControl) {
+            // A closing dialog makes the toolbar available and returns focus to the button that opened it before this
+            // runs. That focus was ignored while every control was unavailable, so the Tab stop catches up here.
+            const { activeElement } = root.getRootNode() as Document | ShadowRoot;
+            const focused = controls.find(({ element, disabled }) => !disabled && element === activeElement);
+            if (focused && typeof focusItem === 'function') focusItem(focused.value);
+          }
+          hadEnabledControl = hasEnabledControl;
         };
         syncItems();
         const disconnect = scope.observeMutation(root, syncItems, {

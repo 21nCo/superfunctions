@@ -81,6 +81,33 @@ for (const { framework, description, scenario } of scenarios) {
 }
 
 for (const framework of ADAPTER_FRAMEWORKS) {
+  test(`${framework} Toolbar keeps its Tab stop on the button that a closing dialog returns focus to`, async ({ page }) => {
+    await mountAdapterScenario(page, framework, 'toolbar');
+    const panel = page.locator('#toolbar-panel');
+    await panel.evaluate((element: HTMLElement) => {
+      element.hidden = false;
+      element.querySelector('fieldset')!.disabled = false;
+    });
+    const toolbar = page.getByRole('toolbar', { includeHidden: true });
+    const last = toolbar.getByRole('button', { name: 'Last', includeHidden: true });
+    const tabStop = toolbar.locator('button[tabindex="0"]');
+    await expect(tabStop).toHaveText('First');
+    await last.focus();
+    await expect(tabStop).toHaveText('Last');
+
+    // A modal dialog makes the page behind it inert, then returns focus in the task that makes it available again.
+    await panel.evaluate((element: HTMLElement) => { element.inert = true; });
+    await expect(tabStop).toHaveCount(0);
+    await last.evaluate((button: HTMLElement) => {
+      button.closest<HTMLElement>('#toolbar-panel')!.inert = false;
+      button.focus();
+    });
+    await expect(tabStop).toHaveText('Last');
+    await expect(last).toBeFocused();
+
+    await unmountAdapterScenario(page);
+  });
+
   for (const fade of ['transition', 'animation']) {
     test(`${framework} Toolbar is reachable by Tab after its panel fades in with a CSS ${fade}`, async ({ page }) => {
       await mountAdapterScenario(page, framework, 'toolbar');
