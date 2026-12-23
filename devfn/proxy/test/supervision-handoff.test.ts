@@ -249,27 +249,22 @@ describe("supervisor handoff and terminal records", () => {
     const stateDir = await stateDirectory();
     await writeRoutes(stateDir, [route]);
     const create = fakeController(stateDir);
-    let children: ChildProcess[] = [];
     const { abort, running } = startSupervisor(stateDir, {
       createController: (onStarted) => {
         const controller = create(onStarted);
-        children = controller.children;
         return { ...controller, async restartIfStopped(options) {
           await controller.restartIfStopped(options);
           await rm(path.join(stateDir, "proxy-owner.json"));
+          // Runs once the error is recorded, while the supervisor still writes its log line about it.
+          setImmediate(() => { controller.children.at(-1)!.emit("exit", null, "SIGKILL"); abort.abort(); });
           throw new Error("test restart timed out");
         } };
       },
       pollMs: 5_000, backoffBaseMs: 1, abortReason: () => signalReason,
     });
-    const lastError = async () => (await readSupervisorRecord(stateDir))?.events.at(-1)?.error;
-    await waitFor(async () => await lastError() !== undefined);
-    const caddy = children.at(-1)!;
-    caddy.once("exit", () => abort.abort());
-    await stopChild(caddy);
     await running;
     expect(await readSupervisorRecord(stateDir)).toMatchObject({ state: "stopped", reason: signalReason });
-    expect(await lastError()).toBe("test restart timed out");
+    expect((await readSupervisorRecord(stateDir))!.events.at(-1)!.error).toBe("test restart timed out");
   });
 
   it("keeps a supervisor line written during a rotation under a running Caddy", async () => {
