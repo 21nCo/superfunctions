@@ -470,6 +470,94 @@ describe("each secret is hidden whole, in place and when echoed later in the sam
     expect(context.clean("ordinary line")).toBe("ordinary line");
   });
 
+  it("hides an escaped spelling of a known secret at the length limit", () => {
+    const context = createRedactionContext({ knownSecrets: ["<".repeat(65_536)] });
+    expect(context.clean(`a ${"\\u003c".repeat(65_536)} b`)).toBe(`a ${DEFAULT_MARKER} b`);
+  });
+
+  it("remembers a value's look-alike letter as itself, not as the ASCII letter it folds to in a key name", () => {
+    const M = DEFAULT_MARKER;
+    const kelvin = "\u212A";
+    for (const written of ["\\u212A", "\\u212a", kelvin]) {
+      const context = createRedactionContext();
+      expect(context.clean(`password="test-${written}-value"`), written).toBe(`password="${M}"`);
+      expect(context.clean(`echo test-${kelvin}-value test-\\u212a-value`), written).toBe(`echo ${M} ${M}`);
+      expect(context.clean("echo test-k-value"), written).toBe("echo test-k-value");
+    }
+    // A key and its value both holding one: the key is still recognized.
+    inPlaceAndEcho("pa\\u017Fsword=te\\u017Ft-value-9", `pa\\u017Fsword=${M}`, "echo te\u017Ft-value-9 test-value-9", `echo ${M} test-value-9`);
+  });
+
+  it("remembers a padded authorization credential before a closing quote, and still no parameter name", () => {
+    const M = DEFAULT_MARKER;
+    const padded = btoa("test:padded-cred").replace(/=*$/, "=");
+    for (const [first, hidden] of [
+      [`msg="Authorization: Basic ${padded}"`, `msg="Authorization: Basic ${M}`],
+      [`{"raw":"Authorization: Basic ${padded}","status":401}`, `{"raw":"Authorization: Basic ${M}`],
+      [JSON.stringify(JSON.stringify({ raw: `Authorization: Basic ${padded}` })), `"{\\"raw\\":\\"Authorization: Basic ${M}`],
+      [`{'raw': 'Authorization: Basic ${padded}', 'status': 401}`, `{'raw': 'Authorization: Basic ${M}`],
+      [`{'raw': 'sent Authorization: Basic ${padded}'}`, `{'raw': 'sent Authorization: Basic ${M}`],
+    ]) inPlaceAndEcho(first, hidden, `echo ${padded} done`, `echo ${M} done`);
+    for (const parameter of ['realm="test-realm"', 'realm=""', "realm='test-realm'", 'realm=\\"test-realm\\"', 'realm=\\"\\"']) {
+      inPlaceAndEcho(`Authorization: Digest ${parameter}, nc=1`, `Authorization: Digest ${M}`, "realm=other", "realm=other");
+    }
+  });
+
+  it("does not learn the words after a marker or a scheme name that follows no scheme", () => {
+    const M = DEFAULT_MARKER;
+    inPlaceAndEcho(`Authorization: ${M} Basic is off`, `Authorization: ${M}`, "Basic is off", "Basic is off");
+    inPlaceAndEcho(`Authorization: ${M} Basic disabled`, `Authorization: ${M}`, "Basic auth disabled", "Basic auth disabled");
+    inPlaceAndEcho("Authorization: [gone] Basic is off", `Authorization: ${M}`, "Basic is off", "Basic is off");
+    inPlaceAndEcho("Authorization: *** Basic is off", "Authorization: ***", "Basic is off", "Basic is off", { marker: "***" });
+    inPlaceAndEcho("Authorization: <not shown> Basic is off", "Authorization: <not shown>", "Basic is shown> off", "Basic is shown> off", { marker: "<not shown>" });
+    // A credential there is still hidden and remembered, and so is one after a scheme of the caller's own.
+    for (const before of [M, `${M} Basic`, "[gone] Basic", "[gone]", "Custom"]) {
+      for (const credential of ["test-after-cred-1", "test-after'cred"]) {
+        inPlaceAndEcho(`Authorization: ${before} ${credential}`, `Authorization: ${M}`, `echo ${credential}`, `echo ${M}`);
+      }
+    }
+  });
+
+  it("does not learn a signature scheme alone on its line", () => {
+    const M = DEFAULT_MARKER;
+    for (const scheme of ["AWS4-HMAC-SHA256", "AWS4-ECDSA-P256-SHA256", "GOOG4-RSA-SHA256"]) {
+      inPlaceAndEcho(JSON.stringify(`Authorization: ${scheme}\nrequest complete`), `"Authorization: ${M}`, `${scheme} configured`, `${scheme} configured`);
+      inPlaceAndEcho(`Authorization: ${scheme}`, `Authorization: ${M}`, `${scheme} configured`, `${scheme} configured`);
+      inPlaceAndEcho(`Authorization: ${scheme} test-signed-cred`, `Authorization: ${M}`, `echo test-signed-cred ${scheme}`, `echo ${M} ${scheme}`);
+    }
+  });
+
+  it("learns a single-quoted header's credential without the next word, and without cutting it at an apostrophe", () => {
+    const M = DEFAULT_MARKER;
+    // A Python repr, on its own and inside a JSON string.
+    const repr = "{'raw': 'Authorization: test-cred', 'status': 401}";
+    inPlaceAndEcho(repr, `{'raw': 'Authorization: ${M}`, "{'status': 200} test-cred", `{'status': 200} ${M}`);
+    inPlaceAndEcho(JSON.stringify(repr), `"{'raw': 'Authorization: ${M}`, "{'status': 200} test-cred", `{'status': 200} ${M}`);
+    inPlaceAndEcho("{'raw': 'Authorization: Bot test-cred', 'status': 401}", `{'raw': 'Authorization: ${M}`, "{'status': 200} test-cred", `{'status': 200} ${M}`);
+    // An apostrophe in a double-quoted string is part of the credential, so its start is not remembered.
+    const path = `{"raw":"debug 'Authorization: ApiKey /public/docs'part","status":401}`;
+    inPlaceAndEcho(path, `{"raw":"debug 'Authorization: ${M}`, "open /public/docs first", "open /public/docs first");
+    inPlaceAndEcho(path, `{"raw":"debug 'Authorization: ${M}`, "echo /public/docs'part done", `echo ${M} done`);
+    inPlaceAndEcho(JSON.stringify(path), `"{\\"raw\\":\\"debug 'Authorization: ${M}`, "open /public/docs first", "open /public/docs first");
+    inPlaceAndEcho(`"it's 'Authorization: test-key'part tail"`, `"it's 'Authorization: ${M}`, "echo test-key'part tail", `echo ${M} tail`);
+    // One that closes there still ends it, after an apostrophe too.
+    inPlaceAndEcho(`{"raw":"debug 'Authorization: ApiKey test-key'part' sent"}`, `{"raw":"debug 'Authorization: ${M}`, "echo test-key'part done", `echo ${M} done`);
+    // Outside a double-quoted string the quote may close the header's own, so both forms are remembered.
+    for (const echo of ["test-key'part", "test-key"]) {
+      inPlaceAndEcho("saw 'Authorization: Bearer test-key'part", `saw 'Authorization: Bearer ${M}`, `echo ${echo} done`, `echo ${M} done`);
+    }
+  });
+
+  it("reads quoted, padded and marked authorization headers in linear work", () => {
+    const header = "'Authorization: x";
+    for (const text of [`"${`${header}'y\\n`.repeat(20_000)}"`, `"${`${header}'y"\n`.repeat(20_000)}`, `${header}${"'".repeat(300_000)}y z`,
+      `${header}${"='".repeat(150_000)}y`, `Authorization: Basic x=${"\\".repeat(300_000)}"`, `Authorization: ${DEFAULT_MARKER} Basic `.repeat(10_000)]) {
+      const context = createRedactionContext();
+      context.clean(text);
+      expect(context.lastWork, text.slice(0, 40)).toBeLessThanOrEqual(48 * text.length);
+    }
+  }, 30_000);
+
   it("runs a private-key block holding a second header with its label to the matching footer", () => {
     const begin = BEGIN_KEY.replace("BEGIN ", "BEGIN RSA ");
     const end = END_KEY.replace("END ", "END RSA ");
