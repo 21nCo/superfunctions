@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { types } from "node:util";
 
 import type { OAuthClientMetadata } from "@modelcontextprotocol/sdk/shared/auth.js";
 import { redactOAuthValue } from "@superfunctions/oauth-core";
@@ -1926,7 +1927,10 @@ const RUNTIME_ERROR_CODES = new Set([
  * Each property is read once, so the value checked is the value reported.
  */
 function describeUnexpectedCause(error: unknown): { name: string; errorCode?: string } {
-  const thrown = attempt(() => error instanceof Error ? error as Error & { code?: unknown } : undefined);
+  // isNativeError also knows errors of another realm, such as a node:vm context.
+  const thrown = attempt(() => error instanceof Error || types.isNativeError(error)
+    ? error as Error & { code?: unknown }
+    : undefined);
   if (!thrown) return { name: "UnknownError" };
   const errorCode = knownValue(RUNTIME_ERROR_CODES, () => thrown.code) ??
     knownValue(RUNTIME_ERROR_CODES, () => (thrown.cause as { code?: unknown } | undefined)?.code);
@@ -1941,12 +1945,17 @@ function knownValue(known: ReadonlySet<string>, read: () => unknown): string | u
   return typeof value === "string" && known.has(value) ? value : undefined;
 }
 
-/** The name of the class `error` was built from; a look-alike `constructor` property is not one. */
+/**
+ * The name of the class `error` was built from. A look-alike `constructor`, a
+ * proxy and a computed `name` are not one: they can answer with any text.
+ */
 function errorClassName(error: Error): string | undefined {
   const prototype: unknown = Object.getPrototypeOf(error);
   const constructor: unknown = (prototype as { constructor?: unknown }).constructor;
-  if (typeof constructor !== "function" || constructor.prototype !== prototype) return undefined;
-  const name: unknown = constructor.name;
+  if (typeof constructor !== "function" || types.isProxy(constructor) || constructor.prototype !== prototype) {
+    return undefined;
+  }
+  const name: unknown = Object.getOwnPropertyDescriptor(constructor, "name")?.value;
   return typeof name === "string" && /^[A-Za-z_$][\w$]{0,63}$/.test(name) ? name : undefined;
 }
 

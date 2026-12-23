@@ -1,3 +1,5 @@
+import { runInNewContext } from "node:vm";
+
 import { parseErrorResponse } from "@modelcontextprotocol/sdk/client/auth.js";
 import { ServerError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
 import { describe, expect, it } from "vitest";
@@ -229,6 +231,29 @@ describe("hosted authorization error correlation", () => {
         Object.create(Error.prototype, { constructor: { value: { name: "fakeRequestValue" } } }),
       ),
       cause: { name: "Error" },
+    },
+    {
+      name: "a proxied constructor",
+      error: () => {
+        const prototype = Object.create(Error.prototype);
+        const constructor = new Proxy(class {}, {
+          get: (_target, key) => key === "prototype" ? prototype : "fakeRequestValue",
+          getOwnPropertyDescriptor: () => ({ configurable: true, value: "fakeRequestValue" }),
+        });
+        Object.defineProperty(prototype, "constructor", { value: constructor });
+        return Object.setPrototypeOf(new Error(privateText), prototype);
+      },
+      cause: { name: "Error" },
+    },
+    {
+      name: "a computed class name",
+      error: () => new (class extends Error { static get name() { return "fakeRequestValue"; } })(privateText),
+      cause: { name: "Error" },
+    },
+    {
+      name: "an error from another realm",
+      error: () => runInNewContext("Object.assign(new TypeError(text), { code: 'ECONNREFUSED' })", { text: privateText }),
+      cause: { name: "TypeError", errorCode: "ECONNREFUSED" },
     },
     {
       name: "a known code whose cause cannot be read",
