@@ -24,11 +24,13 @@ import type {
   UpsertParams,
   CountParams,
   WhereClause,
+  WhereNode,
   OrderBy,
 } from '../../adapter/types.js';
 import { exactTextSql } from '../exact-text-sql.js';
 import { icontainsSql } from '../icontains-sql.js';
 import { createAdapterFactory, wrapDeleteManyReturning } from '../../adapter/factory.js';
+import { assertNoWhereGroups } from '../../adapter/where-groups.js';
 import { getDeleteReturningScopes } from '../../adapter/delete-returning-scope.js';
 import { NotFoundError, OperationNotSupportedError } from '../../adapter/errors.js';
 import { assertJsonArrayMembershipValue, JSON_ARRAY_CONTAINS_ANY, postgresTextArrayLiteral } from '../../adapter/json-array-membership.js';
@@ -127,7 +129,8 @@ function buildClauseExpression(eb: any, clause: WhereClause, dialect: KyselyDial
   }
 }
 
-function applyWhere(qb: any, where: WhereClause[], dialect: KyselyDialect, table: string): any {
+function applyWhere(qb: any, where: WhereNode[], dialect: KyselyDialect, table: string): any {
+  assertNoWhereGroups(where, 'kysely');
   if (!where || where.length === 0) return qb;
 
   // Build a single grouped expression so connector precedence is explicit.
@@ -385,6 +388,7 @@ export function kyselyAdapter(config: KyselyAdapterConfig): Adapter {
       },
 
       async upsert<T = any>({ model, where, create, update, select, conflictTarget }: UpsertParams): Promise<T> {
+        assertNoWhereGroups(where, 'kysely');
         const table = resolveTable(model);
 
         const hasUpdate = update && Object.keys(update).length > 0;

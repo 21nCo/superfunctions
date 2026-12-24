@@ -30,16 +30,50 @@ if (eventName === "workflow_dispatch") {
   products = product === "all" ? existingProductIds("live") : [product];
 } else {
   environment = "dev";
-  products = productsFromChangedFiles();
+  products = await productsSinceLastDeployment();
 }
 
 console.log(`environment=${environment}`);
 console.log(`products=${jsonArray(products)}`);
 
-function productsFromChangedFiles() {
-  const before = resolveBeforeRef();
-  const after = process.env.AFTER ?? "HEAD";
-  const changedFiles = git(["diff", "--name-only", before, after]).split("\n").filter(Boolean);
+// A waiting run can have been replaced by this one, so the changes to deploy start at the last push to dev whose run
+// succeeded, not at the previous push. When that push cannot be found, every dev product is deployed.
+async function productsSinceLastDeployment() {
+  const after = git(["rev-parse", "HEAD"]);
+  let deployed;
+  try {
+    deployed = await lastDeployedCommit(after);
+  } catch (error) {
+    console.error(`Cannot read the earlier deployments: ${error.message}`);
+  }
+  console.error(deployed ? `Changes since ${deployed}, the last deployed push.` : "No earlier deployed push found: every product.");
+  return deployed ? productsFromChangedFiles(deployed, after) : existingProductIds("dev");
+}
+
+async function lastDeployedCommit(after) {
+  const { GITHUB_API_URL = "https://api.github.com", GITHUB_REPOSITORY, GITHUB_TOKEN } = process.env;
+  const query = "branch=dev&event=push&status=success&per_page=50";
+  const response = await fetch(
+    `${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/actions/workflows/superfunctions-docs-cloudflare-deploy.yml/runs?${query}`,
+    {
+      headers: { accept: "application/vnd.github+json", ...(GITHUB_TOKEN ? { authorization: `Bearer ${GITHUB_TOKEN}` } : {}) },
+      signal: AbortSignal.timeout(20_000),
+    },
+  );
+  if (!response.ok) throw new Error(`GitHub answered ${response.status}`);
+  const { workflow_runs: runs } = await response.json();
+  // Deploying the same commit again repeats its changes; a commit that is not behind this one says nothing about it.
+  return runs.map((run) => run.head_sha).find((sha) => sha !== after && isAncestor(sha, after));
+}
+
+function isAncestor(commit, of) {
+  return spawnSync("git", ["merge-base", "--is-ancestor", commit, of], { stdio: "ignore" }).status === 0;
+}
+
+// Every commit's own files, not the net change: a failed deployment can have published a change that was reverted since.
+function productsFromChangedFiles(before, after) {
+  const log = ["log", "--first-parent", "-m", "--no-renames", "--name-only", "--format=", `${before}..${after}`];
+  const changedFiles = [...new Set(git(log).split("\n").filter(Boolean))];
 
   const selected = new Set();
   const selectExisting = (productId) => {
@@ -89,15 +123,6 @@ function productsFromChangedFiles() {
   }
 
   return [...selected];
-}
-
-function resolveBeforeRef() {
-  const before = process.env.BEFORE ?? "";
-  if (before && before !== "0000000000000000000000000000000000000000") {
-    return before;
-  }
-  const after = process.env.AFTER ?? "HEAD";
-  return git(["rev-parse", `${after}^`]);
 }
 
 function productFromLiveTag(tag) {

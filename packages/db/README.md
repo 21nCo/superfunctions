@@ -287,6 +287,49 @@ CREATE INDEX record_links_tags_gin ON record_links USING gin (tags);
 A `jsonb_path_ops` index (`USING gin (tags jsonb_path_ops)`) does not support
 `?|` and cannot serve this filter.
 
+### Where groups
+
+A where list also accepts nested groups, for conditions that a flat list of
+connectors cannot express:
+
+```typescript
+// status = 'open' AND (priority > 3 OR ownerId = 'u1')
+const tasks = await adapter.findMany({
+  model: 'tasks',
+  where: [
+    { field: 'status', operator: 'eq', value: 'open' },
+    {
+      group: 'or',
+      clauses: [
+        { field: 'priority', operator: 'gt', value: 3 },
+        { field: 'ownerId', operator: 'eq', value: 'u1' },
+      ],
+    },
+  ],
+});
+```
+
+- `and` matches when every member matches, `or` when any member matches, and
+  `not` negates the AND of its members. An empty `and` matches every row; an
+  empty `or` or `not` matches none.
+- In the top-level list a group is joined to everything before it with AND. A
+  clause's `connector` applies only in the top-level list and is ignored inside
+  a group.
+- Groups nest at most 8 levels deep, and a statement that uses them holds at
+  most 256 clauses. An empty group counts as one clause. Beyond either limit the
+  adapter throws `WhereGroupLimitError` before any read or write. Flat lists
+  have no limit.
+- `update` and `delete` refuse a tree without clauses that selects every row, as
+  they refuse an empty list.
+- The row-level namespace wrapper joins the namespace to the whole tree with AND.
+  A group that filters on the namespace column is rejected with a `TypeError`.
+
+Check `adapter.capabilities.operations.whereGroups === true` before using
+groups. Only the memory adapter supports them; Drizzle, Kysely and Prisma throw
+`OperationNotSupportedError`. A custom adapter that handles only flat lists can
+call `assertNoWhereGroups(where, adapterId)`, which throws the same error and
+narrows the list to `WhereClause[]`.
+
 ### Namespace Isolation
 
 Scope records by the `namespace` supplied on each operation:

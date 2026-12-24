@@ -62,6 +62,16 @@ function resolve(value: ResolveElement | undefined): HTMLElement | null {
 }
 
 /**
+ * A measured width as a CSS length that keeps its value when a framework rewrites the `style` attribute.
+ * Browsers write style text with about six significant digits, so 66.390625px comes back as 66.3906px, which lays
+ * out 1/64px narrower and makes an open popup's resize observers report a loop. Two decimals survive that, and
+ * rounding up by less than 1/64px never makes the popup narrower than its reference.
+ */
+function stableWidth(width: number): string {
+  return `${Math.ceil(width * 100) / 100}px`;
+}
+
+/**
  * Owns the browser behavior shared by non-modal popup primitives such as
  * Select, Combobox, DatePicker, and ColorPicker.
  *
@@ -158,7 +168,7 @@ export function createUIFnPopupDomBinding(
         node.dataset.align = result.placement.split('-')[1] ?? 'center';
         if (options.matchReferenceWidth) {
           const referenceWidth = reference()?.getBoundingClientRect().width ?? 0;
-          if (referenceWidth > 0) node.style.minInlineSize = `${referenceWidth}px`;
+          if (referenceWidth > 0) node.style.minInlineSize = stableWidth(referenceWidth);
         }
       },
     });

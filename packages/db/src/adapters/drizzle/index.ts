@@ -26,7 +26,7 @@ import type {
   DeleteManyParams,
   UpsertParams,
   CountParams,
-  WhereClause,
+  WhereNode,
   OrderBy,
 } from '../../adapter/types.js';
 import { getDeleteReturningScopes } from '../../adapter/delete-returning-scope.js';
@@ -36,6 +36,7 @@ import { hasRelatedPageIndexes, unsupportedRelatedPage } from '../../adapter/rel
 import { exactTextSql } from '../exact-text-sql.js';
 import { assertD1IcontainsValue, escapeLikeWildcards, icontainsSql } from '../icontains-sql.js';
 import { createAdapterFactory, wrapDeleteManyReturning } from '../../adapter/factory.js';
+import { assertNoWhereGroups } from '../../adapter/where-groups.js';
 import { NotFoundError, OperationNotSupportedError } from '../../adapter/errors.js';
 import { assertJsonArrayMembershipValue, JSON_ARRAY_CONTAINS_ANY, postgresTextArrayLiteral } from '../../adapter/json-array-membership.js';
 import { createDrizzleInternalCrud, createDrizzlePostgresTupleReader, createDrizzleRawSql } from './internal.js';
@@ -90,11 +91,12 @@ function unwrapQueryError(error: unknown): unknown {
 function buildWhere(
   drizzleOps: typeof import('drizzle-orm'),
   tbl: any,
-  where: WhereClause[] | undefined,
+  where: WhereNode[] | undefined,
   platform: DrizzleDialect | 'd1',
   requireBoundValues = false,
 ) {
   const dialect = platform === 'd1' ? 'sqlite' : platform;
+  assertNoWhereGroups(where, 'drizzle');
   if (!where || where.length === 0) return undefined;
   const { and, or, not, eq, ne, gt, gte, lt, lte, inArray, isNull, isNotNull, sql } = drizzleOps;
   const parts = where.map((clause) => {
@@ -389,6 +391,7 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
       },
 
       async upsert<T = any>({ model, where, create, update, select, conflictTarget }: UpsertParams): Promise<T> {
+        assertNoWhereGroups(where, 'drizzle');
         const tbl = resolveTable(model);
         if (!where || where.length === 0) throw new Error('upsert requires a non-empty where clause targeting unique columns');
 
@@ -516,13 +519,15 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
                 if (!Object.keys(returned).length) {
                   throw new Error('Drizzle DELETE RETURNING requires a returned column besides the namespace');
                 }
-                for (const { field, value } of params.where ?? []) {
+                const where: WhereNode[] | undefined = params.where;
+                assertNoWhereGroups(where, 'drizzle');
+                for (const { field, value } of where ?? []) {
                   const values = Array.isArray(value) ? value : [value];
                   if (!Object.hasOwn(columns, field) || values.some(drizzleOps.isSQLWrapper)) {
                     throw new Error('Drizzle DELETE RETURNING cannot verify the predicate uses plain columns and bound values');
                   }
                 }
-                const condition = buildWhere(drizzleOps, table, params.where, dialect, true);
+                const condition = buildWhere(drizzleOps, table, where, dialect, true);
                 return trx.delete(table).where(condition).returning(returned).execute();
               }),
             }),

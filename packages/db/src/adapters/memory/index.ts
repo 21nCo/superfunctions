@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { createAdapterFactory } from '../../adapter/factory.js';
 import { ConstraintViolationError, NotFoundError } from '../../adapter/errors.js';
 import { icontains } from '../../adapter/icontains.js';
+import { evaluateWhere, isUnfilteredWhere } from '../../adapter/where-groups.js';
 import { assertJsonArrayMembershipValue, jsonArrayContainsAny } from '../../adapter/json-array-membership.js';
 import type {
   Adapter,
@@ -23,6 +24,7 @@ import type {
   UpsertParams,
   CountParams,
   WhereClause,
+  WhereNode,
   OrderBy,
   TransactionAdapter,
   TableSchema,
@@ -286,6 +288,7 @@ export function memoryAdapter(config?: MemoryAdapterConfig): Adapter {
           exactStringEquality: true,
           jsonArrayMembership: true,
           caseInsensitiveContains: true,
+          whereGroups: true,
         },
         transactions: {
           supported: true,
@@ -444,7 +447,7 @@ export function memoryAdapter(config?: MemoryAdapterConfig): Adapter {
         },
 
         async update<T>(params: UpdateParams): Promise<T> {
-          if (!params.where || params.where.length === 0) {
+          if (isUnfilteredWhere(params.where)) {
             throw new Error('update requires a non-empty where clause; use updateMany to update all rows');
           }
           const tableName = context.getModelName(params.model);
@@ -476,7 +479,7 @@ export function memoryAdapter(config?: MemoryAdapterConfig): Adapter {
         },
 
         async delete(params: DeleteParams): Promise<void> {
-          if (!params.where || params.where.length === 0) {
+          if (isUnfilteredWhere(params.where)) {
             throw new Error('delete requires a non-empty where clause; use deleteMany to delete all rows');
           }
           const tableName = context.getModelName(params.model);
@@ -709,23 +712,8 @@ export function memoryAdapter(config?: MemoryAdapterConfig): Adapter {
 /**
  * Check if a record matches where clauses
  */
-function matchesWhere(record: any, where: WhereClause[]): boolean {
-  if (!where || where.length === 0) {
-    return true;
-  }
-
-  // A connector belongs to the clause it introduces. Evaluate in the same
-  // left-associative order used by the SQL and Prisma adapters so a mixed
-  // `A, OR B, AND C` filter consistently means `(A OR B) AND C`.
-  let matched = matchesClause(record[where[0].field], where[0]);
-  for (let index = 1; index < where.length; index += 1) {
-    const clause = where[index];
-    const clauseMatched = matchesClause(record[clause.field], clause);
-    matched = clause.connector === 'OR'
-      ? matched || clauseMatched
-      : matched && clauseMatched;
-  }
-  return matched;
+function matchesWhere(record: any, where: WhereNode[]): boolean {
+  return evaluateWhere(where, (clause) => matchesClause(record[clause.field], clause));
 }
 
 /**

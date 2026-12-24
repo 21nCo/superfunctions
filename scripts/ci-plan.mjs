@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 
+import { isUtf8 } from "node:buffer";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, lstatSync, readFileSync } from "node:fs";
 import path from "node:path";
 
 import {
@@ -53,6 +54,7 @@ const STANDALONE_SCRIPTS = [
   "scripts/uifn-docs-cli-resolution.*",
   "scripts/assert-release-owner.*",
   "scripts/assert-release-ci.*",
+  "scripts/dev-ci-scope.*",
   "scripts/release-gate-workflows.*",
   "scripts/notify-next-sync-workflow.*",
   "scripts/turbo-cache-merge.*",
@@ -85,6 +87,11 @@ const PRODUCT_CONFIG = /^([^/]+)\/(?:tsconfig[^/]*\.json|vitest\.config\.[^/]+)$
 // Test support a product's packages share, outside any package, selects all of that product's packages.
 const SHARED_TEST_SUPPORT = [
   { pattern: /^devfn\/test-support\//, packages: "devfn/" },
+];
+
+// Cross-package test files that the Python CI job runs when checking a Python package.
+const PYTHON_TEST_SUPPORT = [
+  { pattern: /^secfn\/core\/test\/redaction-corpus\//, packageName: "logfn" },
 ];
 
 // DevFn's real-process tests run one package at a time in their own job, never in the shared JavaScript test step.
@@ -517,6 +524,78 @@ function collectSourceReferences(packageDirs) {
   return references;
 }
 
+// Python build backends decode a README, so one that is not valid UTF-8 fails the build. A symlink is not followed.
+function isUtf8File(file) {
+  try {
+    const absolute = path.join(repoRoot, file);
+    return lstatSync(absolute).isFile() && isUtf8(readFileSync(absolute));
+  } catch {
+    return false;
+  }
+}
+
+// Markdown at a package's root, which can be left untested. A changelog feeds release tooling, and Markdown in a folder
+// (docs/, src/, tests, fixtures) can be a build or test input that other files name only by its folder.
+const PACKAGE_DOC = /^(?!CHANGELOG)[^/]+\.md$/i;
+
+// The changed files that select no package: when a change only edits Markdown, each package document that nothing
+// reads. An added document keeps the usual selection, because it can change what the package publishes (npm always packs
+// a LICENSE.md). A docs site's package renders its Markdown and a nested package can be another package's template, so
+// neither counts. A document counts as read when a file or script of its package names it or handles `.md` files in
+// general (`*.md`, `endsWith(".md")`), or when any tracked file names it with its folder (`packages/http/README.md`,
+// `../http/README.md`); it then selects packages like any other file. The `files` and `readme` entries of package.json
+// and pyproject.toml only copy a document into the package. A path built from other values is not seen; the full run on
+// the push to dev covers it.
+function collectUnreadDocs(entries, packageDirs, scriptsByDir) {
+  const isDocEntry = ({ status, paths }) => status === "M" && paths.every((file) => file.endsWith(".md"));
+  if (!entries.every(isDocEntry)) {
+    return new Set();
+  }
+
+  const matches = (pattern, dir, excluded) => {
+    try {
+      const exclusions = ["**/*.md", LOCKFILE, ...excluded].map((glob) => `:(exclude,glob)${glob}`);
+      // Personal git settings could add line numbers or colours to the output, and attributes could hide a file as binary.
+      return git(["grep", "-haoP", "--no-line-number", "--no-column", "--no-color", pattern, "--", dir, ...exclusions], { maxBuffer: 256 * 1024 * 1024 }).split("\n");
+    } catch (error) {
+      // Exit status 1 means no match; on any other failure the document counts as read.
+      return error.status === 1 ? [] : null;
+    }
+  };
+  const escape = (text) => text.replace(/[^\w/]/g, "\\$&");
+  let named;
+
+  return new Set(entries.flatMap((entry) => entry.paths).filter((file) => {
+    const owner = findNearestManifestDir(file, packageDirs);
+    if (
+      !owner ||
+      owner.split("/").includes("docs") ||
+      findNearestManifestDir(path.posix.dirname(owner), packageDirs) ||
+      !PACKAGE_DOC.test(file.slice(owner.length + 1)) ||
+      !isUtf8File(file)
+    ) {
+      return false;
+    }
+
+    const own = `(?<![\\w.-])${escape(path.posix.basename(file))}|(?<![\\w-])\\\\?\\.mdx?\\b`;
+    if (
+      new RegExp(own).test(Object.values(scriptsByDir.get(owner) || {}).join("\n")) ||
+      matches(own, owner, ["**/package.json", "**/pyproject.toml"])?.length !== 0
+    ) {
+      return false;
+    }
+
+    // One search serves every document: each `folder/name.md`, without leading `./` or `../`. It skips the planner and
+    // its tests, whose examples name real paths.
+    named ??= matches("[\\w@./-]*[\\w@-]/[\\w@.-]+\\.md", ".", ["scripts/ci-plan.mjs", "scripts/ci-plan.test.mjs"]) ?? "failed";
+    return (
+      named !== "failed" &&
+      /^[\w@./-]+$/.test(file) &&
+      !named.some((name) => `/${file}`.endsWith(`/${name.replace(/^[./]*\//, "")}`))
+    );
+  }));
+}
+
 function addReference(map, key, owner) {
   if (!map.has(key)) {
     map.set(key, new Set());
@@ -585,9 +664,9 @@ function tasksReachableFrom(start, tasks) {
 }
 
 // Package turbo.json files can name inputs in other packages ("$TURBO_ROOT$/extfn/cli/**/*.ts" in clifn/core, whose
-// contract test scans those CLIs). Returns [owner package dir, path prefix, kind] entries: a changed file under a prefix
-// selects the owner, with its dependents unless the task only checks the package (test, lint or typecheck by name, and
-// not something its build depends on). The prefix is the glob's literal part, so it can only over-select.
+// contract test scans those CLIs). Returns [owner package dir, path prefix, kind, glob] entries: a changed file under a
+// prefix selects the owner, with its dependents unless the task only checks the package (test, lint or typecheck by
+// name, and not something its build depends on). The prefix is the glob's literal part, so it can only over-select.
 function collectTurboRootInputs(packageDirs) {
   const inputs = [];
   let rootTasks = {};
@@ -601,7 +680,8 @@ function collectTurboRootInputs(packageDirs) {
   for (const task of Object.values(rootTasks)) {
     for (const input of Array.isArray(task?.inputs) ? task.inputs : []) {
       if (typeof input === "string" && input.startsWith("$TURBO_ROOT$/")) {
-        inputs.push(["*", input.slice("$TURBO_ROOT$/".length).split(/[*?{[!]/, 1)[0], "build"]);
+        const glob = input.slice("$TURBO_ROOT$/".length);
+        inputs.push(["*", glob.split(/[*?{[!]/, 1)[0], "build", glob]);
       }
     }
   }
@@ -642,7 +722,7 @@ function collectTurboRootInputs(packageDirs) {
         }
         const glob = input.slice("$TURBO_ROOT$/".length);
         const literal = glob.split(/[*?{[!]/, 1)[0];
-        inputs.push([owner, literal, checkOnly ? "test" : "build"]);
+        inputs.push([owner, literal, checkOnly ? "test" : "build", glob]);
       }
     }
   }
@@ -749,7 +829,16 @@ const changedJsDirs = new Set();
 const consumerJsDirs = new Set();
 const changedPythonNames = new Set();
 const fullPlan = PLAN_MODE === "full";
-const runMcpfn = fullPlan || changedPaths.some((changedPath) => matchesAny(MCPFN_PATTERNS, changedPath));
+const unreadDocs = fullPlan
+  ? new Set()
+  : collectUnreadDocs(
+      changedEntries,
+      new Set([...jsDirs, ...pythonDirs]),
+      new Map(jsPackages.map((manifest) => [manifest.dir, manifest.scripts]))
+    );
+const runMcpfn =
+  fullPlan ||
+  changedPaths.some((changedPath) => matchesAny(MCPFN_PATTERNS, changedPath) && !unreadDocs.has(changedPath));
 let lockfile = null;
 
 const turboRootInputs = fullPlan ? [] : collectTurboRootInputs(jsDirs);
@@ -759,8 +848,9 @@ const sourceReferences = fullPlan
 
 for (const entry of changedEntries) {
   for (const changedPath of entry.paths) {
-    for (const [owner, prefix, kind] of turboRootInputs) {
-      if (!changedPath.startsWith(prefix)) {
+    for (const [owner, prefix, kind, glob] of turboRootInputs) {
+      // An unread document is no input of a glob that ends in other file extensions (`devfn/**/*.{ts,js}`).
+      if (!changedPath.startsWith(prefix) || (unreadDocs.has(changedPath) && /\.(?!.*\bmdx?\b)(?:\w+|\{[\w,]+\})$/i.test(glob))) {
         continue;
       }
       if (owner === "*") {
@@ -814,6 +904,10 @@ for (const entry of changedEntries) {
       fullPython = true;
     }
 
+    if (unreadDocs.has(changedPath)) {
+      continue;
+    }
+
     const jsDir = findNearestManifestDir(changedPath, jsDirs);
     if (jsDir && jsByDir.has(jsDir)) {
       changedJsDirs.add(jsDir);
@@ -834,6 +928,12 @@ for (const entry of changedEntries) {
     const pythonDir = findNearestManifestDir(changedPath, pythonDirs);
     if (pythonDir && pythonByDir.has(pythonDir)) {
       changedPythonNames.add(pythonByDir.get(pythonDir).name);
+    }
+
+    for (const support of PYTHON_TEST_SUPPORT) {
+      if (support.pattern.test(changedPath) && pythonByName.has(support.packageName)) {
+        changedPythonNames.add(support.packageName);
+      }
     }
   }
 
@@ -942,6 +1042,7 @@ const summary = {
   mode: PLAN_MODE,
   baseRef,
   changedFiles: changedPaths,
+  unreadDocs: [...unreadDocs].sort(compareStrings),
   lockfile: lockfile && {
     global: lockfile.global,
     reason: lockfile.reason || undefined,
