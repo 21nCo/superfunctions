@@ -15,6 +15,7 @@ import { CLOUDFLARE_EMAIL_ERROR_CODES } from '../src/email/cloudflare-email-adap
 import type { SendEmailResponse } from '../src/email/provider';
 import { EmailProviderError } from '../src/errors';
 
+const unreadable = () => { throw new Error('unreadable'); };
 const message = { userId: 'test-user', to: 'ada@example.com', subject: 'Your code', text: '123456' };
 const request = { from: 'hello@example.com', to: ['ada@example.com'], subject: 'Your code', text: '123456' };
 
@@ -117,6 +118,16 @@ describe('ordered email provider list sending', () => {
     expect(second.sendEmail).not.toHaveBeenCalled();
   });
 
+  it('reads the success flag once, so a changing one cannot cause a second send', async () => {
+    const readSuccess = vi.fn<() => unknown>(() => false).mockReturnValueOnce('false');
+    const changing = { ...failed('failover'), get success() { return readSuccess(); } };
+    const second = fakeProvider('second');
+    const error = await rejection(client([fakeProvider('first', () => changing), second]).email(message));
+    expect(error.attempts).toEqual([{ provider: 'first', outcome: 'never', errorCode: 'TEST_FAILURE' }]);
+    expect(readSuccess).toHaveBeenCalledTimes(1);
+    expect(second.sendEmail).not.toHaveBeenCalled();
+  });
+
   it('fails over on uncertain only when opted in, and still not on never', async () => {
     const uncertain = fakeProvider('uncertain', () => failed('uncertain'));
     const never = fakeProvider('never', () => failed('never'));
@@ -161,8 +172,7 @@ describe('ordered email provider list sending', () => {
 
   it('tries the next provider when the initialize error cannot be read', async () => {
     const first = fakeProvider('first');
-    const unreadable = { get message() { throw new Error('unreadable'); }, get code() { throw new Error('unreadable'); } };
-    first.initialize.mockRejectedValueOnce(unreadable);
+    first.initialize.mockRejectedValueOnce({ get message() { return unreadable(); }, get code() { return unreadable(); } });
     await expect(client([first, fakeProvider('second')]).email(message)).resolves.toMatchObject({
       provider: 'second',
       attempts: [
@@ -283,6 +293,23 @@ describe('Resend failure classes', () => {
     expect((await adapter.sendEmail(request)).error).toMatchObject({
       code: 'RESEND_REQUEST_FAILED', retryable: true, failureClass,
     });
+  });
+});
+
+describe.each(['cause', 'code', 'syscall', 'errors', 'message'])('a thrown error whose %s cannot be read', (field) => {
+  const error = Object.defineProperty(new TypeError('fetch failed'), field, { get: unreadable });
+
+  it.each([
+    ['resend', resendAdapter({ apiKey: 'test-api-key' }), 'RESEND_REQUEST_FAILED'],
+    ['cloudflare-email', cloudflareEmailAdapter({ binding: { send: async () => { throw error; } } }), 'CLOUDFLARE_EMAIL_ERROR'],
+  ])('is uncertain from %s, so the opt-in decides', async (provider, adapter, errorCode) => {
+    vi.stubGlobal('fetch', async () => { throw error; });
+    const attempt = { provider, outcome: 'uncertain', errorCode };
+    const last = fakeProvider('last');
+    expect((await rejection(client([adapter, last]).email(message))).attempts).toEqual([attempt]);
+    expect(last.sendEmail).not.toHaveBeenCalled();
+    await expect(client([adapter, last], { failoverOnUncertain: true }).email(message))
+      .resolves.toMatchObject({ attempts: [attempt, { provider: 'last', outcome: 'sent' }] });
   });
 });
 

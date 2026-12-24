@@ -1,4 +1,5 @@
 import {
+  readErrorField,
   type EmailFailureClass,
   type EmailProvider,
   type EmailProviderCapabilities,
@@ -198,8 +199,8 @@ export class CloudflareEmailAdapter implements EmailProvider {
       }
       return { success: true, messageId, providerMessageId: messageId, timestamp };
     } catch (error) {
-      const code = (error as { code?: unknown } | null)?.code;
-      const rawMessage = typeof error === 'string' ? error : (error as { message?: unknown } | null)?.message;
+      const code = readErrorField(error, 'code');
+      const rawMessage = typeof error === 'string' ? error : readErrorField(error, 'message');
       const message = typeof rawMessage === 'string' && rawMessage ? rawMessage : 'Cloudflare email send failed';
       if (typeof code === 'string' && Object.prototype.hasOwnProperty.call(CLOUDFLARE_EMAIL_ERROR_CODES, code)) {
         return failure(

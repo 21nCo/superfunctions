@@ -1,4 +1,5 @@
 import {
+  readErrorField,
   type EmailFailureClass,
   type EmailProvider,
   type EmailProviderCapabilities,
@@ -60,8 +61,13 @@ function responseFailureClass(status: number, name: unknown): EmailFailureClass 
 
 /** Only a connection that was never made proves the message was not sent. */
 function requestFailureClass(error: unknown): EmailFailureClass {
-  const cause = (error as { cause?: unknown } | null | undefined)?.cause;
-  return isConnectFailure(error) || isConnectFailure(cause) ? 'failover' : 'uncertain';
+  try {
+    const cause = (error as { cause?: unknown } | null | undefined)?.cause;
+    return isConnectFailure(error) || isConnectFailure(cause) ? 'failover' : 'uncertain';
+  } catch {
+    // An error that cannot be read proves nothing about the connection.
+    return 'uncertain';
+  }
 }
 
 function isConnectFailure(error: unknown): boolean {
@@ -159,12 +165,13 @@ export class ResendAdapter implements EmailProvider {
         timestamp,
       };
     } catch (error) {
+      const message = error instanceof Error ? readErrorField(error, 'message') : undefined;
       return {
         success: false,
         timestamp,
         error: {
           code: 'RESEND_REQUEST_FAILED',
-          message: error instanceof Error ? error.message : 'Resend request failed',
+          message: typeof message === 'string' ? message : 'Resend request failed',
           retryable: true,
           // A message that cannot be serialized was never sent and fails for its content.
           failureClass: requestStarted ? requestFailureClass(error) : 'never',

@@ -72,3 +72,12 @@ export interface SendEmailResponse {
     failureClass?: EmailFailureClass;
   };
 }
+
+/** Reads a field of an untrusted thrown value, whose accessor can itself throw. */
+export function readErrorField(error: unknown, field: 'message' | 'code'): unknown {
+  try {
+    return (error as Record<string, unknown> | null | undefined)?.[field];
+  } catch {
+    return undefined;
+  }
+}

@@ -1,10 +1,11 @@
 import { EmailProviderError } from 'sendfn/errors';
-import type {
-  EmailFailureClass,
-  EmailProvider,
-  EmailSendAttempt,
-  SendEmailRequest,
-  SendEmailResponse,
+import {
+  readErrorField,
+  type EmailFailureClass,
+  type EmailProvider,
+  type EmailSendAttempt,
+  type SendEmailRequest,
+  type SendEmailResponse,
 } from './provider';
 
 export interface EmailProviderSelection {
@@ -90,7 +91,9 @@ export function createEmailFailoverRunner(
     }
     try {
       const response = await provider.sendEmail(request);
-      return response.success === true ? { response } : { failure: responseFailure(response) };
+      // Read once: an untrusted response could answer differently the second time.
+      const success: unknown = response.success;
+      return success === true ? { response } : { failure: responseFailure(response, success) };
     } catch (error) {
       return { failure: thrownFailure(error, 'never') };
     }
@@ -137,10 +140,10 @@ export function createEmailFailoverRunner(
 
 const DEFAULT_FAILURE_MESSAGE = 'SendFn email delivery failed';
 
-function responseFailure(response: SendEmailResponse): AttemptFailure {
+function responseFailure(response: SendEmailResponse, success: unknown): AttemptFailure {
   const error = response.error;
   // Provider responses are untrusted: anything unrecognised never causes a second send.
-  const failureClass = response.success === false ? error?.failureClass : undefined;
+  const failureClass = success === false ? error?.failureClass : undefined;
   return {
     failureClass: failureClass === 'failover' || failureClass === 'uncertain' ? failureClass : 'never',
     message: nonEmptyString(error?.message) ?? DEFAULT_FAILURE_MESSAGE,
@@ -152,20 +155,11 @@ function responseFailure(response: SendEmailResponse): AttemptFailure {
 function thrownFailure(error: unknown, failureClass: EmailFailureClass, defaultCode?: string): AttemptFailure {
   return {
     failureClass,
-    message: nonEmptyString(readField(error, 'message')) ?? nonEmptyString(error) ?? DEFAULT_FAILURE_MESSAGE,
-    code: nonEmptyString(readField(error, 'code')) ?? defaultCode,
+    message: nonEmptyString(readErrorField(error, 'message')) ?? nonEmptyString(error) ?? DEFAULT_FAILURE_MESSAGE,
+    code: nonEmptyString(readErrorField(error, 'code')) ?? defaultCode,
     retryable: false,
     cause: error,
   };
-}
-
-/** Reads a field of an untrusted thrown value, whose accessor can itself throw. */
-function readField(value: unknown, field: 'message' | 'code'): unknown {
-  try {
-    return (value as Record<string, unknown> | null | undefined)?.[field];
-  } catch {
-    return undefined;
-  }
 }
 
 function nonEmptyString(value: unknown): string | undefined {
