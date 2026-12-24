@@ -8,11 +8,18 @@ import { SessionOwnership } from '../src/session-ownership.js';
 
 type Look = (filename: string) => Promise<Stats>;
 // Each test decides what a look at a path answers, so no sequence here depends on timing.
-const hook = vi.hoisted(() => ({ look: undefined as undefined | ((filename: string, real: Look) => Promise<Stats>) }));
+const hook = vi.hoisted(() => ({
+  look: undefined as undefined | ((filename: string, real: Look) => Promise<Stats>),
+  beforeList: undefined as undefined | (() => void),
+}));
 vi.mock('node:fs/promises', async importOriginal => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   const real = actual.lstat as unknown as Look;
-  return { ...actual, lstat: (filename: string) => hook.look ? hook.look(filename, real) : real(filename) };
+  return {
+    ...actual,
+    lstat: (filename: string) => hook.look ? hook.look(filename, real) : real(filename),
+    readdir: (directory: string) => { hook.beforeList?.(); return actual.readdir(directory); },
+  };
 });
 
 const REFUSED = { code: 'E_STORAGE_WRITE_FAILED', message: 'Artifact path must be a regular file without links.' };
@@ -33,6 +40,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   hook.look = undefined;
+  hook.beforeList = undefined;
   await rm(root, { recursive: true, force: true });
 });
 
@@ -72,9 +80,12 @@ it('acquires when another owner creates the registry and its slots after the reg
   let second: SessionOwnership | undefined;
   let absent: unknown;
   let secondIsAcquiring = false;
+  let listedSince = false;
+  hook.beforeList = () => { if (absent && !secondIsAcquiring) listedSince = true; };
   hook.look = async (filename, real) => {
     if (secondIsAcquiring || path.basename(filename) !== 'registry.sqlite') return real(filename);
-    // The first owner keeps its first answer, however often it looks before it goes on.
+    // The first owner keeps its first answer, however often it looks, until it lists the folder again.
+    if (listedSince) return real(filename);
     if (absent) throw absent;
     try { return await real(filename); } catch (error) { absent = error; }
     secondIsAcquiring = true;
@@ -138,6 +149,25 @@ it('refuses a registry removed during its side-file checks while lock slots rema
     return real(filename);
   };
   await expect(write('changed')).rejects.toMatchObject({ code: 'E_STORAGE_WRITE_FAILED', message: 'Ownership registry disappeared while lock slots remain.' });
+  expect(removed).toBe(true);
+  await expect(lstat(registry)).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
+it('refuses a registry removed after another owner made its slots since the first listing', async () => {
+  const args = { repoRoot: root, artifactRoot: '.artifacts' };
+  const registry = path.join(root, '.artifacts/.ownership/registry.sqlite');
+  let removed = false;
+  hook.look = async (filename, real) => {
+    if (path.basename(filename) === 'registry.sqlite-journal') {
+      hook.look = undefined;
+      (await SessionOwnership.acquire({ ...args, sessionId: 'second', runId: 'second' })).release();
+      await unlink(registry);
+      removed = true;
+    }
+    return real(filename);
+  };
+  await expect(SessionOwnership.acquire({ ...args, sessionId: 'first', runId: 'first' }))
+    .rejects.toMatchObject({ code: 'E_STORAGE_WRITE_FAILED', message: 'Ownership registry disappeared while lock slots remain.' });
   expect(removed).toBe(true);
   await expect(lstat(registry)).rejects.toMatchObject({ code: 'ENOENT' });
 });
