@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -156,6 +156,78 @@ test('registry generation binds metadata bytes to the signed catalog', (t) => {
   const otherMetadata = createCanvasMetadata(primitives, otherCatalog);
   assert.equal(otherCatalog.canvasMetadataSha256, sha256(otherMetadata));
   assert.equal(verify(otherMetadata).reason, 'metadata-digest-mismatch');
+});
+
+function registryCheckout(t) {
+  const directory = temporaryDirectory(t);
+  const manifests = ['components', 'recipes', 'react', 'svelte', 'solid'].map((name) => `uifn/${name}/package.json`);
+  for (const relative of ['scripts', 'uifn/catalog/generated', 'uifn/components/src/styles.css', ...manifests]) {
+    cpSync(path.join(root, relative), path.join(directory, relative), { recursive: true });
+  }
+  const file = path.join(directory, catalogPath);
+  const manifestPath = (framework) => path.join(directory, `uifn/${framework}/package.json`);
+  const manifest = (framework) => JSON.parse(readFileSync(manifestPath(framework), 'utf8'));
+  return {
+    file,
+    generate: (...args) => run(directory, registryGenerator, ...args),
+    packagePeers: () => Object.fromEntries(['react', 'svelte', 'solid'].map((framework) => [framework, manifest(framework).peerDependencies])),
+    setPackagePeers: (framework, peerDependencies) => writeFileSync(manifestPath(framework), JSON.stringify({ ...manifest(framework), peerDependencies })),
+    assertPeers(expected) {
+      const { artifacts } = JSON.parse(readFileSync(file, 'utf8'));
+      assert.ok(artifacts.length > 0);
+      for (const { slug, frameworks } of artifacts) {
+        const peers = Object.fromEntries(Object.entries(frameworks).map(([framework, { dependencies }]) => [
+          framework,
+          Object.fromEntries(dependencies.filter(({ relationship }) => relationship === 'peer').map(({ name, version }) => [name, version])),
+        ]));
+        assert.deepEqual(peers, expected, slug);
+      }
+    },
+  };
+}
+
+const signedPeers = {
+  react: { react: '>=18.2.0 <20', 'react-dom': '>=18.2.0 <20' },
+  svelte: { svelte: '>=5.0.0 <6' },
+  solid: { 'solid-js': '>=1.8.0 <2' },
+};
+
+test('a plain registry write keeps the signed framework peer ranges', (t) => {
+  const { file, generate, packagePeers, assertPeers } = registryCheckout(t);
+  assert.notDeepEqual(packagePeers(), signedPeers);
+
+  // Without a catalog, then with one that has the signed ranges.
+  generate('--write');
+  assertPeers(signedPeers);
+  const bytes = readFileSync(file);
+  generate('--write');
+  assert.deepEqual(readFileSync(file), bytes);
+  generate('--check');
+
+  writeFileSync(file, '{');
+  generate('--write');
+  assert.deepEqual(readFileSync(file), bytes);
+});
+
+test('one opt-in registry write moves every framework to its package peer ranges', (t) => {
+  const { file, generate, packagePeers, setPackagePeers, assertPeers } = registryCheckout(t);
+  generate('--write');
+  generate('--write', '--package-peer-ranges');
+  assertPeers(packagePeers());
+  const bytes = readFileSync(file);
+
+  generate('--check');
+  generate('--write');
+  assert.deepEqual(readFileSync(file), bytes);
+
+  // A later manifest change is drift, and a plain write follows it.
+  setPackagePeers('solid', { 'solid-js': '>=1.9.5 <2' });
+  assert.throws(() => generate('--check'), /UIFN_GENERATED_SOURCE_DRIFT/);
+  generate('--write');
+  assertPeers(packagePeers());
+
+  setPackagePeers('solid', {});
+  assert.throws(() => generate('--write'), /Expected peer dependency ranges in uifn\/solid\/package\.json/);
 });
 
 test('the existing KMS-signed catalog remains valid without a canvas digest', () => {

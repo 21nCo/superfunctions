@@ -24,7 +24,16 @@ const exactVersion = new RegExp(`^${number}\\.${number}\\.${number}(?:-${prerele
 const signedCatalogs = [
   ['2d2c471207f78bf44fc7475561522c76d56bd3e66975a65b84f510d18701ab10', 'd932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14'],
   ['53bf50cdacb8fe548024987505c3ca7f1a25dfa00ca4e4c1caed9488fd0c2adb', '103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e'],
+  ['85b8c8a983c911fa67135e7c4c3dcba0fb9c42e17ab617ed8c4243ca2939ef39', 'ec385d2cc40f0f5b4b92ff80a462389e1e569ca9a55b3165ecc25c262afaa29c'],
 ];
+
+// The ranges signed before peers were read from the framework manifests. A catalog
+// keeps them until --package-peer-ranges is passed once.
+const signedPeerRanges = {
+  react: { react: '>=18.2.0 <20', 'react-dom': '>=18.2.0 <20' },
+  svelte: { svelte: '>=5.0.0 <6' },
+  solid: { 'solid-js': '>=1.8.0 <2' },
+};
 
 function frameworkFiles(delivery, primitive, framework) {
   if (framework === 'react' || framework === 'solid') {
@@ -61,24 +70,34 @@ function isExactNpmVersion(version) {
     && version.split(/[.+-]/, 3).every((part) => Number.isSafeInteger(Number(part)));
 }
 
-function runtimeDependency(packageDir) {
+function readUifnPackage(packageDir) {
   const relative = `uifn/${packageDir}/package.json`;
-  const { name, version } = JSON.parse(readFileSync(path.join(root, relative), 'utf8'));
+  const manifest = JSON.parse(readFileSync(path.join(root, relative), 'utf8'));
+  const { name, version } = manifest;
   if (name !== `@uifn/${packageDir}` || !isExactNpmVersion(version)) {
     throw new Error(`Expected @uifn/${packageDir} and an exact SemVer version in ${relative}`);
   }
+  return manifest;
+}
+
+function runtimeDependency(packageDir) {
+  const { name, version } = readUifnPackage(packageDir);
   return { name, version, relationship: 'runtime' };
 }
 
+function peerRanges(framework) {
+  if (!usePackagePeerRanges) return signedPeerRanges[framework];
+  const ranges = readUifnPackage(framework).peerDependencies ?? {};
+  const values = Object.values(ranges);
+  if (!values.length || values.some((range) => typeof range !== 'string' || !range.trim())) {
+    throw new Error(`Expected peer dependency ranges in uifn/${framework}/package.json`);
+  }
+  return ranges;
+}
+
 function dependencies(framework, sharedDependencies) {
-  const values = [...sharedDependencies, runtimeDependency(framework)];
-  if (framework === 'react') values.push(
-    { name: 'react', version: '>=18.2.0 <20', relationship: 'peer' },
-    { name: 'react-dom', version: '>=18.2.0 <20', relationship: 'peer' },
-  );
-  if (framework === 'svelte') values.push({ name: 'svelte', version: '>=5.0.0 <6', relationship: 'peer' });
-  if (framework === 'solid') values.push({ name: 'solid-js', version: '>=1.8.0 <2', relationship: 'peer' });
-  return values;
+  const peers = Object.entries(peerRanges(framework)).map(([name, version]) => ({ name, version, relationship: 'peer' }));
+  return [...sharedDependencies, runtimeDependency(framework), ...peers];
 }
 
 const delivery = createStyledDelivery(root);
@@ -89,15 +108,23 @@ const generatorSources = [
 ].join('\n');
 const currentGeneratorSha256 = sha256(generatorSources);
 const catalogPath = 'uifn/registry/generated/catalog.json';
-const includeCanvasMetadata = process.argv.includes('--canvas-metadata') || existingCatalogHasCanvasMetadata();
-function existingCatalogHasCanvasMetadata() {
+const existingCatalog = readExistingCatalog();
+const includeCanvasMetadata = process.argv.includes('--canvas-metadata') || Object.hasOwn(existingCatalog ?? {}, 'canvasMetadataSha256');
+const usePackagePeerRanges = process.argv.includes('--package-peer-ranges') || existingCatalogHasPackagePeerRanges();
+function readExistingCatalog() {
   try {
-    const previous = JSON.parse(readFileSync(path.join(root, catalogPath), 'utf8'));
-    return Object.hasOwn(previous ?? {}, 'canvasMetadataSha256');
+    return JSON.parse(readFileSync(path.join(root, catalogPath), 'utf8'));
   } catch (error) {
-    if (error.code === 'ENOENT' || error instanceof SyntaxError) return false;
+    if (error.code === 'ENOENT' || error instanceof SyntaxError) return undefined;
     throw error;
   }
+}
+// Any range other than the signed ones came from a manifest. Comparing with the
+// signed ranges, not today's manifests, lets a later manifest change carry through.
+function existingCatalogHasPackagePeerRanges() {
+  const recorded = existingCatalog?.artifacts?.[0]?.frameworks;
+  return Object.entries(signedPeerRanges).some(([framework, ranges]) => (recorded?.[framework]?.dependencies ?? [])
+    .some(({ name, version, relationship }) => relationship === 'peer' && ranges[name] !== version));
 }
 const definitionSha256 = sha256(definitionSource);
 const frameworks = ['react', 'svelte', 'solid'];
