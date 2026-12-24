@@ -205,8 +205,14 @@ test('a plain registry write keeps the signed framework peer ranges', (t) => {
   generate('--check');
 
   // Unreadable or malformed catalogs carry no opt-in and are rebuilt.
-  const malformed = JSON.stringify({ artifacts: [{ frameworks: { react: { dependencies: {} } } }] });
-  for (const contents of ['{', 'null', malformed]) {
+  const withDependencies = (dependencies) => ({ artifacts: [null, { frameworks: { react: { dependencies } } }] });
+  const malformed = [
+    null,
+    { artifacts: {} },
+    withDependencies({}),
+    withDependencies([null, { name: 'react', version: 1, relationship: 'peer' }]),
+  ].map((catalog) => JSON.stringify(catalog));
+  for (const contents of ['{', ...malformed]) {
     writeFileSync(file, contents);
     generate('--write');
     assert.deepEqual(readFileSync(file), bytes);
@@ -225,6 +231,9 @@ test('one opt-in registry write moves every framework to its package peer ranges
   assert.deepEqual(readFileSync(file), bytes);
 
   // A later manifest change is drift, and a plain write follows it.
+  setPackagePeers('solid', { 'solid-js': '>=1.9.0 <2' });
+  generate('--write');
+  assertPeers(packagePeers());
   setPackagePeers('solid', { 'solid-js': '>=1.9.5 <2' });
   assert.throws(() => generate('--check'), /UIFN_GENERATED_SOURCE_DRIFT/);
   generate('--write');
@@ -232,23 +241,6 @@ test('one opt-in registry write moves every framework to its package peer ranges
 
   setPackagePeers('solid', {});
   assert.throws(() => generate('--write'), /Expected peer dependency ranges in uifn\/solid\/package\.json/);
-});
-
-test('the package peer range opt-in survives manifests that equal the signed ranges', (t) => {
-  const { file, generate, setPackagePeers, assertPeers } = registryCheckout(t);
-  for (const [framework, ranges] of Object.entries(signedPeers)) setPackagePeers(framework, ranges);
-  generate('--write', '--package-peer-ranges');
-  assertPeers(signedPeers);
-  const bytes = readFileSync(file);
-  generate('--check');
-  generate('--write');
-  assert.deepEqual(readFileSync(file), bytes);
-
-  const solid = { 'solid-js': '>=1.9.5 <2' };
-  setPackagePeers('solid', solid);
-  assert.throws(() => generate('--check'), /UIFN_GENERATED_SOURCE_DRIFT/);
-  generate('--write');
-  assertPeers({ ...signedPeers, solid });
 });
 
 test('package peer ranges accept only SemVer ranges for the known framework peers', (t) => {
