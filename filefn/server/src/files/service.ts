@@ -16,8 +16,9 @@ import {
   recordFileDeletionObject,
   recordedStorageTarget,
 } from '../processing/service.js';
-import { findReferencedStorageRefs, isObjectAlreadyDeleted, isUploadAbsent, parseStorageRef, storageRef } from '../storage-references.js';
+import { findImportedKeys, findReferencedStorageRefs, isObjectAlreadyDeleted, isUploadAbsent, parseStorageRef, storageRef } from '../storage-references.js';
 import { createImportObject } from './import.js';
+import { isUploadKey } from '../ids.js';
 import { createListCursorSealer, isSealedListCursor, type ListCursorKey, type ListCursorSealer } from './list-cursor.js';
 import { isGrantExpired } from '../authz/grant-expiry.js';
 import { isAnonymousContext, isFileOwner } from '../authz/ownership.js';
@@ -95,7 +96,7 @@ export interface Authorizer {
 export interface FileServiceConfig {
   db: Adapter;
   storage: StorageAdapter;
-  policies?: Pick<PolicyRegistry, 'get'>;
+  policies?: Pick<PolicyRegistry, 'get'> & Partial<Pick<PolicyRegistry, 'list'>>;
   events: FileFnEventEmitter;
   logger?: Logger;
   quota?: QuotaProvider;
@@ -1583,10 +1584,14 @@ export function createFileService(config: FileServiceConfig) {
           namespace,
         });
 
-        if (session.uploadMode === 'proxy') {
-          for (const part of parts) {
+        if (session.uploadMode === 'proxy' && isUploadKey(proxyPartKey(session.storageKey, 1))) {
+          const keys = parts.map((part) => proxyPartKey(session.storageKey, part.partNumber));
+          // A failed lookup fails the delete, which can be retried: the part rows are still there.
+          const imported = await findImportedKeys({ db, namespace, policies }, keys, sessionStorageTarget);
+          for (const key of keys) {
+            if (imported.has(key)) continue;
             try {
-              await storage.deleteObject({ key: proxyPartKey(session.storageKey, part.partNumber), target: sessionStorageTarget });
+              await storage.deleteObject({ key, target: sessionStorageTarget });
             } catch {
               // Best-effort cleanup for proxy temp parts.
             }
@@ -1657,6 +1662,18 @@ export function createFileService(config: FileServiceConfig) {
         ));
       }
 
+      // An import of an upload's own key may have removed its version again since
+      // the list was read, and then took its usage back itself (see confirmClaim).
+      // One that does so after this read is refunded twice: only a transaction
+      // could rule that out.
+      const remaining = await db.findMany<FileVersionRecord>({
+        model: 'fileVersions',
+        where: [{ field: 'fileId', operator: 'eq', value: fileId }],
+        select: ['storageKey'],
+        namespace,
+      });
+      const chargedRefs = new Set(remaining.map((version) => storageRef(fileStorageTarget, version.storageKey)));
+
       await db.deleteMany({
         model: 'fileVersions',
         where: [{ field: 'fileId', operator: 'eq', value: fileId }],
@@ -1665,7 +1682,7 @@ export function createFileService(config: FileServiceConfig) {
 
       let totalBytesFreed = 0;
       for (const [ref, recordId] of versionRecordIds) {
-        totalBytesFreed += versionBytesByStorageRef.get(ref)!;
+        if (chargedRefs.has(ref)) totalBytesFreed += versionBytesByStorageRef.get(ref)!;
         await deleteRecordedObject(ref, recordId, fileId, 'version');
       }
 

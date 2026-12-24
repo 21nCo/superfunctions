@@ -126,7 +126,8 @@ storage names this object missing (`NoSuchKey`, `STORAGE_NOT_FOUND` or
 `ENOENT`); a bare HTTP 404 does not count. Objects that repeated completion
 attempts of a proxy upload stitched (`<key>.c<nonce>`) are deleted too, except
 one that a version or artifact references. While an unfinished import claims an
-upload's object, the sweep keeps the object and its session. Deleting a file ends its open
+upload's final or stitched object, the sweep keeps the object and its session. A
+part object is kept only for a finished import. Deleting a file ends its open
 sessions as aborted and leaves the rest of the cleanup of a multipart session
 to the sweep: its row stays, detached from the file, while storage has not
 confirmed the abort or while the session's own object may remain.
@@ -174,8 +175,16 @@ The check looks only at the key: copy an object that another FileFn installation
 wrote to a new key before importing it. An import of such a key that is already
 registered still returns its file, and one that stopped after writing its file row
 can be completed by the same owner and tenant with the same `fileId`, unless that
-file has since been deleted. The rule does not cover other upload keys from FileFn
+file has since been deleted or replaced. An unfinished import of a proxy upload's
+part (an upload key ending in `.part<number>`, which a final object's file name can
+also produce) is refused as well: cleanup can delete a part at any time, so copy it
+to a new key before anything else and import the copy. The rule does not cover other upload keys from FileFn
 versions whose version IDs had an earlier format.
+
+Imports and upload cleanup check each other's rows in the database, so both need
+reads that see the latest writes: give FileFn the primary database, not a replica
+that may lag behind it. While servers of an earlier version still run, they do not
+follow these rules; finish the update before you retry unfinished imports.
 
 A new import of a key under `filefn/generated-artifacts/`, which FileFn keeps for
 generated artifacts, fails with the same error.
@@ -202,7 +211,8 @@ const { file, version, created } = await fileFn.services.files.importObject({
   are not applied to imports.
 - **Idempotent per object.** Every import of one object (storage target and key)
   creates the same version ID, so a second import returns the existing file with
-  `created: false`, without a HEAD, even when its other fields differ or a later
+  `created: false`, without a HEAD (except for an upload's own key, whose object is
+  checked again), even when its other fields differ or a later
   upload has added versions. Use the returned `file.fileId`: it is the first
   importer's, which may not be the `fileId` you passed.
 - **Reruns and races.** Rerun an interrupted batch with the same input (the same
@@ -239,10 +249,13 @@ const { file, version, created } = await fileFn.services.files.importObject({
   record that was stored but whose response was lost (the call fails and a rerun
   records again); a process stopped between the record and the insert; a failed
   take-back (the insert's error is thrown; a rerun after an insert that wrote
-  nothing records again); and, across processes, two imports of one object with
+  nothing records again); a file deleted while an import of an upload's own key
+  finishes; and, across processes, two imports of one object with
   the same `fileId` where the losing insert fails with an error other than a
   duplicate key: the loser cannot tell the winner's row from its own, so both
-  calls return `created: true` and the bytes are counted twice. Exactly-once
+  calls return `created: true` and the bytes are counted twice. One case errs the
+  other way: an import of an upload's own key that fails because its file was
+  replaced, while that file is being deleted, can have its bytes taken back twice. Exactly-once
   accounting needs an idempotent quota provider. It emits no `file:uploaded` event and
   schedules no processing; call `services.processing.triggerProcessingForFile` for
   previews.

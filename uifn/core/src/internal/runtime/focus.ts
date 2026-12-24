@@ -6,6 +6,12 @@ interface UIFnFocusableTarget {
 
 interface UIFnFocusableRoot {
   getElementById?: (id: string) => UIFnFocusableTarget | null;
+  querySelectorAll?: (selector: string) => ArrayLike<UIFnFocusableItem>;
+}
+
+interface UIFnFocusableItem extends UIFnFocusableTarget {
+  readonly id?: string;
+  getAttribute?: (name: string) => string | null;
 }
 
 interface UIFnFocusableCurrentTarget {
@@ -29,6 +35,19 @@ function resolveTarget(
     if (target) return target;
   }
   return null;
+}
+
+/**
+ * Moves native focus to the item part with this id and key. Ids drop every character but Latin letters and digits, so
+ * items can share one; the key each item part carries in `data-value` tells them apart. An app can replace that
+ * attribute; the id alone then finds the item.
+ */
+export function focusUIFnItem(event: UIFnPartEvent | undefined, id: string, key: string): void {
+  const currentTarget = event?.currentTarget as UIFnFocusableCurrentTarget | null | undefined;
+  const root = currentTarget?.getRootNode?.() ?? currentTarget?.ownerDocument;
+  const item = Array.from(root?.querySelectorAll?.('[data-value]') ?? [])
+    .find((entry) => entry.id === id && entry.getAttribute?.('data-value') === key);
+  (item ?? resolveTarget(event, id))?.focus?.();
 }
 
 /**
