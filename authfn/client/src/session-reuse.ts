@@ -14,35 +14,55 @@ type Credential = { token: string | undefined } | { error: unknown };
 
 /** The one POST that changes no session. */
 const REGION_LOOKUP_PATH = '/regions/lookup';
+/**
+ * How far the two clocks may differ between two readings before the wall
+ * clock counts as moved back. It covers rounding and slow clock correction.
+ */
+const CLOCK_TOLERANCE_MS = 100;
 
 /** How one client (one base URL, and one region of a regional client) asks for its session. */
 export interface SessionSource {
   /** The current bearer token, or the error its provider failed with; never rejects. */
   readToken(): Promise<Credential>;
-  /** The CSRF cookie value, when it can be read. */
-  readCsrf(): string | undefined;
-  /** Sends one check with exactly this credential. */
-  request(credential: Credential, signal?: AbortSignal): Promise<SessionAnswer>;
+  /** The rest of what decides whose session a request sent now asks for. */
+  readTarget(): Target;
+  /**
+   * Sends one check with exactly this credential. `onDispatch` runs right
+   * before the request leaves, which is after the caller's turn has ended.
+   */
+  request(credential: Credential, signal?: AbortSignal, onDispatch?: () => void): Promise<SessionAnswer>;
   /** The answer a request gives for this aborted signal. Sends and reports nothing. */
   aborted(signal: AbortSignal): Promise<SessionAnswer>;
 }
 
-/** Who a check was asked as. An answer is only for a caller who asks as the same. */
-interface Identity {
-  source: SessionSource;
-  token: string | undefined;
+interface Target {
+  /** The full URL: a relative base URL means another server path after the page moves. */
+  url: string;
+  /** The CSRF cookie value, when it can be read. */
   csrf: string | undefined;
 }
 
+/** Who a check was asked as. An answer is only for a caller who asks as the same. */
+interface Identity extends Target {
+  source: SessionSource;
+  token: string | undefined;
+}
+
+/** `wall` can be set back; `steady` cannot, but it may stand still while the device sleeps. */
+interface ClockReading {
+  wall: number;
+  steady: number;
+}
+
 interface Check extends Identity {
-  startedAt: number;
+  startedAt: ClockReading;
   answer: Promise<SessionAnswer>;
 }
 
 interface KeptAnswer extends Identity {
-  startedAt: number;
-  /** The latest time the answer was looked at; an earlier time means the clock moved back. */
-  seenAt: number;
+  startedAt: ClockReading;
+  /** When the answer was last looked at, to see the clock move back since. */
+  seenAt: ClockReading;
   answer: AuthFnSessionEnvelope;
 }
 
@@ -69,21 +89,26 @@ export function createSessionReuse(options: AuthFnSessionReuseOptions | undefine
 
   let kept: KeptAnswer | undefined;
   let inFlight: Check | undefined;
+  /** The answered check whose token is being read again, before its answer is kept. */
+  let confirming: Check | undefined;
   let changesInFlight = 0;
 
   const invalidate = () => {
     kept = undefined;
     inFlight = undefined;
+    confirming = undefined;
   };
 
   const recentAnswer = (asker: Identity): SessionAnswer | undefined => {
-    const now = Date.now();
+    if (!kept || !sameIdentity(kept, asker)) {
+      return undefined;
+    }
+    const now = readClock();
+    const age = elapsed(kept.startedAt, now);
     if (
-      !kept
-      || !sameIdentity(kept, asker)
-      || now < kept.seenAt
-      || now - kept.startedAt >= maxAgeMs
-      || hasExpired(kept.answer, now)
+      movedBack(kept.seenAt, now)
+      || age >= maxAgeMs
+      || hasExpired(kept.answer, kept.startedAt.wall + age)
     ) {
       return undefined;
     }
@@ -96,37 +121,47 @@ export function createSessionReuse(options: AuthFnSessionReuseOptions | undefine
       return;
     }
     inFlight = undefined;
-    const now = Date.now();
+    const now = readClock();
     if (
       maxAgeMs === 0
       || changesInFlight > 0
       || !answer.ok
       || !answer.data?.session
-      || now < check.startedAt
-      || check.source.readCsrf() !== check.csrf
+      || movedBack(check.startedAt, now)
+      || !sameTarget(check, check.source.readTarget())
     ) {
       return;
     }
-    const { source, token, csrf, startedAt } = check;
-    const candidate: KeptAnswer = { source, token, csrf, startedAt, seenAt: now, answer };
-    kept = candidate;
-    // Reading the token can take time. Nobody waits for it: until it is known,
-    // the answer is still used only for a caller whose own token matches.
+    const { source, token, url, csrf, startedAt } = check;
+    // Reading the token can take time. The callers waiting for this check do
+    // not wait for it, and nobody else gets the answer until it is known.
+    confirming = check;
     void source.readToken().then((current) => {
-      if (kept === candidate && ('error' in current || current.token !== token)) {
-        kept = undefined;
+      if (confirming !== check) {
+        return;
+      }
+      confirming = undefined;
+      if (!('error' in current) && current.token === token) {
+        kept = { source, token, url, csrf, startedAt, seenAt: now, answer };
       }
     });
   };
 
   const startCheck = (asker: Identity): Check => {
-    kept = undefined;
+    invalidate();
+    // The cookies that count are those at dispatch. If they or the URL changed
+    // since the caller asked, the answer is only for those already waiting.
+    const onDispatch = () => {
+      if (inFlight === check && !sameTarget(check, check.source.readTarget())) {
+        inFlight = undefined;
+      }
+    };
     const check: Check = {
       ...asker,
-      startedAt: Date.now(),
+      startedAt: readClock(),
       // No caller's signal reaches the shared request. With a signal, even one
       // that never aborts, a body that fails to read settles as an error answer.
-      answer: asker.source.request(asker, new AbortController().signal).then((answer) => {
+      answer: asker.source.request(asker, new AbortController().signal, onDispatch).then((answer) => {
         keep(check, answer);
         return answer;
       })
@@ -154,7 +189,7 @@ export function createSessionReuse(options: AuthFnSessionReuseOptions | undefine
         return source.request(credential, signal);
       }
 
-      const asker: Identity = { source, token: credential.token, csrf: source.readCsrf() };
+      const asker: Identity = { source, token: credential.token, ...source.readTarget() };
       const recent = fresh ? undefined : recentAnswer(asker);
       if (recent) {
         return copyAnswer(recent);
@@ -185,7 +220,9 @@ export function createSessionReuse(options: AuthFnSessionReuseOptions | undefine
 }
 
 export function createSessionSource(options: AuthFnClientOptions): SessionSource {
-  const base: AuthFnClientOptions = { ...options, fetch: options.fetch ?? fetch };
+  const fetchImpl = options.fetch ?? fetch;
+  const base: AuthFnClientOptions = { ...options, fetch: fetchImpl };
+  const url = `${(options.baseUrl ?? '/auth').replace(/\/$/, '')}/session`;
   const cookieAccessor = options.cookieAccessor ?? defaultCookieAccessor;
   const send = (overrides: AuthFnClientOptions, signal?: AbortSignal) =>
     createAuthFnHttpClient({ ...base, ...overrides }).requestJson<AuthFnSessionEnvelope>({
@@ -196,20 +233,26 @@ export function createSessionSource(options: AuthFnClientOptions): SessionSource
 
   return {
     readToken: () =>
-      resolveToken(options.bearerToken).then(
+      // Called on the options object, as the HTTP client calls it.
+      resolveToken(typeof options.bearerToken === 'function' ? options.bearerToken.bind(options) : options.bearerToken).then(
         (token) => ({ token }),
         (error: unknown) => ({ error })
       ),
-    readCsrf: () => {
+    readTarget: () => {
+      let csrf: string | undefined;
       try {
-        return readCsrfToken(cookieAccessor, options.cookiePrefix);
+        csrf = readCsrfToken(cookieAccessor, options.cookiePrefix);
       } catch {
         // A session check never needed the cookie, so it must not fail on it.
-        return undefined;
       }
+      return { url: resolveAsFetch(url), csrf };
     },
-    request: (credential, signal) =>
+    request: (credential, signal, onDispatch) =>
       send({
+        fetch: (input, init) => {
+          onDispatch?.();
+          return fetchImpl(input, init);
+        },
         bearerToken: async () => {
           if ('error' in credential) {
             throw credential.error;
@@ -223,7 +266,39 @@ export function createSessionSource(options: AuthFnClientOptions): SessionSource
 }
 
 function sameIdentity(left: Identity, right: Identity): boolean {
-  return left.source === right.source && left.token === right.token && left.csrf === right.csrf;
+  return left.source === right.source && left.token === right.token && sameTarget(left, right);
+}
+
+function sameTarget(left: Target, right: Target): boolean {
+  return left.url === right.url && left.csrf === right.csrf;
+}
+
+/** `url` as fetch resolves it at this moment, or as it is when there is no page to resolve it against. */
+function resolveAsFetch(url: string): string {
+  const scope = globalThis as { document?: { baseURI?: string }; location?: { href?: string } };
+  try {
+    return new URL(url, scope.document?.baseURI ?? scope.location?.href).href;
+  } catch {
+    return url;
+  }
+}
+
+function readClock(): ClockReading {
+  return {
+    wall: Date.now(),
+    steady: typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : 0
+  };
+}
+
+/** The time between two readings: the longer of what the two clocks say. */
+function elapsed(from: ClockReading, to: ClockReading): number {
+  return Math.max(to.wall - from.wall, to.steady - from.steady);
+}
+
+/** Whether the wall clock was set back between two readings. */
+function movedBack(from: ClockReading, to: ClockReading): boolean {
+  const wall = to.wall - from.wall;
+  return wall < 0 || wall < to.steady - from.steady - CLOCK_TOLERANCE_MS;
 }
 
 /** Whether the session's own end has passed. An end that is not a date counts as passed. */
@@ -241,8 +316,17 @@ function copyAnswer(answer: SessionAnswer): SessionAnswer {
       throw error;
     }
     // Only the client's own transport error can hold something that cannot be
-    // cloned: the `cause` in its otherwise flat details.
-    return { ...answer, error: { ...answer.error, details: { ...answer.error.details } } };
+    // cloned: the `cause` in its otherwise flat details. The caller gets what
+    // JSON can carry of it, so that nothing stays shared.
+    return { ...answer, error: { ...answer.error, details: copyAsJson(answer.error.details) } };
+  }
+}
+
+function copyAsJson(details: Record<string, unknown> | undefined): Record<string, unknown> {
+  try {
+    return JSON.parse(JSON.stringify(details)) as Record<string, unknown>;
+  } catch {
+    return {};
   }
 }
 
@@ -253,7 +337,12 @@ function untilAborted<T>(pending: Promise<T>, signal: AbortSignal | undefined): 
   }
   return new Promise((resolve, reject) => {
     const abort = () => resolve(undefined);
-    signal.addEventListener('abort', abort, { once: true });
+    if (signal.aborted) {
+      // Starting `pending` can run app code that aborts, and then no event follows.
+      abort();
+    } else {
+      signal.addEventListener('abort', abort, { once: true });
+    }
     pending.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
   });
 }

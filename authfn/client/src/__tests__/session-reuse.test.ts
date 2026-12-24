@@ -85,11 +85,13 @@ function setup(options: AuthFnClientOptions = {}, answer?: Answer) {
 }
 
 beforeEach(() => {
-  vi.useFakeTimers({ toFake: ['Date'], now: START });
+  // setSystemTime moves only the date; advanceTimersByTime lets time pass on both clocks.
+  vi.useFakeTimers({ toFake: ['Date', 'performance'], now: START });
 });
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllGlobals();
 });
 
 describe('session reuse', () => {
@@ -141,6 +143,27 @@ describe('session reuse', () => {
     }
   });
 
+  it('does not use an answer again after the clock was set back, also when it still reads later than before', async () => {
+    const { server, client } = setup();
+    await client.getSession();
+    vi.advanceTimersByTime(20_000);
+    vi.setSystemTime(START + 10_000);
+    await client.getSession();
+    expect(server.requests).toHaveLength(2);
+  });
+
+  it('counts the time that passed when the clock runs slightly behind', async () => {
+    const { server, client } = setup();
+    await client.getSession();
+    vi.advanceTimersByTime(MAX_AGE_MS - 1);
+    vi.setSystemTime(START + MAX_AGE_MS - 51);
+    await client.getSession();
+    expect(server.requests).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    await client.getSession();
+    expect(server.requests).toHaveLength(2);
+  });
+
   it('with maxAgeMs 0 shares only checks in flight', async () => {
     const { server, client } = setup({ sessionReuse: { maxAgeMs: 0 } });
     await Promise.all([client.getSession(), client.getSession()]);
@@ -181,13 +204,20 @@ describe('session reuse', () => {
     expect(await client.getSession()).toEqual(signedIn('user-a'));
   });
 
-  it('gives waiting callers separate errors, also when the cause cannot be cloned', async () => {
-    const cause = () => undefined;
+  it.each([
+    ['holds a function', { nested: { note: 'offline' }, retry: () => undefined }, { nested: { note: 'offline' } }],
+    ['is a function', () => undefined, undefined]
+  ])('gives waiting callers separate errors when the cause %s', async (_name, cause, copied) => {
     const { client } = setup({ fetch: () => Promise.reject(cause) });
-    const [first, second] = await Promise.all([client.getSession(), client.getSession()]);
-    expect(second).toMatchObject({ ok: false, error: { code: 'AUTHFN_NETWORK_ERROR', details: { cause } } });
-    (first as AuthFnErrorEnvelope).error.details!.cause = 'changed';
-    expect((second as AuthFnErrorEnvelope).error.details!.cause).toBe(cause);
+    const answers = await Promise.all([client.getSession(), client.getSession()]);
+    const [first, second] = answers.map((answer) => (answer as AuthFnErrorEnvelope).error);
+    expect(first).toMatchObject({ code: 'AUTHFN_NETWORK_ERROR', retryable: true });
+    expect(first!.details!.cause).toEqual(copied);
+    expect(second).toEqual(first);
+    if (copied) {
+      (first!.details!.cause as { nested: { note: string } }).nested.note = 'changed';
+      expect(second!.details!.cause).toEqual(copied);
+    }
   });
 
   it.each([undefined, null, -1, Number.NaN, Number.POSITIVE_INFINITY, '60000'])('refuses maxAgeMs %s', (maxAgeMs) => {
@@ -294,6 +324,74 @@ describe('two accounts', () => {
     Object.assign(credentials, before);
     await client.getSession();
     expect(server.checks()).toHaveLength(2);
+  });
+
+  it('does not use an answer again when the CSRF cookie differed as the request left', async () => {
+    // Read as the caller asks, as the request leaves, and then by everyone after.
+    const cookies = ['authfn.csrf=test-csrf-a', 'authfn.csrf=test-csrf-b'];
+    const { client, server } = setup({ cookieAccessor: () => cookies.shift() ?? 'authfn.csrf=test-csrf-a' }, signedIn('user-b'));
+    server.state.hold = true;
+    const waiting = client.getSession();
+    await settle();
+    server.state.hold = false;
+    server.state.answer = signedIn('user-a');
+    // Neither while that check is in flight nor after it answered.
+    expect(actorOf(await client.getSession())).toBe('user-a');
+    server.requests[0]!.release();
+    expect(actorOf(await waiting)).toBe('user-b');
+    await settle();
+    expect(actorOf(await client.getSession())).toBe('user-a');
+    expect(server.checks()).toHaveLength(2);
+  });
+
+  it.each(['kept', 'in flight'])('does not use an answer %s at another page whose relative base URL is another server path', async (when) => {
+    vi.stubGlobal('location', { href: 'https://app.example.com/a/home' });
+    const { client, server } = setup({ baseUrl: './auth' });
+    server.state.hold = when === 'in flight';
+    const first = client.getSession();
+    await settle();
+    server.state.hold = false;
+    vi.stubGlobal('location', { href: 'https://app.example.com/a/settings' });
+    const samePath = client.getSession();
+    await settle();
+    expect(server.checks()).toHaveLength(1);
+    server.state.answer = signedIn('user-b');
+    vi.stubGlobal('location', { href: 'https://app.example.com/b/home' });
+    expect(actorOf(await client.getSession())).toBe('user-b');
+    server.requests[0]!.release();
+    expect([await first, await samePath].map(actorOf)).toEqual(['user-a', 'user-a']);
+    expect(server.checks()).toHaveLength(2);
+  });
+
+  it('does not use an answer again before its token is confirmed', async () => {
+    let confirm!: (token: string) => void;
+    const slow = new Promise<string>((resolve) => { confirm = resolve; });
+    // Read as the first caller asks, slowly as the answer arrives, and then by everyone after.
+    const reads: Array<string | Promise<string>> = ['test-token-a', slow];
+    const { client, server } = setup({ bearerToken: () => reads.shift() ?? 'test-token-a' });
+    // The first caller does not wait for the slow read.
+    expect(actorOf(await client.getSession())).toBe('user-a');
+    server.state.answer = signedIn('user-a2');
+    expect(actorOf(await client.getSession())).toBe('user-a2');
+    confirm('test-token-a');
+    await settle();
+    expect(actorOf(await client.getSession())).toBe('user-a2');
+    expect(server.checks()).toHaveLength(2);
+  });
+
+  it('calls the bearer token function on the options, as other requests do', async () => {
+    const options = {
+      token: 'test-token-a',
+      bearerToken() { return this.token; }
+    };
+    const server = fakeServer();
+    const client = createAuthFnClient(Object.assign(options, {
+      baseUrl: BASE_URL,
+      fetch: server.fetch,
+      sessionReuse: { maxAgeMs: MAX_AGE_MS }
+    }));
+    expect(actorOf(await client.getSession())).toBe('user-a');
+    expect(server.requests[0]!.authorization).toBe('Bearer test-token-a');
   });
 
   it('sends the check with the token the answer is kept for', async () => {
@@ -425,6 +523,20 @@ describe('aborted callers', () => {
     await settle();
     controller.abort();
     expect(actorOf(await answer)).toBe('AUTHFN_NETWORK_ERROR');
+    expect(server.requests).toHaveLength(0);
+  });
+});
+
+describe('a signal aborted by the bearer token function', () => {
+  it('settles the caller at once and sends nothing', async () => {
+    const controller = new AbortController();
+    const { client, server } = setup({
+      bearerToken: () => {
+        controller.abort();
+        return new Promise(() => undefined);
+      }
+    });
+    expect(actorOf(await client.getSession({ signal: controller.signal }))).toBe('AUTHFN_NETWORK_ERROR');
     expect(server.requests).toHaveLength(0);
   });
 });
