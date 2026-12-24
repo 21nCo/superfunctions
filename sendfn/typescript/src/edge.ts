@@ -2,8 +2,14 @@ import { resendAdapter } from './email/resend-adapter';
 import { cloudflareEmailAdapter } from './email/cloudflare-email-adapter';
 import { isBareEmail } from './email/address';
 import { assertCustomEmailHeaders } from './email/headers';
+import {
+  createEmailFailoverRunner,
+  resolveEmailProviderList,
+  type EmailFailoverOptions,
+  type EmailProviderSelection,
+} from './email/failover';
 import type { EdgeEmailTransaction, EdgeWhatsAppTransaction } from './edge-transaction-types';
-import type { EmailProvider } from './email/provider';
+import type { EmailSendAttempt, SendEmailRequest } from './email/provider';
 import type { WhatsAppProvider } from './whatsapp/provider';
 import type {
   SendEmailParams,
@@ -17,6 +23,7 @@ export type {
   CloudflareEmailMessage,
   CloudflareSendEmailBinding,
 } from './email/cloudflare-email-adapter';
+export type { EmailFailureClass, EmailProvider, EmailSendAttempt } from './email/provider';
 export {
   createSendFnDeliveryProvider,
   type SendFnDeliveryProviderOptions,
@@ -24,8 +31,7 @@ export {
   type SendFnEmailClient
 } from './delivery';
 
-export interface SendFnEdgeConfig {
-  emailProvider?: EmailProvider;
+export interface SendFnEdgeConfig extends EmailProviderSelection, EmailFailoverOptions {
   whatsappProvider?: WhatsAppProvider;
   email?: {
     /**
@@ -48,6 +54,8 @@ export interface SendFnEdgeClient {
 }
 
 export function createSendFn(config: SendFnEdgeConfig): SendFnEdgeClient {
+  const emailProviders = resolveEmailProviderList(config);
+  const failover = emailProviders && createEmailFailoverRunner(emailProviders, config);
   let emailInitialized = false;
   let whatsappInitialized = false;
 
@@ -75,13 +83,18 @@ export function createSendFn(config: SendFnEdgeConfig): SendFnEdgeClient {
 
   return {
     async email(params) {
-      const emailProvider = config.emailProvider;
+      // With a list, the checks below run once, against the first provider.
+      const emailProvider = emailProviders?.[0] ?? config.emailProvider;
       if (!emailProvider) throw new Error('SendFn email provider not configured');
       if (params.templateId !== undefined || params.templateData !== undefined) {
         throw new Error('The SendFn edge client does not render templates; provide subject and inline content.');
       }
-      if (params.idempotencyKey && emailProvider.capabilities.supportsIdempotency !== true) {
-        throw new Error('The configured edge email provider does not support idempotency keys.');
+      if (params.idempotencyKey && (emailProviders ?? [emailProvider]).some(
+        (provider) => provider.capabilities.supportsIdempotency !== true
+      )) {
+        throw new Error(emailProviders
+          ? 'Every listed edge email provider must support idempotency keys.'
+          : 'The configured edge email provider does not support idempotency keys.');
       }
       const now = new Date();
       const recipients = toArray(params.to) ?? [];
@@ -109,8 +122,7 @@ export function createSendFn(config: SendFnEdgeConfig): SendFnEdgeClient {
         throw new Error('Invalid subject. Email header values cannot contain line breaks.');
       }
       assertCustomEmailHeaders(params.headers);
-      await ensureEmailInitialized();
-      const response = await emailProvider.sendEmail({
+      const request: SendEmailRequest = {
         idempotencyKey: params.idempotencyKey,
         from: sender.header,
         to: recipients,
@@ -126,10 +138,19 @@ export function createSendFn(config: SendFnEdgeConfig): SendFnEdgeClient {
         tags: params.tags
           ? Object.fromEntries(params.tags.map((tag) => [tag, tag]))
           : undefined,
-      });
+      };
 
-      if (!response.success) {
-        throw new Error(response.error?.message ?? 'SendFn email delivery failed');
+      let sentBy = emailProvider;
+      let response;
+      let attempts: EmailSendAttempt[] | undefined;
+      if (failover) {
+        ({ provider: sentBy, response, attempts } = await failover.send(request));
+      } else {
+        await ensureEmailInitialized();
+        response = await emailProvider.sendEmail(request);
+        if (!response.success) {
+          throw new Error(response.error?.message ?? 'SendFn email delivery failed');
+        }
       }
 
       return {
@@ -141,7 +162,8 @@ export function createSendFn(config: SendFnEdgeConfig): SendFnEdgeClient {
         templateId: params.templateId ?? null,
         templateData: params.templateData ?? null,
         status: 'sent',
-        provider: emailProvider.name,
+        provider: sentBy.name,
+        ...(attempts ? { attempts } : {}),
         providerMessageId: response.providerMessageId ?? response.messageId ?? null,
         deliveredAt: null,
         bouncedAt: null,
@@ -186,7 +208,7 @@ export function createSendFn(config: SendFnEdgeConfig): SendFnEdgeClient {
     },
     async close() {
       await Promise.all([
-        config.emailProvider?.close(),
+        failover ? failover.close() : config.emailProvider?.close(),
         config.whatsappProvider?.close(),
       ]);
     }

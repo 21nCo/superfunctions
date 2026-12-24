@@ -1,4 +1,5 @@
 import {
+  type EmailFailureClass,
   type EmailProvider,
   type EmailProviderCapabilities,
   type SendEmailRequest,
@@ -40,6 +41,38 @@ function metadataHeader(metadata: Record<string, any>): string {
     .replace(/\+/g, '-')
     .replace(/\//g, '_')
     .replace(/=+$/, '');
+}
+
+/** Error names (https://resend.com/docs/api-reference/errors) for a key Resend does not accept, whatever the status. */
+const CREDENTIAL_ERROR_NAMES: ReadonlySet<unknown> = new Set([
+  'missing_api_key',
+  'restricted_api_key',
+  'suspended_api_key',
+  'invalid_permission',
+]);
+
+function responseFailureClass(status: number, name: unknown): EmailFailureClass {
+  // Another request with the same key is still in progress and may send the message.
+  if (name === 'concurrent_idempotent_requests') return 'uncertain';
+  if (CREDENTIAL_ERROR_NAMES.has(name) || status === 401 || status === 429 || status >= 500) return 'failover';
+  return 'never';
+}
+
+/** Only a connection that was never made proves the message was not sent. */
+function requestFailureClass(error: unknown): EmailFailureClass {
+  const cause = (error as { cause?: unknown } | null | undefined)?.cause;
+  return isConnectFailure(error) || isConnectFailure(cause) ? 'failover' : 'uncertain';
+}
+
+function isConnectFailure(error: unknown): boolean {
+  const { code, syscall, errors } = (error ?? {}) as { code?: unknown; syscall?: unknown; errors?: unknown };
+  // Node reports one error per address it tried, for example IPv6 unreachable and IPv4 refused.
+  if (Array.isArray(errors) && errors.length > 0) {
+    return errors.some(isConnectFailure) &&
+      errors.every((entry) => entry?.syscall === 'connect' || isConnectFailure(entry));
+  }
+  return code === 'ECONNREFUSED' || code === 'ENOTFOUND' || code === 'EAI_AGAIN' ||
+    code === 'UND_ERR_CONNECT_TIMEOUT' || (code === 'ETIMEDOUT' && syscall === 'connect');
 }
 
 export class ResendAdapter implements EmailProvider {
@@ -102,13 +135,15 @@ export class ResendAdapter implements EmailProvider {
       const payload = (await response.json().catch(() => ({}))) as ResendEmailResponse;
 
       if (!response.ok) {
+        const { name, message } = payload ?? {};
         return {
           success: false,
           timestamp,
           error: {
-            code: payload.name ?? `RESEND_${response.status}`,
-            message: payload.message ?? 'Resend email request failed',
+            code: name ?? `RESEND_${response.status}`,
+            message: message ?? 'Resend email request failed',
             retryable: response.status === 429 || response.status >= 500,
+            failureClass: responseFailureClass(response.status, name),
           },
         };
       }
@@ -127,6 +162,7 @@ export class ResendAdapter implements EmailProvider {
           code: 'RESEND_REQUEST_FAILED',
           message: error instanceof Error ? error.message : 'Resend request failed',
           retryable: true,
+          failureClass: requestFailureClass(error),
         },
       };
     }

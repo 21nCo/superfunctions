@@ -44,6 +44,21 @@ export interface SendEmailRequest {
   metadata?: Record<string, any>;
 }
 
+/**
+ * What a failed send means for the next provider in an ordered list:
+ * - `failover`: the message was not sent and another provider may succeed.
+ * - `never`: the message itself was refused, so no other provider is tried.
+ * - `uncertain`: the message may have been sent, so another try could duplicate it.
+ */
+export type EmailFailureClass = 'failover' | 'never' | 'uncertain';
+
+/** One provider tried for a message sent through an ordered provider list. */
+export interface EmailSendAttempt {
+  provider: string;
+  outcome: 'sent' | EmailFailureClass;
+  errorCode?: string;
+}
+
 export interface SendEmailResponse {
   success: boolean;
   messageId?: string;
@@ -53,5 +68,7 @@ export interface SendEmailResponse {
     code: string;
     message: string;
     retryable: boolean;
+    /** Treated as `never` when missing. */
+    failureClass?: EmailFailureClass;
   };
 }
