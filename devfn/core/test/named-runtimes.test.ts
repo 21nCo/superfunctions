@@ -368,7 +368,7 @@ it("never removes a declared output that has the shape of another output's stagi
       await up(config, runtime);
       const content = await read(declared);
       expect(content).toContain("DEVFN_INSTANCE_ID=");
-      await expect(up(config, runtime)).rejects.toMatchObject({ code: "DEVFN_ALREADY_RUNNING" });
+      await expect(up(config, runtime)).resolves.toMatchObject({ alreadyRunning: true });
       expect(await read(declared)).toBe(content);
     }
     // Runtime devfn-tmp's output is staging-shaped for runtime x's .env.x: x's start leaves it, while running and once stopped.
@@ -466,7 +466,7 @@ it("releases a stopped runtime's output claim on a retried down when the first r
     expect(released.runtimeDirectory).toBeUndefined();
     expect(released.written.map((item) => path.basename(item.target))).toEqual([".env.a"]);
     expect(await readFile(path.join(claims, `${c.instanceId}.json`), "utf8")).toBe(cClaim);
-    await expect(orchestrator.down({ config, root: primary, stateDir, runtime: "a" })).rejects.toMatchObject({ code: "DEVFN_NOT_RUNNING" });
+    await expect(orchestrator.down({ config, root: primary, stateDir, runtime: "a" })).resolves.toMatchObject({ state: "stopped", alreadyStopped: true });
     // The sibling now takes the released location, while c still holds its own.
     await expect(assertEnvironmentOutputsAvailable(sibling, primary, b)).resolves.toBeUndefined();
     await (await claimEnvironmentOutputs(sibling, primary, b)).commit();
@@ -511,7 +511,7 @@ it("writes nothing into a stopped runtime's runtime directory once down released
     await claim.write(path.join(primary, copy), "SIBLING=1\n", 0o600);
     await claim.commit();
     expect((await orchestrator.status({ config, root: primary, runtime: "a" })).state).toBe("stopped");
-    await expect(orchestrator.down({ config, root: primary, stateDir, runtime: "a" })).rejects.toMatchObject({ code: "DEVFN_NOT_RUNNING" });
+    await expect(orchestrator.down({ config, root: primary, stateDir, runtime: "a" })).resolves.toMatchObject({ state: "stopped", alreadyStopped: true });
     expect(await readFile(path.join(primary, copy), "utf8")).toBe("SIBLING=1\n");
   } finally {
     releases.after = undefined;
@@ -544,7 +544,7 @@ it("writes a stopped prior's receipt copy before its stable receipt, so a siblin
       await claim.write(path.join(primary, copy), "SIBLING=1\n", 0o600);
       await claim.commit();
     };
-    const restarted = await orchestrator.up({ config: moved, root: primary, stateDir, runtime: "a" });
+    const restarted = await orchestrator.up({ config: moved, root: primary, stateDir, runtime: "a", replace: true });
     expect(restarted.state).toBe("ready");
     expect(observed).toEqual({ copyAfterStable: false, copyState: "stopped" });
     expect(await readFile(path.join(primary, copy), "utf8")).toBe("SIBLING=1\n");
@@ -579,7 +579,7 @@ it("gives back a stopped prior invocation's outputs and runtime directory when t
     await new Promise<void>((resolve) => blocker.listen(0, "127.0.0.1", resolve));
     const busy = (blocker.address() as net.AddressInfo).port;
     const failing = validateDevFnConfig({ ...JSON.parse(JSON.stringify(raw)), ports: { web: { env: "PORT", preferred: busy, exact: true } } });
-    await expect(orchestrator.up({ config: failing, root: primary, stateDir, runtime: "a" })).rejects.toMatchObject({ code: "DEVFN_PORT_CONFLICT" });
+    await expect(orchestrator.up({ config: failing, root: primary, stateDir, runtime: "a", replace: true })).rejects.toMatchObject({ code: "DEVFN_PORT_CONFLICT" });
     // a is stopped, so its claim holds nothing; the files it wrote stay its own, and c's claim is untouched.
     expect((await orchestrator.status({ config, root: primary, runtime: "a" })).state).toBe("stopped");
     const restored = await claimOf(a.instanceId);
@@ -892,7 +892,7 @@ it("keeps a once task's completion when its own runtime moves to another runtime
       // An earlier release's receipt has no output claim.
       if (claimless) for (const name of await readdir(path.join(primary, ".devfn", "receipts", "outputs"))) if (name.endsWith(".json")) await rm(path.join(primary, ".devfn", "receipts", "outputs", name));
       // A ready lifecycle replaced under a new runtimeDir (and a changed web command) keeps the completion and runs web.
-      await orchestrator.up(options(configOf("new-run", 60_001)));
+      await orchestrator.up({ ...options(configOf("new-run", 60_001)), replace: true });
       expect(await web(configOf("new-run", 60_001))).toBe("running");
       expect(await runs()).toBe(1);
       // So does a later start after down, reading the moved runtime's earlier directory as its own state.
@@ -901,7 +901,7 @@ it("keeps a once task's completion when its own runtime moves to another runtime
       expect(await runs()).toBe(1);
       // A real input change is still refused, before the ready lifecycle is stopped.
       await writeFile(path.join(primary, "schema.sql"), "create table u();");
-      await expect(orchestrator.up(options(configOf("new-run", 60_003)))).rejects.toMatchObject({ code: "DEVFN_TASK_INPUT_CHANGED" });
+      await expect(orchestrator.up({ ...options(configOf("new-run", 60_003)), replace: true })).rejects.toMatchObject({ code: "DEVFN_TASK_INPUT_CHANGED" });
       expect(await web(configOf("new-run", 60_002))).toBe("running");
       expect(await runs()).toBe(1);
     } finally {
@@ -1503,7 +1503,7 @@ it("keeps a task's input revision while DevFn creates and uses a sibling's neste
     await touch(nested);
     expect(await revision()).toBe(before);
     // A stop with a state directory that never existed refuses, and what it created is DevFn's too.
-    await expect(orchestrator.down({ config: sibling, root: primary, stateDir: path.join(primary, "gone", "state"), runtime: "d" })).rejects.toMatchObject({ code: "DEVFN_NOT_RUNNING" });
+    await expect(orchestrator.down({ config: sibling, root: primary, stateDir: path.join(primary, "gone", "state"), runtime: "d" })).resolves.toMatchObject({ state: "stopped", alreadyStopped: true });
     expect(await revision()).toBe(before);
     // A user's file in a directory DevFn made is an input.
     await writeFile(path.join(primary, "cache", "user.txt"), "mine");
@@ -1565,7 +1565,7 @@ it("keeps a task's input revision when a start into a new nested state directory
     expect((await orchestrator.down({ config: seed("once"), root: primary, stateDir: outside("a-state") })).state).toBe("stopped");
     const legacyBefore = await revision();
     // A stop of d with a new state directory records a claim, which keeps the earlier release's provenance.
-    await expect(orchestrator.down({ config: legacy, root: primary, stateDir: path.join(primary, "fresh", "state"), runtime: "d" })).rejects.toMatchObject({ code: "DEVFN_NOT_RUNNING" });
+    await expect(orchestrator.down({ config: legacy, root: primary, stateDir: path.join(primary, "fresh", "state"), runtime: "d" })).resolves.toMatchObject({ state: "stopped", alreadyStopped: true });
     expect(await revision()).toBe(legacyBefore);
     expect((await orchestrator.up({ config: seed("once"), root: primary, stateDir: outside("a-state") })).state).toBe("ready");
     expect((await orchestrator.down({ config: seed("once"), root: primary, stateDir: outside("a-state") })).state).toBe("stopped");
@@ -1594,9 +1594,11 @@ it("refuses a start or stop that would create state directories when its own cla
     const malformed = `{"version":1,"instanceId":"${instanceId}","targets":["/owned/thing"],"truncated":`;
     await mkdir(path.dirname(claimFile), { recursive: true });
     await writeFile(claimFile, malformed);
-    // A stop of a runtime that is not running is refused before it reads any claim.
-    for (const [command, code] of [[() => orchestrator.down({ config, root: primary, stateDir: path.join(primary, "fresh", "state"), runtime: "b" }), "DEVFN_NOT_RUNNING"], [() => orchestrator.up({ config, root: primary, stateDir: path.join(primary, "fresh", "state"), runtime: "b" }), "DEVFN_RUNTIME_INVALID"]] as const) {
-      await expect(command()).rejects.toMatchObject({ code });
+    // A stop of a runtime that is not running changes nothing and reads no claim.
+    const requested = { config, root: primary, stateDir: path.join(primary, "fresh", "state"), runtime: "b" };
+    for (const refused of [async () => await expect(orchestrator.down(requested)).resolves.toMatchObject({ state: "stopped", alreadyStopped: true }),
+      async () => await expect(orchestrator.up(requested)).rejects.toMatchObject({ code: "DEVFN_RUNTIME_INVALID" })]) {
+      await refused();
       expect(await readFile(claimFile, "utf8")).toBe(malformed);
       await expect(access(path.join(primary, "fresh"))).rejects.toMatchObject({ code: "ENOENT" });
     }
@@ -1731,7 +1733,7 @@ it("keeps a task's input revision through every DevFn write of a failed, retried
       const sample = async () => { seen.push(await revision()); };
       if (variant === "after-a-refused-down") {
         // A stop of a runtime that is not running creates and records nothing.
-        await expect(orchestrator.down({ config: sibling, root: primary, stateDir, runtime })).rejects.toMatchObject({ code: "DEVFN_NOT_RUNNING" });
+        await expect(orchestrator.down({ config: sibling, root: primary, stateDir, runtime })).resolves.toMatchObject({ state: "stopped", alreadyStopped: true });
         await expect(access(path.dirname(stateDir))).rejects.toMatchObject({ code: "ENOENT" });
       }
       // A first start that fails at port reservation, after runtime-id, its locks and registry.json were written.
@@ -1754,7 +1756,7 @@ it("keeps a task's input revision through every DevFn write of a failed, retried
       expect(await revision()).toBe(before);
       lifecycle.read = sample;
       expect((await orchestrator.down({ config: sibling, root: primary, stateDir, runtime })).state).toBe("stopped");
-      await expect(orchestrator.down({ config: sibling, root: primary, stateDir, runtime })).rejects.toMatchObject({ code: "DEVFN_NOT_RUNNING" });
+      await expect(orchestrator.down({ config: sibling, root: primary, stateDir, runtime })).resolves.toMatchObject({ state: "stopped", alreadyStopped: true });
       lifecycle.read = undefined;
       expect(seen.length).toBeGreaterThanOrEqual(6);
       expect([...new Set(seen)]).toEqual([before]);
@@ -1840,7 +1842,7 @@ it("keeps a task's input revision when a start into an existing state directory 
     const withCommon = await revision();
     // Runtime d recorded it and was killed before writing there; e's --trust then writes only trust state into it before e starts.
     await recordStateDirectory(sibling, primary, await resolveInstanceIdentity("killed-state-input", primary, "d"), common);
-    await expect(orchestrator.down({ config: sibling, root: primary, stateDir: common, runtime: "e" })).rejects.toMatchObject({ code: "DEVFN_NOT_RUNNING" });
+    await expect(orchestrator.down({ config: sibling, root: primary, stateDir: common, runtime: "e" })).resolves.toMatchObject({ state: "stopped", alreadyStopped: true });
     await trustProject(primary, path.join(parent, "devfn.json"), common);
     expect((await orchestrator.up({ config: sibling, root: primary, stateDir: common, runtime: "e" })).state).toBe("ready");
     expect((await orchestrator.up({ config: sibling, root: primary, stateDir: common, runtime: "d" })).state).toBe("ready");
@@ -1849,7 +1851,7 @@ it("keeps a task's input revision when a start into an existing state directory 
     // A refused stop naming a source directory records nothing there, so a user's file named like DevFn's stays an input.
     await mkdir(path.join(primary, "src", "tasks"), { recursive: true });
     await writeFile(path.join(primary, "src", "tasks", "seed.sql"), "select 1;");
-    await expect(orchestrator.down({ config: sibling, root: primary, stateDir: path.join(primary, "src"), runtime: "f" })).rejects.toMatchObject({ code: "DEVFN_NOT_RUNNING" });
+    await expect(orchestrator.down({ config: sibling, root: primary, stateDir: path.join(primary, "src"), runtime: "f" })).resolves.toMatchObject({ state: "stopped", alreadyStopped: true });
     const withSrc = await revision();
     await writeFile(path.join(primary, "src", "tasks", "seed.sql"), "select 2;");
     expect(await revision()).not.toBe(withSrc);
@@ -2203,7 +2205,7 @@ it("keeps a ready lifecycle an earlier release started, whose task completion he
     recorded.lastSuccess = { ...recorded.lastSuccess, inputRevision: earlier, stateEntries: undefined };
     await writeFile(journal, JSON.stringify(recorded));
     expect((await orchestrator.status({ config, root: primary })).state).toBe("ready");
-    await expect(orchestrator.up({ config, root: primary, stateDir })).rejects.toMatchObject({ code: "DEVFN_ALREADY_RUNNING" });
+    await expect(orchestrator.up({ config, root: primary, stateDir })).resolves.toMatchObject({ alreadyRunning: true });
     expect((await readFile(log, "utf8")).split("\n").filter(Boolean)).toHaveLength(1);
   } finally {
     await orchestrator.down({ config, root: primary, stateDir }).catch(() => undefined);

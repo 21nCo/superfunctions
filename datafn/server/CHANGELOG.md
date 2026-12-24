@@ -28,6 +28,26 @@
   non-timestamp SQLite integer quarantine, and fail-closed SQLite readback when
   malformed bytes replace a classified text value (DATA-157).
 
+## 0.10.1
+
+Patch release of `@datafn/server` only. Requires `@datafn/core` 0.3.0 and pairs
+with `@datafn/client` 0.2.1.
+
+### Fixed
+
+- Inline `children.*` on a forward self-referential htree relation, in `/query`
+  and in `/transact` query steps, applies the resource's policy to each direct
+  child (DATA-172):
+  - Only fields the read policy allows are returned, and the implicit order uses
+    only those fields.
+  - On resources with the `archivable` or `trash` capability, archived and
+    trashed children are left out unless the query sets
+    `metadata.includeArchived` or `metadata.includeTrashed`.
+
+  Unchanged: children are matched by their stored path, so a row linked only by
+  its foreign key is not returned, and a readable record with a stored path and
+  no children returns `children: []`. `children.**` also behaves as before.
+
 ## 0.10.0
 
 Requires `@datafn/core` 0.3.0. Pairs with `@datafn/client` 0.2.0.
