@@ -22,20 +22,26 @@ const CLOCK_DRIFT = 0.0001;
 /** How one client (one base URL, and one region of a regional client) asks for its session. */
 export interface SessionSource {
   /**
-   * Whether the session cookie is read as the request leaves. A `fetch` the
-   * app passes in may wait first, and by then the cookies can be another
-   * account's without any reading here showing it.
+   * Whether the session cookie may be read later than the request is handed to
+   * `fetch`. Any `fetch` but the browser's own may wait first, and by then the
+   * cookies can be another account's without any reading here showing it.
    */
-  readsCookiesAtDispatch: boolean;
+  mayReadCookiesLate: boolean;
   /** The current bearer token, or the error its provider failed with; never rejects. */
   readToken(): Promise<Credential>;
   /** The rest of what decides whose session a request sent now asks for. */
   readTarget(): Target;
   /**
-   * Sends one check with exactly this credential. `onDispatch` runs right
-   * before the request leaves, which is after the caller's turn has ended.
+   * Sends one check with exactly this credential. A check whose answer others
+   * may get goes to the `url` it is kept for, however late `fetch` resolves it.
+   * `onDispatch` runs right before the request leaves, which is after the
+   * caller's turn has ended.
    */
-  request(credential: Credential, signal?: AbortSignal, onDispatch?: () => void): Promise<SessionAnswer>;
+  request(
+    credential: Credential,
+    signal?: AbortSignal,
+    shared?: { url: string; onDispatch: () => void }
+  ): Promise<SessionAnswer>;
   /** The answer a request gives for this aborted signal. Sends and reports nothing. */
   aborted(signal: AbortSignal): Promise<SessionAnswer>;
 }
@@ -174,7 +180,7 @@ export function createSessionReuse(options: AuthFnSessionReuseOptions | undefine
       startedAt: readClock(),
       // No caller's signal reaches the shared request. With a signal, even one
       // that never aborts, a body that fails to read settles as an error answer.
-      answer: asker.source.request(asker, new AbortController().signal, onDispatch).then((answer) => {
+      answer: asker.source.request(asker, new AbortController().signal, { url: asker.url, onDispatch }).then((answer) => {
         keep(check, answer);
         return answer;
       })
@@ -203,7 +209,7 @@ export function createSessionReuse(options: AuthFnSessionReuseOptions | undefine
     }
 
     let asker: Identity = { source, token: credential.token, ...source.readTarget() };
-    if (asker.csrf !== undefined && !source.readsCookiesAtDispatch) {
+    if (asker.csrf !== undefined && source.mayReadCookiesLate) {
       // Nothing ties the answer to this cookie, so it is for this caller only.
       return source.request(credential, signal);
     }
@@ -260,8 +266,8 @@ export function createSessionSource(options: AuthFnClientOptions): SessionSource
     });
 
   return {
-    // The browser's own fetch takes the cookies as it is called.
-    readsCookiesAtDispatch: fetchImpl === globalThis.fetch,
+    // Without cookies, the bearer token alone decides whose session it is.
+    mayReadCookiesLate: options.credentials !== 'omit' && !isBrowserFetch(fetchImpl),
     readToken: () =>
       // Called on the options object, as the HTTP client calls it.
       resolveToken(typeof options.bearerToken === 'function' ? options.bearerToken.bind(options) : options.bearerToken).then(
@@ -277,11 +283,11 @@ export function createSessionSource(options: AuthFnClientOptions): SessionSource
       }
       return { url: resolveAsFetch(url), csrf };
     },
-    request: (credential, signal, onDispatch) =>
+    request: (credential, signal, shared) =>
       send({
         fetch: (input, init) => {
-          onDispatch?.();
-          return fetchImpl(input, init);
+          shared?.onDispatch();
+          return fetchImpl(shared?.url ?? input, init);
         },
         bearerToken: async () => {
           if ('error' in credential) {
@@ -293,6 +299,18 @@ export function createSessionSource(options: AuthFnClientOptions): SessionSource
       }, signal),
     aborted: (signal) => send({ bearerToken: undefined, onRequestMetric: undefined }, signal)
   };
+}
+
+/**
+ * Whether this is the browser's own `fetch`, which takes the cookies as it is
+ * called. A wrapper is not, also as the global `fetch`: its source is not
+ * native, or, for a bound function or a proxy, does not have this name. The
+ * name is checked too, because monitoring tools make a wrapper's source read
+ * like that of the function it wraps.
+ */
+function isBrowserFetch(fetchImpl: typeof fetch): boolean {
+  return fetchImpl.name === 'fetch'
+    && /^\s*function fetch\(\)\s*\{\s*\[native code\]\s*\}\s*$/.test(Function.prototype.toString.call(fetchImpl));
 }
 
 function sameIdentity(left: Identity, right: Identity): boolean {
