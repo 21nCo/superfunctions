@@ -19,6 +19,10 @@ it('does not report a process as gone when its stat cannot be read for another r
   expect(gone(pid, { platform: 'linux', probe: alive, readStat: fail('EACCES') })).toBe(false);
 });
 
+it.each([null, undefined])('does not report a process as gone when its stat read throws %s', thrown => {
+  expect(gone(pid, { platform: 'linux', probe: alive, readStat: () => { throw thrown; } })).toBe(false);
+});
+
 it.each([['S', false], ['R', false], ['Z', true], ['X', true]])('judges a signalable process by its stat state (%s)', (state, expected) => {
   expect(gone(pid, { platform: 'linux', probe: alive, readStat: () => `${pid} (node (child) x) ${state} 1 14 14 0` })).toBe(expected);
 });

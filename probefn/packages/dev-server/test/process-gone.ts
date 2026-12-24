@@ -6,7 +6,7 @@ export interface ProcessGoneDeps {
   platform?: NodeJS.Platform;
 }
 
-const errorCode = (error: unknown) => (error as NodeJS.ErrnoException).code;
+const errorCode = (error: unknown) => (error as NodeJS.ErrnoException | null | undefined)?.code;
 
 // A zombie has exited; it only lingers until something reaps it, which a
 // container without a reaping init may never do for orphaned descendants.
