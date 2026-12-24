@@ -43,7 +43,8 @@ export interface WorkbenchAppearanceStore {
   load(): AppearanceValue | undefined;
   /**
    * Saves the choices as the active profile. Only the axes changed since this page's last load or save are written
-   * over what is stored now, so a page opened earlier keeps newer choices. Returns false when they could not be stored.
+   * over what is stored now, so a page opened earlier keeps newer choices. With nothing stored, every axis the page
+   * lets the user edit is written. Returns false when they could not be stored.
    */
   save(appearance: SavedAppearance): boolean;
 }
@@ -131,7 +132,7 @@ function saveProfile(profiles: AppearanceProfileStore, appearance: AppearanceVal
 /**
  * Keeps the workbench appearance as the active profile of the profile store, the form `appearanceBootScript` reads.
  * `query` is what the page was seeded with, so its seeded choices do not count as changes the user made. `pagePolicy` is
- * the page's own policy: a reset clears only the axes it lets the user edit.
+ * the page's own policy: a reset clears, and a first save stores, only the axes it lets the user edit.
  */
 export function createWorkbenchAppearanceStore(
   storage: AppearanceProfileStorage = createLocalStorageProfileStorage(),
@@ -182,7 +183,8 @@ export function createWorkbenchAppearanceStore(
         // failed or interrupted save leaves the previous choices in place.
         const { draft, profiles } = openDraft(stored);
         const latest = readSaved(profiles, stored);
-        const choices = latest ? mergeChanges(latest, appearance, unsaved) : appearance;
+        // The first save also stores the choices seeded from the query, but only on the axes this page lets the user edit.
+        const choices = mergeChanges(latest ?? {}, appearance, latest ? unsaved : editableAxes(pagePolicy));
         profiles.remove(WORKBENCH_PROFILE_ID);
         profiles.select(saveProfile(profiles, resolveAppearance(policy, choices, defaults).value).id);
         const next = draft.get(APPEARANCE_PROFILE_STORAGE_KEY);

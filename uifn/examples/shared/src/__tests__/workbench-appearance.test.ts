@@ -209,6 +209,41 @@ describe('workbench appearance store', () => {
     });
   });
 
+  describe('with nothing saved', () => {
+    const query = { theme: 'light', shape: 'square' };
+
+    it('does not store the query shape from the scheme-only page, also on a retry', () => {
+      const storage = fakeLocalStorage();
+      let full = true;
+      const store = openStore({
+        ...storage,
+        setItem: (key, value) => {
+          if (full) throw new DOMException('Quota exceeded', 'QuotaExceededError');
+          storage.setItem(key, value);
+        },
+      }, query, schemeOnlyPolicy(undefined, query));
+      const seeded = seedAppearance(store.load(), query);
+      const expected = { ...defaults, scheme: { ...defaults.scheme, mode: 'dark' } };
+
+      expect(store.save({ ...seeded, scheme: { mode: 'dark' } })).toBe(false);
+      full = false;
+      expect(store.save({ ...seeded, scheme: { mode: 'dark' } })).toBe(true);
+      expect(openStore(storage).load()).toEqual(expected);
+      expect(store.save({ ...seeded, scheme: { mode: 'light' } })).toBe(true);
+      expect(openStore(storage).load()).toEqual({ ...expected, scheme: { ...defaults.scheme, mode: 'light' } });
+    });
+
+    it('stores the query choices with the first save from the page that offers every axis', () => {
+      const storage = fakeLocalStorage();
+      const store = openStore(storage, query);
+      const seeded = seedAppearance(store.load(), query);
+      expect(store.save({ ...seeded, density: 'compact' })).toBe(true);
+      expect(openStore(storage).load()).toEqual({
+        ...defaults, scheme: { ...defaults.scheme, mode: 'light' }, shape: 'square', density: 'compact',
+      });
+    });
+  });
+
   it('keeps a stored direction and contrast on a reset', () => {
     const storage = fakeLocalStorage();
     openStore(storage).save({ ...choices, direction: 'rtl', contrast: 'more' });
