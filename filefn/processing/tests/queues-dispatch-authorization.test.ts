@@ -164,7 +164,7 @@ describe('tenant scope', () => {
 
     expect(expectAuthorized(await scoped(tenantId)).identity.tenantId).toBe(tenantId);
     expect(await scoped(`${tenantId}a`)).toMatchObject({ reason: 'tenant-mismatch' });
-    expect(await scoped(tenantId.replace('\t', ' '))).toMatchObject({ reason: 'tenant-mismatch' });
+    expect(await scoped(tenantId.replaceAll('\t', ' '))).toMatchObject({ reason: 'tenant-mismatch' });
   });
 });
 
