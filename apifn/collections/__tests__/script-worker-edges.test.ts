@@ -153,21 +153,26 @@ describe("a cookie call from a timer after the real worker posted its result", (
   });
 
   it("keeps the result when the host receives the error first", async () => {
-    // Node sends worker errors and messages over separate ports, so hold the result back until the error is handled.
+    // Node sends worker errors and messages over separate ports, so either can come first.
+    // Hold a result that beats the error until the error is handled; one that follows it needs no help.
     const { emit } = Worker.prototype;
     const order: string[] = [];
-    let heldResult: unknown;
+    let errorHandled = false;
+    let heldMessage: unknown[] | undefined;
     vi.spyOn(Worker.prototype, "emit").mockImplementation(function (this: Worker, event: string | symbol, ...args: unknown[]) {
       const deliver = (name: string | symbol, ...values: unknown[]): boolean => {
         if (["error", "message", "exit"].includes(String(name))) order.push(String(name));
         return Reflect.apply(emit, this, [name, ...values]);
       };
-      if (event === "message") {
-        heldResult = args[0];
+      if (event === "message" && !errorHandled) {
+        heldMessage = args;
         return true;
       }
       const handled = deliver(event, ...args);
-      if (event === "error") deliver("message", heldResult);
+      if (event === "error") {
+        errorHandled = true;
+        if (heldMessage) deliver("message", ...heldMessage);
+      }
       return handled;
     });
 
