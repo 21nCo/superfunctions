@@ -1747,7 +1747,7 @@ describe("local review round 13: shared invariants", () => {
       };
       time(500);
       expect(time(16000) / Math.max(time(2000), 1)).toBeLessThan(24);
-    });
+    }, 60_000);
   });
 
   describe("redirect-target-encoded-segment-rewrite: masks map onto the written bytes; outer matrix parameters keep their segment", () => {

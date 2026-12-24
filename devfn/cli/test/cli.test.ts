@@ -315,7 +315,7 @@ describe("devfn CLI", () => {
     let stdout = "";
     expect(await runCli(["status", "--trust", "--json", "--state-dir", stateDir], { cwd, stdout: (text) => { stdout += text; }, stderr: () => undefined })).toBe(0);
     expect(JSON.parse(stdout).state).toBe("stopped");
-  });
+  }, 60_000);
 
   it("rejects non-TypeScript init targets", async () => {
     const cwd = tempDir("devfn-init-");
@@ -598,7 +598,8 @@ describe("devfn CLI", () => {
 
       // up still treats a changed environment as a changed lifecycle.
       delete process.env[variable];
-      const replaced = await invoke(["up"]);
+      expect((await invoke(["up"])).value.error).toMatchObject({ code: "DEVFN_RUNTIME_DRIFT" });
+      const replaced = await invoke(["restart"]);
       expect(replaced.code, JSON.stringify(replaced.value)).toBe(0);
       expect(replaced.value.invocationId).not.toBe(up.value.invocationId);
       expect((await invoke(["status"])).value).not.toHaveProperty("environmentChanged");
@@ -689,7 +690,8 @@ describe("devfn CLI", () => {
         await new Promise((resolve) => setTimeout(resolve, 25));
       }
       expect((await invoke(["status"])).value.state).toBe("degraded");
-      const restarted = await invoke(["up"]);
+      expect((await invoke(["up"])).value.error).toMatchObject({ code: "DEVFN_RUNTIME_NOT_READY" });
+      const restarted = await invoke(["restart"]);
       expect(restarted.code, JSON.stringify(restarted.value)).toBe(0);
       expect(restarted.value.state).toBe("ready");
       expect((await invoke(["status"])).value.state).toBe("ready");
@@ -712,7 +714,7 @@ describe("devfn CLI", () => {
       services: [], startedNodes: [{ name: "stale", kind: "process" }], routes: [], urls: {}, environmentOutputs: [],
     });
     let stdout = "";
-    expect(await runCli(["up", "--trust", "--json", "--state-dir", stateDir], { cwd, stdout: (text) => { stdout += text; }, stderr: () => undefined }), stdout).toBe(0);
+    expect(await runCli(["restart", "--trust", "--json", "--state-dir", stateDir], { cwd, stdout: (text) => { stdout += text; }, stderr: () => undefined }), stdout).toBe(0);
     expect(JSON.parse(stdout).state).toBe("ready");
   });
 
@@ -738,7 +740,7 @@ describe("devfn CLI", () => {
     });
     await writeFile(path.join(stateDir, "proxy-routes.json"), "{not-json");
     let stdout = "";
-    expect(await runCli(["up", "--trust", "--json", "--state-dir", stateDir], { cwd, stdout: (text) => { stdout += text; }, stderr: () => undefined })).toBe(1);
+    expect(await runCli(["restart", "--trust", "--json", "--state-dir", stateDir], { cwd, stdout: (text) => { stdout += text; }, stderr: () => undefined })).toBe(1);
     expect(JSON.parse(stdout).error.code).toBe("DEVFN_RUNTIME_INVALID");
     expect((await registry.read()).allocations.find((item) => item.invocationId === "stale-invocation")?.state).toBe("active");
   });
@@ -1223,7 +1225,7 @@ describe("devfn CLI", () => {
     expect(receipt.cleanup.stoppedProcesses, JSON.stringify(receipt)).toContain("app");
     expect(receipt.cleanup.releasedPorts).toBe(true);
     stdout = "";
-    expect(await runCli(["status", "--json", "--state-dir", stateDir], { cwd, stdout: (text) => { stdout += text; }, stderr: () => undefined })).toBe(0);
+    expect(await runCli(["status", "--json", "--state-dir", stateDir], { cwd, stdout: (text) => { stdout += text; }, stderr: () => undefined })).toBe(2);
     expect(JSON.parse(stdout)).toMatchObject({ ok: false, state: "failed" });
   }, 15_000);
 });

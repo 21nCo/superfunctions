@@ -2,13 +2,12 @@ import { resendAdapter } from './email/resend-adapter';
 import { cloudflareEmailAdapter } from './email/cloudflare-email-adapter';
 import { isBareEmail } from './email/address';
 import { assertCustomEmailHeaders } from './email/headers';
+import type { EdgeEmailTransaction, EdgeWhatsAppTransaction } from './edge-transaction-types';
 import type { EmailProvider } from './email/provider';
 import type { WhatsAppProvider } from './whatsapp/provider';
 import type {
-  EmailTransaction,
   SendEmailParams,
   SendWhatsAppParams,
-  WhatsAppTransaction,
 } from './types';
 
 export { resendAdapter, cloudflareEmailAdapter };
@@ -43,8 +42,8 @@ export interface SendFnEdgeConfig {
 }
 
 export interface SendFnEdgeClient {
-  email(params: SendEmailParams): Promise<EmailTransaction>;
-  whatsapp(params: SendWhatsAppParams): Promise<WhatsAppTransaction>;
+  email(params: SendEmailParams): Promise<EdgeEmailTransaction>;
+  whatsapp(params: SendWhatsAppParams): Promise<EdgeWhatsAppTransaction>;
   close(): Promise<void>;
 }
 
@@ -151,7 +150,7 @@ export function createSendFn(config: SendFnEdgeConfig): SendFnEdgeClient {
         createdAt: now,
         updatedAt: now,
         sentAt: response.timestamp
-      } as EmailTransaction;
+      } as EdgeEmailTransaction;
     },
     async whatsapp(params) {
       await ensureWhatsAppInitialized();
@@ -183,7 +182,7 @@ export function createSendFn(config: SendFnEdgeConfig): SendFnEdgeClient {
         },
         createdAt: now,
         updatedAt: now,
-      } as WhatsAppTransaction;
+      } as EdgeWhatsAppTransaction;
     },
     async close() {
       await Promise.all([
