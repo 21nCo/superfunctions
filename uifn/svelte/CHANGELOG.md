@@ -3,6 +3,7 @@
 ## 0.0.40
 
 - Update dependency pins for the controlled Toast list in @uifn/core.
+- `Toast.Viewport` follows a `$state` `toasts` array that is changed in place, for example with `push`.
 
 ## 0.0.39
 

@@ -167,6 +167,61 @@ describe('toast-controlled: the toasts input after creation', () => {
     toast.destroy();
   });
 
+  it('keeps the newest content when a subscriber changes a toast the update has not reached', () => {
+    const { toast } = setup({ toasts: [{ id: 'a', title: 'a1' }, { id: 'b', title: 'b1', description: 'old' }] });
+    const stop = toast.subscribe(() => {
+      if (toast.state.visible[0].title === 'a2') toast.update({ toasts: [{ id: 'a', title: 'a3' }, { id: 'b', title: 'b3', description: 'new' }] });
+    });
+    toast.update({ toasts: [{ id: 'a', title: 'a2' }, { id: 'b', title: 'b2', description: 'new' }] });
+    stop();
+    expect(toast.state.visible.map(({ title, description }) => [title, description])).toEqual([['a3', undefined], ['b3', 'new']]);
+    toast.destroy();
+  });
+
+  it.each(['ignore', 'allow'] as const)('patches a removed toast that onDismiss lists again before its turn (%s)', (duplicatePolicy) => {
+    const { toast, onAnnounce } = setup({
+      duplicatePolicy,
+      toasts: [{ id: 'a' }, { id: 'b', title: 'b1' }],
+      onDismiss: () => toast.update({ toasts: [{ id: 'b', title: 'b2' }] }),
+    });
+    onAnnounce.mockClear();
+    toast.update({ toasts: [] });
+    expect(toast.state.visible.map(({ id, title }) => [id, title])).toEqual([['b', 'b2']]);
+    expect(onAnnounce).not.toHaveBeenCalled();
+    toast.destroy();
+  });
+
+  it('adds a removed toast again when onDismiss dismisses it and then lists it', () => {
+    const { toast, visible } = setup({
+      toasts: [{ id: 'a' }, { id: 'b' }],
+      onDismiss: (id) => {
+        if (id !== 'a') return;
+        toast.actions.dismiss('b');
+        toast.update({ toasts: [{ id: 'b' }] });
+      },
+    });
+    toast.update({ toasts: [] });
+    expect(visible()).toEqual(['b']);
+    toast.destroy();
+  });
+
+  it.each([
+    ['added', [{ id: 'b', duration: 100 }], 3],
+    ['promoted', [{ id: 'a' }, { id: 'b', duration: 100 }], 1],
+  ] as const)('uses the duration onAnnounce lists for a toast being %s', (_case, toasts, limit) => {
+    const { toast, visible, onDismiss, scheduler } = setup({
+      limit,
+      toasts: [{ id: 'a' }],
+      onAnnounce: (id) => { if (id === 'b') toast.update({ toasts: [{ id: 'b', duration: null }] }); },
+    });
+    toast.update({ toasts });
+    if (limit === 1) toast.actions.dismiss('a');
+    scheduler.advanceBy(1000);
+    expect(visible()).toEqual(['b']);
+    expect(onDismiss.mock.calls.filter(([id]) => id === 'b')).toEqual([]);
+    toast.destroy();
+  });
+
   it('times out a listed toast, and an unchanged list does not restart its timer', () => {
     const { toast, visible, onDismiss, scheduler } = setup({ duration: 100, toasts: [] });
     toast.update({ toasts: [{ id: 'a' }] });
