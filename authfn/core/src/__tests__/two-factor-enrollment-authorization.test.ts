@@ -62,6 +62,12 @@ async function signedInUser(authorizeEnrollment?: Authorize) {
     cookie,
     csrf,
     userId: account!.id,
+    storePrimaryEmail: (primaryEmail: string | null | undefined) => config.database.update({
+      model: 'users',
+      namespace: 'authfn',
+      where: [{ field: 'id', operator: 'eq', value: account!.id }],
+      data: { primaryEmail }
+    }),
     enroll: () => post('/2fa/enroll', {}, signedIn),
     confirm: (secret: string) => post('/2fa/confirm', { code: generateTwoFactorTotp(secret, now) }, signedIn),
     disable: (code: string) => post('/2fa/disable', { code }, signedIn),
@@ -147,6 +153,24 @@ describe('two-factor authorizeEnrollment', () => {
       [{ id: user.userId, primaryEmail: EMAIL }],
       [{ id: user.userId, primaryEmail: EMAIL }]
     ]);
+  });
+
+  it.each([null, undefined])('omits primaryEmail on enroll and confirm when the database holds %s', async (stored) => {
+    const user = await signedInUser(authorize);
+    await user.storePrimaryEmail(stored);
+    const enrolled = await user.enroll();
+    expect(enrolled.status).toBe(200);
+    expect((await user.confirm(enrolled.body.data.secret)).status).toBe(200);
+
+    // A policy that refuses users without an email by checking for undefined.
+    authorize.mockImplementation(({ primaryEmail }) => primaryEmail !== undefined);
+    expectForbidden(await user.enroll());
+    expectForbidden(await user.confirm(enrolled.body.data.secret));
+
+    expect(authorize).toHaveBeenCalledTimes(4);
+    for (const [subject] of authorize.mock.calls) {
+      expect(subject).toStrictEqual({ id: user.userId });
+    }
   });
 
   it('lets every signed-in user enroll when the callback is omitted', async () => {

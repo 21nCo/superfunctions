@@ -152,14 +152,19 @@ function createTwoFactorSchema(): AuthFnSchemaDefinition['schemas'] {
 /** Fails closed: only `true` from the app's callback lets the user enroll. */
 async function assertEnrollmentAllowed(
   config: TwoFactorPluginRuntimeConfig,
-  user: TwoFactorEnrollmentUser
+  user: { id: string; primaryEmail?: string | null }
 ): Promise<void> {
   if (config.authorizeEnrollment === undefined) {
     return;
   }
+  // SQL adapters return a missing email as null; the callback's contract is that it is absent.
+  const subject: TwoFactorEnrollmentUser = { id: user.id };
+  if (user.primaryEmail != null) {
+    subject.primaryEmail = user.primaryEmail;
+  }
   let allowed: unknown;
   try {
-    allowed = await config.authorizeEnrollment({ id: user.id, primaryEmail: user.primaryEmail });
+    allowed = await config.authorizeEnrollment(subject);
   } catch {
     // The callback's error may name internal policy or services, so it is not passed on.
     allowed = false;
