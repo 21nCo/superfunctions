@@ -1,8 +1,11 @@
 import { spawn } from "node:child_process";
 import { execFile } from "node:child_process";
 import { writeFile } from "node:fs/promises";
+import { Agent, request as httpRequest, validateHeaderValue, type IncomingMessage } from "node:http";
+import type { LookupFunction } from "node:net";
 import { resolve } from "node:path";
-import { promisify } from "node:util";
+import { buffer } from "node:stream/consumers";
+import { debuglog, promisify } from "node:util";
 import {
   createSecurityScanner,
   findingMeetsSeverity,
@@ -190,6 +193,7 @@ async function runEnvRun(parsed: ParsedArgs): Promise<void> {
 }
 
 function runtimeFromArgs(parsed: ParsedArgs) {
+  assertNoNodeDebug();
   // Prefer env vars for the endpoint/API key so credentials need not appear in
   // the process argument list (visible via `ps`/shell history).
   const endpoint = optionalString(parsed.values.endpoint) ?? process.env.SECFN_ENDPOINT;
@@ -197,25 +201,83 @@ function runtimeFromArgs(parsed: ParsedArgs) {
   const environment = optionalString(parsed.values.environment) ?? process.env.SECFN_ENVIRONMENT;
   if (!endpoint) throw new Error("--endpoint or SECFN_ENDPOINT is required");
   if (!apiKey) throw new Error("--api-key or SECFN_API_KEY is required");
-  assertPrivateEndpoint(endpoint);
+  const { protocol } = assertPrivateEndpoint(endpoint);
+  assertSendableApiKey(apiKey);
   return createSecFnRuntime({
     endpoint,
     apiKey,
     environment,
     // A followed redirect could leave the checked endpoint for plain HTTP.
-    fetch: (input, init) => fetch(input, { ...init, redirect: "error" }),
+    fetch: protocol === "http:" ? fetchFromLoopback : (input, init) => fetch(input, { ...init, redirect: "error" }),
   });
 }
 
+/** The `env` commands run only without Node's debug output. Node reads NODE_DEBUG when it starts and ignores an empty value. */
+function assertNoNodeDebug(): void {
+  const categories = ["child_process", "fetch", "http", "https", "net", "stream", "tls", "undici"];
+  if (process.env.NODE_DEBUG || categories.some((category) => debuglog(category).enabled)) {
+    throw new Error("secfn env does not run with Node's debug output on. Clear NODE_DEBUG and start again");
+  }
+}
+
 /** The API key and secrets cross the network in the clear over plain HTTP. */
-function assertPrivateEndpoint(endpoint: string): void {
+function assertPrivateEndpoint(endpoint: string): URL {
   const url = URL.canParse(endpoint) ? new URL(endpoint) : undefined;
-  if (url?.protocol === "https:") return;
+  if (url?.protocol === "https:") return url;
   // URL parsing normalises IPv4 forms, so a 127.x.x.x hostname is an address.
   const loopback = /^(localhost|127\.\d+\.\d+\.\d+|\[::1\])$/;
-  if (url?.protocol === "http:" && loopback.test(url.hostname)) return;
+  if (url?.protocol === "http:" && loopback.test(url.hostname)) {
+    // node:http treats port 0 as unset, not as a port.
+    if (url.port === "0") throw new Error("The endpoint must not use port 0: give the port the SecFn server listens on");
+    return url;
+  }
   throw new Error("The endpoint must use https:// (http:// is allowed only for localhost, 127.0.0.0/8 and [::1])");
 }
+
+/** Checks the API key once, before any request, so that both transports report an invalid one in the same way. */
+function assertSendableApiKey(apiKey: string): void {
+  try {
+    // `Headers` trims the value as `fetch` does, but accepts control characters that node:http refuses.
+    new Headers({ authorization: `Bearer ${apiKey}` }).forEach((value, name) => validateHeaderValue(name, value));
+  } catch {
+    throw new Error("The API key contains a character that cannot be sent, such as a line break. Check --api-key or SECFN_API_KEY");
+  }
+}
+
+/**
+ * Answers for `localhost`, the only name accepted over plain HTTP, without the system resolver.
+ * The order is fixed: 127.0.0.1 is tried only when nothing answers on ::1.
+ */
+const loopbackLookup: LookupFunction = (_hostname, options, callback) => {
+  const addresses = [{ address: "::1", family: 6 }, { address: "127.0.0.1", family: 4 }];
+  if (options.all) callback(null, addresses);
+  else callback(null, addresses[0].address, addresses[0].family);
+};
+
+/**
+ * Sends a plain HTTP request straight to this machine, without the global
+ * `fetch`, a proxy set in the environment or the system resolver.
+ * Redirects are not followed: the runtime client rejects any non-2xx response.
+ */
+const fetchFromLoopback: typeof fetch = async (input, init) => {
+  const request = httpRequest(String(input), {
+    method: init?.method,
+    // An agent of our own, because the global one can be set up to use a proxy.
+    agent: new Agent({ autoSelectFamily: true, lookup: loopbackLookup }),
+  });
+  // Set on the request, not passed in the options above.
+  new Headers(init?.headers).forEach((value, name) => { request.setHeader(name, value); });
+  const response = await new Promise<IncomingMessage>((resolveResponse, reject) => {
+    const noResponse = () => reject(new Error("The SecFn server closed or upgraded the connection without sending a response"));
+    request.on("response", resolveResponse);
+    request.on("error", (error: NodeJS.ErrnoException) => error.code === "ECONNRESET" ? noResponse() : reject(error));
+    // Node ends an unexpected upgrade without an error event.
+    request.on("close", noResponse);
+    request.end(init?.body);
+  });
+  const body = await buffer(response);
+  return new Response(body.length > 0 ? body : null, { status: response.statusCode });
+};
 
 function parseArgs(argv: string[]): ParsedArgs {
   const values: Record<string, string | boolean> = {};

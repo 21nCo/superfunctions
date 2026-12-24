@@ -1,8 +1,15 @@
+import { spawn } from "node:child_process";
+import dns from "node:dns";
 import { once } from "node:events";
-import { readFile } from "node:fs/promises";
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { Agent, createServer, type RequestListener } from "node:http";
+import { connect, type AddressInfo, type TcpSocketConnectOpts } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { text } from "node:stream/consumers";
+import { fileURLToPath } from "node:url";
+import { build } from "tsup";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { runSecFnCli } from "./run.js";
 
 const HTTPS_ENDPOINT = "https://app.test/secfn";
@@ -12,6 +19,22 @@ let fetchMock: ReturnType<typeof vi.fn>;
 function stubSecrets(secrets: Record<string, string>): void {
   fetchMock = vi.fn(async () => Response.json({ ok: true, data: { name: "prod", secrets } }));
   vi.stubGlobal("fetch", fetchMock);
+}
+
+const SECRETS_BODY = JSON.stringify({ ok: true, data: { name: "prod", secrets: { SERVICE_PASSWORD: "test-password" } } });
+const RESOLVE_PATH = "/secfn/runtime/secret-sets/prod/resolve";
+
+/** Runs `action` with the port of a real server on 127.0.0.1. */
+async function withServer(listener: RequestListener, action: (port: number) => Promise<void>): Promise<void> {
+  const server = createServer(listener);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try {
+    await action((server.address() as AddressInfo).port);
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
 }
 
 const pull = (...args: string[]) => runSecFnCli(["env", "pull", "--set", "prod", ...args]);
@@ -44,6 +67,7 @@ beforeEach(() => {
   vi.stubEnv("SECFN_ENDPOINT", HTTPS_ENDPOINT);
   vi.stubEnv("SECFN_API_KEY", "example-api-key");
   vi.stubEnv("SECFN_ENVIRONMENT", undefined);
+  vi.stubEnv("NODE_DEBUG", undefined);
   vi.spyOn(console, "log").mockImplementation(() => {});
   stubSecrets({ SERVICE_PASSWORD: "test-password" });
 });
@@ -82,16 +106,275 @@ describe("endpoint check", () => {
   });
 
   it.each([
-    HTTPS_ENDPOINT,
-    "http://localhost:3000/secfn",
-    "http://127.0.0.1:3000",
-    "http://127.8.9.10",
-    "http://[::1]:3000",
-  ])("allows %s", async (endpoint) => {
-    await pull("--endpoint", endpoint);
+    "http://localhost:0/secfn",
+    "http://127.0.0.1:0/secfn",
+    "http://[::1]:0/secfn",
+  ])("refuses port 0 in %s for both commands before any connection", async (endpoint) => {
+    // Nothing here may really connect.
+    const createConnection = vi.spyOn(Agent.prototype as unknown as { createConnection: typeof connect }, "createConnection")
+      .mockImplementation(() => { throw new Error("a connection was attempted"); });
+    vi.stubEnv("SECFN_ENDPOINT", endpoint);
+
+    await expect(pull()).rejects.toThrow(/port 0/);
+    await expect(runSecFnCli(["env", "run", "--set", "prod", "--", process.execPath, "-e", ""])).rejects.toThrow(/port 0/);
+
+    expect(createConnection).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("allows https:// and tells fetch to refuse redirects", async () => {
+    await pull("--endpoint", HTTPS_ENDPOINT);
 
     expect(fetchMock).toHaveBeenCalledOnce();
-    expect(String(fetchMock.mock.calls[0]?.[0]).startsWith(`${endpoint}/runtime/`)).toBe(true);
+    expect(fetchMock).toHaveBeenCalledWith(
+      `${HTTPS_ENDPOINT}/runtime/secret-sets/prod/resolve`,
+      expect.objectContaining({ redirect: "error" }),
+    );
+  });
+
+  it.each([
+    ["http://localhost:3000/secfn", "localhost", 3000],
+    ["http://127.0.0.1:3000/secfn", "127.0.0.1", 3000],
+    ["http://127.8.9.10/secfn", "127.8.9.10", 80],
+    ["http://[::1]:3000/secfn", "::1", 3000],
+  ])("allows %s", async (endpoint, host, port) => {
+    const requested: string[] = [];
+    await withServer((request, response) => {
+      requested.push(request.url ?? "");
+      response.end(SECRETS_BODY);
+    }, async (serverPort) => {
+      // Not every machine answers on each address, so the connection is made to the test server.
+      const createConnection = vi.spyOn(Agent.prototype as unknown as { createConnection: typeof connect }, "createConnection")
+        .mockImplementation(() => connect(serverPort, "127.0.0.1"));
+
+      await pull("--endpoint", endpoint);
+
+      expect(createConnection).toHaveBeenCalledOnce();
+      expect(createConnection.mock.calls[0]?.[0]).toMatchObject({ host, port });
+      expect(requested).toEqual([RESOLVE_PATH]);
+      expect(console.log).toHaveBeenCalledWith("SERVICE_PASSWORD=test-password");
+    });
+  });
+});
+
+describe("API key check", () => {
+  it.each([
+    ["a character outside Latin-1", "example-\u2026-key"],
+    ["a line break", "example-\n-key"],
+    ["a control character", "example-\u0001-key"],
+  ])("refuses a key with %s for both commands before an https:// request", async (_name, apiKey) => {
+    await expect(pull("--api-key", apiKey)).rejects.toThrow(/API key contains/);
+    vi.stubEnv("SECFN_API_KEY", apiKey);
+    await expect(pull()).rejects.toThrow(/API key contains/);
+    await expect(runSecFnCli(["env", "run", "--set", "prod", "--", process.execPath, "-e", ""])).rejects.toThrow(/API key contains/);
+
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("accepts a key that ends in a line break, which fetch trims", async () => {
+    vi.stubEnv("SECFN_API_KEY", "example-api-key\n");
+
+    await pull();
+
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+});
+
+describe("plain HTTP to this machine", () => {
+  it("connects to loopback for both commands without fetch or the system resolver", async () => {
+    const requests: unknown[] = [];
+    await withServer((request, response) => {
+      const { method, url, headers, socket } = request;
+      requests.push([method, url, headers.authorization, socket.remoteAddress]);
+      response.end(SECRETS_BODY);
+    }, async (port) => {
+      vi.stubEnv("SECFN_ENDPOINT", `http://localhost:${port}/secfn`);
+      const lookup = vi.spyOn(dns, "lookup").mockImplementation((() => {
+        throw new Error("the system resolver was asked for localhost");
+      }) as unknown as typeof dns.lookup);
+
+      await pull();
+      await expectChildEnv({ SERVICE_PASSWORD: "test-password" });
+
+      expect(lookup).not.toHaveBeenCalled();
+    });
+
+    expect(requests).toEqual(Array(2).fill(["POST", RESOLVE_PATH, "Bearer example-api-key", "127.0.0.1"]));
+    expect(console.log).toHaveBeenCalledWith("SERVICE_PASSWORD=test-password");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("tries ::1 before 127.0.0.1 for localhost", async () => {
+    await withServer((_request, response) => { response.end(SECRETS_BODY); }, async (serverPort) => {
+      // Not every machine has ::1, so this reads the order from the connection options.
+      const createConnection = vi.spyOn(Agent.prototype as unknown as { createConnection: typeof connect }, "createConnection")
+        .mockImplementation(() => connect(serverPort, "127.0.0.1"));
+
+      await pull("--endpoint", "http://localhost:3000");
+
+      const options = createConnection.mock.calls[0]?.[0] as unknown as TcpSocketConnectOpts;
+      expect(options.autoSelectFamily).toBe(true);
+      const answer = vi.fn();
+      options.lookup?.("localhost", { all: true }, answer);
+      expect(answer).toHaveBeenCalledWith(null, [{ address: "::1", family: 6 }, { address: "127.0.0.1", family: 4 }]);
+    });
+  });
+
+  it.each([
+    ["a character outside Latin-1", "example-\u2026-key"],
+    ["a line break", "example-\n-key"],
+    ["a control character", "example-\u0001-key"],
+  ])("rejects an API key with %s for both commands before any connection", async (_name, apiKey) => {
+    const createConnection = vi.spyOn(Agent.prototype as unknown as { createConnection: typeof connect }, "createConnection")
+      .mockImplementation(() => { throw new Error("a connection was attempted"); });
+    vi.stubEnv("SECFN_ENDPOINT", "http://127.0.0.1:3000/secfn");
+    vi.stubEnv("SECFN_API_KEY", apiKey);
+
+    await expect(pull()).rejects.toThrow();
+    await expect(runSecFnCli(["env", "run", "--set", "prod", "--", process.execPath, "-e", ""])).rejects.toThrow();
+
+    expect(createConnection).not.toHaveBeenCalled();
+    expect(process.exitCode).toBeUndefined();
+  });
+
+  it("fails when nothing listens", async () => {
+    let closedPort = 0;
+    await withServer(() => {}, async (port) => { closedPort = port; });
+
+    await expect(pull("--endpoint", `http://localhost:${closedPort}`)).rejects.toThrow();
+  });
+});
+
+describe("plain HTTP connection that ends without a response", () => {
+  const endings: Array<[string, RequestListener]> = [
+    ["upgrades", (_request, response) => { response.writeHead(101, { connection: "Upgrade", upgrade: "test" }).end(); }],
+    ["closes", (request) => { request.socket.destroy(); }],
+  ];
+  const commands: Array<[string, () => Promise<void>]> = [
+    ["pull", () => pull()],
+    ["run", () => runSecFnCli(["env", "run", "--set", "prod", "--", process.execPath, "-e", ""])],
+  ];
+  const cases = endings.flatMap(([ending, listener]) =>
+    commands.map(([command, action]) => ({ command, ending, listener, action })));
+
+  it.each(cases)("fails env $command when the server $ending the connection", async ({ listener, action }) => {
+    await withServer(listener, async (port) => {
+      vi.stubEnv("SECFN_ENDPOINT", `http://127.0.0.1:${port}/secfn`);
+
+      await expect(action()).rejects.toThrow(/without sending a response/);
+
+      expect(console.log).not.toHaveBeenCalled();
+      // `env run` sets the exit code only once its command has run.
+      expect(process.exitCode).toBeUndefined();
+    });
+  });
+});
+
+describe("output of the CLI process", () => {
+  let folder: string;
+
+  // These tests read all that the CLI prints, and Node reads NODE_DEBUG only when it starts, so they run it in a process of its own.
+  beforeAll(async () => {
+    folder = await mkdtemp(join(tmpdir(), "secfn-cli-process-"));
+    const source = (path: string) => fileURLToPath(new URL(path, import.meta.url));
+    await build({
+      config: false,
+      silent: true,
+      entry: { cli: source("./cli.ts") },
+      outDir: folder,
+      format: "esm",
+      target: "es2022",
+      outExtension: () => ({ js: ".mjs" }),
+      noExternal: [/^@secfn\//],
+      esbuildOptions: (options) => {
+        options.alias = {
+          "@secfn/core": source("../../core/src/index.ts"),
+          "@secfn/runtime": source("../../runtime/src/index.ts"),
+        };
+      },
+    });
+  });
+
+  afterAll(() => rm(folder, { recursive: true, force: true }));
+
+  async function runProcess(args: string[], env: Record<string, string>, nodeOptions: string[] = []) {
+    const child = spawn(process.execPath, [...nodeOptions, join(folder, "cli.mjs"), "env", ...args], {
+      env: { ...process.env, ...env },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const [stdout, stderr, [code]] = await Promise.all([text(child.stdout), text(child.stderr), once(child, "close")]);
+    return { code, stdout, stderr };
+  }
+
+  it.each([
+    ["http", "pull", []],
+    ["http", "run", ["--", process.execPath, "-e", ""]],
+    ["https", "pull", []],
+    ["https", "run", ["--", process.execPath, "-e", ""]],
+  ])("refuses an API key with a line break for an %s:// endpoint and env %s with a message of its own", async (scheme, command, rest) => {
+    const { code, stdout, stderr } = await runProcess([command, "--set", "prod", ...rest], {
+      // Port 9 is never reached: the key is refused before any request.
+      SECFN_ENDPOINT: `${scheme}://127.0.0.1:9/secfn`,
+      SECFN_API_KEY: "example-first\nsample-second",
+    });
+
+    expect(code).toBe(1);
+    expect(stderr).toContain("The API key contains a character that cannot be sent");
+    expect(stdout + stderr).not.toMatch(/example|first|sample|second/);
+  });
+
+  const commands: Array<[string, string[]]> = [
+    ["pull", []],
+    ["run", ["--", process.execPath, "-e", "console.log('child started')"]],
+  ];
+
+  /** Runs `env <command>` with NODE_DEBUG set to `value` against a server that counts its requests. */
+  async function runWithNodeDebug(value: string, command: string, rest: string[], nodeOptions?: string[]) {
+    let requests = 0;
+    let result: Awaited<ReturnType<typeof runProcess>> | undefined;
+    await withServer((_request, response) => {
+      requests += 1;
+      response.end(SECRETS_BODY);
+    }, async (port) => {
+      result = await runProcess([command, "--set", "prod", ...rest], {
+        SECFN_ENDPOINT: `http://127.0.0.1:${port}/secfn`,
+        NODE_DEBUG: value,
+      }, nodeOptions);
+    });
+    return { ...result!, requests };
+  }
+
+  it.each(["net", "http", "child_process", "*", "unknown-name"].flatMap((value) =>
+    commands.map(([command, rest]) => ({ value, command, rest }))))(
+    "refuses to start env $command with NODE_DEBUG=$value",
+    async ({ value, command, rest }) => {
+      const { code, stdout, stderr, requests } = await runWithNodeDebug(value, command, rest);
+
+      expect(code).toBe(1);
+      expect(stderr).toContain("Clear NODE_DEBUG");
+      expect(requests).toBe(0);
+      expect(stdout).toBe("");
+      expect(stderr).not.toMatch(/example-api-key|test-password/);
+    },
+  );
+
+  it.each(["http", "child_process"].flatMap((value) =>
+    commands.map(([command, rest]) => ({ value, command, rest }))))(
+    "refuses to start env $command when Node itself started with NODE_DEBUG=$value",
+    async ({ value, command, rest }) => {
+      const clear = ["--import", "data:text/javascript,delete process.env.NODE_DEBUG"];
+      const { code, stdout, stderr, requests } = await runWithNodeDebug(value, command, rest, clear);
+
+      expect({ code, stdout, requests }).toEqual({ code: 1, stdout: "", requests: 0 });
+      expect(stderr).toContain("Clear NODE_DEBUG");
+    },
+  );
+
+  it.each(commands)("runs env %s with an empty NODE_DEBUG, which Node ignores", async (command, rest) => {
+    const { code, stdout, stderr, requests } = await runWithNodeDebug("", command, rest);
+
+    expect({ code, stderr, requests }).toEqual({ code: 0, stderr: "", requests: 1 });
+    expect(stdout.trim()).toBe(command === "pull" ? "SERVICE_PASSWORD=test-password" : "child started");
   });
 });
 
@@ -99,30 +382,24 @@ describe("redirects", () => {
   it.each([302, 307])("refuses a %i for both commands without requesting its target", async (status) => {
     vi.unstubAllGlobals();
     const requested: string[] = [];
-    const server = createServer((request, response) => {
+    await withServer((request, response) => {
       requested.push(request.url ?? "");
       if (request.url?.startsWith("/secfn/")) {
         response.writeHead(status, { location: "/elsewhere" }).end();
       } else {
         response.writeHead(200, { "content-type": "application/json" });
-        response.end(JSON.stringify({ ok: true, data: { name: "prod", secrets: { SERVICE_PASSWORD: "test-password" } } }));
+        response.end(SECRETS_BODY);
       }
-    });
-    server.listen(0, "127.0.0.1");
-    await once(server, "listening");
-    try {
-      vi.stubEnv("SECFN_ENDPOINT", `http://127.0.0.1:${(server.address() as AddressInfo).port}/secfn`);
+    }, async (port) => {
+      vi.stubEnv("SECFN_ENDPOINT", `http://127.0.0.1:${port}/secfn`);
 
       await expect(pull()).rejects.toThrow();
       await expect(runSecFnCli(["env", "run", "--set", "prod", "--", process.execPath, "-e", ""])).rejects.toThrow();
 
-      expect(requested).toEqual(Array(2).fill("/secfn/runtime/secret-sets/prod/resolve"));
+      expect(requested).toEqual(Array(2).fill(RESOLVE_PATH));
       expect(console.log).not.toHaveBeenCalled();
       expect(process.exitCode).toBeUndefined();
-    } finally {
-      server.closeAllConnections();
-      server.close();
-    }
+    });
   });
 });
 
@@ -142,9 +419,13 @@ describe("env run child environment", () => {
   });
 
   it("drops an API key spelled in another case where names ignore case", async () => {
-    vi.stubEnv("SecFn_Api_Key", "example-api-key");
-
-    await asPlatform("win32", () => expectChildEnv({ SecFn_Api_Key: null }));
+    // Set directly: on Windows this is the variable stubbed in beforeEach, and a second stub would save the stubbed value as the original.
+    process.env.SecFn_Api_Key = "example-api-key";
+    try {
+      await asPlatform("win32", () => expectChildEnv({ SecFn_Api_Key: null }));
+    } finally {
+      delete process.env.SecFn_Api_Key;
+    }
   });
 
   it("still passes a secret of that name from the set", async () => {
