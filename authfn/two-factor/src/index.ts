@@ -1,7 +1,12 @@
 import type { Route } from '@superfunctions/http';
-import type { TwoFactorPluginConfig, TwoFactorPluginRuntimeConfig } from 'authfn/plugin-types';
+import type {
+  TwoFactorEnrollmentUser,
+  TwoFactorPluginConfig,
+  TwoFactorPluginRuntimeConfig
+} from 'authfn/plugin-types';
 import {
   AUTHFN_LEGACY_USER_REFERENCE_MAX_LENGTH,
+  AuthFnTwoFactorEnrollmentForbiddenError,
   type AuthFnPlugin,
   type AuthFnPluginRuntimeContext,
   type AuthFnSchemaDefinition
@@ -23,6 +28,7 @@ import { emitAuthEvent, eventRequestId } from 'authfn/core/observability';
 import { readPluginRuntimeConfig } from 'authfn/core/plugin-runtime';
 
 export type {
+  TwoFactorEnrollmentUser,
   TwoFactorPluginConfig,
   TwoFactorPluginRuntimeConfig
 } from 'authfn/plugin-types';
@@ -143,6 +149,26 @@ function createTwoFactorSchema(): AuthFnSchemaDefinition['schemas'] {
   ];
 }
 
+/** Fails closed: only `true` from the app's callback lets the user enroll. */
+async function assertEnrollmentAllowed(
+  config: TwoFactorPluginRuntimeConfig,
+  user: TwoFactorEnrollmentUser
+): Promise<void> {
+  if (config.authorizeEnrollment === undefined) {
+    return;
+  }
+  let allowed: unknown;
+  try {
+    allowed = await config.authorizeEnrollment({ id: user.id, primaryEmail: user.primaryEmail });
+  } catch {
+    // The callback's error may name internal policy or services, so it is not passed on.
+    allowed = false;
+  }
+  if (allowed !== true) {
+    throw new AuthFnTwoFactorEnrollmentForbiddenError();
+  }
+}
+
 function createTwoFactorRoutes(ctx: AuthFnPluginRuntimeContext): Route[] {
   const config = readPluginRuntimeConfig<TwoFactorPluginRuntimeConfig>(ctx, 'twoFactor');
 
@@ -157,6 +183,7 @@ function createTwoFactorRoutes(ctx: AuthFnPluginRuntimeContext): Route[] {
       handler: async (request) => {
         const state = await requireCookieSession(ctx.config, request);
         assertValidCsrf(request, state);
+        await assertEnrollmentAllowed(config, state.user);
         const created = await createTwoFactorEnrollment(ctx.config, state.user, config);
         return jsonSuccess(request, {
           enrollmentId: created.enrollment.id,
@@ -176,6 +203,7 @@ function createTwoFactorRoutes(ctx: AuthFnPluginRuntimeContext): Route[] {
       handler: async (request) => {
         const state = await requireCookieSession(ctx.config, request);
         assertValidCsrf(request, state);
+        await assertEnrollmentAllowed(config, state.user);
         const body = await request.json() as { code?: string };
         const enrollment = await confirmTwoFactorEnrollment(ctx.config, state.user.id, body.code ?? '', config);
         const methods = await appendTwoFactorMethodToSession(ctx.config, state.session.id);
