@@ -171,13 +171,18 @@ function rootComponent(primitive) {
     ${value} = next;
     ${callback}?.(next);
   };`).join('\n');
-  const nativeHandler = nativeInput ? `  const handleInput = (event: Event) => {
-    ${valueNames[0]} = (event.currentTarget as ${nativeElement}).value as typeof ${valueNames[0]};
+  // A textarea never lost its text to a missing value; an input does, unless its default shows it is the person's.
+  const keepTyped = element === 'textarea' ? 'true' : 'rest.defaultValue !== undefined';
+  const nativeHandler = nativeInput ? `  const typedText = createSvelteTypedText(() => ${valueNames[0]}, (text) => {
+    ${valueNames[0]} = text as typeof ${valueNames[0]};
+  });
+  const handleInput = (event: Event) => {
+    typedText.take(event.currentTarget as ${nativeElement});
     (oninput as ((event: Event) => void) | null | undefined)?.(event);
   };` : '';
   const runtimeEntries = [
     '...rest',
-    ...valueNames,
+    ...(nativeInput ? [`${valueNames[0]}: typedText.handOn(${valueNames[0]}, ${keepTyped})`] : valueNames),
     ...bindings.filter(({ callback }) => callback).map(({ value, callback }) => `${callback}: handle${pascal(value)}Change`),
     ...(nativeInput ? ['oninput: handleInput'] : []),
   ];
@@ -186,7 +191,7 @@ function rootComponent(primitive) {
   import type { ${input} } from '@uifn/core/primitives/${primitive.id}';
   import PrimitiveRoot from '../../internal/PrimitiveRoot.svelte';
   import type { SveltePrimitiveRootProps } from '../../internal/compound.js';
-${earlyEdit.importLine}  import { ${name}Definition } from './definition.js';
+${earlyEdit.importLine}${nativeInput ? "  import { createSvelteTypedText } from '../../internal/typed-text.js';\n" : ''}  import { ${name}Definition } from './definition.js';
 
   type Props = SveltePrimitiveRootProps<${input}, '${element}'>${adapterOnlyBindings};
   let { ${destructured.join(', ')} }: Props = $props();

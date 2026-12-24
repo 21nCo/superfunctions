@@ -30,6 +30,8 @@ function holdsValue(node: HTMLInputElement, value: unknown): boolean {
   return typeof value === 'number' && node.type === 'number' && node.value !== '' && Number(node.value) === value;
 }
 
+/** Fields whose form is being reset: the text the reset takes away must not be written back before the app hears of it. */
+export const fieldsBeingReset = new WeakSet<Element>();
 
 function setAttribute(node: HTMLElement, name: string, value: unknown): void {
   if (value === null || value === undefined || (value === false && !name.startsWith('aria-'))) {
@@ -177,8 +179,7 @@ export function createSveltePartAction(
     let inlineStyleParser: CSSStyleDeclaration | undefined;
     let inlineStyle: { original: string | null; applied: string } | undefined;
     let eventCleanups: Array<() => void> = [];
-    let hadValue = false;
-    let appliedDefault: unknown = initial.attributes?.defaultValue;
+    let appliedValue: unknown;
 
     const clearAppliedStyles = () => {
       if (inlineStyle && node.getAttribute('style') === inlineStyle.applied) {
@@ -192,15 +193,20 @@ export function createSveltePartAction(
 
     const apply = (next: UIFnPartProps) => {
       const { defaultValue, ...attributes } = toSvelteSpreadProps(next);
-      // An input gets its default from the renderer; a textarea's is its text, which the renderer sets only once.
-      if (node.localName === 'textarea' && defaultValue !== appliedDefault) {
-        (node as HTMLTextAreaElement).defaultValue = String(defaultValue ?? '');
-        appliedDefault = defaultValue;
+      // An input gets its default from the renderer. A textarea's default is its text, and the renderer sets that only
+      // once, to the text it shows first.
+      const textarea = node.localName === 'textarea' ? node as HTMLTextAreaElement : undefined;
+      const nextDefault = String(defaultValue ?? '');
+      if (textarea && textarea.defaultValue !== nextDefault) {
+        // An untouched textarea shows its default. Setting the text it has keeps it, and the caret, where they are.
+        if (attributes.value !== undefined && textarea.value === textarea.defaultValue) textarea.value = textarea.defaultValue;
+        textarea.defaultValue = nextDefault;
       }
       // The app took the value away: the text is no longer its own, so the field starts empty.
-      const hasValue = attributes.value !== undefined && attributes.value !== null;
-      if (hadValue && !hasValue && ['input', 'textarea'].includes(node.localName)) (node as HTMLInputElement).value = '';
-      hadValue = hasValue;
+      const { value: nextValue = null } = attributes;
+      if (appliedValue != null && nextValue === null && ['input', 'textarea'].includes(node.localName)) (node as HTMLInputElement).value = '';
+      const heldBack = nextValue === appliedValue && fieldsBeingReset.has(node);
+      appliedValue = nextValue;
       const nextAttributes = new Set(
         Object.keys(attributes).filter((name) => name !== 'style'),
       );
@@ -208,7 +214,7 @@ export function createSveltePartAction(
         if (!nextAttributes.has(name)) setAttribute(node, name, undefined);
       }
       for (const [name, value] of Object.entries(attributes)) {
-        if (name !== 'style') setAttribute(node, name, value);
+        if (name !== 'style' && !(name === 'value' && heldBack)) setAttribute(node, name, value);
       }
       appliedAttributes = nextAttributes;
 

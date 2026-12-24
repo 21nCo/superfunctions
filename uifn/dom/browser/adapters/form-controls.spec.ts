@@ -53,6 +53,25 @@ test('a whole date and a decimal number can be typed from the keyboard', async (
   expect(await app(page, 'date')).toBe('2026-12-24');
 });
 
+test('a form reset takes typed text back, also after a later update', async ({ page }) => {
+  const shows = async (expected: Record<string, string>) => {
+    for (const [name, text] of Object.entries(expected)) await expect(page.getByLabel(name, { exact: true })).toHaveValue(text);
+  };
+  await shows({ Area: 'abcdef', Note: 'start', Nick: 'start', Reply: 'shown' });
+  for (const name of ['Area', 'Note', 'Nick']) {
+    await page.getByLabel(name, { exact: true }).click();
+    await page.keyboard.press('ControlOrMeta+a');
+    await page.keyboard.type('typed');
+  }
+  await shows({ Area: 'typed', Note: 'typed', Nick: 'typed' });
+  await page.getByRole('button', { name: 'Start over' }).click();
+  await shows({ Area: '', Note: 'start', Nick: 'start', Reply: 'reset' });
+  await expect.poll(() => app(page, 'area')).toBe('');
+  await page.getByRole('button', { name: 'Check' }).click();
+  await expect(page.getByLabel('Note', { exact: true })).toHaveAttribute('aria-invalid', 'true');
+  await shows({ Area: '', Note: 'start', Nick: 'start' });
+});
+
 test('a checkbox and a radio change once from the label text, the box and Space', async ({ page }) => {
   await page.getByText('I agree').click();
   await page.getByText('Beta', { exact: true }).click();

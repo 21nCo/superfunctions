@@ -3,15 +3,19 @@
   import PrimitiveRoot from '../../internal/PrimitiveRoot.svelte';
   import type { SveltePrimitiveRootProps } from '../../internal/compound.js';
   import { readSvelteTextEdit } from '../../internal/early-edits.js';
+  import { createSvelteTypedText } from '../../internal/typed-text.js';
   import { TextareaDefinition } from './definition.js';
 
   type Props = SveltePrimitiveRootProps<TextareaProps, 'textarea'>;
   let { value = $bindable(), oninput, children, render, ref = $bindable(null), ...rest }: Props = $props();
+  const typedText = createSvelteTypedText(() => value, (text) => {
+    value = text as typeof value;
+  });
   const handleInput = (event: Event) => {
-    value = (event.currentTarget as HTMLTextAreaElement).value as typeof value;
+    typedText.take(event.currentTarget as HTMLTextAreaElement);
     (oninput as ((event: Event) => void) | null | undefined)?.(event);
   };
-  const runtimeProps = $derived({ ...rest, value, oninput: handleInput });
+  const runtimeProps = $derived({ ...rest, value: typedText.handOn(value, true), oninput: handleInput });
 </script>
 
 <PrimitiveRoot
