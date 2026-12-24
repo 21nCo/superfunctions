@@ -317,7 +317,15 @@ describe("rate-limited reads", () => {
     watch(signal);
     await advance(0);
     await editShownRecord(client);
+    // Like a UI store: it sees the signal's state only when notified.
+    const seen: unknown[] = [];
+    signal.subscribe((value) =>
+      seen.push({ value, refreshing: signal.refreshing, code: signal.error?.code }),
+    );
+    const value = [{ id: "n1", title: "edited" }];
+    expect(seen).toEqual([{ value, refreshing: true, code: undefined }]);
     await advance(65_000);
+    expect(seen.slice(1)).toEqual([{ value, refreshing: false, code: "RATE_LIMITED" }]);
     expect(query).toHaveBeenCalledTimes(5);
     expect(signal.refreshing).toBe(false);
     expect(signal.error).toMatchObject({ code: "RATE_LIMITED" });
@@ -457,15 +465,16 @@ describe("rate-limited reads", () => {
     expect(query).toHaveBeenCalledTimes(2);
   });
 
-  it("keeps waiting when a plugin sends the query to a resource only the server has", async () => {
+  /** A client whose plugin sends every query to the resource "feeds". */
+  function setupRedirect(isRemoteOnly: boolean, clone: () => Promise<unknown>) {
     const [resource] = schema.resources;
-    const { client, query } = setup(
+    return setup(
       [refusal(5_000)],
       {},
       {
         schema: {
           ...schema,
-          resources: [resource, { ...resource, name: "feeds", isRemoteOnly: true }],
+          resources: [resource, { ...resource, name: "feeds", isRemoteOnly }],
         },
         storage: new MemoryStorageAdapter(["notes", "feeds"]),
         plugins: [{
@@ -474,8 +483,31 @@ describe("rate-limited reads", () => {
           beforeQuery: async (_ctx, q) => ({ ...(q as object), resource: "feeds" }),
         }],
       },
-      async () => cloned,
+      clone,
     );
+  }
+
+  it("reads storage once a clone covers only the resource a plugin sends the query to", async () => {
+    const { client, query } = setupRedirect(false, async () => ({
+      ok: true,
+      result: { ...cloned.result, data: { feeds: [{ id: "f1", title: "stored" }] } },
+    }));
+    const signal = client.table("notes").signal({});
+    const { errors } = watch(signal);
+    await advance(0);
+    expect(query).toHaveBeenCalledTimes(1);
+    await client.sync.clone({ clientId: "test-client", tables: ["feeds"] });
+    await advance(REFRESH_WINDOW_MS);
+
+    expect(signal.loading).toBe(false);
+    expect(signal.get()).toMatchObject([{ id: "f1", title: "stored" }]);
+    expect(errors).toEqual([]);
+    await advance(65_000);
+    expect(query).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps waiting when a plugin sends the query to a resource only the server has", async () => {
+    const { client, query } = setupRedirect(true, async () => cloned);
     watch(client.table("notes").signal({}));
     await advance(0);
     await client.sync.clone({ clientId: "test-client", tables: ["notes"] });

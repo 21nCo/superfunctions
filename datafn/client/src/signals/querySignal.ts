@@ -855,10 +855,17 @@ function createQuerySignal<T>(
       const startedAt = fullFetchSeq;
       refreshRecords(ids)
         .catch((error: any) => {
-          if (!isRateLimitCode(error?.code)) scheduleRefresh();
+          if (!isRateLimitCode(error?.code)) {
+            scheduleRefresh();
+            return;
+          }
           // Its retries are used up: a full read would only be refused as well.
           // One started since then reports for itself.
-          else if (fullFetchSeq === startedAt) currentError = toDatafnError(error);
+          if (disposed || fullFetchSeq !== startedAt) return;
+          currentError = toDatafnError(error);
+          // No later read follows to tell subscribers that this one ended.
+          recordsRefreshing = false;
+          notifySubscribers();
         })
         .finally(() => {
           recordsInFlight = false;
@@ -867,7 +874,9 @@ function createQuerySignal<T>(
             flushAfterRecords = false;
             scheduleFlush();
           }
-        });
+        })
+        // A subscriber that throws has nobody else to report to.
+        .catch(() => {});
     }
   };
 
@@ -955,16 +964,17 @@ function createQuerySignal<T>(
         // (including KV) on every pull that returns no records (RC-3 / issue 2026-03-02-k7m4x9r8).
         if (affectedResources.some(r => footprint.has(r))) {
           scheduleRefresh();
-          // A read waiting out a rate limit need not go to the server again
-          // once this sync has made the resource available in storage.
-          for (const [read, effectiveQuery] of runningReads) {
-            // Without its query yet, the read is still to be routed.
-            if (effectiveQuery === undefined) continue;
-            canReadLocally?.(effectiveQuery).then(
-              (local) => local && read.abort(STORAGE_READY),
-              () => {},
-            );
-          }
+        }
+        // A read waiting out a rate limit need not go to the server again once
+        // this sync has made its data available in storage. Plugins may have
+        // sent it to a resource outside the footprint, so ask for its query.
+        for (const [read, effectiveQuery] of runningReads) {
+          // Without its query yet, the read is still to be routed.
+          if (effectiveQuery === undefined) continue;
+          canReadLocally?.(effectiveQuery).then(
+            (local) => local && read.abort(STORAGE_READY),
+            () => {},
+          );
         }
       }
       return;
