@@ -61,20 +61,43 @@ export interface ProcessingJobHandler {
    * it or, for a `retry` outcome, asks the queue to redeliver it.
    */
   queue(batch: ProcessingQueueBatch): Promise<void>;
-  /**
-   * Waits for the work the handler's FileFn instance deferred: queue-less
-   * processing started by its uploads and the events and metric writes
-   * deferred after them, including work deferred while waiting. Create FileFn
-   * per request (as on Workers) so a drain covers only that request's work;
-   * another instance's work is never awaited or reported. Pass `signal` to
-   * stop waiting: the drain then resolves `interrupted` with the work still
-   * running, and a later drain reports its settlement. A failed
-   * processing run still counts as `completed`; see
-   * {@link DeferredDrainResult}. Binding the work's
-   * lifetime (`runtime.defer`, e.g. `ctx.waitUntil`) and when to drain stay
-   * with the host.
-   */
+}
+
+/** The handler {@link createProcessingJobHandler} returns, which can also drain its FileFn instance. */
+export interface DrainableProcessingJobHandler extends ProcessingJobHandler {
+  /** {@link drainDeferredWork} for the handler's FileFn instance. */
   drain(options?: DeferredDrainOptions): Promise<DeferredDrainResult>;
+}
+
+function boundProcessingService(fileFn: FileFn, unboundCode: string): ProcessingService {
+  const service = processingServices.get(fileFn);
+  if (!service) {
+    throw new TypeError(`${unboundCode}: pass a FileFn instance created by createFileFn`);
+  }
+  return service;
+}
+
+/**
+ * Waits for the work `fileFn` deferred: the events and metric writes of its
+ * requests and queue-less processing started by its uploads, including work
+ * deferred while waiting. It works whether or not processing is enabled.
+ *
+ * Create FileFn per request (as on Workers) so a drain covers only that
+ * request's work; another instance's work is never awaited or reported. Pass
+ * `signal` to stop waiting: the drain then resolves `interrupted` with the work
+ * still running, and a later drain reports its settlement. A failed processing
+ * run still counts as `completed`; see {@link DeferredDrainResult}. Binding the
+ * work's lifetime (`runtime.defer`, e.g. `ctx.waitUntil`) and when to drain
+ * stay with the host.
+ *
+ * Rejects with `FILEFN_DEFERRED_DRAIN_UNBOUND` when `fileFn` was not created by
+ * `createFileFn`.
+ */
+export async function drainDeferredWork(
+  fileFn: FileFn,
+  options?: DeferredDrainOptions,
+): Promise<DeferredDrainResult> {
+  return boundProcessingService(fileFn, 'FILEFN_DEFERRED_DRAIN_UNBOUND').drainDeferred(options);
 }
 
 function assertNonNegativeInteger(name: string, value: number | undefined, max = Number.MAX_SAFE_INTEGER): void {
@@ -104,11 +127,8 @@ function normalizeAttempts(attempts: number | undefined): number {
 export function createProcessingJobHandler(
   fileFn: FileFn,
   options: ProcessingJobHandlerOptions = {},
-): ProcessingJobHandler {
-  const service = processingServices.get(fileFn);
-  if (!service) {
-    throw new TypeError('FILEFN_PROCESSING_HANDLER_UNBOUND: pass a FileFn instance created by createFileFn');
-  }
+): DrainableProcessingJobHandler {
+  const service = boundProcessingService(fileFn, 'FILEFN_PROCESSING_HANDLER_UNBOUND');
   if (!service.isEnabled()) {
     throw new Error('FILEFN_PROCESSING_DISABLED: enable processing and configure processors to consume processing jobs');
   }
@@ -121,13 +141,13 @@ export function createProcessingJobHandler(
 
   async function handle(body: unknown, delivery: ProcessingJobDeliveryInfo = {}): Promise<ProcessingJobOutcome> {
     const attempts = normalizeAttempts(delivery.attempts);
-    return service!.processJob(body, { attempts, finalAttempt: attempts > maxRetries });
+    return service.processJob(body, { attempts, finalAttempt: attempts > maxRetries });
   }
 
   return {
     handle,
     drain(drainOptions) {
-      return service!.drainDeferred(drainOptions);
+      return service.drainDeferred(drainOptions);
     },
     async queue(batch) {
       for (const message of batch.messages) {

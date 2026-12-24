@@ -4,7 +4,17 @@ import { join } from 'node:path';
 import { memoryAdapter } from '@superfunctions/db/adapters/memory';
 import { createLocalStorageAdapter } from '@superfunctions/storage-local';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createFileFn, createProcessingJobHandler, createProcessingService, type Processor } from '../src/index.js';
+import {
+  createFileFn,
+  createProcessingJobHandler,
+  createProcessingService,
+  drainDeferredWork,
+  type DeferredDrainOptions,
+  type DeferredDrainResult,
+  type FileFn,
+  type ProcessingJobHandler,
+  type Processor,
+} from '../src/index.js';
 import { createBackgroundScheduler } from '../src/runtime.js';
 import { uploadText } from './local-storage-harness.js';
 
@@ -178,6 +188,70 @@ describe('processing job handler drain', () => {
   it('settles a drain with nothing deferred', async () => {
     const { a } = twoRequests();
     expect(await a.handler.drain()).toEqual({ status: 'settled', completed: 0, failed: 0, pending: 0 });
+  });
+});
+
+describe('drainDeferredWork', () => {
+  /** A FileFn without a `processing` config whose event sink holds `upload.started` until `gate` opens. */
+  function eventOnlyScope() {
+    const gate = createGate();
+    const delivered: string[] = [];
+    const fileFn = createFileFn({
+      database: memoryAdapter(),
+      storage: createLocalStorageAdapter({ rootDir }),
+      policies: [{ name: 'note', contentTypes: ['text/plain'], visibility: 'private' }],
+      observability: {
+        events: {
+          async emit(event) {
+            if (event.type !== 'upload.started') return;
+            await gate.promise;
+            delivered.push(event.type);
+          },
+        },
+      },
+    });
+    return { fileFn, gate, delivered };
+  }
+
+  it('waits for a held upload event of its own instance when processing is not configured', async () => {
+    const mine = eventOnlyScope();
+    const theirs = eventOnlyScope();
+    await uploadText(mine.fileFn, ctx, 'note.txt', 'request a', 'note');
+    await uploadText(theirs.fileFn, ctx, 'note.txt', 'request b', 'note');
+    expect(() => createProcessingJobHandler(mine.fileFn)).toThrow('FILEFN_PROCESSING_DISABLED');
+
+    const options: DeferredDrainOptions = { signal: AbortSignal.timeout(20) };
+    const interrupted: DeferredDrainResult = await drainDeferredWork(mine.fileFn, options);
+    expect(interrupted).toMatchObject({ status: 'interrupted', failed: 0, pending: 1 });
+
+    let returned = false;
+    const waiting = drainDeferredWork(mine.fileFn).finally(() => {
+      returned = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(returned).toBe(false);
+
+    mine.gate.release();
+    expect(await waiting).toEqual({ status: 'settled', completed: 1, failed: 0, pending: 0 });
+    expect(mine.delivered).toEqual(['upload.started']);
+    expect(theirs.delivered).toEqual([]);
+
+    theirs.gate.release();
+    expect((await drainDeferredWork(theirs.fileFn)).status).toBe('settled');
+    expect(theirs.delivered).toEqual(['upload.started']);
+  });
+
+  it('rejects an object createFileFn did not return', async () => {
+    await expect(drainDeferredWork({} as FileFn)).rejects.toThrow('FILEFN_DEFERRED_DRAIN_UNBOUND');
+  });
+
+  it('leaves ProcessingJobHandler implementable with only handle and queue', async () => {
+    // Fails type checking if the interface gains another required member.
+    const queueOnly: ProcessingJobHandler = {
+      handle: async () => ({ status: 'dropped', reason: 'invalid-job' }),
+      queue: async () => {},
+    };
+    await expect(queueOnly.queue({ messages: [] })).resolves.toBeUndefined();
   });
 });
 
