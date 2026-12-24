@@ -216,6 +216,21 @@ describe('FileFn on workerd under Hono at /files', () => {
     expect(next.body.data.nextCursor).toBeUndefined();
   });
 
+  it('pages through a list decided by a host authorizer with sealed cursors', async () => {
+    const pages: string[][] = [];
+    let cursor: string | undefined;
+    do {
+      const query: string = cursor ? `?cursor=${encodeURIComponent(cursor)}` : '';
+      const { status, body } = await call(`${ORIGIN}/authorized-list/${query}`);
+      expect(status).toBe(200);
+      pages.push(body.data.files.map((file: { fileId: string }) => file.fileId));
+      cursor = body.data.nextCursor;
+      if (cursor) expect(cursor).toMatch(/^lc1\.[\w-]+$/);
+    } while (cursor && pages.length < 5);
+    // One file per page (listScanLimit 1): the unreadable one gives an empty page.
+    expect(pages).toEqual([[], ['file_allowed']]);
+  });
+
   it('runs expired-session cleanup from a cron trigger', async () => {
     const expiring = await call(`${ORIGIN}/expiring/upload/init`, {
       method: 'POST',

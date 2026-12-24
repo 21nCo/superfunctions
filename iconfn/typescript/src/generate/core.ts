@@ -71,16 +71,17 @@ export async function generate(
           secondaryColor: icon.set.source !== "local",
         };
         const stableComponentStrokes = standalone && mode === "component";
-        const { body, instanceParts, tokenStroke, scopedStroke, visibleScopedStroke, timedIds } = prepareIconBody(icon.body, ref, namespace, {
+        const { body, instanceParts, tokenStroke, scopedStroke, visibleScopedStroke, rootWidth, timedIds } = prepareIconBody(icon.body, ref, namespace, {
           ...options, scopeRevealedStrokes: false, stableComponentStrokes,
         });
         const legacyRevealed = stableComponentStrokes && !tokenStroke
-          ? prepareIconBody(icon.body, ref, namespace, options) : undefined;
+          ? prepareIconBody(icon.body, ref, namespace, { ...options, revealDefinitionWidths: true }) : undefined;
         return {
           icon: { ...icon, body }, instanceParts, tokenStroke, license: byRef.get(ref)!,
           ...(legacyRevealed?.scopedStroke ? { revealedParts: legacyRevealed.instanceParts } : {}),
           ...(scopedStroke ? { scopedStroke } : {}),
           ...(visibleScopedStroke ? { visibleScopedStroke } : {}),
+          ...(rootWidth ? { rootWidth } : {}),
           ...(timedIds ? { timedIds } : {}),
         };
       }

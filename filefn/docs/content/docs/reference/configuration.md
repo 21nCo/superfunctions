@@ -33,9 +33,9 @@ Policies can also be added at runtime via `fileFn.definePolicy(name, policy)`.
 
 | Field | Type | Default | Effect |
 | --- | --- | --- | --- |
-| `authorizer` | `Authorizer` | Built-in rules | Any explicit authorizer, including `createDefaultAuthorizer`, selects the custom list path. |
-| `listScanLimit` | `number` | `500` | Rejected-row budget for a built-in list request, including rows whose grants were revoked. A page can end early at this limit. |
-| `listCursorKey` | `string \| Uint8Array` | — | Optional secret of at least 32 bytes to seal built-in list continuations after rejected rows. See [Listing](/docs/core-concepts/visibility#listing). |
+| `authorizer` | `Authorizer` | Built-in rules | Any explicit authorizer, including `createDefaultAuthorizer`, selects the custom list path and requires `listCursorKey`. |
+| `listScanLimit` | `number` | `500` | Row budget for one list request: with an `authorizer`, the most files it is asked about; with the built-in rules, the most rejected rows, including rows whose grants were revoked. A page can end early at this limit. |
+| `listCursorKey` | `string \| Uint8Array` | — | Secret of at least 32 bytes that seals list cursors. Required with an `authorizer`; `createFileFn` throws without it. Optional with the built-in rules, where it seals continuations after rejected rows. See [Listing](/docs/core-concepts/visibility#listing). |
 
 Omit `authorizer` to use the built-in rules for ownership, tenant-shared files, public files and matching read grants. Grants work with this configuration and `GET /` uses [bounded listing](/docs/core-concepts/visibility#listing).
 
@@ -104,6 +104,7 @@ const fileFn = createFileFn({
 
   quota: storageQuotaProvider,
   authorizer: composeAuthorizers([orgAdminCanRead, createDefaultAuthorizer({ db, namespace: "filefn" })]),
+  listCursorKey: process.env.FILEFN_LIST_CURSOR_KEY!, // required with an authorizer
   observability: { logger: pinoLogger },
   stores: { atomicKv: redisAtomicStore },
 

@@ -21,7 +21,15 @@ export function MdfnToolbar({ controller, groups, ariaLabel, commandTarget, ...p
       {model.groups.map((group) => (
         <span key={group.id} role="group" aria-label={group.label} data-mdfn-toolbar-group={group.id}>
           {group.actions.map((action) => (
-            <ToolbarButton key={action.id} value={action.id} type="button" disabled={action.disabled} aria-label={action.label} aria-pressed={action.pressed} title={action.shortcut ? `${action.label} (${action.shortcut})` : action.label} onClick={() => runToolbarAction(controller, action, commandTarget)}>
+            <ToolbarButton key={action.id} value={JSON.stringify([group.id, action.id])} type="button" disabled={action.disabled} aria-label={action.label} aria-pressed={action.pressed} title={action.shortcut ? `${action.label} (${action.shortcut})` : action.label}
+              onMouseDown={(event) => {
+                if (event.button !== 0) return;
+                const root = event.currentTarget.getRootNode() as Document | ShadowRoot;
+                let active = root.activeElement;
+                while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+                if (active?.closest('[data-mdfn-editor]')) event.preventDefault();
+              }}
+              onClick={() => runToolbarAction(controller, action, commandTarget)}>
               {action.label}
             </ToolbarButton>
           ))}

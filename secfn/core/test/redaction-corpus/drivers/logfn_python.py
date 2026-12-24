@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import io
 import json
+import pickle
 import sys
 from typing import Any
 
@@ -64,6 +65,34 @@ def with_subclasses(value: Any, seen: set[int]) -> Any:
     return value
 
 
+def collect_subclasses(value: Any, seen: set[int], found: list[Any]) -> None:
+    if id(value) in seen:
+        return
+    if isinstance(value, (list, dict)) and type(value) not in (list, dict):
+        found.append(value)
+        return
+    if isinstance(value, dict):
+        seen.add(id(value))
+        for item in value.values():
+            collect_subclasses(item, seen, found)
+    elif isinstance(value, list):
+        seen.add(id(value))
+        for item in value:
+            collect_subclasses(item, seen, found)
+
+
+def subclass_hooks(event: dict[str, Any]) -> dict[str, str]:
+    """Exercises each Python subclass hook separately: str(), __reduce__/pickle, and __iter__()."""
+    found: list[Any] = []
+    if "ctx" in event:
+        collect_subclasses(event["ctx"], set(), found)
+    return {
+        "str": json.dumps([str(item) for item in found], ensure_ascii=False),
+        "reduce": json.dumps([pickle.loads(pickle.dumps(item)) for item in found], ensure_ascii=False, default=str),
+        "iterated": json.dumps([list(item) for item in found], ensure_ascii=False, default=str),
+    }
+
+
 # -I ignores PYTHONIOENCODING and PYTHONUTF8, so both pipes are read and written as UTF-8 explicitly.
 requests = io.TextIOWrapper(sys.stdin.buffer, encoding="utf-8", newline="\n")
 replies = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", newline="\n")
@@ -75,8 +104,11 @@ for line in requests:
         if "ctx" in event:
             event["ctx"] = with_subclasses(event["ctx"], set())
         # "raw" skips redaction, so a test can show the fixture's own hooks do reach the output.
-        redacted = event if request.get("raw") else redact_event(event, **(request.get("options") or {}))
-        reply = {"output": json.dumps(sink_form(redacted), ensure_ascii=False, default=str)}
+        raw = bool(request.get("raw"))
+        redacted = event if raw else redact_event(event, **(request.get("options") or {}))
+        reply: dict[str, Any] = {"output": json.dumps(sink_form(redacted), ensure_ascii=False, default=str)}
+        if raw:
+            reply["hooks"] = subclass_hooks(event)
     except Exception as error:  # a failed case is reported, not fatal
         reply = {"error": f"{type(error).__name__}: {error}"}
     replies.write(json.dumps(reply) + "\n")

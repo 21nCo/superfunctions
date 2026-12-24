@@ -1,3 +1,4 @@
+import type { RootWidth } from "../component-tokens.js";
 import type { IconFnConfig } from "../config.js";
 import type { LicenseManifestEntry } from "../license.js";
 import type { ResolvedIcon } from "../resolve.js";
@@ -19,6 +20,7 @@ export interface PreparedArtwork {
   scopedStroke?: boolean;
   revealedParts?: readonly string[];
   visibleScopedStroke?: boolean;
+  rootWidth?: RootWidth;
   timedIds?: boolean;
   license: LicenseManifestEntry;
 }
