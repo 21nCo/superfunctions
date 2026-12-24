@@ -642,11 +642,13 @@ const startupFailure: LiveDriver = async (context, host) => await watchLifecycle
 const concurrentChange: LiveDriver = async (context, host) => await watchLifecycle(context, host, await sentinel(context, host), async () => {
   const cwd = await host.repository(context.scenario.id, "concurrent", hostFixture());
   const results = await Promise.all([host.up(context.scenario.id, cwd), host.up(context.scenario.id, cwd)]);
-  const winners = results.filter((item) => item.code === 0 && item.json.state === "ready");
+  // One start owns the lifecycle; the other waited and returned that same lifecycle, or timed out waiting.
+  const winners = results.filter((item) => item.code === 0 && item.json.state === "ready" && !item.json.alreadyRunning);
   const status = await host.status(cwd);
   const loser = results.find((item) => item !== winners[0]);
-  context.expect("single-owner", winners.length === 1 && status?.state === "ready" && Array.isArray(status.processes) && status.processes.length === 2 && failedWith(loser, SHIPPED_ERRORS.concurrentStart),
-    `${winners.length} of 2 concurrent starts succeeded; the other: ${JSON.stringify(loser?.json.error?.code)} (exit ${String(loser?.code)}); status ${status ? status.state : "unreadable"}`);
+  const joined = loser?.code === 0 && loser.json.alreadyRunning === true && loser.json.invocationId !== undefined && loser.json.invocationId === winners[0]?.json.invocationId;
+  context.expect("single-owner", winners.length === 1 && status?.state === "ready" && Array.isArray(status.processes) && status.processes.length === 2 && (joined || failedWith(loser, SHIPPED_ERRORS.concurrentStart)),
+    `${winners.length} of 2 concurrent starts started the lifecycle; the other: ${joined ? "returned it" : JSON.stringify(loser?.json.error?.code)} (exit ${String(loser?.code)}); status ${status ? status.state : "unreadable"}`);
   const before = await host.seen(cwd, "web");
   await writeFile(path.join(cwd, "devfn.config.json"), `${JSON.stringify(hostFixture({ QUAL_REVISION: "2" }), null, 2)}\n`);
   const degraded = await host.status(cwd, ["--trust"]);
@@ -729,8 +731,10 @@ const crash: LiveDriver = async (context, host) => await watchLifecycle(context,
     `status after kill: ${status ? status.state : "unreadable"}; interrupted up ${killed.killed ? "killed" : "not killed"} before it ended: code ${killed.result.code}, state ${String(killed.result.json.state ?? killed.result.json.error?.code)}; its status then ${killed.status ? killed.status.state : "unreadable"}; ports gc after it: ${collected.code === 0 ? "ok" : JSON.stringify(collected.json.error)}`);
   const restarted = await host.must(cwd, ["restart"]);
   // The killed start's lifecycle lock is recoverable only once stale (five minutes); a retry before then fails closed.
-  let retried = await host.up(context.scenario.id, interrupted);
-  for (const deadline = Date.now() + 420_000; !(retried.code === 0 && retried.json.state === "ready") && Date.now() < deadline; retried = await host.up(context.scenario.id, interrupted)) {
+  // An interrupted start is recovered by an explicit restart; a plain up refuses it.
+  const recover = async () => await host.devfn(interrupted, ["restart"]);
+  let retried = await recover();
+  for (const deadline = Date.now() + 420_000; !(retried.code === 0 && retried.json.state === "ready") && Date.now() < deadline; retried = await recover()) {
     await host.wait(15_000);
     await host.devfn(interrupted, ["ports", "gc"]);
   }

@@ -24,7 +24,9 @@ Its gate is `npm run verify:uifn-sf`. Results are reported separately from `npm 
 
 Backed variants require injected client props and never read app-global clients. Storybook uses `createSuperfunctionMockDecorator()` with fake tenants and fake mock clients.
 
-Current backend API gaps: none for this UI contract layer. Real service adapters can be implemented outside `@uifn/sf` as long as they satisfy these narrow contracts.
+The `AuthFnClient` and `BillFnClient` contracts are experimental prototypes, to be retired once their replacement
+stories reach parity. Several of their methods and fields have no counterpart in `@authfn/client` or
+`@billfn/client`. The repository's `uifn/sf/MIGRATION.md` and `uifn/sf/fixtures/client-mapping.ts` map each one.
 
 ## Package-local release checks
 
