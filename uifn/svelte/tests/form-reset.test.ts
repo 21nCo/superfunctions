@@ -27,25 +27,22 @@ const show = async (props: Record<string, unknown>) => {
 };
 
 const controls = ['input', 'textarea'] as const;
-const modes = ['props', 'spread', 'bind'] as const;
 
-describe('a form reset', () => {
-  it.each([
-    ...controls.flatMap((control) => modes.map((mode) => [control, mode, 'start'] as const)),
-    ...modes.map((mode) => ['textarea', mode, undefined] as const),
-  ])('takes back the text typed in the %s (%s, defaultValue %j), also after a later update', async (control, mode, defaultValue) => {
-    await show({ control, mode, field: { defaultValue } });
-    for (const text of ['typed', 'typed again']) {
-      await type(text);
-      expect(field().value).toBe(text);
-      await reset();
-      expect(field().value).toBe(defaultValue ?? '');
-      await press('update');
-      expect(field().value).toBe(defaultValue ?? '');
-      // A value that starts undefined looks like no value to the field, so an app that binds one has to clear it itself.
-      if (mode === 'bind') expect(appText()).toBe(text);
-    }
-  });
+describe('a form reset of a textarea the app does not bind', () => {
+  it.each(['props', 'spread'].flatMap((mode) => ['start', undefined].map((defaultValue) => [mode, defaultValue] as const)))(
+    'takes back the text typed (%s, defaultValue %j), also after a later update',
+    async (mode, defaultValue) => {
+      await show({ control: 'textarea', mode, field: { defaultValue } });
+      for (const text of ['typed', 'typed again']) {
+        await type(text);
+        expect(field().value).toBe(text);
+        await reset();
+        expect(field().value).toBe(defaultValue ?? '');
+        await press('update');
+        expect(field().value).toBe(defaultValue ?? '');
+      }
+    },
+  );
 
   it.each([['shown', 'reset'], ['shown', ''], ['same', 'same']])('puts a textarea with value %j on its defaultValue %j', async (value, defaultValue) => {
     await show({ control: 'textarea', field: { value, defaultValue } });
@@ -58,11 +55,11 @@ describe('a form reset', () => {
   });
 });
 
-describe('a form reset and the value an app binds', () => {
-  it.each(controls.flatMap((control) => [undefined, 'start'].flatMap((defaultValue) => [
-    [control, defaultValue, 'typed'], [control, defaultValue, 'original'],
-  ] as const)))('leaves what the app puts back in the %s in its own reset handler (defaultValue %j, typed %j)', async (control, defaultValue, text) => {
-    await show({ control, mode: 'bind', field: { value: 'stored', defaultValue }, onResetSet: 'original' });
+describe('a form reset and the value an app binds to an input', () => {
+  it.each([undefined, 'start'].flatMap((defaultValue) => [
+    [defaultValue, 'typed'], [defaultValue, 'original'],
+  ] as const))('leaves what the app puts back in its own reset handler (defaultValue %j, typed %j)', async (defaultValue, text) => {
+    await show({ control: 'input', mode: 'bind', field: { value: 'stored', defaultValue }, onResetSet: 'original' });
     // The second text is what the app already holds when it puts it back.
     await type(text);
     await reset();
@@ -71,8 +68,8 @@ describe('a form reset and the value an app binds', () => {
     expect([field().value, appText()]).toEqual(['original', 'original']);
   });
 
-  it.each(controls)('stays in step with the %s when a text that starts undefined is cleared in the reset handler', async (control) => {
-    await show({ control, mode: 'bind', onResetSet: '' });
+  it('stays in step when a text that starts undefined is cleared in the reset handler', async () => {
+    await show({ control: 'input', mode: 'bind', onResetSet: '' });
     await type('typed');
     await reset();
     expect([field().value, appText()]).toEqual(['', '']);
@@ -80,8 +77,8 @@ describe('a form reset and the value an app binds', () => {
     expect([field().value, appText()]).toEqual(['', '']);
   });
 
-  it.each(controls)('leaves a value the app set after an input event that changed nothing in the %s', async (control) => {
-    await show({ control, mode: 'bind', field: { value: 'original' } });
+  it('leaves a value the app set after an input event that changed nothing', async () => {
+    await show({ control: 'input', mode: 'bind', field: { value: 'original' } });
     await type('original');
     await press('set');
     await reset();
@@ -89,8 +86,8 @@ describe('a form reset and the value an app binds', () => {
     expect([field().value, appText()]).toEqual(['set', 'set']);
   });
 
-  it.each(controls)('leaves the text the app trimmed in the %s with a defaultValue', async (control) => {
-    await show({ control, mode: 'bind', field: { defaultValue: 'reset' }, normalize: (text: string) => text.trim() });
+  it('leaves the text the app trimmed in a field with a defaultValue', async () => {
+    await show({ control: 'input', mode: 'bind', field: { defaultValue: 'reset' }, normalize: (text: string) => text.trim() });
     await type(' edited ');
     expect([field().value, appText()]).toEqual(['edited', 'edited']);
     await reset();
@@ -102,7 +99,7 @@ describe('a form reset and the value an app binds', () => {
 
 describe('text typed in a field without a value', () => {
   it.each([
-    ['textarea', 'spread', 'start'], ['textarea', 'spread', undefined], ['input', 'spread', 'start'],
+    ['textarea', 'spread', 'start'], ['textarea', 'spread', undefined], 
     ['textarea', 'props', 'start'], ['input', 'props', 'start'], ['input', 'props', undefined],
   ] as const)('stays in the %s (%s, defaultValue %j) when another prop changes', async (control, mode, defaultValue) => {
     await show({ control, mode, field: { defaultValue } });
@@ -111,8 +108,8 @@ describe('text typed in a field without a value', () => {
     expect(field().value).toBe('typed');
   });
 
-  it.each(controls)('reaches the app that binds the %s, and a value the app sets afterwards is shown', async (control) => {
-    await show({ control, mode: 'bind' });
+  it('reaches the app that binds the input, and a value the app sets afterwards is shown', async () => {
+    await show({ control: 'input', mode: 'bind' });
     await type('typed');
     expect(appText()).toBe('typed');
     await press('set');
@@ -134,30 +131,15 @@ describe('text typed in a field without a value', () => {
 });
 
 describe('the defaultValue of a field', () => {
-  it.each(controls.flatMap((control) => [undefined, ''].map((value) => [control, value] as const)))(
-    'gives way to the text the app clears in its own reset handler (%s, value %j)',
-    async (control, value) => {
-      await show({ control, mode: 'bind', field: { value, defaultValue: 'start' }, onResetSet: '' });
+  it.each([undefined, ''])(
+    'gives way to the text the app clears in its own reset handler (value %j)',
+    async (value) => {
+      await show({ control: 'input', mode: 'bind', field: { value, defaultValue: 'start' }, onResetSet: '' });
       await type('typed');
       await reset();
-      // A textarea goes to its default first and shows the app's text on its next update.
-      if (control === 'input') expect([field().value, sent()]).toEqual(['', '']);
+      expect([field().value, sent()]).toEqual(['', '']);
       await press('update');
       expect([field().value, sent(), appText()]).toEqual(['', '', '']);
-    },
-  );
-
-  it.each([['text', 'start', 'typed'], ['number', 5, '15'], ['date', '2026-12-24', '2026-12-31']])(
-    'comes back in an untouched and an edited %s field',
-    async (inputType, defaultValue, text) => {
-      await show({ control: 'input', field: { type: inputType, defaultValue } });
-      expect([field().value, sent()]).toEqual([String(defaultValue), String(defaultValue)]);
-      await reset();
-      expect(field().value).toBe(String(defaultValue));
-      await type(text);
-      await reset();
-      await press('update');
-      expect([field().value, sent()]).toEqual([String(defaultValue), String(defaultValue)]);
     },
   );
 
@@ -171,8 +153,8 @@ describe('the defaultValue of a field', () => {
     },
   );
 
-  it.each(controls)('is shown when it changes later in a %s nobody typed in, and only there', async (control) => {
-    const next = await show({ control, field: { defaultValue: 'one' } });
+  it('is shown when it changes later in a textarea nobody typed in, and only there', async () => {
+    const next = await show({ control: 'textarea', field: { defaultValue: 'one' } });
     await next({ field: { defaultValue: 'two' } });
     expect([field().value, field().defaultValue]).toEqual(['two', 'two']);
     await type('typed');

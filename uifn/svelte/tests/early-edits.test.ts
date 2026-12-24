@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen } from '@testing-library/svelte';
 import EarlyEditsHarness from './fixtures/EarlyEditsHarness.svelte';
+import InputDefaultHarness from './fixtures/InputDefaultHarness.svelte';
 import { serverContainer, useSsrHarness } from './ssr-support';
 import { settle, watchWrites } from './typing-support';
 
 const { renderSsr, hydrateStrict } = useSsrHarness('/tests/early-edits-ssr-entry.ts', 'renderEarlyEditsSsr', EarlyEditsHarness);
+const { renderSsr: renderInputSsr, hydrateStrict: hydrateInput } = useSsrHarness('/tests/input-default-ssr-entry.ts', 'renderInputDefaultSsr', InputDefaultHarness);
 
 afterEach(() => cleanup());
 
@@ -38,7 +40,8 @@ const sent = (values: Record<string, unknown>) => {
 };
 
 describe('an edit made before the scripts have loaded', () => {
-  it.each(Object.keys(EDITS) as (keyof typeof EDITS)[])('stays in the %s control and reaches the app once', async (control) => {
+  // An app that binds a Textarea is not told of the edit, so the Textarea is only in the test without bindings.
+  it.each(['text', 'checked', 'radio', 'select'] as const)('stays in the %s control and reaches the app once', async (control) => {
     const [value, edit, shown] = EDITS[control];
     const report = await load({}, edit);
     expect(shown()).toBe(value);
@@ -51,7 +54,8 @@ describe('an edit made before the scripts have loaded', () => {
     const report = await load({ bound: false }, () => Object.values(EDITS).forEach(([, edit]) => edit()));
     const values = Object.fromEntries(Object.entries(EDITS).map(([control, [value]]) => [control, value]));
     expect(Object.fromEntries(Object.entries(EDITS).map(([control, [, , shown]]) => [control, shown()]))).toEqual(values);
-    expect(report.mock.calls).toEqual(Object.entries(values));
+    // An Input without a value does not report.
+    expect(report.mock.calls).toEqual(Object.entries(values).filter(([control]) => control !== 'text'));
     expect(formData()).toEqual(sent(values));
   });
 
@@ -81,7 +85,8 @@ describe('an edit made before the scripts have loaded', () => {
   });
 
   // The two together: neither the kept edit nor a later one is written back, so the caret and undo history stay.
-  it.each(['text', 'area'] as const)('and typing afterwards in the %s field are never written back', async (control) => {
+  it('and typing afterwards in the text field are never written back', async () => {
+    const control = 'text';
     const container = serverContainer(renderSsr({}));
     const field = byId(control);
     const watched = watchWrites(field);
@@ -95,6 +100,34 @@ describe('an edit made before the scripts have loaded', () => {
     expect(field.selectionStart).toBe(4);
     expect(watched.writes).toEqual([]);
     assertQuiet();
+  });
+});
+
+// UIF-238: an Input the app gives no value leaves the text to the browser, and the app is not told.
+describe('an early edit in an Input without a value', () => {
+  it.each([
+    ['text', 'start', 'typed'], ['number', '5', '15'], ['date', '2026-12-24', '2026-12-31'],
+  ])('goes back to the defaultValue of a %s Input on a reset', async (type, text, typed) => {
+    const report = await load({ bound: false, input: { type }, text }, () => { byId('text').value = typed; });
+    expect([byId('text').value, formData().text]).toEqual([typed, typed]);
+    expect(report).not.toHaveBeenCalled();
+    byId<HTMLFormElement>('form').reset();
+    await settle();
+    expect([byId('text').value, formData().text]).toEqual([text, text]);
+  });
+
+  it.each([
+    ['text', undefined, 'typed'], ['text', 'start', 'typed'], ['number', '5', '15'], ['date', '2026-12-24', '2026-12-31'],
+  ])('stays in a %s Input (defaultValue %j) when another prop of the same object changes', async (type, defaultValue, typed) => {
+    const field = { type, defaultValue };
+    const container = serverContainer(renderInputSsr({ field }));
+    byId('field').value = typed;
+    const { app: view } = hydrateInput(container, { field });
+    await settle();
+    (view as { set(next: object): void }).set({ ...field, 'aria-invalid': true });
+    await settle();
+    expect(byId('field').getAttribute('aria-invalid')).toBe('true');
+    expect([byId('field').value, formData().field]).toEqual([typed, typed]);
   });
 });
 

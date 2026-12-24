@@ -52,13 +52,12 @@ describe('styled parts pass bindings through', () => {
     await settle();
     expect(element('ref').textContent).toBe('INPUT');
     await fireEvent.input(element('input'), { target: { value: 'typed' } });
-    await fireEvent.input(element('textarea'), { target: { value: 'written' } });
     await fireEvent.click(element('checkbox'));
     await fireEvent.click(element('toggle'));
     await fireEvent.click(element('radio-b'));
     await fireEvent.change(element('select'), { target: { value: 'b' } });
     await settle();
-    expect(state()).toEqual({ input: 'typed', textarea: 'written', checked: true, pressed: true, radio: 'b', select: 'b' });
+    expect(state()).toEqual({ input: 'typed', checked: true, pressed: true, radio: 'b', select: 'b' });
   });
 
   it('brings a change of the variable to the screen, and a removed file back to the variable', async () => {

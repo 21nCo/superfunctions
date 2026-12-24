@@ -38,9 +38,18 @@ export const readSvelteTextEdit: SvelteEarlyEditReader = (element) => {
   const { value } = node;
   const untouched = node.localName === 'textarea' ? lines(node.defaultValue) : untouchedValue(node as HTMLInputElement);
   if (value === untouched) return undefined;
+  let told = true;
   return {
-    keep: (props) => (props.attributes?.value === undefined ? props : withAttribute(props, 'value', value)),
-    report: () => send(node, 'input'),
+    keep(props) {
+      if (props.attributes?.value !== undefined) return withAttribute(props, 'value', value);
+      // An Input takes text it reports as its own value: a later update could drop it, and a reset would keep it. So
+      // without a value of the app the text stays with the browser, and nothing is reported.
+      told = node.localName === 'textarea';
+      return props;
+    },
+    report: () => {
+      if (told) send(node, 'input');
+    },
   };
 };
 

@@ -12,10 +12,8 @@ const field = () => screen.getByTestId<Field>('field');
 const appText = () => screen.getByTestId('text').textContent;
 
 describe('typing in a field whose value the app controls', () => {
-  it.each([
-    ['input', 'bind'], ['input', 'value'], ['textarea', 'bind'], ['textarea', 'value'],
-  ] as const)('keeps the caret in the middle of the %s (%s) and writes nothing back', async (control, mode) => {
-    render(FieldTypingHarness, { props: { control, mode, initial: 'abXcdef' } });
+  it.each(['bind', 'value'] as const)('keeps the caret in the middle of the input (%s) and writes nothing back', async (mode) => {
+    render(FieldTypingHarness, { props: { mode, initial: 'abXcdef' } });
     await settle();
     expect(field().value).toBe('abXcdef');
     const { writes, type } = watchWrites(field());
@@ -41,8 +39,8 @@ describe('typing in a field whose value the app controls', () => {
     expect(watched.writes).toEqual([]);
   });
 
-  it.each(['input', 'textarea'] as const)('shows the value the app normalises or resets in the %s', async (control) => {
-    render(FieldTypingHarness, { props: { control, initial: 'abc', normalize: (text: string) => text.trim() } });
+  it('shows the value the app normalises or resets in the input', async () => {
+    render(FieldTypingHarness, { props: { initial: 'abc', normalize: (text: string) => text.trim() } });
     await settle();
     const { writes, type } = watchWrites(field());
     // The stored value ends up unchanged, so only the field still holds the space.

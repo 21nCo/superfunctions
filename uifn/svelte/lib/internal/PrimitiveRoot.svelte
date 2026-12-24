@@ -120,10 +120,14 @@
     });
     $effect(() => {
       const { type, value, defaultValue } = partProps.attributes ?? {};
+      if (!isTicked(type) && (rootNode as HTMLInputElement | null)?.value !== typed) typed = undefined;
       if (!isTicked(type) || value != null) return;
       const sent = rootNode?.getAttribute('value');
-      const isLeftover = sent === '' ? spreadProps.defaultValue === '' && defaultValue == null : sent === typed && sent !== String(defaultValue ?? '');
+      const isDefault = sent === String(defaultValue ?? '');
+      // The default was for the text field: with typed text in it, the box sends neither.
+      const isLeftover = typed === undefined ? sent === '' && isDefault && defaultValue == null : sent === typed || isDefault;
       if (isLeftover) rootNode?.removeAttribute('value');
+      typed = undefined;
     });
   }
   const payload = $derived.by((): SveltePrimitiveRenderPayload => {

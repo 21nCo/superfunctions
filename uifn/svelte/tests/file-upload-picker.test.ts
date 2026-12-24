@@ -93,6 +93,29 @@ describe('the FileUpload trigger', () => {
     expect(reported()).toEqual([['a.txt'], ['b.txt']]);
   });
 
+  // jsdom sends no formdata event, so the test sends the one a browser sends as it collects the form.
+  const collected = () => {
+    const form = byId<HTMLFormElement>('form');
+    const formData = new FormData(form);
+    formData.append('attachment', 'other');
+    form.dispatchEvent(Object.assign(new Event('formdata', { bubbles: true }), { formData }));
+    return formData.getAll('attachment').map((entry) => (entry instanceof File ? entry.name : entry));
+  };
+
+  it('keeps sending the file on screen when the picker neither opens nor reports a cancel', async () => {
+    await mount();
+    await userEvent.click(byId('trigger'));
+    expect(collected()).toEqual(['', 'other']);
+    await choose(file('a.txt'));
+    await userEvent.click(byId('trigger'));
+    expect([app(), collected()]).toEqual([['a.txt'], ['a.txt', 'other']]);
+    byId('replace').click();
+    await settle();
+    expect([app(), collected()]).toEqual([['replaced.txt'], ['replaced.txt', 'other']]);
+    await choose(file('b.txt'));
+    expect([app(), collected()]).toEqual([['b.txt'], ['b.txt', 'other']]);
+  });
+
   it('uses the picker the app passes, and the device again when the app takes it away', async () => {
     const pick = vi.fn().mockResolvedValue([{ name: 'cloud.txt', size: 1, type: 'text/plain', native: file('cloud.txt') }]);
     const { reported, rerender, onFiles } = await mount({ capability: { pick }, accept: '.txt' });

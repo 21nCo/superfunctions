@@ -2,21 +2,14 @@
 
 ## 0.0.40
 
-- Input and Textarea: typing in the middle of a bound value no longer moves the caret, breaks undo or clears a half-typed date or number. A value the app takes away empties the field, also when the text started `undefined` and somebody typed it.
-- What a person types, ticks or picks in a server-rendered Input, Textarea, Checkbox, RadioGroup or `Select.Native` before the scripts load stays, and the app is told once. A Textarea's text is in the server HTML.
+- Input: typing in the middle of a bound value no longer moves the caret, breaks undo or clears a half-typed date or number.
+- What a person types, ticks or picks in a server-rendered Input, Checkbox, RadioGroup or `Select.Native` before the scripts load stays, and the app is told once. An Input tells the app only when the app gives it a `value` (an empty string counts). Text typed in a Textarea without a `value` stays too. A Textarea's text is in the server HTML.
 - Checkbox and RadioGroup: a click on the label text changes the control, on screen, in the form and in the app.
 - Button: `href` renders a link with the button look and without the button-only attributes. A disabled or loading link cannot be followed.
 - FileUpload: the trigger opens the device's file picker, and the choice reaches `onFilesChange`, `bind:files` and the form. The same file can be chosen again, and a cancelled picker keeps the earlier choice.
-- `Textarea.Root` supports `bind:value`.
-- Input and Textarea with a `defaultValue` and no value: a form reset goes back to the `defaultValue`, and a later update does not bring the typed text back. When the app gives an Input a value later, that value becomes what a reset goes back to, and a `defaultValue` that is taken away leaves an empty default instead of the text `null`.
+- Input: when the app gives a value later, that value becomes what a reset goes back to. A `defaultValue` that is taken away leaves an empty default instead of the text `null`, in an Input and in a Textarea.
 - An Input that is a checkbox or radio and has no value sends `on`, also after its `defaultValue` is taken away or when it was a text field somebody typed in.
-- Changed: a form reset does not change text the app holds. A Textarea with `bind:value`, or with a `value` and no `oninput`, is emptied or put on its `defaultValue` by a reset, but its next update shows the typed text again. Before, it showed the app's own value, because the typed text never reached the app. In a Textarea, and in an Input with a `defaultValue`, a text that starts `undefined` counts as no value: after a reset the field stays empty or at its `defaultValue` while the app still holds the typed text, so start it as `''`. Clear the text in the form's `onreset`, or give a `defaultValue` and no value:
-
-  ```svelte
-  <form onreset={() => { note = ''; }}>
-    <Textarea.Root bind:value={note} />
-  </form>
-  ```
+- Known limit: in an Input without a `value`, a form reset keeps text typed after the scripts loaded instead of going back to the `defaultValue`. The screen and the form agree.
 
 ## 0.0.39
 

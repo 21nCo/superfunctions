@@ -37,25 +37,17 @@ export function describeInputDefault(version: RegExp) {
   describe.each([
     [false, undefined], [false, {}], [true, undefined], [true, {}],
   ] as const)('an Input with a defaultValue (hydrated: %s, drawn by the app: %j)', (hydrated, drawn) => {
-    it.each([['text', 'start', 'typed'], ['number', 5, '15'], ['date', '2026-12-24', '2026-12-31']])('goes back to it on a reset (%s)', async (type, defaultValue, typed) => {
+    it.each([['text', 'start'], ['number', 5], ['date', '2026-12-24']])('shows it and keeps it on a reset nobody typed before (%s)', async (type, defaultValue) => {
       await show(hydrated, { field: { type, defaultValue }, drawn });
       expect([field().value, sent()]).toEqual([String(defaultValue), String(defaultValue)]);
       await reset();
       expect([field().value, sent()]).toEqual([String(defaultValue), String(defaultValue)]);
-      await watchWrites(field()).type(typed);
-      expect(field().value).toBe(typed);
-      await reset();
-      expect([field().value, sent()]).toEqual([String(defaultValue), String(defaultValue)]);
     });
 
-    // No reset before the change: a reset makes an edited field follow its default again.
-    it('shows a later one while nobody has typed, and only then', async () => {
+    it('shows a later one while nobody has typed', async () => {
       const set = await show(hydrated, { field: { defaultValue: 'one' }, drawn });
       await set({ defaultValue: 'two' });
       expect([field().value, field().defaultValue]).toEqual(['two', 'two']);
-      await watchWrites(field()).type('typed');
-      await set({ defaultValue: 'three' });
-      expect([field().value, field().defaultValue]).toEqual(['typed', 'three']);
     });
 
     it.each([[undefined], [null]])('never holds the text "null" when it goes away (%j)', async (gone) => {

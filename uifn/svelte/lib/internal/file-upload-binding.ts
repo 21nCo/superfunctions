@@ -22,9 +22,10 @@ export const svelteFileUploadBinding: SvelteDomBindingInstaller = ({ bridge, con
   /** Ends the pick the controller waits for, as cancelled. */
   let abandonPick: AbortController | null = null;
 
+  const filesOnScreen = () => controller.actions.getFiles().map(({ native }) => native).filter(isFile);
   const holdFilesOnScreen = () => {
     if (open || destroyed) return;
-    const files = controller.actions.getFiles().map(({ native }) => native).filter(isFile);
+    const files = filesOnScreen();
     const held = Array.from(input.files ?? []);
     if (held.length === files.length && held.every((file, index) => file === files[index])) return;
     if (files.length === 0) input.value = '';
@@ -52,6 +53,19 @@ export const svelteFileUploadBinding: SvelteDomBindingInstaller = ({ bridge, con
     open = false;
     holdFilesOnScreen();
   };
+  // While the picker is open, or was refused by the browser without a word, the input is empty: the form sends the files
+  // on screen in its place.
+  const onFormData = (event: Event) => {
+    const { formData, target } = event as FormDataEvent;
+    const entries = formData.getAll(input.name);
+    const empty = entries.findIndex((entry) => isFile(entry) && !entry.name && !entry.size);
+    if (!open || target !== input.form || empty < 0 || !filesOnScreen().length) return;
+    entries.splice(empty, 1, ...filesOnScreen());
+    formData.delete(input.name);
+    entries.forEach((entry) => formData.append(input.name, entry));
+  };
+  const tree = input.getRootNode();
+  tree.addEventListener('formdata', onFormData, true);
   // Before the binding below, whose own change listener hands the files over.
   input.addEventListener('click', onClick);
   input.addEventListener('change', onChange);
@@ -110,6 +124,7 @@ export const svelteFileUploadBinding: SvelteDomBindingInstaller = ({ bridge, con
       input.removeEventListener('click', onClick);
       input.removeEventListener('change', onChange);
       input.removeEventListener('cancel', onCancel);
+      tree.removeEventListener('formdata', onFormData, true);
       // Still open: the next binding takes the choice from the input itself.
       if (open) abandonPick?.abort(cancelled());
     },
