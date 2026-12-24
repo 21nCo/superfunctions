@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { ReleaseCiError, assertReleaseCi, evaluateCiRuns } from './assert-release-ci.mjs';
+import { FULL_RUN_JOB, ReleaseCiError, assertReleaseCi, evaluateCiRuns } from './assert-release-ci.mjs';
 import { DEFAULT_RELEASE_CI } from './owners.mjs';
 
 const PUBLIC_REPO = '21nCo/superfunctions';
@@ -30,6 +30,12 @@ const workflowRun = ({ id = 1, name = 'CI', file = 'ci.yml', ref = '', event = '
   run_attempt: 1,
   html_url: `https://github.com/${PUBLIC_REPO}/actions/runs/${id}`,
 });
+/** GET /repos/{repo}/actions/runs/{id}/attempts/{attempt}/jobs, trimmed: a push run whose package jobs ended as given. */
+const jobsOf = conclusion => {
+  const jobs = [{ name: 'Plan', conclusion: 'success' }, { name: 'JavaScript packages', conclusion }, { name: 'JavaScript', conclusion: 'success' }];
+  return { total_count: jobs.length, jobs };
+};
+const JOBS_PATH = /^\/repos\/[^/]+\/[^/]+\/actions\/runs\/\d+\/attempts\/\d+\/jobs$/;
 const workflowRuns = (...runs) => ({ total_count: runs.length, workflow_runs: runs });
 /** A checkout whose manifests carry the given `ci` sections. */
 function checkout(t, { publicCi, nextCi } = {}) {
@@ -53,7 +59,7 @@ function recordedFetch(routes) {
   const fetchImpl = async (url, init) => {
     const parsed = new URL(url);
     requests.push({ url: parsed, headers: init.headers });
-    const route = routes[parsed.pathname];
+    const route = routes[parsed.pathname] ?? (JOBS_PATH.test(parsed.pathname) ? jobsOf('success') : undefined);
     if (route === undefined) return new Response('{"message":"Not Found"}', { status: 404 });
     const { link, ...body } = typeof route === 'function' ? route(parsed) : route;
     return Response.json(body, link ? { headers: { link } } : undefined);
@@ -79,9 +85,24 @@ test('public: a successful push run of ci.yml on the release commit passes, read
   const result = await assertReleaseCi({ sha: RELEASE_SHA, repository: PUBLIC_REPO, token: TOKEN, root, fetchImpl });
   assert.deepEqual(result.ci, DEFAULT_RELEASE_CI);
   assert.match(result.message, /workflow \.github\/workflows\/ci\.yml \(push run\) succeeded on a{40} \(https:\/\/github.com\/21nCo\/superfunctions\/actions\/runs\/8\)/);
-  assert.equal(requests.length, 1);
+  // Only the run that counts has its jobs read.
+  assert.deepEqual(requests.map(request => request.url.pathname), [RUNS_PATH, `/repos/${PUBLIC_REPO}/actions/runs/8/attempts/1/jobs`]);
   assert.equal(requests[0].url.searchParams.get('head_sha'), RELEASE_SHA);
-  assert.equal(requests[0].headers.authorization, `Bearer ${TOKEN}`);
+  for (const request of requests) assert.equal(request.headers.authorization, `Bearer ${TOKEN}`);
+});
+
+test('public: a push run that skipped the package jobs does not count until all its jobs are re-run', async t => {
+  const root = checkout(t);
+  const jobsPath = `/repos/${PUBLIC_REPO}/actions/runs/1/attempts/1/jobs`;
+  const gate = (jobs, run) => assertReleaseCi({ sha: RELEASE_SHA, repository: PUBLIC_REPO, token: TOKEN, root, fetchImpl: recordedFetch({ [RUNS_PATH]: workflowRuns({ ...workflowRun(), ...run }), [jobsPath]: jobs }).fetchImpl });
+  await refuses(gate(jobsOf('skipped')), 'missing', 'actions/runs/1 ran without the package jobs: re-run all its jobs');
+  assert.match((await gate(jobsOf('success'))).message, /succeeded on a{40}/);
+  // Runs from before the job had its own name have only the result job. In a later run its absence proves nothing.
+  const unnamed = { total_count: 1, jobs: [{ name: 'JavaScript', conclusion: 'success' }] };
+  assert.match((await gate(unnamed, { created_at: '2026-12-22T10:00:00Z' })).message, /succeeded on a{40}/);
+  for (const created_at of ['2026-12-24T10:00:00Z', undefined]) await refuses(gate(unnamed, { created_at }), 'missing', 'ran without the package jobs');
+  for (const unreadable of [{ total_count: 0, jobs: [] }, { total_count: 101, jobs: jobsOf('success').jobs }, {}]) await refuses(gate(unreadable), 'api-error', 'no complete jobs list');
+  assert.match(readFileSync(path.join(import.meta.dirname, '../.github/workflows/ci.yml'), 'utf8'), new RegExp(`^ {4}name: ${FULL_RUN_JOB}$`, 'm'));
 });
 
 test('public: a failed, in-progress, missing or other-commit CI run is refused', async t => {
@@ -177,7 +198,7 @@ test('every page of runs is read before deciding', async t => {
     [RUNS_PATH]: url => (url.searchParams.get('page') === '1' ? { total_count: 101, workflow_runs: filler } : { total_count: 101, workflow_runs: [workflowRun({ id: 9 })] }),
   });
   await assertReleaseCi({ sha: RELEASE_SHA, repository: PUBLIC_REPO, token: TOKEN, root, fetchImpl });
-  assert.deepEqual(requests.map(request => request.url.searchParams.get('page')), ['1', '2']);
+  assert.deepEqual(requests.filter(request => request.url.pathname === RUNS_PATH).map(request => request.url.searchParams.get('page')), ['1', '2']);
 });
 
 test('a short page is not the last page while total_count or the Link header says more remain', async t => {
@@ -261,6 +282,7 @@ test('the command reads GITHUB_REPOSITORY, GITHUB_TOKEN, GITHUB_API_URL and --ro
     seen.push({ url: request.url, authorization: request.headers.authorization });
     const sha = new URL(request.url, 'http://localhost').searchParams.get('head_sha');
     response.setHeader('content-type', 'application/json');
+    if (JOBS_PATH.test(new URL(request.url, 'http://localhost').pathname)) return response.end(JSON.stringify(jobsOf('success')));
     response.end(JSON.stringify(workflowRuns(workflowRun({ conclusion: sha === RELEASE_SHA ? 'success' : 'failure', sha }))));
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -363,6 +385,7 @@ function depotFetch({ runs = workflowRuns(), workflows = [], listedFrom = workfl
     const body = init.body ? JSON.parse(init.body) : null;
     requests.push({ url: parsed, method: init.method ?? 'GET', headers: init.headers, body });
     if (parsed.pathname === RUNS_PATH) return Response.json(runs);
+    if (JOBS_PATH.test(parsed.pathname)) return Response.json(jobsOf('success'));
     if (parsed.pathname === COMPARE_PATH) return Response.json(compare);
     if (parsed.origin === DEPOT_API && parsed.pathname === LIST_RUNS_PATH) {
       if (runsBody === undefined) return Response.json(runsOf(listedFrom));
@@ -556,11 +579,12 @@ test('depot: a Depot CI run still going holds the release when no GitHub run dec
 });
 
 test('depot: any Depot or comparison API trouble refuses', async t => {
-  const fail = status => async url => (new URL(url).origin === DEPOT_API ? new Response('{}', { status }) : Response.json(workflowRuns(workflowRun())));
+  const github = url => Response.json(JOBS_PATH.test(new URL(url).pathname) ? jobsOf('success') : workflowRuns(workflowRun()));
+  const fail = status => async url => (new URL(url).origin === DEPOT_API ? new Response('{}', { status }) : github(url));
   await refuses(depotGate(t, fail(401)), 'api-error', 'Depot CI returned 401 for ListRuns');
   const offline = async url => {
     if (new URL(url).origin === DEPOT_API) throw new Error('getaddrinfo ENOTFOUND api.depot.dev');
-    return Response.json(workflowRuns(workflowRun()));
+    return github(url);
   };
   await refuses(depotGate(t, offline), 'api-error', 'ENOTFOUND');
   await refuses(depotGate(t, depotFetch({ runsBody: { runs: 'none' } }).fetchImpl), 'api-error', 'no runs list');
