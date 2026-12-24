@@ -10,7 +10,7 @@ function upload(props: FileUploadProps = {}) {
     ...props,
     onReject: (code) => rejected.push(code),
     onFilesChange: (files) => changes.push(files),
-  });
+  }, { scopeId: 'test-file-upload' });
   return { controller, rejected, changes };
 }
 
