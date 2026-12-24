@@ -4,7 +4,6 @@ import os
 import re
 import sys
 import time
-from array import array
 from pathlib import Path
 from typing import Dict, Iterator, List, Optional, Set, Tuple
 from urllib.parse import unquote
@@ -13,148 +12,38 @@ from ..storage.file_storage import FileStorage
 from ..types import SecretPattern, SecretScanResult
 from ..utils.helpers import calculate_entropy, generate_id, redact_secret
 from .patterns import DATABASE_URL_PATTERN, DEFAULT_PATTERNS, iter_database_urls
-from .redaction import Span, merge_spans, private_key_spans, redact_spans
+from .redaction import Span, merge_spans, occurrence_spans, private_key_spans, redact_spans
 
 # Captured groups shorter than this are too generic to redact everywhere,
 # unless the pattern names the group "secret".
 MIN_CAPTURED_VALUE = 8
 
-# Texts to redact wherever they appear, each with the lengths of its endings that
-# are to be redacted too. Passwords that share one "@" are all endings of the
-# longest, so one text holds them however many there are.
-LearnedValues = Dict[str, Set[int]]
 
+def _learn_passwords(
+    content: str, starts: List[int], end: int, values: Set[str], endings: Dict[str, Set[int]]
+) -> None:
+    """Learn the URL passwords from each of the ascending starts to end.
 
-def _learn(value: str, values: LearnedValues) -> None:
-    if value:
-        values.setdefault(value, set()).add(len(value))
-
-
-def _learn_passwords(content: str, starts: List[int], end: int, values: LearnedValues) -> None:
-    """Learn the passwords from each of the ascending starts to end, raw and percent-decoded.
-
-    A decoded form can appear elsewhere too. The text between two starts ends
-    with ":", which no percent-encoded character spans, so it decodes by itself.
+    Each is learned raw and percent-decoded, a form that can appear elsewhere
+    too. All are endings of the longest, so they are stored as lengths of it:
+    whole copies would add up to the square of the input.
     """
     raw = content[starts[0] : end]
-    values.setdefault(raw, set()).update(end - start for start in starts)
+    if len(starts) == 1:
+        values.update((raw, unquote(raw)))
+        return
+    endings.setdefault(raw, set()).update(end - start for start in starts)
     if "%" not in raw:
         return
+    # The text between two starts ends with ":", which no percent-encoded
+    # character spans, so each part decodes by itself.
     stops = [*starts[1:], end]
     parts = [unquote(content[start:stop]) for start, stop in zip(starts, stops, strict=True)]
-    lengths = values.setdefault("".join(parts), set())
+    lengths = endings.setdefault("".join(parts), set())
     length = 0
     for part in reversed(parts):
         length += len(part)
         lengths.add(length)
-
-
-class _EchoFinder:
-    """Finds every occurrence of the learned values in one pass (Aho-Corasick).
-
-    The values are stored and the text is read from right to left, so a value
-    and its endings share one path. Time and memory are linear in the learned
-    text plus the searched text, however many values there are or overlap.
-
-    A node is one character of a value. Its usual child is the next node, so a
-    long value costs three integers per character, and only further children
-    are in a dict.
-    """
-
-    def __init__(self, values: LearnedValues) -> None:
-        self.max_length = max(map(len, values), default=0)
-        # Per node: its character, the node to continue from when no child
-        # fits, and the length of the longest value that ends its path. A
-        # node after a value's last one has no character. Node 0 is the root.
-        self.codes = array("i", [-1, -1])
-        self.longest = array("i", [0, 0])
-        self.branches: Dict[int, Dict[int, int]] = {}
-        for value, lengths in values.items():
-            self._add(value, lengths)
-        self.fallbacks = array("i", [0]) * len(self.codes)
-        self._link()
-
-    def _child(self, node: int, code: int) -> int:
-        """Return the child of node for a character, or 0."""
-        if self.codes[node + 1] == code:
-            return node + 1
-        branches = self.branches.get(node)
-        return branches.get(code, 0) if branches else 0
-
-    def _add(self, value: str, lengths: Set[int]) -> None:
-        codes = array("i", map(ord, reversed(value)))
-        node = depth = 0
-        for code in codes:
-            child = self._child(node, code)
-            if not child:
-                break
-            node = child
-            depth += 1
-            if depth in lengths:
-                self.longest[node] = depth
-        if depth == len(codes):
-            return
-        first = len(self.codes)
-        self.branches.setdefault(node, {})[codes[depth]] = first
-        self.codes.extend(codes[depth:])
-        self.codes.append(-1)
-        self.longest.extend(array("i", [0]) * (len(codes) - depth + 1))
-        for length in lengths:
-            if length > depth:
-                self.longest[first + length - depth - 1] = length
-
-    def _link(self) -> None:
-        """Set fallbacks, and give each node the longest value its fallback ends."""
-        codes, longest, fallbacks = self.codes, self.longest, self.fallbacks
-        level = list(self.branches.get(0, {}).values())
-        while level:
-            children: List[int] = []
-            for node in level:
-                if not longest[node]:
-                    longest[node] = longest[fallbacks[node]]
-                following = list(self.branches[node].values()) if node in self.branches else []
-                if codes[node + 1] != -1:
-                    following.append(node + 1)
-                for child in following:
-                    fallbacks[child] = self._next(fallbacks[node], codes[child])
-                children += following
-            level = children
-
-    def _next(self, node: int, code: int) -> int:
-        """Return the node for the longest path that ends with node's path and a character."""
-        codes, branches, fallbacks = self.codes, self.branches, self.fallbacks
-        while True:
-            if codes[node + 1] == code:
-                return node + 1
-            if node in branches and code in branches[node]:
-                return branches[node][code]
-            if not node:
-                return 0
-            node = fallbacks[node]
-
-    def spans(self, content: str, windows: List[Span]) -> Iterator[Span]:
-        """Yield spans that cover exactly the occurrences that reach into the windows."""
-        margin = self.max_length - 1
-        if margin < 0:
-            return
-        for start, end in merge_spans(
-            (max(0, start - margin), min(len(content), end + margin)) for start, end in windows
-        ):
-            node = 0
-            covered: Optional[Span] = None
-            for index in range(end - 1, start - 1, -1):
-                node = self._next(node, ord(content[index]))
-                length = self.longest[node]
-                if not length:
-                    continue
-                if covered and index + length >= covered[0]:
-                    covered = (index, max(covered[1], index + length))
-                else:
-                    if covered:
-                        yield covered
-                    covered = (index, index + length)
-            if covered:
-                yield covered
 
 
 class SecretScannerConfig:
@@ -248,11 +137,12 @@ class SecretScanner:
         spans: List[Span] = []
         found: List[Tuple[SecretPattern, int, int, float]] = []
 
-        values: LearnedValues = {}
+        values: Set[str] = set()
+        endings: Dict[str, Set[int]] = {}
 
         for pattern_def, compiled_pattern in self.compiled_patterns:
             if pattern_def.pattern == DATABASE_URL_PATTERN:
-                matches = self._find_database_urls(content, spans, values)
+                matches = self._find_database_urls(content, spans, values, endings)
             else:
                 matches = self._find_matches(compiled_pattern, content, spans, values)
 
@@ -271,8 +161,12 @@ class SecretScanner:
         # Other occurrences only need redacting where they reach a returned
         # context window, including ones (from a multi-line custom pattern)
         # that cross a window's edge.
-        windows = self._context_windows(content, found)
-        spans.extend(_EchoFinder(values).spans(content, windows))
+        margin = max(map(len, (*values, *endings)), default=1) - 1
+        reach = merge_spans(
+            (max(0, start - margin), min(len(content), end + margin))
+            for start, end in self._context_windows(content, found)
+        )
+        spans.extend(occurrence_spans(content, values, reach, endings))
         redacted_content = redact_spans(content, spans + private_key_spans(content))
 
         for pattern_def, start, end, entropy in found:
@@ -303,7 +197,7 @@ class SecretScanner:
 
     @staticmethod
     def _find_matches(
-        compiled_pattern: "re.Pattern[str]", content: str, spans: List[Span], values: LearnedValues
+        compiled_pattern: "re.Pattern[str]", content: str, spans: List[Span], values: Set[str]
     ) -> List[Span]:
         """Return a pattern's matches, adding what to redact to spans and values."""
         matches: List[Span] = []
@@ -311,21 +205,23 @@ class SecretScanner:
             matches.append(match.span())
             if match.end() > match.start():
                 spans.append(match.span())
-                _learn(match.group(0), values)
+                values.add(match.group(0))
             # A captured value (such as the key after "api_key=") may
             # also appear elsewhere without the text around it. A group
             # named "secret" (a URL's password) counts at any length.
-            for group in match.groups():
-                if group and len(group) >= MIN_CAPTURED_VALUE:
-                    _learn(group, values)
+            values.update(
+                group for group in match.groups() if group and len(group) >= MIN_CAPTURED_VALUE
+            )
             secret = match.groupdict().get("secret")
             if secret:
-                _learn_passwords(secret, [0], len(secret), values)
+                values.update((secret, unquote(secret)))
         return matches
 
     @staticmethod
-    def _find_database_urls(content: str, spans: List[Span], values: LearnedValues) -> List[Span]:
-        """Return DATABASE_URL_PATTERN's matches, adding what to redact to spans and values.
+    def _find_database_urls(
+        content: str, spans: List[Span], values: Set[str], endings: Dict[str, Set[int]]
+    ) -> List[Span]:
+        """Return DATABASE_URL_PATTERN's matches, adding what to redact to the other arguments.
 
         One match runs to the next whitespace or quote, so it can cover a list
         of URLs or a nested one. The password of every URL in it is learned,
@@ -339,7 +235,7 @@ class SecretScanner:
 
         for url in iter_database_urls(content):
             if password_starts and url.password_end != password_end:
-                _learn_passwords(content, password_starts, password_end, values)
+                _learn_passwords(content, password_starts, password_end, values, endings)
                 password_starts = []
             password_starts.append(url.password_start)
             password_end = url.password_end
@@ -357,13 +253,13 @@ class SecretScanner:
             if url.start >= match_end:
                 match_end = url.end
                 matches.append((url.start, url.end))
-                _learn(content[url.start : url.end], values)
+                values.add(content[url.start : url.end])
             if not url.has_driver and url.start >= plain_end:
                 plain_end = url.end
-                _learn(content[url.start : url.end], values)
+                values.add(content[url.start : url.end])
 
         if password_starts:
-            _learn_passwords(content, password_starts, password_end, values)
+            _learn_passwords(content, password_starts, password_end, values, endings)
         if covered:
             spans.append(covered)
         return matches

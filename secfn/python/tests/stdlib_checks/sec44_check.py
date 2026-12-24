@@ -240,9 +240,10 @@ def check_against_base_pattern(scanner_class: Any, patterns: Any, runs: int = 40
     for _ in range(runs):
         line = _random_line(rng)
         spans: List[Tuple[int, int]] = []
-        learned: Dict[str, Any] = {}
-        matches = scanner_class._find_database_urls(line, spans, learned)
-        values = {text[-length:] for text, lengths in learned.items() for length in lengths}
+        values: set = set()
+        endings: Dict[str, Any] = {}
+        matches = scanner_class._find_database_urls(line, spans, values, endings)
+        values |= {text[-length:] for text, lengths in endings.items() for length in lengths}
         assert matches == [match.span() for match in pattern.finditer(line)], repr(line)
 
         # Every offset the published pattern matches at, overlaps included.
