@@ -907,6 +907,93 @@ describe("each secret is hidden whole, in place and when echoed later in the sam
     }
   }, 30_000);
 
+  it("hides and remembers a credential folded after an authorization header whose value reads as a type", () => {
+    const M = DEFAULT_MARKER;
+    for (const [value, hidden] of [
+      ["test-typed-cred", M], ["Bearer test-typed-cred", M], ["Basic test-typed-cred", M], ["Custom test-typed-cred", M],
+      ["''test-typed-cred''", M], ["Bearer\n test-typed-cred", `${M}\n${M}`],
+    ]) {
+      inPlaceAndEcho(`Authorization: string\n ${value}\nnext`, `Authorization: string\n ${hidden}\nnext`, "echo test-typed-cred string", `echo ${M} string`);
+    }
+    inPlaceAndEcho("Authorization: string | null\r\n\ttest-typed-cred", `Authorization: string | null\r\n\t${M}`, "echo test-typed-cred", `echo ${M}`);
+    inPlaceAndEcho("Cookie: string\n sid=test-typed-cred; theme=dark", `Cookie: string\n ${M}`, "echo test-typed-cred dark", `echo ${M} dark`);
+    // A declaration's next line is not a folded credential.
+    for (const text of ["interface H {\n  authorization: string\n  cookie?: string\n}", "f(\n  authorization: string\n  ) {", "  authorization: string\n  // the caller's\n", "authorization: string\nnext"]) {
+      expect(redactText(text)).toBe(text);
+    }
+  });
+
+  it("hides a single-quoted value holding an apostrophe up to its closing quote", () => {
+    const M = DEFAULT_MARKER;
+    for (const name of ["token", "token[a][b][c][d]"]) {
+      inPlaceAndEcho(`?${name}='test-it's&also-secret'&q=1`, `?${name}='${M}'&q=1`, "echo test-it's&also-secret", `echo ${M}`);
+      // The part up to the apostrophe, which may be the whole value, is remembered too.
+      inPlaceAndEcho(`?${name}='test-it's&also-secret'&q=1`, `?${name}='${M}'&q=1`, "echo test-it's", `echo ${M}`);
+    }
+    inPlaceAndEcho("--token 'test-it's&also-secret' next", `--token '${M}' next`, "echo test-it's&also-secret", `echo ${M}`);
+    inPlaceAndEcho("cookie='sid=test-it's&also-secret'", `cookie='${M}'`, "echo test-it's&also-secret then test-it's", `echo ${M} then ${M}`);
+    // A key whose value opens at the quote the first value runs on to is still read.
+    inPlaceAndEcho("--token 'test-a'b --password 'test-second-cred'", `--token '${M}'`, "echo test-second-cred", `echo ${M}`);
+    // A quote that a delimiter follows closes the value, and so does one with no later quote on its line.
+    expect(redactText("{'password': 'test-closed', 'user': 'bob's'}")).toBe(`{'password': '${M}', 'user': 'bob's'}`);
+    expect(redactText("token='test-closed'x y\nz'w")).toBe(`token='${M} y\nz'w`);
+  });
+
+  it("remembers the credentials of every header on one JSON line", () => {
+    const M = DEFAULT_MARKER;
+    inPlaceAndEcho(JSON.stringify({ h: "Set-Cookie: theme=dark\n Cookie: sid=test-later-cred" }), `{"h":"Set-Cookie: ${M}`, "echo test-later-cred dark", `echo ${M} dark`);
+    inPlaceAndEcho(JSON.stringify({ a: "Cookie: theme=dark", b: "Cookie: sid=test-later-cred", status: 401 }), `{"a":"Cookie: ${M}`,
+      "echo test-later-cred dark status", `echo ${M} dark status`);
+    inPlaceAndEcho(JSON.stringify({ a: "Authorization: test-first-cred", b: "Proxy-Authorization: Basic test-later-cred", c: "Set-Cookie: sid=test-third-cred; Path=/" }),
+      `{"a":"Authorization: ${M}`, "echo test-first-cred test-later-cred test-third-cred Path", `echo ${M} ${M} ${M} Path`);
+    inPlaceAndEcho(JSON.stringify({ a: "Authorization: test-first-cred", Cookie: "sid=test-later-cred" }), `{"a":"Authorization: ${M}`, "echo test-later-cred", `echo ${M}`);
+    inPlaceAndEcho(JSON.stringify({ a: "Cookie: theme=dark", b: "Authorization: Bearer\n test-later-cred" }), `{"a":"Cookie: ${M}`, "echo test-later-cred", `echo ${M}`);
+  });
+
+  it("remembers a folded credential in doubled quotes without them", () => {
+    const M = DEFAULT_MARKER;
+    for (const [quoted, bare] of [["''test-dq''", "test-dq"], ["'''test-dq'''", "test-dq"], ["''test-it's''", "test-it's"], ["''test-dq second''", "test-dq second"]]) {
+      inPlaceAndEcho(`Authorization: Bearer\n ${quoted}`, `Authorization: ${M}\n${M}`, `echo ${bare}`, `echo ${M}`);
+      inPlaceAndEcho(`api_key=bearer\n ${quoted}`, `api_key=${M}\n${M}`, `echo ${bare}`, `echo ${M}`);
+    }
+  });
+
+  it("remembers a plain nameless cookie before a folded `=`", () => {
+    const M = DEFAULT_MARKER;
+    inPlaceAndEcho("Cookie: test-nameless-x\n  =y", `Cookie: ${M}\n${M}`, "echo test-nameless-x", `echo ${M}`);
+    inPlaceAndEcho("Set-Cookie: test-nameless-x\n  =y", `Set-Cookie: ${M}\n${M}`, "echo test-nameless-x", `echo ${M}`);
+    inPlaceAndEcho(JSON.stringify("Cookie: test-nameless-x\n  =y"), `"Cookie: ${M}`, "echo test-nameless-x", `echo ${M}`);
+    // A plain nameless cookie with no folded `=` after it stays readable later.
+    inPlaceAndEcho("Cookie: plainword", `Cookie: ${M}`, "echo plainword", "echo plainword");
+  });
+
+  it("charges all of a quoted folded credential's tail, and counts each closing quote's own backslashes", () => {
+    const work = (text: string) => {
+      const context = createRedactionContext();
+      context.clean(text);
+      return context.lastWork;
+    };
+    // The text after the closing quote is read for a later one up to the next blank, though there is none.
+    const tail = "b".repeat(20_000);
+    expect(work(`api_key=bearer\n 'a'${tail}`) - work(`api_key=bearer\n a${tail}`)).toBeGreaterThanOrEqual(tail.length);
+    // The JSON string's own quote is not another closing quote, so the backslash before it is not remembered.
+    inPlaceAndEcho(JSON.stringify({ m: 'api_key=bearer\n "test-slash"' }), `{"m":"api_key=${DEFAULT_MARKER}`, "echo test-slash\\ x", `echo ${DEFAULT_MARKER}\\ x`);
+  });
+
+  it("reads typed folds, apostrophes, further headers and doubled quotes in linear work", () => {
+    for (const unit of ["authorization: string\n x ", "authorization: string\n ", " cookie: string\n a=b;\n", "cookie: string\n =", "token='a'b ", "token='a'b'", "token='a'b&",
+      "--token 'a'b ", "cookie='a'b;", '"Cookie: a=b","', '"Authorization: x","', "Cookie: a=b ", "Authorization: x ", "Cookie: a\\n =b", "Set-Cookie: a\\n Cookie: b=\\n ",
+      "'Authorization: Bearer\\n ", '"Cookie":"', "Cookie: [", "Authorization: x=' ", "cooki%65: a ", "token=bearer\n ''a'' ", "token=bearer\n ''''", "Cookie: a\n =\n"]) {
+      const text = unit.repeat(Math.ceil(250_000 / unit.length));
+      const context = createRedactionContext();
+      const started = performance.now();
+      context.clean(text);
+      expect(context.lastWork, unit).toBeLessThanOrEqual(48 * text.length);
+      // A generous guard against work no count shows.
+      expect(performance.now() - started, unit).toBeLessThan(10_000);
+    }
+  }, 60_000);
+
   it("reads a credential name followed by bracketed segments as that credential", () => {
     const M = DEFAULT_MARKER;
     for (const name of ["token[a]", "token[a][b][c][d]", "token[a][b][c][d][e][f]", "token%5Ba%5D%5Bb%5D%5Bc%5D%5Bd%5D", "user[token][0][x]", "client_secret[key][0]", "id_token[]", "user%5B%61%5D%5Btoken%5D%5B0%5D", "user[%78password][password][0]"]) {

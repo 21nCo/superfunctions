@@ -184,6 +184,9 @@ const TYPE_WORD = String.raw`(?:string|number|boolean|bigint|unknown|any|object|
 // A type ends the annotation only where an initializer, a declaration's end or the end of the line follows it, so
 // `password: string.test-value` is a value, not a type.
 const TYPE_ANNOTATION = new RegExp(String.raw`${TYPE_WORD}(?:[ \t]*\|[ \t]*${TYPE_WORD}){0,8}(?![A-Za-z0-9_$.-])[ \t]*(?:(=(?!=)[ \t]*)|(?=[;,](?:[ \t\r\n]|$)|[)}\]](?:[\s;,)}\]>=:{]|$)|[\r\n]|\/\/|$))`, "y");
+// What follows a type on the next, indented line of a declaration (`cookie?: string`, `}`, `// …`), so that line is no
+// credential folded after a header whose value only reads as a type (`Authorization: string\n  <credential>`).
+const DECLARATION_LINE = /(?:readonly[ \t]+)?["']?[\w$-]{1,64}["']?\??:(?:[ \t\r\n]|$)|[)}\]](?:[\s;,)}\]>={]|$)|\/\/[ \t]|\/\*/y;
 // A command-line flag and its value (`--password value`); a value starting with `-` is the next flag.
 const FLAG = /(?<![A-Za-z0-9_-])--?([A-Za-z][A-Za-z0-9_-]{0,63})([ \t]+)(?=[^\s-])/g;
 // Prose that names a credential before it (`token abc123def`, `Bearer abc123def`, ReviewFn's display patterns): a
@@ -250,6 +253,8 @@ const VALUE_STOP = new Set([" ", "\t", "\n", "\r", "\f", "\v"]);
 interface Run {
   from: number;
   end: number;
+  /** Where the text an apostrophe last added to a quoted value starts and ends: a value closing in it adds none. */
+  added: Span;
 }
 
 function unquotedValueEnd(input: string, from: number, work: Work, run: Run): number {
@@ -513,13 +518,20 @@ function bracketParts(input: string, start: number, end: number, work: Work, dec
 const SESSION_COOKIE = /(?:sid|sessid|session)$/;
 const COOKIE_VALUE_END = /[\s",;\\\u0000]/;
 
+interface Cookie {
+  name: string;
+  span: Span;
+  /** The line before a folded `=`: a name, or a cookie written without one, whose value it then is. */
+  folded: boolean;
+}
+
 /**
  * Each cookie in input[from, to) (`session=…; theme=…`), or only the first one (`first`, a Set-Cookie line, whose
  * other parts are attributes such as `Path=/`): its name and the span of its value, without surrounding quotes (escaped
  * ones too) and without text a cookie value cannot hold. A cookie written without a name is its own value.
  */
-function cookieValues(input: string, from: number, to: number, first: boolean, work: Work, breakAt: (index: number) => boolean): { name: string; span: Span }[] {
-  const cookies: { name: string; span: Span }[] = [];
+function cookieValues(input: string, from: number, to: number, first: boolean, work: Work, breakAt: (index: number) => boolean): Cookie[] {
+  const cookies: Cookie[] = [];
   // Each character of the part is read at most three times: once to find its cookie, once inside that cookie's value,
   // and once more when a folded `=` makes the line before it both a nameless cookie and a name (once per cookie).
   work.step(3 * (to - from));
@@ -531,13 +543,13 @@ function cookieValues(input: string, from: number, to: number, first: boolean, w
   // line (`sid\n  =…`).
   let content = false;
   // The cookie in input[part, index), its value after `equals` (or the whole part, a cookie written without a name).
-  const emit = (part: number, equalsAt: number, index: number) => {
+  const emit = (part: number, equalsAt: number, index: number, folded = false) => {
     let valueFrom = equalsAt < 0 ? part : equalsAt + 1;
     while (valueFrom < index && /[ \t\r\n\\\u0000]/.test(input[valueFrom])) valueFrom += 1;
     if (input[valueFrom] === '"') valueFrom += 1;
     let valueTo = valueFrom;
     while (valueTo < index && !COOKIE_VALUE_END.test(input[valueTo])) valueTo += 1;
-    if (valueTo > valueFrom) cookies.push({ name: equalsAt < 0 ? "" : input.slice(part, equalsAt).trim(), span: [valueFrom, valueTo] });
+    if (valueTo > valueFrom) cookies.push({ name: equalsAt < 0 ? "" : input.slice(part, equalsAt).trim(), span: [valueFrom, valueTo], folded });
   };
   for (let index = from; index <= to; index += 1) {
     const char = input[index];
@@ -552,7 +564,7 @@ function cookieValues(input: string, from: number, to: number, first: boolean, w
       if (next > index + 1 && input[next] === "=") {
         // Read either way: the line so far may be a cookie written without a name (its own value), or the name.
         ends = false;
-        emit(start, -1, index);
+        emit(start, -1, index, true);
       }
     }
     if (index < to && char !== ";" && !ends) {
@@ -627,6 +639,27 @@ interface Value {
   tail: number;
   quoted: boolean;
   bracketed: boolean;
+  /** Where the value ends when its first closing quote is read as one, not as an apostrophe (see `apostropheEnd`). */
+  cut?: number;
+}
+
+/**
+ * The end of a single-quoted value whose first closing quote is before `closed`: a quote a word character follows
+ * (`'it's&more'`) may be an apostrophe, so the value runs on to the next single quote on its line; with none there, the
+ * first one closes it. Text added to an earlier value is not read again (linear).
+ */
+function apostropheEnd(input: string, closed: number, work: Work, run: Run): number {
+  if (closed > run.added[0] && closed <= run.added[1]) return closed;
+  let end = closed;
+  while (wordCharAt(input, end)) {
+    let next = end;
+    while (next < input.length && input[next] !== "'" && input[next] !== "\n" && input[next] !== "\r" && input[next] !== ESCAPED_SPACE) next += 1;
+    work.step(next - end + 1);
+    if (input[next] !== "'") break;
+    end = next + 1;
+  }
+  if (end > closed) run.added = [closed, end];
+  return end;
 }
 
 // The value at `start`: a bracketed value, or an optional auth scheme and then a quoted string or an unquoted token.
@@ -645,8 +678,14 @@ function scanValue(input: string, start: number, work: Work, decoded: DecodedAt,
     const tail = closed < 0 ? input.length : closed;
     // The quotes stay; what they enclose (and anything glued after them) is hidden.
     const inner = position + slashes + 1;
-    const end = gluedEnd(input, tail, work);
-    return { start: position === start ? inner : start, end: end > tail || closed < 0 ? end : tail - slashes - 1, tail, quoted: true, bracketed: false };
+    const endAt = (close: number): number => {
+      const end = gluedEnd(input, close, work);
+      return end > close || closed < 0 ? end : close - slashes - 1;
+    };
+    const value = { start: position === start ? inner : start, end: endAt(tail), tail, quoted: true, bracketed: false };
+    // Only hiding reads on past an apostrophe: learning remembers the value up to it as well.
+    const last = mode === "hide" && quote === "'" && slashes === 0 && closed >= 0 ? apostropheEnd(input, closed, work, run) : tail;
+    return last > tail ? { ...value, end: Math.max(value.end, endAt(last)), cut: value.end } : value;
   }
   for (const from of position === start ? [start] : [position, start]) {
     if (mode === "learn") {
@@ -751,18 +790,20 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
       for (const [start, end] of bracketParts(input, value.start, value.tail, work, decoded, fields)) add(start, end, true);
     } else if (!learning && key.includes("cookie")) {
       learnCookies(value.start, value.end, key.startsWith("setcookie"));
+      if (value.cut !== undefined) learnCookies(value.start, value.cut, key.startsWith("setcookie"));
     }
   };
   // A cookie's value is remembered as a short word's is: under a credential name (`session_token=…`), or when it looks
   // generated, so `theme=dark` or `cookie_consent=true` stays readable in later texts. A cookie's name is judged without
   // the word `cookie`, which every cookie is; a session cookie (`sid`, `session`, `PHPSESSID`, `connect.sid`) is a
-  // credential whatever its value looks like.
+  // credential whatever its value looks like, and so is a line that may be a nameless cookie before a folded `=`.
   const learnCookies = (from: number, to: number, first: boolean) => {
-    for (const { name, span } of cookieValues(input, from, to, first, work, isBreak)) {
+    for (const { name, span, folded } of cookieValues(input, from, to, first, work, isBreak)) {
       const value = input.slice(span[0], span[1]);
       const named = name.replace(/cookie/gi, "");
       const session = SESSION_COOKIE.test(normalizeKey(named));
-      if (!LITERALS.has(value) && (session || keyKind(named, fields) === "strong" || learned(named, value, false))) add(span[0], span[1], true);
+      if (folded && markerAt(span[0], span[1])) continue;
+      if (!LITERALS.has(value) && (folded || session || keyKind(named, fields) === "strong" || learned(named, value, false))) add(span[0], span[1], true);
     }
   };
   // The credential on an authorization line is the token after its scheme. A scheme the renderer does not know
@@ -789,14 +830,21 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
     work.step(slashes + 1);
     return slashes;
   };
-  /** The quotes opened before `index` on its line. */
-  const quotesBefore = (index: number): Quotes => {
-    let from = index;
-    while (from > 0 && input[from - 1] !== "\n" && input[from - 1] !== "\r") from -= 1;
-    work.step(2 * (index - from) + 1);
-    const double: number[] = [];
-    let single: number | null = null;
-    for (let at = from; at < index; at += 1) {
+  // The quotes read last on a line, up to but not including `at`, so a later header on it reads on from there (linear).
+  const quotesRead = { from: 0, at: -1, double: [] as number[], single: null as number | null };
+  /** The quotes opened before `index` on its line; `sameLine` when the header read last is on that line too. */
+  const quotesBefore = (index: number, sameLine = false): Quotes => {
+    const resumed = sameLine && quotesRead.at >= 0 && quotesRead.at <= index;
+    let from = resumed ? quotesRead.from : index;
+    while (!resumed && from > 0 && input[from - 1] !== "\n" && input[from - 1] !== "\r") from -= 1;
+    const readFrom = resumed ? quotesRead.at : from;
+    work.step(2 * (index - readFrom) + 1);
+    const double = resumed ? [...quotesRead.double] : [];
+    let single = resumed ? quotesRead.single : null;
+    if (!resumed) Object.assign(quotesRead, { from, at: from, double: [], single });
+    for (let at = readFrom; at < index; at += 1) {
+      // The character before the header is read again for a later one, since only this header reads it as its opener.
+      if (at === index - 1) Object.assign(quotesRead, { from, at, double: [...double], single });
       if (input[at] !== '"' && input[at] !== "'") continue;
       const level = quoteLevel(at);
       // As for keys, at most seven backslashes: the list stays short, so reading it stays linear.
@@ -858,7 +906,10 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
     while (input[content + slashes] === "\\") slashes += 1;
     const quote = input[content + slashes];
     if (quote === '"' || quote === "'") {
-      const inner = content + slashes + 1;
+      // A quote written several times (`''…''`) opens the credential once.
+      const mark = input.slice(content, content + slashes + 1);
+      let inner = content + mark.length;
+      while (input.startsWith(mark, inner)) inner += mark.length;
       let close = inner;
       let run = 0;
       for (; close < input.length && !isBreak(close); close += 1) {
@@ -867,15 +918,23 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
       }
       // The last such quote before the next blank, so a credential holding the quote mark is remembered whole too.
       let last = close;
-      for (let index = close + 1; input[close] === quote && index < input.length && !VALUE_STOP.has(input[index]) && input[index] !== ESCAPED_SPACE; index += 1) {
-        if (input[index] === quote && run === slashes) last = index;
-        run = input[index] === "\\" ? run + 1 : 0;
+      let read = close + 1;
+      run = 0;
+      for (; input[close] === quote && read < input.length && !VALUE_STOP.has(input[read]) && input[read] !== ESCAPED_SPACE; read += 1) {
+        if (input[read] === quote && run === slashes) last = read;
+        run = input[read] === "\\" ? run + 1 : 0;
       }
-      work.step(Math.max(close, last) - inner + 1);
+      work.step(read - content);
       if (input[close] === quote && close - slashes > inner) {
         add(inner, close - slashes, true);
         if (last > close) add(inner, last - slashes, true);
-        quotedEnd = last - slashes;
+        // Without the other quotes of a closing one written several times.
+        let bare = last - slashes;
+        while (bare - mark.length > inner && input.startsWith(mark, bare - mark.length)) bare -= mark.length;
+        work.step(last - bare);
+        add(inner, bare, true);
+        // An escaped closing quote that the JSON string's own quote follows is hidden with its last backslash.
+        quotedEnd = Math.max(last - slashes, slashes > 0 && input[close + 1] === quote ? close + 1 - slashes : 0);
       }
     }
     let start = content;
@@ -1042,9 +1101,43 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
     const loneScheme = whole && isSchemeName(token);
     if (!parameter && !loneScheme) add(start, end, true);
   };
-  const run: Run = { from: 0, end: 0 };
+  const run: Run = { from: 0, end: 0, added: [-1, -1] };
   // The folded block last read in the current pass (see `Fold`).
   let fold: Fold = { from: -1, end: -1, cookies: -1 };
+  // The rest of the line of the header last read, hidden already: its line's end, the end of its folded lines, and
+  // where reading for other keys goes on. Only further headers are read there, for what they hold.
+  let rest = { lineTo: -1, folded: -1, end: -1 };
+  // A further header on that line, remembered when the next one (or the line's end) shows where it ends, so each part
+  // of the line is read for one further header only (linear).
+  let further: { key: string; start: number; quotes: Quotes; singleQuoted: boolean } | null = null;
+  const learnFurther = (to: number) => {
+    if (!further) return;
+    const { key, start, quotes, singleQuoted } = further;
+    further = null;
+    AUTH_SCHEME.lastIndex = start;
+    const from = AUTH_SCHEME.exec(input) ? AUTH_SCHEME.lastIndex : start;
+    if (from <= to) learnHeaderValue(key, start, from, to, to === rest.lineTo ? rest.folded : to, quotes, singleQuoted);
+  };
+  /** What a header whose value reads as a type (`Authorization: string`) holds on the line folded after `at`. */
+  const typedFold = (key: string, index: number, at: number) => {
+    const content = continuation(at);
+    if (content < 0) return;
+    DECLARATION_LINE.lastIndex = content;
+    if (DECLARATION_LINE.test(input)) return;
+    const folded = foldedEnd(input, at, work, fold);
+    add(content, folded, false);
+    if (key.endsWith("cookie")) {
+      learnHeaderValue(key, at, at, at, folded, { double: [], single: null }, false);
+      return;
+    }
+    const quotes = quotesBefore(index);
+    const to = lineEnd(input, content, work);
+    AUTH_SCHEME.lastIndex = content;
+    const from = AUTH_SCHEME.exec(input) ? AUTH_SCHEME.lastIndex : content;
+    if (wordAlone(content, to)) learnContinuation(isSchemeName(written.slice(content, to).trim()) ? to : at, quotes);
+    else if (opensQuote(input, content, work)) learnContinuation(at, quotes);
+    else learnCredential(content, from, to, quotes);
+  };
   // The last unquoted value hidden: a key inside it whose unquoted value ends with it adds nothing, so reading the
   // keys inside a hidden run stays linear.
   const hidden = { start: -1, end: -1 };
@@ -1052,11 +1145,25 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
     separator.lastIndex = 0;
     // Each pass reads the text from its start, so each pass keeps its own record of the folded block last read.
     fold = { from: -1, end: -1, cookies: -1 };
+    rest = { lineTo: -1, folded: -1, end: -1 };
     let match: RegExpExecArray | null;
     while ((match = separator.exec(input)) !== null) {
       work.step(match[0].length);
       const valueStart = match.index + match[0].length;
       const kind = keyKind(match[2], fields);
+      if (match.index < rest.end) {
+        const key = normalizeKey(match[2]);
+        if (match.index >= rest.lineTo) separator.lastIndex = rest.end;
+        else if (kind !== "none" && match[3].includes(":") && LINE_KEYS.has(key) && valueStart <= rest.lineTo) {
+          learnFurther(match.index);
+          let start = valueStart;
+          if (opensQuote(input, start, work)) while (input[start] === "\\" || input[start] === '"' || input[start] === "'") start += 1;
+          work.step(start - valueStart);
+          further = { key, start, quotes: quotesBefore(match.index, true), singleQuoted: match[1] === "" && input[match.index - 1] === "'" };
+        } else if (separator.lastIndex > rest.end) separator.lastIndex = rest.end;
+        continue;
+      }
+      learnFurther(rest.lineTo);
       if (kind === "none") continue;
       let valueFrom = valueStart;
       if (match[3].includes(":")) {
@@ -1065,7 +1172,12 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
         if (typed) {
           work.step(typed[0].length);
           separator.lastIndex = valueStart + typed[0].length;
-          if (!typed[1]) continue;
+          if (!typed[1]) {
+            const key = normalizeKey(match[2]);
+            // Learning adds nothing to what hiding remembers of a header.
+            if (!learning && LINE_KEYS.has(key)) typedFold(key, match.index, separator.lastIndex);
+            continue;
+          }
           valueFrom = valueStart + typed[0].length;
         }
       }
@@ -1094,7 +1206,10 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
         add(hideFrom, end, false);
         if (!learning) learnHeaderValue(normalizeKey(match[2]), valueStart, from, lineTo, folded, quotes, match[1] === "" && input[match.index - 1] === "'");
         // Keys on folded lines are still read, so a credential written there (`  password=…`) is remembered too.
-        separator.lastIndex = Math.max(separator.lastIndex, lineTo, value?.end ?? valueStart);
+        const next = Math.max(separator.lastIndex, lineTo, value?.end ?? valueStart);
+        // The rest of the line is read for further headers, whose credentials are remembered too.
+        if (learning || valueStart > lineTo) separator.lastIndex = next;
+        else rest = { lineTo, folded, end: next };
         continue;
       }
       if (!value || value.end <= value.start) continue;
@@ -1125,6 +1240,7 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
       // value in too.
       separator.lastIndex = Math.max(separator.lastIndex, value.tail < value.end ? value.tail : value.end);
     }
+    learnFurther(rest.lineTo);
   }
   FLAG.lastIndex = 0;
   let match: RegExpExecArray | null;
@@ -1142,7 +1258,7 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
     // A flag inside a quoted or bracketed value (or, when learning, any value) is part of it: reading on after it
     // keeps the scan linear. When hiding, a flag glued into an unquoted value is read, so its own value after the next
     // whitespace is hidden too.
-    if (learning || value.quoted || value.bracketed) FLAG.lastIndex = Math.max(FLAG.lastIndex, value.end);
+    if (learning || value.quoted || value.bracketed) FLAG.lastIndex = Math.max(FLAG.lastIndex, value.cut ?? value.end);
   }
   // Prose markers and bearer tokens are read the same way in both modes, so learning adds nothing there.
   if (learning) return found;
