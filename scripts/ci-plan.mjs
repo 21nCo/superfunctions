@@ -54,11 +54,13 @@ const STANDALONE_SCRIPTS = [
   "scripts/uifn-docs-cli-resolution.*",
   "scripts/assert-release-owner.*",
   "scripts/assert-release-ci.*",
+  "scripts/dev-ci-scope.*",
   "scripts/release-gate-workflows.*",
   "scripts/notify-next-sync-workflow.*",
   "scripts/turbo-cache-merge.*",
   "scripts/workflow-pins.test.mjs",
   "scripts/agent-check-guards.test.mjs",
+  "scripts/build-outside-turbo.test.mjs",
   "scripts/architecture/*",
 ];
 
@@ -86,6 +88,11 @@ const PRODUCT_CONFIG = /^([^/]+)\/(?:tsconfig[^/]*\.json|vitest\.config\.[^/]+)$
 // Test support a product's packages share, outside any package, selects all of that product's packages.
 const SHARED_TEST_SUPPORT = [
   { pattern: /^devfn\/test-support\//, packages: "devfn/" },
+];
+
+// Cross-package test files that the Python CI job runs when checking a Python package.
+const PYTHON_TEST_SUPPORT = [
+  { pattern: /^secfn\/core\/test\/redaction-corpus\//, packageName: "logfn" },
 ];
 
 // DevFn's real-process tests run one package at a time in their own job, never in the shared JavaScript test step.
@@ -216,6 +223,17 @@ function resolveDiffBase(event) {
     }
   }
 
+  if (eventName === "merge_group") {
+    // base_sha is the queued pull request ahead of this one, or the base branch for the first; the queue puts one commit per
+    // pull request, so it is HEAD's parent. The one ahead is tested by its own group, which holds only while the queue
+    // requires every entry to pass (grouping_strategy ALLGREEN).
+    const baseSha = event.merge_group?.base_sha;
+    if (ensureCommit(baseSha) && gitOk(["merge-base", "--is-ancestor", baseSha, "HEAD"])) {
+      return baseSha;
+    }
+    return git(["rev-parse", "HEAD^"]);
+  }
+
   if (eventName === "push") {
     const before = event.before;
     if (ensureCommit(before)) {
@@ -224,7 +242,9 @@ function resolveDiffBase(event) {
   }
 
   if (ensureRemoteBranch(defaultBranch)) {
-    return git(["merge-base", "HEAD", `refs/remotes/origin/${defaultBranch}`]);
+    const remoteRef = `refs/remotes/origin/${defaultBranch}`;
+    // CI's depth-1 fetch cuts the history HEAD shares with a default branch that has moved on since this run started.
+    return mergeBaseWith(remoteRef) || resolveLiveMergeBase(defaultBranch) || git(["merge-base", "HEAD", remoteRef]);
   }
 
   if (gitOk(["rev-parse", "--verify", "HEAD^"])) {
@@ -922,6 +942,12 @@ for (const entry of changedEntries) {
     const pythonDir = findNearestManifestDir(changedPath, pythonDirs);
     if (pythonDir && pythonByDir.has(pythonDir)) {
       changedPythonNames.add(pythonByDir.get(pythonDir).name);
+    }
+
+    for (const support of PYTHON_TEST_SUPPORT) {
+      if (support.pattern.test(changedPath) && pythonByName.has(support.packageName)) {
+        changedPythonNames.add(support.packageName);
+      }
     }
   }
 

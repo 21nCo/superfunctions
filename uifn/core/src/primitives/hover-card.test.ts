@@ -6,7 +6,7 @@ describe('hover-card primitive', () => {
     const hoverCard = createHoverCardController({
       openDelay: 200,
       closeDelay: 100,
-    });
+    }, { scopeId: 'test-hover-card' });
 
     hoverCard.actions.openWithDelay();
     hoverCard.actions.advanceTime(199);

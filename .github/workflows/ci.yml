@@ -46,7 +46,7 @@ jobs:
       plan_mode: ${{ steps.plan.outputs.plan_mode }}
       base_ref: ${{ steps.plan.outputs.base_ref }}
       changed_files_count: ${{ steps.plan.outputs.changed_files_count }}
-      run_js: ${{ steps.plan.outputs.run_js }}
+      run_js: ${{ steps.scope.outputs.reduced != 'true' && steps.plan.outputs.run_js }}
       full_js: ${{ steps.plan.outputs.full_js }}
       has_js_build: ${{ steps.plan.outputs.has_js_build }}
       has_js_test: ${{ steps.plan.outputs.has_js_test }}
@@ -58,7 +58,7 @@ jobs:
       js_typecheck_filters: ${{ steps.plan.outputs.js_typecheck_filters }}
       run_devfn: ${{ steps.plan.outputs.run_devfn }}
       devfn_test_filters: ${{ steps.plan.outputs.devfn_test_filters }}
-      run_python: ${{ steps.plan.outputs.run_python }}
+      run_python: ${{ steps.scope.outputs.reduced != 'true' && steps.plan.outputs.run_python }}
       full_python: ${{ steps.plan.outputs.full_python }}
       python_matrix: ${{ steps.plan.outputs.python_matrix }}
       run_mcpfn: ${{ steps.plan.outputs.run_mcpfn }}
@@ -88,7 +88,7 @@ jobs:
 
       - name: Verify workflow action pins
         if: env.SELECT_ONLY != 'true'
-        run: node --test scripts/workflow-pins.test.mjs scripts/agent-check-guards.test.mjs
+        run: node --test scripts/workflow-pins.test.mjs scripts/agent-check-guards.test.mjs scripts/build-outside-turbo.test.mjs
 
       # The Depot workflows are generated from this file: the required pull request checks, and the release CI (until
       # January 1, 2027).
@@ -179,12 +179,24 @@ jobs:
         if: env.SELECT_ONLY != 'true'
         run: node --test scripts/notify-next-sync-workflow.test.mjs
 
+      # Off unless the repository variable CI_DEV_SKIP_TESTED is true. A merge lands exactly the files its pull request's
+      # required checks tested, so this push then skips the JavaScript and Python package jobs and plans the others as a
+      # pull request does: those can lack a finished result there. A commit that changes a package version, a re-run and
+      # anything the script cannot prove run every job. The Depot copies of this job have none of this.
+      - name: Decide whether this push was already tested
+        id: scope
+        if: vars.CI_DEV_SKIP_TESTED == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        env:
+          BEFORE: ${{ github.event.before }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/dev-ci-scope.mjs
+
       # Pull requests build, typecheck and test only the packages they change plus their dependents; pushes to
       # dev/next/main (which the release CI gate reads), the nightly run and manual runs plan every job.
       - name: Build CI plan
         id: plan
         env:
-          CI_PLAN_MODE: ${{ github.event_name == 'pull_request' && 'affected' || 'full' }}
+          CI_PLAN_MODE: ${{ (github.event_name == 'pull_request' || steps.scope.outputs.reduced == 'true') && 'affected' || 'full' }}
         run: node scripts/ci-plan.mjs
 
   # uifn-version-bump-retarget.yml reruns this job when a PR's base branch changes, which is how a PR retargeted to dev gets it.
@@ -263,6 +275,9 @@ jobs:
             reviewfn/core/test/rev37-proof.contract.test.mjs \
             reviewfn/core/test/rev37-display.contract.test.mjs \
             reviewfn/core/test/rev37-structured.contract.test.mjs \
+            reviewfn/core/test/rev37-detach-write.contract.test.mjs \
+            reviewfn/core/test/rev37-dual-size.contract.test.mjs \
+            reviewfn/core/test/rev37-sarif-envelope.contract.test.mjs \
             reviewfn/cli/test/rev37-isolated.contract.test.mjs
 
       - name: Install dependencies
@@ -690,8 +705,11 @@ jobs:
       - name: Front-door READMEs
         run: node --test scripts/bare-readme.test.mjs
 
+      - name: Docs deployment selection
+        run: node --test scripts/cloudflare-docs/select-products.test.mjs
+
       - name: Release owner and CI gates (SFNS-124)
-        run: node --test scripts/assert-release-owner.test.mjs scripts/assert-release-ci.test.mjs scripts/release-gate-workflows.test.mjs
+        run: node --test scripts/dev-ci-scope.test.mjs scripts/assert-release-owner.test.mjs scripts/assert-release-ci.test.mjs scripts/release-gate-workflows.test.mjs
 
       - name: Python release targets
         run: |
