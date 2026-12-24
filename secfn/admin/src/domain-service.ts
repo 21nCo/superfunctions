@@ -114,13 +114,21 @@ function accepted(value?: object): AdminOperationResult<JsonRecord> {
   return { ok: true, data: { accepted: true, ...(value ? { item: { ...value } } : {}) } };
 }
 
+// Whether a secret or secret set lies in the (resolved) scope. IDs decide: a
+// record without the ID of a bound dimension is not in that scope.
 function belongsToScope(value: ScopeRecord, scope: SecFnDomainScope): boolean {
   if (value.tenantId !== scope.tenantId) return false;
-  if (scope.namespaceId && value.namespaceId !== undefined && value.namespaceId !== scope.namespaceId) return false;
-  if (!scope.namespaceId && scope.namespace && value.namespace !== undefined && value.namespace !== scope.namespace) return false;
-  if (scope.environmentId && value.environmentId !== undefined && value.environmentId !== scope.environmentId) return false;
-  if (!scope.environmentId && scope.environment && value.environment !== undefined && value.environment !== scope.environment) return false;
-  return true;
+  if (scope.namespaceId && value.namespaceId !== scope.namespaceId) return false;
+  if (!scope.namespaceId && scope.namespace && value.namespace !== scope.namespace) return false;
+  return !environmentBound(scope) || (Boolean(scope.environmentId) && value.environmentId === scope.environmentId);
+}
+
+// An environment record is its own identity. One without a namespace is
+// inherited by every namespace of the tenant.
+function environmentInScope(value: { id: string; tenantId?: string; namespaceId?: string }, scope: SecFnDomainScope): boolean {
+  if (value.tenantId !== scope.tenantId) return false;
+  if (namespaceBound(scope) && value.namespaceId && value.namespaceId !== scope.namespaceId) return false;
+  return !environmentBound(scope) || value.id === scope.environmentId;
 }
 
 function assertScoped(value: ScopeRecord, scope: SecFnDomainScope, label: string): void {
@@ -142,7 +150,9 @@ const NAMESPACE_LIST_LIMIT = 1000;
 
 async function canonicalScope(server: SecFnServer, scope: SecFnDomainScope): Promise<SecFnDomainScope> {
   if (!scope.namespace && !scope.namespaceId) return scope;
-  const namespaces = await server.vault.listNamespaces({ tenantId: scope.tenantId });
+  const listed = await server.vault.listNamespaces({ tenantId: scope.tenantId });
+  // Some databases compare tenant IDs without case.
+  const namespaces = listed.filter((value) => value.tenantId === scope.tenantId);
   // An explicit ID wins, then an exact slug; a label only counts when exactly
   // one namespace carries it.
   if (scope.namespaceId) {
@@ -154,7 +164,7 @@ async function canonicalScope(server: SecFnServer, scope: SecFnDomainScope): Pro
   // The vault lists at most NAMESPACE_LIST_LIMIT namespaces, so in a fuller
   // tenant the exact slug may lie past the page: never fall back to a label
   // then, since it could name a sibling.
-  if (!bySlug && namespaces.length >= NAMESPACE_LIST_LIMIT) {
+  if (!bySlug && listed.length >= NAMESPACE_LIST_LIMIT) {
     throw new AdminError("invalid_argument", "This SecFn project has too many namespaces to resolve a namespace by label; use its slug or ID.");
   }
   const byLabel = namespaces.filter((value) => value.label === scope.namespace);
@@ -164,6 +174,19 @@ async function canonicalScope(server: SecFnServer, scope: SecFnDomainScope): Pro
   const namespace = bySlug ?? byLabel[0];
   if (!namespace) return scope;
   return { ...scope, namespaceId: namespace.id, namespace: namespace.slug };
+}
+
+// Resolves an environment name to its ID: the bound namespace's own environment
+// first, then the inherited one. A name that resolves to nothing keeps no ID,
+// so it matches no record. An explicit ID wins over a name. Without a namespace
+// binding only the inherited environment is meant, never the default namespace's
+// own one: a host that wants that one binds the namespace too.
+async function resolveEnvironment(server: SecFnServer, scope: SecFnDomainScope): Promise<SecFnDomainScope> {
+  if (scope.environmentId) return { ...scope, environment: undefined };
+  if (!scope.environment) return scope;
+  const { tenantId, namespaceId, environment: name } = scope;
+  const environment = await server.vault.lookupEnvironment({ tenantId, namespaceId, environment: name });
+  return environment ? { ...scope, environmentId: environment.id, environment: environment.name } : scope;
 }
 
 function isNumber(value: unknown): value is number {
@@ -203,6 +226,16 @@ function namespaceBound(scope: SecFnDomainScope): boolean {
   return Boolean(scope.namespaceId || scope.namespace);
 }
 
+function environmentBound(scope: SecFnDomainScope): boolean {
+  return Boolean(scope.environmentId || scope.environment);
+}
+
+// Whether the scope names an environment that does not exist. The vault would
+// create it on a list, so callers return an empty list instead.
+function environmentMissing(scope: SecFnDomainScope): boolean {
+  return environmentBound(scope) && !scope.environmentId;
+}
+
 async function findScopedNamespace(server: SecFnServer, scope: SecFnDomainScope, id: string) {
   const value = (await server.vault.listNamespaces({ tenantId: scope.tenantId }))
     .find((entry) => entry.id === id && inBoundNamespace(entry, scope));
@@ -210,9 +243,28 @@ async function findScopedNamespace(server: SecFnServer, scope: SecFnDomainScope,
   return value;
 }
 
+// The input scope for creating a secret or secret set: the environment that the
+// caller's reads resolve to. Without a namespace binding the vault would prefer
+// the default namespace's own environment of that name, which such a caller
+// cannot read, so a missing one is created as the inherited environment first.
+async function creationScope(server: SecFnServer, scope: SecFnDomainScope, createdBy: string): Promise<ScopeRecord> {
+  const { tenantId, environment: name } = scope;
+  if (namespaceBound(scope) || !environmentMissing(scope) || !name) return scopeInput(scope);
+  const environment = await server.vault.provisionInheritedEnvironment({ tenantId, name, createdBy });
+  return scopeInput({ ...scope, environmentId: environment.id, environment: environment.name });
+}
+
+async function listScopedEnvironments(server: SecFnServer, scope: SecFnDomainScope) {
+  const { tenantId, namespaceId, namespace, environmentId } = scope;
+  if (environmentBound(scope)) {
+    const own = environmentId ? await server.vault.lookupEnvironment({ tenantId, environmentId }) : null;
+    return own && environmentInScope(own, scope) ? [own] : [];
+  }
+  return (await server.vault.listEnvironments({ tenantId, namespaceId, namespace })).filter((value) => environmentInScope(value, scope));
+}
+
 async function findScopedEnvironment(server: SecFnServer, scope: SecFnDomainScope, id: string) {
-  const values = await server.vault.listEnvironments({ tenantId: scope.tenantId, namespaceId: scope.namespaceId, namespace: scope.namespace });
-  const value = values.find((entry) => entry.id === id && belongsToScope(entry, scope));
+  const value = (await listScopedEnvironments(server, scope)).find((entry) => entry.id === id);
   if (!value) throw new AdminError("not_found", "Environment was not found in the active SecFn scope.");
   return value;
 }
@@ -232,7 +284,8 @@ async function findScopedSet(server: SecFnServer, scope: SecFnDomainScope, id: s
 function auditQuery(input: AuditEventListInput, scope: SecFnDomainScope) {
   return {
     tenantId: scope.tenantId,
-    namespace: scope.namespace,
+    namespaceId: scope.namespaceId || undefined,
+    environmentId: scope.environmentId || undefined,
     type: input.type,
     severity: input.severity,
     actorId: input.actorId,
@@ -246,6 +299,21 @@ function auditQuery(input: AuditEventListInput, scope: SecFnDomainScope) {
  * operations perform a scope membership check before mutation because Vault
  * ID lookups are intentionally low-level and not tenant-aware by themselves.
  */
+// The IDs are filters of the store query, so siblings never fill the page. A
+// server without those filters returns siblings, and a database that compares
+// tenant IDs without case returns other tenants: such an answer is refused. An
+// event stored without an ID stays visible to tenant-wide callers only;
+// migration 0005 of @secfn/server fills in what older events can prove.
+async function scopedAuditEvents(server: SecFnServer, input: AuditEventListInput, scope: SecFnDomainScope) {
+  const events = await server.audit.queryEvents(auditQuery(input, scope));
+  if (events.some((event) => event.tenantId !== scope.tenantId
+    || (scope.namespaceId && event.namespaceId !== scope.namespaceId)
+    || (scope.environmentId && event.environmentId !== scope.environmentId))) {
+    throw new AdminError("dependency_unavailable", "The SecFn server returned audit events outside the requested scope. Update @secfn/server, and use a database that compares IDs exactly.");
+  }
+  return events;
+}
+
 export function createSecFnDomainAdminService(options: SecFnDomainAdminServiceOptions): SecFnAdminService {
   const execute = async (request: SecFnDomainRequest): Promise<AdminOperationResult<JsonRecord>> => {
       try {
@@ -258,7 +326,10 @@ export function createSecFnDomainAdminService(options: SecFnDomainAdminServiceOp
           || request.operationId.startsWith("secfn.secret-sets.")
           || request.operationId.startsWith("secfn.secret-set-members.")
           || request.operationId === "secfn.audit-events.list";
-        const scope = scopedOperation ? await canonicalScope(server, requestedScope) : requestedScope;
+        const namespaceScope = scopedOperation ? await canonicalScope(server, requestedScope) : requestedScope;
+        const scope = scopedOperation && !request.operationId.startsWith("secfn.namespaces.")
+          ? await resolveEnvironment(server, namespaceScope)
+          : namespaceScope;
         const scoped = scopeInput(scope);
         const actorId = actor(request.context);
 
@@ -317,8 +388,7 @@ export function createSecFnDomainAdminService(options: SecFnDomainAdminServiceOp
             }));
           }
           case "secfn.environments.list": {
-            let values = await server.vault.listEnvironments({ tenantId: scope.tenantId, namespaceId: scope.namespaceId, namespace: scope.namespace });
-            values = values.filter((value) => belongsToScope(value, scope));
+            let values = await listScopedEnvironments(server, scope);
             const search = optionalText(input.search, "search")?.toLowerCase();
             if (search) values = values.filter((value) => value.name.toLowerCase().includes(search) || (value.description ?? "").toLowerCase().includes(search));
             return paginatedList(values, input, request.context, "environments");
@@ -335,14 +405,25 @@ export function createSecFnDomainAdminService(options: SecFnDomainAdminServiceOp
             }));
           case "secfn.environments.update": {
             const id = text(input.id, "id");
-            await findScopedEnvironment(server, scope, id);
+            const current = await findScopedEnvironment(server, scope, id);
+            if (namespaceBound(scope) && !current.namespaceId) {
+              throw new AdminError("forbidden", "Only a caller without a namespace binding can change an inherited environment.");
+            }
+            // An environment binding can resolve by name, so a bound caller may
+            // not rename: its name would then reach the inherited environment.
+            const name = optionalText(input.name, "name");
+            const bound = environmentBound(scope);
+            if (bound && name !== undefined && name !== current.name) {
+              throw new AdminError("forbidden", "An environment-scoped caller cannot rename an environment.");
+            }
             return accepted(await server.vault.updateEnvironment(id, {
-              name: optionalText(input.name, "name"),
+              name: bound ? undefined : name,
               description: optionalNullableText(input.description, "description"),
               metadata: input.metadata === null ? null : input.metadata === undefined ? undefined : json(input.metadata, "metadata"),
             }));
           }
           case "secfn.secrets.list": {
+            if (environmentMissing(scope)) return list([]);
             const page = await server.vault.listSecrets({
               ...scoped,
               cursor: optionalText(input.cursor, "cursor"),
@@ -355,13 +436,13 @@ export function createSecFnDomainAdminService(options: SecFnDomainAdminServiceOp
           case "secfn.secrets.get": return item(await findScopedSecret(server, scope, text(input.id, "id")));
           case "secfn.secrets.create":
             return accepted(await server.vault.createSecret({
-              ...scoped,
               key: text(input.key, "key"),
               value: text(input.value, "value"),
               description: optionalText(input.description, "description"),
               tags: input.tags as string[] | undefined,
               metadata: input.metadata === undefined ? undefined : json(input.metadata, "metadata"),
               createdBy: actorId,
+              ...await creationScope(server, scope, actorId),
             }));
           case "secfn.secrets.update": {
             const id = text(input.id, "id");
@@ -393,17 +474,18 @@ export function createSecFnDomainAdminService(options: SecFnDomainAdminServiceOp
             return accepted();
           }
           case "secfn.secret-sets.list": {
+            if (environmentMissing(scope)) return list([]);
             const values = await server.vault.listSecretSets(scoped);
             return list(values.filter((value) => belongsToScope(value, scope)));
           }
           case "secfn.secret-sets.get": return item(await findScopedSet(server, scope, text(input.id, "id")));
           case "secfn.secret-sets.create":
             return accepted(await server.vault.createSecretSet({
-              ...scoped,
               name: text(input.name, "name"),
               description: optionalText(input.description, "description"),
               members: input.members as Array<{ secretId: string; alias?: string }> | undefined,
               createdBy: actorId,
+              ...await creationScope(server, scope, actorId),
             }));
           case "secfn.secret-sets.update": {
             const id = text(input.id, "id");
@@ -446,7 +528,9 @@ export function createSecFnDomainAdminService(options: SecFnDomainAdminServiceOp
             return accepted();
           }
           case "secfn.audit-events.list":
-            return list(await server.audit.queryEvents(auditQuery(input, scope)));
+            // A binding without an ID has no events of its own.
+            if ((namespaceBound(scope) && !scope.namespaceId) || environmentMissing(scope)) return list([]);
+            return list(await scopedAuditEvents(server, input, scope));
           case "secfn.scanner.scan-content": {
             const findings = server.scanner.scanContent(text(input.content, "content"), { path: text(input.path, "path"), displayPath: optionalText(input.displayPath, "displayPath") });
             return { ok: true, data: { accepted: true, findings, findingCount: findings.length } };
@@ -458,6 +542,12 @@ export function createSecFnDomainAdminService(options: SecFnDomainAdminServiceOp
               endpoint: optionalText(input.endpoint, "endpoint"),
               tenantId: scope.tenantId,
               namespace: scope.namespace,
+              auditScope: async () => {
+                const resolved = await resolveEnvironment(server, await canonicalScope(server, scope));
+                // An environment ID outside the caller's namespace would show the event to that environment's readers.
+                const [environment] = resolved.environmentId ? await listScopedEnvironments(server, resolved) : [];
+                return { namespaceId: resolved.namespaceId, environmentId: environment?.id };
+              },
             }));
           default:
             throw new AdminError("not_found", "Unsupported SecFn admin operation.");
