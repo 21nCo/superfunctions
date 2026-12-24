@@ -84,6 +84,6 @@ The store preserves error envelopes rather than pretending failures are successf
 - `refresh()` reloads both responses. For a signed-out visitor, call `refresh({ signedOut: true })` to load only the catalog.
 - `$selection.catalog` and `$selection.entitlements` hold the BillFn response envelopes. If entitlements fail to load, no plan is selectable, because the account may already have a subscription.
 - A price that is not selectable has a `blockedBy` reason: `current`, `provider`, `restricted` or `entitlements_unavailable`. A price with an `eligibility` tag is selectable only if the `isPriceEligible` option approves it, and the server still decides at checkout.
-- `select(priceId)` returns an envelope. `$selection.selected` holds the chosen `plan` and `price`, and a refresh clears it when the price is no longer selectable.
+- `select(priceId)` returns an envelope. If your catalog reuses a price id across providers, pass the provider too: `select(priceId, provider)`. `$selection.selected` holds the chosen `plan` and `price`, and a refresh clears it when the price is no longer selectable.
 
 Without Svelte, use `createBillFnPlanSelection` from `@billfn/client`. It has the same actions, plus `getState()` and `subscribe()`.

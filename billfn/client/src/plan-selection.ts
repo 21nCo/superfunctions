@@ -55,7 +55,7 @@ export interface BillFnPlanSelectionOptions {
   /** Offer only this provider's prices, for example `dodo` on the web. */
   provider?: BillingProviderName;
   /**
-   * Whether to offer a price with an `eligibility` tag; without it, such prices are not selectable.
+   * Whether to offer a price with an `eligibility` tag; without it, or when it throws, such prices are not selectable.
    * The server still decides at checkout through its own `checkout.isPriceEligible` hook.
    */
   isPriceEligible?: (price: BillFnPriceDefinition, plan: BillFnPlanDefinition) => boolean;
@@ -76,8 +76,11 @@ export interface BillFnPlanSelection {
    * plans, or the first error envelope. When refreshes overlap, only the latest one changes the state.
    */
   refresh(input?: BillFnPlanSelectionRefreshInput): Promise<Envelope<BillFnPlanOption[]>>;
-  /** Selects a price. A price that cannot be selected returns an error envelope and leaves the selection as it was. */
-  select(priceId: string): Envelope<BillFnSelectedPlan>;
+  /**
+   * Selects a price. A price that cannot be selected returns an error envelope and leaves the selection as it was.
+   * Pass `provider` when the catalog reuses a price id across providers; without it, the first selectable match is used.
+   */
+  select(priceId: string, provider?: BillingProviderName): Envelope<BillFnSelectedPlan>;
   clear(): void;
 }
 
@@ -121,7 +124,7 @@ export function createBillFnPlanSelection(
       ]);
       const plans = catalog.ok ? catalog.data.plans.map((plan) => toPlanOption(plan, entitlements, options)) : [];
       if (refreshId === latestRefresh) {
-        const selected = state.selected && findPrice(plans, state.selected.price.priceId);
+        const selected = state.selected && findPrice(plans, state.selected.price.priceId, state.selected.price.provider);
         update({
           loading: false,
           catalog,
@@ -134,10 +137,10 @@ export function createBillFnPlanSelection(
       if (entitlements && !entitlements.ok) return entitlements;
       return ok(plans);
     },
-    select(priceId) {
+    select(priceId, provider) {
       if (state.catalog && !state.catalog.ok) return state.catalog;
       if (state.entitlements && !state.entitlements.ok) return state.entitlements;
-      const found = findPrice(state.plans, priceId);
+      const found = findPrice(state.plans, priceId, provider);
       if (!found) {
         return err({
           code: 'BILLFN_CATALOG_PRICE_NOT_FOUND',
@@ -195,14 +198,25 @@ function findPriceBlock(
   // A subscription changes only to a price of its own provider.
   if (subscription && price.provider !== subscription.provider) return 'provider';
   const restricted = price.eligibility !== undefined && price.eligibility !== null;
-  if (restricted && options.isPriceEligible?.(price, plan) !== true) return 'restricted';
+  if (restricted && !isApproved(price, plan, options)) return 'restricted';
   return undefined;
 }
 
-function findPrice(plans: BillFnPlanOption[], priceId: string) {
-  for (const { plan, prices } of plans) {
-    const option = prices.find((candidate) => candidate.price.priceId === priceId);
-    if (option) return { plan, option };
+/** A host check that throws has not approved the price, and must not leave a refresh unsettled. */
+function isApproved(price: BillFnPriceDefinition, plan: BillFnPlanDefinition, options: BillFnPlanSelectionOptions): boolean {
+  try {
+    return options.isPriceEligible?.(price, plan) === true;
+  } catch {
+    return false;
   }
-  return null;
+}
+
+/** The first selectable match, else the first match, so that a blocked price still reports its reason. */
+function findPrice(plans: BillFnPlanOption[], priceId: string, provider?: BillingProviderName) {
+  const matches = plans.flatMap(({ plan, prices }) =>
+    prices
+      .filter(({ price }) => price.priceId === priceId && (!provider || price.provider === provider))
+      .map((option) => ({ plan, option }))
+  );
+  return matches.find(({ option }) => option.selectable) ?? matches[0] ?? null;
 }

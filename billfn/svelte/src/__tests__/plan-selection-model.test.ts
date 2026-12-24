@@ -90,6 +90,32 @@ describe('BillFn plan selection', () => {
     expect(selectablePrices()).toEqual(['starter_month', 'pro_month', 'mobile_month', 'launch_month']);
   });
 
+  it('settles the refresh and restricts a tagged price when the host check throws', async () => {
+    const { store, selectablePrices } = setup({}, { isPriceEligible: () => { throw new Error('Example host failure'); } });
+    await expect(store.refresh()).resolves.toMatchObject({ ok: true });
+    expect(get(store).loading).toBe(false);
+    expect(selectablePrices()).toEqual(['starter_month', 'pro_month', 'mobile_month']);
+    expect(store.select('launch_month')).toMatchObject({ ok: false, error: { details: { blockedBy: 'restricted' } } });
+  });
+
+  it('selects the offered price when providers share a price id', async () => {
+    const shared = success({
+      plans: [plan('mobile', [price('month', { provider: 'apple' })]), plan('web', [price('month')])]
+    });
+    const web = { plan: { planKey: 'web' }, price: { provider: 'dodo' } };
+
+    const offered = setup({ catalog: shared }, { provider: 'dodo' }).store;
+    await offered.refresh();
+    expect(offered.select('month')).toMatchObject({ ok: true, data: web });
+
+    const { store } = setup({ catalog: shared });
+    await store.refresh();
+    expect(store.select('month', 'dodo')).toMatchObject({ ok: true, data: web });
+    await store.refresh();
+    expect(get(store).selected).toMatchObject(web);
+    expect(store.select('month', 'stripe')).toMatchObject({ ok: false, error: { code: 'BILLFN_CATALOG_PRICE_NOT_FOUND' } });
+  });
+
   it.each([
     { name: 'its own provider only, without the current price', reply: subscribed('starter'), current: ['starter'], selectable: ['pro_month'] },
     { name: 'nothing from another provider', reply: subscribed('mobile', 'active', 'apple'), current: ['mobile'], selectable: [] },
