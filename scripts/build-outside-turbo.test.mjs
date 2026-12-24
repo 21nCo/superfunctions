@@ -7,15 +7,16 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import test from 'node:test';
+import { invokedScripts } from './verify-uifn-version-bump.mjs';
 
 const REPO_ROOT = path.join(import.meta.dirname, '..');
 
-/** Every command a script runs, following pre and post scripts and `npm run <name>` in the same package. */
+/** Every command a script runs, following pre and post scripts and the scripts it names in the same package. */
 function commands(scripts, name, seen = new Set()) {
   if (seen.has(name) || typeof scripts[name] !== 'string') return [];
   seen.add(name);
   const command = scripts[name];
-  const followed = [`pre${name}`, `post${name}`, ...[...command.matchAll(/\bnpm run(?:-script)? ([\w:.-]+)/g)].map(match => match[1])];
+  const followed = [`pre${name}`, `post${name}`, ...invokedScripts(command, scripts)];
   return [command, ...followed.flatMap(next => commands(scripts, next, seen))];
 }
 
@@ -52,7 +53,7 @@ test('every way to build another package is found', () => {
     'npm run build --workspace=@example/fn',
     'npm run build -w @example/fn && vite build',
   ]) assert.ok(buildsAnother(command), command);
-  for (const run of ['run', 'run-script']) assert.equal(commands({ build: `npm ${run} build:deps && vite build`, 'build:deps': 'turbo run build' }, 'build').filter(buildsAnother).length, 1, run);
+  for (const run of ['run build:deps', 'run-script build:deps', '--silent run build:deps', 'run "build:deps"']) assert.equal(commands({ build: `npm ${run} && vite build`, 'build:deps': 'turbo run build' }, 'build').filter(buildsAnother).length, 1, run);
   for (const command of ['vite build', 'npm run build && vitest run', 'npm run clean && tsc -p tsconfig.build.json', 'node ../../scripts/build-outside-turbo.mjs --filter=@example/fn && next build']) assert.ok(!buildsAnother(command), command);
 });
 

@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createAdminCapabilityAdapter } from "./adapter.js";
 import { AdminAuditNotPersistedError, MemoryAdminAuditSink } from "./audit.js";
 import { createAdminDispatcher } from "./dispatcher.js";
@@ -1224,13 +1224,13 @@ describe("AdminDispatcher", () => {
       if (request !== winner) await Promise.resolve();
       return hash;
     });
+    onTestFinished(() => { release(); hashes.mockRestore(); });
     const mutationContext = context({ actor: { id: "user_1", permissions: ["examplefn.records.refresh"] }, idempotencyKey: "atomic" });
     const first = dispatcher.dispatch({ operationId: "examplefn.records.refresh", input: {}, context: mutationContext });
     const second = dispatcher.dispatch({ operationId: "examplefn.records.refresh", input: {}, context: { ...mutationContext, requestId: "req_2" } });
     await vi.waitFor(() => expect(handler).toHaveBeenCalledTimes(1));
     release();
     const results = await Promise.all([first, second]);
-    hashes.mockRestore();
     expect(results[winner]).toMatchObject({ ok: true, data: { accepted: true } });
     expect(results[winner]!.meta?.idempotencyReplay).toBeUndefined();
     expect(results[1 - winner]).toMatchObject({ ok: true, data: { accepted: true }, meta: { idempotencyReplay: true } });
