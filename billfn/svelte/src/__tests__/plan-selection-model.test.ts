@@ -27,7 +27,7 @@ const catalog = {
   ]
 };
 
-const success = (data: unknown) => ({ ok: true, data, meta });
+const success = <T>(data: T) => ({ ok: true, data, meta });
 const failure = (code: string, status: number) => ({
   ok: false, error: { code, message: 'Example failure', status, retryable: status >= 500 }, meta
 });
@@ -114,6 +114,44 @@ describe('BillFn plan selection', () => {
     await store.refresh();
     expect(get(store).selected).toMatchObject(web);
     expect(store.select('month', 'stripe')).toMatchObject({ ok: false, error: { code: 'BILLFN_CATALOG_PRICE_NOT_FOUND' } });
+  });
+
+  it('tells plans that share a provider and price id apart', async () => {
+    const starter = plan('starter', [price('month')]);
+    const { store, current } = setup({ catalog: success({ plans: [starter, plan('pro', [price('month')])] }) });
+    const pro = { plan: { planKey: 'pro' }, price: { priceId: 'month' } };
+    await store.refresh();
+    expect(store.select('month', 'dodo', 'pro')).toMatchObject({ ok: true, data: pro });
+    await store.refresh();
+    expect(get(store).selected).toMatchObject(pro);
+    expect(store.select('month', 'dodo', 'missing')).toMatchObject({ ok: false, error: { code: 'BILLFN_CATALOG_PRICE_NOT_FOUND' } });
+
+    const account = subscribed('starter');
+    current.entitlements = success({ ...account.data, subscription: { ...account.data.subscription, priceId: 'month' } });
+    await store.refresh();
+    expect(get(store).plans.map((option) => option.prices[0])).toMatchObject([
+      { selectable: false, blockedBy: 'current' }, { selectable: true }
+    ]);
+    expect(get(store).selected).toMatchObject(pro);
+
+    current.catalog = success({ plans: [starter] });
+    current.entitlements = noAccount;
+    await store.refresh();
+    expect(get(store)).toMatchObject({ plans: [{ selectable: true }], selected: null });
+  });
+
+  it.each([
+    { name: 'a catalog without plans', replies: { catalog: success({}) } },
+    { name: 'a catalog without data', replies: { catalog: success(null) } },
+    { name: 'a plan without prices', replies: { catalog: success({ plans: [{ planKey: 'starter' }] }) } },
+    { name: 'entitlements without data', replies: { entitlements: success(null) } }
+  ])('settles the refresh with an error envelope for $name', async ({ replies }) => {
+    const { store, selectablePrices } = setup(replies);
+    const invalid = { ok: false, error: { code: 'BILLFN_INVALID_RESPONSE', status: 500, retryable: false } };
+    await expect(store.refresh()).resolves.toMatchObject(invalid);
+    expect(get(store).loading).toBe(false);
+    expect(selectablePrices()).toEqual([]);
+    expect(store.select('pro_month')).toMatchObject(invalid);
   });
 
   it.each([

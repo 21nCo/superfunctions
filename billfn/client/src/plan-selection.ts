@@ -78,9 +78,10 @@ export interface BillFnPlanSelection {
   refresh(input?: BillFnPlanSelectionRefreshInput): Promise<Envelope<BillFnPlanOption[]>>;
   /**
    * Selects a price. A price that cannot be selected returns an error envelope and leaves the selection as it was.
-   * Pass `provider` when the catalog reuses a price id across providers; without it, the first selectable match is used.
+   * Pass `provider` and `planKey` when the catalog reuses a price id across providers or plans; without them, the
+   * first selectable match is used.
    */
-  select(priceId: string, provider?: BillingProviderName): Envelope<BillFnSelectedPlan>;
+  select(priceId: string, provider?: BillingProviderName, planKey?: string): Envelope<BillFnSelectedPlan>;
   clear(): void;
 }
 
@@ -118,13 +119,16 @@ export function createBillFnPlanSelection(
     async refresh({ subject, signedOut = false } = {}) {
       const refreshId = ++latestRefresh;
       update({ loading: true });
-      const [catalog, entitlements] = await Promise.all([
+      const [catalogReply, entitlementsReply] = await Promise.all([
         client.getCatalog(),
         signedOut ? null : client.getEntitlements(subject && toBillFnSubjectQuery(subject))
       ]);
+      const catalog = catalogReply.ok && !hasPlans(catalogReply.data) ? invalidResponse('catalog') : catalogReply;
+      const entitlements = entitlementsReply?.ok && !entitlementsReply.data ? invalidResponse('entitlements') : entitlementsReply;
       const plans = catalog.ok ? catalog.data.plans.map((plan) => toPlanOption(plan, entitlements, options)) : [];
       if (refreshId === latestRefresh) {
-        const selected = state.selected && findPrice(plans, state.selected.price.priceId, state.selected.price.provider);
+        const { plan, price } = state.selected ?? {};
+        const selected = plan && price && findPrice(plans, price.priceId, price.provider, plan.planKey);
         update({
           loading: false,
           catalog,
@@ -137,10 +141,10 @@ export function createBillFnPlanSelection(
       if (entitlements && !entitlements.ok) return entitlements;
       return ok(plans);
     },
-    select(priceId, provider) {
+    select(priceId, provider, planKey) {
       if (state.catalog && !state.catalog.ok) return state.catalog;
       if (state.entitlements && !state.entitlements.ok) return state.entitlements;
-      const found = findPrice(state.plans, priceId, provider);
+      const found = findPrice(state.plans, priceId, provider, planKey);
       if (!found) {
         return err({
           code: 'BILLFN_CATALOG_PRICE_NOT_FOUND',
@@ -165,6 +169,20 @@ export function createBillFnPlanSelection(
     },
     clear: () => update({ selected: null })
   };
+}
+
+/** A success reply can still lack its data; it must become an error envelope, not leave a refresh unsettled. */
+function hasPlans(data: BillFnCatalog | null | undefined): boolean {
+  return Array.isArray(data?.plans) && data.plans.every((plan) => Array.isArray(plan?.prices));
+}
+
+function invalidResponse(resource: 'catalog' | 'entitlements'): BillFnClientErrorEnvelope {
+  return err({
+    code: 'BILLFN_INVALID_RESPONSE',
+    message: `BillFn returned an unusable ${resource} response`,
+    status: 500,
+    retryable: false
+  });
 }
 
 function toPlanOption(
@@ -193,7 +211,11 @@ function findPriceBlock(
 ): BillFnPlanPriceBlock | undefined {
   if (entitlements && !entitlements.ok) return 'entitlements_unavailable';
   const subscription = entitlements?.data.subscription;
-  if (subscription?.priceId === price.priceId && subscription.provider === price.provider) return 'current';
+  if (
+    subscription?.planKey === plan.planKey &&
+    subscription.priceId === price.priceId &&
+    subscription.provider === price.provider
+  ) return 'current';
   if (options.provider && price.provider !== options.provider) return 'provider';
   // A subscription changes only to a price of its own provider.
   if (subscription && price.provider !== subscription.provider) return 'provider';
@@ -212,11 +234,13 @@ function isApproved(price: BillFnPriceDefinition, plan: BillFnPlanDefinition, op
 }
 
 /** The first selectable match, else the first match, so that a blocked price still reports its reason. */
-function findPrice(plans: BillFnPlanOption[], priceId: string, provider?: BillingProviderName) {
-  const matches = plans.flatMap(({ plan, prices }) =>
-    prices
-      .filter(({ price }) => price.priceId === priceId && (!provider || price.provider === provider))
-      .map((option) => ({ plan, option }))
-  );
+function findPrice(plans: BillFnPlanOption[], priceId: string, provider?: BillingProviderName, planKey?: string) {
+  const matches = plans
+    .filter(({ plan }) => !planKey || plan.planKey === planKey)
+    .flatMap(({ plan, prices }) =>
+      prices
+        .filter(({ price }) => price.priceId === priceId && (!provider || price.provider === provider))
+        .map((option) => ({ plan, option }))
+    );
   return matches.find(({ option }) => option.selectable) ?? matches[0] ?? null;
 }
