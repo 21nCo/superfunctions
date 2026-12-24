@@ -179,6 +179,14 @@ class EngineConnection {
   public close(): void { this.agent.destroy(); }
 }
 
+/**
+ * Docker looks up an operand as a full ID, then as a name, then as an ID prefix, and
+ * a name may look like a full ID. Its ID index ends every ID with a NUL, which no name
+ * can contain, so with the NUL only the container that has this ID can match. An
+ * engine without that index finds nothing.
+ */
+const containerPath = (containerId: string): string => `/containers/${containerId}%00`;
+
 /** The documented fields of a container. Everything else the engine sends is dropped here. */
 function selectFields(value: unknown): Json {
   const raw = object(value);
@@ -231,7 +239,8 @@ function publishedPorts(value: unknown): PublishedPort[] {
     if (!match || containerPort === undefined || !Array.isArray(bindings)) continue;
     for (const binding of bindings as Array<{ HostIp?: unknown; HostPort?: unknown } | null>) {
       const hostPort = port(binding?.HostPort);
-      const hostIp = binding?.HostIp || "0.0.0.0";
+      // Docker sends an empty address for a port published on every interface.
+      const hostIp = binding?.HostIp === "" ? "0.0.0.0" : binding?.HostIp;
       if (hostPort === undefined || typeof hostIp !== "string" || !isIP(hostIp)) continue;
       ports.push({ containerPort, protocol: match[2] as PublishedPort["protocol"], hostIp, hostPort });
     }
@@ -276,7 +285,6 @@ function ownershipMatches(raw: Json, { instanceId, lifecycle, devfnOwned }: Cont
   return !devfnOwned;
 }
 
-const AMBIGUOUS: UnverifiedContainer = { state: "unknown", reason: "Another container is named like the recorded ID, so its identity is ambiguous." };
 const NOT_RECORDED: UnverifiedContainer = { state: "stale", reason: "The runtime receipt does not record this container." };
 const MISSING: UnverifiedContainer = { state: "stale", reason: "Container does not exist on the approved engine." };
 const OWNERSHIP_MISMATCH: UnverifiedContainer = { state: "stale", reason: "Container ownership labels do not match the recorded runtime." };
@@ -287,9 +295,13 @@ export class ContainerInspector implements ContainerInspectionAdapter {
 
   public async resolveEngine(selection: LocalEngineSelection): Promise<ResolvedEngine> {
     const endpoint = await this.selectEndpoint(selection);
+    return { endpoint, fingerprint: await this.identify(endpoint) };
+  }
+
+  /** The fingerprint of whatever engine a new connection to the endpoint reaches. */
+  private async identify(endpoint: string): Promise<string> {
     const engine = new EngineConnection(endpoint);
-    try { return { endpoint, fingerprint: await this.fingerprint(engine, endpoint) }; }
-    finally { engine.close(); }
+    try { return await this.fingerprint(engine, endpoint); } finally { engine.close(); }
   }
 
   private async selectEndpoint(selection: LocalEngineSelection): Promise<string> {
@@ -311,7 +323,6 @@ export class ContainerInspector implements ContainerInspectionAdapter {
     if (!target.service.containerIds.includes(containerId)) return NOT_RECORDED;
     const ownership = recordedOwnership(target, containerId);
     return await this.onApprovedEngine(target, async (engine) => {
-      if (await this.nameTaken(engine, containerId)) return AMBIGUOUS;
       const raw = await this.container(engine, containerId);
       if (!raw) return MISSING;
       if (!ownershipMatches(raw, ownership)) return OWNERSHIP_MISMATCH;
@@ -332,7 +343,6 @@ export class ContainerInspector implements ContainerInspectionAdapter {
       throw new InspectionError("DEVFN_INSPECT_HANDLE_INVALID", "The inspection handle does not match the recorded container ownership.");
     }
     return await this.onApprovedEngine(target, async (engine) => {
-      if (await this.nameTaken(engine, containerId)) return AMBIGUOUS;
       const raw = await this.container(engine, containerId);
       if (!raw) return MISSING;
       if (raw.created !== createdAt) return { state: "stale", reason: "Container was replaced after the handle was issued." };
@@ -345,15 +355,24 @@ export class ContainerInspector implements ContainerInspectionAdapter {
     });
   }
 
-  /** Identify the engine on one connection and read the container from that same connection only. */
+  /**
+   * Identify the engine on one connection and read the container from that same
+   * connection only. An endpoint that serves another engine by the end is reported.
+   */
   private async onApprovedEngine<T>(target: ContainerInspectionTarget, read: (engine: EngineConnection) => Promise<T>): Promise<T> {
     if (!FINGERPRINT.test(target.approvedFingerprint ?? "")) throw new InspectionError("DEVFN_INSPECT_ENGINE_NOT_APPROVED", "Approve the engine fingerprint before inspecting a container.");
     const endpoint = await this.selectEndpoint(target.engine);
+    const requireApproved = (fingerprint: string) => {
+      if (fingerprint !== target.approvedFingerprint) throw new InspectionError("DEVFN_INSPECT_ENGINE_CHANGED", "The selected Docker engine is not the approved one.");
+    };
     const engine = new EngineConnection(endpoint);
+    let result: T;
     try {
-      if (await this.fingerprint(engine, endpoint) !== target.approvedFingerprint) throw new InspectionError("DEVFN_INSPECT_ENGINE_CHANGED", "The selected Docker engine is not the approved one.");
-      return await read(engine);
+      requireApproved(await this.fingerprint(engine, endpoint));
+      result = await read(engine);
     } finally { engine.close(); }
+    requireApproved(await this.identify(endpoint));
+    return result;
   }
 
   private async fingerprint(engine: EngineConnection, endpoint: string): Promise<string> {
@@ -362,29 +381,23 @@ export class ContainerInspector implements ContainerInspectionAdapter {
     return createHash("sha256").update(`devfn-engine-v1\0${id}\0${endpoint}`).digest("hex");
   }
 
-  /**
-   * Docker looks up an ID that no longer exists as a name, and a name may look like
-   * a full ID. Its API has no lookup by ID alone, so this is asked before each
-   * container read, and each read also checks the ID it got back.
-   */
-  private async nameTaken(engine: EngineConnection, containerId: string): Promise<boolean> {
-    const filters = encodeURIComponent(JSON.stringify({ name: [`^/?${containerId}$`] }));
-    const named = await engine.read(`/containers/json?all=true&filters=${filters}`);
-    if (!Array.isArray(named)) throw malformed();
-    return named.some((entry) => object(entry).Id !== containerId);
-  }
-
+  /** Undefined when the engine has no container with this ID. */
   private async container(engine: EngineConnection, containerId: string): Promise<Json | undefined> {
-    const value = await engine.read(`/containers/${containerId}/json`);
-    if (value === undefined) return undefined;
+    const value = await engine.read(`${containerPath(containerId)}/json`);
+    if (value === undefined) {
+      // The ID filter never matches names. An engine that lists the ID but cannot look it up must not make the container look removed.
+      const listed = await engine.read(`/containers/json?all=true&filters=${encodeURIComponent(JSON.stringify({ id: [containerId] }))}`);
+      if (!Array.isArray(listed)) throw malformed();
+      if (listed.some((entry) => object(entry).Id === containerId)) throw new InspectionError("DEVFN_INSPECT_ENGINE_UNSUPPORTED", "The selected engine cannot look up a container by its ID alone.");
+      return undefined;
+    }
     const raw = selectFields(value);
     if (typeof raw.id !== "string") throw malformed();
     return raw.id === containerId ? raw : undefined;
   }
 
   private async statistics(engine: EngineConnection, containerId: string): Promise<ContainerStatistics> {
-    if (await this.nameTaken(engine, containerId)) throw malformed();
-    const raw = object(await engine.read(`/containers/${containerId}/stats?stream=false`));
+    const raw = object(await engine.read(`${containerPath(containerId)}/stats?stream=false`));
     if (raw.id !== containerId) throw malformed();
     return selectStatistics(raw);
   }
