@@ -33,8 +33,8 @@ export interface ScrollAreaState {
   status: 'idle' | 'scrolling' | 'dragging';
   type: 'auto' | 'always' | 'scroll' | 'hover';
   orientation: 'vertical' | 'horizontal' | 'both';
-  /** The last direction that was set. Absent until then, because the page decides; travel is then left to right. */
-  dir?: 'ltr' | 'rtl';
+  /** The `dir` input, or the environment's direction while it is unset. */
+  dir: 'ltr' | 'rtl';
   scrollHideDelay: number;
   viewport: ScrollMetrics;
   vertical: ScrollAxisState;
@@ -62,7 +62,7 @@ export interface ScrollAreaRuntime {
   subscribe: (
     callback: (state: ScrollAreaState, meta?: ChangeMeta<number>) => void
   ) => () => void;
-  /** Applies a changed `dir` input; the scroll position keeps its distance from the inline start. */
+  /** Applies a changed or removed `dir` input; the scroll position keeps its distance from the inline start. */
   update: (inputs: Partial<ScrollAreaProps>) => void;
   destroy: () => void;
 }
@@ -142,14 +142,17 @@ function clampViewport(viewport: ScrollMetrics, dir: ScrollAreaState['dir']): Sc
   };
 }
 
-export function createScrollAreaRuntime(props: ScrollAreaProps): ScrollAreaRuntime {
+export function createScrollAreaRuntime(
+  props: ScrollAreaProps,
+  getDefaultDir: () => ScrollAreaState['dir'] = () => 'ltr'
+): ScrollAreaRuntime {
   const viewport = createDefaultViewport();
   const computed = resolveStateFromViewport(viewport);
   const store = createStateChannel<ScrollAreaState, number>({
     status: 'idle',
     type: props.type ?? 'hover',
     orientation: props.orientation ?? 'both',
-    ...(props.dir ? { dir: props.dir } : {}),
+    dir: props.dir ?? getDefaultDir(),
     scrollHideDelay: props.scrollHideDelay ?? 600,
     viewport,
     vertical: computed.vertical,
@@ -362,8 +365,8 @@ export function createScrollAreaRuntime(props: ScrollAreaProps): ScrollAreaRunti
     getState: store.getState,
     subscribe: store.subscribe,
     update(inputs) {
-      // A removed dir keeps the last direction: the page's own direction is not known here.
-      if (inputs.dir) store.patchState({ dir: inputs.dir });
+      if (!('dir' in inputs)) return;
+      store.patchState({ dir: inputs.dir ?? getDefaultDir() });
     },
     destroy: store.destroy,
   };

@@ -402,7 +402,10 @@ export function createScrollAreaController(
   props: ScrollAreaProps = {},
   env: UIFnEnvironment = {}
 ): ScrollAreaController {
-  const machine = createScrollAreaRuntime(props);
+  const resolvedEnv = createUIFnEnvironment(env);
+  const machine = createScrollAreaRuntime(props, resolvedEnv.getDirection);
+  // Until a direction is given, the root has no dir attribute and its content follows the page.
+  let directionGiven = props.dir !== undefined || env.direction !== undefined;
   const { ids } = createControllerIds('ScrollArea', 'scroll-area', ['root', 'viewport', 'content', 'corner'] as const, env);
   const axisState = (axis: Axis) => (axis === 'vertical' ? machine.getState().vertical : machine.getState().horizontal);
   const parts: ScrollAreaControllerParts = {
@@ -412,9 +415,9 @@ export function createScrollAreaController(
       () => ({
         role: 'presentation',
         id: ids.root,
-        // A direction that was set reaches the DOM, so the browser anchors the thumb and signs scrollLeft to match.
-        // It comes from the state, not the live prop, so it never disagrees with the thumb travel.
-        attributes: machine.getState().dir ? { dir: machine.getState().dir } : {},
+        // The value comes from the state, so the browser anchors the thumb and signs scrollLeft the way the thumb
+        // travels, also while a live prop is ahead of update().
+        attributes: directionGiven ? { dir: machine.getState().dir } : {},
         data: {
           type: machine.getState().type,
           corner: machine.getState().cornerVisible,
@@ -522,7 +525,12 @@ export function createScrollAreaController(
     ),
   };
 
-  return createControllerFromRuntime(machine, parts, (inputs) => machine.update(inputs as Partial<ScrollAreaProps>));
+  // A late dir that equals the default changes the root part but not the state, so it needs its own version.
+  const model = { ...machine, getPartVersion: () => String(directionGiven) };
+  return createControllerFromRuntime(model, parts, (inputs) => {
+    if ('dir' in inputs) directionGiven = true;
+    machine.update(inputs as Partial<ScrollAreaProps>);
+  });
 }
 
 export interface SwitchControllerParts {

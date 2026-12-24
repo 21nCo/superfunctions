@@ -90,11 +90,16 @@ describe('scroll-area thumb travel', () => {
     controller.destroy();
   });
 
-  it.each([{ dir: 'ltr' }, { dir: 'rtl' }, { dir: undefined }] as const)('renders dir=$dir on the root only when it is set', ({ dir }) => {
-    const controller = createScrollAreaController({ dir }, { generateId: () => 'scroll-dir' });
-    const attributes = controller.parts.root.getProps().attributes ?? {};
-    expect(attributes.dir).toBe(dir);
-    expect('dir' in attributes).toBe(dir !== undefined);
+  it.each([
+    { dir: undefined, direction: undefined, expected: 'ltr', attribute: undefined },
+    { dir: undefined, direction: 'rtl', expected: 'rtl', attribute: 'rtl' },
+    { dir: 'ltr', direction: 'rtl', expected: 'ltr', attribute: 'ltr' },
+    { dir: 'rtl', direction: undefined, expected: 'rtl', attribute: 'rtl' },
+  ] as const)('resolves dir=$dir in a $direction environment to $expected and renders $attribute', ({ dir, direction, expected, attribute }) => {
+    const controller = createScrollAreaController({ dir }, { generateId: () => 'scroll-dir', direction });
+    const resolved: Dir = controller.state.dir;
+    expect(resolved).toBe(expected);
+    expect(controller.parts.root.getProps().attributes?.dir).toBe(attribute);
     controller.destroy();
   });
 
@@ -130,27 +135,35 @@ describe('scroll-area thumb travel', () => {
     controller.destroy();
   });
 
-  it.each(['ltr', 'rtl'] as const)('stays in %s when dir is removed, as the browser may still lay it out that way', (dir) => {
-    const { controller, max } = createArea(dir, 25);
-    const sign = dir === 'rtl' ? -1 : 1;
-    controller.update({ dir: undefined });
+  it.each([
+    { dir: 'rtl', direction: 'ltr', env: {} },
+    { dir: 'rtl', direction: 'ltr', env: { direction: 'ltr' } },
+    { dir: 'ltr', direction: 'rtl', env: { direction: 'rtl' } },
+  ] as const)('returns from $dir to $direction in environment $env when dir is removed', ({ dir, direction, env }) => {
+    const controller = createScrollAreaController({ dir }, { generateId: () => 'scroll-removed-dir', ...env });
+    controller.actions.setViewportMetrics({ scrollWidth: 400, clientWidth: CLIENT });
+    const seen: unknown[] = [];
+    controller.subscribe(() => seen.push(controller.parts.root.getProps().attributes?.dir), { emitInitial: false });
+    controller.update({ ariaLabel: 'Files' });
     expect(controller.state.dir).toBe(dir);
-    expect(controller.parts.root.getProps().attributes?.dir).toBe(dir);
-    controller.actions.onViewportScroll({ left: sign * max });
-    expect(controller.state.viewport.scrollLeft).toBe(max);
-    expect(thumbEdges(controller, 'horizontal', dir).start).toBeCloseTo(dir === 'rtl' ? 0 : 75);
+    controller.update({ dir: undefined });
+    expect(seen).toEqual([direction]);
+    expect(controller.state.dir).toBe(direction);
+    controller.actions.onViewportScroll({ left: direction === 'rtl' ? -300 : 300 });
+    expect(controller.state.viewport.scrollLeft).toBe(300);
+    expect(thumbEdges(controller, 'horizontal', direction).start).toBeCloseTo(direction === 'rtl' ? 0 : 75);
     controller.destroy();
   });
 
-  it('notifies subscribers when a dir that was never set becomes ltr', () => {
-    const controller = createScrollAreaController({}, { generateId: () => 'scroll-explicit-dir' });
-    // The Svelte bridge drops an input that equals the state, so an unset dir must not read as ltr.
-    expect('dir' in controller.state).toBe(false);
-    const seen: unknown[] = [];
-    controller.subscribe(() => seen.push(controller.parts.root.getProps().attributes?.dir), { emitInitial: false });
-    controller.update({ dir: 'ltr' });
+  it('renders a late ltr on the root and publishes a new snapshot', () => {
+    const controller = createScrollAreaController({}, { generateId: () => 'scroll-late-dir' });
+    const initial = controller.getSnapshot();
     controller.update({ ariaLabel: 'Files' });
-    expect(seen).toEqual(['ltr']);
+    expect(controller.getSnapshot()).toBe(initial);
+    expect(controller.parts.root.getProps().attributes?.dir).toBeUndefined();
+    controller.update({ dir: 'ltr' });
+    expect(controller.getSnapshot().version).toBe(initial.version + 1);
+    expect(controller.parts.root.getProps().attributes?.dir).toBe('ltr');
     controller.destroy();
   });
 });

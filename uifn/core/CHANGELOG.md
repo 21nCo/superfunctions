@@ -4,9 +4,8 @@
 
 - The scroll-area thumb reaches both ends of its track: its `transform` now scales the scroll position by the space the thumb leaves free, where it used to stop after one thumb length.
 - In an RTL scroll area the horizontal thumb travels from the right edge to the left, and the negative `scrollLeft` a browser reports is accepted. `state.viewport.scrollLeft` holds the distance from the inline start.
-- `dir` on the scroll-area root now reaches the DOM when it is set, so the thumb starts at the edge the direction calls for even inside a page of the other direction. ArrowLeft and ArrowRight move an RTL horizontal thumb the way they point.
-- Changing `dir` on a mounted scroll area now changes the thumb, scroll offsets, arrow keys and root attribute together. The scroll position keeps its distance from the inline start. Removing `dir` keeps the last direction.
-- `state.dir` of a scroll area is now absent until `dir` is set, where it used to read `ltr`.
+- The scroll-area root now renders a `dir` attribute when `dir` or the environment's `direction` is set, so the thumb starts at the edge the direction calls for even inside a page of the other direction. With neither set there is no attribute and the content follows the page, as before. ArrowLeft and ArrowRight move an RTL horizontal thumb the way they point.
+- Changing `dir` on a mounted scroll area now changes the thumb, scroll offsets, arrow keys and root attribute together. The scroll position keeps its distance from the inline start. Removing `dir` returns all of them to the environment's direction, `ltr` by default.
 
 ## 0.0.37
 
