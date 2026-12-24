@@ -871,6 +871,15 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
     return { ...target, key: entryKeyOf(target), scopeKey: scopeKeyOf(scope) };
   }
 
+  /** Fulfilling a promise reads `then`, which must not run host code after the final fence. */
+  function cloneForCaller(descriptor: TDescriptor): TDescriptor {
+    const cloned = cloneFn(descriptor);
+    if (((typeof cloned === 'object' && cloned !== null) || typeof cloned === 'function') && 'then' in cloned) {
+      throw new TypeError('Download descriptor copies must not have a then property');
+    }
+    return cloned;
+  }
+
   function storeEntry(key: string, entry: CacheEntry<TDescriptor>, now: ClockReading): void {
     entries.delete(key);
     if (entries.size >= maxEntries) {
@@ -1147,7 +1156,7 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
         const cached = entries.get(target.key);
         if (cached) {
           if (!reached(cached.freshUntil, startedAt)) {
-            const cloned = cloneFn(cached.descriptor);
+            const cloned = cloneForCaller(cached.descriptor);
             assertLookupLive(target, targetGen, request.signal, cached);
             readNow();
             assertLookupLive(target, targetGen, request.signal, cached);
@@ -1331,11 +1340,7 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
               if (!ensureLiveOrSettle(record)) return;
               continue;
             }
-            const cloned = cloneFn(validated);
-            // Fulfilling a promise reads `then`, which must not run host code after the final fence.
-            if (typeof cloned === 'object' && cloned !== null && 'then' in cloned) {
-              throw new TypeError('Download descriptor copies must not have a then property');
-            }
+            const cloned = cloneForCaller(validated);
             if (!ensureLiveOrSettle(record)) return;
             if (!record.waiters.has(waiter)) continue;
             waiterClones.set(waiter, cloned);

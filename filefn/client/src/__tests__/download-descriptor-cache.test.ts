@@ -2158,5 +2158,23 @@ describe('createDownloadDescriptorCache', () => {
       ).rejects.toThrow('must not have a then property');
       expect(then).not.toHaveBeenCalled();
     });
+
+    it('refuses a custom copy with a then property on a cache hit too', async () => {
+      const then = vi.fn();
+      let addThen = false;
+      const cache = createDownloadDescriptorCache({
+        scope: SCOPE_A,
+        now: createClock().now,
+        defaultTtlMs: 60_000,
+        clone: (descriptor) => (addThen ? Object.defineProperty({ ...descriptor }, 'then', { get: then }) : { ...descriptor }),
+      });
+      const req = { fileId: 'file_then_hit', versionId: 'ver_1', intent: 'download' as const };
+      const loader = vi.fn(async () => makeBoundResult('then-hit', SCOPE_A));
+      await cache.resolve(req, loader);
+      addThen = true;
+      await expect(cache.resolve(req, loader)).rejects.toThrow('must not have a then property');
+      expect(loader).toHaveBeenCalledTimes(1);
+      expect(then).not.toHaveBeenCalled();
+    });
   });
 });
