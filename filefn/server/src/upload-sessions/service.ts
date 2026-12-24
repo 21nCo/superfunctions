@@ -17,12 +17,12 @@ import type { DeduplicationService } from '../dedup/service.js';
 import type { ProcessingService } from '../processing/service.js';
 import * as errors from '../errors.js';
 import { createHash, randomBytes } from 'crypto';
-import { generateClaimNonce, generateFileFnId, stitchKey } from '../ids.js';
+import { generateClaimNonce, generateFileFnId, isUploadKey, stitchKey } from '../ids.js';
 import { parseRequestedFileId, SERIALIZED_WAIT_TIMEOUT_MS } from './file-id.js';
 import { assertValidUploadInit, type UploadInitInput } from './input.js';
 import { createFileCommitLock, runFileFnSerialized } from '../files/file-commit-lock.js';
 import { isAnonymousContext } from '../authz/ownership.js';
-import { findStorageRefUse, isObjectAbsent, isUploadAbsent, storageRef, type StorageRefUse } from '../storage-references.js';
+import { findImportedKeys, findStorageRefUse, isObjectAbsent, isUploadAbsent, storageRef, type StorageRefUse } from '../storage-references.js';
 import {
   createUploadStartedEvent,
   createPartRecordedEvent,
@@ -519,15 +519,17 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     return `${storageKey}.part${partNumber}`;
   }
 
-  // Deletes the session's proxy part objects. Returns false if any delete
-  // failed; callers that must not lose track of the parts keep the session.
+  // Deletes the session's proxy part objects, unless their keys can still be
+  // imported (see `isUploadKey`) or a finished import uses one: its file then
+  // owns it. Returns false if the lookup or any delete failed; callers that must
+  // not lose track of the parts keep the session.
   // The S3-compatible multipart part limit, applied to every upload mode.
   const MAX_UPLOAD_PARTS = 10_000;
   const PART_DELETE_BATCH = 32;
 
   // `cleanup` is the target the expiry sweep resolved for the session.
   async function deleteProxyTempPartObjects(session: UploadSession, cleanup?: CleanupTarget): Promise<boolean> {
-    if (session.uploadMode !== 'proxy' || !storage.deleteObject) {
+    if (session.uploadMode !== 'proxy' || !storage.deleteObject || !isUploadKey(proxyPartKey(session.storageKey, 1))) {
       return true;
     }
     const policy = policies.get(session.policy);
@@ -553,15 +555,18 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
 
     const deleteObject = storage.deleteObject.bind(storage);
     let allDeleted = true;
-    const pending = [...partNumbers];
+    const keys = [...partNumbers].map((partNumber) => proxyPartKey(session.storageKey, partNumber));
+    const imported = await findImportedKeys({ db, namespace, policies }, keys, storageTarget).catch(() => undefined);
+    if (!imported) return false;
+    const pending = keys.filter((key) => !imported.has(key));
     // Bounded batches, so a large session's cleanup neither runs one delete at
     // a time nor fires thousands at once.
     for (let i = 0; i < pending.length; i += PART_DELETE_BATCH) {
       if (cleanup && !isConfirmed(cleanup)) return false;
       await Promise.all(
-        pending.slice(i, i + PART_DELETE_BATCH).map(async (partNumber) => {
+        pending.slice(i, i + PART_DELETE_BATCH).map(async (key) => {
           try {
-            await deleteObject({ key: proxyPartKey(session.storageKey, partNumber), target: storageTarget });
+            await deleteObject({ key, target: storageTarget });
           } catch (error) {
             // A part that was never written is already gone.
             if ((error as { code?: string } | null)?.code !== 'STORAGE_NOT_FOUND') allDeleted = false;
@@ -570,6 +575,31 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
       );
     }
     return allDeleted;
+  }
+
+  // Deletes a part object written after its session ended, unless a finished
+  // import uses it. Returns whether nothing is left to do. Tried again before it
+  // gives up, since a session that is gone leaves no record for the sweep.
+  async function deleteLatePart(session: UploadSession, partNumber: number, target: StorageTargetName | undefined): Promise<boolean> {
+    const key = proxyPartKey(session.storageKey, partNumber);
+    if (!storage.deleteObject || !isUploadKey(key)) return true;
+    for (let attempt = 1; ; attempt++) {
+      try {
+        if (!(await findImportedKeys({ db, namespace, policies }, [key], target)).has(key)) await storage.deleteObject({ key, target });
+        return true;
+      } catch (error) {
+        if (attempt < 3) continue;
+        logger?.warn('Upload part written after its session ended was not deleted', {
+          uploadSessionId: session.uploadSessionId,
+          fileId: session.fileId ?? undefined,
+          // Names the key, which log redaction shortens.
+          versionId: session.completionVersionId ?? undefined,
+          partNumber,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return false;
+      }
+    }
   }
 
   // Without a configured checker the service trusts its caller, as at init.
@@ -821,8 +851,10 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     return check !== undefined && (await removeAttemptObject(session, key, check)) === 'deleted';
   }
 
+  // Its stitched objects are its own even when its plain key is not (see
+  // ownsFinalObject), so removeAttemptObject checks each key.
   function ownsAttemptObjects(session: UploadSession): boolean {
-    return session.uploadMode === 'proxy' && ownsFinalObject(session);
+    return session.uploadMode === 'proxy' && !!storage.deleteObject && !!session.completionVersionId;
   }
 
   // Deletes one object `check` looked up, on the target it was checked on.
@@ -834,7 +866,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     key: string,
     check: ReferenceCheck,
   ): Promise<'deleted' | 'kept' | 'failed'> {
-    if (!ownsAttemptObjects(session) || !storage.deleteObject) return 'kept';
+    if (!ownsAttemptObjects(session) || !storage.deleteObject || !isUploadKey(key)) return 'kept';
     const use = objectUse(check, key);
     if (use !== 'unused') return use === 'claimed' ? 'failed' : 'kept';
     try {
@@ -1090,8 +1122,10 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
   }
 
   // Whether the session's key is its own (see deleteOwnUnpublishedObject), and storage can delete it.
+  // A version ID alone does not prove it: before server 0.4.1 a completion recorded one for a shared
+  // key, and an abort or a part request racing it could still move that session off 'completed'.
   function ownsFinalObject(session: UploadSession): boolean {
-    return !!storage.deleteObject && !!session.completionVersionId;
+    return !!storage.deleteObject && !!session.completionVersionId && isUploadKey(session.storageKey);
   }
 
   // Deletes the session's own final object unless something may still use it:
@@ -1157,13 +1191,15 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
   }
 
   // Deletes these objects of a session, on the target `check` looked them up
-  // on, except those a version or artifact uses: their file owns them. Returns
+  // on, except those a version or artifact uses (their file owns them) and those
+  // whose keys can still be imported (see `isUploadKey`). Returns
   // false when an unfinished import claims one, or when a delete failed, unless
   // storage answered that the object is gone.
   async function deleteUnreferenced(keys: string[], check: ReferenceCheck): Promise<boolean> {
     if (!storage.deleteObject) return true;
     let allDeleted = true;
     for (const key of keys) {
+      if (!isUploadKey(key)) continue;
       const use = objectUse(check, key);
       if (use !== 'unused') {
         if (use === 'claimed') allDeleted = false;
@@ -2558,9 +2594,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         // Only a successful read that finds no row counts: a read error leaves
         // the key alone (a concurrent upload may have committed it).
         const now = await readSession(uploadSessionId).catch(() => 'unknown' as const);
-        if (storage.deleteObject && now === null) {
-          await storage.deleteObject({ key: partKey, target: storageTarget }).catch(() => {});
-        }
+        if (now === null) await deleteLatePart(session, partNumber, storageTarget);
         throw err;
       }
       await writer.close();
@@ -2575,8 +2609,14 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         (afterWrite !== 'unknown' &&
           (isAbortedStatus(afterWrite.status) || afterWrite.status === 'completed'))
       ) {
-        if (storage.deleteObject) {
-          await storage.deleteObject({ key: partKey, target: storageTarget }).catch(() => {});
+        // The sweep covers every part of an aborted or refused session, but
+        // finds a completed one only by a part row.
+        if (!(await deleteLatePart(session, partNumber, storageTarget)) && afterWrite?.status === 'completed') {
+          await db.create({
+            model: 'uploadParts',
+            data: { uploadSessionId, partNumber, etag: `proxy-sha256-${hasher.digest('hex')}`, size, checksumSha256Base64: null },
+            namespace,
+          }).catch(() => {});
         }
         // A session another request completed meanwhile is reported as
         // completed, so a client replays it under the same key and reconciles
