@@ -264,7 +264,8 @@ function pendingIdsForResource(changes: readonly DatafnChangelogEntry[], resourc
   return ids;
 }
 
-function isObjectValue(value: unknown): value is Record<string, unknown> {
+/** True for a plain object: not an array, a Date or another class instance. */
+export function isObjectValue(value: unknown): value is Record<string, unknown> {
   if (!isPlainRecord(value)) return false;
   const prototype = Object.getPrototypeOf(value);
   return prototype === Object.prototype || prototype === null;

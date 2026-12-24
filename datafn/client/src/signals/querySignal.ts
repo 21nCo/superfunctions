@@ -14,6 +14,7 @@ import {
 } from "@datafn/core";
 import type { EventBus } from "../events/bus.js";
 import { KV_SET_MUTATION_ID_PREFIX } from "../kv.js";
+import { isObjectValue } from "../query.js";
 import type { DatafnSignalOptions } from "./options.js";
 
 /** Options the client uses for signals it builds itself. */
@@ -217,8 +218,8 @@ function patchRecord(record: any, event: any): any {
   if (
     event.resource === KV_RESOURCE_NAME &&
     !String(event.mutationId).startsWith(KV_SET_MUTATION_ID_PREFIX) &&
-    isPlainObject(record.value) &&
-    isPlainObject(event.record.value)
+    isObjectValue(record.value) &&
+    isObjectValue(event.record.value)
   ) {
     patched.value = { ...record.value, ...event.record.value };
   }

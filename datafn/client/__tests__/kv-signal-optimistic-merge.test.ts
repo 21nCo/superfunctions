@@ -32,6 +32,7 @@ async function openSignal(resource: "kv" | "docs", id: string, value: unknown) {
   });
   let stored = value;
   let heldReads = 0;
+  const sent: any[] = [];
 
   const client = createDatafnClient({
     schema,
@@ -48,6 +49,7 @@ async function openSignal(resource: "kv" | "docs", id: string, value: unknown) {
         async mutation(mutation: any) {
           // From here on, reads are the signal's own re-reads.
           holdReads = true;
+          sent.push(mutation);
           return {
             ok: true,
             result: { ok: true, mutationId: mutation.mutationId, affectedIds: [id], errors: [], deduped: false },
@@ -75,6 +77,7 @@ async function openSignal(resource: "kv" | "docs", id: string, value: unknown) {
   return {
     client,
     seen,
+    sent,
     current: () => read(signal.get()),
     heldReads: () => heldReads,
     releaseReads(next: unknown) {
@@ -114,6 +117,32 @@ describe("live KV signal while a write is saved (no storage)", () => {
     expect(await settings.client.kv.set("settings", { b: 5 }, params)).toMatchObject({ ok: true });
 
     expect(settings.current()).toEqual({ b: 5 });
+  });
+
+  it("replaces the value when a debounced kv.set follows a pending kv.merge", async () => {
+    const settings = await openSettings({ a: 1, b: 2, c: 3 });
+
+    const merging = settings.client.kv.merge("settings", { a: 9 }, { debounceMs: 10_000 });
+    const setting = settings.client.kv.set("settings", { b: 5 }, { debounceMs: 10_000 });
+    await settings.client.kv.flush("settings");
+    expect(await Promise.all([merging, setting])).toMatchObject([{ ok: true }, { ok: true }]);
+
+    expect(settings.current()).toEqual({ b: 5 });
+    // One write, marked as a set and without the replaced patch's fields.
+    expect(settings.sent).toHaveLength(1);
+    expect(settings.sent[0].mutationId).toMatch(/^kv-set-/);
+    expect(settings.sent[0].record).toEqual({ value: { b: 5 } });
+  });
+
+  it("replaces the value when a merge's value is not a plain object", async () => {
+    const settings = await openSettings({ a: 1 });
+    const value = new Date(0);
+
+    await settings.client
+      .table("kv")
+      .mutate({ operation: "merge", id: "kv:settings", record: { value } } as any);
+
+    expect(settings.current()).toEqual(value);
   });
 
   it("still replaces an object field of another resource", async () => {

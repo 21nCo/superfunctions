@@ -158,6 +158,7 @@ export function createKvApi(deps: KvApiDeps): DatafnKvApi {
         // If debounceMs is provided, use the DebouncerMap
         if (params?.debounceMs !== undefined && params.debounceMs > 0) {
           const debounceKey = `kv:${key}`;
+          const mutationId = `${KV_SET_MUTATION_ID_PREFIX}${Date.now()}-${Math.random().toString(36).slice(2)}`;
           await debouncerMap.set(
             debounceKey,
             {
@@ -166,13 +167,19 @@ export function createKvApi(deps: KvApiDeps): DatafnKvApi {
               id,
               record: { value },
               clientId,
-              mutationId: `${KV_SET_MUTATION_ID_PREFIX}${Date.now()}-${Math.random().toString(36).slice(2)}`,
+              mutationId,
               context: params?.context,
             },
             params.debounceMs,
             async (mutation) => {
-              // Execute the mutation directly through kvTable
-              const result = (await kvTable.mutate(mutation as any)) as any;
+              // A pending kv.merge this set replaces leaves its mutation id and
+              // patch fields on the coalesced mutation. Send neither, or the
+              // set would be applied as a merge.
+              const result = (await kvTable.mutate({
+                ...mutation,
+                record: { value },
+                mutationId,
+              } as any)) as any;
               if (!result || typeof result !== "object" || !("ok" in result)) {
                 throw result;
               }
