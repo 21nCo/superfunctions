@@ -6,7 +6,7 @@ import { realpath, readdir } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { createProbefnError, isProbefnError } from '@probefn/contracts/errors';
 import { assertArtifactIdentifier } from './manifest-writer.js';
-import { safeDirectory, safeFile } from './run-quota.js';
+import { safeDirectory, safeFile, safeSideFiles } from './run-quota.js';
 
 const ownedContext = new AsyncLocalStorage<SessionOwnership>();
 const DEFAULT_MAX_SLOTS = 256;
@@ -37,9 +37,11 @@ export class SessionOwnership {
     const fold = alternate === directory;
     const keys = [...(input.sessionId === undefined ? [] : [`session:${input.sessionId}`]), `run:${input.runId}`].map(key => fold ? key.toLowerCase() : key).sort();
     const registryPath = path.join(directory, 'registry.sqlite');
-    for (const suffix of ['', '-journal', '-wal', '-shm']) await safeFile(registryPath + suffix);
+    // List slots before looking for the registry: it is created before any slot, so a listed slot proves it existed.
+    const slotsRemain = (await readdir(directory)).some(name => /^[0-9a-f]{64}\.sqlite$/.test(name));
     const registryInfo = await safeFile(registryPath);
-    if (!registryInfo && (await readdir(directory)).some(name => /^[0-9a-f]{64}\.sqlite$/.test(name))) {
+    await safeSideFiles(registryPath);
+    if (!registryInfo && slotsRemain) {
       throw ownershipFailure('Ownership registry disappeared while lock slots remain.');
     }
     const registry = new DatabaseSync(registryPath);
@@ -57,7 +59,7 @@ export class SessionOwnership {
       registry.prepare('INSERT INTO limits VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET max_slots=excluded.max_slots').run(maximumSlots);
       for (const key of keys) {
         const filename = path.join(directory, `${createHash('sha256').update(key).digest('hex')}.sqlite`);
-        for (const suffix of ['-journal', '-wal', '-shm']) await safeFile(filename + suffix);
+        await safeSideFiles(filename);
         const previous = registry.prepare('SELECT filename,dev,ino FROM slots WHERE identity=?').get(key);
         const before = await safeFile(filename);
         if (previous && (!before || previous.filename !== filename || previous.dev !== before.dev || previous.ino !== before.ino)) {
