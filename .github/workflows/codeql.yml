@@ -80,7 +80,7 @@ jobs:
             base=''
             for page in 1 2 3 4 5 6 7 8 9 10; do
               base=$(gh api "repos/$GITHUB_REPOSITORY/code-scanning/analyses?ref=refs/heads/dev&tool_name=CodeQL&per_page=100&page=$page" \
-                --jq '[.[] | select(.category == "/language:swift" and .error == "") | .commit_sha][0] // ""') || base=''
+                --jq '[.[] | select(.category == "/language:swift" and .error == "") | .commit_sha][0] // ""') || { base=''; break; } # An older analysis on a later page is no starting point.
               [ -z "$base" ] || break
             done
             if ! [[ "$base" =~ ^[0-9a-f]{40}$ ]] || ! git fetch --quiet --no-tags --depth=1 origin "$base"; then

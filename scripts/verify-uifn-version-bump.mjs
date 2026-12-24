@@ -877,9 +877,10 @@ export function changedCheckInputs({ cwd = process.cwd(), base, head = "HEAD" })
   const atHead = loadPackages(cwd, to);
   if (atHead.errors.length > 0) throw new Error(atHead.errors.join("\n"));
   const declared = [loadPackages(cwd, from, { required: false }), atHead].flatMap(({ packages }) => [...packages.values()].flatMap(({ packagePath, inputs, references }) => [packagePath, ...inputs, ...references]));
-  // The top-level directory of each declared path, or the whole tree for a file in the root.
+  // The top-level directory of each declared path (the whole tree for a file in the root), and any JSON file: a tsc
+  // command can name a project file that does not exist yet, which the check accepts until it does.
   const nearby = declared.filter((file) => !isWithin(file, "uifn")).map((file) => (file.includes("/") ? file.split("/")[0] : "."));
-  const moved = nearby.length > 0 ? changedFiles(cwd, from, to, [...new Set(nearby)], ["--diff-filter=AD"]) : [];
+  const moved = changedFiles(cwd, from, to, [...new Set([...nearby, "*.json"])], ["--diff-filter=AD"]);
   return [...new Set([...changedFiles(cwd, from, to, [...new Set([...CHECK_INPUTS, ...declared])]), ...moved])];
 }
 

@@ -129,7 +129,7 @@ test('a dev push analyzes Swift when its files changed since the last Swift anal
     return git('rev-parse', 'HEAD');
   };
   // gh answers with ANALYZED on the page that holds it, and fails when it is unset.
-  writeFileSync(path.join(root, 'bin', 'gh'), '#!/bin/bash\n[ -n "${ANALYZED+set}" ] || exit 1\ncase "$2" in *"&page=$PAGE") echo "$ANALYZED" ;; *) echo ;; esac\n', { mode: 0o755 });
+  writeFileSync(path.join(root, 'bin', 'gh'), '#!/bin/bash\n[ -n "${ANALYZED+set}" ] || exit 1\ncase "$2" in *"&page=${FAIL:-none}") exit 1 ;; *"&page=$PAGE") echo "$ANALYZED" ;; *) echo ;; esac\n', { mode: 0o755 });
   const languages = (extra) => {
     const output = path.join(root, 'output');
     writeFileSync(output, '');
@@ -149,6 +149,7 @@ test('a dev push analyzes Swift when its files changed since the last Swift anal
   assert.equal(languages({ ANALYZED: swift, PAGE: '4' }), others, 'the analysis is on a later page');
   assert.equal(languages({ ANALYZED: start }), all, 'the run of an earlier Swift push was replaced');
   assert.equal(languages({}), all, 'the analyses cannot be read');
+  assert.equal(languages({ ANALYZED: swift, PAGE: '2', FAIL: '1' }), all, 'a page before the analysis cannot be read');
   assert.equal(languages({ ANALYZED: '' }), all, 'no analysis exists');
   assert.equal(languages({ ANALYZED: '0'.repeat(39) + '1' }), all, 'the analyzed commit cannot be fetched');
   for (const extra of [{ REF: 'refs/heads/main' }, { EVENT_NAME: 'schedule' }, { EVENT_NAME: 'workflow_dispatch' }]) assert.equal(languages({ ANALYZED: later, ...extra }), all, JSON.stringify(extra));
