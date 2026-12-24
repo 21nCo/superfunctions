@@ -686,6 +686,27 @@ describe("DATA-157 DataFn grant classifier edge cases", () => {
   });
 
   it.each([
+    { name: "UTF-8", encoding: undefined },
+    { name: "UTF-16le", encoding: "UTF-16le" },
+  ] as const)("reads a stored grant only for its exact id in a $name store", async ({ encoding }) => {
+    const { db } = createSqliteGrantStore(encoding);
+    const policy = { namespace: grantNamespace, rowLevelNamespace: false, regionField: "resource_region" } as const;
+    const storedId = "test-grant-\uFFFD";
+    await seedLegacyGrant(db, storedId, "note-1", 1);
+    await classifyLegacyGrantIdentities(db, { ...policy, verifyRecipients: proveGrantRecipient() });
+
+    expect(await datafnServer.readStoredLegacyGrantClassification(db, storedId, policy))
+      .toMatchObject({ status: "qualified" });
+    for (const id of ["test-grant-\uD800", "test-grant-\uDC00"]) {
+      // The driver binds an unpaired surrogate as U+FFFD, so the query itself finds the stored grant.
+      expect(await db.rawSql!.query(`SELECT "id" FROM "${GLOBAL_PERMISSIONS_TABLE}" WHERE "id" = ?`, [id]))
+        .toEqual([{ id: storedId }]);
+      expect(await datafnServer.readStoredLegacyGrantClassification(db, id, policy))
+        .toEqual({ status: "unclassified" });
+    }
+  });
+
+  it.each([
     { name: "unpartitioned", table: legacyGrantTable, rowLevelNamespace: false },
     { name: "partitioned", table: partitionedLegacyGrantTable, rowLevelNamespace: undefined },
   ] as const)("reads one stored grant through the $name id index", async ({ table, rowLevelNamespace }) => {

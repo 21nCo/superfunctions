@@ -441,13 +441,15 @@ function isSweepCandidate(row: GrantRow, namespace: string, column: string | nul
     (hasOwnProperty.call(row, column) && isMalformedPartition(partition) && row.resourceNs === namespace);
 }
 
-/** The one row stored for the requested partition. Rows with a malformed
- * partition count only when that partition has none, so they cannot hide it.
+/** The one row stored for the requested id and partition. The id is compared
+ * again here because a driver can bind an unpaired surrogate as U+FFFD, which
+ * then matches another row. Rows with a malformed partition count only when the
+ * requested partition has none, so they cannot hide it.
  * `isExact` compares stored values: malformed text can decode to the same string. */
 function requestedGrant<Row extends GrantRow>(
-  rows: readonly Row[], namespace: string, column: string | null, isExact: (row: Row) => boolean,
+  rows: readonly Row[], id: string, namespace: string, column: string | null, isExact: (row: Row) => boolean,
 ): Row | null {
-  const candidates = rows.filter((row) => isSweepCandidate(row, namespace, column));
+  const candidates = rows.filter((row) => row.id === id && isSweepCandidate(row, namespace, column));
   const exact = candidates.filter(isExact);
   const matching = exact.length > 0 ? exact : candidates;
   return matching.length === 1 ? matching[0] : null;
@@ -603,7 +605,7 @@ export async function readStoredLegacyGrantClassification(
          AND ${equalText(stored("id"))} AND ${scope}`,
       [namespace, id, id, namespace, ...(partition ? [namespace] : [])],
     );
-    const match = requestedGrant(rows, namespace, column, (row) => Number(row.__exact) === 1);
+    const match = requestedGrant(rows, id, namespace, column, (row) => Number(row.__exact) === 1);
     if (!match) return { status: "unclassified" };
     const { __snapshot, __exact, ...row } = match;
     for (const field of ["grantedAt", "revokedAt"] as const) {
@@ -638,7 +640,7 @@ export async function readStoredLegacyGrantClassification(
   if (column && rows.some((row) => !hasOwnProperty.call(row, column) || row[column] === undefined)) {
     throw new TypeError("Grant classification requires raw memory rows with the stored partition column");
   }
-  const match = requestedGrant(rows, namespace, column, (row) => !column || row[column] === namespace);
+  const match = requestedGrant(rows, id, namespace, column, (row) => !column || row[column] === namespace);
   return match
     ? verifyLegacyGrantClassification(match, namespace, readOptions)
     : { status: "unclassified" };
