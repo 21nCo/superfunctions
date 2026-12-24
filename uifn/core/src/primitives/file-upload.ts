@@ -7,6 +7,12 @@ import { mergePartProps, type UIFnPartProps } from '../parts';
 export interface UIFnFileDescriptor { readonly name: string; readonly size: number; readonly type: string; readonly lastModified?: number; readonly native?: unknown }
 export interface UIFnFilePickerCapability { pick(options: { readonly accept?: string; readonly multiple: boolean }): Promise<readonly UIFnFileDescriptor[]> }
 export interface FileUploadProps {
+  /**
+   * The shown files, when the app keeps them. Setting them does not call `onFilesChange`. Files over a limit are
+   * refused as a selection of them would be: the earlier files stay, the state is `rejected` and `onReject` is called
+   * (files refused at creation only set the state).
+   */
+  readonly files?: readonly UIFnFileDescriptor[];
   readonly capability?: UIFnFilePickerCapability;
   readonly accept?: string;
   readonly multiple?: boolean;
@@ -54,14 +60,27 @@ function accepted(file: UIFnFileDescriptor, accept?: string): boolean {
   });
 }
 
+// An app's reactive state can hand the same file back in a wrapper, so files are compared by what they describe.
+function sameFile(left: UIFnFileDescriptor, right: UIFnFileDescriptor): boolean {
+  return left.native === right.native && left.name === right.name && left.size === right.size
+    && left.type === right.type && left.lastModified === right.lastModified;
+}
+
 export function createFileUploadController(props: FileUploadProps = {}, env: UIFnEnvironment = {}): FileUploadController {
   const anatomy = ['root', 'label', 'dropzone', 'trigger', 'input', 'itemGroup', 'item', 'itemName', 'itemSize', 'itemDelete', 'error', 'status'] as const;
   const resolved = createUIFnEnvironment(env);
   const allocator = createUIFnIdAllocator(resolved, 'FileUpload');
   const token = resolved.generateId('file-upload');
   const ids = Object.freeze(Object.fromEntries(anatomy.map((part) => [part, allocator.fromToken(`file-upload-${part}`, token, part)])));
-  let files: readonly UIFnFileDescriptor[] = Object.freeze([]);
   let currentProps = props;
+  const refusal = (next: readonly UIFnFileDescriptor[]): 'type' | 'size' | 'count' | null => {
+    if (next.length > (currentProps.multiple ? currentProps.maxFiles ?? Number.POSITIVE_INFINITY : 1)) return 'count';
+    if (next.some((file) => !accepted(file, currentProps.accept))) return 'type';
+    return next.some((file) => file.size > (currentProps.maxSize ?? Number.POSITIVE_INFINITY)) ? 'size' : null;
+  };
+  let givenFiles = props.files;
+  const initialRefused = refusal(givenFiles ?? []) !== null;
+  let files: readonly UIFnFileDescriptor[] = Object.freeze(initialRefused ? [] : [...givenFiles ?? []]);
   let active = true;
   let intrinsicDisabled = props.disabled ?? false;
   let fieldsetDisabled = false;
@@ -69,11 +88,19 @@ export function createFileUploadController(props: FileUploadProps = {}, env: UIF
     const valid = !base.required || files.length > 0;
     return Object.freeze({ ...base, fileCount: files.length, totalBytes: files.reduce((sum, file) => sum + file.size, 0), valid, invalid: !valid });
   };
-  const store = createStateChannel<FileUploadState>(stateFor({ status: 'idle', rejectedCount: 0, required: props.required ?? false, disabled: intrinsicDisabled, multiple: props.multiple ?? false, accept: props.accept, lastErrorCode: null, ids }));
+  const store = createStateChannel<FileUploadState>(stateFor({ status: initialRefused ? 'rejected' : files.length > 0 ? 'accepted' : 'idle', rejectedCount: initialRefused ? 1 : 0, required: props.required ?? false, disabled: intrinsicDisabled, multiple: props.multiple ?? false, accept: props.accept, lastErrorCode: initialRefused ? 'UIFN_FILE_REJECTED' : null, ids }));
   const patch = (partial: Partial<FileUploadState>) => store.setState(stateFor({ ...store.getState(), ...partial }));
   const rejection = (code: 'type' | 'size' | 'count') => {
     patch({ status: 'rejected', rejectedCount: store.getState().rejectedCount + 1, lastErrorCode: 'UIFN_FILE_REJECTED' });
     currentProps.onReject?.(code);
+  };
+  // The app's own change: shown, never reported back through onFilesChange.
+  const showFiles = (next: readonly UIFnFileDescriptor[]) => {
+    if (next.length === files.length && next.every((file, index) => sameFile(file, files[index]!))) return;
+    const refused = refusal(next);
+    if (refused) return rejection(refused);
+    files = Object.freeze([...next]);
+    patch({ status: files.length > 0 ? 'accepted' : 'idle', lastErrorCode: null });
   };
   const clearFiles = () => {
     files = Object.freeze([]);
@@ -96,10 +123,8 @@ export function createFileUploadController(props: FileUploadProps = {}, env: UIF
     },
     selectFiles(nextFiles) {
       if (store.getState().disabled) return;
-      const maxFiles = currentProps.multiple ? currentProps.maxFiles ?? Number.POSITIVE_INFINITY : 1;
-      if (nextFiles.length > maxFiles) return rejection('count');
-      if (nextFiles.some((file) => !accepted(file, currentProps.accept))) return rejection('type');
-      if (nextFiles.some((file) => file.size > (currentProps.maxSize ?? Number.POSITIVE_INFINITY))) return rejection('size');
+      const refused = refusal(nextFiles);
+      if (refused) return rejection(refused);
       files = Object.freeze([...nextFiles]);
       patch({ status: 'accepted', lastErrorCode: null });
       currentProps.onFilesChange?.(files);
@@ -148,6 +173,9 @@ export function createFileUploadController(props: FileUploadProps = {}, env: UIF
         multiple: currentProps.multiple ?? false,
         accept: currentProps.accept,
       });
+      if (!('files' in next) || next.files === givenFiles) return;
+      givenFiles = next.files;
+      showFiles(givenFiles ?? []);
     },
     destroy() { active = false; files = Object.freeze([]); store.destroy(); },
   });
