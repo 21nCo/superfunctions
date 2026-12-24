@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.37
+## 0.0.38
 
 - Accept `sideOffset`, `alignOffset` and `collisionPadding` as Popover, HoverCard and Tooltip inputs.
+
+## 0.0.37
+
+- Update exact UIfn pins for the popup width fix in `@uifn/dom`: an open Select, Combobox or Autocomplete popup keeps its size while the keyboard moves the highlight.
 
 ## 0.0.36
 

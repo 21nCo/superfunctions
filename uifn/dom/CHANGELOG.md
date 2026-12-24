@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.35
+## 0.0.36
 
 - The shared overlay binding reads `sideOffset`, `alignOffset` and `collisionPadding` from the controller state and follows later changes, so they reach the positioner (side offset 5 and collision padding 8 by default).
+
+## 0.0.35
+
+- A Select, Combobox or Autocomplete popup that matches its trigger's width now writes a width that browsers keep exactly when a framework rewrites the style attribute, so an open Svelte popup no longer resizes while the keyboard moves the highlight or reports `ResizeObserver` loop errors.
 
 ## 0.0.34
 

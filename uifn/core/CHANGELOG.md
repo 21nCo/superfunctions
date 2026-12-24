@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.36
+## 0.0.37
 
 - Declare `sideOffset`, `alignOffset` and `collisionPadding` as Popover, HoverCard and Tooltip inputs in the generated catalog.
+
+## 0.0.36
+
+- Align the version with the Svelte popup style fix; no code changes.
 
 ## 0.0.35
 

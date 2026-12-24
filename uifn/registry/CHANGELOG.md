@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.36
+## 0.0.37
 
 - Regenerate the registry catalog with the Popover, HoverCard and Tooltip offset inputs.
+
+## 0.0.36
+
+- Refresh preset pins and the delivery catalog for the Svelte popup style fix.
 
 ## 0.0.35
 

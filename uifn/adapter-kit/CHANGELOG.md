@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.35
+## 0.0.36
 
 - Align exact UIfn dependencies with the Popover, HoverCard and Tooltip offset inputs and the @uifn/dom overlay positioning fix.
+
+## 0.0.35
+
+- Update exact UIfn pins for the Svelte popup style fix.
 
 ## 0.0.34
 

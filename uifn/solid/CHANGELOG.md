@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.35
+## 0.0.36
 
 - Accept `sideOffset`, `alignOffset` and `collisionPadding` as Popover, HoverCard and Tooltip inputs.
+
+## 0.0.35
+
+- Update exact UIfn pins for the Svelte popup style fix.
 
 ## 0.0.34
 

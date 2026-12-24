@@ -26,6 +26,15 @@ export class SendfnError extends Error {
   }
 }
 
+export class SendFnProviderDependencyError extends SendfnError {
+  constructor(readonly packageName: string, cause: unknown) {
+    super(`Install ${packageName} to use this SendFn provider (npm install ${packageName}).`, {
+      code: 'SENDFN_PROVIDER_DEPENDENCY_MISSING',
+      cause,
+    });
+  }
+}
+
 export class EmailProviderError extends SendfnError {
   constructor(message: string, options: SendfnErrorOptions = {}) {
     super(message, {

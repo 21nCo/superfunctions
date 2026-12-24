@@ -82,6 +82,12 @@ const definitions = [
     retryable: true
   },
   {
+    // Not retryable as sent: the retry must pass `details.idempotencyKey`.
+    code: 'BILLFN_USAGE_RESULT_UNKNOWN',
+    httpStatus: 500,
+    retryable: false
+  },
+  {
     code: 'BILLFN_INTERNAL_ERROR',
     httpStatus: 500,
     retryable: false

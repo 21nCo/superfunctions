@@ -1,7 +1,7 @@
 import { createRateLimiter } from "@superfunctions/middleware/rate-limit";
 import type { RateLimiter } from "@superfunctions/middleware/rate-limit";
 import type { AuditService } from "./audit.js";
-import type { SecFnRateLimitConfig } from "./types.js";
+import type { AuditWriteInput, SecFnRateLimitConfig } from "./types.js";
 
 export interface SecFnRateLimitCheckInput {
   userId?: string;
@@ -9,6 +9,8 @@ export interface SecFnRateLimitCheckInput {
   endpoint?: string;
   tenantId?: string;
   namespace?: string;
+  /** Resolves the IDs the denial event is filed under. Called only on a denial. */
+  auditScope?: () => Promise<Pick<AuditWriteInput, "namespaceId" | "environmentId">>;
 }
 
 export interface SecFnRateLimitResult {
@@ -62,7 +64,11 @@ export class SecFnRateLimiter {
     });
     if (!result.allowed) {
       const check = checks.find(check => result.blockedKeys?.includes(check.key)) ?? checks[0];
+      // A denial is audited even when its IDs cannot be resolved.
+      let ids: Pick<AuditWriteInput, "namespaceId" | "environmentId"> | undefined;
+      try { ids = await input.auditScope?.(); } catch { /* The event has no IDs. */ }
       await this.audit.write({
+        namespaceId: ids?.namespaceId, environmentId: ids?.environmentId,
         type: "rate_limit_exceeded", severity: "medium", tenantId: input.tenantId,
         namespace: input.namespace, actorId: input.userId, ip: input.ip,
         resource: input.endpoint, action: "request",

@@ -4,6 +4,8 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { createJiti } from "jiti";
 
+import { terminalSafe } from "./openapi/problems.js";
+
 const DEFAULT_CANDIDATES = [
   "config.ts",
   "config.js",
@@ -93,7 +95,7 @@ function configExtension(value: string): string {
 function untrustedExplicitConfig(configPath: string): ConfigLoaderError {
   return new ConfigLoaderError(
     "CLIFN_CONFIG_UNTRUSTED",
-    `Refusing to run executable config ${configPath}: the data-only config policy loads JSON only. ` +
+    `Refusing to run executable config ${terminalSafe(configPath)}: the data-only config policy loads JSON only. ` +
       "Use a .json config, or rerun with the CLI's explicit trust option to run this file."
   );
 }
@@ -101,19 +103,21 @@ function untrustedExplicitConfig(configPath: string): ConfigLoaderError {
 function untrustedDiscoveredConfig(candidate: string): ConfigLoaderError {
   return new ConfigLoaderError(
     "CLIFN_CONFIG_UNTRUSTED",
-    `Found executable config ${candidate} but the data-only config policy loads JSON only. ` +
+    `Found executable config ${terminalSafe(candidate)} but the data-only config policy loads JSON only. ` +
       "Convert it to a .json config, or pass it as the explicit config path with the CLI's explicit trust option."
   );
 }
 
 function resolveCandidates(
   configPath: string | undefined,
-  customCandidates: readonly string[] | undefined
+  options: Pick<ConfigLoaderOptions<unknown>, "candidates">
 ): readonly string[] {
   if (configPath) {
     return [configPath];
   }
 
+  // Read only here: an explicit path never touches the list it does not use.
+  const customCandidates = options.candidates;
   const candidates = customCandidates && customCandidates.length > 0 ? [...customCandidates] : [...DEFAULT_CANDIDATES];
   if (candidates.length > 32) {
     throw new ConfigLoaderError("CLIFN_CONFIG_INVALID", "Config candidate list exceeds the limit of 32 entries.");
@@ -196,7 +200,7 @@ export async function loadConfig<T>(options: ConfigLoaderOptions<T> = {}): Promi
   const configPath = options.configPath;
   const trusted = options.trustExecutableConfig === true;
   const cwd = options.cwd ?? process.cwd();
-  const candidates = resolveCandidates(configPath, options.candidates);
+  const candidates = resolveCandidates(configPath, options);
   const exportNames = options.exportNames ?? [];
   let skippedExecutable: string | undefined;
 
@@ -241,7 +245,7 @@ export async function loadConfig<T>(options: ConfigLoaderOptions<T> = {}): Promi
   }
 
   if (configPath) {
-    throw new ConfigLoaderError("CLIFN_CONFIG_NOT_FOUND", `Config file not found: ${configPath}`);
+    throw new ConfigLoaderError("CLIFN_CONFIG_NOT_FOUND", `Config file not found: ${terminalSafe(configPath)}`);
   }
 
   if (skippedExecutable !== undefined) {
@@ -254,7 +258,7 @@ export async function loadConfig<T>(options: ConfigLoaderOptions<T> = {}): Promi
   throw new ConfigLoaderError(
     "CLIFN_CONFIG_NOT_FOUND",
     checked.length > 0
-      ? `Config file not found. Checked: ${checked.join(", ")}`
+      ? `Config file not found. Checked: ${checked.map(terminalSafe).join(", ")}`
       : "Config file not found. The data-only config policy checks only .json candidates, and none were given."
   );
 }
