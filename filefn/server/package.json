@@ -1,6 +1,6 @@
 {
   "name": "@filefn/server",
-  "version": "0.8.4",
+  "version": "0.9.0",
   "description": "FileFn server SDK for file upload/download handling",
   "type": "module",
   "main": "./dist/index.js",
