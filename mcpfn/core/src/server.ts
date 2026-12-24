@@ -560,8 +560,9 @@ export class McpFnServer<TContext = undefined> {
   // cannot create a session after it.
   private closeGeneration = 0;
   // Set on an HTTP session's own server: drops the session's route as soon as
-  // that server starts to close, before its transport reports the closure.
-  private onCloseStarted?: () => void;
+  // that server starts to close, before its transport reports the closure, and
+  // hands over the running teardown so session cleanup does not start another.
+  private onCloseStarted?: (teardown: Promise<void>) => void;
 
   constructor(input: McpFnServerOptions<TContext>) {
     const options: McpFnServerOptions<TContext> = {
@@ -1507,6 +1508,8 @@ export class McpFnServer<TContext = undefined> {
       });
       let disposed = false;
       let closing: Promise<void> | undefined;
+      // The teardown of a close() call made on the session's own server.
+      let serverTeardown: Promise<void> | undefined;
       let lastActivity = performance.now();
       let timer: ReturnType<typeof setTimeout> | undefined;
       const notifyClosed = async () => {
@@ -1519,18 +1522,27 @@ export class McpFnServer<TContext = undefined> {
         admitted.delete(session);
         if (claimedId !== undefined) claimedIds.delete(claimedId);
       };
+      const detach = () => {
+        this.httpTransportClosers.delete(requestServer);
+        this.requestServers.delete(requestServer);
+      };
       const close = () => {
         if (closing) return closing;
         clearTimeout(timer);
         if (acceptedId !== undefined) sessions.delete(acceptedId);
-        this.httpTransportClosers.delete(requestServer);
-        this.requestServers.delete(requestServer);
-        // Detach before calling host code so it can safely close the parent.
+        // Until it detaches, a parent close waits for this cleanup. Detach
+        // before calling host code so that code can safely close the parent.
         closing = Promise.resolve().then(async () => {
           try {
             try {
-              await requestServer.close();
+              if (!serverTeardown) {
+                detach();
+                await requestServer.close();
+              } else {
+                await serverTeardown;
+              }
             } finally {
+              detach();
               await notifyClosed();
             }
           } finally {
@@ -1611,7 +1623,10 @@ export class McpFnServer<TContext = undefined> {
         },
       };
       admitted.add(session);
-      requestServer.onCloseStarted = expire;
+      requestServer.onCloseStarted = (teardown) => {
+        serverTeardown ??= teardown;
+        expire();
+      };
       this.requestServers.add(requestServer);
       this.httpTransportClosers.set(requestServer, () => stopSession().catch(() => undefined));
 
@@ -1835,7 +1850,12 @@ export class McpFnServer<TContext = undefined> {
 
   async close(): Promise<void> {
     this.closeGeneration += 1;
-    this.onCloseStarted?.();
+    const teardown = this.teardown();
+    this.onCloseStarted?.(teardown);
+    return teardown;
+  }
+
+  private async teardown(): Promise<void> {
     const requestServers = [...this.requestServers];
     this.requestServers.clear();
     const settled = await Promise.allSettled(requestServers.map((server) => {

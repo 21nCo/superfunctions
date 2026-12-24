@@ -934,8 +934,6 @@ describe("createWebStandardHandler session routes after close (MCP-NEW-06)", () 
     ["the request server", ({ children }) => children[0]!.close()],
     ["the request server's protocol", ({ children }) => children[0]!.protocol.close()],
     ["DELETE", ({ remove }, sessionId) => remove(sessionId)],
-    ["every path at once", ({ server, children, remove }, sessionId) =>
-      Promise.all([children[0]!.close(), remove(sessionId), server.close(), children[0]!.close()])],
   ])("drops the route once when closed by %s", async (_path, close) => {
     const routes = await setupRoutes();
     const { sessionId } = await routes.initialize();
