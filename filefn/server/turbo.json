@@ -9,6 +9,11 @@
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/filefn/client/src/**",
         "$TURBO_ROOT$/filefn/viewer/src/**",
+        "$TURBO_ROOT$/packages/http/README.md",
+        "$TURBO_ROOT$/packages/http/package.json",
+        "$TURBO_ROOT$/packages/http/src/**",
+        "$TURBO_ROOT$/packages/http/tsconfig.json",
+        "$TURBO_ROOT$/packages/http/vitest.config.ts",
         "$TURBO_ROOT$/packages/storage-r2/src/**",
         "$TURBO_ROOT$/filefn/python/tests/fixtures/download_headers_parity.json"
       ]
@@ -18,6 +23,11 @@
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/filefn/client/src/**",
         "$TURBO_ROOT$/filefn/viewer/src/**",
+        "$TURBO_ROOT$/packages/http/README.md",
+        "$TURBO_ROOT$/packages/http/package.json",
+        "$TURBO_ROOT$/packages/http/src/**",
+        "$TURBO_ROOT$/packages/http/tsconfig.json",
+        "$TURBO_ROOT$/packages/http/vitest.config.ts",
         "$TURBO_ROOT$/packages/storage-r2/src/**",
         "$TURBO_ROOT$/filefn/python/tests/fixtures/download_headers_parity.json"
       ]
@@ -27,6 +37,11 @@
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/filefn/client/src/**",
         "$TURBO_ROOT$/filefn/viewer/src/**",
+        "$TURBO_ROOT$/packages/http/README.md",
+        "$TURBO_ROOT$/packages/http/package.json",
+        "$TURBO_ROOT$/packages/http/src/**",
+        "$TURBO_ROOT$/packages/http/tsconfig.json",
+        "$TURBO_ROOT$/packages/http/vitest.config.ts",
         "$TURBO_ROOT$/packages/storage-r2/src/**",
         "$TURBO_ROOT$/filefn/python/tests/fixtures/download_headers_parity.json"
       ]
