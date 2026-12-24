@@ -113,3 +113,45 @@ Limits and behavior:
 - A success envelope must follow the same rules as the client's other FileFn answers: an `ok` other than `true`, an `error` member, or a payload carrying either, is refused.
 
 `downloadUrl` and `downloadArtifact` keep their behavior and do not take these bounds.
+
+## Download descriptor cache
+
+`createDownloadDescriptorCache` is an opt-in, in-memory cache for download descriptors. Entries belong to one signed-in scope (authority, principal, tenant and session generation) and are dropped, along with loads still running, when that scope changes.
+
+```ts
+import { createDownloadDescriptorCache } from '@filefn/client';
+
+const descriptors = createDownloadDescriptorCache({
+  getScope: () => session.current && {
+    authority: 'https://api.example.com/files',
+    principalId: session.current.userId,
+    tenantId: session.current.tenantId,
+    sessionGeneration: session.current.generation, // changes on every sign-in, sign-out or switch
+  },
+  subscribeScope: (onChange) => session.subscribe(onChange),
+  getAuthHeaders: () => ({ Authorization: `Bearer ${session.current.accessToken}` }),
+  defaultTtlMs: 60_000, // how long your server's signed URLs stay valid
+});
+
+const descriptor = await descriptors.resolve({ fileId: 'file_123', versionId: 'version_456', intent: 'preview' });
+```
+
+With `getAuthHeaders` alone the cache loads through `downloadDescriptor`. To load another way, pass `resolve` in the options, or a loader as the second argument of `resolve`:
+
+```ts
+const descriptor = await descriptors.resolve(request, async ({ scope, signal }) => {
+  const answer = await loadDescriptor(request, { signal });
+  return { descriptor: answer.descriptor, authenticatedScope: scope, expiresAt: answer.expiresAt };
+});
+```
+
+Report as `authenticatedScope` the scope your server authorized; pass the requested `scope` back only when the request was authenticated as it. Otherwise configure `verifyBinding`.
+
+Limits and behavior:
+
+- A resolver always returns `{ descriptor }`, with `authenticatedScope`, `expiresAt` and `ttlMs` as the only other fields. A bare descriptor is refused, and so is an answer with any other field (a `traceId`, for example), because the two could not be told apart safely.
+- `getScope` must only report the scope. If a change is announced through `subscribeScope` while it runs, its result is discarded and it is called again, at most three times in all. A `getScope` that announces a change on every call signs the cache out, and the lookup fails.
+- Descriptors must be plain data: primitives, arrays, plain objects and dates, with enumerable string-named fields only. Anything else is refused. The cache makes its own copies, so changing a returned descriptor never changes the cached one.
+- A request without a `versionId` or `variant` means the current version. It is loaded every time and never cached.
+- Without `expiresAt`, `ttlMs`, `defaultTtlMs` or `maxTtlMs` a descriptor is delivered once and not reused.
+- A custom descriptor type needs its own `validate`; the default keeps only `url` and `headers`.

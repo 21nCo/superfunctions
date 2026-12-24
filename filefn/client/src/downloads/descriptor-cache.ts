@@ -97,7 +97,7 @@ export interface DownloadDescriptorResolveContext {
 
 /**
  * What a resolver returns: the descriptor with its binding and expiry. A bare descriptor is
- * refused, and fields other than those below are ignored.
+ * refused, and so is an answer with any field other than those below, since it could be one.
  */
 export interface ResolvedDownloadDescriptor<TDescriptor = DownloadDescriptor> {
   descriptor: TDescriptor;
@@ -137,6 +137,12 @@ export interface DownloadDescriptorCacheInvalidateFilter {
 
 export interface DownloadDescriptorCacheOptions<TDescriptor = DownloadDescriptor> {
   scope?: DownloadDescriptorCacheScope | null;
+  /**
+   * Returns the current scope, or null when signed out; polled around every step of a lookup.
+   * It must only report the scope: when a change is announced through `subscribeScope` while it
+   * runs, its result is discarded and it is called again, at most three times in all. One that
+   * announces a change on every call therefore signs the cache out, and the lookup fails.
+   */
   getScope?: () => PolledDownloadDescriptorCacheScope | null | undefined;
   subscribeScope?: (onScopeChange: () => void) => (() => void) | void;
   /**
@@ -278,6 +284,7 @@ const HTTP_GMT_DATE =
   /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun), (\d{2}) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (\d{4}) (\d{2}):(\d{2}):(\d{2}) GMT$/;
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
+const RESOLVED_FIELDS: ReadonlySet<PropertyKey> = new Set(['descriptor', 'authenticatedScope', 'expiresAt', 'ttlMs']);
 /** How often a scope that keeps changing while it is being read is read before the cache signs out. */
 const MAX_SCOPE_READS = 3;
 const MAX_DATE_MS = 8_640_000_000_000_000;
@@ -602,8 +609,11 @@ function captureRequest(request: DownloadDescriptorCacheRequest): DownloadDescri
 
 /** Copies the resolver's metadata so later changes to its object cannot alter binding or expiry. */
 function captureWrapper<TDescriptor>(wrapper: ResolvedDownloadDescriptor<TDescriptor>): ResolvedDownloadDescriptor<TDescriptor> {
-  if (typeof wrapper !== 'object' || wrapper === null || !('descriptor' in wrapper)) {
-    throw new TypeError('A download descriptor resolver must return an object with a descriptor field');
+  const keys = typeof wrapper === 'object' && wrapper !== null ? Reflect.ownKeys(wrapper) : [];
+  if (!keys.includes('descriptor') || !keys.every((key) => RESOLVED_FIELDS.has(key))) {
+    throw new TypeError(
+      'A download descriptor resolver must return { descriptor } with no fields but authenticatedScope, expiresAt and ttlMs',
+    );
   }
   const { descriptor, authenticatedScope, expiresAt, ttlMs } = wrapper;
   return {
@@ -826,7 +836,6 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
     if (!getScopeFn) return activeScope;
     // Host code run by the read below has no scope it could be served under yet.
     if (readingScope) return null;
-    let previousKey: string | null | undefined;
     for (let attempt = 1; ; attempt += 1) {
       let next: NormalizedDownloadDescriptorCacheScope | null = null;
       let failure: { error: unknown } | undefined;
@@ -840,14 +849,10 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
       } catch (error) { failure = { error }; }
       finally { readingScope = false; }
       if (disposed) return null;
-      // A change announced during the read may or may not be in its result, so the scope is read
-      // again until a read is undisturbed or repeats the one before it.
-      const key = failure ? undefined : next && scopeKeyOf(next);
-      if (scopeChangedWhileReading && (key === undefined || key !== previousKey)) {
-        if (attempt < MAX_SCOPE_READS) {
-          previousKey = key;
-          continue;
-        }
+      // A change announced during the read may or may not be in its result, so only an
+      // undisturbed read counts.
+      if (scopeChangedWhileReading) {
+        if (attempt < MAX_SCOPE_READS) continue;
         failure ??= { error: cacheError('FILEFN_DESCRIPTOR_CACHE_STALE_RESPONSE', 'Cache scope kept changing while it was read') };
       }
       if (failure) { clearScopeIfDirty(message); throw failure.error; }

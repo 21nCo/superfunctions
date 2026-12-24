@@ -933,19 +933,54 @@ describe('createDownloadDescriptorCache', () => {
         expect(await pending).toEqual(makeDescriptor('newer'));
       });
 
-      it('settles when getScope announces an unchanged scope on every read', () => {
+      it('never serves the older scope when disturbed reads repeat it', async () => {
+        let current = older;
+        let disturbedReads = 0;
         let publish = () => {};
+        const cache = createDownloadDescriptorCache({
+          getScope: () => {
+            const snapshot = current;
+            if (disturbedReads > 0) {
+              disturbedReads -= 1;
+              if (disturbedReads === 0) current = newer;
+              publish();
+            }
+            return snapshot;
+          },
+          subscribeScope: (listener) => { publish = listener; },
+          now: createClock().now,
+          defaultTtlMs: 60_000,
+        });
+        const req = { fileId: 'file_repeated', versionId: 'ver_1', intent: 'preview' as const };
+        await cache.resolve(req, async () => makeBoundResult('older', older));
+        disturbedReads = 2;
+        expect(await cache.resolve(req, async () => makeBoundResult('newer', newer))).toEqual(makeDescriptor('newer'));
+        expect(cache.getActiveScope()).toMatchObject(newer);
+      });
+
+      it('signs out when getScope announces a change on every read, after three reads', async () => {
+        let publish = () => {};
+        let announcing = false;
         const getScope = vi.fn(() => {
-          publish();
+          if (announcing) publish();
           return older;
         });
         const cache = createDownloadDescriptorCache({
           getScope,
           subscribeScope: (listener) => { publish = listener; },
           now: createClock().now,
+          defaultTtlMs: 60_000,
         });
-        expect(cache.getActiveScope()).toMatchObject(older);
-        expect(getScope).toHaveBeenCalledTimes(2);
+        const req = { fileId: 'file_announcing', versionId: 'ver_1', intent: 'preview' as const };
+        const loader = vi.fn(async () => makeBoundResult('older', older));
+        await cache.resolve(req, loader);
+        expect(cache.size).toBe(1);
+        getScope.mockClear();
+        announcing = true;
+        await expect(cache.resolve(req, loader)).rejects.toThrow('kept changing');
+        expect(getScope).toHaveBeenCalledTimes(3);
+        expect(cache.size).toBe(0);
+        expect(loader).toHaveBeenCalledTimes(1);
       });
 
       it('signs out when the scope never settles', () => {
@@ -1995,22 +2030,27 @@ describe('createDownloadDescriptorCache', () => {
       createDownloadDescriptorCache<DownloadDescriptor & { state: string }>();
     });
 
-    it('never takes a bare descriptor for an answer, or a field of it for the descriptor', async () => {
-      const cache = createDownloadDescriptorCache({ scope: SCOPE_A, now: createClock().now, verifyBinding: () => true });
-      const req = { fileId: 'file_bare', versionId: 'ver_1', intent: 'preview' as const };
-      // @ts-expect-error A resolver must wrap its descriptor.
-      await expect(cache.resolve(req, () => makeDescriptor('bare'))).rejects.toThrow('must return an object with a descriptor field');
+    it.each([
+      ['a bare descriptor', makeDescriptor('bare')],
+      ['a bare descriptor that has a descriptor field too', { ...makeDescriptor('outer'), descriptor: makeDescriptor('inner') }],
+      ['an unknown field', { ...makeBoundResult('traced', SCOPE_A), traceId: 'test-trace' }],
+      ['nothing', undefined],
+    ])('refuses a resolver answer with %s', async (_label, answer) => {
+      const validate = vi.fn((value: unknown) => value as DownloadDescriptor);
+      const cache = createDownloadDescriptorCache({ scope: SCOPE_A, now: createClock().now, defaultTtlMs: 60_000, validate, verifyBinding: () => true });
+      await expect(
+        cache.resolve({ fileId: 'file_answer', versionId: 'ver_1', intent: 'preview' }, async () => answer as ResolvedDownloadDescriptor),
+      ).rejects.toThrow('must return { descriptor } with no fields but');
+      expect(validate).not.toHaveBeenCalled();
+      expect(cache.size).toBe(0);
+    });
 
-      const carrying = { ...makeDescriptor('outer'), descriptor: makeDescriptor('inner') };
-      const typed: DownloadDescriptor = carrying;
-      // @ts-expect-error Nor is a descriptor that happens to carry such a field an answer.
+    it('refuses a bare descriptor from a resolver by type', () => {
+      const cache = createDownloadDescriptorCache({ scope: SCOPE_A });
+      const typed: DownloadDescriptor = { ...makeDescriptor('outer'), descriptor: makeDescriptor('inner') } as DownloadDescriptor;
+      // @ts-expect-error A resolver must wrap its descriptor.
       const mistaken: Parameters<typeof cache.resolve>[1] = () => typed;
       expect(mistaken).toBeTypeOf('function');
-      expect(await cache.resolve(req, () => ({ descriptor: typed }))).toEqual(makeDescriptor('outer'));
-
-      // Fields the cache does not know are ignored.
-      const traced = { ...makeBoundResult('traced', SCOPE_A), traceId: 'test-trace' };
-      expect(await cache.resolve(req, () => traced)).toEqual(makeDescriptor('traced'));
     });
 
     it('keeps a dictionary without a prototype free of inherited names', async () => {
