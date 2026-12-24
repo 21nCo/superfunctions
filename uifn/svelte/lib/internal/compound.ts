@@ -492,6 +492,8 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
       .filter((key) => !(
         // A Toolbar's items state also marks what the DOM hides or disables, so equal state does not mean equal input.
         !(this.definition.name === 'Toolbar' && key === 'items')
+        // A ScrollArea without dir reports the default direction, but only an explicit one reaches the DOM.
+        && !(this.definition.name === 'ScrollArea' && key === 'dir')
         && Object.prototype.hasOwnProperty.call(currentState, key)
         && equalInput(currentState[key], next[key])
       ));

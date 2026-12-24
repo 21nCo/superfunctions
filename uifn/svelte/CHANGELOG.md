@@ -3,6 +3,7 @@
 ## 0.0.39
 
 - Update dependency pins for the scroll-area thumb fix in @uifn/core.
+- Setting `dir="ltr"` on a mounted scroll area now reaches the DOM.
 
 ## 0.0.38
 
