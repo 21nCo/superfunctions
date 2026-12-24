@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build:deps": "npm --prefix ../../../../ run build -- --filter=@authfn/examples-shared...",
+    "build:deps": "node ../../../../scripts/build-outside-turbo.mjs --filter=@authfn/examples-shared...",
     "dev": "npm run build:deps && vite --host 127.0.0.1 --port 4012 --strictPort",
     "build": "npm run build:deps && vite build",
     "preview": "vite preview --host 127.0.0.1 --port 4012 --strictPort",

@@ -1193,7 +1193,7 @@ describe("AdminDispatcher", () => {
     expect(JSON.stringify({ result, events: audit.events })).not.toContain("unexpected-secret");
   });
 
-  it("atomically reserves an idempotency key so concurrent requests execute once", async () => {
+  it.each([["first", 0], ["second", 1]])("atomically reserves an idempotency key so concurrent requests execute once, the %s winning", async (_name, winner) => {
     const base = testManifest().operations[0]!;
     const manifest = testManifest("examplefn", { operations: [{
       ...base,
@@ -1206,17 +1206,29 @@ describe("AdminDispatcher", () => {
     }] });
     let release!: () => void;
     const blocked = new Promise<void>((resolve) => { release = resolve; });
-    const handler = vi.fn(async () => { await blocked; return { ok: true as const, data: { accepted: true } }; });
+    let reserved!: () => void;
+    const winnerRuns = new Promise<void>((resolve) => { reserved = resolve; });
+    const handler = vi.fn(async () => { reserved(); await blocked; return { ok: true as const, data: { accepted: true } }; });
     const registry = createAdminRegistry({ adapters: [createAdminCapabilityAdapter(manifest, { "examplefn.records.refresh": handler })], enabledModules: ["examplefn"] });
     const dispatcher = createAdminDispatcher({ registry, audit: new MemoryAdminAuditSink(), idempotency: new MemoryAdminIdempotencyStore() });
+    // Each request hashes its input before it reserves the key, and two hashes started together can finish in either order.
+    const digest = crypto.subtle.digest.bind(crypto.subtle);
+    const hashes = vi.spyOn(crypto.subtle, "digest").mockImplementation(async (...input) => {
+      const loses = hashes.mock.calls.length - 1 !== winner;
+      const hash = await digest(...input);
+      if (loses) await winnerRuns;
+      return hash;
+    });
     const mutationContext = context({ actor: { id: "user_1", permissions: ["examplefn.records.refresh"] }, idempotencyKey: "atomic" });
     const first = dispatcher.dispatch({ operationId: "examplefn.records.refresh", input: {}, context: mutationContext });
     const second = dispatcher.dispatch({ operationId: "examplefn.records.refresh", input: {}, context: { ...mutationContext, requestId: "req_2" } });
     await vi.waitFor(() => expect(handler).toHaveBeenCalledTimes(1));
     release();
-    const [firstResult, secondResult] = await Promise.all([first, second]);
-    expect(firstResult).toMatchObject({ ok: true, data: { accepted: true } });
-    expect(secondResult).toMatchObject({ ok: true, data: { accepted: true }, meta: { idempotencyReplay: true } });
+    const results = await Promise.all([first, second]);
+    hashes.mockRestore();
+    expect(results[winner]).toMatchObject({ ok: true, data: { accepted: true } });
+    expect(results[winner]!.meta?.idempotencyReplay).toBeUndefined();
+    expect(results[1 - winner]).toMatchObject({ ok: true, data: { accepted: true }, meta: { idempotencyReplay: true } });
     expect(handler).toHaveBeenCalledTimes(1);
   });
 });

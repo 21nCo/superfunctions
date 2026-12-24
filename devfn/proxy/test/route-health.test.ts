@@ -73,6 +73,16 @@ describe("probeRoute", () => {
     controller.abort();
     expect(await waitForRouteHealth(input(port), { signal: controller.signal })).toMatchObject({ ok: false });
   });
+
+  it("keeps the route's last answer when a later probe only runs out of time", async () => {
+    let answers = 1;
+    const { port, seen } = await listener((_request, response) => { if (answers-- > 0) { response.writeHead(404); response.end(); } });
+    const answered = await waitForRouteHealth(input(port, { timeoutMs: 1_000 }), { intervalMs: 900 });
+    expect(seen.length).toBeGreaterThanOrEqual(2);
+    expect(answered).toMatchObject({ ok: false, state: "unexpected-status", status: 404, message: "Expected HTTP 200 but the route answered 404." });
+    const silent = await listener(() => undefined);
+    expect(await waitForRouteHealth(input(silent.port, { timeoutMs: 200 }), { intervalMs: 50 })).toMatchObject({ ok: false, state: "timeout" });
+  });
 });
 
 /** A self-signed certificate made for the test run; nothing is committed. Undefined where openssl is unavailable. */

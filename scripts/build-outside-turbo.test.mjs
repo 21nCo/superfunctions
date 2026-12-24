@@ -1,0 +1,58 @@
+// A Turbo task that rebuilds another package rewrites files that tasks beside it are reading. No package's build,
+// typecheck, lint or test does that: build-outside-turbo.mjs leaves the dependencies to the Turbo that runs the task.
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import process from 'node:process';
+import test from 'node:test';
+
+const REPO_ROOT = path.join(import.meta.dirname, '..');
+
+/** Every command a script runs, following pre and post scripts and `npm run <name>` in the same package. */
+function commands(scripts, name, seen = new Set()) {
+  if (seen.has(name) || typeof scripts[name] !== 'string') return [];
+  seen.add(name);
+  const command = scripts[name];
+  const followed = [`pre${name}`, `post${name}`, ...[...command.matchAll(/\bnpm run ([\w:.-]+)/g)].map(match => match[1])];
+  return [command, ...followed.flatMap(next => commands(scripts, next, seen))];
+}
+
+test('no package check starts Turbo or builds another package by itself', () => {
+  const files = execFileSync('git', ['ls-files', '-z', '--', ':(glob)*/**/package.json'], { cwd: REPO_ROOT, encoding: 'utf8' }).split('\0').filter(Boolean);
+  const nested = [];
+  for (const file of files) {
+    let scripts;
+    try {
+      ({ scripts = {} } = JSON.parse(readFileSync(path.join(REPO_ROOT, file), 'utf8')));
+    } catch {
+      continue; // A template or a deliberately broken fixture.
+    }
+    for (const name of ['build', 'typecheck', 'lint', 'test']) {
+      for (const command of commands(scripts, name)) {
+        if (/\bturbo\b(?!\.mjs).*\bbuild\b|\bnpm (?:--prefix|--workspace|-w)[ =]\S+ run build\b/.test(command)) nested.push(`${file} ${name}: ${command}`);
+      }
+    }
+  }
+  assert.ok(files.length > 100);
+  assert.deepEqual(nested, []);
+});
+
+test('the dependencies are built outside Turbo and left alone inside it', t => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'build-outside-turbo-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(path.join(root, 'scripts'));
+  mkdirSync(path.join(root, 'node_modules/turbo/bin'), { recursive: true });
+  const script = path.join(root, 'scripts/build-outside-turbo.mjs');
+  copyFileSync(path.join(import.meta.dirname, 'build-outside-turbo.mjs'), script);
+  writeFileSync(path.join(root, 'node_modules/turbo/bin/turbo'), 'console.log(JSON.stringify([process.cwd(), ...process.argv.slice(2)])); process.exit(process.argv.includes("--fail") ? 3 : 0);\n');
+  const { TURBO_HASH: _, ...env } = process.env;
+  const run = (args, extra = {}) => spawnSync(process.execPath, [script, ...args], { cwd: tmpdir(), env: { ...env, ...extra }, encoding: 'utf8' });
+  const outside = run(['--filter=@example/fn...']);
+  assert.deepEqual(JSON.parse(outside.stdout), [root, 'run', 'build', '--filter=@example/fn...']);
+  assert.equal(outside.status, 0);
+  assert.equal(run(['--fail']).status, 3);
+  const inside = run(['--fail'], { TURBO_HASH: 'test-hash' });
+  assert.deepEqual([inside.status, inside.stdout], [0, 'Turbo has already built the dependencies.\n']);
+});
