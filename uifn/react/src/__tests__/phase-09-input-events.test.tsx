@@ -35,6 +35,14 @@ describe('React Phase 09 input event bridge', () => {
     error.mockRestore();
   });
 
+  it('forwards AltGr from the native modifier state', () => {
+    const received: (boolean | undefined)[] = [];
+    render(<button {...toReactPartProps({ on: { keydown: (event) => received.push(event?.altGraph) } })} />);
+    fireEvent.keyDown(screen.getByRole('button'), { key: 'ł', modifierAltGraph: true });
+    fireEvent.keyDown(screen.getByRole('button'), { key: 'l' });
+    expect(received).toEqual([true, false]);
+  });
+
   it('normalizes SVG progress attributes without React DOM warnings', () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const props = toReactPartProps({ attributes: { 'stroke-dashoffset': 65 } });

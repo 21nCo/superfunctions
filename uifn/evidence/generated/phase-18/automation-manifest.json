@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "phase": "PHASE_18",
   "generatorVersion": "18.0.0",
-  "definitionSha256": "81a0c3263987183e2170ff924d6b44cce933cde9ca0261c3e7d9fe00cd9b21cd",
+  "definitionSha256": "a517ff418c0ed2584c17551ff2f1da47169fa99e3578c87695d3c0cf190d1d08",
   "matrix": [
     {
       "id": "chromium-package-all-stories",

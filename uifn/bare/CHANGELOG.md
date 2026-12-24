@@ -1,8 +1,16 @@
 # Changelog
 
-## 0.0.36
+## 0.0.38
 
 - Keep the UIfn front door, Core and Registry aligned for the forced-colors pagination fix.
+
+## 0.0.37
+
+- Keep the UIfn front door, Core and Registry aligned. **Breaking** for direct `@uifn/core` controllers: pass `scopeId`, `hydrationSeed` or `generateId`.
+
+## 0.0.36
+
+- Keep the UIfn front door, Core and Registry aligned for the Svelte popup style fix.
 
 ## 0.0.35
 

@@ -60,6 +60,7 @@ function toCoreEvent(type: string, event: React.SyntheticEvent<HTMLElement>): UI
     isComposing?: unknown;
     keyCode?: unknown;
     clipboardData?: { getData(type: string): string } | null;
+    getModifierState?: (key: string) => boolean;
   };
   const currentTarget = event.currentTarget as HTMLElement & {
     value?: unknown;
@@ -87,6 +88,7 @@ function toCoreEvent(type: string, event: React.SyntheticEvent<HTMLElement>): UI
     ctrlKey: 'ctrlKey' in event ? Boolean((event as React.KeyboardEvent<HTMLElement>).ctrlKey) : undefined,
     metaKey: 'metaKey' in event ? Boolean((event as React.KeyboardEvent<HTMLElement>).metaKey) : undefined,
     shiftKey: 'shiftKey' in event ? Boolean((event as React.KeyboardEvent<HTMLElement>).shiftKey) : undefined,
+    altGraph: nativeEvent.getModifierState?.('AltGraph'),
     relatedTarget: 'relatedTarget' in event ? (event as React.FocusEvent<HTMLElement>).relatedTarget : undefined,
     currentTarget,
     isComposing: typeof nativeEvent.isComposing === 'boolean' ? nativeEvent.isComposing : undefined,

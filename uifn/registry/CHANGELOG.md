@@ -1,8 +1,16 @@
 # Changelog
 
-## 0.0.36
+## 0.0.38
 
 - Refresh the catalog pins for the forced-colors pagination fix.
+
+## 0.0.37
+
+- Refresh preset pins and the delivery catalog for Toolbar keyboard navigation and for Select and Listbox typeahead.
+
+## 0.0.36
+
+- Refresh preset pins and the delivery catalog for the Svelte popup style fix.
 
 ## 0.0.35
 
