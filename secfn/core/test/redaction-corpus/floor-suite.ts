@@ -3,14 +3,14 @@ import { fileURLToPath } from "node:url";
 
 import { afterAll, describe, expect, it } from "vitest";
 
-import { declaredLabels, flatten, fragments, readPath, resolveSpan, runCase, SERIALIZED_ENTRIES, serializedHolds, type CaseFloor, type Driver } from "./evaluate.js";
+import { declaredLabels, flatten, fragments, holdsUnknownMarker, readPath, resolveSpan, runCase, SERIALIZED_ENTRIES, serializedHolds, type CaseFloor, type Driver } from "./evaluate.js";
 import { buildInput, type RedactionCase } from "./schema.js";
 
 const here = (path: string) => fileURLToPath(new URL(path, import.meta.url));
 export const RECORD = process.env.REDACTION_CORPUS_RECORD === "1";
 /** Intended cases with a time bound are slow on the shipped implementation; they run when recording or on request. */
 const SLOW = RECORD || process.env.REDACTION_CORPUS_SLOW === "1";
-const runsByDefault = (testCase: RedactionCase) => SLOW || testCase.status === "shipped" || testCase.bounds?.maxMs === undefined;
+const runsByDefault = (testCase: RedactionCase, slow = SLOW) => slow || testCase.status === "shipped" || testCase.bounds?.maxMs === undefined;
 
 export interface FloorFile {
   product: string;
@@ -56,13 +56,17 @@ export function expectCoverage(cases: readonly RedactionCase[], selects: (source
   }
 }
 
-/** Every hidden and safe span is in its input, no hidden span is inside safe text, and fragments are distinctive. */
+/**
+ * Every hidden and safe span is in its input, no hidden span is inside safe text, and fragments are distinctive.
+ * A hidden span standing for a value that cannot be read has no fixture text to compare; it is always recorded as missed.
+ */
 export function expectSpansLocated(cases: readonly RedactionCase[]): void {
   for (const testCase of cases) {
     const input = buildInput(testCase);
     const safe = (testCase.safe ?? []).map((spec) => resolveSpan(input, spec));
     for (const spec of testCase.hidden) {
       const { text, path, scoped, exact, maskedAs } = resolveSpan(input, spec);
+      if (holdsUnknownMarker(text)) continue;
       // A global exact span is checked in the serialized event when the driver reports one, so safe text overlaps it only there.
       const inSerialized = exact && !scoped && SERIALIZED_ENTRIES.has(testCase.entry);
       // No safe field may sit at, in or around a masked field, which holds only its masked value.
@@ -76,6 +80,7 @@ export function expectSpansLocated(cases: readonly RedactionCase[]): void {
       for (const spec of testCase.hidden) {
         const { text: secret, path, scoped, exact, maskedAs } = resolveSpan(input, spec);
         if (exact || maskedAs !== undefined) continue;
+        if (holdsUnknownMarker(secret)) continue;
         const scopeValue = scoped && path !== undefined ? readPath(input, path) : input;
         const scopeText = scoped ? (typeof scopeValue === "string" ? scopeValue : flatten(scopeValue, { stacks: false })) : text;
         const parts = secret.split(/[\s,;&#"'=:/@?]+/).filter(Boolean);
@@ -90,6 +95,66 @@ export function expectSpansLocated(cases: readonly RedactionCase[]): void {
   }
 }
 
+/** Checks that a committed floor covers every case and span, with `unflagged` an array in report mode and absent otherwise. */
+export function expectFloorShape(driver: Pick<Driver, "mode">, cases: readonly RedactionCase[], floor: FloorFile | undefined, label: string): void {
+  expect(floor, label).toBeDefined();
+  expect(Object.keys(floor!.cases).sort()).toEqual(cases.map((testCase) => testCase.id).sort());
+  for (const testCase of cases) {
+    const entry = floor!.cases[testCase.id];
+    const declared = declaredLabels(testCase, buildInput(testCase));
+    expect([...entry.hidden, ...entry.missed].sort(), `${testCase.id} hidden spans`).toEqual([...declared.hidden].sort());
+    expect([...entry.kept, ...entry.lost].sort(), `${testCase.id} safe spans`).toEqual([...declared.safe].sort());
+    if (driver.mode === "report") {
+      expect(Array.isArray(entry.unflagged), `${testCase.id} unflagged list`).toBe(true);
+      expect(entry.unflagged!.filter((span) => !declared.hidden.includes(span)), `${testCase.id} unflagged spans`).toEqual([]);
+    } else {
+      expect(Object.hasOwn(entry, "unflagged"), `${testCase.id} unflagged list`).toBe(false);
+    }
+  }
+}
+
+export interface FloorRunOptions {
+  record?: boolean;
+  slow?: boolean;
+  read?: (name: string) => FloorFile | undefined;
+  write?: (name: string, floor: FloorFile) => void;
+}
+
+/** Replays a driver's cases against its floor, checking shipped assertions and bounds before writing in record mode. */
+export async function verifyAndRecordFloor(driver: Driver, cases: readonly RedactionCase[], options: FloorRunOptions = {}): Promise<void> {
+  const name = driver.floor ?? driver.product;
+  const record = options.record ?? RECORD;
+  const runSlow = options.slow ?? (record || SLOW);
+  const read = options.read ?? readFloor;
+  const write = options.write ?? writeFloor;
+  const recorded: Record<string, CaseFloor> = {};
+  const slow: string[] = [];
+  const oversized: string[] = [];
+  const recordedFloor = read(name)?.cases ?? {};
+  for (const testCase of cases) {
+    if (!runsByDefault(testCase, runSlow)) {
+      recorded[testCase.id] = recordedFloor[testCase.id];
+      continue;
+    }
+    const { floor, elapsedMs, outputBytes } = await runCase(driver, testCase);
+    recorded[testCase.id] = floor;
+    // Bounds hold for shipped cases; an intended bound is what the shipped implementation does not meet yet.
+    if (testCase.status === "shipped" && testCase.bounds?.maxMs !== undefined && elapsedMs > testCase.bounds.maxMs) slow.push(`${testCase.id}: ${Math.round(elapsedMs)} ms`);
+    if (testCase.status === "shipped" && testCase.bounds?.maxOutputBytes !== undefined && (outputBytes === undefined || outputBytes > testCase.bounds.maxOutputBytes)) {
+      oversized.push(`${testCase.id}: ${outputBytes} bytes > ${testCase.bounds.maxOutputBytes}`);
+    }
+  }
+  for (const testCase of cases.filter((entry) => entry.status === "shipped")) {
+    const entry = recorded[testCase.id];
+    expect({ missed: entry?.missed, lost: entry?.lost, unflagged: entry?.unflagged ?? [] }, `${testCase.id} (shipped)`).toEqual({ missed: [], lost: [], unflagged: [] });
+    if (testCase.expect) expect(expectedDetails(entry?.details, testCase.expect), `${testCase.id} details (shipped)`).toEqual(testCase.expect);
+  }
+  expect(slow).toEqual([]);
+  expect(oversized).toEqual([]);
+  if (record) write(name, { product: driver.product, implementation: driver.implementation, cases: recorded });
+  expect(recorded).toEqual(read(name)?.cases);
+}
+
 /** Floor checks for one driver: entries account for every case and span, shipped cases hold, and a run matches the record. */
 export async function describeFloor(driver: Driver, cases: readonly RedactionCase[]): Promise<void> {
   const name = driver.floor ?? driver.product;
@@ -100,17 +165,7 @@ export async function describeFloor(driver: Driver, cases: readonly RedactionCas
 
     it("records a floor entry for every case and no other", () => {
       if (RECORD && available) return;
-      const floor = readFloor(name);
-      expect(floor, `floor/${name}.json`).toBeDefined();
-      expect(Object.keys(floor!.cases).sort()).toEqual(cases.map((testCase) => testCase.id).sort());
-      for (const testCase of cases) {
-        const entry = floor!.cases[testCase.id];
-        const declared = declaredLabels(testCase, buildInput(testCase));
-        expect([...entry.hidden, ...entry.missed].sort(), `${testCase.id} hidden spans`).toEqual([...declared.hidden].sort());
-        expect([...entry.kept, ...entry.lost].sort(), `${testCase.id} safe spans`).toEqual([...declared.safe].sort());
-        expect((entry.unflagged ?? []).filter((label) => !declared.hidden.includes(label)), `${testCase.id} unflagged spans`).toEqual([]);
-        expect(entry.unflagged !== undefined, `${testCase.id} unflagged list`).toBe(driver.mode === "report");
-      }
+      expectFloorShape(driver, cases, readFloor(name), `floor/${name}.json`);
     });
 
     it("hides every span of a shipped case and keeps its safe text", () => {
@@ -124,32 +179,7 @@ export async function describeFloor(driver: Driver, cases: readonly RedactionCas
     });
 
     it.skipIf(!available)("matches the recorded floor when run against the shipped implementation, within bounds", async () => {
-      const recorded: Record<string, CaseFloor> = {};
-      const slow: string[] = [];
-      const oversized: string[] = [];
-      const recordedFloor = readFloor(name)?.cases ?? {};
-      for (const testCase of cases) {
-        if (!runsByDefault(testCase)) {
-          recorded[testCase.id] = recordedFloor[testCase.id];
-          continue;
-        }
-        const { floor, elapsedMs, outputBytes } = await runCase(driver, testCase);
-        recorded[testCase.id] = floor;
-        // Bounds hold for shipped cases; an intended bound is what the shipped implementation does not meet yet.
-        if (testCase.status === "shipped" && testCase.bounds?.maxMs !== undefined && elapsedMs > testCase.bounds.maxMs) slow.push(`${testCase.id}: ${Math.round(elapsedMs)} ms`);
-        if (testCase.status === "shipped" && testCase.bounds?.maxOutputBytes !== undefined && (outputBytes === undefined || outputBytes > testCase.bounds.maxOutputBytes)) {
-          oversized.push(`${testCase.id}: ${outputBytes} bytes > ${testCase.bounds.maxOutputBytes}`);
-        }
-      }
-      for (const testCase of cases.filter((entry) => entry.status === "shipped")) {
-        const entry = recorded[testCase.id];
-        expect({ missed: entry?.missed, lost: entry?.lost, unflagged: entry?.unflagged ?? [] }, `${testCase.id} (shipped)`).toEqual({ missed: [], lost: [], unflagged: [] });
-        if (testCase.expect) expect(expectedDetails(entry?.details, testCase.expect), `${testCase.id} details (shipped)`).toEqual(testCase.expect);
-      }
-      if (RECORD) writeFloor(name, { product: driver.product, implementation: driver.implementation, cases: recorded });
-      expect(slow).toEqual([]);
-      expect(oversized).toEqual([]);
-      expect(recorded).toEqual(readFloor(name)?.cases);
+      await verifyAndRecordFloor(driver, cases);
     }, 300_000);
   });
 }
