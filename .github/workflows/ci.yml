@@ -225,7 +225,14 @@ jobs:
           fi
           echo "UIFN_BASE=$B" >> "$GITHUB_ENV"
 
+      # The merge is compared with the base tip itself, so an old branch point hides nothing. When nothing the check reads
+      # changed, the steps below are skipped and the job passes; if this step can't tell, they run.
+      - name: Look for changes the check reads
+        id: changes
+        run: node scripts/verify-uifn-version-bump.mjs --affected --base "$UIFN_BASE" >> "$GITHUB_OUTPUT" || echo "affected=true" >> "$GITHUB_OUTPUT"
+
       - name: Setup Node.js
+        if: steps.changes.outputs.affected != 'false'
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "20"
@@ -233,15 +240,19 @@ jobs:
 
       # The checker resolves tsconfigs with the repository's TypeScript.
       - name: Install dependencies
+        if: steps.changes.outputs.affected != 'false'
         run: npm ci --ignore-scripts
 
       - name: Verify version bump checker
+        if: steps.changes.outputs.affected != 'false'
         run: node --test scripts/verify-uifn-version-bump.test.mjs
 
       - name: Require version bump and changelog entry for shipped uifn changes
+        if: steps.changes.outputs.affected != 'false'
         run: node scripts/verify-uifn-version-bump.mjs --base "$UIFN_BASE"
 
       - name: Report uifn changes since last published tags
+        if: steps.changes.outputs.affected != 'false'
         run: node scripts/verify-uifn-version-bump.mjs --since-published --head "$UIFN_BASE"
 
   javascript:
