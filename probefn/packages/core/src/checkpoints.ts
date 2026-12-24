@@ -3,23 +3,46 @@ import { createReadStream } from 'node:fs';
 import path from 'node:path';
 
 import { createProbefnError, isProbefnError } from '@probefn/contracts/errors';
-import type { CheckpointArtifact, CheckpointManifest } from '@probefn/contracts/manifests';
+import { CHECKPOINT_REDACTION_VERSION, type CheckpointArtifact, type CheckpointManifest } from '@probefn/contracts/manifests';
 import { createSuccessEnvelope } from '@probefn/contracts/envelopes';
 import { ArtifactStore, ArtifactCapTracker } from '@probefn/storage';
 
+import { redactCheckpointHtml, type CheckpointTextCredential } from './checkpoint-html.js';
+import { createCheckpointValueRedactor, createSnapshotRedactor, serializeCheckpointSnapshot } from './checkpoint-redaction.js';
 import type { EventDeltaSummary } from './deltas.js';
+
+export { sensitiveCheckpointFormSelector } from './checkpoint-html.js';
 
 export interface ViewportSize {
   width: number;
   height: number;
 }
 
+/** An accessibility snapshot whose source masked form values in the same capture. */
+export class CapturedCheckpointAccessibility {
+  constructor(
+    readonly snapshot: string,
+    readonly formValues: readonly string[],
+    readonly redactionCount: number,
+  ) {}
+}
+
+const metadataRedactionCounts = new WeakMap<object, number>();
+
+/** Carry capture-time substitutions without changing the snapshot's JSON shape. */
+export function recordCheckpointMetadataRedactions<T extends object>(snapshot: T, count: number): T {
+  metadataRedactionCounts.set(snapshot, count);
+  return snapshot;
+}
+
 export interface CheckpointCaptureSource {
   url(): string;
   viewportSize(): ViewportSize;
   screenshot(): Promise<Uint8Array>;
-  domSnapshot(): Promise<unknown>;
+  domSnapshot(): Promise<string | { html: string }>;
+  /** Live sources must bind sensitive control values to their own accessibility capture. */
   accessibilitySnapshot(): Promise<unknown>;
+  /** Register layout and styles with recordCheckpointMetadataRedactions when capturing sensitive controls. */
   layoutSnapshot(): Promise<unknown>;
   stylesSnapshot?(): Promise<unknown>;
   videoCapture?(): Promise<Uint8Array>;
@@ -42,6 +65,8 @@ export interface CreateCheckpointOptions {
   includeVideo?: boolean;
   includeTrace?: boolean;
   unstable?: boolean;
+  /** Also mask structured snapshot fields such as admin-supplied authorization or cookie metadata. */
+  redactSensitiveSnapshotKeys?: boolean;
   tracePath?: string | null;
   now?: () => string;
 }
@@ -80,38 +105,60 @@ export async function createCheckpoint(
     const url = options.source.url();
     const viewport = options.source.viewportSize();
     const screenshot = await options.source.screenshot();
-    const domSnapshot = await options.source.domSnapshot();
-    const accessibilitySnapshot = await options.source.accessibilitySnapshot();
-    const layoutSnapshot = await options.source.layoutSnapshot();
-    const stylesSnapshot =
-      options.includeStyles && options.source.stylesSnapshot
-        ? await options.source.stylesSnapshot()
-        : undefined;
+    const { source } = options;
+    const domSnapshot = validateDomSnapshot(await source.domSnapshot());
+    const formValues = new Set<string>();
+    const textCredentials: CheckpointTextCredential[] = [];
+    const sensitiveFields = { present: false };
+    const redactKeys = options.redactSensitiveSnapshotKeys;
+    const dom = serializeCheckpointSnapshot(
+      domSnapshot, text => redactCheckpointHtml(text, formValues, sensitiveFields, textCredentials),
+    );
+    const accessibility = await source.accessibilitySnapshot();
+    const boundAccessibility = accessibility instanceof CapturedCheckpointAccessibility ? accessibility : undefined;
+    if (sensitiveFields.present && !boundAccessibility) {
+      throw new Error('Checkpoint source must bind accessibility redaction to the captured sensitive controls');
+    }
+    const axSnapshot = validateAccessibilitySnapshot(
+      boundAccessibility ? { snapshot: boundAccessibility.snapshot } : accessibility,
+    );
+    for (const value of boundAccessibility?.formValues ?? []) formValues.add(value);
+
+    const captures: Array<{ kind: 'ax' | 'layout' | 'styles'; path: string; snapshot: unknown }> = [
+      { kind: 'ax', path: checkpointPaths.axPath, snapshot: axSnapshot },
+      { kind: 'layout', path: checkpointPaths.layoutPath, snapshot: await source.layoutSnapshot() },
+    ];
+    const styles = options.includeStyles ? await source.stylesSnapshot?.() : undefined;
+    if (styles !== undefined) captures.push({ kind: 'styles', path: checkpointPaths.stylesPath, snapshot: styles });
+    const redactValue = createCheckpointValueRedactor(formValues, textCredentials);
+    const redactPropertyName = (key: string) => redactValue(key, false);
+    const snapshots = [
+      { kind: 'dom' as const, path: checkpointPaths.domPath, ...dom },
+      ...captures.map(({ kind, path, snapshot }) => {
+        const captureRedactionCount = kind === 'ax' ? boundAccessibility?.redactionCount
+          : snapshot && typeof snapshot === 'object' ? metadataRedactionCounts.get(snapshot) : undefined;
+        if (kind !== 'ax' && sensitiveFields.present && captureRedactionCount === undefined) {
+          throw new Error(`Checkpoint source must bind ${kind} redaction to the captured sensitive controls`);
+        }
+        const redacted = serializeCheckpointSnapshot(
+          snapshot, createSnapshotRedactor(redactValue, kind), redactKeys, redactPropertyName,
+        );
+        return { kind, path, ...redacted, redactionCount: redacted.redactionCount + (captureRedactionCount ?? 0) };
+      }),
+    ];
 
     await writeArtifact(checkpointPaths.screenshotPath, screenshot);
     writtenPaths.push(checkpointPaths.screenshotPath);
-    await writeArtifact(
-      checkpointPaths.domPath,
-      `${JSON.stringify(domSnapshot, null, 2)}\n`,
-    );
-    writtenPaths.push(checkpointPaths.domPath);
-    await writeArtifact(
-      checkpointPaths.axPath,
-      `${JSON.stringify(accessibilitySnapshot, null, 2)}\n`,
-    );
-    writtenPaths.push(checkpointPaths.axPath);
-    await writeArtifact(
-      checkpointPaths.layoutPath,
-      `${JSON.stringify(layoutSnapshot, null, 2)}\n`,
-    );
-    writtenPaths.push(checkpointPaths.layoutPath);
-
-    if (stylesSnapshot !== undefined) {
-      await writeArtifact(
-        checkpointPaths.stylesPath,
-        `${JSON.stringify(stylesSnapshot, null, 2)}\n`,
-      );
-      writtenPaths.push(checkpointPaths.stylesPath);
+    const snapshotArtifacts: CheckpointArtifact[] = [];
+    for (const snapshot of snapshots) {
+      const artifact = await buildArtifactRecord(options.repoRoot, snapshot.path, snapshot.kind, snapshot.contents);
+      await writeArtifact(snapshot.path, snapshot.contents);
+      writtenPaths.push(snapshot.path);
+      snapshotArtifacts.push({
+        ...artifact,
+        redactionCount: snapshot.redactionCount,
+        redactionVersion: CHECKPOINT_REDACTION_VERSION,
+      });
     }
 
     if (options.includeVideo) {
@@ -161,14 +208,8 @@ export async function createCheckpoint(
 
     const artifacts: CheckpointArtifact[] = [
       await buildArtifactRecord(options.repoRoot, checkpointPaths.screenshotPath, 'screenshot', screenshot),
-      await buildArtifactRecord(options.repoRoot, checkpointPaths.domPath, 'dom'),
-      await buildArtifactRecord(options.repoRoot, checkpointPaths.axPath, 'ax'),
-      await buildArtifactRecord(options.repoRoot, checkpointPaths.layoutPath, 'layout'),
+      ...snapshotArtifacts,
     ];
-
-    if (stylesSnapshot !== undefined) {
-      artifacts.push(await buildArtifactRecord(options.repoRoot, checkpointPaths.stylesPath, 'styles'));
-    }
 
     if (options.includeVideo) artifacts.push(await buildArtifactRecord(options.repoRoot, checkpointPaths.videoPath, 'video'));
 
@@ -187,6 +228,7 @@ export async function createCheckpoint(
       viewport,
       ...(options.unstable ? { unstable: true } : {}),
       artifacts,
+      redactionCount: snapshots.reduce((total, snapshot) => total + snapshot.redactionCount, 0),
       createdAt: now(),
     };
     budget?.assertCanWrite(Buffer.byteLength(`${JSON.stringify(manifest, null, 2)}\n`), checkpointPaths.manifestPath);
@@ -217,6 +259,27 @@ export async function createCheckpoint(
   }
 }
 
+function validateDomSnapshot(snapshot: unknown): string | { html: string } {
+  if (typeof snapshot === 'string') return snapshot;
+  const html = readSnapshotProperty(snapshot, 'html');
+  if (html !== undefined) return { html };
+  throw new Error('Checkpoint DOM must be an HTML string or an object containing only an html string');
+}
+
+function validateAccessibilitySnapshot(snapshot: unknown): string | { snapshot: string } {
+  if (typeof snapshot === 'string') return snapshot;
+  const aria = readSnapshotProperty(snapshot, 'snapshot');
+  if (aria !== undefined) return { snapshot: aria };
+  throw new Error('Checkpoint accessibility must be a string or an object containing only a snapshot string');
+}
+
+function readSnapshotProperty(snapshot: unknown, key: string): string | undefined {
+  if (!snapshot || typeof snapshot !== 'object' || Reflect.ownKeys(snapshot).length !== 1) return;
+  const property = Object.getOwnPropertyDescriptor(snapshot, key);
+  if (typeof property?.value === 'string') return property.value;
+  return undefined;
+}
+
 export function checkpointSuccessEnvelope(result: CreatedCheckpoint) {
   return createSuccessEnvelope({
     checkpointId: result.checkpointId,
@@ -232,10 +295,10 @@ async function buildArtifactRecord(
   repoRoot: string,
   relativePath: string,
   kind: CheckpointArtifact['kind'],
-  contents?: Uint8Array,
+  contents?: string | Uint8Array,
 ): Promise<CheckpointArtifact> {
   const hash = createHash('sha256');
-  if (contents) hash.update(contents);
+  if (contents !== undefined) hash.update(contents);
   else for await (const chunk of createReadStream(path.resolve(repoRoot, relativePath))) hash.update(chunk as Buffer);
   return {
     kind,

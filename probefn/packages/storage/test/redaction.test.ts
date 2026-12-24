@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import { isProbefnError } from '@probefn/contracts/errors';
-import { redactSensitiveData } from '../src/redaction.js';
+import { expectCpuTimeBelow } from '../../../test/checkpoints.js';
+import { redactSensitiveData, redactSnapshotText } from '../src/redaction.js';
 
 describe('redactSensitiveData', () => {
   it('redacts headers, cookies, bearer tokens, and env-like output', () => {
@@ -51,6 +52,42 @@ describe('redactSensitiveData', () => {
       expect(redactSensitiveData(input)).toEqual({ value: expected, redactionCount: 3,
         redactedPaths: ['events[0].text', 'events[1].text', 'events[2].text'] });
     }
+  });
+
+  it('keeps exact ProbeFn identifiers while still checking their values and surrounding keys', () => {
+    const identifiers = {
+      sessionId: 'sess_example',
+      runId: 'run_example',
+      checkpointId: 'chk_example',
+      sinkId: 'sink_example',
+      profileId: 'profile_example',
+    };
+    expect(redactSensitiveData({
+      runMetadata: identifiers,
+      sessionIdentifier: 'test-other-session',
+      SessionId: 'test-mixed-case-session',
+      user: { sessionId: 'Bearer test-identifier-value' },
+    })).toEqual({
+      value: {
+        runMetadata: identifiers,
+        sessionIdentifier: '[REDACTED]',
+        SessionId: '[REDACTED]',
+        user: { sessionId: 'Bearer [REDACTED]' },
+      },
+      redactionCount: 3,
+      redactedPaths: ['sessionIdentifier', 'SessionId', 'user.sessionId'],
+    });
+  });
+
+  it('redacts 1 MiB of adversarial credential text in under 500 ms of CPU time', () => {
+    const suffix = '!=API_TOKEN=test-credential';
+    const padding = 'token'.repeat(209_710).slice(1);
+    const text = padding + suffix;
+    expect(Buffer.byteLength(text)).toBe(1024 * 1024);
+    const started = process.cpuUsage();
+    const result = redactSnapshotText(text);
+    expectCpuTimeBelow(started, 500);
+    expect(result).toEqual({ value: `${padding}!=API_TOKEN=[REDACTED]`, redactionCount: 1 });
   });
 
   it('fails safely on circular objects', () => {

@@ -96,6 +96,43 @@ directory discovery still validates the complete numeric rollover sequence.
 The legacy array collector and final report document retain output-sized memory;
 this change bounds the three MCP event tools only.
 
+### Checkpoint redaction
+
+Checkpoint capture masks recognized form values and credential text before
+writing the DOM, accessibility, layout, and style files. The browser source
+identifies sensitive controls in the same evaluation that captures the
+accessibility tree. It masks each control's rendered value even if the page
+changes it after capture. Values of at least eight characters can also be
+masked in surrounding snapshot text. Layout and styles exclude sensitive
+textarea content and mask label rows that match a sensitive control's value at
+capture time, before deriving text, names, and IDs. The DOM scan bounds
+`noscript` fallback and other HTML text elements at their serialized end tags.
+It inspects literal markup within those bounds for sensitive form controls,
+including children inserted through the DOM. A form control cut off by the
+end tag is masked after its tag name. Literal markup in a sensitive HTML
+textarea body can hide its actual end tag, so capture fails before writing
+artifacts. Escaped text in a sensitive textarea is masked. Layout and styles
+omit `noscript` fallback markup when the browser holds it as inert text.
+Credential values found across DOM text nodes are also masked in the text
+derived from those nodes in accessibility, layout, and style files.
+
+Custom sources return DOM markup as a string or as `{ html: string }`. When
+the markup contains sensitive controls with potentially visible values or
+sensitive controls inside serialized text elements, the source must return
+a `CapturedCheckpointAccessibility` with its control-level
+redactions already applied and register its layout and optional styles with
+`recordCheckpointMetadataRedactions` after masking their control values.
+Accessibility snapshots use Playwright's single-line YAML rows. Sources without
+sensitive controls can return those rows as a string or `{ snapshot: string }`.
+Invalid snapshot shapes, missing capture-time redaction, and property names
+that match recognized credential patterns cause capture to fail before writing
+artifacts. A property name that matches a propagated long credential also causes
+capture to fail unless it is a fixed ProbeFn snapshot key.
+
+The manifest records a `redactionCount` for substitutions in each captured
+text artifact and a total for the checkpoint. JSON reports preserve ProbeFn
+session and run identifiers.
+
 ### Artifact-only report export
 
 For large event histories, request an artifact-only response:

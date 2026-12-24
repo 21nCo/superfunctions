@@ -140,6 +140,27 @@ afterAll(async () => {
 });
 
 describe.sequential('design analyzers', () => {
+  it.each([{ clipped: [0] }, { clipped: [0, 1] }])('keeps clipping evidence for masked rows $clipped', async ({ clipped }) => {
+    const bundle = await readBundle(seededRuns.healthy!);
+    const rows = [0, 80].map((y, index) => ({
+      ...buttonElement(`el_[REDACTED]_${index + 1}`, 'Code', 0, y, 200, 40),
+      selectorHints: { id: '[REDACTED]' },
+    }));
+    bundle.layout.elements = rows;
+    bundle.styles = { elements: rows.map(({ bounds }, index) => ({
+      ...styleElement('Code', bounds.x, bounds.y, bounds.width, bounds.height),
+      id: '[REDACTED]',
+      scrollWidth: clipped.includes(index) ? 230 : 200,
+    })) };
+    const findings = auditDesignBundle(bundle).findings.filter(finding => finding.category === 'clipping');
+    expect(findings).toEqual(clipped.map(index =>
+      expect.objectContaining({
+        category: 'clipping',
+        evidenceReferences: [`${bundle.layoutPath}:${rows[index]!.elementId}`],
+      }),
+    ));
+  });
+
   it('keeps the healthy fixture clean and exposes the documented severity policy', async () => {
     const bundle = await readBundle(seededRuns.healthy!);
     const result = auditDesignBundle(bundle);
