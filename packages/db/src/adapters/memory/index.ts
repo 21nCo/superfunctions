@@ -4,7 +4,6 @@ import { hasRelatedPageIndexes, relatedPageMethods } from '../../adapter/related
  */
 
 import { createMemoryRelatedPages } from './related-page.js';
-import { MemoryRows } from './rows.js';
 import { randomUUID } from 'node:crypto';
 import { createAdapterFactory } from '../../adapter/factory.js';
 import { getRowNamespaceColumn } from '../../adapter/row-namespace-scope.js';
@@ -316,7 +315,7 @@ export function memoryAdapter(config?: MemoryAdapterConfig): Adapter {
     },
     adapter: (context) => {
       // In-memory storage
-      const store = new Map<string, MemoryRows>();
+      const store = new Map<string, Map<unknown, any>>();
       const pages = createMemoryRelatedPages(context, config?.observeRelatedPageWork);
       const isolate = <T extends object>(table: string, row: T): T => pages.indexed(table) ? { ...row } : row;
       const schemaVersions = new Map<string, number>();
@@ -336,8 +335,7 @@ export function memoryAdapter(config?: MemoryAdapterConfig): Adapter {
         store.clear();
         pages.clear();
         for (const [tableName, records] of storeSnapshot) {
-          const restored = new MemoryRows();
-          for (const [key, record] of records) restored.set(key, structuredClone(record));
+          const restored = new Map(Array.from(records, ([key, record]) => [key, structuredClone(record)]));
           store.set(tableName, restored);
           for (const record of restored.values()) pages.change(tableName, undefined, record);
         }
@@ -354,7 +352,7 @@ export function memoryAdapter(config?: MemoryAdapterConfig): Adapter {
           const tableName = context.getModelName(params.model);
 
           if (!store.has(tableName)) {
-            store.set(tableName, new MemoryRows());
+            store.set(tableName, new Map());
           }
 
           const table = store.get(tableName)!;
@@ -362,9 +360,7 @@ export function memoryAdapter(config?: MemoryAdapterConfig): Adapter {
 
           const record = { ...params.data, id } as Record<string, any>;
 
-          // Enforce uniqueness: an id is taken once per table, or once per namespace for namespaced rows
-          const key = table.freeKey(record, getRowNamespaceColumn(params));
-          if (key === undefined) {
+          if (isIdTaken(table, record, getRowNamespaceColumn(params))) {
             throw new ConstraintViolationError(
               `UNIQUE constraint failed: record with id "${id}" already exists in ${tableName}`,
               `${tableName}_pkey`,
@@ -372,7 +368,8 @@ export function memoryAdapter(config?: MemoryAdapterConfig): Adapter {
           }
 
           pages.change(tableName, undefined, record);
-          table.set(key, record);
+          // A row that shares its id with another namespace gets a key that equals no id
+          table.set(table.has(id) ? Symbol('shared id') : id, record);
 
           if (params.select) {
             const selected: Record<string, any> = {};
@@ -699,6 +696,19 @@ export function memoryAdapter(config?: MemoryAdapterConfig): Adapter {
       return (...args: unknown[]) => enqueueOperation(() => Promise.resolve(Reflect.apply(value, target, args)));
     },
   });
+}
+
+/**
+ * Whether a stored row already holds the new record's id. Only rows that both
+ * have a namespace, and not the same one, can share an id.
+ */
+function isIdTaken(table: Map<unknown, any>, record: Record<string, any>, namespaceColumn: string | undefined): boolean {
+  for (const row of table.values()) {
+    if (row.id !== record.id) continue;
+    if (namespaceColumn === undefined || isNullish(row[namespaceColumn])) return true;
+    if (row[namespaceColumn] === record[namespaceColumn]) return true;
+  }
+  return false;
 }
 
 /**

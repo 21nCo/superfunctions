@@ -60,6 +60,17 @@ describe('memoryAdapter record ids', () => {
     await expect(create(unscoped, 'unscoped')).resolves.toMatchObject({ title: 'unscoped' });
   });
 
+  it('stay taken for every namespace while a row without one holds them', async () => {
+    const db = wrapWithRowLevelNamespace(base, { enabled: true, mandatory: false });
+    await create(db, 'unscoped');
+    await expect(create(db, 'Alice', 'user:alice')).rejects.toMatchObject(duplicate);
+    expect(await db.findMany({ model: 'task', where })).toEqual([{ id: 'shared', title: 'unscoped' }]);
+
+    await db.delete({ model: 'task', where });
+    await create(db, 'Alice', 'user:alice');
+    await expect(create(db, 'Bob', 'user:bob')).resolves.toMatchObject({ title: 'Bob' });
+  });
+
   it('never collide with the key of a row that shares its id', async () => {
     const db = wrapWithRowLevelNamespace(base, { enabled: true });
     const lookalike = '\0"user:bob":string:shared';
