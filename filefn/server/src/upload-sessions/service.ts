@@ -22,7 +22,7 @@ import { parseRequestedFileId, SERIALIZED_WAIT_TIMEOUT_MS } from './file-id.js';
 import { assertValidUploadInit, type UploadInitInput } from './input.js';
 import { createFileCommitLock, runFileFnSerialized } from '../files/file-commit-lock.js';
 import { isAnonymousContext } from '../authz/ownership.js';
-import { findStorageRefUse, isObjectAbsent, isUploadAbsent, storageRef, type StorageRefUse } from '../storage-references.js';
+import { findImportedKeys, findStorageRefUse, isObjectAbsent, isUploadAbsent, storageRef, type StorageRefUse } from '../storage-references.js';
 import {
   createUploadStartedEvent,
   createPartRecordedEvent,
@@ -520,8 +520,9 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
   }
 
   // Deletes the session's proxy part objects, unless their keys can still be
-  // imported (see `isUploadKey`). Returns false if any delete failed; callers
-  // that must not lose track of the parts keep the session.
+  // imported (see `isUploadKey`) or a finished import uses one: its file then
+  // owns it. Returns false if the lookup or any delete failed; callers that must
+  // not lose track of the parts keep the session.
   // The S3-compatible multipart part limit, applied to every upload mode.
   const MAX_UPLOAD_PARTS = 10_000;
   const PART_DELETE_BATCH = 32;
@@ -554,15 +555,18 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
 
     const deleteObject = storage.deleteObject.bind(storage);
     let allDeleted = true;
-    const pending = [...partNumbers];
+    const keys = [...partNumbers].map((partNumber) => proxyPartKey(session.storageKey, partNumber));
+    const imported = await findImportedKeys({ db, namespace, policies }, keys, storageTarget).catch(() => undefined);
+    if (!imported) return false;
+    const pending = keys.filter((key) => !imported.has(key));
     // Bounded batches, so a large session's cleanup neither runs one delete at
     // a time nor fires thousands at once.
     for (let i = 0; i < pending.length; i += PART_DELETE_BATCH) {
       if (cleanup && !isConfirmed(cleanup)) return false;
       await Promise.all(
-        pending.slice(i, i + PART_DELETE_BATCH).map(async (partNumber) => {
+        pending.slice(i, i + PART_DELETE_BATCH).map(async (key) => {
           try {
-            await deleteObject({ key: proxyPartKey(session.storageKey, partNumber), target: storageTarget });
+            await deleteObject({ key, target: storageTarget });
           } catch (error) {
             // A part that was never written is already gone.
             if ((error as { code?: string } | null)?.code !== 'STORAGE_NOT_FOUND') allDeleted = false;
@@ -571,6 +575,31 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
       );
     }
     return allDeleted;
+  }
+
+  // Deletes a part object written after its session ended, unless a finished
+  // import uses it. Returns whether nothing is left to do. Tried again before it
+  // gives up, since a session that is gone leaves no record for the sweep.
+  async function deleteLatePart(session: UploadSession, partNumber: number, target: StorageTargetName | undefined): Promise<boolean> {
+    const key = proxyPartKey(session.storageKey, partNumber);
+    if (!storage.deleteObject || !isUploadKey(key)) return true;
+    for (let attempt = 1; ; attempt++) {
+      try {
+        if (!(await findImportedKeys({ db, namespace, policies }, [key], target)).has(key)) await storage.deleteObject({ key, target });
+        return true;
+      } catch (error) {
+        if (attempt < 3) continue;
+        logger?.warn('Upload part written after its session ended was not deleted', {
+          uploadSessionId: session.uploadSessionId,
+          fileId: session.fileId ?? undefined,
+          // Names the key, which log redaction shortens.
+          versionId: session.completionVersionId ?? undefined,
+          partNumber,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return false;
+      }
+    }
   }
 
   // Without a configured checker the service trusts its caller, as at init.
@@ -2565,9 +2594,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         // Only a successful read that finds no row counts: a read error leaves
         // the key alone (a concurrent upload may have committed it).
         const now = await readSession(uploadSessionId).catch(() => 'unknown' as const);
-        if (storage.deleteObject && now === null && isUploadKey(partKey)) {
-          await storage.deleteObject({ key: partKey, target: storageTarget }).catch(() => {});
-        }
+        if (now === null) await deleteLatePart(session, partNumber, storageTarget);
         throw err;
       }
       await writer.close();
@@ -2582,8 +2609,14 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         (afterWrite !== 'unknown' &&
           (isAbortedStatus(afterWrite.status) || afterWrite.status === 'completed'))
       ) {
-        if (storage.deleteObject && isUploadKey(partKey)) {
-          await storage.deleteObject({ key: partKey, target: storageTarget }).catch(() => {});
+        // The sweep covers every part of an aborted or refused session, but
+        // finds a completed one only by a part row.
+        if (!(await deleteLatePart(session, partNumber, storageTarget)) && afterWrite?.status === 'completed') {
+          await db.create({
+            model: 'uploadParts',
+            data: { uploadSessionId, partNumber, etag: `proxy-sha256-${hasher.digest('hex')}`, size, checksumSha256Base64: null },
+            namespace,
+          }).catch(() => {});
         }
         // A session another request completed meanwhile is reported as
         // completed, so a client replays it under the same key and reconciles
