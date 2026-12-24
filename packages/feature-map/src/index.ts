@@ -32,3 +32,5 @@ export function featuresForPaths(maps: readonly FeatureMap[], changedPaths: read
     });
   return { features, unmapped: [...unmatched] };
 }
+
+// Merge queue trial.
