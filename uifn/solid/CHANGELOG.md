@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.37
+## 0.0.38
 
 - Accept `sideOffset`, `alignOffset` and `collisionPadding` as Popover, HoverCard and Tooltip inputs.
+
+## 0.0.37
+
+- Update exact UIfn dependency pins for theme stylesheet validation.
 
 ## 0.0.36
 

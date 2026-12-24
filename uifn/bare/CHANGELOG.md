@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.38
+## 0.0.39
 
 - Align exact UIfn dependencies with the Popover, HoverCard and Tooltip offset inputs and the @uifn/dom overlay positioning fix.
+
+## 0.0.38
+
+- Keep the UIfn front door, Core and Registry aligned for the theme stylesheet validation update.
 
 ## 0.0.37
 

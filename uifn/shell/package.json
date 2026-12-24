@@ -20,8 +20,8 @@
     "prepack": "npm run typecheck && npm test && npm run build"
   },
   "dependencies": {
-    "@uifn/core": "0.0.38",
-    "@uifn/theme": "0.0.14"
+    "@uifn/core": "0.0.39",
+    "@uifn/theme": "0.0.15"
   },
   "devDependencies": {
     "@types/node": "^20.0.0",

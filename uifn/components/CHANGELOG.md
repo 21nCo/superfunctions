@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.25
+## 0.0.26
 
 - Document `sideOffset`, `alignOffset` and `collisionPadding` as Popover, HoverCard and Tooltip props in the generated catalog.
+
+## 0.0.25
+
+- Update exact UIfn dependency pins for theme stylesheet validation.
 
 ## 0.0.24
 

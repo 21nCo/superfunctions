@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.39
+## 0.0.40
 
 - Align exact UIfn dependencies with the Popover, HoverCard and Tooltip offset inputs and the @uifn/dom overlay positioning fix.
+
+## 0.0.39
+
+- Update generated stories for the refreshed registry catalog.
 
 ## 0.0.38
 

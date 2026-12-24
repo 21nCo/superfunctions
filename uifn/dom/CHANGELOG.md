@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.37
+## 0.0.38
 
 - The shared overlay binding reads `sideOffset`, `alignOffset` and `collisionPadding` from the controller state and follows later changes, so they reach the positioner (side offset 5 and collision padding 8 by default). This also covers direct `createUIFnOverlayDomBinding` calls: for Popover, HoverCard and Tooltip set the values on the controller, because the options of the same name now apply only to controllers without these fields.
+
+## 0.0.37
+
+- Update exact UIfn dependency pins for theme stylesheet validation.
 
 ## 0.0.36
 

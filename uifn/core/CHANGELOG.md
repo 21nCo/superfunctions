@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.38
+## 0.0.39
 
 - Declare `sideOffset`, `alignOffset` and `collisionPadding` as Popover, HoverCard and Tooltip inputs in the generated catalog.
+
+## 0.0.38
+
+- Keep the UIfn front door, Core and Registry aligned for the theme stylesheet validation update.
 
 ## 0.0.37
 
