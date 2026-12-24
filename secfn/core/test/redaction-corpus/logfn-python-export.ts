@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import { createSecurityScanner } from "../../src/scanner/scanner.js";
-import { resolveCase, type ResolvedSpan } from "./evaluate.js";
+import { readPath, resolveCase, snapshot, type ResolvedSpan } from "./evaluate.js";
 import { pythonRequest } from "./drivers/logfn.js";
 import { buildInput, type CaseStatus, type RedactionCase } from "./schema.js";
 import { credentialAssignments, isSecretName } from "./secret-literals.js";
@@ -157,7 +157,7 @@ export function decodeExportValue(value: unknown): unknown {
   return result;
 }
 
-function encodeSpan(span: ResolvedSpan, isSafe: boolean): ExportedSpan {
+function encodeSpan(span: ResolvedSpan, isSafe: boolean, input: unknown): ExportedSpan {
   const encoded: ExportedSpan = {
     label: span.label,
     // A masked field's text is its masked value, not input text.
@@ -168,7 +168,8 @@ function encodeSpan(span: ResolvedSpan, isSafe: boolean): ExportedSpan {
   if (span.exact) encoded.exact = true;
   if (span.maskedAs !== undefined) encoded.maskedAs = span.maskedAs;
   if (isSafe && "value" in span) {
-    encoded.value = encodeExportValue(span.value);
+    // The span holds a snapshot for comparison; Python needs the field value itself.
+    encoded.value = encodeExportValue(readPath(input, span.path!));
     encoded.hasValue = true;
   }
   return encoded;
@@ -190,8 +191,8 @@ export function buildLogfnPythonCases(cases: readonly RedactionCase[]): Exported
           options: encodeExportValue(request.options),
           layers: encodeExportValue(request.layers),
         },
-        hidden: spans.hidden.map((span) => encodeSpan(span, false)),
-        safe: spans.safe.map((span) => encodeSpan(span, true)),
+        hidden: spans.hidden.map((span) => encodeSpan(span, false, input)),
+        safe: spans.safe.map((span) => encodeSpan(span, true, input)),
       };
     }),
   };
@@ -235,7 +236,7 @@ export function decodeLogfnPythonCase(entry: ExportedLogfnPythonCase): {
       label: span.label,
       text: String(decodeExportValue(span.text)),
       ...(span.path !== undefined ? { path: span.path } : {}),
-      ...(span.hasValue ? { value: decodeExportValue(span.value) } : {}),
+      ...(span.hasValue ? { value: snapshot(decodeExportValue(span.value)) } : {}),
     })),
   };
 }

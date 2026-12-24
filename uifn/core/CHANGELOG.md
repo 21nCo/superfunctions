@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.38
+
+- Keep the UIfn front door, Core and Registry aligned for the theme stylesheet validation update.
+
 ## 0.0.37
 
 - **Breaking:** an environment needs an ID source. `createUIFnEnvironment` and every controller factory throw `UIFN_CORE_ENVIRONMENT_INVALID` when `scopeId`, `hydrationSeed` and `generateId` are all missing or unusable, instead of taking IDs from a process-wide counter. An overlay with an explicit `idBase` needs no other source. The framework adapters already pass IDs. See `MIGRATION.md`.

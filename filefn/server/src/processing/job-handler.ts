@@ -1,11 +1,12 @@
 import type { FileFn } from '../index.js';
-import type { ProcessingJobOutcome, ProcessingService } from './service.js';
+import type { DeferredDrainOptions, DeferredDrainResult } from '../runtime.js';
+import type { DrainableProcessingService, ProcessingJobOutcome } from './service.js';
 
 /** Processing services of the FileFn instances `createFileFn` returned. */
-const processingServices = new WeakMap<object, ProcessingService>();
+const processingServices = new WeakMap<object, DrainableProcessingService>();
 
 /** Called by `createFileFn` so the handler runs on the instance's own services. */
-export function bindProcessingJobs(fileFn: object, service: ProcessingService): void {
+export function bindProcessingJobs(fileFn: object, service: DrainableProcessingService): void {
   processingServices.set(fileFn, service);
 }
 
@@ -62,6 +63,43 @@ export interface ProcessingJobHandler {
   queue(batch: ProcessingQueueBatch): Promise<void>;
 }
 
+/** The handler {@link createProcessingJobHandler} returns, which can also drain its FileFn instance. */
+export interface DrainableProcessingJobHandler extends ProcessingJobHandler {
+  /** {@link drainDeferredWork} for the handler's FileFn instance. */
+  drain(options?: DeferredDrainOptions): Promise<DeferredDrainResult>;
+}
+
+function boundProcessingService(fileFn: FileFn, unboundCode: string): DrainableProcessingService {
+  const service = processingServices.get(fileFn);
+  if (!service) {
+    throw new TypeError(`${unboundCode}: pass a FileFn instance created by createFileFn`);
+  }
+  return service;
+}
+
+/**
+ * Waits for the work `fileFn` deferred: the events and metric writes of its
+ * requests and queue-less processing started by its uploads, including work
+ * deferred while waiting. It works whether or not processing is enabled.
+ *
+ * Create FileFn per request (as on Workers) so a drain covers only that
+ * request's work; another instance's work is never awaited or reported. Pass
+ * `signal` to stop waiting: the drain then resolves `interrupted` with the work
+ * still running, and a later drain reports its settlement. A failed processing
+ * run still counts as `completed`; see {@link DeferredDrainResult}. Binding the
+ * work's lifetime (`runtime.defer`, e.g. `ctx.waitUntil`) and when to drain
+ * stay with the host.
+ *
+ * Rejects with `FILEFN_DEFERRED_DRAIN_UNBOUND` when `fileFn` was not created by
+ * `createFileFn`.
+ */
+export async function drainDeferredWork(
+  fileFn: FileFn,
+  options?: DeferredDrainOptions,
+): Promise<DeferredDrainResult> {
+  return boundProcessingService(fileFn, 'FILEFN_DEFERRED_DRAIN_UNBOUND').drainDeferred(options);
+}
+
 function assertNonNegativeInteger(name: string, value: number | undefined, max = Number.MAX_SAFE_INTEGER): void {
   if (value !== undefined && (!Number.isInteger(value) || value < 0 || value > max)) {
     throw new TypeError(`FILEFN_PROCESSING_HANDLER_CONFIG_INVALID: ${name} must be an integer from 0 to ${max}`);
@@ -89,11 +127,8 @@ function normalizeAttempts(attempts: number | undefined): number {
 export function createProcessingJobHandler(
   fileFn: FileFn,
   options: ProcessingJobHandlerOptions = {},
-): ProcessingJobHandler {
-  const service = processingServices.get(fileFn);
-  if (!service) {
-    throw new TypeError('FILEFN_PROCESSING_HANDLER_UNBOUND: pass a FileFn instance created by createFileFn');
-  }
+): DrainableProcessingJobHandler {
+  const service = boundProcessingService(fileFn, 'FILEFN_PROCESSING_HANDLER_UNBOUND');
   if (!service.isEnabled()) {
     throw new Error('FILEFN_PROCESSING_DISABLED: enable processing and configure processors to consume processing jobs');
   }
@@ -106,11 +141,14 @@ export function createProcessingJobHandler(
 
   async function handle(body: unknown, delivery: ProcessingJobDeliveryInfo = {}): Promise<ProcessingJobOutcome> {
     const attempts = normalizeAttempts(delivery.attempts);
-    return service!.processJob(body, { attempts, finalAttempt: attempts > maxRetries });
+    return service.processJob(body, { attempts, finalAttempt: attempts > maxRetries });
   }
 
   return {
     handle,
+    drain(drainOptions) {
+      return service.drainDeferred(drainOptions);
+    },
     async queue(batch) {
       for (const message of batch.messages) {
         let outcome: ProcessingJobOutcome;
