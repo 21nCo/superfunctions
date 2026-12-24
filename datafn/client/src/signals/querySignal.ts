@@ -46,12 +46,14 @@ function scheduleAfterFrame(run: () => void): void {
 
 /**
  * Runs a query and reports the query the client's plugins produced from it.
- * An abort of `signal` cancels a wait before the query is sent again.
+ * An abort of `signal` cancels a wait before the query is sent again, and
+ * `onWait` is called when such a wait starts.
  */
 export type ObservedQueryRunner = (
   query: unknown,
   observeQuery?: (effectiveQuery: unknown) => void,
   signal?: AbortSignal,
+  onWait?: () => void,
 ) => Promise<unknown>;
 
 /** What a signal's read returns when its rate-limit wait was cancelled. */
@@ -576,6 +578,10 @@ function createQuerySignal<T>(
   // One controller per running read; aborting it cancels a rate-limit wait.
   // The value is the query the plugins produced, once they have.
   const runningReads = new Map<AbortController, unknown>();
+  // A read has waited out a rate limit, long enough for a subscriber to have
+  // seen the signal refreshing. Whichever read then settles the signal, this
+  // one or a later one that replaces it, tells subscribers, even if it failed.
+  let waitedSinceSettled = false;
   const cancelWaits = () => {
     for (const read of runningReads.keys()) read.abort();
   };
@@ -602,6 +608,9 @@ function createQuerySignal<T>(
             observeQuery?.(effectiveQuery);
           },
           read.signal,
+          () => {
+            waitedSinceSettled = true;
+          },
         );
       } catch (error: any) {
         const stopped = disposed || clientLifetime?.aborted;
@@ -627,6 +636,12 @@ function createQuerySignal<T>(
   // Helper to notify all subscribers (notify on any state change, not just value change)
   const notifySubscribers = () => {
     subscribers.forEach((fn) => fn(currentValue as T));
+  };
+
+  /** Notifies subscribers that a read ended; clear its flags first. */
+  const notifySettled = () => {
+    waitedSinceSettled = false;
+    notifySubscribers();
   };
 
   const fetchQuery = async (refresh = false): Promise<void> => {
@@ -686,7 +701,7 @@ function createQuerySignal<T>(
       inFlight = false;
       isRefresh = false;
 
-      notifySubscribers();
+      notifySettled();
     } catch (error: any) {
       const dfError = toDatafnError(error);
 
@@ -696,19 +711,18 @@ function createQuerySignal<T>(
         // Clear flight flags BEFORE notifying so loading reads correctly
         inFlight = false;
         isRefresh = false;
-        notifySubscribers();
+        notifySettled();
         // Preserve throw behavior for initial-load failures
         throw error;
       } else {
         // Refresh error - store but don't notify with error updates
         currentError = dfError;
         // Don't notify subscribers of refresh errors to avoid UI disruption,
-        // except once a rate limit has used up the retries: the wait was long
-        // enough for a subscriber to have seen the signal refreshing.
-        if (isRateLimitCode(dfError.code)) {
+        // except for a refusal or once a read has waited out a rate limit.
+        if (waitedSinceSettled || isRateLimitCode(dfError.code)) {
           inFlight = false;
           isRefresh = false;
-          notifySubscribers();
+          notifySettled();
         }
       }
     } finally {
@@ -872,7 +886,7 @@ function createQuerySignal<T>(
           currentError = toDatafnError(error);
           // No later read follows to tell subscribers that this one ended.
           recordsRefreshing = false;
-          notifySubscribers();
+          notifySettled();
         })
         .finally(() => {
           recordsInFlight = false;
@@ -946,10 +960,8 @@ function createQuerySignal<T>(
       changed = true;
       return fresh;
     });
-    if (changed) {
-      currentValue = next as T;
-      notifySubscribers();
-    }
+    if (changed) currentValue = next as T;
+    if (changed || waitedSinceSettled) notifySettled();
   };
 
   // Listen for mutation_applied and sync_applied events for auto-refresh (SIG-002, SIG-003)

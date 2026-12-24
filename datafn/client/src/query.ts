@@ -36,7 +36,7 @@ import {
   stripNullsForNonNullableFields,
 } from "@datafn/core";
 import { createClientError } from "./errors.js";
-import type { RemoteReadSender } from "./remote/rate-limit-retry.js";
+import { snapshotReadPayload, type RemoteReadSender } from "./remote/rate-limit-retry.js";
 import { unwrapRemoteSuccess } from "./remote/unwrap.js";
 import { executeLocalQuery } from "./offline/query.js";
 import { applyOptimisticMutationToStorage } from "./offline/mutate.js";
@@ -1554,8 +1554,9 @@ export async function executeQuery<T = unknown>(
   observeQuery?.(normalizedQuery);
   const runRemoteQuery = async (): Promise<unknown> => {
     assertRemoteQueryAllowedForE2ee(e2ee, normalizedQuery);
-    const send = () => remote.query(normalizedQuery);
-    return sendRead ? sendRead(send, [callerSignals, signalsOf(normalizedQuery)]) : send();
+    if (!sendRead) return remote.query(normalizedQuery);
+    const payload = snapshotReadPayload(normalizedQuery);
+    return sendRead(() => remote.query(payload), [callerSignals, signalsOf(normalizedQuery)]);
   };
 
   const emptyResult = resolveEmptyQueryResult(normalizedQuery);

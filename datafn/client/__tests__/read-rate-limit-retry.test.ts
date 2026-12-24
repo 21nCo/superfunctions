@@ -416,15 +416,93 @@ describe("rate-limited reads", () => {
     expect(query).toHaveBeenCalledTimes(5);
   });
 
-  it("ends a per-record re-read's wait when a full read supersedes it", async () => {
+  const insertRecord = async (client: ReturnType<typeof setup>["client"]) => {
+    await client.mutate({
+      resource: "notes", version: 1, operation: "insert", id: "n2", record: { title: "new" },
+    });
+    await advance(REFRESH_WINDOW_MS);
+  };
+
+  it.each([
+    { name: "a full re-read's resend fails", change: insertRecord, failures: 1, title: "first" },
+    {
+      name: "a per-record re-read's resend and then the full read fail",
+      change: editShownRecord, failures: 2, title: "edited",
+    },
+  ])("tells subscribers once when $name", async ({ change, failures, title }) => {
+    const failed = refusal(undefined, "DFQL_INVALID");
+    const { client, query } = setup([
+      page(), refusal(2_000), ...Array.from({ length: failures + 1 }, () => failed),
+    ]);
+    const signal = client.table("notes").signal({});
+    watch(signal);
+    await advance(0);
+    await change(client);
+    const seen: unknown[] = [];
+    signal.subscribe((value) =>
+      seen.push({ value, refreshing: signal.refreshing, code: signal.error?.code }),
+    );
+    await advance(2_000 + REFRESH_WINDOW_MS);
+    const value = [{ id: "n1", title }];
+    const settled = [
+      { value, refreshing: true, code: undefined },
+      { value, refreshing: false, code: "DFQL_INVALID" },
+    ];
+    expect(seen).toEqual(settled);
+    expect(query).toHaveBeenCalledTimes(2 + failures);
+
+    // A later re-read that fails without a wait stays silent.
+    await insertRecord(client);
+    expect(query).toHaveBeenCalledTimes(3 + failures);
+    expect(seen).toEqual(settled);
+  });
+
+  it.each(["query", "batch", "search"] as const)(
+    "sends a refused %s again as it was when the caller changes it meanwhile",
+    async (kind) => {
+      const answer = kind === "batch" ? { ok: true, result: [page().result] } : page();
+      const { client, ...remote } = setup([refusal(1_000), answer]);
+      const { signal } = new AbortController();
+      const filters = { title: { $in: ["first"] }, $or: [{ id: { $in: ["n1"] } }] };
+      const read =
+        kind === "search"
+          ? client.search({ query: "first", source: "remote", resources: ["notes"], filters, signal } as any)
+          : client.query((kind === "batch" ? [{ ...notes, filters, signal }] : { ...notes, filters, signal }) as any);
+      await advance(500);
+      const send = remote[kind === "search" ? "search" : "query"];
+      const sent = () => (send.mock.calls as unknown[][]).map(([payload]) => JSON.stringify(payload));
+      const [refused] = sent();
+      expect(refused).toContain('"first"');
+      filters.title.$in.push("second");
+      filters.$or[0].id.$in = ["n2"];
+      await advance(500);
+      await read;
+
+      expect(sent()).toEqual([refused, refused]);
+      // The abort signal is the caller's own, not a copy.
+      const resent = [(send.mock.calls as unknown[][])[1][0]].flat()[0] as { signal: unknown };
+      expect(resent.signal).toBe(signal);
+    },
+  );
+
+  it.each([
+    { outcome: "succeeds", answer: page("second"), title: "second", code: undefined },
+    {
+      outcome: "fails", answer: refusal(undefined, "DFQL_INVALID"),
+      title: "edited", code: "DFQL_INVALID",
+    },
+  ])("ends a per-record re-read's wait when a full read supersedes it and $outcome", async ({
+    answer, title, code,
+  }) => {
     const bus = new EventBus();
     const retry = createReadRetry(undefined, "aborted");
-    const answers = [page(), refusal(60_000), page("second")];
+    const answers: any[] = [page(), refusal(60_000), answer];
     const send = vi.fn(async () => answers.shift() ?? page("late"));
     const runQuery = async (
       _query: unknown, _observe?: (query: unknown) => void, signal?: AbortSignal,
+      onWait?: () => void,
     ) => {
-      const response = await retry(send, [signal]);
+      const response = await retry(send, [signal], onWait);
       if (!response.ok) throw response.error;
       return response.result;
     };
@@ -440,13 +518,17 @@ describe("rate-limited reads", () => {
     expect(send).toHaveBeenCalledTimes(2);
     expect(signal.refreshing).toBe(true);
 
+    // Like a UI store that attaches during the wait.
+    const seen: unknown[] = [];
+    signal.subscribe((value: unknown) =>
+      seen.push({ value, refreshing: signal.refreshing, code: signal.error?.code }),
+    );
     await signal.refresh();
     expect(signal.refreshing).toBe(false);
     expect(refreshingWhenNotified.at(-1)).toBe(false);
-    expect(signal.get()).toEqual([{ id: "n1", title: "second" }]);
     await advance(65_000);
     expect(send).toHaveBeenCalledTimes(3);
-    expect(signal.error).toBeNull();
+    expect(seen.slice(1)).toEqual([{ value: [{ id: "n1", title }], refreshing: false, code }]);
   });
 
   describe("combined signals", () => {

@@ -130,13 +130,31 @@ function isAbortSignal(value: unknown): value is AbortSignal {
 }
 
 /**
+ * Copies a read's payload, so what is sent again is what was refused even if
+ * the caller changes its filters or lists meanwhile. An abort signal, which
+ * must stay live, and other class instances are kept as they are.
+ */
+export function snapshotReadPayload<T>(value: T): T {
+  if (typeof value !== "object" || value === null || isAbortSignal(value)) return value;
+  if (Array.isArray(value)) return value.map(snapshotReadPayload) as T;
+  if (value instanceof Date) return new Date(value.getTime()) as T;
+  const prototype = Object.getPrototypeOf(value);
+  // The last prototype in the chain, so a plain object of another realm counts.
+  if (prototype !== null && Object.getPrototypeOf(prototype) !== null) return value;
+  return Object.fromEntries(
+    Object.entries(value).map(([key, entry]) => [key, snapshotReadPayload(entry)]),
+  ) as T;
+}
+
+/**
  * Sends a remote read; an abort of any signal cancels a wait between tries.
  * A list among them, one entry per query of a batch, counts as aborted once
- * every entry is.
+ * every entry is. `onWait` is called whenever a wait starts.
  */
 export type RemoteReadSender = (
   send: () => Promise<unknown>,
   signals: ReadonlyArray<unknown>,
+  onWait?: () => void,
 ) => Promise<any>;
 
 /**
@@ -157,7 +175,7 @@ export function createReadRetry(
 ): RemoteReadSender {
   const waiting = new Set<{ wake: number }>();
   let recheck = new AbortController();
-  return async (send, candidates) => {
+  return async (send, candidates, onWait) => {
     const groups = candidates
       .map((candidate) => (Array.isArray(candidate) ? candidate : [candidate]))
       .filter((group): group is AbortSignal[] => group.length > 0 && group.every(isAbortSignal));
@@ -185,6 +203,7 @@ export function createReadRetry(
         const ownWake =
           startedAt + (retryAfterMs ?? computeBackoffDelay(attempt, { ...backoff, jitterMs: 0 }));
         if (ownWake > latest) return false;
+        if (!isAborted()) onWait?.();
         // Keeps a computed backoff within maxDelayMs, jitter included.
         const limit =
           retryAfterMs === undefined ? Math.min(latest, startedAt + backoff.maxDelayMs) : latest;

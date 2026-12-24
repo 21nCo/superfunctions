@@ -79,7 +79,11 @@ import {
   createDatafnPublicLinksApi,
   type DatafnPublicLinksApi,
 } from "./public-links.js";
-import { createReadRetry, type DatafnRateLimitRetryConfig } from "./remote/rate-limit-retry.js";
+import {
+  createReadRetry,
+  snapshotReadPayload,
+  type DatafnRateLimitRetryConfig,
+} from "./remote/rate-limit-retry.js";
 import {
   assertRemoteSearchAllowedForE2ee,
   prepareTransactPayloadForE2ee,
@@ -1644,12 +1648,14 @@ function _buildRawClient<S extends DatafnSchema>(
 
   /**
    * Runs a query; `observeQuery` receives the query after the client's
-   * plugins transformed it. An abort of `signal` cancels a rate-limit wait.
+   * plugins transformed it. An abort of `signal` cancels a rate-limit wait;
+   * `onWait` is called when one starts.
    */
   const runQuery = async (
     q: unknown | unknown[],
     observeQuery?: (query: unknown) => void,
     signal?: AbortSignal,
+    onWait?: () => void,
   ) => {
     guardDestroyed();
     await awaitNativeBridgeReady();
@@ -1667,7 +1673,7 @@ function _buildRawClient<S extends DatafnSchema>(
       config.temporal,
       config.e2ee,
       observeQuery,
-      (send, signals) => retryQuery(send, [...signals, signal, lifetime.signal]),
+      (send, signals) => retryQuery(send, [...signals, signal, lifetime.signal], onWait),
     );
   };
 
@@ -2165,7 +2171,9 @@ function _buildRawClient<S extends DatafnSchema>(
       const runRemoteSearch = async (): Promise<DatafnSearchResult> => {
         assertRemoteSearchAllowedForE2ee(config.e2ee);
         if (typeof (remote as any).search === "function") {
-          const request = { ...normalizedRaw, query, limit, limitPerResource, signal };
+          const request = snapshotReadPayload({
+            ...normalizedRaw, query, limit, limitPerResource, signal,
+          });
           return (await retrySearch(
             () => (remote as any).search(request),
             [signal, lifetime.signal],
