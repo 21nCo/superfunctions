@@ -336,7 +336,8 @@ export function createImportObject(deps: ImportObjectDeps) {
         namespace,
       });
       // Whoever removes the version takes its usage back. A delete of the file
-      // that removed it without having listed it does not, so it stays counted.
+      // that removed it without having listed it does not, so it stays counted;
+      // one that listed it just before this delete takes it back too.
       if (removed > 0) await takeBackUsage(request, fileId);
     }
     if (failure !== undefined) throw failure;

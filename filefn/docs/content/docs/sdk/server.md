@@ -253,7 +253,9 @@ const { file, version, created } = await fileFn.services.files.importObject({
   finishes; and, across processes, two imports of one object with
   the same `fileId` where the losing insert fails with an error other than a
   duplicate key: the loser cannot tell the winner's row from its own, so both
-  calls return `created: true` and the bytes are counted twice. Exactly-once
+  calls return `created: true` and the bytes are counted twice. One case errs the
+  other way: an import of an upload's own key that fails because its file was
+  replaced, while that file is being deleted, can have its bytes taken back twice. Exactly-once
   accounting needs an idempotent quota provider. It emits no `file:uploaded` event and
   schedules no processing; call `services.processing.triggerProcessingForFile` for
   previews.

@@ -5402,7 +5402,7 @@ describe('expiry cleanup keeps its record until storage confirms removal', () =>
       expect(storageFixture.objects.has(usedKey)).toBe(false);
     });
 
-    it.each(['version delete', 'refund'])('deletes the object of a finished import, and refunds it at most once, when the first delete of its file fails at the %s', async (failure) => {
+    it.each(['version delete', 'refund'])('a delete of an imported file that fails halfway at the %s can be retried, and refunds at most once', async (failure) => {
       const { database, storageFixture, usage, usedKey, importIt } = await resumable();
       await importIt();
       let failing = true;
@@ -5420,6 +5420,9 @@ describe('expiry cleanup keeps its record until storage confirms removal', () =>
       });
       const remove = () => app.fileFn.services.files.deleteFile(IMPORT_ID, { principalId: 'user_b' });
       await expect(remove()).rejects.toThrow('test-connection-lost');
+      // A failed version delete changes nothing: every version and object is still there.
+      expect(storageFixture.objects.has(usedKey)).toBe(failure === 'version delete');
+      expect(await versionRows(database, IMPORT_ID)).toHaveLength(failure === 'version delete' ? 1 : 0);
       failing = false;
       await remove();
       expect(storageFixture.objects.has(usedKey)).toBe(false);
