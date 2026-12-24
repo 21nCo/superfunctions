@@ -96,6 +96,7 @@ export function setupPhase10Vectors(options: { readonly zoom?: number } = {}) {
 
   platform = createUIFnDomPlatform({ root: document });
   slider = createSliderController({ defaultValue: [50], min: 0, max: 100, step: 1, dir: 'rtl', locale: 'ar-EG' }, {
+    scopeId: 'browser-slider',
     root: document, ownerDocument: document, ownerWindow: window, direction: 'rtl', locale: 'ar-EG', timeZone: 'UTC', reducedMotion: true,
   });
   releaseThumb = applyUIFnPartProps(thumb, slider.parts.thumb.getProps(0));
@@ -111,10 +112,10 @@ export function setupPhase10Vectors(options: { readonly zoom?: number } = {}) {
   releaseTouch = platform.scope.track('listener', () => track?.removeEventListener('touchstart', onTouchStart), 'phase10-real-touch');
   previousTouchAction = '';
 
-  date = createDatePickerController({ defaultValue: createUIFnCalendarDate(2024, 3, 8), locale: 'ja-JP', calendar: 'japanese', timeZone: 'Asia/Tokyo', unavailable: (value) => value.day === 9 }, { root: document, locale: 'ja-JP', timeZone: 'Asia/Tokyo' });
-  color = createColorPickerController({ defaultValue: '#33aaff80', colorSpace: 'hsl', alpha: true }, { root: document, locale: 'de-DE' });
-  steps = createStepsController({ count: 3, defaultStep: 1, locale: 'hi-IN', label: 'चरण' }, { root: document, locale: 'hi-IN' });
-  toast = createToastController({ limit: 1, duration: 10_000, toasts: [{ id: 'first', title: '通知' }, { id: 'queued', title: 'التالي' }] }, { root: document });
+  date = createDatePickerController({ defaultValue: createUIFnCalendarDate(2024, 3, 8), locale: 'ja-JP', calendar: 'japanese', timeZone: 'Asia/Tokyo', unavailable: (value) => value.day === 9 }, { scopeId: 'browser-date-picker', root: document, locale: 'ja-JP', timeZone: 'Asia/Tokyo' });
+  color = createColorPickerController({ defaultValue: '#33aaff80', colorSpace: 'hsl', alpha: true }, { scopeId: 'browser-color-picker', root: document, locale: 'de-DE' });
+  steps = createStepsController({ count: 3, defaultStep: 1, locale: 'hi-IN', label: 'चरण' }, { scopeId: 'browser-steps', root: document, locale: 'hi-IN' });
+  toast = createToastController({ limit: 1, duration: 10_000, toasts: [{ id: 'first', title: '通知' }, { id: 'queued', title: 'التالي' }] }, { scopeId: 'browser-toast', root: document });
   toast.actions.pause('browser-fixture');
   const rect = track.getBoundingClientRect();
   return Object.freeze({ left: rect.left, top: rect.top, width: rect.width, height: rect.height });
