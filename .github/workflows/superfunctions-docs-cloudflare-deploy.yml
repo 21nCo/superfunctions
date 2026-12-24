@@ -96,6 +96,9 @@ on:
       - package-lock.json
       - turbo.json
       - .github/workflows/superfunctions-docs-cloudflare-deploy.yml
+  # Every dev site once a night: a push deploys only the sites whose docs, shared code or packages changed.
+  schedule:
+    - cron: "23 21 * * *"
   workflow_dispatch:
     inputs:
       product:
@@ -193,6 +196,11 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' && 'refs/heads/dev' || '' }}
+
+      # A nightly job can start after a newer push deployed this site, so it takes the tip of dev too.
+      - name: Check out the tip of dev for the nightly run
+        if: github.event_name == 'schedule'
+        run: git fetch --depth=1 origin refs/heads/dev && git checkout --detach FETCH_HEAD
 
       - uses: actions/setup-node@v4
         with:
