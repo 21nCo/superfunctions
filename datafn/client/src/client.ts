@@ -79,6 +79,7 @@ import {
   createDatafnPublicLinksApi,
   type DatafnPublicLinksApi,
 } from "./public-links.js";
+import { createReadRetry, type DatafnRateLimitRetryConfig } from "./remote/rate-limit-retry.js";
 import {
   assertRemoteSearchAllowedForE2ee,
   prepareTransactPayloadForE2ee,
@@ -301,13 +302,17 @@ export interface DatafnSyncConfig {
    * and gives up after `maxRetries` retries.
    * Default: maxRetries=6, baseDelayMs=1000, multiplier=2, maxDelayMs=60000, jitterMs=500.
    */
-  cloneRateLimitRetry?: {
-    maxRetries?: number;
-    baseDelayMs?: number;
-    maxDelayMs?: number;
-    multiplier?: number;
-    jitterMs?: number;
-  };
+  cloneRateLimitRetry?: DatafnRateLimitRetryConfig;
+
+  /**
+   * Retry policy for remote queries and searches the server rejects as rate
+   * limited. Works like `cloneRateLimitRetry`, except that one read waits at
+   * most 65 seconds in total: a refusal that asks for more is reported. Jitter
+   * is added to the server's Retry-After too, so waiting reads do not all
+   * return at once. Set `maxRetries: 0` to turn it off.
+   * Default: maxRetries=3, baseDelayMs=1000, multiplier=2, maxDelayMs=60000, jitterMs=500.
+   */
+  readRateLimitRetry?: DatafnRateLimitRetryConfig;
 
   /**
    * Push interval exponential backoff configuration when push keeps failing.
@@ -1463,6 +1468,10 @@ function _buildRawClient<S extends DatafnSchema>(
   // Client lifecycle state (CLN-001)
   let destroyed = false;
   let destroying = false;
+  // Aborted by destroy(), so reads waiting out a rate limit are not sent again.
+  const lifetime = new AbortController();
+  const retryQuery = createReadRetry(config.sync?.readRateLimitRetry, "Query aborted");
+  const retrySearch = createReadRetry(config.sync?.readRateLimitRetry, "Search request aborted");
 
   /**
    * Guard method to ensure client is not destroyed
@@ -1635,9 +1644,13 @@ function _buildRawClient<S extends DatafnSchema>(
 
   /**
    * Runs a query; `observeQuery` receives the query after the client's
-   * plugins transformed it.
+   * plugins transformed it. An abort of `signal` cancels a rate-limit wait.
    */
-  const runQuery = async (q: unknown | unknown[], observeQuery?: (query: unknown) => void) => {
+  const runQuery = async (
+    q: unknown | unknown[],
+    observeQuery?: (query: unknown) => void,
+    signal?: AbortSignal,
+  ) => {
     guardDestroyed();
     await awaitNativeBridgeReady();
     await searchProviderInitPromise;
@@ -1654,6 +1667,7 @@ function _buildRawClient<S extends DatafnSchema>(
       config.temporal,
       config.e2ee,
       observeQuery,
+      (send, signals) => retryQuery(send, [...signals, signal, lifetime.signal]),
     );
   };
 
@@ -1773,6 +1787,7 @@ function _buildRawClient<S extends DatafnSchema>(
     async destroy() {
       if (destroyed || destroying) return;
       destroying = true;
+      lifetime.abort();
       // Prevent new sends while pending debounced writes are flushed to storage.
       syncEngine?.stop();
 
@@ -2150,13 +2165,11 @@ function _buildRawClient<S extends DatafnSchema>(
       const runRemoteSearch = async (): Promise<DatafnSearchResult> => {
         assertRemoteSearchAllowedForE2ee(config.e2ee);
         if (typeof (remote as any).search === "function") {
-          return (await (remote as any).search({
-            ...normalizedRaw,
-            query,
-            limit,
-            limitPerResource,
-            signal,
-          })) as DatafnSearchResult;
+          const request = { ...normalizedRaw, query, limit, limitPerResource, signal };
+          return (await retrySearch(
+            () => (remote as any).search(request),
+            [signal, lifetime.signal],
+          )) as DatafnSearchResult;
         }
         throw createClientError(
           "DFQL_UNSUPPORTED",
@@ -2474,6 +2487,7 @@ function _buildRawClient<S extends DatafnSchema>(
     schema,
     config.plugins || [],
     runQuery,
+    lifetime.signal,
   );
 
   // Create table registry with client and signal registry (CLIENT-REG-001)

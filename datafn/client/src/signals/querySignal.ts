@@ -45,10 +45,12 @@ function scheduleAfterFrame(run: () => void): void {
 
 /**
  * Runs a query and reports the query the client's plugins produced from it.
+ * An abort of `signal` cancels a wait before the query is sent again.
  */
 export type ObservedQueryRunner = (
   query: unknown,
-  observeQuery: (effectiveQuery: unknown) => void,
+  observeQuery?: (effectiveQuery: unknown) => void,
+  signal?: AbortSignal,
 ) => Promise<unknown>;
 
 /**
@@ -61,6 +63,7 @@ export class SignalRegistry {
   private schema: DatafnSchema;
   private plugins: DatafnPlugin[];
   private observedQuery?: ObservedQueryRunner;
+  private clientLifetime?: AbortSignal;
 
   /**
    * @param plugins The client's plugins. Signals read the query these
@@ -68,6 +71,7 @@ export class SignalRegistry {
    * @param observedQuery Runs a signal's query and reports the query the
    *   plugins produced. Without it, a signal whose query plugins can rewrite
    *   refreshes on every merge.
+   * @param clientLifetime Aborted when the client is destroyed.
    */
   constructor(
     client: any,
@@ -75,12 +79,14 @@ export class SignalRegistry {
     schema: DatafnSchema,
     plugins: DatafnPlugin[] = [],
     observedQuery?: ObservedQueryRunner,
+    clientLifetime?: AbortSignal,
   ) {
     this.client = client;
     this.eventBus = eventBus;
     this.schema = schema;
     this.plugins = plugins;
     this.observedQuery = observedQuery;
+    this.clientLifetime = clientLifetime;
   }
 
   getSignal<T>(
@@ -109,6 +115,7 @@ export class SignalRegistry {
       internal,
       this.plugins,
       this.observedQuery,
+      this.clientLifetime,
     );
     this.signals.set(key, signal);
     return signal;
@@ -531,6 +538,7 @@ function createQuerySignal<T>(
   internal?: QuerySignalInternalOptions,
   plugins: DatafnPlugin[] = [],
   observedQuery?: ObservedQueryRunner,
+  clientLifetime?: AbortSignal,
 ): DatafnSignal<T> {
   const countValue = internal?.value === "count";
   let currentValue: T | undefined;
@@ -543,6 +551,9 @@ function createQuerySignal<T>(
   let currentError: DatafnError | null = null;
   const resource = fullQuery.resource;
   let disposed = false;
+  const disposal = new AbortController();
+  const runQuery = (query: unknown, observeQuery?: (effectiveQuery: unknown) => void): Promise<any> =>
+    observedQuery ? observedQuery(query, observeQuery, disposal.signal) : client.query(query);
   let unsubscribeFn: (() => void) | null = null;
 
   // Track cached record IDs for fine-grained invalidation (SIG-002)
@@ -606,6 +617,9 @@ function createQuerySignal<T>(
 
       notifySubscribers();
     } catch (error: any) {
+      // Disposing the signal or client cancelled this read: not an error to report.
+      if ((disposed || clientLifetime?.aborted) && error?.code === "DFQL_ABORTED") return;
+
       // Convert error to DatafnError format
       const dfError: DatafnError = {
         code: error?.code || "INTERNAL",
@@ -709,12 +723,12 @@ function createQuerySignal<T>(
    */
   const runFullQuery = (): Promise<unknown> => {
     if (!baseMembershipFields || queryHooks.length === 0 || !observedQuery) {
-      return client.query(fullQuery);
+      return runQuery(fullQuery);
     }
     const run = ++membershipRun;
     // Until this read reports its query, every merge counts.
     membershipFields = null;
-    return observedQuery(fullQuery, (effectiveQuery) => {
+    return runQuery(fullQuery, (effectiveQuery) => {
       if (run !== membershipRun) return;
       const fields = deriveMembershipFields(effectiveQuery, schema);
       membershipFields = fields ? new Set([...baseMembershipFields, ...fields]) : null;
@@ -804,7 +818,7 @@ function createQuerySignal<T>(
    */
   const refreshRecords = async (ids: string[]): Promise<void> => {
     const startedAt = fullFetchSeq;
-    const result = await client.query(withIdFilter(fullQuery, ids));
+    const result = await runQuery(withIdFilter(fullQuery, ids));
     if (disposed) return;
     // A full read started since this one did, so its result is newer.
     if (fullFetchSeq !== startedAt) return;
@@ -1060,6 +1074,7 @@ function createQuerySignal<T>(
 
       // Mark as disposed
       disposed = true;
+      disposal.abort();
 
       // Unsubscribe from event bus
       if (unsubscribeFn) {

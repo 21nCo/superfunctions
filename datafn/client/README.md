@@ -225,8 +225,42 @@ interface DatafnSyncConfig {
     /** Per-resource clone page size (or a single number for all) */
     clonePageSize?: number | Record<string, number>;
   };
+
+  /** Wait and retry when the server rate limits a clone. Default 6 retries. */
+  cloneRateLimitRetry?: DatafnRateLimitRetryConfig;
+
+  /** Wait and retry when the server rate limits a query or search. Default 3 retries. */
+  readRateLimitRetry?: DatafnRateLimitRetryConfig;
 }
 ```
+
+### Rate-limited reads
+
+When the server refuses a remote query or search with a rate limit (HTTP 429, `RATE_LIMITED` or `DATAFN_ROUTE_RATE_LIMITED`), the client waits for the time the server gives in `Retry-After` and sends it again. Without that time it backs off exponentially. No other error is retried.
+
+```typescript
+const client = createDatafnClient({
+  schema,
+  clientId: "device-1",
+  sync: {
+    mode: "sync",
+    remote: "https://api.example.com/datafn",
+    // These are the defaults. `maxRetries: 0` turns retrying off.
+    readRateLimitRetry: {
+      maxRetries: 3,
+      baseDelayMs: 1000,
+      multiplier: 2,
+      maxDelayMs: 60000, // caps the computed backoff, not Retry-After
+      jitterMs: 500,
+    },
+  },
+});
+```
+
+- One read waits at most 65 seconds in total, enough for a full 60-second window. If the server asks for more, the refusal is reported right away.
+- While it waits, a signal stays `loading` (first read) or `refreshing` (re-read after a change). Its `error` is set only when the retries end.
+- Waiting queries share one wake-up time, each with its own jitter, so they do not all return at once. Searches share another, because the server counts them separately.
+- Disposing the signal, destroying the client or aborting the read's `signal` cancels the wait, and nothing more is sent.
 
 ---
 

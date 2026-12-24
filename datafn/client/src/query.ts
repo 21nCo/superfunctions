@@ -36,6 +36,7 @@ import {
   stripNullsForNonNullableFields,
 } from "@datafn/core";
 import { createClientError } from "./errors.js";
+import type { RemoteReadSender } from "./remote/rate-limit-retry.js";
 import { unwrapRemoteSuccess } from "./remote/unwrap.js";
 import { executeLocalQuery } from "./offline/query.js";
 import { applyOptimisticMutationToStorage } from "./offline/mutate.js";
@@ -1490,6 +1491,7 @@ async function executeLocalBatchQuery(
  * @param q - Query or array of queries
  * @param storage - Optional storage adapter for local-first execution
  * @param plugins - Optional plugins for hook execution
+ * @param sendRead - Optional sender that retries a rate-limited remote read
  * @returns Query result(s)
  */
 export async function executeQuery<T = unknown>(
@@ -1503,6 +1505,7 @@ export async function executeQuery<T = unknown>(
   temporal?: DatafnTemporalConfig,
   e2ee?: DatafnE2eeConfig,
   observeQuery?: (query: unknown) => void,
+  sendRead?: RemoteReadSender,
 ): Promise<T | T[]> {
   // Run beforeQuery hooks (fail-closed)
   const transformedQuery = schema
@@ -1522,7 +1525,10 @@ export async function executeQuery<T = unknown>(
   observeQuery?.(normalizedQuery);
   const runRemoteQuery = async (): Promise<unknown> => {
     assertRemoteQueryAllowedForE2ee(e2ee, normalizedQuery);
-    return remote.query(normalizedQuery);
+    const send = () => remote.query(normalizedQuery);
+    return sendRead
+      ? sendRead(send, [(normalizedQuery as { signal?: unknown } | null)?.signal])
+      : send();
   };
 
   const emptyResult = resolveEmptyQueryResult(normalizedQuery);
