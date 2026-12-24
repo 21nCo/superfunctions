@@ -2488,6 +2488,11 @@ function _buildRawClient<S extends DatafnSchema>(
     config.plugins || [],
     runQuery,
     lifetime.signal,
+    // The same rule executeQuery() routes a single query by.
+    async (resource) =>
+      !!resolvedStorage &&
+      !schema.resources.find((entry) => entry.name === resource)?.isRemoteOnly &&
+      (await resolvedStorage.getHydrationState(resource)) === "ready",
   );
 
   // Create table registry with client and signal registry (CLIENT-REG-001)

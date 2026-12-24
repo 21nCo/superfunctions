@@ -84,9 +84,13 @@ async function retryRateLimited(
   };
   for (let attempt = 0; ; attempt++) {
     const response: any = await send();
-    const error = response?.error ?? response?.result?.error;
-    if (!isRateLimitCode(error?.code) || attempt >= maxRetries) return response;
-    const retryAfterMs = Number(error.details?.retryAfterMs);
+    // Either error may carry only one of the two fields.
+    const nested = response?.result?.error;
+    const code = response?.error?.code ?? nested?.code;
+    if (!isRateLimitCode(code) || attempt >= maxRetries) return response;
+    const retryAfterMs = Number(
+      response?.error?.details?.retryAfterMs ?? nested?.details?.retryAfterMs,
+    );
     const asked = Number.isFinite(retryAfterMs) && retryAfterMs >= 0 ? retryAfterMs : undefined;
     if (!(await wait({ retryAfterMs: asked, attempt, backoff }))) return response;
   }
@@ -119,6 +123,12 @@ function sleepUnlessAborted(ms: number, signals: readonly AbortSignal[]): Promis
   });
 }
 
+/** Not `instanceof`: a signal made in another realm (an iframe) counts too. */
+function isAbortSignal(value: unknown): value is AbortSignal {
+  const signal = value as Partial<AbortSignal> | null | undefined;
+  return typeof signal?.aborted === "boolean" && typeof signal.addEventListener === "function";
+}
+
 /** Sends a remote read; an abort of any signal cancels a wait between tries. */
 export type RemoteReadSender = (
   send: () => Promise<unknown>,
@@ -129,19 +139,19 @@ export type RemoteReadSender = (
  * Creates the retrying sender for one read endpoint of a client.
  *
  * Its waiting reads share one wake-up time, the latest any of them was given,
- * and each adds its own jitter so they do not all return at once. A read whose
+ * and each adds its own jitter so they do not all return at once. A read that
+ * is cancelled no longer counts, so the others may return sooner. A read whose
  * wait would take it past MAX_READ_WAIT_MS in total reports the refusal.
  */
 export function createReadRetry(
   config: DatafnRateLimitRetryConfig | undefined,
   abortedMessage: string,
 ): RemoteReadSender {
-  let wakeAt = 0;
+  // `limit` keeps a computed backoff within maxDelayMs, jitter included.
+  const waiting = new Set<{ wake: number; limit: number }>();
+  let recheck = new AbortController();
   return async (send, candidates) => {
-    const signals = candidates.filter(
-      (signal): signal is AbortSignal =>
-        typeof AbortSignal !== "undefined" && signal instanceof AbortSignal,
-    );
+    const signals = candidates.filter(isAbortSignal);
     const isAborted = () => signals.some((signal) => signal.aborted);
     let cancelled = false;
     let waitedMs = 0;
@@ -155,17 +165,28 @@ export function createReadRetry(
         const ownWake =
           startedAt + (retryAfterMs ?? computeBackoffDelay(attempt, { ...backoff, jitterMs: 0 }));
         if (ownWake > latest) return false;
-        wakeAt = Math.max(wakeAt, ownWake);
+        const own = {
+          wake: ownWake,
+          limit: retryAfterMs === undefined ? startedAt + backoff.maxDelayMs : Infinity,
+        };
+        waiting.add(own);
         const jitter = Math.random() * backoff.jitterMs;
         while (!isAborted()) {
-          // Read again after each sleep: another refused read may have moved it.
-          const sharedWake = Math.max(ownWake, Math.min(wakeAt, latest - backoff.jitterMs));
-          const remaining = Math.min(sharedWake + jitter, latest) - performance.now();
+          // Read again after each sleep: another read may have moved it.
+          const last = [...waiting].reduce((a, b) => (b.wake > a.wake ? b : a));
+          const sharedWake = Math.max(ownWake, Math.min(last.wake, latest - backoff.jitterMs));
+          const remaining =
+            Math.min(sharedWake + jitter, last.limit, latest) - performance.now();
           if (remaining <= 0) break;
-          await sleepUnlessAborted(Math.ceil(remaining), signals);
+          await sleepUnlessAborted(Math.ceil(remaining), [...signals, recheck.signal]);
         }
+        waiting.delete(own);
         waitedMs += performance.now() - startedAt;
         cancelled = isAborted();
+        if (cancelled) {
+          recheck.abort();
+          recheck = new AbortController();
+        }
         return !cancelled;
       },
     );

@@ -3,7 +3,14 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DatafnSchema } from "@datafn/core";
-import { createDatafnClient, type DatafnSyncConfig } from "../src/index.js";
+import {
+  combineSignals,
+  createDatafnClient,
+  MemoryStorageAdapter,
+  type DatafnClientConfig,
+  type DatafnSyncConfig,
+} from "../src/index.js";
+import { createReadRetry, retryRateLimitedClone } from "../src/remote/rate-limit-retry.js";
 
 const schema: DatafnSchema = {
   resources: [
@@ -25,8 +32,18 @@ const page = (title = "first") => ({
   result: { data: [{ id: "n1", title }], nextCursor: null },
 });
 
+const cloned = {
+  ok: true,
+  result: { ok: true, data: { notes: [{ id: "n1", title: "stored" }] }, cursors: {}, next: {} },
+};
+
 /** A client whose remote answers with `answers` in order, then with a page. */
-function setup(answers: unknown[], sync: Partial<DatafnSyncConfig> = {}) {
+function setup(
+  answers: unknown[],
+  sync: Partial<DatafnSyncConfig> = {},
+  config: Partial<DatafnClientConfig<DatafnSchema>> = {},
+  clone: () => Promise<unknown> = async () => ({ ok: true, result: {} }),
+) {
   const sentAt: number[] = [];
   const answer = async () => {
     sentAt.push(performance.now());
@@ -43,10 +60,11 @@ function setup(answers: unknown[], sync: Partial<DatafnSyncConfig> = {}) {
       mode: "sync",
       remoteAdapter: {
         query, search, mutation, transact: unused, seed: unused,
-        clone: unused, pull: unused, push: unused, reconcile: unused,
+        clone, pull: unused, push: unused, reconcile: unused,
       },
       ...sync,
     },
+    ...config,
   });
   return { client, query, search, sentAt };
 }
@@ -237,5 +255,201 @@ describe("rate-limited reads", () => {
     expect(await read).toMatchObject({ error: { code: "DFQL_ABORTED" } });
     await advance(65_000);
     expect(remote[kind]).toHaveBeenCalledTimes(1);
+  });
+
+  /** Edits a shown record without changing membership, so only it is re-read. */
+  async function editShownRecord(client: ReturnType<typeof setup>["client"]) {
+    await client.mutate({
+      resource: "notes", version: 1, operation: "merge", id: "n1", record: { title: "edited" },
+    });
+    await advance(REFRESH_WINDOW_MS);
+  }
+
+  it("keeps a per-record re-read refreshing until its retry returns data", async () => {
+    const { client, query } = setup([page(), refusal(2_000), page("second")]);
+    const signal = client.table("notes").signal({});
+    const refreshingWhenNotified: boolean[] = [];
+    signal.subscribe(() => refreshingWhenNotified.push(signal.refreshing));
+    await advance(0);
+    await editShownRecord(client);
+    expect(query).toHaveBeenLastCalledWith(
+      expect.objectContaining({ filters: expect.anything() }),
+    );
+    expect(signal.refreshing).toBe(true);
+
+    await advance(2_000);
+    expect(query).toHaveBeenCalledTimes(3);
+    expect(signal.refreshing).toBe(false);
+    expect(signal.get()).toEqual([{ id: "n1", title: "second" }]);
+    expect(refreshingWhenNotified.at(-1)).toBe(false);
+  });
+
+  it("reports a refused per-record re-read without a second round of retries", async () => {
+    const { client, query } = setup([page(), ...Array.from({ length: 4 }, () => refusal())]);
+    const signal = client.table("notes").signal({});
+    watch(signal);
+    await advance(0);
+    await editShownRecord(client);
+    await advance(65_000);
+    expect(query).toHaveBeenCalledTimes(5);
+    expect(signal.refreshing).toBe(false);
+    expect(signal.error).toMatchObject({ code: "RATE_LIMITED" });
+
+    // The next change reads everything again, which clears the error.
+    await editShownRecord(client);
+    expect(query).toHaveBeenCalledTimes(6);
+    expect(signal.error).toBeNull();
+  });
+
+  describe("combined signals", () => {
+    const combined = {
+      resourceCountsSignal: (client: any) => client.resourceCountsSignal({ resources: ["notes"] }),
+      combineSignals: (client: any) =>
+        combineSignals([client.table("notes").signal({})], () => null),
+    };
+
+    it.each(Object.entries(combined))("%s sends nothing more once disposed", async (_name, create) => {
+      const { client, query } = setup([refusal(1_000)]);
+      const signal = create(client);
+      watch(signal);
+      await advance(500);
+      signal.dispose();
+      await advance(0);
+
+      // Nor does a later write make it read for nobody.
+      await client.mutate({
+        resource: "notes", version: 1, operation: "insert", id: "n2", record: { title: "new" },
+      });
+      await advance(65_000);
+      expect(query).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps the wait while another reader follows the source", async () => {
+      const { client, query } = setup([refusal(1_000)]);
+      const source = client.table("notes").signal({});
+      watch(source);
+      const signal = combineSignals([source], () => source.get());
+      watch(signal);
+      await advance(500);
+      signal.dispose();
+      await advance(500);
+      expect(query).toHaveBeenCalledTimes(2);
+      expect(source.get()).toEqual([{ id: "n1", title: "first" }]);
+    });
+
+    it("lets a source whose wait was cancelled be read again", async () => {
+      const { client, query } = setup([refusal(60_000)]);
+      const source = client.table("notes").signal({});
+      const signal = combineSignals([source], () => source.get());
+      watch(signal);
+      await advance(500);
+      signal.dispose();
+      const { errors } = watch(source);
+      await advance(REFRESH_WINDOW_MS);
+      expect(query).toHaveBeenCalledTimes(2);
+      expect(source.get()).toEqual([{ id: "n1", title: "first" }]);
+      expect(errors).toEqual([]);
+    });
+  });
+
+  it("reads storage as soon as a clone finishes during the wait", async () => {
+    let finishClone!: (response: unknown) => void;
+    const { client, query } = setup(
+      [refusal(60_000)],
+      {},
+      { storage: new MemoryStorageAdapter(["notes"]) },
+      () => new Promise((resolve) => { finishClone = resolve; }),
+    );
+    const signal = client.table("notes").signal({});
+    const { errors } = watch(signal);
+    const cloning = client.sync.clone({ clientId: "test-client", tables: ["notes"] });
+    await advance(1_000);
+    expect(signal.loading).toBe(true);
+
+    finishClone(cloned);
+    await cloning;
+    await advance(REFRESH_WINDOW_MS);
+    expect(signal.loading).toBe(false);
+    expect(signal.get()).toMatchObject([{ id: "n1", title: "stored" }]);
+    expect(errors).toEqual([]);
+    await advance(65_000);
+    expect(query).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps waiting when a sync leaves the resource on the server", async () => {
+    const storage = new MemoryStorageAdapter(["notes"]);
+    vi.spyOn(storage, "getHydrationState").mockResolvedValue("hydrating");
+    const { client, query } = setup([refusal(5_000)], {}, { storage }, async () => cloned);
+    const applied = vi.fn();
+    client.subscribe(applied, { type: "sync_applied" });
+    watch(client.table("notes").signal({}));
+    await advance(0);
+    await client.sync.clone({ clientId: "test-client", tables: ["notes"] });
+    expect(applied).toHaveBeenCalledTimes(1);
+
+    await advance(4_999);
+    expect(query).toHaveBeenCalledTimes(1);
+    await advance(1);
+    expect(query).toHaveBeenCalledTimes(2);
+  });
+
+  describe("retry policy", () => {
+    /** A read that is refused once and then records when it was sent again. */
+    function read(retry: ReturnType<typeof createReadRetry>, answer: unknown, signal?: unknown) {
+      const sentAt: number[] = [];
+      const start = performance.now();
+      const answers = [answer];
+      const done = retry(async () => {
+        sentAt.push(performance.now() - start);
+        return answers.shift() ?? page();
+      }, [signal]);
+      return { sentAt, done };
+    }
+
+    it("drops a cancelled read's wake-up time for reads already waiting", async () => {
+      const retry = createReadRetry(undefined, "aborted");
+      const controller = new AbortController();
+      const cancelled = read(retry, refusal(60_000), controller.signal);
+      const waiting = read(retry, refusal(1_000));
+      await advance(500);
+      controller.abort();
+      await advance(500);
+      expect(waiting.sentAt).toEqual([0, 1_000]);
+      expect(cancelled.sentAt).toEqual([0]);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("keeps a computed backoff within maxDelayMs, jitter included", async () => {
+      vi.mocked(Math.random).mockReturnValue(0.9);
+      const retry = createReadRetry({ baseDelayMs: 1_000, maxDelayMs: 1_000 }, "aborted");
+      const { sentAt } = read(retry, refusal());
+      await advance(1_000);
+      expect(sentAt).toEqual([0, 1_000]);
+    });
+
+    it("cancels the wait for an abort signal from another realm", async () => {
+      // Works like an AbortSignal but is not an instance of this realm's class.
+      const foreign = Object.assign(new EventTarget(), { aborted: false });
+      const { sentAt, done } = read(createReadRetry(undefined, "aborted"), refusal(1_000), foreign);
+      await advance(500);
+      foreign.aborted = true;
+      foreign.dispatchEvent(new Event("abort"));
+      await expect(done).resolves.toMatchObject({ error: { code: "DFQL_ABORTED" } });
+      await advance(65_000);
+      expect(sentAt).toEqual([0]);
+    });
+
+    it.each([
+      ["code", { error: { details: { retryAfterMs: 5_000 } }, result: { error: { code: "RATE_LIMITED" } } }],
+      ["wait", { error: { code: "RATE_LIMITED" }, result: { error: { details: { retryAfterMs: 5_000 } } } }],
+    ])("honours a clone refusal whose %s is only in the nested error", async (_field, answer) => {
+      const send = vi.fn(async (): Promise<unknown> => page()).mockResolvedValueOnce(answer);
+      const cloning = retryRateLimitedClone(send, undefined);
+      await advance(4_999);
+      expect(send).toHaveBeenCalledTimes(1);
+      await advance(1);
+      await cloning;
+      expect(send).toHaveBeenCalledTimes(2);
+    });
   });
 });

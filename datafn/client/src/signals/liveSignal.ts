@@ -9,6 +9,7 @@
 
 import type { DatafnSignal, DatafnError } from "@datafn/core";
 import { dfqlKey } from "@datafn/core";
+import { cancelIdleWait } from "./derived.js";
 import type { DatafnSignalCacheOptions, DatafnSignalOptions } from "./options.js";
 
 type SignalFactory<T> = () => DatafnSignal<T>;
@@ -235,6 +236,13 @@ export class LiveSignal<T> implements DatafnSignal<T> {
 
   get nextCursor(): string | null {
     return (this.raw as any)?.nextCursor ?? null;
+  }
+
+  /** See cancelIdleWait() in derived.ts. */
+  cancelIdleWait(): void {
+    if (!this.readersLeft || this.subscribers.size > 0) return;
+    this.detachRaw();
+    cancelIdleWait(this.raw);
   }
 
   dispose(): void {

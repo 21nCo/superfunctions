@@ -1,5 +1,13 @@
 import type { DatafnError, DatafnSignal } from "@datafn/core";
 
+/**
+ * Cancels the rate-limit wait of a signal's read when no one follows the
+ * signal any more. The signal stays usable: its next subscriber reads again.
+ */
+export function cancelIdleWait(signal: DatafnSignal<any> | null): void {
+  (signal as { cancelIdleWait?: () => void } | null)?.cancelIdleWait?.();
+}
+
 export function mapSignal<TSource, TValue>(
   source: DatafnSignal<TSource>,
   mapper: (value: TSource) => TValue,
@@ -7,7 +15,7 @@ export function mapSignal<TSource, TValue>(
   let lastValue: TValue | undefined;
   let currentError: DatafnError | null = null;
 
-  return {
+  const signal: DatafnSignal<TValue> & { cancelIdleWait(): void } = {
     get(): TValue {
       const value = source.get();
       lastValue = mapper(value);
@@ -43,7 +51,11 @@ export function mapSignal<TSource, TValue>(
     dispose(): void {
       source.dispose();
     },
+    cancelIdleWait(): void {
+      cancelIdleWait(source);
+    },
   };
+  return signal;
 }
 
 export type CombineSignalsOptions<TValue> = {
@@ -153,6 +165,8 @@ export function combineSignals<TValue>(
       disposed = true;
       for (const unsub of allUnsubs) unsub();
       allUnsubs = [];
+      // The sources may have other readers, so they are not disposed.
+      sources.forEach(cancelIdleWait);
     },
   };
 }
