@@ -122,6 +122,51 @@ describe('toast-controlled: the toasts input after creation', () => {
     toast.destroy();
   });
 
+  it('keeps every toast a subscriber lists while an earlier one is being queued', () => {
+    const { toast, visible, queued } = setup({ limit: 1, toasts: [{ id: 'a' }] });
+    const all = ['a', 'b', 'c', 'd'].map((id) => ({ id }));
+    const stop = toast.subscribe(() => { if (toast.state.queued.length === 1) toast.update({ toasts: all }); });
+    toast.update({ toasts: all.slice(0, 2) });
+    stop();
+    expect([visible(), queued()]).toEqual([['a'], ['b', 'c', 'd']]);
+    toast.destroy();
+  });
+
+  it('gives a freed slot to the queue before a toast listed from onRemove', () => {
+    const order: string[] = [];
+    const { toast, visible, queued } = setup({
+      limit: 1,
+      toasts: [{ id: 'a' }, { id: 'b' }],
+      onRemove: (id) => {
+        order.push(`remove:${id}`);
+        toast.update({ toasts: [{ id: 'b', politeness: 'assertive' }, { id: 'c' }] });
+      },
+      onAnnounce: (id, politeness) => order.push(`announce:${id}:${politeness}`),
+    });
+    order.length = 0;
+    toast.update({ toasts: [{ id: 'b' }] });
+    expect([visible(), queued()]).toEqual([['b'], ['c']]);
+    expect(order).toEqual(['remove:a', 'announce:b:assertive']);
+    toast.destroy();
+  });
+
+  it.each(['subscriber', 'onDismiss', 'onRemove', 'onAnnounce'] as const)('shows the newest list in order when %s passes it during an update', (source) => {
+    let armed = false;
+    const nested = () => {
+      if (!armed) return;
+      armed = false;
+      toast.update({ toasts: ['b', 'c', 'd', 'e'].map((id) => ({ id })) });
+    };
+    const { toast, visible, queued } = setup({ limit: 1, toasts: [{ id: 'a' }, { id: 'b' }], ...(source === 'subscriber' ? {} : { [source]: nested }) });
+    const stop = source === 'subscriber' ? toast.subscribe(nested) : undefined;
+    armed = true;
+    toast.update({ toasts: [{ id: 'b' }, { id: 'c' }] });
+    stop?.();
+    expect(armed).toBe(false);
+    expect([visible(), queued()]).toEqual([['b'], ['c', 'd', 'e']]);
+    toast.destroy();
+  });
+
   it('times out a listed toast, and an unchanged list does not restart its timer', () => {
     const { toast, visible, onDismiss, scheduler } = setup({ duration: 100, toasts: [] });
     toast.update({ toasts: [{ id: 'a' }] });
