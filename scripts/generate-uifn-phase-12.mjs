@@ -50,6 +50,23 @@ const SVELTE_COMMIT_FOCUS = Object.freeze({
   Menubar: { name: 'svelteMenubarCommitFocus', module: 'menubar-commit-focus.js' },
 });
 
+// The controls that keep what a person did before the scripts loaded, by part, and what reads that edit from the element.
+const SVELTE_EARLY_EDITS = Object.freeze({
+  Input: { root: 'readSvelteTextEdit' },
+  Textarea: { root: 'readSvelteTextEdit' },
+  Checkbox: { hiddenInput: 'readSvelteChoiceEdit' },
+  RadioGroup: { hiddenInput: 'readSvelteChoiceEdit' },
+  Select: { native: 'readSvelteSelectEdit' },
+});
+
+function earlyEditSource(primitive, part) {
+  const reader = SVELTE_EARLY_EDITS[primitive.name]?.[part.id];
+  return {
+    importLine: reader ? `  import { ${reader} } from '../../internal/early-edits.js';\n` : '',
+    prop: reader ? `\n  readEarlyEdit={${reader}}` : '',
+  };
+}
+
 function definitionModule(primitive) {
   const name = primitive.name;
   const input = propsType(primitive);
@@ -152,11 +169,12 @@ function rootComponent(primitive) {
     ...bindings.filter(({ callback }) => callback).map(({ value, callback }) => `${callback}: handle${pascal(value)}Change`),
     ...(nativeInput ? ['oninput: handleInput'] : []),
   ];
+  const earlyEdit = earlyEditSource(primitive, root);
   return `<script lang="ts">
   import type { ${input} } from '@uifn/core/primitives/${primitive.id}';
   import PrimitiveRoot from '../../internal/PrimitiveRoot.svelte';
   import type { SveltePrimitiveRootProps } from '../../internal/compound.js';
-  import { ${name}Definition } from './definition.js';
+${earlyEdit.importLine}  import { ${name}Definition } from './definition.js';
 
   type Props = SveltePrimitiveRootProps<${input}, '${element}'>${adapterOnlyBindings};
   let { ${destructured.join(', ')} }: Props = $props();
@@ -170,7 +188,7 @@ ${handlers}${handlers && nativeHandler ? '\n' : ''}${nativeHandler}
   props={runtimeProps}
   {children}
   {render}
-  bind:ref
+  bind:ref${earlyEdit.prop}
 />
 `;
 }
@@ -185,11 +203,12 @@ function partComponent(primitive, part) {
   // A part rendered as a native <select> syncs its options through a module
   // only that part imports, so other primitives don't bundle it.
   const nativeSelect = element === 'select';
+  const earlyEdit = earlyEditSource(primitive, part);
   return `<script lang="ts">
   import type { ${coreTypeImport} } from '@uifn/core/primitives/${primitive.id}';
   import PrimitivePart from '../../internal/PrimitivePart.svelte';
   import type { SveltePrimitivePartProps } from '../../internal/compound.js';
-${nativeSelect ? "  import { svelteNativeSelectBehavior } from '../../internal/native-select.js';\n" : ''}  import { ${name}Definition } from './definition.js';
+${nativeSelect ? "  import { svelteNativeSelectBehavior } from '../../internal/native-select.js';\n" : ''}${earlyEdit.importLine}  import { ${name}Definition } from './definition.js';
 
   type Props = SveltePrimitivePartProps<${partsType}['${part.id}'], '${element}', ${many}>;
   let {
@@ -214,7 +233,7 @@ ${nativeSelect ? "  import { svelteNativeSelectBehavior } from '../../internal/n
   {container}
   {children}
   {render}
-  bind:ref${nativeSelect ? '\n  behavior={svelteNativeSelectBehavior}' : ''}
+  bind:ref${nativeSelect ? '\n  behavior={svelteNativeSelectBehavior}' : ''}${earlyEdit.prop}
 />
 `;
 }

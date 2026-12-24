@@ -1,45 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen } from '@testing-library/svelte';
-import { tick } from 'svelte';
 import FieldTypingHarness from './fixtures/FieldTypingHarness.svelte';
-
-type Field = HTMLInputElement | HTMLTextAreaElement;
+import { settle, watchWrites, type Field } from './typing-support';
 
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
 });
-
-async function settle(): Promise<void> {
-  for (let index = 0; index < 5; index += 1) {
-    await tick();
-    await Promise.resolve();
-  }
-}
-
-/** Record every programmatic write to the field's value; what a person types does not go through the setter. */
-function watchWrites(field: Field): { writes: string[]; type(text: string, caret?: number): Promise<void> } {
-  const prototype = field instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-  const native = Object.getOwnPropertyDescriptor(prototype, 'value')!;
-  const writes: string[] = [];
-  Object.defineProperty(field, 'value', {
-    configurable: true,
-    get: () => native.get!.call(field),
-    set(next: string) {
-      writes.push(next);
-      native.set!.call(field, next);
-    },
-  });
-  return {
-    writes,
-    async type(text, caret) {
-      native.set!.call(field, text);
-      if (caret !== undefined) field.setSelectionRange(caret, caret);
-      field.dispatchEvent(new Event('input', { bubbles: true }));
-      await settle();
-    },
-  };
-}
 
 const field = () => screen.getByTestId<Field>('field');
 const appText = () => screen.getByTestId('text').textContent;

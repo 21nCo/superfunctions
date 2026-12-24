@@ -18,6 +18,7 @@
     toSvelteSpreadProps,
     toSvelteUserPartProps,
   } from './props.js';
+  import type { SvelteEarlyEditReader } from './early-edits.js';
 
   interface Props {
     definition: SveltePrimitiveDefinition<any>;
@@ -26,6 +27,7 @@
     children?: import('svelte').Snippet;
     render?: import('svelte').Snippet<[SveltePrimitiveRenderPayload]>;
     ref?: HTMLElement | SVGElement | null;
+    readEarlyEdit?: SvelteEarlyEditReader;
   }
 
   let {
@@ -35,6 +37,7 @@
     children,
     render,
     ref = $bindable(null),
+    readEarlyEdit,
   }: Props = $props();
 
   const instanceId = $props.id();
@@ -93,7 +96,7 @@
   const spreadProps = $derived((initialDefinition.fieldRole === 'control' ? toSvelteElementProps : toSvelteSpreadProps)(partProps));
   const action = createSveltePartAction((node) => {
     bridge.registerElement(initialDefinition.rootPart, undefined, node as HTMLElement | null);
-  }, () => bridge.notifyDomCommit());
+  }, () => bridge.notifyDomCommit(), untrack(() => readEarlyEdit));
   const payload = $derived.by((): SveltePrimitiveRenderPayload => {
     epoch;
     return {

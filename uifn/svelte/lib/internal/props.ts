@@ -7,6 +7,7 @@ import {
   type UIFnNativePartEvent,
 } from '@uifn/adapter-kit';
 import type { UIFnPartProps, UIFnPartRef } from '@uifn/core/parts';
+import type { SvelteEarlyEditReader } from './early-edits.js';
 
 type DomEventHandler = (event: Event) => void;
 
@@ -121,13 +122,14 @@ export function toSvelteSpreadProps(partProps: UIFnPartProps): Record<string, un
 }
 
 /**
- * The props the renderer spreads in the browser. `value` stays readable but is not spread: the part action is the only
- * writer of a field's live value. On the server it is spread, because no action runs there.
+ * The props the renderer spreads in the browser. `value` and `checked` stay readable but are not spread: the part
+ * action is the only writer of a control's live value. On the server they are spread, because no action runs there.
  */
 export function toSvelteElementProps(partProps: UIFnPartProps): Record<string, unknown> {
   const props = toSvelteSpreadProps(partProps);
-  if (typeof globalThis.document !== 'undefined' && 'value' in props) {
-    Object.defineProperty(props, 'value', { enumerable: false });
+  if (typeof globalThis.document === 'undefined') return props;
+  for (const name of ['value', 'checked']) {
+    if (name in props) Object.defineProperty(props, name, { enumerable: false });
   }
   return props;
 }
@@ -165,6 +167,7 @@ export function applySveltePartProps(
 export function createSveltePartAction(
   register: (node: HTMLElement | null) => void,
   afterCommit: () => void = () => undefined,
+  readEarlyEdit?: SvelteEarlyEditReader,
 ) {
   return (node: HTMLElement, initial: UIFnPartProps = {}) => {
     let currentRef: UIFnPartRef<unknown> | undefined;
@@ -245,9 +248,12 @@ export function createSveltePartAction(
       }
     };
 
+    // Read before anything writes to the node.
+    const edit = readEarlyEdit?.(node);
     register(node);
-    apply(initial);
+    apply(edit ? edit.keep(initial) : initial);
     afterCommit();
+    edit?.report();
     return {
       update(next: UIFnPartProps = {}) {
         apply(next);

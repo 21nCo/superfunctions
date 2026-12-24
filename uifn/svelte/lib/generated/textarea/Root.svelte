@@ -2,6 +2,7 @@
   import type { TextareaProps } from '@uifn/core/primitives/textarea';
   import PrimitiveRoot from '../../internal/PrimitiveRoot.svelte';
   import type { SveltePrimitiveRootProps } from '../../internal/compound.js';
+  import { readSvelteTextEdit } from '../../internal/early-edits.js';
   import { TextareaDefinition } from './definition.js';
 
   type Props = SveltePrimitiveRootProps<TextareaProps, 'textarea'>;
@@ -20,4 +21,5 @@
   {children}
   {render}
   bind:ref
+  readEarlyEdit={readSvelteTextEdit}
 />
