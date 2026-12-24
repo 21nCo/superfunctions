@@ -1,5 +1,5 @@
 import { createUIFnError, isUIFnError } from '@uifn/core/errors';
-import type { FileUploadController, FileUploadProps, UIFnFilePickerCapability } from '@uifn/core/primitives/file-upload';
+import type { FileUploadController, FileUploadProps } from '@uifn/core/primitives/file-upload';
 import { createUIFnFileInputBinding, createUIFnNativeFilePickerCapability } from '@uifn/dom';
 import type { SvelteDomBindingInstaller } from './compound.js';
 
@@ -60,7 +60,7 @@ export const svelteFileUploadBinding: SvelteDomBindingInstaller = ({ bridge, con
   }), root, input);
 
   const native = createUIFnNativeFilePickerCapability(platform, input);
-  const devicePicker: UIFnFilePickerCapability = {
+  const devicePicker: NonNullable<FileUploadProps['capability']> = {
     pick: (options) => new Promise((resolve, reject) => {
       if (destroyed) {
         reject(createUIFnError({ code: 'UIFN_INPUT_CAPABILITY_UNAVAILABLE', package: '@uifn/svelte', component: 'FileUpload' }));
@@ -87,7 +87,7 @@ export const svelteFileUploadBinding: SvelteDomBindingInstaller = ({ bridge, con
   holdFilesOnScreen();
   const unsubscribe = controller.subscribe(holdFilesOnScreen, { emitInitial: false });
 
-  add({
+  const handle = {
     /** The app can pass its own picker, or take it away, at any time. */
     update() {
       const next = ownPicker();
@@ -105,5 +105,6 @@ export const svelteFileUploadBinding: SvelteDomBindingInstaller = ({ bridge, con
       // Still open: the next binding takes the choice from the input itself.
       if (open) abandonPick?.();
     },
-  });
+  };
+  add(handle);
 };
