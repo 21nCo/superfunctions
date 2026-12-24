@@ -381,6 +381,25 @@ describe("cookie frames", () => {
     for (const view of [decoded.small, decoded.wide, decoded.data]) expect(view.buffer).toBe(decoded.buffer);
   });
 
+  it.each<[string, number, (buffer: ArrayBuffer) => ArrayBuffer | ArrayBufferView]>([
+    ["buffer", 4, (buffer) => buffer],
+    ["view", 10, (buffer) => new Uint8Array(buffer)],
+    ["data view", 10, (buffer) => new DataView(buffer)],
+  ])("accepts one %s up to the frame limit", (_label, overhead, create) => {
+    const largest = TRANSPORT_CHUNK_BYTES - 64 - overhead;
+    const value = create(new Uint8Array(largest).fill(7).buffer);
+    const bytes = encodeCookieFrame(value, meter());
+
+    expect(bytes.byteLength).toBe(TRANSPORT_CHUNK_BYTES - 64);
+    // Compared as bytes, because comparing this many items one by one is slow.
+    const decoded = decodeCookieFrame<ArrayBuffer | ArrayBufferView>(bytes);
+    const content = (data: ArrayBuffer | ArrayBufferView) => Buffer.from(ArrayBuffer.isView(data) ? data.buffer as ArrayBuffer : data);
+    expect(Object.getPrototypeOf(decoded)).toBe(Object.getPrototypeOf(value));
+    expect(decoded.byteLength).toBe(largest);
+    expect(content(decoded).equals(content(value))).toBe(true);
+    expect(() => encodeCookieFrame(create(new ArrayBuffer(largest + 1)), meter())).toThrow("chunk limit");
+  });
+
   it("accepts overlapping views and refuses them once listing their items would take long", () => {
     const buffer = new ArrayBuffer(128 * KIB);
     const views = (count: number) => Array.from({ length: count }, () => new Uint8Array(buffer));

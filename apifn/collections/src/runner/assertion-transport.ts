@@ -66,8 +66,12 @@ const VIEW_TYPES = [
  *
  * Refused are instances of other classes, hidden and symbol properties, getters, arrays with gaps or
  * named properties, resizable and shared buffers, BigInts of more than 8,192 bits, and views that
- * together show the same buffers many times over. One case cannot be recognised: an instance of a
- * class written in JavaScript, such as Headers, whose prototype was replaced by that of a plain object.
+ * together show the same buffers many times over.
+ *
+ * Known limit: a built-in object whose prototype was replaced by that of a plain object is refused
+ * only when the platform can still tell its real type. It cannot for classes written in JavaScript,
+ * such as Headers, AbortController, MIMEType, CompressionStream, SubtleCrypto and the iterators of
+ * Headers and URLSearchParams. Such an object arrives with only its own properties.
  */
 class Pieces {
   private size = 0;
