@@ -9,7 +9,7 @@
 - FileUpload: the trigger opens the device's file picker, and the choice reaches `onFilesChange`, `bind:files` and the form. The same file can be chosen again, and a cancelled picker keeps the earlier choice.
 - `Textarea.Root` supports `bind:value`.
 - Input and Textarea with a `defaultValue` and no value: a form reset goes back to the `defaultValue`, and a later update does not bring the typed text back.
-- Changed: a form reset does not change text the app holds. A Textarea with `bind:value`, or with a `value` and no `oninput`, is emptied or put on its `defaultValue` by a reset, but its next update shows the typed text again. Before, it showed the app's own value, because the typed text never reached the app. A text that starts `undefined` counts as no value: after a reset the field stays empty or at its `defaultValue` while the app still holds the typed text, so start it as `''`. Clear the text in the form's `onreset`, or give a `defaultValue` and no value:
+- Changed: a form reset does not change text the app holds. A Textarea with `bind:value`, or with a `value` and no `oninput`, is emptied or put on its `defaultValue` by a reset, but its next update shows the typed text again. Before, it showed the app's own value, because the typed text never reached the app. In a Textarea, and in an Input with a `defaultValue`, a text that starts `undefined` counts as no value: after a reset the field stays empty or at its `defaultValue` while the app still holds the typed text, so start it as `''`. Clear the text in the form's `onreset`, or give a `defaultValue` and no value:
 
   ```svelte
   <form onreset={() => { note = ''; }}>

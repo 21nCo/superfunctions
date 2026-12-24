@@ -107,7 +107,7 @@ A form reset does not change text the app holds. With `bind:value` or `value`, c
 </form>
 ```
 
-Start that text as `''`, not `undefined`. A field cannot tell a value that starts `undefined` from no value: it treats what a person types as its own, so after a reset it stays empty or at its `defaultValue`, also after later updates, while the app still holds the typed text. Clearing the text in `onreset` keeps the two the same in that case too.
+Start the text of a Textarea, and of an Input with a `defaultValue`, as `''`, not `undefined`. These fields cannot tell a value that starts `undefined` from no value: they treat what a person types as their own, so after a reset they stay empty or at their `defaultValue`, also after later updates, while the app still holds the typed text. Clearing the text in `onreset` keeps the two the same in that case too. An Input without a `defaultValue` keeps the typed text, like any other text the app holds.
 
 Or give a `defaultValue` and no value: `<Textarea.Root name="note" defaultValue="Hello" />` goes back to its default by itself. A Textarea whose app puts another text back in `onreset` can stay at its default until the field next updates.
 

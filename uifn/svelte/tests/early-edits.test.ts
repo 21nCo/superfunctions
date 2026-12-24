@@ -136,3 +136,19 @@ describe('the server HTML of a Textarea', () => {
     expect(byId('area').value).toBe(area);
   });
 });
+
+describe('the default of a server-rendered input', () => {
+  // The server writes a defaultValue under its own name, so the field shows it once the scripts have loaded.
+  it.each([[true, 'value'], [false, 'defaultvalue']] as const)('stays its default once the scripts have loaded (bound: %s, sent as %s)', async (bound, attribute) => {
+    const html = serverContainer(renderSsr({ bound }));
+    const input = html.querySelector('[data-testid="text"]');
+    expect(['value', 'defaultvalue'].filter((name) => input?.getAttribute(name) === 'stored')).toEqual([attribute]);
+    html.remove();
+    await load({ bound });
+    expect(byId('text').value).toBe('stored');
+    byId('text').value = 'typed';
+    byId<HTMLFormElement>('form').reset();
+    await settle();
+    expect([byId('text').value, byId('text').defaultValue]).toEqual(['stored', 'stored']);
+  });
+});

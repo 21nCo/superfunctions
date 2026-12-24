@@ -16,9 +16,14 @@ const reset = async () => {
   screen.getByTestId<HTMLFormElement>('form').reset();
   await settle();
 };
+const sent = () => new FormData(screen.getByTestId<HTMLFormElement>('form')).get('field');
 const show = async (props: Record<string, unknown>) => {
-  render(FormResetHarness, { props: props as never });
+  const { rerender } = render(FormResetHarness, { props: props as never });
   await settle();
+  return async (next: Record<string, unknown>) => {
+    await rerender(next as never);
+    await settle();
+  };
 };
 
 const controls = ['input', 'textarea'] as const;
@@ -125,5 +130,81 @@ describe('text typed in a field without a value', () => {
       await press('clear');
       expect(field().value).toBe('');
     }
+  });
+});
+
+describe('the defaultValue of a field', () => {
+  it.each(controls.flatMap((control) => [undefined, ''].map((value) => [control, value] as const)))(
+    'gives way to the text the app clears in its own reset handler (%s, value %j)',
+    async (control, value) => {
+      await show({ control, mode: 'bind', field: { value, defaultValue: 'start' }, onResetSet: '' });
+      await type('typed');
+      await reset();
+      // A textarea goes to its default first and shows the app's text on its next update.
+      if (control === 'input') expect([field().value, sent()]).toEqual(['', '']);
+      await press('update');
+      expect([field().value, sent(), appText()]).toEqual(['', '', '']);
+    },
+  );
+
+  it.each([['text', 'start', 'typed'], ['number', 5, '15'], ['date', '2026-12-24', '2026-12-31']])(
+    'comes back in an untouched and an edited %s field',
+    async (inputType, defaultValue, text) => {
+      await show({ control: 'input', field: { type: inputType, defaultValue } });
+      expect([field().value, sent()]).toEqual([String(defaultValue), String(defaultValue)]);
+      await reset();
+      expect(field().value).toBe(String(defaultValue));
+      await type(text);
+      await reset();
+      await press('update');
+      expect([field().value, sent()]).toEqual([String(defaultValue), String(defaultValue)]);
+    },
+  );
+
+  it.each([['number', 5, '15'], ['date', '2026-12-24', '2026-12-31']])(
+    'gives way in a %s field that the app clears in its own reset handler',
+    async (inputType, defaultValue, text) => {
+      await show({ control: 'input', mode: 'bind', field: { type: inputType, defaultValue }, onResetSet: '' });
+      await type(text);
+      await reset();
+      expect([field().value, field().defaultValue, sent()]).toEqual(['', '', '']);
+    },
+  );
+
+  it.each(controls)('is shown when it changes later in a %s nobody typed in, and only there', async (control) => {
+    const next = await show({ control, field: { defaultValue: 'one' } });
+    await next({ field: { defaultValue: 'two' } });
+    expect([field().value, field().defaultValue]).toEqual(['two', 'two']);
+    await type('typed');
+    await next({ field: { defaultValue: 'three' } });
+    expect([field().value, field().defaultValue]).toEqual(['typed', 'three']);
+    await reset();
+    expect(field().value).toBe('three');
+  });
+
+  it.each(controls.flatMap((control) => [undefined, null].map((gone) => [control, gone] as const)))(
+    'is never the text "null" in a %s when it goes away (%j)',
+    async (control, gone) => {
+      const next = await show({ control, field: { defaultValue: 'one' } });
+      await next({ field: { defaultValue: gone } });
+      expect([field().value, field().defaultValue, sent()]).toEqual(['', '', '']);
+      await next({ field: { defaultValue: 'two' } });
+      expect(field().value).toBe('two');
+    },
+  );
+
+  it.each(controls)('returns in a %s when the app stops giving a value', async (control) => {
+    const next = await show({ control, field: { defaultValue: 'start', value: 'given' } });
+    await next({ field: { defaultValue: 'start' } });
+    expect([field().value, field().defaultValue]).toEqual(['', 'start']);
+    await reset();
+    expect(field().value).toBe('start');
+  });
+
+  it('leaves the text the app trimmed on the first edit of an input, not "null", on a reset', async () => {
+    await show({ control: 'input', mode: 'bind', field: { defaultValue: 'start' }, normalize: (text: string) => text.trim() });
+    await type(' edited ');
+    await reset();
+    expect([field().value, sent(), appText()]).toEqual(['edited', 'edited', 'edited']);
   });
 });

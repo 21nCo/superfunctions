@@ -6,7 +6,7 @@
     control: 'input' | 'textarea';
     /** `props` passes the field's props by name, `spread` as one object the app rebuilds, `bind` also binds a value. */
     mode?: 'props' | 'spread' | 'bind';
-    field?: { value?: string; defaultValue?: string };
+    field?: { value?: string; defaultValue?: string | number | null; type?: string };
     /** What the app stores in its own reset handler. */
     onResetSet?: string;
     /** What the app makes of each edit. */
@@ -32,11 +32,11 @@
 
 <form {onreset} data-testid="form">
   {#if mode === 'bind'}
-    <Control defaultValue={field.defaultValue} bind:value={text} {oninput} aria-invalid={invalid} data-testid="field" />
+    <Control type={field.type} defaultValue={field.defaultValue as string} bind:value={text} {oninput} aria-invalid={invalid} name="field" data-testid="field" />
   {:else if mode === 'spread'}
-    <Control {...spread} data-testid="field" />
+    <Control {...spread as object} name="field" data-testid="field" />
   {:else}
-    <Control {...field} aria-invalid={invalid} data-testid="field" />
+    <Control {...field as object} aria-invalid={invalid} name="field" data-testid="field" />
   {/if}
 </form>
 <button type="button" data-testid="update" onclick={() => (invalid = !invalid)}>Update</button>

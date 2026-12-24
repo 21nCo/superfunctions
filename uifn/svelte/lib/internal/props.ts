@@ -122,13 +122,14 @@ export function toSvelteSpreadProps(partProps: UIFnPartProps): Record<string, un
 }
 
 /**
- * The props the renderer spreads in the browser. `value` and `checked` stay readable but are not spread: the part
- * action is the only writer of a control's live value. On the server they are spread, because no action runs there.
+ * The props the renderer spreads in the browser. `value`, `checked` and `defaultValue` stay readable but are not
+ * spread: the part action is the only writer of a control's live value and of its default. The renderer would set a
+ * default that goes away to the text "null". On the server they are spread, because no action runs there.
  */
 export function toSvelteElementProps(partProps: UIFnPartProps): Record<string, unknown> {
   const props = toSvelteSpreadProps(partProps);
   if (typeof globalThis.document === 'undefined') return props;
-  for (const name of ['value', 'checked']) {
+  for (const name of ['value', 'checked', 'defaultValue']) {
     if (name in props) Object.defineProperty(props, name, { enumerable: false });
   }
   return props;
@@ -177,6 +178,7 @@ export function createSveltePartAction(
     let inlineStyle: { original: string | null; applied: string } | undefined;
     let eventCleanups: Array<() => void> = [];
     let appliedValue: unknown;
+    let hadDefault = false;
 
     const clearAppliedStyles = () => {
       if (inlineStyle && node.getAttribute('style') === inlineStyle.applied) {
@@ -190,15 +192,6 @@ export function createSveltePartAction(
 
     const apply = (next: UIFnPartProps) => {
       const { defaultValue, ...attributes } = toSvelteSpreadProps(next);
-      // An input gets its default from the renderer. A textarea's default is its text, and the renderer sets that only
-      // once, to the text it shows first.
-      const textarea = node.localName === 'textarea' ? node as HTMLTextAreaElement : undefined;
-      const nextDefault = String(defaultValue ?? '');
-      if (textarea && textarea.defaultValue !== nextDefault) {
-        // An untouched textarea shows its default. Setting the text it has keeps it, and the caret, where they are.
-        if (attributes.value !== undefined && textarea.value === textarea.defaultValue) textarea.value = textarea.defaultValue;
-        textarea.defaultValue = nextDefault;
-      }
       // The app took the value away: the text is no longer its own, so the field starts empty.
       const { value: nextValue = null } = attributes;
       if (appliedValue != null && nextValue === null && ['input', 'textarea'].includes(node.localName)) (node as HTMLInputElement).value = '';
@@ -213,6 +206,20 @@ export function createSveltePartAction(
         if (name !== 'style') setAttribute(node, name, value);
       }
       appliedAttributes = nextAttributes;
+
+      // The value attribute of an input is its default, so a value the app gives has just set it. A textarea's default is
+      // its text, and the renderer sets that only once, to the text it shows first.
+      const hasDefault = defaultValue !== undefined;
+      if (node.localName === 'textarea' || (node.localName === 'input' && nextValue === null && (hasDefault || hadDefault))) {
+        const field = node as HTMLInputElement | HTMLTextAreaElement;
+        const nextDefault = String(defaultValue ?? '');
+        if (field.defaultValue !== nextDefault) {
+          // An untouched field shows its default. Setting the text it has keeps it, and the caret, where they are.
+          if (nextValue !== null && field.value === field.defaultValue) field.value = field.defaultValue;
+          field.defaultValue = nextDefault;
+        }
+      }
+      hadDefault = hasDefault;
 
       if (typeof next.attributes?.style === 'string' && typeof attributes.style === 'string') {
         // Preserve the declaration list. CSSOM may report an empty value for the
