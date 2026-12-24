@@ -1,9 +1,13 @@
 # Changelog
 
-## 0.0.19
+## 0.0.20
 
 - Export `createUtilityManifest()` for lint tools that need token-backed utility names, resolved values, color role permissions, and recipe classes.
 - Add the button recipe's `uifn-button--outline` class to the preset safelist.
+
+## 0.0.19
+
+- Update exact UIfn dependency pins for theme stylesheet validation.
 
 ## 0.0.18
 
