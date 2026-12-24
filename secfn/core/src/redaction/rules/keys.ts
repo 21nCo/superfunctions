@@ -184,9 +184,21 @@ const TYPE_WORD = String.raw`(?:string|number|boolean|bigint|unknown|any|object|
 // A type ends the annotation only where an initializer, a declaration's end or the end of the line follows it, so
 // `password: string.test-value` is a value, not a type.
 const TYPE_ANNOTATION = new RegExp(String.raw`${TYPE_WORD}(?:[ \t]*\|[ \t]*${TYPE_WORD}){0,8}(?![A-Za-z0-9_$.-])[ \t]*(?:(=(?!=)[ \t]*)|(?=[;,](?:[ \t\r\n]|$)|[)}\]](?:[\s;,)}\]>=:{]|$)|[\r\n]|\/\/|$))`, "y");
-// What follows a type on the next, indented line of a declaration (`cookie?: string`, `}`, `// …`), so that line is no
-// credential folded after a header whose value only reads as a type (`Authorization: string\n  <credential>`).
-const DECLARATION_LINE = /(?:readonly[ \t]+)?["']?[\w$-]{1,64}["']?\??:(?:[ \t\r\n]|$)|[)}\]](?:[\s;,)}\]>={]|$)|\/\/[ \t]|\/\*/y;
+// What follows a type on the next, indented line of source code, so that line is no credential folded after a header
+// whose value only reads as a type (`Authorization: string\n  <credential>`): the rest of the type (`| CustomAuth`),
+// a statement or a member with a modifier (`private readonly url`, `return x`), a member, a method or an index
+// signature (`cookie?: string`, `send(): void`, `[key: string]: string`), a closing bracket or a comment.
+const DECLARATION_LINE = new RegExp([
+  String.raw`[|&][ \t]*(?:["'{([]|[A-Za-z_$][\w$.]{0,63}(?:\[\])?[ \t]*(?:[<|&;,=)}\r\n]|\/[/*]|$))`,
+  String.raw`(?:export|import|function|return|throw|await|const|let|var)[ \t]+(?:["'{([]|[\w$.]{1,64}(?:[\s;,:(<)[]|$))`,
+  String.raw`(?:(?:public|private|protected|static|abstract|readonly|declare|override|accessor|async|get|set|type|class|interface|enum)[ \t]+){1,6}(?:\[|[\w$#]{1,64}(?:[?!]?:[ \t\r\n]|[(<;]|[ \t]+[={]))`,
+  String.raw`(?:if|for|while|switch)[ \t]*\(`,
+  String.raw`["']?[\w$#-]{1,64}["']?[?!]?:(?:[ \t\r\n]|$)`,
+  String.raw`(?:[A-Za-z_$#][\w$]{0,63}\??)?(?:<[^<>\r\n]{0,64}>)?\((?:[ \t]*(?:\)[ \t]*[:{;]|\.{3}|[\r\n])|(?:[a-z]+[ \t]+){0,3}[\w$]{1,64}\??:[ \t])`,
+  String.raw`\[[ \t]*[\w$]{1,64}[ \t]*(?::|in[ \t])`,
+  String.raw`[)}\]](?:[\s;,)}\]>={]|$)`,
+  String.raw`\/\/[ \t]|\/\*`,
+].join("|"), "y");
 // A command-line flag and its value (`--password value`); a value starting with `-` is the next flag.
 const FLAG = /(?<![A-Za-z0-9_-])--?([A-Za-z][A-Za-z0-9_-]{0,63})([ \t]+)(?=[^\s-])/g;
 // Prose that names a credential before it (`token abc123def`, `Bearer abc123def`, ReviewFn's display patterns): a
@@ -643,19 +655,35 @@ interface Value {
   cut?: number;
 }
 
+const isSpace = (char: string): boolean => char === " " || char === "\t";
+/** A command-line option (`-l`, `--label`). */
+const OPTION = /--?[A-Za-z]/y;
+
 /**
  * The end of a single-quoted value whose first closing quote is before `closed`: a quote a word character follows
  * (`'it's&more'`) may be an apostrophe, so the value runs on to the next single quote on its line; with none there, the
- * first one closes it. Text added to an earlier value is not read again (linear).
+ * first one closes it. A next quote that opens another string (`'value'suffix --label 'other'`) ends the value too. Text
+ * added to an earlier value is not read again (linear).
  */
 function apostropheEnd(input: string, closed: number, work: Work, run: Run): number {
   if (closed > run.added[0] && closed <= run.added[1]) return closed;
   let end = closed;
   while (wordCharAt(input, end)) {
     let next = end;
-    while (next < input.length && input[next] !== "'" && input[next] !== "\n" && input[next] !== "\r" && input[next] !== ESCAPED_SPACE) next += 1;
+    // Whether a blank, and an option after one (`--label`), is between the two quotes.
+    let blank = false;
+    let option = false;
+    while (next < input.length && input[next] !== "'" && input[next] !== "\n" && input[next] !== "\r" && input[next] !== ESCAPED_SPACE) {
+      if (isSpace(input[next])) {
+        blank = true;
+        OPTION.lastIndex = next + 1;
+        option ||= OPTION.test(input);
+      }
+      next += 1;
+    }
     work.step(next - end + 1);
-    if (input[next] !== "'") break;
+    const opens = blank && (option || ((isSpace(input[next - 1]) || input[next - 1] === "=") && wordCharAt(input, next + 1)));
+    if (input[next] !== "'" || opens) break;
     end = next + 1;
   }
   if (end > closed) run.added = [closed, end];
@@ -1159,6 +1187,15 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
           let start = valueStart;
           if (opensQuote(input, start, work)) while (input[start] === "\\" || input[start] === '"' || input[start] === "'") start += 1;
           work.step(start - valueStart);
+          // A type is no credential, as for the first header on a line; one that ends the line may have one folded after it.
+          TYPE_ANNOTATION.lastIndex = start;
+          const typed = TYPE_ANNOTATION.exec(input);
+          if (typed) {
+            work.step(typed[0].length);
+            const at = start + typed[0].length;
+            if (at >= rest.lineTo) typedFold(key, match.index, at);
+            continue;
+          }
           further = { key, start, quotes: quotesBefore(match.index, true), singleQuoted: match[1] === "" && input[match.index - 1] === "'" };
         } else if (separator.lastIndex > rest.end) separator.lastIndex = rest.end;
         continue;

@@ -921,6 +921,16 @@ describe("each secret is hidden whole, in place and when echoed later in the sam
     for (const text of ["interface H {\n  authorization: string\n  cookie?: string\n}", "f(\n  authorization: string\n  ) {", "  authorization: string\n  // the caller's\n", "authorization: string\nnext"]) {
       expect(redactText(text)).toBe(text);
     }
+    // Nor is the rest of a type, or any other member or statement: it stays, and so do its words later.
+    for (const line of ["| CustomAuth", "| CustomAuth\n    | OtherAuth;", "& { scheme: CustomAuth }", "| 'CustomAuth'", "private readonly baseUrl: CustomAuth", "static readonly CustomAuth = 1", "constructor(options: CustomAuth) {",
+      "constructor(private readonly options: CustomAuth) {", "constructor(\n    options: CustomAuth", "[key: string]: CustomAuth", "send(): CustomAuth", "send<T>(value: T): CustomAuth", "#CustomAuth: number", "return CustomAuth", "if (CustomAuth) {"]) {
+      const text = `class H {\n  authorization: string\n  ${line}\n  plainMember: number\n}`;
+      inPlaceAndEcho(text, text, "echo CustomAuth readonly plainMember", "echo CustomAuth readonly plainMember");
+    }
+    // A credential holding such punctuation is still hidden.
+    for (const value of ["|test-typed-cred", "test(typed-cred", "test[typed]cred", "privatetest-typed-cred", "private test-typed-cred", "return test-typed-cred"]) {
+      expect(redactText(`Authorization: string\n ${value}`)).toBe(`Authorization: string\n ${M}`);
+    }
   });
 
   it("hides a single-quoted value holding an apostrophe up to its closing quote", () => {
@@ -932,8 +942,12 @@ describe("each secret is hidden whole, in place and when echoed later in the sam
     }
     inPlaceAndEcho("--token 'test-it's&also-secret' next", `--token '${M}' next`, "echo test-it's&also-secret", `echo ${M}`);
     inPlaceAndEcho("cookie='sid=test-it's&also-secret'", `cookie='${M}'`, "echo test-it's&also-secret then test-it's", `echo ${M} then ${M}`);
-    // A key whose value opens at the quote the first value runs on to is still read.
-    inPlaceAndEcho("--token 'test-a'b --password 'test-second-cred'", `--token '${M}'`, "echo test-second-cred", `echo ${M}`);
+    inPlaceAndEcho("password='test-it's a pass phrase' next", `password='${M}' next`, "echo test-it's a pass phrase", `echo ${M}`);
+    // A shell argument may go on after its closing quote: the arguments after it are not part of the value.
+    inPlaceAndEcho("--token 'test-a'b --password 'test-second-cred'", `--token '${M} --password '${M}'`, "echo test-second-cred", `echo ${M}`);
+    for (const next of ["--label 'release candidate'", "--label='release candidate'", "--label \"it's ready\"", "'release candidate'", "LABEL='release candidate'"]) {
+      for (const flag of ["--token ", "--token=", "TOKEN="]) expect(redactText(`${flag}'test-cred'suffix ${next}`)).toBe(`${flag}'${M} ${next}`);
+    }
     // A quote that a delimiter follows closes the value, and so does one with no later quote on its line.
     expect(redactText("{'password': 'test-closed', 'user': 'bob's'}")).toBe(`{'password': '${M}', 'user': 'bob's'}`);
     expect(redactText("token='test-closed'x y\nz'w")).toBe(`token='${M} y\nz'w`);
@@ -948,6 +962,13 @@ describe("each secret is hidden whole, in place and when echoed later in the sam
       `{"a":"Authorization: ${M}`, "echo test-first-cred test-later-cred test-third-cred Path", `echo ${M} ${M} ${M} Path`);
     inPlaceAndEcho(JSON.stringify({ a: "Authorization: test-first-cred", Cookie: "sid=test-later-cred" }), `{"a":"Authorization: ${M}`, "echo test-later-cred", `echo ${M}`);
     inPlaceAndEcho(JSON.stringify({ a: "Cookie: theme=dark", b: "Authorization: Bearer\n test-later-cred" }), `{"a":"Cookie: ${M}`, "echo test-later-cred", `echo ${M}`);
+    // A further header whose value reads as a type holds no credential on its line, only one folded after it.
+    for (const text of ["function h(cookie: Cookie, authorization: string): Promise<void>", "{ cookie: Cookie; authorization: string; userId: string }"]) {
+      const context = createRedactionContext();
+      context.clean(text);
+      expect(context.clean("echo Promise<void> userId: string")).toBe("echo Promise<void> userId: string");
+    }
+    inPlaceAndEcho("Cookie: theme=dark; Authorization: string\n test-later-cred", `Cookie: ${M}\n${M}`, "echo test-later-cred string", `echo ${M} string`);
   });
 
   it("remembers a folded credential in doubled quotes without them", () => {
@@ -983,7 +1004,8 @@ describe("each secret is hidden whole, in place and when echoed later in the sam
   it("reads typed folds, apostrophes, further headers and doubled quotes in linear work", () => {
     for (const unit of ["authorization: string\n x ", "authorization: string\n ", " cookie: string\n a=b;\n", "cookie: string\n =", "token='a'b ", "token='a'b'", "token='a'b&",
       "--token 'a'b ", "cookie='a'b;", '"Cookie: a=b","', '"Authorization: x","', "Cookie: a=b ", "Authorization: x ", "Cookie: a\\n =b", "Set-Cookie: a\\n Cookie: b=\\n ",
-      "'Authorization: Bearer\\n ", '"Cookie":"', "Cookie: [", "Authorization: x=' ", "cooki%65: a ", "token=bearer\n ''a'' ", "token=bearer\n ''''", "Cookie: a\n =\n"]) {
+      "'Authorization: Bearer\\n ", '"Cookie":"', "Cookie: [", "Authorization: x=' ", "cooki%65: a ", "token=bearer\n ''a'' ", "token=bearer\n ''''", "Cookie: a\n =\n",
+      "token='a'b --c 'd ", "token='a'b 'c ", "authorization: string\n | a", "authorization: string\n a(", "Cookie: a; Authorization: string;", "Cookie: a; Authorization: string\n b "]) {
       const text = unit.repeat(Math.ceil(250_000 / unit.length));
       const context = createRedactionContext();
       const started = performance.now();
