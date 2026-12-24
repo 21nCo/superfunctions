@@ -95,7 +95,7 @@ describe("direct regional client lifecycle", () => {
   });
 
   it.each([
-    { httpUrl: "https://user:password@eu.example/datafn" }, { httpUrl: "http://eu.example/datafn" },
+    { httpUrl: "https://test-user:test-password@eu.example/datafn" }, { httpUrl: "http://eu.example/datafn" },
     { wsUrl: "wss://eu.example/ws?ticket=secret" }, { expiresAt: 0 }, { renewAfter: 0 },
     { httpUrl: "https://eu.example/datafn?" }, { httpUrl: "https://eu.example/datafn#" },
     { wsUrl: "wss://eu.example/ws?" }, { wsUrl: "wss://eu.example/ws#" },
