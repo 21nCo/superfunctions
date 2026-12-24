@@ -2,6 +2,15 @@
 
 Covers the `@devfn/*` packages, which are released together. A package that is not listed under a release did not change.
 
+## @devfn/testing 0.1.2
+
+Only `@devfn/testing` changed. It now depends on the packages of DevFn 0.3.0.
+
+### Changed
+
+- The networking qualification checks expect DevFn 0.3.0: a second `up` returns the running lifecycle, `status` and `down` use their new exit codes, and an interrupted start is recovered with `restart` (DEV-24).
+- A qualification run also stops the proxy supervisor it started (DEV-115).
+
 ## 0.3.0
 
 `@devfn/cli`, `@devfn/core` and `@devfn/proxy` 0.3.0, `@devfn/ports` 0.2.4, `@devfn/processes` 0.1.5 and `@devfn/compose` 0.1.5 (dependency versions only).
