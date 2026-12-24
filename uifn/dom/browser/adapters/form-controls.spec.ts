@@ -41,9 +41,9 @@ test('a whole date and a decimal number can be typed from the keyboard', async (
   expect(await app(page, 'amount')).toBe('1.5');
 
   const date = page.getByLabel('Date');
-  // WebKit has a date editor on macOS only. On Linux even a plain date field ignores the keyboard, so the date is set
+  // This WebKit build does not take typed dates (a bare date field without UIfn behaves the same), so the date is set
   // the way a picker does.
-  if (browserName === 'webkit' && process.platform !== 'darwin') {
+  if (browserName === 'webkit') {
     await date.fill('2026-12-24');
   } else {
     await date.click({ position: { x: 8, y: 8 } });
