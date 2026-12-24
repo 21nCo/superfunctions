@@ -381,6 +381,18 @@ describe("cookie frames", () => {
     for (const view of [decoded.small, decoded.wide, decoded.data]) expect(view.buffer).toBe(decoded.buffer);
   });
 
+  it("accepts overlapping views and refuses them once listing their items would take long", () => {
+    const buffer = new ArrayBuffer(128 * KIB);
+    const views = (count: number) => Array.from({ length: count }, () => new Uint8Array(buffer));
+    expect(decodeCookieFrame(encodeCookieFrame(views(15), meter()))).toHaveLength(15);
+
+    const list = views(400);
+    const { counts } = countListings(() => {
+      expect(() => encodeCookieFrame(list, meter())).toThrow(causedBy("overlapping views"));
+    });
+    expect(list.filter((view) => counts.has(view)).length).toBeLessThan(20);
+  });
+
   it("refuses a long array before looking at its items", () => {
     const { counts } = countListings(() => {
       for (const list of [new Array(300 * KIB), Array(300 * KIB).fill(0), new Array(2 ** 32 - 1)]) {

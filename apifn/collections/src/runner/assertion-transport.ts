@@ -8,6 +8,8 @@ const MAX_BIGINT = (1n << BigInt(MAX_BIGINT_BYTES * 8)) - 1n;
 /** Structured-clone framing around the message itself. */
 const FRAME_OVERHEAD_BYTES = 64;
 const MAX_FRAME_BYTES = TRANSPORT_CHUNK_BYTES - FRAME_OVERHEAD_BYTES;
+/** View items that may be listed for one value. Views of one buffer add almost nothing to its size. */
+const MAX_LISTED_ITEMS = 8 * MAX_FRAME_BYTES;
 
 // Read through the built-in getters, captured at load: a script can shadow the properties.
 const getter = (prototype: object, key: PropertyKey) => Object.getOwnPropertyDescriptor(prototype, key)?.get;
@@ -63,15 +65,16 @@ const VIEW_TYPES = [
  * prototype arrives as an ordinary object.
  *
  * Refused are instances of other classes, hidden and symbol properties, getters, arrays with gaps or
- * named properties, resizable and shared buffers, and BigInts of more than 8,192 bits. One case cannot
- * be recognised: an instance of a class written in JavaScript, such as Headers, whose prototype was
- * replaced by that of a plain object.
+ * named properties, resizable and shared buffers, BigInts of more than 8,192 bits, and views that
+ * together show the same buffers many times over. One case cannot be recognised: an instance of a
+ * class written in JavaScript, such as Headers, whose prototype was replaced by that of a plain object.
  */
 class Pieces {
   private size = 0;
   private readonly pieces: (number | Uint8Array | [text: string, encoding: BufferEncoding])[] = [];
   private readonly ids = new Map<object, number>();
   private nextId = 0;
+  private listedItems = 0;
 
   constructor(value: unknown, private readonly limit: number) {
     this.add(value, 0);
@@ -156,7 +159,10 @@ class Pieces {
     this.count(offset);
     this.count(length);
     this.add(buffer, depth + 1);
-    this.requireKeys(view, typed ? typedArrayLength.call(view) : 0);
+    const items = typed ? typedArrayLength.call(view) : 0;
+    this.listedItems += items;
+    if (this.listedItems > MAX_LISTED_ITEMS) throw unsupported("A value with this many overlapping views");
+    this.requireKeys(view, items);
   }
 
   /** Refuses an object with properties besides its content, also hidden ones, or an array with gaps. */
