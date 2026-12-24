@@ -1091,8 +1091,10 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
   }
 
   // Whether the session's key is its own (see deleteOwnUnpublishedObject), and storage can delete it.
+  // A version ID alone does not prove it: before server 0.4.1 a completion recorded one for a shared
+  // key, and an abort or a part request racing it could still move that session off 'completed'.
   function ownsFinalObject(session: UploadSession): boolean {
-    return !!storage.deleteObject && !!session.completionVersionId;
+    return !!storage.deleteObject && !!session.completionVersionId && isUploadKey(session.storageKey);
   }
 
   // Deletes the session's own final object unless something may still use it:
@@ -3207,11 +3209,8 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         // sessions that a version or artifact references anyway. Each session's
         // storage target is the snapshot's: its objects are deleted only from
         // the target they were checked on.
-        // For a session not refused, a version ID alone does not prove the key
-        // is its own: before server 0.4.1 a completion recorded one for a shared
-        // key, and an abort racing it could still end that session as aborted.
         const mayOwnFinalizedObject = (session: UploadSession) =>
-            session.uploadMode !== 'proxy' && ownsFinalObject(session) && isUploadKey(session.storageKey);
+            session.uploadMode !== 'proxy' && ownsFinalObject(session);
         const candidateRefs = new Set<string>();
         // The completed sessions to clean up: those finished above, and those
         // whose failed cleanup kept their part rows (see deleteCompletedUploads).

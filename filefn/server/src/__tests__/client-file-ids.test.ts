@@ -4504,6 +4504,47 @@ describe('expiry cleanup keeps its record until storage confirms removal', () =>
     await expect(importKey()).resolves.toMatchObject({ created: true });
   });
 
+  /**
+   * A multipart session as server 0.4.0 could leave it: a part request racing its
+   * completion set it back to in_progress after the completion had recorded a version,
+   * and the file has since been replaced. Its plain key now holds another old upload's
+   * object, which has a different size and which nothing uses.
+   */
+  async function reopenedOldSession() {
+    const database = memoryAdapter();
+    const app = createApp({ mode: 'multipart', database });
+    const { objects, storage } = app.fixture;
+    const staged = await app.stage('user_a', CLIENT_ID, 'the first content of this file');
+    expect((await (await app.stage('user_a', CLIENT_ID, 'its replacement')).complete()).status).toBe(200);
+    await useOldKey(database, objects, staged.uploadSessionId, { completionVersionId: 'ver_test0001_test01' });
+    objects.set(OLD_KEY, Buffer.from(STITCHED));
+    storage.completeMultipartUpload = async () => {
+      throw Object.assign(new Error('test-upload-already-completed'), { name: 'NoSuchUpload' });
+    };
+    const importKey = importBeforeDelete(app, OLD_KEY);
+    const expectKept = async () => {
+      expect(objects.has(OLD_KEY)).toBe(true);
+      await expect(importKey()).resolves.toMatchObject({ created: true });
+    };
+    return { app, database, staged, expectKept };
+  }
+
+  it('a completion refused on its size keeps the object at the key of a reopened old session', async () => {
+    const { staged, expectKept } = await reopenedOldSession();
+    expect((await staged.complete()).status).toBe(409);
+    await expectKept();
+  });
+
+  it('the sweep keeps the object at the key of a reopened old session a completion call ended as expired', async () => {
+    const { app, database, staged, expectKept } = await reopenedOldSession();
+    await expire(database, staged.uploadSessionId);
+    expect((await staged.complete()).status).toBe(410);
+    expect((await rawSession(database, staged.uploadSessionId))!.status).toBe('refused');
+    await app.fileFn.services.uploads.cleanupExpiredSessions();
+    expect(await rawSession(database, staged.uploadSessionId)).toBeNull();
+    await expectKept();
+  });
+
   /** The `files` row an import of `storageKey` wrote before importObject refused upload keys. */
   async function seedImportFileRow(database: Adapter, storageKey: string, fileId: string, versionId = deriveImportId('ver', storageRef('durable', storageKey))) {
     const now = new Date().toISOString();
