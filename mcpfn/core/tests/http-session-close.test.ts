@@ -13,6 +13,8 @@ import {
 
 const fake = vi.hoisted(() => ({
   dispatched: [] as string[],
+  // Teardowns that ran, not close() calls: like the SDK, a repeat does nothing.
+  tornDown: [] as (string | undefined)[],
   closeStarted: undefined as (() => void) | undefined,
   closeGate: undefined as Promise<void> | undefined,
 }));
@@ -21,6 +23,7 @@ vi.mock("@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js", () => (
   WebStandardStreamableHTTPServerTransport: class {
     sessionId?: string;
     onclose?: () => void;
+    private closed = false;
     constructor(private readonly options: {
       sessionIdGenerator: () => string;
       onsessioninitialized?: (id: string) => Promise<void>;
@@ -29,6 +32,9 @@ vi.mock("@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js", () => (
     async start() {}
     async send() {}
     async close() {
+      if (this.closed) return;
+      this.closed = true;
+      fake.tornDown.push(this.sessionId);
       fake.closeStarted?.();
       await fake.closeGate;
       this.onclose?.();
@@ -57,6 +63,7 @@ async function setup(options: McpFnWebStandardHandlerOptions<undefined> = {}) {
   const server = createMcpFnServer({ info: { name: "session-close", version: "1.0.0" }, registry: new McpFnRegistry() });
   const children: McpFnServer<undefined>[] = [];
   const childClosed = vi.fn();
+  const protocolClosed = vi.fn();
   const onClosed = vi.fn();
   let next = 0;
   const handler = await server.createWebStandardHandler({
@@ -66,6 +73,11 @@ async function setup(options: McpFnWebStandardHandlerOptions<undefined> = {}) {
     // A host can wrap close() to release what it holds for the session.
     configureRequestServer: (child) => {
       const index = children.push(child);
+      const closeProtocol = child.protocol.close.bind(child.protocol);
+      child.protocol.close = async () => {
+        protocolClosed(index);
+        await closeProtocol();
+      };
       const close = child.close.bind(child);
       child.close = async () => {
         childClosed(index);
@@ -78,13 +90,14 @@ async function setup(options: McpFnWebStandardHandlerOptions<undefined> = {}) {
     method,
     headers: sessionId ? { "mcp-session-id": sessionId } : {},
   }));
-  return { server, children, childClosed, onClosed, send };
+  return { server, children, childClosed, protocolClosed, onClosed, send };
 }
 type Context = Awaited<ReturnType<typeof setup>>;
 
 describe("HTTP session close with a fake transport (MCP-NEW-06)", () => {
   beforeEach(() => {
     fake.dispatched.length = 0;
+    fake.tornDown.length = 0;
     fake.closeStarted = undefined;
     fake.closeGate = undefined;
   });
@@ -96,6 +109,7 @@ describe("HTTP session close with a fake transport (MCP-NEW-06)", () => {
     expect((await send("DELETE", "session-1")).status).toBe(404);
     expect(fake.dispatched).toEqual([]);
     await vi.waitFor(() => expect(onClosed).toHaveBeenCalledExactlyOnceWith("session-1"));
+    expect(fake.tornDown).toEqual(["session-1"]);
     const fresh = await send("POST");
     expect(fresh.status).toBe(200);
     expect(fresh.headers.get("mcp-session-id")).toBe("session-2");
@@ -145,7 +159,21 @@ describe("HTTP session close with a fake transport (MCP-NEW-06)", () => {
     gate.resolve();
     expect((await removing).status).toBe(200);
     await closing;
+    // DELETE's close and the direct one above share a single server teardown.
+    expect(context.childClosed.mock.calls).toEqual([[1], [1]]);
+    expect(context.protocolClosed.mock.calls).toEqual([[1]]);
     await expectClosedOnce(context);
+  });
+
+  it("releases the handler's session state from a closed request server", async () => {
+    const { children, send } = await setup();
+    await send("POST");
+    const [child] = children;
+    expect(child).toHaveProperty("closeSession", expect.any(Function));
+    await child!.close();
+    await vi.waitFor(() => expect(child).toHaveProperty("closeSession", undefined));
+    await child!.close();
+    expect(fake.tornDown).toEqual(["session-1"]);
   });
 
   it("makes a parent close wait for the cleanup of a session that is closing", async () => {

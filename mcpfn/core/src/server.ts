@@ -559,10 +559,10 @@ export class McpFnServer<TContext = undefined> {
   // Increases on every close(), so a request that started before a close
   // cannot create a session after it.
   private closeGeneration = 0;
-  // Set on an HTTP session's own server: drops the session's route as soon as
-  // that server starts to close, before its transport reports the closure, and
-  // hands over the running teardown so session cleanup does not start another.
-  private onCloseStarted?: (teardown: Promise<void>) => void;
+  // Set on an HTTP session's own server until its teardown ends: drops the
+  // session's route as soon as that server starts to close, before its
+  // transport reports the closure, and shares one teardown between closes.
+  private closeSession?: () => Promise<void>;
 
   constructor(input: McpFnServerOptions<TContext>) {
     const options: McpFnServerOptions<TContext> = {
@@ -1508,7 +1508,7 @@ export class McpFnServer<TContext = undefined> {
       });
       let disposed = false;
       let closing: Promise<void> | undefined;
-      // The teardown of a close() call made on the session's own server.
+      // The one teardown of the session's own server, once a close started it.
       let serverTeardown: Promise<void> | undefined;
       let lastActivity = performance.now();
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -1543,6 +1543,8 @@ export class McpFnServer<TContext = undefined> {
               }
             } finally {
               detach();
+              // A closed server that the host keeps must not retain this handler.
+              requestServer.closeSession = undefined;
               await notifyClosed();
             }
           } finally {
@@ -1623,9 +1625,10 @@ export class McpFnServer<TContext = undefined> {
         },
       };
       admitted.add(session);
-      requestServer.onCloseStarted = (teardown) => {
-        serverTeardown ??= teardown;
+      requestServer.closeSession = () => {
+        serverTeardown ??= requestServer.teardown();
         expire();
+        return serverTeardown;
       };
       this.requestServers.add(requestServer);
       this.httpTransportClosers.set(requestServer, () => stopSession().catch(() => undefined));
@@ -1850,9 +1853,7 @@ export class McpFnServer<TContext = undefined> {
 
   async close(): Promise<void> {
     this.closeGeneration += 1;
-    const teardown = this.teardown();
-    this.onCloseStarted?.(teardown);
-    return teardown;
+    return this.closeSession ? this.closeSession() : this.teardown();
   }
 
   private async teardown(): Promise<void> {
