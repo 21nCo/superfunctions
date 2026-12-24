@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
+import { mount as mountComponent, unmount as unmountComponent } from 'svelte';
 import AccordionHarness from './fixtures/AccordionHarness.svelte';
 import FileUploadPickerHarness from './fixtures/FileUploadPickerHarness.svelte';
 import { settle } from './typing-support';
@@ -162,6 +163,25 @@ describe('the FileUpload input', () => {
     byId<HTMLFormElement>('form').reset();
     await settle();
     expect(reported()).toEqual([['a.txt'], []]);
+  });
+
+  it.each(['stops the reset event', 'is in a shadow root'])('is cleared once when its form %s', async (where) => {
+    const host = document.body.appendChild(document.createElement('div'));
+    const target = where === 'is in a shadow root' ? host.attachShadow({ mode: 'open' }) : host;
+    const onFiles = vi.fn();
+    const view = mountComponent(FileUploadPickerHarness, { target, props: { onFiles } });
+    await settle();
+    const form = target.querySelector<HTMLFormElement>('[data-testid=form]')!;
+    form.addEventListener('reset', (event) => event.stopPropagation());
+    const node = target.querySelector<HTMLInputElement>('input')!;
+    node.files = fileList([file('a.txt')]);
+    node.dispatchEvent(new Event('change', { bubbles: true }));
+    await settle();
+    form.reset();
+    await settle();
+    expect(onFiles.mock.calls.map(([files]) => names(files))).toEqual([['a.txt'], []]);
+    await unmountComponent(view);
+    host.remove();
   });
 
   it('keeps the choice when the app prevents the click that would open the picker', async () => {

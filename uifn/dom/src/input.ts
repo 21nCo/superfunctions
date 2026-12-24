@@ -8,7 +8,7 @@ import type {
   UIFnSelectionController,
   UIFnTextInputController,
 } from '@uifn/core/primitives';
-import { createUIFnFormBridge, type UIFnFormBridge } from './form';
+import { createUIFnFormBridge, createUIFnNativeFormResetBinding, type UIFnFormBridge } from './form';
 import type { UIFnDomPlatform } from './platform';
 
 export interface UIFnInputDomBinding {
@@ -260,7 +260,8 @@ export function createUIFnFileInputBinding(
     update();
   });
   const form = input.form ?? owner.closest('form');
-  const releaseReset = form ? scope.on('reset', (event) => { if (event.target === form) controller.actions.reset(); }) : () => undefined;
+  // On the form itself: a reset event does not leave a shadow root, and the app can stop it.
+  const formReset = form ? createUIFnNativeFormResetBinding(scope, form, () => controller.actions.reset()) : null;
   const releaseResource = scope.track('formBridge', () => undefined, `${controller.state.ids.root ?? owner.id}-file-binding`);
   return {
     formBridge: null,
@@ -268,7 +269,7 @@ export function createUIFnFileInputBinding(
       if (destroyed) return;
       destroyed = true;
       controller.actions.setFieldsetDisabled(false);
-      releaseReset();
+      formReset?.destroy();
       releaseFieldset();
       releaseListener();
       unsubscribe();
