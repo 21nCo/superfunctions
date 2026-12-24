@@ -13,3 +13,7 @@ export const accepted: ButtonRootOwnProps[] = [
 export const submit: ButtonRootOwnProps = { href: '/x', type: 'submit' };
 // @ts-expect-error a link has no pressed state
 export const pressed: ButtonRootOwnProps = { href: '/x', pressed: true };
+// @ts-expect-error a button has no target
+export const target: ButtonRootOwnProps = { target: '_blank' };
+// The styled Button picks props off this type: the pick must stay simple enough for TypeScript.
+export const picked: Pick<ButtonRootOwnProps, 'ref'> = {};
