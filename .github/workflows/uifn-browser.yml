@@ -28,9 +28,12 @@ on:
 permissions:
   contents: read
 
-# A newer push supersedes a PR's run; every dev push keeps its own run as evidence.
+# A newer push to a pull request cancels its older run. Pushes to one branch
+# share a group too: the run that has it finishes, and of the runs waiting
+# behind it GitHub keeps only the newest. Manual runs and re-runs get a group of
+# their own, so re-running an older commit never cancels the current one.
 concurrency:
-  group: uifn-browser-${{ github.event.pull_request.number || github.sha }}
+  group: uifn-browser-${{ github.run_attempt == '1' && (github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && github.ref) || format('run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
