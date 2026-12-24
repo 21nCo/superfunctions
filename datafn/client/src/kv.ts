@@ -13,6 +13,13 @@ import type { DatafnSignalCacheOptions } from "./signals/options.js";
 // Re-export for convenience
 export { kvId, KV_RESOURCE_NAME } from "@datafn/core";
 
+/**
+ * `kv.set` is sent as a `merge` operation, like `kv.merge`. This mutation id
+ * prefix is what marks it as replacing the whole value; the server relies on
+ * the same prefix.
+ */
+export const KV_SET_MUTATION_ID_PREFIX = "kv-set-";
+
 export interface DatafnKvApi {
   get<T = unknown>(key: string): Promise<T | null>;
   set<T = unknown>(
@@ -132,7 +139,7 @@ export function createKvApi(deps: KvApiDeps): DatafnKvApi {
           id,
           record: { value },
           clientId,
-          mutationId: `kv-set-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+          mutationId: `${KV_SET_MUTATION_ID_PREFIX}${Date.now()}-${Math.random().toString(36).slice(2)}`,
           context: params?.context,
         } as any)) as any;
 
@@ -159,7 +166,7 @@ export function createKvApi(deps: KvApiDeps): DatafnKvApi {
               id,
               record: { value },
               clientId,
-              mutationId: `kv-set-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+              mutationId: `${KV_SET_MUTATION_ID_PREFIX}${Date.now()}-${Math.random().toString(36).slice(2)}`,
               context: params?.context,
             },
             params.debounceMs,
