@@ -33,7 +33,10 @@ export interface PreparedIcon extends PreparedArtwork {
   };
 }
 
-export type Emitter = (icons: readonly PreparedIcon[], options: Pick<IconFnConfig, "spriteUrl">) => GeneratedFile[];
+export type Emitter = (icons: readonly PreparedIcon[], options: {
+  spriteUrl?: string;
+  extensionlessImports?: boolean;
+}) => GeneratedFile[];
 
 type Framework = IconFnConfig["targets"][number]["framework"];
 export const emitters: Partial<Record<Framework, Emitter>> = { react: emitReact, svg: emitSvg, svelte: emitSvelte, sprite: emitSprite };
