@@ -534,28 +534,23 @@ describe('createDownloadDescriptorCache', () => {
       await expect(p2).rejects.toThrow();
       expect(cache.size).toBe(0);
 
-      // Custom clone throwing on the second waiter rejects every waiter without storing.
-      let cloneCalls = 0;
-      const flakyCloneCache = createDownloadDescriptorCache({
+      // A delivery copy that is refused rejects every waiter without storing.
+      const refusedCopyCache = createDownloadDescriptorCache<DownloadDescriptor & { then?: string }>({
         scope: SCOPE_A,
         now: clock.now,
         defaultTtlMs: 60_000,
-        clone: (value) => {
-          cloneCalls += 1;
-          if (cloneCalls === 3) throw new Error('clone failed on waiter 2');
-          return { url: value.url, headers: value.headers ? { ...value.headers } : undefined };
-        },
+        validate: (value) => ({ ...(value as DownloadDescriptor), then: 'refused on delivery' }),
       });
       const d2 = createDeferred<ResolvedDownloadDescriptor>();
-      const q1 = flakyCloneCache.resolve({ fileId: 'file_flaky_clone', versionId: 'ver_1', intent: 'preview' }, () => d2.promise);
-      const q2 = flakyCloneCache.resolve({ fileId: 'file_flaky_clone', versionId: 'ver_1', intent: 'preview' }, () => d2.promise);
-      d2.resolve(makeBoundResult('flaky', SCOPE_A));
-      await expect(q1).rejects.toThrow('clone failed on waiter 2');
-      await expect(q2).rejects.toThrow('clone failed on waiter 2');
-      expect(flakyCloneCache.size).toBe(0);
+      const q1 = refusedCopyCache.resolve({ fileId: 'file_refused_copy', versionId: 'ver_1', intent: 'preview' }, () => d2.promise);
+      const q2 = refusedCopyCache.resolve({ fileId: 'file_refused_copy', versionId: 'ver_1', intent: 'preview' }, () => d2.promise);
+      d2.resolve(makeBoundResult('refused', SCOPE_A));
+      await expect(q1).rejects.toThrow('must not have a then property');
+      await expect(q2).rejects.toThrow('must not have a then property');
+      expect(refusedCopyCache.size).toBe(0);
     });
 
-    it('keeps invalidation effective when shouldCache or clone synchronously invalidates the entry', async () => {
+    it('keeps invalidation effective when shouldCache or a field read while copying synchronously invalidates the entry', async () => {
       const clock = createClock();
       let cacheRef!: ReturnType<typeof createDownloadDescriptorCache>;
       cacheRef = createDownloadDescriptorCache({
@@ -574,22 +569,24 @@ describe('createDownloadDescriptorCache', () => {
       expect(cacheRef.size).toBe(0);
       expect(cacheRef.peek({ fileId: 'file_reentrant_1', versionId: 'ver_1', intent: 'preview' })).toBeUndefined();
 
-      let cloneCacheRef!: ReturnType<typeof createDownloadDescriptorCache<DownloadDescriptor>>;
-      cloneCacheRef = createDownloadDescriptorCache<DownloadDescriptor>({
+      let copyCacheRef!: ReturnType<typeof createDownloadDescriptorCache<DownloadDescriptor>>;
+      copyCacheRef = createDownloadDescriptorCache<DownloadDescriptor>({
         scope: SCOPE_A,
         now: clock.now,
         defaultTtlMs: 60_000,
-        clone: (value) => {
-          cloneCacheRef.invalidate({ fileId: 'file_reentrant_2' });
-          return { url: value.url };
-        },
+        validate: (value) => ({
+          get url() {
+            copyCacheRef.invalidate({ fileId: 'file_reentrant_2' });
+            return (value as DownloadDescriptor).url;
+          },
+        }),
       });
 
       await expect(
-        cloneCacheRef.resolve({ fileId: 'file_reentrant_2', versionId: 'ver_1', intent: 'preview' }, async () => makeBoundResult('r2', SCOPE_A)),
+        copyCacheRef.resolve({ fileId: 'file_reentrant_2', versionId: 'ver_1', intent: 'preview' }, async () => makeBoundResult('r2', SCOPE_A)),
       ).rejects.toMatchObject({ code: 'FILEFN_DESCRIPTOR_CACHE_STALE_RESPONSE' });
-      expect(cloneCacheRef.size).toBe(0);
-      expect(cloneCacheRef.peek({ fileId: 'file_reentrant_2', versionId: 'ver_1', intent: 'preview' })).toBeUndefined();
+      expect(copyCacheRef.size).toBe(0);
+      expect(copyCacheRef.peek({ fileId: 'file_reentrant_2', versionId: 'ver_1', intent: 'preview' })).toBeUndefined();
     });
 
     it.each([
@@ -598,69 +595,67 @@ describe('createDownloadDescriptorCache', () => {
       ['scope switch', (c: ReturnType<typeof createDownloadDescriptorCache>) => c.setScope(SCOPE_B_PRINCIPAL), 'FILEFN_DESCRIPTOR_CACHE_STALE_RESPONSE'],
       ['sign-out', (c: ReturnType<typeof createDownloadDescriptorCache>) => c.setScope(null), 'FILEFN_DESCRIPTOR_CACHE_STALE_RESPONSE'],
       ['dispose', (c: ReturnType<typeof createDownloadDescriptorCache>) => c.dispose(), 'FILEFN_DESCRIPTOR_CACHE_DISPOSED'],
-    ] as const)('rejects warm hit and suppresses peek when clone synchronously triggers %s', async (_label, mutate, expectedCode) => {
+    ] as const)('rejects warm hit and suppresses peek when the clock read after copying synchronously triggers %s', async (_label, mutate, expectedCode) => {
       const clock = createClock();
-      let armed = false;
+      // A lookup reads the clock once before it copies the entry, then again after.
+      let readsUntilMutation = 0;
       let cache!: ReturnType<typeof createDownloadDescriptorCache<DownloadDescriptor>>;
       cache = createDownloadDescriptorCache<DownloadDescriptor>({
         scope: SCOPE_A,
-        now: clock.now,
-        defaultTtlMs: 60_000,
-        clone: (value) => {
-          if (armed) mutate(cache);
-          return { url: value.url, headers: value.headers ? { ...value.headers } : undefined };
+        now: () => {
+          if (readsUntilMutation > 0 && --readsUntilMutation === 0) mutate(cache);
+          return clock.now();
         },
+        defaultTtlMs: 60_000,
       });
       const req = { fileId: 'file_hit', versionId: 'ver_1', intent: 'preview' as const };
       await cache.resolve(req, async () => makeBoundResult('warm', SCOPE_A));
       expect(cache.size).toBe(1);
 
-      armed = true;
+      readsUntilMutation = 2;
       await expect(cache.resolve(req, async () => makeBoundResult('unused', SCOPE_A))).rejects.toMatchObject({
         code: expectedCode,
       });
+      expect(readsUntilMutation).toBe(0);
       expect(cache.size).toBe(0);
 
-      // Same check on peek(): never returns a descriptor invalidated/disposed/switched by clone.
-      let peekArmed = false;
+      // Same check on peek(): never returns a descriptor invalidated/disposed/switched while it runs.
+      let peekReadsUntilMutation = 0;
       let peekCache!: ReturnType<typeof createDownloadDescriptorCache<DownloadDescriptor>>;
       peekCache = createDownloadDescriptorCache<DownloadDescriptor>({
         scope: SCOPE_A,
-        now: clock.now,
-        defaultTtlMs: 60_000,
-        clone: (value) => {
-          if (peekArmed) mutate(peekCache);
-          return { url: value.url, headers: value.headers ? { ...value.headers } : undefined };
+        now: () => {
+          if (peekReadsUntilMutation > 0 && --peekReadsUntilMutation === 0) mutate(peekCache);
+          return clock.now();
         },
+        defaultTtlMs: 60_000,
       });
       await peekCache.resolve(req, async () => makeBoundResult('warm-peek', SCOPE_A));
-      peekArmed = true;
+      peekReadsUntilMutation = 2;
       expect(peekCache.peek(req)).toBeUndefined();
+      expect(peekReadsUntilMutation).toBe(0);
       expect(peekCache.size).toBe(0);
     });
 
-    it('reloads instead of serving stale entry if clone advances clock past expiry', async () => {
+    it('reloads instead of serving stale entry if the clock passes expiry while the entry is copied', async () => {
       const clock = createClock(100_000);
-      let advanceOnClone = false;
+      let readsUntilAdvance = 0;
       const cache = createDownloadDescriptorCache({
         scope: SCOPE_A,
-        now: clock.now,
+        // The first read of a lookup comes before the copy, the second after it.
+        now: () => {
+          if (readsUntilAdvance > 0 && --readsUntilAdvance === 0) clock.advance(16_000);
+          return clock.now();
+        },
         defaultTtlMs: 20_000,
         expirySkewMs: 5_000,
-        clone: (value) => {
-          if (advanceOnClone) {
-            advanceOnClone = false;
-            clock.advance(16_000);
-          }
-          return { url: value.url, headers: value.headers ? { ...value.headers } : undefined };
-        },
       });
-      const req = { fileId: 'file_clock_clone', versionId: 'ver_1', intent: 'preview' as const };
+      const req = { fileId: 'file_clock_copy', versionId: 'ver_1', intent: 'preview' as const };
       let calls = 0;
       const loader = vi.fn(async () => makeBoundResult(`v${++calls}`, SCOPE_A));
 
       expect((await cache.resolve(req, loader)).url).toContain('/v1');
-      advanceOnClone = true;
+      readsUntilAdvance = 2;
       expect((await cache.resolve(req, loader)).url).toContain('/v2');
       expect(loader).toHaveBeenCalledTimes(2);
     });
@@ -1724,7 +1719,7 @@ describe('createDownloadDescriptorCache', () => {
       await cache.resolve(req, async () => makeBoundResult('warm-hit', polledScope));
       expect(cache.size).toBe(1);
 
-      // On warm hit resolve(): poll 1 = resolveTarget, poll 2 = pre-lookup, poll 3 = after clone, poll 4 = final poll after readNow.
+      // On warm hit resolve(): poll 1 = resolveTarget, poll 2 = pre-lookup, poll 3 = after the copy, poll 4 = final poll after readNow.
       pollCount = 0;
       abortTarget = new AbortController();
       await expect(
@@ -2075,6 +2070,10 @@ describe('createDownloadDescriptorCache', () => {
       ['a SharedArrayBuffer', () => new SharedArrayBuffer(4)],
       ['a view on a SharedArrayBuffer', () => new Uint8Array(new SharedArrayBuffer(4))],
       ['a class instance', () => new (class Custom { value = 1; })()],
+      ['a non-enumerable field', () => Object.defineProperty({ kept: 1 }, 'hidden', { value: 2 })],
+      ['a non-enumerable array item', () => Object.defineProperty(['kept'], 1, { value: 'hidden' })],
+      ['a symbol-named field', () => ({ kept: 1, [Symbol('hidden')]: 2 })],
+      ['a date with a non-enumerable field', () => Object.defineProperty(new Date(0), 'hidden', { value: 2 })],
     ] as const)('refuses a descriptor holding %s before binding verification', async (_label, makeContent) => {
       interface BinaryDescriptor { url: string; nested: { content: unknown }[] }
       const verifyBinding = vi.fn(() => true);
@@ -2146,64 +2145,89 @@ describe('createDownloadDescriptorCache', () => {
       expect(new Set(delivered)).toEqual(new Set([false, true]));
     });
 
-    it('refuses a custom copy with a then property, which fulfilment would run', async () => {
+    it('refuses a validated descriptor with a non-enumerable then without reading it', async () => {
       const then = vi.fn();
-      const cache = createDownloadDescriptorCache({
+      const cache = createDownloadDescriptorCache<DownloadDescriptor>({
         scope: SCOPE_A,
         now: createClock().now,
-        clone: (descriptor) => Object.defineProperty({ ...descriptor }, 'then', { get: then }),
+        validate: (value) => Object.defineProperty({ ...(value as DownloadDescriptor) }, 'then', { get: then }),
       });
       await expect(
         cache.resolve({ fileId: 'file_then', versionId: 'ver_1', intent: 'download' }, async () => makeBoundResult('then', SCOPE_A)),
-      ).rejects.toThrow('must not have a then property');
+      ).rejects.toThrow('every field must be enumerable');
       expect(then).not.toHaveBeenCalled();
     });
 
-    it('refuses a custom copy with a then property on a cache hit too', async () => {
-      const then = vi.fn();
-      let addThen = false;
-      const cache = createDownloadDescriptorCache({
-        scope: SCOPE_A,
-        now: createClock().now,
-        defaultTtlMs: 60_000,
-        clone: (descriptor) => (addThen ? Object.defineProperty({ ...descriptor }, 'then', { get: then }) : { ...descriptor }),
+    /** Makes every object inherit a `then` that only records the descriptors it is read from. */
+    function inheritThen(): { reads: unknown[]; restore: () => void } {
+      const reads: unknown[] = [];
+      Object.defineProperty(Object.prototype, 'then', {
+        configurable: true,
+        get(this: unknown) {
+          if (typeof this === 'object' && this !== null && Object.hasOwn(this, 'url')) reads.push(this);
+          return undefined;
+        },
       });
+      return { reads, restore: () => { delete (Object.prototype as { then?: unknown }).then; } };
+    }
+
+    it('refuses an inherited then on a cache hit too, without reading it', async () => {
+      const cache = createDownloadDescriptorCache({ scope: SCOPE_A, now: createClock().now, defaultTtlMs: 60_000 });
       const req = { fileId: 'file_then_hit', versionId: 'ver_1', intent: 'download' as const };
       const loader = vi.fn(async () => makeBoundResult('then-hit', SCOPE_A));
       await cache.resolve(req, loader);
-      addThen = true;
-      await expect(cache.resolve(req, loader)).rejects.toThrow('must not have a then property');
+      const inherited = inheritThen();
+      let hit: Promise<DownloadDescriptor>;
+      // A hit settles in this same turn.
+      try { hit = cache.resolve(req, loader); }
+      finally { inherited.restore(); }
+      await expect(hit).rejects.toThrow('must not have a then property');
       expect(loader).toHaveBeenCalledTimes(1);
-      expect(then).not.toHaveBeenCalled();
+      expect(inherited.reads).toEqual([]);
     });
 
-    it.each(['a load', 'a cache hit'] as const)('never runs a then read hidden by a proxy copy when delivering %s', async (delivery) => {
-      let armed = delivery === 'a load';
+    it('never reads an inherited then from a descriptor the built-in transport loaded', async () => {
+      let inherited: ReturnType<typeof inheritThen> | undefined;
+      const cache = createDownloadDescriptorCache<DownloadDescriptor>({
+        scope: SCOPE_A,
+        now: createClock().now,
+        getAuthHeaders: (scope) => testAuthHeaders(scope),
+        fetch: async () => new Response(JSON.stringify({ ok: true, data: makeDescriptor('built-in-then') }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+        validate: (value) => {
+          inherited = inheritThen();
+          return value as DownloadDescriptor;
+        },
+      });
+      let failure: unknown;
+      try { await cache.resolve({ fileId: 'file_built_in_then', versionId: 'ver_1', intent: 'download' }); }
+      catch (error) { failure = error; }
+      finally { inherited?.restore(); }
+      expect(failure).toMatchObject({ message: 'Download descriptor copies must not have a then property' });
+      expect(inherited?.reads).toEqual([]);
+    });
+
+    it.each(['a load', 'a cache hit'] as const)('never runs a then read hidden by a proxy from validate when delivering %s', async (delivery) => {
       const thenRead = vi.fn();
-      const cache = createDownloadDescriptorCache({
+      const cache = createDownloadDescriptorCache<DownloadDescriptor>({
         scope: SCOPE_A,
         now: createClock().now,
         defaultTtlMs: 60_000,
-        clone: (descriptor) => {
-          const copy = { ...descriptor };
-          if (!armed) return copy;
-          return new Proxy(copy, {
-            get(target, key, receiver) {
-              if (key === 'then') {
-                thenRead();
-                cache.setScope(null);
-              }
-              return Reflect.get(target, key, receiver);
-            },
-          });
-        },
+        validate: (value) => new Proxy({ ...(value as DownloadDescriptor) }, {
+          get(target, key, receiver) {
+            if (key === 'then') {
+              thenRead();
+              cache.setScope(null);
+            }
+            return Reflect.get(target, key, receiver);
+          },
+        }),
       });
       const req = { fileId: 'file_proxy_then', versionId: 'ver_1', intent: 'download' as const };
       const loader = vi.fn(async () => makeBoundResult('proxy-then', SCOPE_A));
-      if (!armed) {
-        await cache.resolve(req, loader);
-        armed = true;
-      }
+      if (delivery === 'a cache hit') await cache.resolve(req, loader);
       // Counted before the test reads the result, so only the cache's own reads are seen.
       const delivered = await cache.resolve(req, loader);
       expect(thenRead).not.toHaveBeenCalled();
@@ -2212,11 +2236,14 @@ describe('createDownloadDescriptorCache', () => {
       expect(loader).toHaveBeenCalledTimes(1);
     });
 
-    it('refuses a then property that a proxy copy only reveals when it is copied', async () => {
-      const cache = createDownloadDescriptorCache({
+    it('refuses a then property that a proxy from validate only reveals when it is copied', async () => {
+      const cache = createDownloadDescriptorCache<DownloadDescriptor>({
         scope: SCOPE_A,
         now: createClock().now,
-        clone: (descriptor) => new Proxy({ ...descriptor, then: 'hidden' }, { has: (target, key) => key !== 'then' && key in target }),
+        validate: (value) => new Proxy(
+          { ...(value as DownloadDescriptor), then: 'hidden' },
+          { has: (target, key) => key !== 'then' && key in target },
+        ),
       });
       await expect(
         cache.resolve({ fileId: 'file_proxy_reveal', versionId: 'ver_1', intent: 'download' }, async () => makeBoundResult('reveal', SCOPE_A)),

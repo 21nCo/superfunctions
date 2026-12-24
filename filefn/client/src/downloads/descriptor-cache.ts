@@ -184,16 +184,15 @@ export interface DownloadDescriptorCacheOptions<TDescriptor = DownloadDescriptor
    * available, cache reuse is disabled and only `expiresAt` can reject a response.
    */
   monotonicNow?: () => number;
+  /**
+   * Checks a loaded descriptor and returns it as plain data: primitives, arrays, plain
+   * objects and dates, with enumerable string-named fields only. The cache keeps a private
+   * copy of the result; `verifyBinding`, `shouldCache` and every caller receive their own.
+   * Anything the copy could not carry over, such as a binary buffer, a class instance or a
+   * non-enumerable field, is refused, and so is a top-level `then` field.
+   */
   validate?: (descriptor: unknown) => TDescriptor;
   shouldCache?: (descriptor: TDescriptor) => boolean;
-  /**
-   * Must return an independent copy. The cache keeps a private copy of each validated
-   * descriptor; `verifyBinding`, `shouldCache` and every caller receive their own.
-   * The default copies plain data only (primitives, arrays, plain objects, dates) and
-   * refuses anything else, such as binary buffers or class instances. What `resolve`
-   * returns is always a plain-data copy, so a custom copy must hold plain data only too.
-   */
-  clone?: (descriptor: TDescriptor) => TDescriptor;
 }
 
 export interface DownloadDescriptorCache<TDescriptor = DownloadDescriptor> {
@@ -528,28 +527,33 @@ function isResolvedWrapper<TDescriptor>(value: unknown): value is ResolvedDownlo
 }
 
 /**
- * Copies plain data only, reading each field once. Anything else is refused, because it may keep
- * sharing memory with its source (a `SharedArrayBuffer` or a view on one stays shared even
- * through `structuredClone`).
+ * Copies plain data only, reading each field once. Anything else is refused: a non-plain object
+ * may keep sharing memory with its source (a `SharedArrayBuffer` or a view on one stays shared
+ * even through `structuredClone`), and a non-enumerable or symbol-named field would be lost.
  */
-function defaultClone<T>(value: T, seen = new Map<unknown, unknown>()): T {
+function clonePlainData<T>(value: T, seen = new Map<unknown, unknown>()): T {
   if (typeof value === 'function' || typeof value === 'symbol') {
     throw new TypeError('Unable to clone non-serializable download descriptor');
   }
   if (value === null || typeof value !== 'object') return value;
   if (seen.has(value)) return seen.get(value) as T;
-  if (value instanceof Date) return new Date(Date.prototype.getTime.call(value)) as unknown as T;
   const isArray = Array.isArray(value);
+  const isDate = value instanceof Date;
   const proto: unknown = Object.getPrototypeOf(value);
   // A plain prototype is null or the root of its realm's chain.
-  if (!isArray && proto !== null && Object.getPrototypeOf(proto) !== null) {
-    throw new TypeError('Unable to clone non-plain download descriptor; validate or clone must reduce it to plain data');
+  if (!isArray && !isDate && proto !== null && Object.getPrototypeOf(proto) !== null) {
+    throw new TypeError('Unable to clone non-plain download descriptor; validate must reduce it to plain data');
   }
-  const out: object = isArray ? [] : {};
+  const out: object = isDate ? new Date(Date.prototype.getTime.call(value)) : isArray ? [] : {};
   seen.set(value, out);
   if (isArray) (out as unknown[]).length = value.length;
-  for (const [key, item] of Object.entries(value)) {
-    Object.defineProperty(out, key, { value: defaultClone(item, seen), writable: true, enumerable: true, configurable: true });
+  for (const key of Reflect.ownKeys(value)) {
+    if (isArray && key === 'length') continue;
+    if (typeof key === 'symbol' || !Object.prototype.propertyIsEnumerable.call(value, key)) {
+      throw new TypeError('Unable to clone non-plain download descriptor; every field must be enumerable and string-named');
+    }
+    const item = clonePlainData((value as Record<string, unknown>)[key], seen);
+    Object.defineProperty(out, key, { value: item, writable: true, enumerable: true, configurable: true });
   }
   return out as T;
 }
@@ -590,7 +594,7 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
   if (options.subscribeScope !== undefined && options.getScope === undefined) {
     throw new TypeError('subscribeScope requires getScope');
   }
-  for (const key of ['getScope', 'subscribeScope', 'getAuthHeaders', 'verifyBinding', 'resolve', 'fetch', 'now', 'monotonicNow', 'validate', 'shouldCache', 'clone'] as const) {
+  for (const key of ['getScope', 'subscribeScope', 'getAuthHeaders', 'verifyBinding', 'resolve', 'fetch', 'now', 'monotonicNow', 'validate', 'shouldCache'] as const) {
     if (options[key] !== undefined && typeof options[key] !== 'function') {
       throw new TypeError(`${key} must be a function`);
     }
@@ -641,8 +645,6 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
   const transportFetch = options.fetch;
   const validateFn = (options.validate ?? validateDescriptor) as (descriptor: unknown) => TDescriptor;
   const shouldCacheFn = options.shouldCache;
-  const hasCustomClone = options.clone !== undefined;
-  const cloneFn = options.clone ?? ((descriptor: TDescriptor) => defaultClone(descriptor));
 
   const entries = new Map<string, CacheEntry<TDescriptor>>();
   const inFlight = new Map<string, InFlightRecord<TDescriptor>>();
@@ -873,23 +875,16 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
     return { ...target, key: entryKeyOf(target), scopeKey: scopeKeyOf(scope) };
   }
 
-  function assertNoThen(copy: TDescriptor): void {
-    if (((typeof copy === 'object' && copy !== null) || typeof copy === 'function') && 'then' in copy) {
-      throw new TypeError('Download descriptor copies must not have a then property');
-    }
-  }
-
   /**
-   * Fulfilling a promise reads `then`, which must not run host code after the final fence. A
-   * custom copy can be a proxy that hides `then`, so callers get a plain copy the cache made.
+   * Fulfilling a promise reads `then`, which must not run host code after the final fence, so a
+   * copy that has one, its own or inherited from a changed prototype, is refused.
    */
   function cloneForCaller(descriptor: TDescriptor): TDescriptor {
-    const cloned = cloneFn(descriptor);
-    assertNoThen(cloned);
-    if (!hasCustomClone) return cloned;
-    const plain = defaultClone(cloned);
-    assertNoThen(plain);
-    return plain;
+    const cloned = clonePlainData(descriptor);
+    if (typeof cloned === 'object' && cloned !== null && 'then' in cloned) {
+      throw new TypeError('Download descriptor copies must not have a then property');
+    }
+    return cloned;
   }
 
   function storeEntry(key: string, entry: CacheEntry<TDescriptor>, now: ClockReading): void {
@@ -988,7 +983,7 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
       verified = true;
     }
     if (verifyBindingFn) {
-      const verifierCopy = cloneFn(snapshot);
+      const verifierCopy = clonePlainData(snapshot);
       bounds?.check();
       if (!ensureLiveOrSettle(record)) return;
       bounds?.check();
@@ -1250,7 +1245,7 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
               ...(transportTimeoutMs !== undefined ? { timeoutMs: transportTimeoutMs } : {}),
               ...(transportMaxResponseBytes !== undefined ? { maxResponseBytes: transportMaxResponseBytes } : {}),
             };
-            const builtInValidated = await descriptorOperation({ signal: record.controller.signal, ...transportBounds }, async (bounds) => {
+            await descriptorOperation({ signal: record.controller.signal, ...transportBounds }, async (bounds) => {
               // The scope poll is host code that can block past the deadline, so it is checked on both sides.
               const isLive = (): boolean => {
                 bounds.check();
@@ -1258,21 +1253,21 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
                 bounds.check();
                 return true;
               };
-              if (!isLive()) return undefined;
+              if (!isLive()) return;
               let rawHeaders: unknown;
               try {
                 rawHeaders = await untilCancelled(getAuthHeadersFn!(frozenScope, bounds.transportSignal), bounds);
               } catch {
                 // Deadline and cancellation reasons win; a provider's own error (which may carry
                 // credentials or response details) is never forwarded to cache callers.
-                if (!isLive()) return undefined;
+                if (!isLive()) return;
                 throw new Error('Download descriptor request failed');
               }
-              if (!isLive()) return undefined;
+              if (!isLive()) return;
               try {
                 boundAuthHeaders = normalizeAuthHeaders(rawHeaders, true);
               } catch (error) {
-                if (!isLive()) return undefined;
+                if (!isLive()) return;
                 throw error;
               }
               bounds.check();
@@ -1296,15 +1291,15 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
                 signal: bounds.signal,
                 ...transportBounds,
               });
-              if (!isLive()) return undefined;
-              const descriptor = cloneFn(validateFn(rawDescriptor));
-              if (!isLive()) return undefined;
+              if (!isLive()) return;
+              const descriptor = clonePlainData(validateFn(rawDescriptor));
+              if (!isLive()) return;
               await verifyResolvedBinding(descriptor, null, record, makeContext(bounds.transportSignal), true, bounds);
-              if (!isLive()) return undefined;
-              return descriptor;
+              if (!isLive()) return;
+              // Assigned, not returned: resolving a promise with it would read `then`.
+              validated = descriptor;
             });
             if (!ensureLiveOrSettle(record)) return;
-            validated = builtInValidated as TDescriptor;
           } else {
             // Host code (the caller's signal, a scope poll) may have ended the session since the lookup check.
             if (!ensureLiveOrSettle(record)) return;
@@ -1319,7 +1314,7 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
             const rawResult = await effectiveLoader(context);
             if (!ensureLiveOrSettle(record)) return;
             wrapper = isResolvedWrapper<TDescriptor>(rawResult) ? captureWrapper(rawResult) : null;
-            validated = cloneFn(validateFn(wrapper ? wrapper.descriptor : rawResult));
+            validated = clonePlainData(validateFn(wrapper ? wrapper.descriptor : rawResult));
             if (!ensureLiveOrSettle(record)) return;
             await verifyResolvedBinding(validated, wrapper, record, context, false);
             if (!ensureLiveOrSettle(record)) return;
@@ -1341,7 +1336,7 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
 
           let shouldStore = false;
           if (expiry.freshUntil !== undefined && !reached(expiry.freshUntil, nowMs) && inFlight.get(target.key) === record) {
-            shouldStore = shouldCacheFn === undefined || Boolean(shouldCacheFn(cloneFn(validated)));
+            shouldStore = shouldCacheFn === undefined || Boolean(shouldCacheFn(clonePlainData(validated)));
           }
           if (!ensureLiveOrSettle(record)) return;
 
@@ -1413,7 +1408,7 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
         entries.delete(target.key);
         return undefined;
       }
-      const cloned = cloneFn(cached.descriptor);
+      const cloned = clonePlainData(cached.descriptor);
       if (!isPeekEntryLive(target, peekGen, cached)) return undefined;
       readNow();
       if (!isPeekEntryLive(target, peekGen, cached)) return undefined;
