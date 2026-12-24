@@ -91,6 +91,9 @@ const delay = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve) 
   signal?.addEventListener("abort", onAbort, { once: true });
 });
 
+/** A probe that only ran out of time says nothing about the route, so it does not replace an earlier definite answer. */
+const latestAnswer = (earlier: RouteProbeResult, later: RouteProbeResult) => later.state === "timeout" && earlier.state !== "timeout" ? earlier : later;
+
 /** Probe primary and fallback HTTPS ports concurrently, returning as soon as either succeeds and cancelling the other. */
 async function probeRouteWithFallback(
   input: RouteProbeInput,
@@ -118,7 +121,7 @@ async function probeRouteWithFallback(
     };
     const onCandidate = (result: RouteProbeResult) => {
       if (result.ok) { finish(result); return; }
-      lastFailure = result;
+      lastFailure = latestAnswer(lastFailure, result);
       remainingCount -= 1;
       if (remainingCount === 0) finish(lastFailure);
     };
@@ -127,7 +130,10 @@ async function probeRouteWithFallback(
   });
 }
 
-/** Probe until healthy or until the wait ends; the result is the last observation. A cancelled wait returns the last observation too. */
+/**
+ * Probe until healthy or until the wait ends; the result is the last observation, except that a timeout does not replace a
+ * definite answer. A cancelled wait returns the last observation too.
+ */
 export async function waitForRouteHealth(
   input: RouteProbeInput,
   options: { signal?: AbortSignal; intervalMs?: number; fallbackHttpsPort?: number } = {},
@@ -138,9 +144,10 @@ export async function waitForRouteHealth(
   for (;;) {
     const remaining = deadline - Date.now();
     if (remaining <= 0 || options.signal?.aborted) return last;
-    last = hasFallback
+    const result = hasFallback
       ? await probeRouteWithFallback(input, options.fallbackHttpsPort!, remaining, options.signal)
       : await probeRoute({ ...input, timeoutMs: remaining }, { signal: options.signal });
+    last = latestAnswer(last, result);
     if (last.ok || options.signal?.aborted) return last;
     await delay(Math.min(options.intervalMs ?? 250, Math.max(0, deadline - Date.now())), options.signal);
   }
