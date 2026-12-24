@@ -171,19 +171,23 @@ function rootComponent(primitive) {
     ${value} = next;
     ${callback}?.(next);
   };`).join('\n');
-  const nativeHandler = nativeInput ? `  const typedText = createSvelteTypedText({
-    read: () => ${valueNames[0]},
-    store: (text) => { ${valueNames[0]} = text as typeof ${valueNames[0]}; },
-    hasDefault: () => rest.defaultValue !== undefined,
-  });
-  $effect(() => typedText.follow(ref));
+  // An input without a defaultValue has nothing to go back to: there the text stays the value, as an app expects.
+  const ownText = element === 'textarea' ? '' : 'rest.defaultValue !== undefined && ';
+  const nativeHandler = nativeInput ? `  // Text typed while the app gives no value stays the field's own, so a form reset takes it back for good.
+  let typed: unknown;
+  const given = () => {
+    if (${valueNames[0]} !== typed) typed = undefined;
+    return typed === undefined ? ${valueNames[0]} : undefined;
+  };
   const handleInput = (event: Event) => {
-    typedText.take(event.currentTarget as ${nativeElement});
+    const text = (event.currentTarget as ${nativeElement}).value;
+    typed = ${ownText}given() === undefined ? text : undefined;
+    ${valueNames[0]} = text as typeof ${valueNames[0]};
     (oninput as ((event: Event) => void) | null | undefined)?.(event);
   };` : '';
   const runtimeEntries = [
     '...rest',
-    ...(nativeInput ? [`${valueNames[0]}: typedText.handOn(${valueNames[0]})`] : valueNames),
+    ...(nativeInput ? [`${valueNames[0]}: given()`] : valueNames),
     ...bindings.filter(({ callback }) => callback).map(({ value, callback }) => `${callback}: handle${pascal(value)}Change`),
     ...(nativeInput ? ['oninput: handleInput'] : []),
   ];
@@ -192,7 +196,7 @@ function rootComponent(primitive) {
   import type { ${input} } from '@uifn/core/primitives/${primitive.id}';
   import PrimitiveRoot from '../../internal/PrimitiveRoot.svelte';
   import type { SveltePrimitiveRootProps } from '../../internal/compound.js';
-${earlyEdit.importLine}${nativeInput ? "  import { createSvelteTypedText } from '../../internal/typed-text.js';\n" : ''}  import { ${name}Definition } from './definition.js';
+${earlyEdit.importLine}  import { ${name}Definition } from './definition.js';
 
   type Props = SveltePrimitiveRootProps<${input}, '${element}'>${adapterOnlyBindings};
   let { ${destructured.join(', ')} }: Props = $props();

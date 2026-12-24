@@ -30,9 +30,6 @@ function holdsValue(node: HTMLInputElement, value: unknown): boolean {
   return typeof value === 'number' && node.type === 'number' && node.value !== '' && Number(node.value) === value;
 }
 
-/** Fields whose form is being reset: the text the reset takes away must not be written back before the app hears of it. */
-export const fieldsBeingReset = new WeakSet<Element>();
-
 function setAttribute(node: HTMLElement, name: string, value: unknown): void {
   if (value === null || value === undefined || (value === false && !name.startsWith('aria-'))) {
     node.removeAttribute(name);
@@ -205,7 +202,6 @@ export function createSveltePartAction(
       // The app took the value away: the text is no longer its own, so the field starts empty.
       const { value: nextValue = null } = attributes;
       if (appliedValue != null && nextValue === null && ['input', 'textarea'].includes(node.localName)) (node as HTMLInputElement).value = '';
-      const heldBack = nextValue === appliedValue && fieldsBeingReset.has(node);
       appliedValue = nextValue;
       const nextAttributes = new Set(
         Object.keys(attributes).filter((name) => name !== 'style'),
@@ -214,7 +210,7 @@ export function createSveltePartAction(
         if (!nextAttributes.has(name)) setAttribute(node, name, undefined);
       }
       for (const [name, value] of Object.entries(attributes)) {
-        if (name !== 'style' && !(name === 'value' && heldBack)) setAttribute(node, name, value);
+        if (name !== 'style') setAttribute(node, name, value);
       }
       appliedAttributes = nextAttributes;
 

@@ -18,12 +18,6 @@
   let invalid = $state(true);
   // svelte-ignore state_referenced_locally
   let text = $state<string | number | undefined>(field.value);
-  let form: HTMLFormElement;
-  /** An app that saves often changes something on the page and resets the form at once. */
-  const save = () => {
-    invalid = !invalid;
-    form.reset();
-  };
   const onreset = () => {
     if (onResetSet === undefined) return;
     text = onResetSet;
@@ -36,7 +30,7 @@
   const spread = $derived({ ...field, 'aria-invalid': invalid });
 </script>
 
-<form bind:this={form} {onreset} data-testid="form">
+<form {onreset} data-testid="form">
   {#if mode === 'bind'}
     <Control defaultValue={field.defaultValue} bind:value={text} {oninput} aria-invalid={invalid} data-testid="field" />
   {:else if mode === 'spread'}
@@ -46,7 +40,6 @@
   {/if}
 </form>
 <button type="button" data-testid="update" onclick={() => (invalid = !invalid)}>Update</button>
-<button type="button" data-testid="save" onclick={save}>Save</button>
 <button type="button" data-testid="set" onclick={() => (text = 'set')}>Set</button>
 <button type="button" data-testid="clear" onclick={() => (text = undefined)}>Clear</button>
 <output data-testid="text">{text}</output>

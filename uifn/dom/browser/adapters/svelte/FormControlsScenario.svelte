@@ -29,8 +29,8 @@
   <Textarea.Root aria-label="Area" bind:value={area} />
   <Textarea.Root aria-label="Note" defaultValue="start" {invalid} />
   <Input.Root aria-label="Nick" defaultValue="start" {invalid} />
-  <Textarea.Root aria-label="Reply" value="shown" defaultValue="reset" />
-  <Textarea.Root aria-label="Bio" bind:value={bio} />
+  <Textarea.Root aria-label="Reply" value="shown" defaultValue="reset" {invalid} />
+  <Textarea.Root aria-label="Bio" bind:value={bio} {invalid} />
   <Checkbox.Root name="agree" bind:checked={agree} onCheckedChange={(next) => reports.push(`agree ${next}`)}>
     <Checkbox.HiddenInput /><Checkbox.Control data-testid="agree-box">box</Checkbox.Control> <Checkbox.Label>I agree</Checkbox.Label>
   </Checkbox.Root>
