@@ -1,12 +1,12 @@
 import type { FileFn } from '../index.js';
 import type { DeferredDrainOptions, DeferredDrainResult } from '../runtime.js';
-import type { ProcessingJobOutcome, ProcessingService } from './service.js';
+import type { DrainableProcessingService, ProcessingJobOutcome } from './service.js';
 
 /** Processing services of the FileFn instances `createFileFn` returned. */
-const processingServices = new WeakMap<object, ProcessingService>();
+const processingServices = new WeakMap<object, DrainableProcessingService>();
 
 /** Called by `createFileFn` so the handler runs on the instance's own services. */
-export function bindProcessingJobs(fileFn: object, service: ProcessingService): void {
+export function bindProcessingJobs(fileFn: object, service: DrainableProcessingService): void {
   processingServices.set(fileFn, service);
 }
 
@@ -69,7 +69,7 @@ export interface DrainableProcessingJobHandler extends ProcessingJobHandler {
   drain(options?: DeferredDrainOptions): Promise<DeferredDrainResult>;
 }
 
-function boundProcessingService(fileFn: FileFn, unboundCode: string): ProcessingService {
+function boundProcessingService(fileFn: FileFn, unboundCode: string): DrainableProcessingService {
   const service = processingServices.get(fileFn);
   if (!service) {
     throw new TypeError(`${unboundCode}: pass a FileFn instance created by createFileFn`);

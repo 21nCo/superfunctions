@@ -2533,4 +2533,11 @@ function isRenderableRaster(mimeType: string): boolean {
   return contentTypeEssence(mimeType).startsWith('image/') && isInlineSafeContentType(mimeType);
 }
 
-export type ProcessingService = ReturnType<typeof createProcessingService>;
+/** The service `createProcessingService` returns, which can also drain its deferred work. */
+export type DrainableProcessingService = ReturnType<typeof createProcessingService>;
+
+/**
+ * The processing service FileFn's public factories accept. It leaves out
+ * `drainDeferred`, so a host's own implementation need not provide it.
+ */
+export type ProcessingService = Omit<DrainableProcessingService, 'drainDeferred'>;
