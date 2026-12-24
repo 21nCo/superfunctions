@@ -27,7 +27,8 @@ const union = (names, quote) => names.map((name) => `${quote}${name}${quote}`).j
 
 // The bindable props a generated part takes from its headless component, as its props type names them.
 function sourceBindable(source) {
-  const names = /& Pick<ComponentProps<typeof HeadlessPart>, ('[^>]*')> & \{/.exec(source)?.[1].split(' | ').map((name) => name.slice(1, -1));
+  // \x27 is a quote: the version-bump check would read a quoted pattern as a glob of files.
+  const names = /& Pick<ComponentProps<typeof HeadlessPart>, (\x27[^>]*\x27)> & \{/.exec(source)?.[1].split(' | ').map((name) => name.slice(1, -1));
   return names?.every((name) => PROP.test(name) && source.includes(`\n    ${name} = $bindable(),\n`)) ? names : null;
 }
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.25
+
+- Button: a link with the button look (`<a>`) has no underline, except in the `link` variant.
+
 ## 0.0.24
 
 - Align the styled recipe contracts with @uifn/recipes 0.0.16.

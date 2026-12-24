@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.38
+
+- Refresh preset pins and the delivery catalog for the form control fixes.
+
 ## 0.0.37
 
 - Refresh preset pins and the delivery catalog for Toolbar keyboard navigation and for Select and Listbox typeahead.

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.38
+
+- Every styled part passes the bindings of its headless part through: `bind:value`, `bind:checked`, `bind:files`, `bind:open`, `bind:ref` and the others now reach the app, and their types are the headless part's.
+- Button: `href` renders a link with the button look.
+- Through `@uifn/svelte`: typing keeps the caret, early edits stay, label clicks change Checkbox and RadioGroup, and the FileUpload trigger opens the file picker.
+
 ## 0.0.37
 
 - Update exact UIfn pins for Toolbar keyboard navigation, Select and Listbox typeahead, portal containers and the required ID source in `@uifn/core`.

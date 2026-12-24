@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.0.39
+
+- Input and Textarea: typing in the middle of a bound value no longer moves the caret, breaks undo or clears a half-typed date or number.
+- What a person types, ticks or picks in a server-rendered Input, Textarea, Checkbox, RadioGroup or `Select.Native` before the scripts load stays, and the app is told once. A Textarea's text is in the server HTML.
+- Checkbox and RadioGroup: a click on the label text changes the control, on screen, in the form and in the app.
+- Button: `href` renders a link with the button look and without the button-only attributes. A disabled or loading link cannot be followed.
+- FileUpload: the trigger opens the device's file picker, and the choice reaches `onFilesChange`, `bind:files` and the form. The same file can be chosen again, and a cancelled picker keeps the earlier choice.
+- `Textarea.Root` supports `bind:value`.
+
 ## 0.0.38
 
 - Select and Listbox: typing moves the highlight to the item whose text starts with what was typed. Repeating a character cycles through the matches, disabled items are skipped, and a closed Select stays closed.

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.37
+
+- Update exact UIfn pins for the Svelte form control fixes and the Checkbox, RadioGroup, FileUpload and Button changes in `@uifn/core`.
+
 ## 0.0.36
 
 - `toUIFnPartEvent` passes on whether AltGr is held, so letters typed with it count as text in Select and Listbox typeahead.
