@@ -108,6 +108,85 @@ it("keeps the result when the error from a late cookie call is left unhandled", 
   expect(set.mock.calls.length).toBeLessThan(1_000);
 });
 
+describe("a cookie call from a timer after the real worker posted its result", () => {
+  // The worker's port is closed by the time the timer runs, so only the worker itself can refuse the call.
+  const timeoutMs = 20_000;
+
+  async function runLateCall(lateCall: string) {
+    const { req, env } = scriptContext();
+    const cookies = createCookieJar();
+    const set = vi.spyOn(cookies, "set");
+    const started = performance.now();
+    const result = await executeCollectionPreRequestScript({
+      code: `
+        env.set("kept", "yes");
+        req.headers["x-kept"] = "yes";
+        // Scripts get no timers of their own, so take the host's through a host function.
+        const { setTimeout } = console.log.constructor("return globalThis")();
+        setTimeout(() => { ${lateCall} }, 100);
+      `,
+      req, env, cookies, timeoutMs,
+    });
+    expect(performance.now() - started).toBeLessThan(timeoutMs / 2);
+    expect(set).not.toHaveBeenCalled();
+    return { result, req, env };
+  }
+
+  const setCookie = `cookies.set("late", "test-value", req.url);`;
+
+  it.each([
+    ["left unhandled", setCookie],
+    // Any other outcome of the call throws a different error, which fails the script.
+    ["caught by the script", `
+      let refusal;
+      try { ${setCookie} } catch (error) { refusal = error; }
+      if (refusal?.message !== "The script has already finished" || refusal.code !== "ERR_APIFN_LATE_COOKIE_CALL") {
+        throw new Error("unexpected outcome: " + refusal);
+      }
+    `],
+  ])("is refused at once and keeps the result when the error is %s", async (_case, lateCall) => {
+    const { result, req, env } = await runLateCall(lateCall);
+
+    expect(result).toEqual({});
+    expect(req.headers).toEqual({ "x-kept": "yes" });
+    expect(env).toEqual({ kept: "yes" });
+  });
+
+  it("keeps the result when the host receives the error first", async () => {
+    // Node sends worker errors and messages over separate ports, so hold the result back until the error is handled.
+    const { emit } = Worker.prototype;
+    const order: string[] = [];
+    let heldResult: unknown;
+    vi.spyOn(Worker.prototype, "emit").mockImplementation(function (this: Worker, event: string | symbol, ...args: unknown[]) {
+      const deliver = (name: string | symbol, ...values: unknown[]): boolean => {
+        if (["error", "message", "exit"].includes(String(name))) order.push(String(name));
+        return Reflect.apply(emit, this, [name, ...values]);
+      };
+      if (event === "message") {
+        heldResult = args[0];
+        return true;
+      }
+      const handled = deliver(event, ...args);
+      if (event === "error") deliver("message", heldResult);
+      return handled;
+    });
+
+    const { result, req, env } = await runLateCall(setCookie);
+
+    expect(order).toEqual(["error", "message", "exit"]);
+    expect(result).toEqual({});
+    expect(req.headers).toEqual({ "x-kept": "yes" });
+    expect(env).toEqual({ kept: "yes" });
+  });
+
+  it("still reports an unrelated failure from the timer", async () => {
+    const { result, env } = await runLateCall(`try { ${setCookie} } finally { throw new Error("test cleanup failure"); }`);
+
+    expect(result.error?.message).toBe("Pre-request script failed: test cleanup failure");
+    expect(env).toEqual({});
+  });
+});
+
 it("reports an unrelated failure that follows a refused late cookie call", async () => {
   const { req, env } = scriptContext();
   const cookies = createCookieJar();

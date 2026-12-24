@@ -2,6 +2,7 @@ import type { CookieJar } from "../types.js";
 import { executePreRequestScript, SCRIPT_TIMEOUT_MS } from "./script-sandbox.js";
 import type { ExecutePreRequestScriptOptions, ScriptExecutionError } from "./script-sandbox.js";
 import {
+  LATE_COOKIE_CALL,
   decodeScriptArgument,
   decodeScriptRequest,
   encodeScriptRequest,
@@ -15,7 +16,6 @@ import { getScriptWorkerUrl } from "./script-worker-url.js";
 
 const COOKIE_MUTATORS = new Set<keyof CookieJar>(["set", "delete", "clear", "storeFromResponse"]);
 const COOKIE_METHODS = new Set<keyof CookieJar>([...COOKIE_MUTATORS, "get", "getCookieHeader", "toJSON"]);
-const LATE_COOKIE_CALL = "ERR_APIFN_LATE_COOKIE_CALL";
 
 function applyPropertyChanges(target: object, before: object, after: object): void {
   for (const key of Object.keys(before)) {
@@ -68,7 +68,7 @@ export async function executeCollectionPreRequestScript(
         worker.on("message", (message: ScriptWorkerMessage) => {
           if (completed && message.kind === "cookie" && signal) {
             // The script's unawaited work must not change the jar once its result is kept.
-            worker.postMessage({ error: "The script has already finished", code: LATE_COOKIE_CALL } satisfies CookieReply);
+            worker.postMessage(LATE_COOKIE_CALL);
             wakeWorker(signal);
             // Settle before the worker can report that its own wait for this reply timed out.
             if (performance.now() >= deadline) reachDeadline();
@@ -104,7 +104,8 @@ export async function executeCollectionPreRequestScript(
         worker.once("messageerror", reject);
         worker.once("error", (error: NodeJS.ErrnoException) => {
           // Unawaited work can leave the refusal unhandled, which ends the worker. Any other error is a script failure.
-          if (completed && error?.code === LATE_COOKIE_CALL) endedByRefusal = true;
+          // Errors travel on their own port, so this one can arrive before the result; exit follows both.
+          if (error?.code === LATE_COOKIE_CALL.code) endedByRefusal = true;
           else reject(error);
         });
         worker.once("exit", (exitCode) => {
