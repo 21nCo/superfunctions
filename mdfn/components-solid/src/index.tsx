@@ -11,7 +11,15 @@ export const MdfnToolbar: Component<{ controller: EditorController; groups?: rea
   const model = () => { snapshot().version; return createToolbarModel(props.controller, props.groups, props.ariaLabel, props.commandTarget); };
   return <ToolbarRoot class={props.class} data-mdfn-component="toolbar" aria-label={model().ariaLabel}>
     <Index each={model().groups}>{(group) => <span role="group" aria-label={group().label} data-mdfn-toolbar-group={group().id}>
-      <Index each={group().actions}>{(action) => <ToolbarButton value={action().id} type="button" disabled={action().disabled} aria-label={action().label} aria-pressed={action().pressed} title={action().shortcut ? `${action().label} (${action().shortcut})` : action().label} onClick={() => runToolbarAction(props.controller, action(), props.commandTarget)}>{action().label}</ToolbarButton>}</Index>
+      <Index each={group().actions}>{(action) => <ToolbarButton value={JSON.stringify([group().id, action().id])} type="button" disabled={action().disabled} aria-label={action().label} aria-pressed={action().pressed} title={action().shortcut ? `${action().label} (${action().shortcut})` : action().label}
+        onMouseDown={(event) => {
+          if (event.button !== 0) return;
+          const root = event.currentTarget.getRootNode() as Document | ShadowRoot;
+          let active = root.activeElement;
+          while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+          if (active?.closest('[data-mdfn-editor]')) event.preventDefault();
+        }}
+        onClick={() => runToolbarAction(props.controller, action(), props.commandTarget)}>{action().label}</ToolbarButton>}</Index>
     </span>}</Index>
   </ToolbarRoot>;
 };

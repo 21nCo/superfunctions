@@ -18,6 +18,7 @@ import { DEFAULT_ACCOUNTING_DATABASE_BYTES, DEFAULT_STORAGE_CAPS, type EventCapP
  */
 export const RUN_MANIFEST_FINALIZATION_RESERVE_BYTES = 16 * 1024;
 
+const SIDE_FILE_LOOKS = 4;
 const queues = new Map<string, Promise<void>>();
 const activeTransaction = new AsyncLocalStorage<boolean>();
 const failed = (message: string, cause?: unknown) => createProbefnError({ code: 'E_STORAGE_WRITE_FAILED', message, retryable: false, ...(cause ? { cause } : {}) });
@@ -59,7 +60,8 @@ export class RunQuota {
           if (existing !== undefined && existing !== name) throw failed('Run/session path casing must match its persisted identity.');
         }
       }
-      for (const suffix of ['', '-journal', '-wal', '-shm']) await safeFile(databasePath + suffix);
+      await safeFile(databasePath);
+      await safeSideFiles(databasePath);
       const database = new DatabaseSync(databasePath);
       let effectiveAccountingLimit = this.accountingLimit ?? DEFAULT_ACCOUNTING_DATABASE_BYTES;
       try {
@@ -318,9 +320,19 @@ export async function safeDirectory(repoRoot: string, relative: string): Promise
     if (!info.isDirectory() || info.isSymbolicLink()) throw failed('Artifact ancestor is not a regular directory.');
   }
 }
-export async function safeFile(filename: string) {
+export async function safeFile(filename: string) { return inspectFile(filename, 1); }
+/**
+ * SQLite removes its side files while other processes look at them, and Linux can
+ * answer such a look with link count 0. Only then look again and judge what is
+ * there now; a count that stays 0 is refused.
+ */
+export async function safeSideFiles(databasePath: string): Promise<void> {
+  for (const suffix of ['-journal', '-wal', '-shm']) await inspectFile(databasePath + suffix, SIDE_FILE_LOOKS);
+}
+async function inspectFile(filename: string, looks: number) {
   try {
-    const info = await lstat(filename);
+    let info = await lstat(filename);
+    for (let look = 1; look < looks && info.isFile() && info.nlink === 0; look++) info = await lstat(filename);
     if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1 || !Number.isSafeInteger(info.ino)) throw failed('Artifact path must be a regular file without links.');
     return info;
   } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined; throw error; }
