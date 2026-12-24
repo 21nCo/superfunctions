@@ -435,6 +435,17 @@ describe("cookie frames", () => {
     expect(() => encodeCookieFrame([...list, null], meter())).toThrow("chunk limit");
   });
 
+  it("accepts an object with as many properties as fit", () => {
+    // Four bytes for the object with its count, and six for each property: a kind, a length, three letters and null.
+    const count = Math.floor((TRANSPORT_CHUNK_BYTES - 64 - 4) / 6);
+    const value = Object.fromEntries(Array.from({ length: count }, (_, index) => [index.toString(36).padStart(3, "_"), null]));
+    const bytes = encodeCookieFrame(value, meter());
+
+    expect(bytes.byteLength).toBe(4 + count * 6);
+    expect(Object.keys(decodeCookieFrame<object>(bytes))).toEqual(Object.keys(value));
+    expect(() => encodeCookieFrame({ ...value, more: null }, meter())).toThrow("chunk limit");
+  });
+
   it("accepts overlapping views and refuses them once listing their items would take long", () => {
     const buffer = new ArrayBuffer(128 * KIB);
     const views = (count: number) => Array.from({ length: count }, () => new Uint8Array(buffer));
