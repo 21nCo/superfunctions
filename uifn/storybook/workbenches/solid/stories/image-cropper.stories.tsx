@@ -8,7 +8,7 @@ const meta = {
   title: "Stable/ImageCropper",
   component: StoryHarness,
   tags: ['autodocs'],
-  parameters: { controls: { disable: true }, uifnCompatibility: {"primitive":"image-cropper","canonicalVersion":"1.0.0","registryVersion":"0.0.1","frameworks":["react","svelte","solid"],"sourcePolicy":"clean-room","definitionSha256":"9807ce607cd44fad6e4ced6bde31050ef787cc6cd62b61ff44411ba62f9e10d2","registryCatalogSha256":"94aa533e5088286fadff1a23131d2b71213abc402be96b0f0577338710cec8b2","certification":"semantic-parity-complete-external-compatibility-pending"} },
+  parameters: { controls: { disable: true }, uifnCompatibility: {"primitive":"image-cropper","canonicalVersion":"1.0.0","registryVersion":"0.0.1","frameworks":["react","svelte","solid"],"sourcePolicy":"clean-room","definitionSha256":"9807ce607cd44fad6e4ced6bde31050ef787cc6cd62b61ff44411ba62f9e10d2","registryCatalogSha256":"4606e61006c2eae86784d1b6f8a9d9d9f943a075cce75f7c77e6bdf84aae58f2","certification":"semantic-parity-complete-external-compatibility-pending"} },
 };
 export default meta;
 

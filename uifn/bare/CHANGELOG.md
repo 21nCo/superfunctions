@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.38
+## 0.0.39
 
 - Keep the UIfn front door, Core and Registry aligned for the styled table accessibility fixes.
+
+## 0.0.38
+
+- Keep the UIfn front door, Core and Registry aligned for the theme stylesheet validation update.
 
 ## 0.0.37
 
