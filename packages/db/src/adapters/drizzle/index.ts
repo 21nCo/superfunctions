@@ -36,6 +36,7 @@ import { hasRelatedPageIndexes, unsupportedRelatedPage } from '../../adapter/rel
 import { exactTextSql } from '../exact-text-sql.js';
 import { assertD1IcontainsValue, escapeLikeWildcards, icontainsSql } from '../icontains-sql.js';
 import { createAdapterFactory, wrapDeleteManyReturning } from '../../adapter/factory.js';
+import { MATCHES_NOTHING } from '../../adapter/icontains.js';
 import { assertNoWhereGroups } from '../../adapter/where-groups.js';
 import { NotFoundError, OperationNotSupportedError } from '../../adapter/errors.js';
 import { assertJsonArrayMembershipValue, JSON_ARRAY_CONTAINS_ANY, postgresTextArrayLiteral } from '../../adapter/json-array-membership.js';
@@ -86,6 +87,15 @@ function unwrapQueryError(error: unknown): unknown {
     return error.cause;
   }
   return error;
+}
+
+/**
+ * Whether a column's values can be strings. SQLite stores `text({ mode: 'json' })`
+ * as text, so only the Drizzle type tells it apart. A custom type does not say
+ * what it decodes to, so the database's own column type check decides.
+ */
+function holdsText(column: { dataType?: string }): boolean {
+  return /^(string|custom)\b/.test(column.dataType ?? 'string');
 }
 
 function buildWhere(
@@ -148,9 +158,11 @@ function buildWhere(
         return sql`${col} LIKE ${escapeLikeWildcards(String(val)) + '%'} ESCAPE '!'`;
       case 'ends_with':
         return sql`${col} LIKE ${'%' + escapeLikeWildcards(String(val))} ESCAPE '!'`;
-      case 'icontains':
-        if (platform === 'd1') assertD1IcontainsValue(clause.field, val);
-        return icontainsSql(sql, dialect, col, val);
+      case 'icontains': {
+        const text = holdsText(col) ? val : MATCHES_NOTHING;
+        if (platform === 'd1') assertD1IcontainsValue(clause.field, text);
+        return icontainsSql(sql, dialect, col, text);
+      }
       case 'json_array_contains_any':
         if (dialect !== 'postgres') throw new OperationNotSupportedError(JSON_ARRAY_CONTAINS_ANY, 'drizzle');
         assertJsonArrayMembershipValue(clause.field, val);
@@ -195,7 +207,8 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
     const { db, dialect, schemaVersionsTable } = config;
     // withReplicas routes reads and writes to different SQLite connections.
     const canInspectSqlite = dialect === 'sqlite' && !db.$primary;
-    const sqlitePlatform = drizzleOps.is(db, DrizzleD1Database) ? 'd1' : 'sqlite';
+    // A withReplicas connection is a plain object; its primary keeps the driver's class.
+    const sqlitePlatform = dialect === 'sqlite' && drizzleOps.is(db.$primary ?? db, DrizzleD1Database) ? 'd1' : 'sqlite';
     const platform = sqlitePlatform === 'd1' ? 'd1' : dialect;
 
     const resolveTable = (model: string, connection = db) => {

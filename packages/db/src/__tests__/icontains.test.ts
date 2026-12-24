@@ -3,7 +3,7 @@ import Database from 'better-sqlite3';
 import { drizzle as drizzleSqlite } from 'drizzle-orm/better-sqlite3';
 import { integer as pgInteger, pgTable, text as pgText } from 'drizzle-orm/pg-core';
 import { drizzle as drizzlePglite } from 'drizzle-orm/pglite';
-import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import { customType, integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 import {
   DummyDriver, Kysely, MysqlAdapter, MysqlIntrospector, MysqlQueryCompiler, PostgresDialect, SqliteDialect,
 } from 'kysely';
@@ -12,7 +12,7 @@ import { OperationNotSupportedError, SchemaValidationError } from '../adapter/er
 import { wrapDeleteManyReturning } from '../adapter/factory.js';
 import { wrapWithRowLevelNamespace } from '../adapter/row-level-namespace.js';
 import { wrapWithSchema } from '../adapter/schema-codecs.js';
-import type { Adapter, TableSchemaMap, WhereClause } from '../adapter/types.js';
+import type { Adapter, TableSchemaMap, WhereClause, WhereNode } from '../adapter/types.js';
 import { drizzleAdapter } from '../adapters/drizzle/index.js';
 import { kyselyAdapter } from '../adapters/kysely/index.js';
 import { memoryAdapter } from '../adapters/memory/index.js';
@@ -318,4 +318,68 @@ it('reports an unsupported operation before the schema checks a JSON text field'
   await expect(prisma.findMany({ model, where })).rejects.toBeInstanceOf(OperationNotSupportedError);
   await expect(wrapWithSchema(memoryAdapter(), schema).upsert({ model, where, create: {}, update: {} }))
     .rejects.toBeInstanceOf(OperationNotSupportedError);
+});
+
+it('never matches a Drizzle SQLite JSON column stored as text, without an adapter schema', async () => {
+  const sqlite = new Database(':memory:');
+  sqlite.exec('CREATE TABLE books (id TEXT PRIMARY KEY, extra TEXT, code TEXT)');
+  const code = customType<{ data: string }>({ dataType: () => 'text' });
+  const books = sqliteTable(model, {
+    id: text('id').primaryKey(), extra: text('extra', { mode: 'json' }), code: code('code'),
+  });
+  const adapter = drizzleAdapter({ db: drizzleSqlite(sqlite, { schema: { books } }), dialect: 'sqlite' });
+  try {
+    await adapter.create({ model, data: { id: 'one', extra: { category: 'Atomic' }, code: 'Atomic' } });
+    for (const value of ['atomic', '']) {
+      const where = [icontains(value, 'extra')];
+      expect(await adapter.findMany({ model, where })).toEqual([]);
+      expect(await adapter.updateMany({ model, where, data: { code: 'changed' } })).toBe(0);
+      expect(await adapter.deleteMany({ model, where })).toBe(0);
+    }
+    expect(await adapter.findMany({ model, where: [icontains('atomic', 'code')] }))
+      .toEqual([{ id: 'one', extra: { category: 'Atomic' }, code: 'Atomic' }]);
+  } finally {
+    sqlite.close();
+  }
+});
+
+describe('icontains inside where groups', () => {
+  const schema: TableSchemaMap = {
+    books: { modelName: model, fields: { id: { type: 'string' }, title: { type: 'string' }, addedAt: { type: 'date' } } },
+  };
+  const anyOf = (...clauses: WhereNode[]): WhereNode[] => [{ group: 'or', clauses }];
+
+  it('matches and checks nested clauses like top-level ones', async () => {
+    const base = memoryAdapter();
+    const adapter = wrapWithSchema(base, schema);
+    await adapter.create({ model, data: { id: 'one', title: 'Atomic', addedAt: new Date(0) } });
+    expect(await adapter.count({ model, where: anyOf(icontains('nomatch'), icontains('ATOM')) })).toBe(1);
+    expect(await adapter.count({ model, where: anyOf(icontains('', 'addedAt')) })).toBe(0);
+    await expect(adapter.count({ model, where: anyOf(icontains('', 'books.addedAt')) }))
+      .rejects.toThrow('declared in the schema');
+    for (const target of [base, adapter]) {
+      await expect(target.deleteMany({ model, where: anyOf(icontains('atomic'), icontains('a\0')) }))
+        .rejects.toBeInstanceOf(SchemaValidationError);
+    }
+  });
+
+  it('is refused by an adapter that supports groups but not icontains', async () => {
+    const base = memoryAdapter();
+    const { caseInsensitiveContains: _, ...operations } = base.capabilities.operations;
+    const findMany = vi.fn(async () => []);
+    const adapter = wrapWithSchema(
+      { ...base, findMany, capabilities: { ...base.capabilities, operations } } as Adapter, schema,
+    );
+    await expect(adapter.findMany({ model, where: anyOf(icontains('atomic')) }))
+      .rejects.toBeInstanceOf(OperationNotSupportedError);
+    expect(findMany).not.toHaveBeenCalled();
+  });
+
+  it('cannot search the namespace column', async () => {
+    const adapter = wrapWithRowLevelNamespace(memoryAdapter(), { enabled: true });
+    for (const field of ['__ns', 'books.__ns', '__NS']) {
+      await expect(adapter.deleteMany({ model, where: anyOf(icontains('nomatch', field)), namespace: 'alpha' }))
+        .rejects.toThrow('namespace column');
+    }
+  });
 });
