@@ -139,11 +139,11 @@ on:
           - dev
           - live
 
-# Dev docs: one deployment runs and at most one waits. Another push, or a re-run, takes the waiting one's place. Nothing is
-# lost: a dev push deploys the tip of dev, and every change since the last push whose deployment succeeded. Live tags and
-# manual runs never wait here and are never replaced.
+# Dev docs: one deployment runs and at most one waits. Another push takes the waiting one's place. Nothing is lost: a dev push
+# deploys the tip of dev, and every site changed since the last push whose deployment succeeded. Live tags, manual runs and
+# re-runs never wait here: a re-run can keep the sites its first attempt chose, so it must not take a newer push's place.
 concurrency:
-  group: superfunctions-docs-deploy-${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' && 'dev' || github.run_id }}
+  group: superfunctions-docs-deploy-${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' && github.run_attempt == 1 && 'dev' || github.run_id }}
   cancel-in-progress: false
 
 jobs:
@@ -153,8 +153,6 @@ jobs:
     outputs:
       environment: ${{ steps.detect.outputs.environment }}
       products: ${{ steps.detect.outputs.products }}
-      # The dev commit to deploy; empty for live tags and manual runs, which deploy their own.
-      commit: ${{ steps.detect.outputs.commit }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -194,7 +192,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ needs.detect.outputs.commit }}
+          ref: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' && 'refs/heads/dev' || '' }}
 
       - uses: actions/setup-node@v4
         with:

@@ -30,12 +30,12 @@ const workflowRun = ({ id = 1, name = 'CI', file = 'ci.yml', ref = '', event = '
   run_attempt: 1,
   html_url: `https://github.com/${PUBLIC_REPO}/actions/runs/${id}`,
 });
-/** GET /repos/{repo}/actions/runs/{id}/jobs, trimmed: a push run whose package jobs ended as given. */
+/** GET /repos/{repo}/actions/runs/{id}/attempts/{attempt}/jobs, trimmed: a push run whose package jobs ended as given. */
 const jobsOf = conclusion => {
   const jobs = [{ name: 'Plan', conclusion: 'success' }, { name: 'JavaScript packages', conclusion }, { name: 'JavaScript', conclusion: 'success' }];
   return { total_count: jobs.length, jobs };
 };
-const JOBS_PATH = /^\/repos\/[^/]+\/[^/]+\/actions\/runs\/\d+\/jobs$/;
+const JOBS_PATH = /^\/repos\/[^/]+\/[^/]+\/actions\/runs\/\d+\/attempts\/\d+\/jobs$/;
 const workflowRuns = (...runs) => ({ total_count: runs.length, workflow_runs: runs });
 /** A checkout whose manifests carry the given `ci` sections. */
 function checkout(t, { publicCi, nextCi } = {}) {
@@ -86,14 +86,14 @@ test('public: a successful push run of ci.yml on the release commit passes, read
   assert.deepEqual(result.ci, DEFAULT_RELEASE_CI);
   assert.match(result.message, /workflow \.github\/workflows\/ci\.yml \(push run\) succeeded on a{40} \(https:\/\/github.com\/21nCo\/superfunctions\/actions\/runs\/8\)/);
   // Only the run that counts has its jobs read.
-  assert.deepEqual(requests.map(request => request.url.pathname), [RUNS_PATH, `/repos/${PUBLIC_REPO}/actions/runs/8/jobs`]);
+  assert.deepEqual(requests.map(request => request.url.pathname), [RUNS_PATH, `/repos/${PUBLIC_REPO}/actions/runs/8/attempts/1/jobs`]);
   assert.equal(requests[0].url.searchParams.get('head_sha'), RELEASE_SHA);
   for (const request of requests) assert.equal(request.headers.authorization, `Bearer ${TOKEN}`);
 });
 
 test('public: a push run that skipped the package jobs does not count until all its jobs are re-run', async t => {
   const root = checkout(t);
-  const jobsPath = `/repos/${PUBLIC_REPO}/actions/runs/1/jobs`;
+  const jobsPath = `/repos/${PUBLIC_REPO}/actions/runs/1/attempts/1/jobs`;
   const gate = (jobs, run) => assertReleaseCi({ sha: RELEASE_SHA, repository: PUBLIC_REPO, token: TOKEN, root, fetchImpl: recordedFetch({ [RUNS_PATH]: workflowRuns({ ...workflowRun(), ...run }), [jobsPath]: jobs }).fetchImpl });
   await refuses(gate(jobsOf('skipped')), 'missing', 'actions/runs/1 ran without the package jobs: re-run all its jobs');
   assert.match((await gate(jobsOf('success'))).message, /succeeded on a{40}/);

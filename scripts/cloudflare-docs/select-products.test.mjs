@@ -46,7 +46,7 @@ async function fixture(t) {
 
 test("a dev push deploys what changed since the last deployed push, replaced runs included", async (t) => {
   const { commits, git, requests, select } = await fixture(t);
-  assert.deepEqual(await select([commits[2], commits[1]]), { environment: "dev", products: '["mailfn"]', commit: commits[3] });
+  assert.deepEqual(await select([commits[2], commits[1]]), { environment: "dev", products: '["mailfn"]' });
   // The runs of the two pushes before this one were replaced: their changes come along.
   assert.deepEqual(JSON.parse((await select([commits[0]])).products).sort(), ["authfn", "datafn", "mailfn"]);
   // Deploying the same commit again repeats its changes, and a commit that is not behind it is no starting point.
@@ -82,9 +82,12 @@ test("live tags and manual runs do not look at earlier deployments", async (t) =
   assert.equal(requests.length, 0);
 });
 
-test("only dev pushes share the waiting place, and they deploy the tip of dev", () => {
+test("only a dev push's first attempt shares the waiting place, and dev pushes deploy the tip of dev", () => {
   const workflow = readFileSync(path.join(import.meta.dirname, "../../.github/workflows/superfunctions-docs-cloudflare-deploy.yml"), "utf8");
-  assert.match(workflow, /^concurrency:\n {2}group: superfunctions-docs-deploy-\$\{\{ github\.event_name == 'push' && github\.ref == 'refs\/heads\/dev' && 'dev' \|\| github\.run_id \}\}\n {2}cancel-in-progress: false$/m);
-  assert.match(workflow, /^ {10}fetch-depth: 0\n {10}ref: \$\{\{ github\.event_name == 'push' && github\.ref == 'refs\/heads\/dev' && 'refs\/heads\/dev' \|\| '' \}\}$/m);
-  assert.match(workflow, /^ {10}ref: \$\{\{ needs\.detect\.outputs\.commit \}\}$/m);
+  const devPush = "github.event_name == 'push' && github.ref == 'refs/heads/dev'";
+  assert.ok(workflow.includes(`\nconcurrency:\n  group: superfunctions-docs-deploy-\${{ ${devPush} && github.run_attempt == 1 && 'dev' || github.run_id }}\n  cancel-in-progress: false\n`));
+  const checkouts = workflow.split("- uses: actions/checkout@").slice(1).map((step) => step.split("\n\n")[0]);
+  assert.equal(checkouts.length, 2);
+  for (const checkout of checkouts) assert.ok(checkout.includes(`\n          ref: \${{ ${devPush} && 'refs/heads/dev' || '' }}`), checkout);
+  assert.match(checkouts[0], /^ {10}fetch-depth: 0$/m);
 });

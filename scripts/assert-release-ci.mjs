@@ -455,7 +455,7 @@ function apiUrl(base, repository, ci, sha, page) {
   return `${root}/actions/workflows/${encodeURIComponent(ci.name)}/runs?${query}`;
 }
 
-const normalize = run => ({ id: run?.id, name: run?.name, path: run?.path, event: run?.event, headSha: run?.head_sha, status: run?.status, conclusion: run?.conclusion, url: run?.html_url, createdAt: run?.created_at });
+const normalize = run => ({ id: run?.id, attempt: run?.run_attempt, name: run?.name, path: run?.path, event: run?.event, headSha: run?.head_sha, status: run?.status, conclusion: run?.conclusion, url: run?.html_url, createdAt: run?.created_at });
 
 /** Reads every page of the configured workflow's runs for the release commit. */
 export async function fetchCiRuns({ sha, ci, repository, token, apiBase = 'https://api.github.com', fetchImpl = fetch }) {
@@ -519,7 +519,8 @@ export async function markPartialRuns({ sha, ci, runs, repository, token, apiBas
   if (pending.length > 0 || unsuccessful.length > 0) return runs;
   return Promise.all(runs.map(async run => {
     if (!onCommit.includes(run)) return run;
-    const url = `${apiBase.replace(/\/+$/, '')}/repos/${repository}/actions/runs/${run.id}/jobs?filter=latest&per_page=${PER_PAGE}`;
+    // The jobs of the attempt whose conclusion was read: a re-run may have started since.
+    const url = `${apiBase.replace(/\/+$/, '')}/repos/${repository}/actions/runs/${run.id}/attempts/${run.attempt}/jobs?per_page=${PER_PAGE}`;
     let body;
     try {
       const response = await fetchImpl(url, {

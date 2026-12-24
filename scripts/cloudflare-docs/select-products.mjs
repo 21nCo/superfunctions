@@ -17,7 +17,6 @@ const refName = process.env.REF_NAME ?? "";
 
 let environment;
 let products;
-let commit;
 
 if (eventName === "workflow_dispatch") {
   environment = normalizeEnvironment(inputEnvironment);
@@ -31,17 +30,16 @@ if (eventName === "workflow_dispatch") {
   products = product === "all" ? existingProductIds("live") : [product];
 } else {
   environment = "dev";
-  commit = git(["rev-parse", "HEAD"]);
-  products = await productsSinceLastDeployment(commit);
+  products = await productsSinceLastDeployment();
 }
 
 console.log(`environment=${environment}`);
 console.log(`products=${jsonArray(products)}`);
-if (commit) console.log(`commit=${commit}`);
 
 // A waiting run can have been replaced by this one, so the changes to deploy start at the last push to dev whose run
 // succeeded, not at the previous push. When that push cannot be found, every dev product is deployed.
-async function productsSinceLastDeployment(after) {
+async function productsSinceLastDeployment() {
+  const after = git(["rev-parse", "HEAD"]);
   let deployed;
   try {
     deployed = await lastDeployedCommit(after);
