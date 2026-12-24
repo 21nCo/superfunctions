@@ -168,6 +168,9 @@ test("a change of the root files deploys only the sites that use what changed", 
   assert.deepEqual(await affected("turbo.json", (turbo) => { turbo.tasks["@authfn/core#build"].inputs = []; }), ["authfn"]);
   assert.deepEqual(await affected("turbo.json", (turbo) => { turbo.tasks.build.cache = false; }), all);
 
+  // A task of a package outside the site's npm dependencies: it cannot be worked out, whatever changed.
+  assert.deepEqual(await affected("turbo.json", (turbo) => { turbo.tasks["@authfn/core#build"].dependsOn = ["@devfn/core#build"]; }), ["authfn"]);
+
   // Changed and changed back: a failed run can have deployed the change in between.
   git("checkout", "--quiet", "--detach", start);
   const changed = rootFiles()["package-lock.json"];
@@ -175,6 +178,19 @@ test("a change of the root files deploys only the sites that use what changed", 
   pushRoot({ "package-lock.json": changed });
   pushRoot({ "package-lock.json": rootFiles()["package-lock.json"] });
   assert.equal((await select([start])).products, '["authfn"]');
+});
+
+test("a site that copies packages from other sites' folders counts theirs, and only those sites copy", () => {
+  const { "package-lock.json": lockfile } = rootFiles();
+  const root = path.join(import.meta.dirname, "../..");
+  for (const product of existingProductIds()) {
+    const { docsDir } = docsProducts[product];
+    let script = "";
+    try { script = readFileSync(path.join(root, docsDir, "scripts/ensure-docs-deps.mjs"), "utf8"); } catch {}
+    const copiedFrom = existingProductIds().filter((other) => other !== product && script.includes(`join(repoRoot, '${other}', 'docs')`));
+    const used = sitePackages(lockfile, docsDir);
+    assert.deepEqual(existingProductIds().filter((other) => other !== product && used.has(docsProducts[other].docsDir)), copiedFrom, product);
+  }
 });
 
 test("every docs site's packages can be worked out from the lockfile", () => {
