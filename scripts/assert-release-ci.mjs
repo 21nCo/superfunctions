@@ -8,8 +8,10 @@
 // The running repository comes from GITHUB_REPOSITORY and selects the CI to require. On public it is the `ci` section
 // of superfunctions.owners.json, defaulting to the GitHub Actions workflow .github/workflows/ci.yml; only push runs
 // count, because a pull_request run tests a merge commit and a workflow_dispatch run may plan no package jobs. Every
-// counted run on the commit must have succeeded, and there must be at least one. The GitHub API is read with
-// GITHUB_TOKEN (or GH_TOKEN) at GITHUB_API_URL.
+// counted run on the commit must have succeeded, and there must be at least one. A successful ci.yml run counts only if
+// it ran the package jobs: a push to dev whose files a pull request already tested skips them (scripts/dev-ci-scope.mjs)
+// unless it changes a package version or a pyproject.toml; re-running all its jobs runs them. The GitHub API is read with GITHUB_TOKEN (or
+// GH_TOKEN) at GITHUB_API_URL.
 //
 // Until January 1, 2027 (owner decision, Orca item 1099), public also accepts a Depot CI run in place of the GitHub
 // Actions run, when the tag checkout's manifest has a `ci.depot` section (see releaseDepotCi in owners.mjs) and the
@@ -43,6 +45,9 @@ const PER_PAGE = 100;
  * it into the base, and a workflow_dispatch run of a commit already on dev plans an empty diff.
  */
 export const TESTED_COMMIT_EVENTS = Object.freeze(['push']);
+/** The ci.yml job every full run runs and a reduced dev push skips. Runs from before Dec 23, 2026 do not have it. */
+export const FULL_RUN_JOB = 'JavaScript packages';
+const FULL_RUN_JOB_SINCE = Date.parse('2026-12-23T00:00:00Z');
 const MAX_PAGES = 10;
 export const DEPOT_API = 'https://api.depot.dev';
 const DEPOT_CI_SERVICE = 'depot.ci.v1.CIService';
@@ -125,7 +130,10 @@ export function evaluateCiRuns({ sha, ci, runs }) {
     return { run: onCommit[0], message: `${what} succeeded on ${sha}${urls.length > 0 ? ` (${urls.join(', ')})` : ''}.` };
   }
   const notes = [];
-  if (named.length > 0) notes.push(`${named.length} matching run(s) belong to other commits`);
+  const partial = named.filter(run => run.headSha === sha && run.partial);
+  const elsewhere = named.filter(run => run.headSha !== sha);
+  if (elsewhere.length > 0) notes.push(`${elsewhere.length} matching run(s) belong to other commits`);
+  if (partial.length > 0) notes.push(`${partial.map(run => run.url).join(', ')} ran without the package jobs: re-run all its jobs`);
   const otherEvents = ofWorkflow.filter(run => run.headSha === sha && !TESTED_COMMIT_EVENTS.includes(run.event));
   if (otherEvents.length > 0) notes.push(`${otherEvents.length} ${[...new Set(otherEvents.map(run => run.event))].join('/')} run(s) on it are not push runs`);
   const why = notes.length > 0 ? ` (${notes.join('; ')}, so they do not count)` : '';
@@ -137,7 +145,7 @@ function classifyCiRuns({ sha, ci, runs }) {
   const file = `.github/workflows/${ci.name}`;
   const ofWorkflow = runs.filter(run => workflowFile(run.path) === file);
   const named = ofWorkflow.filter(run => TESTED_COMMIT_EVENTS.includes(run.event));
-  const onCommit = named.filter(run => run.headSha === sha);
+  const onCommit = named.filter(run => run.headSha === sha && !run.partial);
   const pending = onCommit.filter(run => run.status !== 'completed');
   const completed = onCommit.filter(run => run.status === 'completed');
   const unsuccessful = completed.filter(run => run.conclusion !== 'success');
@@ -447,7 +455,7 @@ function apiUrl(base, repository, ci, sha, page) {
   return `${root}/actions/workflows/${encodeURIComponent(ci.name)}/runs?${query}`;
 }
 
-const normalize = run => ({ name: run?.name, path: run?.path, event: run?.event, headSha: run?.head_sha, status: run?.status, conclusion: run?.conclusion, url: run?.html_url });
+const normalize = run => ({ id: run?.id, attempt: run?.run_attempt, name: run?.name, path: run?.path, event: run?.event, headSha: run?.head_sha, status: run?.status, conclusion: run?.conclusion, url: run?.html_url, createdAt: run?.created_at });
 
 /** Reads every page of the configured workflow's runs for the release commit. */
 export async function fetchCiRuns({ sha, ci, repository, token, apiBase = 'https://api.github.com', fetchImpl = fetch }) {
@@ -500,6 +508,39 @@ export async function fetchCiRuns({ sha, ci, repository, token, apiBase = 'https
 }
 
 /**
+ * Marks the successful ci.yml push runs on the release commit whose package jobs did not succeed as `partial`. Any other
+ * configured workflow has no reduced form. An unreadable or incomplete job list refuses, and a list without that job
+ * counts only for a run from before the job existed.
+ */
+export async function markPartialRuns({ sha, ci, runs, repository, token, apiBase = 'https://api.github.com', fetchImpl = fetch }) {
+  if (ci.name !== DEFAULT_RELEASE_CI.name) return runs;
+  const { onCommit, pending, unsuccessful } = classifyCiRuns({ sha, ci, runs });
+  // One run that has not succeeded already refuses or waits, whatever the others ran.
+  if (pending.length > 0 || unsuccessful.length > 0) return runs;
+  return Promise.all(runs.map(async run => {
+    if (!onCommit.includes(run)) return run;
+    // The jobs of the attempt whose conclusion was read: a re-run may have started since.
+    const url = `${apiBase.replace(/\/+$/, '')}/repos/${repository}/actions/runs/${run.id}/attempts/${run.attempt}/jobs?per_page=${PER_PAGE}`;
+    let body;
+    try {
+      const response = await fetchImpl(url, {
+        headers: { accept: 'application/vnd.github+json', authorization: `Bearer ${token}`, 'x-github-api-version': '2022-11-28' },
+      });
+      if (!response.ok) throw new Error(`GitHub returned ${response.status}`);
+      body = await response.json();
+    } catch (error) {
+      throw new ReleaseCiError('api-error', `Refusing to publish: could not read the jobs of ${run.url}: ${error.message}`, { url });
+    }
+    if (!Array.isArray(body?.jobs) || body.jobs.length === 0 || body.jobs.length !== body.total_count) {
+      throw new ReleaseCiError('api-error', `Refusing to publish: GitHub's response for ${url} has no complete jobs list`, { url });
+    }
+    const packages = body.jobs.filter(job => job?.name === FULL_RUN_JOB);
+    const full = packages.length > 0 ? packages.every(job => job.conclusion === 'success') : Date.parse(run.createdAt) < FULL_RUN_JOB_SINCE;
+    return { ...run, partial: !full };
+  }));
+}
+
+/**
  * Refuses a release commit without a completed, successful CI run on that SHA.
  * @param {{ sha: string, repository: string | undefined, token: string | undefined, apiBase?: string, root?: string, fetchImpl?: typeof fetch }} input
  */
@@ -510,7 +551,8 @@ export async function assertReleaseCi({ sha, repository, token, apiBase, root = 
   const repo = releaseRepoKind(repository);
   const ci = releaseCiFor(repo, loadOwners({ root }));
   if (!token) throw new ReleaseCiError('missing-token', 'Refusing to publish: GITHUB_TOKEN is required to read CI results for the release commit.');
-  const runs = await fetchCiRuns({ sha, ci, repository: PUBLISHING_REPOSITORIES[repo], token, apiBase, fetchImpl });
+  const from = { sha, ci, repository: PUBLISHING_REPOSITORIES[repo], token, apiBase, fetchImpl };
+  const runs = await markPartialRuns({ ...from, runs: await fetchCiRuns(from) });
   const { depot, note } = activeDepotCi(ci, { token: depotToken, now });
   const depotWorkflows = depot
     ? await fetchDepotWorkflows({ sha, depot, repository: PUBLISHING_REPOSITORIES[repo], token: depotToken, apiBase: depotApiBase, fetchImpl })
