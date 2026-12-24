@@ -8,7 +8,14 @@
 - Button: `href` renders a link with the button look and without the button-only attributes. A disabled or loading link cannot be followed.
 - FileUpload: the trigger opens the device's file picker, and the choice reaches `onFilesChange`, `bind:files` and the form. The same file can be chosen again, and a cancelled picker keeps the earlier choice.
 - `Textarea.Root` supports `bind:value`.
-- Input and Textarea with a `defaultValue` and no value: a form reset goes back to the `defaultValue`, and a later update does not bring the typed text back. A value the app gives or binds stays the app's: a form reset does not change it.
+- Input and Textarea with a `defaultValue` and no value: a form reset goes back to the `defaultValue`, and a later update does not bring the typed text back.
+- Changed: a form reset does not change text the app holds. A Textarea with `bind:value`, or with a `value` and no `oninput`, is emptied or put on its `defaultValue` by a reset, but its next update shows the typed text again. Before, it showed the app's own value, because the typed text never reached the app. Clear the text in the form's `onreset`, or give a `defaultValue` and no value:
+
+  ```svelte
+  <form onreset={() => { note = ''; }}>
+    <Textarea.Root bind:value={note} />
+  </form>
+  ```
 
 ## 0.0.38
 
