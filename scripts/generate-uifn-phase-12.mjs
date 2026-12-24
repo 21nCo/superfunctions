@@ -46,6 +46,11 @@ function callbackBindings(primitive) {
 // Field labels the one control rendered inside it; Input and Textarea become that control.
 const SVELTE_FIELD_ROLES = Object.freeze({ Field: 'field', Input: 'control', Textarea: 'control' });
 
+// DOM wiring only the Svelte adapter has; the plan the three adapters share is in uifn-adapter-dom-bindings.mjs.
+const SVELTE_DOM_BINDINGS = Object.freeze({
+  FileUpload: { name: 'svelteFileUploadBinding', module: 'file-upload-binding.js' },
+});
+
 const SVELTE_COMMIT_FOCUS = Object.freeze({
   Menubar: { name: 'svelteMenubarCommitFocus', module: 'menubar-commit-focus.js' },
 });
@@ -76,6 +81,9 @@ function definitionModule(primitive) {
     ? `createController: create${name}Controller as never,`
     : `contract: ${name}Contract as never,`;
   const domBindings = adapterDomBindingsSource(primitive);
+  const svelteBinding = SVELTE_DOM_BINDINGS[name];
+  const svelteBindingImport = svelteBinding ? `import { ${svelteBinding.name} } from '../../internal/${svelteBinding.module}';\n` : '';
+  const svelteBindingField = svelteBinding ? `\n  domBindings: [${svelteBinding.name}],` : '';
   // Svelte-only focus work that must wait for the DOM commit, imported only by the primitive that needs it.
   const commitFocus = SVELTE_COMMIT_FOCUS[name];
   const commitFocusImport = commitFocus ? `import { ${commitFocus.name} } from '../../internal/${commitFocus.module}';\n` : '';
@@ -84,7 +92,7 @@ function definitionModule(primitive) {
   const fieldRoleField = fieldRole ? `\n  fieldRole: '${fieldRole}',` : '';
   return `import { ${runtimeImport}, type ${input} } from '@uifn/core/primitives/${primitive.id}';
 import type { SveltePrimitiveDefinition } from '../../internal/compound.js';
-${domBindings.importLine}${commitFocusImport}
+${domBindings.importLine}${svelteBindingImport}${commitFocusImport}
 export const ${name}Definition: SveltePrimitiveDefinition<${input}> = {
   name: '${name}',
   family: '${primitive.behaviorFamily}',
@@ -101,7 +109,7 @@ export const ${name}Definition: SveltePrimitiveDefinition<${input}> = {
     ...(primitive.name === 'Button' ? ['href', 'download'] : []),
   ])},
   contextKey: Symbol('uifn.${name}'),
-  ${runtimeField}${domBindings.field}${commitFocusField}${fieldRoleField}
+  ${runtimeField}${domBindings.field}${svelteBindingField}${commitFocusField}${fieldRoleField}
 };
 `;
 }

@@ -54,3 +54,72 @@ describe('FileUpload shows the files the app passes to update()', () => {
     expect(onFilesChange).not.toHaveBeenCalled();
   });
 });
+
+describe('FileUpload openPicker', () => {
+  const cancelled = () => new DOMException('cancelled', 'AbortError');
+
+  it.each([
+    ['nothing chosen', () => create({})],
+    ['a file chosen', () => create({ files: [file('a.png')] })],
+    ['a refused file', () => { const controller = create({ accept: '.pdf' }); controller.actions.selectFiles([file('a.png')]); return controller; }],
+  ])('puts back the exact earlier state when the person cancels (%s)', async (_name, start) => {
+    const controller = start();
+    const onFilesChange = vi.fn();
+    const onReject = vi.fn();
+    controller.update({ onFilesChange, onReject, capability: { pick: () => Promise.reject(cancelled()) } });
+    const before = controller.getState();
+    const opened = controller.actions.openPicker();
+    expect(controller.getState().status).toBe('picking');
+    await expect(opened).resolves.toBeUndefined();
+    expect(controller.getState()).toEqual(before);
+    expect(onFilesChange).not.toHaveBeenCalled();
+    expect(onReject).not.toHaveBeenCalled();
+  });
+
+  it('puts back an earlier error, and keeps every other failure an error', async () => {
+    const pick = vi.fn<() => Promise<readonly UIFnFileDescriptor[]>>();
+    const controller = create({ capability: { pick } });
+    pick.mockRejectedValueOnce(new DOMException('denied', 'NotAllowedError'));
+    await expect(controller.actions.openPicker()).rejects.toMatchObject({ code: 'UIFN_FILE_REJECTED' });
+    const failed = controller.getState();
+    expect(failed).toMatchObject({ status: 'error', lastErrorCode: 'UIFN_FILE_REJECTED' });
+    pick.mockRejectedValueOnce(cancelled());
+    await controller.actions.openPicker();
+    expect(controller.getState()).toEqual(failed);
+  });
+
+  it('leaves a second picker open when the first one is given up for it', async () => {
+    const rejects: ((reason: unknown) => void)[] = [];
+    const controller = create({ capability: { pick: () => new Promise((_resolve, reject) => { rejects.push(reject); }) } });
+    const first = controller.actions.openPicker();
+    const second = controller.actions.openPicker();
+    rejects[0]!(cancelled());
+    await first;
+    expect(controller.getState().status).toBe('picking');
+    rejects[1]!(cancelled());
+    await second;
+    expect(controller.getState().status).toBe('idle');
+  });
+
+  it('keeps files the app set while the picker was open', async () => {
+    let cancel = () => undefined as void;
+    const controller = create({ capability: { pick: () => new Promise((_resolve, reject) => { cancel = () => reject(cancelled()); }) } });
+    const opened = controller.actions.openPicker();
+    controller.update({ files: [file('a.png')] });
+    cancel();
+    await opened;
+    expect(controller.getState()).toMatchObject({ status: 'accepted', fileCount: 1 });
+  });
+});
+
+// A native File cannot be copied into the change's metadata, which used to stop the change from reaching anybody.
+it('FileUpload tells its subscribers about chosen and refused native files', () => {
+  const native = new File(['x'], 'a.png');
+  const controller = create({ accept: '.png' });
+  const seen: [string, unknown][] = [];
+  controller.subscribe((state, meta) => { seen.push([state.status, meta.requestedValue]); }, { emitInitial: false });
+  controller.actions.selectFiles([{ ...file('a.png'), native }]);
+  controller.actions.selectFiles([{ ...file('b.pdf'), native }]);
+  expect(seen).toEqual([['accepted', [file('a.png')]], ['rejected', [file('b.pdf')]]]);
+  expect(controller.actions.getFiles()[0]!.native).toBe(native);
+});

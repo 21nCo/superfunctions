@@ -477,6 +477,7 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
     });
   }
   getController(): AnyController | null { return this.current; }
+  getInputs(): Readonly<TInputs> { return this.latestInputs.current; }
   getDomResources(): Readonly<UIFnDomResourceSnapshot> { return this.lastDomResources; }
   getActions(): AnyRecord { return this.current?.actions ?? {}; }
   getStatus(): string { return this.current?.status ?? this.staticProjection?.snapshot.status ?? 'idle'; }

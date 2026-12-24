@@ -1,0 +1,109 @@
+import { createUIFnError, isUIFnError } from '@uifn/core/errors';
+import type { FileUploadController, FileUploadProps, UIFnFilePickerCapability } from '@uifn/core/primitives/file-upload';
+import { createUIFnFileInputBinding, createUIFnNativeFilePickerCapability } from '@uifn/dom';
+import type { SvelteDomBindingInstaller } from './compound.js';
+
+const cancelled = () => new DOMException('The file picker was closed without a choice.', 'AbortError');
+
+/**
+ * Connects FileUpload to its native input: the trigger opens the device's picker, the choice reaches the controller,
+ * and the input always holds the files on screen, so the form sends those.
+ */
+export const svelteFileUploadBinding: SvelteDomBindingInstaller = ({ bridge, controller: current, platform, root, add }) => {
+  const controller = current as unknown as FileUploadController | null;
+  const input = bridge.getElement('input') as HTMLInputElement | null;
+  if (!controller || !input) return;
+  let destroyed = false;
+  /** The device's picker is open: its input is empty until the person chooses or cancels. */
+  let open = false;
+  /** Ends the pick the controller waits for, as cancelled. */
+  let abandonPick: (() => void) | null = null;
+
+  const holdFilesOnScreen = () => {
+    if (open || destroyed) return;
+    const files = controller.actions.getFiles().map(({ native }) => native).filter((file) => file instanceof File);
+    const held = Array.from(input.files ?? []);
+    if (held.length === files.length && held.every((file, index) => file === files[index])) return;
+    if (files.length === 0) input.value = '';
+    else if (typeof DataTransfer === 'function') {
+      const transfer = new DataTransfer();
+      files.forEach((file) => transfer.items.add(file));
+      input.files = transfer.files;
+    }
+  };
+  const onClick = (event: Event) => {
+    // The click that opens the picker must not reach a dropzone around the input, which would open it again.
+    if (abandonPick) event.stopPropagation();
+    open = true;
+    // Otherwise choosing the same file again is no change to the browser.
+    input.value = '';
+  };
+  const onChange = () => { open = false; };
+  const onCancel = () => {
+    open = false;
+    holdFilesOnScreen();
+  };
+  // Before the binding below, whose own change listener hands the files over.
+  input.addEventListener('click', onClick);
+  input.addEventListener('change', onChange);
+  input.addEventListener('cancel', onCancel);
+
+  const binding = createUIFnFileInputBinding(platform, Object.create(controller, {
+    actions: {
+      value: {
+        ...controller.actions,
+        // The controller takes the result of its own pick; the bridge already handles a form reset.
+        selectFiles: (files) => { if (!abandonPick) controller.actions.selectFiles(files); },
+        reset: () => undefined,
+      } satisfies FileUploadController['actions'],
+    },
+  }), root, input);
+
+  const native = createUIFnNativeFilePickerCapability(platform, input);
+  const devicePicker: UIFnFilePickerCapability = {
+    pick: (options) => new Promise((resolve, reject) => {
+      if (destroyed) {
+        reject(createUIFnError({ code: 'UIFN_INPUT_CAPABILITY_UNAVAILABLE', package: '@uifn/svelte', component: 'FileUpload' }));
+        return;
+      }
+      abandonPick?.();
+      const abandon = () => reject(cancelled());
+      abandonPick = abandon;
+      native.pick(options)
+        // The native picker reports a cancel as a refused file.
+        .catch((error) => { throw isUIFnError(error) && error.code === 'UIFN_FILE_REJECTED' ? cancelled() : error; })
+        .finally(() => { if (abandonPick === abandon) abandonPick = null; })
+        .then(resolve, reject);
+    }),
+  };
+  const ownPicker = () => (bridge.getInputs() as FileUploadProps).capability;
+  let given = ownPicker();
+  const provideDevicePicker = () => { if (!given) controller.update({ capability: devicePicker }); };
+  provideDevicePicker();
+
+  const early = Array.from(input.files ?? []);
+  // A file chosen before the scripts loaded, or while the parts were being connected again.
+  if (early.length > 0 && controller.actions.getFiles().length === 0) input.dispatchEvent(new Event('change', { bubbles: true }));
+  holdFilesOnScreen();
+  const unsubscribe = controller.subscribe(holdFilesOnScreen, { emitInitial: false });
+
+  add({
+    /** The app can pass its own picker, or take it away, at any time. */
+    update() {
+      const next = ownPicker();
+      if (next === given) return;
+      given = next;
+      provideDevicePicker();
+    },
+    destroy() {
+      destroyed = true;
+      unsubscribe();
+      binding.destroy();
+      input.removeEventListener('click', onClick);
+      input.removeEventListener('change', onChange);
+      input.removeEventListener('cancel', onCancel);
+      // Still open: the next binding takes the choice from the input itself.
+      if (open) abandonPick?.();
+    },
+  });
+};

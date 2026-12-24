@@ -1,0 +1,152 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, render, screen } from '@testing-library/svelte';
+import userEvent from '@testing-library/user-event';
+import FileUploadPickerHarness from './fixtures/FileUploadPickerHarness.svelte';
+import { settle } from './typing-support';
+
+const byId = <T extends HTMLElement = HTMLElement>(id: string) => screen.getByTestId<T>(id);
+const input = () => byId<HTMLInputElement>('input');
+const app = () => JSON.parse(byId('app').textContent ?? '[]') as string[];
+const names = (list: ArrayLike<File> | null | undefined) => Array.from(list ?? [], ({ name }) => name);
+const sent = () => names(new FormData(byId<HTMLFormElement>('form')).getAll('attachment').filter((entry) => (entry as File).name !== '') as File[]);
+const file = (name: string, type = 'text/plain') => new File(['x'], name, { type });
+
+/** jsdom has no DataTransfer and only takes a FileList; this is enough of both to hold files in an input. */
+function fileList(files: File[]): FileList {
+  const list = document.createElement('input');
+  list.type = 'file';
+  const impl = Object.getOwnPropertySymbols(list.files!).map((key) => (list.files as any)[key])[0];
+  files.forEach((entry) => impl.push((entry as any)[Object.getOwnPropertySymbols(entry)[0]!]));
+  return list.files!;
+}
+class TestDataTransfer {
+  private readonly held: File[] = [];
+  readonly items = { add: (entry: File) => { this.held.push(entry); } };
+  get files() { return fileList(this.held); }
+}
+
+let opened: number;
+beforeEach(() => {
+  opened = 0;
+  vi.stubGlobal('DataTransfer', TestDataTransfer);
+  // Stands for the device's picker: opened by a click on the input, whatever way the click came.
+  document.addEventListener('click', countOpen, true);
+});
+afterEach(() => {
+  document.removeEventListener('click', countOpen, true);
+  cleanup();
+  vi.unstubAllGlobals();
+});
+function countOpen(event: Event) {
+  if ((event.target as HTMLElement).matches('input[type=file]')) opened += 1;
+}
+
+/** What the browser does when the person chooses files, or closes the picker. A same choice fires no change event. */
+async function choose(...files: File[]) {
+  const same = files.length === input().files!.length && files.every((entry, index) => entry === input().files![index]);
+  input().files = fileList(files);
+  input().dispatchEvent(new Event(same ? 'cancel' : 'change', { bubbles: true }));
+  await settle();
+}
+async function cancel() {
+  input().dispatchEvent(new Event('cancel', { bubbles: true }));
+  await settle();
+}
+
+async function mount(props: Record<string, unknown> = {}) {
+  const onFiles = vi.fn();
+  const view = render(FileUploadPickerHarness, { props: { onFiles, ...props } });
+  await settle();
+  return { ...view, onFiles, reported: () => onFiles.mock.calls.map(([files]) => names(files)) };
+}
+
+describe('the FileUpload trigger', () => {
+  it.each([
+    ['a click', () => userEvent.click(byId('trigger'))],
+    ['Enter', () => { byId('trigger').focus(); return userEvent.keyboard('{Enter}'); }],
+    ['Space', () => { byId('trigger').focus(); return userEvent.keyboard(' '); }],
+  ])('opens the picker with %s and reports the choice once', async (_way, open) => {
+    const { reported } = await mount();
+    await open();
+    expect(opened).toBe(1);
+    expect(byId('status').dataset.state).toBe('picking');
+    await choose(file('a.txt'));
+    expect(reported()).toEqual([['a.txt']]);
+    expect(app()).toEqual(['a.txt']);
+    expect(sent()).toEqual(['a.txt']);
+    expect(byId('status').dataset.state).toBe('accepted');
+  });
+
+  it('keeps the earlier choice and reports nothing when the picker is cancelled', async () => {
+    const { reported } = await mount();
+    await userEvent.click(byId('trigger'));
+    await choose(file('a.txt'));
+    await userEvent.click(byId('trigger'));
+    await cancel();
+    expect(reported()).toEqual([['a.txt']]);
+    expect([app(), sent(), names(input().files)]).toEqual([['a.txt'], ['a.txt'], ['a.txt']]);
+    expect(byId('status').dataset.state).toBe('accepted');
+    await userEvent.click(byId('trigger'));
+    await choose(file('b.txt'));
+    expect(reported()).toEqual([['a.txt'], ['b.txt']]);
+  });
+
+  it('uses the picker the app passes, and the device again when the app takes it away', async () => {
+    const pick = vi.fn().mockResolvedValue([{ name: 'cloud.txt', size: 1, type: 'text/plain', native: file('cloud.txt') }]);
+    const { reported, rerender, onFiles } = await mount({ capability: { pick }, accept: '.txt' });
+    await userEvent.click(byId('trigger'));
+    await settle();
+    expect(opened).toBe(0);
+    expect(pick).toHaveBeenCalledWith({ accept: '.txt', multiple: false });
+    expect(reported()).toEqual([['cloud.txt']]);
+    expect(sent()).toEqual(['cloud.txt']);
+    await rerender({ onFiles, accept: '.txt', capability: undefined });
+    await settle();
+    await userEvent.click(byId('trigger'));
+    expect(opened).toBe(1);
+  });
+
+  it('does nothing while disabled, also through a fieldset', async () => {
+    const { rerender } = await mount({ disabled: true });
+    byId('trigger').click();
+    expect(input().disabled).toBe(true);
+    await rerender({ disabled: false, disabledSet: true });
+    await settle();
+    byId('trigger').click();
+    expect(opened).toBe(0);
+  });
+});
+
+describe('the FileUpload input', () => {
+  it('takes the settings of the root', async () => {
+    await mount({ accept: 'image/*', multiple: true, required: true });
+    expect(input()).toMatchObject({ accept: 'image/*', multiple: true, required: true, name: 'attachment', disabled: false });
+  });
+
+  it('reports a change it gets itself, and the same file again when it is chosen twice', async () => {
+    const { reported } = await mount();
+    const same = file('a.txt');
+    for (let index = 0; index < 2; index += 1) {
+      input().click();
+      await choose(same);
+    }
+    expect(reported()).toEqual([['a.txt'], ['a.txt']]);
+    expect(sent()).toEqual(['a.txt']);
+  });
+
+  it('sends the files on screen after a refused, a removed and a reset choice', async () => {
+    const onReject = vi.fn();
+    const { reported } = await mount({ accept: '.txt', multiple: true, onReject });
+    await choose(file('a.txt'), file('b.txt'));
+    await choose(file('c.png', 'image/png'));
+    expect(onReject.mock.calls).toEqual([['type']]);
+    expect([app(), sent()]).toEqual([['a.txt', 'b.txt'], ['a.txt', 'b.txt']]);
+    await userEvent.click(byId('delete-0'));
+    await settle();
+    expect([app(), sent()]).toEqual([['b.txt'], ['b.txt']]);
+    byId<HTMLFormElement>('form').reset();
+    await settle();
+    expect([app(), sent()]).toEqual([[], []]);
+    expect(reported()).toEqual([['a.txt', 'b.txt'], ['b.txt'], []]);
+  });
+});

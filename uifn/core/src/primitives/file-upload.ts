@@ -5,6 +5,7 @@ import { createStateChannel } from '../internal/runtime/state-channel';
 import { mergePartProps, type UIFnPartProps } from '../parts';
 
 export interface UIFnFileDescriptor { readonly name: string; readonly size: number; readonly type: string; readonly lastModified?: number; readonly native?: unknown }
+/** `pick` rejects with an `AbortError` when the person cancels; every other rejection is an error. */
 export interface UIFnFilePickerCapability { pick(options: { readonly accept?: string; readonly multiple: boolean }): Promise<readonly UIFnFileDescriptor[]> }
 export interface FileUploadProps {
   /**
@@ -107,15 +108,25 @@ export function createFileUploadController(props: FileUploadProps = {}, env: UIF
     patch({ status: 'idle', lastErrorCode: null });
     currentProps.onFilesChange?.(files);
   };
+  // What a cancelled pick goes back to. A newer pick takes over from one that is still open.
+  let beforePicking: Pick<FileUploadState, 'status' | 'lastErrorCode'> = { status: 'idle', lastErrorCode: null };
+  let latestPick = 0;
   const actions: FileUploadActions = {
     async openPicker() {
       if (store.getState().disabled) return;
       if (!currentProps.capability) throw createUIFnError({ code: 'UIFN_INPUT_CAPABILITY_UNAVAILABLE', component: 'FileUpload' });
+      const { status, lastErrorCode } = store.getState();
+      if (status !== 'picking') beforePicking = { status, lastErrorCode };
+      const pick = latestPick += 1;
       patch({ status: 'picking', lastErrorCode: null });
       try {
         const selected = await currentProps.capability.pick({ accept: currentProps.accept, multiple: currentProps.multiple ?? false });
         if (active) this.selectFiles(selected);
       } catch (error) {
+        if ((error as { name?: unknown } | null)?.name === 'AbortError') {
+          if (active && pick === latestPick && store.getState().status === 'picking') patch(beforePicking);
+          return;
+        }
         const stable = isUIFnError(error) ? error : createUIFnError({ code: 'UIFN_FILE_REJECTED', component: 'FileUpload', cause: error, recoverable: true });
         if (active) patch({ status: 'error', lastErrorCode: stable.code });
         throw stable;
@@ -164,6 +175,10 @@ export function createFileUploadController(props: FileUploadProps = {}, env: UIF
     parts,
     getState: store.getState,
     subscribe: store.subscribe,
+    // Subscribers get the chosen files without their native File, which cannot be copied into a change.
+    normalizeMeta: (_meta, operation) => (Array.isArray(operation.requestedValue)
+      ? { ...operation, requestedValue: (operation.requestedValue as readonly UIFnFileDescriptor[]).map(({ native: _native, ...described }) => described) }
+      : operation),
     update(next) {
       currentProps = { ...currentProps, ...next };
       if ('disabled' in next) intrinsicDisabled = currentProps.disabled ?? false;
