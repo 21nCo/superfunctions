@@ -202,7 +202,7 @@ describe('ProcessingService', () => {
       size: 100,
       fileName: 'test.png',
     };
-    const ctx = { requestId: 'req1' };
+    const ctx = { requestId: 'req1', principalId: 'user_1' };
 
     db.findOne.mockResolvedValue(null); // Not found
 
@@ -221,7 +221,7 @@ describe('ProcessingService', () => {
       size: 100,
       fileName: 'test.png',
     };
-    const ctx = { requestId: 'req1' };
+    const ctx = { requestId: 'req1', principalId: 'user_1' };
 
     // Found: the row names a key unlike the one the server derives for this version and kind.
     const existingKey = 'filefn/generated-artifacts/art_existing.png';
@@ -256,7 +256,7 @@ describe('ProcessingService', () => {
         size: 100,
         fileName: 'test.png',
       },
-      { requestId: 'req_phase3' },
+      { requestId: 'req_phase3', principalId: 'user_1' },
     );
 
     expect(completed).toHaveBeenCalledWith(expect.objectContaining({
