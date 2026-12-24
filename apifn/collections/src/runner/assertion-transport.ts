@@ -74,21 +74,21 @@ const VIEW_TYPES = [
  * Headers and URLSearchParams. Such an object arrives with only its own properties.
  */
 class Pieces {
-  private size = 0;
-  private readonly pieces: (number | Uint8Array | [text: string, encoding: BufferEncoding])[] = [];
+  size = 0;
+  private readonly pieces: (number | Uint8Array | { double: number } | [text: string, encoding: BufferEncoding])[] = [];
   private readonly ids = new Map<object, number>();
   private nextId = 0;
   private listedItems = 0;
 
-  constructor(value: unknown, private readonly limit: number) {
+  constructor(private readonly value: unknown, private readonly limit: number) {
     this.add(value, 0);
-    // The platform's serializer knows the real type of every object, whatever its prototype. It
-    // sees a small value without getters or proxies, so it runs no script code.
-    new PlatformCheck().writeValue(value);
   }
 
   /** The value in a buffer of exactly its size, because posting a view sends its whole buffer. */
   join(): Uint8Array {
+    // The platform's serializer knows the real type of every object, whatever its prototype. It
+    // sees a small value without getters or proxies, so it runs no script code.
+    new PlatformCheck().writeValue(this.value);
     const bytes = new Uint8Array(this.size);
     const out = Buffer.from(bytes.buffer);
     let at = 0;
@@ -97,7 +97,8 @@ class Pieces {
       else if (piece instanceof Uint8Array) {
         out.set(piece, at);
         at += piece.byteLength;
-      } else at += out.write(piece[0], at, piece[1]);
+      } else if ("double" in piece) at = out.writeDoubleLE(piece.double, at);
+      else at += out.write(piece[0], at, piece[1]);
     }
     return bytes;
   }
@@ -119,9 +120,7 @@ class Pieces {
 
   private double(value: number): void {
     this.take(8);
-    const bytes = Buffer.alloc(8);
-    bytes.writeDoubleLE(value);
-    this.pieces.push(bytes);
+    this.pieces.push({ double: value });
   }
 
   private text(text: string): void {
@@ -295,6 +294,7 @@ function decode(bytes: Uint8Array): unknown {
   const input = Buffer.from(bytes.buffer);
   const objects: object[] = [];
   let position = 0;
+  let items = 0;
 
   const take = (length: number): number => {
     const start = position;
@@ -355,6 +355,7 @@ function decode(bytes: Uint8Array): unknown {
         const buffer = read(depth + 1);
         // Anything else, such as a number, would make a view of new memory of that size.
         if (!View || !Number.isInteger(length) || !types.isArrayBuffer(buffer)) throw notValid();
+        if (View !== DataView && (items += length) > MAX_LISTED_ITEMS) throw notValid();
         return (objects[id] = new View(buffer, offset, length));
       }
       case Tag.Map: {
@@ -383,6 +384,8 @@ function decode(bytes: Uint8Array): unknown {
         for (let left = count(); left > 0; left--) {
           const key = read(depth + 1);
           if (typeof key !== "string" || Object.hasOwn(object, key)) throw notValid();
+          // The engine reserves memory up to a whole-number key, unless a hidden property is there first.
+          if (/^\d{2,10}$/.test(key)) Object.defineProperty(object, key, { value: undefined, configurable: true });
           // Defined rather than assigned, so that a "__proto__" key stays a property.
           Object.defineProperty(object, key, { value: read(depth + 1), writable: true, enumerable: true, configurable: true });
         }
@@ -409,15 +412,19 @@ function cookieFrameTooLarge(): RangeError {
  * This is only the codec: the runner does not call it yet.
  */
 export function encodeCookieFrame(value: unknown, meter: Meter): Uint8Array {
-  let bytes: Uint8Array;
+  const pieces = attempt(() => new Pieces(value, MAX_FRAME_BYTES));
+  // Charged before anything is copied, so that a frame past the total budget is not serialized.
+  meter.spend(pieces.size + FRAME_OVERHEAD_BYTES);
+  return attempt(() => pieces.join());
+}
+
+function attempt<T>(run: () => T): T {
   try {
-    bytes = new Pieces(value, MAX_FRAME_BYTES).join();
+    return run();
   } catch (error) {
     if (error instanceof FrameTooLargeError) throw cookieFrameTooLarge();
     throw new TypeError("Cookie data contains a value that cannot be sent to or from a script", { cause: error });
   }
-  meter.spend(bytes.byteLength + FRAME_OVERHEAD_BYTES);
-  return bytes;
 }
 
 export function decodeCookieFrame<T>(bytes: Uint8Array): T {

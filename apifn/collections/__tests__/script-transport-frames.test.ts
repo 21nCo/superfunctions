@@ -1,4 +1,4 @@
-import { DefaultSerializer, Serializer } from "node:v8";
+import { DefaultSerializer, Serializer, setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { decodeCookieFrame, encodeCookieFrame } from "../src/runner/assertion-transport.js";
 import { createMeter, TRANSPORT_CHUNK_BYTES } from "../src/runner/response-transport.js";
@@ -153,6 +153,16 @@ class Place { x = 1; }
 
 /** Lists inside each other, `levels` deep. */
 const nest = (levels: number, inner: unknown = 1): unknown => (levels ? [nest(levels - 1, inner)] : inner);
+
+/** Heap in MiB that is still in use after collecting garbage. */
+function heapInUse(): number {
+  setFlagsFromString("--expose-gc");
+  runInNewContext("gc")();
+  return process.memoryUsage().heapUsed / KIB / KIB;
+}
+
+/** A number as it is written in a frame. */
+const count = (value: number): number[] => (value < 128 ? [value] : [(value % 128) + 128, ...count(Math.floor(value / 128))]);
 
 describe("cookie frames", () => {
   const meter = () => createMeter("Cookie data");
@@ -444,7 +454,6 @@ describe("cookie frames", () => {
 
   it("refuses to decode frames that are not valid", () => {
     const encoded = (value: unknown) => [...encodeCookieFrame(value, meter())];
-    const count = (value: number): number[] => (value < 128 ? [value] : [(value % 128) + 128, ...count(Math.floor(value / 128))]);
     const bigint = encoded(1n << 8_191n);
     const shared = {};
     const [listTag, mapTag, setTag, objectTag] = [[], new Map(), new Set(), {}].map((value) => encoded(value)[0]);
@@ -492,6 +501,50 @@ describe("cookie frames", () => {
     expect(() => decodeCookieFrame(encodeCookieFrame("text", meter()).subarray(1))).toThrow("not valid");
   });
 
+  const sparse = () => ({ "999": null, "2500": null });
+  it.each<[string, () => unknown]>([
+    ["a list", sparse],
+    ["lists", () => [sparse()]],
+    ["Map values", () => new Map([[1, sparse()]])],
+    ["Map keys", () => new Map([[sparse(), 1]])],
+    ["Sets", () => new Set([sparse()])],
+    ["objects", () => ({ "998": sparse() })],
+  ])("decodes many objects with whole-number keys in %s without reserving memory for the keys between", (_label, create) => {
+    const value = Array.from({ length: 5_000 }, create);
+    const bytes = encodeCookieFrame(value, meter());
+    const before = heapInUse();
+    const decoded = decodeCookieFrame(bytes);
+
+    // Reserving it takes about 140 MiB.
+    expect(heapInUse() - before).toBeLessThan(20);
+    expect(decoded).toEqual(value);
+  });
+
+  it("keeps the order and the kind of whole-number keys", () => {
+    const value = { b: 1, "2500": 2, "10": 3, "01": 4, "4294967294": 5, "4294967295": 6, "99999999999": 7, "9": 8, a: 9 };
+    const decoded = decodeCookieFrame<object>(encodeCookieFrame(value, meter()));
+
+    expect(Object.entries(decoded)).toEqual(Object.entries(value));
+    expect(Object.getOwnPropertyDescriptors(decoded)).toEqual(Object.getOwnPropertyDescriptors(value));
+  });
+
+  it("limits the items that the views of a frame show, as encoding does", () => {
+    const encoded = (value: unknown) => [...encodeCookieFrame(value, meter())];
+    const shared = {};
+    const [listTag, , , , referenceTag] = encoded([shared, shared]);
+    const length = 64 * KIB;
+    const [viewTag, kind, , ...rest] = encoded(new Uint8Array(length));
+    const buffer = rest.slice(count(length).length);
+    // The list is object 0, the first view 1, and its buffer 2.
+    const frame = (views: number) => Uint8Array.from([
+      listTag, views, viewTag, kind, 0, ...count(length), ...buffer,
+      ...Array.from({ length: views - 1 }, () => [viewTag, kind, 0, ...count(length), referenceTag, 2]).flat(),
+    ]);
+
+    expect(decodeCookieFrame(frame(31))).toHaveLength(31);
+    expect(() => decodeCookieFrame(frame(32))).toThrow("not valid");
+  });
+
   it("refuses detached buffers", () => {
     const [view, data] = [new Uint8Array(8), new DataView(new ArrayBuffer(8))];
     structuredClone(null, { transfer: [view.buffer, data.buffer] });
@@ -522,6 +575,32 @@ describe("cookie frames", () => {
   ])("refuses %s above the limit before serializing it", (_label, create) => {
     // The trailing function cannot be sent, so measuring past the oversized value would report that instead.
     expect(() => encodeCookieFrame([create(), () => {}], meter())).toThrow("exceeds the script transport chunk limit");
+  });
+
+  it("copies nothing of a frame that is past the total budget, and charges it", () => {
+    const budget = createMeter("Cookie data", KIB);
+    encodeCookieFrame("x".repeat(800), budget);
+    const { used } = budget;
+    const spies = [vi.spyOn(Buffer, "from"), vi.spyOn(DefaultSerializer.prototype, "writeValue")];
+    try {
+      expect(() => encodeCookieFrame(new ArrayBuffer(KIB), budget)).toThrow("Cookie data exceeds");
+      for (const spy of spies) expect(spy).not.toHaveBeenCalled();
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
+    expect(budget.used).toBeGreaterThan(used + KIB);
+  });
+
+  it("writes no number of a list that is above the limit", () => {
+    const write = vi.spyOn(Buffer.prototype, "writeDoubleLE");
+    try {
+      expect(() => encodeCookieFrame(Array(30_000).fill(0.5), meter())).toThrow("chunk limit");
+      expect(write).not.toHaveBeenCalled();
+      expect(decodeCookieFrame(encodeCookieFrame([0.5], meter()))).toEqual([0.5]);
+      expect(write).toHaveBeenCalledTimes(1);
+    } finally {
+      write.mockRestore();
+    }
   });
 
   it("refuses unsupported values and frames past the total budget", () => {
