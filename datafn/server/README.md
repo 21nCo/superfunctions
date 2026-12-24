@@ -1025,6 +1025,8 @@ quarantines each physical row.
 
 Dry runs return proposed changes. A write sweep binds the classification to
 the current grant incarnation and assigns one to a historical row that lacks it.
+Version 3 markers and `readStoredLegacyGrantClassification` ship in the first
+`@datafn/server` release after 0.10.1.
 Classification markers use format version 3 across all supported stores (memory,
 SQLite, and PostgreSQL); markers written before version 3 read as `unclassified`
 on every adapter and must be re-swept after upgrading. On SQLite, qualified
@@ -1040,8 +1042,10 @@ Pass the complete stored row, the server-selected read namespace and the same
 Supply the actual stored discriminator for partitioned rows. Namespace-wrapped
 projections, partial rows, and markers for another incarnation read as unclassified.
 On SQLite, `readLegacyGrantClassification` fails closed (`unclassified`) when a
-qualified text field decodes with `U+FFFD` or unpaired surrogates, because decoded
-strings cannot distinguish valid `U+FFFD` from malformed bytes; use
+qualified text field decodes with `U+FFFD` or unpaired surrogates, when any text
+field of a UTF-16 database contains a surrogate pair such as an emoji, or when a
+`REAL` region is a whole number outside the JavaScript safe integer range. The
+decoded value cannot distinguish those from damaged or rounded storage; use
 `readStoredLegacyGrantClassification(adapter, id, options)` to read and verify
 the row and its lossless storage fingerprint in a single storage snapshot. Existing
 authorization continues to use the legacy lookup until the qualified cutover.

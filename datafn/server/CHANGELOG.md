@@ -6,8 +6,10 @@
 
 - `readStoredLegacyGrantClassification(adapter, id, options)` reads and verifies
   a grant classification alongside its lossless SQLite storage fingerprint in a
-  single storage snapshot, enabling verification of valid SQLite text containing
-  `U+FFFD` or unpaired surrogates (DATA-157).
+  single storage snapshot, for the exact id requested. It verifies valid SQLite
+  values that `readLegacyGrantClassification` leaves unclassified: text containing
+  `U+FFFD` or unpaired surrogates, surrogate pairs in a UTF-16 database, and
+  whole-number `REAL` regions outside the safe integer range (DATA-157).
 
 ### Changed
 

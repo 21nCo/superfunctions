@@ -193,8 +193,11 @@ function isSqliteStorageFingerprint(
   });
 }
 
-/** Detect U+FFFD or unpaired surrogates, which SQLite drivers can emit from malformed bytes. */
-function hasLossyUnicode(value: string): boolean {
+/** Detect text that malformed stored bytes can also decode to: U+FFFD, unpaired
+ * surrogates and, in a UTF-16 database, any surrogate pair. SQLite's UTF-16
+ * decoder joins a high surrogate to the next unit without checking that unit. */
+function hasLossyUnicode(value: string, encoding: SqliteTextEncoding): boolean {
+  if (encoding !== "UTF-8" && /[\ud800-\udfff]/.test(value)) return true;
   for (let index = 0; index < value.length; index += 1) {
     const code = value.charCodeAt(index);
     if (code === 0xfffd) return true;
@@ -223,7 +226,7 @@ function matchesDecodedSqliteFingerprint(
       const text = (field === "grantedAt" || field === "revokedAt") && typeof value !== "string"
         ? (typeof timestampIdentity(value) === "string" ? timestampIdentity(value) : null)
         : value;
-      if (typeof text !== "string" || hasLossyUnicode(text)) return false;
+      if (typeof text !== "string" || hasLossyUnicode(text, encoding)) return false;
       return sqliteTextHex(text, encoding) === rawValue;
     }
     if (type === "integer") {
@@ -241,7 +244,9 @@ function matchesDecodedSqliteFingerprint(
         const ts = timestampIdentity(value);
         return typeof ts === "string" && ts === rawValue;
       }
-      return typeof value === "number" && sqliteRealText(value) === rawValue;
+      // A driver can round a stored 64-bit integer to an integral REAL past the safe range.
+      return typeof value === "number" && (!Number.isInteger(value) || Number.isSafeInteger(value)) &&
+        sqliteRealText(value) === rawValue;
     }
     if (type === "blob") {
       return value instanceof Uint8Array && bytesToHex(value) === rawValue;
@@ -637,9 +642,7 @@ export async function readStoredLegacyGrantClassification(
       { field: "revokedAt", operator: "eq", value: null },
     ],
   });
-  if (column && rows.some((row) => !hasOwnProperty.call(row, column) || row[column] === undefined)) {
-    throw new TypeError("Grant classification requires raw memory rows with the stored partition column");
-  }
+  // A row without its stored partition is no candidate, so it reads as unclassified.
   const match = requestedGrant(rows, id, namespace, column, (row) => !column || row[column] === namespace);
   return match
     ? verifyLegacyGrantClassification(match, namespace, readOptions)

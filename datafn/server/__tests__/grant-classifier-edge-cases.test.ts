@@ -680,9 +680,62 @@ describe("DATA-157 DataFn grant classifier edge cases", () => {
         grantIdentity: JSON.stringify([version, { ...snapshot, resourceId }, recipientNs, [dialect, encoding, storedEntries]]),
       }, grantNamespace, policy);
     };
-    expect(readAs("note-\u{1F600}")).toMatchObject({ status: "qualified" });
+    expect(readAs("note-B")).toMatchObject({ status: "qualified" });
+    expect(readAs("note-\u{1F600}")).toEqual({ status: "unclassified" });
     expect(readAs("note-\uD83D")).toEqual({ status: "unclassified" });
     expect(readAs("note-\uD83D!")).toEqual({ status: "unclassified" });
+  });
+
+  it("item 5: leaves values the driver decodes ambiguously to the storage-backed reader", async () => {
+    const policy = { namespace: grantNamespace, rowLevelNamespace: false, regionField: "resource_region" } as const;
+    const { sqlite, db } = createSqliteGrantStore("UTF-16le");
+    const update = (assignment: string) => sqlite.exec(`UPDATE "${GLOBAL_PERMISSIONS_TABLE}" SET ${assignment}`);
+    const readRow = async () => readLegacyGrantClassification(await loadGrant(db, "test-grant"), grantNamespace, policy);
+    const readStored = () => datafnServer.readStoredLegacyGrantClassification(db, "test-grant", policy);
+    const sweep = () => classifyLegacyGrantIdentities(db, { ...policy, verifyRecipients: proveGrantRecipient() });
+
+    await seedLegacyGrant(db, "test-grant", "n-\u{1F600}", 1);
+    await sweep();
+    expect(await readRow()).toEqual({ status: "unclassified" });
+    expect(await readStored()).toMatchObject({ status: "qualified" });
+    // The low surrogate becomes U+0200, which SQLite still decodes to the same emoji.
+    update(`"resource_id" = CAST(X'6E002D003DD80002' AS TEXT)`);
+    expect(await loadGrant(db, "test-grant")).toMatchObject({ resourceId: "n-\u{1F600}" });
+    expect(await readRow()).toEqual({ status: "unclassified" });
+    expect(await readStored()).toEqual({ status: "unclassified" });
+  });
+
+  it("item 5: does not take a rounded SQLite integer for a classified REAL", async () => {
+    const { sqlite, db } = createSqliteGrantStore();
+    const policy = { namespace: grantNamespace, rowLevelNamespace: false, regionField: "resource_region" } as const;
+    sqlite.exec(`ALTER TABLE "${GLOBAL_PERMISSIONS_TABLE}" DROP COLUMN "resource_region"`);
+    sqlite.exec(`ALTER TABLE "${GLOBAL_PERMISSIONS_TABLE}" ADD COLUMN "resource_region"`);
+    await seedLegacyGrant(db, "test-grant", "note-1", 1, { resource_region: 2 ** 53 });
+    await classifyLegacyGrantIdentities(db, { ...policy, verifyRecipients: proveGrantRecipient() });
+    const readStored = () => datafnServer.readStoredLegacyGrantClassification(db, "test-grant", policy);
+    const readRow = async () => {
+      const [row] = await db.rawSql!.query(`SELECT "resource_region" FROM "${GLOBAL_PERMISSIONS_TABLE}"`);
+      return readLegacyGrantClassification(
+        { ...await loadGrant(db, "test-grant"), resource_region: row.resource_region }, grantNamespace, policy,
+      );
+    };
+    expect(await readStored()).toMatchObject({ status: "qualified" });
+    expect(await readRow()).toEqual({ status: "unclassified" });
+    sqlite.exec(`UPDATE "${GLOBAL_PERMISSIONS_TABLE}" SET "resource_region" = 9007199254740993`);
+    expect(await readStored()).toEqual({ status: "unclassified" });
+    expect(await readRow()).toEqual({ status: "unclassified" });
+  });
+
+  it("reads a memory grant without its stored partition as unclassified", async () => {
+    const db = memoryAdapter();
+    await db.create({
+      model: GLOBAL_PERMISSIONS_TABLE,
+      namespace: grantNamespace,
+      data: { id: "test-grant", resourceNs: grantNamespace, revokedAt: null },
+    });
+    expect(await datafnServer.readStoredLegacyGrantClassification(
+      db, "test-grant", { namespace: grantNamespace, regionField: false },
+    )).toEqual({ status: "unclassified" });
   });
 
   it.each([

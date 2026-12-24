@@ -17441,12 +17441,17 @@ on SQLite when a malformed primary key is quarantined, paired with its physical
 `null` for an unpartitioned store. If multiple active candidates share the pair,
 the sweep reports and quarantines each row.
 
+The version 3 markers and `readStoredLegacyGrantClassification` described below
+ship in the first `@datafn/server` release after 0.10.1.
+
 Classification markers use format version 3 across all supported stores (memory,
 SQLite, and PostgreSQL); markers written before version 3 read as `unclassified`
 on every adapter and must be re-swept after upgrading. On SQLite, qualified
 version-3 markers also embed a lossless storage fingerprint, and
 `readLegacyGrantClassification` fails closed (`unclassified`) when a qualified
-text field decodes with `U+FFFD` or unpaired surrogates; use
+text field decodes with `U+FFFD` or unpaired surrogates, when any text field of
+a UTF-16 database contains a surrogate pair such as an emoji, or when a `REAL`
+region is a whole number outside the JavaScript safe integer range; use
 `readStoredLegacyGrantClassification(adapter, id, options)` to verify the row
 and its storage fingerprint in a single storage snapshot.
 
