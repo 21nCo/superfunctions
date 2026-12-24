@@ -6,6 +6,7 @@ import { hasRelatedPageIndexes, relatedPageMethods } from '../../adapter/related
 import { createMemoryRelatedPages } from './related-page.js';
 import { randomUUID } from 'node:crypto';
 import { createAdapterFactory } from '../../adapter/factory.js';
+import { getRowNamespaceColumn } from '../../adapter/row-namespace-scope.js';
 import { ConstraintViolationError, NotFoundError } from '../../adapter/errors.js';
 import { evaluateWhere, isUnfilteredWhere } from '../../adapter/where-groups.js';
 import { assertJsonArrayMembershipValue, jsonArrayContainsAny } from '../../adapter/json-array-membership.js';
@@ -57,6 +58,23 @@ export interface MemoryAdapterConfig {
 
 function isNullish(value: unknown): boolean {
   return value === null || value === undefined;
+}
+
+/**
+ * Find the free key for a new row, or undefined when its id is taken.
+ *
+ * A row is stored under its id. When a row of another namespace already holds
+ * that id, a row written through the row-level namespace wrapper is stored
+ * under its namespace and id instead. The leading NUL keeps such keys apart
+ * from ids.
+ */
+function freeRowKey(table: Map<any, any>, row: Record<string, any>, namespaceColumn: string | undefined): any {
+  const holder = table.get(row.id);
+  if (namespaceColumn === undefined) return holder ? undefined : row.id;
+  const namespace = row[namespaceColumn];
+  const scopedKey = `\0${JSON.stringify(namespace)}:${typeof row.id}:${String(row.id)}`;
+  if (table.has(scopedKey) || holder?.[namespaceColumn] === namespace) return undefined;
+  return holder ? scopedKey : row.id;
 }
 
 type MemoryInternalSnapshot = {
@@ -357,18 +375,19 @@ export function memoryAdapter(config?: MemoryAdapterConfig): Adapter {
           const table = store.get(tableName)!;
           const id = params.data.id || randomUUID();
 
-          // Enforce uniqueness: create must fail if record with this ID already exists
-          if (table.has(id)) {
+          const record = { ...params.data, id } as Record<string, any>;
+
+          // Enforce uniqueness: an id is taken once per table, or once per namespace for namespaced rows
+          const key = freeRowKey(table, record, getRowNamespaceColumn(params));
+          if (key === undefined) {
             throw new ConstraintViolationError(
               `UNIQUE constraint failed: record with id "${id}" already exists in ${tableName}`,
               `${tableName}_pkey`,
             );
           }
 
-          const record = { ...params.data, id } as Record<string, any>;
-
           pages.change(tableName, undefined, record);
-          table.set(id, record);
+          table.set(key, record);
 
           if (params.select) {
             const selected: Record<string, any> = {};
@@ -499,12 +518,7 @@ export function memoryAdapter(config?: MemoryAdapterConfig): Adapter {
         async createMany<T>(params: CreateManyParams): Promise<T[]> {
           const results: T[] = [];
           for (const data of params.data) {
-            const result = await this.create<T>({
-              model: params.model,
-              data,
-              select: params.select,
-              namespace: params.namespace,
-            });
+            const result = await this.create<T>({ ...params, data });
             results.push(result);
           }
           return results;
@@ -578,12 +592,7 @@ export function memoryAdapter(config?: MemoryAdapterConfig): Adapter {
                 namespace: params.namespace,
               });
             } else {
-              return await this.create({
-                model: params.model,
-                data: params.create,
-                select: params.select,
-                namespace: params.namespace,
-              });
+              return await this.create({ ...params, data: params.create });
             }
           } catch (error) {
             throw error;
