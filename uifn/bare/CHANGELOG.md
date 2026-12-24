@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.37
+## 0.0.38
 
 - Align exact UIfn dependencies with the Popover, HoverCard and Tooltip offset inputs and the @uifn/dom overlay positioning fix.
+
+## 0.0.37
+
+- Keep the UIfn front door, Core and Registry aligned. **Breaking** for direct `@uifn/core` controllers: pass `scopeId`, `hydrationSeed` or `generateId`.
 
 ## 0.0.36
 

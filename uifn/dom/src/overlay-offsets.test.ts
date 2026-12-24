@@ -104,6 +104,8 @@ function withState(controller: { getState(): object }, state: object) {
 const lastCall = <T>(mock: { mock: { calls: T[][] } }) => mock.mock.calls[mock.mock.calls.length - 1][0];
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
+const ids = { scopeId: 'overlay-offsets' };
+
 const primitives = [
   ['popover', createPopoverController],
   ['hover-card', createHoverCardController],
@@ -119,7 +121,7 @@ describe('overlay binding reads the offsets from controller state', () => {
       sideOffset: 12,
       alignOffset: 3,
       collisionPadding: 20,
-    } as never);
+    } as never, ids);
     const { bindings } = bind(controller);
     await flush();
 
@@ -130,7 +132,7 @@ describe('overlay binding reads the offsets from controller state', () => {
   });
 
   it.each(primitives)('%s applies the documented defaults: side offset 5, align offset 0, padding 8', async (_name, create) => {
-    const controller = create({ defaultOpen: true } as never);
+    const controller = create({ defaultOpen: true } as never, ids);
     const { bindings } = bind(controller);
     await flush();
 
@@ -140,7 +142,7 @@ describe('overlay binding reads the offsets from controller state', () => {
   });
 
   it('keeps an explicit zero offset instead of falling back to the default', async () => {
-    const controller = createPopoverController({ defaultOpen: true, sideOffset: 0 });
+    const controller = createPopoverController({ defaultOpen: true, sideOffset: 0 }, ids);
     const { bindings } = bind(controller);
     await flush();
 
@@ -149,7 +151,7 @@ describe('overlay binding reads the offsets from controller state', () => {
   });
 
   it('applies the offset the controller holds when it opens later', async () => {
-    const controller = createPopoverController({ sideOffset: 9 });
+    const controller = createPopoverController({ sideOffset: 9 }, ids);
     const { bindings } = bind(controller);
     expect(floating.offset).not.toHaveBeenCalled();
 
@@ -162,7 +164,7 @@ describe('overlay binding reads the offsets from controller state', () => {
 
   it('recomputes the position when the controller offset changes while open', async () => {
     const props = { defaultOpen: true, sideOffset: 4 };
-    const controller = createPopoverController(props);
+    const controller = createPopoverController(props, ids);
     const binding = bindDirectly(controller);
     await flush();
     expect(lastCall(floating.offset)).toEqual({ mainAxis: 4, crossAxis: 0 });
@@ -186,7 +188,7 @@ describe('a direct createUIFnOverlayDomBinding call', () => {
       sideOffset: 12,
       alignOffset: 3,
       collisionPadding: 20,
-    } as never));
+    } as never, ids));
     await flush();
 
     expect(lastCall(floating.offset)).toEqual({ mainAxis: 12, crossAxis: 3 });
@@ -195,7 +197,7 @@ describe('a direct createUIFnOverlayDomBinding call', () => {
   });
 
   it.each(primitives)('%s applies the documented defaults: side offset 5, align offset 0, padding 8', async (_name, create) => {
-    const binding = bindDirectly(create({ defaultOpen: true } as never));
+    const binding = bindDirectly(create({ defaultOpen: true } as never, ids));
     await flush();
 
     expect(lastCall(floating.offset)).toEqual({ mainAxis: 5, crossAxis: 0 });
@@ -205,7 +207,7 @@ describe('a direct createUIFnOverlayDomBinding call', () => {
 
   it('lets the controller state win over offsets passed as options', async () => {
     const binding = bindDirectly(
-      createPopoverController({ defaultOpen: true, sideOffset: 12 }),
+      createPopoverController({ defaultOpen: true, sideOffset: 12 }, ids),
       { sideOffset: 6, alignOffset: 2, collisionPadding: 4 },
     );
     await flush();
@@ -217,7 +219,7 @@ describe('a direct createUIFnOverlayDomBinding call', () => {
 
   it('uses the options for a controller whose state has no offsets', async () => {
     const binding = bindDirectly(
-      withState(createPopoverController({ defaultOpen: true }), {
+      withState(createPopoverController({ defaultOpen: true }, ids), {
         sideOffset: undefined,
         alignOffset: undefined,
         collisionPadding: undefined,
@@ -232,7 +234,7 @@ describe('a direct createUIFnOverlayDomBinding call', () => {
   });
 
   it('acquires no resource when the first offset read throws', () => {
-    const controller = createPopoverController({ defaultOpen: true });
+    const controller = createPopoverController({ defaultOpen: true }, ids);
     const throwing = {
       ...controller,
       getState: () => Object.defineProperty({ ...controller.getState() }, 'sideOffset', {
