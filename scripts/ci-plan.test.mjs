@@ -803,3 +803,16 @@ test("CI_PLAN_MODE=full plans every job whatever changed", () => {
     assert.equal(affected.full_js, "false");
   } finally { rmSync(root, { recursive: true, force: true, maxRetries: 5 }); }
 });
+
+test("a change to the SecFn redaction corpus selects logfn/python in the Python CI matrix", () => {
+  const { root, plan } = devfnFixture({
+    "logfn/python/pyproject.toml": '[project]\nname = "logfn"\n',
+    "secfn/core/test/redaction-corpus/floor/logfn-python.json": "{}\n",
+  });
+  try {
+    const outputs = plan("secfn/core/test/redaction-corpus/floor/logfn-python.json");
+    assert.equal(outputs.run_python, "true");
+    assert.equal(outputs.full_python, "false");
+    assert.equal(outputs.python_matrix, JSON.stringify([{ name: "logfn", path: "logfn/python" }]));
+  } finally { rmSync(root, { recursive: true, force: true, maxRetries: 5 }); }
+});

@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 
 import { afterAll, describe, expect, it } from "vitest";
 
-import { declaredLabels, flatten, fragments, holdsUnknownMarker, resolveSpan, runCase, type CaseFloor, type Driver } from "./evaluate.js";
+import { declaredLabels, flatten, fragments, holdsUnknownMarker, readPath, resolveSpan, runCase, SERIALIZED_ENTRIES, serializedHolds, type CaseFloor, type Driver } from "./evaluate.js";
 import { buildInput, type RedactionCase } from "./schema.js";
 
 const here = (path: string) => fileURLToPath(new URL(path, import.meta.url));
@@ -65,22 +65,28 @@ export function expectSpansLocated(cases: readonly RedactionCase[]): void {
     const input = buildInput(testCase);
     const safe = (testCase.safe ?? []).map((spec) => resolveSpan(input, spec));
     for (const spec of testCase.hidden) {
-      const { text, path, scoped } = resolveSpan(input, spec);
+      const { text, path, scoped, exact, maskedAs } = resolveSpan(input, spec);
       if (holdsUnknownMarker(text)) continue;
+      // A global exact span is checked in the serialized event when the driver reports one, so safe text overlaps it only there.
+      const inSerialized = exact && !scoped && SERIALIZED_ENTRIES.has(testCase.entry);
+      // No safe field may sit at, in or around a masked field, which holds only its masked value.
       // A scoped span only has to stay out of its own field, so safe text at another path may hold it.
-      const overlapping = safe.filter((kept) => (!scoped || kept.path === undefined || kept.path === path || kept.path.startsWith(`${path}.`) || path!.startsWith(`${kept.path}.`)) && kept.text.includes(text));
+      const overlapping = safe.filter((kept) => (!scoped || kept.path === undefined || kept.path === path || kept.path.startsWith(`${path}.`) || path!.startsWith(`${kept.path}.`)) && (maskedAs !== undefined ? kept.path !== undefined : inSerialized ? serializedHolds(kept.text, text) : kept.text.includes(text)));
       expect(overlapping.map((kept) => kept.text), `${testCase.id}: ${text}`).toEqual([]);
     }
     // Fragment checks need distinctive parts: each part of a delimited secret is checkable and occurs only inside it.
     if (testCase.product !== "nos") {
       const text = typeof input === "string" ? input : flatten(input, { stacks: false });
       for (const spec of testCase.hidden) {
-        const { text: secret } = resolveSpan(input, spec);
+        const { text: secret, path, scoped, exact, maskedAs } = resolveSpan(input, spec);
+        if (exact || maskedAs !== undefined) continue;
         if (holdsUnknownMarker(secret)) continue;
+        const scopeValue = scoped && path !== undefined ? readPath(input, path) : input;
+        const scopeText = scoped ? (typeof scopeValue === "string" ? scopeValue : flatten(scopeValue, { stacks: false })) : text;
         const parts = secret.split(/[\s,;&#"'=:/@?]+/).filter(Boolean);
         if (parts.length > 1) expect(parts.filter((part) => part.length < 3), `${testCase.id}: short fragments of ${secret}`).toEqual([]);
         for (const part of fragments(secret)) {
-          const outside = text.split(secret).join("\u0001");
+          const outside = scopeText.split(secret).join("\u0001");
           expect(outside.includes(part), `${testCase.id}: fragment ${part} of ${secret} occurs outside it`).toBe(false);
         }
       }
@@ -114,7 +120,7 @@ export interface FloorRunOptions {
   write?: (name: string, floor: FloorFile) => void;
 }
 
-/** Replays a driver's cases against its floor, checking shipped assertions and time bounds before writing in record mode. */
+/** Replays a driver's cases against its floor, checking shipped assertions and bounds before writing in record mode. */
 export async function verifyAndRecordFloor(driver: Driver, cases: readonly RedactionCase[], options: FloorRunOptions = {}): Promise<void> {
   const name = driver.floor ?? driver.product;
   const record = options.record ?? RECORD;
@@ -123,16 +129,20 @@ export async function verifyAndRecordFloor(driver: Driver, cases: readonly Redac
   const write = options.write ?? writeFloor;
   const recorded: Record<string, CaseFloor> = {};
   const slow: string[] = [];
+  const oversized: string[] = [];
   const recordedFloor = read(name)?.cases ?? {};
   for (const testCase of cases) {
     if (!runsByDefault(testCase, runSlow)) {
       recorded[testCase.id] = recordedFloor[testCase.id];
       continue;
     }
-    const { floor, elapsedMs } = await runCase(driver, testCase);
+    const { floor, elapsedMs, outputBytes } = await runCase(driver, testCase);
     recorded[testCase.id] = floor;
     // Bounds hold for shipped cases; an intended bound is what the shipped implementation does not meet yet.
     if (testCase.status === "shipped" && testCase.bounds?.maxMs !== undefined && elapsedMs > testCase.bounds.maxMs) slow.push(`${testCase.id}: ${Math.round(elapsedMs)} ms`);
+    if (testCase.status === "shipped" && testCase.bounds?.maxOutputBytes !== undefined && (outputBytes === undefined || outputBytes > testCase.bounds.maxOutputBytes)) {
+      oversized.push(`${testCase.id}: ${outputBytes} bytes > ${testCase.bounds.maxOutputBytes}`);
+    }
   }
   for (const testCase of cases.filter((entry) => entry.status === "shipped")) {
     const entry = recorded[testCase.id];
@@ -140,6 +150,7 @@ export async function verifyAndRecordFloor(driver: Driver, cases: readonly Redac
     if (testCase.expect) expect(expectedDetails(entry?.details, testCase.expect), `${testCase.id} details (shipped)`).toEqual(testCase.expect);
   }
   expect(slow).toEqual([]);
+  expect(oversized).toEqual([]);
   if (record) write(name, { product: driver.product, implementation: driver.implementation, cases: recorded });
   expect(recorded).toEqual(read(name)?.cases);
 }

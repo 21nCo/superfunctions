@@ -25,12 +25,16 @@ import {
 export interface DriverRun {
   /** Every string a reader of the output can see, joined. */
   output: string;
+  /** The serialized event text a sink writes, when the product has one; global exact spans are checked in it instead of `output`. */
+  serialized?: string;
   /** Detector entries only: the matched text of each finding. */
   findings?: string[];
   /** Redactor entries: the structured output, for checking named safe fields by path. */
   value?: unknown;
   /** Product-specific facts besides the text (a redaction count, redacted paths, finding IDs), recorded in the floor. */
   details?: Record<string, unknown>;
+  /** Serialized output size in UTF-8 bytes, when measured directly by the driver. */
+  outputBytes?: number;
   /** Adds to `details` after the run is timed, so extra work for a detail does not count towards a case's `maxMs`. */
   lateDetails?: () => Record<string, unknown>;
 }
@@ -449,11 +453,26 @@ export function holdsUnknownMarker(text: string): boolean {
   return text.includes(UNKNOWN_MARKER);
 }
 
-/** Reads a dot path (`nested.0.token`) through data descriptors only. A path through a proxy reads as the unknown marker. */
+/** Appends a literal key to a dot path; `\` escapes a dot or a backslash in the key, so `{ "a.b": … }` is `a\.b`. */
+export function joinPath(path: string | undefined, key: string): string {
+  const segment = key.replace(/[\\.]/g, "\\$&");
+  return path === undefined ? segment : `${path}.${segment}`;
+}
+
+function pathSegments(path: string): string[] {
+  const segments = [""];
+  for (const [token] of path.matchAll(/\\[\\.]|[^]/g)) {
+    if (token === ".") segments.push("");
+    else segments[segments.length - 1] += token.length === 2 ? token[1] : token;
+  }
+  return segments;
+}
+
+/** Reads a dot path (`nested.0.token`, with keys escaped as in `joinPath`) through data descriptors only. A path through a proxy reads as the unknown marker. */
 export function readPath(value: unknown, path: string): unknown {
   let current = value;
   try {
-    for (const segment of path.split(".")) {
+    for (const segment of pathSegments(path)) {
       if (!current || typeof current !== "object") return undefined;
       if (involvesProxy(current)) return UNKNOWN_MARKER;
       if (current instanceof Map) {
@@ -479,6 +498,10 @@ export interface ResolvedSpan {
   scoped?: true;
   /** The text was not found, but part of the input cannot be read, so the span is never credited as hidden or kept. */
   unverified?: true;
+  /** A hidden span checked as an exact substring in the output, without input offsets or fragment checks. */
+  exact?: true;
+  /** A hidden field: hidden only when the output holds exactly this value at its path (`text` repeats it). */
+  maskedAs?: string;
 }
 
 /**
@@ -492,6 +515,25 @@ export function resolveSpan(
 ): ResolvedSpan {
   const normalized = typeof spec === "string" ? { text: spec } : spec;
   const path = normalized.path;
+  const isExact = Boolean((normalized as { exact?: true }).exact);
+  const isScoped = Boolean((normalized as { scoped?: true }).scoped);
+  const maskedAs = (normalized as { maskedAs?: string }).maskedAs;
+  if (isExact) {
+    const text = normalized.text;
+    if (!text) throw new Error(`span ${JSON.stringify(spec)} resolves to no text`);
+    return {
+      label: path === undefined ? `exact:${text}` : `${path}:exact:${text}`,
+      text,
+      ...(path === undefined ? {} : { path }),
+      ...(isScoped ? { scoped: true as const } : {}),
+      exact: true,
+    };
+  }
+  // A masked field names what the output must hold, so it needs no text in the input (a layer may add the field).
+  if (maskedAs !== undefined) {
+    if (path === undefined) throw new Error(`span ${JSON.stringify(spec)} needs a path`);
+    return { label: `${path}:masked`, text: maskedAs, path, scoped: true, maskedAs };
+  }
   const scoped = path === undefined ? input : readPath(input, path);
   const base = typeof scoped === "string" ? scoped : flatten(scoped, { stacks: false });
   const text = normalized.text ?? base;
@@ -517,7 +559,7 @@ export function resolveSpan(
     text,
     ...(path === undefined ? {} : { path }),
     ...(captureValue && path !== undefined && normalized.text === undefined ? { value: snapshot(scoped) } : {}),
-    ...((normalized as { scoped?: true }).scoped ? { scoped: true as const } : {}),
+    ...(isScoped ? { scoped: true as const } : {}),
     ...(unverified ? { unverified: true as const } : {}),
   };
 }
@@ -528,6 +570,14 @@ export function resolveSpan(
  */
 export function fragments(text: string): string[] {
   return text.split(/[\s,;&#"'=:/@?]+/).filter((part) => part.length >= 3 && part !== text);
+}
+
+/** Entries whose driver reports the `serialized` event, where global exact spans are checked. */
+export const SERIALIZED_ENTRIES: ReadonlySet<CaseEntry> = new Set<CaseEntry>(["logfn.redactEvent"]);
+
+/** Whether text that survives unchanged puts an exact span in the serialized event, where JSON escapes the text. */
+export function serializedHolds(kept: string, exactText: string): boolean {
+  return JSON.stringify(kept).slice(1, -1).includes(exactText);
 }
 
 /** Span labels a case declares, in manifest order, for checking a floor entry accounts for each exactly once. */
@@ -556,25 +606,31 @@ export function evaluate(driver: Driver, spans: ResolvedCase, run: DriverRun): C
   const findings = run.findings ?? [];
   let unknownValue: boolean | undefined;
   const hasUnknownValue = () => (unknownValue ??= run.value !== undefined && holdsUnknown(run.value));
-  const visibleIn = (output: string, text: string) =>
-    output.includes(UNKNOWN_MARKER) || text.includes(UNKNOWN_MARKER) || output.includes(text) || fragments(text).some((part) => output.includes(part));
-  const visible = (text: string) => visibleIn(run.output, text) || hasUnknownValue();
+  const visibleIn = (output: string, text: string, exact = false) =>
+    output.includes(UNKNOWN_MARKER) || text.includes(UNKNOWN_MARKER) || output.includes(text)
+    || (!exact && fragments(text).some((part) => output.includes(part)));
+  // An exact text is looked for in the serialized event alone, as the conformance suites do: decoding drops JSON
+  // escapes and punctuation, so the flattened output both misses and invents matches.
+  const visible = (text: string, exact = false) =>
+    visibleIn(exact ? run.serialized ?? run.output : run.output, text, exact) || hasUnknownValue();
   // A scoped span whose field is gone from the output is not hidden there: the value may
   // have moved, so it counts as missed. Safe text there counts as lost.
   const outputAt = (path: string): string | undefined => {
     const scoped = readPath(run.value, path);
     return scoped === undefined ? undefined : typeof scoped === "string" ? scoped : flatten(scoped);
   };
-  const visibleAt = (path: string, text: string) => {
+  const visibleAt = (path: string, text: string, exact = false) => {
     const scoped = outputAt(path);
-    return scoped === undefined || visibleIn(scoped, text);
+    return scoped === undefined || visibleIn(scoped, text, exact);
   };
   if (driver.mode === "report") floor.unflagged = [];
   for (const span of spans.hidden) {
     // A span is flagged only when one finding's match covers all of it.
     const flagged = !span.unverified && findings.some((match) => match.includes(span.text));
-    const hidden = span.unverified ? false : driver.mode === "redact" ? !(span.scoped ? visibleAt(span.path!, span.text) : visible(span.text))
-      : driver.mode === "report" ? findings.length > 0 && !visible(span.text)
+    const hidden = span.unverified ? false : driver.mode === "redact"
+      ? span.maskedAs !== undefined ? readPath(run.value, span.path!) === span.maskedAs
+        : !(span.scoped ? visibleAt(span.path!, span.text, span.exact) : visible(span.text, span.exact))
+      : driver.mode === "report" ? findings.length > 0 && !visible(span.text, span.exact)
         : flagged;
     (hidden ? floor.hidden : floor.missed).push(span.label);
     if (driver.mode === "report" && !flagged) floor.unflagged!.push(span.label);
@@ -600,9 +656,24 @@ export function evaluate(driver: Driver, spans: ResolvedCase, run: DriverRun): C
   return floor;
 }
 
+export function measureOutputBytes(run: DriverRun): number {
+  if (run.outputBytes !== undefined) return run.outputBytes;
+  if (run.serialized !== undefined) return Buffer.byteLength(run.serialized, "utf8");
+  if (run.value !== undefined) {
+    try {
+      const serialized = JSON.stringify(run.value);
+      if (serialized !== undefined) return Buffer.byteLength(serialized, "utf8");
+    } catch {
+      // Non-JSON values (cycles, BigInt) fall back to the flattened text length.
+    }
+  }
+  return Buffer.byteLength(run.output, "utf8");
+}
+
 export interface CaseResult {
   floor: CaseFloor;
   elapsedMs: number;
+  outputBytes?: number;
 }
 
 export async function runCase(driver: Driver, testCase: RedactionCase): Promise<CaseResult> {
@@ -612,5 +683,8 @@ export async function runCase(driver: Driver, testCase: RedactionCase): Promise<
   const started = performance.now();
   const run = await driver.run(testCase, input);
   const elapsedMs = performance.now() - started;
-  return { floor: evaluate(driver, spans, run), elapsedMs };
+  const outputBytes = run.outputBytes !== undefined || testCase.bounds?.maxOutputBytes !== undefined
+    ? measureOutputBytes(run)
+    : undefined;
+  return { floor: evaluate(driver, spans, run), elapsedMs, ...(outputBytes !== undefined ? { outputBytes } : {}) };
 }
