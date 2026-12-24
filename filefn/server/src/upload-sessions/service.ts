@@ -1091,8 +1091,10 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
   }
 
   // Whether the session's key is its own (see deleteOwnUnpublishedObject), and storage can delete it.
+  // A version ID alone does not prove it: before server 0.4.1 a completion recorded one for a shared
+  // key, and an abort racing it could still end that session as aborted.
   function ownsFinalObject(session: UploadSession): boolean {
-    return !!storage.deleteObject && !!session.completionVersionId;
+    return !!storage.deleteObject && !!session.completionVersionId && isUploadKey(session.storageKey);
   }
 
   // Deletes the session's own final object unless something may still use it:
