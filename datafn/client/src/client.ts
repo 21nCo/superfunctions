@@ -26,7 +26,7 @@ import type { EventFilter } from "./events/filter.js";
 import { createClientError } from "./errors.js";
 import { TableRegistry } from "./tables/registry.js";
 import type { DatafnTable, DatafnTableQueryFragment } from "./tables/table.js";
-import { executeQuery } from "./query.js";
+import { canQueryRunLocally, executeQuery } from "./query.js";
 import { executeMutation, type MutationPushScheduler } from "./mutate.js";
 import { executeTransact } from "./transact.js";
 import { SignalRegistry } from "./signals/querySignal.js";
@@ -2488,11 +2488,7 @@ function _buildRawClient<S extends DatafnSchema>(
     config.plugins || [],
     runQuery,
     lifetime.signal,
-    // The same rule executeQuery() routes a single query by.
-    async (resource) =>
-      !!resolvedStorage &&
-      !schema.resources.find((entry) => entry.name === resource)?.isRemoteOnly &&
-      (await resolvedStorage.getHydrationState(resource)) === "ready",
+    (query) => canQueryRunLocally(query, schema, resolvedStorage, nativeSyncConfig?.remoteMode),
   );
 
   // Create table registry with client and signal registry (CLIENT-REG-001)

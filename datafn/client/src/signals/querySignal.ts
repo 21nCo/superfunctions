@@ -79,7 +79,7 @@ export class SignalRegistry {
   private plugins: DatafnPlugin[];
   private observedQuery?: ObservedQueryRunner;
   private clientLifetime?: AbortSignal;
-  private canReadLocally?: (resource: string) => Promise<boolean>;
+  private canReadLocally?: (effectiveQuery: unknown) => Promise<boolean>;
 
   /**
    * @param plugins The client's plugins. Signals read the query these
@@ -89,7 +89,7 @@ export class SignalRegistry {
    *   refreshes on every merge.
    * @param clientLifetime Aborted when the client is destroyed.
    * @param canReadLocally Whether storage, not the server, now serves a
-   *   resource's queries.
+   *   query the plugins produced.
    */
   constructor(
     client: any,
@@ -98,7 +98,7 @@ export class SignalRegistry {
     plugins: DatafnPlugin[] = [],
     observedQuery?: ObservedQueryRunner,
     clientLifetime?: AbortSignal,
-    canReadLocally?: (resource: string) => Promise<boolean>,
+    canReadLocally?: (effectiveQuery: unknown) => Promise<boolean>,
   ) {
     this.client = client;
     this.eventBus = eventBus;
@@ -560,7 +560,7 @@ function createQuerySignal<T>(
   plugins: DatafnPlugin[] = [],
   observedQuery?: ObservedQueryRunner,
   clientLifetime?: AbortSignal,
-  canReadLocally?: (resource: string) => Promise<boolean>,
+  canReadLocally?: (effectiveQuery: unknown) => Promise<boolean>,
 ): DatafnSignal<T> {
   const countValue = internal?.value === "count";
   let currentValue: T | undefined;
@@ -574,26 +574,39 @@ function createQuerySignal<T>(
   const resource = fullQuery.resource;
   let disposed = false;
   // One controller per running read; aborting it cancels a rate-limit wait.
-  const runningReads = new Set<AbortController>();
+  // The value is the query the plugins produced, once they have.
+  const runningReads = new Map<AbortController, unknown>();
+  const cancelWaits = () => {
+    for (const read of runningReads.keys()) read.abort();
+  };
   /**
    * Runs one read of this signal. A read whose wait was cancelled starts over
    * when storage can serve it or someone still follows the signal, and
-   * otherwise returns READ_CANCELLED.
+   * otherwise, or once it is superseded, returns READ_CANCELLED.
    */
   const runQuery = async (
     query: unknown,
     observeQuery?: (effectiveQuery: unknown) => void,
+    isSuperseded?: () => boolean,
   ): Promise<any> => {
     if (!observedQuery) return client.query(query);
     for (;;) {
       const read = new AbortController();
       if (disposed) read.abort();
-      runningReads.add(read);
+      runningReads.set(read, undefined);
       try {
-        return await observedQuery(query, observeQuery, read.signal);
+        return await observedQuery(
+          query,
+          (effectiveQuery) => {
+            runningReads.set(read, effectiveQuery);
+            observeQuery?.(effectiveQuery);
+          },
+          read.signal,
+        );
       } catch (error: any) {
         const stopped = disposed || clientLifetime?.aborted;
         if (error?.code !== "DFQL_ABORTED" || !(stopped || read.signal.aborted)) throw error;
+        if (!stopped && isSuperseded?.()) return READ_CANCELLED;
         if (stopped || (read.signal.reason !== STORAGE_READY && subscribers.size === 0)) {
           staleWhileIdle = true;
           return READ_CANCELLED;
@@ -629,8 +642,11 @@ function createQuerySignal<T>(
     isRefresh = refresh;
     queuedRefresh = false;
     staleWhileIdle = false;
-    // A full read supersedes any per-record re-read still running.
+    // A full read supersedes any per-record re-read still running, the only
+    // kind that can be here: that one need not wait to be sent again.
     fullFetchSeq++;
+    recordsRefreshing = false;
+    cancelWaits();
     // Clear error when starting a new fetch
     if (!refresh) {
       currentError = null;
@@ -877,7 +893,11 @@ function createQuerySignal<T>(
    */
   const refreshRecords = async (ids: string[]): Promise<void> => {
     const startedAt = fullFetchSeq;
-    const result = await runQuery(withIdFilter(fullQuery, ids));
+    const result = await runQuery(
+      withIdFilter(fullQuery, ids),
+      undefined,
+      () => fullFetchSeq !== startedAt,
+    );
     recordsRefreshing = false;
     if (disposed || result === READ_CANCELLED) return;
     // A full read started since this one did, so its result is newer.
@@ -937,10 +957,11 @@ function createQuerySignal<T>(
           scheduleRefresh();
           // A read waiting out a rate limit need not go to the server again
           // once this sync has made the resource available in storage.
-          const reads = [...runningReads];
-          if (reads.length > 0 && canReadLocally) {
-            canReadLocally(resource).then(
-              (local) => local && reads.forEach((read) => read.abort(STORAGE_READY)),
+          for (const [read, effectiveQuery] of runningReads) {
+            // Without its query yet, the read is still to be routed.
+            if (effectiveQuery === undefined) continue;
+            canReadLocally?.(effectiveQuery).then(
+              (local) => local && read.abort(STORAGE_READY),
               () => {},
             );
           }
@@ -1137,7 +1158,7 @@ function createQuerySignal<T>(
 
     /** See cancelIdleWait() in derived.ts. */
     cancelIdleWait(): void {
-      if (subscribers.size === 0) runningReads.forEach((read) => read.abort());
+      if (subscribers.size === 0) cancelWaits();
     },
 
     dispose(): void {
@@ -1148,7 +1169,7 @@ function createQuerySignal<T>(
 
       // Mark as disposed
       disposed = true;
-      runningReads.forEach((read) => read.abort());
+      cancelWaits();
 
       // Unsubscribe from event bus
       if (unsubscribeFn) {

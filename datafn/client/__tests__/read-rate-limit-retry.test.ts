@@ -10,7 +10,9 @@ import {
   type DatafnClientConfig,
   type DatafnSyncConfig,
 } from "../src/index.js";
+import { EventBus } from "../src/events/bus.js";
 import { createReadRetry, retryRateLimitedClone } from "../src/remote/rate-limit-retry.js";
+import { SignalRegistry } from "../src/signals/querySignal.js";
 
 const schema: DatafnSchema = {
   resources: [
@@ -257,6 +259,31 @@ describe("rate-limited reads", () => {
     expect(remote[kind]).toHaveBeenCalledTimes(1);
   });
 
+  it("cancels a waiting batch once every query in it is aborted", async () => {
+    const { client, query } = setup([refusal(1_000), refusal(1_000)]);
+    const [first, second] = [new AbortController(), new AbortController()];
+    const batch = (...signals: AbortSignal[]) =>
+      client.query(signals.map((signal) => ({ ...notes, signal })) as any)
+        .catch((error: unknown) => error);
+
+    // One caller's signal on every query.
+    const shared = batch(first.signal, first.signal);
+    await advance(500);
+    first.abort();
+    expect(await shared).toMatchObject({ code: "DFQL_ABORTED" });
+    await advance(65_000);
+    expect(query).toHaveBeenCalledTimes(1);
+
+    // The second query is still wanted until its own signal aborts.
+    const mixed = batch(first.signal, second.signal);
+    await advance(500);
+    expect(vi.getTimerCount()).toBe(1);
+    second.abort();
+    expect(await mixed).toMatchObject({ code: "DFQL_ABORTED" });
+    await advance(65_000);
+    expect(query).toHaveBeenCalledTimes(2);
+  });
+
   /** Edits a shown record without changing membership, so only it is re-read. */
   async function editShownRecord(client: ReturnType<typeof setup>["client"]) {
     await client.mutate({
@@ -301,11 +328,48 @@ describe("rate-limited reads", () => {
     expect(signal.error).toBeNull();
   });
 
+  it("ends a per-record re-read's wait when a full read supersedes it", async () => {
+    const bus = new EventBus();
+    const retry = createReadRetry(undefined, "aborted");
+    const answers = [page(), refusal(60_000), page("second")];
+    const send = vi.fn(async () => answers.shift() ?? page("late"));
+    const runQuery = async (
+      _query: unknown, _observe?: (query: unknown) => void, signal?: AbortSignal,
+    ) => {
+      const response = await retry(send, [signal]);
+      if (!response.ok) throw response.error;
+      return response.result;
+    };
+    const signal = new SignalRegistry({}, bus, schema, [], runQuery).getSignal<any>(notes) as any;
+    const refreshingWhenNotified: boolean[] = [];
+    signal.subscribe(() => refreshingWhenNotified.push(signal.refreshing));
+    await advance(0);
+    bus.emit({
+      type: "mutation_applied", resource: "notes", action: "merge", ids: ["n1"],
+      record: { title: "edited" }, created: false,
+    } as any);
+    await advance(REFRESH_WINDOW_MS);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(signal.refreshing).toBe(true);
+
+    await signal.refresh();
+    expect(signal.refreshing).toBe(false);
+    expect(refreshingWhenNotified.at(-1)).toBe(false);
+    expect(signal.get()).toEqual([{ id: "n1", title: "second" }]);
+    await advance(65_000);
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(signal.error).toBeNull();
+  });
+
   describe("combined signals", () => {
     const combined = {
       resourceCountsSignal: (client: any) => client.resourceCountsSignal({ resources: ["notes"] }),
       combineSignals: (client: any) =>
         combineSignals([client.table("notes").signal({})], () => null),
+      "combineSignals over a combined signal": (client: any) =>
+        combineSignals([client.resourceCountsSignal({ resources: ["notes"] })], () => null),
+      "combineSignals over a KV signal": (client: any) =>
+        combineSignals([client.kv.signal("test-key")], () => null),
     };
 
     it.each(Object.entries(combined))("%s sends nothing more once disposed", async (_name, create) => {
@@ -393,6 +457,35 @@ describe("rate-limited reads", () => {
     expect(query).toHaveBeenCalledTimes(2);
   });
 
+  it("keeps waiting when a plugin sends the query to a resource only the server has", async () => {
+    const [resource] = schema.resources;
+    const { client, query } = setup(
+      [refusal(5_000)],
+      {},
+      {
+        schema: {
+          ...schema,
+          resources: [resource, { ...resource, name: "feeds", isRemoteOnly: true }],
+        },
+        storage: new MemoryStorageAdapter(["notes", "feeds"]),
+        plugins: [{
+          name: "redirect",
+          runsOn: ["client"],
+          beforeQuery: async (_ctx, q) => ({ ...(q as object), resource: "feeds" }),
+        }],
+      },
+      async () => cloned,
+    );
+    watch(client.table("notes").signal({}));
+    await advance(0);
+    await client.sync.clone({ clientId: "test-client", tables: ["notes"] });
+
+    await advance(4_999);
+    expect(query).toHaveBeenCalledTimes(1);
+    await advance(1);
+    expect(query).toHaveBeenCalledTimes(2);
+  });
+
   describe("retry policy", () => {
     /** A read that is refused once and then records when it was sent again. */
     function read(retry: ReturnType<typeof createReadRetry>, answer: unknown, signal?: unknown) {
@@ -425,6 +518,22 @@ describe("rate-limited reads", () => {
       const { sentAt } = read(retry, refusal());
       await advance(1_000);
       expect(sentAt).toEqual([0, 1_000]);
+    });
+
+    it.each([
+      ["another computed backoff", undefined],
+      ["a longer Retry-After", 60_000],
+    ])("keeps a computed backoff within its own maxDelayMs next to %s", async (_name, wait) => {
+      const retry = createReadRetry({ baseDelayMs: 1_000, maxDelayMs: 1_000, jitterMs: 0 }, "aborted");
+      const first = read(retry, refusal());
+      await advance(100);
+      const second = read(retry, refusal(wait));
+      await advance(900);
+      expect(first.sentAt).toEqual([0, 1_000]);
+      await advance((wait ?? 1_000) - 901);
+      expect(second.sentAt).toEqual([0]);
+      await advance(1);
+      expect(second.sentAt).toEqual([0, wait ?? 1_000]);
     });
 
     it("cancels the wait for an abort signal from another realm", async () => {

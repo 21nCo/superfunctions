@@ -1482,6 +1482,28 @@ async function executeLocalBatchQuery(
 }
 
 /**
+ * Whether executeQuery() would now serve a query from storage. Takes the
+ * query the plugins produced, since that is the one it routes.
+ */
+export async function canQueryRunLocally(
+  query: unknown,
+  schema: DatafnSchema,
+  storage: DatafnStorageAdapter | undefined,
+  nativeRemoteMode?: DatafnNativeRemoteMode,
+): Promise<boolean> {
+  if (!storage || (Array.isArray(query) && nativeRemoteMode === "icloud")) return false;
+  const resources = (Array.isArray(query) ? query : [query]).map((entry) =>
+    schema.resources.find((item) => item.name === entry?.resource),
+  );
+  const states = await Promise.all(
+    resources.map((resource) =>
+      resource && !resource.isRemoteOnly ? storage.getHydrationState(resource.name) : undefined,
+    ),
+  );
+  return states.every((state) => state === "ready");
+}
+
+/**
  * Execute a query (single or batch) via the remote adapter or local storage.
  *
  * When storage is configured and table hydration state is 'ready', queries execute locally.
@@ -1526,8 +1548,11 @@ export async function executeQuery<T = unknown>(
   const runRemoteQuery = async (): Promise<unknown> => {
     assertRemoteQueryAllowedForE2ee(e2ee, normalizedQuery);
     const send = () => remote.query(normalizedQuery);
+    const signalOf = (query: unknown) => (query as { signal?: unknown } | null)?.signal;
     return sendRead
-      ? sendRead(send, [(normalizedQuery as { signal?: unknown } | null)?.signal])
+      ? sendRead(send, [
+          Array.isArray(normalizedQuery) ? normalizedQuery.map(signalOf) : signalOf(normalizedQuery),
+        ])
       : send();
   };
 
