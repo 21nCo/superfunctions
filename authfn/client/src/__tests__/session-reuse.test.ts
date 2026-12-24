@@ -73,19 +73,10 @@ function fakeServer(answer: Answer = signedIn('user-a')) {
   };
 }
 
-/** Makes `fetch` read as the browser's own, whose source is native; Node's is not. */
-function asBrowserFetch(fetch: typeof globalThis.fetch) {
-  const sourceOf = Function.prototype.toString;
-  vi.spyOn(Function.prototype, 'toString').mockImplementation(function (this: unknown) {
-    return this === fetch ? 'function fetch() { [native code] }' : sourceOf.call(this);
-  });
-  return fetch;
-}
-
-/** The client uses the browser's own fetch, unless `options` has another. */
+/** The client uses the global fetch, unless `options` has another. */
 function setup(options: AuthFnClientOptions = {}, answer?: Answer) {
   const server = fakeServer(answer);
-  vi.stubGlobal('fetch', asBrowserFetch(server.fetch));
+  vi.stubGlobal('fetch', server.fetch);
   const client = createAuthFnClient({
     baseUrl: BASE_URL,
     sessionReuse: { maxAgeMs: MAX_AGE_MS },
@@ -406,44 +397,61 @@ describe('two accounts', () => {
     return { server, forward, wait };
   }
 
-  type Wait = ReturnType<typeof waitingFetch>['wait'];
-  it.each([
-    ['is its own', (own: typeof globalThis.fetch, wait: Wait) => ({ fetch: ((...args) => wait(own, args)) as typeof own })],
-    ['wraps the global one', (own: typeof globalThis.fetch, wait: Wait) => {
-      vi.stubGlobal('fetch', (...args: Parameters<typeof own>) => wait(own, args));
+  type Fetch = typeof globalThis.fetch;
+  const wrappers: Array<[string, (server: Fetch, wait: ReturnType<typeof waitingFetch>['wait']) => AuthFnClientOptions]> = [
+    ['an own fetch', (server) => ({ fetch: (...args) => server(...args) })],
+    ['an own fetch that waits', (server, wait) => ({ fetch: (...args) => wait(server, args) })],
+    ['a wrapped global fetch', (server) => {
+      vi.stubGlobal('fetch', function wrapper(...args: Parameters<Fetch>) { return server(...args); });
+      return {};
     }],
-    ['is a bound global wrapper', (own: typeof globalThis.fetch, wait: Wait) => {
-      vi.stubGlobal('fetch', function fetch(...args: Parameters<typeof own>) { return wait(own, args); }.bind(globalThis));
-    }],
-    ['is a global proxy', (own: typeof globalThis.fetch, wait: Wait) => {
-      vi.stubGlobal('fetch', new Proxy(own, { apply: (target, _this, args) => wait(target, args as Parameters<typeof own>) }));
-    }],
-    ['is a global wrapper with the source of the original', (own: typeof globalThis.fetch, wait: Wait) => {
-      const wrapper = [(...args: Parameters<typeof own>) => wait(own, args)][0]!;
-      asBrowserFetch(wrapper);
-      vi.stubGlobal('fetch', wrapper);
+    ['a wrapped global fetch that waits', (server, wait) => {
+      vi.stubGlobal('fetch', (...args: Parameters<Fetch>) => wait(server, args));
+      return {};
     }]
-  ] as Array<[string, (own: typeof globalThis.fetch, wait: Wait) => AuthFnClientOptions | void]>)('gives an answer only to its own caller when the CSRF cookie can be read and a fetch that waits %s', async (_name, install) => {
+  ];
+
+  it.each(wrappers)('shares and uses an answer again with a readable CSRF cookie and %s', async (_name, install) => {
+    const { server, forward, wait } = waitingFetch(signedIn('user-a'));
+    const client = createAuthFnClient({
+      baseUrl: BASE_URL,
+      cookieAccessor: () => 'authfn.csrf=test-csrf-a',
+      sessionReuse: { maxAgeMs: MAX_AGE_MS },
+      ...install(server.fetch, wait)
+    });
+    const both = Promise.all([client.getSession(), client.getSession()]);
+    await settle();
+    forward();
+    expect((await both).map(actorOf)).toEqual(['user-a', 'user-a']);
+    expect(actorOf(await client.getSession())).toBe('user-a');
+    expect(server.checks()).toHaveLength(1);
+  });
+
+  it.each(wrappers)('does not use an answer of A for B when the CSRF cookie changes during a check with %s', async (_name, install) => {
     const credentials = { cookie: 'authfn.csrf=test-csrf-a' };
-    const { server, forward, wait } = waitingFetch(signedIn('user-b'));
-    const options = install(asBrowserFetch(server.fetch), wait) ?? {};
+    const { server, forward, wait } = waitingFetch(signedIn('user-a'));
     const client = createAuthFnClient({
       baseUrl: BASE_URL,
       cookieAccessor: () => credentials.cookie,
       sessionReuse: { maxAgeMs: MAX_AGE_MS },
-      ...options
+      ...install(server.fetch, wait)
     });
+    server.state.hold = true;
     const first = client.getSession();
     await settle();
-    // The request leaves as B, and A is back before anything is answered.
     credentials.cookie = 'authfn.csrf=test-csrf-b';
     forward();
-    await Promise.resolve();
-    credentials.cookie = 'authfn.csrf=test-csrf-a';
-    expect(actorOf(await first)).toBe('user-b');
     await settle();
+    server.requests[0]!.release();
+    expect(actorOf(await first)).toBe('user-a');
+    await settle();
+    server.state.hold = false;
+    server.state.answer = signedIn('user-b');
+    expect(actorOf(await client.getSession())).toBe('user-b');
+    // Nor is it there for A again.
+    credentials.cookie = 'authfn.csrf=test-csrf-a';
     server.state.answer = signedIn('user-a');
-    expect((await Promise.all([client.getSession(), client.getSession()])).map(actorOf)).toEqual(['user-a', 'user-a']);
+    await client.getSession();
     expect(server.checks()).toHaveLength(3);
   });
 

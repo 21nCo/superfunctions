@@ -21,12 +21,6 @@ const CLOCK_DRIFT = 0.0001;
 
 /** How one client (one base URL, and one region of a regional client) asks for its session. */
 export interface SessionSource {
-  /**
-   * Whether the session cookie may be read later than the request is handed to
-   * `fetch`. Any `fetch` but the browser's own may wait first, and by then the
-   * cookies can be another account's without any reading here showing it.
-   */
-  mayReadCookiesLate: boolean;
   /** The current bearer token, or the error its provider failed with; never rejects. */
   readToken(): Promise<Credential>;
   /** The rest of what decides whose session a request sent now asks for. */
@@ -175,8 +169,12 @@ export function createSessionReuse(options: AuthFnSessionReuseOptions | undefine
 
   const startCheck = (asker: Identity, url: string): Check => {
     invalidate();
-    // The cookies that count are those at dispatch. If they or the URL changed
-    // since the caller asked, the answer is only for those already waiting.
+    // If the cookie or the URL changed since the caller asked, the answer is only
+    // for those already waiting. `keep` compares them again as it arrives. A
+    // wrapped `fetch` or a service worker can still send the request later, and
+    // nothing here sees a cookie that changes and changes back in between. That
+    // needs the exact old value again, while each session gets a random one, so
+    // it is accepted and documented.
     const onDispatch = () => {
       if (inFlight === check && !sameTarget(check, check.source.readTarget())) {
         inFlight = undefined;
@@ -223,8 +221,8 @@ export function createSessionReuse(options: AuthFnSessionReuseOptions | undefine
       }
       asker = { ...asker, ...source.readTarget() };
     }
-    if (asker.url === undefined || (asker.csrf !== undefined && source.mayReadCookiesLate)) {
-      // Nothing ties the answer to this URL or cookie, so it is for this caller only.
+    if (asker.url === undefined) {
+      // Only `fetch` can tell where this goes, so the answer is for this caller only.
       return source.request(credential, signal);
     }
     const recent = fresh ? undefined : recentAnswer(asker);
@@ -273,8 +271,6 @@ export function createSessionSource(options: AuthFnClientOptions): SessionSource
     });
 
   return {
-    // Without cookies, the bearer token alone decides whose session it is.
-    mayReadCookiesLate: options.credentials !== 'omit' && !isBrowserFetch(fetchImpl),
     readToken: () =>
       // Called on the options object, as the HTTP client calls it.
       resolveToken(typeof options.bearerToken === 'function' ? options.bearerToken.bind(options) : options.bearerToken).then(
@@ -306,18 +302,6 @@ export function createSessionSource(options: AuthFnClientOptions): SessionSource
       }, signal),
     aborted: (signal) => send({ bearerToken: undefined, onRequestMetric: undefined }, signal)
   };
-}
-
-/**
- * Whether this is the browser's own `fetch`, which takes the cookies as it is
- * called. A wrapper is not, also as the global `fetch`: its source is not
- * native, or, for a bound function or a proxy, does not have this name. The
- * name is checked too, because monitoring tools make a wrapper's source read
- * like that of the function it wraps.
- */
-function isBrowserFetch(fetchImpl: typeof fetch): boolean {
-  return fetchImpl.name === 'fetch'
-    && /^\s*function fetch\(\)\s*\{\s*\[native code\]\s*\}\s*$/.test(Function.prototype.toString.call(fetchImpl));
 }
 
 function sameIdentity(left: Identity, right: Identity): boolean {

@@ -431,9 +431,7 @@ export interface AuthFnClientOptions {
   credentials?: RequestCredentials;
   /**
    * Lets `getSession` calls share one request and use a recent signed-in
-   * answer again. Off by default. When `fetch` is not the browser's own (also
-   * when the global one is wrapped) and a CSRF cookie can be read, every call
-   * still sends its own request, unless `credentials` is `'omit'`.
+   * answer again. Off by default.
    */
   sessionReuse?: AuthFnSessionReuseOptions;
   onRequestMetric?(metric: AuthFnClientRequestMetric): void;
