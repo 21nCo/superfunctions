@@ -1529,6 +1529,13 @@ export async function executeQuery<T = unknown>(
   observeQuery?: (query: unknown) => void,
   sendRead?: RemoteReadSender,
 ): Promise<T | T[]> {
+  // One signal per query of a batch, so the wait ends once all are aborted.
+  const signalsOf = (query: unknown): unknown =>
+    Array.isArray(query)
+      ? query.map(signalsOf)
+      : (query as { signal?: unknown } | null | undefined)?.signal;
+  // Read before the hooks run: they may rebuild the query without its signal.
+  const callerSignals = signalsOf(q);
   // Run beforeQuery hooks (fail-closed)
   const transformedQuery = schema
     ? await runBeforeQuery(plugins, schema, q)
@@ -1548,12 +1555,7 @@ export async function executeQuery<T = unknown>(
   const runRemoteQuery = async (): Promise<unknown> => {
     assertRemoteQueryAllowedForE2ee(e2ee, normalizedQuery);
     const send = () => remote.query(normalizedQuery);
-    const signalOf = (query: unknown) => (query as { signal?: unknown } | null)?.signal;
-    return sendRead
-      ? sendRead(send, [
-          Array.isArray(normalizedQuery) ? normalizedQuery.map(signalOf) : signalOf(normalizedQuery),
-        ])
-      : send();
+    return sendRead ? sendRead(send, [callerSignals, signalsOf(normalizedQuery)]) : send();
   };
 
   const emptyResult = resolveEmptyQueryResult(normalizedQuery);

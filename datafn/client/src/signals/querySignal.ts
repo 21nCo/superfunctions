@@ -702,7 +702,14 @@ function createQuerySignal<T>(
       } else {
         // Refresh error - store but don't notify with error updates
         currentError = dfError;
-        // Don't notify subscribers of refresh errors to avoid UI disruption
+        // Don't notify subscribers of refresh errors to avoid UI disruption,
+        // except once a rate limit has used up the retries: the wait was long
+        // enough for a subscriber to have seen the signal refreshing.
+        if (isRateLimitCode(dfError.code)) {
+          inFlight = false;
+          isRefresh = false;
+          notifySubscribers();
+        }
       }
     } finally {
       inFlight = false;

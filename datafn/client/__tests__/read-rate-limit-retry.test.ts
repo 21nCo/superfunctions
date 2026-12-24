@@ -284,6 +284,63 @@ describe("rate-limited reads", () => {
     expect(query).toHaveBeenCalledTimes(2);
   });
 
+  it.each(["single", "batch"])(
+    "cancels a waiting %s query whose signal a plugin dropped",
+    async (kind) => {
+      const { client, query } = setup([refusal(1_000)], {}, {
+        plugins: [{
+          name: "rebuild",
+          runsOn: ["client"],
+          beforeQuery: async (_ctx, q) => (Array.isArray(q) ? q.map(() => notes) : notes),
+        }],
+      });
+      const [first, second] = [new AbortController(), new AbortController()];
+      const queries = [first, second].map(({ signal }) => ({ ...notes, signal }));
+      const read = client.query((kind === "batch" ? queries : queries[0]) as any)
+        .catch((error: unknown) => error);
+      await advance(500);
+      first.abort();
+      await advance(0);
+      // The batch is still wanted until its other query is aborted.
+      expect(vi.getTimerCount()).toBe(kind === "batch" ? 1 : 0);
+      second.abort();
+      expect(await read).toMatchObject({ code: "DFQL_ABORTED" });
+      await advance(65_000);
+      expect(query).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each(["query", "search"] as const)(
+    "waits when a custom adapter rejects a %s with the refusal",
+    async (kind) => {
+      const { client, ...remote } = setup([]);
+      const send = remote[kind];
+      const run = () =>
+        kind === "query" ? client.query(notes) : client.search({ query: "first", source: "remote" });
+      const { error } = refusal(2_000);
+
+      send.mockRejectedValueOnce(error);
+      const retried = run();
+      await advance(1_999);
+      expect(send).toHaveBeenCalledTimes(1);
+      await advance(1);
+      await retried;
+      expect(send).toHaveBeenCalledTimes(2);
+
+      // The last rejection is passed on as it came.
+      send.mockRejectedValue(error);
+      const refused = run().catch((reason: unknown) => reason);
+      await advance(65_000);
+      expect(await refused).toBe(error);
+      expect(send).toHaveBeenCalledTimes(6);
+
+      const invalid = { ...error, code: "DFQL_INVALID" };
+      send.mockRejectedValue(invalid);
+      await expect(run()).rejects.toBe(invalid);
+      expect(send).toHaveBeenCalledTimes(7);
+    },
+  );
+
   /** Edits a shown record without changing membership, so only it is re-read. */
   async function editShownRecord(client: ReturnType<typeof setup>["client"]) {
     await client.mutate({
@@ -334,6 +391,27 @@ describe("rate-limited reads", () => {
     await editShownRecord(client);
     expect(query).toHaveBeenCalledTimes(6);
     expect(signal.error).toBeNull();
+  });
+
+  it("tells subscribers when a refused full re-read has used up its retries", async () => {
+    const { client, query } = setup([page(), ...Array.from({ length: 4 }, () => refusal())]);
+    const signal = client.table("notes").signal({});
+    watch(signal);
+    await advance(0);
+    signal.refresh();
+    await advance(500);
+    // Like a UI store that attaches during the wait.
+    const seen: unknown[] = [];
+    signal.subscribe((value) =>
+      seen.push({ value, refreshing: signal.refreshing, code: signal.error?.code }),
+    );
+    await advance(65_000);
+    const value = [{ id: "n1", title: "first" }];
+    expect(seen).toEqual([
+      { value, refreshing: true, code: undefined },
+      { value, refreshing: false, code: "RATE_LIMITED" },
+    ]);
+    expect(query).toHaveBeenCalledTimes(5);
   });
 
   it("ends a per-record re-read's wait when a full read supersedes it", async () => {

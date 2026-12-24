@@ -147,6 +147,9 @@ export type RemoteReadSender = (
  * waits past its own limit for the others, and one that is cancelled no longer
  * counts, so the others may return sooner. A read whose
  * wait would take it past MAX_READ_WAIT_MS in total reports the refusal.
+ *
+ * A custom remote adapter may reject with the refusal instead of returning it;
+ * that waits too, and the last rejection is thrown as it came.
  */
 export function createReadRetry(
   config: DatafnRateLimitRetryConfig | undefined,
@@ -162,8 +165,18 @@ export function createReadRetry(
     const isAborted = () => groups.some((group) => group.every((signal) => signal.aborted));
     let cancelled = false;
     let waitedMs = 0;
+    let rejected: { error: unknown } | undefined;
     const response = await retryRateLimited(
-      send,
+      async () => {
+        rejected = undefined;
+        try {
+          return await send();
+        } catch (error) {
+          if (!isRateLimitCode((error as { code?: unknown } | null | undefined)?.code)) throw error;
+          rejected = { error };
+          return rejected;
+        }
+      },
       config,
       DEFAULT_READ_RETRIES,
       async ({ retryAfterMs, attempt, backoff }) => {
@@ -196,12 +209,14 @@ export function createReadRetry(
         return !cancelled;
       },
     );
-    // The same answer the HTTP transport gives for a request aborted in flight.
-    return cancelled
-      ? {
-          ok: false,
-          error: { code: "DFQL_ABORTED", message: abortedMessage, details: { path: "signal" } },
-        }
-      : response;
+    if (cancelled) {
+      // The same answer the HTTP transport gives for a request aborted in flight.
+      return {
+        ok: false,
+        error: { code: "DFQL_ABORTED", message: abortedMessage, details: { path: "signal" } },
+      };
+    }
+    if (rejected) throw (rejected as { error: unknown }).error;
+    return response;
   };
 }
