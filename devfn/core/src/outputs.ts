@@ -156,6 +156,17 @@ async function readOwnClaim(root: string, instanceId: string): Promise<string | 
   });
 }
 
+/** The state directory a claim that still holds this instance's runtime directory records, or undefined; a stop releases the claim. */
+export async function heldStateDirectory(root: string, instanceId: string): Promise<string | undefined> {
+  const text = await readOwnClaim(root, instanceId);
+  const claim = text === undefined ? undefined : parseClaim(text, instanceId);
+  if (claim?.runtimeDirectory === undefined || claim.stateDir === undefined) return undefined;
+  return await realpath(claim.stateDir).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") return undefined;
+    throw error;
+  });
+}
+
 async function writeClaim(root: string, claim: OutputClaim): Promise<void> {
   const directory = await claimDirectory(root);
   await mkdir(directory, { recursive: true, mode: 0o700 });
