@@ -6,6 +6,9 @@ on:
       - dev
       - next
       - main
+      # Release branches cut from an earlier release commit need a push run of the exact commit for the release CI gate.
+      # GitHub reads this trigger from the pushed commit, so such a branch must carry this line itself (cherry-pick it).
+      - release/**
   pull_request:
     branches:
       - dev
@@ -28,16 +31,25 @@ concurrency:
 
 # Pull request and dev-push Linux CI jobs use Depot. Set the repository Actions variable
 # CI_USE_GITHUB_HOSTED_RUNNERS to true to send those jobs to GitHub-hosted runners.
+#
+# The checks the dev ruleset requires (Plan, JavaScript, Python) can run on Depot CI instead, from
+# .depot/workflows/pull-request-ci.yml, which scripts/depot-release-ci.mjs generates from this file. While the repository
+# variable CI_PR_CHECKS_ON_DEPOT is true, a pull request into dev from a branch of this repository runs them only there:
+# here the JavaScript and Python jobs do not run, and Plan only selects packages for the DevFn and McpFn jobs, under
+# another name. Forks' pull requests always run here.
+#
+# Both providers report a skipped job without evaluating its name, and a skipped check counts as passed. So each required
+# name is an expression, on a job that is skipped only when it must report nothing: Plan and the two result jobs.
 jobs:
   plan:
-    name: Plan
+    name: ${{ vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository && 'Plan (DevFn and McpFn only)' || 'Plan' }}
     if: github.repository == '21nCo/superfunctions'
     runs-on: ${{ vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) && 'depot-ubuntu-24.04' || 'ubuntu-latest' }}
     outputs:
       plan_mode: ${{ steps.plan.outputs.plan_mode }}
       base_ref: ${{ steps.plan.outputs.base_ref }}
       changed_files_count: ${{ steps.plan.outputs.changed_files_count }}
-      run_js: ${{ steps.plan.outputs.run_js }}
+      run_js: ${{ steps.scope.outputs.reduced != 'true' && steps.plan.outputs.run_js }}
       full_js: ${{ steps.plan.outputs.full_js }}
       has_js_build: ${{ steps.plan.outputs.has_js_build }}
       has_js_test: ${{ steps.plan.outputs.has_js_test }}
@@ -49,11 +61,13 @@ jobs:
       js_typecheck_filters: ${{ steps.plan.outputs.js_typecheck_filters }}
       run_devfn: ${{ steps.plan.outputs.run_devfn }}
       devfn_test_filters: ${{ steps.plan.outputs.devfn_test_filters }}
-      run_python: ${{ steps.plan.outputs.run_python }}
+      run_python: ${{ steps.scope.outputs.reduced != 'true' && steps.plan.outputs.run_python }}
       full_python: ${{ steps.plan.outputs.full_python }}
       python_matrix: ${{ steps.plan.outputs.python_matrix }}
       run_mcpfn: ${{ steps.plan.outputs.run_mcpfn }}
       mcpfn_only: ${{ steps.plan.outputs.mcpfn_only }}
+    env:
+      SELECT_ONLY: ${{ vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository }}
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -72,63 +86,91 @@ jobs:
           git fetch --no-tags --depth=1 origin main || true
 
       - name: Verify CI planner
+        if: env.SELECT_ONLY != 'true'
         run: node --test scripts/ci-plan.test.mjs
 
       - name: Verify workflow action pins
-        run: node --test scripts/workflow-pins.test.mjs scripts/agent-check-guards.test.mjs
+        if: env.SELECT_ONLY != 'true'
+        run: node --test scripts/workflow-pins.test.mjs scripts/agent-check-guards.test.mjs scripts/build-outside-turbo.test.mjs
+
+      # The Depot workflows are generated from this file: the required pull request checks, and the release CI (until
+      # January 1, 2027).
+      - name: Verify the Depot CI workflows match this one
+        if: env.SELECT_ONLY != 'true'
+        run: |
+          node --test scripts/depot-release-ci.test.mjs
+          node scripts/depot-release-ci.mjs check
 
       # The standalone-script list (SFNS-307) must match turbo.json's global inputs and no package may use a script on
       # it. These checks need no Turbo, so every pull request runs them, whatever the plan selects. The file's Turbo
       # task-hash tests need an installed Turbo and run with `node --test scripts/turbo-cache-config.test.mjs`.
       - name: Verify standalone script list
+        if: env.SELECT_ONLY != 'true'
         run: |
           node --test --test-name-pattern="^standalone list: " scripts/turbo-cache-config.test.mjs
 
       - name: Verify Turbo cache merge
+        if: env.SELECT_ONLY != 'true'
         run: node --test scripts/turbo-cache-merge.test.mjs
 
       - name: Verify the Vitest JUnit preload
+        if: env.SELECT_ONLY != 'true'
         run: node --test scripts/ci-vitest-junit.test.mjs
 
       - name: Verify the fumadocs docs SEO files
+        if: env.SELECT_ONLY != 'true'
         run: node --test scripts/fumadocs-static-seo.test.mjs scripts/fumadocs-next-config.test.mjs
 
       # User-facing docs must not carry release gates, monorepo commands, private repositories or issue keys.
       - name: Verify docs carry no internal text
+        if: env.SELECT_ONLY != 'true'
         run: node --test scripts/docs-site/internal-terms.test.mjs
 
       # Every file a cacheable Turbo task reads from outside its package must be in that task's Turbo hash (SFNS-311).
       # The guard asks Turbo, and this job installs no workspace dependencies, so it installs only the locked Turbo.
       - name: Install Turbo
+        if: env.SELECT_ONLY != 'true'
         run: |
           turbo_version="$(node -p "require('./package-lock.json').packages['node_modules/turbo'].version")"
           npm install --no-save --no-package-lock --no-audit --no-fund --prefix "$RUNNER_TEMP/turbo" "turbo@${turbo_version}"
           echo "TURBO_BIN=$RUNNER_TEMP/turbo/node_modules/turbo/bin/turbo" >> "$GITHUB_ENV"
 
       - name: Verify Turbo task inputs
+        if: env.SELECT_ONLY != 'true'
         run: |
           node --test scripts/turbo-inputs-guard.test.mjs
           node scripts/turbo-inputs-guard.mjs
 
       - name: Verify UIFn docs CLI resolution
+        if: env.SELECT_ONLY != 'true'
         run: node --test scripts/uifn-docs-cli-resolution.test.mjs
 
       - name: Verify UIFn registry KMS signer
+        if: env.SELECT_ONLY != 'true'
         run: node --test scripts/sign-uifn-registry-kms.test.mjs
 
       - name: Verify UIFn canvas catalog on Node.js 20
+        if: env.SELECT_ONLY != 'true'
         run: node --test scripts/uifn-canvas-metadata.test.mjs
 
       - name: Nested package-lock.json files are not tracked
+        if: env.SELECT_ONLY != 'true'
         run: |
           node --test scripts/verify-package-lockfiles.test.mjs
           node scripts/verify-package-lockfiles.mjs
+
+      - name: UIFn catalog toolchain lockfile floors
+        if: env.SELECT_ONLY != 'true'
+        run: |
+          node --test scripts/verify-uifn-catalog-toolchain.test.mjs
+          node scripts/verify-uifn-catalog-toolchain.mjs
 
       # Ownership manifests (SFNS-122) with public semantics: superfunctions.owners.json must list every top-level path,
       # root file, release slug and Python project, and every workflow outside the shared list carries the repository
       # guard (SFNS-123). This job is guarded, so it never runs on 21nCo/super-functions.next; next runs
       # `node scripts/verify-owners.mjs --repo next` from its own CI (live next check deferred to SFNS-160).
       - name: Ownership manifest matches the tree
+        if: env.SELECT_ONLY != 'true'
         env:
           OWNERS_REPO: public
         run: |
@@ -137,17 +179,30 @@ jobs:
 
       # The dev-push notifier (SFNS-126): trigger, repository guard, environment, token permissions and payload.
       - name: Verify next sync notifier workflow
+        if: env.SELECT_ONLY != 'true'
         run: node --test scripts/notify-next-sync-workflow.test.mjs
+
+      # Off unless the repository variable CI_DEV_SKIP_TESTED is true. A merge lands exactly the files its pull request's
+      # required checks tested, so this push then skips the JavaScript and Python package jobs and plans the others as a
+      # pull request does: those can lack a finished result there. A commit that changes a package version, a re-run and
+      # anything the script cannot prove run every job. The Depot copies of this job have none of this.
+      - name: Decide whether this push was already tested
+        id: scope
+        if: vars.CI_DEV_SKIP_TESTED == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        env:
+          BEFORE: ${{ github.event.before }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/dev-ci-scope.mjs
 
       # Pull requests build, typecheck and test only the packages they change plus their dependents; pushes to
       # dev/next/main (which the release CI gate reads), the nightly run and manual runs plan every job.
       - name: Build CI plan
         id: plan
         env:
-          CI_PLAN_MODE: ${{ github.event_name == 'pull_request' && 'affected' || 'full' }}
+          CI_PLAN_MODE: ${{ (github.event_name == 'pull_request' || steps.scope.outputs.reduced == 'true') && 'affected' || 'full' }}
         run: node scripts/ci-plan.mjs
 
-  # uifn-version-bump-retarget.yml reruns this job when a PR is edited, which is how a PR retargeted to dev gets it.
+  # uifn-version-bump-retarget.yml reruns this job when a PR's base branch changes, which is how a PR retargeted to dev gets it.
   uifn-version-bump:
     name: UIFn version bump
     if: github.repository == '21nCo/superfunctions' && (github.event_name == 'pull_request' && github.base_ref == 'dev')
@@ -190,9 +245,9 @@ jobs:
         run: node scripts/verify-uifn-version-bump.mjs --since-published --head "$UIFN_BASE"
 
   javascript:
-    name: JavaScript
+    name: JavaScript packages
     needs: plan
-    if: github.repository == '21nCo/superfunctions' && (needs.plan.outputs.run_js == 'true' && needs.plan.outputs.mcpfn_only != 'true')
+    if: github.repository == '21nCo/superfunctions' && (needs.plan.outputs.run_js == 'true' && needs.plan.outputs.mcpfn_only != 'true' && !(vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository))
     # Pull requests and the nightly run use 8 vCPUs; dev pushes and GitHub-hosted runs use 4.
     runs-on: ${{ github.event_name == 'schedule' && 'latchkey-large' || vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) && (github.event_name == 'pull_request' && 'depot-ubuntu-24.04-8' || 'depot-ubuntu-24.04-4') || 'ubuntu-24.04' }}
     # Leave headroom for full GitHub-hosted runs, which took 30–48 minutes before the move to Blacksmith.
@@ -223,6 +278,9 @@ jobs:
             reviewfn/core/test/rev37-proof.contract.test.mjs \
             reviewfn/core/test/rev37-display.contract.test.mjs \
             reviewfn/core/test/rev37-structured.contract.test.mjs \
+            reviewfn/core/test/rev37-detach-write.contract.test.mjs \
+            reviewfn/core/test/rev37-dual-size.contract.test.mjs \
+            reviewfn/core/test/rev37-sarif-envelope.contract.test.mjs \
             reviewfn/cli/test/rev37-isolated.contract.test.mjs
 
       - name: Install dependencies
@@ -422,6 +480,24 @@ jobs:
         with:
           path: .turbo/cache
           key: ${{ steps.turbo-cache-restore.outputs.cache-primary-key }}
+
+  javascript-result:
+    name: ${{ vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository && 'JavaScript (on Depot CI)' || 'JavaScript' }}
+    needs: [plan, javascript]
+    if: github.repository == '21nCo/superfunctions' && (always() && !(vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository))
+    runs-on: ${{ vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) && 'depot-ubuntu-24.04' || 'ubuntu-latest' }}
+    steps:
+      - name: Require the planned JavaScript checks to pass
+        env:
+          PLAN_RESULT: ${{ needs.plan.result }}
+          SELECTED: ${{ needs.plan.outputs.run_js == 'true' && needs.plan.outputs.mcpfn_only != 'true' }}
+          CHECKS_RESULT: ${{ needs.javascript.result }}
+        run: |
+          echo "plan: ${PLAN_RESULT}, selected: ${SELECTED}, JavaScript checks: ${CHECKS_RESULT}"
+          case "${PLAN_RESULT}/${SELECTED}/${CHECKS_RESULT}" in
+            success/true/success|success/false/skipped) ;;
+            *) exit 1 ;;
+          esac
 
   # DevFn's real-process tests (SFNS-293) run one package at a time, apart from every other package's tests. The plan
   # selects the DevFn part of the JavaScript test selection: a full run selects every DevFn package. Like the JavaScript
@@ -632,14 +708,11 @@ jobs:
       - name: Front-door READMEs
         run: node --test scripts/bare-readme.test.mjs
 
-      - name: Release owner and CI gates (SFNS-124)
-        run: node --test scripts/assert-release-owner.test.mjs scripts/assert-release-ci.test.mjs scripts/release-gate-workflows.test.mjs
+      - name: Docs deployment selection
+        run: node --test scripts/cloudflare-docs/select-products.test.mjs
 
-      # .depot/workflows/ci.yml, the release CI on Depot CI until January 1, 2027, is generated from this file.
-      - name: Release CI on Depot CI matches this workflow
-        run: |
-          node --test scripts/depot-release-ci.test.mjs
-          node scripts/depot-release-ci.mjs check
+      - name: Release owner and CI gates (SFNS-124)
+        run: node --test scripts/dev-ci-scope.test.mjs scripts/assert-release-owner.test.mjs scripts/assert-release-ci.test.mjs scripts/release-gate-workflows.test.mjs
 
       - name: Python release targets
         run: |
@@ -655,7 +728,7 @@ jobs:
   python:
     name: Python package (${{ matrix.package.path }})
     needs: plan
-    if: github.repository == '21nCo/superfunctions' && (needs.plan.outputs.run_python == 'true' && needs.plan.outputs.mcpfn_only != 'true')
+    if: github.repository == '21nCo/superfunctions' && (needs.plan.outputs.run_python == 'true' && needs.plan.outputs.mcpfn_only != 'true' && !(vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository))
     runs-on: ${{ vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) && 'depot-ubuntu-24.04' || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
@@ -670,7 +743,7 @@ jobs:
       - name: Setup Python
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
-          python-version: "3.11"
+          python-version: ${{ matrix.package.path == 'apifn/python' && '3.12' || '3.11' }}
           cache: "pip"
           cache-dependency-path: |
             **/pyproject.toml
@@ -684,30 +757,63 @@ jobs:
         run: "python -m pip install --only-binary=:all: pip==26.0.1 build==1.4.4"
 
       - name: Check package
+        if: matrix.package.path != 'apifn/python'
         run: node scripts/ci-run-python-package.mjs "${{ matrix.package.path }}"
 
+      - name: Check ApiFn wheels with pinned and minimum dependencies
+        if: matrix.package.path == 'apifn/python'
+        working-directory: apifn/python
+        shell: bash
+        run: |
+          python -m pip install --only-binary=:all: uv==0.13.6
+          check_dir=$(mktemp -d)
+          python -m build --wheel --sdist --outdir "$check_dir/dist"
+          wheels=("$check_dir"/dist/apifn-*.whl)
+          wheel=${wheels[0]}
+
+          # PyYAML 6.0 has no CPython 3.12 wheel and its sdist predates Cython 3.
+          printf 'Cython>=0.29.37,<3\n' > "$check_dir/build-constraints.txt"
+          for version in 3.10 3.12; do
+            extras=flask
+            floor_extras=(--extra flask)
+            if [[ $version == 3.12 ]]; then
+              extras+=,fastapi
+              floor_extras+=(--extra fastapi)
+            fi
+
+            uv venv --seed --python "$version" "$check_dir/pinned-$version"
+            pinned_python="$check_dir/pinned-$version/bin/python"
+            "$pinned_python" -m pip install -c constraints.txt "${wheel}[dev]"
+            "$pinned_python" -I -c 'import apifn; from importlib.util import find_spec; assert all(find_spec(name) is None for name in ("fastapi", "flask"))'
+            "$pinned_python" -I -m pytest tests/test_optional_frameworks.py
+            "$pinned_python" -m pip install -c constraints.txt "${wheel}[dev,$extras]"
+            "$pinned_python" -I -m pytest tests
+
+            uv pip compile pyproject.toml --python-version "$version" --resolution lowest-direct \
+              "${floor_extras[@]}" -o "$check_dir/floors-$version.txt"
+            uv venv --python "$version" "$check_dir/floors-$version"
+            floors_python="$check_dir/floors-$version/bin/python"
+            uv pip install --python "$floors_python" --build-constraints "$check_dir/build-constraints.txt" \
+              -c "$check_dir/floors-$version.txt" "${wheel}[dev,$extras]"
+            "$floors_python" -I -m pytest tests
+          done
+
   python-result:
-    name: Python
+    name: ${{ vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository && 'Python (on Depot CI)' || 'Python' }}
     needs: [plan, python]
-    if: github.repository == '21nCo/superfunctions' && (always())
+    if: github.repository == '21nCo/superfunctions' && (always() && !(vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository))
     runs-on: ${{ vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) && 'depot-ubuntu-24.04' || 'ubuntu-latest' }}
     steps:
-      - name: Require every planned Python package check to pass
+      - name: Require the planned Python checks to pass
         env:
           PLAN_RESULT: ${{ needs.plan.result }}
-          PYTHON_RESULT: ${{ needs.python.result }}
+          SELECTED: ${{ needs.plan.outputs.run_python == 'true' && needs.plan.outputs.mcpfn_only != 'true' }}
+          CHECKS_RESULT: ${{ needs.python.result }}
         run: |
-          echo "plan: ${PLAN_RESULT}, python packages: ${PYTHON_RESULT}"
-          if [ "${PLAN_RESULT}" != "success" ]; then
-            echo "The CI plan did not succeed." >&2
-            exit 1
-          fi
-          case "${PYTHON_RESULT}" in
-            success|skipped) ;;
-            *)
-              echo "A Python package check ended ${PYTHON_RESULT}." >&2
-              exit 1
-              ;;
+          echo "plan: ${PLAN_RESULT}, selected: ${SELECTED}, Python checks: ${CHECKS_RESULT}"
+          case "${PLAN_RESULT}/${SELECTED}/${CHECKS_RESULT}" in
+            success/true/success|success/false/skipped) ;;
+            *) exit 1 ;;
           esac
 
   mcpfn:

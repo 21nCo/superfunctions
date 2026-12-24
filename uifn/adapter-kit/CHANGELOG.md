@@ -1,8 +1,16 @@
 # Changelog
 
+## 0.0.36
+
+- `toUIFnPartEvent` passes on whether AltGr is held, so letters typed with it count as text in Select and Listbox typeahead.
+
+## 0.0.35
+
+- Update exact UIfn pins for the Svelte popup style fix.
+
 ## 0.0.34
 
-- Update dependency pins for the @uifn/dom selector safety fixes.
+- Update exact UIfn pins for the styled Svelte string-style update.
 
 ## 0.0.33
 

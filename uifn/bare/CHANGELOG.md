@@ -1,8 +1,16 @@
 # Changelog
 
+## 0.0.37
+
+- Keep the UIfn front door, Core and Registry aligned. **Breaking** for direct `@uifn/core` controllers: pass `scopeId`, `hydrationSeed` or `generateId`.
+
+## 0.0.36
+
+- Keep the UIfn front door, Core and Registry aligned for the Svelte popup style fix.
+
 ## 0.0.35
 
-- Align the front-door package with @uifn/core and @uifn/registry 0.0.35.
+- Keep the UIfn front door, Core and Registry aligned for the styled Svelte string-style update.
 
 ## 0.0.34
 

@@ -252,7 +252,7 @@ describe('PHASE_05 FILE-004 delete cascade semantics', () => {
           uploadMode: 'proxy',
           chunkSizeBytes: 8,
           totalParts: 7,
-          storageKey: 'tmp/session-key',
+          storageKey: 'tmp/ver_00000000000000000001/session-key',
           storageUploadId: null,
           ownerId: 'user_123',
           tenantId: 'org_123',
@@ -345,7 +345,7 @@ describe('PHASE_05 FILE-004 delete cascade semantics', () => {
     expect(db.rows('uploadParts').filter((row) => row.uploadSessionId === 'upl_0002')).toHaveLength(0);
 
     expect(abortedMultipart).toEqual([{ key: 'tmp/multipart-key', target: 'durable', uploadId: 'mp_0001' }]);
-    expect(deletedKeys).toContain('tmp/session-key.part1');
+    expect(deletedKeys).toContain('tmp/ver_00000000000000000001/session-key.part1');
     expect(deletedKeys).toContain('artifact/storage-key');
     expect(deletedKeys).toContain('unique/storage-key');
     expect(deletedKeys).not.toContain('shared/storage-key');

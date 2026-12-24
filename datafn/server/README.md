@@ -1011,23 +1011,41 @@ The grant's resource namespace and a matching directory name alone are
 insufficient evidence. Qualification requires a direct grant for one record and
 a `viewer`, `editor`, or `owner` level. Missing evidence, conflicting recipients,
 a missing or mismatched partition when partitioning is enabled, wildcard or
-inherited scope, unsupported levels, and malformed timestamps are classified for
-quarantine. Qualification requires timestamps within the JavaScript safe integer range.
+inherited scope, unsupported levels, malformed timestamps, and object values that
+no SQL column stores are classified for quarantine. Qualification requires timestamps within the JavaScript safe integer range.
 The sweep reads SQL integers losslessly. A reader that receives an unsafe
 number projection treats the row as unclassified.
 
-Each result includes the grant `id` and its `storagePartition`, which is the
-stored discriminator or `null` for an unpartitioned store. The pair distinguishes
-grants with the same ID in different partitions. If multiple active candidates
-share the pair, the sweep reports and quarantines each physical row.
+Each result includes the grant `id` (which may be a non-string value on SQLite
+when a malformed primary key is quarantined, paired with its physical `locator`)
+and its `storagePartition`, which is the stored discriminator or `null` for an
+unpartitioned store. The pair distinguishes grants with the same ID in different
+partitions. If multiple active candidates share the pair, the sweep reports and
+quarantines each physical row.
 
 Dry runs return proposed changes. A write sweep binds the classification to
 the current grant incarnation and assigns one to a historical row that lacks it.
-The sweep reports `changed` when the physical row or its raw snapshot changed
-since it was read. After an interruption or concurrent edit, rerun the sweep
-and verify the evidence against the current row snapshot.
+Version 3 markers and `readStoredLegacyGrantClassification` ship in the first
+`@datafn/server` release after 0.10.1.
+Classification markers use format version 3 across all supported stores (memory,
+SQLite, and PostgreSQL); markers written before version 3 read as `unclassified`
+on every adapter and must be re-swept after upgrading. On SQLite, qualified
+version-3 markers also embed a lossless storage fingerprint, and rows whose
+non-timestamp integers cannot be projected losslessly by the driver are
+quarantined. The sweep reports `changed` when the physical row or its raw
+snapshot changed since it was read (or on a transaction-disabled memory adapter
+when a snapshot field holds `0` or `-0`, where signed-zero equality cannot be
+enforced atomically at write time). After an interruption or concurrent edit,
+rerun the sweep and verify the evidence against the current row snapshot.
 Pass the complete stored row, the server-selected read namespace and the same
 `rowLevelNamespace` policy to `readLegacyGrantClassification(row, namespace, options)`.
 Supply the actual stored discriminator for partitioned rows. Namespace-wrapped
-projections, partial rows, and markers for another incarnation read as unclassified. Existing authorization continues to use the
-legacy lookup until the qualified cutover.
+projections, partial rows, and markers for another incarnation read as unclassified.
+On SQLite, `readLegacyGrantClassification` fails closed (`unclassified`) when a
+qualified text field decodes with `U+FFFD` or unpaired surrogates, when any text
+field of a UTF-16 database contains a surrogate pair such as an emoji, or when a
+`REAL` region is a whole number outside the JavaScript safe integer range. The
+decoded value cannot distinguish those from damaged or rounded storage; use
+`readStoredLegacyGrantClassification(adapter, id, options)` to read and verify
+the row and its lossless storage fingerprint in a single storage snapshot. Existing
+authorization continues to use the legacy lookup until the qualified cutover.

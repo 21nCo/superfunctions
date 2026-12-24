@@ -1,8 +1,16 @@
 # Changelog
 
+## 0.0.36
+
+- Update exact UIfn pins for Toolbar keyboard navigation, Select and Listbox typeahead, portal containers and the required ID source in `@uifn/core`.
+
+## 0.0.35
+
+- Update exact UIfn pins for the Svelte popup style fix.
+
 ## 0.0.34
 
-- Update dependency pins for the @uifn/dom selector safety fixes.
+- Align exact dependencies with @uifn/components and @uifn/recipes.
 
 ## 0.0.33
 

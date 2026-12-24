@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createMenuController } from '@uifn/core';
+import type { UIFnEnvironmentWarning } from '@uifn/core/environment';
 import { isUIFnError } from '@uifn/core/errors';
 
 const overlayOptions = vi.hoisted(() => [] as Array<{ trigger: () => HTMLElement | null }>);
@@ -15,7 +16,7 @@ const { uifnTourOverlayAdapterBinding } = await import('./adapter-bindings');
 const { createUIFnDismissableLayerStack } = await import('./layers');
 const { createUIFnMenuDomBinding } = await import('./navigation');
 const { createUIFnDomPlatform } = await import('./platform');
-const { createUIFnPortal, resolveUIFnPortalTarget } = await import('./portal');
+const { createUIFnPortal, resolveUIFnPortalTarget, UIFN_PORTAL_CONTAINER_CAPABILITY } = await import('./portal');
 const { createUIFnDomScope } = await import('./scope');
 
 const malformedSelectors = ['[data-x="', ':::'];
@@ -54,27 +55,61 @@ describe('malformed caller selectors', () => {
     expect(overlayOptions[0]!.trigger()).toBe(anchor);
   });
 
-  it.each(malformedSelectors)('portal target %s resolves to no target', (selector) => {
-    expect(resolveUIFnPortalTarget(document, selector)).toBeNull();
+  it.each(malformedSelectors)('portal target %s falls back to the body of a bare root', (selector) => {
+    expect(resolveUIFnPortalTarget(document, selector)).toBe(document.body);
   });
 
-  it.each(malformedSelectors)('portal with target %s throws the typed missing-target error', (selector) => {
-    const scope = createUIFnDomScope({ root: document });
+  it.each(malformedSelectors)('portal target %s falls back to the default container with one warning', (selector) => {
+    const defaultContainer = document.createElement('div');
     const node = document.createElement('div');
-    document.body.append(node);
-    let thrown: unknown;
-    try {
-      createUIFnPortal(scope, { id: 'example-portal', node, target: selector });
-    } catch (error) {
-      thrown = error;
-    }
-    expect(thrown).not.toBeInstanceOf(SyntaxError);
-    expect(isUIFnError(thrown)).toBe(true);
-    expect((thrown as { code: string }).code).toBe('UIFN_DOM_SCOPE_INVALID');
+    document.body.append(defaultContainer, node);
+    const warnings: UIFnEnvironmentWarning[] = [];
+    const scope = createUIFnDomScope({
+      root: document,
+      environment: {
+        mode: 'development',
+        warn: (warning) => warnings.push(warning),
+        capabilities: { [UIFN_PORTAL_CONTAINER_CAPABILITY]: defaultContainer },
+      },
+    });
+
+    const portal = createUIFnPortal(scope, { id: 'example-portal', node, target: selector });
+    portal.update({});
+
+    expect(portal.target).toBe(defaultContainer);
+    expect(warnings).toEqual([expect.objectContaining({
+      code: 'UIFN_PORTAL_CONTAINER_NOT_FOUND',
+      details: { selector },
+    })]);
+    portal.destroy();
     scope.destroy();
   });
 
-  it.each(malformedSelectors)('updating a mounted portal to %s throws and preserves its mount and branch registration', (selector) => {
+  it.each(malformedSelectors)('default container selector %s falls back to the body with one warning', (selector) => {
+    const node = document.createElement('div');
+    document.body.append(node);
+    const warnings: UIFnEnvironmentWarning[] = [];
+    const scope = createUIFnDomScope({
+      root: document,
+      environment: {
+        mode: 'development',
+        warn: (warning) => warnings.push(warning),
+        capabilities: { [UIFN_PORTAL_CONTAINER_CAPABILITY]: selector },
+      },
+    });
+
+    const portal = createUIFnPortal(scope, { id: 'example-portal', node });
+
+    expect(portal.target).toBe(document.body);
+    expect(warnings).toEqual([expect.objectContaining({
+      code: 'UIFN_PORTAL_CONTAINER_NOT_FOUND',
+      details: { selector },
+    })]);
+    portal.destroy();
+    scope.destroy();
+  });
+
+  it('a rejected target update throws the typed error and preserves the mount and branch registration', () => {
     const scope = createUIFnDomScope({ root: document });
     const layerElement = document.createElement('div');
     const source = document.createElement('div');
@@ -108,12 +143,11 @@ describe('malformed caller selectors', () => {
 
     let thrown: unknown;
     try {
-      portal.update({ target: selector });
+      portal.update({ target: () => null });
     } catch (error) {
       thrown = error;
     }
 
-    expect(thrown).not.toBeInstanceOf(SyntaxError);
     expect(isUIFnError(thrown)).toBe(true);
     expect((thrown as { code: string }).code).toBe('UIFN_DOM_SCOPE_INVALID');
     expect(branchReleased).toBe(0);

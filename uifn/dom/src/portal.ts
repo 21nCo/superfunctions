@@ -2,7 +2,17 @@ import { createUIFnError } from '@uifn/core/errors';
 import type { UIFnDomRoot, UIFnDomScope } from './scope';
 import { queryUIFnSelector } from './selector';
 
+/**
+ * Where a portal mounts: an element or shadow root, a selector looked up in the scope root, or a function
+ * called each time the portal mounts.
+ */
 export type UIFnPortalTarget = Element | ShadowRoot | string | (() => Element | ShadowRoot | null);
+
+/**
+ * The environment capability that holds the default `UIFnPortalTarget` for portals without a target of their own:
+ * `environment: { capabilities: { [UIFN_PORTAL_CONTAINER_CAPABILITY]: element } }`.
+ */
+export const UIFN_PORTAL_CONTAINER_CAPABILITY = 'portalContainer';
 
 export interface UIFnPortalOptions {
   readonly id: string;
@@ -121,20 +131,59 @@ function isDomScope(value: UIFnDomScope | UIFnDomRoot): value is UIFnDomScope {
   return 'document' in value && 'environment' in value && 'query' in value;
 }
 
+const warnedTargets = new WeakMap<UIFnDomScope, Set<string>>();
+
+/** Bindings remount portals often, so each scope reports a given problem once. */
+function warnPortalTarget(scope: UIFnDomScope, message: string, details: Readonly<Record<string, unknown>>): void {
+  if (scope.environment.mode === 'production') return;
+  const warned = warnedTargets.get(scope) ?? new Set<string>();
+  if (warned.has(message)) return;
+  warnedTargets.set(scope, warned.add(message));
+  scope.environment.warn({ code: 'UIFN_PORTAL_CONTAINER_NOT_FOUND', component: 'Portal', message, details });
+}
+
+function resolveDefaultPortalTarget(scope: UIFnDomScope): Element | ShadowRoot | null {
+  const target = scope.environment.getCapability<UIFnPortalTarget | null>(UIFN_PORTAL_CONTAINER_CAPABILITY);
+  if (!target) return null;
+  const resolved = typeof target === 'function' ? target() : typeof target === 'string' ? queryUIFnSelector(scope.root, target) : target;
+  if (!resolved) {
+    warnPortalTarget(
+      scope,
+      `The environment's default portal container${typeof target === 'string' ? ` "${target}"` : ''} was not found. Portals mount in the root's default container instead.`,
+      typeof target === 'string' ? { selector: target } : {},
+    );
+  }
+  return resolved;
+}
+
+/**
+ * Resolve where a portal mounts: its own `target`, then the environment's default container (see
+ * `UIFN_PORTAL_CONTAINER_CAPABILITY`), then the shadow root or the document's body. A selector that matches
+ * nothing, or is malformed, falls through to the next step with a development warning. A `target` function that returns null
+ * resolves to null. A bare root has no environment, so neither the default container nor the warning applies.
+ */
 export function resolveUIFnPortalTarget(
   scopeOrRoot: UIFnDomScope | UIFnDomRoot,
   target?: UIFnPortalTarget,
 ): Element | ShadowRoot | null {
   if (typeof target === 'function') return target();
-  const root = isDomScope(scopeOrRoot) ? scopeOrRoot.root : scopeOrRoot;
-  const document = isDomScope(scopeOrRoot)
-    ? scopeOrRoot.document
-    : root.nodeType === 9
-      ? root as Document
-      : root.ownerDocument;
-  if (typeof target === 'string') return queryUIFnSelector(root, target);
-  if (target) return target;
+  const scope = isDomScope(scopeOrRoot) ? scopeOrRoot : null;
+  const root = scope?.root ?? scopeOrRoot as UIFnDomRoot;
+  if (typeof target === 'string') {
+    const match = queryUIFnSelector(root, target);
+    if (match) return match;
+    if (scope) {
+      warnPortalTarget(
+        scope,
+        `The portal container "${target}" matches nothing in the scope root. The portal mounts in the default container instead.`,
+        { selector: target },
+      );
+    }
+  } else if (target) return target;
+  const defaultTarget = scope && resolveDefaultPortalTarget(scope);
+  if (defaultTarget) return defaultTarget;
   if (root.nodeType === 11) return root as ShadowRoot;
+  const document = scope?.document ?? (root.nodeType === 9 ? root as Document : root.ownerDocument);
   return document?.body ?? document?.documentElement ?? null;
 }
 
@@ -175,8 +224,11 @@ export function createUIFnPortal(
     });
   };
 
+  // Options are committed and the branch released only once the new target is accepted, so a rejected
+  // update leaves the mounted portal as it was.
   const move = (nextOptions: UIFnPortalOptions) => {
     if (nextOptions.disabled) {
+      // A disabled portal does not mount, so its target is neither called nor looked up.
       options = nextOptions;
       releaseBranch();
       releaseBranch = () => undefined;
@@ -213,18 +265,18 @@ export function createUIFnPortal(
     options = nextOptions;
     releaseBranch();
     releaseBranch = () => undefined;
-    if (element) element.setAttribute('data-uifn-portal-id', nextOptions.id);
+    if (element) element.setAttribute('data-uifn-portal-id', options.id);
     target.appendChild(node);
     // Register after the move so shadow-root ownership and composed ancestry are
     // observable to the branch callback.
-    if (element && nextOptions.registerBranch) releaseBranch = nextOptions.registerBranch(element);
+    if (element && options.registerBranch) releaseBranch = options.registerBranch(element);
     mountedTarget = target;
     applyContext();
     scope.environment.trace({
       kind: 'dom-portal',
       operation: 'mount',
       timestamp: scope.environment.now(),
-      details: { portalId: nextOptions.id, targetNodeName: target.nodeName },
+      details: { portalId: options.id, targetNodeName: target.nodeName },
     });
   };
 

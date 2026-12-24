@@ -74,19 +74,24 @@ export interface FileFnConfig {
     clientKey?: RateLimitClientKey;
   };
   observability?: ObservabilityInput<FileFnObservationEvent>;
+  /** Host read, write and delete rules. Requires `listCursorKey`. */
   authorizer?: Authorizer;
   /**
-   * Rejected-row budget for a built-in list request (`GET /`, default 500).
-   * Counts rows the database matched that FileFn rejects, including files
-   * whose grants were revoked. A page can end early at this limit.
+   * Row budget for one list request (`GET /`, default 500). With an
+   * `authorizer`, the most files FileFn asks it about, including the file a
+   * cursor from an earlier version names. With the built-in rules, the rows
+   * the database matched that FileFn rejects, including files whose grants
+   * were revoked. A page can end early, or be empty, at this limit.
    */
   listScanLimit?: number;
   /**
-   * Optional secret of at least 32 bytes (UTF-8 for strings). Built-in list
-   * pages can resume after a rejected row using an AES-256-GCM cursor bound
-   * to the caller's principal and tenant. Without a key, such a page can
-   * resume only from its last listed file. Rotating the key invalidates
-   * outstanding sealed cursors.
+   * Secret of at least 32 bytes (UTF-8 for strings) that seals list cursors
+   * with AES-256-GCM, bound to the caller's principal and tenant. Required
+   * with an `authorizer`: `createFileFn` throws without it, and every list
+   * cursor is sealed. Optional with the built-in rules, where it lets a page
+   * resume after a rejected row; without it, such a page can resume only from
+   * its last listed file. Rotating the key makes outstanding sealed cursors
+   * list from the start.
    */
   listCursorKey?: ListCursorKey;
   /**
@@ -653,7 +658,7 @@ export { DEFAULT_IMPORT_POLICY } from './files/import.js';
 export type { ImportObjectInput, ImportObjectResult } from './files/import.js';
 export * from './errors.js';
 export type { FileFnRouter } from './router.js';
-export type { FileFnRuntime } from './runtime.js';
+export type { DeferredDrainOptions, DeferredDrainResult, FileFnRuntime } from './runtime.js';
 
 // Authorization exports
 export { composeAuthorizers, createDefaultAuthorizer } from './authz/authorizer.js';
@@ -706,8 +711,9 @@ export type {
   ClientArtifactProcessingMetadata,
   ClientArtifactRule,
 } from './processing/client-artifacts.js';
-export { createProcessingJobHandler } from './processing/job-handler.js';
+export { createProcessingJobHandler, drainDeferredWork } from './processing/job-handler.js';
 export type {
+  DrainableProcessingJobHandler,
   ProcessingJobDeliveryInfo,
   ProcessingJobHandler,
   ProcessingJobHandlerOptions,

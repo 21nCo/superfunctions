@@ -1,8 +1,16 @@
 # Changelog
 
+## 0.0.37
+
+- Refresh preset pins and the delivery catalog for Toolbar keyboard navigation and for Select and Listbox typeahead.
+
+## 0.0.36
+
+- Refresh preset pins and the delivery catalog for the Svelte popup style fix.
+
 ## 0.0.35
 
-- Update dependency pins for the @uifn/dom selector safety fixes.
+- Update styled component and recipe pins in the preset and source-install catalog.
 
 ## 0.0.34
 
