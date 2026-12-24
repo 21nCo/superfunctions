@@ -658,7 +658,7 @@ export { DEFAULT_IMPORT_POLICY } from './files/import.js';
 export type { ImportObjectInput, ImportObjectResult } from './files/import.js';
 export * from './errors.js';
 export type { FileFnRouter } from './router.js';
-export type { FileFnRuntime } from './runtime.js';
+export type { DeferredDrainOptions, DeferredDrainResult, FileFnRuntime } from './runtime.js';
 
 // Authorization exports
 export { composeAuthorizers, createDefaultAuthorizer } from './authz/authorizer.js';
@@ -711,8 +711,9 @@ export type {
   ClientArtifactProcessingMetadata,
   ClientArtifactRule,
 } from './processing/client-artifacts.js';
-export { createProcessingJobHandler } from './processing/job-handler.js';
+export { createProcessingJobHandler, drainDeferredWork } from './processing/job-handler.js';
 export type {
+  DrainableProcessingJobHandler,
   ProcessingJobDeliveryInfo,
   ProcessingJobHandler,
   ProcessingJobHandlerOptions,
