@@ -1,5 +1,5 @@
 import { getTheme, listFirstPartyThemes } from '@uifn/theme';
-import postcss, { type Rule } from 'postcss';
+import postcss, { type AtRule, type Rule } from 'postcss';
 import { compile } from 'tailwindcss-v4';
 import { describe, expect, it } from 'vitest';
 import { themeToTailwind4Css } from '../index';
@@ -48,4 +48,23 @@ describe('themeToTailwind4Css', () => {
       expect(rule?.nodes, name).toContainEqual(expect.objectContaining({ prop, value }));
     }
   });
+
+  it.each(['shadow-uifn-sm', 'hover:shadow-uifn-sm'])(
+    'gives %s a valid shadow list when the active theme disables elevation with none',
+    async (utility) => {
+      const compiler = await compile(`@tailwind utilities;\n${themeToTailwind4Css(getTheme('uifn-light'))}`);
+      const shadows: { value: string; query: string | undefined }[] = [];
+
+      postcss.parse(compiler.build([utility])).walkDecls('--tw-shadow', ({ parent, value }) => {
+        const query = parent?.type === 'atrule' ? (parent as AtRule) : undefined;
+        shadows.push({ value, query: query?.name === 'container' ? query.params : undefined });
+      });
+
+      // The override has to come last, because both rules have the same specificity.
+      expect(shadows.slice(0, 2)).toEqual([
+        { value: 'var(--uifn-elevation-shadow-sm)', query: undefined },
+        { value: '0 0 #0000', query: 'style(--uifn-elevation-shadow-sm: none)' },
+      ]);
+    }
+  );
 });

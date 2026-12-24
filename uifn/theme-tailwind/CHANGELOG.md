@@ -3,6 +3,7 @@
 ## 0.0.20
 
 - Add `themeToTailwind4Css` to expose UIfn tokens as Tailwind v4 utilities backed by runtime CSS variables.
+- Keep Tailwind v4 rings visible when the active theme sets a UIfn shadow token to `none`.
 
 ## 0.0.19
 

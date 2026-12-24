@@ -14,10 +14,25 @@ const themeNamespaces = [
 export const FOCUS_RING_COLOR =
   'var(--uifn-color-focus-ring, var(--uifn-component-accent, var(--uifn-color-accent-solid, #1d4ed8)))';
 
+/**
+ * Tailwind lists shadows and rings in one `box-shadow`, where `none` is invalid and would drop the ring.
+ * This adds to the utility Tailwind generates from the alias, and follows the theme active at runtime.
+ */
+function noneShadowUtility(name: string, variable: string): string[] {
+  return [
+    `@utility shadow-uifn-${name} {`,
+    `  @container style(${variable}: none) {`,
+    '    --tw-shadow: 0 0 #0000;',
+    '  }',
+    '}',
+  ];
+}
+
 /** Emit Tailwind v4 utility aliases for the supported public tokens in a theme. */
 export function themeToTailwind4Css(theme: DesignTokenTheme): string {
   const tokenPaths = new Set(flattenTokens(theme.tokens).map(({ path }) => JSON.stringify(path)));
   const lines = ['@theme inline {'];
+  const shadowUtilities: string[] = [];
 
   for (const [namespace, prefix, names] of themeNamespaces) {
     for (const name of names) {
@@ -27,9 +42,10 @@ export function themeToTailwind4Css(theme: DesignTokenTheme): string {
       const alias = `--${namespace}-uifn-${suffix}`;
       const value = alias === '--color-uifn-focus-ring' ? FOCUS_RING_COLOR : `var(${cssVariableName(path)})`;
       lines.push(`  ${alias}: ${value};`);
+      if (namespace === 'shadow') shadowUtilities.push(...noneShadowUtility(suffix, cssVariableName(path)));
     }
   }
 
-  lines.push('}', '');
+  lines.push('}', ...shadowUtilities, '');
   return lines.join('\n');
 }
