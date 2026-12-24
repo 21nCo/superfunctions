@@ -8,14 +8,17 @@
 
   type Props = SveltePrimitiveRootProps<InputProps, 'input'>;
   let { value = $bindable(), oninput, children, render, ref = $bindable(null), ...rest }: Props = $props();
-  const typedText = createSvelteTypedText(() => value, (text) => {
-    value = text as typeof value;
+  const typedText = createSvelteTypedText({
+    read: () => value,
+    store: (text) => { value = text as typeof value; },
+    hasDefault: () => rest.defaultValue !== undefined,
   });
+  $effect(() => typedText.follow(ref));
   const handleInput = (event: Event) => {
     typedText.take(event.currentTarget as HTMLInputElement);
     (oninput as ((event: Event) => void) | null | undefined)?.(event);
   };
-  const runtimeProps = $derived({ ...rest, value: typedText.handOn(value, rest.defaultValue !== undefined), oninput: handleInput });
+  const runtimeProps = $derived({ ...rest, value: typedText.handOn(value), oninput: handleInput });
 </script>
 
 <PrimitiveRoot

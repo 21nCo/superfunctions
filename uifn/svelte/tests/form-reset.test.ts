@@ -15,6 +15,12 @@ const reset = async () => {
   screen.getByTestId<HTMLFormElement>('form').reset();
   await settle();
 };
+/** The app hears of a reset only after the browser is done with it. */
+const resetAndTell = async () => {
+  await reset();
+  await new Promise((resolve) => { setTimeout(resolve); });
+  await settle();
+};
 const show = async (props: Record<string, unknown>) => {
   render(FormResetHarness, { props: props as never });
   await settle();
@@ -37,16 +43,14 @@ describe('a form reset', () => {
     }
   });
 
-  it.each([
-    ['shown', 'reset', 'reset'], ['shown', '', ''], ['shown', undefined, ''], ['same', 'same', 'same'],
-  ])('puts a textarea with value %j and defaultValue %j on %j', async (value, defaultValue, expected) => {
+  it.each([['shown', 'reset'], ['shown', ''], ['same', 'same']])('puts a textarea with value %j on its defaultValue %j', async (value, defaultValue) => {
     await show({ control: 'textarea', field: { value, defaultValue } });
     expect(field().value).toBe(value);
     await reset();
-    expect(field().value).toBe(expected);
-    // The app still gives its value.
+    expect(field().value).toBe(defaultValue);
+    await resetAndTell();
     await press('update');
-    expect(field().value).toBe(value);
+    expect(field().value).toBe(defaultValue);
   });
 });
 
@@ -78,6 +82,43 @@ describe('a form reset and the app that binds the field', () => {
       await press('update');
       expect([field().value, appText()]).toEqual([expected, expected]);
     }
+  });
+
+  it.each([['reset', 'reset'], [undefined, 'shown']])('leaves an untouched textarea and its app with one text (defaultValue %j)', async (defaultValue, expected) => {
+    await show({ control: 'textarea', mode: 'bind', field: { value: 'shown', defaultValue } });
+    await resetAndTell();
+    expect([field().value, appText()]).toEqual([expected, expected]);
+    await press('update');
+    expect([field().value, appText()]).toEqual([expected, expected]);
+  });
+
+  it.each([
+    ['input', undefined], ['input', 'start'], ['textarea', undefined], ['textarea', 'start'],
+  ] as const)('leaves the text the app puts back in its own reset handler in the %s (defaultValue %j)', async (control, defaultValue) => {
+    await show({ control, mode: 'bind', field: { value: 'stored', defaultValue }, onResetSet: 'original' });
+    for (const edit of [() => type('typed'), () => type('typed again'), () => press('set')]) {
+      await edit();
+      await resetAndTell();
+      expect([field().value, appText()]).toEqual(['original', 'original']);
+    }
+  });
+
+  it('leaves the original in a form nobody touched when the app puts it back on a reset', async () => {
+    await show({ control: 'textarea', mode: 'bind', field: { value: 'original' }, onResetSet: 'original' });
+    await resetAndTell();
+    expect([field().value, appText()]).toEqual(['original', 'original']);
+  });
+
+  it('takes back typed text the app changed as it came in, but not a text the app set later', async () => {
+    await show({ control: 'textarea', mode: 'bind', field: { value: '' }, normalize: (text: string) => text.trim() });
+    await type('typed ');
+    expect(appText()).toBe('typed');
+    await resetAndTell();
+    expect([field().value, appText()]).toEqual(['', '']);
+    await type('typed ');
+    await press('set');
+    await resetAndTell();
+    expect([field().value, appText()]).toEqual(['set', 'set']);
   });
 
   it('keeps the value the app sets while its form is being reset', async () => {

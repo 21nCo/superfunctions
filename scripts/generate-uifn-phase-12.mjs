@@ -171,18 +171,19 @@ function rootComponent(primitive) {
     ${value} = next;
     ${callback}?.(next);
   };`).join('\n');
-  // A textarea never lost its text to a missing value; an input does, unless its default shows it is the person's.
-  const keepTyped = element === 'textarea' ? 'true' : 'rest.defaultValue !== undefined';
-  const nativeHandler = nativeInput ? `  const typedText = createSvelteTypedText(() => ${valueNames[0]}, (text) => {
-    ${valueNames[0]} = text as typeof ${valueNames[0]};
+  const nativeHandler = nativeInput ? `  const typedText = createSvelteTypedText({
+    read: () => ${valueNames[0]},
+    store: (text) => { ${valueNames[0]} = text as typeof ${valueNames[0]}; },
+    hasDefault: () => rest.defaultValue !== undefined,
   });
+  $effect(() => typedText.follow(ref));
   const handleInput = (event: Event) => {
     typedText.take(event.currentTarget as ${nativeElement});
     (oninput as ((event: Event) => void) | null | undefined)?.(event);
   };` : '';
   const runtimeEntries = [
     '...rest',
-    ...(nativeInput ? [`${valueNames[0]}: typedText.handOn(${valueNames[0]}, ${keepTyped})`] : valueNames),
+    ...(nativeInput ? [`${valueNames[0]}: typedText.handOn(${valueNames[0]})`] : valueNames),
     ...bindings.filter(({ callback }) => callback).map(({ value, callback }) => `${callback}: handle${pascal(value)}Change`),
     ...(nativeInput ? ['oninput: handleInput'] : []),
   ];

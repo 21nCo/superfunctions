@@ -58,7 +58,7 @@ test('a form reset takes typed text back, also after a later update', async ({ p
     for (const [name, text] of Object.entries(expected)) await expect(page.getByLabel(name, { exact: true })).toHaveValue(text);
   };
   await shows({ Area: 'abcdef', Note: 'start', Nick: 'start', Reply: 'shown' });
-  for (const name of ['Area', 'Note', 'Nick']) {
+  for (const name of ['Area', 'Note', 'Nick', 'Bio']) {
     await page.getByLabel(name, { exact: true }).click();
     await page.keyboard.press('ControlOrMeta+a');
     await page.keyboard.type('typed');
@@ -67,9 +67,12 @@ test('a form reset takes typed text back, also after a later update', async ({ p
   await page.getByRole('button', { name: 'Start over' }).click();
   await shows({ Area: '', Note: 'start', Nick: 'start', Reply: 'reset' });
   await expect.poll(() => app(page, 'area')).toBe('');
+  // The app puts this one back itself.
+  await shows({ Bio: 'original' });
+  expect(await app(page, 'bio')).toBe('original');
   await page.getByRole('button', { name: 'Check' }).click();
   await expect(page.getByLabel('Note', { exact: true })).toHaveAttribute('aria-invalid', 'true');
-  await shows({ Area: '', Note: 'start', Nick: 'start' });
+  await shows({ Area: '', Note: 'start', Nick: 'start', Bio: 'original' });
 });
 
 test('a checkbox and a radio change once from the label text, the box and Space', async ({ page }) => {

@@ -6,6 +6,7 @@
   let amount = $state<string | number | undefined>(5);
   let text = $state<string | number | undefined>('abcdef');
   let area = $state<string | undefined>('abcdef');
+  let bio = $state<string | undefined>('original');
   let invalid = $state(false);
   let agree = $state<boolean | 'indeterminate' | undefined>(false);
   let pick = $state<any>('a');
@@ -21,7 +22,7 @@
   }
 </script>
 
-<form onsubmit={submit}>
+<form onsubmit={submit} onreset={() => { bio = 'original'; }}>
   <Input.Root type="date" aria-label="Date" bind:value={date} />
   <Input.Root type="number" step="any" aria-label="Amount" bind:value={amount} />
   <Input.Root aria-label="Text" bind:value={text} />
@@ -29,6 +30,7 @@
   <Textarea.Root aria-label="Note" defaultValue="start" {invalid} />
   <Input.Root aria-label="Nick" defaultValue="start" {invalid} />
   <Textarea.Root aria-label="Reply" value="shown" defaultValue="reset" />
+  <Textarea.Root aria-label="Bio" bind:value={bio} />
   <Checkbox.Root name="agree" bind:checked={agree} onCheckedChange={(next) => reports.push(`agree ${next}`)}>
     <Checkbox.HiddenInput /><Checkbox.Control data-testid="agree-box">box</Checkbox.Control> <Checkbox.Label>I agree</Checkbox.Label>
   </Checkbox.Root>
@@ -50,6 +52,6 @@
   <button type="reset">Start over</button>
   <button type="button" onclick={() => { invalid = !invalid; }}>Check</button>
 </form>
-<output data-testid="app">{JSON.stringify({ date, amount, text, area, agree, pick, files: names(files) })}</output>
+<output data-testid="app">{JSON.stringify({ date, amount, text, area, bio, agree, pick, files: names(files) })}</output>
 <output data-testid="reports">{JSON.stringify(reports)}</output>
 <output data-testid="sent">{sent}</output>

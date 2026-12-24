@@ -8,7 +8,7 @@
 - Button: `href` renders a link with the button look and without the button-only attributes. A disabled or loading link cannot be followed.
 - FileUpload: the trigger opens the device's file picker, and the choice reaches `onFilesChange`, `bind:files` and the form. The same file can be chosen again, and a cancelled picker keeps the earlier choice.
 - `Textarea.Root` supports `bind:value`.
-- Input and Textarea: a form reset takes typed text back for good. The field shows its `defaultValue`, a later update does not bring the text back, and an app that binds the value gets the text the reset puts in the field.
+- Input and Textarea: a form reset takes typed text back for good. The field shows its `defaultValue`, a later update does not bring the text back, and an app that binds the value gets the text the reset puts in the field. A value the app set itself, also in its own reset handler, stays.
 
 ## 0.0.38
 
