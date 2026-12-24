@@ -71,8 +71,10 @@ for (const { path, manifest } of consumers) {
 }
 
 test('the bare package pins the exact core version', () => {
-  const bare = readJson('billfn/bare/package.json');
-  assert.equal(bare.dependencies[CORE], core.version);
-  assert.equal(bare.peerDependencies?.[CORE], undefined);
-  assert.equal(lock['billfn/bare'].dependencies[CORE], core.version);
+  for (const [source, entry] of [['manifest', readJson('billfn/bare/package.json')], ['lockfile', lock['billfn/bare']]]) {
+    assert.equal(entry.dependencies?.[CORE], core.version, `${source} dependencies`);
+    // npm lets an optional entry override the exact dependency of the same name.
+    assert.equal(entry.optionalDependencies?.[CORE], undefined, `${source} optionalDependencies`);
+    assert.equal(entry.peerDependencies?.[CORE], undefined, `${source} peerDependencies`);
+  }
 });
