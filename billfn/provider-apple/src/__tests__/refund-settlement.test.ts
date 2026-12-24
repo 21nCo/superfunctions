@@ -786,11 +786,9 @@ describe('Apple refund settlement', () => {
       storeKit(chargeA, PERIOD_A, 5);
       env.live.beforeAnswer = async () => {
         env.live.beforeAnswer = undefined;
-        const current = await row();
-        await env.db.updateMany({ model: 'subscriptions', namespace: 'billfn', where: [{ field: 'id', operator: 'eq', value: env.verified.subscription.id }], data: {
-          status: 'active', canceledAt: null, updatedAt: new Date(Date.parse(String(current?.updatedAt)) + 1).toISOString(),
-          metadata: { ...(current?.metadata as Record<string, unknown>), billfnProviderEventOccurredAt: '2026-11-10T00:00:02.500Z' }
-        } });
+        await env.deliver('notif_reversed_b', 'REFUND_REVERSED', 'txn_b', undefined, {
+          status: 1, signedDate: Date.parse('2026-11-10T00:00:02.500Z'), fields: { revocationDate: undefined, ...period(PERIOD_B) }
+        });
       };
 
       await expect(deliverRefundA()).rejects.toMatchObject({ message: expect.stringContaining('Access was restored while the provider was read') });
