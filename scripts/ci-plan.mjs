@@ -54,6 +54,7 @@ const STANDALONE_SCRIPTS = [
   "scripts/uifn-docs-cli-resolution.*",
   "scripts/assert-release-owner.*",
   "scripts/assert-release-ci.*",
+  "scripts/dev-ci-scope.*",
   "scripts/release-gate-workflows.*",
   "scripts/notify-next-sync-workflow.*",
   "scripts/turbo-cache-merge.*",
