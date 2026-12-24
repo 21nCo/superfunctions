@@ -31,6 +31,16 @@ class LogCorrelation(TypedDict, total=False):
     tenantId: str
 
 
+class LogCorrelationOverrides(TypedDict, total=False):
+    """Correlation ids for ``child()``: None clears the inherited value."""
+
+    traceId: str | None
+    spanId: str | None
+    requestId: str | None
+    userId: str | None
+    tenantId: str | None
+
+
 class _LogEventRequired(TypedDict):
     ts: str  # RFC3339 timestamp with milliseconds
     level: LogLevel
@@ -74,4 +84,4 @@ class ChildLoggerOptions(TypedDict, total=False):
     level: LogLevel
     ctx: dict[str, Any]
     tags: list[str]
-    correlation: LogCorrelation
+    correlation: LogCorrelation | LogCorrelationOverrides

@@ -1,7 +1,7 @@
 import re
 from typing import Any, cast
 
-from logfn import LogCorrelation, Logger, create_logger, with_request_ids
+from logfn import LogCorrelation, LogCorrelationOverrides, Logger, create_logger, with_request_ids
 from logfn.types import LogEvent
 
 
@@ -55,9 +55,13 @@ def test_request_ids_preserve_supplied_values_and_generation_controls() -> None:
 def test_none_clears_an_inherited_field() -> None:
     events: list[LogEvent] = []
     logger = Logger("app", [events.extend], correlation={"userId": "user", "requestId": "request"})
-    logger.child(correlation=cast(Any, {"userId": None})).info("cleared")
+    logger.child(correlation={"userId": None}).info("cleared")
     assert events[0]["requestId"] == "request"
     assert "userId" not in events[0]
+    cleared: LogCorrelationOverrides = {"requestId": None, "userId": "other"}
+    logger.child(correlation=cleared).info("replaced")
+    assert events[1]["userId"] == "other"
+    assert "requestId" not in events[1]
 
 
 def test_other_keys_and_non_dict_values_are_ignored() -> None:

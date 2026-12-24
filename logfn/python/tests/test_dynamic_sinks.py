@@ -1,5 +1,6 @@
 import asyncio
 import copy
+from types import MethodType
 from typing import Any
 
 import pytest
@@ -116,6 +117,44 @@ def test_every_sink_is_isolated_from_nested_changes_by_the_others() -> None:
     assert len({id(event) for event in received}) == 4
 
 
+def test_scalar_subclasses_reach_every_sink_as_plain_values() -> None:
+    class Text(str):
+        labels: list[str]
+
+        def __str__(self) -> str:
+            return self
+
+    class Whole(int):
+        pass
+
+    class Real(float):
+        pass
+
+    def text(value: str) -> Text:
+        labelled = Text(value)
+        labelled.labels = ["kept"]
+        return labelled
+
+    events: list[Any] = []
+    value = text("value")
+    logger = Logger(text("app"), [events.extend, lambda batch: events.extend(batch)])
+    ctx = {text("key"): value, "whole": Whole(7), "real": Real(-0.0), "nested": [value], "flag": True}
+    logger.info(text("message"), ctx, [text("tag")])
+    logger.child(correlation={"requestId": text("request")}).info("second")
+
+    def scalars(node: Any) -> list[Any]:
+        if isinstance(node, dict):
+            return [scalar for pair in node.items() for item in pair for scalar in scalars(item)]
+        return [scalar for item in node for scalar in scalars(item)] if isinstance(node, list) else [node]
+
+    assert len(events) == 4
+    assert {type(scalar) for scalar in scalars(events)} == {str, int, float, bool}
+    assert events[0] == events[1]
+    assert events[0]["ctx"] == {"key": "value", "whole": 7, "real": 0.0, "nested": ["value"], "flag": True}
+    assert str(events[0]["ctx"]["real"]) == str(events[1]["ctx"]["real"]) == "-0.0"
+    assert value.labels == ["kept"]
+
+
 def test_sync_failure_is_reported_without_interrupting_other_sinks() -> None:
     errors: list[str] = []
     events: list[LogEvent] = []
@@ -154,6 +193,24 @@ def test_repeated_bound_method_attachment_delivers_once_and_is_reference_counted
     distinct()
     logger.info("detached")
     assert len(store.events) == 2 and len(other.events) == 2
+
+
+def test_comparing_sinks_never_runs_their_own_equality() -> None:
+    class Unequal:
+        def __eq__(self, other: object) -> bool:
+            raise RuntimeError("equality called")
+
+        def __call__(self, events: list[LogEvent], batch: list[LogEvent]) -> None:
+            events.extend(batch)
+
+    events: list[LogEvent] = []
+    first, second = Unequal(), Unequal()
+    logger = Logger("app", [MethodType(first, events)])
+    logger.add_sink(MethodType(first, events))
+    logger.add_sink(MethodType(second, events))
+    logger.info("delivered")
+    asyncio.run(logger.flush())
+    assert [event["msg"] for event in events] == ["delivered", "delivered"]
 
 
 def test_builtin_methods_attach_once_per_object_also_when_configured() -> None:

@@ -72,7 +72,8 @@ Once 0.1.2 is released, install it with `npm install @logfn/core`. The
 
 - Levels: `trace`, `debug`, `info`, `warn`, `error`, `fatal`. The default is
   `info` when `NODE_ENV` is `production`, otherwise `debug`.
-- `child({ name, level, ctx, tags })` inherits sinks, pipeline and context.
+- `child({ name, level, ctx, tags, correlation })` inherits sinks, pipeline,
+  context and correlation ids.
 - An `Error` context is logged as `ctx.error`; any other non-record context
   (string, array, `Date`, `String` wrapper, bytes) as `ctx.value`, never
   spread. Non-array tags (also `baseTags` and child `tags`) are ignored; a child without `ctx` adds none.
@@ -108,6 +109,29 @@ Once 0.1.2 is released, install it with `npm install @logfn/core`. The
   metadata is cut to the schema fields of at most 256 characters and tags are
   removed; then the message is shortened. A custom sink receives the
   sanitized event without a size bound.
+
+## Correlation ids and attached sinks
+
+```typescript
+const requestLog = logger.child({ correlation: { requestId: "request-123", userId: "user-7" } });
+requestLog.info("request accepted"); // requestId and userId are top-level event fields
+
+const detach = logger.addSink((batch) => {
+  events.push(...batch); // also receives requestLog's events
+});
+detach();
+```
+
+- `correlation` (`traceId`, `spanId`, `requestId`, `userId`, `tenantId`), on
+  `createLogger` or `child()`, is copied. A child's values are merged over its
+  parent's; `undefined` clears an inherited one. `userId` and `tenantId` are
+  written as given: only the pipeline's and sinks' own redaction applies.
+- `addSink(sink)` attaches a sink to the whole logger family (parents, existing
+  and later children) and returns an idempotent detach. A sink attached twice,
+  or also in `sinks`, receives each event once, until every attachment is
+  detached. `flush()` still waits for calls made before the detach; flush a
+  buffering sink before detaching it.
+- Each sink receives its own copy of an event, so a sink may change it.
 
 ---
 

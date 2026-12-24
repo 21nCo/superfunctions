@@ -15,7 +15,7 @@ import type {
 import { LOG_LEVEL_VALUES, DEFAULT_VERSION } from "../types.js";
 import { mergeContext, sanitizeEvent } from "../validation.js";
 import { sinkConsole } from "../sinks/console.js";
-import { isErrorValue, isRecord, toError } from "../pipeline/redact.js";
+import { isErrorValue, isRecord, setOwn, toError } from "../pipeline/redact.js";
 
 // The error handlers whose work is running: those on the stack, plus, while
 // an async sink failure is reported, those that were running when that sink
@@ -52,7 +52,7 @@ const CORRELATION_FIELDS = ["traceId", "spanId", "requestId", "userId", "tenantI
 // A copy of the correlation fields only, later layers winning, so no other
 // key of a caller's object can reach the top level of an event. A field set to
 // null or undefined clears the inherited value.
-function mergeCorrelation(...layers: Array<LogCorrelation | undefined>): LogCorrelation {
+function mergeCorrelation(...layers: Array<ChildLoggerOptions["correlation"]>): LogCorrelation {
   const merged: LogCorrelation = {};
   for (const layer of layers) {
     if (!isRecord(layer)) continue;
@@ -64,6 +64,16 @@ function mergeCorrelation(...layers: Array<LogCorrelation | undefined>): LogCorr
     }
   }
   return merged;
+}
+
+// A sanitized event is a tree of plain objects, arrays and primitives, at most
+// MAX_REDACTION_DEPTH deep. Not a JSON round trip, which turns -0 into 0.
+function copyPlain<T>(value: T): T {
+  if (Array.isArray(value)) return value.map(copyPlain) as T;
+  if (typeof value !== "object" || value === null) return value;
+  const copy: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(value)) setOwn(copy, key, copyPlain(item));
+  return copy as T;
 }
 
 interface ResolvedOptions {
@@ -252,7 +262,7 @@ export class Logger {
     const sinks = this.allSinks();
     for (const [index, sink] of sinks.entries()) {
       try {
-        const own = index === sinks.length - 1 ? finalEvent : (JSON.parse(JSON.stringify(finalEvent)) as LogEvent);
+        const own = index === sinks.length - 1 ? finalEvent : copyPlain(finalEvent);
         const result = sink([own]);
         if (result && typeof (result as Promise<void>).then === "function") {
           // Not awaited here; flush() waits for it.

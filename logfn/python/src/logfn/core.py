@@ -20,6 +20,7 @@ from .types import (
     LOG_LEVEL_VALUES,
     ErrorHandler,
     LogCorrelation,
+    LogCorrelationOverrides,
     LogEvent,
     LogLevel,
     PipelineStage,
@@ -87,7 +88,7 @@ def _normalize_tags(tags: Any) -> list[Any]:
     return list(tags) if isinstance(tags, (list, tuple)) else []
 
 
-def _merge_correlation(*layers: LogCorrelation | None) -> LogCorrelation:
+def _merge_correlation(*layers: LogCorrelation | LogCorrelationOverrides | None) -> LogCorrelation:
     # A copy of the correlation fields only, later layers winning, so no other
     # key of a caller's dict can reach the top level of an event. A field set
     # to None clears the inherited value.
@@ -109,11 +110,14 @@ def _copy_plain(value: Any) -> Any:
 
 
 def _same_sink(left: Sink, right: Sink) -> bool:
-    # Identity, never a caller's __eq__, except for bound methods: every
-    # ``obj.method`` is a new object, equal when it is bound to the same one.
+    # Identity, never a caller's __eq__. Every ``obj.method`` is a new object, so
+    # bound methods compare their receiver and function, also by identity (a
+    # method's own == compares the functions with ==, which may be a caller's).
     if left is right:
         return True
-    return isinstance(left, (MethodType, BuiltinMethodType)) and type(left) is type(right) and left == right
+    if type(left) is MethodType and type(right) is MethodType:
+        return left.__self__ is right.__self__ and left.__func__ is right.__func__
+    return type(left) is BuiltinMethodType and type(right) is BuiltinMethodType and left == right
 
 
 class _AttachedSinks:
@@ -338,7 +342,7 @@ class Logger:
         level: LogLevel | None = None,
         ctx: dict[str, Any] | None = None,
         tags: list[str] | None = None,
-        correlation: LogCorrelation | None = None,
+        correlation: LogCorrelation | LogCorrelationOverrides | None = None,
     ) -> Logger:
         child = Logger(
             name=name or self.name,

@@ -97,6 +97,19 @@ describe("attached sinks", () => {
     expect(ctx).toEqual({ user: { roles: ["reader"] } });
   });
 
+  it("gives every sink the same values, including -0 and a __proto__ key", () => {
+    const first = capture();
+    const last = capture();
+    const logger = new Logger({ name: "app", sinks: [first.sink, last.sink] });
+    const ctx = JSON.parse('{"__proto__":{"nested":[1,null,true]},"text":"value"}') as Record<string, unknown>;
+    logger.info("measured", { ...ctx, offset: -0, list: [-0] });
+    // toStrictEqual tells -0 from 0.
+    expect(first.events).toStrictEqual(last.events);
+    expect(first.events[0].ctx).toMatchObject({ offset: -0, list: [-0], text: "value" });
+    expect(Object.keys(first.events[0].ctx!)).toEqual(["__proto__", "text", "offset", "list"]);
+    expect(Object.getPrototypeOf(first.events[0].ctx)).toBe(Object.prototype);
+  });
+
   it("reports synchronous attached sink failures without interrupting other sinks", async () => {
     const { events, sink } = capture();
     const onError = vi.fn();

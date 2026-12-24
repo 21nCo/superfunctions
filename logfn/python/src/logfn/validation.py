@@ -39,12 +39,25 @@ class _Budget:
         return self.left >= 0
 
 
+def _plain_text(value: object) -> str:
+    # An exact str: str() may return a subclass instance, which can carry
+    # mutable state that every holder of the event would share.
+    return str.__str__(str(value))
+
+
 def _sanitize(value: Any, ancestors: set[int], depth: int, budget: _Budget) -> Any:
     if not budget.charge(len(value) + 1 if isinstance(value, str) else 1):
         return MAX_SIZE
-    if value is None or isinstance(value, (bool, int, str)):
+    if value is None or isinstance(value, bool):
         return value
+    # The built-in value of a subclass instance (an enum member, say), read by
+    # the built-in method: the instance itself can carry mutable state.
+    if isinstance(value, str):
+        return str.__str__(value)
+    if isinstance(value, int):
+        return int.__int__(value)
     if isinstance(value, float):
+        value = float.__float__(value)
         if math.isfinite(value):
             return value
         # Same text as JavaScript's String(NaN) and String(Infinity).
@@ -81,7 +94,7 @@ def _sanitize(value: Any, ancestors: set[int], depth: int, budget: _Budget) -> A
             result: dict[str, Any] = {}
             used: dict[str, int] = {}
             for key, item in value.items():
-                text = str(key)
+                text = _plain_text(key)
                 # A value is read only after its key is charged, so none is copied past the budget.
                 if not budget.charge(len(text)):
                     break
@@ -187,7 +200,7 @@ def sanitize_event(event: LogEvent) -> LogEvent:
         if value is None:
             return
         if key == "msg":
-            sanitized[key] = str(value)
+            sanitized[key] = _plain_text(value)
         elif key == "tags" and isinstance(value, (list, tuple)):
             tags = _Budget()
             sanitized[key] = [_sanitize(_tag_text(tag), set(), 0, tags) for tag in list(value[:MAX_TAGS])]
@@ -197,9 +210,9 @@ def sanitize_event(event: LogEvent) -> LogEvent:
     stopped = False
     for raw_key, value in event.items():
         if isinstance(raw_key, str) and raw_key in SCHEMA_FIELDS:
-            copy(raw_key, value, _Budget())
+            copy(str.__str__(raw_key), value, _Budget())
             continue
-        key = str(raw_key)
+        key = _plain_text(raw_key)
         stopped = not shared.charge(len(key))
         if not stopped:
             copy(unique_key(sanitized, key, used, SCHEMA_FIELDS), value, shared)

@@ -151,8 +151,8 @@ export interface ChildLoggerOptions {
   /** Additional tags to merge */
   tags?: string[];
 
-  /** Correlation ids to merge over the parent's */
-  correlation?: LogCorrelation;
+  /** Correlation ids to merge over the parent's; undefined clears an inherited one */
+  correlation?: { [Field in keyof LogCorrelation]?: LogCorrelation[Field] | undefined };
 }
 
 // ============================================================================
