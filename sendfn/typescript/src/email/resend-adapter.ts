@@ -55,11 +55,16 @@ const CREDENTIAL_ERROR_NAMES: ReadonlySet<unknown> = new Set([
 function responseFailureClass(status: number, name: unknown): EmailFailureClass {
   // Another request with the same key is still in progress and may send the message.
   if (name === 'concurrent_idempotent_requests') return 'uncertain';
+  // A gateway (504) or Cloudflare (524) stopped waiting after passing the request on, so it may have been sent.
+  if (status === 504 || status === 524) return 'uncertain';
   if (CREDENTIAL_ERROR_NAMES.has(name) || status === 401 || status === 429 || status >= 500) return 'failover';
   return 'never';
 }
 
-/** Only a connection that was never made proves the message was not sent. */
+/**
+ * Only a connection that was never made proves the message was not sent.
+ * Workers `fetch` gives no error code, so its connection failures stay `uncertain`.
+ */
 function requestFailureClass(error: unknown): EmailFailureClass {
   try {
     const cause = (error as { cause?: unknown } | null | undefined)?.cause;

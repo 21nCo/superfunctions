@@ -19,6 +19,9 @@ export interface EmailFailoverOptions {
    * Also try the next provider when a provider may already have accepted the
    * message (for example a timeout after the request was sent). The recipient
    * can then receive the message twice. Default `false`.
+   *
+   * Workers `fetch` reports a refused connection and a connection lost after
+   * sending with the same error, so there both are uncertain.
    */
   failoverOnUncertain?: boolean;
 }
@@ -67,6 +70,7 @@ export function createEmailFailoverRunner(
   options: EmailFailoverOptions = {},
 ): EmailFailoverRunner {
   const initializations = new Map<EmailProvider, Promise<void>>();
+  const activeSends = new Set<Promise<EmailFailoverResult>>();
 
   function initialize(provider: EmailProvider): Promise<void> {
     let initialization = initializations.get(provider);
@@ -99,42 +103,70 @@ export function createEmailFailoverRunner(
     }
   }
 
-  return {
-    async send(request) {
-      const attempts: EmailSendAttempt[] = [];
-      let failure: AttemptFailure | undefined;
+  async function sendInOrder(request: SendEmailRequest): Promise<EmailFailoverResult> {
+    const attempts: EmailSendAttempt[] = [];
+    let failure: AttemptFailure | undefined;
 
-      for (const provider of providers) {
-        const result = await attempt(provider, request);
-        if ('response' in result) {
-          attempts.push({ provider: provider.name, outcome: 'sent' });
-          return { provider, response: result.response, attempts };
-        }
-
-        failure = result.failure;
-        attempts.push({
-          provider: provider.name,
-          outcome: failure.failureClass,
-          ...(failure.code ? { errorCode: failure.code } : {}),
-        });
-        const tryNext = failure.failureClass === 'failover' ||
-          (failure.failureClass === 'uncertain' && options.failoverOnUncertain === true);
-        if (!tryNext) break;
+    for (const provider of providers) {
+      // A copy per attempt: a provider that edits its request cannot change the next one's message.
+      const result = await attempt(provider, copyRequest(request));
+      if ('response' in result) {
+        attempts.push({ provider: provider.name, outcome: 'sent' });
+        return { provider, response: result.response, attempts };
       }
 
-      throw new EmailProviderError(failure?.message ?? DEFAULT_FAILURE_MESSAGE, {
-        ...(failure?.code ? { code: failure.code } : {}),
-        retryable: failure?.retryable ?? false,
-        cause: failure?.cause,
-        attempts,
+      failure = result.failure;
+      attempts.push({
+        provider: provider.name,
+        outcome: failure.failureClass,
+        ...(failure.code ? { errorCode: failure.code } : {}),
       });
+      const tryNext = failure.failureClass === 'failover' ||
+        (failure.failureClass === 'uncertain' && options.failoverOnUncertain === true);
+      if (!tryNext) break;
+    }
+
+    throw new EmailProviderError(failure?.message ?? DEFAULT_FAILURE_MESSAGE, {
+      ...(failure?.code ? { code: failure.code } : {}),
+      retryable: failure?.retryable ?? false,
+      cause: failure?.cause,
+      attempts,
+    });
+  }
+
+  return {
+    async send(request) {
+      // Copied before the first await, so the caller cannot change a message that was already checked.
+      const sending = sendInOrder(copyRequest(request));
+      activeSends.add(sending);
+      try {
+        return await sending;
+      } finally {
+        activeSends.delete(sending);
+      }
     },
     async close() {
+      // A send still running can move on to the next provider, which must not be closed yet.
+      await Promise.allSettled(activeSends);
       // The async callback keeps one provider's synchronous throw from skipping the rest.
       const results = await Promise.allSettled(providers.map(async (provider) => provider.close()));
       const failed = results.find((result) => result.status === 'rejected');
       if (failed) throw failed.reason;
     },
+  };
+}
+
+/** Copies every container in the request; attachment bytes and nested metadata values stay shared. */
+function copyRequest(request: SendEmailRequest): SendEmailRequest {
+  return {
+    ...request,
+    to: [...request.to],
+    cc: request.cc && [...request.cc],
+    bcc: request.bcc && [...request.bcc],
+    attachments: request.attachments?.map((attachment) => ({ ...attachment })),
+    headers: request.headers && { ...request.headers },
+    tags: request.tags && { ...request.tags },
+    metadata: request.metadata && { ...request.metadata },
   };
 }
 
