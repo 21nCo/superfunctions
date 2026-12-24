@@ -559,6 +559,9 @@ export class McpFnServer<TContext = undefined> {
   // Increases on every close(), so a request that started before a close
   // cannot create a session after it.
   private closeGeneration = 0;
+  // Set on an HTTP session's own server: drops the session's route as soon as
+  // that server starts to close, before its transport reports the closure.
+  private onCloseStarted?: () => void;
 
   constructor(input: McpFnServerOptions<TContext>) {
     const options: McpFnServerOptions<TContext> = {
@@ -1608,6 +1611,7 @@ export class McpFnServer<TContext = undefined> {
         },
       };
       admitted.add(session);
+      requestServer.onCloseStarted = expire;
       this.requestServers.add(requestServer);
       this.httpTransportClosers.set(requestServer, () => stopSession().catch(() => undefined));
 
@@ -1831,6 +1835,7 @@ export class McpFnServer<TContext = undefined> {
 
   async close(): Promise<void> {
     this.closeGeneration += 1;
+    this.onCloseStarted?.();
     const requestServers = [...this.requestServers];
     this.requestServers.clear();
     const settled = await Promise.allSettled(requestServers.map((server) => {
