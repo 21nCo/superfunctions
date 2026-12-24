@@ -37,6 +37,8 @@ describe('a form reset', () => {
       expect(field().value).toBe(defaultValue ?? '');
       await press('update');
       expect(field().value).toBe(defaultValue ?? '');
+      // A value that starts undefined looks like no value to the field, so an app that binds one has to clear it itself.
+      if (mode === 'bind') expect(appText()).toBe(text);
     }
   });
 
@@ -62,6 +64,15 @@ describe('a form reset and the value an app binds', () => {
     expect(appText()).toBe('original');
     await press('update');
     expect([field().value, appText()]).toEqual(['original', 'original']);
+  });
+
+  it.each(controls)('stays in step with the %s when a text that starts undefined is cleared in the reset handler', async (control) => {
+    await show({ control, mode: 'bind', onResetSet: '' });
+    await type('typed');
+    await reset();
+    expect([field().value, appText()]).toEqual(['', '']);
+    await press('update');
+    expect([field().value, appText()]).toEqual(['', '']);
   });
 
   it.each(controls)('leaves a value the app set after an input event that changed nothing in the %s', async (control) => {
