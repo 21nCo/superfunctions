@@ -74,8 +74,9 @@ export function createUIFnContextMenuViewport(
 
   /** The outermost out-of-flow element that holds `node` inside the content, if any. */
   const flyoutOf = (node: HTMLElement | null): HTMLElement | null => {
+    if (!node || !content.contains(node)) return null;
     let flyout: HTMLElement | null = null;
-    for (let current = node; current && current !== content; current = current.parentElement) {
+    for (let current: HTMLElement | null = node; current && current !== content; current = current.parentElement) {
       if (/absolute|fixed/.test(scope.window.getComputedStyle(current).position)) flyout = current;
     }
     return flyout;

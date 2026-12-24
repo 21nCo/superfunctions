@@ -1,4 +1,5 @@
 import React, { act } from 'react';
+import { createPortal } from 'react-dom';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ContextMenu } from '../index';
@@ -18,9 +19,13 @@ interface MenuOptions {
   readonly contentStyle?: React.CSSProperties;
   readonly inlineRefs?: boolean;
   readonly dir?: 'ltr' | 'rtl';
+  /** Renders the `render` composition's submenu in the body, outside the menu content. */
+  readonly portalStyle?: React.CSSProperties;
 }
 
 let root: Root | null = null;
+/** Where the mocked menu starts horizontally. */
+let menuLeft = 8;
 
 const content = () => document.querySelector<HTMLElement>('[aria-label="Project actions"]')!;
 const row = (id: string) => content().querySelector<HTMLElement>(`[data-value="${id}"]`)!;
@@ -50,12 +55,12 @@ function mockLayout() {
     const menu = this.closest('[aria-label="Project actions"]');
     const rows = menu ? [...menu.querySelectorAll(':scope > [data-value]')] : [];
     const index = rows.findIndex((entry) => entry === this);
-    return new DOMRect(8, index < 0 ? 8 : 8 + index * ROW - menu!.scrollTop, width(this), height(this));
+    return new DOMRect(menu ? menuLeft : 8, index < 0 ? 8 : 8 + index * ROW - menu!.scrollTop, width(this), height(this));
   });
 }
 
 function menuTree(composition: Composition, options: MenuOptions) {
-  const { rows = 12, flyoutClass = 'flyout', contentStyle, inlineRefs, dir } = options;
+  const { rows = 12, flyoutClass = 'flyout', contentStyle, inlineRefs, dir, portalStyle } = options;
   const ids = Array.from({ length: rows }, (_, index) => `action-${index}`);
   // The first and last rows are disabled; the second-to-last opens the flyout.
   const more = ids.at(-2)!;
@@ -66,6 +71,13 @@ function menuTree(composition: Composition, options: MenuOptions) {
   const label = { 'aria-label': 'Project actions', style: contentStyle };
   const host = inlineRefs ? { ref: () => undefined } : {};
   const nested = <ContextMenu.Item value="nested">Nested</ContextMenu.Item>;
+  // The portaled submenu has no focusable row yet (still loading): focus moving to a row outside
+  // the content would dismiss the whole menu.
+  const submenu = (
+    <ContextMenu.SubmenuContent value={more} className={flyoutClass} style={portalStyle}>
+      {portalStyle ? 'Loading' : nested}
+    </ContextMenu.SubmenuContent>
+  );
   return (
     <ContextMenu defaultOpen items={items} dir={dir}>
       <ContextMenu.Trigger>Project</ContextMenu.Trigger>
@@ -75,7 +87,7 @@ function menuTree(composition: Composition, options: MenuOptions) {
             {ids.map((id) => id === more
               ? <ContextMenu.SubmenuTrigger key={id} value={id}>{id}</ContextMenu.SubmenuTrigger>
               : <ContextMenu.Item key={id} value={id}>{id}</ContextMenu.Item>)}
-            <ContextMenu.SubmenuContent value={more} className={flyoutClass}>{nested}</ContextMenu.SubmenuContent>
+            {portalStyle ? createPortal(submenu, document.body) : submenu}
           </section>
         )} />
       ) : (
@@ -126,6 +138,7 @@ async function hover(id: string) {
 }
 
 beforeEach(() => {
+  menuLeft = 8;
   mockLayout();
   const style = document.createElement('style');
   style.textContent = SHEET;
@@ -225,6 +238,22 @@ it('leaves an inline submenu in the scrolling list', async () => {
   expect(flyout().style.position).toBe('');
 });
 
+it('leaves a submenu rendered outside the content where the application put it', async () => {
+  const raised = mockPopover();
+  await renderMenu('render', { portalStyle: { position: 'absolute', left: '12px', top: '34px' } });
+  const submenu = document.body.querySelector<HTMLElement>(':scope > [role="menu"]')!;
+  const position = () => (['position', 'left', 'top', 'right', 'bottom'] as const).map((property) => submenu.style[property]);
+  const applied = position();
+  await press('End');
+  expect(content().scrollTop).toBe(11 * ROW - CAPPED);
+  await press('ArrowRight');
+  expect(submenu.hidden).toBe(false);
+  expect(position()).toEqual(applied);
+  expect(submenu.hasAttribute('popover')).toBe(false);
+  expect(submenu.hasAttribute('data-uifn-context-menu-flyout')).toBe(false);
+  expect(raised.size).toBe(0);
+});
+
 describe.each(['render', 'asChild'] as const)('transformed %s content', (composition) => {
   const contentStyle = { transform: 'translateZ(0)' };
 
@@ -269,9 +298,13 @@ it.each([
 });
 
 it('opens a right-to-left flyout on the left', async () => {
+  // Room for the flyout on the left, so the side comes from the direction and not from a collision.
+  menuLeft = 400;
   await renderMenu('render', { dir: 'rtl' });
   await press('End');
   await press('ArrowLeft');
   expect(document.activeElement).toBe(row('nested'));
   expect(flyout().style.position).toBe('fixed');
+  expect(flyout().dataset.side).toBe('left');
+  expect(parseFloat(flyout().style.left)).toBeLessThan(menuLeft);
 });
